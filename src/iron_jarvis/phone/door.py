@@ -48,7 +48,7 @@ from urllib.parse import parse_qs, parse_qsl, urlencode
 from . import allowed as A
 from . import devices as D
 from . import network as N
-from .context import FROM_PHONE
+from .context import as_phone
 
 log = logging.getLogger("iron_jarvis.phone")
 
@@ -597,7 +597,8 @@ class PhoneDoor:
         if kind == "websocket":
             await self._socket(scope, receive, send, headers, cookie, path)
             return
-        phone_id, why, renew = await asyncio.to_thread(lambda: _check_and_touch(self.store(), cookie, address))
+        seen, renew = await asyncio.to_thread(lambda: _check_and_touch(self.store(), cookie, address))
+        phone_id, why = seen.id, seen.why
         if not phone_id:
             # A cookie this PC does not know is cleared; a switched-off or idle
             # phone keeps its cookie, so each later visit still says why.
@@ -608,7 +609,7 @@ class PhoneDoor:
             return
         extra = [set_cookie_header(scope, cookie)] if renew else []
         if path == "/api" or path.startswith("/api/"):
-            await self._api(scope, receive, send, path[4:] or "/", phone_id, extra)
+            await self._api(scope, receive, send, path[4:] or "/", seen, extra)
             return
         await self._page(scope, receive, send, headers, method, path, extra)
 
@@ -648,14 +649,29 @@ class PhoneDoor:
             await _html(send, 401 if verdict == C.WRONG else 403, pair_page(words))
             return
         address = str((scope.get("client") or ("",))[0] or "")
+        held = _cookie_value(headers)
+        agent = headers.get("user-agent", "")
+
+        def _sign_in() -> tuple[dict[str, Any], str, bool]:
+            # 11-b (D-11.2): a phone that is still paired and types a new code
+            # SIGNS IN AGAIN (its row, its name, a new key, its sign-in now);
+            # any other phone is paired as a new one. One step each, under
+            # the store's lock.
+            again = self.store().sign_in_again(held, user_agent=agent, address=address) if held else None
+            if again is not None:
+                return again[0], again[1], True
+            made = self.store().add(form.get("name"), user_agent=agent, address=address)
+            return made[0], made[1], False
+
         try:
-            view, value = await asyncio.to_thread(
-                lambda: self.store().add(form.get("name"), user_agent=headers.get("user-agent", ""), address=address)
-            )
+            view, value, again = await asyncio.to_thread(_sign_in)
         except D.PhoneError as exc:
             await _html(send, 409, pair_page(str(exc)))
             return
-        await self._publish("phone.paired", {"phone_id": view["id"], "name": view["name"]})
+        if again:
+            await self._publish("phone.changed", {"phone_id": view["id"], "what": "signed_in"})
+        else:
+            await self._publish("phone.paired", {"phone_id": view["id"], "name": view["name"]})
         await send({
             "type": "http.response.start", "status": 303,
             "headers": [(b"location", b"/chat"), set_cookie_header(scope, value),
@@ -711,7 +727,8 @@ class PhoneDoor:
         })
         return out
 
-    async def _api(self, scope, receive, send, inner, phone_id, extra) -> None:  # noqa: ANN001
+    async def _api(self, scope, receive, send, inner, seen, extra) -> None:  # noqa: ANN001
+        phone_id = seen.id
         verdict, body = A.verdict(self.matcher, "http", scope.get("method", "GET"), inner)
         if verdict != "ok":
             await _json(send, 403, body or A.not_yet())
@@ -724,11 +741,10 @@ class PhoneDoor:
                 message = {**message, "headers": list(message.get("headers") or []) + list(extra)}
             await send(message)
 
-        token = FROM_PHONE.set(phone_id)
-        try:
+        # 11-b: the phone's name and whether its sign-in is under a day old
+        # (D-11.2) ride beside its id, read with the cookie in one step.
+        with as_phone(phone_id, seen.name, seen.fresh):
             await self.app(self._inner_scope(scope, inner, phone_id), receive, _send)
-        finally:
-            FROM_PHONE.reset(token)
 
     # -------------------------------------------------------------- sockets
     async def _socket(self, scope, receive, send, headers, cookie, path) -> None:  # noqa: ANN001
@@ -785,6 +801,12 @@ class PhoneDoor:
             await _refuse(scope, receive, send, 403, why_words(why))
             return
         await asyncio.to_thread(lambda: self.store().touch(phone_id, address))
+        # 11-b: the phone's name for the socket's own work. Its sign-in is
+        # never "under a day old" here: a socket can stay open for hours, past
+        # the phone's day (D-11.2), and no card is answered on one (a card is
+        # answered by a POST, which reads the sign-in with its own cookie
+        # check). Fails closed.
+        seen = await asyncio.to_thread(lambda: self.store().who(cookie))
 
         async def _receive() -> dict[str, Any]:
             if killed.is_set():
@@ -803,11 +825,10 @@ class PhoneDoor:
             got.cancel()
             return {"type": "websocket.disconnect", "code": 1008}
 
-        token = FROM_PHONE.set(phone_id)
         try:
-            await self.app(self._inner_scope(scope, inner, phone_id), _receive, _send)
+            with as_phone(phone_id, seen.name if seen.id == phone_id else "", False):
+                await self.app(self._inner_scope(scope, inner, phone_id), _receive, _send)
         finally:
-            FROM_PHONE.reset(token)
             await asyncio.to_thread(lambda: self.store().drop_socket(phone_id, number))
 
     # -------------------------------------------------------------- pages
@@ -897,12 +918,14 @@ def _bind(port: int) -> socket.socket:
     return sock
 
 
-def _check_and_touch(store: D.PhoneDevices, cookie: str, address: str) -> tuple[str, str, bool]:
-    """BLOCKING: ``(phone id, why, cookie renewed)``."""
-    phone_id, why = store.check(cookie)
-    if not phone_id:
-        return "", why, False
-    return phone_id, why, store.touch(phone_id, address)
+def _check_and_touch(store: D.PhoneDevices, cookie: str, address: str) -> tuple[D.Seen, bool]:
+    """BLOCKING: ``(who the cookie is, cookie renewed)``. 11-b: the phone's
+    name and whether its sign-in is under a day old are read with the cookie
+    in one step (``PhoneDevices.who``)."""
+    seen = store.who(cookie)
+    if not seen.id:
+        return seen, False
+    return seen, store.touch(seen.id, address)
 
 
 def _take_sockets(store: D.PhoneDevices, phone_id: str) -> list[Callable[[], None]]:

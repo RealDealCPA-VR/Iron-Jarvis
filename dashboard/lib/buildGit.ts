@@ -15,6 +15,7 @@
  * Kept OUTSIDE lib/api.ts (~71 test files mock it wholesale).
  */
 
+import { pressedLines } from "@/lib/phonePresses";
 import { ApiError, get, post } from "@/lib/api";
 
 function rec(v: unknown): Record<string, unknown> | null {
@@ -212,6 +213,10 @@ export interface BranchStatus {
   prDraft: { title: string; body: string };
   compareUrl: string;
   gh: GhState;
+  /** Next leaps 11-b: the presses made on a paired phone, as the session's
+   *  record says them ("Pushed, pressed on Pocket."), from the daemon's own
+   *  words (phone/presses.pressed_lines). */
+  pressed: string[];
 }
 
 export function decodeBranchStatus(raw: unknown): BranchStatus | null {
@@ -245,6 +250,7 @@ export function decodeBranchStatus(raw: unknown): BranchStatus | null {
       signedIn: gh.signed_in === true ? true : gh.signed_in === false ? false : null,
       note: str(gh.note, 400),
     },
+    pressed: pressedLines(r.pressed),
   };
 }
 

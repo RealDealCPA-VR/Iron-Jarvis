@@ -46,6 +46,7 @@ from ...harness import branches as B
 from ...hosted import session_git as SG
 from ...hosted import service as S
 from ...hosted import store
+from ...phone import presses as P
 from .build_app import _refused
 
 log = logging.getLogger(__name__)
@@ -172,6 +173,16 @@ def register(app: FastAPI, d: Any) -> None:
 
         SB.settle_session(service.engine, sid, verdict, how)
 
+    async def _pressed(action: str, sid: str, done: Any) -> Any:
+        """Next leaps 11-b: a press made on a paired phone that went through
+        gets its activity row (``phone.pressed``); ``done`` is answered as it
+        is. A refusal and a press made on the PC add none."""
+        if isinstance(done, dict):
+            await P.note(d.platform, action, thread_id=sid, branch=str(done.get("branch") or ""),
+                         where="build_code",
+                         url=str(done.get("url") or "") if action == "pull_request" else "")
+        return done
+
     def _still_free(service: S.HostedService, row: Any) -> None:
         """Inside the locks, right before git writes: a reply may have started
         while this waited for them."""
@@ -266,10 +277,12 @@ def register(app: FastAPI, d: Any) -> None:
 
             return await asyncio.to_thread(locked, sid, folder, go)
 
-        return await _held(sid, run)
+        return await _pressed("commit", sid, await _held(sid, run))
 
     @app.post("/build/app/sessions/{sid}/git/push")
     async def app_git_push(sid: str) -> Any:
+        if (no := P.refusal("push")) is not None:
+            return no  # 11-b review: a phone signed in over a day ago
         async def run(service: S.HostedService, row: Any, live: Any) -> dict[str, Any]:
             facts = SG.facts_of(row)
             folder = str(row.folder or "")
@@ -277,8 +290,11 @@ def register(app: FastAPI, d: Any) -> None:
             def go() -> dict[str, Any]:
                 if facts is not None:
                     done = B.push(facts)
+                    # 11-b: the record names the paired phone it was pressed
+                    # on (``phone/presses``; emptied when pressed on the PC).
                     store.merge_git(service.engine, sid, {"remote": done["remote"],
-                                                          "pushed_at": utcnow().isoformat()})
+                                                          "pushed_at": utcnow().isoformat(),
+                                                          **P.facts_for("push")})
                     return done
                 done = SG.folder_push(folder)
                 if SG.direct_pr(row):
@@ -289,10 +305,12 @@ def register(app: FastAPI, d: Any) -> None:
 
             return await asyncio.to_thread(locked, sid, folder, go)
 
-        return await _held(sid, run, files=False)
+        return await _pressed("push", sid, await _held(sid, run, files=False))
 
     @app.post("/build/app/sessions/{sid}/git/pr")
     async def app_git_pr(sid: str, body: PrBody) -> Any:
+        if (no := P.refusal("pull_request")) is not None:
+            return no  # 11-b review: a phone signed in over a day ago
         async def run(service: S.HostedService, row: Any, live: Any) -> dict[str, Any]:
             facts = SG.facts_of(row)
             folder = str(row.folder or "")
@@ -302,22 +320,25 @@ def register(app: FastAPI, d: Any) -> None:
                     done = B.create_pr(facts, body.title, body.body)
                     store.merge_git(service.engine, sid, {
                         "pr_url": done["url"], "pr_number": str(done["number"]),
-                        "pushed_at": utcnow().isoformat() if done.get("pushed") else None})
+                        "pushed_at": utcnow().isoformat() if done.get("pushed") else None,
+                        **P.facts_for("pull_request")})
                     _settle(service, sid, "kept", "pull_request")
                     return done
                 done = SG.folder_pr(folder, body.title, body.body)
                 store.merge_git(service.engine, sid, {
                     SG.DIRECT: "1", "branch": done["branch"], "pr_url": done["url"],
-                    "pr_number": str(done["number"])})
+                    "pr_number": str(done["number"]), **P.facts_for("pull_request")})
                 _settle(service, sid, "kept", "pull_request")
                 return done
 
             return await asyncio.to_thread(locked, sid, folder, go)
 
-        return await _held(sid, run, files=False)
+        return await _pressed("pull_request", sid, await _held(sid, run, files=False))
 
     @app.post("/build/app/sessions/{sid}/git/merge")
     async def app_git_merge(sid: str) -> Any:
+        if (no := P.refusal("merge")) is not None:
+            return no  # 11-b review: a phone signed in over a day ago
         async def run(service: S.HostedService, row: Any, live: Any) -> Any:
             facts = SG.facts_of(row)
             if facts is None:
@@ -332,13 +353,14 @@ def register(app: FastAPI, d: Any) -> None:
                     raise CK.RestoreRefused(BR.OTHER_SESSION)
                 done = B.merge(facts)
                 store.merge_git(service.engine, sid, {
-                    "merged_at": utcnow().isoformat(), "merged_into": done["into"], "merge_commit": done["commit"]})
+                    "merged_at": utcnow().isoformat(), "merged_into": done["into"], "merge_commit": done["commit"],
+                    **P.facts_for("merge")})
                 _settle(service, sid, "kept", "merged")
                 return {**done, "offer_remove": True}
 
             return await asyncio.to_thread(locked, sid, row.folder or "", go)
 
-        return await _held(sid, run)
+        return await _pressed("merge", sid, await _held(sid, run))
 
     @app.post("/build/app/sessions/{sid}/git/discard")
     async def app_git_discard(sid: str, body: DiscardBody) -> Any:
@@ -392,7 +414,7 @@ def register(app: FastAPI, d: Any) -> None:
                 done["note"] += f" The session was not archived: {r.sentence}"
             return done
 
-        return await _held(sid, run)
+        return await _pressed("discard", sid, await _held(sid, run))
 
 
 __all__ = ["CommitBody", "DiscardBody", "DraftBody", "PrBody", "register"]

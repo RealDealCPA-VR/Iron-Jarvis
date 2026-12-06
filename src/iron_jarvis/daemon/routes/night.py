@@ -637,6 +637,7 @@ def _session_facts(engine: Any, thread_ids: list[str]) -> dict[str, dict[str, An
     from ...core.db import session_scope
     from ...core.models import ChatThreadRecord
     from ...harness import branches as B
+    from ...phone.presses import pressed_lines
 
     out: dict[str, dict[str, Any]] = {}
     ids = [t for t in thread_ids if t]
@@ -658,6 +659,9 @@ def _session_facts(engine: Any, thread_ids: list[str]) -> dict[str, dict[str, An
                 # Merge all's Undo reversed it since (its commits stay in history).
                 "merged_into": str(facts.get("merged_into") or ""),
                 "merge_reversed": _merge_reversed(facts),
+                # Next leaps 11-b: "Pushed, pressed on Pocket." — a press
+                # made on a paired phone, from the record (``phone/presses``).
+                "pressed": pressed_lines(facts),
             }
     return out
 
@@ -673,7 +677,7 @@ def summaries_view(d: Any) -> dict[str, Any]:
     ids = [str(r.get("thread_id") or "") for n in nights for r in n["rows"]]
     live = _session_facts(engine, ids)
     gone = {"exists": False, "archived": False, "has_branch": False, "removed": False, "pushed": False,
-            "pr_url": "", "merged": False, "merged_into": "", "merge_reversed": False}
+            "pr_url": "", "merged": False, "merged_into": "", "merge_reversed": False, "pressed": []}
     for n in nights:
         for r in n["rows"]:
             r["session"] = live.get(str(r.get("thread_id") or ""), gone)

@@ -51,6 +51,7 @@ from pydantic import BaseModel, Field
 
 from ...core.ids import utcnow
 from ...harness import branches as B
+from ...phone import presses as P
 from ...harness import sessions as S
 
 log = logging.getLogger(__name__)
@@ -186,6 +187,17 @@ def register(app: FastAPI, d: Any) -> None:
             return JSONResponse(status_code=409, content={"detail": GIT_RUNNING})
         return None
 
+    async def _pressed(action: str, thread_id: str, facts: dict[str, str], done: Any) -> Any:
+        """Next leaps 11-b: a press made on a paired phone that went through
+        gets its activity row (``phone.pressed``); ``done`` is answered as it
+        is. A refusal (a JSONResponse) and a press made on the PC add none."""
+        if isinstance(done, dict):
+            from ...phone.presses import note
+
+            await note(d.platform, action, thread_id=thread_id, branch=facts.get("branch", ""),
+                       url=str(done.get("url") or "") if action == "pull_request" else "")
+        return done
+
     async def _held(thread_id: str, fn: Any) -> Any:
         """Run ``fn`` (blocking) off the loop while the session is HELD — no
         turn, rewind or Compact starts meanwhile — and answer a refusal in
@@ -319,7 +331,7 @@ def register(app: FastAPI, d: Any) -> None:
             _settle(thread_id, "kept", "committed")
             return {**done, "status": B.status(facts)}
 
-        return await _held(thread_id, run)
+        return await _pressed("commit", thread_id, facts, await _held(thread_id, run))
 
     # ------------------------------------------------------------------ #
     # push and pull request
@@ -328,14 +340,19 @@ def register(app: FastAPI, d: Any) -> None:
     @app.post("/build/sessions/{thread_id}/git/push")
     async def git_push(thread_id: str) -> Any:
         """``git push -u <remote> ij/<name>`` — never a force."""
+        if (no := P.refusal("push")) is not None:
+            return no  # 11-b review: a phone signed in over a day ago
         _row, facts = await asyncio.to_thread(_row_facts, thread_id)
 
         def run() -> dict[str, Any]:
             done = B.push(facts)
-            _record(thread_id, facts, remote=done["remote"], pushed_at=utcnow().isoformat())
+            # 11-b: the session's record names the paired phone it was
+            # pressed on (``phone/presses``; emptied when pressed on the PC).
+            _record(thread_id, facts, remote=done["remote"], pushed_at=utcnow().isoformat(),
+                    **P.facts_for("push"))
             return {**done, "status": B.status(facts)}
 
-        return await _held(thread_id, run)
+        return await _pressed("push", thread_id, facts, await _held(thread_id, run))
 
     @app.post("/build/sessions/{thread_id}/git/pr")
     async def git_pr_create(thread_id: str, body: PrBody) -> Any:
@@ -343,16 +360,19 @@ def register(app: FastAPI, d: Any) -> None:
         CLI (the branch is pushed first when the remote lacks its newest
         commit). Refused in words when the CLI is missing or signed out — the
         screen then offers the compare link."""
+        if (no := P.refusal("pull_request")) is not None:
+            return no  # 11-b review: a phone signed in over a day ago
         _row, facts = await asyncio.to_thread(_row_facts, thread_id)
 
         def run() -> dict[str, Any]:
             done = B.create_pr(facts, body.title, body.body)
             _record(thread_id, facts, pr_url=done["url"], pr_number=str(done["number"]),
-                    pushed_at=utcnow().isoformat() if done.get("pushed") else None)
+                    pushed_at=utcnow().isoformat() if done.get("pushed") else None,
+                    **P.facts_for("pull_request"))
             _settle(thread_id, "kept", "pull_request")
             return done
 
-        return await _held(thread_id, run)
+        return await _pressed("pull_request", thread_id, facts, await _held(thread_id, run))
 
     @app.get("/build/sessions/{thread_id}/git/pr")
     async def git_pr_status(thread_id: str) -> Any:
@@ -374,16 +394,18 @@ def register(app: FastAPI, d: Any) -> None:
         in words with nothing changed. Answers ``offer_remove`` — the screen
         then offers to remove the worktree (the Discard path; the branch
         stays)."""
+        if (no := P.refusal("merge")) is not None:
+            return no  # 11-b review: a phone signed in over a day ago
         _row, facts = await asyncio.to_thread(_row_facts, thread_id)
 
         def run() -> dict[str, Any]:
             done = B.merge(facts)
             _record(thread_id, facts, merged_at=utcnow().isoformat(), merged_into=done["into"],
-                    merge_commit=done["commit"])
+                    merge_commit=done["commit"], **P.facts_for("merge"))
             _settle(thread_id, "kept", "merged")
             return {**done, "offer_remove": True}
 
-        return await _held(thread_id, run)
+        return await _pressed("merge", thread_id, facts, await _held(thread_id, run))
 
     @app.post("/build/sessions/{thread_id}/git/discard")
     async def git_discard(thread_id: str, body: DiscardBody) -> Any:
@@ -419,7 +441,7 @@ def register(app: FastAPI, d: Any) -> None:
                 )
             return done
 
-        return await _held(thread_id, run)
+        return await _pressed("discard", thread_id, facts, await _held(thread_id, run))
 
 
 #: v1.399.0 (night shift N2): a night task's own commit could not run because

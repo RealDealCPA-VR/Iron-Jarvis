@@ -47,6 +47,7 @@ import {
   TAILSCALE_STEPS,
   TITLE,
   TOGGLE_LABEL,
+  cardsLine,
   decodeView,
   doorLine,
   phoneLine,
@@ -56,6 +57,13 @@ import {
   type PairedPhone,
   type PhoneView,
 } from "@/lib/yourPhone";
+
+/** "Fri 14:05": when a phone's cards that always ask stop being answerable. */
+function cardsTime(iso: string): string {
+  const t = new Date(iso);
+  if (Number.isNaN(t.getTime())) return iso;
+  return t.toLocaleString(undefined, { weekday: "short", hour: "2-digit", minute: "2-digit" });
+}
 
 /** A burst of events is one read. */
 const EVENT_REREAD_MS = 600;
@@ -107,6 +115,11 @@ function PhoneRow({
           <div className="truncate text-[13px] text-zinc-200">{phone.name}</div>
         )}
         <div className="text-[12px] text-zinc-400">{phoneLine(phone, timeAgo)}</div>
+        {cardsLine(phone, cardsTime) ? (
+          <div className="break-words text-[12px] text-zinc-500" data-testid={`phone-cards-${phone.id}`}>
+            {cardsLine(phone, cardsTime)}
+          </div>
+        ) : null}
       </div>
       <div className="flex flex-wrap items-center gap-2">
         {!editing && (
@@ -195,6 +208,20 @@ export function YourPhone() {
     const t = setTimeout(() => void load(), Math.min(Math.max(0, wait) + 500, 2_147_483_647));
     return () => clearTimeout(t);
   }, [codeEnds, load]);
+
+  // 11-b review: a phone's day for the cards that always ask ends: read once
+  // at that moment, so "can be answered on it until ..." is not left up.
+  const cardsEnd = (view?.phones ?? [])
+    .filter((p) => p.cardsHere && p.cardsUntil && !p.switchedOffAt && !p.idle)
+    .map((p) => Date.parse(p.cardsUntil))
+    .filter((t) => Number.isFinite(t))
+    .reduce((a, b) => Math.min(a, b), Number.POSITIVE_INFINITY);
+  useEffect(() => {
+    if (!Number.isFinite(cardsEnd)) return;
+    const wait = cardsEnd - Date.now();
+    const t = setTimeout(() => void load(), Math.min(Math.max(0, wait) + 500, 2_147_483_647));
+    return () => clearTimeout(t);
+  }, [cardsEnd, load]);
 
   // The QR pictures for the shown code's addresses (fetched once per code).
   const shown = view?.code?.shown ?? "";

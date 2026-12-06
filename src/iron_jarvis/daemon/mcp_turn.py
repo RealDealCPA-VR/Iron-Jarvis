@@ -128,6 +128,11 @@ class _Ask:
                 return False
             self.answered = True
             self.actor = str(actor or "app")
+        # Next leaps 11-b: an answer pressed on a paired phone says so on the
+        # ask's ``interrupt.answered`` (read in the answering request).
+        from ..core.approvals import note_answered_here
+
+        note_answered_here(self.id)
 
         def _set() -> None:
             if not self.fut.done():

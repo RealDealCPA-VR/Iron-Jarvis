@@ -17,6 +17,13 @@ database writes and the open sockets together, so:
 The phone's cookie is ``ij_phone=<id>.<key>``; only the key's SHA-256 is kept.
 A phone that has not reached this PC for :data:`IDLE_DAYS` is refused (its
 cookie also ends then); pairing it again makes a new key.
+
+Next leaps 11-b (D-11.2): a phone's SIGN-IN is the last time it typed a code
+from this PC (:meth:`PhoneDevices.add`, or :meth:`PhoneDevices.sign_in_again`
+when a phone that is still paired types a new one). The cards that always ask
+(a commit or push, a project's own command, a risky page click, a spend) are
+answered on the phone only while that is under :data:`SIGN_IN_FRESH_S` old;
+the door reads it with the cookie, under the same lock (:meth:`PhoneDevices.who`).
 """
 
 from __future__ import annotations
@@ -48,6 +55,9 @@ AGENT_MAX = 120
 #: How many paired phones one PC keeps (a pairing past it is refused in words).
 MAX_PHONES = 10
 DEFAULT_NAME = "Phone"
+#: Next leaps 11-b (D-11.2): how long after a phone's sign-in the cards that
+#: always ask may be answered on it (a day). After that they wait for the PC.
+SIGN_IN_FRESH_S = 24 * 3600
 
 #: Why a cookie was not let in.
 OK = "ok"
@@ -105,12 +115,27 @@ class _Row:
     sockets: dict[int, Callable[[], None]] = field(default_factory=dict)
     #: When "last used" was last written (monotonic-free: wall time).
     written_at: datetime | None = None
+    #: 11-b: the phone's last sign-in (None = its pairing, ``created_at``).
+    signed_in_at: datetime | None = None
 
     def last_used(self) -> datetime:
         return _aware(self.last_seen_at) or _aware(self.created_at) or utcnow()
 
     def idle(self, now: datetime) -> bool:
         return now - self.last_used() > timedelta(days=IDLE_DAYS)
+
+    def signed_in(self) -> datetime:
+        """11-b: the last time this phone typed a code from this PC."""
+        return _aware(self.signed_in_at) or _aware(self.created_at) or utcnow()
+
+    def cards_until(self) -> datetime:
+        """11-b (D-11.2): until when the cards that always ask may be
+        answered on this phone."""
+        return self.signed_in() + timedelta(seconds=SIGN_IN_FRESH_S)
+
+    def fresh(self, now: datetime) -> bool:
+        """11-b (D-11.2): is this phone's sign-in under a day old?"""
+        return now < self.cards_until()
 
     def view(self, now: datetime | None = None) -> dict[str, Any]:
         now = now or utcnow()
@@ -126,7 +151,24 @@ class _Row:
             "idle": off is None and self.idle(now),
             "user_agent": self.user_agent,
             "sockets": len(self.sockets),
+            # 11-b (D-11.2): the last sign-in, and whether the cards that
+            # always ask may be answered on it now (until ``cards_until``).
+            "signed_in_at": self.signed_in().isoformat(),
+            "cards_until": self.cards_until().isoformat(),
+            "cards_here": off is None and not self.idle(now) and self.fresh(now),
         }
+
+
+@dataclass(frozen=True)
+class Seen:
+    """11-b: what the door knows about the phone behind a cookie, read in one
+    step under the store's lock (:meth:`PhoneDevices.who`)."""
+
+    id: str
+    why: str
+    name: str = ""
+    #: Is its sign-in under :data:`SIGN_IN_FRESH_S` old (D-11.2)?
+    fresh: bool = False
 
 
 class PhoneError(Exception):
@@ -179,6 +221,7 @@ class PhoneDevices:
                     id=r.id, name=r.name, key_hash=r.key_hash, created_at=_aware(r.created_at) or utcnow(),
                     last_seen_at=_aware(r.last_seen_at), last_address=r.last_address or "",
                     switched_off_at=_aware(r.switched_off_at), user_agent=r.user_agent or "",
+                    signed_in_at=_aware(getattr(r, "signed_in_at", None)),
                 )
         self._rows = rows
         return rows
@@ -253,6 +296,16 @@ class PhoneDevices:
             row, why = self._check_locked(cookie, self._clock())
             return (row.id if row else ""), why
 
+    def who(self, cookie: object) -> Seen:
+        """11-b: :meth:`check`, with the phone's name and whether its sign-in
+        is under a day old (D-11.2), read in the same step under the lock."""
+        now = self._clock()
+        with self._lock:
+            row, why = self._check_locked(cookie, now)
+            if row is None:
+                return Seen("", why)
+            return Seen(row.id, why, row.name, row.fresh(now))
+
     def admit_socket(self, cookie: object, closer: Callable[[], None]) -> tuple[str, str, int]:
         """Check the cookie and list the socket in ONE step: ``(phone id, why,
         socket number)``. A switch-off after this closes it; one before it
@@ -322,11 +375,11 @@ class PhoneDevices:
                 )
             row = _Row(id=pid, name=clean_name(name), key_hash=key_hash(key), created_at=now, last_seen_at=now,
                        last_address=str(address or "")[:64], switched_off_at=None,
-                       user_agent=clean_agent(user_agent), written_at=now)
+                       user_agent=clean_agent(user_agent), written_at=now, signed_in_at=now)
             with session_scope(self.engine) as db:
                 db.add(PhoneDevice(
                     id=pid, name=row.name, key_hash=row.key_hash, created_at=now, last_seen_at=now,
-                    last_address=row.last_address, user_agent=row.user_agent,
+                    last_address=row.last_address, user_agent=row.user_agent, signed_in_at=now,
                 ))
                 # Fourth review: the mark that a phone was paired here, in the
                 # same transaction as the phone's row (never removed).
@@ -336,6 +389,33 @@ class PhoneDevices:
             self._paired_once = True
             rows[pid] = row
             return row.view(now), f"{pid}.{key}"
+
+    def sign_in_again(self, cookie: object, *, user_agent: object = "",
+                      address: str = "") -> tuple[dict[str, Any], str] | None:
+        """11-b (D-11.2): a phone that is still paired typed a new code from
+        this PC: it keeps its row and its name, gets a NEW key (the old cookie
+        stops working) and its sign-in is now. Checked and written in ONE step
+        under the lock, so a switch-off meanwhile either comes first (None:
+        the caller pairs it as a new phone) or after (it stays off). None when
+        the cookie is not a phone that may come in now."""
+        now = self._clock()
+        key = secrets.token_urlsafe(KEY_BYTES)
+        with self._lock:
+            row, why = self._check_locked(cookie, now)
+            if row is None or why != OK:
+                return None
+            fresh_hash = key_hash(key)
+            agent = clean_agent(user_agent) or row.user_agent
+            where = str(address or "")[:64] or row.last_address
+            self._write(row.id, key_hash=fresh_hash, signed_in_at=now, last_seen_at=now,
+                        last_address=where, user_agent=agent)
+            row.key_hash = fresh_hash
+            row.signed_in_at = now
+            row.last_seen_at = now
+            row.last_address = where
+            row.user_agent = agent
+            row.written_at = now
+            return row.view(now), f"{row.id}.{key}"
 
     def switch_off(self, phone_id: str) -> tuple[dict[str, Any] | None, list[Callable[[], None]]]:
         """Switch a phone off: ``(its view, the closers of its open sockets)``.

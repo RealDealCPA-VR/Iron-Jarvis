@@ -47,7 +47,6 @@ export const ADD_STEPS: readonly string[] = [
 /** A page or view not yet checked at phone width answers this on a paired
  *  phone (the door's own page says the same, phone/allowed.ON_YOUR_PC). */
 export const ON_YOUR_PC = "Open this on your PC";
-export const CODE_ON_YOUR_PC = "Coding sessions are not on your phone yet. Open Chat › Code on your PC.";
 
 /** The events that change what the card shows (core/events.py). */
 export const PHONE_EVENT_TYPES = ["phone.paired", "phone.changed", "phone.code_ended"];
@@ -61,6 +60,10 @@ export interface PairedPhone {
   switchedOffAt: string | null;
   idle: boolean;
   userAgent: string;
+  /** 11-b (D-11.2): until when the cards that always ask (a push, a spend,
+   *  something that cannot be taken back) may be answered on it. */
+  cardsUntil: string;
+  cardsHere: boolean;
 }
 
 export interface PhoneView {
@@ -108,6 +111,8 @@ export function decodeView(raw: unknown): PhoneView {
         switchedOffAt: str(p.switched_off_at) || null,
         idle: p.idle === true,
         userAgent: str(p.user_agent),
+        cardsUntil: str(p.cards_until),
+        cardsHere: p.cards_here === true,
       })),
     tailscale: r.tailscale === true,
     words: str(r.words),
@@ -121,6 +126,18 @@ export function phoneLine(p: PairedPhone, ago: (iso: string) => string): string 
   if (!p.lastSeenAt) return "Paired.";
   const from = p.lastAddress ? ` from ${p.lastAddress}` : "";
   return `Last used ${ago(p.lastSeenAt)}${from}.`;
+}
+
+/** 11-b (D-11.2): the second line under a phone that is on: until when it
+ *  may answer the cards that always ask, or that those cards wait for this PC
+ *  and how to sign it in again. "" for a phone switched off or signed out. */
+export const CARDS_WAIT =
+  "Cards that always ask wait for this PC: it signed in more than a day ago. To answer them on the phone again, press Add your phone and type the new code on it.";
+
+export function cardsLine(p: PairedPhone, when: (iso: string) => string): string {
+  if (p.switchedOffAt || p.idle) return "";
+  if (p.cardsHere && p.cardsUntil) return `Cards that always ask can be answered on it until ${when(p.cardsUntil)}.`;
+  return CARDS_WAIT;
 }
 
 /** What the card says about the door, or "" when there is nothing to say. */

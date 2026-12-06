@@ -506,8 +506,20 @@ def register(app: FastAPI, d: Any) -> None:
 
     @app.post("/build/night/summaries/{night}/land")
     async def night_land_start(night: str, body: LandBody) -> Any:
-        """25-a: Merge all that passed — exactly the previewed list."""
-        return await land(d, night, body.preview_id.strip())
+        """25-a: Merge all that passed — exactly the previewed list. Next
+        leaps 11-b: pressed on a paired phone, its activity row names the
+        phone (``phone/presses``). 11-b review: a phone signed in over a day
+        ago may not press it (``presses.waits``); a Merge all that started
+        answers 202 (a JSONResponse, never a dict), so the row is published
+        for that answer and for no refusal."""
+        from ...phone.presses import note, refusal
+
+        if (no := refusal("merge_all")) is not None:
+            return no
+        done = await land(d, night, body.preview_id.strip())
+        if isinstance(done, dict) or getattr(done, "status_code", 0) == 202:
+            await note(d.platform, "merge_all", where="night")
+        return done
 
     @app.get("/build/night/land/{record_id}")
     async def night_land_record(record_id: str) -> Any:
@@ -519,8 +531,17 @@ def register(app: FastAPI, d: Any) -> None:
 
     @app.post("/build/night/land/{record_id}/undo")
     async def night_land_undo(record_id: str, body: UndoBody) -> Any:
-        """25-a: Undo a merge the way its plan said (D-25.1)."""
-        return await undo(d, record_id, body.how.strip())
+        """25-a: Undo a merge the way its plan said (D-25.1). 11-b: pressed on
+        a paired phone, its activity row names the phone; not from a phone
+        signed in over a day ago (``presses.waits``, 11-b review)."""
+        from ...phone.presses import note, refusal
+
+        if (no := refusal("merge_all_undo")) is not None:
+            return no
+        done = await undo(d, record_id, body.how.strip())
+        if isinstance(done, dict):
+            await note(d.platform, "merge_all_undo", where="night")
+        return done
 
 
 __all__ = ["facts_by_thread", "land", "night_land_view", "preview_view", "record_session", "record_view",

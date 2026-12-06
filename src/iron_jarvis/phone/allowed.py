@@ -6,7 +6,7 @@ Two lists decide every request the phone's door hands to the daemon:
   the PC page that does it. Secrets and keys, Terminals and every terminal
   socket, adding or removing destinations, apps, model servers, accounts,
   paired computers and phones, backup restore, app updates and quitting, the
-  cards that always ask (they wait for the PC in this version), the doors
+  computer-use cards and the Jarvis browser's standing allows, the doors
   that belong to other computers and services, and every route that lets
   another computer, app or service in (it mints or rotates a key: the task
   door, another app's connector) or sends a key or data to a new place (a
@@ -17,8 +17,9 @@ Two lists decide every request the phone's door hands to the daemon:
   (``SettingDef.destination``, ``settings/writer``), turning Emergency stop
   off (``routes/autonomy``), turning a chat's Local only off
   (``routes/build`` and ``chat_local_only``), letting another app hand Jarvis
-  tasks (``routes/work_map``; turning it off is allowed), and a chat card
-  that is answered one action at a time (``routes/chat``).
+  tasks (``routes/work_map``; turning it off is allowed), and a card that
+  always asks (``routes/chat``, ``hosted/service.answer`` and the registry's
+  ``ChatApprovals.resolve``: :func:`card_waits`, next leaps 11-b).
 * The route census (:mod:`phone.census`): every route the phone MAY use. A
   route that is in neither list is refused ("This is not on the phone yet"),
   so a route added later is unreachable from the phone until it is classed;
@@ -44,11 +45,13 @@ from dataclasses import dataclass
 from typing import Any
 
 #: The pages a phone may open (checked at 390 px). Anything else answers
-#: "Open this on your PC". ``/chat``'s coding view (``?view=code``) is not
-#: one of them yet (next leaps 11-b).
+#: "Open this on your PC". Next leaps 11-b: ``/chat``'s coding view
+#: (``?view=code``: the coding sessions, a night's results, a branch's changed
+#: files) is checked at 375 px and opens on the phone too.
 PHONE_PAGES: frozenset[str] = frozenset({"/", "/chat"})
-#: The query values that make one of those pages a page not checked yet.
-NOT_YET_VIEWS: frozenset[str] = frozenset({"code"})
+#: The query values that make one of those pages a page not checked yet
+#: (none since 11-b; kept so a view added later can wait for its check).
+NOT_YET_VIEWS: frozenset[str] = frozenset()
 
 ON_YOUR_PC = "Open this on your PC"
 CODE = "phone_refused"
@@ -168,12 +171,77 @@ REFUSED: tuple[Refusal, ...] = (
        "This card is answered on your PC: open Iron Jarvis there.", "/computeruse"),
     _r("cards", WRITES, r"^/browser/jarvis/(replays/\{schedule\}/allow|sites/\{host\})$",
        "This is answered on your PC: open Iron Jarvis there.", "/settings"),
-    _r("cards", {"POST"}, r"^/build/(app/)?sessions/\{(thread_id|sid)\}/answer$",
-       "A coding session's card is answered on your PC in this version. Open this on your PC: Chat › Code.",
-       "/chat?view=code"),
     _r("developer", ANY, r"^/(docs|redoc|openapi\.json)(/|$)",
        "This page is not on your phone. Open this on your PC.", "/"),
 )
+
+
+# --------------------------------------------------------------------------- #
+# a card that always asks, answered on the phone (next leaps 11-b, D-11.2)
+# --------------------------------------------------------------------------- #
+#
+# The cards that always ask (a commit or push, a project's own command, a
+# risky page click, a spend: every card with a kind, ``ChatApprovals
+# .once_kind``, and a Build › Code card filed ``once_only``, priced or Local
+# only) show the whole card on the phone, so they may be answered there while
+# the phone's sign-in is under a day old (``devices.SIGN_IN_FRESH_S``, read by
+# the door with the cookie: ``context.signed_in_fresh``). After that an Allow
+# waits for the PC; Deny is always the phone's to press. Three kinds always
+# wait for the PC, because the phone may not make that change in any other
+# way either (11-a): letting work leave a Local only chat ("local_only"),
+# turning Local only off ("privacy"), and letting Jarvis read the windows of a
+# program ("program"). The ONE decision is :func:`card_waits`; it is asked by
+# ``POST /chat/approvals/{id}`` (for its words), by ``ChatApprovals.resolve``
+# (the backstop every answer path goes through) and by ``hosted/service
+# .answer`` (Build › Code). Typing a secret stays on the PC (``/secrets*``).
+
+#: The card kinds an Allow from the phone never answers, however fresh.
+PC_ONLY_CARD_KINDS: frozenset[str] = frozenset({"local_only", "privacy", "program"})
+
+#: The decisions that refuse (always the phone's to press).
+DENY_DECISIONS: frozenset[str] = frozenset({"deny", "reject", "decline", "cancel"})
+
+CARD_PC_ONLY = (
+    "This card is answered on your PC: it lets work leave a Local only chat, turns Local only off, or lets "
+    "Iron Jarvis read more of this PC. You can press Deny here. Open Iron Jarvis on your PC to allow it."
+)
+
+
+def card_stale_words(name: str) -> str:
+    """The words a card that always asks waits for the PC in when the phone's
+    sign-in is over a day old (D-11.2)."""
+    who = str(name or "").strip() or "This phone"
+    return (
+        f"This card waits for your PC: {who} signed in more than a day ago, and a card that asks before a push, "
+        "a spend or something that cannot be taken back is answered on a phone only within a day of signing in. "
+        "You can press Deny here. To answer such cards on this phone again, press Add your phone on your PC "
+        "and type the new code on this phone."
+    )
+
+
+def card_waits(kind: str, decision: str = "once") -> str:
+    """The words an answer to a card that always asks (``kind``: the card's
+    once kind, "" for an ordinary card) is refused in when it is pressed on
+    a paired phone, else "". Not from a phone, an ordinary card, or a Deny:
+    "". A kind in :data:`PC_ONLY_CARD_KINDS`: :data:`CARD_PC_ONLY`. Any other
+    kind: allowed while the phone's sign-in is under a day old, else
+    :func:`card_stale_words`. Never raises; fails closed (a phone whose
+    sign-in was not read counts as over a day old)."""
+    from .context import from_phone, phone_name, signed_in_fresh
+
+    try:
+        if not from_phone():
+            return ""
+        k = str(kind or "").strip()
+        if not k or str(decision or "").strip().lower() in DENY_DECISIONS:
+            return ""
+        if k in PC_ONLY_CARD_KINDS:
+            return CARD_PC_ONLY
+        if signed_in_fresh():
+            return ""
+        return card_stale_words(phone_name())
+    except Exception:  # noqa: BLE001 — cannot tell: the card waits for the PC
+        return card_stale_words("")
 
 
 def refusal_for(method: str, template: str) -> Refusal | None:

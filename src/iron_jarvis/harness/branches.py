@@ -206,6 +206,10 @@ GIT_KEYS: tuple[str, ...] = (
     "merged_into", "merge_commit", "removed_at", "trash",
     # 25-a: the merge commit a Merge all's Undo reversed (``landing.merge_reversed``).
     "merge_reversed",
+    # Next leaps 11-b: the paired phone a Push, an Open a pull request or a
+    # Merge was pressed on (its name; emptied by the same press made on the
+    # PC). ``phone/presses``.
+    "pushed_on", "pr_on", "merged_on",
 )
 
 
@@ -251,7 +255,15 @@ def view(facts: "dict[str, str] | None") -> "dict[str, Any] | None":
         "merged_into": facts.get("merged_into", ""),
         "removed": bool(facts.get("removed_at")),
         "pr_url": facts.get("pr_url", ""),
+        # Next leaps 11-b: "Pushed, pressed on Pocket." (``phone/presses``).
+        "pressed": _pressed_lines(facts),
     }
+
+
+def _pressed_lines(facts: "dict[str, str] | None") -> list[str]:
+    from ..phone.presses import pressed_lines
+
+    return pressed_lines(facts)
 
 
 # --------------------------------------------------------------------------- #

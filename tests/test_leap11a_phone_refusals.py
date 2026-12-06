@@ -19,8 +19,8 @@ address, as in ``test_leap11a_phone_door_auth.py``.
      changed; the settings that set where data goes, turning "Let <app> hand
      Jarvis tasks" on, and an Undo that lets something in again likewise.
   R5 the PC's own /phone routes refuse a phone again, behind the door.
-  R6 pages: only the pages checked at 390 px open; any other page, and the
-     coding view, answer "Open this on your PC".
+  R6 pages: only the pages checked at 390 px open (since 11-b the coding
+     view too); any other page answers "Open this on your PC".
 """
 
 from __future__ import annotations
@@ -333,9 +333,13 @@ async def test_emergency_stop_turns_on_from_the_phone_never_off(setup):
 
 
 async def test_a_card_answered_one_action_at_a_time_waits_for_the_pc(setup):
+    # Next leaps 11-b (D-11.2): the cards that always ask are answered on a
+    # phone signed in under a day (``tests/test_leap11b_phone_cards.py``);
+    # turning a chat's Local only off stays the PC's whatever the sign-in.
     app, door = setup
     approvals = app.state.platform.approvals
-    once_id, once_fut = approvals.request("git_push", {"branch": "x"}, once_only=True, once_reason="git")
+    once_id, once_fut = approvals.request("chat_local_only", {"on": False}, once_only=True,
+                                          once_reason="privacy")
     plain_id, plain_fut = approvals.request("read_file", {"path": "a.txt"})
     c = await paired(door)
     async with aclosing(c):
@@ -413,11 +417,12 @@ async def test_a_page_not_checked_at_390px_answers_open_this_on_your_pc(setup):
     _app, door = setup
     c = await paired(door)
     async with aclosing(c):
-        for path in ("/settings", "/terminals", "/chat?view=code", "/fleet"):
+        for path in ("/settings", "/terminals", "/fleet"):
             r = await c.get(path)
             assert r.status_code == 200 and A.ON_YOUR_PC in r.text, path
             assert "<script" not in r.text.lower()
         post = await c.post("/chat", headers=SAME)
         assert post.status_code == 405
     assert A.page_allowed("/chat", {}) and A.page_allowed("/", {})
-    assert not A.page_allowed("/chat", {"view": ["code"]})
+    # Next leaps 11-b: the coding view is checked at 375 px and opens too.
+    assert A.page_allowed("/chat", {"view": ["code"]})

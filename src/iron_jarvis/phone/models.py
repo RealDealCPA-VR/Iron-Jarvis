@@ -34,6 +34,11 @@ class PhoneDevice(SQLModel, table=True):
     switched_off_at: datetime | None = None
     #: The phone browser's own description, its first 120 characters.
     user_agent: str = ""
+    #: Next leaps 11-b (D-11.2): when this phone last typed a code from this
+    #: PC (paired, or signed in again with a new code). The cards that always
+    #: ask are answered on it only within a day of this; None = the pairing
+    #: time (``created_at``), for a phone paired before 11-b.
+    signed_in_at: datetime | None = None
 
 
 class PhonePairedOnce(SQLModel, table=True):

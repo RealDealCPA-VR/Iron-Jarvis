@@ -52,6 +52,47 @@ PC_STARTED: ContextVar[bool] = ContextVar("ij_pc_started", default=False)
 STARTED_FROM: ContextVar[str] = ContextVar("ij_started_from", default="")
 FROM_DESTINATION = "destination"
 FROM_DOOR = "door"
+#: Next leaps 11-b: the paired phone's NAME and whether its sign-in is under
+#: a day old (D-11.2), read by the door with the cookie in the same step
+#: (``devices.PhoneDevices.who``) and set beside :data:`FROM_PHONE`
+#: (:func:`as_phone`). Read only together with :data:`FROM_PHONE`
+#: (:func:`phone_name`, :func:`signed_in_fresh`), so work that dropped that
+#: mark (a parked run, work nobody started) drops this too: fails closed.
+PHONE_SEEN: ContextVar[tuple[str, bool]] = ContextVar("ij_phone_seen", default=("", False))
+
+
+def phone_name() -> str:
+    """The name of the paired phone this work came from ("Pocket"), "" when
+    it did not come from a phone. Never raises."""
+    try:
+        if not FROM_PHONE.get():
+            return ""
+        return str(PHONE_SEEN.get()[0] or "") or "your phone"
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def signed_in_fresh() -> bool:
+    """11-b (D-11.2): did this work come from a paired phone whose sign-in
+    is under a day old? False for work that did not come from a phone, and
+    for phone work whose sign-in was not read (fails closed). Never raises."""
+    try:
+        return bool(FROM_PHONE.get()) and bool(PHONE_SEEN.get()[1])
+    except Exception:  # noqa: BLE001
+        return False
+
+
+@contextmanager
+def as_phone(phone_id: str, name: str, fresh: bool) -> Iterator[None]:
+    """The door's one way to mark the call it makes into the daemon's app:
+    :data:`FROM_PHONE` and :data:`PHONE_SEEN` together, reset after."""
+    phone = FROM_PHONE.set(str(phone_id or ""))
+    seen = PHONE_SEEN.set((str(name or ""), bool(fresh)))
+    try:
+        yield
+    finally:
+        PHONE_SEEN.reset(seen)
+        FROM_PHONE.reset(phone)
 
 
 def pc_started() -> bool:

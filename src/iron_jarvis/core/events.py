@@ -410,6 +410,13 @@ class EventType:
     PHONE_PAIRED = "phone.paired"
     PHONE_CHANGED = "phone.changed"
     PHONE_CODE_ENDED = "phone.code_ended"
+    # Next leaps 11-b (phone/presses.py): a coding press (Commit, Push, Open
+    # a pull request, Merge, Discard, Merge all and its Undo) made on a
+    # paired phone {phone_id, name, action, press, where, thread_id?, branch?,
+    # url?}. Not a bell row, not an alert; the activity record says it.
+    # phone.changed's ``what`` is also "signed_in" (a paired phone typed a new
+    # code: its sign-in is now, D-11.2).
+    PHONE_PRESSED = "phone.pressed"
     # Next leaps 43-a (fleet/pulls): a model download from the library moved
     # or ended. {id, node_id, model, bytes_done, bytes_total, percent} at most
     # once per whole percent and once a second; ENDED adds state ("done" |

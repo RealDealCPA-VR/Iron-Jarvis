@@ -38,7 +38,7 @@
           "started_at": "2026-10-27T03:31:00Z",
           "ended_at": "2026-10-27T03:33:05Z",
           "failure": "The model's server went away.",
-          "session": {"exists": true, "archived": false, "has_branch": true, "removed": false, "pushed": false, "pr_url": "", "merged": false, "merged_into": "", "merge_reversed": false},
+          "session": {"exists": true, "archived": false, "has_branch": true, "removed": false, "pushed": false, "pr_url": "", "merged": false, "merged_into": "", "merge_reversed": false, "pressed": []},
           "usage_words": ["12,345 tokens · ≈$0.42 at list price (your plan)"]
         },
         {
@@ -76,7 +76,7 @@
           "local_only": false,
           "started_at": "2026-10-27T03:32:00Z",
           "ended_at": "2026-10-27T03:37:00Z",
-          "session": {"exists": true, "archived": false, "has_branch": true, "removed": false, "pushed": false, "pr_url": "", "merged": false, "merged_into": "", "merge_reversed": false},
+          "session": {"exists": true, "archived": false, "has_branch": true, "removed": false, "pushed": false, "pr_url": "", "merged": false, "merged_into": "", "merge_reversed": false, "pressed": []},
           "usage_words": ["1,000 tokens · free"]
         },
         {
@@ -108,7 +108,7 @@
           "local_only": false,
           "started_at": "2026-10-27T03:33:00Z",
           "ended_at": "2026-10-27T03:43:12Z",
-          "session": {"exists": true, "archived": false, "has_branch": true, "removed": false, "pushed": true, "pr_url": "https://github.com/acme/calc/pull/7", "merged": false, "merged_into": "", "merge_reversed": false},
+          "session": {"exists": true, "archived": false, "has_branch": true, "removed": false, "pushed": true, "pr_url": "https://github.com/acme/calc/pull/7", "merged": false, "merged_into": "", "merge_reversed": false, "pressed": []},
           "usage_words": ["5,500 tokens · $0.05"]
         }
       ],
@@ -158,7 +158,7 @@
           "local_only": false,
           "started_at": "2026-10-26T03:01:00Z",
           "ended_at": "2026-10-26T03:01:30Z",
-          "session": {"exists": true, "archived": true, "has_branch": true, "removed": true, "pushed": false, "pr_url": "", "merged": false, "merged_into": "", "merge_reversed": false},
+          "session": {"exists": true, "archived": true, "has_branch": true, "removed": true, "pushed": false, "pr_url": "", "merged": false, "merged_into": "", "merge_reversed": false, "pressed": []},
           "usage_words": []
         }
       ],

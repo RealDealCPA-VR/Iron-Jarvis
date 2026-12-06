@@ -234,6 +234,24 @@ def metric_decision(kind: str, decision: str) -> str:
         return "conversation"
     return "once"
 
+
+def card_kind(ask: Any) -> str:
+    """Next leaps 11-b: a Build › Code card's kind for the phone's question
+    (``phone/allowed.card_waits``): "local_only" for a Local only card, the
+    card's own reason (else "once") for a card that always asks (filed
+    ``once_only`` or priced), "" for an ordinary card or a question."""
+    if getattr(ask, "kind", "") == "question":
+        return ""
+    event = getattr(ask, "event", None) or {}
+    if not isinstance(event, dict):
+        return ""
+    if event.get("local_only"):
+        return "local_only"
+    if event.get("once_only") or event.get("cost_note"):
+        reason = str(event.get("once_reason") or "").strip()
+        return reason if reason.isidentifier() else "once"
+    return ""
+
 #: Effort levels each harness takes.
 EFFORTS: dict[str, tuple[str, ...]] = {
     CLAUDE: ("low", "medium", "high", "xhigh", "max"),
@@ -4534,6 +4552,16 @@ class HostedService:
             raise Refused(W.ALL_COMMANDS_NOT_OFFERED.format(label=W.label(live.harness)), 400)
         if decision == "allow_session" and not ask.can_session:
             raise Refused(f"{W.label(live.harness)} offers no session-wide allow for this one — allow it once.", 400)
+        # Next leaps 11-b (D-11.2): a card that always asks (filed once only,
+        # priced, or Local only) pressed on a paired phone: an Allow waits for
+        # the PC past the phone's day after signing in (a Local only card
+        # always); Deny is the phone's. Asked and claimed with no await
+        # between, on the loop.
+        from ..phone.allowed import card_waits
+
+        waits = card_waits(card_kind(ask), decision)
+        if waits:
+            raise Refused(waits, 403)
         # CLAIMED before the await: a second answer to this card finds nothing.
         live.asks.pop(rid, None)
         driver = live.driver
@@ -4553,6 +4581,10 @@ class HostedService:
             raise Refused("The session stopped before your answer reached it.", 409) from None
         # Said BEFORE the answer is sent, so the card closes ahead of whatever
         # the harness does next (its frames arrive only after it reads this).
+        # 11-b: an answer pressed on a paired phone says so on its metric.
+        from ..core.approvals import note_answered_here
+
+        note_answered_here(ask.id)
         self._note_answered(live, ask.id, metric_decision(ask.kind, decision), actor)
         self._emit(live, make("resolved", request_id=ask.id, decision=decision))
         new_mode = ask.data.get("sets_mode") if decision == "allow_session" else None

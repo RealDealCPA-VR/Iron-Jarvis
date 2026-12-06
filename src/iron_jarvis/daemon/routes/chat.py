@@ -1902,13 +1902,6 @@ def _setup_local_only(setup_json: Any) -> bool:
         return False
 
 
-#: Next leaps 11-a: a card that always asks, pressed on a paired phone.
-PHONE_CARD_WAITS = (
-    "This card is answered on your PC: it asks before something that cannot be taken back or that "
-    "costs. Open Iron Jarvis on your PC to answer it."
-)
-
-
 def register(app: FastAPI, d) -> None:
     """Attach these routes to *app*; ``d`` is the create_app deps object."""
 
@@ -1930,13 +1923,17 @@ def register(app: FastAPI, d) -> None:
                 status_code=400,
                 detail=f"decision must be one of: {', '.join(DECISIONS)}",
             )
+        from ...phone.allowed import card_waits
         from ...phone.context import from_phone
 
-        if from_phone() and _approvals(d).once_kind(approval_id):
-            # Next leaps 11-a: a card that is answered one action at a time
-            # (a commit or push, a project's own command, a risky page click,
-            # a spend, Local only) waits for the PC in this version.
-            raise HTTPException(status_code=403, detail=PHONE_CARD_WAITS)
+        waits = card_waits(_approvals(d).once_kind(approval_id), decision)
+        if waits:
+            # Next leaps 11-b (D-11.2): a card that always asks (a commit or
+            # push, a project's own command, a risky page click, a spend) is
+            # allowed on the phone only while its sign-in is under a day old;
+            # Local only and a program's windows wait for the PC. Deny is the
+            # phone's. `ChatApprovals.resolve` asks the same (the backstop).
+            raise HTTPException(status_code=403, detail=waits)
         if from_phone() and decision != "deny":
             held = _approvals(d).held_words(approval_id)
             if held:

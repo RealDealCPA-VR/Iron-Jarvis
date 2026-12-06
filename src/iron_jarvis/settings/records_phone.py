@@ -126,7 +126,15 @@ def _line(p: dict[str, Any]) -> str:
     if p.get("idle"):
         return f"- {p['name']}: signed out (not used for 30 days)."
     where = f" from {p['last_address']}" if p.get("last_address") else ""
-    return f"- {p['name']}: may open Iron Jarvis; last used {_when(p.get('last_seen_at'))} (UTC){where}."
+    # Next leaps 11-b (D-11.2): whether the cards that always ask may be
+    # answered on it now (a day after it signed in), and until when.
+    cards = (
+        f" Cards that always ask can be answered on it until {_when(p.get('cards_until'))} (UTC)."
+        if p.get("cards_here") else
+        " Cards that always ask wait for this PC: it signed in more than a day ago. To answer them on the phone "
+        "again, press Add your phone and type the new code on it."
+    )
+    return f"- {p['name']}: may open Iron Jarvis; last used {_when(p.get('last_seen_at'))} (UTC){where}.{cards}"
 
 
 class PhoneStatusTool(Tool):
@@ -134,7 +142,8 @@ class PhoneStatusTool(Tool):
     description = (
         "Say whether a paired phone can reach Iron Jarvis on this PC now (the setting \"Let a paired phone "
         "reach this PC\", whether it is open now, Tailscale) and list each paired phone with when and from "
-        "where it was last used (\"is my phone connected?\"). Reads only. Adding a phone is the user's press in Settings › "
+        "where it was last used and until when it may answer the cards that always ask (\"is my phone "
+        "connected?\"). Reads only. Adding a phone is the user's press in Settings › "
         "Connections › Your phone; phone_switch_off switches one off."
     )
     input_schema = {"type": "object", "properties": {}}

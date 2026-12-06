@@ -3853,7 +3853,7 @@ export function HarnessSession({
                 <span
                   data-testid="account-chip-status"
                   title={line.text}
-                  className="shrink-0 whitespace-nowrap px-2 text-[12px] text-tone-warn"
+                  className="max-w-full shrink-0 truncate whitespace-nowrap px-2 text-[12px] text-tone-warn"
                 >
                   {line.text.split(" · ")[0]}
                 </span>
@@ -3881,7 +3881,7 @@ export function HarnessSession({
               note={accountNote}
             />
           ) : place ? (
-            <span data-testid="harness-place" className="shrink-0 truncate px-2 text-[12px] text-zinc-500">
+            <span data-testid="harness-place" className="max-w-full shrink-0 truncate px-2 text-[12px] text-zinc-500">
               {place}
             </span>
           ) : null}

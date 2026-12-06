@@ -129,6 +129,40 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## Watch and steer coding work from your phone (v1.687.0)
+
+On a **paired phone**, Chat › Code opens as it does on your PC: your coding
+sessions, last night's tasks, a session's changes and its branch, laid out
+for a phone's width (the changes show one under the other, never side by
+side).
+
+- **Push, Open a pull request and Merge work from the phone** within a day
+  of signing it in. On a night's row or on a session's branch, press them as
+  you would on the PC. **Merge** still asks you to confirm. Where it was
+  pressed is kept with the work: the branch and the night's row say
+  **Pushed, pressed on Pocket.** (your phone's own name), and the activity
+  record has a row for it. The same press made on the PC later says nothing
+  about a phone. After that day these presses (and **Merge all** on last
+  night, its **Undo**, and **Push and reply** on a pull request's comments)
+  say **This waits for your PC**, and nothing is pushed or merged.
+- **Cards that always ask** (before a push, a spend, or something that
+  cannot be taken back) are answered on the phone **within a day of signing
+  it in**: the whole card is on the screen, and the record says it was
+  answered on the phone. After that day such a card says **This card waits
+  for your PC**; you can still press **Deny** there. To answer them on the
+  phone again, press **Add your phone** on the PC and type the new code on
+  the same phone: it keeps its name and is signed in again for a day.
+  **Settings › Connections › Your phone** says, under each phone, until when
+  it may answer them, and "is my phone connected?" in chat says the same.
+  A lost phone cannot push, merge or approve a push or a spend a day later.
+- **Some cards stay on your PC**: a card that lets work leave a **Local
+  only** chat, turns Local only off, or lets Iron Jarvis read more of this
+  PC says **This card is answered on your PC**; the phone may deny it.
+  Typing a secret or a key stays on your PC, and nothing changes for cards
+  sent to Slack, Telegram or email.
+
+---
+
 ## Noticed the third time, and a skill for one client (v1.687.0)
 
 When you finish the same kind of task in chat for the third time, on three
@@ -462,10 +496,10 @@ the internet. It is off until you turn it on.
   changes (it says so, and nothing is changed).
   The phone may turn **Emergency stop** on but never off, and may not turn a
   chat's **Local only** off. A card that asks before something that cannot be
-  taken back or that costs waits for your PC in this version. Each of these
-  says why and **Open this on your PC**. So does any page not made for a
-  phone yet; in this version that is every page but the chat (and the chat's
-  Code view).
+  taken back or that costs is answered on the phone only within a day of
+  signing it in (since v1.687.0, above). Each of these says why and **Open
+  this on your PC**. So does any page not made for a phone yet: every page
+  but the chat and, since v1.687.0, its Code view.
 - **Work that runs on its own does not do these either.** Once a phone has
   been paired with this PC, even after you remove it, those same changes
   (webhooks, destinations, two-way listening, apps, model servers, accounts,

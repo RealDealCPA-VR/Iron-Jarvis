@@ -61,6 +61,7 @@ from __future__ import annotations
 
 import asyncio
 import secrets
+import threading
 import time
 from collections import OrderedDict
 from typing import TYPE_CHECKING, Any
@@ -467,6 +468,12 @@ class ChatApprovals:
         meta = self._meta.get(approval_id)
         if _clean_actor(actor) == "grant" and meta is not None and _one_at_a_time(meta):
             return False
+        if self._waits_for_pc(approval_id, decision):
+            # Next leaps 11-b (D-11.2): an Allow pressed on a paired phone on a
+            # card that always asks, past the phone's day after signing in (or
+            # of a kind that is the PC's only): the card keeps waiting. The
+            # one decision is ``phone/allowed.card_waits``.
+            return False
         if decision != "deny" and self._held_away(approval_id, actor):
             # Next leaps 11-a (fourth, sixth and seventh review): a card for a
             # tool held for the PC is allowed on the PC only. A paired phone,
@@ -476,7 +483,28 @@ class ChatApprovals:
             return False
         if meta is not None and not entry[0].done():
             meta.setdefault("actor", _clean_actor(actor))
-        return self._deliver(entry, decision)
+        delivered = self._deliver(entry, decision)
+        if delivered:
+            # Next leaps 11-b: an answer pressed on a paired phone is said so
+            # on the card's ``interrupt.answered`` (``answered_on``).
+            note_answered_here(approval_id)
+        return delivered
+
+    def _waits_for_pc(self, approval_id: str, decision: str) -> bool:
+        """Next leaps 11-b: does an answer to this card pressed on a paired
+        phone wait for the PC (``phone/allowed.card_waits`` of its once
+        kind)? Never raises; fails closed for a phone."""
+        try:
+            from ..phone.allowed import card_waits
+
+            return bool(card_waits(self.once_kind(approval_id), decision))
+        except Exception:  # noqa: BLE001 — cannot tell
+            try:
+                from ..phone.context import from_phone
+
+                return bool(from_phone()) and str(decision) != "deny"
+            except Exception:  # noqa: BLE001
+                return False
 
     @staticmethod
     def _deliver(
@@ -607,6 +635,39 @@ _FACT_CHARS = 120
 #: Tasks of in-flight publishes (strong references: an unreferenced task may
 #: be collected before it runs).
 _NOTE_TASKS: "set[asyncio.Task[Any]]" = set()
+
+
+#: Next leaps 11-b: the asks answered by a press on a paired phone, kept until
+#: the ask's ``interrupt.answered`` is published (``InterruptNote.answered``
+#: says ``answered_on: "phone"``). Bounded: the oldest are dropped past
+#: :data:`_ANSWERED_HERE_MAX`. Under :data:`_ANSWERED_HERE_LOCK` (a coding
+#: session's question is answered by a route in a worker thread).
+_ANSWERED_HERE: "OrderedDict[str, str]" = OrderedDict()
+_ANSWERED_HERE_LOCK = threading.Lock()
+_ANSWERED_HERE_MAX = 2048
+#: The one place an answer can come from besides this PC's own app.
+ANSWERED_ON_PHONE = "phone"
+
+
+def note_answered_here(ask_id: Any) -> None:
+    """Note WHERE the press that answered ``ask_id`` was made: on a paired
+    phone (``phone/context.from_phone``) it is kept for the ask's
+    ``interrupt.answered`` (next leaps 11-b). Called in the answering
+    request's own context (the card route, ``ChatApprovals.resolve``,
+    Build › Code's answer, a coding session's question). Never raises."""
+    try:
+        from ..phone.context import from_phone
+
+        key = _short(ask_id)
+        if not key or not from_phone():
+            return
+        with _ANSWERED_HERE_LOCK:
+            _ANSWERED_HERE[key] = ANSWERED_ON_PHONE
+            _ANSWERED_HERE.move_to_end(key)
+            while len(_ANSWERED_HERE) > _ANSWERED_HERE_MAX:
+                _ANSWERED_HERE.popitem(last=False)
+    except Exception:  # noqa: BLE001 — a metric never breaks an answer
+        pass
 
 
 def _clean_actor(actor: Any) -> str:
@@ -755,6 +816,11 @@ class InterruptNote:
         for key, value in flags.items():
             if value is True and str(key).isidentifier():
                 payload[str(key)] = True
+        # Next leaps 11-b: answered by a press on a paired phone.
+        with _ANSWERED_HERE_LOCK:
+            place = _ANSWERED_HERE.pop(str(self.facts.get("ask_id") or ""), "")
+        if place and _clean_actor(actor) not in ("timeout", "grant", "auto"):
+            payload["answered_on"] = place
         _publish_later(self._bus, INTERRUPT_ANSWERED, payload)
 
 

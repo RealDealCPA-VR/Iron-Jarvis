@@ -398,6 +398,12 @@ export function BranchView({
           <RefreshCw size={13} />
         </button>
       </div>
+      {status && status.pressed.length ? (
+        // Next leaps 11-b: a press made on a paired phone, from the record.
+        <p data-testid="branch-pressed" className="min-w-0 break-words text-[12px] text-zinc-500">
+          {status.pressed.join(" ")}
+        </p>
+      ) : null}
 
       {readError ? (
         <p role="alert" data-testid="branch-read-error" className="text-[12px] text-tone-danger">

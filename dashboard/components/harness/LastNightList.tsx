@@ -376,6 +376,12 @@ function NightTaskRow({
           </span>
         ) : null}
       </div>
+      {s.pressed?.length ? (
+        // Next leaps 11-b: a press made on a paired phone, from the record.
+        <p data-testid={`last-night-pressed-${row.id}`} className="break-words text-[12px] text-zinc-500">
+          {s.pressed.join(" ")}
+        </p>
+      ) : null}
       {said ? (
         <p role="status" data-testid={`last-night-said-${row.id}`} className="break-words text-[12px] text-zinc-400">
           {said}

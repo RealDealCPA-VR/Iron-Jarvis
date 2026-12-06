@@ -48,8 +48,6 @@ import { CHAT_VIEW_NAME, CODE_VIEW_NAME } from "@/lib/buildWords";
 import { NEW_CHAT_EVENT, closeChatSlot, useChatSlot } from "@/lib/sidebarSlot";
 import { CompactChatContext, isCompactChat, toMainWindow } from "@/lib/quickAnswer";
 import { ViewSwitch } from "@/components/ViewSwitch";
-import { onPhoneDoor } from "@/lib/phoneDoor";
-import { CODE_ON_YOUR_PC, ON_YOUR_PC } from "@/lib/yourPhone";
 
 // The Code view: browser only, loaded when it is first shown (it brings the
 // whole IJ harness and xterm with it; the chat never pays for that).
@@ -200,11 +198,6 @@ export function ChatCodeSurface({ renderChat }: { renderChat: (hidden: boolean) 
     };
   }, [choose]);
 
-  // Next leaps 11-a: read after mount (`window` is absent while rendering on
-  // the server).
-  const [phone, setPhone] = useState(false);
-  useEffect(() => setPhone(onPhoneDoor()), []);
-
   // 36-a: compact never shows Code, whatever the window remembered or a link
   // announced. The chat keeps its place in the tree either way (the switch
   // row is a null sibling), so turning compact on never remounts the chat.
@@ -242,16 +235,10 @@ export function ChatCodeSurface({ renderChat }: { renderChat: (hidden: boolean) 
           aria-labelledby="chat-view-tab-code"
           data-testid="chat-view-panel-code"
         >
-          {phone ? (
-            // Next leaps 11-a: the coding view is not checked at phone width
-            // yet (11-b); on a paired phone it says where it is instead.
-            <div data-testid="code-on-your-pc" className="mx-auto max-w-md px-4 py-10 text-center text-[13px]">
-              <p className="text-zinc-200">{ON_YOUR_PC}</p>
-              <p className="mt-1 text-zinc-400">{CODE_ON_YOUR_PC}</p>
-            </div>
-          ) : (
-            <CodeView initialSession={linkSession} nightLink={linkNight} listSlot={slot} onListNavigate={closeChatSlot} />
-          )}
+          {/* Next leaps 11-b: the coding view is checked at 375 px, so it
+              opens on a paired phone as on the PC (the phone's door lets
+              /chat?view=code through, phone/allowed.PHONE_PAGES). */}
+          <CodeView initialSession={linkSession} nightLink={linkNight} listSlot={slot} onListNavigate={closeChatSlot} />
         </div>
       ) : null}
     </div>

@@ -12,6 +12,7 @@ import { del, get, patch, post } from "@/lib/api";
 import { localTime } from "@/lib/ironProxy";
 import { decodeIssuesPart, issueLink, type IssuesPart } from "@/lib/nightIssues";
 import { decodeNightLand, type NightLand } from "@/lib/nightLand";
+import { pressedLines } from "@/lib/phonePresses";
 import { decodeRoomPart, type RoomPart } from "@/lib/sealedRoom";
 import { outcomeWords, statusWords, type StatusWords } from "@/lib/statusWords";
 
@@ -395,6 +396,9 @@ export interface NightRowSession {
   /** 25-a: a Merge all's Undo reversed that merge since (its commits stay
    *  in the branch's history). */
   mergeReversed: boolean;
+  /** Next leaps 11-b: the presses made on a paired phone, as the session's
+   *  record says them ("Pushed, pressed on Pocket."); absent when none. */
+  pressed?: string[];
 }
 
 export interface NightRow {
@@ -474,6 +478,7 @@ function decodeRowSession(raw: unknown): NightRowSession {
     merged: r?.merged === true,
     mergedInto: str(r?.merged_into, 300),
     mergeReversed: r?.merge_reversed === true,
+    ...(pressedLines(r?.pressed).length ? { pressed: pressedLines(r?.pressed) } : {}),
   };
 }
 

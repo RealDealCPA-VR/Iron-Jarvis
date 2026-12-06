@@ -2287,7 +2287,13 @@ def _register_comments(app: FastAPI, d: Any) -> None:
         -F body=@-``, the words on stdin). Nothing is pushed or posted when a
         check refuses; a reply GitHub did not take after the push is named
         and never tried again without another press. Resolving a thread stays
-        the reviewer's. This route is the ONLY way a reply leaves the PC."""
+        the reviewer's. This route is the ONLY way a reply leaves the PC.
+        Next leaps 11-b review: a push, so never from a paired phone signed
+        in over a day ago (``phone/presses.waits``)."""
+        from ...phone.presses import refusal
+
+        if (no := refusal("push_and_reply")) is not None:
+            return no
         from .build import _COMPACTING, _STARTING, COMPACTING_SENTENCE, _running_turn
         from .build_git import _GIT_ACTING, GIT_BUSY, GIT_RUNNING
 
