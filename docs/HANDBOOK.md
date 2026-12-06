@@ -157,17 +157,18 @@ room**), so its commands run in its own room.
 **Merge it.** Drag a card from **Ready to review** onto **Merged**, or press
 **Merge** on the card. A card shows exactly what would be merged: the branch,
 its commits, its files with lines added and removed, the branch it goes into
-and the tests run after it. A clash is said before you press anything.
-Nothing is merged until you press **Merge it**, and only what that card
+and the tests run after it. A clash is said before you press anything (the
+board does not settle a clash yet). Nothing is merged until you press **Merge it**, and only what that card
 showed is merged: if anything moved since, it says *Something changed since
 you looked* and merges nothing. It is merged the way **Merge all that
 passed** merges (in a copy of the folder, the tests after it, your branch
 moved once, nothing pushed), and its result line offers **Undo** the same
-way.
+way. A merge from the board is pressed on your PC: a paired phone can look
+at the merge card but not merge.
 
 **Every card** has one main button for its lane (**Answer** in Needs you,
 **Merge** in Ready to review) and **Move to…**, which does the same as a
-drag from the keyboard or on a phone: **Queued**, **Merged**, **Stop** while
+drag from the keyboard or on a touch screen: **Queued**, **Merged**, **Stop** while
 it works, and **Open a pull request** (it opens the session, where that
 button is). With the keyboard you can also drag: focus a card, press Space,
 move with the arrow keys and press Space again. Dropping a card anywhere else
@@ -179,7 +180,8 @@ folders above its agent runs, and nothing when there are none.
 In chat: *"do the cart fix tonight"* — *coding board* lists each card that
 can go on Tonight's list with its id, and the night task card asks once
 before it is queued. A Local only chat does not queue a board card's work
-(it runs on its session's own model).
+(it runs on its session's own model). Merging a card from chat is not
+there yet: drag it onto **Merged** on the Board.
 
 ---
 
