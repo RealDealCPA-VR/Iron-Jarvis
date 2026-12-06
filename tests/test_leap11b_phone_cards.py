@@ -359,6 +359,72 @@ async def test_build_code_keeps_a_local_only_card_for_the_pc(setup):
 
 
 # --------------------------------------------------------------------------- #
+# C6b every answer seam says where it was pressed (review round 2): the card
+# route's registry (C1/C2 above), Build › Code's answer and an app's question
+# (``mcp_turn._Ask.resolve``) each call ``note_answered_here``.
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize(("place", "said"), [("phone", "phone"), ("pc", None)])
+async def test_a_build_code_answer_says_answered_on_phone_only_when_pressed_on_one(setup, place, said):
+    from contextlib import nullcontext
+
+    app, _door, _now = setup
+    platform = app.state.platform
+    svc, live, driver = _hosted(platform, {})
+    note = InterruptNote(platform.event_bus, kind="card", tool="Bash", surface="build_app", ask_id="req_1")
+    note.asked()
+    live.notes["req_1"] = note
+    where = as_phone("phone_x", "Pocket", True) if place == "phone" else nullcontext()
+    with where:
+        done = await svc.answer("s1", "req_1", "allow")
+    await flush_interrupt_notes()
+    assert done["ok"] is True and driver.told == ["allow"]
+    mine = [a for a in _answers(platform) if a.get("ask_id") == "req_1"]
+    assert len(mine) == 1, mine
+    assert mine[0].get("answered_on") == said
+
+
+async def test_a_build_code_answer_with_no_metric_leaves_no_note_behind(setup):
+    from iron_jarvis.core import approvals as AP
+
+    app, _door, _now = setup
+    svc, live, driver = _hosted(app.state.platform, {})
+    live.asks["req_nometric"] = live.asks.pop("req_1")
+    live.asks["req_nometric"].id = "req_nometric"
+    with as_phone("phone_x", "Pocket", True):
+        done = await svc.answer("s1", "req_nometric", "allow")
+    assert done["ok"] is True and driver.told == ["allow"]
+    with AP._ANSWERED_HERE_LOCK:  # noqa: SLF001
+        assert "req_nometric" not in AP._ANSWERED_HERE  # noqa: SLF001
+
+
+@pytest.mark.parametrize(("place", "said"), [("phone", "phone"), ("pc", None)])
+async def test_an_apps_question_says_answered_on_phone_only_when_pressed_on_one(setup, place, said):
+    from contextlib import nullcontext
+
+    from iron_jarvis.daemon import mcp_turn as MT
+
+    app, _door, _now = setup
+    platform = app.state.platform
+    loop = asyncio.get_running_loop()
+    ask_id = f"elic_{place}"
+    ask = MT._Ask(id=ask_id, kind="elicitation", turn=None, loop=loop, fut=loop.create_future(),  # noqa: SLF001
+                  pack="pack", call_id="c1")
+    note = InterruptNote(platform.event_bus, kind="question", tool="pack", surface="chat", ask_id=ask_id)
+    note.asked()
+    where = as_phone("phone_x", "Pocket", True) if place == "phone" else nullcontext()
+    with where:
+        assert ask.resolve("accept", {"x": 1}) is True
+    assert await asyncio.wait_for(ask.fut, timeout=10) == ("accept", {"x": 1})
+    note.answered("answered", ask.actor)
+    await flush_interrupt_notes()
+    mine = [a for a in _answers(platform) if a.get("ask_id") == ask_id]
+    assert len(mine) == 1, mine
+    assert mine[0].get("answered_on") == said
+
+
+# --------------------------------------------------------------------------- #
 # C7 the phone destination still gets no message for it
 # --------------------------------------------------------------------------- #
 

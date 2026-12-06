@@ -4582,9 +4582,13 @@ class HostedService:
         # Said BEFORE the answer is sent, so the card closes ahead of whatever
         # the harness does next (its frames arrive only after it reads this).
         # 11-b: an answer pressed on a paired phone says so on its metric.
+        # Noted only when the card HAS a metric that reads it at once (the
+        # next line): a note no metric reads would stay in the table and could
+        # name a phone on a later answer to the same id (review round 2).
         from ..core.approvals import note_answered_here
 
-        note_answered_here(ask.id)
+        if ask.id in live.notes:
+            note_answered_here(ask.id)
         self._note_answered(live, ask.id, metric_decision(ask.kind, decision), actor)
         self._emit(live, make("resolved", request_id=ask.id, decision=decision))
         new_mode = ask.data.get("sets_mode") if decision == "allow_session" else None

@@ -392,3 +392,107 @@ async def test_merge_all_pressed_on_the_phone_gets_its_row_and_a_refused_one_non
         r = await pc.post("/build/night/summaries/2026-11-21/land", json={"preview_id": "lp_1"})
         assert r.status_code == 202, r.text
     assert len(_pressed_rows(app)) == 1
+
+
+async def test_the_undo_of_merge_all_pressed_on_the_phone_gets_its_row_and_a_refused_one_none(setup, monkeypatch):
+    """Review round 2: the night's Undo publishes ``phone.pressed`` for an Undo
+    that went through on a phone (a dict answer), none for a refusal, none
+    for the same Undo pressed on the PC."""
+    from fastapi.responses import JSONResponse
+
+    from iron_jarvis.daemon.routes import night_land as NL
+
+    app, door = setup
+    answers: list = [JSONResponse(status_code=409, content={"detail": "This merge is still running."}),
+                     {"undone": True, "how": "revert"}]
+
+    async def fake_undo(d, record_id, how):
+        return answers.pop(0)
+
+    monkeypatch.setattr(NL, "undo", fake_undo)
+    c = await paired(door)
+    async with aclosing(c):
+        refused = await c.post("/api/build/night/land/land_x/undo", json={"how": "revert"}, headers=SAME)
+        assert refused.status_code == 409, refused.text
+        assert _pressed_rows(app) == []
+        done = await c.post("/api/build/night/land/land_x/undo", json={"how": "revert"}, headers=SAME)
+        assert done.status_code == 200, done.text
+    rows = _pressed_rows(app)
+    assert [(r["action"], r["press"], r["name"], r["where"]) for r in rows] == [
+        ("merge_all_undo", "Undo of Merge all", "Pocket", "night")]
+    answers.append({"undone": True, "how": "revert"})
+    async with pc_client(app) as pc:
+        r = await pc.post("/build/night/land/land_y/undo", json={"how": "revert"})
+        assert r.status_code == 200, r.text
+    assert len(_pressed_rows(app)) == 1
+
+
+async def test_build_code_presses_on_the_phone_are_named_in_the_record_and_get_a_row(
+        setup, tmp_path, fake_gh, monkeypatch):
+    """Review round 2: Build › Code's Push and Merge pressed on a paired phone
+    (``routes/build_app_git._pressed``) keep the phone's name in the
+    session's git record and publish one ``phone.pressed`` row each, with
+    ``where: build_code`` and the branch; a refused press adds none; the same
+    press on the PC adds none."""
+    from iron_jarvis.hosted import service as HS
+    from iron_jarvis.hosted import store as HSTORE
+
+    from ._build_app_helpers_v1409 import stop_all
+    from .test_build_app_history_v1418 import fake_tool
+
+    app, door = setup
+    repo = make_repo(tmp_path / "proj")
+    bare = _github_remote(tmp_path, repo)
+    git("update-ref", "refs/remotes/origin/main", "refs/heads/main", cwd=repo)
+    fake_tool(HS.service_for(app.state.platform), monkeypatch)
+    try:
+        async with pc_client(app) as pc:
+            made = await pc.post("/build/app/sessions", json={"harness": "codex", "folder": str(repo),
+                                                              "branch": True})
+            assert made.status_code == 201, made.text
+            sid, branch, wt = made.json()["id"], made.json()["git"]["branch"], Path(made.json()["folder"])
+            (wt / "app.py").write_bytes(b"x = 3\n")
+            done = await pc.post(f"/build/app/sessions/{sid}/git/commit", json={"message": "Make x three"})
+            assert done.status_code == 200, done.text
+        assert _pressed_rows(app) == []
+        c = await paired(door)
+        async with aclosing(c):
+            missing = await c.post("/api/build/app/sessions/no_such_session/git/push", headers=SAME)
+            assert missing.status_code == 404, missing.text
+            assert _pressed_rows(app) == []
+            pushed = await c.post(f"/api/build/app/sessions/{sid}/git/push", headers=SAME)
+            assert pushed.status_code == 200, pushed.text
+            merged = await c.post(f"/api/build/app/sessions/{sid}/git/merge", headers=SAME)
+            assert merged.status_code == 200, merged.text
+        assert git("rev-parse", f"refs/heads/{branch}", cwd=bare) == git("rev-parse", "HEAD", cwd=wt)
+        facts = json.loads(HSTORE.get(app.state.platform.engine, sid).git_json or "{}")
+        assert (facts.get("pushed_on"), facts.get("merged_on")) == ("Pocket", "Pocket")
+        rows = _pressed_rows(app)
+        assert [(r["action"], r["name"], r["where"], r["thread_id"], r["branch"]) for r in rows] == [
+            ("push", "Pocket", "build_code", sid, branch), ("merge", "Pocket", "build_code", sid, branch)]
+        assert INSTALL not in json.dumps(rows)
+        # the same press on the PC: no row, and the phone's name is emptied
+        (wt / "app.py").write_bytes(b"x = 4\n")
+        async with pc_client(app) as pc:
+            assert (await pc.post(f"/build/app/sessions/{sid}/git/commit",
+                                  json={"message": "Make x four"})).status_code == 200
+            again = await pc.post(f"/build/app/sessions/{sid}/git/push")
+            assert again.status_code == 200, again.text
+        facts = json.loads(HSTORE.get(app.state.platform.engine, sid).git_json or "{}")
+        assert facts.get("pushed_on") == ""
+        assert len(_pressed_rows(app)) == 2
+    finally:
+        await stop_all(app)
+
+
+def test_every_sentence_this_phase_shows_is_in_the_vocabulary():
+    """Review round 2 (G8): the words 11-b puts on screen are in VOCABULARY.md
+    in the same release: the press refusal whole, the pressed-on lines, and
+    the cards' lead words. CRLF-safe (CI's Windows checkout)."""
+    root = Path(__file__).resolve().parents[1]
+    vocab = (root / "VOCABULARY.md").read_bytes().decode("utf-8").replace("\r\n", "\n")
+    assert P.stale_words("Pocket") in vocab
+    for _key, words in P.NOTED.values():
+        assert words.format(name="Pocket") in vocab, words
+    assert A.card_stale_words("Pocket").split(":")[0] in vocab
+    assert A.CARD_PC_ONLY.split(":")[0] in vocab

@@ -176,9 +176,20 @@ def register(app: FastAPI, d: Any) -> None:
     async def _pressed(action: str, sid: str, done: Any) -> Any:
         """Next leaps 11-b: a press made on a paired phone that went through
         gets its activity row (``phone.pressed``); ``done`` is answered as it
-        is. A refusal and a press made on the PC add none."""
-        if isinstance(done, dict):
-            await P.note(d.platform, action, thread_id=sid, branch=str(done.get("branch") or ""),
+        is. A refusal and a press made on the PC add none. The row names the
+        session's branch: the answer's own (Push), else the session's record
+        (Merge, Commit and Discard answer without it; review round 2)."""
+        if isinstance(done, dict) and P.pressed_on():
+            branch = str(done.get("branch") or "")
+            if not branch:
+                def read() -> str:
+                    try:
+                        return str(SG.record_of(store.get(svc().engine, sid)).get("branch") or "")
+                    except Exception:  # noqa: BLE001 — the row stands without it
+                        return ""
+
+                branch = await asyncio.to_thread(read)
+            await P.note(d.platform, action, thread_id=sid, branch=branch,
                          where="build_code",
                          url=str(done.get("url") or "") if action == "pull_request" else "")
         return done
