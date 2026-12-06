@@ -373,9 +373,9 @@ def settled(exc: BaseException) -> bool:
     status, a malformed answer, anything unknown) is NOT settled: the call
     may have happened (C2). Never raises (unknown = not settled)."""
     try:
-        from .client import MCPNotSent, MCPServerAnswered, SignInNeeded
+        from .client import MCPNotSentError, MCPServerAnsweredError, SignInNeeded
 
-        return isinstance(exc, (MCPNotSent, MCPServerAnswered, SignInNeeded))
+        return isinstance(exc, (MCPNotSentError, MCPServerAnsweredError, SignInNeeded))
     except Exception:  # noqa: BLE001
         return False
 

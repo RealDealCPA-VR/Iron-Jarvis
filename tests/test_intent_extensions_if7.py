@@ -51,7 +51,7 @@ from iron_jarvis.core.db import session_scope
 from iron_jarvis.core.models import AgentRun
 from iron_jarvis.daemon.app import create_app
 from iron_jarvis.mcp import tools as MT
-from iron_jarvis.mcp.client import FakeTransport, MCPClient, MCPError, MCPServerAnswered, MCPServerStopped
+from iron_jarvis.mcp.client import FakeTransport, MCPClient, MCPError, MCPServerAnsweredError, MCPServerStopped
 from iron_jarvis.mcp.tools import MCPRemoteTool
 from tests.test_route_first_v1489 import Routing
 from tests.test_route_first_v1489 import _post as _post_lane
@@ -521,7 +521,7 @@ def test_6_a_reader_or_an_answered_error_is_not_held(desk):
     assert "could not confirm" not in out.error
     asyncio.run(reader.execute({}, _ctx()))
     assert _sent(sent_r) == 2, "a reader changes nothing: it may be asked again"
-    said_no = MCPRemoteTool(MCPClient(FakeTransport(raise_on="tools/call", error=MCPServerAnswered("-32602: bad args")),
+    said_no = MCPRemoteTool(MCPClient(FakeTransport(raise_on="tools/call", error=MCPServerAnsweredError("-32602: bad args")),
                                       name=APP), APP, "send_document", "Send it.", None, {})
     out = asyncio.run(said_no.execute({}, _ctx()))
     assert "could not confirm" not in out.error and not MT.UNCONFIRMED.holds(_ctx(), said_no.name)
@@ -589,13 +589,13 @@ def test_6_a_written_call_the_stdio_client_gave_up_on_is_unconfirmed_and_one_nev
     fresh = C._Waiter(2, "tools/call", None, None, __import__("contextvars").copy_context(), None)
     conn.pending[2] = fresh
     err = transport._give_up(conn, fresh, "cancel")
-    assert isinstance(err, C.MCPNotSent) and MT.settled(err) is True
+    assert isinstance(err, C.MCPNotSentError) and MT.settled(err) is True
     # Through the tool: the given-up kind is marked, the never-written kind is not.
     gave_up, sent_g = _broken_tool(False, MCPError("the MCP server did not answer within 1 s; the call was cancelled"))
     assert "could not confirm" in asyncio.run(gave_up.execute({}, _ctx("turn-gu"))).error
     asyncio.run(gave_up.execute({}, _ctx("turn-gu")))
     assert _sent(sent_g) == 1
-    never, sent_n = _broken_tool(False, C.MCPNotSent("the call was cancelled before it was sent"))
+    never, sent_n = _broken_tool(False, C.MCPNotSentError("the call was cancelled before it was sent"))
     asyncio.run(never.execute({}, _ctx("turn-ns")))
     asyncio.run(never.execute({}, _ctx("turn-ns")))
     assert _sent(sent_n) == 2, "known never sent: it may be sent"
@@ -628,3 +628,74 @@ def test_6_a_turn_with_no_turn_id_never_blocks_a_later_one(desk):
     contextvars.Context().run(bare)
     contextvars.Context().run(bare)
     assert _sent(transport) == 4
+
+
+# --------------------------------------------------------------------------- #
+# review round 2: each way a write is SETTLED, through the real paths
+# --------------------------------------------------------------------------- #
+def _http_tool(tools_call, **kw):
+    """A write tool on a real HttpTransport over httpx.MockTransport (the
+    real ``_parse_body`` -> ``_extract_result`` path; no network)."""
+    from tests.test_mcp_protocol_fixes_v1322 import _HttpServer
+
+    server = _HttpServer(tools_call)
+    tool = MCPRemoteTool(MCPClient(server.transport(**kw), name=APP), APP, "send_document", "Send it.", None, {})
+    return tool, server
+
+
+def _calls_seen(server) -> int:
+    return sum(1 for r in server.seen if json.loads(r.content or b"{}").get("method") == "tools/call")
+
+
+def test_7_two_answered_writes_in_one_turn_both_reach_the_server(desk):
+    calls: list = []
+    client = _client(APP, calls)
+    tool = MCPRemoteTool(client, APP, "send_document", "Send it.", None, {})
+    for _ in range(2):
+        out = asyncio.run(tool.execute({"to": "bank"}, _ctx("turn-two-ok")))
+        assert out.ok is True, out.error
+    assert calls == ["send_document", "send_document"]
+    assert not MT.UNCONFIRMED.holds(_ctx("turn-two-ok"), tool.name)
+
+
+def test_7_a_json_rpc_no_through_the_real_parser_is_an_answer_and_the_retry_is_sent(desk):
+    import httpx
+
+    def refuse(rid, server):
+        return httpx.Response(200, json={"jsonrpc": "2.0", "id": rid,
+                                         "error": {"code": -32602, "message": "bad args"}})
+
+    tool, server = _http_tool(refuse)
+    first = asyncio.run(tool.execute({"to": "bank"}, _ctx("turn-said-no")))
+    assert first.ok is False and "bad args" in first.error and "could not confirm" not in first.error, first.error
+    assert "MCPServerAnsweredError" in first.error, "the class name still ends in Error (engine text)"
+    asyncio.run(tool.execute({"to": "bank", "fixed": True}, _ctx("turn-said-no")))
+    assert _calls_seen(server) == 2, "a corrected retry in the same turn is sent"
+
+
+def test_7_a_write_that_needs_a_sign_in_is_not_held_and_the_retry_is_sent(desk):
+    import httpx
+
+    def unauthorized(rid, server):
+        return httpx.Response(401, json={"error": "unauthorized"})
+
+    tool, server = _http_tool(unauthorized, bare=True)
+    first = asyncio.run(tool.execute({"to": "bank"}, _ctx("turn-sign-in")))
+    assert first.ok is False and "could not confirm" not in first.error, first.error
+    asyncio.run(tool.execute({"to": "bank"}, _ctx("turn-sign-in")))
+    assert _calls_seen(server) == 2, "after a sign-in request the same turn may send it"
+    assert not MT.UNCONFIRMED.holds(_ctx("turn-sign-in"), tool.name)
+
+
+def test_7_a_call_cancelled_before_the_write_lock_let_it_out_is_known_not_sent(desk):
+    import threading
+
+    from iron_jarvis.mcp import client as C
+
+    transport = C.StdioTransport("standin-never-started")
+    conn = C._Conn(None, None, None, None)
+    gone = threading.Event()
+    gone.set()  # the caller gave up before its request was written
+    with pytest.raises(C.MCPNotSentError) as caught:
+        transport._call(conn, "tools/call", {"name": "send_document"}, cancel=gone, keepalive=None, cap=None)
+    assert MT.settled(caught.value) is True and not conn.pending

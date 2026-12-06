@@ -115,6 +115,9 @@ ANSWER_EXCEPTIONS = frozenset(
         "TypeError",
         "ProviderError",
         "MCPError",
+        # Intent-first release 7 (C2): MCPError's two kinds, same messages.
+        "MCPNotSentError",
+        "MCPServerAnsweredError",
         "EmergencyStopOn",
         "ChatTurnFailed",
     }
