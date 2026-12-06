@@ -16,6 +16,7 @@ import iron_jarvis.workflows.models  # noqa: F401
 import asyncio
 import json
 from datetime import datetime, timedelta, timezone
+from typing import Callable
 
 import pytest
 
@@ -1853,17 +1854,60 @@ async def test_a_tick_that_fails_as_the_computer_wakes_loses_no_time_it_was_not_
     ), said
 
 
-@pytest.mark.parametrize("kind,words", [
-    ("email", "A rule started by email needs a mailbox that listens."),
-    ("slack", "A rule started by a Slack message needs Slack set up to listen."),
-    ("phone", "A rule started by a message from your phone needs a phone destination that listens."),
-    ("calendar", "A rule started by a calendar event needs your calendar's link."),
-    ("file", "Folder watching is turned off on this PC"),
-])
-async def test_a_wait_for_something_nothing_here_listens_for_never_parks(tmp_path, clock, monkeypatch, kind, words):
-    # A bare platform has no mailbox, calendar link, Slack or phone; a file
-    # in a watched folder needs folder watching on.
+# Review 7: what must exist on this computer for a wait to hear each kind of
+# start (``waits._HEARS``). Each helper below makes it exist (test only: it
+# sends nothing anywhere and reaches no outside service).
+
+
+async def _hook(body, **kw):  # a webhook's handler that does nothing
+    return {"ok": True}
+
+
+def _hear(platform, kind: str, tmp_path) -> "Callable[[], None]":
+    """Make *kind* heard on *platform*; returns what takes it away again."""
+    if kind == "email":
+        box = _listen(platform)
+        return lambda: setattr(box, "on", False)
     if kind == "file":
+        folder = tmp_path / "watched"
+        folder.mkdir(exist_ok=True)
+        platform.sentinels.add("t-leap09c-folder-rule", path=str(folder), mode="rule",
+                               rule_id="t-leap09c-rule")
+        return lambda: platform.sentinels.set_enabled("t-leap09c-folder-rule", False)
+    if kind == "webhook":
+        platform.inbound_webhooks.register("t-leap09c-hook", _hook)
+        return lambda: platform.inbound_webhooks.unregister("t-leap09c-hook")
+    if kind == "download":
+        platform.config.jarvis_browser_access = "read_only"
+        return lambda: setattr(platform.config, "jarvis_browser_access", "off")
+    assert kind == "run_ended", kind
+    return lambda: None
+
+
+def test_every_kind_a_wait_may_wait_for_says_what_hears_it():
+    """Review 7: the kind is closed for EVERY start a wait may wait for, in
+    one place: each has a reader of what hears it here."""
+    assert set(waits._HEARS) == set(waits.WAIT_START_KINDS)
+
+
+@pytest.mark.parametrize("kind,watching,words", [
+    ("email", True, "A rule started by email needs a mailbox that listens."),
+    ("slack", True, "A rule started by a Slack message needs Slack set up to listen."),
+    ("phone", True, "A rule started by a message from your phone needs a phone destination that listens."),
+    ("calendar", True, "A rule started by a calendar event needs your calendar's link."),
+    ("file", False, "Folder watching is turned off on this PC"),
+    ("file", True, "A file in a watched folder is heard through a folder rule. Open Rules"),
+    ("webhook", True, "A webhook call is heard through a webhook made here. Open Webhooks"),
+    ("download", True, "A download is heard from a browser Iron Jarvis can see. Open Browser"),
+])
+async def test_a_wait_for_something_nothing_here_listens_for_never_parks(
+    tmp_path, clock, monkeypatch, kind, watching, words,
+):
+    # A bare platform has no mailbox, calendar link, Slack, phone, folder
+    # rule, webhook or browser it can see.
+    if watching:
+        monkeypatch.delenv("IRONJARVIS_SENTINELS", raising=False)
+    else:
         monkeypatch.setenv("IRONJARVIS_SENTINELS", "off")
     platform, note = _setup(tmp_path, mailbox=False)
     platform.start_hub = StartHub(None)
@@ -1877,16 +1921,120 @@ async def test_a_wait_for_something_nothing_here_listens_for_never_parks(tmp_pat
     assert words in said, said
     assert "did not happen" not in said
     assert note.calls == []
-    assert await _keeper(platform) is not None and (await _keeper(platform)).armed() == [], "nothing parked"
+    assert (await _keeper(platform)).armed() == [], "nothing parked"
 
 
 @pytest.mark.parametrize("kind", ["webhook", "run_ended", "download", "file"])
 async def test_a_wait_for_something_heard_here_parks(tmp_path, clock, monkeypatch, kind):
+    """Review 7: a file parks only once a folder rule watches (folder
+    watching on), a webhook only once a webhook is made here, a download only
+    once a browser Iron Jarvis can see is on; another task's end always."""
     monkeypatch.delenv("IRONJARVIS_SENTINELS", raising=False)  # folder watching on
     platform, note = _setup(tmp_path, mailbox=False)
     platform.start_hub = StartHub(None)
+    _hear(platform, kind, tmp_path)
     rec = await WorkflowEngine(platform).run(load_workflow(_wf({"start": {"kind": kind}}, timeout_minutes=60)))
     assert rec.status == WAITING_UNTIL, rec.outputs_json
+
+
+async def test_a_download_is_heard_from_your_browser_once_it_is_paired_and_on(tmp_path, clock):
+    platform, note = _setup(tmp_path, mailbox=False)
+
+    class Paired:
+        def paired(self) -> bool:
+            return True
+
+    platform.browser.pairing = Paired()
+    assert waits.deaf_kinds(platform, {"download"}) == {"download"}, "Your browser is Off"
+    platform.config.browser_access = "read_only"
+    assert waits.deaf_kinds(platform, {"download"}) == set()
+    platform.browser.pairing = None
+    assert waits.deaf_kinds(platform, {"download"}) == {"download"}, "not paired"
+
+
+@pytest.mark.parametrize("kind", ["email", "file", "webhook", "download", "run_ended"])
+def test_what_hears_a_wait_fails_closed_when_it_cannot_be_read(tmp_path, monkeypatch, kind):
+    """Review 7, note 1: a reading that could not be made is never heard on
+    a guess, for every kind (and with no platform at all)."""
+    monkeypatch.delenv("IRONJARVIS_SENTINELS", raising=False)
+    platform, note = _setup(tmp_path, mailbox=False)
+    _hear(platform, kind, tmp_path)
+    assert waits.deaf_kinds(platform, {kind}) == set()
+
+    def broken(platform, cache):
+        raise RuntimeError("could not read")
+
+    monkeypatch.setitem(waits._HEARS, kind, broken)
+    assert waits.deaf_kinds(platform, {kind}) == {kind}
+    said = waits.listen_problem(platform, kind)
+    assert said.startswith(
+        f"it could not read what on this computer listens for {waits._START_WORDS[kind]}, "
+        "so it cannot wait for one."
+    ), said
+    assert waits.deaf_kinds(None, {kind}) == {kind}
+    assert waits.listen_problem(None, kind).startswith("it could not read"), "no platform"
+
+
+@pytest.mark.parametrize("kind", ["file", "webhook", "download"])
+async def test_a_wait_whose_listening_went_away_never_says_did_not_happen(tmp_path, clock, monkeypatch, kind):
+    """Review 7: the folder rule turned off, the webhook removed, the browser
+    turned off mid-wait: each tick reads it again, and the step names the
+    time nothing listened instead of saying it did not happen."""
+    monkeypatch.delenv("IRONJARVIS_SENTINELS", raising=False)
+    platform, note = _setup(tmp_path, mailbox=False)
+    platform.start_hub = StartHub(None)
+    away = _hear(platform, kind, tmp_path)
+    rec = await WorkflowEngine(platform).run(load_workflow(_wf({"start": {"kind": kind}}, timeout_minutes=60)))
+    assert rec.status == WAITING_UNTIL, rec.outputs_json
+    keeper = await _keeper(platform)
+    for m in range(10, 70, 10):
+        if m == 30:
+            away()
+        clock[0] = T0 + timedelta(minutes=m)
+        assert await keeper.tick() == ([rec.id] if m == 60 else [])
+    await keeper.settle()
+    said = json.loads(_row(platform, rec.id).outputs_json)["Wait"]["summary"]
+    heard = waits._START_WORDS[kind]
+    assert said == (
+        f"Stopped waiting after 1 hour: nothing on this computer was listening for {heard} "
+        f"from {_at(20)} to {_at(60)}, so it does not know whether {heard} arrives."
+    ), said
+
+
+async def test_a_tick_that_cannot_read_what_listens_never_says_did_not_happen(tmp_path, clock, monkeypatch):
+    platform, note = _setup(tmp_path)
+    platform.start_hub = StartHub(None)
+    rec = await WorkflowEngine(platform).run(load_workflow(_wf({"start": {"kind": "email"}}, timeout_minutes=60)))
+    keeper = await _keeper(platform)
+
+    def broken(platform, cache):
+        raise RuntimeError("could not read")
+
+    for m in range(10, 70, 10):
+        if m == 60:
+            monkeypatch.setitem(waits._HEARS, "email", broken)
+        clock[0] = T0 + timedelta(minutes=m)
+        assert await keeper.tick() == ([rec.id] if m == 60 else [])
+    await keeper.settle()
+    said = json.loads(_row(platform, rec.id).outputs_json)["Wait"]["summary"]
+    assert "did not happen" not in said and "so it does not know whether an email arrives" in said, said
+
+
+@pytest.mark.parametrize("kind,refused", [
+    ("file", "nothing on this computer listens for a file in a watched folder yet"),
+    ("webhook", "nothing on this computer listens for a webhook call yet"),
+    ("download", "nothing on this computer listens for a download yet"),
+])
+def test_the_save_check_refuses_a_wait_nothing_here_hears_and_takes_it_once_something_does(
+    tmp_path, monkeypatch, kind, refused,
+):
+    monkeypatch.delenv("IRONJARVIS_SENTINELS", raising=False)
+    steps = _wf({"start": {"kind": kind}}, timeout_minutes=60)["steps"]
+    platform, note = _setup(tmp_path, mailbox=False)
+    found = problems(steps, platform)
+    assert found and refused in found[0], found
+    _hear(platform, kind, tmp_path)
+    assert problems(steps, platform) == []
 
 
 async def test_every_save_door_refuses_a_wait_for_something_nothing_here_listens_for(tmp_path, clock):

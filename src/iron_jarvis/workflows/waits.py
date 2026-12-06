@@ -86,13 +86,37 @@ _SEEN_CAP = 1000
 #: How many times a start wait remembers it was not watching (more are
 #: joined into the last one, which only makes it claim less).
 _BLIND_CAP = 20
-#: The kinds of start a wait hears only once something on this computer is
-#: set up to listen for them (``triggers/readiness``, the one reading rules
-#: use: a mailbox that listens, the calendar's link, Slack, a phone
-#: destination; folder watching for a file in a watched folder). Review 3,
-#: round 4: a wait for one of them never parks deaf, and a time it was not
-#: listening is never read as "did not happen".
-_LISTENED_KINDS = frozenset({"email", "calendar", "phone", "slack", "file"})
+#: Review 7 of 09-c: what must exist on this computer for a wait to hear
+#: each kind of start (EVERY value of :data:`WAIT_START_KINDS`; a test keeps
+#: the two in step), read by :func:`hearing`:
+#:
+#: * email, calendar, phone, Slack: ``triggers/readiness`` (the reading rules
+#:   use): a mailbox that listens, the calendar's link, Slack, a phone
+#:   destination.
+#: * a file in a watched folder: folder watching on AND at least one enabled
+#:   folder rule's watcher (``triggers/starts.file_rule_fire`` is the only
+#:   sender of a ``file`` start, and only a rule's watcher calls it).
+#: * a webhook call: at least one webhook made here that answers calls (the
+#:   only senders of a ``webhook`` start are their handlers). Any one: the
+#:   wait's words are matched against the whole call, not a webhook's name.
+#: * a download: a browser Iron Jarvis can see, because only its two
+#:   browsers report a finished download (``browser.download_completed``):
+#:   Your browser, paired and not Off, or the Jarvis browser, not Off. A
+#:   download in any other program is never seen.
+#: * another task that ends short: always, while Iron Jarvis runs (its own
+#:   runs report their ends; a time it was not running is a blind span).
+#:
+#: A wait for a kind nothing here can hear never parks, and a time it could
+#: not hear is never read as "did not happen".
+_FOLDER_RULE_WORDS = (
+    "A file in a watched folder is heard through a folder rule. Open Rules and make a rule "
+    "started by a new file in that folder."
+)
+_WEBHOOK_WORDS = "A webhook call is heard through a webhook made here. Open Webhooks to add one."
+_DOWNLOAD_WORDS = (
+    "A download is heard from a browser Iron Jarvis can see. Open Browser and pair Your browser, "
+    "or turn on the Jarvis browser."
+)
 
 _START_WORDS = {
     "webhook": "a webhook call",
@@ -541,9 +565,11 @@ async def begin(
     elif kind == "start":
         kind_s = str(part.get("kind") or "").strip().lower()
         match = render_template(str(part.get("match") or ""), scope).strip()
-        # Review 3, round 4: a wait for something nothing here listens for
-        # (no mailbox that listens, no calendar link, ...) never parks: it
-        # could only end in "did not happen" over a time it could not hear.
+        # Review 3, round 4 and review 7: a wait for something nothing here
+        # can hear (every kind: no mailbox that listens, no folder rule, no
+        # webhook, no browser it can see, ...; or a reading that could not be
+        # made) never parks: it could only end in "did not happen" over a
+        # time it could not hear.
         deaf = await asyncio.to_thread(listen_problem, getattr(engine, "platform", None), kind_s)
         if deaf:
             return _failed(deaf, **_mark(plan))
@@ -586,47 +612,127 @@ async def begin(
     return {"park": plan}
 
 
-def deaf_kinds(platform: Any, kinds: Any) -> set[str]:
-    """Which of *kinds* (start kinds) nothing on this computer can hear now,
-    by ``triggers/readiness.kinds``, the reading rules use (a file in a
-    watched folder: folder watching is off). BLOCKING (channel reads); never
-    raises: an unreadable reading refuses nothing on a guess."""
-    want = {str(k) for k in (kinds or ()) if str(k) in _LISTENED_KINDS}
-    if not want or platform is None:
-        return set()
-    try:
-        from ..triggers import readiness
+def _readiness_row(kind: str) -> Callable[[Any, dict], "tuple[bool, str]"]:
+    """A reader of ``triggers/readiness.kinds`` for *kind* (read once per
+    :func:`hearing`)."""
 
-        reading = readiness.kinds(platform)
-        watching = readiness.folder_watching_on()
-    except Exception:  # noqa: BLE001
-        return set()
-    out: set[str] = set()
+    def read(platform: Any, cache: dict) -> "tuple[bool, str]":
+        if "kinds" not in cache:
+            from ..triggers import readiness
+
+            cache["kinds"] = readiness.kinds(platform)
+        row = cache["kinds"].get(kind)
+        if not isinstance(row, dict):
+            raise LookupError(f"no readiness reading for {kind}")
+        return bool(row.get("ready")), str(row.get("words") or "")
+
+    return read
+
+
+def _hears_file(platform: Any, cache: dict) -> "tuple[bool, str]":
+    from ..triggers import readiness
+
+    if not readiness.folder_watching_on():
+        return False, _readiness_row("file")(platform, cache)[1]
+    sentinels = getattr(platform, "sentinels", None)
+    if sentinels is None:
+        raise LookupError("no folder watchers on this platform")
+    if not sentinels.has_rule_watchers():
+        return False, _FOLDER_RULE_WORDS
+    return True, ""
+
+
+def _hears_webhook(platform: Any, cache: dict) -> "tuple[bool, str]":
+    hooks = getattr(platform, "inbound_webhooks", None)
+    if hooks is None:
+        raise LookupError("no webhooks on this platform")
+    return (True, "") if hooks.slugs() else (False, _WEBHOOK_WORDS)
+
+
+def _hears_download(platform: Any, cache: dict) -> "tuple[bool, str]":
+    cfg = getattr(platform, "config", None)
+    if cfg is None:
+        raise LookupError("no settings on this platform")
+
+    def on(setting: str) -> bool:
+        return str(getattr(cfg, setting, "off") or "off").strip().lower() != "off"
+
+    if on("jarvis_browser_access") and getattr(platform, "jarvis_browser", None) is not None:
+        return True, ""
+    pairing = getattr(getattr(platform, "browser", None), "pairing", None)
+    if on("browser_access") and pairing is not None and pairing.paired():
+        return True, ""
+    return False, _DOWNLOAD_WORDS
+
+
+def _hears_always(platform: Any, cache: dict) -> "tuple[bool, str]":
+    return True, ""
+
+
+#: One reader per kind of start a wait may wait for (see the table above).
+_HEARS: dict[str, Callable[[Any, dict], "tuple[bool, str]"]] = {
+    "email": _readiness_row("email"),
+    "calendar": _readiness_row("calendar"),
+    "phone": _readiness_row("phone"),
+    "slack": _readiness_row("slack"),
+    "file": _hears_file,
+    "webhook": _hears_webhook,
+    "download": _hears_download,
+    "run_ended": _hears_always,
+}
+#: :func:`hearing`'s answer for a kind whose reading could not be made.
+UNREADABLE = "unreadable"
+
+
+def hearing(platform: Any, kinds: Any) -> dict[str, "tuple[bool, str]"]:
+    """``{kind: (heard, words)}`` for each of *kinds* (start kinds a wait may
+    wait for): heard now, else the words and page that set it up. FAILS
+    CLOSED (review 7): a reading that could not be made (no platform, a
+    reader that raised, a kind with no reader) is ``(False,``
+    :data:`UNREADABLE` ``)``, never heard on a guess. BLOCKING (channel and
+    database reads); never raises."""
+    want = sorted({str(k) for k in (kinds or ()) if str(k) in WAIT_START_KINDS})
+    cache: dict = {}
+    out: dict[str, tuple[bool, str]] = {}
     for k in want:
-        if k == "file":
-            if not watching:
-                out.add(k)
-        elif not (reading.get(k) or {}).get("ready", True):
-            out.add(k)
+        reader = _HEARS.get(k)
+        if platform is None or reader is None:
+            out[k] = (False, UNREADABLE)
+            continue
+        try:
+            heard, words = reader(platform, cache)
+            out[k] = (bool(heard), str(words or ""))
+        except Exception:  # noqa: BLE001 — unreadable: not heard
+            log.warning("what listens for %s could not be read", k, exc_info=True)
+            out[k] = (False, UNREADABLE)
     return out
 
 
-def listen_problem(platform: Any, start_kind: str) -> str:
-    """"" when this computer can hear a start of *start_kind* now; else why a
-    wait for one could not begin, with the readiness reading's own words
-    (the page that sets it up). The save check and :func:`begin` ask it.
-    BLOCKING; never raises."""
-    kind = str(start_kind or "").strip().lower()
-    if kind not in deaf_kinds(platform, {kind}):
-        return ""
-    fix = ""
-    try:
-        from ..triggers import readiness
+def deaf_kinds(platform: Any, kinds: Any) -> set[str]:
+    """Which of *kinds* (start kinds) nothing on this computer can hear now
+    (:func:`hearing`; one whose reading could not be made counts as not
+    heard). BLOCKING; never raises."""
+    return {k for k, (heard, _words) in hearing(platform, kinds).items() if not heard}
 
-        fix = str((readiness.kinds(platform).get(kind) or {}).get("words") or "")
-    except Exception:  # noqa: BLE001
-        fix = ""
-    said = f"nothing on this computer listens for {_START_WORDS.get(kind, 'that')} yet, so it cannot wait for one"
+
+def listen_problem(platform: Any, start_kind: str) -> str:
+    """"" when this computer can hear a start of *start_kind* now (or it is
+    not a kind a wait may wait for: :func:`problem` says so); else why a
+    wait for one could not begin, with the words and the page that set it up.
+    The save check and :func:`begin` ask it. BLOCKING; never raises."""
+    kind = str(start_kind or "").strip().lower()
+    if kind not in WAIT_START_KINDS:
+        return ""
+    heard, fix = hearing(platform, {kind}).get(kind, (False, UNREADABLE))
+    if heard:
+        return ""
+    what = _START_WORDS.get(kind, "that")
+    if fix == UNREADABLE:
+        return (
+            f"it could not read what on this computer listens for {what}, so it cannot "
+            "wait for one. Try again in a moment."
+        )
+    said = f"nothing on this computer listens for {what} yet, so it cannot wait for one"
     return f"{said}. {fix}" if fix else said
 
 

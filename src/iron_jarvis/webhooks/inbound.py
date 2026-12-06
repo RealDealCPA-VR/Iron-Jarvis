@@ -122,6 +122,11 @@ class InboundWebhooks:
                 db.commit()
         return slug
 
+    def slugs(self) -> list[str]:
+        """The webhooks that answer calls now (a live handler each): a wait
+        for a webhook call hears only these (09-c, ``workflows/waits``)."""
+        return sorted(self._handlers)
+
     def unregister(self, slug: str) -> bool:
         """Remove the inbound trigger ``slug``: its live handler, the in-memory
         secret cache entry and the durable row, so a later POST to it answers

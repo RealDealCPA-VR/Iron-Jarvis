@@ -382,9 +382,10 @@ def _walk(
                 tool_name = str(check.get("tool") or "").strip()
                 if tool_name and tool_missing(platform, tool_name):
                     out.append(f"{here} ({label}): no tool named {tool_name!r} — " + NO_TOOL_FIX)
-                # Review 3, round 4 of 09-c: a wait for something nothing on
-                # this computer listens for (no mailbox that listens, ...) is
-                # refused in the readiness reading's words, as a rule is.
+                # Review 3, round 4 and review 7 of 09-c: a wait for something
+                # nothing on this computer can hear (every kind: no mailbox
+                # that listens, no folder rule, no webhook, ...) is refused in
+                # the words and with the page that set it up.
                 start = part.get("start") if isinstance(part.get("start"), dict) else {}
                 if start:
                     from .waits import listen_problem
