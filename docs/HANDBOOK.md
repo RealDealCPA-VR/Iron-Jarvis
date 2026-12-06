@@ -169,9 +169,11 @@ settles, Iron Jarvis stops and leaves the merge in the task's copy for you to
 finish, even when Emergency stop is turned on. When Iron Jarvis closed part
 way, the next look puts the branch back while the merge Iron Jarvis started is
 still under way, after it keeps every file changed in the copy in its trash.
-If you committed there, took that merge back and changed the copy or started
-another merge, or wrote to the session since, it leaves the copy as it is and
-the row says so.
+If you committed there, took that merge back and changed the copy, started a
+merge of a newer main or of another branch, or wrote to the session since, it
+leaves the copy as it is and the row says so. A merge of the same main that you
+started again yourself looks exactly like the one Iron Jarvis started, so it is
+put back too; the files you changed in it are kept in the trash.
 
 One press runs one reply on the session's own model and, unless the team's
 Review member already read it, one read by the reviewer.

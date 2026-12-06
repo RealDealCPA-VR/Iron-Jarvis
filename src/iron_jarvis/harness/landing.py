@@ -1503,12 +1503,16 @@ def settle_check(facts: dict[str, str], *, before: str, base_sha: str, files: li
 
 def settle_touched(facts: dict[str, str], *, before: str, base_sha: str) -> str:
     """Has the task's copy moved on from where a settle left it? "" = no: on
-    its branch, HEAD still ``before``, and either the merge Iron Jarvis started
-    still under way (bringing in ``base_sha``) or no merge at all in a clean
-    copy (it never started). Else why, as a clause ("its branch moved"). A
-    commit, a merge taken back or redone, another branch: the user's work, so
-    a put-back that is not the run's own leaves the copy alone. BLOCKING;
-    under the git lock."""
+    its branch, HEAD still ``before``, and either a merge of ``base_sha``
+    under way or no merge at all in a clean copy (it never started, or it was
+    taken back and nothing changed). Else why, as a clause ("its branch
+    moved"). A commit, a merge taken back and the copy changed, a merge of
+    another commit (a newer base, another branch), another branch checked
+    out: the user's work, so a put-back that is not the run's own leaves the
+    copy alone. Only the merge's commit is compared: a merge of the SAME
+    ``base_sha`` the user started again by hand cannot be told from Iron
+    Jarvis's, answers "" and is put back (its changed files kept in the trash
+    by :func:`settle_put_back`). BLOCKING; under the git lock."""
     wt = B._live(facts)
     try:
         B._require_on_branch(facts, wt)

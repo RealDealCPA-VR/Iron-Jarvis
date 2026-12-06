@@ -26,10 +26,12 @@ the reviewer is the ``ci_watch.REVIEWER`` seam.
   turn, a reply of theirs right after it, a reply that took the session first)
   LEAVE the merge for them, untouched, and come before Emergency stop; Local
   only never sends the change to a reviewer; a settle a closed Iron Jarvis left
-  is put back ONLY while the merge it started is still under way on the same
-  head (a commit of the user's, a merge taken back and changed or redone, or
-  their words since, leave it alone), and every file changed in the copy is
-  kept in the trash before a put-back.
+  is put back ONLY while the merge of the same main commit is still under way
+  on the same head (a commit of the user's, a merge taken back and the copy
+  changed, a merge of a newer main or of another branch, or their words since,
+  leave it alone; a merge of the SAME main the user started again by hand
+  cannot be told from Iron Jarvis's and is put back too), and every file
+  changed in the copy is kept in the trash before a put-back.
 """
 
 from __future__ import annotations
@@ -827,6 +829,35 @@ async def test_a_merge_you_redid_after_a_restart_is_left_as_it_is(app, repo):
     assert git("rev-parse", "MERGE_HEAD", cwd=wt) == newer
     assert git("rev-parse", "HEAD", cwd=wt) == w["head"]
     assert (wt / "app.py").read_bytes() == b"x = 24\n"
+
+
+async def test_a_merge_of_the_same_main_you_redid_after_a_restart_is_put_back_its_files_kept_in_the_trash(app, repo):
+    """Review 3: a merge of the SAME main commit started again by hand looks
+    exactly like the one Iron Jarvis started (``settle_touched`` compares the
+    merge's commit only), so it is put back like it, never left: what the
+    words promise. Nothing is lost: every file edited in it is in the trash."""
+    w = await clash_night(app, repo)
+    engine = app.state.platform.engine
+    rec = left_by_a_closed_iron_jarvis(app, w)
+    wt = w["wt"]
+    # After the restart you take Iron Jarvis's merge back, start a merge of
+    # the same main again (main has not moved) and edit two files in it.
+    git("merge", "--abort", cwd=wt)
+    assert git("rev-parse", "main", cwd=repo) == w["main"]
+    assert not git_ok("merge", "--no-commit", "--no-ff", "main", cwd=wt)  # it clashes
+    assert git("rev-parse", "MERGE_HEAD", cwd=wt) == w["main"]
+    (wt / "app.py").write_bytes(b"x = 99\n")
+    (wt / "test_app.py").write_bytes(TEST_APP.encode("utf-8") + b"# my edit in the redone merge\n")
+
+    await look(app)
+    now = L.get_settle(engine, rec["id"])
+    assert now.state == L.SETTLE_PUT_BACK, now.words
+    assert NS.STALE_WORDS in now.words, now.words
+    kept = kept_in_trash(engine, rec["id"])
+    assert (kept / "app.py").read_bytes() == b"x = 99\n"
+    assert (kept / "test_app.py").read_bytes().endswith(b"# my edit in the redone merge\n")
+    assert f"The files changed in its copy are kept in the trash: {kept}" in now.words
+    branch_as_before(w)
 
 
 async def test_your_note_comes_first_when_iron_jarvis_closes_during_the_turn(app, repo, monkeypatch):

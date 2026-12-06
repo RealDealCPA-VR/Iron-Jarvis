@@ -42,12 +42,14 @@ in a.py.") gets **Settle it**. One press:
 
 Nothing touches the base. Nothing is pushed. Iron Jarvis closing, or Emergency
 stop, puts the branch back; a settle a closed Iron Jarvis left running is put
-back on the next read of the preview (:func:`settle_stale`) ONLY while the
-merge Iron Jarvis started is still under way on the same head (or no merge in a
-clean copy) and the user wrote nothing since, every changed file kept in the
-trash first (files changed by hand inside that merge are reset, never lost); a
-commit, a merge taken back and changed or redone, or the user's words leave it
-as it is, and the row says so.
+back on the next read of the preview (:func:`settle_stale`) ONLY while a
+merge of the same base commit is still under way on the same head (or no merge
+in a clean copy) and the user wrote nothing since, every changed file kept in
+the trash first (files changed by hand inside that merge are reset, never
+lost); a commit, a merge taken back and the copy changed, a merge of a newer
+base or another branch, or the user's words leave it as it is, and the row
+says so. A merge of the SAME base commit the user started again by hand cannot
+be told from Iron Jarvis's: it is put back too, its files kept in the trash.
 
 * ``POST /build/night/summaries/{night}/settle {task_id, settle_id}``
 * ``GET /build/night/settle/{id}`` — one settle's record.
@@ -698,10 +700,13 @@ async def settle_stale(d: Any, night: str) -> list[str]:
     this process holds: the branch goes back to its recorded head (its
     session held, under its git lock; every changed file kept in the trash
     first) ONLY while ``landing.settle_touched`` finds nothing moved (same
-    head, the merge Iron Jarvis started still under way, or none in a clean
+    head, a merge of the same base commit still under way, or none in a clean
     copy) and the user wrote nothing to the session since; otherwise the
     record ends ``left`` and the copy is not touched (a commit, a merge taken
-    back and changed or redone, a reply of the user's: their work). Said on the row. A session busy now (a reply carried
+    back and the copy changed, a merge of a newer base or another branch, a
+    reply of the user's: their work). A merge of the SAME base commit the user
+    started again by hand is put back like Iron Jarvis's (its files kept in
+    the trash). Said on the row. A session busy now (a reply carried
     on after the restart) is left for a later read. Never raises. Returns the
     record ids ended."""
     from . import night_land as NL
