@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.694.0
+
+**Send a whole chat to your other computer.** A chat you started on your laptop can now go to your desk, history, files and all, and carry on there by itself.
+
 ## v1.693.0
 
 **A request that needs one of your extensions finds it.** When you ask for something only a connected extension can do, Iron Jarvis now finds that extension's tool from what you mean, not only from the words you used.
@@ -77,7 +81,3 @@
 ## v1.676.0
 
 **A long request gets everything it needs in one go.** When one message asks for several things (read these, turn the Word files into PDFs, put them together, write a cover note), the reply now has what it needs for every part from the start, not just the first few.
-
-## v1.675.0
-
-**Before Iron Jarvis says it can't, it checks.** When a chat reply ends by saying it cannot do what you asked, or that it has no tool for it ("I have no PDF merger tool in this chat"), Iron Jarvis now looks the job up itself before the reply is sent.

@@ -1,7 +1,7 @@
 # Iron Jarvis — The Handbook
 
 *The user guide. What this app is, how to work it daily, and the rules it
-holds itself to. Current as of v1.693.1 (2026-11-19).*
+holds itself to. Current as of v1.694.0 (2026-11-19).*
 
 ---
 
@@ -1280,7 +1280,7 @@ right here on this PC. To make it, nothing you say or read is sent anywhere.
 
 ---
 
-## Send a whole chat to your other computer (v1.670.0)
+## Send a whole chat to your other computer (v1.694.0)
 
 A chat you started on your laptop can now go to your desk, history, files and
 all, and carry on there by itself. When it finishes, the result and the files
