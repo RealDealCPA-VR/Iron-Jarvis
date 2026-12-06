@@ -105,6 +105,7 @@ def save_skill(
     created_by: str | None = None,
     created_session: str | None = None,
     pinned: bool | None = None,
+    client: str | None = None,
 ) -> Path:
     """Write ``<skills_root>/<slug>/SKILL.md`` and return its dir.
 
@@ -145,6 +146,9 @@ def save_skill(
         meta["created_session"] = str(created_session)
     if pinned is not None:
         meta["pinned"] = bool(pinned)
+    if client is not None:
+        # Next leaps 19-c: a skill for ONE client (``skills/client_only``).
+        meta["client"] = str(client)
     write_skill_md(skill_dir, meta, instructions)
     return skill_dir
 
@@ -196,6 +200,11 @@ class Skill:
     #: ``allowed-tools`` as written. READ, NEVER OBEYED: Iron Jarvis's own
     #: approval rules decide every call (a skill never grants a tool).
     allowed_tools: tuple[str, ...] = ()
+    #: Next leaps 19-c: ``client: client_<12 hex>`` — a skill made from ONE
+    #: client's work, offered to a model only in that client's own folders
+    #: (``skills/client_only.may_offer``). "" = everyone's. A value that is
+    #: not a client id is kept as written, so the gate refuses it everywhere.
+    client: str = ""
 
 
 def _list_files(directory: Path) -> list[str]:
@@ -312,4 +321,5 @@ def load_skill(dir: Path, source: str = "user") -> Skill:
         argument_names=_named_args(meta.get("arguments")),
         argument_hint=_hint(meta.get("argument-hint")),
         allowed_tools=_tool_list(meta.get("allowed-tools")),
+        client=" ".join(str(meta.get("client") or "").split())[:80],
     )

@@ -130,6 +130,17 @@ def delete(engine: Any, sid: str) -> bool:
         if row is None:
             return False
         db.delete(row)
+        # Next leaps 19-c: what a repeat took from this session (a waiting
+        # skill draft's record of it and its words) goes too, in this same
+        # transaction (19-a's rule for a deleted chat).
+        try:
+            from ..learning import repeats as _repeats
+            from ..workmap.models import KIND_TOOL_CODE
+
+            with db.begin_nested():
+                _repeats.drop_work(db, f"{KIND_TOOL_CODE}:{sid}")
+        except Exception:  # noqa: BLE001 — a delete must always complete
+            log.warning("a deleted coding session's repeat records could not be dropped", exc_info=True)
         db.commit()
         return True
 

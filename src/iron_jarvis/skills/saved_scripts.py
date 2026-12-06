@@ -210,6 +210,12 @@ def read_script(home: Any, name: str) -> "tuple[str, str]":
         path = skill_dir / SCRIPT_DIR / SCRIPT_FILE
         if not (skill_dir / SKILL_FILE).is_file():
             return "", f"there is no skill named `{label}` in your skills"
+        from .client_only import hidden_dir
+
+        if hidden_dir(skill_dir):
+            # Next leaps 19-c: a client's skill outside that client's own
+            # folders answers exactly as a skill that is not there.
+            return "", f"there is no skill named `{label}` in your skills"
         if skill_dir.is_symlink() or (skill_dir / SCRIPT_DIR).is_symlink() or path.is_symlink():
             return "", f"the skill `{label}` is a link, so its script was not run"
         if not path.is_file():

@@ -247,6 +247,12 @@ export function SuggestedSkills({
                 {p.description && (
                   <p className="mt-1 text-xs leading-relaxed text-zinc-500">{p.description}</p>
                 )}
+                {/* Next leaps 19-c: a draft made for ONE client says whose. */}
+                {p.client_line && (
+                  <p data-testid="skill-client-line" className="mt-1 text-xs leading-relaxed text-zinc-400">
+                    {p.client_line}
+                  </p>
+                )}
 
                 {isEditing ? (
                   <div className="mt-2.5 space-y-2">

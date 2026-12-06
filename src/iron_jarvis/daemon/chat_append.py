@@ -166,6 +166,10 @@ LINE_KEYS: tuple[str, ...] = (
     # this chat's folder), claimed once for that reply. Kept only in its own
     # shape (``motivation/notices.clean_line``, :func:`_clean_line`).
     "workNotice",
+    # 19-c: the repeat line under a reply ("This is the third time you've
+    # done this"), claimed once for that reply. Kept only in its own shape
+    # (``learning/repeat_line.clean_line``, :func:`_clean_line`).
+    "repeatLine",
     # Next leaps 41-b: a question a paired computer asked about a task this
     # one sent it, with its answer once given. Kept only in its own shape
     # (``peers/ask_back.clean``, :func:`_clean_line`).
@@ -517,6 +521,13 @@ def _clean_line(raw: Any, stamp: str) -> dict[str, Any] | None:
         work_notice = _clean_work_notice(line.pop("workNotice"))
         if work_notice is not None:
             line["workNotice"] = work_notice
+    if "repeatLine" in line:
+        # 19-c: only the repeat line's own shape, never as it comes.
+        from ..learning.repeat_line import clean_line as _clean_repeat_line
+
+        repeat_line = _clean_repeat_line(line.pop("repeatLine"))
+        if repeat_line is not None:
+            line["repeatLine"] = repeat_line
     if "peerQuestion" in line:
         # Next leaps 41-b: only the question's own shape, never as it comes.
         from ..peers.ask_back import clean as _clean_peer_question

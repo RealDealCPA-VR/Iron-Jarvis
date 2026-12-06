@@ -371,7 +371,49 @@ REFINE_NOTE = ("Approving updates that skill with this version. The version befo
                "Activity › Your day can put it back.")
 
 
+#: 19-c (D-19.2): a draft made for ONE client, on its card (the client's
+#: name from the client map; the owner's own screen).
+CLIENT_SKILL_LINE = "Used only in the folders of {name}."
+CLIENT_SKILL_SOMEONE = "Used only in the folders of one client."
+CLIENT_SKILL_NOTE = "Approving saves this as a skill agents and chat use only in the folders of {name}."
+CLIENT_SKILL_NOTE_SOMEONE = "Approving saves this as a skill agents and chat use only in that client's folders."
+SKILL_NOTE = "Approving saves this as a skill agents and chat can use."
+
+
+def _without_client_line(body_md: Any) -> str:
+    """A draft's SKILL.md as the card shows it: its ``client:`` frontmatter
+    line left out (the card says whose it is in words; Approve keeps the
+    client from the draft's evidence, never from the text)."""
+    text = str(body_md or "")
+    lines = text.split("\n")
+    if not lines or lines[0].strip() != "---":
+        return text
+    for k in range(1, len(lines)):
+        if lines[k].strip() == "---":
+            head = [ln for ln in lines[1:k] if not ln.lstrip().lower().startswith("client:")]
+            return "\n".join([lines[0], *head, *lines[k:]])
+    return text
+
+
+def client_skill_words(evidence: Any, names: "dict[str, str] | None" = None) -> tuple[str, str]:
+    """19-c: ``(line, approve note)`` for a draft made for ONE client (its
+    evidence's ``client``), the client by name when ``names`` has it, else
+    "one client"; ``("", "")`` for everyone's. Pure."""
+    from ..workmap.clients import CLIENT_ID_RE
+
+    cid = str(evidence.get("client") or "") if isinstance(evidence, dict) else ""
+    if not cid or not CLIENT_ID_RE.match(cid):
+        return "", ""
+    who = " ".join(str((names or {}).get(cid) or "").split())
+    if who:
+        return CLIENT_SKILL_LINE.format(name=who), CLIENT_SKILL_NOTE.format(name=who)
+    return CLIENT_SKILL_SOMEONE, CLIENT_SKILL_NOTE_SOMEONE
+
+
 def skill_item(view: dict[str, Any]) -> dict[str, Any]:
+    """A skill draft's card. ``view["client_names"]``: confirmed clients'
+    names by id (the client map), for a draft made for ONE client (19-c)."""
+    names = view.get("client_names") if isinstance(view.get("client_names"), dict) else None
     pid = str(view.get("id") or "")
     name = str(view.get("skill_name") or "a skill")
     refine = str(view.get("kind") or "") == "refine"
@@ -397,19 +439,28 @@ def skill_item(view: dict[str, Any]) -> dict[str, Any]:
     # The skill tryouts plan, release A: how the draft did when it was tried
     # on a copy of the work, counted from its attempts (``skills/tryout``).
     tried = view.get("tryout") if isinstance(view.get("tryout"), dict) else {}
+    # 19-c: a draft made for ONE client says whose, in words, first.
+    client_line, client_note = client_skill_words(evidence, names)
+    if client_line:
+        lines = [client_line, *lines]
     lines = [line for line in (*lines, repeats.checked_line(evidence), str(tried.get("line") or "")) if line]
+    body = _without_client_line(view.get("body_md"))
     detail = (
-        detail_diff(view.get("prev_body_md"), view.get("body_md"), f"The skill {name}") if refine
-        else detail_text(view.get("body_md"), f"The skill {name}")
+        detail_diff(_without_client_line(view.get("prev_body_md")), body, f"The skill {name}") if refine
+        else detail_text(body, f"The skill {name}")
     )
+    if refine:
+        note = REFINE_NOTE
+    elif client_note:
+        note = client_note
+    else:
+        note = SKILL_NOTE
     return item(
         KIND_SKILL, pid, title=f"{'Update the skill' if refine else 'New skill'}: {name}", about=name,
         why=str(view.get("description") or ""),
         evidence=lines,
         created_at=view.get("created_at"), detail=detail,
-        accept=action("Approve", f"/skills/proposals/{_seg(pid)}/approve",
-                      note=(REFINE_NOTE if refine
-                            else "Approving saves this as a skill agents and chat can use.")),
+        accept=action("Approve", f"/skills/proposals/{_seg(pid)}/approve", note=note),
         decline=action("Reject", f"/skills/proposals/{_seg(pid)}/reject"), home="/skills",
     )
 
@@ -1201,7 +1252,22 @@ def _skills(d: Any) -> Read:
     if getattr(d.platform, "skill_learning", None) is None:
         return Read()
     rows, total = _pending(d.platform.engine, SkillProposalRecord, SkillProposalRecord.status == "pending")
-    return Read({KIND_SKILL: (_built(rows, lambda r: skill_item(_proposal_view(r)), "skill"), total)})
+    names = client_names(d.platform.engine) if any('"client"' in str(r.evidence_json or "") for r in rows) else {}
+    return Read({KIND_SKILL: (_built(rows, lambda r: skill_item({**_proposal_view(r), "client_names": names}), "skill"),
+                              total)})
+
+
+def client_names(engine: Any) -> dict[str, str]:
+    """19-c: confirmed clients' names by id, for a draft made for one client
+    ({} when the map cannot be read: the card then says "one client")."""
+    try:
+        from ..workmap.clients import store
+
+        cmap = store.load_map(engine)
+        return {str(cid): str(v[0]) for cid, v in dict(getattr(cmap, "names", {}) or {}).items() if v}
+    except Exception:  # noqa: BLE001 — wording only
+        log.debug("inbox: the clients' names could not be read", exc_info=True)
+        return {}
 
 
 def _own_models(d: Any) -> Read:

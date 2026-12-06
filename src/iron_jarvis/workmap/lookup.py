@@ -230,6 +230,65 @@ def as_it_is_now(engine: Any, rows: list[dict[str, Any]]) -> list[dict[str, Any]
     return out
 
 
+#: Next leaps 19-c: the kinds of work the repeat detector reads from the
+#: record (``learning/repeats.work_units``): Build › Code sessions in a real
+#: coding tool, and the owner's chats in another coding tool. Chats, Chat ›
+#: Code threads and agent runs are read from their own tables there.
+REPEAT_KINDS = frozenset({KIND_TOOL_CODE, KIND_OUTSIDE})
+#: The record's rows it reads at most (the newest worked on).
+REPEAT_ROWS_MAX = 400
+
+
+def repeat_rows(platform: Any, since: datetime, *, ids: "list[str] | None" = None) -> list[dict[str, Any]]:
+    """Next leaps 19-c: the work record's pieces of work for the repeat
+    detector, through THE ONE READER's own rules: the record brought up to
+    date (bounded), only :data:`REPEAT_KINDS`, worked on since ``since``
+    (naive UTC or aware), with a folder, each one's SOURCE asked again
+    (:func:`as_it_is_now`: deleted since is left out, archived or switched to
+    Local only now is read as it is now), archived ones and ones the owner
+    said not to bring up again (15-b) left out. Newest first, at most
+    :data:`REPEAT_ROWS_MAX`. ``ids``: only these rows (a draft reading its
+    own pieces again), whenever they were worked on. No wall here: the
+    detector groups by each piece's OWNER (``wall.owners_of``) and a draft
+    never mixes two owners' work. BLOCKING; RAISES when the record or its
+    sources cannot be read (the detector then fails closed)."""
+    from ..core.db import session_scope as _scope
+    from .models import WorkEntry
+
+    engine = getattr(platform, "engine", None)
+    home = getattr(getattr(platform, "config", None), "home", None)
+    wm = work_map(engine, home)
+    if wm is None:
+        return []
+    wm.refresh(budget=TURN_REBUILD)
+    if ids is not None:
+        wanted = [str(i) for i in ids if str(i or "")][:REPEAT_ROWS_MAX]
+        if not wanted:
+            return []
+        from sqlmodel import select as _select
+
+        from .index import _row
+
+        with _scope(engine) as db:
+            rows = [_row(e) for e in db.exec(_select(WorkEntry).where(WorkEntry.id.in_(wanted)))]  # type: ignore[attr-defined]
+        rows = [r for r in rows if r["kind"] in REPEAT_KINDS]
+    else:
+        lo = since.astimezone(timezone.utc).replace(tzinfo=None) if since.tzinfo is not None else since
+        rows = wm.between(after=lo, kinds=REPEAT_KINDS, limit=REPEAT_ROWS_MAX)
+    rows = [r for r in rows if str(r.get("folder") or "").strip()]
+    from ..memory.excluded import is_excluded, refs as _excluded_refs
+
+    excluded = _excluded_refs(engine, ("work",))
+    out = []
+    for r in as_it_is_now(engine, rows):
+        if r["archived"]:
+            continue
+        if excluded and is_excluded(excluded, "work", r.get("id") or ""):
+            continue
+        out.append(r)
+    return out
+
+
 def collapse(rows: list[dict[str, Any]]) -> list[tuple[dict[str, Any], int]]:
     """Repeats of one piece of work (a schedule's nightly run) as ONE row,
     the newest, with how many there were."""

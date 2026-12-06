@@ -129,6 +129,79 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## Noticed the third time, and a skill for one client (v1.687.0)
+
+When you finish the same kind of task in chat for the third time, on three
+different days within five weeks, the reply that finished it carries one
+quiet line that says so and offers a skill for it from tonight's review,
+with **Not for this** and **Stop noticing repeats**. The line reads:
+
+> This is the third time you've done this. I can draft a skill for this in
+> tonight's review.
+
+- **What it is checked against.** Only what last night's review saw: the two
+  earlier times must already be in last night's record. Nothing is sent to a
+  model for it; the check is Iron Jarvis's own, against the reply's own tools
+  and files.
+- **Once per kind of task.** It never shows again for that kind of task,
+  under any later reply.
+- **Where it shows.** Only under a reply on the chat page itself: never on
+  your phone, in the browser sidebar, in a Build pane, in Chat beside or in a
+  coding session. Never beside another line under the same reply: the morning
+  line goes first, and a suggestion about your folder waits for the next
+  reply.
+- **When it shows.** Only while the night review is on (it is what writes the
+  draft), skill learning is on and Emergency stop is off, and only under a
+  reply that finished well: not empty, not cut off, and not one that started
+  in low trust or read outside text that looked like instructions. Never on a day you already did that task, and
+  never when the two earlier times are more than five weeks old.
+- **One client's work never completes another's.** A task in Smith's folder
+  does not count toward a kind of task done for Hartleys, and work for no
+  client does not count toward a client's.
+- **Not for this.** Tonight's review does not draft a skill for that kind of
+  task, now or later, and a draft request it already made from the same
+  tasks is dropped. Pressed after the draft was written, it takes the draft
+  out of Improvements and says so; pressed after you already added that
+  skill, it leaves the skill as it is and tells you its name, to remove on
+  the Skills page if you want.
+- **Stop noticing repeats.** The line stops for every kind of task. It is the
+  setting **Point out a task I keep repeating**, under **Night review** in
+  Settings, and it can be undone. The night review's drafts still come.
+- **Saying nothing** is fine too: tonight's review can draft the skill, and
+  a draft it makes shows in Improvements. It says "I can draft", because the
+  night review drafts only within its budget and its checks.
+
+A coding session (Chat › Code) now counts as a task too, with the tools it
+ran. So does the work on record from your coding tools: a Build › Code
+session in Claude Code or Codex, and a Claude Code or Codex chat Iron Jarvis
+lists for you. Three of them with alike titles, on three different days,
+make one skill draft from what those sessions did. Iron Jarvis opens a
+session's own chat only when its title already repeats, and one that read a
+web page or other outside text never counts. A session in Pi or OpenCode
+does not count (its chat cannot be read back). The draft waits for you: it
+is never added by itself. Deleting a Build › Code session takes its part of
+a waiting draft request with it.
+
+**A skill for one client.** Until now, a skill draft that named one of your
+clients was held and never shown. Now, when every one of the three times was
+in the same client's folders and the draft names only that client, it waits
+in Improvements like any draft, and its card says so first: "Used only in
+the folders of Hartleys." (the same line on the Skills page). Once you
+approve it, its file says `client:` and that client's id (an edit to the
+text cannot remove it), and Iron Jarvis offers it only in a chat in that
+client's own folders. Anywhere else (another client's folder, a folder that
+is no client's, the Guide, a terminal pane's assist, another app asking over
+the connection) a model is not told it exists: it is not offered, listed,
+found, loaded, changed, run as a saved script or put in a schedule, and a
+new skill cannot take its name there ("that name cannot be used here"). You
+still see it on the Skills page. A draft that names a different client, or
+work for no client that names one, is still held. Each draft held before
+this version is tried once more, once only; one whose work was not a single
+client's is not tried again, since it could never become a client's
+skill.
+
+---
+
 ## Settle it: a night branch that would clash, settled on its own branch (v1.686.0)
 
 On **Coding sessions › Last night**, a task whose branch would clash with

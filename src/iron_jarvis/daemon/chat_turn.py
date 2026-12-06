@@ -14843,6 +14843,67 @@ async def review_line_for(platform: Any, body: Any, *, dashboard: bool, sidebar:
         return None
 
 
+#: 19-c: how long the repeat line's check and claim may take (off the loop)
+#: before the reply goes out without it (the claim then takes nothing).
+REPEAT_LINE_WAIT_S = 1.0
+
+
+async def repeat_line_for(
+    platform: Any, body: Any, *, folder: str, dashboard: bool, low_trust: bool, ended_well: bool,
+    sidebar: bool = False, taken: "tuple[Any, ...]" = (),
+) -> "dict[str, Any] | None":
+    """NOTICED AT THE MOMENT (next leaps 19-c, ``learning/repeat_line``):
+    ``{id, times}`` — "This is the third time you've done this. I can draft
+    a skill for this in tonight's review." — under the reply that finished,
+    on another day, a kind of task last night's review saw done one time
+    short of a repeat, or None. Like the morning line, only a turn of the
+    chat page itself (``dashboard``): never the phone, the browser sidebar,
+    a Build pane, a coding session or Chat beside, which draw no line, so
+    none of them uses it up. AT MOST ONE line rides a reply: ``taken`` holds
+    what this reply already carries (the preference suggestion, the client
+    question, the morning line), and any of them means no line (the moment
+    passes; tonight's review still finds the repeat). Deterministic, no
+    model; claimed once per near repeat, off the loop, under
+    :data:`REPEAT_LINE_WAIT_S`. ALWAYS a key on both lanes' answer (null,
+    never absent) — MIRROR NOTE (lock-step). Never raises."""
+    if not dashboard or sidebar or any(t is not None for t in taken):
+        return None
+    if str(getattr(body, "pane_id", "") or "").strip() or getattr(body, "page_context", None) is not None:
+        return None
+    if low_trust or not ended_well:
+        return None
+    try:
+        from ..providers.failure_words import SURFACE_CHAT, answers_the_phone, current_surface
+
+        if answers_the_phone() or current_surface() != SURFACE_CHAT:
+            return None
+        from ..learning import repeat_line as _rl
+
+        if _rl.gate_closed(platform):
+            return None
+        words = _last_user_text(getattr(body, "messages", None) or [])
+        thread_id = str(getattr(body, "thread_id", "") or "").strip()
+        turn_id = str(getattr(body, "turn_id", "") or "").strip()
+        attachments = [str(a) for a in (getattr(body, "attachments", None) or []) if str(a or "").strip()]
+        deadline = _time.monotonic() + REPEAT_LINE_WAIT_S
+        return await asyncio.wait_for(
+            asyncio.to_thread(
+                functools.partial(
+                    _rl.claim_for_turn, platform, words=words, turn_id=turn_id, thread_id=thread_id,
+                    folder=str(folder or ""), attachments=attachments, low_trust=bool(low_trust),
+                    ended_well=bool(ended_well), deadline=deadline,
+                ),
+            ),
+            timeout=REPEAT_LINE_WAIT_S,
+        )
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:  # noqa: BLE001 — a line never breaks a reply
+        log.info("the repeat line under a reply was skipped (%s)", type(exc).__name__)
+        log.debug("the repeat line under a reply failed", exc_info=True)
+        return None
+
+
 #: 03-b: how long the suggestion line's claim may take (off the loop) before
 #: the reply goes out without it (the claim then takes nothing: its deadline).
 WORK_NOTICE_WAIT_S = 1.0
@@ -17721,14 +17782,26 @@ async def run_chat_turn(
     # the sidebar, a pane or a coding session. Claimed once, off the loop.
     # MIRROR NOTE (lock-step): the stream lane calls the SAME helper.
     review_line = await review_line_for(platform, body, dashboard=suggest_preferences)
+    # NOTICED AT THE MOMENT (19-c): "This is the third time you've done
+    # this" under the reply that finished a kind of task last night's review
+    # saw done one time short of a repeat, only when nothing above rides it
+    # (the moment passes; tonight's review still finds it). Claimed once per
+    # near repeat, off the loop. MIRROR NOTE (lock-step): the stream lane
+    # calls the SAME helper.
+    repeat_line = await repeat_line_for(
+        platform, body, folder=turn_work_folder(body, resolved_proj), dashboard=suggest_preferences,
+        low_trust=finish_low_trust(_trust_state),
+        ended_well=bool((model_text or "").strip()) and not _truncated and not _cut_end,
+        taken=(suggestion, client_question, review_line),
+    )
     # THE SUGGESTION LINE (03-b): a waiting suggestion about EXACTLY this
     # chat's folder under ONE reply, only when nothing above rides it (the
-    # morning line first; the suggestion keeps waiting for the next reply).
-    # Claimed once, off the loop. MIRROR NOTE (lock-step): the stream lane
-    # calls the SAME helper.
+    # morning line first, then the repeat line; the suggestion keeps waiting
+    # for the next reply). Claimed once, off the loop. MIRROR NOTE
+    # (lock-step): the stream lane calls the SAME helper.
     work_notice = await work_notice_for(
         platform, body, folder=turn_work_folder(body, resolved_proj), dashboard=suggest_preferences,
-        taken=(suggestion, client_question, review_line),
+        taken=(suggestion, client_question, review_line, repeat_line),
     )
     # CONNECT DOOR (v1.359.0, G41): an app the message named for the user's
     # own data that is not connected gets its Connect door whatever the model
@@ -17873,6 +17946,10 @@ async def run_chat_turn(
         # present, like `client_question`. MIRROR NOTE (lock-step): the
         # stream done-frame carries the identical key from the same helper.
         "review_line": review_line,
+        # NOTICED AT THE MOMENT (19-c): {id, times} or null — ALWAYS present.
+        # MIRROR NOTE (lock-step): the stream done-frame carries the
+        # identical key from the same helper.
+        "repeat_line": repeat_line,
         # THE SUGGESTION LINE (03-b): {id, title, facts, kind, how} or null —
         # ALWAYS present. MIRROR NOTE (lock-step): the stream done-frame
         # carries the identical key from the same helper.

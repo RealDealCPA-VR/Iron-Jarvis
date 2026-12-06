@@ -341,6 +341,7 @@ _LATE_MODEL_MODULES = (
     "..checks.record",        # CheckRecord — what Iron Jarvis itself checked (intelligence plan, release 5)
     "..daemon.chat_kept",     # ChatKept — what a chat keeps between replies (intelligence plan, release 7)
     "..scheduling.offers",   # ScheduleOfferRecord — an offer to run a repeated task by itself (next leaps 19-b)
+    "..learning.repeat_line",  # RepeatWatchRecord — a task done one time short of a repeat (next leaps 19-c)
     "..harness.landing",      # LandRecord — one press of Merge all that passed (25-a)
     "..improve.report_models",  # ProblemReportRecord — a problem Iron Jarvis could send to its team (problem reports 2c)
     "..agents.run_notes",     # RunNote — a note sent to a run while it works (next leaps 39-b)

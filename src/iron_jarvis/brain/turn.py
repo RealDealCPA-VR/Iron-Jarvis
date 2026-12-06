@@ -399,21 +399,24 @@ def _build(platform, project_id, query, *, event_bus, session_id, with_search,
     skills = [s for s in p.get("skills") or [] if isinstance(s, str)]
     registry = getattr(platform, "skills", None)
     if skills and registry is not None:
+        from ..skills.client_only import may_offer
         from ..skills.framework import guarded_instructions
 
         parts: list[str] = []
         used = 0
         for name in skills:
             sk = registry.get(name)
-            if sk is None:
-                continue
-            body = guarded_instructions(sk, event_bus=event_bus, session_id=session_id, cap=SKILLS_CAP)
+            if sk is None or not may_offer(sk):
+                continue  # 19-c: a client's skill only in that client's folders
+            # 19-c: its own name: ``body`` is the block's lines (a profile
+            # with a skill used to end the whole brain block in a TypeError).
+            text = guarded_instructions(sk, event_bus=event_bus, session_id=session_id, cap=SKILLS_CAP)
             room = SKILLS_CAP - used
             if room <= 200:
                 break
-            body = body[:room]
-            used += len(body)
-            parts.append(f"### {sk.name}\n{body}")
+            text = text[:room]
+            used += len(text)
+            parts.append(f"### {sk.name}\n{text}")
         if parts:
             lines.append("\n## Skills this profile loads — follow them\n" + "\n\n".join(parts))
     # SEARCH FIRST — the notes for this message, as DATA.

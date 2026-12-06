@@ -66,6 +66,7 @@ import { decodeBrainReceipt, type BrainReceipt } from "./brainProfiles";
 import { decodeClientQuestion, type ChatClientQuestion } from "./clients";
 import { decodeReviewLine, type ReviewLine } from "./reviewLine";
 import { decodeWorkNotice, type ChatWorkNotice } from "./workNotice";
+import { decodeRepeatLine, type ChatRepeatLine } from "./repeatLine";
 import { decodeMemoryUsed, decodeUsedMore, type MemoryUsedItem } from "./memoryUsed";
 import { decodeChecked, type CheckedMark } from "./checked";
 import { decodeDoubleCheck, type DoubleCheckMark } from "./doubleCheck";
@@ -239,6 +240,11 @@ export type SSEEvent =
        *  is nothing to say); the decode keeps only the line's own shape
        *  (lib/workNotice). */
       work_notice?: ChatWorkNotice;
+      /** Next leaps 19-c: "This is the third time you've done this" under
+       *  the reply. The daemon sends the key on every turn (null when there
+       *  is nothing to say); the decode keeps only the line's own shape
+       *  (lib/repeatLine). */
+      repeat_line?: ChatRepeatLine;
       /** Next leaps 15-a: what the reply was given from memory. The daemon
        *  sends the key on every turn ([] when nothing); the decode keeps only
        *  valid items (lib/memoryUsed). */
@@ -508,6 +514,8 @@ export interface ChatStreamResult {
   reviewLine?: ReviewLine;
   /** 03-b: the suggestion line this turn carries (absent when none). */
   workNotice?: ChatWorkNotice;
+  /** Next leaps 19-c: the repeat line this turn carries (absent when none). */
+  repeatLine?: ChatRepeatLine;
   /** Next leaps 15-a: what the reply was given from memory (absent when none). */
   used?: MemoryUsedItem[];
   /** ... and how many more than `used` names (absent when none). */
@@ -925,6 +933,11 @@ export function sseEventFrom(
       {
         const wn = decodeWorkNotice(data.work_notice);
         if (wn) ev.work_notice = wn;
+      }
+      // The repeat line (next leaps 19-c): whitelisted the same way.
+      {
+        const rl = decodeRepeatLine(data.repeat_line);
+        if (rl) ev.repeat_line = rl;
       }
       // From memory (next leaps 15-a): whitelisted — only valid items survive.
       {
@@ -2366,6 +2379,7 @@ export function useChatStream(opts: UseChatStreamOptions = {}): UseChatStream {
                 ...(ev.client_question ? { clientQuestion: ev.client_question } : {}),
                 ...(ev.review_line ? { reviewLine: ev.review_line } : {}),
                 ...(ev.work_notice ? { workNotice: ev.work_notice } : {}),
+                ...(ev.repeat_line ? { repeatLine: ev.repeat_line } : {}),
                 ...(ev.used?.length ? { used: ev.used } : {}),
                 ...(ev.used?.length && ev.used_more ? { usedMore: ev.used_more } : {}),
                 ...(ev.checked ? { checked: ev.checked } : {}),

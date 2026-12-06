@@ -60,6 +60,7 @@ from .learning_models import (
     HELD,
     SOURCE_CHAT,
     SOURCE_RUN,
+    SOURCE_WORK,
     SkillCandidateRecord,
     SkillProposalRecord,
     SkillStatRecord,
@@ -188,11 +189,14 @@ def _scanned_line(text: Any, cap: int, source: str) -> str:
     return " ".join(str(scanned or "").split())[:cap]
 
 
-def names_a_client(engine: Any, text: Any) -> bool:
+def names_a_client(engine: Any, text: Any, *, allow: str = "") -> bool:
     """Does ``text`` name a client, confirmed or waiting (the wall's own name
     list, ``workmap/clients/store.load_map``)? A list that cannot be read
     answers True: the draft is held, never shown on a guess (19-a; the
-    intelligence plan's release 10 asks it of every draft). BLOCKING."""
+    intelligence plan's release 10 asks it of every draft). ``allow``
+    (next leaps 19-c): ONE confirmed client's id whose own name does not
+    count (a skill for that client only); every other client, and every
+    waiting name, still does. BLOCKING."""
     try:
         from ..workmap.clients import names as client_names
         from ..workmap.clients import store as client_store
@@ -201,11 +205,11 @@ def names_a_client(engine: Any, text: Any) -> bool:
         body = str(text or "")
         size = client_names.NAMED_TEXT_MAX
         step = size - 200  # overlapping pieces: a name across a cut is still read
-        for table in (cmap.names, cmap.waiting_names):
+        for table, mine in ((cmap.names, str(allow or "")), (cmap.waiting_names, "")):
             if not table:
                 continue
             for i in range(0, max(1, len(body)), step):
-                if client_names.named_in(body[i : i + size], table):
+                if set(client_names.named_in(body[i : i + size], table)) - {mine}:
                     return True
         return False
     except Exception:  # noqa: BLE001 — unreadable: held
@@ -251,6 +255,12 @@ def _fenced_record(text: str) -> str:
 def _is_chat(cand: Any) -> bool:
     """19-a: a candidate found from chats (``source == "chat"``)."""
     return str(getattr(cand, "source", "") or SOURCE_RUN) == SOURCE_CHAT
+
+
+def _is_work(cand: Any) -> bool:
+    """19-c: a candidate found from the work record's pieces (a Build › Code
+    session in a real coding tool, or the owner's chat in one)."""
+    return str(getattr(cand, "source", "") or "") == SOURCE_WORK
 
 
 def _is_repeat(cand: Any) -> bool:
@@ -385,6 +395,43 @@ def _compose_skill_md(name: str, description: str, body: str) -> str:
         allow_unicode=True,
     ).strip()
     return f"---\n{front}\n---\n\n{body}\n"
+
+
+def _with_client(body_md: str, client: str) -> str:
+    """19-c: a draft's SKILL.md with ``client: <id>`` in its frontmatter."""
+    from .loader import compose_skill_md
+
+    try:
+        meta, instructions = _parse_frontmatter(str(body_md or ""))
+    except Exception:  # noqa: BLE001
+        meta, instructions = {}, str(body_md or "")
+    meta = dict(meta)
+    meta["client"] = str(client)
+    return compose_skill_md(meta, instructions)
+
+
+def _evidence_with_client(evidence_json: str, client: str) -> str:
+    from ..learning.repeats import load_evidence
+
+    got = load_evidence(evidence_json)
+    got["client"] = str(client)
+    return json.dumps(got)
+
+
+def client_of_evidence(evidence_json: Any) -> str:
+    """19-c: the client a draft was made for ("" = everyone's): its
+    evidence's ``client`` when it is a client id."""
+    from ..learning.repeats import load_evidence
+    from ..workmap.clients import CLIENT_ID_RE
+
+    cid = str(load_evidence(evidence_json).get("client") or "")
+    return cid if CLIENT_ID_RE.match(cid) else ""
+
+
+def _client_of_proposal(proposal_id: str, engine: Any) -> str:
+    with session_scope(engine) as db:
+        row = db.get(SkillProposalRecord, proposal_id)
+        return client_of_evidence(getattr(row, "evidence_json", "")) if row is not None else ""
 
 
 class SkillLearningEngine:
@@ -771,7 +818,7 @@ class SkillLearningEngine:
                 continue
             if isinstance(outcome, SkillProposalRecord):
                 self._set_candidate_status(cand.id, "distilled")
-                if not local and not _is_chat(cand):
+                if not local and not _is_chat(cand) and not _is_work(cand):
                     # A draft written from a Local only run is never added
                     # unasked: once kept, a skill reaches every later prompt,
                     # a cloud model's included. It waits for the owner. 19-a:
@@ -779,6 +826,7 @@ class SkillLearningEngine:
                     # act: "Approve learned skills automatically" is for runs).
                     # Release 10: a draft from repeated RUNS follows that
                     # setting, as every run's draft did: the owner chose it.
+                    # 19-c: nor a draft from the work record's coding sessions.
                     outcome = self._maybe_auto_approve(outcome)
                 proposal_ids.append(outcome.id)
                 if announce:
@@ -819,6 +867,15 @@ class SkillLearningEngine:
             if found is None:
                 return None
             return not any(unit.low_trust or unit.remote for unit, _lines in found)
+        if _is_work(cand):
+            # 19-c: the coding tools' own chats are read again; one that read
+            # web pages or other outside text makes it untrusted.
+            from ..learning import repeats
+
+            pieces = repeats.reread_work(self.engine, repeats.load_evidence(cand.evidence_json))
+            if pieces is None:
+                return None
+            return not any(unit.low_trust for unit, _summary, _events in pieces)
         if _is_repeat(cand):
             # Release 10: a repeat of runs. Its runs are read again; any now
             # low trust makes it untrusted.
@@ -857,6 +914,19 @@ class SkillLearningEngine:
             # A task a model on the owner's own PC or network answered keeps
             # the whole request home too (``repeats._home_if_here``).
             return any(repeats._home_if_here(self.p, unit).local_only for unit, _lines in found)
+        if _is_work(cand):
+            # 19-c: Local only when ANY piece was (as noted, or now: Local
+            # only or kept home on the record).
+            from ..learning import repeats
+
+            evidence = repeats.load_evidence(cand.evidence_json)
+            noted = [u for u in evidence.get("units") or [] if isinstance(u, dict)]
+            if not noted or any(bool(u.get("local_only", True)) for u in noted):
+                return True
+            pieces = repeats.reread_work(self.engine, evidence)
+            if pieces is None:
+                return True
+            return any(repeats._home_if_here(self.p, unit).local_only for unit, _s, _e in pieces)
         if _is_repeat(cand):
             # Release 10: a repeat of runs is Local only when ANY of its runs
             # was (as noted, or now), or was answered on this network.
@@ -890,6 +960,8 @@ class SkillLearningEngine:
             return await self._distill_taught_create(cand, complete)
         if _is_chat(cand):
             return await self._distill_chat_create(cand, complete)
+        if _is_work(cand):
+            return await self._distill_work_create(cand, complete)
         if _is_repeat(cand):
             return await self._distill_runs_create(cand, complete)
         # Release 10: a new skill is never drafted from ONE run (``_distill``
@@ -926,8 +998,11 @@ class SkillLearningEngine:
             return None
         if self._slug_taken(slugify(name)):
             return None
+        # 19-c: whose work it was, read AGAIN now (one confirmed client, or "").
+        client = await asyncio.to_thread(self._client_of_repeat, evidence)
         return await self._checked_mint(
             raw,
+            client=client,
             kind="create",
             skill_name=name,
             description=description,
@@ -993,10 +1068,13 @@ class SkillLearningEngine:
         if self._slug_taken(slugify(name)):
             return None
         body_md = _compose_skill_md(name, description, body)
+        # 19-c: whose work it was, read AGAIN now (one confirmed client, or "").
+        client = await asyncio.to_thread(self._client_of_repeat, evidence)
         # Release 10: the client-name check (19-a's HELD) is now one of the
         # draft's checks, made for every source at ``_checked_mint``.
         return await self._checked_mint(
             raw,
+            client=client,
             kind="create",
             skill_name=name,
             description=description,
@@ -1048,6 +1126,95 @@ class SkillLearningEngine:
                 line = _scanned_line(replies[-1].get("content"), _CHAT_REPLY, "chat")
                 if line:
                     chunk.append(f"- Iron Jarvis's reply, clipped: {line}")
+            parts.append("\n".join(chunk))
+        return "\n\n".join(parts), units, raw
+
+    async def _distill_work_create(
+        self, cand: SkillCandidateRecord, complete: Complete
+    ) -> "SkillProposalRecord | str | None":
+        """19-c: one draft from the work record's pieces (Build › Code
+        sessions in a real coding tool, or the owner's chats in one) that did
+        the same kind of work on three days. Each piece's own chat is read
+        AGAIN (``repeats.reread_work``): one gone, read in part or now
+        reading outside text is left out, and too few left ends the
+        candidate. Every line masked and scanned, the whole fenced; through
+        the one door every draft passes (``_checked_mint``), a client's own
+        skill when every piece is that one client's work."""
+        from ..learning import repeats
+
+        evidence = repeats.load_evidence(cand.evidence_json)
+        context = await asyncio.to_thread(self._work_context, evidence)
+        if context is None:
+            return None  # unreadable now: a bounded retry
+        record, units, raw = context
+        days = {repeats.day_of(u.start) for u in units}
+        if len(units) < repeats.MIN_UNITS or len(days) < repeats.MIN_DAYS:
+            return "dismiss"  # the pieces no longer hold three on three days
+        prompt = (
+            f"The owner did the same kind of task in {len(units)} coding sessions, on "
+            f"{len(days)} different days. Capture the repeatable procedure as a skill.\n\n"
+            f"{_fenced_record(record)}\n\n"
+            "Write the full SKILL.md now."
+        )
+        reply = await complete(_CHAT_CREATE_SYSTEM, prompt)
+        name, description, body = self._parse_skill_md(reply)
+        if not name:
+            return None
+        if self._slug_taken(slugify(name)):
+            return None
+        client = await asyncio.to_thread(self._client_of_repeat, evidence)
+        return await self._checked_mint(
+            raw,
+            client=client,
+            kind="create",
+            skill_name=name,
+            description=description,
+            body_md=_compose_skill_md(name, description, body),
+            prev_body_md="",
+            source_session_ids=list(dict.fromkeys(u.ref for u in units)),
+            signature=cand.signature,
+            source=SOURCE_WORK,
+            evidence_json=json.dumps(repeats.evidence_of(repeats.group_of(units), words=False)),
+        )
+
+    def _work_context(self, evidence: dict) -> "tuple[str, list[Any], list[str]] | None":
+        """``(record, units, raw)`` for a work-record repeat's request, or
+        None when the record cannot be read. Per piece, read again from its
+        tool's own chat (only read): the owner's requests, the steps in
+        order, the kinds of files, the final reply; every line masked and
+        scanned. A piece that now reads outside text is left out (its words
+        are never sent). ``raw``: every piece as read, for the draft's
+        check. BLOCKING."""
+        from ..learning import repeats
+        from . import teach as TT
+
+        found = repeats.reread_work(self.engine, evidence)
+        if found is None:
+            return None
+        parts: list[str] = []
+        raw: list[str] = []
+        units = []
+        for unit, _summary, events in found:
+            if unit.low_trust:
+                continue
+            units.append(unit)
+            raw += [unit.words, *TT.raw_of(events)]
+            chunk = [f"Session {len(units)} ({TT.tool_words(unit.chat.partition(':')[0])}):"]
+            asks = [ev for ev in events if ev.get("action") == "prompt.submitted" and not ev.get("subagent")]
+            for ev in asks[:_CHAT_OWNER_LINES]:
+                line = _scanned_line(ev.get("text"), _CHAT_LINE, "chat")
+                if line:
+                    chunk.append(f"- The owner: {line}")
+            steps = [line for line in (_scanned_line(x, _CHAT_LINE, "chat") for x in TT.trace(events)) if line]
+            chunk.append("- Steps, in order:\n" + ("\n".join(f"  {x}" for x in steps) or "  (none recorded)"))
+            if unit.kinds_in or unit.kinds_out:
+                chunk.append(
+                    f"- Kinds of files read: {', '.join(sorted(unit.kinds_in)) or 'none'}; "
+                    f"written: {', '.join(sorted(unit.kinds_out)) or 'none'}"
+                )
+            reply = _scanned_line(TT.final_reply(events), _CHAT_REPLY, "chat")
+            if reply:
+                chunk.append(f"- The final reply, clipped: {reply}")
             parts.append("\n".join(chunk))
         return "\n\n".join(parts), units, raw
 
@@ -1316,8 +1483,26 @@ class SkillLearningEngine:
         taken |= {slugify(p.skill_name) for p in pending if p.skill_name}
         return slug in taken
 
+    def _client_of_repeat(self, evidence: dict) -> str:
+        """19-c: the ONE confirmed client whose work every task of this
+        repeat is, read AGAIN from the record now (``repeats.owner_now``),
+        or "" (no client's, mixed, waiting, or unreadable: a draft that then
+        names a client is HELD, as in 19-a). BLOCKING; never raises."""
+        try:
+            from ..learning import repeats
+            from ..workmap.clients import CLIENT_ID_RE
+
+            owner = repeats.owner_now(self.engine, evidence)
+            if not owner or not owner.startswith("client:"):
+                return ""
+            cid = owner[len("client:"):]
+            return cid if CLIENT_ID_RE.match(cid) else ""
+        except Exception:  # noqa: BLE001 — unsure: no client's own skill
+            log.debug("skill draft: whose work a repeat was could not be read", exc_info=True)
+            return ""
+
     async def _checked_mint(
-        self, record: list[str], *, before: str = "", **fields: Any
+        self, record: list[str], *, before: str = "", client: str = "", **fields: Any
     ) -> "SkillProposalRecord | str | None":
         """THE one door a draft reaches Improvements by (the intelligence plan,
         release 10): its FINAL text is checked first (``draft_check.check``,
@@ -1331,13 +1516,22 @@ class SkillLearningEngine:
         from . import draft_check
 
         body = str(fields.get("body_md") or "")
-        verdict = await asyncio.to_thread(draft_check.check, self.engine, body, record, before=before)
+        verdict = await asyncio.to_thread(draft_check.check, self.engine, body, record, before=before,
+                                          client=client)
         if verdict.refused == draft_check.CLIENT:
             return HELD
         if verdict.refused:
             log.info("skill draft: refused when written (%s); nothing is shown", verdict.refused)
             return None
         fields["evidence_json"] = _with_checked(str(fields.get("evidence_json") or ""), verdict.clean)
+        if client and await asyncio.to_thread(names_a_client, self.engine, body):
+            # 19-c (D-19.2): work done for ONE client whose draft names that
+            # client (and no other: the check above) becomes a skill used
+            # only in that client's folders: ``client`` in its frontmatter
+            # and in its evidence (``approve`` writes it), never a skill for
+            # everyone.
+            fields["body_md"] = _with_client(body, client)
+            fields["evidence_json"] = _evidence_with_client(fields["evidence_json"], client)
         return self._mint_proposal(**fields)
 
     def _mint_proposal(
@@ -1419,9 +1613,10 @@ class SkillLearningEngine:
             if row is None:
                 return False
             db.expunge(row)
-        if row.status != "pending" or str(row.source or SOURCE_RUN) in ("chat", "taught"):
-            # A chat's draft, and one the owner taught (release D1), always
-            # waits for the owner.
+        if row.status != "pending" or str(row.source or SOURCE_RUN) in ("chat", "taught", SOURCE_WORK):
+            # A chat's draft, one the owner taught (release D1), and (19-c)
+            # one from the work record's coding sessions, always waits for
+            # the owner.
             return False
         units = [u for u in repeats.load_evidence(row.evidence_json).get("units") or [] if isinstance(u, dict)]
         if not units or any(bool(u.get("local_only", True)) for u in units):
@@ -1510,6 +1705,12 @@ class SkillLearningEngine:
         change_id = ""
         if kind == "refine" and name == prop_name:
             change_id = self._keep_before(proposal_id, name, target)
+        # 19-c: a draft made for ONE client stays that client's skill (from
+        # its evidence, never from an edited text: an edit cannot make it
+        # everyone's).
+        client = _client_of_proposal(proposal_id, self.engine)
+        if client:
+            provenance["client"] = client
         try:
             save_skill(skills_root, name, description, instructions, **provenance)
         except Exception:

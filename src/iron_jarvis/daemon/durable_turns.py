@@ -546,6 +546,13 @@ def reply_line(turn_id: str, frames: Any, status: str, *,
             work_notice = _clean_work_notice((done or {}).get("work_notice"))
             if work_notice is not None:
                 line["workNotice"] = work_notice
+            # 19-c: the repeat line was claimed for THIS reply (once per near
+            # repeat), so a reply written home while the page was away keeps it.
+            from ..learning.repeat_line import clean_line as _clean_repeat_line
+
+            repeat_line = _clean_repeat_line((done or {}).get("repeat_line"))
+            if repeat_line is not None:
+                line["repeatLine"] = repeat_line
             return {**line, **rows_extra}
         if status == "error":
             if partial:

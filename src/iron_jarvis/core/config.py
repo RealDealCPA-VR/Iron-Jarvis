@@ -895,6 +895,13 @@ class Config(BaseModel):
     #: "stop this kind" answer). Off: the suggestions still wait in
     #: Improvements; nothing rings.
     night_review_notice: bool = True
+    #: Next leaps 19-c: the line under a chat reply that finished, on a third
+    #: day, a kind of task last night's review saw done twice ("This is the
+    #: third time you've done this. I can draft a skill for this in
+    #: tonight's review."), once per kind of task. Its "stop this kind"
+    #: answer, "Stop noticing repeats". Off: no line; the night review still
+    #: drafts repeats into Improvements.
+    repeat_notice: bool = True
     #: 17-b (D-17.3): ONE message a night to the owner's destinations (never
     #: "This PC": the bell and the tray say it there) when last night's
     #: review made suggestions, the COUNT only ("Iron Jarvis has 3

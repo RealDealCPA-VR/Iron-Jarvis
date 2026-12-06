@@ -1251,6 +1251,16 @@ SETTINGS: tuple[SettingDef, ...] = (
       tier="ask", section="Night review", check=_taught_model_check,
       aliases=("move taught work to", "taught skills model", "where taught skills run"),
       placeholder="ollama:qwen3:8b"),
+    # Next leaps 19-c: the repeat line under a chat reply, once per kind of
+    # task; "Stop noticing repeats" under the line turns this off (the one
+    # writer, with Undo). Free, local, suggest-only: on by default (G10).
+    S("repeat_notice", "Point out a task I keep repeating", "memory", "bool",
+      "One line under a chat reply when you finish, on a third day, a kind of task you did on two "
+      "other days in the last five weeks: \"This is the third time you've done this. I can draft a "
+      "skill for this in tonight's review.\" Once for each kind of task, only while the night review "
+      "is on. Off: no line; the night review still drafts skills from repeats into Improvements.",
+      tier="allow", section="Night review",
+      aliases=("stop noticing repeats", "repeat notice", "the third time line", "notice repeats")),
     # Its "stop this kind" answer is a Notifications row (the build-out
     # plan's table of notices): Settings › Connections › Notifications, where
     # the card's "In the bell" switch is its one control (dashboard

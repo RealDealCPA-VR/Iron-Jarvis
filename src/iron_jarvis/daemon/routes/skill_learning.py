@@ -46,7 +46,16 @@ def _evidence(text: Any) -> dict[str, Any]:
         # Release D1: the one chat the owner taught (never its id or file).
         **({"taught": {k: str(got["taught"].get(k) or "") for k in ("tool", "title", "model")}}
            if isinstance(got.get("taught"), dict) else {}),
+        # Next leaps 19-c: the ONE client a draft was made for (the card
+        # says whose, by the client's name).
+        **({"client": str(got["client"])} if _client_id(got.get("client")) else {}),
     }
+
+
+def _client_id(value: Any) -> bool:
+    from ...workmap.clients import CLIENT_ID_RE
+
+    return isinstance(value, str) and bool(CLIENT_ID_RE.match(value))
 
 
 def _tryout_view(text: Any) -> dict[str, Any]:
@@ -95,6 +104,25 @@ def _proposal_view(p) -> dict[str, Any]:
     }
 
 
+def _proposal_views(engine: Any, rows: list) -> list[dict[str, Any]]:
+    """The Skills page's list: each :func:`_proposal_view`, and for a draft
+    made for ONE client (next leaps 19-c) ``client_line`` ("Used only in the
+    folders of Hartleys.") with its SKILL.md shown without the ``client:``
+    line (Approve keeps the client from the draft's evidence)."""
+    from ...inbox.collect import _without_client_line, client_names, client_skill_words
+
+    views = [_proposal_view(p) for p in rows]
+    names = client_names(engine) if any(v["evidence"].get("client") for v in views) else {}
+    for v in views:
+        line, _note = client_skill_words(v["evidence"], names)
+        if line:
+            v["client_line"] = line
+            v["body_md"] = _without_client_line(v["body_md"])
+            if v.get("prev_body_md"):
+                v["prev_body_md"] = _without_client_line(v["prev_body_md"])
+    return views
+
+
 def _decision_error(exc: ValueError) -> HTTPException:
     """Map the engine's ValueError: unknown proposal → 404, already-decided →
     409 (a double-click must not read as "it vanished")."""
@@ -136,7 +164,7 @@ def register(app: FastAPI, d) -> None:
         stats = engine.stats()
         return {
             **_settings_view(),
-            "proposals": [_proposal_view(p) for p in engine.proposals()],
+            "proposals": _proposal_views(d.platform.engine, engine.proposals()),
             "stats": stats.get("skills") or [],
             "pending_proposals": int(stats.get("pending_proposals") or 0),
             "pending_candidates": int(stats.get("pending_candidates") or 0),
@@ -145,7 +173,7 @@ def register(app: FastAPI, d) -> None:
     @app.get("/skills/proposals")
     def skill_proposals() -> dict[str, Any]:
         """All proposals, pending first (the GET /sessions {…: [...]} shape)."""
-        return {"proposals": [_proposal_view(p) for p in _engine().proposals()]}
+        return {"proposals": _proposal_views(d.platform.engine, _engine().proposals())}
 
     @app.get("/skills/teach")
     def teach_state(tool: str, id: str) -> dict[str, Any]:  # noqa: A002 - the chat's id

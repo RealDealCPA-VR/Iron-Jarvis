@@ -330,7 +330,12 @@ def session_skills(registry: Any, folder: Any) -> list[Skill]:
     except Exception:  # noqa: BLE001
         base = []
     names = {s.name.lower() for s in base}
-    return base + [s for s in project_skills(folder) if s.name.lower() not in names]
+    from .client_only import offered
+
+    # Next leaps 19-c: a client's skill is listed only inside that client's
+    # own folders (the turn's wall). Its name still shadows a folder skill of
+    # the same name, as a skill of the registry's always has.
+    return offered(base + [s for s in project_skills(folder) if s.name.lower() not in names])
 
 
 def find(registry: Any, name: str, folder: Any = "") -> "Skill | None":
@@ -343,18 +348,22 @@ def find(registry: Any, name: str, folder: Any = "") -> "Skill | None":
     candidates = [wanted]
     if ":" in wanted:
         candidates.append(wanted.rsplit(":", 1)[1].strip())
+    from .client_only import may_offer
+
     for cand in candidates:
         try:
             got = registry.get(cand) if registry is not None else None
         except Exception:  # noqa: BLE001
             got = None
         if got is not None:
-            return got
+            # Next leaps 19-c: a client's skill outside that client's own
+            # folders is not found (as if it did not exist).
+            return got if may_offer(got) else None
     if str(folder or "").strip():
         lowered = {c.lower() for c in candidates}
         for skill in project_skills(folder):
             if skill.name.lower() in lowered:
-                return skill
+                return skill if may_offer(skill) else None
     return None
 
 

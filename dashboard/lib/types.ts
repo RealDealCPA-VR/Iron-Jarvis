@@ -238,6 +238,9 @@ export interface SkillProposal {
   body_md: string;
   /** Refine only: the current on-disk body, for the before/after diff. */
   prev_body_md?: string | null;
+  /** Next leaps 19-c: "Used only in the folders of Hartleys." for a draft
+   *  made for ONE client (absent for everyone's). */
+  client_line?: string;
   status: "pending" | "approved" | "rejected";
   created_at?: string;
   decided_at?: string | null;

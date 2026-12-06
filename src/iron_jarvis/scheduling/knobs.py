@@ -207,6 +207,15 @@ def validate_knobs(
             found = None
             try:
                 found = skills.get(skill_name.strip()) if skills is not None else None
+                if found is not None and not from_user:
+                    from ..skills.client_only import may_offer
+
+                    if not may_offer(found):
+                        # Next leaps 19-c: to a model (the agent-made tool),
+                        # a client's skill outside that client's own folders
+                        # is a name the registry has not. The owner's own
+                        # Schedules page sees every skill.
+                        found = None
             except Exception:  # noqa: BLE001 — a broken registry refuses, never guesses
                 found = None
             if found is None:

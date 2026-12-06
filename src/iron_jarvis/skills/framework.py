@@ -408,11 +408,18 @@ class SkillRegistry:
         the user's words, and "ignore the above" in a playbook the user wrote
         is an instruction, not an attack. See :func:`scans_skill`.
         """
+        from .client_only import may_offer
+
         blocks: list[str] = []
         injected: list[str] = []
         for name in skill_names:
             skill = self._skills.get(name)
             if skill is None:
+                continue
+            if not may_offer(skill):
+                # Next leaps 19-c: a skill made for ONE client rides a run's
+                # prompt only inside that client's own folders (the run's
+                # wall), even when it is a default or an agent's own skill.
                 continue
             instructions = guarded_instructions(
                 skill, event_bus=event_bus, session_id=session_id

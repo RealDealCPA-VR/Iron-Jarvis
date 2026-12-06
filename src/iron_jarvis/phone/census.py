@@ -563,6 +563,8 @@ ALLOWED: frozenset[tuple[str, str]] = frozenset({
     ('GET', '/rehearsals/{rehearsal_id}'),
     ('POST', '/rehearsals/{rehearsal_id}/keep'),
     ('POST', '/rehearsals/{rehearsal_id}/stop'),
+    ('POST', '/repeats/stop'),
+    ('POST', '/repeats/{line_id}/not-for-this'),
     ('POST', '/reports/target'),
     ('GET', '/reviews'),
     ('POST', '/reviews/{session_id}/approve'),

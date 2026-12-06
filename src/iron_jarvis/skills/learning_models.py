@@ -33,6 +33,10 @@ from ..core.ids import new_id, utcnow
 #: Next leaps 19-a: where a skill draft came from.
 SOURCE_RUN = "run"
 SOURCE_CHAT = "chat"
+#: Next leaps 19-c: a draft from the same kind of piece of work on the work
+#: record (a Build › Code session in a real coding tool, or the owner's chat
+#: in one) done on three days (``learning/repeats.work_units``).
+SOURCE_WORK = "work"
 #: 19-a: a chat draft that names a client is HELD (never shown) until
 #: client-only skills exist (19-c). A candidate status beside pending /
 #: distilled / dismissed.

@@ -91,6 +91,9 @@ SLACK_S = 2.0
 _EXT_MAX = 8
 
 CHAT = "chat"
+#: 19-c: a piece of work from the work record (``workmap/lookup.repeat_rows``):
+#: a Build › Code session in a real coding tool, or the owner's chat in one.
+WORK = "work"
 #: The owner key of a unit whose client owner could not be worked out.
 UNKNOWN_OWNER = "?"
 
@@ -117,6 +120,9 @@ class Unit:
     remote: bool = False
     #: "" = no client's work; "client:<id>[,…]" = whose; "?" = unknown.
     owner: str = ""
+    #: 19-c, a piece of the work record (``source == "work"``): the coding
+    #: tool's own chat it is read again from, ``<tool>:<the tool's chat id>``.
+    chat: str = ""
 
 
 @dataclass
@@ -238,6 +244,60 @@ def groups(units: Iterable[Unit], *, tz: "tzinfo | None" = None) -> list[Group]:
         if not qualifies(members, tz=tz):
             continue
         taken.update(picked)
+        out.append(group_of(members, tz=tz))
+    return out
+
+
+# --------------------------------------------------------------------------- #
+# 19-c: one time short of a repeat (pure)
+# --------------------------------------------------------------------------- #
+#: Near repeats one night keeps at most (the newest first).
+NEAR_MAX = 40
+
+
+def near_groups(units: Iterable[Unit], *, tz: "tzinfo | None" = None,
+                taken: "Iterable[tuple[str, float]]" = ()) -> list[Group]:
+    """19-c: the kinds of task done ONE time short of a repeat: at least
+    :data:`MIN_UNITS` - 1 units on :data:`MIN_DAYS` - 1 different days, by
+    exactly the rule of :func:`groups` (built around the newest unit, same
+    owner, same source, the words AND the work), that are not a repeat yet.
+    One more such task on ANOTHER day would make them one (the moment line,
+    ``learning/repeat_line``). ``taken``: ``(ref, start)`` of units a repeat
+    already holds (left out). PURE and BOUNDED like :func:`groups`; at most
+    :data:`NEAR_MAX` near repeats, the newest first."""
+    from ..templates import SAME_TASK, similarity, task_tokens
+
+    held = {(str(r), float(t)) for r, t in taken}
+    pool = sorted((u for u in units if eligible(u) and (u.ref, u.start) not in held),
+                  key=lambda u: (-u.start, u.ref))[:UNITS_MAX]
+    words = [task_tokens(u.words) for u in pool]
+    used: set[int] = set()
+    out: list[Group] = []
+    for i, seed in enumerate(pool):
+        if len(out) >= NEAR_MAX:
+            break
+        if i in used:
+            continue
+        members = [seed]
+        picked = [i]
+        for j in range(i + 1, len(pool)):
+            other = pool[j]
+            if seed.start - other.start > WINDOW_DAYS * 86400:
+                break
+            if j in used or other.owner != seed.owner or other.source != seed.source:
+                continue
+            if similarity(words[i], words[j]) >= SAME_TASK and _work_matches(seed, other):
+                members.append(other)
+                picked.append(j)
+        if qualifies(members, tz=tz):
+            # Already a repeat (tonight's draft): none of its tasks is
+            # "one time short" under another seed either.
+            used.update(picked)
+            continue
+        days = {day_of(u.start, tz) for u in members}
+        if len(members) < MIN_UNITS - 1 or len(days) < MIN_DAYS - 1:
+            continue
+        used.update(picked)
         out.append(group_of(members, tz=tz))
     return out
 
@@ -369,17 +429,27 @@ def evidence_of(group: Group, *, words: bool = True) -> dict[str, Any]:
     the candidate, which a deleted chat takes them from. Pure."""
     def _unit(u: Unit) -> dict[str, Any]:
         row: dict[str, Any] = {
-            # Release 10: a run's task is found again by its run's id.
-            ("run" if u.source == RUN else "thread"): u.ref, "start": u.start, "end": u.end if math.isfinite(u.end) else None,
+            # Release 10: a run's task is found again by its run's id; 19-c:
+            # a piece of the work record's by its row's id.
+            ({RUN: "run", WORK: "work"}.get(u.source, "thread")): u.ref, "start": u.start,
+            "end": u.end if math.isfinite(u.end) else None,
             "at": _iso(u.start), "provider": u.provider, "model": u.model,
             "account": u.account, "local_only": bool(u.local_only),
         }
+        if u.source == WORK and u.chat:
+            # 19-c: the coding tool's own chat it is read again from (the
+            # tryout reads it the way a taught chat is read, ``skills/tryout``).
+            row["outside"] = u.chat
         if words:
             row["words"] = _masked(u.words)[:2000]
         return row
 
     return {
         "units": [_unit(u) for u in group.units],
+        # 19-c: whose work it was ("" none, "client:<id>" one client): a
+        # draft that names ONLY that client becomes that client's own skill
+        # (``skills/learning._client_of_draft`` reads the chats again).
+        "owner": str(group.newest.owner or ""),
         "tools": list(group.tools),
         "kinds_in": list(group.kinds_in),
         "kinds_out": list(group.kinds_out),
@@ -539,12 +609,40 @@ class _Ledger:
     runs: dict[str, list[tuple[float, float, str, str, str]]] = field(default_factory=dict)
     #: run id -> [ToolInvocation-like rows], oldest first
     tools: dict[str, list[Any]] = field(default_factory=dict)
+    #: 19-c: a CODING SESSION's (a Chat > Code thread's) tool rows, by its
+    #: thread id, oldest first: they run under its own session id
+    #: (``harness.sessions.session_id_for``), so its tasks are matched by
+    #: time inside that session alone (no other chat's row can be there).
+    coding: dict[str, list[Any]] = field(default_factory=dict)
 
 
-def _read_ledger(engine: Any, since: datetime, thread_ids: list[str]) -> _Ledger:
+def _coding_ids(engine: Any, thread_ids: list[str]) -> set[str]:
+    """19-c: which of these threads are coding sessions (``surface ==
+    "build"``). BLOCKING; RAISES."""
+    from sqlmodel import select
+
+    from ..core.db import session_scope
+    from ..core.models import BUILD_SURFACE, ChatThreadRecord as T
+
+    ids = list(dict.fromkeys(str(t) for t in thread_ids if t))
+    out: set[str] = set()
+    with session_scope(engine) as db:
+        for i in range(0, len(ids), _CHUNK):
+            out.update(str(t) for t in db.exec(
+                select(T.id).where(T.id.in_(ids[i:i + _CHUNK]), T.surface == BUILD_SURFACE)  # type: ignore[attr-defined]
+            ))
+    return out
+
+
+def _read_ledger(engine: Any, since: datetime, thread_ids: list[str],
+                 coding: "set[str] | None" = None) -> _Ledger:
     """BLOCKING; RAISES when the tables cannot be read. Every chat turn's run
     row (all chats, so a tool row is given to the right turn when two chats
-    overlap), bounded; the ``"chat"`` tool rows of the window, bounded."""
+    overlap), bounded; the ``"chat"`` tool rows of the window, bounded.
+    19-c: for the CODING SESSIONS among ``thread_ids`` (``coding``; None =
+    read which they are), their own run rows (by ``thread_id``, under a
+    session id that is not ``"chat"``) and their own tool rows
+    (``build:<thread id>``), bounded."""
     from sqlalchemy import literal_column
     from sqlmodel import select
 
@@ -552,6 +650,7 @@ def _read_ledger(engine: Any, since: datetime, thread_ids: list[str]) -> _Ledger
     from ..core.models import AgentRun, ToolInvocation
 
     wanted = set(thread_ids)
+    code = _coding_ids(engine, list(wanted)) if coding is None else (set(coding) & wanted)
     lo = _naive(since)
     with session_scope(engine) as db:
         run_rows = list(db.exec(
@@ -568,6 +667,34 @@ def _read_ledger(engine: Any, since: datetime, thread_ids: list[str]) -> _Ledger
         ))
         for r in tool_rows:
             db.expunge(r)
+        code_runs: list[Any] = []
+        code_rows: list[Any] = []
+        if code:
+            from ..harness.sessions import session_id_for
+
+            ids = sorted(code)
+            for i in range(0, len(ids), _CHUNK):
+                part = ids[i:i + _CHUNK]
+                code_runs += list(db.exec(
+                    select(AgentRun.id, AgentRun.created_at, AgentRun.finished_at, AgentRun.thread_id,
+                           AgentRun.provider, AgentRun.model)
+                    .where(AgentRun.thread_id.in_(part),  # type: ignore[union-attr]
+                           AgentRun.session_id != CHAT,
+                           AgentRun.created_at >= lo - timedelta(seconds=SLACK_S))
+                    .order_by(AgentRun.created_at.desc()).limit(RUNS_MAX)  # type: ignore[attr-defined]
+                ))
+                if len(code_rows) < TOOL_ROWS_MAX:
+                    got = list(db.exec(
+                        select(ToolInvocation)
+                        .where(ToolInvocation.session_id.in_([session_id_for(t) for t in part]),  # type: ignore[attr-defined]
+                               ToolInvocation.created_at >= lo - timedelta(seconds=SLACK_S))
+                        .order_by(ToolInvocation.created_at.desc(),
+                                  literal_column("toolinvocation.rowid").desc())
+                        .limit(TOOL_ROWS_MAX - len(code_rows))
+                    ))
+                    for r in got:
+                        db.expunge(r)
+                    code_rows += got
     tool_rows.reverse()
     turns = sorted(
         ((rid, created, finished) for rid, created, finished, *_ in run_rows
@@ -595,6 +722,25 @@ def _read_ledger(engine: Any, since: datetime, thread_ids: list[str]) -> _Ledger
             if ends[i] >= row.created_at:
                 led.tools.setdefault(ids[i], []).append(row)
                 break
+    if code:
+        # 19-c: a coding session's turns and tool rows are its own.
+        from ..harness.sessions import thread_of
+
+        for rid, created, finished, thread, provider, model in code_runs:
+            if created is None or str(thread or "") not in code:
+                continue
+            led.runs.setdefault(str(thread), []).append((
+                _epoch_of(created), _epoch_of(finished) if finished is not None else math.inf,
+                str(provider or ""), str(model or ""), str(rid),
+            ))
+        for rows in led.runs.values():
+            rows.sort(key=lambda t: t[0])
+        for row in sorted((r for r in code_rows if r.created_at is not None), key=lambda r: r.created_at):
+            if getattr(row, "rehearsed", False):
+                continue
+            led.coding.setdefault(thread_of(str(row.session_id or "")), []).append(row)
+        for tid in code:
+            led.coding.setdefault(tid, [])
     return led
 
 
@@ -767,6 +913,9 @@ def rows_of(ledger: "_Ledger | None", ref: str, start: float, end: float) -> lis
     same rows a unit was made from, to see whether the steps were the same.
     Pure on the already-read ``ledger``."""
     rows: list[Any] = []
+    if ledger is not None and ref in ledger.coding:
+        # 19-c: a coding session's own rows inside the piece of work.
+        return [r for r in ledger.coding[ref] if start - SLACK_S <= _epoch_of(r.created_at) < end]
     for r in _runs_in(ledger, ref, start, end):
         rows += ledger.tools.get(r[4], []) if ledger is not None else []
     return rows
@@ -791,19 +940,22 @@ def units(engine: Any, since: datetime, *, cmap: Any = None,
     from sqlmodel import select
 
     from ..core.db import session_scope
-    from ..core.models import ChatThreadRecord as T, chat_surface_only
+    from ..core.models import BUILD_SURFACE, ChatThreadRecord as T
 
     lo = _naive(since)
     with session_scope(engine) as db:
-        query = select(T.id, T.messages_json, T.setup_json, T.owner, T.created_at).where(
-            T.updated_at >= lo, chat_surface_only())
+        # 19-c: coding sessions (Chat > Code threads, ``surface == "build"``)
+        # are units too, read the same way, their tools from their own rows.
+        query = select(T.id, T.messages_json, T.setup_json, T.owner, T.created_at, T.surface).where(
+            T.updated_at >= lo)
         if thread_ids is not None:
             query = query.where(T.id.in_(list(thread_ids)))  # type: ignore[attr-defined]
         rows = list(db.exec(
             query.order_by(T.updated_at.desc()).limit(THREADS_MAX)  # type: ignore[attr-defined]
         ))
     ids = [str(r[0]) for r in rows]
-    ledger = _read_ledger(engine, since, ids)
+    ledger = _read_ledger(engine, since, ids,
+                          coding={str(r[0]) for r in rows if str(r[5] or "") == BUILD_SURFACE})
     folders: dict[str, str] = {}
     if cmap is not None:
         from ..workmap.clients.wall import thread_owners
@@ -814,7 +966,7 @@ def units(engine: Any, since: datetime, *, cmap: Any = None,
         folders = got
     floor = _epoch_of(since)
     out: list[Unit] = []
-    for tid, messages_json, setup_json, owner, created in rows:
+    for tid, messages_json, setup_json, owner, created, _surface in rows:
         try:
             messages = json.loads(messages_json or "[]")
         except (TypeError, ValueError):
@@ -1134,6 +1286,248 @@ def reread_with_rows(engine: Any, evidence: dict[str, Any]) -> "list[tuple[Unit,
 
 
 # --------------------------------------------------------------------------- #
+# 19-c: the work record's pieces (BLOCKING)
+# --------------------------------------------------------------------------- #
+def _tool_chat(engine: Any, rows: list[dict[str, Any]]) -> dict[str, str]:
+    """``{row id: "<tool>:<chat id>"}`` for the pieces whose coding tool's own
+    chat can be read again (``skills/teach.outside``): a chat in Claude Code
+    or Codex (``outside`` rows), and a Build › Code session in one of them
+    whose tool has answered. A session in another tool (Pi, OpenCode: kept
+    home, no reader) is left out. BLOCKING; RAISES."""
+    from sqlmodel import select
+
+    from ..core.db import session_scope
+    from ..skills.teach import TOOLS
+    from ..workmap.models import KIND_OUTSIDE, KIND_TOOL_CODE
+    from ..workmap.outside import split_ref
+
+    out: dict[str, str] = {}
+    hosted = [r for r in rows if r["kind"] == KIND_TOOL_CODE]
+    for r in rows:
+        if r["kind"] == KIND_OUTSIDE:
+            tool, cid = split_ref(str(r.get("ref") or ""))
+            if tool in TOOLS and cid:
+                out[str(r["id"])] = f"{tool}:{cid}"
+    if hosted:
+        from ..hosted.models import HostedSessionRecord as H
+
+        by_ref = {str(r["ref"]): str(r["id"]) for r in hosted}
+        ids = list(by_ref)
+        with session_scope(engine) as db:
+            for i in range(0, len(ids), _CHUNK):
+                for sid, harness, tool_sid in db.exec(
+                    select(H.id, H.harness, H.harness_session_id).where(H.id.in_(ids[i:i + _CHUNK]))  # type: ignore[attr-defined]
+                ):
+                    tool, cid = str(harness or ""), str(tool_sid or "").strip()
+                    if tool in TOOLS and cid:
+                        out[by_ref[str(sid)]] = f"{tool}:{cid}"
+    return out
+
+
+def _work_unit(r: dict[str, Any], chat: str, cmap: Any) -> "Unit | None":
+    """One piece of the work record as a unit: the piece's title as its
+    request words, the kinds of files it made or changed, the coding tool's
+    own subscription as its model (the draft is written on it, as a taught
+    chat's is), Local only or kept home as the piece is now, and its owner
+    from the wall (``wall.owners_of`` on its folder, title and files). Pure
+    on the already-read row."""
+    from ..skills.teach import TOOLS
+
+    started = r.get("started") or r.get("updated")
+    updated = r.get("updated") or started
+    if not isinstance(started, datetime) or not isinstance(updated, datetime):
+        return None
+    if str(r.get("outcome") or "") in ("failed", "cancelled"):
+        return None
+    paths = [str(f.get("path") or "") for f in r.get("files") or [] if isinstance(f, dict)]
+    kinds_out = frozenset(k for k in (_kind(x) for x in paths) if k)
+    tool = chat.partition(":")[0]
+    owner = _owner_key(cmap, str(r.get("folder") or ""), str(r.get("title") or ""), paths) if cmap is not None else ""
+    return Unit(
+        source=WORK, ref=str(r["id"]), start=_epoch_of(started), end=max(_epoch_of(updated), _epoch_of(started)),
+        words=" ".join(str(r.get("title") or "").split()), tools=(), kinds_in=frozenset(), kinds_out=kinds_out,
+        provider=TOOLS[tool][1] if tool in TOOLS else "", model="", account="",
+        local_only=bool(r.get("local_only")) or bool(r.get("keep_home")), owner=owner, chat=chat,
+    )
+
+
+#: 19-c: the coding tools' chats one :func:`work_units` call reads at most
+#: (only pieces whose words alone already repeat three times on three days).
+WORK_READS_MAX = 60
+
+
+def _with_chat(u: Unit, events: list[dict[str, Any]]) -> Unit:
+    """A piece of the work record with what its tool's own chat shows: the
+    tools in order, the kinds of files read and written (extensions only),
+    and LOW trust when it read web pages or other outside text
+    (``skills/teach.read_outside``: what a page says is never a skill).
+    Pure on the already-read events."""
+    from dataclasses import replace
+
+    from ..skills import teach as TT
+
+    read, wrote = TT.paths(events)
+    return replace(
+        u, tools=tuple(TT.tools_of(events)),
+        kinds_in=frozenset(k for k in (_kind(x) for x in read) if k),
+        kinds_out=frozenset(k for k in (_kind(x) for x in wrote) if k) | u.kinds_out,
+        low_trust=bool(TT.read_outside(events)),
+    )
+
+
+def _words_repeat(pool: list[Unit], *, tz: "tzinfo | None" = None) -> list[Unit]:
+    """The units whose WORDS alone already match at least
+    :data:`MIN_UNITS` units of the same owner on :data:`MIN_DAYS` days within
+    :data:`WINDOW_DAYS` days (itself counted), newest first: the only ones
+    worth opening a chat file for. Pure."""
+    from ..templates import SAME_TASK, similarity, task_tokens
+
+    us = sorted((u for u in pool if eligible(u)), key=lambda u: (-u.start, u.ref))
+    words = [task_tokens(u.words) for u in us]
+    keep: list[Unit] = []
+    for i, u in enumerate(us):
+        mates = [v for j, v in enumerate(us) if v.owner == u.owner and abs(v.start - u.start) <= WINDOW_DAYS * 86400
+                 and (i == j or similarity(words[i], words[j]) >= SAME_TASK)]
+        if qualifies(mates, tz=tz):
+            keep.append(u)
+    return keep
+
+
+def work_units(platform: Any, since: datetime, *, cmap: Any = None) -> list[Unit]:
+    """19-c ("Coding sessions and the work record's folders join the
+    units"): the pieces of the WORK RECORD worked on since ``since`` that the
+    other readers here do not already count, read through the record's ONE
+    reader (``workmap/lookup.repeat_rows``): Build › Code sessions in a real
+    coding tool and the owner's chats in another coding tool, each with a
+    folder. A piece whose tool's own chat cannot be read again is left out
+    (no draft could be written from it). Only the pieces whose words alone
+    already repeat (:func:`_words_repeat`) have their chat opened, at most
+    :data:`WORK_READS_MAX`, for its tools, its kinds of files and whether it
+    read outside text (:func:`_with_chat`: LOW trust, never grouped). Then
+    grouped only with each other (``groups``: one source per group) by the
+    same rule as every unit. BLOCKING, bounded (``lookup.REPEAT_ROWS_MAX``
+    rows, :data:`WORK_READS_MAX` chats); RAISES when the record cannot be
+    read."""
+    from ..skills import teach as TT
+    from ..workmap import lookup
+
+    rows = lookup.repeat_rows(platform, since)
+    chats = _tool_chat(platform.engine, rows)
+    base: list[Unit] = []
+    for r in rows:
+        chat = chats.get(str(r["id"]))
+        if not chat:
+            continue
+        u = _work_unit(r, chat, cmap)
+        if u is not None:
+            base.append(u)
+    out: list[Unit] = []
+    for u in _words_repeat(base)[:WORK_READS_MAX]:
+        tool, _, cid = u.chat.partition(":")
+        try:
+            summary, events = TT.outside(tool, cid)
+        except TT.TeachRefused:
+            continue  # gone, or cannot be read: not counted
+        if summary.get("truncated"):
+            continue  # read in part: never counted on a guess
+        out.append(_with_chat(u, events))
+    return out
+
+
+def reread_work(engine: Any, evidence: dict[str, Any]
+                ) -> "list[tuple[Unit, dict[str, Any], list[dict[str, Any]]]] | None":
+    """19-c: each piece of the work record the evidence names, read AGAIN:
+    ``(unit, the tool chat's summary, its events)`` (``skills/teach.outside``,
+    only read); a piece gone from the record, archived, or whose chat is gone
+    or read in part is left out. None when the record or the client map
+    cannot be read. BLOCKING; never raises."""
+    try:
+        from types import SimpleNamespace
+
+        from ..skills import teach as TT
+        from ..workmap import lookup
+        from ..workmap.clients import store as client_store
+
+        wanted = [str(u.get("work") or "") for u in (evidence.get("units") or [])
+                  if isinstance(u, dict) and u.get("work")]
+        if not wanted:
+            return []
+        cmap = client_store.load_map(engine)
+        rows = {str(r["id"]): r for r in lookup.repeat_rows(SimpleNamespace(engine=engine, config=None),
+                                                             datetime.now(timezone.utc), ids=wanted)}
+        chats = _tool_chat(engine, list(rows.values()))
+        out: list[tuple[Unit, dict[str, Any], list[dict[str, Any]]]] = []
+        for wid in wanted:
+            r, chat = rows.get(wid), chats.get(wid)
+            if r is None or not chat:
+                continue
+            unit = _work_unit(r, chat, cmap)
+            if unit is None:
+                continue
+            tool, _, cid = chat.partition(":")
+            try:
+                summary, events = TT.outside(tool, cid)
+            except TT.TeachRefused:
+                continue
+            if summary.get("truncated"):
+                continue
+            out.append((_with_chat(unit, events), summary, events))
+        return out
+    except Exception:  # noqa: BLE001 — unreadable: the caller holds the draft
+        log.debug("repeats: the work record's pieces of a draft could not be read again", exc_info=True)
+        return None
+
+
+def owner_now(engine: Any, evidence: dict[str, Any]) -> "str | None":
+    """19-c: whose work every task the evidence names is, read AGAIN from the
+    record now (each chat's or run's folder, its words and the files its
+    ledger rows touched, ``wall.owners_of`` with waiting names): "" (no
+    client's), "client:<id>" (one confirmed client), another owner key, or
+    None when the tasks disagree, a task is gone, or anything cannot be read.
+    BLOCKING; never raises."""
+    try:
+        from ..workmap.clients import store as client_store
+        from ..workmap.clients.wall import session_owners, thread_owners
+
+        cmap = client_store.load_map(engine)
+        wanted = [u for u in (evidence.get("units") or []) if isinstance(u, dict)]
+        if not wanted:
+            return None
+        keys: set[str] = set()
+        if any(u.get("work") for u in wanted):
+            got_w = reread_work(engine, evidence)
+            if got_w is None or len(got_w) != len(wanted):
+                return None
+            for unit, _summary, _events in got_w:
+                keys.add(unit.owner)
+        elif any(u.get("run") for u in wanted):
+            got = reread_runs(engine, evidence)
+            if got is None or len(got) != len(wanted):
+                return None
+            folders = session_owners(engine, cmap, [u.ref for u, _r in got])
+            if folders is None:
+                return None
+            for unit, rows in got:
+                paths = _tools_of([r for r in rows if bool(getattr(r, "ok", False))])[3]
+                keys.add(_owner_key(cmap, folders.get(unit.ref, ""), unit.words, paths))
+        else:
+            got2 = reread_with_rows(engine, evidence)
+            if got2 is None or len(got2) != len(wanted):
+                return None
+            folders = thread_owners(engine, cmap, [u.ref for u, _l, _r in got2])
+            if folders is None:
+                return None
+            for unit, _lines, rows in got2:
+                keys.add(_owner_key(cmap, folders.get(unit.ref, ""), unit.words, _tools_of(rows)[3]))
+        if len(keys) != 1 or UNKNOWN_OWNER in keys:
+            return None
+        return next(iter(keys))
+    except Exception:  # noqa: BLE001 — unsure
+        log.debug("repeats: whose work a repeat was could not be read again", exc_info=True)
+        return None
+
+
+# --------------------------------------------------------------------------- #
 # detect: groups become candidates (BLOCKING; no model)
 # --------------------------------------------------------------------------- #
 @dataclass
@@ -1158,6 +1552,8 @@ def _known(engine: Any) -> _Known:
     from ..skills.learning_models import SOURCE_CHAT, SkillCandidateRecord as C, SkillProposalRecord as P
     from ..templates import task_tokens
 
+    from .repeat_line import declined_words
+
     with session_scope(engine) as db:
         saved = [str(t or "") for t in db.exec(select(SavedPromptRecord.task))]
         payloads = [str(p or "") for p in db.exec(select(ScheduledTaskRecord.payload_json))]
@@ -1171,6 +1567,9 @@ def _known(engine: Any) -> _Known:
         )]
     rejected_sigs = {sig for sig, _src in rejected}
     out = _Known(saved=[task_tokens(t) for t in saved])
+    # 19-c: "Not for this" under a reply is final for that kind of task, like
+    # a rejected draft.
+    out.rejected += [task_tokens(w) for w in declined_words(engine)]
     # A run's draft the owner rejected before release 10 keeps the task's
     # words in its own signature (``create::<the task>``).
     for sig, src in rejected:
@@ -1196,8 +1595,9 @@ def _known(engine: Any) -> _Known:
 
 
 def _ref_of(u: dict[str, Any]) -> str:
-    """A unit's chat id or run id, as its evidence keeps it."""
-    return str(u.get("thread") or u.get("run") or "")
+    """A unit's chat id, run id or (19-c) work record row id, as its
+    evidence keeps it."""
+    return str(u.get("thread") or u.get("run") or u.get("work") or "")
 
 
 def _covered_by_saved(known: _Known, words: str) -> bool:
@@ -1237,6 +1637,16 @@ def drop_run(db: Any, session_id: str) -> int:
     from ..skills.learning_models import SOURCE_RUN
 
     return _drop(db, SOURCE_RUN, "run", session_id)
+
+
+def drop_work(db: Any, work_id: str) -> int:
+    """19-c: a Build › Code session was DELETED (``hosted/store.delete``, in
+    its own transaction): :func:`drop_thread`'s rule for the candidates made
+    from the work record's pieces (``work_id`` is the record's row id,
+    ``tool_code:<session id>``)."""
+    from ..skills.learning_models import SOURCE_WORK
+
+    return _drop(db, SOURCE_WORK, "work", work_id)
 
 
 def _drop(db: Any, source: str, key: str, ref: str) -> int:
@@ -1302,17 +1712,37 @@ def _signature(words: str, source: str = CHAT) -> str:
     return f"{source}::{normalized[:200]}"
 
 
-def detect(platform: Any, *, now: "datetime | None" = None) -> int:
+def _declined_holds(db: Any, group: Group) -> bool:
+    """19-c: does a "Not for this" row hold one of these tasks? Read inside
+    the candidate's own write (after the insert took the write lock), so an
+    answer given at the same moment is never missed."""
+    from .repeat_line import DECLINED, RepeatWatchRecord, units_of
+    from sqlmodel import select
+
+    mine = {(u.ref, u.start) for u in group.units}
+    for row in db.exec(select(RepeatWatchRecord).where(RepeatWatchRecord.status == DECLINED)):
+        if any((u.ref, u.start) in mine for u in units_of(row)):
+            return True
+    return False
+
+
+def detect(platform: Any, *, now: "datetime | None" = None, night: str = "") -> int:
     """Find the repeats of the last :data:`WINDOW_DAYS` days and add one
     chat candidate per new group. How many were added. BLOCKING; never
-    raises (0 when a store cannot be read: no candidate on a guess)."""
+    raises (0 when a store cannot be read: no candidate on a guess).
+
+    19-c: with ``night`` (the night review's own call), the kinds of task
+    done ONE time short of a repeat are kept for the moment line
+    (:func:`near_groups`, ``repeat_line.save_watch``), the ones a skill, a
+    template, a schedule, an earlier candidate or a "Not for this" already
+    covers left out."""
     learning = getattr(platform, "skill_learning", None)
     if learning is None or not learning._enabled():
         return 0
     engine = platform.engine
     try:
         from ..core.db import session_scope
-        from ..skills.learning_models import SOURCE_CHAT, SOURCE_RUN, SkillCandidateRecord
+        from ..skills.learning_models import SOURCE_CHAT, SOURCE_RUN, SOURCE_WORK, SkillCandidateRecord
         from ..workmap.clients import store as client_store
 
         moment = now or datetime.now(timezone.utc)
@@ -1322,9 +1752,20 @@ def detect(platform: Any, *, now: "datetime | None" = None) -> int:
         cmap = client_store.load_map(engine)  # RAISES when unreadable: fail closed
         # Release 10: the runs the owner asked for are units too (grouped
         # only with runs: ``groups``).
-        found = groups([_home_if_here(platform, u) for u in
-                        units(engine, since, cmap=cmap) + run_units(engine, since, cmap=cmap)])
-        known = _known(engine) if found else _Known()
+        # 19-c: and the work record's pieces (Build › Code sessions in a
+        # real coding tool, the owner's chats in one), grouped only with each
+        # other.
+        every = [_home_if_here(platform, u) for u in
+                 units(engine, since, cmap=cmap) + run_units(engine, since, cmap=cmap)
+                 + work_units(platform, since, cmap=cmap)]
+        found = groups(every)
+        near: list[Group] = []
+        if night:
+            taken = [(u.ref, u.start) for g in found for u in g.units]
+            # 19-c: only chat tasks are noticed at the moment (a run is not
+            # finished in a chat reply).
+            near = near_groups([u for u in every if u.source == CHAT], taken=taken)
+        known = _known(engine) if (found or near) else _Known()
         from ..templates import SAME_TASK, similarity, task_tokens
 
         added = 0
@@ -1343,15 +1784,28 @@ def detect(platform: Any, *, now: "datetime | None" = None) -> int:
             if learning._matches_existing_skill(words):
                 continue
             minted.append(mine)
-            source = SOURCE_RUN if group.newest.source == RUN else SOURCE_CHAT
+            source = {RUN: SOURCE_RUN, WORK: SOURCE_WORK}.get(group.newest.source, SOURCE_CHAT)
             with session_scope(engine) as db:
                 db.add(SkillCandidateRecord(
                     session_id=group.newest.ref, task=_masked(words)[:4000], kind="create",
                     signature=_signature(words, source), source=source,
                     evidence_json=json.dumps(evidence_of(group)),
                 ))
+                db.flush()  # the write lock first, then the check (19-c)
+                if _declined_holds(db, group):
+                    db.rollback()
+                    continue
                 db.commit()
             added += 1
+        if night:
+            from .repeat_line import save_watch
+
+            keep = [g for g in near if not _covered_by_saved(known, g.newest.words)
+                    and not _held_before(known, g) and not learning._matches_existing_skill(g.newest.words)]
+            try:
+                save_watch(engine, night, keep, now=moment)
+            except Exception:  # noqa: BLE001 — the drafts carry on without it
+                log.warning("repeats: the near repeats could not be kept for the moment line", exc_info=True)
         return added
     except Exception:  # noqa: BLE001 — the night review carries on without it
         log.warning("repeats: the chats could not be read for repeats", exc_info=True)
@@ -1359,9 +1813,11 @@ def detect(platform: Any, *, now: "datetime | None" = None) -> int:
 
 
 __all__ = [
-    "CHECKED_LINE", "Group", "MIN_DAYS", "MIN_UNITS", "RUN", "Rhythm", "THREADS_MAX", "UNKNOWN_OWNER", "Unit",
+    "CHECKED_LINE", "Group", "MIN_DAYS", "MIN_UNITS", "NEAR_MAX", "RUN", "Rhythm", "THREADS_MAX", "UNKNOWN_OWNER", "Unit",
+    "WORK", "drop_work", "reread_work", "work_units",
     "WINDOW_DAYS", "asked_for", "chat_units", "checked_line", "clock_words", "day_of", "days_words", "detect",
     "drop_run", "drop_thread", "eligible", "evidence_of", "group_of", "groups", "load_evidence", "matches",
+    "near_groups",
     "ordinal", "reread", "reread_runs", "reread_with_rows", "rhythm", "rows_of", "run_units", "times_line",
     "tools_line", "units",
 ]

@@ -308,7 +308,11 @@ class AppSearchTool(Tool):
             for r in (eng.store.list() if eng is not None else []):
                 out.append((kind, r.id, r.name or r.id, f"{getattr(r, 'state', '')}; {r.contract_text[:120]}"))
         elif kind == "skill":
+            from ..skills.client_only import client_of
+
             for s in p.skills.list():
+                if client_of(s):
+                    continue  # next leaps 19-c: never a skill made for ONE client
                 out.append((kind, s.name, s.name, s.description or ""))
         elif kind == "agent":
             reg = getattr(p, "agents_registry", None)

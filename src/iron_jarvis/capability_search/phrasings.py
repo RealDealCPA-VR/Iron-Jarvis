@@ -2835,6 +2835,16 @@ PHRASINGS: dict[str, tuple[str, ...]] = {
         'overnight look at what failed',
         'leave me suggestions in the morning',
     ),
+    'repeat_notice': (
+        'stop noticing repeats',
+        'stop telling me I keep doing the same thing',
+        'no more third time messages',
+        'point out tasks I repeat',
+        'tell me when I do the same task again',
+        'turn off the repeat line under replies',
+        'notice when I repeat a task',
+        "don't mention repeated tasks",
+    ),
     'night_review_notice': (
         'tell me what the review found',
         'ring the bell after the night review',

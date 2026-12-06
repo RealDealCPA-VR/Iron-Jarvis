@@ -258,12 +258,15 @@ def read_as_instruction(text: Any) -> bool:
         return True
 
 
-def check(engine: Any, draft: Any, record: Iterable[Any], *, before: Any = "") -> Verdict:
+def check(engine: Any, draft: Any, record: Iterable[Any], *, before: Any = "", client: str = "") -> Verdict:
     """Check a draft's final text (see the module docstring). ``record``:
     the work's own words, raw (every piece the draft was written from).
     ``before``: an improved skill's current text; only the lines the draft
     ADDS can refuse it (the owner's own text is theirs), but whether it is
-    clean is read off the WHOLE draft. BLOCKING."""
+    clean is read off the WHOLE draft. ``client`` (next leaps 19-c): the ONE
+    confirmed client whose work every task was; that client's own name does
+    not refuse the draft (it becomes a skill for that client only), any
+    other client's still does. BLOCKING."""
     from .learning import names_a_client
 
     whole = str(draft or "")  # bounded: the parser caps a draft
@@ -272,7 +275,7 @@ def check(engine: Any, draft: Any, record: Iterable[Any], *, before: Any = "") -
         return Verdict(refused=SECRET)
     if read_as_instruction(text):
         return Verdict(refused=INSTRUCTION)
-    if names_a_client(engine, text):
+    if names_a_client(engine, text, allow=client):
         return Verdict(refused=CLIENT)
     clean = (
         is_clean(whole, record)

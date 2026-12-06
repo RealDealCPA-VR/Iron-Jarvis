@@ -503,7 +503,11 @@ def live_sections(platform, app=None) -> list[Section]:
 
     # Skills.
     try:
-        skills = platform.skills.list()
+        from ..skills.client_only import client_of
+
+        # Next leaps 19-c: the Guide never lists a skill made for ONE client
+        # (its name may name the client; it is offered only in their folders).
+        skills = [s for s in platform.skills.list() if not client_of(s)]
         lines = [
             f"- {getattr(s, 'name', '')}: {_first_line(getattr(s, 'description', ''))[:160]}"
             for s in skills

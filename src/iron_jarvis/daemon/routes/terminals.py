@@ -1892,7 +1892,11 @@ def register(app: FastAPI, d) -> None:
 
             def _search() -> list:
                 try:
-                    return list(d.platform.skills.search(body.prompt, k=2))
+                    from ...skills.client_only import offered
+
+                    # Next leaps 19-c: never a skill made for ONE client
+                    # outside its folders (the turn's wall).
+                    return offered(d.platform.skills.search(body.prompt, k=4))[:2]
                 except Exception:  # noqa: BLE001 — skills must never break assist
                     return []
 

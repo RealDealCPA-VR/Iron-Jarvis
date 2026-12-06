@@ -833,6 +833,9 @@ def repeat_why(n: int, source: str = "chat") -> str:
     """Why the review made a draft from repeated tasks (the item's own
     evidence says the days and the tools). Release 10: a repeat of runs is
     said without "in chat"."""
+    if str(source or "") == "work":
+        # 19-c: from the work record's coding sessions.
+        return f"Written from the {int(n)} times you did the same kind of task in a coding session."
     where = " in chat" if str(source or "chat") == "chat" else ""
     return f"Written from the {int(n)} times you asked for the same kind of task{where}."
 
@@ -857,7 +860,10 @@ def _repeat_jobs(platform: Any, end: datetime, night: str = "") -> list[dict[str
     from ..learning import repeats
     from ..skills.learning_models import SkillCandidateRecord as C
 
-    repeats.detect(platform, now=end.replace(tzinfo=timezone.utc) if end.tzinfo is None else end)
+    # 19-c: with the night's key, so the near repeats are kept for the
+    # moment line under a reply (``learning/repeat_line``).
+    repeats.detect(platform, now=end.replace(tzinfo=timezone.utc) if end.tzinfo is None else end, night=night)
+    _retry_held_once(platform.engine)
     out: list[dict[str, Any]] = []
     with session_scope(platform.engine) as db:
         # Release 10: chats and runs (a repeat carries its evidence).
@@ -887,6 +893,55 @@ def _repeat_jobs(platform: Any, end: datetime, night: str = "") -> list[dict[str
                            local_only=bool(job["local_only"]), night=night)
     ]
     return (allowed or out)[:REPEAT_DRAFTS]
+
+
+#: 19-c: the key a held repeat's evidence gets when it is drafted once more.
+CLIENT_RETRY = "client_retry"
+
+
+def _retry_held_once(engine: Any) -> int:
+    """19-c: a repeat whose draft was HELD because it named a client (19-a,
+    "held until client-only skills") waits again, ONCE: tonight it may become
+    a skill for that one client (``skills/learning._checked_mint``). Its
+    evidence is marked :data:`CLIENT_RETRY` in the same write, so a draft
+    held again is never drafted a third time. A compare-and-set on the
+    status, at most :data:`SKILL_LOOK` a night. How many. BLOCKING; never
+    raises."""
+    from sqlalchemy import update
+
+    from ..learning import repeats
+    from ..skills.learning_models import HELD, SkillCandidateRecord as C
+
+    try:
+        changed = 0
+        with session_scope(engine) as db:
+            held = list(db.exec(
+                select(C.id, C.evidence_json).where(C.status == HELD, C.evidence_json.is_not(None),  # type: ignore[union-attr]
+                                                    C.evidence_json != "")
+                .order_by(C.created_at.asc()).limit(SKILL_LOOK)  # type: ignore[attr-defined]
+            ))
+            for cid, text in held:
+                evidence = repeats.load_evidence(text)
+                if evidence.get(CLIENT_RETRY) or not evidence.get("units"):
+                    continue
+                owner = str(evidence.get("owner") or "")
+                if "owner" in evidence and not (owner.startswith("client:") and "," not in owner):
+                    # The review of 19-c: no single client's work can never
+                    # become a client's own skill: not woken (no request
+                    # spent). One kept before 19-c says no owner: woken, and
+                    # whose it is is read again when drafted.
+                    continue
+                evidence[CLIENT_RETRY] = True
+                res = db.exec(
+                    update(C).where(C.id == cid, C.status == HELD)  # type: ignore[call-overload]
+                    .values(status="pending", evidence_json=json.dumps(evidence))
+                )
+                changed += int(getattr(res, "rowcount", 0) or 0)
+            db.commit()
+        return changed
+    except Exception:  # noqa: BLE001 — the night carries on without it
+        log.warning("night review: held repeats could not be woken for client-only skills", exc_info=True)
+        return 0
 
 
 def match(platform: Any, start: datetime, end: datetime, night: str = "") -> list[dict[str, Any]]:

@@ -38,7 +38,12 @@ class SkillSearchTool(Tool):
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         query = str(args.get("query", ""))
         k = int(args.get("k", 5))
-        hits = self._registry.search(query, k)
+        # Next leaps 19-c: a client's skill is found only inside that
+        # client's own folders (``client_only.may_offer``, the turn's wall);
+        # looked past, so the ones left out never shorten the answer.
+        from .client_only import offered as _offered
+
+        hits = _offered(self._registry.search(query, k + 8))[:k]
         folder = str(getattr(ctx, "workspace", "") or "")
         if folder and len(hits) < k:
             # v1.417.0: the session folder's own skills (``skills/native``)
@@ -50,7 +55,7 @@ class SkillSearchTool(Tool):
             for s in await asyncio.to_thread(native.project_skills, folder):
                 if self._registry.get(s.name) is None:
                     local._skills[s.name] = s
-            hits = hits + local.search(query, k - len(hits))
+            hits = hits + _offered(local.search(query, k - len(hits)))
         # Review (v1.417.0): what the model reads of each hit is the list's
         # own (``native.shown_entry``) — a description from another program's
         # folder or the session folder's own is SCANNED, a flagged name left
@@ -106,7 +111,12 @@ class SkillLoadTool(Tool):
         skill = self._registry.get(name) or await asyncio.to_thread(
             native.find, self._registry, name, folder,
         )
-        if skill is None:
+        from .client_only import may_offer as _may_offer
+
+        if skill is None or not _may_offer(skill):
+            # Next leaps 19-c: a client's skill outside that client's own
+            # folders answers exactly as a skill that does not exist (its
+            # name is never confirmed to another client's chat).
             return ToolResult(ok=False, error=f"unknown skill '{name}'")
         if not getattr(skill, "model_invocable", True):
             # Claude Code's rule (``disable-model-invocation: true``; Codex's
@@ -146,6 +156,11 @@ class SkillLoadTool(Tool):
                 "templates": skill.templates,
             },
         )
+
+
+#: Next leaps 19-c: ``skill_create`` over a name another client's skill
+#: holds. Says neither that a skill has the name nor whose it is.
+CREATE_NAME_TAKEN = "nothing was saved: that name cannot be used here. Choose another name"
 
 
 class SkillCreateTool(Tool):
@@ -201,6 +216,13 @@ class SkillCreateTool(Tool):
         # anything is written, pointing to ``skill_update``, which keeps the
         # version before the change in ``.history``.
         if name.strip() and (skills_root / slugify(name) / SKILL_FILE).exists():
+            from .client_only import hidden_dir
+
+            if await asyncio.to_thread(hidden_dir, skills_root / slugify(name)):
+                # Next leaps 19-c: another client's skill holds this name.
+                # Never written over, and never confirmed as a skill to this
+                # chat: the name is refused in words that say neither.
+                return ToolResult(ok=False, error=CREATE_NAME_TAKEN)
             return ToolResult(
                 ok=False,
                 error=(
@@ -329,6 +351,12 @@ class SkillUpdateTool(Tool):
             return "", {}, "which skill? Give its name"
         skills_root = self._config.home / "skills"
         skill_dir = skills_root / slugify(name)
+        from .client_only import hidden_dir
+
+        if hidden_dir(skill_dir):
+            # Next leaps 19-c: a client's skill outside that client's own
+            # folders answers exactly as a skill that is not there.
+            return "", {}, f"there is no skill named `{name}` in your skills"
         if not (skill_dir / SKILL_FILE).is_file():
             known = None
             try:

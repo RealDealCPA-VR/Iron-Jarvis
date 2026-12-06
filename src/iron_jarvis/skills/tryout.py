@@ -364,7 +364,10 @@ def reference_of(engine: Any, proposal: Any) -> "Reference | str":
         reply = ""
         agent_type = ""
         if newest.get("outside"):
-            return _outside_reference(newest, units)
+            # 19-c: a draft from the work record's coding sessions is read
+            # the same way, but (like every draft the owner did not teach) a
+            # chat that ran commands is not tried.
+            return _outside_reference(newest, units, taught=bool(evidence.get("taught")))
         if newest.get("run"):
             got = repeats.reread_runs(engine, {"units": [newest]})
             if not got:
@@ -422,7 +425,7 @@ def reference_of(engine: Any, proposal: Any) -> "Reference | str":
         return "unreadable"
 
 
-def _outside_reference(newest: dict, units: list) -> "Reference | str":
+def _outside_reference(newest: dict, units: list, *, taught: bool = True) -> "Reference | str":
     """Release D1: a taught Claude Code / Codex chat as the reference, read
     again from its own file (only read; ``skills/teach``). The same rules as
     a run or a chat: a chat that ran commands is not tried (D2 tries it in the
@@ -437,6 +440,8 @@ def _outside_reference(newest: dict, units: list) -> "Reference | str":
     if summary.get("truncated"):
         return "unreadable"
     commands = TT.ran_commands(events)
+    if commands and not taught:
+        return "commands"
     if commands:
         ran = [str(ev.get("command") or "") for ev in events if ev.get("action") == "command.executed"]
         if windows_only(ran) or any(str(ev.get("tool") or "").lower() == "powershell" for ev in events):

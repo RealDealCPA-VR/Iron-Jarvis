@@ -9551,13 +9551,26 @@ async def chat_stream(
         review_line = await _chat_turn.review_line_for(
             platform, body, dashboard=suggest_preferences, sidebar=arm_family is not None,
         )
+        # NOTICED AT THE MOMENT (19-c): the lock-step copy of chat_turn's —
+        # "This is the third time you've done this" under the reply that
+        # finished a kind of task last night's review saw done one time short
+        # of a repeat, only when nothing above rides it. Claimed once, off
+        # the loop. Never raises.
+        repeat_line = await _chat_turn.repeat_line_for(
+            platform, body, folder=_chat_turn.turn_work_folder(body, resolved_proj),
+            dashboard=suggest_preferences, sidebar=arm_family is not None,
+            low_trust=_chat_turn.finish_low_trust(_trust_state),
+            ended_well=bool((reply_text or "").strip()) and not _truncated and not _cut_end,
+            taken=(suggestion, client_question, review_line),
+        )
         # THE SUGGESTION LINE (03-b): the lock-step copy of chat_turn's — a
         # waiting suggestion about EXACTLY this chat's folder under ONE reply,
-        # only when nothing above rides it. Claimed once, off the loop.
+        # only when nothing above rides it (the repeat line included).
+        # Claimed once, off the loop.
         work_notice = await _chat_turn.work_notice_for(
             platform, body, folder=_chat_turn.turn_work_folder(body, resolved_proj),
             dashboard=suggest_preferences, sidebar=arm_family is not None,
-            taken=(suggestion, client_question, review_line),
+            taken=(suggestion, client_question, review_line, repeat_line),
         )
         # CONNECT DOOR (v1.359.0, G41): an app the message named for the
         # user's own data that is not connected gets its Connect door
@@ -9689,6 +9702,10 @@ async def chat_stream(
             # present. MIRROR NOTE (lock-step): chat_turn.py's response
             # carries the identical key from the same helper.
             "review_line": review_line,
+            # NOTICED AT THE MOMENT (19-c): {id, times} or null — ALWAYS
+            # present. MIRROR NOTE (lock-step): chat_turn.py's response
+            # carries the identical key from the same helper.
+            "repeat_line": repeat_line,
             # THE SUGGESTION LINE (03-b): {id, title, facts, kind, how} or
             # null — ALWAYS present. MIRROR NOTE (lock-step): chat_turn.py's
             # response carries the identical key from the same helper.
