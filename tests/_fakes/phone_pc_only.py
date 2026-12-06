@@ -231,6 +231,8 @@ PC_ONLY_ROUTES: dict[tuple[str, str], str] = {
     ('POST', '/agents/task-door/enable'): 'computers',
     ('POST', '/peer/v1/allows'): 'computers',
     ('POST', '/peer/v1/answer'): 'computers',
+    ('POST', '/peer/v1/hand-over'): 'computers',
+    ('PUT', '/peer/v1/hand-over/{hid}/files/{n}'): 'computers',
     ('GET', '/peer/v1/load'): 'computers',
     ('GET', '/peer/v1/models'): 'computers',
     ('POST', '/peer/v1/models/{server_id}/v1/chat/completions'): 'computers',
@@ -245,6 +247,8 @@ PC_ONLY_ROUTES: dict[tuple[str, str], str] = {
     ('PATCH', '/peers/{name}/allows'): 'computers',
     ('POST', '/peers/{name}/answer'): 'computers',
     ('POST', '/peers/{name}/check'): 'computers',
+    ('GET', '/peers/{name}/hand-over'): 'computers',
+    ('POST', '/peers/{name}/hand-over'): 'computers',
     ('PATCH', '/peers/{name}/send-queued'): 'computers',
     # other_doors
     ('GET', '/agents/task-door/task'): 'other_doors',
