@@ -1350,8 +1350,8 @@ async def _start_continued(d: Any, task: dict[str, Any]) -> str:
     """24-b: start a task that CARRIES ON a Chat › Code session: the session
     must still be there, not archived, on its own branch with its copy of the
     folder; the pay limit is the session's own model's; a folder whose night
-    tasks run in a sealed room refuses (a session the user started cannot move
-    into one, and its task never runs unsealed there). Then the task keeps the
+    tasks run in a sealed room refuses unless the session itself is sealed
+    (29-b: its own room; a night task never runs unsealed there). Then the task keeps the
     session and branch and the main folder's state, and its turn starts in
     that session (``started_by=night``: the night posture, through
     ``night.running_task_for``). Returns the turn's id; raises
@@ -1381,14 +1381,20 @@ async def _start_continued(d: Any, task: dict[str, Any]) -> str:
         platform, {"provider": setup.get("provider"), "model": setup.get("model")}))
     if why:
         raise CreateRefused(why)
+    from ...sandbox import room as R
+
+    # 29-b: a session the user sealed runs every command in its own room
+    # (or refuses it while the room is not ready), whoever started its turn.
+    sealed_session = R.spec_of_setup(setup) is not None
     recipe, _why = await asyncio.to_thread(NR.decide, platform.config, engine, task)
-    if recipe is not None:
+    if recipe is not None and not sealed_session:
         from .board_act import CONTINUE_SEALED
 
         raise CreateRefused(CONTINUE_SEALED)
-    while len(_NOT_SEALED_WHY) >= 1000:
-        _NOT_SEALED_WHY.pop(next(iter(_NOT_SEALED_WHY)))
-    _NOT_SEALED_WHY[tid] = CONTINUE_NOT_SEALED
+    if not sealed_session:
+        while len(_NOT_SEALED_WHY) >= 1000:
+            _NOT_SEALED_WHY.pop(next(iter(_NOT_SEALED_WHY)))
+        _NOT_SEALED_WHY[tid] = CONTINUE_NOT_SEALED
     await asyncio.to_thread(N.set_session, engine, tid, thread_id=thread, branch=str(git.get("branch") or ""))
     await asyncio.to_thread(_keep_main_before, engine, tid, git, work)
     turn_id = "bt_" + secrets.token_hex(8)

@@ -54,11 +54,13 @@ PR_CARD = "This pull request's session is archived, so it is not carried on toni
 ATTEMPT_CARD = "One attempt of several is not queued on its own: keep the one you want, then queue its session."
 ISSUE_AGAIN = "A task made from a GitHub issue is queued again from the issue: queue issue #{n} for tonight."
 CONTINUE_SEALED = (
-    "This folder's night tasks run in a sealed room, and a session you started cannot move into one, so it is "
-    "not carried on tonight. Open it to carry on, or add a new task for this folder on Tonight's list."
+    "This folder's night tasks run in a sealed room, and this session is not sealed, so it is not carried on "
+    "tonight. Turn on Sealed room in the session's ⋯ menu first, or add a new task for this folder on "
+    "Tonight's list."
 )
 
 S_CONTINUE = "It carries on in this session tonight, on its own branch {branch}."
+S_SEALED = " Its commands run in the session's sealed room."
 S_NEW_FOLDER = (
     "A new night task in {name}, on a branch of its own from the folder's current branch, with a summary of this "
     "session. Changes that are not committed are not in it."
@@ -149,18 +151,24 @@ async def plan_from_card(d: Any, kind: str, cid: str, *, handoff: bool = True) -
         if getattr(row, "archived_at", None) is not None:
             raise N.NightRefused(ARCHIVED_WORK, 409)
         words = CARRY_ON.format(title=_title(row.title))
-        git = B.facts_of(S._setup(row))  # noqa: SLF001 — the session's stored setup
+        setup = S._setup(row)  # noqa: SLF001 — the session's stored setup
+        git = B.facts_of(setup)
         if git and not git.get("removed_at"):
+            from ...sandbox import room as R
+
             checkout = S.checkout_of(row)
             problem = await asyncio.to_thread(S.folder_problem, S.folder_of(row))
             if problem:
                 raise N.NightRefused(f"This folder cannot be used: {problem}", 409)
+            # 29-b: a session the user sealed carries on in its own room.
+            sealed = R.spec_of_setup(setup) is not None
             recipe, _why = await asyncio.to_thread(NR.decide, platform.config, engine, {"folder": checkout})
-            if recipe is not None:
+            if recipe is not None and not sealed:
                 raise N.NightRefused(CONTINUE_SEALED, 409)
             branch = str(git.get("branch") or "")
+            sentence = S_CONTINUE.format(branch=branch or "its branch") + (S_SEALED if sealed else "")
             return {**base, "kind": "continue", "folder": checkout, "words": words, "continue_thread": cid,
-                    "branch": branch, "sentence": S_CONTINUE.format(branch=branch or "its branch")}
+                    "branch": branch, "sentence": sentence}
         if S.is_folderless(row):
             raise N.NightRefused(NO_FOLDER_WORK, 409)
         folder = await _check_folder(S.checkout_of(row) or S.folder_of(row))

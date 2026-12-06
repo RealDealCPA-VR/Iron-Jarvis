@@ -319,14 +319,61 @@ async def test_a_carry_on_task_keeps_its_session_folder_and_model(app, repo):
         "Carry on, and add a test")
 
 
-async def test_a_session_whose_folder_runs_night_work_sealed_is_not_carried_on(app, repo, monkeypatch):
+async def test_a_session_whose_folder_runs_night_work_sealed_is_carried_on_only_when_it_is_sealed(
+        app, repo, monkeypatch):
+    """A night task never runs unsealed in a folder whose night work is
+    sealed: an unsealed session is refused (at the press and again at the
+    start); a session the user sealed (29-b) carries on in its own room."""
+    from iron_jarvis.daemon.routes import build as build_routes
+    from iron_jarvis.daemon.routes import night as night_routes
     from iron_jarvis.harness import night_room as NR
+    from iron_jarvis.sandbox import room as R
 
     s = await branch_work(app, repo, {"a.py": "A = 1\n"}, "Sealed", check="failed")
     monkeypatch.setattr(NR, "decide", lambda config, engine, task: (object(), ""))
     status, out = await asgi(app, "POST", "/build/night", {"from": {"kind": "code", "id": s["sid"]}})
     assert status == 409 and out["detail"] == BA.CONTINUE_SEALED
     assert night_rows(app) == []
+
+    engine = app.state.platform.engine
+    with session_scope(engine) as db:
+        r = db.get(ChatThreadRecord, s["sid"])
+        setup = json.loads(r.setup_json or "{}")
+        setup[R.SWITCH_KEY] = True
+        r.setup_json = json.dumps(setup)
+        db.add(r)
+        db.commit()
+    status, look = await asgi(app, "GET", f"/board/coding/tonight?card={s['card']}")
+    assert look["refused"] == "" and look["sentence"].endswith(BA.S_SEALED)
+    status, task = await asgi(app, "POST", "/build/night", {"from": {"kind": "code", "id": s["sid"]}})
+    assert status == 201, task
+
+    seen: list[str] = []
+
+    async def fake_turn(d, thread, *a, **kw):
+        seen.append(thread)
+
+    monkeypatch.setattr(build_routes, "start_build_turn", fake_turn)
+    monkeypatch.setattr(night_routes, "pay_problem", lambda platform, provider, model: "")
+    started = await night_routes.start_task(app.state.d, N.get_task(engine, task["id"]))
+    assert started is True and seen == [s["sid"]]
+    assert task["id"] not in night_routes._NOT_SEALED_WHY
+
+    # The session's room was turned off before the night: the start refuses.
+    with session_scope(engine) as db:
+        db.add(N.NightTaskRecord(folder=str(repo), words="w", position=9, state=N.QUEUED,
+                                 continue_thread=s["sid"], from_card="code:other", id="night_again"))
+        db.commit()
+    with session_scope(engine) as db:
+        r = db.get(ChatThreadRecord, s["sid"])
+        setup = json.loads(r.setup_json or "{}")
+        setup.pop(R.SWITCH_KEY, None)
+        r.setup_json = json.dumps(setup)
+        db.add(r)
+        db.commit()
+    started = await night_routes.start_task(app.state.d, N.get_task(engine, "night_again"))
+    assert started is False and seen == [s["sid"]]
+    assert BA.CONTINUE_SEALED in N.get_task(engine, "night_again")["notes"][-1]["text"]
 
 
 # --------------------------------------------------------------------------- #
