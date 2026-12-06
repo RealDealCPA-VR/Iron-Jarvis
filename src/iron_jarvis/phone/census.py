@@ -226,6 +226,7 @@ ALLOWED: frozenset[tuple[str, str]] = frozenset({
     ('POST', '/build/sessions/{thread_id}/stop-step'),
     ('POST', '/build/sessions/{thread_id}/turn'),
     ('POST', '/build/sessions/{thread_id}/unarchive'),
+    ('GET', '/build/start/slash'),
     ('POST', '/capability/examples/forget-all'),
     ('POST', '/capability/examples/{example_id}/forget'),
     ('POST', '/capability/misses/{group_id}/decline'),

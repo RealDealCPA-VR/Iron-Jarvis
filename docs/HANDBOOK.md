@@ -129,6 +129,19 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## Your skills from the very first message in Chat › Code (v1.691.0)
+
+Type **/** in the box a new Chat › Code session starts from, and the same list
+a session shows opens: your skills, the skills of the folder you chose, and
+your Claude Code commands for it. Keep typing to narrow it, then press
+**Enter** or **Tab**. The skill goes to the start of your message, with
+anything you had already written after it, and **Send** starts the session
+and runs that skill with your words. **Escape** closes the list and leaves
+your words alone. Inside a session the list works as before, at any point,
+even while a reply is being written.
+
+---
+
 ## Any coding session in the sealed room, with its page (v1.690.0)
 
 A **Chat › Code** session can now run in the **sealed room** too, not only a

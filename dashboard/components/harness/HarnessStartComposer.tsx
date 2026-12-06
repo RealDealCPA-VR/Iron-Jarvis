@@ -35,9 +35,19 @@
  * by planning: otherwise its chip says why (`tryOnAvailability`) instead of
  * opening the list. Under Local only the model menu, "Try on…" and the team
  * list offer only models that stay on this PC or your network.
+ *
+ * The owner: "The native harness does not allow for / skill invocation and it
+ * should be there at the beginning and at any point in development." The box
+ * has the session's own "/" MENU (components/harness/HarnessComposerMenus
+ * `SlashMenu`, lib/buildComposer `slashRows`): your skills (`GET /skills`),
+ * the chosen folder's skills and Claude Code's commands for it
+ * (`GET /build/start/slash`, the session routes' own rows). A pick puts
+ * "/name " at the START of the box, the one place a session runs a typed
+ * "/name words" (lib/buildComposer `resolveTyped`); the new session reads
+ * its first message exactly that way, so nothing new rides the create.
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { ArrowUp, House, Loader2, Lock } from "lucide-react";
 // 29-b (R4.33): the start box's "Sealed room" switch and the folder's card.
@@ -91,6 +101,19 @@ import {
   type CodeDefaults,
 } from "@/lib/folderDefaults";
 import { HARNESS_COLUMN, HARNESS_COMPOSER_BOX } from "@/components/harness/harnessLook";
+import { SlashInvoking, SlashMenu } from "@/components/harness/HarnessComposerMenus";
+import { get } from "@/lib/api";
+import { slashTokenAt } from "@/lib/slash";
+import {
+  decodeCommands,
+  decodeSkills,
+  leadingSlash,
+  resolveTyped,
+  slashRows,
+  type CustomCommand,
+  type SkillOption,
+  type SlashRow,
+} from "@/lib/buildComposer";
 import { BUILD_CODE_PLACE, TO_BUILD_CODE_LEAD, buildCodeHref } from "@/lib/buildApp";
 import { PANE_COMPOSER_CARD, paneSendClass } from "@/components/terminal/paneChatLook";
 import {
@@ -694,6 +717,126 @@ export function HarnessStartComposer({
     if (err) setProblem(err);
   }
 
+  // ------------------------------------------------------------ the "/" menu
+  // The caret, so the menu opens on the "/word" it sits in (anywhere in the
+  // box, as in the session); Escape waves it away until the words change.
+  const [caret, setCaret] = useState(0);
+  const [slashDismissed, setSlashDismissed] = useState(false);
+  const [menuActive, setMenuActive] = useState(0);
+  const menuIdBase = useId();
+  // Your skills: read once. The folder's skills and Claude Code's commands:
+  // read for the folder chosen NOW (a list read for another folder is never
+  // shown: until the new one answers the menu says it is loading).
+  const [yourSkills, setYourSkills] = useState<SkillOption[] | null>(null);
+  const [startLists, setStartLists] = useState<{
+    folder: string;
+    skills: SkillOption[];
+    custom: CustomCommand[];
+    note: string;
+  } | null>(null);
+  const yoursAsked = useRef(false);
+  const listsAsked = useRef<string | null>(null);
+  const slashToken = !busy && !slashDismissed ? slashTokenAt(text, caret) : null;
+  const leading = !busy ? leadingSlash(text) : null;
+  const wantsLists = !!slashToken || !!leading;
+  const listFolder = folder ?? "";
+  useEffect(() => {
+    if (!wantsLists) return;
+    if (!yoursAsked.current) {
+      yoursAsked.current = true;
+      get<unknown>("/skills")
+        .then((r) => setYourSkills(decodeSkills(r, "yours")))
+        .catch(() => setYourSkills([]));
+    }
+    if (listsAsked.current === listFolder) return;
+    listsAsked.current = listFolder;
+    const q = listFolder ? `?folder=${encodeURIComponent(listFolder)}` : "";
+    get<unknown>(`/build/start/slash${q}`)
+      .then((r) => {
+        const o = r && typeof r === "object" ? (r as { note?: unknown; commands_note?: unknown }) : {};
+        const note = [o.note, o.commands_note].filter((x): x is string => typeof x === "string" && !!x).join(" ");
+        setStartLists({ folder: listFolder, skills: decodeSkills(r, "folder"), custom: decodeCommands(r), note });
+      })
+      // An older Iron Jarvis (no such route) or one that is away: your own
+      // skills still list.
+      .catch(() => setStartLists({ folder: listFolder, skills: [], custom: [], note: "" }));
+  }, [wantsLists, listFolder]);
+  const lists = startLists && startLists.folder === listFolder ? startLists : null;
+  // Claude Code recognizes its custom commands only at the START of a
+  // message, so they are offered only for a "/word" there.
+  const atStart = !!slashToken && !text.slice(0, slashToken.start).trim();
+  const slashList: SlashRow[] = slashToken
+    ? slashRows(slashToken.query, [], lists?.skills ?? null, yourSkills, null, atStart ? (lists?.custom ?? null) : null)
+    : [];
+  const slashLoading = yourSkills === null || lists === null;
+  const slashListId = `${menuIdBase}-slash`;
+  const activeRow = Math.min(menuActive, Math.max(slashList.length - 1, 0));
+  // After "/name " — what Send will run, said above the box (the session's
+  // own line), from the same lists the new session reads it with.
+  const invoking =
+    !slashToken && leading?.hasSpace
+      ? resolveTyped(text, [], lists?.skills ?? null, yourSkills, lists?.custom ?? null)
+      : null;
+  const menuWord = slashToken ? `/${slashToken.query}` : "";
+  useEffect(() => {
+    setMenuActive(0);
+  }, [menuWord]);
+
+  /** A row picked: "/name " goes to the START of the box (the words already
+   *  written follow it), the one place the new session runs a typed
+   *  "/name words"; the caret waits after it for the words. */
+  function pickSlash(row: SlashRow) {
+    const tok = slashTokenAt(text, caret);
+    if (!tok || row.kind === "command") return;
+    const name = row.kind === "custom" ? row.command.name : (row.skill.invoke ?? row.skill.name);
+    const rest = `${text.slice(0, tok.start)} ${text.slice(tok.end)}`.replace(/\s+/g, " ").trim();
+    const next = `/${name} ${rest}`;
+    const at = name.length + 2;
+    setText(next);
+    setCaret(at);
+    setSlashDismissed(false);
+    // The key's own select event can still report the caret where it was
+    // (inside the old "/word"), so the caret is set again once it has moved.
+    requestAnimationFrame(() => {
+      const el = boxRef.current;
+      if (el) {
+        el.focus();
+        el.selectionStart = el.selectionEnd = at;
+      }
+      setCaret(at);
+    });
+  }
+
+  /** The menu's keys, asked before the box's own: ↑↓ move, Enter or Tab
+   *  picks (Enter waits while a list is still read), Escape closes the menu
+   *  without touching the words. True when the key was handled. */
+  function onMenuKey(e: React.KeyboardEvent<HTMLTextAreaElement>): boolean {
+    if (!slashToken) return false;
+    if (e.key === "Escape") {
+      e.preventDefault();
+      setSlashDismissed(true);
+      return true;
+    }
+    const n = slashList.length;
+    if ((e.key === "ArrowDown" || e.key === "ArrowUp") && n > 0) {
+      e.preventDefault();
+      setMenuActive((activeRow + (e.key === "ArrowDown" ? 1 : n - 1)) % n);
+      return true;
+    }
+    if ((e.key === "Enter" && !e.shiftKey) || e.key === "Tab") {
+      if (n > 0) {
+        e.preventDefault();
+        pickSlash(slashList[activeRow]);
+        return true;
+      }
+      if (e.key === "Enter" && slashLoading) {
+        e.preventDefault();
+        return true;
+      }
+    }
+    return false;
+  }
+
   const folderProblem = problem && isFolderProblem(problem) ? problem : null;
   const otherProblem = problem && !folderProblem ? problem : null;
   const ready = !busy && (!!text.trim() || att.files.length > 0);
@@ -705,6 +848,20 @@ export function HarnessStartComposer({
     <div data-testid="harness-new-composer" className={`flex h-full min-h-[240px] flex-col justify-center px-1 ${HARNESS_COLUMN}`}>
       <p className="mb-3 text-center text-[14px] font-medium text-zinc-200">What should we build?</p>
       <div data-dock-composer="" className={`flex ${PANE_COMPOSER_CARD}`}>
+        {/* The "/" menu — above the box, never over it (the session's own). */}
+        {slashToken ? (
+          <SlashMenu
+            listId={slashListId}
+            rows={slashList}
+            active={activeRow}
+            loading={slashLoading}
+            note={lists?.note ?? ""}
+            onPick={pickSlash}
+            onHover={setMenuActive}
+          />
+        ) : invoking ? (
+          <SlashInvoking target={invoking} />
+        ) : null}
         <AttachmentChips files={att.files} uploading={att.uploading} onRemove={att.remove} />
         {att.problem ? (
           <p role="alert" className="px-3 pt-1 text-[12px] text-tone-warn">
@@ -724,7 +881,14 @@ export function HarnessStartComposer({
           value={text}
           rows={2}
           disabled={busy}
-          onChange={(e) => setText(e.target.value)}
+          aria-controls={slashToken ? slashListId : undefined}
+          aria-activedescendant={slashToken && slashList.length > 0 ? `${slashListId}-row-${activeRow}` : undefined}
+          onChange={(e) => {
+            setText(e.target.value);
+            setCaret(e.target.selectionStart ?? e.target.value.length);
+            setSlashDismissed(false);
+          }}
+          onSelect={(e) => setCaret(e.currentTarget.selectionStart ?? 0)}
           onPaste={(e) => {
             const pasted = pastedFiles(e.clipboardData);
             if (!pasted.length) return;
@@ -733,6 +897,7 @@ export function HarnessStartComposer({
           }}
           onKeyDown={(e) => {
             if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+            if (onMenuKey(e)) return;
             if (e.key === "Enter" && !e.shiftKey) {
               e.preventDefault();
               void send();

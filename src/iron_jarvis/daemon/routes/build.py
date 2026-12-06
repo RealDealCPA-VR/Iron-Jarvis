@@ -3302,6 +3302,52 @@ def drop_empty_work_folder(platform: Any, thread_id: str) -> bool:
     return False
 
 
+def folder_skill_rows(platform: Any, layer_folder: Any, folder: Any) -> tuple[list[dict[str, Any]], str]:
+    """The "/" menu's FOLDER skills (BLOCKING: stats and small reads): the
+    harness layer's skills of ``layer_folder`` (only a VALID layer's; an
+    invalid one offers none and the note says why), then (v1.417.0, skill
+    parity, ``skills/native``) the skills ``folder`` brings for the
+    harnesses — ``.claude/skills``, ``.agents/skills``, ``.grok/skills``,
+    ``.opencode/skills``, ``.pi/skills`` from it up to the repository root —
+    marked ``kind: "project"`` (the box sends them as ``skill``; the lane
+    finds them in the folder). One a skill of the library or the harness
+    layer shares a name with is not offered (Claude Code: personal before
+    project); ``user-invocable: false`` is never offered. One list for a
+    session's box and for the new-session box."""
+    from ...harness.picked_skill import folder_skills
+    from ...skills.native import project_skills
+
+    try:
+        known = set(platform.registry.names())
+    except Exception:  # noqa: BLE001 — the validator then skips tool names
+        known = None
+    skills, note = folder_skills(layer_folder, known_tools=known)
+    reg = getattr(platform, "skills", None)
+    taken = {str(s.get("name", "")).lower() for s in skills}
+    for sk in project_skills(folder):
+        if sk.name.lower() in taken or not sk.user_invocable:
+            continue
+        if reg is not None and reg.get(sk.name) is not None:
+            continue
+        taken.add(sk.name.lower())
+        skills.append({
+            "name": sk.name, "description": sk.description, "kind": "project",
+            "argument_hint": sk.argument_hint,
+        })
+    return skills, note
+
+
+def command_rows(platform: Any, folders: list[str]) -> tuple[list[dict[str, Any]], str]:
+    """Claude Code's own custom "/" commands for ``folders`` (BLOCKING,
+    cached): the personal ones, each folder's ``.claude/commands``, every
+    enabled plugin's, and a plugin's skills under ``<plugin>:<skill>``.
+    Names, descriptions and hints only (``harness/claude_commands``)."""
+    from ...harness import claude_commands as CC
+
+    found = CC.discover(folders, registry=getattr(platform, "skills", None))
+    return [c.row() for c in found.commands] + [s.row() for s in found.skills], found.note
+
+
 def command_folders(row: Any) -> list[str]:
     """The folders whose ``.claude/commands`` a session's "/" offers: its
     working folder, and (v1.375.0) the folder the user picked when it works
@@ -6269,40 +6315,12 @@ def register(app: FastAPI, d: Any) -> None:
         — only a VALID layer's (the turn would not read the others); an
         invalid layer offers none and its ``note`` says why. The user's own
         skills are ``GET /skills``, as in Chat. Sync: the threadpool runs it."""
-        from ...harness.picked_skill import folder_skills
-
         row = S.get_row(d.platform.engine, thread_id)
         if row is None:
             raise HTTPException(status_code=404, detail="no such coding session")
-        try:
-            known = set(d.platform.registry.names())
-        except Exception:  # noqa: BLE001 — the validator then skips tool names
-            known = None
         # v1.375.0: a branch's layer is its worktree's, else the main
         # checkout's (S.layer_folder_of — the session's folder otherwise).
-        skills, note = folder_skills(S.layer_folder_of(row), known_tools=known)
-        # v1.417.0 (skill parity, ``skills/native``): the skills the session
-        # FOLDER brings for the harnesses — ``.claude/skills``,
-        # ``.agents/skills``, ``.grok/skills``, ``.opencode/skills``,
-        # ``.pi/skills`` from its folder up to the repository root — marked
-        # ``kind: "project"`` (the box sends them as ``skill``; the lane finds
-        # them in the folder). One a skill of the library or the harness
-        # layer shares a name with is not offered (Claude Code: personal
-        # before project); ``user-invocable: false`` is never offered.
-        from ...skills.native import project_skills
-
-        reg = getattr(d.platform, "skills", None)
-        taken = {str(s.get("name", "")).lower() for s in skills}
-        for sk in project_skills(S.folder_of(row)):
-            if sk.name.lower() in taken or not sk.user_invocable:
-                continue
-            if reg is not None and reg.get(sk.name) is not None:
-                continue
-            taken.add(sk.name.lower())
-            skills.append({
-                "name": sk.name, "description": sk.description, "kind": "project",
-                "argument_hint": sk.argument_hint,
-            })
+        skills, note = folder_skill_rows(d.platform, S.layer_folder_of(row), S.folder_of(row))
         return {"skills": skills, "note": note}
 
     @app.get("/build/sessions/{thread_id}/commands")
@@ -6318,16 +6336,30 @@ def register(app: FastAPI, d: Any) -> None:
         that was never installed is not offered. Names, descriptions and
         argument hints only — never a command's text. Sync: the threadpool
         runs it (stats and small reads, cached)."""
-        from ...harness import claude_commands as CC
-
         row = S.get_row(d.platform.engine, thread_id)
         if row is None:
             raise HTTPException(status_code=404, detail="no such coding session")
-        found = CC.discover(command_folders(row), registry=getattr(d.platform, "skills", None))
-        return {
-            "commands": [c.row() for c in found.commands] + [s.row() for s in found.skills],
-            "note": found.note,
-        }
+        commands, note = command_rows(d.platform, command_folders(row))
+        return {"commands": commands, "note": note}
+
+    @app.get("/build/start/slash")
+    def build_start_slash(folder: str = "") -> dict[str, Any]:
+        """The "/" menu of Chat › Code's NEW-SESSION box, before any session
+        exists: the chosen folder's own skills (``skills``, ``note``) and
+        Claude Code's custom commands for it (``commands``,
+        ``commands_note``), the same rows the two session routes above list
+        for a session in that folder. No folder, or one a session could not
+        be started in, lists only what needs no folder (the personal and
+        plugin commands). Never makes a session or a folder; names,
+        descriptions and argument hints only. Sync: the threadpool runs it."""
+        from ...core.fs_policy import root_problem
+
+        where = str(folder or "").strip()
+        if where and root_problem(where, for_reading=True):
+            where = ""
+        skills, note = folder_skill_rows(d.platform, where, where) if where else ([], "")
+        commands, commands_note = command_rows(d.platform, [where] if where else [])
+        return {"skills": skills, "note": note, "commands": commands, "commands_note": commands_note}
 
     @app.post("/build/sessions/{thread_id}/rewind")
     async def build_rewind(thread_id: str, body: BuildRewindBody) -> Any:
