@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.681.0
+
+**A task, schedule or goal described in plain words starts with what it needs.** A task you type, and a schedule or goal you describe in your own words, now starts with the tools the job needs even when your words do not name them.
+
 ## v1.680.0
 
 **Drag steps into and out of an If or a For each.** On the Workflows page you can now build an **If** or a **For each** on the canvas by hand, the same as one made in chat.
@@ -77,7 +81,3 @@
 ## v1.662.0
 
 **Recorded tasks run on a schedule in the Jarvis browser, with proof.** A skill you recorded in the browser sidebar can now run on a schedule in the **Jarvis browser**, with nobody there.
-
-## v1.661.1
-
-**A fixed set of everyday requests now measures whether a reply gets the tools it needs.** Nothing changes on screen in this release: it adds the measure the next changes to how a reply's tools are picked are checked against.
