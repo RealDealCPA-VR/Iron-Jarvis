@@ -129,6 +129,49 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## Any coding session in the sealed room, with its page (v1.684.0)
+
+A **Chat › Code** session can now run in the **sealed room** too, not only a
+night task: its commands and the programs it keeps running (a dev server) run
+in a small machine on this PC that holds only the session's own copy of the
+folder, with no network and none of your other files. It needs Docker or
+Podman. It is off until you turn it on.
+
+**Turning it on.** In the start box, press **Sealed room** beside Local only
+before you send (it shows for a folder that is a git repository: a sealed
+session always works on its own copy of the folder). Or open a session's ⋯
+menu and press **Sealed room**. A folder whose room is not set up yet shows
+the same card Tonight shows, in a session's words: the image it downloads,
+where it comes from, the install step that runs once with the internet on
+before any model writes a line, and the port of its page. **Set it up** keeps
+that answer for the folder (its night tasks use it too); **Not now** keeps
+nothing. While the room is set up the menu says *Getting ready* and the
+session's commands wait for it; if the setup fails, it says why and offers
+**Try again**. Nothing ever runs on your PC instead.
+
+A sealed session wears a **Sealed** mark beside its folder and on its row in
+the list.
+
+**Turning it off asks first**: *Turn off the sealed room for this session?
+Its next commands run on your PC, as you, and can reach your other folders and
+the network.* **Turn it off** removes the room and the programs in it. A
+session the night shift runs in the sealed room stays sealed and says so.
+
+**Its page.** A dev server started in the room (`npm run dev`) gets a **page
+door**: an address on this PC (`http://127.0.0.1:…`) that leads to the port
+it serves inside the room. The session's reply says the address; open it in
+the **Browser pane**, where Jarvis's own pictures of the page work as for any
+page of the session. The room itself keeps no network: the door carries only
+the page's own traffic, and only from this PC. The **Session** tab lists what
+the room holds (its copy of the folder and its packages) and each door, with
+whether a program serves it yet.
+
+**From chat**: "turn on the sealed room for this session" or "run this coding
+session without the sealed room". Turning it off asks on its card, whatever
+your approval setting; Undo puts back what it was.
+
+---
+
 ## Iron Jarvis learns from requests that went wrong, and from how you ask (v1.689.0)
 
 Two new groups on **Improvements**, filled as you work. Nothing to set up.
