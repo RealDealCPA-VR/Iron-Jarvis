@@ -152,8 +152,16 @@ def test_the_first_guess_comes_from_the_folders_files(tmp_path):
     js.mkdir()
     (js / "package.json").write_text("{}", encoding="utf-8")
     (js / "package-lock.json").write_text("{}", encoding="utf-8")
-    assert NR.guess(js) == {"image": NR.NODE_IMAGE, "prepare": "npm ci", "dep_paths": ["node_modules"]}
+    assert NR.guess(js) == {"image": NR.NODE_IMAGE, "prepare": "npm ci", "dep_paths": ["node_modules"], "ports": []}
     assert NR.guess(tmp_path / "empty")["prepare"] == ""
+    # 29-b: the page door's first guess is the port the folder's dev server serves.
+    (js / "package.json").write_text('{"scripts": {"dev": "vite --host"}}', encoding="utf-8")
+    assert NR.guess(js)["ports"] == [5173]
+    (js / "package.json").write_text('{"scripts": {"dev": "next dev"}}', encoding="utf-8")
+    assert NR.guess(js)["ports"] == [3000]
+    (py / "manage.py").write_text("", encoding="utf-8")
+    assert NR.guess(py)["ports"] == [8000]
+    assert NR.guess(tmp_path / "empty")["ports"] == []
 
 
 @pytest.mark.parametrize("lock,name,field,want", [

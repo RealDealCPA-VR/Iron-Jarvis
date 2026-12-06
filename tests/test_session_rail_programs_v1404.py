@@ -36,7 +36,8 @@ from tests.test_harness_tools_process_v1364 import SLEEPER, _FakeProc, _gone
 
 PY = f'"{sys.executable}"'
 QUICK = PY + " -c \"print('done')\""
-ROW_KEYS = {"id", "command", "running", "left_running", "stopped", "exit_code", "ran_s", "started_s"}
+# 29-b: `room` says whether it runs in the session's sealed room (never a pid).
+ROW_KEYS = {"id", "command", "running", "left_running", "stopped", "exit_code", "ran_s", "started_s", "room"}
 
 
 @pytest.fixture(autouse=True)
