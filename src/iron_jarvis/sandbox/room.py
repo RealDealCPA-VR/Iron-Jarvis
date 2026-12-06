@@ -1199,6 +1199,56 @@ def seal(thread_id: str, spec: dict[str, Any]) -> None:
         ev.set()
 
 
+#: 29-b (review 2): the shell commands of a coding session running ON THE PC
+#: right now: thread id -> {token: stop}. Written and read under ``_LOCK``,
+#: the lock ``seal_pending`` writes the switch's memory under, so a command
+#: either starts before the switch's memory is written (and the switch's sweep
+#: stops it, :func:`stop_pc_commands`) or sees the room on and never starts.
+_PC_RUNNING: dict[str, dict[int, Callable[[], None]]] = {}
+_PC_TOKENS = iter(range(1, 1 << 62))
+
+
+def pc_command_begin(session_id: Any, stop: Callable[[], None]) -> "int | None":
+    """Note a command of ``session_id`` that is about to run on the PC, with
+    the call that stops it. None when the session's room is on (or getting
+    ready) by now: the command must not start on the PC. Memory only."""
+    thread = _thread_of(session_id)
+    if not thread:
+        return 0
+    with _LOCK:
+        if _SEALED.get(thread) is not None:
+            return None
+        token = next(_PC_TOKENS)
+        _PC_RUNNING.setdefault(thread, {})[token] = stop
+        return token
+
+
+def pc_command_end(session_id: Any, token: "int | None") -> None:
+    """The command noted by :func:`pc_command_begin` has ended."""
+    if not token:
+        return
+    thread = _thread_of(session_id)
+    with _LOCK:
+        running = _PC_RUNNING.get(thread)
+        if running is not None:
+            running.pop(token, None)
+            if not running:
+                _PC_RUNNING.pop(thread, None)
+
+
+def stop_pc_commands(thread_id: str) -> int:
+    """Stop every command of the session still running on the PC (its tree is
+    killed). Returns how many it stopped. BLOCKING; never raises."""
+    with _LOCK:
+        stops = list((_PC_RUNNING.pop(str(thread_id or ""), None) or {}).values())
+    for stop in stops:
+        try:
+            stop()
+        except Exception:  # noqa: BLE001 — one command never keeps the rest running
+            log.warning("a command of session %s could not be stopped", thread_id, exc_info=True)
+    return len(stops)
+
+
 def _thread_of(session_id: Any) -> str:
     from ..harness.command_env import build_session_of
 
@@ -1455,13 +1505,14 @@ def reset_for_tests() -> None:
         _SEALED.clear()
         _ROOMS.clear()
         _GETTING_READY.clear()
+        _PC_RUNNING.clear()
     forget_status()
 
 
 __all__ = [
     "ENGINES", "Engine", "KILL_SCRIPT", "NO_ENGINE", "REFUSED", "ROOM_PREFIX", "Room", "RoomRefused",
     "ADD_QUIET", "SEALED_MARK", "SETUP_KEY", "Status", "WRAPPER", "add_all_args", "add_all_plan", "check_dep_paths",
-    "check_image", "only_ignored_exclusions",
+    "check_image", "only_ignored_exclusions", "pc_command_begin", "pc_command_end", "stop_pc_commands",
     "check_workspace", "clean_spec", "check_ports", "clean_holds",
     "parse_listening", "seal_pending", "spec_of_setup", "unseal", "HOLDS_KEY", "PENDING",
     "SWITCH_KEY",

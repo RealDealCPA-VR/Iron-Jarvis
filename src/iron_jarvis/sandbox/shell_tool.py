@@ -74,6 +74,14 @@ _POSIX_ONLY_ON_WINDOWS = frozenset(
 )
 
 
+#: 29-b (review 2): a command of a coding session was running on the PC when
+#: the session's sealed room was turned on: it was stopped.
+ROOM_TURNED_ON = (
+    "Stopped: the sealed room was turned on for this session while this command ran on your PC. "
+    "Run it again to run it in the room."
+)
+
+
 def runtime_description(os_name: str | None = None, *, build_tools: "tuple[str, ...] | None" = None) -> str:
     """The model-facing ``shell`` description, computed per-OS at registration
     (v1.205.0).
@@ -532,6 +540,51 @@ class SandboxedShellTool(Tool):
                 **seams,
             )
 
+        # 29-b (review 2): a coding session's command that runs on the PC is
+        # noted, with the call that stops it, under the lock the sealed
+        # room's switch writes its memory under (``room.pc_command_begin``):
+        # the switch going ON kills it (``sealed_session.end_pc_work``), and
+        # a command that comes after the switch runs in the room instead.
+        build_now = is_build_call(ctx.session_id)
+        pc_token: "int | None" = 0
+        if build_now:
+            from . import room as _room
+
+            def _stop_for_room() -> None:
+                with _lock:
+                    _box["cancelled"] = True
+                    _box["room_on"] = True
+                    proc_now = _box["proc"]
+                if proc_now is not None:
+                    procs.kill_tree(proc_now)
+
+            pc_token = _room.pc_command_begin(ctx.session_id, _stop_for_room)
+            if pc_token is None:
+                spec_late = await asyncio.to_thread(_room.sealed_spec, ctx.session_id, getattr(ctx, "engine", None))
+                if spec_late is not None:
+                    return await self._run_sealed(args, ctx, spec_late)
+                pc_token = _room.pc_command_begin(ctx.session_id, _stop_for_room)
+                if pc_token is None:
+                    return ToolResult(ok=False, output="", data={"confinement": CONFINEMENT_ROOM_REFUSED},
+                                      error=ROOM_TURNED_ON)
+
+        def _sweep_after() -> None:
+            # 29-b (review 1): the session's sealed room was turned on while
+            # this command ran on the PC: what it left running here (a dev
+            # server started with `&`) ends now, as the switch's own sweep
+            # ended the rest (``sealed_session.end_pc_work``). Run however the
+            # command ended (review 2): a raise or a Stop never skips it.
+            from . import room as _room
+            from ..harness.command_env import build_session_of
+            from ..harness.sealed_session import end_pc_work
+
+            _room.pc_command_end(ctx.session_id, pc_token)
+            try:
+                if _room.sealed_spec(ctx.session_id, getattr(ctx, "engine", None)) is not None:
+                    end_pc_work(build_session_of(ctx.session_id))
+            except Exception:  # noqa: BLE001 — never hides the command's own result
+                logger.warning("what a command left on the PC could not be checked", exc_info=True)
+
         # v1.333.0: what a FINISHED command left running hidden (a dev server
         # the agent started on purpose) belongs to this session until its run
         # ends (`procs.end_session`); the context reaches the worker thread.
@@ -552,19 +605,17 @@ class SandboxedShellTool(Tool):
                 except asyncio.CancelledError:
                     pass
             raise
-        if is_build_call(ctx.session_id):
-            # 29-b (review 1): the session's sealed room was turned on while
-            # this command ran on the PC: what it left running here (a dev
-            # server started with `&`) ends now, as the switch's own sweep
-            # ended the rest (``sealed_session.end_pc_work``).
-            from . import room as _room
-
-            spec_now = await asyncio.to_thread(_room.sealed_spec, ctx.session_id, getattr(ctx, "engine", None))
-            if spec_now is not None:
-                from ..harness.command_env import build_session_of
-                from ..harness.sealed_session import end_pc_work
-
-                await asyncio.to_thread(end_pc_work, build_session_of(ctx.session_id))
+        finally:
+            if build_now:
+                await asyncio.shield(asyncio.to_thread(_sweep_after))
+        if _box.get("room_on"):
+            # The switch went on while it ran: its tree was killed above.
+            return ToolResult(
+                ok=False,
+                output=(result.stdout if result is not None else "") or "",
+                data={"confinement": "native", "stopped_by_room": True},
+                error=ROOM_TURNED_ON,
+            )
         if result is None and ran["refused"]:
             # The `;` guard (v1.386.0) — or, in bash, a `start /switch` or a
             # command bash cannot be handed (review): an ordinary failed

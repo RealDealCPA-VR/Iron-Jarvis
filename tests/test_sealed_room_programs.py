@@ -35,6 +35,7 @@ from iron_jarvis.harness import process as P
 from iron_jarvis.harness import sealed_session as SS
 from iron_jarvis.sandbox import room as R
 from iron_jarvis.sandbox import room_door as D
+from iron_jarvis.sandbox.manager import SandboxManager
 from iron_jarvis.sandbox.shell_tool import CONFINEMENT_ROOM, CONFINEMENT_ROOM_REFUSED
 from iron_jarvis.tools.base import ToolContext
 from tests import _sealed_room_fake as F
@@ -390,3 +391,55 @@ async def test_the_door_carries_at_most_its_cap_of_connections(platform, tmp_pat
         assert len(fake.relays()) == 2  # two engine clients, never one per connection
     finally:
         srv.shutdown()
+
+
+async def test_a_command_that_starts_as_the_room_goes_on_runs_in_the_room(platform, tmp_path, fake, monkeypatch):
+    """Review 2 of 29-b: the shell found the session not sealed, and the
+    switch's memory was written before the command was noted as running on
+    the PC (so the switch's sweep could not reach it): the command sees the
+    room under the switch's own lock and runs IN THE ROOM, never on the PC."""
+    repo = _repo(tmp_path)
+    thread = "sealed-shell-late"
+    _seal(platform, thread, repo)  # the switch's memory is written
+    ctx = _ctx(platform, repo, thread)
+    real = R.sealed_spec
+    asked: list = []
+
+    def not_sealed_on_the_first_ask(session_id, engine=None):
+        asked.append(session_id)
+        return None if len(asked) == 1 else real(session_id, engine)
+
+    monkeypatch.setattr(R, "sealed_spec", not_sealed_on_the_first_ask)
+    res = await platform.registry.get("shell").execute({"command": _py("open('late.txt','w').write('x')")}, ctx)
+    assert res.ok, res
+    assert res.data["confinement"] == CONFINEMENT_ROOM
+    assert R._PC_RUNNING == {}
+
+
+async def test_a_command_that_raises_still_ends_what_it_left_on_the_pc(platform, tmp_path, fake, monkeypatch):
+    """Review 2 of 29-b: the shell's sweep runs however the command ended: a
+    runtime that raises never skips it, and the command is no longer noted
+    as running on the PC."""
+    repo = _repo(tmp_path)
+    thread = "sealed-shell-raises"
+    ctx = _ctx(platform, repo, thread)
+    asked: list = []
+
+    def sealed_on_the_second_ask(session_id, engine=None):
+        asked.append(session_id)
+        return None if len(asked) == 1 else {"image": "alpine:3.20", "deps": [], "at": "x"}
+
+    def broken_runtime(self):
+        raise RuntimeError("the runtime broke")
+
+    ended: list = []
+    monkeypatch.setattr(R, "sealed_spec", sealed_on_the_second_ask)
+    monkeypatch.setattr(SS, "end_pc_work", lambda t: ended.append(t) or [])
+    monkeypatch.setattr(SandboxManager, "get", broken_runtime)
+    try:
+        res = await platform.registry.get("shell").execute({"command": _py("print(1)")}, ctx)
+    except RuntimeError:
+        res = None
+    assert res is None or not res.ok, res
+    assert ended == [thread]
+    assert R._PC_RUNNING == {}

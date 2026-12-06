@@ -287,9 +287,11 @@ def turn_on(platform: Any, thread_id: str) -> "dict[str, Any] | None":
 
 
 def end_pc_work(thread_id: str) -> list[str]:
-    """Stop what the session left running ON THIS PC: every program it
-    started with ``process_start`` outside a room, and what a finished command
-    left running (a keep-windows job, ``procs.end_kept_where``). Called when
+    """Stop what the session left running ON THIS PC: a shell command running
+    there now (its tree is killed, ``room.stop_pc_commands``; review 2), every
+    program it started with ``process_start`` outside a room, and what a
+    finished command left running (a keep-windows job,
+    ``procs.end_kept_where``). Called when
     its switch goes ON (:func:`turn_on`) and by the command doors that were
     already running then (``process_start``, ``shell``), so nothing the
     session started keeps running on the PC once the screen says Sealed.
@@ -298,9 +300,12 @@ def end_pc_work(thread_id: str) -> list[str]:
     from .command_env import build_session_of
     from .process import TABLE, _stop
 
+    from ..sandbox import room as R
+
     thread = str(thread_id or "")
     if not thread:
         return []
+    R.stop_pc_commands(thread)
     stopped: list[str] = []
     for mp in TABLE.sessions(None):
         if mp.room is not None:

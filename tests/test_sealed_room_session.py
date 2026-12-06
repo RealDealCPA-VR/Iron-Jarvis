@@ -545,3 +545,39 @@ def test_chat_arms_the_switch_for_an_order_naming_the_sealed_room():
 
     assert "coding_session_sealed" in RB.build_tools_for("turn on the sealed room for this session")
     assert "coding_session_sealed" not in RB.build_tools_for("is this session in the sealed room?")
+
+
+async def test_a_command_running_on_the_pc_dies_when_the_room_goes_on(tmp_path, sealed_app):
+    """Review 2 of 29-b: a shell command that is RUNNING on the PC as the user
+    presses Sealed room is stopped by the switch itself (its tree killed), so
+    nothing the session runs keeps running as the user while the screen says
+    Sealed. Its result says why."""
+    import psutil
+
+    from iron_jarvis.sandbox.shell_tool import ROOM_TURNED_ON
+    from tests.test_build_git_v1375 import make_repo
+
+    app, _eng = sealed_app
+    repo = make_repo(tmp_path / "proj")
+    sid = (await _session(app, repo, branch=True))["id"]
+    await _yes(app, repo, prepare="echo ready")
+    workspace = Path(S._setup(S.get_row(app.state.platform.engine, sid))["workspace_dir"])
+    code = "import os, time; open('pid.txt','w').write(str(os.getpid())); time.sleep(120)"
+    running = asyncio.ensure_future(_shell(app, sid, _py(code)))
+    end = asyncio.get_running_loop().time() + 30
+    while not (workspace / "pid.txt").exists() or not (workspace / "pid.txt").read_text():
+        assert asyncio.get_running_loop().time() < end, "the command never started"
+        assert not running.done(), running.result()
+        await asyncio.sleep(0.05)
+    pid = int((workspace / "pid.txt").read_text())
+    status, got = await _switch(app, sid, True)
+    assert status == 200, got
+    res, _ws = await asyncio.wait_for(running, 30)
+    assert not res.ok and res.error == ROOM_TURNED_ON, res
+    assert res.data.get("stopped_by_room") is True
+    try:
+        psutil.Process(pid).wait(timeout=10)  # TimeoutExpired: it still runs
+    except psutil.NoSuchProcess:
+        pass
+    assert not psutil.pid_exists(pid)
+    await _state(app, sid, SS.READY)
