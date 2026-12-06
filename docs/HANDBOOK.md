@@ -180,7 +180,15 @@ you, and you do not need to keep the page open.
   never counted as having seen: the step says that look could not be made
   and why, and names the last look that worked, or says it does not know.
   Something that arrives while Iron Jarvis is closed is missed, and only a
-  file new since the wait began counts.
+  file new since the wait began counts. So a wait for something to arrive
+  says it did not happen only when Iron Jarvis was watching for all of it:
+  when the computer slept past the limit, or Iron Jarvis started again in
+  the middle, the step says when it was not watching and that it does not
+  know.
+- **Outside words stay words.** What the wait quotes from a file, a page or
+  an app (a file name, a check's answer, or the words of a check that did not
+  work) is handed to later steps as words to read, never as instructions,
+  however the wait ended.
 - **Inside a For each.** A For each with a Wait until in it works through
   one item at a time.
 - **Rehearsals.** A rehearsal stops at a wait and says what it would have
