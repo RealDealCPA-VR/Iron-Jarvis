@@ -19,38 +19,48 @@ jobs:
     steps:
       - name: measure a published port on an internal network
         run: |
-          set -u
+          set +e
           E=${{ matrix.engine }}
           $E --version
-          $E pull -q alpine:3.20 >/dev/null
-          echo "== A: internal network + -p 127.0.0.1::8080, httpd bound to 0.0.0.0"
+          IMG=docker.io/library/python:3.12-alpine
+          $E pull -q $IMG >/dev/null
+          SRV="mkdir -p /w && echo \$1 > /w/index.html && cd /w && exec python -m http.server \$2 --bind \$3"
+          measure() { # name net-args label
+            n=$1; shift; label=$1; shift
+            $E run -d --name $n "$@" --cap-drop ALL --security-opt no-new-privileges -p 127.0.0.1::8080 $IMG sh -c "$SRV" ij $label 8080 0.0.0.0 >/dev/null; echo "run exit=$?"
+            sleep 4
+            echo "running=$($E inspect --format '{{.State.Running}}' $n)"
+            echo "port: $($E port $n 2>&1 | tr '
+' ' ')"
+            hp=$($E port $n 8080/tcp 2>/dev/null | grep 127.0.0.1 | head -1 | sed 's/.*://')
+            echo "host port=$hp"
+            if [ -n "$hp" ]; then echo "curl: $(curl -s -m 5 http://127.0.0.1:$hp/) exit=$?"; fi
+            $E logs $n 2>&1 | tail -3
+          }
+          echo "== A: internal network"
           $E network create --internal ijnet-a >/dev/null
-          $E network inspect --format '{{.Internal}}' ijnet-a 2>/dev/null || $E network inspect ijnet-a | grep -i internal
-          $E run -d --name ija --network ijnet-a --cap-drop ALL --security-opt no-new-privileges -p 127.0.0.1::8080 alpine:3.20 sh -c 'mkdir -p /w && echo door-ok > /w/index.html && httpd -f -p 8080 -h /w' ; echo "run exit=$?"
-          sleep 3
-          echo "port: $($E port ija 2>&1)"
-          hp=$($E port ija 8080/tcp 2>/dev/null | head -1 | sed 's/.*://')
-          echo "host port=$hp"
-          if [ -n "$hp" ]; then curl -s -m 5 "http://127.0.0.1:$hp/" ; echo " curl exit=$?"; fi
-          echo "-- can the room reach out? (expect failure)"
-          $E exec ija sh -c 'wget -q -T 4 -O- http://1.1.1.1/ >/dev/null 2>&1; echo "wget 1.1.1.1 exit=$?"; ip route 2>/dev/null || route -n 2>/dev/null; ip addr 2>/dev/null | grep inet'
-          echo "-- server bound to 127.0.0.1 inside only"
-          $E exec -d ija sh -c 'mkdir -p /w2 && echo lo-only > /w2/index.html && httpd -f -p 127.0.0.1:8081 -h /w2'
-          $E rm -f ija >/dev/null
-          $E network rm ijnet-a >/dev/null
-          echo "== B: --network none + -p (expect refusal)"
-          $E run -d --name ijb --network none -p 127.0.0.1::8080 alpine:3.20 sleep 30 ; echo "run exit=$?"
+          echo "internal=$($E network inspect --format '{{.Internal}}' ijnet-a)"
+          measure ija --network ijnet-a door-internal
+          echo "-- reach out from the room (expect failure)"
+          $E exec ija python -c "import urllib.request as u; u.urlopen('http://1.1.1.1/', timeout=4)" >/dev/null 2>&1; echo "out exit=$?"
+          $E exec ija sh -c 'cat /proc/net/route; ls /sys/class/net'
+          echo "-- a server bound to 127.0.0.1 inside only, through the door"
+          $E exec -d ija sh -c 'mkdir -p /w2 && echo lo-only > /w2/index.html && cd /w2 && python -m http.server 8081 --bind 127.0.0.1'
+          $E rm -f ija >/dev/null; $E network rm ijnet-a >/dev/null
+          echo "== B: --network none + -p"
+          $E run -d --name ijb --network none -p 127.0.0.1::8080 $IMG sleep 30 >/dev/null; echo "run exit=$?"
+          echo "port: $($E port ijb 2>&1 | tr '
+' ' ')"
           $E rm -f ijb >/dev/null 2>&1
-          echo "== C: published port on a NORMAL bridge (control)"
+          echo "== C: normal bridge (control)"
           $E network create ijnet-c >/dev/null
-          $E run -d --name ijc --network ijnet-c -p 127.0.0.1::8080 alpine:3.20 sh -c 'mkdir -p /w && echo control-ok > /w/index.html && httpd -f -p 8080 -h /w'
-          sleep 3
-          hp=$($E port ijc 8080/tcp 2>/dev/null | head -1 | sed 's/.*://')
-          echo "control host port=$hp"
-          [ -n "$hp" ] && curl -s -m 5 "http://127.0.0.1:$hp/"; echo " curl exit=$?"
+          measure ijc --network ijnet-c control
           $E rm -f ijc >/dev/null; $E network rm ijnet-c >/dev/null
-          echo "== D: exec relay through busybox nc on --network none"
-          $E run -d --name ijd --network none alpine:3.20 sh -c 'mkdir -p /w && echo relay-ok > /w/index.html && httpd -f -p 8080 -h /w'
-          sleep 2
-          printf 'GET / HTTP/1.0\r\n\r\n' | $E exec -i ijd nc 127.0.0.1 8080 | tail -1; echo "relay exit=$?"
-          $E rm -f ijd >/dev/null
+          echo "== E: internal, server bound to 127.0.0.1 inside"
+          $E network create --internal ijnet-e >/dev/null
+          $E run -d --name ije --network ijnet-e -p 127.0.0.1::8080 $IMG sh -c "$SRV" ij lo-only 8080 127.0.0.1 >/dev/null
+          sleep 4
+          hp=$($E port ije 8080/tcp 2>/dev/null | grep 127.0.0.1 | head -1 | sed 's/.*://')
+          echo "host port=$hp"; [ -n "$hp" ] && echo "curl: $(curl -s -m 5 http://127.0.0.1:$hp/) exit=$?"
+          $E rm -f ije >/dev/null; $E network rm ijnet-e >/dev/null
+          exit 0
