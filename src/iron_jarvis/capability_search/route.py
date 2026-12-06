@@ -225,7 +225,9 @@ def _listed(entry: Any, can: frozenset) -> bool:
     setting, page step and "not offered" line. Next leaps 20-b: never an
     extension's tool (its name is its maker's words, and an extension with
     many tools would make this call longer on every message) nor a Directory
-    entry: the model's own lookup finds those."""
+    entry: the model's own lookup finds those. Intent-first release 7: a
+    plain chat's step is shown the CONNECTED extensions' tools in a block of
+    their own after this list (:func:`extension_catalog`), never here."""
     if entry.kind == "tool":
         return (entry.tool or entry.id) in can
     if entry.kind in (_index.KIND_EXTENSION_TOOL, _index.KIND_DIRECTORY):
@@ -255,6 +257,65 @@ def catalog(platform: Any) -> tuple[str, dict[str, Any]]:
         _CATALOGS.clear()
     _CATALOGS[id(platform)] = (idx, text, by_id)
     return text, by_id
+
+
+#: Intent-first release 7: the tools of the user's CONNECTED extensions are
+#: shown to the step after the list above (:func:`extension_catalog`), within
+#: the same budget (the whole list must fit the model's window,
+#: :func:`fits_window`), and never more than this many characters together:
+#: an extension with many tools must not crowd out the rest.
+EXTENSION_LIST_CHARS = 6000
+
+
+def extension_catalog(platform: Any) -> tuple[str, dict[str, Any]]:
+    """``(the lines, {id: entry})`` of the connected extensions' tools the
+    step may be shown (``extensions.step_line``: switched on, connected,
+    trusted; the extension's own description capped and fenced as data), in
+    the registry's name order so the text is the same from one message to the
+    next (the provider can reuse it). Never more than
+    :data:`EXTENSION_LIST_CHARS`. BLOCKING (the index, the scan). The CALLER
+    decides whether this chat may be shown them at all
+    (:func:`extensions_allowed`). Never raises (nothing)."""
+    try:
+        from . import extensions as _ext
+
+        idx = _index.index_for(platform)
+        rows = sorted((e for e in idx.entries if e.kind == _index.KIND_EXTENSION_TOOL),
+                      key=lambda e: str(e.id))
+        by_id: dict[str, Any] = {}
+        lines: list[str] = []
+        used = 0
+        for entry in rows:
+            if entry.id in by_id:
+                continue
+            line = _ext.step_line(platform, entry)
+            if not line:
+                continue
+            if used + len(line) + 1 > EXTENSION_LIST_CHARS:
+                break
+            used += len(line) + 1
+            by_id[entry.id] = entry
+            lines.append(line)
+        return "\n".join(lines), by_id
+    except Exception:  # noqa: BLE001 — none shown
+        log.debug("extension tools not listed for the step", exc_info=True)
+        return "", {}
+
+
+def extensions_allowed(body: Any) -> bool:
+    """May this turn's step be shown the connected extensions' tools? Never
+    in a Local only chat (an extension's tool may reach outside this PC), the
+    turn's own Local only scope or the body's flag; Local only that cannot be
+    read = no (fail closed). Low trust never reaches the step at all
+    (:func:`why_not`). Never raises."""
+    try:
+        from ..providers import egress
+
+        if egress.current_scope().on:
+            return False
+    except Exception:  # noqa: BLE001 — cannot tell: not shown
+        return False
+    return not getattr(body, "local_only", False)
 
 
 # --------------------------------------------------------------------------- #
@@ -725,7 +786,8 @@ async def kept_examples(platform: Any, message: str, by_id: "dict[str, Any]", pr
 
 async def route_request(d: Any, body: Any, provider: str, model: str, *,
                         window: Any = None, only: Any = None,
-                        why: "dict | None" = None, limit: "int | None" = None) -> "Routed | None":
+                        why: "dict | None" = None, limit: "int | None" = None,
+                        extensions: bool = False) -> "Routed | None":
     """ONE call on the turn's own provider and model: which entries does the
     user's message need? ``None`` when nothing was found or the call could not
     be made (a timeout, a refusal, the demo model, an unreadable answer).
@@ -743,7 +805,15 @@ async def route_request(d: Any, body: Any, provider: str, model: str, *,
     model can hold (:func:`pick_limit`; None = no limit), and the step is
     shown the user's own earlier messages and the kinds and number of files
     (:func:`step_message`): everything that changes per message is in the
-    user message, the system prompt is the fixed instructions and the list."""
+    user message, the system prompt is the fixed instructions and the list.
+
+    Intent-first release 7: with ``extensions`` (a plain chat turn, both
+    lanes: ``chat_turn.start_route_first``) the list also holds the tools of
+    the user's connected extensions (:func:`extension_catalog`), after the
+    rest, unless this turn is Local only (:func:`extensions_allowed`, read
+    here, fail closed). When the whole list would not fit the model's window
+    the extensions' lines are left out first. What the step names of them
+    joins under the extension rules (``extensions.join_one``)."""
     from ..providers.adapters.base import LLMMessage
 
     def failed(code: str) -> None:
@@ -757,6 +827,13 @@ async def route_request(d: Any, body: Any, provider: str, model: str, *,
             failed(FAILED_NO_WORDS)
             return None
         text, by_id = await asyncio.to_thread(catalog, d.platform)
+        if extensions and extensions_allowed(body):
+            ext_text, ext_by_id = await asyncio.to_thread(extension_catalog, d.platform)
+            if ext_by_id:
+                whole = f"{text}\n{ext_text}" if text else ext_text
+                if fits_window(whole, window):
+                    text = whole
+                    by_id = {**by_id, **{k: v for k, v in ext_by_id.items() if k not in by_id}}
         if only is not None:
             text, by_id = short_list(text, by_id, only)
         if not by_id:

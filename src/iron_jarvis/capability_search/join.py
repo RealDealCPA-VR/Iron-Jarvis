@@ -601,14 +601,20 @@ WHY_CODES: dict[str, str] = {
     "no_lookup": WHY_NO_LOOKUP,
     "not_needed": WHY_NOT_NEEDED,
     "not_reached": WHY_NOT_REACHED,
+    # Intent-first release 7: an extension's tool the step named and its own
+    # reasons (``extensions.join_one``; a sentence there names the
+    # extension, so it is read by ``extensions.why_code``).
+    **_ext.WHY_CODES,
 }
 _CODE_OF = {sentence: code for code, sentence in WHY_CODES.items()}
 
 
 def why_code(sentence: Any) -> str:
     """The record's code for a reason sentence ("other" for one this table
-    does not hold: an extension's own reasons)."""
-    return _CODE_OF.get(str(sentence or ""), "other")
+    does not hold). Intent-first release 7: an extension's own reasons have
+    codes of their own (``extensions.why_code``)."""
+    text = str(sentence or "")
+    return _CODE_OF.get(text) or _ext.why_code(text) or "other"
 
 
 #: The mark on a join row that Iron Jarvis's own routing call picked

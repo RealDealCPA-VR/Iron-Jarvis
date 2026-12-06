@@ -129,6 +129,33 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## A request that needs one of your extensions finds it (v1.691.0)
+
+When you ask for something only a connected extension can do, Iron Jarvis
+now finds that extension's tool from what you mean, not only from the words
+you used. Nothing to set up.
+
+- **It still asks first.** The first time a chat uses an extension that is
+  not switched on for that chat, you see the card **Use faxline for this
+  chat?** (with the extension's own name). **Allow for this chat** lasts for
+  this chat only; a new chat asks again, unless you switched the extension
+  on in the chat's **Tools** menu › **Connections**. A tool
+  that changes something keeps its own approval card as before.
+- **Never in a Local only chat.** A Local only chat is not shown your
+  extensions at all, because an extension may reach outside this PC.
+- **Only extensions that are ready.** An extension that is switched off,
+  not connected, or has a tool waiting for you to trust it in **Tools**, is
+  left out.
+- **An extension's own description is only a description.** Iron Jarvis
+  shortens it and never takes it as an instruction: it cannot add a tool or
+  skip a card.
+- **When the connection breaks.** If an extension stops answering while it
+  is changing something, Iron Jarvis does not send it again. The reply says
+  it could not confirm whether it finished; check the extension, then press
+  **Try again** under the reply if it did not happen.
+
+---
+
 ## Act from the board: tonight, or merge it (v1.692.0)
 
 On the **Board**'s **Coding** view you can now drag a card onto **Queued** to

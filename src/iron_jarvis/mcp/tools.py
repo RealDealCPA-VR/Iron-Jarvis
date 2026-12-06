@@ -337,6 +337,95 @@ def _vet_schema(node: Any, depth: int = 0) -> "tuple[Any, bool]":
     return node, False
 
 
+#: Settled choice C2 of the extensions plan (2026-12-04; intent-first release
+#: 7): a call of an extension's tool that CHANGES something, whose connection
+#: broke while it was in flight, may or may not have happened. It is never
+#: sent again by Iron Jarvis (the transport never retries one either:
+#: ``client.MCPServerStopped``); the reply says it could not confirm, and the
+#: user's own Try again under the reply is the only way it is sent again.
+UNCONFIRMED_WORDS = (
+    "Iron Jarvis could not confirm whether “{tool}” of the extension “{app}” finished: "
+    "the connection to it broke during the call. It was not sent again. Tell the user to check "
+    "{app} first, and that pressing Try again under this reply sends it again"
+)
+NOT_SENT_AGAIN = (
+    "Not sent again: an earlier call of “{tool}” of the extension “{app}” in this reply "
+    "lost its connection, and Iron Jarvis could not confirm whether it finished. Tell the user to "
+    "check {app} first, and that pressing Try again under this reply sends it again"
+)
+
+
+def _reads_only(tool: Any) -> bool:
+    from ..tools.base import Reversibility
+
+    rev = getattr(tool, "reversibility", Reversibility.IRREVERSIBLE)
+    return rev in (Reversibility.READONLY, Reversibility.READONLY.value)
+
+
+def connection_broke(exc: BaseException) -> bool:
+    """Did *exc* break the connection while the call was in flight (the
+    server stopped, the pipe or socket broke, it went silent past its bound)?
+    A JSON-RPC error the server ANSWERED with, or a call cancelled before it
+    was written, did not. Never raises."""
+    try:
+        from .client import MCPServerStopped
+
+        if isinstance(exc, (MCPServerStopped, OSError, EOFError, TimeoutError)):
+            return True
+        try:
+            import httpx
+        except ImportError:  # pragma: no cover — httpx is a dependency
+            return False
+        cause = exc.__cause__
+        return isinstance(exc, httpx.TransportError) or isinstance(cause, httpx.TransportError)
+    except Exception:  # noqa: BLE001
+        return False
+
+
+class _Unconfirmed:
+    """Per reply or run (the call's ``turn_id``, else its run id): the write
+    tools whose call lost its connection (C2). Bounded; never raises."""
+
+    MAX_KEYS = 256
+
+    def __init__(self) -> None:
+        import threading as _threading
+        from collections import OrderedDict as _OrderedDict
+
+        self._lock = _threading.Lock()
+        self._by: "_OrderedDict[str, set[str]]" = _OrderedDict()
+
+    @staticmethod
+    def _key(ctx: Any) -> str:
+        return str(getattr(ctx, "turn_id", "") or getattr(ctx, "agent_run_id", "") or "")
+
+    def note(self, ctx: Any, name: str) -> None:
+        key = self._key(ctx)
+        if not key:
+            return
+        with self._lock:
+            got = self._by.get(key)
+            if got is None:
+                while len(self._by) >= self.MAX_KEYS:
+                    self._by.popitem(last=False)
+                got = self._by[key] = set()
+            got.add(str(name))
+
+    def holds(self, ctx: Any, name: str) -> bool:
+        key = self._key(ctx)
+        if not key:
+            return False
+        with self._lock:
+            return str(name) in (self._by.get(key) or ())
+
+    def clear(self) -> None:
+        with self._lock:
+            self._by.clear()
+
+
+UNCONFIRMED = _Unconfirmed()
+
+
 class MCPRemoteTool(Tool):
     """A native ``Tool`` that proxies to one remote MCP tool via an ``MCPClient``."""
 
@@ -443,6 +532,13 @@ class MCPRemoteTool(Tool):
         refusal = self.refusal_here(ctx)
         if refusal:
             return ToolResult(ok=False, error=refusal)
+        changes = not _reads_only(self)
+        if changes and UNCONFIRMED.holds(ctx, self.name):
+            # Settled choice C2 (the extensions plan): a write whose
+            # connection broke mid-call is never sent again in the same reply
+            # or run; only the user's own Try again (a new reply) sends it.
+            return ToolResult(ok=False, error=NOT_SENT_AGAIN.format(tool=self.remote_name, app=self.app_name),
+                              data={"unconfirmed": True})
         try:
             result = await self.client.call_tool(self.remote_name, args)
         except Exception as exc:  # a remote failure must never crash the runtime
@@ -466,6 +562,14 @@ class MCPRemoteTool(Tool):
                 # again (``daemon/doors.failure_door_for``).
                 return ToolResult(
                     ok=False, error=text, data={"sign_in": {"server": self.server_name, "again": exc.again}}
+                )
+            if changes and connection_broke(exc):
+                # C2: it may have happened. Said so, never sent again here.
+                UNCONFIRMED.note(ctx, self.name)
+                return ToolResult(
+                    ok=False,
+                    error=f"{UNCONFIRMED_WORDS.format(tool=self.remote_name, app=self.app_name)}. What it said: {text}",
+                    data={"unconfirmed": True},
                 )
             return ToolResult(ok=False, error=text)
 

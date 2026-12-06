@@ -262,6 +262,8 @@ KIND_WORDS = {
     "secret": "private setting",
     "page": "page",
     "not_offered": "something Iron Jarvis does not do",
+    # Intent-first release 7: a connected extension's tool.
+    "extension_tool": "extension's tool",
 }
 
 

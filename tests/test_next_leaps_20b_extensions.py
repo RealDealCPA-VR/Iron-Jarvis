@@ -602,6 +602,11 @@ async def test_the_post_lane_refuses_a_tool_that_waits_for_its_card(desk):
 
 
 def test_the_routing_call_never_lists_an_extension_tool_or_a_directory_entry(desk):
+    """The step's BUILT-IN list (``route.catalog``) holds neither. Moved on
+    purpose by intent-first release 7: a plain chat's step is shown the
+    connected extensions' tools in a block of their own after it
+    (``route.extension_catalog``, ``tests/test_intent_extensions_if7.py``);
+    a Directory entry is still never shown."""
     from iron_jarvis.capability_search import route as R
 
     app, _ws = desk

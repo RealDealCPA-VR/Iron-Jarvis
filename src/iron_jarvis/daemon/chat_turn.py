@@ -4216,13 +4216,19 @@ def start_route_first(prep: Any, d: Any, body: Any, provider: str, model: str, *
             asked = provider or str(getattr(d.platform.config, "default_provider", "") or "")
             limit = _route.pick_limit(_route_model_limit(d, asked, model))
             why: dict = {}
+            # Intent-first release 7: a plain chat's step is shown the tools
+            # of the user's connected extensions too (never in Local only:
+            # ``route.extensions_allowed``, read inside the call; low trust
+            # never gets here). Both lanes call this (lock-step).
+            ext = not low_trust
             prep.start("route", _none_on_error(
-                _route.route_request(d, body, provider, model, window=window, why=why, limit=limit)))
+                _route.route_request(d, body, provider, model, window=window, why=why, limit=limit,
+                                     extensions=ext)))
             first = RouteFirst(prep.take("route"))
             first.why = why
             first.own = _is_own_model(d, asked)
             first.again = lambda only: _route.route_request(
-                d, body, provider, model, window=window, only=only, limit=limit)
+                d, body, provider, model, window=window, only=only, limit=limit, extensions=ext)
             if record is not None:
                 record.route = first
             _set_chat_step(first)
