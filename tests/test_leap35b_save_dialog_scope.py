@@ -1652,3 +1652,32 @@ def test_the_child_refuses_typing_in_a_files_row_in_a_group(monkeypatch: pytest.
                   "dialog": {"checked": "C:\\Work\\report.pdf"}}, facts, A.Act())
     assert out["ok"] is False and out["code"] == "in_dialog", out
     assert els["item_name"].calls == [] and els["item_name"].value == "old.pdf"
+
+
+# ----------------------------- another box in the dialog (the Handbook says so) --
+
+
+async def test_typing_into_another_box_of_a_save_dialog_goes_to_the_child(
+    db_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The Handbook: in a Save dialog Jarvis also types into another box such
+    # as Search. What it types there is the words asked (no path), and the
+    # child is told it is in a file dialog, so it judges that box again.
+    nodes = _owned_nodes()
+    at = next(i for i, n in enumerate(nodes) if n["id"] == "42.1.9")
+    nodes.insert(at, {"depth": 2, "role": "edit", "name": "Search", "enabled": True, "id": "42.1.7.9"})
+    act, look, tools = _setup_owned(db_dir, monkeypatch, nodes=nodes)
+    res = await _do(db_dir, look, tools["desktop_type"], {"program": "Notes", "control": "42.1.7.9", "text": "march"})
+    assert res.ok is True, res.error
+    assert len(act.requests) == 1 and act.requests[0]["value"] == "march"
+    assert act.requests[0]["dialog"] == {"checked": ""}
+
+
+def test_the_child_types_into_another_box_of_a_save_dialog(monkeypatch: pytest.MonkeyPatch) -> None:
+    els, _sent, facts = _owned_child(monkeypatch, "report.pdf")
+    els["search"] = El("Search", 50004, rid="42.1.7.9")
+    els["dialog"].kids.append(els["search"])
+    out = A._act({"action": "set_value", "value": "march", "element": _el(els, "search", "edit"),
+                  "dialog": {"checked": ""}}, facts, A.Act())
+    assert out == {"ok": True} and els["search"].calls == ["set:march"]
+    assert els["box"].calls == [] and els["box"].value == "report.pdf"

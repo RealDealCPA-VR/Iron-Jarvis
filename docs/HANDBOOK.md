@@ -686,19 +686,27 @@ controls, the way Windows lets screen readers use them, never with your mouse.
   is not sent. Enter and Space press whatever holds the keyboard, so they go
   only to that very control (or the box of the drop-down list it named),
   never to a button inside a window or a group Jarvis named.
-- **Saving a file.** In Windows' own Save or Export dialog, which most
-  programs use, Jarvis types the full path of the file into the file name
-  box, and that path is checked first: it must be inside the chat's folder
-  and a place Jarvis may write to. A path anywhere else is refused before a
-  single letter is typed, and Save is pressed only while the box still holds
-  the path that was checked (for Enter or Space, checked again just before
-  the key). When the box, as Jarvis last saw it, holds anything else, Save
-  is refused before you are asked anything. In that dialog Jarvis does
-  nothing else but press Cancel or choose in a list like "Save as type": it
-  does not pick a file in the dialog's list, by a press or by Enter, does
-  nothing in that list or the folder tree beside it but press a key that
-  only moves, and does not make a new folder there. Enter saves only from a
-  box.
+- **Saving or opening a file.** In Windows' own Save, Export or Open
+  dialog, which most programs use, Jarvis types the full path of the file
+  into the file name box, and that path is checked first: it must be inside
+  the chat's folder and a place Jarvis may write to. A path anywhere else is
+  refused before a single letter is typed, and Save (or Open) is pressed
+  only while the box still holds the path that was checked (for Enter or
+  Space, checked again just before the key). When the box, as Jarvis last
+  saw it, holds anything else, Save is refused before you are asked
+  anything. This holds whatever the dialog's buttons say (Windows shows
+  "Open" on the Save button while a folder is selected), so Jarvis cannot
+  open a file from outside the chat's folder through a program's Open
+  dialog: it says so, and you pick that file yourself.
+  Besides that, in the dialog Jarvis presses Cancel, chooses in a list like
+  "Save as type", types into another box such as Search, and presses keys
+  that move (Tab, Esc, the arrows, Home, End, Page Up, Page Down). Nothing
+  else: it does not pick a file in the dialog's list, by a press or by
+  Enter; in that list and the folder tree beside it it presses only keys
+  that move; it does not make a new folder; and it does not answer a
+  question the dialog asks, like "Replace the file?": you answer it. When
+  Jarvis could not read the whole dialog, so it cannot tell whether it is a
+  Save or Open dialog, it does nothing in it and says so.
   Another program's box or dialog that is not a Save dialog, like "Go to
   line", is not taken for one.
 - **A Save dialog a program draws itself.** Some programs show their own
@@ -706,9 +714,10 @@ controls, the way Windows lets screen readers use them, never with your mouse.
   Jarvis types only a full path checked the same way into it, and leaves
   Save, Cancel and everything else in that dialog to you (an Open dialog
   drawn like that is treated the same). In a program's own dialog whose box
-  has another name, Jarvis cannot tell it is a Save dialog and does not check
-  the path: look at where it saves. A box named "File name" in a program's
-  own window makes Jarvis treat that window the same way, the safe side.
+  has another name, or sits further into a big window than Jarvis reads,
+  Jarvis cannot tell it is a Save dialog and does not check the path: look
+  at where it saves. A box named "File name" in a program's own window makes
+  Jarvis treat that window the same way, the safe side.
 - **You see it.** While Jarvis acts, an orange border shows on the window,
   with a ring where it acts and the words of what it does ("Pressing Export
   in Notes"). Neither takes your mouse or your keyboard.
