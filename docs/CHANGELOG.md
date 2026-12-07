@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.698.0
+
+**Follow, stop or carry on coding work from your phone.** Coding work you start from your phone (`/code website: fix the contact form`) can now be followed, stopped and carried on from the phone too.
+
 ## v1.697.0
 
 **Talk to Iron Jarvis from any program with the talk key.** With your hands in another program, press the talk key, say what you want and pause.
@@ -77,7 +81,3 @@
 ## v1.680.0
 
 **Drag steps into and out of an If or a For each.** On the Workflows page you can now build an **If** or a **For each** on the canvas by hand, the same as one made in chat.
-
-## v1.679.0
-
-**This folder's record: by kind of work, with time and cost.** At the foot of a coding session's model menu (Chat › Code and Build › Code, when you start a session and inside one) there is now a quiet press, **This folder's record**, once the folder has a record.
