@@ -22,10 +22,14 @@ dialog?: {checked}}``:
    dialog is owned by its window and sits inside it; ``desktop/dialogs.py``
    decides, the daemon's same rules): typing into its name box types only
    the path the daemon checked (``dialog.checked``), and its commit (Save
-   pressed, Enter, Space on Save) happens only while the box holds exactly
-   that path, else ``check_path`` with what the box would hold and nothing
-   is done; anything but that, Cancel, a drop-down like Save as type, another
-   box and a key that moves is refused (``in_dialog``); and a key aimed
+   pressed, Enter in a box, Space or Enter on Save) happens only while the
+   box holds exactly that path (for a key, checked again after the keyboard
+   is put on the control, just before the key: :func:`_key`'s ``recheck``),
+   else ``check_path`` with what the box would hold and nothing is done;
+   anything but that, Cancel, a drop-down like Save as type, another box and
+   a key that moves is refused (``in_dialog``: Enter on a file, the list or
+   the tree, and anything inside the list or the tree but a key that moves,
+   too); and a key aimed
    outside it while it is open is refused (``dialog_open``). In a Save
    dialog the program draws itself (a file name box in no Windows dialog
    box), only the checked path is typed into the name box; all else there
@@ -52,7 +56,7 @@ import os
 import sys
 import threading
 import time
-from typing import Any
+from typing import Any, Callable
 
 from iron_jarvis import desktop_worker as W
 from iron_jarvis.desktop import dialogs as D
@@ -461,7 +465,14 @@ def _choose(uia: Any, el: Any, UIA: Any, option: str, act: Act) -> "dict[str, An
     return None
 
 
-def _key(el: Any, hwnd: int, key: str, act: Act, uia: Any) -> "dict[str, Any] | None":
+def _key(
+    el: Any, hwnd: int, key: str, act: Act, uia: Any,
+    recheck: "Callable[[], dict[str, Any] | None] | None" = None,
+) -> "dict[str, Any] | None":
+    """One key to ``el``. ``recheck``: a Save dialog's commit check (the box
+    holds the checked path), run again after the keyboard is put on ``el``
+    and just before the key: focusing a control can change what the box
+    holds (a file focused in the list puts its name there)."""
     if key not in VK and key != "Shift+Tab":
         return W.refuse("bad_key", "That key is not one Jarvis presses. Nothing was pressed.")
     if not wait_idle():
@@ -479,6 +490,10 @@ def _key(el: Any, hwnd: int, key: str, act: Act, uia: Any) -> "dict[str, Any] | 
     if idle_ms() < IDLE_S * 1000 - 300:
         # The user's own input came back while the window was brought up.
         return W.refuse("user_busy", USER_BUSY)
+    if recheck is not None:
+        refused = recheck()
+        if refused is not None:
+            return refused
     if not act.go():
         return W.refuse("slow", SLOW)
     send_key(key)
@@ -523,10 +538,11 @@ def _act(req: dict, facts: dict[str, Any], act: Act) -> dict[str, Any]:
     nodes = _nodes(tree, root_cls)
     found = D.dialogs(nodes, root_cls)
     gov = D.governing(nodes, idx, root_cls, found)
+    recheck = None
     if gov is not None and not gov["open"]:
         checked = str((req.get("dialog") or {}).get("checked") or "")
         rule = D.step(action, key=key, role=nodes[idx]["role"], aid=_aid(el), on_box=idx in gov["boxes"],
-                      native=gov.get("native", True))
+                      native=gov.get("native", True), view=D.in_view(nodes, idx, gov))
         if rule == D.REFUSE:
             return W.refuse("in_dialog", D.refusal(gov))
         if rule == D.PATH:
@@ -535,9 +551,18 @@ def _act(req: dict, facts: dict[str, Any], act: Act) -> dict[str, Any]:
             value = checked
         elif rule == D.COMMIT:
             edits = [i for i in gov["boxes"] if nodes[i]["role"] == "edit"]
-            current = _value(tree[(edits or gov["boxes"])[0]][0], UIA)
-            if not checked or _norm(current) != _norm(checked):
-                return W.refuse("check_path", CHECK_PATH, path=current)
+            box_el = tree[(edits or gov["boxes"])[0]][0]
+
+            def recheck() -> "dict[str, Any] | None":
+                current = _value(box_el, UIA)
+                if not checked or _norm(current) != _norm(checked):
+                    return W.refuse("check_path", CHECK_PATH, path=current)
+                return None
+
+            # Now, and for a key again after the keyboard is on the control.
+            refused = recheck()
+            if refused is not None:
+                return refused
     elif action == "key" and D.outside(found, idx):
         return W.refuse("dialog_open", D.KEY_OUTSIDE)
     if action == "press":
@@ -549,7 +574,7 @@ def _act(req: dict, facts: dict[str, Any], act: Act) -> dict[str, Any]:
     elif action == "choose":
         refused = _choose(uia, el, UIA, str(req.get("option") or ""), act)
     elif action == "key":
-        refused = _key(el, int(facts["hwnd"]), key, act, uia)
+        refused = _key(el, int(facts["hwnd"]), key, act, uia, recheck)
     else:
         return W.refuse("bad_request", "The request was not understood.")
     return refused or {"ok": True}

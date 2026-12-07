@@ -7,7 +7,10 @@ acts) ask the same questions here. Pure and dependency-free: the child
 imports it.
 
 WHERE A FILE DIALOG IS. A Windows dialog box (window class ``#32770``) that
-holds a file name box. It can be the window Jarvis read, or sit ANYWHERE in
+holds a file name box (:func:`is_name_box`: a box named "File name", or by
+Windows' own ids, the file name drop-down and the edit INSIDE it; ``1001``
+alone is the id of every drop-down's edit and of many a program's own box,
+so never one by itself). It can be the window Jarvis read, or sit ANYWHERE in
 it: a program's Save dialog is OWNED by the program's window, so Windows
 does not list it as a window of its own (``desktop_worker.op_windows`` skips
 owned windows, and stays so) and a look at the program's window shows it
@@ -19,7 +22,9 @@ prompt of its own (the risk door asks there), not the Save dialog.
 A SAVE DIALOG A PROGRAM DRAWS ITSELF (35-b review round 3). Some programs
 (many Java, GTK and Qt ones) draw their own Save dialog instead of Windows'
 one, in a window of another class. A file name box OUTSIDE every Windows
-dialog box makes the window nearest around it (the one read, or one inside
+dialog box (there by its name, or Windows' word ``FileNameControlHost``,
+never by a number: 35-b review round 4) makes the window nearest around it
+(the one read, or one inside
 it) a file dialog of the program's own (``"native": False``). Its buttons
 carry no ids Iron Jarvis can trust (which one saves, which one cancels, what
 its lists do with the name), so in it Jarvis only types a checked full path
@@ -33,14 +38,19 @@ WHAT JARVIS DOES IN ONE THAT WRITES (its commit button does not read exactly
 
 * types into the file name box only the full path the daemon checked
   (:data:`PATH`);
-* commits it (Save pressed, Enter, Space on Save) only while the file name box
-  holds exactly that path (:data:`COMMIT`);
+* commits it (Save pressed, Enter in a box, Space or Enter on Save) only
+  while the file name box holds exactly that path (:data:`COMMIT`); the
+  child checks the box again after it puts the keyboard on the control, just
+  before the key;
 * types into another box, chooses in a drop-down that is not the file name
   box (Save as type), presses Cancel, or a key that only moves (:data:`FREE`);
-* nothing else (:data:`REFUSE`): not a file in the list (pressing one saves
-  over it), not New folder (it writes where the dialog stands), not the file
-  name box's own drop-down (it puts a name in the box unchecked), not a
-  folder in the tree. The full path in the file name box is the one way.
+* nothing else (:data:`REFUSE`): not a file in the list (pressing it, or
+  Enter on it, saves over it: focusing a file puts its name in the box), not
+  Enter on the list or a folder in the tree, nothing INSIDE the list or the
+  tree but a key that moves (:func:`in_view`: the box showing a file's name
+  in the Details view too), not New folder (it writes where the dialog
+  stands), not the file name box's own drop-down (it puts a name in the box
+  unchecked). The full path in the file name box is the one way.
 
 A key aimed at a control OUTSIDE every such dialog while one is open in the
 window is refused too (:func:`outside`): the dialog holds the keyboard, so
@@ -53,9 +63,17 @@ from typing import Any
 
 #: The window class of a Windows dialog box.
 DIALOG_CLASS = "#32770"
-#: The ids Windows gives a file dialog's name box (the edit, and the drop-down
-#: holding it), its commit button and its Cancel button.
-NAME_BOX_IDS = frozenset({"1001", "1148", "FileNameControlHost"})
+#: The ids Windows gives a file dialog's name drop-down (``1148`` in the older
+#: Save dialog, ``FileNameControlHost`` in today's), the edit INSIDE that
+#: drop-down (``1001``), its commit button and its Cancel button. ``1001`` is
+#: the id Windows gives the edit of EVERY drop-down, and a program numbers its
+#: own controls from 1000, so it counts only inside the file name drop-down;
+#: a number counts only inside a Windows dialog box (35-b review round 4).
+NAME_HOST_IDS = frozenset({"1148", "FileNameControlHost"})
+#: The one id that is a file name drop-down's outside a Windows dialog box
+#: (a word, not a number a program's own form could give a control).
+NAME_HOST_WORDS = frozenset({"FileNameControlHost"})
+NAME_EDIT_ID = "1001"
 COMMIT_ID = "1"
 CANCEL_ID = "2"
 #: Roles text is typed into (a Space there is a typed space).
@@ -64,6 +82,10 @@ TEXT_ROLES = frozenset({"edit", "document", "combo box", "spinner"})
 NAME_BOX_ROLES = frozenset({"edit", "combo box"})
 #: Roles a Space or Enter on presses.
 BUTTON_ROLES = frozenset({"button", "split button"})
+#: Where a file dialog shows files and folders (its list, its tree, a grid):
+#: a control INSIDE one (a file, the box showing a file's name in the
+#: Details view, a folder) takes only a key that moves (35-b review round 4).
+VIEW_ROLES = frozenset({"list", "tree", "data grid", "table"})
 #: Keys that only move the focus or the selection.
 MOVE_KEYS = frozenset({
     "Escape", "Tab", "Shift+Tab", "Up", "Down", "Left", "Right", "Home", "End", "PageUp", "PageDown",
@@ -98,12 +120,35 @@ def _depth(node: dict[str, Any]) -> int:
         return 0
 
 
-def is_name_box(role: Any, aid: Any, name: Any) -> bool:
-    """Whether a control is a file dialog's name box (the edit or the
-    drop-down that holds it)."""
-    return str(role or "") in NAME_BOX_ROLES and (
-        str(aid or "") in NAME_BOX_IDS or str(name or "").casefold().startswith("file name")
-    )
+def _parent(nodes: list[dict[str, Any]], j: int) -> int:
+    """The control ``nodes[j]`` sits in (walk order), or -1."""
+    depth = _depth(nodes[j])
+    for k in range(j - 1, -1, -1):
+        if _depth(nodes[k]) < depth:
+            return k
+    return -1
+
+
+def is_name_box(nodes: list[dict[str, Any]], j: int, native: bool = True) -> bool:
+    """Whether ``nodes[j]`` is a file dialog's name box (the edit or the
+    drop-down that holds it): named "File name", or Windows' file name
+    drop-down by its id, or the edit with id ``1001`` INSIDE such a
+    drop-down. ``native``: the control sits in a Windows dialog box; outside
+    one, only a name or :data:`NAME_HOST_WORDS` counts, never a number. Pure."""
+    n = nodes[j]
+    role = str(n.get("role") or "")
+    if role not in NAME_BOX_ROLES:
+        return False
+    if str(n.get("name") or "").casefold().startswith("file name"):
+        return True
+    aid = str(n.get("aid") or "")
+    hosts = NAME_HOST_IDS if native else NAME_HOST_WORDS
+    if aid in hosts:
+        return True
+    if role != "edit" or aid != NAME_EDIT_ID:
+        return False
+    p = _parent(nodes, j)
+    return p >= 0 and nodes[p].get("role") == "combo box" and is_name_box(nodes, p, native)
 
 
 def opens_only(commit_name: Any) -> bool:
@@ -166,7 +211,7 @@ def dialogs(nodes: list[dict[str, Any]], root_cls: Any = "") -> list[dict[str, A
         commit: str | None = None
         for j in range(i + 1, end):
             n = nodes[j]
-            if is_name_box(n.get("role"), n.get("aid"), n.get("name")):
+            if is_name_box(nodes, j, True):
                 boxes.append(j)
             if commit is None and n.get("role") == "button" and str(n.get("aid") or "") == COMMIT_ID:
                 commit = str(n.get("name") or "")
@@ -174,11 +219,10 @@ def dialogs(nodes: list[dict[str, Any]], root_cls: Any = "") -> list[dict[str, A
             out.append({"at": i, "end": end, "boxes": boxes, "open": opens_only(commit), "native": True})
     own: dict[int, list[int]] = {}
     for j in range(1, len(nodes)):
-        n = nodes[j]
-        if not is_name_box(n.get("role"), n.get("aid"), n.get("name")):
-            continue
         if any(a <= j < e for a, e in spans):
             continue  # Windows' own dialog box: its rules above
+        if not is_name_box(nodes, j, False):
+            continue
         own.setdefault(_nearest_window(nodes, j), []).append(j)
     for at, boxes in own.items():
         out.append({"at": at, "end": _end(nodes, at), "boxes": boxes, "open": False, "native": False})
@@ -210,6 +254,21 @@ def governing(
     return None
 
 
+def in_view(nodes: list[dict[str, Any]], idx: int, gov: dict[str, Any]) -> bool:
+    """Whether ``nodes[idx]`` sits inside a list, tree or grid of the file
+    dialog ``gov`` (:data:`VIEW_ROLES`, between it and the dialog). Pure."""
+    at = int(gov.get("at") or 0)
+    depth = _depth(nodes[idx]) if 0 <= idx < len(nodes) else 0
+    for k in range(idx - 1, at, -1):
+        d = _depth(nodes[k])
+        if d >= depth:
+            continue
+        if nodes[k].get("role") in VIEW_ROLES:
+            return True
+        depth = d
+    return False
+
+
 def outside(found: list[dict[str, Any]], idx: int) -> bool:
     """Whether a dialog that writes is open in the window with ``nodes[idx]``
     outside it (a key aimed there would land in the dialog). Pure."""
@@ -217,18 +276,22 @@ def outside(found: list[dict[str, Any]], idx: int) -> bool:
 
 
 def step(
-    action: str, *, key: str = "", role: Any = "", aid: Any = "", on_box: bool = False, native: bool = True
+    action: str, *, key: str = "", role: Any = "", aid: Any = "", on_box: bool = False, native: bool = True,
+    view: bool = False,
 ) -> str:
     """What one step on a control INSIDE a file dialog that writes needs:
     :data:`FREE`, :data:`PATH`, :data:`COMMIT` or :data:`REFUSE`. ``on_box``:
     the control is the dialog's file name box. ``native``: Windows' own
     dialog box; in one the program draws itself only typing the checked path
     into the name box is done, everything else is refused (its words:
-    :data:`IN_OWN_DIALOG`). Pure."""
+    :data:`IN_OWN_DIALOG`). ``view``: the control sits inside the dialog's
+    list or tree (:func:`in_view`): only a key that moves. Pure."""
     role = str(role or "")
     aid = str(aid or "")
     if not native:
         return PATH if action == "set_value" and on_box else REFUSE
+    if view and not on_box:
+        return FREE if action == "key" and key in MOVE_KEYS else REFUSE
     if action == "set_value":
         return PATH if on_box else FREE
     if action == "choose":
@@ -242,11 +305,16 @@ def step(
             # A space typed in a box; on anything else, a press.
             return FREE if role in TEXT_ROLES else step("press", role=role, aid=aid, on_box=on_box)
         if key == "Enter":
-            # Enter on a button presses THAT button; anywhere else it is the
-            # dialog's commit.
-            if role in BUTTON_ROLES and aid != COMMIT_ID:
+            # Enter in a box is the dialog's commit (it presses Save); on a
+            # button it presses THAT button; on anything else (a file in the
+            # list, the list, a folder in the tree) it acts on what it names:
+            # focusing a file puts its name in the box and Enter saves over
+            # it (35-b review round 4). Refused.
+            if role in TEXT_ROLES:
+                return COMMIT
+            if role in BUTTON_ROLES:
                 return step("press", role=role, aid=aid, on_box=on_box)
-            return COMMIT
+            return REFUSE
         return FREE if key in MOVE_KEYS else REFUSE
     return REFUSE
 
@@ -258,6 +326,6 @@ def refusal(gov: dict[str, Any]) -> str:
 
 __all__ = [
     "CANCEL_ID", "COMMIT", "COMMIT_ID", "DIALOG_CLASS", "FREE", "IN_DIALOG", "IN_OWN_DIALOG", "KEY_OUTSIDE",
-    "NAME_BOX_IDS", "NAME_BOX_ROLES", "PATH", "REFUSE", "dialogs", "governing", "is_name_box", "opens_only",
-    "outside", "refusal", "step",
+    "NAME_BOX_ROLES", "NAME_EDIT_ID", "NAME_HOST_IDS", "NAME_HOST_WORDS", "PATH", "REFUSE", "VIEW_ROLES",
+    "dialogs", "governing", "in_view", "is_name_box", "opens_only", "outside", "refusal", "step",
 ]

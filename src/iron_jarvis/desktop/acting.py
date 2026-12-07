@@ -34,12 +34,14 @@ path, never overridden):
    window, so it is read inside the program's window): its path is checked
    BY CODE against where this chat may write (its folder:
    ``tools/base.safe_path``; a task's own limits; Iron Jarvis's protected
-   folders) before it is typed; a commit (Save, Enter, Space on Save) is
-   checked on what the box held as Jarvis last read it, or typed it since,
-   before any card, and again by the child as the box is (it commits only
-   while the box holds the path that was checked); nothing else is done in
-   it but Cancel, a drop-down like
-   Save as type, another box and a key that moves; and a key aimed outside
+   folders) before it is typed; a commit (Save, Enter in a box, Space or
+   Enter on Save) is checked on what the box held as Jarvis last read it, or
+   typed it since, before any card, and again by the child as the box is (it
+   commits only while the box holds the path that was checked, read again
+   after the keyboard is put on the control); nothing else is done in it but
+   Cancel, a drop-down like Save as type, another box and a key that moves
+   (Enter on a file, the list or the tree, and anything inside the list or
+   the tree but a key that moves, is refused); and a key aimed outside
    it while it is open is refused (it would land in the dialog). In a Save
    dialog the program draws itself (a file name box in no Windows dialog
    box), only the checked path is typed into the name box; everything else
@@ -585,7 +587,8 @@ class _ActTool(Tool):
         checked = ""
         if gov is not None and not gov["open"]:
             rule = D.step(self.action, key=str(self._payload(args).get("key") or ""), role=node.get("role"),
-                          aid=node.get("aid"), on_box=idx in gov["boxes"], native=gov.get("native", True))
+                          aid=node.get("aid"), on_box=idx in gov["boxes"], native=gov.get("native", True),
+                          view=D.in_view(seen["nodes"], idx, gov))
             if rule == D.REFUSE:
                 return _refused(D.refusal(gov), program=name, code="in_dialog")
             if rule == D.PATH:
