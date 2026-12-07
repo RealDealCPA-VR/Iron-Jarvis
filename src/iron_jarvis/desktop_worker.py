@@ -481,6 +481,15 @@ def op_look(req: dict) -> dict[str, Any]:
         # (the acting pointer). Never shown to the model (``render``).
         if auto_id:
             node["aid"] = auto_id[:60]
+        if role == "window" and depth > 0:
+            # 35-b: the class of a window INSIDE the one read (a program's
+            # owned Save dialog is a "#32770" dialog box): the daemon finds a
+            # file dialog by it (``desktop/dialogs.dialogs``), as the acting
+            # child does. Never shown to the model (``render``).
+            try:
+                node["cls"] = _clip(el.CurrentClassName, 60)
+            except Exception:  # noqa: BLE001 — a window that went away
+                node["cls"] = ""
         box = rect_of(el)
         if box is not None:
             node["rect"] = box

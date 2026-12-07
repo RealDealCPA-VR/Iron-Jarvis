@@ -651,7 +651,10 @@ def browser_risk_decision(
     # and gating those would put a card in front of ordinary reading on any page
     # that happened to trip the detector — the noise that teaches a user to
     # approve without reading.
-    if page_flagged and (tool_name in STATE_CHANGING_TOOLS or tool_name in DESKTOP_ACTING_TOOLS):
+    # The desktop acting tools never reach this rule (they pass no
+    # ``page_flagged``): a reply that read a flagged window is refused them
+    # before the door (``core/trust.LOW_TRUST_DENY``).
+    if page_flagged and tool_name in STATE_CHANGING_TOOLS:
         # For a navigation the "target" is the destination, which is what the
         # user would have named.
         needle = str(target_label or "") or str(url or "")

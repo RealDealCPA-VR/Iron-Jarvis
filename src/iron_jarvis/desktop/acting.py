@@ -34,9 +34,11 @@ path, never overridden):
    window, so it is read inside the program's window): its path is checked
    BY CODE against where this chat may write (its folder:
    ``tools/base.safe_path``; a task's own limits; Iron Jarvis's protected
-   folders) before it is typed, and again by the child before it is
-   committed (Save, Enter, Space on Save: only while the box holds the path
-   that was checked); nothing else is done in it but Cancel, a drop-down like
+   folders) before it is typed; a commit (Save, Enter, Space on Save) is
+   checked on what the box held as Jarvis last read it, or typed it since,
+   before any card, and again by the child as the box is (it commits only
+   while the box holds the path that was checked); nothing else is done in
+   it but Cancel, a drop-down like
    Save as type, another box and a key that moves; and a key aimed outside
    it while it is open is refused (it would land in the dialog).
 7. THE ONE RISK DOOR: ``browser/risk.browser_risk_decision`` in its desktop
@@ -51,7 +53,9 @@ path, never overridden):
    open sends nothing and says so (outcome ``stopped``). Then
    ``desktop.acting`` (start) is published, so the desktop app shows the
    border, the pointer with a word under it ("Pressing Export") and the Stop
-   button; Stop cancels the child at once (its process tree killed). A step
+   button; a Stop that lands while it is shown still sends nothing
+   (:meth:`_ActTool._send` reads it just before the child starts); after
+   that, Stop cancels the child at once (its process tree killed). A step
    cut off, or an answer that never came, is an UNKNOWN outcome, said so,
    and never retried.
 9. The record: the registry writes the call's ledger row (typed text never
@@ -422,6 +426,26 @@ def file_dialog(seen: dict[str, Any], idx: int) -> dict[str, Any] | None:
     return {"fields": [str(nodes[i]["id"]) for i in gov["boxes"] if nodes[i].get("id")], "open": gov["open"]}
 
 
+def _box_text(nodes: list[dict[str, Any]], gov: dict[str, Any]) -> str:
+    """What a file dialog's name box holds as Jarvis last read it (the edit
+    first, the box the acting child reads too), or typed into it since
+    (:func:`_note_typed`); "" when nothing was read there."""
+    edits = [i for i in gov["boxes"] if nodes[i].get("role") == "edit"]
+    value = nodes[(edits or gov["boxes"])[0]].get("value")
+    return "" if value is None or value == NOT_READ else str(value)
+
+
+def _note_typed(seen: dict[str, Any], indexes: list[int], value: str) -> None:
+    """What Jarvis typed becomes what its look holds for those boxes (an
+    action does not read the window again; :func:`_box_text` reads this).
+    A new list item per box, under the looks' lock."""
+    with _STATE:
+        nodes = seen["nodes"]
+        for i in indexes:
+            if 0 <= i < len(nodes) and not _private(nodes[i]):
+                nodes[i] = {**nodes[i], "value": value}
+
+
 def check_save_path(ctx: Any, raw: str) -> tuple[str, str]:
     """``(full path, "")`` when ``raw`` is a full path this chat may write
     (its folder; a task's own limits; never Iron Jarvis's protected
@@ -563,6 +587,15 @@ class _ActTool(Tool):
                 checked, why = await asyncio.to_thread(check_save_path, ctx, str(args.get("text") or ""))
                 if why:
                     return _refused(why + NOT_TYPED, program=name, code="outside")
+            elif rule == D.COMMIT:
+                # The commit saves what the name box holds. What Jarvis last
+                # read there (or typed there since, :func:`_note_typed`) is
+                # checked NOW, so a Save to a path anywhere else is refused
+                # before any card asks about it; the child checks the box
+                # again as it is when it acts (6b).
+                _full, why = await asyncio.to_thread(check_save_path, ctx, _box_text(seen["nodes"], gov))
+                if why:
+                    return _refused(why + NOT_SAVED, program=name, code="outside")
         elif self.action == "key" and D.outside(found, idx):
             return _refused(D.KEY_OUTSIDE, program=name, code="dialog_open")
         # (7) the one risk door, in its desktop form.
@@ -626,7 +659,8 @@ class _ActTool(Tool):
             return _refused(EMERGENCY, program=name, outcome="not_done", risk=row)
         if how == _NOT_BEGUN:
             # Stopped before it began (a Stop pressed while a card was open,
-            # or while the child answered about a Save box): nothing was sent.
+            # while the child answered about a Save box, or while the border
+            # was being shown): nothing was sent.
             return _refused(STOPPED, program=name, outcome="stopped", risk=row)
         # (9) the record.
         if how == _CUT_OFF:
@@ -653,6 +687,12 @@ class _ActTool(Tool):
                 await self._save_trace(recorder, turn)
             return _refused(text, program=name, outcome=outcome, risk=row, code=out.get("code"))
         await asyncio.to_thread(self.programs.touch, str(target.get("path") or ""))
+        if self.action == "set_value":
+            # A Save dialog's name box: every box of it holds the path the
+            # child typed (the checked one); anywhere else, the text typed.
+            typed = str((request.get("dialog") or {}).get("checked") or args.get("text") or "")
+            boxes = gov["boxes"] if gov is not None and idx in gov["boxes"] else [idx]
+            _note_typed(seen, boxes, typed)
         lines = [f"Done: {doing} in {name}."]
         if out.get("busy"):
             lines.append(f"{name} is still busy with it (it may show a dialog).")
@@ -768,9 +808,12 @@ class _ActTool(Tool):
         doing: str,
     ) -> tuple[dict[str, Any] | None, str]:
         """``(answer, "")``: the child's answer; ``(None, _NOT_BEGUN)`` when
-        the reply was stopped before the action was registered (nothing was
-        sent); ``(None, _CUT_OFF)`` when Stop landed while the child acted
-        (it is then killed, tree and all)."""
+        the reply was stopped before the child was started (nothing was
+        sent: a Stop before the action was registered, while the border was
+        being shown, or just before the child starts); ``(None, _CUT_OFF)``
+        when Stop landed while the child acted (it is then killed, tree and
+        all). Whatever happens after the registration (a cancel included),
+        it is ended and the end frame closes the border."""
         call_id = new_id("dact")
         live = _Live(turn, asyncio.Event(), asyncio.get_running_loop())
         if not _begin(call_id, live):
@@ -780,32 +823,48 @@ class _ActTool(Tool):
         if isinstance(rect, (list, tuple)) and len(rect) == 4:
             with contextlib.suppress(TypeError, ValueError):
                 point = [int((int(rect[0]) + int(rect[2])) / 2), int((int(rect[1]) + int(rect[3])) / 2)]
-        await self._publish({"state": "start", "id": call_id, "turn": turn, "program": name,
-                             "rect": target.get("rect"), "point": point, "words": doing})
-        child = asyncio.ensure_future(client.act(request, client.ACT_S))
-        waiter = asyncio.ensure_future(live.event.wait())
-        outcome = "done"
+        child: asyncio.Future[Any] | None = None
+        waiter: asyncio.Future[Any] | None = None
+        outcome = "stopped"
         try:
+            await self._publish({"state": "start", "id": call_id, "turn": turn, "program": name,
+                                 "rect": target.get("rect"), "point": point, "words": doing})
+            child = asyncio.ensure_future(self._send(request, live))
+            waiter = asyncio.ensure_future(live.event.wait())
             done, _pending = await asyncio.wait({child, waiter}, return_when=asyncio.FIRST_COMPLETED)
             if child in done:
                 out = child.result()
+                if out is None:
+                    return None, _NOT_BEGUN
                 outcome = "done" if out.get("ok") else ("unknown" if out.get("lost") else "not_done")
                 return out, ""
-            outcome = "stopped"
             child.cancel()
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await child
             return None, _CUT_OFF
         except BaseException:
             outcome = "stopped"
-            child.cancel()
-            with contextlib.suppress(asyncio.CancelledError, Exception):
-                await asyncio.shield(asyncio.gather(child, return_exceptions=True))
+            if child is not None:
+                child.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await asyncio.shield(asyncio.gather(child, return_exceptions=True))
             raise
         finally:
-            waiter.cancel()
+            if waiter is not None:
+                waiter.cancel()
             _end(call_id)
             await self._publish({"state": "end", "id": call_id, "turn": turn, "program": name, "outcome": outcome})
+
+    @staticmethod
+    async def _send(request: dict[str, Any], live: _Live) -> dict[str, Any] | None:
+        """Start the child, unless a Stop landed since the action was
+        registered (while the border was being shown, or just after): then
+        None, and nothing was sent. Read in the same loop step that begins
+        the child's launch, so a Stop lands either before it (nothing sent,
+        said so) or after the launch began (cut off: it may have happened)."""
+        if live.event.is_set() or stopped(live.turn):
+            return None
+        return await client.act(request, client.ACT_S)
 
     async def _picture(self, out: dict[str, Any], ctx: ToolContext, turn: str) -> str:
         png = out.get("png")

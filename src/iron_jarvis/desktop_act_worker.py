@@ -32,7 +32,8 @@ dialog?: {checked}}``:
    pattern (never a private field); choose = the item by its exact name
    (expanding a drop-down first); key = one key from :data:`VK`, sent only
    after :data:`IDLE_S` seconds without the user's own input, to the control
-   it focused, and only while that program's window is in front.
+   it focused, only while that program's window is in front and the keyboard
+   is on that control or inside it (:func:`has_focus`).
 4. The action runs in a thread of its own: a program that opens a dialog
    from a press can keep the call waiting until the dialog closes, so after
    :data:`ACT_WAIT_S` the child answers ``busy`` (the action was sent) rather
@@ -84,6 +85,10 @@ NO_CHOOSE = "That item cannot be chosen through the program's own controls, so n
 NOT_FRONT = (
     "Windows did not let that program come to the front, so the key was not pressed (it would have gone "
     "somewhere else). Nothing was pressed."
+)
+NOT_FOCUS = (
+    "Windows did not put the keyboard on that control, so the key was not pressed (it would have gone to "
+    "another control). Nothing was pressed."
 )
 USER_BUSY = (
     "You were typing or moving the mouse, so Jarvis did not press the key (it waits for two seconds of "
@@ -146,6 +151,32 @@ def in_front(hwnd: int) -> bool:
     if not fg:
         return False
     return fg == int(hwnd) or _root_owner(fg) == (_root_owner(hwnd) or int(hwnd))
+
+
+#: How many levels above the control holding the keyboard the control named
+#: is looked for (an editable drop-down gives the keyboard to its own box).
+FOCUS_UP = 4
+
+
+def has_focus(el: Any, uia: Any) -> bool:
+    """Whether the keyboard is on ``el`` or on a control inside it. A key is
+    judged (the risk door, the Save dialog's rules) on the control named, and
+    Windows sends it to whatever holds the keyboard: the two must be the
+    same. A read; False when it cannot be told (the key is then not sent)."""
+    try:
+        if bool(el.CurrentHasKeyboardFocus):
+            return True
+        cur = uia.GetFocusedElement()
+        walker = uia.ControlViewWalker
+        for _ in range(FOCUS_UP + 1):
+            if not cur:
+                return False
+            if bool(uia.CompareElements(cur, el)):
+                return True
+            cur = walker.GetParentElement(cur)
+    except Exception:  # noqa: BLE001 — a control that cannot be told: not sent
+        return False
+    return False
 
 
 def send_key(name: str) -> None:
@@ -394,7 +425,7 @@ def _choose(uia: Any, el: Any, UIA: Any, option: str, act: Act) -> "dict[str, An
     return None
 
 
-def _key(el: Any, hwnd: int, key: str, act: Act) -> "dict[str, Any] | None":
+def _key(el: Any, hwnd: int, key: str, act: Act, uia: Any) -> "dict[str, Any] | None":
     if key not in VK and key != "Shift+Tab":
         return W.refuse("bad_key", "That key is not one Jarvis presses. Nothing was pressed.")
     if not wait_idle():
@@ -406,6 +437,9 @@ def _key(el: Any, hwnd: int, key: str, act: Act) -> "dict[str, Any] | None":
     _sleep(0.15)
     if not in_front(hwnd):
         return W.refuse("not_front", NOT_FRONT)
+    if not has_focus(el, uia):
+        # The key would land on another control than the one judged.
+        return W.refuse("not_focus", NOT_FOCUS)
     if idle_ms() < IDLE_S * 1000 - 300:
         # The user's own input came back while the window was brought up.
         return W.refuse("user_busy", USER_BUSY)
@@ -478,7 +512,7 @@ def _act(req: dict, facts: dict[str, Any], act: Act) -> dict[str, Any]:
     elif action == "choose":
         refused = _choose(uia, el, UIA, str(req.get("option") or ""), act)
     elif action == "key":
-        refused = _key(el, int(facts["hwnd"]), key, act)
+        refused = _key(el, int(facts["hwnd"]), key, act, uia)
     else:
         return W.refuse("bad_request", "The request was not understood.")
     return refused or {"ok": True}

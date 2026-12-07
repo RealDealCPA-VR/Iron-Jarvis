@@ -108,7 +108,7 @@ class _El:
 
 @pytest.fixture()
 def clock(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
-    state: dict[str, Any] = {"now": 0.0, "idle": [], "sent": [], "front": True}
+    state: dict[str, Any] = {"now": 0.0, "idle": [], "sent": [], "front": True, "focus": True}
 
     def idle() -> int:
         seq = state["idle"]
@@ -118,6 +118,7 @@ def clock(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(A, "_sleep", lambda s: state.__setitem__("now", state["now"] + s))
     monkeypatch.setattr(A, "idle_ms", idle)
     monkeypatch.setattr(A, "in_front", lambda hwnd: state["front"])
+    monkeypatch.setattr(A, "has_focus", lambda el, uia: state["focus"])
     monkeypatch.setattr(A, "send_key", lambda name: state["sent"].append(name))
     return state
 
@@ -125,14 +126,14 @@ def clock(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 def test_a_key_waits_for_two_quiet_seconds(clock: dict[str, Any]) -> None:
     clock["idle"] = [400, 900, 1500, 2100, 2400]
     el = _El()
-    assert A._key(el, 1, "Enter", A.Act()) is None
+    assert A._key(el, 1, "Enter", A.Act(), None) is None
     assert clock["sent"] == ["Enter"] and el.focused == 1
 
 
 def test_a_key_is_refused_while_the_user_keeps_typing(clock: dict[str, Any]) -> None:
     clock["idle"] = [100]
     el = _El()
-    out = A._key(el, 1, "Enter", A.Act())
+    out = A._key(el, 1, "Enter", A.Act(), None)
     assert out is not None and out["code"] == "user_busy"
     assert clock["sent"] == [] and el.focused == 0
     assert clock["now"] >= A.IDLE_WAIT_S  # it waited, on the injected clock, then gave up
@@ -140,19 +141,83 @@ def test_a_key_is_refused_while_the_user_keeps_typing(clock: dict[str, Any]) -> 
 
 def test_a_key_is_refused_when_the_user_came_back_meanwhile(clock: dict[str, Any]) -> None:
     clock["idle"] = [2500, 50]
-    out = A._key(_El(), 1, "Tab", A.Act())
+    out = A._key(_El(), 1, "Tab", A.Act(), None)
     assert out is not None and out["code"] == "user_busy" and clock["sent"] == []
 
 
 def test_a_key_is_refused_when_the_window_is_not_in_front_or_the_answer_went(clock: dict[str, Any]) -> None:
     clock["idle"] = [2500]
     clock["front"] = False
-    out = A._key(_El(), 1, "Enter", A.Act())
+    out = A._key(_El(), 1, "Enter", A.Act(), None)
     assert out is not None and out["code"] == "not_front" and clock["sent"] == []
     clock["front"] = True
     late = A.Act()
     late.close()  # the daemon was already answered: nothing starts after that
-    out = A._key(_El(), 1, "Enter", late)
+    out = A._key(_El(), 1, "Enter", late, None)
     assert out is not None and clock["sent"] == []
-    out = A._key(_El(), 1, "Alt+F4", A.Act())
+    out = A._key(_El(), 1, "Alt+F4", A.Act(), None)
     assert out is not None and out["code"] == "bad_key" and clock["sent"] == []
+
+
+def test_a_key_is_refused_when_the_keyboard_is_not_on_the_control_named(clock: dict[str, Any]) -> None:
+    # 35-b review: the key is judged on the control named (the risk door, the
+    # Save dialog's rules) and Windows sends it to whatever holds the
+    # keyboard. Focus left on another control (the name box, a Delete
+    # button): the key is not sent.
+    clock["idle"] = [2500]
+    clock["focus"] = False
+    out = A._key(_El(), 1, "Enter", A.Act(), None)
+    assert out is not None and out["code"] == "not_focus" and clock["sent"] == []
+    assert "Nothing was pressed" in out["error"]
+
+
+class _Node:
+    """A control for ``desktop_act_worker.has_focus`` (nothing real)."""
+
+    def __init__(self, parent: "_Node | None" = None, *, focus: bool = False) -> None:
+        self.parent = parent
+        self.CurrentHasKeyboardFocus = focus
+
+
+class _Walker:
+    def GetParentElement(self, el: _Node) -> "_Node | None":  # noqa: N802 — the Windows name
+        return el.parent
+
+
+class _Uia:
+    """UI Automation's focus questions, over :class:`_Node` (nothing real)."""
+
+    ControlViewWalker = _Walker()
+
+    def __init__(self, focused: "_Node | None", fail: bool = False) -> None:
+        self.focused = focused
+        self.fail = fail
+
+    def GetFocusedElement(self) -> "_Node | None":  # noqa: N802
+        if self.fail:
+            raise OSError("UI Automation did not answer")
+        return self.focused
+
+    def CompareElements(self, a: Any, b: Any) -> bool:  # noqa: N802
+        return a is b
+
+
+def test_the_keyboard_counts_as_on_a_control_only_when_it_is_on_it_or_inside_it() -> None:
+    window = _Node()
+    combo = _Node(window)
+    inner = _Node(_Node(combo))  # the drop-down's own box, two levels in
+    other = _Node(window)
+    # The control itself says it holds the keyboard.
+    assert A.has_focus(_Node(window, focus=True), _Uia(None)) is True
+    # An editable drop-down gives the keyboard to its own box inside it.
+    assert A.has_focus(combo, _Uia(inner)) is True
+    # Another control holds it, or one around it: not on it.
+    assert A.has_focus(combo, _Uia(other)) is False
+    assert A.has_focus(inner, _Uia(combo)) is False
+    deep = combo
+    for _ in range(A.FOCUS_UP + 1):
+        deep = _Node(deep)
+    assert A.has_focus(combo, _Uia(deep)) is False  # deeper than it looks
+    # Nothing holds it, or it cannot be told: not on it (the key is not sent).
+    assert A.has_focus(combo, _Uia(None)) is False
+    assert A.has_focus(combo, _Uia(inner, fail=True)) is False

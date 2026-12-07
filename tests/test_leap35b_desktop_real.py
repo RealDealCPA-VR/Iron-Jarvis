@@ -203,8 +203,19 @@ async def test_an_owned_save_dialog_is_checked_like_any_other(tmp_path: Path, ow
         box = _node(turn, mine["id"], lambda n: n.get("aid") == "1001" and n["role"] == "edit")
         save = _node(turn, mine["id"], lambda n: n.get("aid") == "1" and n["role"] == "button")
         new_folder = _node(turn, mine["id"], lambda n: n["role"] == "button" and n["name"] == "New folder")
+        # The DAEMON finds the owned dialog in what the real reader read (the
+        # class of a window inside the one read): its rules run before any
+        # card, not only in the acting child.
+        read = acting._seen(turn, "", mine["id"])
+        assert read is not None
+        at = next(i for i, n in enumerate(read["nodes"]) if n.get("id") == box["id"])
+        assert acting.file_dialog(read, at) is not None, read["nodes"]
         # Save while the box holds a bare name: checked first, not pressed.
         res = await tools["desktop_press"].execute({"program": mine["id"], "control": save["id"]}, ctx)
+        assert res.ok is False and "Save was not pressed" in res.error, res.error
+        # Enter in the box holding it: refused by code before any card (no
+        # key is sent: it never reaches the child).
+        res = await tools["desktop_key"].execute({"program": mine["id"], "control": box["id"], "key": "Enter"}, ctx)
         assert res.ok is False and "Save was not pressed" in res.error, res.error
         # A path outside the chat's folder: refused before it is typed.
         res = await tools["desktop_type"].execute(
