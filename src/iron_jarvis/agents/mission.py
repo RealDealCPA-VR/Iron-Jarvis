@@ -450,6 +450,9 @@ ASK_WORDS: dict[str, str] = {
     "coding_session_sealed": "turn the sealed room on or off for a coding session",
     # Next leaps 12-a: the phone's card before coding work starts.
     "code_start": "ask on your phone before starting coding work in a folder",
+    # Next leaps 12-b: what you started from the phone, and carrying it on.
+    "code_list": "list the coding work you started from your phone today",
+    "code_carry_on": "ask on your phone before carrying coding work on in the same session",
     "pr_comments_quiet": "stop or start telling you about new review comments on a pull request",
     "night_issues_set": "turn queuing a folder's GitHub issues labelled jarvis for tonight on or off, or set one aside",
     # Next leaps 46-b: the Tonight row's two presses on a task held for its account.
@@ -825,6 +828,9 @@ _RUN_TOOL_WORDS: dict[str, tuple[str, str]] = {
     # Next leaps 12-a: the phone's card before coding work starts.
     # Twin: lib/runWords.ts AGENT_TOOLS.
     "code_start": ("asked on your phone before starting coding work in a folder", "coding work card"),
+    # Next leaps 12-b. Twin: lib/runWords.ts AGENT_TOOLS.
+    "code_list": ("listed the coding work you started from your phone today", "coding work list"),
+    "code_carry_on": ("asked on your phone before carrying coding work on in the same session", "carry-on card"),
     # 26-a (R2.16): a pull request's review comments. Twin: lib/runWords.ts.
     "pr_comments_list": ("read the review comments on a pull request", "review comments lookup"),
     "pr_comments_quiet": ("switched telling you about a pull request's review comments", "review comments switch"),

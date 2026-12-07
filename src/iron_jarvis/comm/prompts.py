@@ -136,6 +136,18 @@ FILE_SEND_OPTIONS = ["Send", "Keep it on the PC"]
 CODE_START_KIND = "code_start"
 CODE_FOLDER_KIND = "code_folder"
 CODE_START_OPTIONS = ["Start", "Not now"]
+#: Next leaps 12-b: "Carry on in the same session? …" with Carry on and Not
+#: now (``ref_id`` JSON: the work's first task, its session, its name, the
+#: exact words). Its answer queues work that carries on in that session, on
+#: its branch.
+CODE_CARRY_ON_KIND = "code_carry_on"
+CODE_CARRY_ON_OPTIONS = ["Carry on", "Not now"]
+#: Every coding-work question (12-a, 12-b): ONE set, read by every place the
+#: phone door decides by a question's kind (how long it waits, the reminder,
+#: the answer, a press). ``CODE_ANSWER_KINDS``: the two whose answer starts
+#: work (its reply rides on the pressed button).
+CODE_KINDS = (CODE_START_KIND, CODE_FOLDER_KIND, CODE_CARRY_ON_KIND)
+CODE_ANSWER_KINDS = (CODE_START_KIND, CODE_CARRY_ON_KIND)
 
 #: Next leaps 03-b (``motivation/notice_phone``): a suggestion about the
 #: owner's work, answered with a number: 1 Yes, 2 No, 3 Stop suggesting this
@@ -205,6 +217,8 @@ def pressed_label(kind: str, answer: str) -> str:
         return "Kept on the PC" if a.startswith("keep") else "Sent"
     if kind == CODE_START_KIND:
         return "Not started" if a.startswith("not") else "Starting"
+    if kind == CODE_CARRY_ON_KIND:
+        return "Not started" if a.startswith("not") else "Carrying on"
     return f"Answered by you: {_snippet(answer, 40)}"
 
 

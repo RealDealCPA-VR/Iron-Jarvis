@@ -135,8 +135,9 @@ FOLDER_TOOLS: tuple[str, ...] = (
 #: 22-a (R1.9): Iron Jarvis's check after each Build › Code reply.
 CHECK_TOOLS: tuple[str, ...] = ("build_checks_set", "coding_reply_check")
 #: Next leaps 12-a: coding work started from the phone (asks on ONE card;
-#: writes no task itself).
-PHONE_TOOLS: tuple[str, ...] = ("code_start",)
+#: writes no task itself). 12-b: what you started from it today, and carrying
+#: one on in the same session (asks on ONE card too).
+PHONE_TOOLS: tuple[str, ...] = ("code_start", "code_list", "code_carry_on")
 #: 26-a (R2.16): the review comments on a coding session's pull request.
 PR_TOOLS: tuple[str, ...] = ("pr_comments_list", "pr_comments_quiet")
 #: 24-a (R3.6): the board's Coding view (read only).
@@ -150,11 +151,15 @@ ISSUE_TOOLS: tuple[str, ...] = ("night_issues_set",)
 ANSWER_TOOLS: tuple[str, ...] = ("night_task_answer",)
 #: The ones that only READ: a question still arms them.
 READERS = frozenset({"night_task_list", "build_folder_show", "coding_reply_check", "pr_comments_list",
-                     "coding_board"})
+                     "coding_board", "code_list"})
 #: Each tool's default permission (``core/config.py`` holds the same rows).
 TIERS: dict[str, str] = {
     # 12-a: allow — it starts nothing; the sender's own Start on its card does.
     "code_start": "allow",
+    # 12-b: the list reads; the carry-on starts nothing (the sender's own
+    # Carry on on its card does).
+    "code_list": "allow",
+    "code_carry_on": "allow",
     "night_task_add": "ask",
     "night_task_list": "allow",
     "night_task_cancel": "ask",
@@ -2726,6 +2731,93 @@ class CodeStartTool(Tool):
         )
 
 
+class CodeListTool(Tool):
+    """Next leaps 12-b (R4.5): "how is my coding work going?" on the PHONE —
+    what the asking sender started from the phone today, numbered, read from
+    the records (``harness/phone_code.list_words``, masked as the night
+    summary's phone line). Its numbers are kept for the sender, so their
+    "stop 1" means the row it showed. Reads only; armed only in the phone's
+    own chat turn (``phone_code.door_open``)."""
+
+    name = "code_list"
+    description = (
+        "List the coding work the user started from their phone today (and any still waiting or running), "
+        "numbered, with each one's state, folder and branch, read from Iron Jarvis's own records. Say the "
+        "rows as they are. To stop one, the user sends stop and its number themselves; to carry one on, "
+        "use code_carry_on."
+    )
+    input_schema = {"type": "object", "properties": {}}
+
+    def __init__(self, platform: Any) -> None:
+        self.platform = platform
+
+    async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+        from ..harness import phone_code as PC
+
+        who = PC.asking()
+        if who is None:
+            return ToolResult(ok=False, error=PC.NOT_ON_PHONE)
+        words = await asyncio.to_thread(PC.listing, self.platform.engine, who)
+        if words is None:
+            return ToolResult(ok=True, output="The user has not started any coding work from their phone today.",
+                              data={"count": 0})
+        return ToolResult(ok=True, output=words, data={"count": words.count("\n") - 1})
+
+
+class CodeCarryOnTool(Tool):
+    """Next leaps 12-b (R4.5): "also add a test for it", said on the PHONE
+    about coding work it started. It WRITES NO TASK: it finds the work (the
+    row ``number`` of the list the sender was last shown, else the work they
+    touched last today), runs every check the carry-on's start would run, and
+    asks the sender on ONE card, "Carry on in the same session?" (Carry on,
+    Not now; ``harness/phone_code.carry_on``) that follows the reply. Only
+    the sender's own Carry on queues it — in the same session, on its branch.
+    Armed only in the phone's own chat turn (``phone_code.door_open``),
+    through the one arming table both chat lanes read."""
+
+    name = "code_carry_on"
+    description = (
+        "Carry on coding work the user started from their phone, in the same coding session on its branch: "
+        "`words` EXACTLY what the user asked it to do next (their own words; the card shows them and Carry "
+        "on queues them), `number` the work's number from the list code_list showed (leave it out to mean "
+        "the work they started or carried on last today). It starts nothing: the user gets a card with "
+        "Carry on and Not now right after your reply. Do not repeat the card; say in one short line that it "
+        "waits for their answer."
+    )
+    input_schema = {
+        "type": "object",
+        "properties": {
+            "words": {"type": "string"},
+            "number": {"type": "integer", "minimum": 1},
+        },
+        "required": ["words"],
+    }
+
+    def __init__(self, platform: Any) -> None:
+        self.platform = platform
+
+    async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+        from ..harness import phone_code as PC
+
+        who = PC.asking()
+        if who is None:
+            return ToolResult(ok=False, error=PC.NOT_ON_PHONE)
+        raw = args.get("number")
+        number = raw if isinstance(raw, int) and not isinstance(raw, bool) and raw >= 1 else None
+        card = await PC.carry_on(self.platform, who, str(args.get("words") or ""), number)
+        if not card.ok:
+            return ToolResult(ok=False, error=card.words)
+        who.cards.append(card)
+        return ToolResult(
+            ok=True,
+            output=(
+                "This card goes to the user's phone right after your reply, with Carry on and Not now; "
+                f"nothing starts until they press Carry on:\n{card.words}"
+            ),
+            data={"prompt_id": card.prompt_id, "kind": card.kind},
+        )
+
+
 # --- 26-a (R2.16): review comments on a coding session's pull request
 
 #: How a comment's state is said.
@@ -3173,9 +3265,11 @@ def coding_board_view(platform: Any, folder: str = "") -> dict[str, Any]:
 
 
 def build_record_tools(platform: Any) -> list[Tool]:
-    """The nineteen tools, for ``records.record_tools``."""
+    """The twenty-one tools, for ``records.record_tools``."""
     return [
         CodeStartTool(platform),
+        CodeListTool(platform),
+        CodeCarryOnTool(platform),
         NightTaskAddTool(platform),
         NightTaskListTool(platform),
         NightTaskCancelTool(platform),
@@ -3631,6 +3725,47 @@ def _phone_code_request(text: str) -> bool:
         return False
 
 
+#: 12-b: asking after coding work ("how is it going?", "is it done?", "stop
+#: it") arms the list; linear word alternations.
+_CODE_FOLLOW = re.compile(
+    r"\b(?:how(?:['’]s|\s+is|\s+are|\s+did|\s+far)|status|progress|going|done|finish\w{0,3}|running|ended"
+    r"|started|stop\w{0,3}|cancel\w{0,3}|list)\b",
+    re.IGNORECASE,
+)
+#: 12-b: words that carry work on ("also add a test for it", "carry on and …").
+_CODE_CARRY = re.compile(
+    r"\b(?:also|carry\s+(?:it\s+)?on|continue|keep\s+going|next|too|as\s+well|another|more)\b", re.IGNORECASE)
+
+
+def phone_code_follow_tools(text: str) -> list[str]:
+    """12-b: in the phone's own chat turn (only there:
+    ``phone_code.door_open``), by a sender who started coding work from the
+    phone today (or still has some waiting or running): asking after it arms
+    ``code_list``; asking for more of it ("also add a test for it", a work
+    verb) arms ``code_carry_on`` too. A question never arms the carry-on.
+    BLOCKING (reads the sender's tasks: the POST lane arms off the loop).
+    Never raises."""
+    try:
+        from ..harness import phone_code as PC
+
+        if not PC.door_open():
+            return []
+        t = (text or "")[:4000]
+        if not t.strip():
+            return []
+        carry = not R.is_question(t) and (
+            _CODE_WORK_VERB.search(t) is not None or _CODE_CARRY.search(t) is not None)
+        if not carry and _CODE_FOLLOW.search(t) is None:
+            return []
+        who = PC.asking()
+        engine = getattr(getattr(who, "store", None), "engine", None)
+        if who is None or engine is None or not PC.list_mine(engine, who):
+            return []
+        return ["code_list", "code_carry_on"] if carry else ["code_list"]
+    except Exception:  # noqa: BLE001 — a matcher fault arms nothing
+        return []
+
+
 #: 29-a (R3.9): words that name the sealed room (linear: one bounded group).
 _ROOM_WORDS = re.compile(r"\bsealed\s{1,3}(?:room|box)\b", re.IGNORECASE)
 #: Next leaps 46-b (R3.31): the answer to a night task held for its account —
@@ -3687,6 +3822,8 @@ def build_tools_for(text: str) -> list[str]:
         # (only there: ``phone_code.door_open``) offers the one card.
         if _phone_code_request(t):
             out.append("code_start")
+        # 12-b: following that work, and carrying it on (the same door).
+        out += phone_code_follow_tools(t)
         nightish = any(w in low for w in ("tonight", "night", "overnight", "task", "queue", "sleep", "move", "bump"))
         # 22-a (R1.9): the check after each Build › Code reply.
         checkish = "test" in low or "check" in low

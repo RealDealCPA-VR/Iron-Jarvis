@@ -160,6 +160,11 @@ RECORD_TOOL_TIERS: dict[str, str] = {
     # queues the work (``harness/phone_code``). Armed only in the phone's
     # own chat turn.
     "code_start": "allow",
+    # Next leaps 12-b (R4.5): what the sender started from the phone today
+    # (reads), and carrying one on in the same session (asks on ONE card;
+    # only their Carry on queues it).
+    "code_list": "allow",
+    "code_carry_on": "allow",
     # 26-a (R2.16): a pull request's review comments (read only) and "Stop
     # telling me about comments here" (with an Undo).
     "pr_comments_list": "allow",

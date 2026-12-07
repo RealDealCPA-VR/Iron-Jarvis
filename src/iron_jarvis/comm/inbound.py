@@ -70,8 +70,10 @@ from .prompts import (
     APPROVAL_KIND,
     APPROVAL_USAGE_REPLY,
     APPROVAL_WORDS,
+    CODE_ANSWER_KINDS,
+    CODE_CARRY_ON_KIND,
     CODE_FOLDER_KIND,
-    CODE_START_KIND,
+    CODE_KINDS,
     DONE_DATA,
     FILE_SEND_KIND,
     FILE_SEND_OPTIONS,
@@ -1558,6 +1560,16 @@ class InboundPoller:
         ):
             return await self._handle_code_command(name, ch, msg, text, display, chat_on)
 
+        # NEXT LEAPS 12-b: "stop 1" stops row 1 of the coding-work list THIS
+        # sender was just shown by /code (only while those numbers are fresh:
+        # otherwise it is plain chat). The sender's own words — never a model.
+        if self.prompt_store is not None and self.platform is not None:
+            from ..harness import phone_code as _pc
+
+            _n = _pc.parse_stop(text)
+            if _n is not None and _pc.has_list(name, msg.sender_id):
+                return await self._handle_code_stop(name, ch, msg, text, display, chat_on, _n)
+
         # COMMAND GRAMMAR: an authorized "/command" is a fast, deterministic
         # operation (status / run a workflow / cancel / ask a remote agent),
         # replied immediately — no agent session spun up. Non-command text falls
@@ -2465,7 +2477,7 @@ class InboundPoller:
                 self.prompt_store.expire(prompt.id, status="expired")
                 return False, ""
             return True, ""
-        if kind in (CODE_START_KIND, CODE_FOLDER_KIND):
+        if kind in CODE_KINDS:
             # 12-a: a card (or a folder pick) waits an hour; after that a
             # "1" is chat, and nothing starts from an old card.
             if not _code_prompt_fresh(prompt):
@@ -2554,7 +2566,7 @@ class InboundPoller:
             return ""
         if skip_files and getattr(prompt, "kind", "") == FILE_SEND_KIND:
             return ""
-        if skip_code and getattr(prompt, "kind", "") in (CODE_START_KIND, CODE_FOLDER_KIND):
+        if skip_code and getattr(prompt, "kind", "") in CODE_KINDS:
             return ""
         if getattr(prompt, "kind", "") == APPROVAL_KIND:
             return approval_reminder(prompt.question)
@@ -2566,7 +2578,7 @@ class InboundPoller:
             paths, _local, _left = files_back.read_ref(getattr(prompt, "ref_id", ""))
             return (f"\n\n(Still waiting for your answer: {prompt.question} "
                     f"{files_back.answer_hint(len(paths) or 1)})")
-        if getattr(prompt, "kind", "") in (CODE_START_KIND, CODE_FOLDER_KIND):
+        if getattr(prompt, "kind", "") in CODE_KINDS:
             from ..harness.phone_code import answer_hint as _code_hint
 
             return f"\n\n(Still waiting for your answer: {prompt.question} {_code_hint(prompt.kind)})"
@@ -2686,7 +2698,7 @@ class InboundPoller:
             return await self._resolve_file_prompt(
                 name, ch, msg, display, chat_on, prompt, answer, original_text
             )
-        if getattr(prompt, "kind", "") in (CODE_START_KIND, CODE_FOLDER_KIND):
+        if getattr(prompt, "kind", "") in CODE_KINDS:
             return await self._resolve_code_prompt(
                 name, ch, msg, display, chat_on, prompt, answer, original_text
             )
@@ -3028,7 +3040,7 @@ class InboundPoller:
         answer = options[n - 1]
         # The user's line on the phone chat is the button they pressed.
         said = APPROVAL_BUTTONS[n - 1] if kind == APPROVAL_KIND and n <= len(APPROVAL_BUTTONS) else answer
-        hold = _PressHold() if kind in (APPROVAL_KIND, FILE_SEND_KIND, CODE_START_KIND) else None
+        hold = _PressHold() if kind in (APPROVAL_KIND, FILE_SEND_KIND) or kind in CODE_ANSWER_KINDS else None
         token = _PRESS_HOLD.set(hold)
         try:
             res = await self._resolve_prompt(name, ch, msg, display, chat_on, prompt, answer, said)
@@ -3379,22 +3391,56 @@ class InboundPoller:
         """``/code <folder>: <what to do>`` (12-a): the card, a numbered pick
         when two used folders share the name, or the refusal in words (the
         user's folders named, or the check that failed). Nothing starts
-        here: only the sender's Start does."""
+        here: only the sender's Start does.
+
+        12-b: ``/code`` alone lists what this sender started today, numbered
+        (how to use it when there is nothing); ``/code stop 1`` stops row 1;
+        ``/code 1: add a test for it`` offers to carry row 1 on in the same
+        session (its card; only the sender's Carry on starts it)."""
         from ..harness import phone_code as PC
 
-        parsed = PC.parse_code(text[len("/code"):])
-        if parsed is None:
-            usage = await asyncio.to_thread(PC.usage_words, self.platform.engine)
-            return await self._answer_reply(name, ch, msg, display, chat_on, text, usage, "code_usage")
-        folder, words, when = parsed
-        who = await self._asking_for(name, msg, display, chat_on)
-        card = await PC.from_words(self.platform, who, folder, words, when)
+        rest = text[len("/code"):].strip()
+        if not rest:
+            mine = PC.Asking(channel=name, sender_id=str(msg.sender_id))
+            listed = await asyncio.to_thread(PC.listing, self.platform.engine, mine)
+            if listed is not None:
+                return await self._answer_reply(name, ch, msg, display, chat_on, text, listed, "code_list")
+        number = PC.parse_stop(rest)
+        if number is not None:
+            return await self._handle_code_stop(name, ch, msg, text, display, chat_on, number)
+        carry = PC.parse_carry(rest)
+        if carry is not None:
+            who = await self._asking_for(name, msg, display, chat_on)
+            card = await PC.carry_on(self.platform, who, carry[1], carry[0])
+        else:
+            parsed = PC.parse_code(rest)
+            if parsed is None:
+                usage = await asyncio.to_thread(PC.usage_words, self.platform.engine)
+                return await self._answer_reply(name, ch, msg, display, chat_on, text, usage, "code_usage")
+            folder, words, when = parsed
+            who = await self._asking_for(name, msg, display, chat_on)
+            card = await PC.from_words(self.platform, who, folder, words, when)
         if not card.ok:
             return await self._answer_reply(name, ch, msg, display, chat_on, text, card.words, "code_refused")
         tid = self._append_exchange(name, msg, display, text, card.words) if chat_on else ""
         sent = await self._send_card(ch, msg, card)
         return {"channel": name, "status": "code_card", "thread_id": tid, "sent": sent,
                 "prompt_id": card.prompt_id, "kind": card.kind}
+
+    async def _handle_code_stop(
+        self, name: str, ch: Channel, msg: InboundMessage, text: str, display: str, chat_on: bool,
+        number: int,
+    ) -> dict[str, Any]:
+        """12-b: "stop 1" — row 1 of the list this sender was last shown,
+        stopped through the Tonight list's own Cancel
+        (``phone_code.stop_listed``). Only the sender's own typed words reach
+        here (after this door's allowlist, proof and private-chat guard)."""
+        from ..harness import phone_code as PC
+
+        who = PC.Asking(channel=name, sender_id=str(msg.sender_id))
+        reply, outcome = await PC.stop_listed(self.platform, who, number)
+        status = "code_stopped" if outcome == "stopped" else "code_stop_refused"
+        return await self._answer_reply(name, ch, msg, display, chat_on, text, reply, status)
 
     async def _resolve_code_prompt(
         self,
@@ -3441,7 +3487,12 @@ class InboundPoller:
             return await self._answer_reply(
                 name, ch, msg, display, chat_on, original_text, PC.NOTHING_STARTED, "code_not_now",
             )
-        reply, outcome = await PC.start_from_card(self.platform, who, prompt)
+        if kind == CODE_CARRY_ON_KIND:
+            # 12-b: Carry on — the checks again, then ONE task that carries
+            # on the session on its branch (``phone_code.carry_on_from_card``).
+            reply, outcome = await PC.carry_on_from_card(self.platform, who, prompt)
+        else:
+            reply, outcome = await PC.start_from_card(self.platform, who, prompt)
         status = {"started": "code_started", "queued": "code_queued"}.get(outcome, "code_refused")
         extra = ({"press_label": "Not started"} if status == "code_refused"
                  else {"press_label": "Queued"} if status == "code_queued" else {})

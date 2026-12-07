@@ -1390,6 +1390,11 @@ async def _start_continued(d: Any, task: dict[str, Any]) -> str:
     if recipe is not None and not sealed_session:
         from .board_act import CONTINUE_SEALED
 
+        if task.get("from_phone"):
+            # Next leaps 12-b: a carry-on from the phone says it in the phone's words.
+            from ...harness.phone_code import CARRY_SEALED
+
+            raise CreateRefused(CARRY_SEALED)
         raise CreateRefused(CONTINUE_SEALED)
     if not sealed_session:
         while len(_NOT_SEALED_WHY) >= 1000:
@@ -1401,7 +1406,10 @@ async def _start_continued(d: Any, task: dict[str, Any]) -> str:
     if await _has_stop(engine, tid):
         raise _StoppedWhileStarting()
     await start_build_turn(
-        d, thread, task["words"], turn_id, started_by=N.BY_NIGHT,
+        # Next leaps 12-b: a carry-on the phone's Carry on queued is that
+        # door's own turn (``N.BY_PHONE``), under the night posture and wait
+        # for this turn only, like the night's own.
+        d, thread, task["words"], turn_id, started_by=N.BY_PHONE if task.get("from_phone") else N.BY_NIGHT,
         model_note="\n\n".join(n for n in (
             TEAM_NOTE if task.get("team") else "",
             await asyncio.to_thread(N.model_note_of, engine, tid),

@@ -80,6 +80,8 @@ NOT_FOR_CHAT = frozenset({
     # own chat turn by its door (``harness/phone_code.door_open``); anywhere
     # else it refuses, so a lookup never offers it.
     "code_start",
+    # 12-b: the same door arms its list and its carry-on.
+    "code_list", "code_carry_on",
     # The intelligence plan, release 8: it reads a long result kept for the
     # chat by a handle only that turn was given (``tools/kept_results``). A
     # lane arms it when a result is kept; nobody asks for it in words.

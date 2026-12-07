@@ -363,6 +363,9 @@ const AGENT_TOOLS: Readonly<Record<string, AgentToolWords>> = {
   coding_reply_check: { did: "Looked up whether a coding reply's tests passed", noun: "test result lookup" },
   // Next leaps 12-a: the phone's card before coding work starts.
   code_start: { did: "Asked on your phone before starting coding work in a folder", noun: "coding work card" },
+  // Next leaps 12-b: what you started from the phone, and carrying it on.
+  code_list: { did: "Listed the coding work you started from your phone today", noun: "coding work list" },
+  code_carry_on: { did: "Asked on your phone before carrying coding work on in the same session", noun: "carry-on card" },
   // 26-a (R2.16): a pull request's review comments.
   pr_comments_list: { did: "Read the review comments on a pull request", noun: "review comments lookup" },
   pr_comments_quiet: { did: "Switched telling you about a pull request's review comments", noun: "review comments switch" },

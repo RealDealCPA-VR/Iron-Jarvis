@@ -636,6 +636,10 @@ def default_permissions() -> dict[str, str]:
         # Next leaps 12-a: coding work started from the phone — the tool only
         # asks the sender on ONE card (Start, Not now); their Start queues it.
         "code_start": "allow",
+        # Next leaps 12-b: the list only reads; the carry-on only asks the
+        # sender on ONE card (Carry on, Not now); their Carry on queues it.
+        "code_list": "allow",
+        "code_carry_on": "allow",
         # 26-a (R2.16): the review comments on a coding session's pull
         # request: reading them is allowed; "Stop telling me about comments
         # here" asks (with an Undo).

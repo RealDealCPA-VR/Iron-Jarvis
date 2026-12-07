@@ -29,6 +29,7 @@ _HELP = (
     "/cancel <run_id> — stop a running workflow\n"
     "/answer <text> — answer a waiting workflow question\n"
     "/code <folder>: <what to do> — start coding work in a folder you have used (add tonight after the folder to queue it for tonight)\n"
+    "/code — the coding work you started from your phone today, numbered; stop 1 stops it, /code 1: <what to do next> carries it on in the same session\n"
     "/agents — list remote agents\n"
     "/ask <agent> <task> — ask a remote agent\n"
     "/sessions — recent sessions\n"

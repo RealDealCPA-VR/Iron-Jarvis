@@ -1320,6 +1320,12 @@ def posture_setup(setup: dict[str, Any], config: Any, task: "dict[str, Any] | No
     if not cap.get("minutes") or int(cap["minutes"]) > minutes:
         cap["minutes"] = minutes
     out[CAP_KEY] = cap
+    # Next leaps 12-b (H-1): a task queued inside Local only work that
+    # carries on a session (the phone's carry-on of Local only work) runs its
+    # turn Local only, whatever the session's own switch says — for this turn
+    # only, like the rest of the posture. Never turned off here.
+    if task is not None and task.get("local_only") is True:
+        out["local_only"] = True
     return out
 
 

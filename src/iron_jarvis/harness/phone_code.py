@@ -38,6 +38,27 @@ agent run) asks nothing and starts nothing. The tool writes no task — only
 the person's own Start does — which is why it is not on the low-trust list
 while ``night_task_add`` stays there.
 
+FOLLOW IT AND CARRY ON (next leaps 12-b, master plan R4.5):
+
+* :func:`list_mine` — what THIS sender started from the phone today (or is
+  still going), one numbered row per piece of work: its first task and every
+  carry-on in the same session (:class:`Work`). ``/code`` and the phone
+  chat's ``code_list`` say it (:func:`list_words`, read from the records,
+  masked as the night summary's phone line) and keep its numbers for the
+  sender for :data:`LIST_TTL_S` (:func:`remember`): "stop 1" and
+  ``/code 1: …`` mean the row that list showed, never a row that moved.
+* :func:`stop_listed` — "stop 1" (the sender's own words, never a model's
+  call) stops it through the Tonight list's own Cancel
+  (``routes/night.cancel_night_task``).
+* :func:`carry_on` — "also add a test for it" (the phone chat's
+  ``code_carry_on``) or ``/code 1: add a test for it``: every check the
+  carry-on's start would run, BEFORE the card "Carry on in the same
+  session?" (Carry on, Not now). Only the sender's Carry on queues it
+  (:func:`carry_on_from_card`): a night task that CARRIES ON that session
+  (``continue_thread``), started now inside the night shift's limits, its
+  turn the phone's (``N.BY_PHONE``) under the night posture and the night
+  wait for that turn only, committed to the same branch when it ends.
+
 Everything that reads or writes the database is BLOCKING unless it is
 ``async``; nothing here raises into a phone message.
 """
@@ -46,9 +67,12 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import functools
 import json
 import logging
 import re
+import threading
+import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -64,6 +88,14 @@ CODE_START_KIND = "code_start"
 CODE_FOLDER_KIND = "code_folder"
 START_OPTIONS = ["Start", "Not now"]
 START, NOT_NOW = START_OPTIONS
+#: 12-b: "Carry on in the same session?" (``comm/prompts.CODE_CARRY_ON_KIND``,
+#: ``CODE_CARRY_ON_OPTIONS``; pinned equal by ``tests/test_leap12b_carry_on.py``).
+CODE_CARRY_ON_KIND = "code_carry_on"
+CARRY_ON_OPTIONS = ["Carry on", "Not now"]
+CARRY_ON = CARRY_ON_OPTIONS[0]
+#: The two cards whose answer starts work: a new one closes an open one of
+#: either kind (one card to answer).
+ANSWER_KINDS = (CODE_START_KIND, CODE_CARRY_ON_KIND)
 
 WHEN_NOW = "now"
 WHEN_TONIGHT = "tonight"
@@ -354,13 +386,15 @@ def limit_wait_words(platform: Any, resets_at: Any, when: str, *, room_wait: boo
 
 
 def uses_words(platform: Any, provider: str, model: str, when: str = WHEN_NOW, *,
-               room_wait: bool = False) -> str:
+               room_wait: bool = False, account: str = "") -> str:
     """What the work will use, in one sentence for the card (the master
     plan's calm note: "Uses your Claude plan (42% of this window used)").
     From Iron-Proxy's CACHED usage only — never a vendor call. ``when`` /
     ``room_wait``: what bounds a wait at the account's limit
-    (:func:`limit_wait_words`). BLOCKING (this month's pay-per-use spend);
-    never raises."""
+    (:func:`limit_wait_words`). ``account`` (12-b): the account a session
+    that is carried on is pinned to (its setup's), read instead of the
+    vendor's Default a NEW session would get. BLOCKING (this month's
+    pay-per-use spend); never raises."""
     from ..agents import model_team as MT
 
     try:
@@ -376,7 +410,9 @@ def uses_words(platform: Any, provider: str, model: str, when: str = WHEN_NOW, *
             # (``routes/build._with_initial_account``) — never the first
             # account that could serve, whose numbers are not this work's.
             svc = MT._svc(platform)  # noqa: SLF001 — the same cached service usage_for reads
-            own = BA.default_for(svc, vendor) if vendor in BA.VENDORS else None
+            # 12-b: a session carried on runs on the account it is pinned to.
+            pinned = BA.find(svc, account) if account else None
+            own = pinned if pinned is not None else (BA.default_for(svc, vendor) if vendor in BA.VENDORS else None)
             if own is not None and own.get("status") == BA.LIMIT:
                 cfg = getattr(platform, "config", None)
                 said = MT._reset_words(own.get("resets_at"))  # noqa: SLF001 — the planner's own clock words
@@ -444,7 +480,16 @@ class Card:
 def answer_hint(kind: str, count: int = 2) -> str:
     if kind == CODE_FOLDER_KIND:
         return "Reply with its number."
+    if kind == CODE_CARRY_ON_KIND:
+        return "Reply 1 to carry on or 2 for not now."
     return "Reply 1 to start or 2 for not now."
+
+
+def _close_open_cards(who: Asking) -> None:
+    """One card to answer (12-a, 12-b): a new card closes this sender's open
+    card of EITHER kind that starts work. BLOCKING."""
+    for kind in ANSWER_KINDS:
+        who.store.expire_kind(kind, who.channel, who.sender_id)
 
 
 def _pair(platform: Any) -> tuple[str, str]:
@@ -586,7 +631,7 @@ async def propose(platform: Any, who: Asking, *, folder: dict[str, str], words: 
     if who.store is None:
         return Card(ok=False, words=NOT_ON_PHONE)
     words_out = await asyncio.to_thread(card_words, platform, folder["name"], folder["path"], text, when)
-    await asyncio.to_thread(who.store.expire_kind, CODE_START_KIND, who.channel, who.sender_id)
+    await asyncio.to_thread(_close_open_cards, who)
     rec = await asyncio.to_thread(
         who.store.register, CODE_START_KIND,
         _ref(path=folder["path"], name=folder["name"], words=text, when=when),
@@ -681,11 +726,14 @@ async def start_from_card(platform: Any, who: Asking, prompt: Any) -> tuple[str,
         report = {"channel": who.channel, "sender_id": str(who.sender_id), "thread_id": who.thread_id,
                   "reply_to": str(who.reply_to or who.sender_id), "name": name}
         wait = "" if when == WHEN_TONIGHT else await asyncio.to_thread(_wait_words, platform, path)
-        task = await asyncio.to_thread(
+        task = await asyncio.to_thread(functools.partial(
             N.add_task, platform.engine, folder=path, words=words,
             start_now=when == WHEN_NOW, asked_from=f"{ASKED_FROM_PREFIX}{who.channel}",
             report_json=json.dumps(report),
-        )
+            # 12-b (H-1): asked from a Local only phone chat, its session runs
+            # Local only, and its words and branch never reach the phone.
+            local_only=who.local_only is True,
+        ))
         from ..daemon.routes.night import wake_night_loop
 
         wake_night_loop()
@@ -730,19 +778,26 @@ def _name(task: dict[str, Any], report: dict[str, str]) -> str:
 
 
 def _local_only(task: dict[str, Any]) -> bool:
+    """Local only work: its session ran Local only (the morning's fact), or
+    it was queued inside Local only work (H-1, the task's own mark — 12-b: a
+    Local only phone chat's). As ``night_morning.summary_row`` reads it."""
     morning = task.get("morning") if isinstance(task.get("morning"), dict) else {}
-    return morning.get("local_only") is True
+    return morning.get("local_only") is True or task.get("local_only") is True
 
 
 def started_words(task: dict[str, Any], report: dict[str, str], config: Any = None) -> str:
     """"Started on branch ij/… in website." — from the record. A Local only
-    task's branch (made from its words) is not named."""
+    task's branch (made from its words) is not named. 12-b: a carry-on of a
+    session says it carries on, on the same branch."""
     from . import night as N
 
     name = _name(task, report)
     minutes = N.task_minutes(config) if config is not None else 90
     branch = str(task.get("branch") or "")
-    if branch and not _local_only(task):
+    if str(task.get("continue_thread") or ""):
+        head = (f"Carrying on in {name}, on its branch {branch}." if branch and not _local_only(task)
+                else f"Carrying on in {name}, on its own branch.")
+    elif branch and not _local_only(task):
         head = f"Started on branch {branch} in {name}."
     else:
         head = f"Started in {name}, on a branch of its own."
@@ -927,6 +982,495 @@ def _report_for(engine: Any, task_id: str) -> dict[str, str]:
 
 
 # --------------------------------------------------------------------------- #
+# 12-b: what you started, stop it, carry it on
+# --------------------------------------------------------------------------- #
+
+#: How long the numbers a list showed mean the rows it showed ("stop 1").
+LIST_TTL_S = CARD_TTL_S
+#: At most this many rows in one list (the newest pieces of work).
+LIST_KEEP = 10
+#: The clock the kept numbers are dated by (a seam: tests move it).
+LIST_CLOCK = time.monotonic
+#: At most this many senders' numbers are kept at once.
+_LISTS_MAX = 200
+
+LIST_HEAD = "Coding work you started from your phone today:"
+LIST_HOW = (
+    "Send stop and its number to stop it, or /code, its number, a colon and what to do next to carry it on "
+    "in the same session (for example /code 1: add a test for it)."
+)
+LIST_FIRST = "Send /code first to see the numbers of your coding work."
+NO_SUCH_NUMBER = "There is no {n} on the list. Send /code to see it again."
+STOPPED_QUEUED = "→ Stopped: the coding work in {name} will not start."
+STOPPING = "→ Stopping the coding work in {name}. Its branch keeps what it did so far; nothing is merged."
+STOP_ENDED = "The coding work in {name} has already ended ({state}), so there is nothing to stop."
+NOT_STOPPED = "Nothing was stopped: {why}"
+NOTHING_TO_CARRY = (
+    "You have not started any coding work from your phone today, so there is nothing to carry on. "
+    "Start some with /code <folder>: <what to do>."
+)
+CARRY_NO_WORDS = "Say what it should do next, for example: /code 1: add a test for it."
+NOT_ENDED = (
+    "The coding work in {name} is still going. Carry it on once it ends (I'll tell you when), or stop it first."
+)
+NEVER_STARTED = (
+    "The coding work in {name} never started, so there is no session to carry on. Start it again with /code."
+)
+CARRY_GONE = "The coding session of that work was deleted, so it cannot carry on. Start new work with /code."
+CARRY_ARCHIVED = "The coding session of that work is archived, so it cannot carry on. Unarchive it on the PC first."
+CARRY_NO_BRANCH = (
+    "The coding session of that work no longer has a branch of its own, so it cannot carry on: coding work "
+    "from your phone never runs in your folder itself."
+)
+#: Said too when a carry-on from the phone would start (``routes/night._start_continued``).
+CARRY_SEALED = (
+    "This folder's coding work runs in a sealed room, and that session is not sealed, so it cannot carry on "
+    "from your phone. Turn on Sealed room in the session's ⋯ menu on the PC first."
+)
+LOCAL_ONLY_SESSION = (
+    "That work runs Local only, so it carries on only on a model on this PC or your own network, and {model} "
+    "is not one. Carry it on from the PC instead."
+)
+ALREADY_GOING = "That work already has a next step queued or running, so nothing more was started."
+
+#: A piece of work's state, as a list row says it (``lib/nightShift`` words).
+_LIST_STATE = {"queued": "Waiting to start", "running": "Running", "done": "Done", "needs_you": "Needs you",
+               "failed": "Failed", "stopped": "Stopped"}
+
+
+@dataclass
+class Work:
+    """One piece of coding work a sender started from the phone: its first
+    task and every carry-on of its session from the phone, oldest first, and
+    where its first task reports (``report_json``)."""
+
+    tasks: list[dict[str, Any]]
+    report: dict[str, str]
+
+    @property
+    def first(self) -> dict[str, Any]:
+        return self.tasks[0]
+
+    @property
+    def latest(self) -> dict[str, Any]:
+        return self.tasks[-1]
+
+    @property
+    def id(self) -> str:
+        return str(self.first.get("id") or "")
+
+    @property
+    def thread_id(self) -> str:
+        return str(self.first.get("thread_id") or "") or str(self.first.get("continue_thread") or "")
+
+    @property
+    def name(self) -> str:
+        return _name(self.first, self.report)
+
+    @property
+    def branch(self) -> str:
+        return next((str(t.get("branch")) for t in reversed(self.tasks) if t.get("branch")), "")
+
+    @property
+    def local_only(self) -> bool:
+        return any(_local_only(t) for t in self.tasks)
+
+    def open_task(self) -> "dict[str, Any] | None":
+        from . import night as N
+
+        return next((t for t in reversed(self.tasks) if t.get("state") in (N.QUEUED, N.RUNNING)), None)
+
+
+def _phone_rows(engine: Any) -> list[tuple[dict[str, Any], dict[str, str]]]:
+    """Every task started from a phone, oldest first, with where it reports.
+    BLOCKING."""
+    from sqlmodel import select
+
+    from ..core.db import session_scope
+    from .night import NightTaskRecord, view
+
+    with session_scope(engine) as db:
+        rows = db.exec(
+            select(NightTaskRecord)
+            .where(NightTaskRecord.asked_from.startswith(ASKED_FROM_PREFIX))  # type: ignore[attr-defined]
+            .order_by(NightTaskRecord.created_at)  # type: ignore[arg-type]
+        ).all()
+        return [(view(r), report_of(r)) for r in rows]
+
+
+def _mine(report: dict[str, str], who: Asking) -> bool:
+    return (report.get("channel") == who.channel and bool(who.sender_id)
+            and report.get("sender_id") == str(who.sender_id))
+
+
+def my_works(engine: Any, who: Asking) -> list[Work]:
+    """Every piece of work THIS sender started from the phone (this
+    destination, this sender: as ``report_json`` names them), oldest first: a
+    carry-on joins the work whose session it carries on. BLOCKING."""
+    works: list[Work] = []
+    by_thread: dict[str, Work] = {}
+    for task, report in _phone_rows(engine):
+        if not _mine(report, who):
+            continue
+        cont = str(task.get("continue_thread") or "")
+        if cont and cont in by_thread:
+            by_thread[cont].tasks.append(task)
+            continue
+        work = Work(tasks=[task], report=report)
+        works.append(work)
+        thread = str(task.get("thread_id") or "") or cont
+        if thread:
+            by_thread[thread] = work
+    return works
+
+
+def _today(task: dict[str, Any], now: datetime) -> bool:
+    raw = str(task.get("created_at") or "")
+    try:
+        made = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    if made.tzinfo is None:
+        made = made.replace(tzinfo=timezone.utc)
+    return made.astimezone(now.tzinfo).date() == now.date()
+
+
+def list_mine(engine: Any, who: Asking) -> list[Work]:
+    """What THIS sender started from the phone TODAY (the local day, by the
+    night shift's clock), or is still waiting or running: at most
+    :data:`LIST_KEEP` pieces of work, oldest first. BLOCKING."""
+    from . import night as N
+
+    now = N.now_local()
+    shown = [w for w in my_works(engine, who)
+             if w.open_task() is not None or any(_today(t, now) for t in w.tasks)]
+    return shown[-LIST_KEEP:]
+
+
+_LISTS: dict[tuple[str, str], tuple[float, list[str]]] = {}
+_LISTS_LOCK = threading.Lock()
+
+
+def remember(who: Asking, works: list[Work]) -> None:
+    """Keep the numbers a list showed this sender (each row's first task),
+    for :data:`LIST_TTL_S`: "stop 1" means the row the list showed."""
+    key = (who.channel, str(who.sender_id))
+    with _LISTS_LOCK:
+        _LISTS.pop(key, None)
+        while len(_LISTS) >= _LISTS_MAX:
+            _LISTS.pop(next(iter(_LISTS)))
+        _LISTS[key] = (LIST_CLOCK(), [w.id for w in works])
+
+
+def listed(who: Asking) -> "list[str] | None":
+    """The numbers this sender was last shown, while fresh; else None."""
+    key = (who.channel, str(who.sender_id))
+    with _LISTS_LOCK:
+        kept = _LISTS.get(key)
+        if kept is None:
+            return None
+        if LIST_CLOCK() - kept[0] > LIST_TTL_S:
+            _LISTS.pop(key, None)
+            return None
+        return list(kept[1])
+
+
+def has_list(channel: str, sender_id: Any) -> bool:
+    """Was this sender shown a list they may still answer by number?"""
+    return listed(Asking(channel=channel, sender_id=str(sender_id))) is not None
+
+
+def work_of(engine: Any, who: Asking, first_id: str) -> "Work | None":
+    """The sender's own work whose first task is ``first_id``, read again
+    from the records (None when it is not theirs or is gone). BLOCKING."""
+    return next((w for w in my_works(engine, who) if w.id == str(first_id or "")), None)
+
+
+def _state_words(task: dict[str, Any]) -> str:
+    return _LIST_STATE.get(str(task.get("state") or ""), "Ended")
+
+
+def work_line(work: Work) -> str:
+    """One row of the list, read from the records and masked as the night
+    summary's phone line masks it; a Local only piece of work's words and
+    branch left out. Pure."""
+    from . import night as N
+    from . import night_morning as M
+
+    task = work.latest
+    row = M.shared_row(M.summary_row(task))
+    state = str(task.get("state") or "")
+    head = _state_words(task)
+    if state == N.FAILED and row.get("tests") == "failed":
+        head = "Checks failed"
+    where = f"{head} in {work.name}"
+    if work.local_only or row.get("local_only"):
+        return f"{where}: {M.LOCAL_ONLY_LINE}."
+    if work.branch:
+        where += f" (branch {work.branch})"
+    line = f"{where}: {row.get('title') or 'Coding work'}"
+    if state in N.ENDED:
+        detail = M._row_detail(row)  # noqa: SLF001 — the night summary's own phone detail
+        if detail:
+            line += f"; {detail}"
+    line += "."
+    return line if len(line) <= M.PHONE_LINE_CHARS else line[: M.PHONE_LINE_CHARS - 1] + "…"
+
+
+def list_words(works: list[Work]) -> str:
+    """``/code``'s answer: one numbered row per piece of work, then how to
+    stop or carry one on. Pure."""
+    rows = [f"{i}. {work_line(w)}" for i, w in enumerate(works, 1)]
+    return "\n".join([LIST_HEAD, *rows, LIST_HOW])
+
+
+def listing(engine: Any, who: Asking) -> "str | None":
+    """The sender's list, its numbers kept for them; None when they started
+    nothing today. BLOCKING."""
+    works = list_mine(engine, who)
+    if not works:
+        return None
+    remember(who, works)
+    return list_words(works)
+
+
+def _d(platform: Any) -> Any:
+    return getattr(getattr(platform, "config_writer", None), "d", None)
+
+
+async def stop_listed(platform: Any, who: Asking, number: int) -> tuple[str, str]:
+    """"stop 1": the row the sender's last list showed as 1, stopped through
+    the Tonight list's own Cancel (``routes/night.cancel_night_task``): a
+    waiting one never starts, a running one's turn and its running step stop
+    (its work so far is committed to its branch when it settles). Only the
+    sender's own typed words call this — never a model. Returns ``(the reply,
+    "stopped" | "refused")``. Never raises."""
+    from . import night as N
+
+    try:
+        ids = listed(who)
+        if ids is None:
+            return LIST_FIRST, "refused"
+        if not 1 <= int(number) <= len(ids):
+            return NO_SUCH_NUMBER.format(n=number), "refused"
+        work = await asyncio.to_thread(work_of, platform.engine, who, ids[int(number) - 1])
+        if work is None:
+            return NO_SUCH_NUMBER.format(n=number), "refused"
+        task = work.open_task()
+        if task is None:
+            return STOP_ENDED.format(name=work.name, state=_state_words(work.latest).lower()), "refused"
+        d = _d(platform)
+        if d is None:
+            return NOT_STOPPED.format(why="Iron Jarvis is not running on the PC."), "refused"
+        from ..daemon.routes.night import cancel_night_task
+
+        try:
+            out = await asyncio.to_thread(cancel_night_task, d, str(task["id"]))
+        except N.NightRefused as exc:
+            now = await asyncio.to_thread(work_of, platform.engine, who, work.id)
+            if now is not None and now.open_task() is None:
+                return STOP_ENDED.format(name=work.name, state=_state_words(now.latest).lower()), "refused"
+            return NOT_STOPPED.format(why=exc), "refused"
+        after = (out or {}).get("task") or {}
+        if after.get("state") == N.STOPPED:
+            return STOPPED_QUEUED.format(name=work.name), "stopped"
+        return STOPPING.format(name=work.name), "stopped"
+    except Exception:  # noqa: BLE001 — the phone hears it, the log keeps why
+        log.warning("a phone stop failed", exc_info=True)
+        return NOT_STOPPED.format(why="Iron Jarvis could not reach that work. Try again."), "refused"
+
+
+def pick_work(engine: Any, who: Asking, number: "int | None" = None) -> "tuple[Work | None, str]":
+    """Which work a carry-on means: the row ``number`` of the list the sender
+    was last shown, or — no number ("also add a test for it") — the work
+    they touched last today. ``(work, "")`` or ``(None, why)``. BLOCKING."""
+    if number is not None:
+        ids = listed(who)
+        if ids is None:
+            return None, LIST_FIRST
+        if not 1 <= int(number) <= len(ids):
+            return None, NO_SUCH_NUMBER.format(n=number)
+        work = work_of(engine, who, ids[int(number) - 1])
+        return (work, "") if work is not None else (None, NO_SUCH_NUMBER.format(n=number))
+    works = list_mine(engine, who)
+    if not works:
+        return None, NOTHING_TO_CARRY
+    return max(works, key=lambda w: str(w.latest.get("created_at") or "")), ""
+
+
+def _carry_facts(platform: Any, who: Asking, work: Work) -> tuple[str, dict[str, Any]]:
+    """The checks a carry-on's start runs (``routes/night._start_continued``)
+    on the session that work ran in, BEFORE anything is asked: it is still
+    there, not archived, on its own branch, its folder usable, sealed where
+    the folder's night tasks are, its model reachable, Local only kept, the
+    pay-per-use limit. ``("", facts)`` when it may carry on, else ``(why,
+    {})``. BLOCKING."""
+    from ..daemon.routes import night as NR
+    from ..providers import egress
+    from ..sandbox import room as R
+    from . import branches as B
+    from . import night_room as NRoom
+    from . import sessions as S
+
+    row = S.get_row(platform.engine, work.thread_id)
+    if row is None:
+        return CARRY_GONE, {}
+    if getattr(row, "archived_at", None) is not None:
+        return CARRY_ARCHIVED, {}
+    setup = S._setup(row)  # noqa: SLF001 — the session's stored setup
+    git = B.facts_of(setup)
+    if not git or git.get("removed_at"):
+        return CARRY_NO_BRANCH, {}
+    problem = S.folder_problem(S.folder_of(row))
+    if problem:
+        return f"This folder cannot be used: {problem}", {}
+    checkout = S.checkout_of(row)
+    recipe, _why = NRoom.decide(platform.config, platform.engine, {"folder": checkout})
+    if recipe is not None and R.spec_of_setup(setup) is None:
+        return CARRY_SEALED, {}
+    provider, model = NR._night_pair(  # noqa: SLF001 — the carry-on's own pair
+        platform, {"provider": setup.get("provider"), "model": setup.get("model")})
+    providers = getattr(platform, "providers", None)
+    if egress.peer_gone(provider, providers):
+        from ..providers.failure_words import peer_gone_words
+
+        return f"{peer_gone_words(egress.friendly_name(provider, providers))} Carry it on from the PC instead.", {}
+    local = who.local_only is True or work.local_only or setup.get("local_only") is True
+    if local:
+        try:
+            stays = egress.stays_on_this_network(provider, providers, getattr(platform, "config", None), model)
+        except Exception:  # noqa: BLE001 — unknown: it does not stay
+            stays = False
+        if not stays:
+            said = f"{provider} · {model}" if model else (provider or "the default model")
+            return (LOCAL_ONLY_WORDS if who.local_only else LOCAL_ONLY_SESSION).format(model=said), {}
+    why = NR.pay_problem(platform, provider, model)
+    if why:
+        return why, {}
+    return "", {"folder": checkout, "branch": str(git.get("branch") or ""), "provider": provider,
+                "model": model, "account": str(setup.get("account") or ""), "local_only": local}
+
+
+async def carry_problem(platform: Any, who: Asking, work: Work, words: str) -> tuple[str, dict[str, Any]]:
+    """Every check a carry-on's start runs, BEFORE its card: the words,
+    Emergency stop, the work has ended (one step at a time: its next step
+    waits for this one), it started a session, then :func:`_carry_facts`."""
+    text = str(words or "").strip()
+    if not text:
+        return CARRY_NO_WORDS, {}
+    if len(text) > MAX_PHONE_WORDS:
+        return TOO_LONG, {}
+    if _emergency(platform):
+        from ..agents.orchestrator import EMERGENCY_STOP_REFUSAL
+
+        return EMERGENCY_STOP_REFUSAL, {}
+    if work.open_task() is not None:
+        return NOT_ENDED.format(name=work.name), {}
+    if not work.thread_id:
+        return NEVER_STARTED.format(name=work.name), {}
+    return await asyncio.to_thread(_carry_facts, platform, who, work)
+
+
+def carry_card_words(platform: Any, work: Work, facts: dict[str, Any], words: str) -> str:
+    """The card (BLOCKING: the usage and the queue are read). A Local only
+    piece of work's branch (made from its words) is not named."""
+    from . import night as N
+
+    minutes = N.task_minutes(platform.config)
+    where = f"{work.name} ({where_words(facts['folder'])})"
+    branch = "" if facts.get("local_only") else str(facts.get("branch") or "")
+    on = f"on its branch {branch}" if branch else "on its own branch"
+    wait = _wait_words(platform, facts["folder"])
+    uses = uses_words(platform, facts["provider"], facts["model"], WHEN_NOW, room_wait=bool(wait),
+                      account=str(facts.get("account") or ""))
+    quoted = " ".join(str(words or "").split())
+    return (
+        f"Carry on in the same session? It carries on the coding work in {where} {on}, edits and runs commands "
+        f"only there, may take up to {minutes} minutes, and nothing is merged.{wait} {uses}\n"
+        f"What it will do: {quoted}"
+    )
+
+
+def carry_question(name: str) -> str:
+    """The short question a reminder repeats."""
+    return f"Carry on in the same session in {name}?"
+
+
+async def carry_on(platform: Any, who: Asking, words: str, number: "int | None" = None) -> Card:
+    """"also add a test for it" (the phone chat's ``code_carry_on``) or
+    ``/code 1: add a test for it``: the work it means (:func:`pick_work`),
+    every check its start would run (:func:`carry_problem`), and only then
+    the ``code_carry_on`` card on the asking sender's chat (an open card of
+    theirs is closed: one card to answer). Nothing starts here."""
+    work, why = await asyncio.to_thread(pick_work, platform.engine, who, number)
+    if work is None:
+        return Card(ok=False, words=why)
+    text = " ".join(str(words or "").split())
+    why, facts = await carry_problem(platform, who, work, text)
+    if why:
+        return Card(ok=False, words=why)
+    if who.store is None:
+        return Card(ok=False, words=NOT_ON_PHONE)
+    words_out = await asyncio.to_thread(carry_card_words, platform, work, facts, text)
+    await asyncio.to_thread(_close_open_cards, who)
+    rec = await asyncio.to_thread(
+        who.store.register, CODE_CARRY_ON_KIND, _ref(first=work.id, name=work.name, words=text),
+        carry_question(work.name), CARRY_ON_OPTIONS, who.channel, who.sender_id, who.thread_id,
+    )
+    if rec is None:
+        return Card(ok=False, words="The question could not be kept, so nothing will start. Try again.")
+    return Card(ok=True, words=words_out, prompt_id=rec.id, kind=CODE_CARRY_ON_KIND,
+                options=list(CARRY_ON_OPTIONS), hint=answer_hint(CODE_CARRY_ON_KIND))
+
+
+async def carry_on_from_card(platform: Any, who: Asking, prompt: Any) -> tuple[str, str]:
+    """Carry on: the work read again (still the sender's own), the checks
+    again, then ONE night task that CARRIES ON its session
+    (``continue_thread``) with exactly the card's words, started now inside
+    the night shift's limits; its turn is the phone's (``N.BY_PHONE``) under
+    the night posture for that turn only, and its work is committed to the
+    same branch when it ends. The record lock refuses a second one while one
+    is queued or running. Returns ``(the reply, "started" | "queued" |
+    "refused")``. Never raises."""
+    from . import night as N
+
+    try:
+        ref = read_ref(prompt)
+        first = str(ref.get("first") or "")
+        words = str(ref.get("words") or "")
+        if not first:
+            return CARD_GONE, "refused"
+        work = await asyncio.to_thread(work_of, platform.engine, who, first)
+        if work is None:
+            return CARD_GONE, "refused"
+        why, facts = await carry_problem(platform, who, work, words)
+        if why:
+            return f"Nothing was started: {why}", "refused"
+        report = {"channel": who.channel, "sender_id": str(who.sender_id), "thread_id": who.thread_id,
+                  "reply_to": str(who.reply_to or who.sender_id), "name": work.name}
+        wait = await asyncio.to_thread(_wait_words, platform, facts["folder"])
+        task = await asyncio.to_thread(functools.partial(
+            N.add_task, platform.engine, folder=facts["folder"], words=words, start_now=True,
+            asked_from=f"{ASKED_FROM_PREFIX}{who.channel}", report_json=json.dumps(report),
+            local_only=facts.get("local_only") is True, continue_thread=work.thread_id,
+        ))
+        from ..daemon.routes.night import wake_night_loop
+
+        wake_night_loop()
+        if wait:
+            return f"→ Queued in {work.name}.{wait} I'll tell you when it starts.", "queued"
+        log.info("phone carry-on %s queued to start now", task.get("id"))
+        return f"→ Carrying on in {work.name}.", "started"
+    except N.NightRefused as exc:
+        if str(exc) == N.CARD_ON_LIST:
+            return ALREADY_GOING, "refused"
+        return f"Nothing was started: {exc}", "refused"
+    except Exception:  # noqa: BLE001 — the phone hears it, the log keeps why
+        log.warning("a phone carry-on could not be started", exc_info=True)
+        return "Nothing was started: Iron Jarvis could not keep the task. Try again.", "refused"
+
+
+# --------------------------------------------------------------------------- #
 # /code
 # --------------------------------------------------------------------------- #
 
@@ -934,6 +1478,29 @@ def _report_for(engine: Any, task_id: str) -> dict[str, str]:
 #: tonight: fix it". The folder is everything up to the first colon that is
 #: followed by a space (a drive's "C:\\" never is); linear.
 _CODE = re.compile(r"^(?P<folder>[^\n]{1,400}?)\s*:\s+(?P<words>.+)$", re.DOTALL)
+
+
+#: 12-b: "stop 1", "stop #1", "cancel 1" (alone on the line; ``/code stop 1``
+#: too). Linear.
+_STOP = re.compile(r"^(?:stop|cancel)\s{1,3}#?(?P<n>\d{1,3})\s*[.!]?$", re.IGNORECASE)
+#: 12-b: "/code 1: add a test for it" — carry row 1 on. Linear.
+_CARRY = re.compile(r"^#?(?P<n>\d{1,3})\s*:\s+(?P<words>.+)$", re.DOTALL)
+
+
+def parse_stop(text: str) -> "int | None":
+    """The row number "stop 1" names, or None. Pure."""
+    m = _STOP.match(str(text or "").strip())
+    return int(m.group("n")) if m is not None else None
+
+
+def parse_carry(rest: str) -> "tuple[int, str] | None":
+    """``(row, words)`` from what follows ``/code`` when it is ``1: what to
+    do next``, or None. Pure."""
+    m = _CARRY.match(str(rest or "").strip())
+    if m is None:
+        return None
+    words = m.group("words").strip()
+    return (int(m.group("n")), words) if words else None
 
 
 def parse_code(rest: str) -> "tuple[str, str, str] | None":
@@ -962,4 +1529,9 @@ __all__ = [
     "problem",
     "propose", "publish", "report_of", "reset_asking", "set_asking", "start_from_card", "started_words",
     "used_folders", "uses_words", "where_words",
+    # 12-b
+    "ANSWER_KINDS", "CARRY_ON", "CARRY_ON_OPTIONS", "CODE_CARRY_ON_KIND", "LIST_TTL_S", "Work",
+    "carry_on", "carry_on_from_card", "carry_problem", "has_list", "list_mine", "list_words", "listed",
+    "listing", "my_works", "parse_carry", "parse_stop", "pick_work", "remember", "stop_listed", "work_line",
+    "work_of",
 ]

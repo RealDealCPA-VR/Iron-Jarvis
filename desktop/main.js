@@ -5420,6 +5420,9 @@ const TOOL_WORDS = {
   coding_session_sealed: "turn the sealed room on or off for a coding session",
   // Next leaps 12-a: the phone's card before coding work starts (pinned equal).
   code_start: "ask on your phone before starting coding work in a folder",
+  // Next leaps 12-b: what you started from the phone, and carrying it on (pinned equal).
+  code_list: "list the coding work you started from your phone today",
+  code_carry_on: "ask on your phone before carrying coding work on in the same session",
   // 26-a (R2.16): "Stop telling me about comments here" from chat (pinned equal).
   pr_comments_quiet: "stop or start telling you about new review comments on a pull request",
   // 26-c (R3.11): a folder's "Queue issues labelled jarvis" switch from chat (pinned equal).
@@ -5540,10 +5543,12 @@ const TOOL_WORDS_BUILTIN = {
   client_preference_change: "change a preference kept for one client",
   client_preference_forget: "forget a preference kept for one client",
   client_update: "change one of your clients",
+  code_carry_on: "ask on your phone before carrying coding work on in the same session",
   code_handoff_check: "check on a helper coding tool",
   code_handoff_list: "list the coding tools that can help",
   code_handoff_start: "hand work to another coding tool",
   code_handoff_stop: "stop a helper coding tool",
+  code_list: "list the coding work you started from your phone today",
   code_load: "open a saved script",
   code_run: "run a saved script",
   code_search: "search its saved scripts",

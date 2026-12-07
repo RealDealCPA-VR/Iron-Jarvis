@@ -433,7 +433,7 @@ PHONE_SAFE_RECORD_TOOLS: frozenset[str] = frozenset({
     "chat_local_only",
     "client_answer", "client_preference_add", "client_preference_change", "client_preference_forget",
     "client_update",
-    "code_start", "coding_board", "coding_reply_check",
+    "code_carry_on", "code_list", "code_start", "coding_board", "coding_reply_check",
     "desktop_program_off",
     "goal_add", "goal_delete", "goal_start", "goal_update",
     "grant_revoke",

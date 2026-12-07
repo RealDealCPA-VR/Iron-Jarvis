@@ -80,6 +80,8 @@ NEVER_JOINED = frozenset({
     "process_start", "process_write",
     # Next leaps 12-a: the phone's own door arms it (``phone_code.door_open``).
     "code_start",
+    # 12-b: and its list and its carry-on.
+    "code_list", "code_carry_on",
 })
 
 #: The settings tools: together they take ONE of a lookup's places.
