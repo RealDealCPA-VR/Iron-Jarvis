@@ -682,15 +682,27 @@ controls, the way Windows lets screen readers use them, never with your mouse.
 - **Keys** come from a short list (Enter, Esc, Tab, Shift+Tab, the arrows,
   Home, End, Page Up, Page Down, Space). A key is sent only after two seconds
   without your own typing or mouse, only with that program in front, and only
-  while the keyboard is on the control Jarvis named; if you keep working, it
-  is not sent. Enter and Space press whatever holds the keyboard, so they go
-  only to that very control (or the box of the drop-down list it named),
-  never to a button inside a window or a group Jarvis named.
+  while the keyboard is on the control Jarvis named or, for a key that moves,
+  on a control inside it (like an item of a list it named); if
+  you keep working, it is not sent. Jarvis checks the key on each control it
+  read inside the named one where the key could land, and does not press it
+  when one of them would not take it, nor when the keyboard is on, or
+  inside, a box or a window there that Jarvis did not read. Enter and Space
+  press whatever holds the keyboard, so they go only to that very control
+  (or the box of the drop-down list it named), never to a button inside a
+  window or a group Jarvis named.
 - **Saving or opening a file.** In Windows' own Save, Export or Open
   dialog, which most programs use, Jarvis types the full path of the file
   into the file name box, and that path is checked first: it must be inside
-  the chat's folder and a place Jarvis may write to. A path anywhere else is
-  refused before a single letter is typed, and Save (or Open) is pressed
+  the chat's folder and a place Jarvis may write to, and be the file it
+  names: a path through a shortcut (a .lnk, .url or .pif file, or a folder
+  shown as a shortcut), to a file that is also somewhere else on this PC (a
+  hard link), with a name between percent signs (like %TEMP%), with a colon
+  after the drive, with a name Windows reads as another (a dot or a space at
+  the end of a name, or a device such as NUL), or that starts with two
+  backslashes is not, and a linked folder is checked where it leads. A path
+  that fails any of this is refused before a single letter is typed, and
+  Save (or Open) is pressed
   only while the box still holds the path that was checked (for Enter or
   Space, checked again just before the key). When the box, as Jarvis last
   saw it, holds anything else, Save is refused before you are asked
@@ -702,17 +714,20 @@ controls, the way Windows lets screen readers use them, never with your mouse.
   "Save as type", types into another box such as Search (a space too), and
   presses keys that move (Tab, Shift+Tab, Esc, the arrows, Home, End, Page
   Up, Page Down). In the file name box itself, besides Enter, it presses
-  only Tab, Shift+Tab, Esc, Left, Right, Home and End: a space, or a name
-  the box remembers (Up, Down, Page Up, Page Down), would put text there
-  that was not checked. Nothing else: it does not pick a file in the
-  dialog's list, by a press or by Enter; on that list, the folder tree
-  beside it and the files and folders in them, it presses only keys that
-  move; it does not make a new folder; and it does not answer a question
-  the dialog asks, like "Replace the file?": you answer it. When Jarvis
-  could not read the whole dialog, so it cannot tell whether it is a Save
-  or Open dialog, it does nothing in it and says so. A Windows dialog box
-  with more controls than Jarvis reads at once, like one with a long list
-  of fonts, is one of these whatever it is: there, you act yourself.
+  only Tab, Shift+Tab, Esc, Left, Right, Home and End, and the same holds
+  for a key aimed at the dialog, or at a part of it around that box, that
+  could land in the box: a space, or a name the box remembers (Up, Down,
+  Page Up, Page Down), would put text there that was not checked. Nothing
+  else: it does not pick a file in the dialog's list, by a press or by
+  Enter; on that list, the folder tree beside it and the files and folders
+  in them, it presses only keys that move; it does not make a new folder;
+  and it does not answer a question the dialog asks, like "Replace the
+  file?": you answer it. When Jarvis could not read the whole dialog, so it
+  cannot tell whether it is a Save or Open dialog, it does nothing in it and
+  says so; the same goes for a window inside the program's window whose
+  kind Jarvis could not read. A Windows dialog box with more controls than
+  Jarvis reads at once, like one with a long list of fonts, is one of these
+  whatever it is: there, you act yourself.
   Another program's box, or a dialog Jarvis read whole that is not a Save
   dialog (like "Go to line"), is not taken for one.
 - **A Save dialog a program draws itself.** Some programs show their own

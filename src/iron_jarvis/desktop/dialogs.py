@@ -476,9 +476,10 @@ def verdict(
     else :func:`step`. A KEY is judged on every control it can land on
     (:func:`lands`), each under the file dialog whose rules it follows: it
     is refused if any of them refuses it (35-b review round 7: Down aimed at
-    the dialog lands in its file name box), and it is a commit only where the
-    control named is one. ``root_cls`` and ``found``: as for
-    :func:`governing`. Pure."""
+    the dialog lands in its file name box). A key that can land on a control
+    where it is a commit is one where it is named too (Enter: in a box, and
+    on a drop-down whose box it lands in), so the commit check runs.
+    ``root_cls`` and ``found``: as for :func:`governing`. Pure."""
     rule = _one(nodes, idx, gov, action, key, aid)
     if action != "key" or rule == REFUSE:
         return rule, gov
@@ -487,8 +488,7 @@ def verdict(
         where = governing(nodes, j, root_cls, found)
         if where is None:
             return REFUSE, gov  # inside a file dialog, so never: the safe side
-        landed = _one(nodes, j, where, "key", key, nodes[j].get("aid"))
-        if landed == REFUSE or (landed == COMMIT and rule != COMMIT):
+        if _one(nodes, j, where, "key", key, nodes[j].get("aid")) == REFUSE:
             return REFUSE, where
     return rule, gov
 

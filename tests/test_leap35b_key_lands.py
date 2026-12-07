@@ -373,6 +373,32 @@ def test_the_child_refuses_a_key_aimed_at_the_dialog_that_lands_in_its_question(
     assert sent == []
 
 
+@pytest.mark.parametrize("shape", ["owned", "pane", "plain", "list", "tree", "prompt"])
+def test_a_key_that_can_land_where_it_commits_is_a_commit_where_it_is_named(shape: str) -> None:
+    # verdict refuses a key that can land where it is refused; a commit where
+    # it lands is a commit where it is named too, so the box is checked.
+    nodes = {
+        "owned": _owned_nodes(CHECKED), "pane": _with_pane(CHECKED), "plain": _with_plain_dropdown(CHECKED),
+        "list": _with_dropdown_view(CHECKED, "list"), "tree": _with_dropdown_view(CHECKED, "tree"),
+        "prompt": _with_prompt(CHECKED),
+    }[shape]
+    found = D.dialogs(nodes)
+    seen = 0
+    for idx in range(len(nodes)):
+        gov = D.governing(nodes, idx, "", found)
+        if gov is None:
+            continue
+        for key in ["Enter", "Space", *sorted(D.MOVE_KEYS)]:
+            rule = D.judge(nodes, idx, gov, "key", key=key, aid=nodes[idx].get("aid"), found=found)
+            for j in D.lands(nodes, idx, key)[1:]:
+                where = D.governing(nodes, j, "", found)
+                assert where is not None, (shape, idx, j)
+                if D._one(nodes, j, where, "key", key, nodes[j].get("aid")) == D.COMMIT:
+                    seen += 1
+                    assert rule in (D.COMMIT, D.REFUSE), (shape, nodes[idx]["id"], key, nodes[j]["id"])
+    assert seen > 0  # Enter on a drop-down lands in its box: a commit there
+
+
 # ====================================== where the child lets a key land at all ==
 
 
