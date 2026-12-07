@@ -66,6 +66,13 @@ export function CouncilStartCard({
               {s.costWords}
               {s.percent !== null ? ` · ${s.percent}% of this window used` : ""}
             </span>
+            {s.accountName ? (
+              // Next leaps 23-c (review 2): the account the seat runs on,
+              // seen before Start.
+              <span data-testid="council-seat-account" className="min-w-0 break-words text-zinc-400">
+                {`account “${s.accountName}”`}
+              </span>
+            ) : null}
           </li>
         ))}
         {plan.reviewer ? (

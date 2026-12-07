@@ -200,6 +200,17 @@ anything is still working in the folder (the session's own tool or its
 helpers, its tests being checked, the session open in a terminal, or another
 session's reply there), and say which.
 
+The council's accounts follow the session's own: a seat of the same coding
+tool keeps the session's account, another tool gets an account of the same
+account group or the card says there is none, and with several accounts on,
+Jarvis's seats and the reviewer are chosen the same way (never an account of
+another group). The start card names each tool seat's account. Set the
+session to a stricter mode while the council works and its seats follow from
+their next step; a coding tool that cannot change its mode in the middle of a
+reply is stopped, and its row says why. A second council asked while one
+still works does not start: the message says to wait for its card or press
+**Stop** on it.
+
 **In any chat.** Say it in your own words: "ask the council to add a rate
 limit in my shop folder". When the folder is only named, not given with its
 full location, a question card asks where it is first. Then the approval card

@@ -352,11 +352,42 @@ def _session_tool(pin: Any) -> str:
     return next((h for h, p in W.PROVIDERS.items() if p == provider), "")
 
 
+def caller_of(platform: Any, thread_id: str, setup: dict[str, Any]) -> "tuple[Any, Any]":
+    """``(caller pin, parent)``: the account a council's seats are chosen
+    from (its Jarvis seats and reviewer by the pin, its tool seats by the
+    parent, ``hosted/handoff.helper_account``).
+
+    Next leaps 23-c (review 2): a council HOST's (a council asked from Build
+    › Code) is the Build › Code session's OWN account and tool
+    (``council_hosts.session_caller``) — never the host's, which has no
+    account of its own (``routes/build.turn_account`` would give it the
+    vendor's Default, an account of another group). Every other session's
+    is its turn's account, the parent being the tool whose accounts that
+    is. Raises what ``turn_account`` raises (``HostRefused`` for a Build ›
+    Code session that is gone). BLOCKING."""
+    from . import council_hosts as CH
+
+    host = CH.clean_host((setup or {}).get(CH.HOST_KEY))
+    if host is not None:
+        return CH.session_caller(platform, host["of"])
+    from ..daemon.routes.build import turn_account
+
+    pin, _provider = turn_account(platform, thread_id, setup)
+    return pin, SimpleNamespace(
+        harness=_session_tool(pin),
+        account=str(getattr(pin, "profile_id", "") or "") if pin is not None else "",
+        account_name=str(getattr(pin, "title", "") or "") if pin is not None else "",
+    )
+
+
 def tool_seat(platform: Any, svc: Any, want: str, *, rows: list[dict[str, Any]], local_only: bool,
-              approval_mode: str, caller_pin: Any) -> Seat:
+              approval_mode: str, caller_pin: Any, parent: Any = None) -> Seat:
     """One tool seat with its facts, or :class:`CouncilRefused` in words.
     BLOCKING (cached reads only: the tool list, the accounts, one month's
-    pay-per-use spend for a tool billed per use)."""
+    pay-per-use spend for a tool billed per use).
+
+    ``parent`` (:func:`caller_of`): whose account the seat's follows; not
+    given = the tool whose accounts ``caller_pin`` is, on that account."""
     from ..agents import model_team as MT
     from ..hosted import words as W
     from ..hosted.handoff import helper_account
@@ -393,8 +424,9 @@ def tool_seat(platform: Any, svc: Any, want: str, *, rows: list[dict[str, Any]],
         # The same rule as a hand-off helper: the session's own account for
         # the same vendor, else an account of the session's account group —
         # never across work and personal.
-        parent = SimpleNamespace(harness=_session_tool(caller_pin),
-                                 account=str(getattr(caller_pin, "profile_id", "") or "") if caller_pin else "")
+        if parent is None:
+            parent = SimpleNamespace(harness=_session_tool(caller_pin),
+                                     account=str(getattr(caller_pin, "profile_id", "") or "") if caller_pin else "")
         try:
             account = helper_account(svc, parent, want)
         except Refused as exc:
@@ -406,6 +438,14 @@ def tool_seat(platform: Any, svc: Any, want: str, *, rows: list[dict[str, Any]],
         name = str(usage.get("account_name") or "")
         if isinstance(usage.get("percent"), int):
             window = {"percent": usage["percent"], "window": str(usage.get("window") or "")}
+    if account and not name:
+        # Next leaps 23-c (review 2): the start card names the account each
+        # tool seat runs on, so the user sees it before Start.
+        from .council_hosts import account_title
+
+        name = account_title(platform, account) or (
+            str(getattr(parent, "account_name", "") or "")
+            if parent is not None and account == str(getattr(parent, "account", "") or "") else "")
     return Seat(label=label, kind=KIND_TOOL, tool=want, provider=provider, where=where, cost=cost,
                 account=account, account_name=name, mode=mode, window=window)
 
@@ -589,12 +629,14 @@ async def prepare(d: Any, thread_id: str, task: str, seats: list[Any], *, row: A
     yes makes, so a card nobody says yes to leaves no session behind)."""
     from ..agents import model_team as MT
     from ..agents.orchestrator import emergency_stop_on
-    from ..daemon.routes.build import _setup_of, _turn_pair, turn_account
+    from ..daemon.routes.build import _setup_of, _turn_pair
     from ..daemon.routes.build_attempts import menu_rows
     from ..hosted.service import service_for
     from ..projects.locate import project_for_path
     from . import attempts as A
     from . import sessions as S
+    from .council_hosts import GONE as HOST_GONE
+    from .council_hosts import host_of
 
     platform = d.platform
     if emergency_stop_on(getattr(platform, "config", None)):
@@ -630,9 +672,15 @@ async def prepare(d: Any, thread_id: str, task: str, seats: list[Any], *, row: A
         provider=str(setup.get("provider") or ""), model=str(setup.get("model") or ""),
     ), project)
     try:
-        caller_pin, _provider = await asyncio.to_thread(turn_account, platform, thread_id, setup)
+        # Next leaps 23-c (review 2): a hosted council's seats follow the
+        # Build › Code session's own account, never its hidden host's.
+        caller_pin, parent = await asyncio.to_thread(caller_of, platform, thread_id, setup)
     except Exception:  # noqa: BLE001 — no account of its own: the tools' usual choice
-        caller_pin = None
+        caller_pin, parent = None, None
+        if host_of(setup) is not None:
+            # A hosted council whose Build › Code session cannot be read:
+            # never seats on an account nobody chose for it.
+            raise CouncilRefused(HOST_GONE, 404) from None
     menu: "A.Menu | None" = None
     svc = service_for(platform)
     tools: "list[dict[str, Any]] | None" = None
@@ -646,7 +694,7 @@ async def prepare(d: Any, thread_id: str, task: str, seats: list[Any], *, row: A
             if tools is None:
                 tools = await asyncio.to_thread(svc.harnesses)
             seat = await asyncio.to_thread(tool_seat, platform, svc, want, rows=tools, local_only=local_only,
-                                           approval_mode=approval, caller_pin=caller_pin)
+                                           approval_mode=approval, caller_pin=caller_pin, parent=parent)
             targets.append(A.Target(label=seat.label, provider=seat.provider, model="", kind=KIND_TOOL,
                                     tool=want, said=raw.get("name") or ""))
             out_seats.append(seat)
@@ -2010,9 +2058,9 @@ async def review(platform: Any, plan: Any, items: list[dict[str, Any]], stopped:
 
         caller = None
         with contextlib.suppress(Exception):
-            from ..daemon.routes.build import turn_account
-
-            caller, _p = await asyncio.to_thread(turn_account, platform, plan.thread_id, plan.setup)
+            # Next leaps 23-c (review 2): a hosted council's reviewer is
+            # chosen from the Build › Code session's own account.
+            caller, _parent = await asyncio.to_thread(caller_of, platform, plan.thread_id, plan.setup)
         pin, why = await asyncio.to_thread(MT.member_account, platform, _reviewer_record(platform, seat), caller)
         if why:
             return {**rec, "state": REVIEW_NOT_RUN, "why": f"No reviewer: {why[:1].lower()}{why[1:]}"}

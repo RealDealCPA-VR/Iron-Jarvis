@@ -167,7 +167,6 @@ async def maybe_start(d: Any, thread_id: str, text: str, turn_id: str, body: Any
         _turn_pair,
         build_step_limit,
         recorded_turn,
-        turn_account,
     )
     from .chat import _turn_logs
 
@@ -247,8 +246,16 @@ async def maybe_start(d: Any, thread_id: str, text: str, turn_id: str, body: Any
         task = req.task.strip() or await asyncio.to_thread(_last_question, row)
         if not task:
             raise HTTPException(status_code=400, detail=A.NO_TASK)
+        from ...harness.council import caller_of
+        from ...harness.council_hosts import HostRefused
+
         try:
-            caller_pin, _provider = await asyncio.to_thread(turn_account, platform, thread_id, setup)
+            # Next leaps 23-c (review 2): on a council HOST the attempts'
+            # accounts follow its Build › Code session's own account
+            # (``council.caller_of``), never the host's.
+            caller_pin = (await asyncio.to_thread(caller_of, platform, thread_id, setup))[0]
+        except HostRefused as exc:
+            raise HTTPException(status_code=exc.status, detail=str(exc)) from None
         except HTTPException:
             caller_pin = None
         from ...agents import model_team as _mt

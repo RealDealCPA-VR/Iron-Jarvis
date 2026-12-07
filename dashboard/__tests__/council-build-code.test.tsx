@@ -88,6 +88,7 @@ vi.mock("@/components/harness/HarnessTryOn", async (orig) => ({
 
 import { BuildCodeView } from "@/components/buildCode/BuildCodeView";
 import { ASK_THE_COUNCIL, CodeCouncilCard } from "@/components/council/CodeCouncil";
+import { CouncilStartCard } from "@/components/council/CouncilStartCard";
 import { ApprovalCard, COUNCIL_CARD_WHY } from "@/components/chat/ApprovalCard";
 import { decodeCodeEvent, foldConversation, type CodeEvent } from "@/lib/buildApp";
 import { decodeCouncilPlan } from "@/lib/council";
@@ -234,6 +235,17 @@ describe("Ask the council… from a Build › Code session", () => {
     expect(H.getLog).toContain(COUNCIL_Q("chat_host1", "bt_1"));
   });
 
+  it("the start card names the account each seat runs on (review 2)", () => {
+    const plan = decodeCouncilPlan({
+      ...PLAN,
+      seats: [{ ...PLAN.seats[0], account_name: "Codex Team" }, PLAN.seats[1]],
+    })!;
+    render(<CouncilStartCard plan={plan} onStart={() => {}} onCancel={() => {}} />);
+    const rows = screen.getAllByTestId("council-seat");
+    expect(within(rows[0]).getByTestId("council-seat-account")).toHaveTextContent("account “Codex Team”");
+    expect(within(rows[1]).queryByTestId("council-seat-account")).toBeNull();
+  });
+
   it("reads at 390 px: the box and the start card have no fixed width", async () => {
     H.postReply[`${SESSIONS}/a1/council/plan`] = PLAN;
     render(<BuildCodeView initialSession="a1" onOpenedTerminal={() => {}} />);
@@ -331,6 +343,35 @@ describe("the council's card in a Build › Code conversation", () => {
     render(<CodeCouncilCard sessionId="a1" thread="chat_host1" turn="bt_1" task="t" />);
     await screen.findByTestId("attempts-card");
     expect(screen.getAllByTestId("attempt-keep").length).toBeGreaterThan(0);
+  });
+
+  it("is read again only while the council works: a card that has ended, or a council cut off, is read once (review 2)", async () => {
+    const ended = { thread: "chat_host1", turn: "bt_1", running: false, card: CARD, archived: false, attempts: [], reviewing: null };
+    const cutOff = { ...ended, card: null };
+    for (const [answer, shows] of [[ended, "attempts-card"], [cutOff, "code-council-working"]] as const) {
+      let reads = 0;
+      H.gets[COUNCIL_Q("chat_host1", "bt_1")] = () => {
+        reads += 1;
+        return answer;
+      };
+      const out = render(<CodeCouncilCard sessionId="a1" thread="chat_host1" turn="bt_1" task="t" readEveryMs={20} />);
+      await screen.findByTestId(shows);
+      if (answer.card === null) {
+        await waitFor(() => expect(screen.getByTestId("code-council-working")).toHaveTextContent("Nothing was kept."));
+      }
+      // Fifteen read intervals later: still the one first read.
+      await new Promise((r) => setTimeout(r, 300));
+      expect(reads).toBe(1);
+      out.unmount();
+    }
+    // The control: a council that still works is read again and again.
+    let reads = 0;
+    H.gets[COUNCIL_Q("chat_host1", "bt_1")] = () => {
+      reads += 1;
+      return { ...ended, running: true, card: null, attempts: [{ id: "try1", label: "Codex", state: "running" }] };
+    };
+    render(<CodeCouncilCard sessionId="a1" thread="chat_host1" turn="bt_1" task="t" readEveryMs={20} />);
+    await waitFor(() => expect(reads).toBeGreaterThanOrEqual(4));
   });
 
   it("a council cut off before its card was written says so, and nothing was kept", async () => {

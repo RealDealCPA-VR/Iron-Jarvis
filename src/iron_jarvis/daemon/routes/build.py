@@ -627,6 +627,12 @@ class LevelWatch:
         if row is None:
             return None
         setup = _setup_of(row)
+        from ...harness.council_hosts import HOST_KEY, level_now
+
+        if setup.get(HOST_KEY):
+            # Next leaps 23-c (review 2): a council HOST's level is its Build ›
+            # Code session's mode NOW (nothing changes the host's own).
+            return level_now(self.engine, setup)
         return str(setup.get("approval_mode") or ""), setup.get("mode") == S.MODE_PLAN
 
     def tighten(self, running: str, plan: bool, now: "tuple[str, bool] | None") -> "tuple[str, bool]":
@@ -1010,10 +1016,17 @@ def turn_account(platform: Any, thread_id: str, setup: dict[str, Any]) -> "tuple
       a 409 in words (``NOT_READ_NOTE``), never an unpinned start.
     * an account: pinned; the provider is that account's vendor's CLI.
       Iron-Proxy off: a 409 in words (the session's account cannot be
-      reached; nothing runs on another login)."""
+      reached; nothing runs on another login).
+    * next leaps 23-c (review 2): a council HOST (the hidden session of a
+      council asked from Build › Code) has no account of its own and is
+      NEVER given one: its model's account is chosen from its Build › Code
+      session's own account (:func:`_host_account`)."""
     from ...harness import build_accounts as BA
+    from ...harness.council_hosts import HOST_KEY, clean_host
     from ...iron_proxy.pin import AccountPin
 
+    if clean_host(setup.get(HOST_KEY)) is not None:
+        return _host_account(platform, setup)
     svc = _svc_of(platform)
     enabled = bool(svc is not None and getattr(svc, "enabled", False))
     account = str(setup.get("account") or "")
@@ -1059,6 +1072,43 @@ def turn_account(platform: Any, thread_id: str, setup: dict[str, Any]) -> "tuple
         if not provider:
             raise HTTPException(status_code=409, detail="Choose this session's account again.")
     return AccountPin(profile_id=account, ij_provider=provider, title=name), provider
+
+
+def _host_account(platform: Any, setup: dict[str, Any]) -> "tuple[Any, str]":
+    """:func:`turn_account` of a council HOST (next leaps 23-c, review 2):
+    the account its own model runs on, chosen from its Build › Code
+    session's account (``council.caller_of``) by the model team's rule
+    (``model_team.member_account``): the same vendor runs on THAT account,
+    another vendor on an account of that account's group, none in the group
+    is a 409 in words. Nothing is ever stored on the host (an ordinary
+    session's vendor Default would be an account nobody chose for this
+    work). BLOCKING (cached reads, one row read)."""
+    from types import SimpleNamespace
+
+    from ...agents import model_team as MT
+    from ...harness import build_accounts as BA
+    from ...harness.attempts import _MEMBER_ACCOUNT_TAIL
+    from ...harness.council import caller_of
+    from ...harness.council_hosts import HostRefused
+
+    svc = _svc_of(platform)
+    if not (svc is not None and getattr(svc, "enabled", False)):
+        return None, ""
+    vendor = BA.vendor_of(platform, str(setup.get("provider") or ""))
+    if not vendor:
+        return None, ""
+    try:
+        caller, _parent = caller_of(platform, "", setup)
+    except HostRefused as exc:
+        raise HTTPException(status_code=exc.status, detail=str(exc)) from None
+    record = SimpleNamespace(name="Jarvis", provider=BA.VENDORS[vendor]["provider"],
+                             model=str(setup.get("model") or ""), account="")
+    pin, why = MT.member_account(platform, record, caller, coding=True)
+    if why:
+        raise HTTPException(status_code=409, detail=why.replace(_MEMBER_ACCOUNT_TAIL, ""))
+    if pin is None:
+        return None, ""
+    return pin, str(getattr(pin, "ij_provider", "") or "")
 
 
 def _turn_pair(platform: Any, body: Any, project: Any) -> "tuple[str, str]":

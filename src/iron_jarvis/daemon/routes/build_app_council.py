@@ -135,13 +135,32 @@ def register(app: FastAPI, d: Any) -> None:
     from ...harness import council as _C
     from ...hosted import checkpoints as CK
     from ...hosted import service as SV
-    from .build import _COMPACTING, _STARTING, COMPACTING_SENTENCE, RUNNING_SENTENCE, SessionBusy, _running_turn
+    from .build import _COMPACTING, _STARTING, SessionBusy, _running_turn
     from .build_attempts import _archiver, maybe_start
-    from .build_git import _GIT_ACTING, GIT_BUSY, GIT_RUNNING, _locked
+    from .build_git import _GIT_ACTING, _locked
     from .chat import _turn_logs
 
     def svc() -> Any:
         return SV.service_for(d.platform)
+
+    def host_busy(thread: str, *, turn_id: str = "", start: bool = False, keep: bool = True) -> str:
+        """REVIEW 2 OF 23-c: why the council's HOST is busy, in the
+        council's own words ("" = it is not): never Chat › Code's "This
+        session is still answering" — the Build › Code session is not (its
+        tool may be idle). Keep or Discard all of a council that still
+        works keeps the attempts' own sentence. Every refusal of a busy
+        host in these routes is said by this one function."""
+        nothing = H.NOTHING_STARTED_TAIL if start else H.NOTHING_CHANGED_TAIL
+        if thread in _GIT_ACTING:
+            return H.COUNCIL_ACTING.format(nothing=nothing)
+        if thread in _COMPACTING:
+            return H.COUNCIL_HOST_BUSY.format(nothing=nothing)
+        running = _running_turn(d, thread)
+        if not start and running and running == turn_id:
+            return A.KEEP_RUNNING if keep else H.DISCARD_RUNNING
+        if thread in _STARTING or running:
+            return H.COUNCIL_WORKING.format(nothing=nothing)
+        return ""
 
     async def _row(service: Any, sid: str) -> Any:
         try:
@@ -217,13 +236,21 @@ def register(app: FastAPI, d: Any) -> None:
                     event_bus=getattr(d.platform, "event_bus", None),
                 )
             turn_id = "bt_" + secrets.token_hex(8)
+            busy = host_busy(host.id, start=True)
+            if busy:
+                # Review 2 of 23-c: the HOST is busy (a council still works, or
+                # Keep lands): said in the council's words; the card stays good.
+                _C.put_back(shown)
+                return _no(busy)
             try:
                 lg = await maybe_start(d, host.id, shown.task, turn_id,
                                        SimpleNamespace(device_id=body.device_id or ""), council=now,
                                        hosted=True)
             except SessionBusy:
+                # (It became busy since the read above.)
                 _C.put_back(shown)
-                return _no(RUNNING_SENTENCE)
+                return _no(host_busy(host.id, start=True)
+                           or H.COUNCIL_WORKING.format(nothing=H.NOTHING_STARTED_TAIL))
             if lg is None:  # never for a council (its request is never None)
                 return _no("The council could not start.", 500)
             await H.write_event(service, sid, {"thread": host.id, "turn": turn_id,
@@ -253,15 +280,9 @@ def register(app: FastAPI, d: Any) -> None:
             lg = None
         return await asyncio.to_thread(card_view, d.platform.engine, row, turn, lg)
 
-    def _busy(thread: str) -> "JSONResponse | None":
-        if thread in _GIT_ACTING:
-            return _no(GIT_BUSY)
-        if thread in _COMPACTING:
-            return _no(COMPACTING_SENTENCE)
-        running = _running_turn(d, thread)
-        if thread in _STARTING or running:
-            return _no(A.KEEP_RUNNING if running and running in A.running_for(thread) else GIT_RUNNING)
-        return None
+    def _busy(thread: str, turn_id: str, *, keep: bool) -> "JSONResponse | None":
+        said = host_busy(thread, turn_id=turn_id, keep=keep)
+        return _no(said) if said else None
 
     def _git_answer(exc: Exception) -> JSONResponse:
         status = getattr(exc, "status", None)
@@ -280,7 +301,7 @@ def register(app: FastAPI, d: Any) -> None:
         host = await asyncio.to_thread(_host_row, d.platform.engine, sid, body.thread)
         if host is None:
             return _no(H.NOT_HOSTED, 404)
-        refused = _busy(host.id)
+        refused = _busy(host.id, body.turn_id, keep=True)
         if refused is not None:
             return refused
         live = service._live(row)  # noqa: SLF001
@@ -324,7 +345,7 @@ def register(app: FastAPI, d: Any) -> None:
         host = await asyncio.to_thread(_host_row, d.platform.engine, sid, body.thread)
         if host is None:
             return _no(H.NOT_HOSTED, 404)
-        refused = _busy(host.id)
+        refused = _busy(host.id, body.turn_id, keep=False)
         if refused is not None:
             return refused
         _STARTING.add(host.id)

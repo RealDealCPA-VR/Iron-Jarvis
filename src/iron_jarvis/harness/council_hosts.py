@@ -66,6 +66,23 @@ KEEP_WHILE_RUNNING = (
 )
 #: Said after the folder's busy rule when the council's start waits for it.
 NOTHING_STARTED = "The council did not start."
+#: Review 2 of 23-c: the HOST is busy — said in the council's own words,
+#: never Chat › Code's "This session is still answering" (the Build › Code
+#: session is not). ``{nothing}`` is :data:`NOTHING_STARTED_TAIL` (Start)
+#: or :data:`NOTHING_CHANGED_TAIL` (Keep, Discard all).
+COUNCIL_WORKING = (
+    "The council is still working on a task in this session. Wait for its card, or press Stop on it; "
+    "{nothing}."
+)
+COUNCIL_ACTING = (
+    "The council is keeping or discarding attempts in this session right now. Try again in a moment; "
+    "{nothing}."
+)
+COUNCIL_HOST_BUSY = "The council in this session is busy right now. Try again in a moment; {nothing}."
+NOTHING_STARTED_TAIL = "nothing started"
+NOTHING_CHANGED_TAIL = "nothing was changed"
+#: Discard all pressed while ITS council still works.
+DISCARD_RUNNING = "Discard all waits until every attempt has ended. Stop them, or wait for them to finish."
 NOT_HOSTED = "That council is not one of this session's."
 ASK_FROM_ITS_SESSION = (
     "This session holds the council of a Build › Code session: ask the council there. Nothing started."
@@ -204,6 +221,34 @@ def level_for(rec: Any) -> str:
     return _LEVEL.get(n, "always_ask")
 
 
+def level_now(engine: Any, setup: Any) -> "tuple[str, bool] | None":
+    """A council HOST's ``(level, plan)`` NOW (review 2 of 23-c): its Build ›
+    Code session's mode read through :func:`level_for` — a mode that only
+    reads and plans is Plan — so a stricter mode set on that session while
+    its council runs reaches every seat from its next step, as Chat › Code's
+    own level does (``routes/build.LevelWatch``, fourth review CS4). The
+    host's own stored level is never the answer: nothing changes it while
+    the council runs. None for an ordinary session and when the Build › Code
+    session cannot be read (the council keeps its level). BLOCKING (one row
+    read). Never raises."""
+    host = clean_host(setup.get(HOST_KEY)) if isinstance(setup, dict) else None
+    if host is None:
+        return None
+    try:
+        from ..hosted import store
+
+        rec = store.get(engine, host["of"])
+    except Exception:  # noqa: BLE001 — unread: the council keeps its level
+        log.warning("could not read the mode of a council's Build › Code session", exc_info=True)
+        return None
+    if rec is None:
+        return None
+    try:
+        return level_for(rec), False
+    except HostRefused:
+        return str(setup.get("approval_mode") or ""), True
+
+
 def _same_place(row: Any, folder: str, facts: "dict[str, str] | None") -> bool:
     from . import sessions as S
 
@@ -268,6 +313,69 @@ def hosted_row_of(engine: Any, row: Any) -> Any:
 
     host = host_of(row)
     return store.get(engine, host["of"]) if host else None
+
+
+def session_parent(rec: Any) -> Any:
+    """THE PARENT OF A HOSTED COUNCIL'S TOOL SEATS (review 2 of 23-c): the
+    Build › Code session itself — its tool, its OWN account and that
+    account's name — read by ``hosted/handoff.helper_account`` exactly as a
+    hand-off helper of that session is: the same tool keeps the session's
+    account, another tool gets an account of the SAME account group (or a
+    refusal), never one of another group. Pure."""
+    from types import SimpleNamespace
+
+    from ..hosted import store
+
+    acc = store.account_record(rec) if rec is not None else {}
+    return SimpleNamespace(
+        harness=str(getattr(rec, "harness", "") or ""),
+        account=str(getattr(rec, "account", "") or "").strip(),
+        account_name=str((acc or {}).get("title") or ""),
+    )
+
+
+def session_pin(platform: Any, rec: Any) -> Any:
+    """The Build › Code session's OWN account as the pin its council's Jarvis
+    seats and reviewer are chosen from (``model_team.member_account``: the
+    same vendor runs on THAT account, another vendor on an account of its
+    group). None: the session runs on this PC's own login, its tool signs
+    in by itself, or Several accounts is off (Jarvis's models then run as
+    every other Jarvis model does). Never the host's. Cached reads only."""
+    from ..hosted import words as W
+    from ..iron_proxy.pin import AccountPin
+
+    parent = session_parent(rec)
+    provider = W.PROVIDERS.get(parent.harness, "")
+    svc = getattr(platform, "iron_proxy", None)
+    if not parent.account or not provider or not getattr(svc, "enabled", False):
+        return None
+    return AccountPin(profile_id=parent.account, ij_provider=provider, title=parent.account_name)
+
+
+def session_caller(platform: Any, sid: str) -> "tuple[Any, Any]":
+    """``(pin, parent)`` of the council a Build › Code session asked
+    (:func:`session_pin`, :func:`session_parent`). :class:`HostRefused`
+    when that session is gone. BLOCKING (one row read)."""
+    from ..hosted import store
+
+    rec = store.get(platform.engine, sid)
+    if rec is None:
+        raise HostRefused(GONE, 404)
+    return session_pin(platform, rec), session_parent(rec)
+
+
+def account_title(platform: Any, account: str) -> str:
+    """An account's name as the account manager lists it ("" when it is not
+    listed). Cached reads only; never raises."""
+    if not account:
+        return ""
+    try:
+        from . import build_accounts as BA
+
+        row = BA.find(getattr(platform, "iron_proxy", None), account)
+        return str((row or {}).get("name") or "")
+    except Exception:  # noqa: BLE001 — a name is never worth a failure
+        return ""
 
 
 def lands_in_folder(row: Any) -> bool:
@@ -392,6 +500,8 @@ def card_words(card: dict[str, Any]) -> str:
             cost += f" · {s['percent']}% of this window used"
         if cost:
             bits.append(cost)
+        if s.get("account_name"):
+            bits.append(f"account “{s['account_name']}”")
         lines.append("• " + " · ".join(b for b in bits if b))
     rv = card.get("reviewer")
     if isinstance(rv, dict) and rv.get("label"):
@@ -415,10 +525,11 @@ def card_words(card: dict[str, Any]) -> str:
 
 
 __all__ = [
-    "ARCHIVED", "ASK_FROM_ITS_SESSION", "EVENT", "HOST_KEY", "HostRefused", "KEEP_WHILE_RUNNING", "KIND_BUILD_CODE",
-    "MESSAGE_ON_HOST", "NOTHING_STARTED", "NOT_HOSTED", "NO_FOLDER", "PLANNING", "RUNNING", "address_of",
-    "addresses", "card_words",
+    "ARCHIVED", "ASK_FROM_ITS_SESSION", "COUNCIL_ACTING", "COUNCIL_HOST_BUSY", "COUNCIL_WORKING", "DISCARD_RUNNING",
+    "EVENT", "HOST_KEY", "HostRefused", "KEEP_WHILE_RUNNING", "KIND_BUILD_CODE",
+    "MESSAGE_ON_HOST", "NOTHING_CHANGED_TAIL", "NOTHING_STARTED", "NOTHING_STARTED_TAIL", "NOT_HOSTED", "NO_FOLDER",
+    "PLANNING", "RUNNING", "account_title", "address_of", "addresses", "card_words",
     "clean_host", "host_for", "host_of", "hosted_handoff", "hosted_row_of", "is_hidden", "keep_refusal",
-    "folder_busy", "lands_in_folder", "last_question", "level_for", "notice_fields", "read_events", "tool_label",
-    "write_event",
+    "folder_busy", "lands_in_folder", "last_question", "level_for", "level_now", "notice_fields", "read_events",
+    "session_caller", "session_parent", "session_pin", "tool_label", "write_event",
 ]

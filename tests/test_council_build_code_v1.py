@@ -397,6 +397,133 @@ async def test_start_waits_while_the_sessions_tool_works_and_the_card_stays_good
     assert not host or not S._messages(host[0])
 
 
+async def test_a_second_council_while_one_works_is_refused_in_the_councils_words(app, fake, repo, monkeypatch):
+    """Review 2 of 23-c: while a council works on the host, the Build › Code
+    session's tool is idle — a second Start, a Keep of another card, Keep
+    or Discard all while that council works, and Keep while the host keeps
+    another attempt are each refused in the COUNCIL's words, never "This
+    session is still answering"; the second card stays good and nothing is
+    written."""
+    from iron_jarvis.daemon.routes import build_git as BG
+    from iron_jarvis.daemon.routes.build import RUNNING_SENTENCE
+    from iron_jarvis.daemon.routes.build_git import GIT_BUSY, GIT_RUNNING
+
+    await enable(app)
+    wire_models(app, monkeypatch, World({}))
+    svc = host_tools(app, SCRIPTS, hang=("codex",))
+    row = codex_session(app, svc, repo)
+    sid = row.id
+    seats = [{"tool": "codex"}]
+    status, first = await asgi(app, "POST", f"/build/app/sessions/{sid}/council/plan", {"task": TASK, "seats": seats})
+    assert status == 200, first
+    status, started = await asgi(app, "POST", f"/build/app/sessions/{sid}/council/start",
+                                 {"plan_id": first["plan_id"]})
+    assert status == 200, started
+    host_id, turn = started["thread"], started["turn"]
+    await until(lambda: len(svc.turns) == 1)
+    # The Build › Code session's own tool is idle (no reply runs there).
+    assert svc.live[sid].turn is None
+    status, second = await asgi(app, "POST", f"/build/app/sessions/{sid}/council/plan", {"task": TASK, "seats": seats})
+    assert status == 200, second
+
+    status, body = await asgi(app, "POST", f"/build/app/sessions/{sid}/council/start", {"plan_id": second["plan_id"]})
+    assert (status, body["detail"]) == (409, H.COUNCIL_WORKING.format(nothing=H.NOTHING_STARTED_TAIL)), body
+    assert second["plan_id"] in C._PLANS, "the card stays good"
+    assert len(council_lines(svc, sid)) == 1 and svc.live[sid].claim == ""
+
+    async def refused(path: str, payload: dict, words: str) -> None:
+        status, body = await asgi(app, "POST", f"/build/app/sessions/{sid}/council/{path}", payload)
+        assert (status, body.get("detail")) == (409, words), body
+        assert body["detail"] not in (RUNNING_SENTENCE, GIT_RUNNING, GIT_BUSY)
+        assert git("status", "--porcelain", cwd=repo) == ""
+
+    # Keep or Discard all of THIS council while it works: the attempts' words.
+    await refused("keep", {"thread": host_id, "turn_id": turn, "attempt": "try1"}, A.KEEP_RUNNING)
+    await refused("discard", {"thread": host_id, "turn_id": turn}, H.DISCARD_RUNNING)
+    # Keep of another card while this council works.
+    await refused("keep", {"thread": host_id, "turn_id": "bt_earlier", "attempt": "try1"},
+                  H.COUNCIL_WORKING.format(nothing=H.NOTHING_CHANGED_TAIL))
+    # While the host keeps or discards another attempt.
+    BG._GIT_ACTING.add(host_id)
+    try:
+        await refused("keep", {"thread": host_id, "turn_id": "bt_earlier", "attempt": "try1"},
+                      H.COUNCIL_ACTING.format(nothing=H.NOTHING_CHANGED_TAIL))
+        status, body = await asgi(app, "POST", f"/build/app/sessions/{sid}/council/start",
+                                  {"plan_id": second["plan_id"]})
+        assert (status, body["detail"]) == (409, H.COUNCIL_ACTING.format(nothing=H.NOTHING_STARTED_TAIL)), body
+        assert second["plan_id"] in C._PLANS
+    finally:
+        BG._GIT_ACTING.discard(host_id)
+
+    status, _ = await asgi(app, "POST", f"/chat/turns/{turn}/stop", {})
+    assert status == 200
+    await card_when_done(app, sid, host_id, turn)
+    # Once it has ended, the second card starts.
+    status, body = await asgi(app, "POST", f"/build/app/sessions/{sid}/council/start", {"plan_id": second["plan_id"]})
+    assert status == 200, body
+    assert len(council_lines(svc, sid)) == 2
+    status, _ = await asgi(app, "POST", f"/chat/turns/{body['turn']}/stop", {})
+    assert status == 200
+    await card_when_done(app, sid, host_id, body["turn"])
+
+
+async def test_a_stricter_mode_set_on_the_session_while_its_council_works_reaches_its_seats(
+    app, fake, repo, monkeypatch,
+):
+    """Review 2 of 23-c: a Codex session on Full access asks the council (a
+    Claude Code seat changes files unasked and asks before commands); while
+    it works, the session is switched to Ask: the seat is switched to Ask
+    too. Then to Plan: the seat is stopped and its row says why — never
+    left looser than the session it was asked from."""
+    await enable(app)
+    wire_models(app, monkeypatch, World({}))
+    monkeypatch.setattr(C, "LOOK_S", 0.05)
+    svc = host_tools(app, SCRIPTS, hang=("claude-code",))
+    row = codex_session(app, svc, repo)
+    engine = app.state.platform.engine
+    status, card = await asgi(app, "POST", f"/build/app/sessions/{row.id}/council/plan",
+                              {"task": TASK, "seats": [{"tool": "claude-code"}]})
+    assert status == 200, card
+    status, started = await asgi(app, "POST", f"/build/app/sessions/{row.id}/council/start",
+                                 {"plan_id": card["plan_id"]})
+    assert status == 200, started
+    await until(lambda: len(svc.turns) == 1, 60)
+    tool_sid = next(iter(svc.turns.values())).sid
+    assert svc.created[0]["mode"] == "edits"
+    # The Build › Code session's mode, set while its council works.
+    await asyncio.to_thread(store.update, engine, row.id, mode="ask")
+    await until(lambda: svc.patched == [(tool_sid, "ask")], 60)
+    assert svc.interrupted == []
+    await asyncio.to_thread(store.update, engine, row.id, mode="plan")
+    await until(lambda: tool_sid in svc.interrupted, 60)
+    got = await card_when_done(app, row.id, started["thread"], started["turn"])
+    item = got["card"]["items"][0]
+    assert item["state"] == "stopped" and item["words"] == A._TOOL_ENDINGS[C.STATUS_PLAN_ON][2], item
+
+
+def test_a_hosts_level_is_its_build_code_sessions_mode_now(app, repo):
+    """The level watch of a council host reads its Build › Code session's
+    mode (Ask -> "Ask before every action", Plan -> Plan), never the host's
+    own stored level; an ordinary session keeps reading its own."""
+    from iron_jarvis.daemon.routes.build import LevelWatch
+
+    engine = app.state.platform.engine
+    svc = host_tools(app)
+    row = codex_session(app, svc, repo)
+    host = H.host_for(engine, row)
+    watch = LevelWatch(engine=engine, thread_id=host.id, level="auto", plan=False)
+    assert watch.read() == ("auto", False)
+    store.update(engine, row.id, mode="edits")
+    assert watch.read() == ("accept_edits", False)
+    store.update(engine, row.id, mode="ask")
+    assert watch.read() == ("always_ask", False)
+    assert S._setup(S.get_row(engine, host.id))["approval_mode"] == "auto"
+    store.update(engine, row.id, mode="plan")
+    assert watch.read()[1] is True
+    plain = S.create(engine, str(repo), title="Shop work by hand", setup={"approval_mode": "accept_edits"})
+    assert LevelWatch(engine=engine, thread_id=plain.id, level="", plan=False).read() == ("accept_edits", False)
+
+
 async def test_a_session_that_only_plans_is_refused_and_no_host_is_made(app, repo):
     svc = host_tools(app)
     row = codex_session(app, svc, repo, mode="plan")
@@ -416,6 +543,139 @@ async def test_a_council_of_another_session_is_not_read_or_kept_here(app, repo):
     status, body = await asgi(app, "POST", f"/build/app/sessions/{two.id}/council/keep",
                               {"thread": host.id, "turn_id": "bt_x", "attempt": "try1"})
     assert status == 404 and body["detail"] == H.NOT_HOSTED
+
+
+# --------------------------------------------------------------------------- #
+# review 2: the seats follow the Build › Code session's OWN account
+# --------------------------------------------------------------------------- #
+
+#: The fake account manager's accounts (``test_build_accounts_v1368.make_fake``)
+#: in two groups. Each vendor's FIRST account (its usual choice) is Personal.
+GROUPS = {"Work": ["x-team", "c-spare"], "Personal": ["x-plus", "c-work"]}
+
+
+def on_account(app, svc: StandInHost, folder: Path, account: str, name: str) -> Any:
+    """A Build › Code session on Codex running on ``account``."""
+    row = store.create(app.state.platform.engine, harness="codex", folder=str(folder), mode="full",
+                       title="Shop work", account=account,
+                       account_json=json.dumps({"id": account, "title": name}))
+    live = svc._live(row)
+    live.log.append(make("user", text=EARLIER, turn="t0"))
+    return row
+
+
+async def test_a_hosted_councils_seats_follow_the_sessions_own_account_never_another_group(
+    app, fake, repo, monkeypatch,
+):
+    """A Codex session on "Codex Team" (the Work group) asks the council with
+    Codex, Claude Code and a local model: the Codex seat keeps "Codex Team",
+    the Claude Code seat gets the Work group's Claude Code account ("Spare"),
+    never a Personal account and never this PC's own login; the Jarvis seat
+    and the reviewer are chosen from "Codex Team" too, and the hidden host
+    is never given an account of its own."""
+    from iron_jarvis.agents import model_team as MT
+    from iron_jarvis.daemon.routes import build as R
+
+    await enable(app)
+    platform = app.state.platform
+    monkeypatch.setattr(platform.config, "account_groups", GROUPS, raising=False)
+    wire_models(app, monkeypatch, World({"ollama": failing_script()}))
+    svc = host_tools(app, SCRIPTS)
+    say_yes_to_the_check(app, repo)
+    row = on_account(app, svc, repo, "x-team", "Codex Team")
+    callers: list[tuple[str, str]] = []
+    real_check = A.check_target
+
+    def spy_check(platform_, target, **kw):
+        callers.append(("model", str(getattr(kw.get("caller_pin"), "profile_id", "") or "")))
+        return real_check(platform_, target, **kw)
+
+    real_member = MT.member_account
+
+    def spy_member(platform_, record, caller=None, **kw):
+        got = real_member(platform_, record, caller, **kw)
+        callers.append((str(getattr(record, "provider", "") or ""),
+                        str(getattr(caller, "profile_id", "") or "")))
+        return got
+
+    monkeypatch.setattr(A, "check_target", spy_check)
+    monkeypatch.setattr(MT, "member_account", spy_member)
+    reviewed: list[Any] = []
+
+    async def reviewer(_platform, job):
+        reviewed.append(job)
+        return C.ReviewResult({}, report="")
+
+    monkeypatch.setattr(C, "REVIEWER", reviewer)
+
+    seats = [{"tool": "codex"}, {"tool": "claude-code"}, {"provider": "ollama", "model": "glm-local"}]
+    status, card = await asgi(app, "POST", f"/build/app/sessions/{row.id}/council/plan", {"task": TASK, "seats": seats})
+    assert status == 200, card
+    # The start card names the account each tool seat runs on.
+    named = {s["label"]: s.get("account_name") for s in card["seats"]}
+    assert named == {"Codex": "Codex Team", "Claude Code": "Spare", "glm-local (Ollama)": None}, named
+    # Every account choice so far was made from the session's own account.
+    assert callers and all(who == "x-team" for _what, who in callers), callers
+    host = H._find(platform.engine, row.id)[0]
+    assert not S._setup(host).get("account"), "the hidden host is never given an account"
+
+    callers.clear()
+    status, started = await asgi(app, "POST", f"/build/app/sessions/{row.id}/council/start",
+                                 {"plan_id": card["plan_id"]})
+    assert status == 200, started
+    await card_when_done(app, row.id, host.id, started["turn"])
+    # Each tool's session was made on the account the card named.
+    assert {c["harness"]: c["account"] for c in svc.created} == {"codex": "x-team", "claude-code": "c-spare"}
+    assert callers and all(who == "x-team" for _what, who in callers), callers
+    # The reviewer read the passing attempt on an account of the Work group.
+    assert card["reviewer"]["cost"] == "plan" and len(reviewed) == 1, (card.get("reviewer"), reviewed)
+    assert reviewed[0].pin is not None and reviewed[0].pin.profile_id in GROUPS["Work"], reviewed[0].pin
+    assert not S._setup(S.get_row(platform.engine, host.id)).get("account")
+
+    # The host's own model account: chosen from the session's, never stored.
+    setup = {**S._setup(host), "provider": "claude-cli"}
+    pin, provider = R.turn_account(platform, host.id, setup)
+    assert (pin.profile_id, provider) == ("c-spare", "claude-cli")
+    pin, provider = R.turn_account(platform, host.id, {**setup, "provider": "codex-cli"})
+    assert (pin.profile_id, provider) == ("x-team", "codex-cli")
+    assert not S._setup(S.get_row(platform.engine, host.id)).get("account")
+
+
+async def test_with_several_accounts_off_the_same_tools_seat_keeps_the_sessions_account(app, repo, monkeypatch):
+    """Several accounts off, the Codex session on "Codex Team": its Codex
+    seat runs on "Codex Team" (the card names it), never this PC's own
+    login."""
+    wire_models(app, monkeypatch, World({}))
+    svc = host_tools(app, SCRIPTS)
+    row = on_account(app, svc, repo, "x-team", "Codex Team")
+    status, card = await asgi(app, "POST", f"/build/app/sessions/{row.id}/council/plan",
+                              {"task": TASK, "seats": [{"tool": "codex"}]})
+    assert status == 200, card
+    assert [s.get("account_name") for s in card["seats"]] == ["Codex Team"], card["seats"]
+    seat = C._PLANS[card["plan_id"]].seats[0]
+    assert seat.account == "x-team"
+
+
+async def test_a_hosted_council_with_no_account_of_the_group_is_refused_never_another_groups(
+    app, fake, repo, monkeypatch,
+):
+    """The Work group has no Claude Code account: the Claude Code seat is
+    refused in words, and nothing is made."""
+    from iron_jarvis.hosted.handoff import NO_GROUP_ACCOUNT
+
+    await enable(app)
+    platform = app.state.platform
+    monkeypatch.setattr(platform.config, "account_groups", {"Work": ["x-team"], "Personal": ["x-plus", "c-work"]},
+                        raising=False)
+    wire_models(app, monkeypatch, World({}))
+    svc = host_tools(app, SCRIPTS)
+    row = on_account(app, svc, repo, "x-team", "Codex Team")
+    status, body = await asgi(app, "POST", f"/build/app/sessions/{row.id}/council/plan",
+                              {"task": TASK, "seats": [{"tool": "codex"}, {"tool": "claude-code"}]})
+    assert status == 409, body
+    assert body["detail"] == NO_GROUP_ACCOUNT.format(label="Claude Code", group="Work").rstrip(".") + \
+        ". Nothing started."
+    assert svc.created == []
 
 
 def test_two_cards_at_once_make_one_host_and_it_is_hidden_everywhere(app, repo):
