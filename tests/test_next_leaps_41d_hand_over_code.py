@@ -246,7 +246,8 @@ def test_the_bundle_and_the_patch_round_trip_and_the_users_index_is_untouched(tm
     shutil.copy(got.bundle, staged / "0.part")
     shutil.copy(got.patch, staged / "1.part")
     code = {"head": head, "branch": "main", "subdir": ""}
-    repo2, folder = HC.unpack(tmp_path / "desk-home", "laptop", TITLE, staged, code)
+    got2 = HC.unpack(tmp_path / "desk-home", "laptop", TITLE, staged, code)
+    repo2, folder = got2.repo, got2.folder
     assert folder == repo2
     assert _g(repo2, "rev-parse", "HEAD").strip() == head
     assert _g(repo2, "rev-parse", "--abbrev-ref", "HEAD").strip() == "main"
@@ -256,7 +257,7 @@ def test_the_bundle_and_the_patch_round_trip_and_the_users_index_is_untouched(tm
     assert not (repo2 / "old.txt").exists()
     assert _g(repo2, "rev-parse", "HEAD").strip() == head, "the changes stay uncommitted"
     # A second arrival of the same title gets a NEW folder.
-    repo3, _ = HC.unpack(tmp_path / "desk-home", "laptop", TITLE, staged, code)
+    repo3 = HC.unpack(tmp_path / "desk-home", "laptop", TITLE, staged, code).repo
     assert repo3 != repo2 and repo3.name == f"{repo2.name} (2)"
 
 
@@ -275,8 +276,8 @@ def test_a_desk_whose_git_turns_line_endings_to_crlf_still_takes_the_changes(tmp
     desk_config = tmp_path / "desk-gitconfig"
     desk_config.write_text("[core]\n\tautocrlf = true\n", encoding="utf-8")
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(desk_config))
-    repo2, _ = HC.unpack(tmp_path / "desk-home", "laptop", TITLE, staged,
-                         {"head": got.head, "branch": "main", "subdir": ""})
+    repo2 = HC.unpack(tmp_path / "desk-home", "laptop", TITLE, staged,
+                      {"head": got.head, "branch": "main", "subdir": ""}).repo
     HC.apply_changes(str(repo2), staged / "1.part")
     for name in ("index.html", "NOTES.md", "staged.txt"):
         assert (repo2 / name).read_bytes() == (repo / name).read_bytes(), name
@@ -300,8 +301,8 @@ def test_a_repository_that_asks_for_crlf_files_still_takes_the_changes(tmp_path)
     staged.mkdir()
     shutil.copy(got.bundle, staged / "0.part")
     shutil.copy(got.patch, staged / "1.part")
-    repo2, _ = HC.unpack(tmp_path / "desk-home", "laptop", "crlf", staged,
-                         {"head": got.head, "branch": "main", "subdir": ""})
+    repo2 = HC.unpack(tmp_path / "desk-home", "laptop", "crlf", staged,
+                      {"head": got.head, "branch": "main", "subdir": ""}).repo
     HC.apply_changes(str(repo2), staged / "1.part")
     assert b"two and a half" in (repo2 / "list.txt").read_bytes()
 
@@ -318,9 +319,10 @@ def test_a_session_in_a_subfolder_of_its_repository_lands_in_the_same_subfolder(
     staged = tmp_path / "arrived"
     staged.mkdir()
     shutil.copy(got.bundle, staged / "0.part")
-    repo2, folder = HC.unpack(tmp_path / "desk-home", "laptop", TITLE, staged,
-                              {"head": got.head, "branch": "", "subdir": got.subdir})
-    assert folder == (repo2 / "site").resolve()
+    got2 = HC.unpack(tmp_path / "desk-home", "laptop", TITLE, staged,
+                     {"head": got.head, "branch": "", "subdir": got.subdir})
+    repo2 = got2.repo
+    assert got2.folder == (repo2 / "site").resolve()
     assert _g(repo2, "rev-parse", "--abbrev-ref", "HEAD").strip() == "handed-over"
 
 
@@ -524,3 +526,127 @@ async def test_a_session_too_large_to_carry_is_refused_by_its_sizes_in_its_own_w
         assert said.startswith("This coding session's branch with its history is ") and "Nothing was sent." in said
         assert "bundle" not in said and "patch" not in said, "never the files' own names"
         assert _hand_overs_sent(net) == []
+
+
+# --------------------------------------------------------------------------- #
+# C6 — the desk's folders: deep enough for git, its own, and nothing left
+# --------------------------------------------------------------------------- #
+
+
+def _arrived(tmp_path: Path, repo: Path) -> tuple[Path, Any]:
+    got = HC.pack(str(repo), tmp_path / "scratch")
+    assert isinstance(got, HC.Packed), got
+    staged = tmp_path / "arrived"
+    staged.mkdir()
+    shutil.copy(got.bundle, staged / "0.part")
+    shutil.copy(got.patch, staged / "1.part")
+    return staged, got
+
+
+def test_a_long_title_from_a_long_named_computer_still_gets_its_own_branch_on_the_desk(tmp_path):
+    """git refuses a worktree whose own git folder (``<copy>/.git/worktrees/
+    <name>``) is longer than about 220 characters ("'$GIT_DIR' too big", the
+    red full suite of run 47754497189). The copy's two names are cut short,
+    so a long computer name and a long title still get the session's branch
+    in a home as deep as a real one."""
+    import tempfile
+
+    from iron_jarvis.harness import branches as B
+
+    staged, got = _arrived(tmp_path, _repo(tmp_path))
+    caller = "the-big-desk-in-the-back-office-upstairs-by-the-window-x"
+    title = "Make the signup page show the date of the seed swap and the place"
+    # A home as deep as a real one (``%APPDATA%/Iron Jarvis/.ironjarvis``),
+    # not pytest's own deep folder.
+    home = Path(tempfile.mkdtemp(prefix="ij41d-")).resolve() / "Iron Jarvis" / ".ironjarvis"
+    try:
+        where = HC.unpack(home, caller, title, staged, {"head": got.head, "branch": "main", "subdir": ""},
+                          title)
+        assert len(where.repo.name) <= HC.TITLE_CHARS and len(where.repo.parent.name) <= HC.COMPUTER_CHARS
+        assert HC.worktree_room(home, caller, title, title) <= HC.GIT_DIR_MAX
+        started = B.start(str(where.folder), title=title)
+        assert started["branch"].startswith("ij/")
+        assert _g(Path(started["folder"]), "rev-parse", "HEAD").strip() == got.head
+    finally:
+        HC.remove_tree(home.parent.parent)
+
+
+def test_a_home_too_deep_for_git_is_refused_before_anything_is_made(tmp_path):
+    staged, got = _arrived(tmp_path, _repo(tmp_path))
+    home = tmp_path.joinpath(*(["a-very-long-folder-name-on-this-computer"] * 5))
+    with pytest.raises(HC.TooDeep):
+        HC.unpack(home, "laptop", TITLE, staged, {"head": got.head, "branch": "main", "subdir": ""})
+    assert not home.exists(), "nothing is made"
+    assert HC.TOO_DEEP.endswith("so nothing was started.")
+
+
+def test_a_second_arrival_whose_checkout_fails_leaves_the_first_hand_over_whole(tmp_path):
+    staged, got = _arrived(tmp_path, _repo(tmp_path))
+    home = tmp_path / "desk-home"
+    code = {"head": got.head, "branch": "main", "subdir": ""}
+    first = HC.unpack(home, "laptop", TITLE, staged, code)
+    (first.repo / "desk-owner-work.txt").write_text("mine\n", encoding="utf-8")
+    with pytest.raises(HC._GitFailed):
+        HC.unpack(home, "laptop", TITLE, staged, {**code, "head": "c" * 40})
+    assert (first.repo / "desk-owner-work.txt").read_text(encoding="utf-8") == "mine\n"
+    assert (first.repo / "index.html").read_text(encoding="utf-8") == COMMITTED
+    assert _g(first.repo, "rev-parse", "HEAD").strip() == got.head, "its git folder is whole"
+    landed = home / HO.HANDED_DIR / "laptop"
+    assert sorted(p.name for p in landed.iterdir()) == [first.repo.name], "no half-made (2) is left"
+
+
+def test_two_arrivals_of_the_same_title_never_share_a_folder(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    staged, got = _arrived(tmp_path, _repo(tmp_path))
+    home = tmp_path / "desk-home"
+    code = {"head": got.head, "branch": "main", "subdir": ""}
+    with ThreadPoolExecutor(4) as pool:
+        made = list(pool.map(lambda _i: HC.unpack(home, "laptop", TITLE, staged, code), range(4)))
+    assert len({m.repo for m in made}) == 4
+    for m in made:
+        assert _g(m.repo, "rev-parse", "HEAD").strip() == got.head
+
+
+async def test_an_arrival_refused_after_its_session_opened_leaves_nothing_behind(tmp_path, lan, monkeypatch):
+    """The changes do not apply on the desk: the session, its branch and
+    worktree, the copy and the copy's git folder (read-only object files
+    and all) go, and the sender hears why."""
+
+    def _no(work, patch):
+        raise HC._GitFailed("apply", type("R", (), {"err": "does not apply", "out": "", "timed_out": False})())
+
+    monkeypatch.setattr(HC, "apply_changes", _no)
+    a, b = _two(tmp_path)
+    lan({A_HOST: a, B_HOST: b})
+    tid = _session(a, _repo(tmp_path))
+    async with _client(A_HOST) as ca, _client(B_HOST) as cb:
+        await _pair(ca, cb)
+        r = await ca.post("/peers/desk/hand-over", json={"thread_id": tid})
+        assert r.status_code == 409 and "could not be put in place" in r.json()["detail"], r.text
+    handed = Path(b.state.platform.config.home) / HO.HANDED_DIR
+    assert list((handed / "laptop").iterdir()) == [], "the copy, its .git and its branches' folder go"
+    assert _build_threads(b) == []
+
+
+def test_only_the_sessions_own_folder_travels_as_uncommitted_changes(tmp_path):
+    """A session in ``outer/proj``: a new file or an edit elsewhere in the
+    repository is not its work and is never in the patch."""
+    outer = tmp_path / "work" / "outer"
+    proj = outer / "proj"
+    proj.mkdir(parents=True)
+    _g(outer, "init", "-q", "-b", "main")
+    (outer / "README.md").write_text("top\n", encoding="utf-8", newline="\n")
+    (proj / "app.txt").write_text("one\n", encoding="utf-8", newline="\n")
+    _g(outer, "add", "-A")
+    _g(outer, "commit", "-q", "-m", "first")
+    (outer / "private-notes.txt").write_text("PRIVATE OUTSIDE\n", encoding="utf-8", newline="\n")
+    (outer / "README.md").write_text("EDITED OUTSIDE\n", encoding="utf-8", newline="\n")
+    (proj / "app.txt").write_text("two\n", encoding="utf-8", newline="\n")
+    (proj / "new.txt").write_text("NEW INSIDE\n", encoding="utf-8", newline="\n")
+    got = HC.pack(str(proj), tmp_path / "scratch")
+    assert isinstance(got, HC.Packed) and got.subdir == "proj", got
+    patch = Path(got.patch).read_bytes()
+    assert b"PRIVATE OUTSIDE" not in patch and b"EDITED OUTSIDE" not in patch
+    assert b"NEW INSIDE" in patch and b"+two" in patch
+    assert got.changes == 2

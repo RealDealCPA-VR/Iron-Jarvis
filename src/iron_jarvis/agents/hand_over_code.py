@@ -76,6 +76,14 @@ HANDOFF_CHARS = 14_000
 #: Where the sending computer makes the two files (removed after the send).
 OUTGOING_DIR = ".outgoing"
 
+#: The copy's own config (its worktrees share it): the files as the
+#: repository holds them (a desk whose git turns line endings into CRLF would
+#: refuse the patch), and files past Windows' old 260-character limit (the
+#: copy sits deeper than the sender's folder did, under
+#: ``<home>/handed-over/<computer>/``; other systems ignore it). git's own
+#: bound on a git FOLDER's path is another matter: :data:`GIT_DIR_MAX`.
+_CLONE_CONFIG = ("-c", "core.autocrlf=false", "-c", "core.eol=lf", "-c", "core.longpaths=true")
+
 _SHA_RX = re.compile(r"^[0-9a-f]{40}([0-9a-f]{24})?$")
 _TOOL_RX = re.compile(r"^[a-z0-9][a-z0-9\-]{0,39}$")
 
@@ -208,6 +216,13 @@ class Packed:
                 "commits": self.commits, "changes": self.changes}
 
 
+def _only(subdir: str) -> str:
+    """The git pathspec of the session's own folder, taken literally (the
+    git calls run at the repository's top: ``.`` is all of it, for a session
+    that works there)."""
+    return f":(literal){subdir}" if subdir else "."
+
+
 def pack(folder: str, scratch: Path) -> "Packed | str":
     """The session's work in ``folder`` as a bundle and a patch in
     ``scratch`` (made here), or the refusal in words. BLOCKING; never raises.
@@ -241,12 +256,16 @@ def pack(folder: str, scratch: Path) -> "Packed | str":
         commits = int(count) if count.isdigit() else 0
         # The changes not committed yet, against a THROWAWAY index: the
         # user's own index (what they staged) is never read or written.
+        # Only the session's OWN folder: a change or a new file elsewhere in
+        # the repository (notes, documents one level up) is not its work and
+        # never travels (41-c: a file outside the chat's folder is never sent).
         index = {"GIT_INDEX_FILE": str(scratch / "index")}
+        spec = _only(subdir)
         _git_ok(["read-tree", "HEAD"], root, env_extra=index)
-        _git_ok(["add", "-A", "--intent-to-add", "--", "."], root, env_extra=index)
-        diff = _git_ok(["diff", "--binary", "--no-color", "--no-ext-diff", "HEAD", "--", "."], root,
+        _git_ok(["add", "-A", "--intent-to-add", "--", spec], root, env_extra=index)
+        diff = _git_ok(["diff", "--binary", "--no-color", "--no-ext-diff", "HEAD", "--", spec], root,
                        env_extra=index, keep_bytes=True)
-        names = _git_ok(["diff", "--name-only", "--no-ext-diff", "HEAD", "--", "."], root,
+        names = _git_ok(["diff", "--name-only", "--no-ext-diff", "HEAD", "--", spec], root,
                         env_extra=index)
         patch = scratch / PATCH_NAME
         patch.write_bytes(diff.stdout or b"")
@@ -460,35 +479,137 @@ def _branch_here(root: Path, wanted: str) -> str:
     return "handed-over"
 
 
-def unpack(home: Any, caller: str, title: str, staged: Path, code: dict[str, Any]) -> "tuple[Path, Path]":
-    """Clone the bundle into a NEW folder ``<home>/handed-over/<computer>/
-    <title>`` and check out the sent commit on the sent branch's name.
-    ``(repository, the session's folder in it)``. BLOCKING; raises
-    :class:`_GitFailed` (the caller takes the folder back)."""
-    from .hand_over import HANDED_DIR, _folder_name
+#: git's own bound on a git folder's path (``PATH_MAX - 40`` on Windows):
+#: it refuses a worktree whose git folder (``<copy>/.git/worktrees/<name>``)
+#: is longer ("'$GIT_DIR' too big", whatever ``core.longpaths`` says). The
+#: copy sits under ``<home>/handed-over/<computer>/<title>``, so the two
+#: names are kept short (:data:`COMPUTER_CHARS`, :data:`TITLE_CHARS`) and a
+#: home too deep for it is refused in words before anything is made.
+GIT_DIR_MAX = 220
+COMPUTER_CHARS = 24
+TITLE_CHARS = 32
+TOO_DEEP = (
+    "this computer's Iron Jarvis folder is too deep for git to make a coding session's branch in it, "
+    "so nothing was started."
+)
 
-    base = Path(home) / HANDED_DIR / _folder_name(caller)
-    base.mkdir(parents=True, exist_ok=True)
-    name = _folder_name(title)
-    target = base / name
-    n = 2
-    while target.exists() or Path(f"{target}.ij-worktrees").exists():
-        target = base / f"{name} ({n})"
+
+@dataclass
+class Unpacked:
+    """What :func:`unpack` made: the copy (``repo``) and the session's
+    folder in it. Only the copy and its session branches' folder beside it
+    are ever removed."""
+
+    repo: Path
+    folder: Path
+
+    @property
+    def made(self) -> list[Path]:
+        return [self.repo, Path(f"{self.repo}.ij-worktrees")]
+
+
+def _short(text: str, cap: int) -> str:
+    from .hand_over import _folder_name
+
+    return _folder_name(_folder_name(text)[:cap])
+
+
+def _room(copy: Path, session_title: str) -> int:
+    from ..harness.branches import short_name
+
+    return len(str(copy.resolve())) + len("/.git/worktrees/") + len(short_name(session_title))
+
+
+def worktree_room(home: Any, caller: str, title: str, session_title: str) -> int:
+    """How long the session's worktree git folder will be on this computer
+    (``<copy>/.git/worktrees/<name>``) when the copy's folder name is free.
+    Pure."""
+    from .hand_over import HANDED_DIR
+
+    copy = Path(home) / HANDED_DIR / _short(caller, COMPUTER_CHARS) / _short(title, TITLE_CHARS)
+    return _room(copy, session_title)
+
+
+class TooDeep(Exception):
+    """The taking computer's home is too deep for git's own path bound."""
+
+
+def remove_tree(path: Any) -> None:
+    """Remove a folder THIS hand-over made, read-only files included (git
+    makes its object files read-only on Windows; a plain ``rmtree`` leaves
+    the ``.git`` behind). BLOCKING; never raises."""
+    import os
+    import stat
+
+    def _writable(fn: Any, p: str, _exc: Any) -> None:
+        try:
+            os.chmod(p, stat.S_IWRITE | stat.S_IREAD)
+            fn(p)
+        except OSError:
+            pass
+
+    target = Path(str(path))
+    if not target.exists() and not target.is_symlink():
+        return
+    try:
+        shutil.rmtree(target, onexc=_writable)
+    except OSError:
+        log.warning("hand-over: a folder it made could not be removed (%s)", target.name)
+
+
+def _new_folder(base: Path, name: str) -> Path:
+    """A NEW folder ``base/name`` (``name (2)``, ``(3)``, ... when taken),
+    made here at once: two arrivals at the same moment never share one, and
+    a folder made by an earlier hand-over is never this one's."""
+    n = 1
+    while True:
+        target = base / (name if n == 1 else f"{name} ({n})")
         n += 1
-    # The copy keeps the files as the repository holds them: the patch was
-    # made in that form, and a desk whose git turns line endings into CRLF
-    # (``core.autocrlf``) would otherwise refuse it. Set in the copy's own
-    # config (its worktrees share it); the desk's other repositories are
-    # untouched.
-    _git_ok(["clone", "-q", "--no-checkout", "-c", "core.autocrlf=false", "-c", "core.eol=lf",
-             str(staged / "0.part"), str(target)], base)
-    branch = _branch_here(target, str(code.get("branch") or ""))
-    _git_ok(["checkout", "-q", "-B", branch, str(code["head"])], target)
+        if Path(f"{target}.ij-worktrees").exists():
+            continue  # an earlier copy's session branches are still there
+        try:
+            target.mkdir(exist_ok=False)
+        except FileExistsError:
+            continue
+        return target
+
+
+def unpack(home: Any, caller: str, title: str, staged: Path, code: dict[str, Any],
+           session_title: str = "") -> Unpacked:
+    """Clone the bundle into a NEW folder ``<home>/handed-over/<computer>/
+    <title>`` (both names cut short) and check out the sent commit on the
+    sent branch's name. BLOCKING. A home too deep for git's own bound is
+    :class:`TooDeep` before anything is made; a failure later removes what
+    THIS call made, and only that, then raises :class:`_GitFailed`."""
+    from .hand_over import HANDED_DIR
+
+    if worktree_room(home, caller, title, session_title or title) > GIT_DIR_MAX:
+        raise TooDeep()
+    base = Path(home) / HANDED_DIR / _short(caller, COMPUTER_CHARS)
+    base.mkdir(parents=True, exist_ok=True)
+    target = _new_folder(base, _short(title, TITLE_CHARS))
+    if _room(target, session_title or title) > GIT_DIR_MAX:
+        # Its number (" (2)") made it too long: the same words.
+        remove_tree(target)
+        raise TooDeep()
+    try:
+        # The copy keeps the files as the repository holds them: the patch was
+        # made in that form, and a desk whose git turns line endings into CRLF
+        # (``core.autocrlf``) would otherwise refuse it. Set in the copy's own
+        # config (its worktrees share it); the desk's other repositories are
+        # untouched. The folder exists (made empty, just now): git clones
+        # into an empty folder.
+        _git_ok(["clone", "-q", "--no-checkout", *_CLONE_CONFIG, str(staged / "0.part"), str(target)], base)
+        branch = _branch_here(target, str(code.get("branch") or ""))
+        _git_ok(["checkout", "-q", "-B", branch, str(code["head"])], target)
+    except BaseException:
+        remove_tree(target)
+        raise
     folder = (target / code["subdir"]) if code.get("subdir") else target
     folder = folder.resolve()
     if not folder.is_dir() or not folder.is_relative_to(target.resolve()):
         folder = target.resolve()
-    return target.resolve(), folder
+    return Unpacked(repo=target.resolve(), folder=folder)
 
 
 def apply_changes(work: str, patch: Path) -> None:
@@ -551,26 +672,34 @@ async def start_code_here(platform: Any, inc: Any, d: Any = None) -> dict[str, A
         if tid:
             await asyncio.to_thread(_drop_session, platform.engine, home, tid)
         for p in made:
-            await asyncio.to_thread(shutil.rmtree, str(p), True)
+            await asyncio.to_thread(remove_tree, p)
         if rec_id:
             await asyncio.to_thread(HO._set, platform.engine, rec_id, state=HO.FAILED, outcome=HO.NOT_STARTED)
         return {"ok": False, "words": words}
 
     try:
-        repo, folder = await asyncio.to_thread(unpack, home, caller, title, staged, code)
-        made += [repo, Path(f"{repo}.ij-worktrees")]
+        got = await asyncio.to_thread(unpack, home, caller, title, staged, code, title)
+    except TooDeep:
+        log.warning("hand-over: this computer's home is too deep for a coding session's branch")
+        return await _undo(TOO_DEEP)
     except _GitFailed as exc:
+        # unpack removed what it made (and only that).
         log.warning("hand-over: git %s failed while opening a coding session (%s)", exc.what, exc.detail[:300])
-        made.append(home / HO.HANDED_DIR / HO._folder_name(caller) / HO._folder_name(title))
         return await _undo(NOT_OPENED)
+    made += got.made
+    folder = got.folder
     setup: dict[str, Any] = {"local_only": True} if local_only else {}
     try:
-        row, _note = await create_session_row(d, str(folder), title=HO.from_title(caller, title)[:120],
-                                              setup=setup, branch=True)
+        # Made under the session's own title (its branch and worktree are
+        # named from it, kept short for git's bound, :func:`worktree_room`),
+        # then named "From <computer>: ..." in the list.
+        row, _note = await create_session_row(d, str(folder), title=title[:120], setup=setup, branch=True)
     except CreateRefused as exc:
-        log.warning("hand-over: the coding session could not be opened: %s", exc)
+        log.warning("hand-over: the coding session could not be opened: %s (%s)", exc,
+                    str(getattr(exc, "details", "") or "")[:600])
         return await _undo(NOT_OPENED)
     tid = row.id
+    row = await asyncio.to_thread(S.update, platform.engine, tid, title=HO.from_title(caller, title)[:120]) or row
     work = S.folder_of(row)
     try:
         await asyncio.to_thread(apply_changes, work, staged / "1.part")
