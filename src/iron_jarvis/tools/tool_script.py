@@ -151,6 +151,8 @@ NOT_FROM_A_SCRIPT: frozenset[str] = frozenset({
     # Next leaps 35-a: another program's window asks the user about its
     # program on a card, and is read only in a chat-page turn of its own.
     "desktop_windows", "desktop_look",
+    # Next leaps 35-b: and acting there (each asks, and Stop must reach it).
+    "desktop_press", "desktop_type", "desktop_choose", "desktop_key",
     # v1.479.0: a lookup brings tools into the reply; a script must not make
     # them (its nested calls are not the turn's own).
     "find_capability",

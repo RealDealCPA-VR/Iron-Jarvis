@@ -4,8 +4,14 @@ table, and the user's own additions to the never list (``desktopnever``).
 One row per program, keyed by its program file's full path (lower case):
 
 * ``access``: ``off`` (the user said No, or switched it off), ``read`` (it may
-  read the program's windows) or ``act`` (kept for 35-b: acting is its own
-  answer, asked when Jarvis first needs to act; nothing in 35-a writes it).
+  read the program's windows) or ``act`` (it may read them and act in them:
+  press, type, choose, a key from a short list; next leaps 35-b).
+* ``act_asked``: the user already answered about ACTING in this program (its
+  card's Allow or No, or a person's Read only / Read and act choice under
+  Settings). Reading and acting are separate answers (D-35.2): a program that
+  may be read is asked about acting once, the first time Jarvis needs to act
+  in it (:meth:`DesktopPrograms.answer_act`); after a No it stays ``read``
+  and is not asked again.
 * ``publisher``: the company the program names itself after, as it was when
   the user answered. A program whose publisher changed, or the same name from
   a NEW path (a new row), is asked about again.
@@ -50,8 +56,10 @@ ACCESS_OFF = "off"
 ACCESS_READ = "read"
 ACCESS_ACT = "act"
 PROGRAM_ACCESS: tuple[str, ...] = (ACCESS_OFF, ACCESS_READ, ACCESS_ACT)
-#: What 35-a lets a person set from Settings or chat (acting is 35-b's).
-SETTABLE: tuple[str, ...] = (ACCESS_OFF, ACCESS_READ)
+#: What a person may set from Settings (35-b adds acting: "Read and act").
+SETTABLE: tuple[str, ...] = (ACCESS_OFF, ACCESS_READ, ACCESS_ACT)
+#: What the reading card's answer writes (acting is its own card's answer).
+READ_ANSWERS: tuple[str, ...] = (ACCESS_OFF, ACCESS_READ)
 #: The longest name the never list keeps.
 NEVER_NAME_MAX = 260
 #: The most additions the never list keeps (a typing loop must not grow it).
@@ -72,6 +80,8 @@ class DesktopApp(SQLModel, table=True):
     publisher: str = ""
     name: str = ""
     access: str = ACCESS_OFF
+    #: 35-b: the user answered about acting here (see the module docstring).
+    act_asked: bool = False
     unattended: bool = False
     created_at: datetime = Field(default_factory=utcnow)
     last_used_at: datetime | None = None
@@ -126,6 +136,7 @@ def _row(rec: DesktopApp) -> dict[str, Any]:
         "publisher": rec.publisher or "",
         "name": rec.name or "",
         "access": rec.access if rec.access in PROGRAM_ACCESS else ACCESS_OFF,
+        "act_asked": bool(rec.act_asked),
         "unattended": bool(rec.unattended),
         "created_at": rec.created_at.isoformat() if rec.created_at else None,
         "last_used_at": rec.last_used_at.isoformat() if rec.last_used_at else None,
@@ -196,7 +207,7 @@ class DesktopPrograms:
         key = clean_path(path)
         if not key:
             raise ValueError("a program needs its file's full path")
-        if access not in SETTABLE:
+        if access not in READ_ANSWERS:
             raise ValueError("access must be off or read")
         with _writing(self._engine) as db:
             rec = db.get(DesktopApp, key)
@@ -210,7 +221,41 @@ class DesktopPrograms:
             rec.name = str(name or "")[:200]
             rec.publisher = str(publisher or "")[:200]
             rec.access = access
+            # A reading answer (a new program, or one whose publisher
+            # changed) is never an answer about acting: that is asked anew.
+            rec.act_asked = False
             rec.unattended = False
+            db.add(rec)
+            db.commit()
+            db.refresh(rec)
+            return _row(rec)
+
+    def answer_act(self, path: Any, *, allow: bool, expect: dict[str, Any]) -> dict[str, Any] | None:
+        """Write the answer to the card that asked about ACTING in ``path``
+        (35-b, D-35.2), in ONE transaction, only while the row is still the
+        one the card was shown about (``expect``: same access, publisher and
+        ``act_asked``). Allow writes ``act``; No keeps ``read``; both mark
+        the question answered, so it is not asked again. Returns the row
+        written, or None when it changed meanwhile (the answer is dropped).
+        Raises ``PermissionError`` for an Allow about a program the never
+        list names, the user's additions read in the same transaction."""
+        key = clean_path(path)
+        if not key:
+            raise ValueError("a program needs its file's full path")
+        with _writing(self._engine) as db:
+            rec = db.get(DesktopApp, key)
+            now = _row(rec) if rec is not None else None
+            if (
+                rec is None
+                or not _same(now, expect)
+                or bool(now.get("act_asked")) != bool((expect or {}).get("act_asked"))
+                or now.get("access") != ACCESS_READ
+            ):
+                return None
+            if allow:
+                _refuse_never(db, rec.program_path, rec.name, rec.publisher)
+                rec.access = ACCESS_ACT
+            rec.act_asked = True
             db.add(rec)
             db.commit()
             db.refresh(rec)
@@ -240,15 +285,20 @@ class DesktopPrograms:
             db.refresh(rec)
             return before, _row(rec)
 
-    def switch(self, path: Any, access: str, *, expect: str | None = None) -> dict[str, Any]:
+    def switch(
+        self, path: Any, access: str, *, expect: str | None = None, answers_act: bool = False
+    ) -> dict[str, Any]:
         """A person's switch (Settings, an Undo press): set an EXISTING row's
         access, checked and written in ONE transaction. Raises ``KeyError``
         (no row), ``PermissionError`` (switching on a program the never list
         names, the user's additions read in the same transaction) or
-        ``LookupError`` (``expect`` given and the row's access is not it)."""
+        ``LookupError`` (``expect`` given and the row's access is not it).
+        ``answers_act``: the press was a choice about acting too (Settings'
+        Read only / Read and act), so Jarvis does not ask about acting
+        later; an Undo press leaves that as it was."""
         key = clean_path(path)
         if access not in SETTABLE:
-            raise ValueError("access must be off or read")
+            raise ValueError("access must be off, read or act")
         with _writing(self._engine) as db:
             rec = db.get(DesktopApp, key) if key else None
             if rec is None:
@@ -258,6 +308,8 @@ class DesktopPrograms:
             if access != ACCESS_OFF:
                 _refuse_never(db, rec.program_path, rec.name, rec.publisher)
             rec.access = access
+            if access == ACCESS_ACT or (answers_act and access == ACCESS_READ):
+                rec.act_asked = True
             rec.unattended = False
             db.add(rec)
             db.commit()
@@ -340,5 +392,5 @@ def _same(now: dict[str, Any] | None, expect: dict[str, Any] | None) -> bool:
 
 __all__ = [
     "ACCESS_ACT", "ACCESS_OFF", "ACCESS_READ", "DesktopApp", "DesktopNever", "DesktopPrograms",
-    "NEVER_MAX", "NeverRefused", "PROGRAM_ACCESS", "SETTABLE", "clean_never_name", "clean_path",
+    "NEVER_MAX", "NeverRefused", "PROGRAM_ACCESS", "READ_ANSWERS", "SETTABLE", "clean_never_name", "clean_path",
 ]

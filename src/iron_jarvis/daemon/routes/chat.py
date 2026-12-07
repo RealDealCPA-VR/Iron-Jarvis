@@ -3806,6 +3806,12 @@ def register(app: FastAPI, d) -> None:
             if lg is not None and lg.chat_deleted:
                 await asyncio.to_thread(_durable.forget_records, engine, [turn_id])
 
+        # Next leaps 35-b: an action in another program's window running in
+        # this turn ends AT ONCE (its helper killed, tree and all), and no
+        # later one starts; in memory, no I/O (``desktop/acting.stop``).
+        from ...desktop import acting as _desktop_acting
+
+        _desktop_acting.stop(turn_id)
         handle = TURNS.handle(turn_id)
         if handle is not None:
             when, by = _first_stop(handle)

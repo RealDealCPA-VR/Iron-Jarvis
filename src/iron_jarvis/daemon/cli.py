@@ -172,6 +172,19 @@ def desktop_worker() -> None:
     desktop_main()
 
 
+@app.command("desktop-act-worker", hidden=True)
+def desktop_act_worker() -> None:
+    """Answer ONE desktop ACTION on stdin/stdout (next leaps 35-b, internal).
+
+    ``desktop/client.act`` starts this as a short-lived child and kills it,
+    tree and all, at its deadline or on Stop. The frozen exe serves it from
+    ``packaging/ironjarvis_entry._fast_path`` without importing this CLI;
+    keep the two identical (same module, same ``main()``)."""
+    from ..desktop_act_worker import main as desktop_act_main
+
+    desktop_act_main()
+
+
 @app.command("audio-worker", hidden=True)
 def audio_worker() -> None:
     """Decode or hear ONE phone voice note on stdin/stdout (10-a, internal).

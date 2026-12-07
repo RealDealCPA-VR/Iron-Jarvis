@@ -1068,21 +1068,26 @@ NOT_OFFERED: tuple[NotOffered, ...] = (
         # refuse a tool it holds. Idea 32-a: and the document open in Word
         # (word_live_look / word_live_edit), through Word itself. Next leaps
         # 35-a: it READS another program's window through Windows
-        # (desktop_look), once the user allowed that program; acting there is
-        # still not offered.
-        "Iron Jarvis has no way of its own to control the Windows desktop: it cannot move the mouse, type "
-        "on the keyboard, watch the screen, or click and type in desktop programs (only an app the user "
-        "connected could, through its own tools in your list). It can READ the window of a program the user "
-        "allows, through Windows (desktop_windows and desktop_look, when they are in your list; it asks the "
-        "user once per program and never touches password managers, terminals, browsers, Windows security or "
-        "Settings), but it does not press or type there. It works in a web browser (through its "
+        # (desktop_look), once the user allowed that program. Next leaps 35-b:
+        # and it acts there through the program's own controls (desktop_press,
+        # desktop_type, desktop_choose, desktop_key), never with the mouse.
+        "Iron Jarvis has no way of its own to control the Windows desktop: it cannot move the mouse, take over "
+        "the keyboard or watch the screen (only an app the user connected could, through its own tools in "
+        "your list). It can READ the window of a program the user allows, through Windows (desktop_windows "
+        "and desktop_look, when they are in your list; it asks the user once per program and never touches "
+        "password managers, terminals, browsers, Windows security or Settings), and, once the user lets it "
+        "act in that program, press buttons, type in boxes, choose items and press a few keys there through "
+        "the program's own controls, never with the mouse (desktop_press, desktop_type, desktop_choose and "
+        "desktop_key, when they are in your list; it reads the window first, asks the user once per program "
+        "about acting, and the user can stop it at any time). It works in a web browser (through its "
         "browser add-on or its own browser), with the user's files (it can read and write documents such as "
         "Word and Excel files), in a workbook that is open in Excel (it reads and changes cells through Excel "
         "itself when the tools for the open workbook are in your list, never by clicking or typing in Excel's "
         "window), in a document that is open in Word (the same way, through Word itself when the tools for "
         "the open document are in your list), and through connected apps' own tools; the user can paste a "
         "screenshot into "
-        "the chat for it to read. Say so plainly; never pretend to act on the desktop.",
+        "the chat for it to read. For anything else on the desktop, say so plainly; never pretend to act "
+        "there.",
     ),
     NotOffered(
         "another_computer",

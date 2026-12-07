@@ -731,6 +731,12 @@ def default_permissions() -> dict[str, str]:
         # v1.400.9: a form in one call — ask, on the deny floor, like the four
         # tools its steps run through.
         "browser_fill_form": "ask",
+        # Next leaps 35-b: acting in another program's window, on the deny
+        # floor like the browser's four.
+        "desktop_press": "ask",
+        "desktop_type": "ask",
+        "desktop_choose": "ask",
+        "desktop_key": "ask",
         # 07-a: the Jarvis browser's two chat tools. Status reads; open shows
         # the user a window on their own PC (nothing is done in it).
         "jarvis_browser_status": "allow",

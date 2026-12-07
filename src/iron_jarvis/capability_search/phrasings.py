@@ -1513,12 +1513,36 @@ PHRASINGS: dict[str, tuple[str, ...]] = {
         # 'Click around on my computer for me' and 'Control my desktop while
         # I watch' (eight at most per entry).
         'Show my desktop and hide every window',
-        'Type into my programs for me',
-        'Can you see my screen and act on it?',
-        'Use my Windows apps for me',
+        # 35-b: typing, pressing and filling in a program's window are
+        # offered now (desktop_press, desktop_type ...), so those phrasings
+        # moved there; what stays is the mouse, the keyboard taken over and
+        # watching the screen.
+        'Take over my keyboard and type wherever I am',
+        'Can you watch my screen all day and act on it?',
+        'Drive the mouse pointer around my screen',
         'Automate my desktop and click with the mouse while I watch',
-        'Fill in forms in my other programs',
+        'Record my screen while you work',
         'Can you run my computer for me?',
+    ),
+    'desktop_choose': (
+        'pick an option from the list in that program',
+        'choose March in the drop-down of the app',
+        'select the PDF format in the program window',
+        'set the list in my program to last month',
+        'pick the right tab in the open app',
+        'choose an item from the menu in that window',
+        'select a different printer in the dialog',
+        'change the drop-down in my desktop app',
+    ),
+    'desktop_key': (
+        'press Enter in that program',
+        'hit Escape to close the dialog in the app',
+        'press Tab to move to the next box in the program',
+        'press the down arrow in the list of my app',
+        'hit the space bar on that check box',
+        'press Enter to confirm in the window',
+        'move down one row in the program with the arrow key',
+        'press Escape in the open window',
     ),
     'desktop_look': (
         'what does the window in my program say',
@@ -1540,6 +1564,16 @@ PHRASINGS: dict[str, tuple[str, ...]] = {
         'block Jarvis from looking at that window',
         'stop Jarvis seeing that app',
     ),
+    'desktop_press': (
+        'press the Export button in my program',
+        'click Save in the app for me',
+        'press OK in that dialog box',
+        'tick the box in the program window',
+        'click the button in my desktop app',
+        'press Print in the open program',
+        'open the File menu in that app',
+        'use my Windows apps for me',
+    ),
     'desktop_programs': (
         'which programs can Jarvis read',
         'what apps have I allowed Jarvis to see',
@@ -1549,6 +1583,16 @@ PHRASINGS: dict[str, tuple[str, ...]] = {
         'what windows is Jarvis allowed to read',
         'which apps did I say no to',
         'list programs Jarvis asked about',
+    ),
+    'desktop_type': (
+        'type the date into the box in my program',
+        'fill in the form in my other program',
+        'type into my programs for me',
+        'put the file name in the save box',
+        'enter the amount in the field of the app',
+        'type my note into the open program',
+        'fill in the name field in that window',
+        'write the title into the box in the desktop app',
     ),
     'desktop_windows': (
         'which programs are open on my PC',

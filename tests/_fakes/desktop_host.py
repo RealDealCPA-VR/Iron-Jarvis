@@ -72,6 +72,37 @@ class FakeChild:
         return {"ok": False, "code": "bad_request", "error": "not understood"}
 
 
+class FakeAct:
+    """``desktop/client.act`` for a test (next leaps 35-b): records every
+    request (a JSON copy) and answers from ``answers`` in turn (default
+    ``{"ok": True}``). ``hold``: an event the call waits on (a program that
+    is slow to answer); ``started`` is set when a call arrives;
+    ``cancelled`` says Stop reached the waiting call. Acts on nothing."""
+
+    def __init__(self, *answers: dict[str, Any]) -> None:
+        import asyncio
+
+        self.answers = list(answers)
+        self.requests: list[dict[str, Any]] = []
+        self.hold: "asyncio.Event | None" = None
+        self.started = asyncio.Event()
+        self.cancelled = False
+
+    async def __call__(self, request: dict[str, Any], timeout: float = 0.0) -> dict[str, Any]:
+        import asyncio
+        import json
+
+        self.requests.append(json.loads(json.dumps(request)))
+        self.started.set()
+        if self.hold is not None:
+            try:
+                await self.hold.wait()
+            except asyncio.CancelledError:
+                self.cancelled = True
+                raise
+        return dict(self.answers.pop(0)) if self.answers else {"ok": True}
+
+
 def store(tmp: Path) -> Any:
     from iron_jarvis.desktop.programs import DesktopPrograms
 

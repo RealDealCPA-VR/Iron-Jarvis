@@ -242,6 +242,11 @@ LOW_TRUST_DENY: frozenset[str] = frozenset(
         "desktop_windows",
         "desktop_look",
         "desktop_program_off",
+        # Next leaps 35-b: nor anything done in another program's window.
+        "desktop_press",
+        "desktop_type",
+        "desktop_choose",
+        "desktop_key",
         # Next leaps 11-a: nor a paired phone switched off (flagged content
         # must not shut the owner out of their own phone).
         "phone_switch_off",

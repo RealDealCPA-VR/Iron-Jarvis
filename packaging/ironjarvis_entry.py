@@ -34,6 +34,9 @@ OFFICE_WORKER_SUBCOMMAND = "office-worker"
 #: Next leaps 35-a: the desktop child (iron_jarvis/desktop_worker.py): reads
 #: other programs' windows through Windows UI Automation.
 DESKTOP_WORKER_SUBCOMMAND = "desktop-worker"
+#: Next leaps 35-b: the desktop ACTING child (iron_jarvis/desktop_act_worker.py):
+#: presses, types and chooses in one control of another program's window.
+DESKTOP_ACT_WORKER_SUBCOMMAND = "desktop-act-worker"
 #: v1.516.0: the search child (iron_jarvis/harness/search.py): a pattern that
 #: can backtrack is matched there and killed at the time limit.
 SEARCH_WORKER_SUBCOMMAND = "search-worker"
@@ -99,6 +102,12 @@ def _fast_path(argv: list[str]) -> int | None:
         from iron_jarvis.desktop_worker import main as desktop_main
 
         return desktop_main()
+    if argv == [DESKTOP_ACT_WORKER_SUBCOMMAND]:
+        # Next leaps 35-b: every action in another program's window is one
+        # short-lived child too, killed at once by Stop.
+        from iron_jarvis.desktop_act_worker import main as desktop_act_main
+
+        return desktop_act_main()
     if argv == [AUDIO_WORKER_SUBCOMMAND]:
         # 10-a: one phone voice note, decoded and heard in its own process.
         from iron_jarvis.audio_worker import main as audio_main

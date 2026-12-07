@@ -964,6 +964,8 @@ _MUTATING_TOOLS: frozenset[str] = frozenset({
     "multi_edit", "apply_patch", "notebook_edit", "process_start", "process_write",
     # anything that hands the work to something else that can write
     "delegate", "delegate_remote", "spawn_agent", "workflow_run",
+    # next leaps 35-b: another program, which can save a file (an Export)
+    "desktop_press", "desktop_type", "desktop_choose", "desktop_key",
 })
 
 

@@ -532,6 +532,10 @@ OTHER_PUBLISHED_TYPES: frozenset[str] = frozenset(
         # Next leaps 35-a: Jarvis started or finished reading a program's
         # window (``desktop/tools.EVENT_READING``): the desktop app's border.
         "desktop.reading",
+        # Next leaps 35-b: Jarvis started or finished one action in a
+        # program's window (``desktop/acting.EVENT_ACTING``): the desktop
+        # app's border, pointer, word and Stop button.
+        "desktop.acting",
     }
 )
 

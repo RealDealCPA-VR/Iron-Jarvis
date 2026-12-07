@@ -108,6 +108,13 @@ DENY_FLOOR_TOOLS: frozenset[str] = frozenset(
         "browser_type",
         "browser_press_key",
         "browser_navigate",
+        # Next leaps 35-b: acting in another program's window on this PC
+        # (desktop/acting.py) — the user's own programs, as real as their
+        # browser. Same floor, same consequences.
+        "desktop_press",
+        "desktop_type",
+        "desktop_choose",
+        "desktop_key",
         # v1.400.9: a whole form in one call, through the three above.
         "browser_fill_form",
     }

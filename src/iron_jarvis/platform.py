@@ -1356,6 +1356,13 @@ def build_platform(
     desktop_programs = DesktopPrograms(engine)
     for tool in desktop_tools(desktop_programs, event_bus):
         registry.register(tool)
+    # Next leaps 35-b: and acting there (press, type, choose, a key), each on
+    # what a look in the same reply read, in a child of its own; Stop
+    # (POST /desktop/stop) ends it at once.
+    from .desktop.acting import acting_tools
+
+    for tool in acting_tools(desktop_programs, event_bus, config=config, artifacts=artifacts):
+        registry.register(tool)
     # v1.444.0: the browser's downloads, REMEMBERED (on disk, bounded) from the
     # verified ``browser.download_completed`` events, so a later turn can list
     # them and download_manage can rename / move / copy one; only a file this

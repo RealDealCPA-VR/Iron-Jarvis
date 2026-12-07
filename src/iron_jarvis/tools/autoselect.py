@@ -3788,6 +3788,34 @@ def wants_desktop(text: str) -> bool:
     )
 
 
+#: Next leaps 35-b: words that ask Jarvis to DO something in a window
+#: (press, type, choose, export ...). Not "check" or "look": those read.
+_DESKTOP_ACT_RX = re.compile(
+    r"(?i)\b(?:press|click|tap|hit|type|fill(?:\s+in|\s+out)?|enter|put|choose|select|pick|tick|untick"
+    r"|export|save|print|submit|switch\s+to|close)\b"
+)
+
+
+def wants_desktop_act(text: str, names: "list[str] | tuple[str, ...]" = ()) -> bool:
+    """True when the message asks Jarvis to ACT in another program's window
+    on this PC (next leaps 35-b): an acting word beside a window, a control
+    and a program, or beside the name of a program Jarvis already asked
+    about ("export last month's report in Notes"). A website, a tab, Office
+    files, code and the phone are other tools' work. Pure, linear in the
+    text times the names."""
+    msg = (text or "")[:4000]
+    if _DESKTOP_NOT_RX.search(msg) or not _DESKTOP_ACT_RX.search(msg):
+        return False
+    if _DESKTOP_THING_RX.search(msg) and _DESKTOP_PROGRAM_RX.search(msg):
+        return True
+    low = msg.casefold()
+    for n in names:
+        n = " ".join(str(n or "").split())
+        if len(n) >= 3 and re.search(r"(?<![\w])" + re.escape(n.casefold()) + r"(?![\w])", low):
+            return True
+    return False
+
+
 #: TRACING (v1.467.0): words that ask how a figure is built, what uses it,
 #: or what would change it. They arm ``excel_trace`` only beside a
 #: spreadsheet tool the turn already has (``_TRACE_CARRIERS``): on their own

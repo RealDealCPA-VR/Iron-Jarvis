@@ -163,6 +163,10 @@ EXCEL_ITSELF = {"excel_live_look", "word_live_look"}  # idea 32-a: Word, through
 #: of programs. None presses or types (tests/test_leap35a_worker_pin.py reads
 #: the child that does the reading); the desktop line says reading only.
 DESKTOP_READS = {"desktop_windows", "desktop_look", "desktop_programs", "desktop_program_off"}
+#: Next leaps 35-b (moved on purpose): the tools that ACT in an allowed
+#: program's window through the program's own controls (never the mouse,
+#: never the screen); the desktop line says how, and that Stop reaches them.
+DESKTOP_ACTS = {"desktop_press", "desktop_type", "desktop_choose", "desktop_key"}
 #: Next leaps 41-c: sends this chat to a paired computer; it touches no screen.
 OTHER_COMPUTER = {"send_to_computer"}
 
@@ -179,9 +183,9 @@ def test_no_built_in_tool_controls_the_desktop(tmp_path):
     }
     # Anti-vacuity: the net catches the web tools that are really there.
     assert {"browser_click", "page_type", "web_look"} <= sounds_like
-    allowed = WEB_ONLY | EXCEL_ITSELF | DESKTOP_READS | OTHER_COMPUTER
+    allowed = WEB_ONLY | EXCEL_ITSELF | DESKTOP_READS | DESKTOP_ACTS | OTHER_COMPUTER
     assert sounds_like <= allowed, sounds_like - allowed
-    assert EXCEL_ITSELF <= names and DESKTOP_READS <= names
+    assert EXCEL_ITSELF <= names and DESKTOP_READS <= names and DESKTOP_ACTS <= names
     line = _line("desktop_control")
     # …and the line never claims more than that: an app the user connected
     # could, so "of its own", and the screenshot way in is said.
@@ -194,9 +198,14 @@ def test_no_built_in_tool_controls_the_desktop(tmp_path):
     assert "when the tools for the open workbook are in your list" in line
     assert "never by clicking or typing in Excel's window" in line
     assert "a document that is open in Word" in line and "through Word itself" in line
-    # 35-a: reading an allowed program's window, never pressing or typing there.
+    # 35-a: reading an allowed program's window.
     assert "It can READ the window of a program the user allows" in line
-    assert "it does not press or type there" in line
+    # 35-b: acting there, through the program's own controls only, once the
+    # user lets it; never the mouse, the keyboard taken over, or the screen.
+    assert "through the program's own controls, never with the mouse" in line
+    assert "asks the user once per program about acting" in line and "stop it at any time" in line
+    assert "it cannot move the mouse, take over the keyboard or watch the screen" in line
+    assert "does not press or type there" not in line
 
 
 def test_the_local_model_line_names_the_place_that_offers_the_starter_model():

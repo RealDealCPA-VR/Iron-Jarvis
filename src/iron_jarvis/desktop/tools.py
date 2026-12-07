@@ -28,7 +28,8 @@ THE ORDER OF A LOOK (each step by code):
    and the never list again itself; ``desktop.reading`` (end) closes the
    border, whatever happened.
 
-Nothing here presses, types or moves anything: acting is 35-b.
+Nothing here presses, types or moves anything: acting is 35-b's own tools
+(``desktop/acting.py``), on what a look in the same chat turn read.
 """
 
 from __future__ import annotations
@@ -129,7 +130,7 @@ ASKS_AGAIN = "asks again, its publisher changed"
 def access_words(access: str | None) -> str:
     return {
         ACCESS_READ: "may read",
-        ACCESS_ACT: "may read",
+        ACCESS_ACT: "may read and act",
         ACCESS_OFF: "switched off",
     }.get(str(access or ""), "not asked yet")
 
@@ -292,6 +293,10 @@ class DesktopLookTool(_DesktopTool):
             text = str(out.get("error") or "The window could not be read.")
             return ToolResult(ok=False, error=text, output=text, data={"program": name, "code": out.get("code")})
         await asyncio.to_thread(self.programs.touch, path)
+        # 35-b: what was read is what this turn may act on (desktop/acting).
+        from .acting import remember_look  # noqa: PLC0415
+
+        remember_look(str(getattr(ctx, "turn_id", "") or ""), target, out)
         return ToolResult(ok=True, output=render(name, out), data={
             "program": name, "window": str(target.get("id") or ""), "controls": len(out.get("nodes") or []),
             "truncated": bool(out.get("truncated")), "not_read": int(out.get("hidden_values") or 0),

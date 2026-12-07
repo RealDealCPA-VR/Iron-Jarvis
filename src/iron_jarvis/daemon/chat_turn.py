@@ -7490,12 +7490,25 @@ def _resolve_armed_tools(
     # tools themselves run only in a chat-page turn (the POST lane's call is
     # refused in words by the tool), and each program is asked about once by
     # the tool's own door. Two names, one decision, under the same ceiling.
+    # Next leaps 35-b: and ACTING there (press, type, choose, a key), armed with
+    # the readers when the words ask Jarvis to do something in a program's
+    # window, or name a program Jarvis already asked about (one SQLite read:
+    # both lanes run this off the loop). Each acts only on what a look in the
+    # same reply read; the tools ask and can be stopped.
     if getattr(body, "auto_tools", False):
         from ..desktop.client import available as _desktop_available
-        from ..tools.autoselect import wants_desktop
+        from ..tools.autoselect import wants_desktop, wants_desktop_act
 
-        if _desktop_available() and wants_desktop(last_user):
-            for _dname in ("desktop_windows", "desktop_look"):
+        _dwant: tuple[str, ...] = ()
+        if _desktop_available():
+            from ..settings.records_desktop import program_names as _desk_names
+
+            if wants_desktop_act(last_user, _desk_names(d.platform)):
+                _dwant = ("desktop_windows", "desktop_look", *_DESKTOP_ACTING_TOOLS_ORDER)
+            elif wants_desktop(last_user):
+                _dwant = ("desktop_windows", "desktop_look")
+        if _dwant:
+            for _dname in _dwant:
                 if (
                     _dname not in explicit
                     and _dname not in auto
@@ -8614,6 +8627,12 @@ _BROWSER_ACTING_TOOLS: frozenset[str] = frozenset(
     }
 )
 
+#: Next leaps 35-b: the tools that ACT in another program's window
+#: (desktop/acting.py). A turn holding one is worked like a browser-agent
+#: turn: look, act, look again, so it gets the same rounds and stays in chat.
+_DESKTOP_ACTING_TOOLS_ORDER: tuple[str, ...] = ("desktop_press", "desktop_type", "desktop_choose", "desktop_key")
+_DESKTOP_ACTING_TOOLS: frozenset[str] = frozenset(_DESKTOP_ACTING_TOOLS_ORDER)
+
 #: A chat turn that can ACT in the user's browser gets this many tool rounds
 #: (v1.262.0). Working a page is read → act → read → act — a form is five or
 #: six of those, a search-and-pick task more — and six rounds ended every such
@@ -9640,7 +9659,11 @@ def _stays_in_chat(armed_names, *, force: bool = False) -> bool:
     old answer exactly."""
     if force:
         return True
-    return _is_office_turn(armed_names) or _is_browser_agent_turn(armed_names)
+    return (
+        _is_office_turn(armed_names)
+        or _is_browser_agent_turn(armed_names)
+        or bool(_DESKTOP_ACTING_TOOLS & set(armed_names or ()))
+    )
 
 
 def _out_of_rounds_instruction(armed_names, *, harness: bool = False, limit: int = 0) -> str:
@@ -9733,7 +9756,7 @@ def _round_budget(armed_names, *, override: "int | None" = None, no_limit: bool 
         return override
     if no_limit:
         return MAX_TURN_ROUNDS
-    if _is_browser_agent_turn(armed_names):
+    if _is_browser_agent_turn(armed_names) or _DESKTOP_ACTING_TOOLS & set(armed_names or ()):
         return _BROWSER_TOOL_ROUNDS
     return _DOC_TOOL_ROUNDS if _is_office_turn(armed_names) else _MAX_TOOL_ROUNDS
 
@@ -11760,6 +11783,12 @@ _CHANGES_A_FILE_UNNAMED = frozenset(
         "excel_live_edit",
         # Idea 32-a: the same for a document open in Word.
         "word_live_edit",
+        # Next leaps 35-b: a press, a value or a key in another program's
+        # window (an Export or a Save there writes a file).
+        "desktop_press",
+        "desktop_type",
+        "desktop_choose",
+        "desktop_key",
     }
 )
 

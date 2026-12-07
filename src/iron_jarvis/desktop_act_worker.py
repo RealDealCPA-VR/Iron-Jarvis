@@ -1,0 +1,539 @@
+"""The desktop ACTING child (next leaps 35-b): acts in ONE control of another
+program's window on this PC, through the program's own control actions.
+
+``desktop/client.act`` starts this module as a short-lived process
+(``ironjarvis.exe desktop-act-worker``) through ``core/procs``, hands it ONE
+JSON request on stdin, reads ONE JSON answer from stdout, and kills it (tree
+and all) at its deadline or on Stop. The READING child
+(``desktop_worker.py``) stays one that can only read; this one reuses its
+checks and its picture.
+
+``{"op": "act", "action": press|set_value|choose|key, window, pid, path,
+never, own_pids, element: {id, name, role}, value?, option?, key?,
+dialog?: {checked}}``:
+
+1. The window is checked again (``desktop_worker._checked``: the same
+   program, not on the never list), and the control is found by the id the
+   look gave it, with the same name and role (else "changed": read again).
+   A control drawn by another process on the never list is refused.
+2. A FILE DIALOG that writes (a Windows dialog box with a file name box whose
+   commit button does not read exactly "Open"): typing into its name box types
+   only the path the daemon checked (``dialog.checked``), and a press of its
+   commit button, or Enter, happens only while the box holds exactly that
+   path. Anything else answers ``check_path`` with what the box would hold,
+   and nothing is done.
+3. The action: press = Invoke, else Toggle, else Select, else Expand or
+   Collapse (never a click at a screen position); set_value = the Value
+   pattern (never a private field); choose = the item by its exact name
+   (expanding a drop-down first); key = one key from :data:`VK`, sent only
+   after :data:`IDLE_S` seconds without the user's own input, to the control
+   it focused, and only while that program's window is in front.
+4. The action runs in a thread of its own: a program that opens a dialog
+   from a press can keep the call waiting until the dialog closes, so after
+   :data:`ACT_WAIT_S` the child answers ``busy`` (the action was sent) rather
+   than wait. An action that had not started by then never starts.
+5. A picture of the window after it (``PrintWindow``), and the answer.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+import threading
+import time
+from typing import Any
+
+from iron_jarvis import desktop_worker as W
+
+#: How long the child waits for the program to take the action.
+ACT_WAIT_S = 3.0
+#: The pause before the picture after an action.
+SETTLE_S = 0.7
+#: The user's own input must have paused this long before a key is sent,
+#: and the child waits at most this long for that.
+IDLE_S = 2.0
+IDLE_WAIT_S = 20.0
+#: The most controls searched for the one named.
+FIND_MAX = 2000
+#: Virtual-key codes of the keys ``desktop_key`` sends.
+VK: dict[str, int] = {
+    "Enter": 0x0D, "Escape": 0x1B, "Tab": 0x09, "Up": 0x26, "Down": 0x28, "Left": 0x25,
+    "Right": 0x27, "Home": 0x24, "End": 0x23, "PageUp": 0x21, "PageDown": 0x22, "Space": 0x20,
+}
+VK_SHIFT = 0x10
+#: The ids Windows gives a file dialog's name box and its commit button.
+NAME_BOX_IDS = frozenset({"1001", "1148", "FileNameControlHost"})
+COMMIT_ID = "1"
+#: Roles an item is chosen as.
+ITEM_ROLES = frozenset({"list item", "menu item", "tab item", "tree item", "data item", "radio button"})
+
+CHANGED = (
+    "That control is not in the window any more (it changed since Jarvis read it). Read the window "
+    "again (desktop_look). Nothing was done."
+)
+NOT_AVAILABLE = "That control is not available right now (the program greys it out). Nothing was done."
+NO_PRESS = "That control cannot be pressed through the program's own controls, so nothing was done."
+NO_VALUE = "That box does not take text through the program's own controls (or is read-only), so nothing was typed."
+PRIVATE = "Jarvis never types into password fields or other private fields. Nothing was typed."
+NO_ITEM = "There is no item named \"{option}\" in that list. Nothing was chosen."
+NO_CHOOSE = "That item cannot be chosen through the program's own controls, so nothing was done."
+NOT_FRONT = (
+    "Windows did not let that program come to the front, so the key was not pressed (it would have gone "
+    "somewhere else). Nothing was pressed."
+)
+USER_BUSY = (
+    "You were typing or moving the mouse, so Jarvis did not press the key (it waits for two seconds of "
+    "quiet). Nothing was pressed."
+)
+SLOW = "The program did not answer in time, so nothing was done."
+OTHER_PART = "That control belongs to a program Jarvis never touches. Nothing was done."
+CHECK_PATH = "The file name box does not hold the path Iron Jarvis checked. Nothing was done."
+
+
+def _now() -> float:
+    return time.monotonic()
+
+
+def _sleep(s: float) -> None:
+    time.sleep(s)
+
+
+def idle_ms() -> int:
+    """Milliseconds since the user's own last key or mouse input."""
+    import ctypes  # noqa: PLC0415
+    from ctypes import wintypes  # noqa: PLC0415
+
+    class LASTINPUTINFO(ctypes.Structure):
+        _fields_ = [("cbSize", wintypes.UINT), ("dwTime", wintypes.DWORD)]
+
+    info = LASTINPUTINFO()
+    info.cbSize = ctypes.sizeof(LASTINPUTINFO)
+    if not W._user32().GetLastInputInfo(ctypes.byref(info)):
+        return 0
+    tick = ctypes.windll.kernel32.GetTickCount()  # type: ignore[attr-defined]
+    return int((tick - info.dwTime) & 0xFFFFFFFF)
+
+
+def wait_idle() -> bool:
+    """True once the user's own input has paused :data:`IDLE_S` seconds;
+    False after :data:`IDLE_WAIT_S` seconds without such a pause."""
+    deadline = _now() + IDLE_WAIT_S
+    while True:
+        if idle_ms() >= IDLE_S * 1000:
+            return True
+        if _now() >= deadline:
+            return False
+        _sleep(0.1)
+
+
+def _root_owner(hwnd: int) -> int:
+    try:
+        return int(W._user32().GetAncestor(int(hwnd), 3) or 0)  # GA_ROOTOWNER
+    except Exception:  # noqa: BLE001
+        return 0
+
+
+def in_front(hwnd: int) -> bool:
+    """Whether the window (or a window it owns) is the one in front."""
+    try:
+        fg = int(W._user32().GetForegroundWindow() or 0)
+    except Exception:  # noqa: BLE001
+        return False
+    if not fg:
+        return False
+    return fg == int(hwnd) or _root_owner(fg) == (_root_owner(hwnd) or int(hwnd))
+
+
+def send_key(name: str) -> None:
+    """One key down and up (with Shift for Shift+Tab), by SendInput."""
+    import ctypes  # noqa: PLC0415
+    from ctypes import wintypes  # noqa: PLC0415
+
+    ULONG_PTR = ctypes.c_size_t
+
+    class KEYBDINPUT(ctypes.Structure):
+        _fields_ = [("wVk", wintypes.WORD), ("wScan", wintypes.WORD), ("dwFlags", wintypes.DWORD),
+                    ("time", wintypes.DWORD), ("dwExtraInfo", ULONG_PTR)]
+
+    class MOUSEINPUT(ctypes.Structure):
+        _fields_ = [("dx", wintypes.LONG), ("dy", wintypes.LONG), ("mouseData", wintypes.DWORD),
+                    ("dwFlags", wintypes.DWORD), ("time", wintypes.DWORD), ("dwExtraInfo", ULONG_PTR)]
+
+    class _U(ctypes.Union):
+        _fields_ = [("ki", KEYBDINPUT), ("mi", MOUSEINPUT)]
+
+    class INPUT(ctypes.Structure):
+        _fields_ = [("type", wintypes.DWORD), ("u", _U)]
+
+    keys: list[tuple[int, int]] = []
+    if name == "Shift+Tab":
+        keys = [(VK_SHIFT, 0), (VK["Tab"], 0), (VK["Tab"], 2), (VK_SHIFT, 2)]
+    else:
+        vk = VK[name]
+        keys = [(vk, 0), (vk, 2)]  # KEYEVENTF_KEYUP = 2
+    arr = (INPUT * len(keys))()
+    for i, (vk, flags) in enumerate(keys):
+        arr[i].type = 1  # INPUT_KEYBOARD
+        arr[i].u.ki = KEYBDINPUT(vk, 0, flags, 0, 0)
+    W._user32().SendInput(len(keys), arr, ctypes.sizeof(INPUT))
+
+
+# ------------------------------------------------------------------- finding --
+
+
+def _aid(el: Any) -> str:
+    try:
+        return str(el.CurrentAutomationId or "")
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _walk(uia: Any, root: Any, limit: int = FIND_MAX) -> "list[Any]":
+    """The window's controls, depth first, at most ``limit``."""
+    walker = uia.ControlViewWalker
+    out: list[Any] = []
+    stack = [root]
+    while stack and len(out) < limit:
+        el = stack.pop()
+        out.append(el)
+        kids: list[Any] = []
+        try:
+            child = walker.GetFirstChildElement(el)
+            while child and len(kids) < W.MAX_NODES:
+                kids.append(child)
+                child = walker.GetNextSiblingElement(child)
+        except Exception:  # noqa: BLE001
+            pass
+        stack.extend(reversed(kids))
+    return out
+
+
+def find(uia: Any, root: Any, want: dict[str, Any]) -> Any:
+    """The control the request names: the id the look gave it, with the same
+    name and role. None when it is not there any more."""
+    want_id = str(want.get("id") or "")
+    if not want_id:
+        return None
+    for el in _walk(uia, root):
+        if W._runtime_id(el) != want_id:
+            continue
+        try:
+            name = W._clip(el.CurrentName, W.NAME_CHARS)
+            role = W.role_name(el.CurrentControlType)
+        except Exception:  # noqa: BLE001
+            return None
+        if name != str(want.get("name") or "") or role != str(want.get("role") or ""):
+            return None
+        return el
+    return None
+
+
+def file_dialog(uia: Any, root: Any, facts: dict[str, Any]) -> "dict[str, Any] | None":
+    """``{"boxes": [...], "box": <the one holding the text>, "open": bool}``
+    for a file dialog, else None. The name box is the edit AND the drop-down
+    holding it (typing into either is a path). ``desktop/acting.file_dialog``
+    is the daemon's twin, on what was read."""
+    if str(facts.get("cls") or "") != "#32770":
+        return None
+    boxes: list[Any] = []
+    commit = ""
+    for el in _walk(uia, root):
+        aid = _aid(el)
+        try:
+            role = W.role_name(el.CurrentControlType)
+            name = str(el.CurrentName or "")
+        except Exception:  # noqa: BLE001
+            continue
+        if role in ("edit", "combo box") and (aid in NAME_BOX_IDS or name.casefold().startswith("file name")):
+            boxes.append(el)
+        if not commit and role == "button" and aid == COMMIT_ID:
+            commit = name
+    if not boxes:
+        return None
+    edits = [b for b in boxes if W.role_name(getattr(b, "CurrentControlType", 0)) == "edit"]
+    return {"boxes": boxes, "box": (edits or boxes)[0],
+            "open": commit.strip().replace("&", "").casefold() == "open"}
+
+
+def _norm(path: Any) -> str:
+    text = " ".join(str(path or "").split()).strip().strip('"')
+    return os.path.normpath(text).casefold() if text else ""
+
+
+def _value(el: Any, UIA: Any) -> str:
+    try:
+        v = el.GetCurrentPropertyValue(UIA.UIA_ValueValuePropertyId)
+    except Exception:  # noqa: BLE001
+        return ""
+    return str(v or "")
+
+
+def _pattern(el: Any, UIA: Any, pid_name: str, iface_name: str) -> Any:
+    try:
+        raw = el.GetCurrentPattern(getattr(UIA, pid_name))
+        return raw.QueryInterface(getattr(UIA, iface_name)) if raw else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+# ------------------------------------------------------------------- acting --
+
+
+class Act:
+    """One action, run on its own thread (:func:`op_act`). ``go()`` returns
+    True when the action may start now (the answer has not been written)."""
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.started = False
+        self.closed = False
+
+    def go(self) -> bool:
+        with self.lock:
+            if self.closed:
+                return False
+            self.started = True
+            return True
+
+    def close(self) -> bool:
+        """No action starts after this. True when one had started."""
+        with self.lock:
+            self.closed = True
+            return self.started
+
+
+def _press(el: Any, UIA: Any, act: Act) -> "dict[str, Any] | None":
+    inv = _pattern(el, UIA, "UIA_InvokePatternId", "IUIAutomationInvokePattern")
+    if inv is not None:
+        if not act.go():
+            return W.refuse("slow", SLOW)
+        inv.Invoke()
+        return None
+    tog = _pattern(el, UIA, "UIA_TogglePatternId", "IUIAutomationTogglePattern")
+    if tog is not None:
+        if not act.go():
+            return W.refuse("slow", SLOW)
+        tog.Toggle()
+        return None
+    sel = _pattern(el, UIA, "UIA_SelectionItemPatternId", "IUIAutomationSelectionItemPattern")
+    if sel is not None:
+        if not act.go():
+            return W.refuse("slow", SLOW)
+        sel.Select()
+        return None
+    exp = _pattern(el, UIA, "UIA_ExpandCollapsePatternId", "IUIAutomationExpandCollapsePattern")
+    if exp is not None:
+        if not act.go():
+            return W.refuse("slow", SLOW)
+        try:
+            state = int(exp.CurrentExpandCollapseState)
+        except Exception:  # noqa: BLE001
+            state = 0
+        exp.Collapse() if state == 1 else exp.Expand()  # 1 = expanded
+        return None
+    return W.refuse("no_press", NO_PRESS)
+
+
+def _set_value(el: Any, UIA: Any, value: str, act: Act) -> "dict[str, Any] | None":
+    val = _pattern(el, UIA, "UIA_ValuePatternId", "IUIAutomationValuePattern")
+    if val is None:
+        return W.refuse("no_value", NO_VALUE)
+    try:
+        if bool(val.CurrentIsReadOnly):
+            return W.refuse("no_value", NO_VALUE)
+    except Exception:  # noqa: BLE001
+        pass
+    if not act.go():
+        return W.refuse("slow", SLOW)
+    val.SetValue(value)
+    return None
+
+
+def _choose(uia: Any, el: Any, UIA: Any, option: str, act: Act) -> "dict[str, Any] | None":
+    want = " ".join(str(option or "").split()).casefold()
+    exp = _pattern(el, UIA, "UIA_ExpandCollapsePatternId", "IUIAutomationExpandCollapsePattern")
+    if exp is not None:
+        try:
+            if int(exp.CurrentExpandCollapseState) != 1:
+                exp.Expand()  # a drop-down shows its items once opened
+                _sleep(0.3)
+        except Exception:  # noqa: BLE001
+            pass
+    item = None
+    for cand in _walk(uia, el, 800)[1:]:
+        try:
+            role = W.role_name(cand.CurrentControlType)
+            name = " ".join(str(cand.CurrentName or "").split()).casefold()
+        except Exception:  # noqa: BLE001
+            continue
+        if role in ITEM_ROLES and name == want:
+            item = cand
+            break
+    if item is None:
+        return W.refuse("no_item", NO_ITEM.format(option=option[:80]))
+    sel = _pattern(item, UIA, "UIA_SelectionItemPatternId", "IUIAutomationSelectionItemPattern")
+    inv = None if sel is not None else _pattern(item, UIA, "UIA_InvokePatternId", "IUIAutomationInvokePattern")
+    if sel is None and inv is None:
+        return W.refuse("no_choose", NO_CHOOSE)
+    if not act.go():
+        return W.refuse("slow", SLOW)
+    if sel is not None:
+        sel.Select()
+    else:
+        inv.Invoke()
+    return None
+
+
+def _key(el: Any, hwnd: int, key: str, act: Act) -> "dict[str, Any] | None":
+    if key not in VK and key != "Shift+Tab":
+        return W.refuse("bad_key", "That key is not one Jarvis presses. Nothing was pressed.")
+    if not wait_idle():
+        return W.refuse("user_busy", USER_BUSY)
+    try:
+        el.SetFocus()
+    except Exception:  # noqa: BLE001
+        return W.refuse("not_front", NOT_FRONT)
+    _sleep(0.15)
+    if not in_front(hwnd):
+        return W.refuse("not_front", NOT_FRONT)
+    if idle_ms() < IDLE_S * 1000 - 300:
+        # The user's own input came back while the window was brought up.
+        return W.refuse("user_busy", USER_BUSY)
+    if not act.go():
+        return W.refuse("slow", SLOW)
+    send_key(key)
+    return None
+
+
+def _act(req: dict, facts: dict[str, Any], act: Act) -> dict[str, Any]:
+    """Find the control and act on it (on the action thread). The answer."""
+    from iron_jarvis.desktop.never import sensitive_field  # noqa: PLC0415
+
+    UIA, uia = W._automation()
+    root = uia.ElementFromHandle(int(facts["hwnd"]))
+    el = find(uia, root, dict(req.get("element") or {}))
+    if el is None:
+        return W.refuse("changed", CHANGED)
+    try:
+        ours = {int(facts["pid"]), W._window_pid(int(facts["hwnd"]))}
+    except Exception:  # noqa: BLE001
+        ours = {int(facts["pid"])}
+    try:
+        pid = int(el.CurrentProcessId or 0)
+        enabled = bool(el.CurrentIsEnabled)
+        is_password = bool(el.CurrentIsPassword)
+        name = str(el.CurrentName or "")
+    except Exception:  # noqa: BLE001
+        return W.refuse("changed", CHANGED)
+    if pid and pid not in ours and W._part_refused(pid, el, req, {}):
+        return W.refuse("never", OTHER_PART)
+    if not enabled:
+        return W.refuse("not_available", NOT_AVAILABLE)
+    action = str(req.get("action") or "")
+    value = str(req.get("value") or "")
+    key = str(req.get("key") or "")
+    # (2) a file dialog that writes: only the path the daemon checked.
+    dialog = file_dialog(uia, root, facts)
+    if dialog is not None and not dialog["open"]:
+        checked = str((req.get("dialog") or {}).get("checked") or "")
+        box = dialog["box"]
+        on_box = W._runtime_id(el) in {W._runtime_id(b) for b in dialog["boxes"]}
+        if action == "set_value" and on_box:
+            if not checked:
+                return W.refuse("check_path", CHECK_PATH, path=value)
+            value = checked
+        elif (action == "press" and _aid(el) == COMMIT_ID) or (action == "key" and key == "Enter"):
+            current = _value(box, UIA)
+            if not checked or _norm(current) != _norm(checked):
+                return W.refuse("check_path", CHECK_PATH, path=current)
+    if action == "press":
+        refused = _press(el, UIA, act)
+    elif action == "set_value":
+        if sensitive_field(name, _aid(el), is_password):
+            return W.refuse("private", PRIVATE)
+        refused = _set_value(el, UIA, value, act)
+    elif action == "choose":
+        refused = _choose(uia, el, UIA, str(req.get("option") or ""), act)
+    elif action == "key":
+        refused = _key(el, int(facts["hwnd"]), key, act)
+    else:
+        return W.refuse("bad_request", "The request was not understood.")
+    return refused or {"ok": True}
+
+
+def op_act(req: dict) -> dict[str, Any]:
+    facts, refusal = W._checked(req)
+    if refusal is not None:
+        return refusal
+    assert facts is not None
+    act = Act()
+    box: dict[str, Any] = {}
+    done = threading.Event()
+
+    def work() -> None:
+        try:
+            # UI Automation on this thread, in the multithreaded apartment:
+            # set before comtypes is first imported (it starts COM on import).
+            sys.coinit_flags = 0  # type: ignore[attr-defined]
+            box.update(_act(req, facts, act))
+        except Exception as exc:  # noqa: BLE001 — one sentence, never a traceback
+            box.update(W.refuse("failed", f"It could not be done ({type(exc).__name__})."))
+        finally:
+            done.set()
+
+    wait = ACT_WAIT_S + (IDLE_WAIT_S if str(req.get("action") or "") == "key" else 0.0)
+    threading.Thread(target=work, name="desktop-act", daemon=True).start()
+    finished = done.wait(wait)
+    began = act.close()
+    if not finished:
+        if not began:
+            return W.refuse("slow", SLOW)
+        out: dict[str, Any] = {"ok": True, "busy": True}
+    else:
+        out = dict(box)
+    if out.get("ok"):
+        _sleep(SETTLE_S)
+        try:
+            pic = W.op_picture(req)
+        except Exception:  # noqa: BLE001 — a picture never fails the action
+            pic = {}
+        if pic.get("ok") and pic.get("png"):
+            out["png"] = pic["png"]
+    return out
+
+
+OPS = {"act": op_act}
+
+
+def handle(req: Any) -> dict[str, Any]:
+    if sys.platform != "win32":
+        return W.refuse("not_windows", "Acting in program windows needs Windows.")
+    if not isinstance(req, dict):
+        return W.refuse("bad_request", "The request was not understood.")
+    op = OPS.get(str(req.get("op") or ""))
+    if op is None:
+        return W.refuse("bad_request", "The request was not understood.")
+    try:
+        return op(req)
+    except Exception as exc:  # noqa: BLE001 — one sentence, never a traceback
+        return W.refuse("failed", f"It could not be done ({type(exc).__name__}).")
+
+
+def main() -> int:
+    W.dpi_aware()
+    try:
+        raw = sys.stdin.buffer.read()
+        req = json.loads(raw.decode("utf-8") or "null")
+    except Exception:  # noqa: BLE001
+        req = None
+    out = handle(req)
+    sys.stdout.buffer.write(json.dumps(out, ensure_ascii=False).encode("utf-8"))
+    sys.stdout.buffer.flush()
+    # An action thread a program keeps waiting (a dialog it opened) must not
+    # keep this child alive: the answer is written, so leave at once.
+    os._exit(0)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

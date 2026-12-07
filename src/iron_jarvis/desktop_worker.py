@@ -25,7 +25,9 @@ REQUESTS (``{"op": ...}``):
                the window is. No window's contents.
 * ``look``     ``{window, pid, path, depth, never}``: the window's controls,
                depth first (role, name, value, enabled, password, a stable id
-               from Windows' runtime id), at most :data:`MAX_NODES`. Refused
+               from Windows' runtime id; 35-b: the program's own id for the
+               control and where it is on screen, for acting and its pointer),
+               at most :data:`MAX_NODES`. Refused
                when the window now belongs to another program or is on the
                never list.
 * ``picture``  ``{window, pid, path, never}``: the window as a PNG (``PrintWindow``),
@@ -365,6 +367,16 @@ def _runtime_id(el: Any) -> str:
         return ""
 
 
+def rect_of(el: Any) -> "list[int] | None":
+    """Where a control is on screen (physical pixels), or None. A read."""
+    try:
+        r = el.CurrentBoundingRectangle
+        box = [int(r.left), int(r.top), int(r.right), int(r.bottom)]
+    except Exception:  # noqa: BLE001
+        return None
+    return box if box[2] > box[0] and box[3] > box[1] else None
+
+
 def _window_pid(hwnd: int) -> int:
     """The process that made the window (a Store app's frame host for one)."""
     import ctypes  # noqa: PLC0415
@@ -464,6 +476,14 @@ def op_look(req: dict) -> dict[str, Any]:
             continue
         node: dict[str, Any] = {"depth": depth, "role": role, "name": name, "enabled": enabled,
                                 "id": _runtime_id(el)}
+        # 35-b: the program's own id for the control (a file dialog's name
+        # box is "1001", its commit button "1") and where it is on screen
+        # (the acting pointer). Never shown to the model (``render``).
+        if auto_id:
+            node["aid"] = auto_id[:60]
+        box = rect_of(el)
+        if box is not None:
+            node["rect"] = box
         # The password flag is honoured in ONE place, sensitive_field (a
         # second copy here would be a guard no test can reach: 35-a review
         # round 5). Its own test is an unnamed password box.

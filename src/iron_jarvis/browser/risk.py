@@ -119,6 +119,34 @@ _TOOL_METHOD: dict[str, str] = {
     "browser_navigate": P.METHOD_NAVIGATE,
 }
 
+#: Next leaps 35-b: the desktop acting tools (``desktop/acting.py``) pass this
+#: SAME door, in a desktop form: the control's name is the target label, its
+#: role (and, for a field, ``type``) the target element, and the title of the
+#: dialog it sits in is read too (``window_title``). Their own tables, so the
+#: browser's tables, and the tests that pin those, are unchanged; every
+#: lookup below reads both (:func:`base_risk`, :func:`_method_of`).
+DESKTOP_RISK: dict[str, RiskClass] = {
+    "desktop_press": RiskClass.PAGE_ACTION,
+    "desktop_type": RiskClass.PAGE_ACTION,
+    "desktop_choose": RiskClass.PAGE_ACTION,
+    "desktop_key": RiskClass.PAGE_ACTION,
+}
+_DESKTOP_METHOD: dict[str, str] = {
+    # A press is a click; choosing an item is a click on that item.
+    "desktop_press": P.METHOD_CLICK,
+    "desktop_type": P.METHOD_TYPE_TEXT,
+    "desktop_choose": P.METHOD_CLICK,
+    "desktop_key": P.METHOD_PRESS_KEY,
+}
+DESKTOP_ACTING_TOOLS: frozenset[str] = frozenset(DESKTOP_RISK)
+
+
+def _method_of(tool_name: str) -> str:
+    """The wire method a tool's call is judged as (browser or desktop)."""
+    name = str(tool_name or "")
+    return _TOOL_METHOD.get(name) or _DESKTOP_METHOD.get(name, "")
+
+
 #: The css string used to tie the classifier's ``Selector`` to the one element in
 #: its ``Page``. :meth:`ComputerUsePolicy._field_for` finds the target field by
 #: running ``match_element`` over the a11y tree, and a snapshot element addressed
@@ -306,7 +334,8 @@ def base_risk(tool_name: str) -> RiskClass:
     the failure that default prevents is that tool acting on the user's bank with
     no card shown and nothing in the diff to notice.
     """
-    return BASE_RISK.get(str(tool_name or ""), RiskClass.EXTERNAL_COMMIT)
+    name = str(tool_name or "")
+    return BASE_RISK.get(name) or DESKTOP_RISK.get(name, RiskClass.EXTERNAL_COMMIT)
 
 
 def navigation_words(url: object) -> str:
@@ -348,7 +377,7 @@ def _classifier_action(
     code that still looked live.
     """
     selector = Selector(css=_TARGET_SENTINEL) if has_element else Selector()
-    method = _TOOL_METHOD.get(tool_name, "")
+    method = _method_of(tool_name)
     if method == P.METHOD_TYPE_TEXT:
         return Action(kind="type", selector=selector, value=str(text or ""))
     if method == P.METHOD_NAVIGATE:
@@ -444,6 +473,7 @@ def browser_risk_decision(
     policy: ComputerUsePolicy | None = None,
     press_enter: bool = False,
     key: str = "",
+    window_title: str = "",
 ) -> Decision:
     """The risk verdict for one browser tool call. The only door.
 
@@ -488,6 +518,10 @@ def browser_risk_decision(
             text (v1.511.0, B2): judged as a SUBMIT of the field's form.
         key: for ``browser_press_key``, the key (v1.511.0, B2): Enter on a
             field is judged as a submit too.
+        window_title: next leaps 35-b, the desktop form: the title of the
+            dialog the control sits in. A "Yes" in a dialog titled "Delete
+            file" is the delete, so the title meets the same vocabularies as
+            the control's name. Read only for a desktop tool.
 
     Returns:
         Decision: ``allowed`` is always ``True``; this function escalates, it
@@ -509,7 +543,7 @@ def browser_risk_decision(
         target_label=str(target_label or ""),
         policy=(
             _navigation_policy(policy, url)
-            if _TOOL_METHOD.get(tool_name) == P.METHOD_NAVIGATE
+            if _method_of(tool_name) == P.METHOD_NAVIGATE
             else policy
         ),
     )
@@ -526,7 +560,7 @@ def browser_risk_decision(
     # even when another rule (an empty allowlist host for ``file:``) would ask
     # too. Iron Jarvis's own pages never get here: they are refused before
     # the door (``own_app_refusal``).
-    method = _TOOL_METHOD.get(tool_name)
+    method = _method_of(tool_name)
     if base is RiskClass.PAGE_ACTION:
         where_url = str(url or "") if method == P.METHOD_NAVIGATE else ""
         if where_url and P.local_page_kind(where_url):
@@ -540,6 +574,25 @@ def browser_risk_decision(
 
     if decision.requires_approval:
         return decision
+
+    # 35-b: THE DIALOG A DESKTOP CONTROL SITS IN. Its title meets the same
+    # vocabularies as the control's own name (rules 3, 4 and 4b of
+    # ``escalate_browser``): "Yes" in "Delete 3 files?" asks, every time.
+    title = str(window_title or "").strip()
+    if title and tool_name in DESKTOP_ACTING_TOOLS:
+        verdict = escalate_browser(
+            RiskClass.PAGE_ACTION,
+            Action(kind="click", selector=Selector()),
+            None,
+            target_label=title,
+            policy=policy,
+        )
+        if verdict.requires_approval:
+            return Decision(
+                allowed=True,
+                requires_approval=True,
+                reason=f'the window it is in reads "{_quoted(title)}" ({verdict.reason})',
+            )
 
     # 0) THE TARGET COULD NOT BE READ (see UNCHECKED_TARGET_REASON).
     #
@@ -559,7 +612,7 @@ def browser_risk_decision(
         and not str(target_label or "").strip()
         and not target_element
         and not (
-            _TOOL_METHOD.get(tool_name) == P.METHOD_NAVIGATE
+            _method_of(tool_name) == P.METHOD_NAVIGATE
             and str(url or "").strip()
         )
     ):
@@ -598,7 +651,7 @@ def browser_risk_decision(
     # and gating those would put a card in front of ordinary reading on any page
     # that happened to trip the detector — the noise that teaches a user to
     # approve without reading.
-    if page_flagged and tool_name in STATE_CHANGING_TOOLS:
+    if page_flagged and (tool_name in STATE_CHANGING_TOOLS or tool_name in DESKTOP_ACTING_TOOLS):
         # For a navigation the "target" is the destination, which is what the
         # user would have named.
         needle = str(target_label or "") or str(url or "")

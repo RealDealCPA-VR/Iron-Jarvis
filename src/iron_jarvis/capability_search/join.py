@@ -131,6 +131,11 @@ OWN_PLACE = frozenset({
     # programs Jarvis may read (settings/records_desktop), armed by its words
     # through chat_turn.settings_ask_tools. Each look asks once per program.
     "desktop_windows", "desktop_look", "desktop_programs",
+    # Next leaps 35-b: acting in another program's window (desktop/acting),
+    # armed beside the readers by `autoselect.wants_desktop_act`. Each acts
+    # only on what a look in the same reply read, asks once per program, and
+    # passes the one risk door.
+    "desktop_press", "desktop_type", "desktop_choose", "desktop_key",
     # Next leaps 11-a: the paired phones (settings/records_phone), armed by
     # its words through chat_turn.settings_ask_tools.
     "phone_status",
@@ -842,6 +847,11 @@ READER_FOR = {
     "app_tasks_off": "app_tasks",
     # Next leaps 35-a: a program is switched off by the name the list gives.
     "desktop_program_off": "desktop_programs",
+    # Next leaps 35-b: Jarvis acts on a control BY the id a look gave it.
+    "desktop_press": "desktop_look",
+    "desktop_type": "desktop_look",
+    "desktop_choose": "desktop_look",
+    "desktop_key": "desktop_look",
     # Next leaps 11-a: a phone is switched off by the name the list gives.
     "phone_switch_off": "phone_status",
     # Next leaps 43-a: a model is downloaded BY a name the library lists.

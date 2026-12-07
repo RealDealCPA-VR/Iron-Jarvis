@@ -773,6 +773,11 @@ _RUN_TOOL_WORDS: dict[str, tuple[str, str]] = {
     "desktop_look": ("read a program's window", "program window read"),
     "desktop_programs": ("listed which programs Jarvis may read", "programs list"),
     "desktop_program_off": ("stopped Jarvis reading a program", "program switch"),
+    # Next leaps 35-b: acting in another program's window.
+    "desktop_press": ("pressed a control in a program's window", "program window press"),
+    "desktop_type": ("typed in a program's window", "program window typing"),
+    "desktop_choose": ("chose an item in a program's window", "program window choice"),
+    "desktop_key": ("pressed a key in a program's window", "program window key"),
     # Next leaps 11-a: the paired phones. Twin: lib/runWords.ts AGENT_TOOLS.
     "phone_status": ("looked at your paired phones", "paired phones list"),
     "phone_switch_off": ("switched off a paired phone", "paired phone switch"),

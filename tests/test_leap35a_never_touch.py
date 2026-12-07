@@ -309,8 +309,10 @@ def test_settings_cannot_switch_on_a_program_on_the_never_list(tmp_path: Any) ->
         r = c.patch("/desktop/programs", json={"path": keepass, "access": "read"})
         assert r.status_code == 409, r.text
         assert "never touches" in r.json()["detail"]
-        # Acting is not a switch 35-a offers.
-        assert c.patch("/desktop/programs", json={"path": keepass, "access": "act"}).status_code == 400
+        # 35-b: "Read and act" is a switch now, and the never list refuses it
+        # like reading; anything else is not a switch at all.
+        assert c.patch("/desktop/programs", json={"path": keepass, "access": "act"}).status_code == 409
+        assert c.patch("/desktop/programs", json={"path": keepass, "access": "drive"}).status_code == 400
         assert c.post("/desktop/never", json={"name": "   "}).status_code == 400
     assert store.get(keepass)["access"] == "off"
 
