@@ -345,7 +345,10 @@ import {
   type BuildMessage,
   type BuildSessionView,
   type UnsavedReply,
+  COUNCIL_HOST_MOVED,
+  councilHostHref,
 } from "@/lib/buildSessions";
+import { addressMove } from "@/lib/buildLinks";
 // 48-b: a session's EARLIER lines, read back as the reader scrolls up — the
 // chat's own pieces (48-a).
 import { OlderMessages } from "@/components/chat/OlderMessages";
@@ -1174,6 +1177,15 @@ export function HarnessSession({
     try {
       const v = await getSession(threadId);
       if (!v) throw new Error("The session could not be read.");
+      const council = councilHostHref(v);
+      if (council) {
+        // Next leaps 23-c (review 1): the hidden session a Build › Code
+        // session's council runs on is never shown here (its level is that
+        // session's, not one picked here): its card is in that conversation.
+        setLoadError(COUNCIL_HOST_MOVED);
+        addressMove.replace(council);
+        return null;
+      }
       adopt(v);
       return v;
     } catch (e) {

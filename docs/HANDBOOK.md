@@ -195,8 +195,10 @@ asked: each attempt's row while it works (**Stop** ends them all), then the
 same card with **Keep** and **Discard all**. The coding tools are given a
 summary of that session so far. Keep lands in the session's folder: on its
 own branch when the session works on one (merged there), otherwise as
-changes not committed yet, for you to look over. Keep waits while the
-session's own tool is working.
+changes not committed yet, for you to look over. Start and Keep wait while
+anything is still working in the folder (the session's own tool or its
+helpers, its tests being checked, the session open in a terminal, or another
+session's reply there), and say which.
 
 **In any chat.** Say it in your own words: "ask the council to add a rate
 limit in my shop folder". When the folder is only named, not given with its
@@ -210,9 +212,12 @@ the answer says it needs your OK in the Iron Jarvis window.
 
 **Behind it.** A Build › Code session's council runs in one Chat › Code
 session of its own in the same folder, which is never listed (not in Chat ›
-Code's list, not on the Board, and not when a chat looks for a coding
-session). Asking the council there directly is refused, so its card only
-ever lives in the Build › Code session.
+Code's list, not on the Board, not in your work record, and not when a chat
+looks for a coding session). Asking the council there directly, or sending
+it a message, is refused, so its card only ever lives in the Build › Code
+session. Running now and the bell's waiting line call it **The council**;
+those lines, and the bell's and the desktop app's notices about it, open the
+Build › Code session, and so does a link to the hidden session.
 
 ---
 

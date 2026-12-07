@@ -300,13 +300,37 @@ describe("the council's card in a Build › Code conversation", () => {
     expect(H.posts.some((p) => p.path.startsWith("/build/sessions/"))).toBe(false);
   });
 
+  it("in the conversation, Keep waits while the session's reply runs, and not otherwise (review 3)", async () => {
+    const line = { type: "council", at: "2026-12-01T09:05:00Z", thread: "chat_host1", turn: "bt_1", task: "add a rate limit" };
+    const base = H.gets[`${SESSIONS}/a1`] as Record<string, unknown>;
+    H.gets[COUNCIL_Q("chat_host1", "bt_1")] = {
+      thread: "chat_host1", turn: "bt_1", running: false, card: CARD, archived: false, attempts: [], reviewing: null,
+    };
+    for (const running of [{ turn_id: "t9" }, null]) {
+      H.gets[`${SESSIONS}/a1`] = { ...base, events: [...(base.events as unknown[]), line], running };
+      const out = render(<BuildCodeView initialSession="a1" onOpenedTerminal={() => {}} />);
+      const council = await screen.findByTestId("code-council");
+      await within(council).findByTestId("attempts-card");
+      // While it runs no Keep is offered at all; once it has ended, the
+      // passing attempts' Keep is back.
+      if (running) expect(within(council).queryAllByTestId("attempt-keep")).toHaveLength(0);
+      else expect(within(council).getAllByTestId("attempt-keep").length).toBeGreaterThan(0);
+      out.unmount();
+    }
+  });
+
   it("Keep waits while the session's own reply runs", async () => {
     H.gets[COUNCIL_Q("chat_host1", "bt_1")] = {
       thread: "chat_host1", turn: "bt_1", running: false, card: CARD, archived: false, attempts: [], reviewing: null,
     };
-    render(<CodeCouncilCard sessionId="a1" thread="chat_host1" turn="bt_1" task="t" sessionBusy />);
+    const out = render(<CodeCouncilCard sessionId="a1" thread="chat_host1" turn="bt_1" task="t" sessionBusy />);
     await screen.findByTestId("attempts-card");
-    for (const k of screen.queryAllByTestId("attempt-keep")) expect(k).toBeDisabled();
+    expect(screen.queryAllByTestId("attempt-keep")).toHaveLength(0);
+    out.unmount();
+    // The control: the same card, the session free.
+    render(<CodeCouncilCard sessionId="a1" thread="chat_host1" turn="bt_1" task="t" />);
+    await screen.findByTestId("attempts-card");
+    expect(screen.getAllByTestId("attempt-keep").length).toBeGreaterThan(0);
   });
 
   it("a council cut off before its card was written says so, and nothing was kept", async () => {

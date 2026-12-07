@@ -26,6 +26,7 @@ import { decodeSessionTeam, decodeTeamNames, type SessionTeam, type TeamNames } 
 import { localOnlyHeldTitle } from "@/lib/localOnly";
 import { olderCount } from "@/lib/olderMessages";
 import { decodeSessionSealed, type SessionSealed } from "@/lib/sealedRoom";
+import { buildCodeHref } from "@/lib/buildApp";
 
 // Where a Build session opens lives in the import-free lib/buildLinks (the
 // bell and the Activity rows read it); re-exported here for the screen.
@@ -233,6 +234,23 @@ export interface BuildSessionView extends BuildSessionRow {
   older: number | null;
   /** 29-b: the session's sealed room (lib/sealedRoom); null = not sealed. */
   sealedRoom: SessionSealed | null;
+  /** Next leaps 23-c (review 1): this is the HIDDEN session a Build › Code
+   *  session's council runs on — that Build › Code session's id ("" for
+   *  every ordinary session). The page opens that session instead
+   *  (`councilHostHref`). */
+  councilOf: string;
+}
+
+/** Next leaps 23-c (review 1): where a council HOST opens — the Build › Code
+ *  session whose council it holds (its card is in that conversation) — or
+ *  null for every ordinary session. A link that reaches a host anyway (an
+ *  old notice, a typed address) never shows its own message box. */
+export const COUNCIL_HOST_MOVED =
+  "This session holds the council of a Build › Code session. Opening that session, where its card is.";
+
+export function councilHostHref(v: Pick<BuildSessionView, "councilOf"> | null | undefined): string | null {
+  const of = (v?.councilOf ?? "").trim();
+  return of ? buildCodeHref(of) : null;
 }
 
 /** A transcript line: the chat page's own message shape (the daemon keeps
@@ -665,6 +683,7 @@ export function decodeSessionView(raw: unknown): BuildSessionView | null {
     takesComments: r.takes_comments === true,
     older: olderCount(r.older),
     sealedRoom: decodeSessionSealed(r.sealed),
+    councilOf: str(r.council_of, 80),
   };
 }
 

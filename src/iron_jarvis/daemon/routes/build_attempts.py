@@ -121,7 +121,7 @@ def _undo(made: list[dict[str, str]], sha: str) -> None:
 
 
 async def maybe_start(d: Any, thread_id: str, text: str, turn_id: str, body: Any, *,
-                      started_by: str = "person", council: Any = None) -> Any:
+                      started_by: str = "person", council: Any = None, hosted: bool = False) -> Any:
     """Start the attempts turn and return its ``TurnLog`` — or None when the
     message asks for no attempts. Raises ``routes/build.SessionBusy`` (a
     turn runs), ``HTTPException`` in words (every refusal, before anything
@@ -136,7 +136,13 @@ async def maybe_start(d: Any, thread_id: str, text: str, turn_id: str, body: Any
     (``harness/council.Prepared``, checked against a fresh reading by the
     caller): its seats are the attempts (a tool seat is a Build › Code
     session in its own copy), and every attempt is judged by its ONE check.
-    By day only (a night council is 23-e)."""
+    By day only (a night council is 23-e).
+
+    Next leaps 23-c (review 1): ``hosted`` — ONLY the Build › Code session's
+    own start route (``routes/build_app_council``, which holds that session)
+    passes it. Every other start on a council HOST (a typed "try this with …",
+    Chat › Code's own council routes) is refused in words before anything is
+    written (``council_hosts.ASK_FROM_ITS_SESSION``)."""
     from ...agents import model_team as MT
     from ...harness import night as _night
 
@@ -183,6 +189,12 @@ async def maybe_start(d: Any, thread_id: str, text: str, turn_id: str, body: Any
             raise HTTPException(status_code=404, detail="no such coding session")
         if getattr(row, "archived_at", None) is not None:
             raise HTTPException(status_code=409, detail=ARCHIVED_SENTENCE)
+        from ...harness.council_hosts import ASK_FROM_ITS_SESSION, is_hidden
+
+        if is_hidden(row) and not (hosted and council is not None):
+            # Next leaps 23-c (review 1): a council HOST runs only the council
+            # its Build › Code session's own route starts.
+            raise HTTPException(status_code=409, detail=ASK_FROM_ITS_SESSION)
         setup = _setup_of(row)
         # Fourth review CS4 (decision D4 A, G14): ONE level watch from the
         # session's STORED level (never the night's posture below), armed in

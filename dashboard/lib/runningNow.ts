@@ -40,7 +40,7 @@ import { originLabel } from "@/components/sessions/OriginChip";
 import { agentLabel } from "./agentWorlds";
 import { buildCodeHref, toolLabel } from "./buildApp";
 import { buildSessionHref, CODE_VIEW_LINK } from "./buildLinks";
-import { CODING_SESSION_JARVIS, CODING_SESSION_LABEL, codingSessionWith } from "./buildWords";
+import { CODING_SESSION_JARVIS, CODING_SESSION_LABEL, COUNCIL_WHO, codingSessionWith } from "./buildWords";
 import { normalizeIso } from "./format";
 import { sessionHref } from "./missionLinks";
 import { statusWords as tableWords } from "./statusWords";
@@ -117,6 +117,10 @@ export interface RunningReplyRow {
   /** v1.417.0: how many helper agents are still at work (0 = the tool is
    *  writing its own report). */
   helpers?: number | null;
+  /** Next leaps 23-c (review 1): a council a Build › Code session asked
+   *  (`thread_id` is that session's id, `title` its title): "The council",
+   *  opened on that session. */
+  council?: boolean | null;
 }
 
 /** The fields of a GET /workflows/runs row this module reads (lib/types
@@ -311,7 +315,9 @@ function buildAppItem(r: RunningReplyRow, now: number): RunningItem {
   const when = parts.filter(Boolean).join(" · ");
   const h = String(r.harness ?? "").trim();
   const tool = h ? toolLabel(h) : "";
-  const who = tool ? codingSessionWith(tool) : CODING_SESSION_LABEL;
+  // Next leaps 23-c: a council's attempts are several tools at once — the
+  // row says "The council", never one tool's name.
+  const who = r.council === true ? COUNCIL_WHO : tool ? codingSessionWith(tool) : CODING_SESSION_LABEL;
   const title = (r.title || "").trim();
   return {
     key: `a:${r.turn_id}`,

@@ -2974,22 +2974,38 @@ class CouncilStartTool(Tool):
     async def spend_check(self, args: dict[str, Any], ctx: ToolContext) -> "SpendCheck | None":
         """The start card, every time (never skipped by Don't ask or Auto;
         an unattended run refuses). A call the council refuses runs with no
-        card and says why in words."""
+        card and says why in words.
+
+        Review 4 of 23-c: EVERY check replaces what was kept under its key —
+        the plan of the card it shows, or NOTHING when it refuses or cannot
+        be read (an exception included: ``spend_checks_for`` would read it as
+        no opinion). A card the user denied is never left for a later call of
+        the same words to start: every lane runs this check before
+        ``execute``, so ``execute`` only ever finds the plan of the card this
+        call showed."""
         from ..harness import council as C
         from ..harness.council_hosts import card_words
 
-        prep, _folder, _refusal, _setup = await self._prepare(args, ctx)
-        if prep is None:
+        key = _council_key(ctx, args)
+        try:
+            prep, _folder, _refusal, _setup = await self._prepare(args, ctx)
+            card = prep.card() if prep is not None else None
+            words = (COUNCIL_TASK_LINE.format(task=" ".join(prep.task.split())[:400]) + "\n" + card_words(card)
+                     if prep is not None and card is not None else "")
+        except Exception:  # noqa: BLE001 — no card: nothing kept, and execute says why
+            log.warning("the council's start card could not be read", exc_info=True)
+            prep, card, words = None, None, ""
+        if prep is None or card is None:
+            with _COUNCIL_LOCK:
+                _COUNCIL_CARDS.pop(key, None)
             return SpendCheck(ask=False)
         plan_id = C.keep_plan(prep)
-        card = prep.card()
         with _COUNCIL_LOCK:
-            _COUNCIL_CARDS[_council_key(ctx, args)] = plan_id
+            _COUNCIL_CARDS[key] = plan_id
             while len(_COUNCIL_CARDS) > _COUNCIL_CARDS_MAX:
                 _COUNCIL_CARDS.pop(next(iter(_COUNCIL_CARDS)))
         # The task the model wrote heads the card (what the seats are given),
         # then the start card itself, word for word.
-        words = COUNCIL_TASK_LINE.format(task=" ".join(prep.task.split())[:400]) + "\n" + card_words(card)
         return SpendCheck(ask=True, words=words, cost_note=str(card.get("usage_line") or ""),
                           once_only=True, attended_only=True, card=card)
 
@@ -3007,7 +3023,11 @@ class CouncilStartTool(Tool):
         with _COUNCIL_LOCK:
             plan_id = _COUNCIL_CARDS.pop(_council_key(ctx, args), "")
         if not plan_id:
-            return ToolResult(ok=False, error=COUNCIL_NO_CARD)
+            # No card was shown for this call: why, when the council refuses
+            # it (no task, no seat signed in, …), else that it starts only
+            # from its card. Reads only; nothing starts.
+            _none, _folder, refusal, _setup = await self._prepare(args, ctx)
+            return ToolResult(ok=False, error=refusal or COUNCIL_NO_CARD)
         try:
             shown = C.take_plan(plan_id, "")
         except C.CouncilRefused as exc:
@@ -3285,21 +3305,23 @@ def coding_session(platform: Any, ctx: Any, ref: Any) -> Any:
     from ..core.db import session_scope
     from ..core.models import BUILD_SURFACE, ChatThreadRecord
 
+    from ..harness.council_hosts import is_hidden
+
     want = " ".join(str(ref or "").split())
     here = str(getattr(ctx, "thread_id", "") or "")
     with session_scope(_engine(platform)) as db:
         if not want:
             row = db.get(ChatThreadRecord, here) if here else None
-            return row if row is not None and row.surface == BUILD_SURFACE else None
+            return row if row is not None and row.surface == BUILD_SURFACE and not is_hidden(row) else None
         row = db.get(ChatThreadRecord, want)
         if row is not None and row.surface == BUILD_SURFACE:
-            return row
+            # Next leaps 23-c: a council's hidden host is never found, by its
+            # id either (its council is the Build › Code session's).
+            return None if is_hidden(row) else row
         rows = db.exec(
             select(ChatThreadRecord).where(ChatThreadRecord.surface == BUILD_SURFACE)
             .order_by(col(ChatThreadRecord.updated_at).desc()).limit(200)
         ).all()
-    from ..harness.council_hosts import is_hidden
-
     # Next leaps 23-c: a council's hidden host is never found by its title.
     found = [r for r in rows if not is_hidden(r) and want.casefold() in (r.title or "").casefold()]
     if len(found) > 1:

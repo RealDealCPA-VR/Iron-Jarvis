@@ -866,34 +866,48 @@ def _same_folder_running(svc: Any, row: Any) -> bool:
     return False
 
 
-async def _files_free(svc: Any, row: Any, live: Any) -> None:
-    """Refuse, in words, while anything Iron Jarvis knows of is still writing
-    in this folder (the states the Changes pane's Revert waits for, and a
-    reply of another session here)."""
+def files_busy_words(svc: Any, row: Any, live: Any) -> str:
+    """THE FOLDER'S ONE BUSY RULE, in words ("" = nothing Iron Jarvis knows
+    of is writing in this folder now): the states the Changes pane's Revert
+    waits for, and a reply of another session here. BLOCKING (a few reads):
+    :func:`_files_free` runs it off the loop; next leaps 23-c's Keep of a
+    council runs it inside its locks, in its own worker thread
+    (``council_hosts.keep_refusal``), so the check and the write it guards
+    are one step."""
     from . import handoff as H
-    from .service import Refused
 
     lab = label(row.harness)
     if getattr(row, "archived_at", None):
-        raise Refused(ARCHIVED)
+        return ARCHIVED
     now = svc.clock()
     if live is not None:
         if live.turn is not None and live.turn.running:
-            raise Refused(REPLY_RUNS)
+            return REPLY_RUNS
         if live.running and live.keeps_working(now):
-            raise Refused(HELPERS_RUN.format(label=lab))
+            return HELPERS_RUN.format(label=lab)
         replying = getattr(live, "replying_alone", None)
         helping = getattr(live, "helpers_working", None)
         if (getattr(live, "working_alone", False) or (callable(replying) and replying(now))
                 or (callable(helping) and helping(now))):
-            raise Refused(TOOL_BUSY_FILES.format(label=lab))
-    helpers = await asyncio.to_thread(H._helper_rows, svc, row.id)
+            return TOOL_BUSY_FILES.format(label=lab)
+    helpers = H._helper_rows(svc, row.id)
     if any(H._running(svc, h.id) for h in helpers):
-        raise Refused(HELPER_BUSY_FILES)
-    if await asyncio.to_thread(svc._in_a_terminal, row):
-        raise Refused(IN_TERMINAL.format(label=lab))
-    if await asyncio.to_thread(_same_folder_running, svc, row):
-        raise Refused(OTHER_SESSION)
+        return HELPER_BUSY_FILES
+    if svc._in_a_terminal(row):
+        return IN_TERMINAL.format(label=lab)
+    if _same_folder_running(svc, row):
+        return OTHER_SESSION
+    return ""
+
+
+async def _files_free(svc: Any, row: Any, live: Any) -> None:
+    """Refuse, in words, while anything Iron Jarvis knows of is still writing
+    in this folder (:func:`files_busy_words`, off the loop)."""
+    from .service import Refused
+
+    words = await asyncio.to_thread(files_busy_words, svc, row, live)
+    if words:
+        raise Refused(words)
 
 
 def _as_refused(r: Any) -> Any:

@@ -22,6 +22,7 @@ from __future__ import annotations
 import asyncio
 import json
 import shutil
+import time
 from pathlib import Path
 from typing import Any
 
@@ -606,10 +607,13 @@ async def test_stop_stops_every_tool_in_its_own_session(app, fake, repo, monkeyp
     assert status == 200, card
 
     async def stop_when_working():
-        for _ in range(400):
-            if len(svc.turns) == 2:
-                break
+        # Stop once BOTH tools work (a FAILURE bound, never a speed claim: on
+        # a loaded machine eight seconds was not always enough, and a stop
+        # before a tool's session existed left an attempt with none).
+        end = time.monotonic() + 120.0
+        while len(svc.turns) < 2 and time.monotonic() < end:
             await asyncio.sleep(0.02)
+        assert len(svc.turns) == 2, "the two tools never started"
         st, body = await asgi(app, "POST", "/chat/turns/cn-6/stop", {})
         assert st == 200, body
 

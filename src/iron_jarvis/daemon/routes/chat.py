@@ -2019,6 +2019,21 @@ def register(app: FastAPI, d) -> None:
         chat_rows = _durable.waiting_unwatched(
             getattr(d.platform, "turn_logs", None), TURNS.thread_states(), ids,
         )
+        _build_waiting = [r["thread_id"] for r in chat_rows if r.get("surface") == "build" and r.get("thread_id")]
+        if _build_waiting:
+            # Next leaps 23-c (review 1): a council HOST waiting on the user
+            # (the Jarvis seat's card) is its Build › Code session's row: the
+            # card is answered on the council's card in that conversation.
+            # The same row shape as a Build › Code session's own
+            # (``surface: "build_app"`` + ``app_session``), no tool named.
+            from ...harness.council_hosts import addresses as _council_hosts
+
+            _hosts = await asyncio.to_thread(_council_hosts, d.platform.engine, _build_waiting)
+            for r in chat_rows:
+                addr = _hosts.get(str(r.get("thread_id") or ""))
+                if addr is not None:
+                    r.update({"surface": "build_app", "app_session": addr["session"], "harness": "",
+                              "council": True})
         # v1.409.0: a Code-view session (Build) waiting on an approval with
         # nobody following its turn — the same row shape, NAMES ONLY,
         # ``surface: "build_app"`` + ``app_session`` + ``harness`` (opened at
@@ -4052,6 +4067,18 @@ def register(app: FastAPI, d) -> None:
         titles = _durable.reply_titles(d.platform.engine, [r["thread_id"] for r in rows])
         for r in rows:
             r["title"] = titles.get(r["thread_id"], "")
+        # Next leaps 23-c (review 1): a council HOST's reply (the council a
+        # Build › Code session asked) is that Build › Code session's row: its
+        # id, its title and its door — never the hidden host's. No tool is
+        # named: the council is several (``council: True`` says which it is).
+        from ...harness.council_hosts import addresses as _council_hosts
+
+        hosts = _council_hosts(d.platform.engine, [r["thread_id"] for r in rows if r.get("surface") == "build"])
+        for r in rows:
+            addr = hosts.get(r["thread_id"])
+            if addr is not None:
+                r.update({"thread_id": addr["session"], "surface": "build_app", "title": addr["title"],
+                          "harness": "", "council": True})
         # v1.414.0: a Build › Code reply (``surface: "build_app"``, its
         # session's own id and title, in memory) — opened on that session in
         # Build › Code.

@@ -19,9 +19,11 @@ Pinned:
   read back); the tools are handed a summary of THAT session; Keep lands
   only the kept attempt's files in the folder as changes NOT committed, the
   folder's branch untouched;
-* Keep and Start wait while the session's tool works; Keep from the hidden
-  host's own Chat › Code route is refused, and so is asking the council
-  there;
+* Keep and Start wait while the session's tool works; Keep also waits while
+  anything else writes in the folder (its tool by itself, its check, a
+  helper, another session's reply, a terminal), each said in its own words;
+  Keep from the hidden host's own Chat › Code route is refused, and so is
+  asking the council there or starting its card there;
 * a session on its OWN branch (22-b) gets the kept attempt merged into its
   branch;
 * the host is hidden from Chat › Code's list, the board and the session
@@ -37,6 +39,7 @@ import shutil
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -46,7 +49,10 @@ from iron_jarvis.harness import branches as B
 from iron_jarvis.harness import council as C
 from iron_jarvis.harness import council_hosts as H
 from iron_jarvis.harness import sessions as S
+from iron_jarvis.hosted import branching as BR
 from iron_jarvis.hosted import history as HIST
+from iron_jarvis.hosted import proof as PROOF
+from iron_jarvis.hosted import session_git as SG
 from iron_jarvis.hosted import store
 from iron_jarvis.hosted.events import make
 from iron_jarvis.hosted.service import HostedService, LiveSession, Refused
@@ -61,6 +67,7 @@ from tests.test_council_tools_v1 import (  # noqa: F401 — the shared fixtures
     app,
     enable,
     fake,
+    post_stream,
     repo,
     say_yes_to_the_check,
 )
@@ -210,6 +217,12 @@ async def test_a_council_from_a_codex_session_ends_with_one_card_there_and_keep_
     status, body = await asgi(app, "POST", f"/build/sessions/{host.id}/council/plan",
                               {"task": TASK, "seats": SEATS})
     assert status == 409 and body["detail"] == H.ASK_FROM_ITS_SESSION
+    # So is starting THIS card from the host's own Chat › Code route (review
+    # 2 of 23-c): refused before the card is used, so it still starts below.
+    status, said = await post_stream(app, f"/build/sessions/{host.id}/council/start",
+                                     {"plan_id": card["plan_id"]}, timeout=60)
+    assert status == 409 and json.loads(said)["detail"] == H.ASK_FROM_ITS_SESSION, said
+    assert S._messages(S.get_row(app.state.platform.engine, host.id)) == []
 
     # START: the session's log gets ONE council line naming the host's turn.
     status, started = await asgi(app, "POST", f"/build/app/sessions/{sid}/council/start",
@@ -243,22 +256,49 @@ async def test_a_council_from_a_codex_session_ends_with_one_card_there_and_keep_
     assert status == 409 and body["detail"] == H.KEEP_FROM_ITS_SESSION
     assert git("status", "--porcelain", cwd=repo) == ""
 
+    async def keep_refused(words: str) -> None:
+        status, body = await asgi(app, "POST", f"/build/app/sessions/{sid}/council/keep",
+                                  {"thread": host.id, "turn_id": started["turn"], "attempt": "try2"})
+        assert (status, body.get("detail")) == (409, words), body
+        assert git("status", "--porcelain", cwd=repo) == ""
+        assert head_of(repo) == first
+
     # Keep while the session's tool works: refused, nothing changed.
-    svc.live[sid].turn = RunningTurn()
-    status, body = await asgi(app, "POST", f"/build/app/sessions/{sid}/council/keep",
-                              {"thread": host.id, "turn_id": started["turn"], "attempt": "try2"})
-    assert status == 409, body
-    assert git("status", "--porcelain", cwd=repo) == ""
-    svc.live[sid].turn = None
+    live = svc.live[sid]
+    live.turn = RunningTurn()
+    await keep_refused(H.KEEP_WHILE_RUNNING.format(tool=H.tool_label(row)))
+    live.turn = None
 
     # Keep while the session is held for something else (archiving, a merge):
     # refused by the session's own claim, nothing changed.
-    svc.live[sid].claim = "being archived"
-    status, body = await asgi(app, "POST", f"/build/app/sessions/{sid}/council/keep",
-                              {"thread": host.id, "turn_id": started["turn"], "attempt": "try2"})
-    assert status == 409, body
-    assert git("status", "--porcelain", cwd=repo) == ""
-    svc.live[sid].claim = ""
+    live.claim = "being archived"
+    await keep_refused(H.KEEP_WHILE_RUNNING.format(tool=H.tool_label(row)))
+    live.claim = ""
+
+    # Keep while anything else writes in the folder (review 2 of 23-c; read
+    # INSIDE Keep's locks, ``council_hosts.folder_busy``): refused in the
+    # words of what it waits for, the session's claim let go, nothing changed.
+    lab = BR.label("codex")
+    live.driver = SimpleNamespace(busy_alone=True)  # its tool works by itself
+    await keep_refused(BR.TOOL_BUSY_FILES.format(label=lab))
+    live.driver = None
+    assert live.claim == ""
+    PROOF.note_pending(svc, sid)  # its reply's check runs
+    await keep_refused(SG.CHECKING_NOW)
+    PROOF.clear_pending(svc, sid)
+    helper = store.create(app.state.platform.engine, harness="codex", folder=str(repo), mode="full",
+                          title="Helper", handed_from=sid)
+    svc._live(helper).turn = RunningTurn()  # a helper it started works
+    await keep_refused(BR.HELPER_BUSY_FILES)
+    svc.live[helper.id].turn = None
+    other = codex_session(app, svc, repo)
+    svc.live[other.id].turn = RunningTurn()  # another session's reply in the folder
+    await keep_refused(BR.OTHER_SESSION)
+    svc.live[other.id].turn = None
+    svc._in_a_terminal = lambda _row: True  # the session is open in a terminal
+    await keep_refused(BR.IN_TERMINAL.format(label=lab))
+    del svc._in_a_terminal
+    assert live.claim == ""
 
     # KEEP the second: only Codex's files, in the folder, NOT committed.
     status, kept = await asgi(app, "POST", f"/build/app/sessions/{sid}/council/keep",
@@ -339,8 +379,20 @@ async def test_start_waits_while_the_sessions_tool_works_and_the_card_stays_good
     svc.live[row.id].turn = RunningTurn()
     status, body = await asgi(app, "POST", f"/build/app/sessions/{row.id}/council/start",
                               {"plan_id": card["plan_id"]})
-    assert status == 409 and "has ended" in body["detail"], body
+    assert status == 409 and body["detail"] == H.RUNNING.format(tool=H.tool_label(row)), body
     assert council_lines(svc, row.id) == [] and svc.live[row.id].claim == ""
+    svc.live[row.id].turn = None
+    # Its tool working by itself (no message of the user's runs): the copies
+    # would catch the folder midway, so the start waits too (review 2 of
+    # 23-c), read with the session held.
+    svc.live[row.id].driver = SimpleNamespace(busy_alone=True)
+    status, body = await asgi(app, "POST", f"/build/app/sessions/{row.id}/council/start",
+                              {"plan_id": card["plan_id"]})
+    assert status == 409 and body["detail"] == (
+        f"{BR.TOOL_BUSY_FILES.format(label=BR.label('codex'))} {H.NOTHING_STARTED}"), body
+    assert council_lines(svc, row.id) == [] and svc.live[row.id].claim == ""
+    # The card stays good (it was never used).
+    assert card["plan_id"] in C._PLANS
     host = H._find(app.state.platform.engine, row.id)
     assert not host or not S._messages(host[0])
 

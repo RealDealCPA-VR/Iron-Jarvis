@@ -55,7 +55,7 @@ import {
   lastNightHref,
   sessionLinkFor,
 } from "@/lib/buildLinks";
-import { CODING_SESSION } from "@/lib/buildWords";
+import { CODING_SESSION, COUNCIL_WHO } from "@/lib/buildWords";
 import { announceChatViewLink } from "@/lib/chatSurface";
 import { announceChatThreadLink } from "@/lib/chatThreadLink";
 import { lookingAt, noteWatched, wasWatched } from "@/lib/buildWatching";
@@ -1408,15 +1408,21 @@ export function toActivity(e: IJEvent): ActivityItem | null {
     // finished long turn — unless the user is looking at that session (its
     // live line says it there, with Stop the step); the desktop app says it
     // from the tray in these same words (main.js runOutcomeNotice).
+    // Next leaps 23-c (review 1): a council a Build › Code session asked
+    // (`surface: "build_app"`, session id "build_app:<id>") opens THAT
+    // session in Build › Code, where the council's card is.
+    const stallSid = typeof e.session_id === "string" ? e.session_id : "";
+    const stallApp = p.surface === "build_app" || stallSid.startsWith("build_app:");
     const thread =
       (typeof p.thread_id === "string" && p.thread_id.trim()) ||
-      buildThreadOf(typeof e.session_id === "string" ? e.session_id : "") ||
+      (stallSid.startsWith("build_app:") ? stallSid.slice("build_app:".length) : "") ||
+      buildThreadOf(stallSid) ||
       "";
     if (!thread) return null;
     return {
       id: e.id,
       ts: e.ts,
-      href: buildSessionHref(thread),
+      href: stallApp ? buildCodeHref(thread) : buildSessionHref(thread),
       icon: AlertTriangle,
       title: BUILD_STALLED_HEADLINE,
       body: buildStalledBody(p.title, p.words),
@@ -1955,7 +1961,11 @@ export function parseChatAsk(raw: unknown): ChatWaitingAsk | null {
     if (!id) return null;
     const pick = (v: unknown) => (typeof v === "string" ? v.trim() : "");
     const session = pick(r.app_session) || pick(r.session_id) || pick(r.thread_id);
-    return { id, threadId: session, app: { tool: toolLabel(pick(r.harness) || pick(r.tool)) } };
+    // Next leaps 23-c (review 1): the council a Build › Code session asked,
+    // waiting on its Jarvis seat's card: "The council is waiting for your
+    // OK", opened on that session (the card is on the council's card there).
+    const tool = r.council === true ? COUNCIL_WHO : toolLabel(pick(r.harness) || pick(r.tool));
+    return { id, threadId: session, app: { tool } };
   }
   if (r.kind !== "chat") return null;
   const id = typeof r.id === "string" ? r.id : "";

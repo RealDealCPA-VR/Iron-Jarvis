@@ -224,6 +224,7 @@ def thread_candidates(db: Any, roots: dict[str, str],
                       journal: dict[str, tuple[int, int]]) -> tuple[list[Candidate], bool]:
     """``(candidates, complete)``; ``complete`` is False when the listing hit
     its bound (a row past it is then removed only once its source is gone)."""
+    from ..harness.council_hosts import is_hidden
     from ..harness.sessions import NEW_SESSION_TITLE, checkout_of, folder_of
     from ..providers.egress import setup_says_local_only
 
@@ -241,6 +242,11 @@ def thread_candidates(db: Any, roots: dict[str, str],
             continue  # a phone conversation: no folder of its own
         build_thread = str(surface or "") == BUILD_SURFACE
         row = SimpleNamespace(setup_json=setup_json or "")
+        if build_thread and is_hidden(row):
+            # Next leaps 23-c (review 1): a council's hidden host is no
+            # session of the user's (its council is in the Build › Code
+            # session that asked for it).
+            continue
         works_in = str(folder_of(row) or "").strip()
         if build_thread:
             folder = checkout_of(row) or works_in

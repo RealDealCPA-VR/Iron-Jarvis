@@ -6231,9 +6231,14 @@ function runOutcomeNotice(entry) {
     // bell's row, word for word: lib/buildLinks BUILD_STALLED_HEADLINE —
     // "coding session", lib/buildWords; the one-notice fixture holds the
     // three equal).
+    // Next leaps 23-c (review 1): a council a Build › Code session asked
+    // (`surface: "build_app"`, session id "build_app:<id>"): opened on that
+    // session in Build › Code, where the council's card is.
     const sid = typeof entry.session_id === "string" ? entry.session_id : "";
+    const app = p.surface === "build_app" || sid.startsWith("build_app:");
     const thread =
       (typeof p.thread_id === "string" && p.thread_id.trim()) ||
+      (sid.startsWith("build_app:") ? sid.slice("build_app:".length) : "") ||
       (sid.startsWith("build:") ? sid.slice("build:".length) : "");
     if (!thread) return null;
     const title = typeof p.title === "string" ? p.title.trim() : "";
@@ -6244,7 +6249,9 @@ function runOutcomeNotice(entry) {
       ts: runOutcomeTsMs(entry.ts),
       title: "Your coding session has stopped making progress",
       body: bits.join(" · ") || RUN_OUTCOME_NO_DETAIL,
-      href: `/chat?view=code&session=${encodeURIComponent(thread)}`,
+      href: app
+        ? `/terminals?view=code&code=${encodeURIComponent(thread)}`
+        : `/chat?view=code&session=${encodeURIComponent(thread)}`,
     };
   }
   if (entry.type === "build.turn_finished") {

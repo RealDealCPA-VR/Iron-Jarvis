@@ -133,9 +133,7 @@ def card_view(engine: Any, row: Any, turn_id: str, lg: Any) -> dict[str, Any]:
 
 def register(app: FastAPI, d: Any) -> None:
     from ...harness import council as _C
-    from ...hosted import branching as BR
     from ...hosted import checkpoints as CK
-    from ...hosted import proof as PROOF
     from ...hosted import service as SV
     from .build import _COMPACTING, _STARTING, COMPACTING_SENTENCE, RUNNING_SENTENCE, SessionBusy, _running_turn
     from .build_attempts import _archiver, maybe_start
@@ -189,8 +187,13 @@ def register(app: FastAPI, d: Any) -> None:
         except SV.Refused:
             return _no(H.RUNNING.format(tool=label))
         try:
-            if getattr(live, "working_alone", False):
-                return _no(H.RUNNING.format(tool=label))
+            # Anything still writing in its folder (its tool by itself, its
+            # helpers, its check, a terminal, another session's reply there):
+            # the copies would catch the folder midway. Read with the session
+            # held, so no message of its own starts meanwhile.
+            busy = await asyncio.to_thread(H.folder_busy, service, row)
+            if busy:
+                return _no(f"{busy} {H.NOTHING_STARTED}")
             try:
                 host = await asyncio.to_thread(H.host_for, d.platform.engine, row)
                 shown = _C.take_plan(body.plan_id, host.id)
@@ -216,7 +219,8 @@ def register(app: FastAPI, d: Any) -> None:
             turn_id = "bt_" + secrets.token_hex(8)
             try:
                 lg = await maybe_start(d, host.id, shown.task, turn_id,
-                                       SimpleNamespace(device_id=body.device_id or ""), council=now)
+                                       SimpleNamespace(device_id=body.device_id or ""), council=now,
+                                       hosted=True)
             except SessionBusy:
                 _C.put_back(shown)
                 return _no(RUNNING_SENTENCE)
@@ -279,10 +283,6 @@ def register(app: FastAPI, d: Any) -> None:
         refused = _busy(host.id)
         if refused is not None:
             return refused
-        if PROOF.checking(service, sid):
-            from ...hosted import session_git as SG
-
-            return _no(SG.CHECKING_NOW)
         live = service._live(row)  # noqa: SLF001
         try:
             service._claim(live, CLAIM)  # noqa: SLF001
@@ -291,10 +291,10 @@ def register(app: FastAPI, d: Any) -> None:
         _STARTING.add(host.id)
         _GIT_ACTING.add(host.id)
         try:
-            try:
-                await BR._files_free(service, row, live)  # noqa: SLF001 — the folder's one busy rule
-            except SV.Refused as exc:
-                return _no(str(exc), getattr(exc, "status", 409))
+            # The folder's busy rule (its check, its tool by itself, a helper,
+            # a terminal, another session's reply there) is read INSIDE the
+            # locks below, by ``attempts.keep`` (``council_hosts.
+            # keep_refusal``): the check and the landing are one step.
             platform = d.platform
             archive = _archiver(d)
             folder = str(getattr(row, "folder", "") or "")

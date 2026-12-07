@@ -239,7 +239,7 @@ async def test_a_call_with_no_card_shown_first_starts_nothing(app, fake, repo, m
     check = await tool.spend_check({"folder": str(repo), "task": "  "}, ctx)
     assert check is not None and check.ask is False
     res = await tool.execute({"folder": str(repo), "task": "  "}, ctx)
-    assert not res.ok and res.error == RB.COUNCIL_NO_CARD
+    assert not res.ok and res.error == RB.COUNCIL_NO_TASK
     assert {r.id for r in chat_code_sessions(app)} == before and svc.created == []
     # The folder named by a word is asked on a question card, never guessed.
     assert list(tool.missing_details({"folder": "shop", "task": TASK}, ctx)) == ["folder"]
@@ -253,6 +253,46 @@ async def test_a_call_with_no_card_shown_first_starts_nothing(app, fake, repo, m
     res = await tool.execute({"folder": str(repo), "task": TASK, "seats": SEAT_NAMES}, ctx)
     assert not res.ok and res.error == RB.COUNCIL_IN_SESSION
     assert {r.id for r in chat_code_sessions(app)} == before and svc.created == []
+
+
+async def test_a_denied_card_never_starts_from_a_later_call_whose_check_refuses(app, fake, repo, monkeypatch):
+    """Review 4 of 23-c: the start card was shown and DENIED (its plan kept,
+    ``execute`` never called); the same call comes again and its check
+    refuses, or cannot be read: the lane runs it with no card, and it starts
+    nothing (never the card the user said no to)."""
+    from iron_jarvis.harness import council as C
+    from iron_jarvis.tools.base import ToolContext
+
+    await enable(app)
+    wire_models(app, monkeypatch, World({"ollama": failing_script()}))
+    svc = tools(app, SCRIPTS)
+    say_yes_to_the_check(app, repo)
+    tool = app.state.platform.registry.get("council_start")
+    ctx = ToolContext(workspace=Path(app.state.platform.config.home), session_id="chat:t", agent_run_id="r-23c",
+                      config=app.state.platform.config, event_bus=app.state.platform.event_bus,
+                      engine=app.state.platform.engine, thread_id="chat_denied")
+    call = {"folder": str(repo), "task": TASK, "seats": SEAT_NAMES}
+    before = {r.id for r in chat_code_sessions(app)}
+    real = C.prepare
+
+    for fault in (C.CouncilRefused("Codex is not signed in right now.", 409), RuntimeError("could not read")):
+        shown = await tool.spend_check(call, ctx)
+        assert shown is not None and shown.ask is True and shown.card, fault  # shown, then denied
+        once = {"left": 1}
+
+        async def prepare(*a: Any, _fault: Exception = fault, **kw: Any) -> Any:
+            if once["left"]:
+                once["left"] -= 1
+                raise _fault
+            return await real(*a, **kw)
+
+        monkeypatch.setattr(C, "prepare", prepare)
+        check = await tool.spend_check(call, ctx)
+        assert check is not None and check.ask is False, fault
+        monkeypatch.setattr(C, "prepare", real)
+        res = await tool.execute(call, ctx)
+        assert not res.ok and res.error == RB.COUNCIL_NO_CARD, (fault, res)
+        assert {r.id for r in chat_code_sessions(app)} == before and svc.created == [], fault
 
 
 # --------------------------------------------------------------------------- #

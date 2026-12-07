@@ -434,8 +434,10 @@ PHONE_SAFE_RECORD_TOOLS: frozenset[str] = frozenset({
     "client_answer", "client_preference_add", "client_preference_change", "client_preference_forget",
     "client_update",
     "code_carry_on", "code_list", "code_start", "coding_board", "coding_reply_check",
-    # 23-c: its start card asks on an ATTENDED chat only (a phone turn is
-    # refused in words by the card's own rule).
+    # 23-c: the phone's own chat (the POST lane) never arms it, and armed by
+    # name it is refused in words (an ask it cannot show as a card). A chat
+    # opened on the phone's page is the stream lane: there the start card is
+    # shown whole, and only its "Allow once" starts the council.
     "council_start",
     "desktop_program_off",
     "goal_add", "goal_delete", "goal_start", "goal_update",

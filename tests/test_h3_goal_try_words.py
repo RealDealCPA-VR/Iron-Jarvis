@@ -317,6 +317,10 @@ RAW_READS: dict[tuple[str, str], tuple[str, ...]] = {
     ("assignments/dispatcher.py", "_quoted_title"): (_NOT_A_RUN,),
     ("settings/records_build.py", "_agent_task_label"): (_NOT_A_RUN,),
     ("settings/records_build.py", "resolve_answer_task"): (_NOT_A_RUN + " (matched against the user's words)",),
+    # Next leaps 23-c: the council asked in chat: its card's question (the
+    # card's line; the new session's title and the start).
+    ("settings/records_build.py", "spend_check"): (_NOT_A_RUN + " (a council card's question)",),
+    ("settings/records_build.py", "execute"): (_NOT_A_RUN + " (a council card's question)",) * 2,
     ("assignments/store.py", "as_dict"): (_NOT_A_RUN,),
     # Next leaps 42-b: a queued task's words sent to another computer for
     # its own run there (the model's instructions; shown to no one here).
@@ -352,6 +356,11 @@ RAW_READS: dict[tuple[str, str], tuple[str, ...]] = {
         _NOT_A_RUN + " (``req.task.strip()``: the request's own words)",
     ),
     ("daemon/routes/build_attempts.py", "request_of"): (_NOT_A_RUN,),
+    # Next leaps 23-c: the council asked from a Build › Code session: the
+    # request's own words, then the shown card's question (prepared again,
+    # started, and written to that session's log as the user asked it).
+    ("daemon/routes/build_app_council.py", "code_council_plan"): (_NOT_A_RUN + " (the request's own words)",),
+    ("daemon/routes/build_app_council.py", "code_council_start"): (_NOT_A_RUN + " (a council card's question)",) * 3,
     ("daemon/routes/ci_watch.py", "_say_when_free"): (_NOT_A_RUN,),
     ("daemon/routes/ci_watch.py", "_wait_turn"): (_NOT_A_RUN,),
     ("daemon/routes/ci_watch.py", "run_review"): (_NOT_A_RUN,),

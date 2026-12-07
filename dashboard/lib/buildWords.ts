@@ -46,6 +46,10 @@ export const CODING_SESSION_LABEL = "Coding session";
 /** One session of the view, mid-sentence ("a coding session"). */
 export const CODING_SESSION = CODING_SESSION_LABEL.toLowerCase();
 
+/** Next leaps 23-c: who a council's line names when it is the subject
+ *  (Running now's row, the bell's waiting row) — VOCABULARY's "the council". */
+export const COUNCIL_WHO = "The council";
+
 /** v1.420.0 (fix plan C5.1, decision D6): there are TWO Code views — Chat ›
  *  Code (Jarvis writes the code) and Build › Code (the user's own Claude
  *  Code, Codex, Pi, OpenCode or Grok, driven from a view). Both keep the

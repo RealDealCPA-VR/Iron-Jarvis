@@ -2340,16 +2340,19 @@ async def _publish_account_limit(platform: Any, thread_id: str, title: str,
     if bus is None:
         return
     from ...core.events import EventType
+    from ...harness.council_hosts import notice_fields
 
+    # Next leaps 23-c (review 1): a council host's notice opens the Build ›
+    # Code session it serves (``council_hosts.notice_fields``).
+    where, session_id = await asyncio.to_thread(notice_fields, platform.engine, thread_id, title)
     await bus.publish(EventType.BUILD_ACCOUNT_LIMIT, {
-        "thread_id": thread_id,
-        "title": title,
+        **where,
         "account_name": limit.get("account_name") or "",
         "vendor": limit.get("vendor") or "",
         "kind": limit.get("kind") or "",
         "resets_at": limit.get("resets_at"),
         "waiting": bool(waiting),
-    }, session_id=S.session_id_for(thread_id))
+    }, session_id=session_id)
 
 
 async def _announce_account_limit(platform: Any, thread_id: str, limit: "dict[str, Any]") -> None:
@@ -2456,15 +2459,22 @@ async def _announce_turn_finished(platform: Any, thread_id: str, turn_id: str, s
             return
         from ...core.events import EventType
 
+        from ...harness.council_hosts import notice_fields
+
         outcome = finished_notice_outcome(status, done, fin)
         row =await asyncio.to_thread(S.get_row, platform.engine, thread_id)
+        # Next leaps 23-c (review 1): a council host's notice opens the Build ›
+        # Code session it serves, by that session's title.
+        where, session_id = await asyncio.to_thread(
+            notice_fields, platform.engine, thread_id,
+            (getattr(row, "title", "") or "") if row is not None else "",
+        )
         await bus.publish(EventType.BUILD_TURN_FINISHED, {
-            "thread_id": thread_id,
+            **where,
             "turn_id": turn_id,
-            "title": (getattr(row, "title", "") or "") if row is not None else "",
             "seconds": int(seconds),
             "outcome": outcome,
-        }, session_id=S.session_id_for(thread_id))
+        }, session_id=session_id)
     except Exception:  # noqa: BLE001 — the turn never fails on its notice
         log.warning("announcing build session %s's finished turn failed", thread_id, exc_info=True)
 
@@ -2481,18 +2491,24 @@ async def _announce_turn_stalled(platform: Any, thread_id: str, turn_id: str,
         if bus is None:
             return
         from ...core.events import EventType
+        from ...harness.council_hosts import notice_fields
 
         row = await asyncio.to_thread(S.get_row, platform.engine, thread_id)
+        # Next leaps 23-c (review 1): a council host's notice opens the Build ›
+        # Code session it serves.
+        where, session_id = await asyncio.to_thread(
+            notice_fields, platform.engine, thread_id,
+            (getattr(row, "title", "") or "") if row is not None else "",
+        )
         payload: dict[str, Any] = {
-            "thread_id": thread_id,
+            **where,
             "turn_id": turn_id,
-            "title": (getattr(row, "title", "") or "") if row is not None else "",
             "words": str(notice.get("words") or ""),
             "minutes": notice.get("minutes"),
         }
         if isinstance(notice.get("step"), dict):
             payload["step"] = notice["step"]
-        await bus.publish(EventType.BUILD_TURN_STALLED, payload, session_id=S.session_id_for(thread_id))
+        await bus.publish(EventType.BUILD_TURN_STALLED, payload, session_id=session_id)
     except Exception:  # noqa: BLE001 — the turn never fails on its notice
         log.warning("announcing build session %s's stall failed", thread_id, exc_info=True)
 
@@ -3803,6 +3819,15 @@ async def start_build_turn(d: Any, thread_id: str, text: str, turn_id: str, *,
             raise HTTPException(status_code=404, detail="no such coding session")
         if getattr(row, "archived_at", None) is not None:
             raise HTTPException(status_code=409, detail=ARCHIVED_SENTENCE)
+        from ...harness.council_hosts import MESSAGE_ON_HOST, is_hidden
+
+        if is_hidden(row):
+            # Next leaps 23-c (review 1): a council HOST (the hidden session a
+            # Build › Code session's council runs on) never runs a turn of its
+            # own — typed, queued, carried on, a night task's or a restart's:
+            # its level is the Build › Code session's, never one the user
+            # picked here, and its messages belong in that session.
+            raise HTTPException(status_code=409, detail=MESSAGE_ON_HOST)
         folder = S.folder_of(row)
         if folder and S.is_folderless(row) and await asyncio.to_thread(_make_again, folder):
             # v1.379.0 review: the user removed this session's own folder
@@ -5621,6 +5646,13 @@ def register(app: FastAPI, d: Any) -> None:
         team_view = _team_view(d.platform, setup)
         if team_view is not None:
             view["team"] = team_view
+        # Next leaps 23-c (review 1): a council HOST names the Build › Code
+        # session it serves — a link that reaches it anyway opens THAT one.
+        from ...harness.council_hosts import host_of as _council_host_of
+
+        _host = _council_host_of(row)
+        if _host is not None:
+            view["council_of"] = _host["of"]
         return view
 
     def _vendor_switch(setup: dict[str, Any], provider: "str | None") -> dict[str, Any]:

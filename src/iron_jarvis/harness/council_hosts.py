@@ -64,9 +64,17 @@ KEEP_WHILE_RUNNING = (
     "Keep waits until {tool}'s reply in its session has ended: the kept files go into the folder it works "
     "in. Nothing was changed."
 )
+#: Said after the folder's busy rule when the council's start waits for it.
+NOTHING_STARTED = "The council did not start."
 NOT_HOSTED = "That council is not one of this session's."
 ASK_FROM_ITS_SESSION = (
     "This session holds the council of a Build › Code session: ask the council there. Nothing started."
+)
+#: A message (any turn: typed, queued, carried on, a night task's) on a host:
+#: the host only ever runs the council its Build › Code session asked for.
+MESSAGE_ON_HOST = (
+    "This session only holds the council of a Build › Code session: its card is in that session's "
+    "conversation, and messages go there. Nothing was sent."
 )
 GONE = "There is no such coding session."
 
@@ -114,6 +122,68 @@ def host_of(row_or_setup: Any) -> "dict[str, str] | None":
 def is_hidden(row: Any) -> bool:
     """A council host is never listed in Chat › Code."""
     return host_of(row) is not None
+
+
+def addresses(engine: Any, thread_ids: "Any") -> "dict[str, dict[str, str]]":
+    """WHERE A HOST IS SHOWN (review 1 of 23-c): ``{host id: {"session":
+    <the Build › Code session's id>, "title": <its title>, "harness": <its
+    tool>}}`` for every council host among ``thread_ids`` (every other id is
+    left out). Each place that names or opens a Chat › Code thread — Running
+    now, the finish and stall notices, an account limit's notice, the bell's
+    waiting row — sends a host's line to the Build › Code session it serves,
+    never to the hidden host. ONE read of the setup column (never a message
+    body), then one row per host found. BLOCKING. Never raises ({})."""
+    ids = sorted({str(t).strip() for t in (thread_ids or ()) if str(t or "").strip()})
+    if not ids:
+        return {}
+    try:
+        from sqlmodel import select
+
+        from ..core.db import session_scope
+        from ..core.models import ChatThreadRecord as T
+        from ..hosted import store
+
+        with session_scope(engine) as db:
+            rows = list(db.exec(select(T.id, T.setup_json).where(T.id.in_(ids))))  # type: ignore[attr-defined]
+        out: dict[str, dict[str, str]] = {}
+        for tid, setup_json in rows:
+            host = host_of(setup_json or "")
+            if host is None:
+                continue
+            rec = store.get(engine, host["of"])
+            out[str(tid)] = {
+                "session": host["of"],
+                "title": str(getattr(rec, "title", "") or "") if rec is not None else "",
+                "harness": str(getattr(rec, "harness", "") or "") if rec is not None else "",
+            }
+        return out
+    except Exception:  # noqa: BLE001 — a listing never fails over this
+        log.warning("could not read which coding sessions hold a council", exc_info=True)
+        return {}
+
+
+def address_of(engine: Any, thread_id: str) -> "dict[str, str] | None":
+    """:func:`addresses` for one thread (None for every ordinary one).
+    BLOCKING."""
+    return addresses(engine, [thread_id]).get(str(thread_id or "").strip())
+
+
+def notice_fields(engine: Any, thread_id: str, title: str) -> "tuple[dict[str, Any], str]":
+    """``(payload fields, event session id)`` of a Chat › Code notice about
+    ``thread_id`` (``build.turn_finished``, ``build.turn_stalled``,
+    ``build.account_limit``): an ordinary session's own (its id, its title,
+    ``build:<id>``); a HOST's are its Build › Code session's (that id, that
+    title, ``surface: "build_app"``, ``build_app:<id>``), so the bell, the
+    tray and the phone open the conversation the council's card is in.
+    BLOCKING (one read). Never raises."""
+    from ..hosted import news
+    from . import sessions as S
+
+    addr = address_of(engine, thread_id)
+    if addr is None:
+        return {"thread_id": thread_id, "title": title}, S.session_id_for(thread_id)
+    return ({"thread_id": addr["session"], "title": addr["title"], "surface": news.SURFACE, "council": True},
+            news.session_id_for(addr["session"]))
 
 
 def tool_label(rec: Any) -> str:
@@ -215,26 +285,37 @@ KEEP_FROM_ITS_SESSION = (
 )
 
 
-def _busy(platform: Any, sid: str) -> bool:
-    """The Build › Code session's tool works now: a reply runs, or it still
-    works in the background (never the Keep's own hold of the session)."""
-    svc = getattr(platform, "hosted", None)
-    live = getattr(svc, "live", {}).get(sid) if svc is not None else None
-    if live is None:
-        return False
+def folder_busy(svc: Any, rec: Any) -> str:
+    """Why the Build › Code session ``rec``'s folder may not be copied or
+    written now, in words ("" = it may): its check runs
+    (``hosted/proof.checking``), or anything Iron Jarvis knows of writes in
+    it — a reply, its tool working by itself or its helpers, a helper
+    session, the session open in a terminal, another session's reply in the
+    same folder (``hosted/branching.files_busy_words``, the Changes pane's
+    one rule). The council's start (with the session held) and Keep (inside
+    its locks) both refuse by it. BLOCKING. Never raises (unsure is busy)."""
+    from ..hosted import branching as BR
+    from ..hosted import proof as PROOF
+    from ..hosted import session_git as SG
+
+    if svc is None or rec is None:
+        return ""
     try:
-        turn = getattr(live, "turn", None)
-        if turn is not None and getattr(turn, "running", False):
-            return True
-        return bool(getattr(live, "working_alone", False)) or bool(getattr(live, "starting", False))
+        if PROOF.checking(svc, rec.id):
+            return SG.CHECKING_NOW
+        live = getattr(svc, "live", {}).get(rec.id)
+        return BR.files_busy_words(svc, rec, live)
     except Exception:  # noqa: BLE001 — unsure is busy
-        return True
+        log.warning("could not tell whether a Build › Code session's folder is free", exc_info=True)
+        return KEEP_WHILE_RUNNING.format(tool=tool_label(rec))
 
 
 def keep_refusal(platform: Any, row: Any, *, held: bool = False) -> str:
     """Why Keep may not land in a Build › Code session's folder now ("" =
     it may): ONLY through that session's own route, which holds the session
-    (``held``), and never while its tool works there. BLOCKING (one read)."""
+    (``held``), and never while anything writes in its folder
+    (:func:`folder_busy`) — read HERE, inside Keep's locks, so the check and
+    the landing are one step. BLOCKING."""
     if host_of(row) is None:
         return ""
     if not held:
@@ -242,9 +323,7 @@ def keep_refusal(platform: Any, row: Any, *, held: bool = False) -> str:
     rec = hosted_row_of(platform.engine, row)
     if rec is None:
         return GONE
-    if _busy(platform, rec.id):
-        return KEEP_WHILE_RUNNING.format(tool=tool_label(rec))
-    return ""
+    return folder_busy(getattr(platform, "hosted", None), rec)
 
 
 def last_question(events: list[dict[str, Any]]) -> str:
@@ -336,8 +415,10 @@ def card_words(card: dict[str, Any]) -> str:
 
 
 __all__ = [
-    "ARCHIVED", "ASK_FROM_ITS_SESSION", "EVENT", "HOST_KEY", "HostRefused", "KEEP_WHILE_RUNNING", "KIND_BUILD_CODE", "NOT_HOSTED",
-    "NO_FOLDER", "PLANNING", "RUNNING", "card_words", "clean_host", "host_for", "host_of", "hosted_handoff",
-    "hosted_row_of", "is_hidden", "keep_refusal", "lands_in_folder", "last_question", "level_for",
-    "read_events", "tool_label", "write_event",
+    "ARCHIVED", "ASK_FROM_ITS_SESSION", "EVENT", "HOST_KEY", "HostRefused", "KEEP_WHILE_RUNNING", "KIND_BUILD_CODE",
+    "MESSAGE_ON_HOST", "NOTHING_STARTED", "NOT_HOSTED", "NO_FOLDER", "PLANNING", "RUNNING", "address_of",
+    "addresses", "card_words",
+    "clean_host", "host_for", "host_of", "hosted_handoff", "hosted_row_of", "is_hidden", "keep_refusal",
+    "folder_busy", "lands_in_folder", "last_question", "level_for", "notice_fields", "read_events", "tool_label",
+    "write_event",
 ]
