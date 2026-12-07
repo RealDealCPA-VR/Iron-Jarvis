@@ -129,21 +129,36 @@ export function daemonStateOf(state: unknown): ShellDaemonState | null {
 export interface ShellHotkeys {
   window: string | null;
   spotlight: string | null;
-  preferred: { window: string | null; spotlight: string | null };
+  preferred: { window: string | null; spotlight: string | null; talk?: string | null };
+  /** Next leaps 37-b: the talk key really held, or null (off, not set, or
+   *  taken by another program). Absent from a desktop app without it. */
+  talk?: string | null;
+  /** 37-b: another program holds the talk key picked, so none is held. */
+  talkTaken?: boolean;
 }
 
 export function hotkeysOf(state: unknown): ShellHotkeys | null {
   if (!state || typeof state !== "object") return null;
-  const s = state as { hotkeys?: unknown; preferred?: unknown };
+  const s = state as { hotkeys?: unknown; preferred?: unknown; talkKey?: unknown };
   if (!s.hotkeys || typeof s.hotkeys !== "object") return null;
   const key = (v: unknown): string | null =>
     typeof v === "string" && v.trim() && v.length <= 60 ? v.trim() : null;
   const h = s.hotkeys as Record<string, unknown>;
   const p = (s.preferred && typeof s.preferred === "object" ? s.preferred : {}) as Record<string, unknown>;
+  // 37-b: only a desktop app that has the talk key says so (`talkKey`).
+  const talk =
+    s.talkKey && typeof s.talkKey === "object"
+      ? { talk: key(h.talk), talkTaken: (s.talkKey as { taken?: unknown }).taken === true, preferredTalk: key(p.talk) }
+      : null;
   return {
+    ...(talk ? { talk: talk.talk, talkTaken: talk.talkTaken } : {}),
     window: key(h.window),
     spotlight: key(h.spotlight),
-    preferred: { window: key(p.window), spotlight: key(p.spotlight) },
+    preferred: {
+      window: key(p.window),
+      spotlight: key(p.spotlight),
+      ...(talk ? { talk: talk.preferredTalk } : {}),
+    },
   };
 }
 

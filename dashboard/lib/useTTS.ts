@@ -217,8 +217,10 @@ export interface UseTTS {
    * Speak `text` (split into sentences). When `enabled` is false this is a
    * no-op. Passing the same text twice in a row is ignored, so it is safe to
    * call on every render with the latest assistant output.
+   * 37-b: `force` reads it even while voice is off: the reply to a turn the
+   * talk key sent is read aloud, that turn only (the press is the consent).
    */
-  speak: (text: string) => void;
+  speak: (text: string, force?: boolean) => void;
   /**
    * Zero the per-turn "already consumed" counter used by {@link speakMore}.
    * Call once at the start of a streaming turn before feeding deltas.
@@ -229,9 +231,10 @@ export interface UseTTS {
    * text so far, enqueue only the newly-complete sentences (via
    * `takeCompleteSentences`) WITHOUT cancelling in-flight speech and WITHOUT the
    * whole-reply dedupe. Pass `flush = true` on stream end to speak a trailing
-   * fragment. No-op while voice is off.
+   * fragment. No-op while voice is off, unless `force` (37-b: the talk key's
+   * turn, that turn only).
    */
-  speakMore: (fullText: string, flush?: boolean) => void;
+  speakMore: (fullText: string, flush?: boolean, force?: boolean) => void;
   /** Stop and clear the queue immediately (and end any read-aloud). */
   cancel: () => void;
   /**
@@ -532,9 +535,9 @@ export function useTTS(): UseTTS {
   }, [refreshStatus]);
 
   const speak = useCallback(
-    (text: string) => {
+    (text: string, force = false) => {
       const s = synth();
-      if ((!s && engineRef.current !== "this_pc") || !enabledRef.current) return;
+      if ((!s && engineRef.current !== "this_pc") || (!enabledRef.current && !force)) return;
       // Idea 30-a: a figure's link is never read out (its words are).
       const clean = withoutPlaceLinks(text || "").trim();
       if (!clean || clean === lastSpokenRef.current) return;
@@ -574,9 +577,9 @@ export function useTTS(): UseTTS {
   }, [freshen]);
 
   const speakMore = useCallback(
-    (fullText: string, flush = false) => {
+    (fullText: string, flush = false, force = false) => {
       const s = synth();
-      if ((!s && engineRef.current !== "this_pc") || !enabledRef.current) return;
+      if ((!s && engineRef.current !== "this_pc") || (!enabledRef.current && !force)) return;
       // Idea 30-a: the stream carries the model's plain words and the end of
       // the turn its words with the figures linked. The counter counts the
       // words, so both are fed without the links: the last flush starts where

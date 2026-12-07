@@ -681,7 +681,9 @@ import { OFFLINE_WORDS } from "@/lib/offlineWords";
 import { PACK_OFF_IN_CHAT_LINE, PACK_OFF_WORD } from "@/lib/extensionWords";
 import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import { QUICK_ASK_PARAM, takeQuickAskTurn, type QuickAskTurn } from "@/lib/chatAsk";
-import { CompactChatContext, doorToMainWindow, takeMainWindowFile, toMainWindow, useAnswerWindow } from "@/lib/quickAnswer";
+import { CompactChatContext, doorToMainWindow, isAnswerWindow, takeMainWindowFile, toMainWindow, useAnswerWindow } from "@/lib/quickAnswer";
+import { isSpokenTurn, QUICK_LISTEN_PARAM, useQuickListen, wantsListen, type SpokenTurn } from "@/lib/quickListen";
+import { TalkKeyOffer } from "@/components/chat/TalkKeyOffer";
 import { QuickAskHeader } from "@/components/chat/QuickAskHeader";
 import { ModuleTitle } from "@/components/PageHeader";
 import { PageShell, Reveal } from "@/components/motion";
@@ -5477,6 +5479,17 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
   // Voice Chat only auto-sends text that CAME from dictation — typing while
   // voice chat is on must never fire a surprise send.
   const inputFromVoiceRef = useRef(false);
+  // 37-b: the pause send's `armed` is worked out while the page draws, and
+  // the ref above turns true AFTER the draw that brought the words (the
+  // engine sets the words and clears the live words in one go, so nothing
+  // draws again). One extra draw when it turns true arms it: the first words
+  // heard are sent on a pause, not only the second lot.
+  const [, setVoiceArmTick] = useState(0);
+  // Next leaps 37-b: the words the talk key sent (lib/quickListen), and
+  // whether the turn running now is that one: its reply is read aloud, that
+  // turn only, even with "Read replies aloud" off (the press is the consent).
+  const spokenTurnRef = useRef<SpokenTurn | null>(null);
+  const speakTurnRef = useRef(false);
 
   const bottomRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null); // the message scroll container
@@ -6132,6 +6145,11 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
         // "Add a file"), sent as this turn's attachments (sendQuickTurn).
         void takeQuickAskTurn(params.toString()).then((turn) => sendQuickTurnRef.current(turn));
       }
+      // Next leaps 37-b: the talk key opened this answer window LISTENING.
+      // Only the desktop's own answer window listens from its address; a
+      // `?listen=1` anywhere else never opens the microphone.
+      const listenParam = params.get(QUICK_LISTEN_PARAM) !== null;
+      if (wantsListen(window.location.search, isAnswerWindow())) quickListen.start();
       if (skill) {
         // Arm, don't validate: an unknown name just yields a chip the user can
         // clear, which beats silently dropping their pick. markSetupChanged so
@@ -6155,9 +6173,9 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
         const open = readOpenThread();
         if (open && open.project === wantedProjectId()) void openThread(open.id, { restore: true });
       }
-      if (ask || skill || thread || wantPersona || fresh || openModels || about || archived || quick || folderParam) {
+      if (ask || skill || thread || wantPersona || fresh || openModels || about || archived || quick || folderParam || listenParam) {
         // Strip the params so a refresh doesn't resurrect stale state over
-        // whatever the user has done since.
+        // whatever the user has done since (37-b: a reload never listens).
         const url = new URL(window.location.href);
         url.searchParams.delete("ask");
         url.searchParams.delete("skill");
@@ -6170,6 +6188,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
         url.searchParams.delete("archived");
         url.searchParams.delete("folder");
         url.searchParams.delete(QUICK_ASK_PARAM);
+        url.searchParams.delete(QUICK_LISTEN_PARAM);
         window.history.replaceState(null, "", url.toString());
       }
     } catch {
@@ -9753,10 +9772,49 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
     if (dictation.transcript.length > dictEmittedRef.current) {
       const delta = dictation.transcript.slice(dictEmittedRef.current);
       dictEmittedRef.current = dictation.transcript.length;
+      if (!inputFromVoiceRef.current) setVoiceArmTick((t) => t + 1); // 37-b: arm the pause send now
       inputFromVoiceRef.current = true;
       composer.setText(appendDictation(composer.get().text, delta));
     }
   }, [dictation.transcript]);
+
+  // Next leaps 37-b: Quick Ask LISTENING, the talk key's page half
+  // (lib/quickListen). The same ONE dictation engine; VoiceAutoSend sends on
+  // a pause (the Voice Chat rule) and the second press sends at once. The
+  // microphone stops on the send, on Esc and when the window is hidden.
+  const quickListen = useQuickListen({
+    compact,
+    dictation,
+    hush: () => tts.cancel(),
+    onStart: () => {
+      dictEmittedRef.current = 0;
+    },
+    keepWords: (words) => {
+      inputFromVoiceRef.current = true;
+      composer.setText(appendDictation(composer.get().text, words));
+    },
+    sendHeard: () => {
+      const text = composer.get().text;
+      if (text.trim()) sendSpoken(text);
+    },
+  });
+
+  /** Send what the talk key heard: that turn's reply is read aloud. */
+  function sendSpoken(text: string) {
+    spokenTurnRef.current = { text: text.trim(), at: Date.now() };
+    send(text);
+  }
+
+  /** The send on a pause: Voice Chat's, or the talk key's (whose microphone
+   *  then stops: it listens for one turn). */
+  function sendOnPause(text: string) {
+    if (quickListen.active) {
+      quickListen.sent();
+      sendSpoken(text);
+      return;
+    }
+    send(text);
+  }
 
   /** Composer mic: plain dictation into the input (works in any mode). */
   function micToggle() {
@@ -10104,12 +10162,14 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
   /** Feed streamed text into incremental TTS: reset the per-turn counter on the
    *  first call, then speak only the newly-complete sentences. No-op if muted. */
   function feedTTS(full: string, flush: boolean) {
-    if (!tts.enabled) return;
+    // 37-b: the talk key's turn is read aloud even with voice off.
+    const force = speakTurnRef.current;
+    if (!tts.enabled && !force) return;
     if (!ttsStreamStartedRef.current) {
       tts.resetStream();
       ttsStreamStartedRef.current = true;
     }
-    tts.speakMore(full, flush);
+    tts.speakMore(full, flush, force);
   }
 
   /** v1.311.0 (W3-1): the stream sent `reset` and a rewrite follows. The
@@ -10119,7 +10179,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
    *  `full`: a rewrite whose first token is longer than the discarded text
    *  never looks shorter. Before the first token there is nothing to undo. */
   function resetTTSFeed() {
-    if (!tts.enabled || !ttsStreamStartedRef.current) return;
+    if ((!tts.enabled && !speakTurnRef.current) || !ttsStreamStartedRef.current) return;
     // v1.480.0: the words being taken back are still queued to be read out.
     // Stop them first, or the user hears the withdrawn reply and then the
     // new one (the look-first check takes a whole reply back).
@@ -10578,6 +10638,11 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
     setChatBusy(true);
     busyRef.current = true; // third plan CS1: read through the ref, said now
     ttsStreamStartedRef.current = false; // new turn — feedTTS will reset the counter
+    // 37-b: the turn the talk key sent is read aloud, THIS turn only (its
+    // words, lately); every other turn follows "Read replies aloud".
+    speakTurnRef.current =
+      !opts.quietly && !opts.rejoin && isSpokenTurn(spokenTurnRef.current, history[history.length - 1], Date.now());
+    if (speakTurnRef.current) spokenTurnRef.current = null;
     // Files the user GAVE this turn join the rail up front (v1.166.0): "made
     // or was given" — an upload the user has to re-find on disk defeats the
     // rail, and the file is uploaded and in the committed bubble even if the
@@ -11240,7 +11305,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
         ];
         setMessages(done);
         queueSave(done);
-        if (!ttsStreamStartedRef.current) tts.speak(caption);
+        if (!ttsStreamStartedRef.current) tts.speak(caption, speakTurnRef.current);
         showDocPreview(res.documents);
         return;
       }
@@ -11262,7 +11327,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
       setMessages(mergeContinuation(full));
       // Nothing streamed on this path (endpoint absent), so this is the first and
       // only speak — no risk of re-voicing sentences speakMore already spoke.
-      if (!ttsStreamStartedRef.current) tts.speak(reply);
+      if (!ttsStreamStartedRef.current) tts.speak(reply, speakTurnRef.current); // 37-b: the talk key's turn
       queueSave(mergeContinuation(full)); // the turn is complete — persist it
       showDocPreview(res.documents); // a generated doc appears beside the chat
       if (!opts.quietly) maybePopMemory(mergeContinuation(full), gen, turnId); // 15-a: MIRROR NOTE — the stream lane
@@ -16688,13 +16753,21 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
                         if (!localOnlyRef.current) toggleLocalOnly();
                       }}
                     />
+                    {/* 37-b (D-37.2): the talk key, offered once in the desktop
+                        app, the first time you talk here or open Quick Ask. */}
+                    <TalkKeyOffer trigger={compact || dictation.listening} />
                     {/* Voice status strip — live mic/speech feedback for both the
                         composer mic and hands-free Voice Chat. */}
                     {(voiceMode ||
+                      quickListen.active ||
+                      quickListen.finishing ||
                       dictation.listening ||
                       dictation.processing ||
                       dictation.error) && (
-                      <div className="flex items-center gap-2 px-4 pt-2.5 text-xs">
+                      <div
+                        className="flex items-center gap-2 px-4 pt-2.5 text-xs"
+                        data-testid={quickListen.active || quickListen.finishing ? "quick-listen-strip" : undefined}
+                      >
                         <span
                           className={`h-2 w-2 shrink-0 rounded-full ${
                             dictation.listening
@@ -16702,6 +16775,11 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
                               : "bg-zinc-600"
                           }`}
                         />
+                        {/* 37-b: the talk key's listening is told by an icon
+                            and words too, never by the dot's colour alone. */}
+                        {quickListen.active && dictation.listening ? (
+                          <Mic size={12} className="shrink-0 text-tone-danger" aria-hidden />
+                        ) : null}
                         {dictation.error ? (
                           <span className="truncate text-tone-danger">{dictation.error}</span>
                         ) : tts.speaking ? (
@@ -16716,12 +16794,30 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
                           </span>
                         ) : dictation.listening ? (
                           <span className="text-zinc-400">
-                            listening…{voiceMode ? " pause to send" : ""}
+                            listening…
+                            {quickListen.active
+                              ? " pause to send, or press the talk key again"
+                              : voiceMode
+                                ? " pause to send"
+                                : ""}
                           </span>
+                        ) : quickListen.finishing ? (
+                          <span className="text-accent-soft/80">sending what you said…</span>
+                        ) : quickListen.active ? (
+                          <span className="text-zinc-400">opening the microphone…</span>
                         ) : busy ? (
                           <span className="text-zinc-500">thinking…</span>
                         ) : (
                           <span className="text-zinc-500">voice chat on</span>
+                        )}
+                        {(quickListen.active || quickListen.finishing) && (
+                          <button
+                            type="button"
+                            onClick={quickListen.cancel}
+                            className="ml-auto shrink-0 text-zinc-500 transition-colors hover:text-zinc-300"
+                          >
+                            stop listening
+                          </button>
                         )}
                         {voiceMode && (
                           <button
@@ -16732,6 +16828,22 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
                             end voice chat
                           </button>
                         )}
+                      </div>
+                    )}
+                    {/* 37-b: the talk key's microphone closed by itself (nothing
+                        heard) or could not open: one line, until it is closed
+                        or the key is pressed again. */}
+                    {quickListen.note && (
+                      <div className="flex items-start gap-2 px-4 pt-2.5 text-xs text-zinc-400" role="status" data-testid="quick-listen-note">
+                        <MicOff size={12} className="mt-0.5 shrink-0" aria-hidden />
+                        <span className="min-w-0 flex-1">{quickListen.note}</span>
+                        <button
+                          type="button"
+                          onClick={quickListen.clearNote}
+                          className="shrink-0 text-zinc-500 transition-colors hover:text-zinc-300"
+                        >
+                          Close
+                        </button>
                       </div>
                     )}
                     {/* Next leaps 37-a (D-37.4): the natural voice could not
@@ -17526,10 +17638,12 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
                     </div>
                     {/* v1.250.0 (S-05): headless — Voice Chat's auto-send watches
                         the dictated text without the page watching it. */}
+                    {/* 37-b: the talk key's listening sends on a pause by the
+                        same rule, then its microphone stops (sendOnPause). */}
                     <VoiceAutoSend
                       store={composer}
                       armed={
-                        voiceMode &&
+                        (voiceMode || quickListen.active) &&
                         !busy &&
                         !tts.speaking &&
                         inputFromVoiceRef.current &&
@@ -17538,7 +17652,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
                         !dictation.error
                       }
                       delayMs={dictation.engine === "server" ? 350 : 1500}
-                      onSend={send}
+                      onSend={sendOnPause}
                     />
                   </div>
                   {/* Under the card, small and muted (v1.326.0): the conversation

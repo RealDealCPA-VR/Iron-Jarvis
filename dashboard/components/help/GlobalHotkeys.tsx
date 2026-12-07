@@ -16,7 +16,7 @@ import { hotkeysOf, isDesktopShell, shellBridge, type ShellHotkeys } from "@/lib
 
 /** What one line says: the key, or why there is none. */
 export interface HotkeyLine {
-  id: "window" | "spotlight";
+  id: "window" | "spotlight" | "talk";
   what: string;
   key: string | null;
   note: string;
@@ -51,11 +51,36 @@ export function hotkeyLines(h: ShellHotkeys): HotkeyLine[] {
       }. Iron Jarvis tries again later; the tray's “${trayItem}” always works.`,
     };
   };
-  return [
+  const lines = [
     line("window", "Bring up Iron Jarvis from anywhere", "Open Iron Jarvis"),
     // 36-a: one name, Quick Ask, as the tray's item says.
     line("spotlight", "Quick Ask from any app: the answer appears right there", "Quick Ask…"),
   ];
+  // Next leaps 37-b: the talk key, only from a desktop app that has it. It
+  // is never on by itself (D-37.2), so "no key" is its everyday state.
+  if (h.talk !== undefined) lines.push(talkLine(h));
+  return lines;
+}
+
+/** The talk key's line (37-b). Pure. */
+export function talkLine(h: ShellHotkeys): HotkeyLine {
+  const what = "Talk to Iron Jarvis from any program: a pause, or the key again, sends what you said";
+  if (h.talk) return { id: "talk", what, key: h.talk, note: "" };
+  const tray = "the tray's “Talk to Iron Jarvis” always works.";
+  if (h.talkTaken) {
+    return {
+      id: "talk",
+      what,
+      key: null,
+      note: `No key right now: another app holds ${h.preferred.talk ?? "the key you picked"}. Pick another in Settings › System › Desktop app; ${tray}`,
+    };
+  }
+  return {
+    id: "talk",
+    what,
+    key: null,
+    note: `Off until you pick a talk key in Settings › System › Desktop app; ${tray}`,
+  };
 }
 
 export const BROWSER_HOTKEYS_WORDS =

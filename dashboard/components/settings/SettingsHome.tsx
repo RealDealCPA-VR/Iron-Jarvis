@@ -44,6 +44,7 @@ import { AccessSummary } from "@/components/settings/AccessSummary";
 import { ConnectionsHome } from "@/components/settings/ConnectionsHome";
 import { SealedRoomLine } from "@/components/settings/SealedRoomLine";
 import { NaturalVoiceLine } from "@/components/settings/NaturalVoiceLine";
+import { TalkKeyLine } from "@/components/settings/TalkKeyLine";
 import { settingsRowLabel } from "@/lib/settingsRows";
 import { SETTINGS_HASH, SETTINGS_OPEN_EVENT, type SettingsTarget } from "@/lib/settingsOpen";
 
@@ -252,6 +253,9 @@ export const SECTION_LINES: Record<string, ComponentType> = {
   // Next leaps 37-a: the natural voice's download, sample and Remove sit in
   // the existing Voice section, beside its two rows.
   Voice: NaturalVoiceLine,
+  // Next leaps 37-b: the talk key as the desktop app really holds it (on,
+  // taken by another program, off), beside its row in Desktop app.
+  "Desktop app": TalkKeyLine,
 };
 
 /** The Appearance group's own Theme card (not a folded section). */

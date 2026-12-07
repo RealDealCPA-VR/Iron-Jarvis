@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.697.0
+
+**Talk to Iron Jarvis from any program with the talk key.** With your hands in another program, press the talk key, say what you want and pause.
+
 ## v1.696.0
 
 **Send a coding session to your other computer.** A coding session in **Chat › Code** or **Build › Code** can now go to your desk the way a chat can: its branch with all its commits, the changes you have not committed yet in the session's folder, and a note of what was done so far.
@@ -77,7 +81,3 @@
 ## v1.679.0
 
 **This folder's record: by kind of work, with time and cost.** At the foot of a coding session's model menu (Chat › Code and Build › Code, when you start a session and inside one) there is now a quiet press, **This folder's record**, once the folder has a record.
-
-## v1.678.0
-
-**A failed check on a Build › Code pull request is fixed by the same tool.** When a Build › Code session has opened a pull request, Iron Jarvis now watches its checks on GitHub, the way it already did for Chat › Code.
