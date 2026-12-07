@@ -242,7 +242,18 @@ const press = (which: keyof typeof heard) =>
   });
 const lastReport = () => listening.mock.calls.at(-1)?.[0];
 const sentWords = (i = 0) => (H.stream.bodies[i].messages as { role: string; content: string }[]).at(-1);
-const pause = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+/** Let `ms` pass on the page's own (fake) clock: every timer due by then
+ *  fires, so a "nothing more happened" check really waited that long. Needs
+ *  `vi.useFakeTimers({ shouldAdvanceTime: true })` (waitFor still runs). */
+const elapse = (ms: number) =>
+  act(async () => {
+    await vi.advanceTimersByTimeAsync(ms);
+  });
+/** Let the promises already started settle (no clock involved). */
+const settle = () =>
+  act(async () => {
+    for (let i = 0; i < 10; i += 1) await Promise.resolve();
+  });
 
 beforeEach(() => {
   H.api.posts.length = 0;
@@ -315,6 +326,12 @@ async function listeningNow() {
 }
 
 describe("the talk key opens Quick Ask listening (37-b)", () => {
+  // The page's own clock is faked (it still moves with real time, so waitFor
+  // runs): "nothing more happened" is checked by moving it, never a sleep.
+  beforeEach(() => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+  });
+
   it("?listen=1 in the answer window opens the microphone at once, with a sign in words, and a reload never listens", async () => {
     window.history.replaceState({}, "", LISTEN_URL);
     render(<ChatPage />);
@@ -334,7 +351,7 @@ describe("the talk key opens Quick Ask listening (37-b)", () => {
     render(<ChatPage />);
     await listeningNow();
     setDict({ interim: "what is on my" });
-    await pause(450);
+    await elapse(450);
     expect(H.stream.bodies).toHaveLength(0); // still talking: no send
     setDict({ interim: "", transcript: "what is on my list today" });
     await waitFor(() => expect(H.stream.bodies).toHaveLength(1));
@@ -343,7 +360,7 @@ describe("the talk key opens Quick Ask listening (37-b)", () => {
     expect(H.dict.listening).toBe(false);
     await waitFor(() => expect(lastReport()).toEqual({ active: false, mic: false }));
     await waitFor(() => expect(screen.queryByTestId("quick-listen-strip")).toBeNull());
-    await pause(450);
+    await elapse(450);
     expect(H.stream.bodies).toHaveLength(1);
   });
 
@@ -368,7 +385,7 @@ describe("the talk key opens Quick Ask listening (37-b)", () => {
       H.stream.release!({ reply: "One more answer." });
     });
     await screen.findByText("One more answer.");
-    await pause(20);
+    await elapse(20);
     expect(H.tts.speakMore.mock.calls.length).toBe(readBefore);
     expect(H.tts.speak.mock.calls.every((c) => c[1] !== true)).toBe(true);
   });
@@ -385,7 +402,7 @@ describe("the talk key opens Quick Ask listening (37-b)", () => {
     await waitFor(() => expect(H.stream.bodies).toHaveLength(1));
     expect(sentWords()).toEqual({ role: "user", content: "remind me to water the plants" });
     await waitFor(() => expect(lastReport()).toEqual({ active: false, mic: false }));
-    await pause(QUICK_LISTEN_SETTLE_MS + 400);
+    await elapse(QUICK_LISTEN_SETTLE_MS + 400);
     expect(H.stream.bodies).toHaveLength(1);
     // Its reply is read aloud too.
     await act(async () => {
@@ -412,7 +429,7 @@ describe("the talk key opens Quick Ask listening (37-b)", () => {
     expect(hide).not.toHaveBeenCalled();
     await waitFor(() => expect(lastReport()).toEqual({ active: false, mic: false }));
     await waitFor(() => expect(screen.queryByTestId("quick-listen-strip")).toBeNull());
-    await pause(QUICK_LISTEN_SETTLE_MS + 400);
+    await elapse(QUICK_LISTEN_SETTLE_MS + 400);
     expect(H.stream.bodies).toHaveLength(0);
     expect(box().value).toBe("");
     // The next Esc, with nothing listening, hides the window as before.
@@ -428,8 +445,42 @@ describe("the talk key opens Quick Ask listening (37-b)", () => {
     press("micOff");
     expect(H.dict.stops).toBe(1);
     await waitFor(() => expect(lastReport()).toEqual({ active: false, mic: false }));
-    await pause(QUICK_LISTEN_SETTLE_MS + 400);
+    await elapse(QUICK_LISTEN_SETTLE_MS + 400);
     expect(H.stream.bodies).toHaveLength(0);
+  });
+
+  it("closing the window stops the talk key's reading of its reply (voice off)", async () => {
+    window.history.replaceState({}, "", LISTEN_URL);
+    render(<ChatPage />);
+    await listeningNow();
+    setDict({ transcript: "read me the whole list" });
+    await waitFor(() => expect(H.stream.bodies).toHaveLength(1));
+    await act(async () => {
+      H.stream.release!({ reply: "Here is the whole list, read slowly." });
+    });
+    await waitFor(() => expect(H.tts.speakMore).toHaveBeenCalledWith("Here is the whole list, read slowly.", true, true));
+    const cancels = H.tts.cancel.mock.calls.length;
+    // Its close button hides the window: the reading stops with it.
+    press("micOff");
+    expect(H.tts.cancel).toHaveBeenCalledTimes(cancels + 1);
+  });
+
+  it("hidden after the second press: what was heard is still sent, and its reply is not read aloud", async () => {
+    window.history.replaceState({}, "", LISTEN_URL);
+    render(<ChatPage />);
+    await listeningNow();
+    setDict({ interim: "remind me at noon" });
+    press("stop");
+    press("micOff");
+    await waitFor(() => expect(H.stream.bodies).toHaveLength(1));
+    expect(sentWords()).toEqual({ role: "user", content: "remind me at noon" });
+    await act(async () => {
+      H.stream.release!({ reply: "Noon it is." });
+    });
+    // The text is drawn after the reply's last words went to the voice.
+    await screen.findByText("Noon it is.");
+    expect(H.tts.speakMore).not.toHaveBeenCalled();
+    expect(H.tts.speak.mock.calls.every((c) => c[1] !== true)).toBe(true);
   });
 
   it("a press while the window is already open listens again; stop listening closes it", async () => {
@@ -450,7 +501,7 @@ describe("the talk key opens Quick Ask listening (37-b)", () => {
     window.history.replaceState({}, "", "/chat?listen=1");
     render(<ChatPage />);
     await waitFor(() => expect(window.location.search).not.toContain("listen="));
-    await pause(50);
+    await elapse(50);
     expect(H.dict.starts).toBe(0);
     expect(screen.queryByTestId("quick-listen-strip")).toBeNull();
     // The main window never hears the desktop's presses either.
@@ -460,7 +511,7 @@ describe("the talk key opens Quick Ask listening (37-b)", () => {
     window.history.replaceState({}, "", LISTEN_URL);
     render(<ChatPage />);
     await waitFor(() => expect(window.location.search).not.toContain("listen="));
-    await pause(50);
+    await elapse(50);
     expect(H.dict.starts).toBe(0);
   });
 });
@@ -474,7 +525,7 @@ function dictation(patch: Partial<ListenDictation> = {}): ListenDictation {
 
 describe("useQuickListen: the microphone's limits", () => {
   function rig(d0: ListenDictation) {
-    const o = { hush: vi.fn(), onStart: vi.fn(), keepWords: vi.fn(), sendHeard: vi.fn() };
+    const o = { hush: vi.fn(), onStart: vi.fn(), keepWords: vi.fn(), sendHeard: vi.fn(), onHidden: vi.fn() };
     const r = renderHook(({ d }) => useQuickListen({ compact: true, dictation: d, ...o }), {
       initialProps: { d: d0 },
     });
@@ -567,6 +618,58 @@ describe("useQuickListen: the microphone's limits", () => {
     expect(heard.listen).toHaveLength(0);
     expect(listening).not.toHaveBeenCalled();
   });
+
+  it("nothing is said before the first press, and a press whose microphone cannot open is still said", () => {
+    const d = dictation({ supported: false, reason: "no microphone was found" });
+    const r = rig(d);
+    expect(listening).not.toHaveBeenCalled();
+    // It never draws as listening (it ends in the same go), yet the desktop
+    // hears that this press is over, so its next press listens again.
+    act(() => r.result.current.start());
+    expect(r.result.current.active).toBe(false);
+    expect(r.result.current.note).toBe(micUnavailableWords("no microphone was found"));
+    expect(listening).toHaveBeenCalledTimes(1);
+    expect(listening).toHaveBeenLastCalledWith({ active: false, mic: false });
+    act(() => r.result.current.start());
+    expect(listening).toHaveBeenCalledTimes(2);
+  });
+
+  it("after the second press the microphone is said open until the engine has really closed it", () => {
+    const d = dictation();
+    const r = rig(d);
+    act(() => r.result.current.start());
+    r.rerender({ d: { ...d, listening: true } });
+    expect(listening).toHaveBeenLastCalledWith({ active: true, mic: true });
+    act(() => r.result.current.finish());
+    // The browser's own engine closes a moment after stop(): still open.
+    r.rerender({ d: { ...d, listening: true } });
+    expect(r.result.current.finishing).toBe(true);
+    expect(listening).toHaveBeenLastCalledWith({ active: true, mic: true });
+    r.rerender({ d: { ...d, listening: false } });
+    expect(listening).toHaveBeenLastCalledWith({ active: true, mic: false });
+  });
+
+  it("the page told it is hidden: the microphone closes and the page stops the reading", () => {
+    const d = dictation();
+    const r = rig(d);
+    act(() => r.result.current.start());
+    r.rerender({ d: { ...d, listening: true } });
+    Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "hidden" });
+    try {
+      act(() => void document.dispatchEvent(new Event("visibilitychange")));
+    } finally {
+      delete (document as unknown as { visibilityState?: unknown }).visibilityState;
+    }
+    expect(document.visibilityState).toBe("visible");
+    expect(d.stop).toHaveBeenCalledTimes(1);
+    expect(r.result.current.active).toBe(false);
+    expect(r.onHidden).toHaveBeenCalledTimes(1);
+    expect(r.sendHeard).not.toHaveBeenCalled();
+    // The desktop's word that the window was hidden does the same, listening
+    // or not (a reply may still be being read).
+    press("micOff");
+    expect(r.onHidden).toHaveBeenCalledTimes(2);
+  });
 });
 
 describe("the pure parts", () => {
@@ -589,6 +692,7 @@ describe("the pure parts", () => {
 
 describe("useTTS reads a talk key turn with voice off, that call only", () => {
   it("speak and speakMore read only when forced while voice is off", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
     const spoken: string[] = [];
     Object.defineProperty(window, "speechSynthesis", {
       value: {
@@ -614,7 +718,7 @@ describe("useTTS reads a talk key turn with voice off, that call only", () => {
       result.current.resetStream();
       result.current.speakMore("Quiet one. Quiet two.", true);
     });
-    await pause(10);
+    await elapse(10);
     expect(spoken).toEqual([]);
     act(() => {
       result.current.resetStream();
@@ -659,7 +763,7 @@ describe("the talk key is offered once, never held unasked (D-37.2)", () => {
   });
 
   it("No thanks holds nothing, and it is never offered again", async () => {
-    withShell(SHELL_OFF);
+    const { getState } = withShell(SHELL_OFF);
     render(<TalkKeyOffer trigger />);
     await screen.findByTestId("talk-key-offer");
     fireEvent.click(screen.getByTestId("talk-key-offer-no"));
@@ -667,25 +771,29 @@ describe("the talk key is offered once, never held unasked (D-37.2)", () => {
     expect(H.api.puts).toHaveLength(0);
     cleanup();
     render(<TalkKeyOffer trigger />);
-    await pause(20);
+    // Asked again, and the answer read: still never offered again.
+    await waitFor(() => expect(getState).toHaveBeenCalledTimes(2));
+    await settle();
     expect(screen.queryByTestId("talk-key-offer")).toBeNull();
   });
 
   it("not offered when it was answered, untriggered, or outside the desktop app", async () => {
-    withShell({ ...SHELL_OFF, talkKey: { choice: "off", taken: false } });
+    const answered = withShell({ ...SHELL_OFF, talkKey: { choice: "off", taken: false } });
     render(<TalkKeyOffer trigger />);
-    await pause(20);
+    await waitFor(() => expect(answered.getState).toHaveBeenCalledTimes(1));
+    await settle();
     expect(screen.queryByTestId("talk-key-offer")).toBeNull();
     cleanup();
-    withShell(SHELL_OFF);
+    const untriggered = withShell(SHELL_OFF);
     render(<TalkKeyOffer trigger={false} />);
-    await pause(20);
+    await settle();
+    expect(untriggered.getState).not.toHaveBeenCalled();
     expect(screen.queryByTestId("talk-key-offer")).toBeNull();
     expect(window.localStorage.getItem(TALK_KEY_OFFERED)).toBeNull();
     cleanup();
     delete W.ironjarvis;
     render(<TalkKeyOffer trigger />);
-    await pause(20);
+    await settle();
     expect(screen.queryByTestId("talk-key-offer")).toBeNull();
     expect(window.localStorage.getItem(TALK_KEY_OFFERED)).toBeNull();
   });
@@ -695,6 +803,24 @@ describe("the talk key is offered once, never held unasked (D-37.2)", () => {
     window.history.replaceState({}, "", COMPACT_URL);
     render(<ChatPage />);
     await screen.findByTestId("talk-key-offer");
+    expect(H.api.puts.some((p) => p.path === "/settings/values")).toBe(false);
+  });
+
+  it("the main window's chat offers it the first time its microphone listens, and not before", async () => {
+    W.ironjarvis!.quickAsk!.isAnswerWindow = false;
+    const { getState } = withShell(SHELL_OFF);
+    window.history.replaceState({}, "", "/chat");
+    render(<ChatPage />);
+    await screen.findByTestId("chat-composer");
+    await settle();
+    // Not before the chat's microphone listens: nothing asked or remembered.
+    expect(getState).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("talk-key-offer")).toBeNull();
+    expect(window.localStorage.getItem(TALK_KEY_OFFERED)).toBeNull();
+    // The chat's microphone listens (no Quick Ask anywhere): offered.
+    setDict({ listening: true });
+    await screen.findByTestId("talk-key-offer");
+    expect(window.localStorage.getItem(TALK_KEY_OFFERED)).toBe("1");
     expect(H.api.puts.some((p) => p.path === "/settings/values")).toBe(false);
   });
 });

@@ -20,12 +20,15 @@
  * THE MICROPHONE IS OPEN ONLY BETWEEN THE PRESS AND THE SEND. It stops on
  * the send (a pause or the second press), on Esc (nothing is sent; Esc does
  * that one thing, the window stays), when the window is hidden
- * (`quick-ask:mic-off`) and when nothing is heard for
+ * (`quick-ask:mic-off`, or the page told it is hidden; the talk key's reply
+ * is then no longer read aloud: `onHidden`) and when nothing is heard for
  * `QUICK_LISTEN_IDLE_MS` (one line says so). One press listens at most
  * `QUICK_LISTEN_MAX_MS`, then sends what it heard. The page tells the
  * desktop app whether it listens and whether its microphone is open
- * (`quickAsk.listening({active, mic})`), and the desktop app shows the
- * microphone on the taskbar and the tray exactly while `mic`.
+ * (`quickAsk.listening({active, mic})`: on a change and on every press,
+ * even one whose microphone could not open; nothing before the first), and
+ * the desktop app shows the microphone on the tray (and the main window's
+ * taskbar button) exactly while `mic`.
  *
  * Only Quick Ask's answer window listens from its address
  * (`wantsListen`): a `?listen=1` in the main window, in a link or in a
@@ -125,6 +128,10 @@ export interface QuickListenOptions {
   keepWords: (words: string) => void;
   /** Send what is in the box (the page marks that turn as spoken). */
   sendHeard: () => void;
+  /** The window was hidden (its close button, Esc, `quick-ask:mic-off`):
+   *  the page stops reading the talk key's reply aloud, and a send already
+   *  asked for goes on unread. */
+  onHidden?: () => void;
 }
 
 export interface QuickListen {
@@ -149,6 +156,9 @@ export function useQuickListen(o: QuickListenOptions): QuickListen {
   const [finishing, setFinishing] = useState(false);
   const [waiting, setWaiting] = useState(false);
   const [note, setNote] = useState<string | null>(null);
+  // Every press is reported, even one whose microphone could not open at
+  // all (it never draws as listening, so the desktop would still wait for it).
+  const [presses, setPresses] = useState(0);
   const optsRef = useRef(o);
   optsRef.current = o;
   const activeRef = useRef(false);
@@ -187,6 +197,7 @@ export function useQuickListen(o: QuickListenOptions): QuickListen {
     setFinishing(false);
     activeRef.current = true;
     setActive(true);
+    setPresses((n) => n + 1);
     begin();
   }, [begin]);
 
@@ -286,15 +297,22 @@ export function useQuickListen(o: QuickListenOptions): QuickListen {
     return () => window.removeEventListener("keydown", onKey, true);
   }, [active, finishing, cancel]);
 
-  // The window hidden while listening: the microphone closes.
+  // The window hidden (the desktop's `quick-ask:mic-off`, or the page told
+  // it is hidden): a listen stops, a send already asked for goes on, and the
+  // page stops reading the talk key's reply aloud (`onHidden`).
+  const hidden = useCallback(() => {
+    if (activeRef.current) cancel();
+    optsRef.current.onHidden?.();
+  }, [cancel]);
+
   useEffect(() => {
-    if (!active) return;
+    if (!o.compact) return;
     const onHide = () => {
-      if (document.visibilityState === "hidden") cancel();
+      if (document.visibilityState === "hidden") hidden();
     };
     document.addEventListener("visibilitychange", onHide);
     return () => document.removeEventListener("visibilitychange", onHide);
-  }, [active, cancel]);
+  }, [o.compact, hidden]);
 
   // The desktop's presses reach the answer window's page only.
   useEffect(() => {
@@ -312,19 +330,21 @@ export function useQuickListen(o: QuickListenOptions): QuickListen {
     };
     hear(b?.onListen, () => start());
     hear(b?.onStopListening, () => finish());
-    hear(b?.onMicOff, () => {
-      // The window was hidden: a listen stops, a send already asked for goes on.
-      if (activeRef.current) cancel();
-    });
+    hear(b?.onMicOff, () => hidden());
     return () => offs.forEach((off) => off());
-  }, [o.compact, start, finish, cancel]);
+  }, [o.compact, start, finish, hidden]);
 
   // The desktop shows the microphone outside the window exactly while it is
-  // open here (and knows when a press has been answered).
+  // open here (and knows when a press has been answered). Said on a change
+  // and on every press; nothing before the first press.
   const busy = active || waiting || finishing;
   const mic = (active || finishing) && d.listening;
+  const reportedRef = useRef({ busy: false, mic: false, presses: 0 });
   useEffect(() => {
     if (!o.compact) return;
+    const last = reportedRef.current;
+    if (last.busy === busy && last.mic === mic && last.presses === presses) return;
+    reportedRef.current = { busy, mic, presses };
     const fn = bridge()?.listening;
     if (typeof fn !== "function") return;
     try {
@@ -333,7 +353,7 @@ export function useQuickListen(o: QuickListenOptions): QuickListen {
     } catch {
       /* an older desktop app */
     }
-  }, [o.compact, busy, mic]);
+  }, [o.compact, busy, mic, presses]);
 
   return { active, finishing, note, start, finish, cancel, sent, clearNote };
 }

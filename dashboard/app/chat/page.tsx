@@ -5490,6 +5490,9 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
   // turn only, even with "Read replies aloud" off (the press is the consent).
   const spokenTurnRef = useRef<SpokenTurn | null>(null);
   const speakTurnRef = useRef(false);
+  // The answer window was hidden since the last press: nothing the key sent
+  // is read aloud any more (lib/quickListen `onHidden`).
+  const quickHiddenRef = useRef(false);
 
   const bottomRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null); // the message scroll container
@@ -9788,6 +9791,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
     hush: () => tts.cancel(),
     onStart: () => {
       dictEmittedRef.current = 0;
+      quickHiddenRef.current = false;
     },
     keepWords: (words) => {
       inputFromVoiceRef.current = true;
@@ -9797,11 +9801,23 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
       const text = composer.get().text;
       if (text.trim()) sendSpoken(text);
     },
+    // The window was closed or hidden: the talk key's reading stops, and a
+    // send already asked for goes on unread. With "Read replies aloud" on,
+    // replies are read as everywhere else.
+    onHidden: () => {
+      quickHiddenRef.current = true;
+      spokenTurnRef.current = null;
+      if (speakTurnRef.current) {
+        speakTurnRef.current = false;
+        if (!tts.enabled) tts.cancel();
+      }
+    },
   });
 
-  /** Send what the talk key heard: that turn's reply is read aloud. */
+  /** Send what the talk key heard: that turn's reply is read aloud, unless
+   *  the window was hidden since the press. */
   function sendSpoken(text: string) {
-    spokenTurnRef.current = { text: text.trim(), at: Date.now() };
+    if (!quickHiddenRef.current) spokenTurnRef.current = { text: text.trim(), at: Date.now() };
     send(text);
   }
 
