@@ -303,14 +303,15 @@ def session_running(thread_id: str) -> bool:
         return False
 
 
-def fill(pkg: Any, engine: Any, home: Any) -> None:
+def fill(pkg: Any, engine: Any, home: Any, *, own_turn: bool = False) -> None:
     """Make ``pkg`` (a saved Chat › Code session, its history already
     planned) a coding session's package: the bundle and the patch as its
     files, the written hand-off, the tool. A refusal is ``pkg.refusal``.
-    BLOCKING; never raises."""
+    ``own_turn``: the caller is the session's own running reply (the chat
+    tool, asked there), so that reply does not count as "working on a
+    reply". BLOCKING; never raises."""
     from ..harness import council as C
     from ..harness import sessions as S
-    from .hand_over import PackFile
 
     try:
         row = S.get_row(engine, pkg.thread_id)
@@ -319,31 +320,164 @@ def fill(pkg: Any, engine: Any, home: Any) -> None:
 
             pkg.refusal = NO_CHAT
             return
-        if session_running(pkg.thread_id):
+        if not own_turn and session_running(pkg.thread_id):
             pkg.refusal = RUNNING
             return
         folder = S.folder_of(row)
         pkg.folder = folder
-        scratch = scratch_for(home)
-        got = pack(folder, scratch)
-        if isinstance(got, str):
-            drop_scratch(scratch)
-            pkg.refusal = got
-            return
-        pkg.scratch = str(scratch)
-        pkg.files = [
-            PackFile(path=got.bundle, name=BUNDLE_NAME, size=Path(got.bundle).stat().st_size),
-            PackFile(path=got.patch, name=PATCH_NAME, size=Path(got.patch).stat().st_size),
-        ]
-        pkg.outside = 0
-        handoff = C.handoff_text(row) or ""
-        pkg.code = {"kind": CODE_KIND, "tool": TOOL_JARVIS, **got.facts(),
-                    "handoff": handoff[:HANDOFF_CHARS]}
+        _pack_into(pkg, home, folder, TOOL_JARVIS, lambda: C.handoff_text(row) or "")
     except Exception:  # noqa: BLE001 — in words, never the exception's text
         log.warning("hand-over: a coding session could not be read", exc_info=True)
         drop_scratch(getattr(pkg, "scratch", ""))
         pkg.scratch = ""
         pkg.refusal = NOT_PACKED
+
+
+def _pack_into(pkg: Any, home: Any, folder: str, tool: str, handoff_of: Any) -> None:
+    """The bundle and the patch of ``folder`` as ``pkg``'s files, the tool
+    and the written hand-off (``handoff_of()``). BLOCKING; raises only what
+    the caller turns into words."""
+    from .hand_over import PackFile
+
+    scratch = scratch_for(home)
+    got = pack(folder, scratch)
+    if isinstance(got, str):
+        drop_scratch(scratch)
+        pkg.refusal = got
+        return
+    pkg.scratch = str(scratch)
+    pkg.files = [
+        PackFile(path=got.bundle, name=BUNDLE_NAME, size=Path(got.bundle).stat().st_size),
+        PackFile(path=got.patch, name=PATCH_NAME, size=Path(got.patch).stat().st_size),
+    ]
+    pkg.outside = 0
+    handoff = str(handoff_of() or "")
+    pkg.code = {"kind": CODE_KIND, "tool": tool, **got.facts(), "handoff": handoff[:HANDOFF_CHARS]}
+
+
+# --------------------------------------------------------------------------- #
+# a Build › Code session (an outside coding tool's, ``hosted/``)
+# --------------------------------------------------------------------------- #
+
+
+def card_tool_words(tool: str) -> str:
+    """The sending card's line for a session of an outside coding tool: it
+    carries on in Chat › Code there, and why. "" for Iron Jarvis's own."""
+    from ..hosted.words import label
+
+    tool = str(tool or "").strip()
+    if not tool or tool == TOOL_JARVIS:
+        return ""
+    return (
+        f"There it carries on in Chat › Code with Iron Jarvis itself, not in {label(tool)}, because a task "
+        "from another computer may only use what Iron Jarvis lets it use."
+    )
+
+
+def hosted_rows(events: list[dict[str, Any]]) -> list[dict[str, str]]:
+    """A Build › Code session's conversation as ``{role, content}``: each
+    message the user typed and the last finished text of its reply, oldest
+    first (a helper's lines and a message carried from elsewhere left out).
+    Pure."""
+    out: list[dict[str, str]] = []
+    reply = ""
+    for ev in events:
+        if not isinstance(ev, dict) or ev.get("parent"):
+            continue
+        kind = ev.get("type")
+        if kind == "user":
+            if reply:
+                out.append({"role": "assistant", "content": reply})
+            reply = ""
+            text = str(ev.get("text") or "").strip()
+            if text and not ev.get("carry"):
+                out.append({"role": "user", "content": text})
+        elif kind == "text_done":
+            text = str(ev.get("text") or "").strip()
+            if text:
+                reply = text
+    if reply:
+        out.append({"role": "assistant", "content": reply})
+    return out
+
+
+def hosted_busy(platform: Any, sid: str) -> bool:
+    """A Build › Code session working on a reply (or holding a card, or
+    working by itself) right now. On the event loop; never raises."""
+    try:
+        svc = getattr(platform, "hosted", None)
+        live = svc.live.get(str(sid or "")) if svc is not None else None
+        return bool(live is not None and live.busy)
+    except Exception:  # noqa: BLE001 — cannot tell: not busy
+        return False
+
+
+def fill_hosted(pkg: Any, engine: Any, home: Any, *, busy: bool = False) -> bool:
+    """Make ``pkg`` the package of the Build › Code session ``pkg.thread_id``:
+    its conversation (planned like a chat's), its folder's git work, the
+    written hand-off from its own record (``hosted/tool_switch.build``) and
+    its tool. False when there is no such session. A refusal is
+    ``pkg.refusal``. BLOCKING; never raises."""
+    from ..hosted import events as E
+    from ..hosted import store as HS
+    from ..hosted import tool_switch as TS
+    from ..hosted.words import label
+    from .hand_over import EMPTY_CHAT, _rows, plan_rows
+
+    try:
+        row = HS.get(engine, pkg.thread_id)
+    except Exception:  # noqa: BLE001 — no such table yet: no such session
+        return False
+    if row is None:
+        return False
+    pkg.hosted = True
+    try:
+        tool = str(row.harness or "").strip().lower() or "a-coding-tool"
+        pkg.title = " ".join(str(row.title or "").split())[:120] or "a coding session"
+        pkg.folder = str(row.folder or "")
+        if busy:
+            pkg.refusal = RUNNING
+            return True
+        events, _total, _dropped = E.EventLog(home, row.id).read(limit=0)
+        rows = _rows(hosted_rows(events))
+        pkg.messages = len(rows)
+        if not rows:
+            pkg.refusal = EMPTY_CHAT
+            return True
+        pkg.history, pkg.left_out = plan_rows(rows)
+        _pack_into(pkg, home, pkg.folder, tool, lambda: TS.build(
+            events, to_tool="", folder=pkg.folder, fallback_tool=label(tool)))
+    except Exception:  # noqa: BLE001 — in words, never the exception's text
+        log.warning("hand-over: a Build › Code session could not be read", exc_info=True)
+        drop_scratch(getattr(pkg, "scratch", ""))
+        pkg.scratch = ""
+        pkg.refusal = NOT_PACKED
+    return True
+
+
+#: A line a hand-over writes into a Build › Code session, at most (the
+#: page draws a notice up to 2,000 characters).
+NOTE_CHARS = 1_900
+
+
+async def hosted_note(platform: Any, sid: str, text: str) -> bool:
+    """Write ``text`` into the Build › Code session ``sid`` as one of Iron
+    Jarvis's own lines (a ``notice``: masked, cut), through the session's own
+    log writer. On the event loop; never raises."""
+    from ..hosted import events as E
+    from ..hosted import store as HS
+    from ..hosted.service import service_for
+
+    try:
+        row = await asyncio.to_thread(HS.get, platform.engine, str(sid or ""))
+        if row is None:
+            return False
+        svc = service_for(platform)
+        svc._emit(svc._live(row), E.make("notice", text=E.clip(text, NOTE_CHARS)))
+        return True
+    except Exception:  # noqa: BLE001
+        log.warning("hand-over: a line could not be written into a Build › Code session", exc_info=True)
+        return False
 
 
 # --------------------------------------------------------------------------- #
@@ -398,17 +532,68 @@ def write_to_session(engine: Any, thread_id: str, lines: list[dict[str, Any]]) -
         return False
 
 
+def home_label(caller: str) -> str:
+    """The first line of an answer that came home into a coding session: it
+    is the other computer's, and its changes are there, not here. It opens
+    with ``chat_delivery.HANDED_LINE_PREFIX``, so the next turn reads what
+    follows it fenced as data (``chat_refs.fence_agent_lines``), never as
+    this session's own reply."""
+    from .chat_delivery import HANDED_LINE_PREFIX
+
+    name = " ".join(str(caller or "").replace("]", " ").split())[:60] or "the other computer"
+    return (
+        f"{HANDED_LINE_PREFIX}{name}: the answer from there. Its changes were made on {name}, on the "
+        "session's branch there, not in this folder.]"
+    )
+
+
 def answer_home(engine: Any, room_id: str, thread_id: str, line: dict[str, Any]) -> bool:
     """The laptop: the answer that came home through a sent coding
     session's room lands in that session (only a room a hand-over of THAT
-    session opened). BLOCKING; never raises."""
+    session opened), under :func:`home_label`. BLOCKING; never raises."""
     try:
-        if not room_id or not _owns(engine, direction="out", chat_id=thread_id, room_id=room_id):
-            return False
+        name = _owner_name(engine, thread_id, room_id) if room_id else None
     except Exception:  # noqa: BLE001
         return False
-    keep = {k: line[k] for k in ("role", "content", "documents") if k in line}
+    if name is None:
+        return False
+    keep = {k: line[k] for k in ("documents",) if k in line}
+    keep["role"] = "assistant"
+    keep["content"] = home_label(name) + "\n" + str(line.get("content") or "")
     return write_to_session(engine, thread_id, [keep])
+
+
+async def answer_home_any(platform: Any, room_id: str, thread_id: str, line: dict[str, Any]) -> bool:
+    """The laptop: the answer that came home lands in the coding session a
+    hand-over sent through ``room_id``, a Chat › Code one through its one
+    writer, a Build › Code one as a line of its own record, both under
+    :func:`home_label`. On the event loop; never raises."""
+    engine = platform.engine
+    try:
+        if await asyncio.to_thread(_is_session, engine, thread_id):
+            return await asyncio.to_thread(answer_home, engine, room_id, thread_id, line)
+        name = await asyncio.to_thread(_owner_name, engine, thread_id, room_id) if room_id else None
+    except Exception:  # noqa: BLE001
+        return False
+    if name is None:
+        return False
+    return await hosted_note(platform, thread_id, home_label(name) + "\n" + str(line.get("content") or ""))
+
+
+def _owner_name(engine: Any, thread_id: str, room_id: str) -> "str | None":
+    """The computer a hand-over of this coding session went to through
+    ``room_id`` (None: no such hand-over). BLOCKING."""
+    from sqlmodel import select
+
+    from ..core.db import session_scope
+    from ..peers.models import HandOverRecord as H
+
+    if not thread_id:
+        return None
+    stmt = select(H.peer_name).where(H.direction == "out", H.chat_id == thread_id, H.room_id == room_id)
+    with session_scope(engine) as db:
+        got = db.exec(stmt.limit(1)).first()
+    return None if got is None else str(got or "")
 
 
 def deliver_run_line(engine: Any, session: Any, thread_id: str, line: dict[str, Any]) -> bool:

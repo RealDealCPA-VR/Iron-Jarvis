@@ -3953,13 +3953,14 @@ def register(app: FastAPI, d) -> None:
                 who=who,
             )
             homed = bool(homed_out.get("ok")) and int(homed_out.get("appended") or 0) > 0
-            if job_room and homed_out.get("refused") and not daemon_owned:
+            if job_room and not homed and not daemon_owned:
                 # Next leaps 41-d: a coding session sent to that computer
-                # takes its answer through its own writer (only the session
-                # whose hand-over opened this room).
-                from ...agents.hand_over_code import answer_home as _answer_home
+                # (Chat › Code or Build › Code) takes its answer through its
+                # own writer (only the session whose hand-over opened this
+                # room).
+                from ...agents.hand_over_code import answer_home_any as _answer_home
 
-                homed = await asyncio.to_thread(_answer_home, d.platform.engine, room.id, chat_thread_id, line)
+                homed = await _answer_home(d.platform, room.id, chat_thread_id, line)
             if job_room and kind == "done":
                 # Next leaps 41-c: a whole chat sent to that computer came
                 # back: its row and its chat's "Sent to" line say when.

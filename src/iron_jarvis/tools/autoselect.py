@@ -4564,7 +4564,7 @@ _ASK_RULES: list[tuple[re.Pattern[str], dict[str, int]]] = [
         re.compile(
             _imperative()
             + r"(?:send|hand|move|pass|transfer|continue|carry\s+on\s+with)\b[^.!?\n]{0,12}?"
-            r"\b(?:this|the|our)\s+(?:chat|conversation|thread)\b[^.!?\n]{0,12}?"
+            r"\b(?:this|the|our)\s+(?:chat|conversation|thread|(?:coding\s+)?session)\b[^.!?\n]{0,12}?"
             r"\b(?:over\s+)?(?:to|on)\s+(?:(?:my|our)\s+(?:other\s+)?" + _NOT_A_COMPUTER + r"[\w-]{2,40}"
             r"|the\s+other\s+(?:computer|pc|machine|laptop|desktop))\b",
             re.IGNORECASE,

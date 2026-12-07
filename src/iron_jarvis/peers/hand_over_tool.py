@@ -23,9 +23,15 @@ NO_NAME = "Name the paired computer to send this chat to (for example: desk)."
 
 
 def card_words(name: str, view: dict[str, Any]) -> str:
-    """What the card asks: where, how much, and whether it is Local only."""
+    """What the card asks: where, how much, and whether it is Local only.
+    Next leaps 41-d: a coding session's card names its branch, its commits
+    and its uncommitted changes (never its two files as "files"), and where
+    an outside coding tool's session carries on."""
     from ..agents.hand_over import _mb
 
+    code = view.get("code")
+    if isinstance(code, dict):
+        return code_card_words(name, view, code)
     files = view.get("files") or []
     what = f"{int(view.get('sent_messages') or 0)} messages"
     if files:
@@ -39,14 +45,37 @@ def card_words(name: str, view: dict[str, Any]) -> str:
     return words + ". It carries on there and the result comes back here"
 
 
+def code_card_words(name: str, view: dict[str, Any], code: dict[str, Any]) -> str:
+    from ..agents.hand_over import _mb
+
+    branch = str(code.get("branch") or "")
+    commits = int(code.get("commits") or 0)
+    changes = int(code.get("changes") or 0)
+    what = (f"the branch {branch}" if branch else "its branch") + (
+        f" with {commits} commit{'s' if commits != 1 else ''}")
+    what += (f" and {changes} uncommitted change{'s' if changes != 1 else ''}" if changes
+             else " and no uncommitted changes")
+    words = f"Send this coding session to {name}: {what} ({_mb(int(view.get('total_bytes') or 0))})"
+    if code.get("handoff"):
+        words += ", with a note of what was done so far"
+    if view.get("local_only"):
+        words += ". It is Local only"
+    words += ". It carries on there by itself on a branch of its own, and the result comes back here"
+    note = str(code.get("tool_note") or "").strip()
+    return f"{words}. {note.rstrip('.')}" if note else words
+
+
 class SendToComputerTool(Tool):
     name = TOOL_NAME
     description = (
         "Send THIS whole chat to one of the user's paired computers (for example \"send this chat "
         "to my desk\"): its history and the files it used go there, the chat carries on there by "
-        "itself, and the result comes back into this chat. Only when the user asks to send or hand "
-        "over the chat. The user is asked every time. A computer that does not allow it, or a Local "
-        "only chat to a computer off the user's network, is refused in words."
+        "itself, and the result comes back into this chat. In a coding session (Chat › Code) it "
+        "sends the session instead: its branch with its commits, the uncommitted changes in its "
+        "folder and a note of what was done; it carries on there on a branch of its own. Only when "
+        "the user asks to send or hand over the chat or session. The user is asked every time. A "
+        "computer that does not allow it, or a Local only chat to a computer off the user's "
+        "network, is refused in words."
     )
     input_schema = {
         "type": "object",
@@ -75,7 +104,8 @@ class SendToComputerTool(Tool):
         words = f"Send this chat to {name or 'another computer'}"
         if name and tid:
             try:
-                view = await preview(self.platform, tid, name)
+                # own_turn: in a coding session, THIS reply is the one running.
+                view = await preview(self.platform, tid, name, own_turn=True)
                 if not view.get("refusal"):
                     words = card_words(str(view.get("peer") or name), view)
             except Exception:  # noqa: BLE001 — the plain words then
@@ -94,10 +124,10 @@ class SendToComputerTool(Tool):
         tid = str(getattr(ctx, "thread_id", "") or "")
         if not tid:
             return ToolResult(ok=False, error=NO_CHAT)
-        out = await send_chat(self.platform, tid, name)
+        out = await send_chat(self.platform, tid, name, own_turn=True)
         if not out.get("ok"):
             return ToolResult(ok=False, error=str(out.get("words") or ""))
         return ToolResult(ok=True, output=str(out.get("words") or ""), data={"id": out.get("id")})
 
 
-__all__ = ["SendToComputerTool", "TOOL_NAME", "card_words"]
+__all__ = ["SendToComputerTool", "TOOL_NAME", "card_words", "code_card_words"]

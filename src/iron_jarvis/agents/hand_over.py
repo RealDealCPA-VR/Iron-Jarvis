@@ -280,6 +280,10 @@ class Package:
     #: Where the bundle and the patch were made (removed after the send or
     #: the card's look, ``hand_over_code.drop_scratch``).
     scratch: str = ""
+    #: 41-d: a Build › Code session (``hosted/``), not a Chat › Code one:
+    #: its lines are written into its own record (``hand_over_code.
+    #: hosted_note``).
+    hosted: bool = False
 
     @property
     def total_bytes(self) -> int:
@@ -304,10 +308,19 @@ class Package:
             "refusal": self.refusal,
             "plain_http": PLAIN_HTTP,
             # 41-d: what of a coding session goes (never its words or paths).
+            # The tool line: a session of an outside coding tool carries on
+            # in Chat › Code there, and the card says so before Send.
             "code": ({"branch": self.code.get("branch", ""), "commits": self.code.get("commits", 0),
-                      "changes": self.code.get("changes", 0), "handoff": bool(self.code.get("handoff"))}
+                      "changes": self.code.get("changes", 0), "handoff": bool(self.code.get("handoff")),
+                      "tool_note": _code_tool_note(self.code)}
                      if self.code else None),
         }
+
+
+def _code_tool_note(code: dict[str, Any]) -> str:
+    from .hand_over_code import card_tool_words
+
+    return card_tool_words(str(code.get("tool") or ""))
 
 
 def _text_of(content: Any) -> str:
@@ -431,7 +444,8 @@ def _files_of(messages_json: str, folder: str) -> tuple[list[PackFile], int]:
     return out, outside
 
 
-def build_package(engine: Any, thread_id: str, home: Any = "") -> Package:
+def build_package(engine: Any, thread_id: str, home: Any = "", *, own_turn: bool = False,
+                  hosted_busy: bool = False) -> Package:
     """The saved chat ``thread_id`` as one hand-over. BLOCKING (it reads the
     chat, its older messages and the files' sizes). Never raises: a fault is
     the package's ``refusal``.
@@ -439,7 +453,11 @@ def build_package(engine: Any, thread_id: str, home: Any = "") -> Package:
     Next leaps 41-d: a Chat › Code session (``surface == "build"``) is
     packed as its git work, in ``home``'s scratch folder
     (``hand_over_code.fill``): the bundle and the patch are its files, the
-    caps below hold for them too. The caller removes ``scratch``."""
+    caps below hold for them too. The caller removes ``scratch``. A Build ›
+    Code session (no chat row; a ``hosted`` session of that id) is packed the
+    same way (``hand_over_code.fill_hosted``; ``hosted_busy``: it is working
+    on a reply). ``own_turn``: the caller IS the Chat › Code session's
+    running reply (the chat tool ``send_to_computer`` there)."""
     from ..context.older_messages import older_count, read_older
     from ..core.db import session_scope
     from ..core.models import ChatThreadRecord
@@ -453,15 +471,24 @@ def build_package(engine: Any, thread_id: str, home: Any = "") -> Package:
     try:
         with session_scope(engine) as db:
             r = db.get(ChatThreadRecord, tid)
-            if r is None:
-                pkg.refusal = NO_CHAT
-                return pkg
-            owner = str(getattr(r, "owner", "user") or "user")
-            surface = str(getattr(r, "surface", "") or "")
-            title = str(r.title or "")
-            setup_json = str(r.setup_json or "")
-            messages_json = str(r.messages_json or "[]")
-            folder = _folder_of(db, setup_json, r.project_id)
+            found = r is not None
+            if found:
+                owner = str(getattr(r, "owner", "user") or "user")
+                surface = str(getattr(r, "surface", "") or "")
+                title = str(r.title or "")
+                setup_json = str(r.setup_json or "")
+                messages_json = str(r.messages_json or "[]")
+                folder = _folder_of(db, setup_json, r.project_id)
+        if not found:
+            # 41-d: a Build › Code session has no chat row; its id names a
+            # ``hosted`` session.
+            if home:
+                from . import hand_over_code as HC
+
+                if HC.fill_hosted(pkg, engine, home, busy=hosted_busy):
+                    return _capped(pkg)
+            pkg.refusal = NO_CHAT
+            return pkg
         if owner == "daemon":
             pkg.refusal = PHONE_CHAT
             return pkg
@@ -500,7 +527,7 @@ def build_package(engine: Any, thread_id: str, home: Any = "") -> Package:
         if code:
             from . import hand_over_code as HC
 
-            HC.fill(pkg, engine, home)
+            HC.fill(pkg, engine, home, own_turn=own_turn)
             if pkg.refusal:
                 return pkg
         else:
@@ -508,6 +535,13 @@ def build_package(engine: Any, thread_id: str, home: Any = "") -> Package:
     except Exception:  # noqa: BLE001 — in words, never the exception's text
         log.warning("hand-over: the chat could not be read", exc_info=True)
         pkg.refusal = UNREADABLE
+        return pkg
+    return _capped(pkg)
+
+
+def _capped(pkg: Package) -> Package:
+    """D-41.3's caps, said in words (a coding session's in its own)."""
+    if pkg.refusal:
         return pkg
     big = [(f.name, f.size) for f in pkg.files if f.size > FILE_BYTES]
     if len(pkg.files) > FILES_MAX or pkg.total_bytes > TOTAL_BYTES or big:
@@ -775,8 +809,9 @@ def refusal_for(platform: Any, pkg: Package, peer: Any) -> tuple[int, str]:
     return 0, ""
 
 
-async def preview(platform: Any, thread_id: str, peer_name: str) -> dict[str, Any]:
-    """The card: what would go, and whether it may (``refusal``)."""
+async def preview(platform: Any, thread_id: str, peer_name: str, *, own_turn: bool = False) -> dict[str, Any]:
+    """The card: what would go, and whether it may (``refusal``).
+    ``own_turn``: asked from the session's own running reply (41-d)."""
     from ..peers.store import store_for
 
     try:
@@ -784,7 +819,7 @@ async def preview(platform: Any, thread_id: str, peer_name: str) -> dict[str, An
         peer = await asyncio.to_thread(store.get, peer_name)
     except Exception:  # noqa: BLE001
         peer = None
-    pkg = await asyncio.to_thread(build_package, platform.engine, thread_id, _home_of(platform))
+    pkg = await _package(platform, thread_id, own_turn)
     try:
         _status, why = await asyncio.to_thread(refusal_for, platform, pkg, peer)
     finally:
@@ -870,7 +905,7 @@ async def _upload(peer: Any, token: str, hid: str, item: dict[str, Any], path: s
     return started
 
 
-async def send_chat(platform: Any, thread_id: str, peer_name: str) -> dict[str, Any]:
+async def send_chat(platform: Any, thread_id: str, peer_name: str, *, own_turn: bool = False) -> dict[str, Any]:
     """Hand the saved chat ``thread_id`` to the paired computer ``peer_name``.
 
     Returns ``{ok, status, words, id?}``; never raises. Nothing starts on the
@@ -883,12 +918,22 @@ async def send_chat(platform: Any, thread_id: str, peer_name: str) -> dict[str, 
         peer = await asyncio.to_thread(store.get, peer_name)
     except Exception:  # noqa: BLE001
         return {"ok": False, "status": 503, "words": UNREADABLE}
-    pkg = await asyncio.to_thread(build_package, platform.engine, thread_id, _home_of(platform))
+    pkg = await _package(platform, thread_id, own_turn)
     try:
         return await _send_package(platform, store, peer, pkg)
     finally:
         # 41-d: the bundle and the patch made for this send go, sent or not.
         await asyncio.to_thread(_drop_scratch, pkg)
+
+
+async def _package(platform: Any, thread_id: str, own_turn: bool) -> Package:
+    from .hand_over_code import hosted_busy
+
+    busy = hosted_busy(platform, thread_id)  # on the loop: the live sessions' own map
+    return await asyncio.to_thread(
+        functools.partial(build_package, platform.engine, thread_id, _home_of(platform),
+                          own_turn=own_turn, hosted_busy=busy)
+    )
 
 
 def _home_of(platform: Any) -> str:
@@ -1009,8 +1054,14 @@ async def _send_claimed(platform: Any, store: Any, peer: Any, pkg: Package, rec_
     # desk" by an answer that never comes.
     await asyncio.to_thread(_note_waiting, platform.engine, room_id, name)
     try:
-        await asyncio.to_thread(_write_sent_line, platform, rec_id, pkg.thread_id, name, at,
-                                bool(pkg.code))
+        if pkg.hosted:
+            # 41-d: a Build › Code session's own record takes the line.
+            from .hand_over_code import hosted_note
+
+            await hosted_note(platform, pkg.thread_id, _sent_words(name, True))
+        else:
+            await asyncio.to_thread(_write_sent_line, platform, rec_id, pkg.thread_id, name, at,
+                                    bool(pkg.code))
     except Exception:  # noqa: BLE001 — the work record still has the hand-over
         log.warning("hand-over: the chat's sent line could not be written", exc_info=True)
     return {"ok": True, "status": 200, "words": _sent_words(name, bool(pkg.code)), "id": rec_id}
