@@ -211,6 +211,10 @@ async def test_a_repository_with_a_commit_and_an_unsaved_edit_arrives_on_the_des
         assert await _until(back), await _messages(ca, tid)
         (out_rec,) = [x for x in _records(a) if x.direction == HO.OUT]
         assert out_rec.state == HO.BACK
+        # The work record lists no files for it: the two that travelled are
+        # its git work, not files of either folder.
+        (in_rec,) = [x for x in _records(b) if x.direction == HO.IN]
+        assert json.loads(out_rec.files_json) == [] and json.loads(in_rec.files_json) == []
 
     # The laptop's own repository, index and files are as they were.
     assert _g(repo, "diff", "--cached") == staged_before

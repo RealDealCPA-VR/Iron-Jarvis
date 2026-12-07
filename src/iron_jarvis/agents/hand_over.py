@@ -639,7 +639,9 @@ def claim_out(engine: Any, pkg: Package, peer: Any, *, settled: list | None = No
         rec = HandOverRecord(
             direction=OUT, peer_id=str(peer.id), peer_name=str(peer.name), chat_id=pkg.thread_id,
             title=pkg.title, folder=pkg.folder, state=SENDING, local_only=pkg.local_only,
-            files_json=json.dumps([{"name": f.name, "size": f.size} for f in pkg.files]),
+            # 41-d: a coding session's two files are its git work, never
+            # files of its folder (the work record would list them).
+            files_json=json.dumps([] if pkg.code else [{"name": f.name, "size": f.size} for f in pkg.files]),
         )
         db.add(rec)
         _LIVE.add(str(rec.id))

@@ -614,7 +614,7 @@ async def start_code_here(platform: Any, inc: Any, d: Any = None) -> dict[str, A
             rec = HandOverRecord(
                 direction=HO.IN, peer_id=str(inc.peer_id), peer_name=caller, chat_id=tid, title=title,
                 folder=str(work), state=HO.WORKING, local_only=local_only, sent_at=HO._now(),
-                files_json=json.dumps([{"name": n, "size": 0} for n in FILE_NAMES]),
+                files_json="[]",  # its git work, never files of the folder
             )
             db.add(rec)
             db.commit()
