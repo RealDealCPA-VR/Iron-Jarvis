@@ -174,6 +174,11 @@ You can also ask in plain words ("how is the website work going?").
   this PC or your network, your pay-per-use limit, a request that is too
   long, and a folder whose coding work runs in a sealed room while the
   session is not sealed are each refused in words, and no card is shown.
+- **Something that looked like instructions.** If the session read something
+  earlier that looked like instructions to the AI (a page or a file trying to
+  give it orders), the card says so, and the work carries on carefully (low
+  trust) and is never marked Done. A session you drag onto **Queued** on the
+  **Board** carries on the same way.
 - **A folder named with a number.** `/code 404: fix it` starts work in your
   folder named 404, unless the list you were just shown has a row 404.
 - **Only yours.** The list shows only what you started; someone else on the

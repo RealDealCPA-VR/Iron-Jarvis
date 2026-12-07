@@ -509,6 +509,36 @@ def session_on_list(engine: Any, thread: str) -> bool:
         return _open_on_session(db, str(thread))
 
 
+def session_read_flagged(engine: Any, thread: str, messages: "list[dict[str, Any]] | None" = None) -> bool:
+    """Next leaps 12-b review: has the coding session ``thread`` read
+    something flagged? A reply in its conversation (``messages``: its live
+    lines, the ones a later turn continues) ran at LOW trust, by day or by
+    night, or a night task of it (the one it is the session of, or one that
+    carried it on: :func:`_open_on_session`'s two columns, in ANY state) kept
+    a ``low_trust`` note. A NEW task that carries the session on
+    (``routes/night._start_continued``: the phone's carry-on and the board's
+    drop on Queued) then starts at low trust (:data:`LOW_TRUST_CARRIED`): the
+    flagged words ride the conversation it continues, and nobody reads its
+    commands. BLOCKING; never raises (a record it cannot read: True, the
+    careful side)."""
+    thread = str(thread or "")
+    if not thread:
+        return False
+    if any(isinstance(m, dict) and m.get("role") == "assistant" and str(m.get("trust") or "") == "low"
+           for m in messages or []):
+        return True
+    try:
+        with session_scope(engine) as db:
+            rows = db.exec(
+                select(NightTaskRecord).where(
+                    (NightTaskRecord.continue_thread == thread) | (NightTaskRecord.thread_id == thread))
+            ).all()
+            return any(n.get("kind") == "low_trust" for row in rows for n in _notes(row))
+    except Exception:  # noqa: BLE001 — unreadable: the careful side
+        log.warning("could not read the night tasks of session %s", thread, exc_info=True)
+        return True
+
+
 def _insert_task(db: Any, *, folder: str, words: str, provider: str = "", model: str = "",
                  team: bool = False, try_on: "list[dict[str, str]] | None" = None,
                  account: str = "", start_now: bool = False, asked_from: str = "",

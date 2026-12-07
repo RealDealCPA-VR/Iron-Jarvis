@@ -1411,6 +1411,14 @@ async def _start_continued(d: Any, task: dict[str, Any]) -> str:
     turn_id = "bt_" + secrets.token_hex(8)
     if await _has_stop(engine, tid):
         raise _StoppedWhileStarting()
+    # Next leaps 12-b review: a session that read something flagged earlier (a
+    # reply of it at low trust, or a night task of it with the note) carries
+    # on at LOW trust: the flagged words ride the conversation this turn
+    # continues, under the night posture, with nobody reading its commands.
+    # The night's own rule (``start_build_turn`` reads only the RUNNING task's
+    # notes, and this task is new), for both doors: the phone and the board.
+    flagged = await asyncio.to_thread(
+        lambda: N.session_read_flagged(engine, thread, S._messages(row)))  # noqa: SLF001 — its live lines
     await start_build_turn(
         # Next leaps 12-b: a carry-on the phone's Carry on queued is that
         # door's own turn (``N.BY_PHONE``), under the night posture and wait
@@ -1420,6 +1428,7 @@ async def _start_continued(d: Any, task: dict[str, Any]) -> str:
             TEAM_NOTE if task.get("team") else "",
             await asyncio.to_thread(N.model_note_of, engine, tid),
         ) if n),
+        low_trust=N.LOW_TRUST_CARRIED if flagged else "",
     )
     return turn_id
 

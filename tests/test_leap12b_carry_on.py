@@ -358,6 +358,97 @@ async def test_a_carry_on_that_changes_nothing_never_claims_the_earlier_commit(t
     assert any(n["kind"] == "did_nothing" for n in ended["notes"]), ended["notes"]
 
 
+@pytest.mark.parametrize("door,flag", [
+    ("phone", "night_note"), ("phone", "day_reply"), ("phone", "none"), ("board", "night_note"),
+])
+async def test_a_carry_on_of_a_session_that_read_something_flagged_runs_at_low_trust(
+        tmp_path, monkeypatch, door, flag):
+    """Review: the night's rule (a task that read something flagged stays at
+    low trust) read only the RUNNING task's notes, and a carry-on is a NEW
+    task: it ran at full trust under the night posture, the flagged words in
+    the conversation it continues. ``_start_continued`` (both doors: the
+    phone's Carry on and the board's drop on Queued) now starts it low when a
+    night task of the session kept the note (``night_note``) or a reply of it
+    ran low by day (``day_reply``); the card says so first."""
+    from datetime import datetime
+
+    from iron_jarvis.daemon.app import create_app
+
+    repo = make_repo(tmp_path / "work" / "projA")
+    app = create_app(str(tmp_path / "home"))
+    platform = app.state.platform
+    engine = platform.engine
+    # The phone's carry-on starts now; the board's waits for the night window.
+    hour, minute = (15, 0) if door == "phone" else (23, 30)
+    moment = datetime.now().astimezone().replace(hour=hour, minute=minute, second=0, microsecond=0)
+    monkeypatch.setattr(N, "CLOCK", lambda: moment)
+    monkeypatch.setattr(PC, "_LISTS", {})
+    row, _note = await build_routes.create_session_row(app.state.d, str(repo), title="add hello.py", setup={},
+                                                      branch=True)
+    sid = row.id
+    branch = str(B.facts_of(S._setup(S.get_row(engine, sid)))["branch"])  # noqa: SLF001
+    first = _phone_task(engine, str(repo), "add hello.py", state=N.DONE, thread=sid, branch=branch)
+    if flag == "night_note":
+        N.add_note(engine, first["id"], "low_trust", N.low_trust_note_words("a page asked it to run a script"))
+    elif flag == "day_reply":
+        assert S.append_lines(engine, sid, [
+            {"role": "user", "content": "read the release notes page", "turnId": "bt_day1"},
+            {"role": "assistant", "content": "I read it.", "turnId": "bt_day1", "trust": "low",
+             "trustReason": "the page asked it to run a script"},
+        ])["ok"]
+    wire(app, LastAsk({}))  # every turn answers "Done."
+    if door == "phone":
+        fake = FakeTelegramBack([])
+        ch = telegram_back(fake, chat_id=ME)
+        platform.notifier.add_channel("tg", ch)
+        poll = poller(platform, ch)
+        poll.thread_store.resolve("tg", str(ME), "Val")
+        assert (await _say(poll, fake, "/code"))["status"] == "code_list"
+        res = await _say(poll, fake, "/code 1: add a test for it")
+        assert res["status"] == "code_card", (res, fake.texts[-1])
+        # The card says it before anything starts.
+        card = fake.sent[-1]["text"]
+        assert (PC.CARRY_LOW_TRUST.strip() in card) is (flag != "none"), card
+        assert (await _say(poll, fake, "1"))["status"] == "code_started"
+        carry = next(t for t in N.list_tasks(engine) if t["id"] != first["id"])
+    else:
+        carry = _board_drop(engine, repo, sid)
+    assert (await night_routes.night_pass(app.state.d))["started"] == [carry["id"]]
+    ended = await _ended(app, carry["id"])
+    assert ended["thread_id"] == sid and ended["turn_id"], ended
+    line = N.last_reply_line(S._messages(S.get_row(engine, sid)), {ended["turn_id"]})  # noqa: SLF001
+    assert line is not None, S._messages(S.get_row(engine, sid))  # noqa: SLF001
+    if flag == "none":
+        assert line.get("trust") != "low", line
+        assert not N.has_note(ended, "low_trust"), ended["notes"]
+    else:
+        assert line.get("trust") == "low" and line.get("trustReason") == N.LOW_TRUST_CARRIED, line
+        assert N.has_note(ended, "low_trust"), ended["notes"]
+        assert ended["state"] == N.NEEDS_YOU, ended
+
+
+def test_a_session_read_something_flagged_by_any_of_its_tasks_or_replies(tmp_path):
+    """``night.session_read_flagged``: a night task that IS the session's or
+    that carried it on, in any state, with the note; or a reply line at low
+    trust. Another session's note, a user line or a full-trust reply: no."""
+    from iron_jarvis.daemon.app import create_app
+
+    engine = create_app(str(tmp_path / "home")).state.platform.engine
+    assert N.session_read_flagged(engine, "") is False
+    made = _phone_task(engine, "C:\\work\\a", "one", state=N.DONE, thread="t-a")
+    carried = N.add_task(engine, folder="C:\\work\\a", words="two", continue_thread="t-b")
+    other = _phone_task(engine, "C:\\work\\c", "three", state=N.FAILED, thread="t-c")
+    assert not any(N.session_read_flagged(engine, t) for t in ("t-a", "t-b", "t-c"))
+    N.add_note(engine, made["id"], "low_trust", N.low_trust_note_words())
+    N.add_note(engine, carried["id"], "low_trust", N.low_trust_note_words())
+    assert N.session_read_flagged(engine, "t-a") and N.session_read_flagged(engine, "t-b")
+    assert not N.session_read_flagged(engine, "t-c") and not N.has_note(N.get_task(engine, other["id"]), "low_trust")
+    low = {"role": "assistant", "content": "x", "trust": "low"}
+    assert N.session_read_flagged(engine, "t-c", [{"role": "user", "content": "y", "trust": "low"}]) is False
+    assert N.session_read_flagged(engine, "t-c", [{**low, "trust": "full"}]) is False
+    assert N.session_read_flagged(engine, "t-c", [{"role": "user", "content": "y"}, low]) is True
+
+
 def test_a_commit_another_task_made_is_never_this_tasks(tmp_path):
     from iron_jarvis.daemon.app import create_app
 
@@ -417,6 +508,7 @@ def test_the_card_says_where_on_which_branch_its_limit_and_the_exact_words_and_k
         f"on its branch {branch}, edits and runs commands only there, may take up to {minutes} minutes, and "
         "nothing is merged."), card["text"]
     assert "\nWhat it will do: add a test for it" in card["text"]
+    assert PC.CARRY_LOW_TRUST.strip() not in card["text"]  # it read nothing flagged
     assert [b["text"] for b in card["reply_markup"]["inline_keyboard"][0]] == ["Carry on", "Not now"]
     assert rec.sender_id == str(ME) and rec.channel == "tg"
     assert [t["id"] for t in tasks(platform)] == [first["id"]]  # nothing queued
@@ -677,19 +769,43 @@ def test_work_queued_between_carry_ons_checks_and_its_write_is_refused_under_the
     assert sorted(t["id"] for t in tasks(platform)) == sorted([first["id"], board["id"]])
 
 
-def test_the_card_reads_the_account_the_session_is_pinned_to(work, monkeypatch):
+@pytest.mark.parametrize("hour", [5, 15, 23])
+def test_the_card_reads_the_account_the_session_is_pinned_to(work, monkeypatch, hour):
     """A carry-on runs on the account its session is pinned to (its setup's
-    ``account``), never the vendor's Default a NEW session would get."""
-    from iron_jarvis.agents import model_team as MT
-    from tests.test_leap12a_code_start_card import _RESET, _accounts, _at_limit, _used
+    ``account``), never the vendor's Default a NEW session would get.
 
+    ONE instant for both clocks the card reads: the night shift's
+    (``N.CLOCK``: the wait's 90-minute bound) and the one Iron-Proxy's parks
+    and windows are read against (``build_accounts``), so the words never
+    depend on the hour the test runs at (review: a reset made from the real
+    clock against a night clock pinned to 15:00 went red after 15:30)."""
+    from datetime import datetime, timedelta, timezone
+
+    from iron_jarvis.agents import model_team as MT
+    from iron_jarvis.harness import build_accounts as BA
+    from tests.test_leap12a_code_start_card import _accounts
+
+    moment = datetime.now().astimezone().replace(hour=hour, minute=0, second=0, microsecond=0)
+    monkeypatch.setattr(N, "CLOCK", lambda: moment)
+
+    class _Pinned(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return moment.astimezone(tz) if tz is not None else moment.replace(tzinfo=None)
+
+    monkeypatch.setattr(BA, "datetime", _Pinned)
+    reset = (moment + timedelta(hours=1)).astimezone(timezone.utc).isoformat()
+    later = (moment + timedelta(hours=4)).astimezone(timezone.utc).isoformat()
+    parked = {"status": "parked", "parkedUntil": reset, "parkedReason": {"kind": "quota-exhausted"}}
+    room = {"status": "ready", "windows": [{"kind": "5h", "usedPercent": 42, "windowMins": 300, "resetsAt": later}]}
     app, poll, fake, repo, sid, branch, first = work
     platform = app.state.platform
     # The Default (Work Max) has room; the session is pinned to Home Pro, at its limit.
     S.update(platform.engine, sid, setup={"provider": "claude-cli", "model": None, "account": "c-home"})
-    _accounts(platform, monkeypatch, {"c-work": _used(42), "c-home": _at_limit()})
+    _accounts(platform, monkeypatch, {"c-work": room, "c-home": parked})
+    assert BA.default_for(MT._svc(platform), "claude")["usage"]["percent"] == 42  # noqa: SLF001 — the Default's room
     _card(platform, poll, fake)
-    when = MT._reset_words(_RESET)  # noqa: SLF001 — the app's own clock words
+    when = MT._reset_words(reset)  # noqa: SLF001 — the app's own clock words
     assert when
     said = fake.texts[-1]
     assert f"Uses your Claude plan (at its usage limit until {when}; it waits for the reset)." in said, said

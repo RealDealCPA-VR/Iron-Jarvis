@@ -1056,6 +1056,13 @@ SESSION_BUSY = (
     "Try again once it is done."
 )
 ALREADY_GOING = "That work already has a next step queued or running, so nothing more was started."
+#: 12-b review: the card of a session that read something flagged earlier
+#: (``night.session_read_flagged``): its carry-on starts at low trust
+#: (``routes/night._start_continued``), so it is never marked done.
+CARRY_LOW_TRUST = (
+    " Earlier in this session it read something that looked like instructions to the AI, so it carries on "
+    "carefully (low trust) and is never marked Done."
+)
 
 #: A piece of work's state, as a list row says it (``lib/nightShift`` words).
 _LIST_STATE = {"queued": "Waiting to start", "running": "Running", "done": "Done", "needs_you": "Needs you",
@@ -1402,8 +1409,12 @@ def _carry_facts(platform: Any, who: Asking, work: Work) -> tuple[str, dict[str,
     why = NR.pay_problem(platform, provider, model)
     if why:
         return why, {}
+    # 12-b review: what the start will read (``_start_continued``): a session
+    # that read something flagged carries on at low trust, and the card says so.
+    flagged = N.session_read_flagged(platform.engine, work.thread_id, S._messages(row))  # noqa: SLF001
     return "", {"folder": checkout, "branch": str(git.get("branch") or ""), "provider": provider,
-                "model": model, "account": str(setup.get("account") or ""), "local_only": local}
+                "model": model, "account": str(setup.get("account") or ""), "local_only": local,
+                "low_trust": flagged}
 
 
 async def carry_problem(platform: Any, who: Asking, work: Work, words: str) -> tuple[str, dict[str, Any]]:
@@ -1439,9 +1450,10 @@ def carry_card_words(platform: Any, work: Work, facts: dict[str, Any], words: st
     uses = uses_words(platform, facts["provider"], facts["model"], WHEN_NOW, room_wait=bool(wait),
                       account=str(facts.get("account") or ""))
     quoted = " ".join(str(words or "").split())
+    careful = CARRY_LOW_TRUST if facts.get("low_trust") else ""
     return (
         f"Carry on in the same session? It carries on the coding work in {where} {on}, edits and runs commands "
-        f"only there, may take up to {minutes} minutes, and nothing is merged.{wait} {uses}\n"
+        f"only there, may take up to {minutes} minutes, and nothing is merged.{careful}{wait} {uses}\n"
         f"What it will do: {quoted}"
     )
 
@@ -1601,7 +1613,7 @@ __all__ = [
     "propose", "publish", "report_of", "reset_asking", "set_asking", "start_from_card", "started_words",
     "used_folders", "uses_words", "where_words",
     # 12-b
-    "ANSWER_KINDS", "CARRY_ON", "CARRY_ON_OPTIONS", "CODE_CARRY_ON_KIND", "LIST_TTL_S", "Work",
+    "ANSWER_KINDS", "CARRY_LOW_TRUST", "CARRY_ON", "CARRY_ON_OPTIONS", "CODE_CARRY_ON_KIND", "LIST_TTL_S", "Work",
     "carry_on", "carry_on_from_card", "carry_problem", "has_list", "list_mine", "list_words", "listed",
     "listing", "means_carry", "my_works", "parse_carry", "parse_stop", "pick_work", "remember", "stop_listed",
     "work_line", "work_of",
