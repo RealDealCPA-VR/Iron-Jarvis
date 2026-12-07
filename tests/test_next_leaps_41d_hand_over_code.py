@@ -260,6 +260,52 @@ def test_the_bundle_and_the_patch_round_trip_and_the_users_index_is_untouched(tm
     assert repo3 != repo2 and repo3.name == f"{repo2.name} (2)"
 
 
+def test_a_desk_whose_git_turns_line_endings_to_crlf_still_takes_the_changes(tmp_path, monkeypatch):
+    """CI's Windows runners (and many Windows PCs) set ``core.autocrlf=true``
+    for the user: a copy checked out that way has CRLF files, and the LF
+    patch made on the other computer would not apply. The copy keeps the
+    files as the repository holds them."""
+    repo = _repo(tmp_path)
+    got = HC.pack(str(repo), tmp_path / "scratch")
+    assert isinstance(got, HC.Packed), got
+    staged = tmp_path / "arrived"
+    staged.mkdir()
+    shutil.copy(got.bundle, staged / "0.part")
+    shutil.copy(got.patch, staged / "1.part")
+    desk_config = tmp_path / "desk-gitconfig"
+    desk_config.write_text("[core]\n\tautocrlf = true\n", encoding="utf-8")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(desk_config))
+    repo2, _ = HC.unpack(tmp_path / "desk-home", "laptop", TITLE, staged,
+                         {"head": got.head, "branch": "main", "subdir": ""})
+    HC.apply_changes(str(repo2), staged / "1.part")
+    for name in ("index.html", "NOTES.md", "staged.txt"):
+        assert (repo2 / name).read_bytes() == (repo / name).read_bytes(), name
+    assert not (repo2 / "old.txt").exists()
+
+
+def test_a_repository_that_asks_for_crlf_files_still_takes_the_changes(tmp_path):
+    """The repository's own ``.gitattributes`` says ``eol=crlf``: the copy's
+    files have CRLF while the patch's context lines do not."""
+    repo = tmp_path / "work" / "crlf"
+    repo.mkdir(parents=True)
+    _g(repo, "init", "-q", "-b", "main")
+    (repo / ".gitattributes").write_text("*.txt text eol=crlf\n", encoding="utf-8", newline="\n")
+    (repo / "list.txt").write_text("one\r\ntwo\r\nthree\r\n", encoding="utf-8", newline="")
+    _g(repo, "add", "-A")
+    _g(repo, "commit", "-q", "-m", "list")
+    (repo / "list.txt").write_text("one\r\ntwo and a half\r\nthree\r\n", encoding="utf-8", newline="")
+    got = HC.pack(str(repo), tmp_path / "scratch")
+    assert isinstance(got, HC.Packed) and got.changes == 1, got
+    staged = tmp_path / "arrived"
+    staged.mkdir()
+    shutil.copy(got.bundle, staged / "0.part")
+    shutil.copy(got.patch, staged / "1.part")
+    repo2, _ = HC.unpack(tmp_path / "desk-home", "laptop", "crlf", staged,
+                         {"head": got.head, "branch": "main", "subdir": ""})
+    HC.apply_changes(str(repo2), staged / "1.part")
+    assert b"two and a half" in (repo2 / "list.txt").read_bytes()
+
+
 def test_a_session_in_a_subfolder_of_its_repository_lands_in_the_same_subfolder(tmp_path):
     repo = _repo(tmp_path)
     sub = repo / "site"

@@ -475,7 +475,13 @@ def unpack(home: Any, caller: str, title: str, staged: Path, code: dict[str, Any
     while target.exists() or Path(f"{target}.ij-worktrees").exists():
         target = base / f"{name} ({n})"
         n += 1
-    _git_ok(["clone", "-q", "--no-checkout", str(staged / "0.part"), str(target)], base)
+    # The copy keeps the files as the repository holds them: the patch was
+    # made in that form, and a desk whose git turns line endings into CRLF
+    # (``core.autocrlf``) would otherwise refuse it. Set in the copy's own
+    # config (its worktrees share it); the desk's other repositories are
+    # untouched.
+    _git_ok(["clone", "-q", "--no-checkout", "-c", "core.autocrlf=false", "-c", "core.eol=lf",
+             str(staged / "0.part"), str(target)], base)
     branch = _branch_here(target, str(code.get("branch") or ""))
     _git_ok(["checkout", "-q", "-B", branch, str(code["head"])], target)
     folder = (target / code["subdir"]) if code.get("subdir") else target

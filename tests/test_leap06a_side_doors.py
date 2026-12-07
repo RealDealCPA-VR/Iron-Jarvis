@@ -313,9 +313,14 @@ REVIEWED_DOORS: dict[tuple[str, str], tuple[int, str]] = {
         1, "next leaps 41-c: send_chat finds the pairing's remote agent to open the answer's "
            "room; reached only from the Send press or send_to_computer (held in a rehearsal)"),
     ("agents/hand_over.py", "direct_send"): (
-        1, "next leaps 41-c: send_chat's own second half (_send_claimed, once its row is "
+        2, "next leaps 41-c: send_chat's own second half (_send_claimed, once its row is "
            "claimed), called once, from send_chat only; reached only from the Send press or "
-           "send_to_computer (held in a rehearsal)"),
+           "send_to_computer (held in a rehearsal). 41-d split send_chat once more "
+           "(_send_package, so its scratch folder goes in a finally): the same one path"),
+    ("agents/hand_over_code.py", "handed_off"): (
+        1, "next leaps 41-d: to_thread(HO.run_task_text, ...) writes the run's task text (a pure "
+           "function, no send); start_code_here is reached only through the peer door "
+           "POST/PUT /peer/v1/hand-over, never from a rehearsal"),
     ("agents/delegate_tool.py", "remote_agent"): (
         1, "a helper's hand-off to a remote agent: held in a rehearsal (SIDE_DOORS remote_handoff)"),
     ("agents/remote.py", "remote_agent"): (

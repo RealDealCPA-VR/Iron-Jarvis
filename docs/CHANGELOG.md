@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.696.0
+
+**Send a coding session to your other computer.** A coding session in **Chat › Code** can now go to your desk the way a chat can: its branch with all its commits, the changes you have not committed yet, and a note of what was done so far.
+
 ## v1.695.0
 
 **A workflow can wait until something happens.** A workflow step can now be a **Wait until**: the run stops at that step and carries on by itself when the thing it waits for happens.
@@ -77,7 +81,3 @@
 ## v1.678.0
 
 **A failed check on a Build › Code pull request is fixed by the same tool.** When a Build › Code session has opened a pull request, Iron Jarvis now watches its checks on GitHub, the way it already did for Chat › Code.
-
-## v1.677.0
-
-**Suggestions from your mail, your calendar and the folders you work in.** Iron Jarvis's suggestions about your work (see "Iron Jarvis notices things about your work") now look a little further, in three places.
