@@ -31,6 +31,11 @@ _CONFIG_WRITE_LOCK = threading.Lock()
 #: (``Config.account_groups``; the settings schema refuses a longer one).
 ACCOUNT_GROUP_NAME_MAX = 40
 
+#: Next leaps 37-b: the talk key's choices (``Config.talk_shortcut``): "off", then
+#: the keys offered, the suggested one first (D-37.2). Pinned equal to the
+#: settings row's options and to desktop/main.js ``TALK_KEY_ACCELERATORS``.
+TALK_KEY_CHOICES = ("off", "ctrl+alt+space", "ctrl+shift+alt+space", "ctrl+alt+enter")
+
 
 def default_permissions() -> dict[str, str]:
     """Default per-tool permission modes (§20 examples + §17 intent)."""
@@ -1087,6 +1092,14 @@ class Config(BaseModel):
     #: daemon itself never acts on either.
     start_with_windows: bool | None = None
     keep_running_in_background: bool | None = None
+    #: THE TALK KEY (next leaps 37-b, R4.9, D-37.2): the key that opens Quick
+    #: Ask listening from any program. None = never answered: the key is
+    #: offered once and NOTHING is registered; "off" = answered no; otherwise
+    #: the one key the user picked (``TALK_KEY_CHOICES``, pinned equal to the
+    #: settings row's options and desktop/main.js ``TALK_KEY_ACCELERATORS``).
+    #: The desktop shell reads it from config.toml about every 15 seconds
+    #: (``readTalkKeySetting``); the daemon never acts on it.
+    talk_shortcut: str | None = None
     # Where a chat with NO project keeps the files it was handed and the files
     # it makes (v1.244.0): one dated folder per conversation, so the work lands
     # somewhere the user will look. "" = <Documents>\Iron Jarvis. Read through
@@ -1702,6 +1715,18 @@ class Config(BaseModel):
         # boot. Only a real true/false is a choice; anything else is "not
         # chosen here", the desktop shell's own reading (desktopSwitchSetting).
         return v if isinstance(v, bool) else None
+
+    @field_validator("talk_shortcut", mode="before")
+    @classmethod
+    def _clean_talk_shortcut(cls, v: Any) -> "str | None":
+        # 37-b: TOLERANT like the desktop switches — a hand edit never stops a
+        # boot, and never names a key the user did not pick: anything but
+        # "off" or one of the offered keys reads as "never answered", which
+        # registers nothing (desktop/main.js ``talkKeySetting`` reads the same).
+        if not isinstance(v, str):
+            return None
+        s = v.strip().lower()
+        return s if s in TALK_KEY_CHOICES else None
 
     @field_validator("reply_pictures", mode="before")
     @classmethod

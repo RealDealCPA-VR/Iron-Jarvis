@@ -398,7 +398,10 @@ const SPOTLIGHT_HOTKEY = "CommandOrControl+Shift+Space"; // quick-task overlay
 const HOTKEY_LADDER = [HOTKEY, "CommandOrControl+Alt+J"];
 const SPOTLIGHT_LADDER = [SPOTLIGHT_HOTKEY];
 const HOTKEY_RETRY_MS = 30 * 60 * 1000; // a taken key is retried while null
-const hotkeyState = { window: null, spotlight: null };
+// 37-b: `talk` is the talk key when one is held (the third ladder, ONE rung:
+// the key the user picked; see "The talk key" below). It is never registered
+// by itself: `talkChoice` is the setting as last read (null = never answered).
+const hotkeyState = { window: null, spotlight: null, talk: null, talkChoice: null, talkWanted: null, talkTaken: false };
 
 // --hidden: boot straight to the tray with no window (start-at-login mode).
 const START_HIDDEN = process.argv.includes("--hidden");
@@ -3874,13 +3877,16 @@ function createQuickAnswerWindow(box) {
     cancelQuickAnswerDestroy();
     if (quickAnswerWin === win) quickAnswerWin = null;
   });
+  // 37-b: hidden, crashed, navigated or destroyed, the microphone's sign goes.
+  watchQuickListening(win);
   return win;
 }
 
 // Open the answer window on a fresh Quick Ask: the box steps aside and the
 // window (built, or the hidden one reused: ONE at a time) loads the chat
 // page where the box was, and shows once the page has drawn.
-function openQuickAnswer() {
+// 37-b: the talk key opens it on its own address (`quickListenUrl`).
+function openQuickAnswer(url = quickAnswerUrl(DASHBOARD_URL)) {
   let box = null;
   if (spotlightWin && !spotlightWin.isDestroyed()) {
     try {
@@ -3904,7 +3910,7 @@ function openQuickAnswer() {
     }
   }
   showQuickAnswerWhenDrawn(win);
-  win.loadURL(quickAnswerUrl(DASHBOARD_URL));
+  win.loadURL(url);
   return win;
 }
 
@@ -3997,6 +4003,330 @@ function quickAskHide(event) {
 function quickAskTake(event) {
   if (!isTrustedDashboardSender(event) || !isFromQuickAnswer(event)) return null;
   return takeQuickAsk(Date.now());
+}
+
+// --- The talk key: talk to Iron Jarvis from any program (next leaps 37-b) --
+// R4.9, D-37.2. A press of the talk key in any program opens Quick Ask's
+// answer window LISTENING (`quickListenUrl`: a new chat, compact, `listen=1`);
+// the page starts dictation at once and sends on a pause (the Voice Chat
+// rule), or when the key is pressed again (`quick-ask:stop-listening`), and
+// reads that one reply aloud. THE MICROPHONE IS OPEN ONLY BETWEEN THE PRESS
+// AND THE SEND, and while it is open there is a sign outside the window too:
+// a microphone badge on the taskbar button (`setOverlayIcon`, Windows) and
+// the tray's tooltip "Iron Jarvis — Listening" (`setListeningSign`), both
+// cleared the moment the page says the microphone closed, and also when the
+// window is hidden, navigates, crashes or is destroyed (`watchQuickListening`),
+// whatever the page said last.
+// NEVER REGISTERED BY ITSELF. A global key takes that key from every other
+// program, so the key is the `talk_shortcut` setting (settings/schema.py, read
+// from config.toml like the desktop switches, about every 15 seconds): not
+// set (never answered: the page offers it once) and "off" register nothing;
+// otherwise the ONE key the user picked. Its ladder has one rung: when
+// another program holds that key nothing else is taken in its place (D-37.2);
+// the state says "taken" and the key is tried again later.
+
+//: The talk key's choices → the key registered. Pinned equal to
+//: settings/schema.py `talk_shortcut` (minus "off") and core/config TALK_KEY_CHOICES.
+const TALK_KEY_ACCELERATORS = Object.freeze({ "ctrl+alt+space": "CommandOrControl+Alt+Space", "ctrl+shift+alt+space": "CommandOrControl+Shift+Alt+Space", "ctrl+alt+enter": "CommandOrControl+Alt+Enter" });
+const TALK_KEY_SETTING = "talk_shortcut";
+//: The sign while the microphone is open: an icon AND words, never colour alone.
+const LISTENING_WORDS = "Listening";
+const LISTENING_TRAY_TIP = "Iron Jarvis — Listening";
+//: A press asked the answer window to listen; not yet answered by a send.
+let quickListenWanted = false;
+//: What the answer window's page said last: listening mode on, microphone open.
+let quickListenActive = false;
+let quickMicOpen = false;
+//: A second press came before the page said it was listening: said again
+//: the moment it does, so the microphone never stays open after it.
+let quickStopPending = false;
+let listeningSignOn = false;
+//: The tray's own tooltip (the update and offline words), put back when the
+//: microphone closes. `keepTrayTip` keeps it current.
+let trayTipBase = "Iron Jarvis — running";
+let _trayTipRaw = null;
+let _listeningBadge = null;
+//: The setting as this shell last read it (undefined before the first read).
+let _talkChoiceSeen = undefined;
+let _talkKeyTimer = null;
+
+//: The talk key's ladder: the key the user picked, alone; [] for off / not set.
+function talkLadder(choice) {
+  return typeof choice === "string" && Object.prototype.hasOwnProperty.call(TALK_KEY_ACCELERATORS, choice)
+    ? [TALK_KEY_ACCELERATORS[choice]]
+    : [];
+}
+
+//: The value a config.toml SETS for `talk_shortcut` (pure): "off", one of the
+//: offered keys, or null when it does not set it or sets anything else (the
+//: Config field's own tolerant reading). Top-level lines only; plain index
+//: cuts, never a backtracking pattern (it runs every 15 seconds).
+function talkKeySetting(tomlText) {
+  const text = String(tomlText || "").replace(/^﻿/, "");
+  const names = [TALK_KEY_SETTING, `"${TALK_KEY_SETTING}"`, `'${TALK_KEY_SETTING}'`];
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (line.startsWith("[")) break;
+    const eq = line.indexOf("=");
+    if (eq < 0 || !names.includes(line.slice(0, eq).trim())) continue;
+    let value = line.slice(eq + 1).trim();
+    const q = value.charAt(0);
+    if (q === '"' || q === "'") {
+      const end = value.indexOf(q, 1);
+      value = end > 0 ? value.slice(1, end) : "";
+    } else {
+      const hash = value.indexOf("#");
+      if (hash >= 0) value = value.slice(0, hash);
+    }
+    value = value.trim().toLowerCase();
+    if (value === "off") return "off";
+    return talkLadder(value).length ? value : null;
+  }
+  return null;
+}
+
+//: The setting as the daemon would read it: the state home's config.toml,
+//: then ~/.ironjarvis/config.toml; null when neither sets it. Never throws.
+function readTalkKeySetting(homeDir, globalFile = globalConfigFile()) {
+  for (const file of [path.join(homeDir || "", "config.toml"), globalFile]) {
+    if (!file) continue;
+    let text = "";
+    try {
+      text = fs.readFileSync(file, "utf8");
+    } catch {
+      continue; /* no such file: the next layer */
+    }
+    const value = talkKeySetting(text);
+    if (value !== null) return value;
+  }
+  return null;
+}
+
+//: Hold exactly the key `choice` names, or none: a key held for an older
+//: choice is let go first. A key another program holds is NOT replaced by
+//: another one: `talkTaken` says so and `syncTalkKey({retry})` tries again.
+function applyTalkKey(choice) {
+  const ladder = talkLadder(choice);
+  const want = ladder.length ? ladder[0] : null;
+  const before = hotkeyState.talk;
+  hotkeyState.talkChoice = choice === "off" || want ? choice : null;
+  hotkeyState.talkWanted = want;
+  if (hotkeyState.talk && hotkeyState.talk !== want) {
+    try {
+      globalShortcut.unregister(hotkeyState.talk);
+    } catch {
+      /* already gone */
+    }
+    hotkeyState.talk = null;
+  }
+  if (want && !hotkeyState.talk) hotkeyState.talk = registerLadder(ladder, () => pressTalkKey());
+  hotkeyState.talkTaken = !!want && !hotkeyState.talk;
+  if (before !== hotkeyState.talk) {
+    desktopLog("warn", `[hotkey] talk=${hotkeyState.talk || "none"}`);
+    try {
+      refreshMenus(); // the tray's item names the key
+    } catch {
+      /* menus not built yet */
+    }
+  }
+  return hotkeyState.talk;
+}
+
+//: The talk key's state for the page (Settings, the offer, Help): labels,
+//: never the internal accelerator strings.
+function talkKeyState() {
+  return {
+    choice: hotkeyState.talkChoice ?? null,
+    key: accelLabel(hotkeyState.talk),
+    wanted: accelLabel(hotkeyState.talkWanted),
+    taken: hotkeyState.talkTaken === true,
+  };
+}
+
+//: One read of the setting: applied when it changed since the last read, or
+//: (`retry`) when the key was taken by another program.
+function syncTalkKey({ retry = false } = {}) {
+  try {
+    const choice = readTalkKeySetting(updateChannelHome());
+    if (choice !== _talkChoiceSeen || (retry && hotkeyState.talkTaken)) {
+      _talkChoiceSeen = choice;
+      applyTalkKey(choice);
+    }
+  } catch (err) {
+    desktopLog("error", "[hotkey] could not read the talk key:", err && err.message);
+  }
+  return talkKeyState();
+}
+
+function installTalkKey() {
+  if (_talkKeyTimer) return;
+  syncTalkKey();
+  _talkKeyTimer = setInterval(() => syncTalkKey(), DESKTOP_SWITCHES_POLL_MS);
+  if (_talkKeyTimer && typeof _talkKeyTimer.unref === "function") _talkKeyTimer.unref();
+  // A key another program held may be free later, as for the other two keys.
+  const retry = () => {
+    if (hotkeyState.talkTaken) syncTalkKey({ retry: true });
+  };
+  const again = setInterval(retry, HOTKEY_RETRY_MS);
+  if (again && typeof again.unref === "function") again.unref();
+  app.on("browser-window-focus", retry);
+}
+
+//: The answer window's address for a press: a NEW chat, compact, listening.
+//: Never `quick=1`: a press carries no words. Pure.
+function quickListenUrl(base) {
+  return `${base}/chat?new=1&compact=1&popout=1&listen=1`;
+}
+
+function sendToQuickAnswer(channel) {
+  const win = liveQuickAnswer();
+  if (!win) return false;
+  try {
+    win.webContents.send(channel);
+    return true;
+  } catch {
+    return false; /* mid-teardown */
+  }
+}
+
+//: A press of the talk key (or the tray's "Talk to Iron Jarvis"). The first
+//: opens the answer window listening (or, on screen and not listening, tells
+//: its page to listen); the second, while a press is being answered, tells
+//: the page to send what it heard. Returns what it did.
+function pressTalkKey() {
+  const win = liveQuickAnswer();
+  if (win && (quickListenWanted || quickListenActive || quickMicOpen)) {
+    quickListenWanted = false;
+    // The page has not said it is listening yet (still loading): said again
+    // the moment it does (quickAskListening).
+    quickStopPending = !(quickListenActive || quickMicOpen);
+    sendToQuickAnswer("quick-ask:stop-listening");
+    return "send";
+  }
+  quickListenWanted = true;
+  quickStopPending = false;
+  if (win && win.isVisible()) {
+    win.focus();
+    sendToQuickAnswer("quick-ask:listen");
+    return "listen";
+  }
+  openQuickAnswer(quickListenUrl(DASHBOARD_URL));
+  return "open";
+}
+
+//: The taskbar's microphone badge (desktop/assets/listening-badge.png).
+function listeningBadge() {
+  if (_listeningBadge && !_listeningBadge.isEmpty()) return _listeningBadge;
+  try {
+    _listeningBadge = nativeImage.createFromPath(path.join(__dirname, "assets", "listening-badge.png"));
+  } catch {
+    _listeningBadge = nativeImage.createEmpty();
+  }
+  return _listeningBadge;
+}
+
+//: The sign outside the window, on exactly while the microphone is open:
+//: the badge with its words on the main window's taskbar button (Windows;
+//: elsewhere the tooltip alone) and the tray's tooltip.
+function setListeningSign(on) {
+  const want = on === true;
+  listeningSignOn = want;
+  const main = mainWin && !mainWin.isDestroyed() ? mainWin : null;
+  if (main && typeof main.setOverlayIcon === "function") {
+    try {
+      main.setOverlayIcon(want ? listeningBadge() : null, want ? LISTENING_WORDS : "");
+    } catch {
+      /* no taskbar button */
+    }
+  }
+  if (tray) {
+    try {
+      const raw = _trayTipRaw || ((t) => tray.setToolTip(t));
+      raw(want ? LISTENING_TRAY_TIP : trayTipBase);
+    } catch {
+      /* tray gone */
+    }
+  }
+  return want;
+}
+
+//: The tray's tooltip is set from many places (an update, the offline
+//: words): each now sets the base, shown unless the microphone is open, so
+//: the words come back when it closes. Once, as the tray is made.
+function keepTrayTip(t) {
+  if (!t || typeof t.setToolTip !== "function" || _trayTipRaw) return;
+  const raw = t.setToolTip.bind(t);
+  _trayTipRaw = raw;
+  t.setToolTip = (text) => {
+    trayTipBase = String(text ?? "");
+    raw(listeningSignOn ? LISTENING_TRAY_TIP : trayTipBase);
+  };
+}
+
+//: `quick-ask:listening {active, mic}`: the answer window's page says whether
+//: it is listening and whether its microphone is open. Only that window's own
+//: dashboard frame. The sign follows `mic` exactly.
+function quickAskListening(event, raw) {
+  if (!isTrustedDashboardSender(event) || !isFromQuickAnswer(event)) return false;
+  const r = raw && typeof raw === "object" ? raw : {};
+  const active = r.active === true;
+  const mic = r.mic === true;
+  const wasOn = quickListenActive || quickMicOpen;
+  quickListenActive = active;
+  quickMicOpen = mic;
+  if (wasOn && !active && !mic) {
+    // Sent, stopped with Esc, or nothing was heard: this press is answered.
+    quickListenWanted = false;
+    quickStopPending = false;
+  }
+  if ((active || mic) && quickStopPending) {
+    quickStopPending = false;
+    sendToQuickAnswer("quick-ask:stop-listening");
+  }
+  setListeningSign(mic);
+  return true;
+}
+
+//: The window was hidden (Esc, its close button), crashed or destroyed: the
+//: microphone closes and the sign goes, whatever the page said last. A
+//: hidden window's page is told to close its microphone (`quick-ask:mic-off`,
+//: nothing is sent).
+function endQuickListening(win, why) {
+  if (why === "hide" && win && !win.isDestroyed()) {
+    try {
+      win.webContents.send("quick-ask:mic-off");
+    } catch {
+      /* mid-teardown */
+    }
+  }
+  quickListenWanted = false;
+  quickListenActive = false;
+  quickMicOpen = false;
+  quickStopPending = false;
+  setListeningSign(false);
+}
+
+//: A whole new page loaded in the answer window: the old page and its
+//: microphone are gone. A page that was not opened by a press is not one.
+function quickListenNavigated(url) {
+  let listening = false;
+  try {
+    listening = new URL(String(url)).searchParams.get("listen") === "1";
+  } catch {
+    listening = false;
+  }
+  if (!listening) quickListenWanted = false;
+  quickListenActive = false;
+  quickMicOpen = false;
+  setListeningSign(false);
+}
+
+//: The answer window's ends, for the sign (createQuickAnswerWindow).
+function watchQuickListening(win) {
+  win.on("hide", () => endQuickListening(win, "hide"));
+  win.on("closed", () => endQuickListening(win, "closed"));
+  win.webContents.on("render-process-gone", () => endQuickListening(win, "gone"));
+  win.webContents.on("did-navigate", (_e, url) => quickListenNavigated(url));
 }
 
 // --- Quick Ask: add what you copied, your screen, or a file (36-b) --------
@@ -4454,6 +4784,15 @@ function installSpotlightIpc() {
   // window; Esc there. Sender-checked: the answer window's own dashboard frame.
   ipcMain.handle("quick-ask:to-main", (event, raw) => quickAskToMain(event, raw));
   ipcMain.handle("quick-ask:hide", (event) => quickAskHide(event));
+  // 37-b: the answer window's page says whether it listens and whether its
+  // microphone is open; the sign outside the window follows. Sender-checked.
+  ipcMain.handle("quick-ask:listening", (event, raw) => quickAskListening(event, raw));
+  // 37-b: the talk key's state, read again now (Settings and the offer, just
+  // after the setting was saved). Any dashboard frame of ours may ask.
+  ipcMain.handle("talk-key:refresh", (event) => {
+    if (!isTrustedDashboardSender(event)) return null;
+    return syncTalkKey({ retry: true });
+  });
   // 36-a review: the main window's preload takes a door's hand-over before
   // its page runs. Synchronous, so it must always answer.
   ipcMain.on("quick-ask:carry", (event) => {
@@ -4787,6 +5126,17 @@ function buildTrayContextMenu() {
         ? `Quick Ask…  (${accelLabel(hotkeyState.spotlight)})`
         : "Quick Ask… — hotkey unavailable (taken by another app)",
       click: () => toggleSpotlight(),
+    },
+    {
+      // 37-b: the talk key's own item: a click is a press (it opens Quick
+      // Ask listening; a second click sends). The key is named only while
+      // it is really held.
+      label: hotkeyState.talk
+        ? `Talk to Iron Jarvis  (${accelLabel(hotkeyState.talk)})`
+        : hotkeyState.talkTaken
+          ? "Talk to Iron Jarvis — talk key taken by another app"
+          : "Talk to Iron Jarvis",
+      click: () => pressTalkKey(),
     },
     // The always-available unfreeze: reloads just the UI (state lives in the
     // daemon). Discoverable here because a frozen window can't show its own
@@ -6266,6 +6616,7 @@ function createTray() {
     desktopLog("error", "[tray] could not create tray:", err && err.message);
     return;
   }
+  keepTrayTip(tray); // 37-b: "Listening" goes back to these words when the mic closes
   tray.setToolTip("Iron Jarvis — running");
   tray.setContextMenu(buildTrayContextMenu());
   // Left-click / double-click both reopen the window (idempotent).
@@ -7766,6 +8117,7 @@ async function startup() {
   setInterval(checkForUpdates, UPDATE_RECHECK_MS);
   installKeepAwake(); // v1.391.0: no sleep while work runs (Settings › System)
   installDesktopSwitches(); // v1.438.0: Start with Windows / keep running, from settings
+  installTalkKey(); // 37-b: the talk key, only once the user said yes in settings
   refreshLinuxAutostart(); // Linux: an entry that is on names the file as it is now
 }
 
@@ -7981,9 +8333,16 @@ function shellState() {
     hotkeys: {
       window: accelLabel(hotkeyState.window),
       spotlight: accelLabel(hotkeyState.spotlight),
+      // 37-b: the talk key while it is really held, else null.
+      talk: accelLabel(hotkeyState.talk),
     },
-    // The preferred keys, so a page can say WHICH one was taken.
-    preferred: { window: accelLabel(HOTKEY), spotlight: accelLabel(SPOTLIGHT_HOTKEY) },
+    // The preferred keys, so a page can say WHICH one was taken. 37-b: the
+    // talk key's is the one the user picked (null when off or not set).
+    preferred: { window: accelLabel(HOTKEY), spotlight: accelLabel(SPOTLIGHT_HOTKEY), talk: accelLabel(hotkeyState.talkWanted) },
+    // 37-b: the talk key's setting as the shell read it: "off", a key, or
+    // null (never answered: the page offers it once), and whether another
+    // program holds the key picked.
+    talkKey: { choice: hotkeyState.talkChoice ?? null, taken: hotkeyState.talkTaken === true },
     // v1.312.0: what the supervisor knows about the daemon, so the offline
     // banner can tell "restarting (attempt N)" from "stopped after N crashes".
     services: { daemon: serviceState("daemon") },

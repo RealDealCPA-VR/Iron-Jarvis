@@ -64,6 +64,22 @@ function quickTarget(target) {
   return {};
 }
 
+// 37-b: a listener for one message from main with no payload (the talk key's
+// `quick-ask:listen`, `quick-ask:stop-listening`, `quick-ask:mic-off`).
+// Returns the unsubscribe.
+function quickHear(channel, cb) {
+  if (typeof cb !== "function") return () => {};
+  const handler = () => {
+    try {
+      cb();
+    } catch {
+      /* a listener's fault is its own */
+    }
+  };
+  ipcRenderer.on(channel, handler);
+  return () => ipcRenderer.removeListener(channel, handler);
+}
+
 // 36-a review: a door pressed in Quick Ask's window opens its page in the
 // MAIN window with the request it carries (the coding door's words, the
 // team's objective, a workflow draft, a file to open beside the chat).
@@ -248,6 +264,25 @@ contextBridge.exposeInMainWorld("ironjarvis", {
       ipcRenderer.on("quick-ask:focus", handler);
       return () => ipcRenderer.removeListener("quick-ask:focus", handler);
     },
+    // 37-b, the talk key: the page says whether it listens and whether its
+    // microphone is open (`{active, mic}`, two booleans: main puts the
+    // microphone sign on the taskbar and the tray exactly while `mic`), and
+    // hears a press: listen, send what was heard, or close the microphone
+    // (the window was hidden; nothing is sent).
+    listening: (state) =>
+      ipcRenderer.invoke("quick-ask:listening", {
+        active: !!(state && state.active === true),
+        mic: !!(state && state.mic === true),
+      }),
+    onListen: (cb) => quickHear("quick-ask:listen", cb),
+    onStopListening: (cb) => quickHear("quick-ask:stop-listening", cb),
+    onMicOff: (cb) => quickHear("quick-ask:mic-off", cb),
+  },
+  // 37-b: the talk key's state as the desktop app holds it, read again now
+  // (`{choice, key, wanted, taken}`: the setting, the key held or null, the
+  // key picked, and whether another program holds it). Null when refused.
+  talkKey: {
+    refresh: () => ipcRenderer.invoke("talk-key:refresh"),
   },
   // Next leaps 35-a: the thin border on another program's window while Jarvis
   // reads it (main.js openDesktopOverlay). `show({id, rect, program})` on a

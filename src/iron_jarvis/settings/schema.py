@@ -1473,6 +1473,26 @@ SETTINGS: tuple[SettingDef, ...] = (
       aliases=("keep running in the background", "keep running when i close", "close to the tray",
                "minimize to the tray", "stay in the tray", "quit when i close the window",
                "running in the background when i close the window")),
+    # Next leaps 37-b (R4.9, D-37.2): THE TALK KEY. Pressed in any program it
+    # opens Quick Ask listening; a pause or a second press sends. A global
+    # key takes that key from every other program, so it is OFFERED ONCE
+    # (Ctrl+Alt+Space suggested) and never registered until the user says
+    # yes: not set registers nothing, and turning it on from chat asks every
+    # time; off applies at once. Read by the DESKTOP SHELL
+    # (desktop/main.js readTalkKeySetting); the daemon never acts on it.
+    S("talk_shortcut", "Talk key: talk to Iron Jarvis from any program", "system", "enum",
+      "Press this key in any program and Quick Ask opens listening, with a red dot, the word "
+      "Listening and a microphone on the taskbar icon. Stop talking for a moment, or press the "
+      "key again, and what you said is sent; that answer is read aloud. The microphone is open "
+      "only between your press and the send. While it is on, other programs no longer get this "
+      "key. Not set: Iron Jarvis offers it once and holds no key.",
+      options=(("off", "Off"), ("ctrl+alt+space", "Ctrl+Alt+Space (suggested)"),
+               ("ctrl+shift+alt+space", "Ctrl+Shift+Alt+Space"), ("ctrl+alt+enter", "Ctrl+Alt+Enter")),
+      tier="allow", floor_when=("ctrl+alt+space", "ctrl+shift+alt+space", "ctrl+alt+enter"),
+      section="Desktop app", unset_ok=True,
+      applies="The desktop app on this PC picks this up within about 15 seconds (or when it next starts).",
+      aliases=("talk key", "push to talk", "talk to iron jarvis from any program", "voice hotkey",
+               "hotkey to talk", "talk from any program")),
     S("pi_sessions_dir", "Pi sessions folder", "system", "string", "Where Pi coding sessions are read from.",
       tier="ask", advanced=True),
     S("opencode_data_dir", "OpenCode data folder", "system", "string", "Where OpenCode keeps its data.",

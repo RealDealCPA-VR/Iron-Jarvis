@@ -4863,6 +4863,16 @@ PHRASINGS: dict[str, tuple[str, ...]] = {
         'what improvements did you come up with',
         'which suggestions still need my answer',
     ),
+    'talk_shortcut': (
+        'let me talk to it from any program',
+        'a key I press to start talking',
+        'push to talk from anywhere on my PC',
+        'press a key and speak my question',
+        'turn on the talk key',
+        'talk to the assistant without opening it',
+        'set a shortcut to start voice input',
+        'stop the talk key taking my keyboard shortcut',
+    ),
     'team_first': (
         'Give my team the work before me',
         'Have my team do the grunt work first',

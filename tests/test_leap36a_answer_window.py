@@ -148,6 +148,9 @@ const crashReload = [];
 function installPopoutCrashReload(win, route) { crashReload.push(route); }
 function waitForDashboard() { return Promise.resolve(); }
 function desktopLog() {}
+// 37-b (moved on purpose): the microphone's sign watches the window's ends;
+// tests/test_leap37b_talk_key.py runs it for real.
+function watchQuickListening() {}
 const screen = {
   getDisplayMatching() { return { workArea: { x: 0, y: 0, width: 1920, height: 1040 } }; },
   getPrimaryDisplay() { return { workArea: { x: 0, y: 0, width: 1920, height: 1040 } }; },
