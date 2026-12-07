@@ -237,11 +237,13 @@ councils as they are: bring it back and the card is there again.
 
 The council's card stays in the conversation while its attempts are still in
 their folders. **Rewind to here** on a message from before the council was
-asked does not happen while the council is working, keeping or discarding:
-the message says to wait for its card or press **Stop** on it, or to try
-again in a moment. Once it has ended, the rewind waits until you keep one of
-its attempts or press **Discard all** on its card, and says so; nothing
-changes meanwhile. **Branch from here** does not take the council's card
+asked does not happen while the council is starting, working, keeping or
+discarding: the message says to wait for its card or press **Stop** on it,
+or to try again in a moment. Once it has ended, the rewind waits until you
+keep one of its attempts or press **Discard all** on its card, and says so;
+nothing changes meanwhile. This holds for a council started from another
+window at the same moment too. While a rewind runs, **Keep** and **Discard
+all** on the card wait and say the session is being rewound. **Branch from here** does not take the council's card
 along: where it was, the branch says the council stays with the session it
 was branched from, so you keep or discard its attempts there. When a very
 long conversation lets its oldest steps go, the council's line stays, and a

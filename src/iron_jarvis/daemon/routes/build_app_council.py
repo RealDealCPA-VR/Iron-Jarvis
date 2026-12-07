@@ -179,6 +179,17 @@ def register(app: FastAPI, d: Any) -> None:
         except SV.Refused:
             return None
 
+    def held_for_rewind(sid: str) -> str:
+        """Review 7 of 23-c: the claim of the Build › Code session ``sid``
+        when it is a rewind's (``branching.CLAIM_REWIND``), else "". A read
+        of the service that is already there (never starts one). Pure, on
+        the loop."""
+        from ...hosted.branching import CLAIM_REWIND
+
+        live = getattr(getattr(d.platform, "hosted", None), "live", {}).get(sid)
+        claim = str(getattr(live, "claim", "") or "")
+        return claim if claim == CLAIM_REWIND else ""
+
     @app.post("/build/app/sessions/{sid}/council/plan")
     async def code_council_plan(sid: str, body: PlanBody) -> Any:
         """THE START CARD for a council asked from this Build › Code session
@@ -220,6 +231,17 @@ def register(app: FastAPI, d: Any) -> None:
             # that does not run.
             return _no(H.held_words(live, label, keep=False))
         try:
+            # Review 7 of 23-c: the session read AGAIN with it held. An archive,
+            # a delete, a switch of coding tool or a move to another account
+            # (each holds this same claim while it writes the row) that ended
+            # between the first read and the claim is seen here, never acted
+            # past with the row read before it.
+            row = await _row(service, sid)
+            if row is None:
+                return _no(H.GONE, 404)
+            if getattr(row, "archived_at", None) is not None:
+                return _no(H.ARCHIVED)
+            label = H.tool_label(row)
             # Anything still writing in its folder (its tool by itself, its
             # helpers, its check, a terminal, another Build › Code session's
             # reply there, a Chat › Code session working there): the copies
@@ -370,13 +392,21 @@ def register(app: FastAPI, d: Any) -> None:
         refused = _busy(host.id, body.turn_id, keep=False)
         if refused is not None:
             return refused
+        # Review 7 of 23-c: never while the session is being rewound. Its
+        # rewind holds it from BEFORE it reads the council's line and card to
+        # the cut, and this look and the hold below are one step on the loop
+        # (nothing awaited between), so Discard all never lands inside that.
+        held = held_for_rewind(sid)
+        if held:
+            return _no(H.HELD.format(what=held, nothing=H.NOTHING_CHANGED_TAIL))
         _STARTING.add(host.id)
         _GIT_ACTING.add(host.id)
         platform = d.platform
         try:
             archive = _archiver(d)
             return await asyncio.to_thread(
-                _locked, host.id, lambda: A.discard(platform, host.id, body.turn_id, before_trash=archive),
+                _locked, host.id,
+                lambda: A.discard(platform, host.id, body.turn_id, before_trash=archive, hosted_held=True),
             )
         except A.AttemptsRefused as exc:
             return _no(str(exc), exc.status)

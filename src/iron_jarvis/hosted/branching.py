@@ -137,6 +137,10 @@ ARCHIVED = "This session is archived: bring it back first."
 PENDING_FIRST = ("Send a message in this branch first: {label} makes the branch with your next message, "
                  "and only then can it be branched or rewound.")
 GONE_MESSAGE = "That message is not in this session any more."
+#: What holds the session while a rewind (of its conversation or its files)
+#: runs (``service._claim``). Next leaps 23-c (review 7): a council's Discard
+#: all of a Build › Code session waits while it is held for this.
+CLAIM_REWIND = "being rewound"
 NO_REF = ("Iron Jarvis did not record {label}'s own reference for that message (it was sent before this "
           "version, or came from the tool's own saved history), so it cannot branch or rewind from it.")
 NOT_IN_TRANSCRIPT = "{label}'s saved conversation does not hold that message, so nothing was changed."
@@ -613,23 +617,27 @@ async def fork(svc: Any, sid: str, at: str = "") -> dict[str, Any]:
     whole_only = bool(at) and not c["fork_at"]
     if whole_only:
         at = ""
-    history, dropped, merged = await _history(svc, row, live)
-    text, files = "", []
-    if at:
-        idx = _index_of(history, at)
-        if idx < 0:
-            raise Refused(GONE_MESSAGE, 404)
-        kept = history[:idx]
-        text = str(history[idx].get("text") or "")
-        files = [str(f) for f in history[idx].get("files") or [] if isinstance(f, str)]
-    else:
-        kept = list(history)
+    # Next leaps 23-c (review 7): the session is held BEFORE its history is
+    # read, so what the branch copies is what the session holds while it is
+    # held (a council's Start writes its ``council`` line under the same
+    # claim: one that ended before this claim is in the read).
     live = live or svc._live(row)
     svc._claim(live, "being branched")
     notes: list[str] = [FORK_MADE]
     pending: dict[str, Any] | None = None
     first = False
     try:
+        history, dropped, merged = await _history(svc, row, live)
+        text, files = "", []
+        if at:
+            idx = _index_of(history, at)
+            if idx < 0:
+                raise Refused(GONE_MESSAGE, 404)
+            kept = history[:idx]
+            text = str(history[idx].get("text") or "")
+            files = [str(f) for f in history[idx].get("files") or [] if isinstance(f, str)]
+        else:
+            kept = list(history)
         new_hid = ""
         if row.harness == CLAUDE:
             if at:
@@ -1000,7 +1008,7 @@ async def rewind_files(svc: Any, sid: str, to: str, expect: str = "", *, lock: A
     history, _dropped, _merged = await _history(svc, row, live)
     idx, turn = _turn_of(history, to)
     live = live or svc._live(row)
-    svc._claim(live, "being rewound")
+    svc._claim(live, CLAIM_REWIND)
     try:
         def act() -> dict[str, Any]:
             _still_free(svc, row)
@@ -1035,7 +1043,7 @@ async def undo_files(svc: Any, sid: str, *, lock: Any = None) -> dict[str, Any]:
     live = svc.live.get(sid)
     await _files_free(svc, row, live)
     live = live or svc._live(row)
-    svc._claim(live, "being rewound")
+    svc._claim(live, CLAIM_REWIND)
     undone = ""
     try:
         def act() -> dict[str, Any]:
@@ -1091,16 +1099,6 @@ async def rewind(svc: Any, sid: str, to: str, *, files: bool = False, expect: st
     lab = label(row.harness)
     if with_files:
         await _files_free(svc, row, live)
-    history, dropped, merged = await _history(svc, row, live)
-    idx = _index_of(history, to)
-    if idx < 0:
-        raise Refused(GONE_MESSAGE, 404)
-    turn_id = str(history[idx].get("turn") or "")
-    from ..harness.code_comments import from_event as _comments_from
-
-    noted = _comments_from(history[idx].get("comments"))
-    if with_files and not turn_id:
-        raise Refused(CK.NO_CHECKPOINT)
     restored: dict[str, Any] | None = None
 
     async def files_step() -> None:
@@ -1118,19 +1116,35 @@ async def rewind(svc: Any, sid: str, to: str, *, files: bool = False, expect: st
         except CK.RestoreRefused as r:
             raise _as_refused(r) from None
 
-    kept = history[:idx]
-    text = str(history[idx].get("text") or "")
-    files = [str(f) for f in history[idx].get("files") or [] if isinstance(f, str)]
+    # Next leaps 23-c (review 7): the session is held BEFORE its history is
+    # read, and the cut below writes what that one read holds — so the read
+    # and the cut are one step under this claim. A council's Start writes its
+    # ``council`` line under the same claim (and Keep lands under it): one
+    # that ended before this claim is in the read, and none starts or lands
+    # until the claim is let go.
     live = live or svc._live(row)
-    svc._claim(live, "being rewound")
+    svc._claim(live, CLAIM_REWIND)
     notes = [REWIND_DONE]
     ended: list[Any] = []
     try:
+        history, dropped, merged = await _history(svc, row, live)
+        idx = _index_of(history, to)
+        if idx < 0:
+            raise Refused(GONE_MESSAGE, 404)
+        turn_id = str(history[idx].get("turn") or "")
+        from ..harness.code_comments import from_event as _comments_from
+
+        noted = _comments_from(history[idx].get("comments"))
+        if with_files and not turn_id:
+            raise Refused(CK.NO_CHECKPOINT)
+        kept = history[:idx]
+        text = str(history[idx].get("text") or "")
+        files = [str(f) for f in history[idx].get("files") or [] if isinstance(f, str)]
         # Next leaps 23-c (review 6): a council's line in the part that goes
         # is the only place its card is drawn from — refused, before anything
         # changes, while that council works, keeps or discards, or its
-        # attempts are still in their folders (read with the session held,
-        # the claim the council's Start and Keep take too).
+        # attempts are still in their folders (read from the history read
+        # above, with the session held).
         from ..harness import council_hosts as _CH
 
         held = await _CH.rewind_refusal(svc.platform, row.id, history[idx:])

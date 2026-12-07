@@ -3003,17 +3003,27 @@ def _trash_items(home: Any, items: list[dict[str, Any]]) -> list[str]:
     return notes
 
 
-def discard(platform: Any, thread_id: str, turn_id: str, *, before_trash: Any = None) -> dict[str, Any]:
+def discard(platform: Any, thread_id: str, turn_id: str, *, before_trash: Any = None,
+            hosted_held: bool = False) -> dict[str, Any]:
     """DISCARD ALL (a person's press): every attempt's folder of that message
     goes to the trash; every BRANCH stays (its commits kept until the user
     deletes it). The card says so. Refused for a copied card, and when
     nothing is left to discard. BLOCKING (git); the route runs it off the
-    loop under the session's git lock, refused while the session runs."""
+    loop under the session's git lock, refused while the session runs.
+
+    Next leaps 23-c (review 7): a council HOST's card is discarded ONLY
+    through its Build › Code session's own route (``hosted_held``), which
+    waits while that session is being rewound; Chat › Code's door on the
+    host is refused (``council_hosts.DISCARD_FROM_ITS_SESSION``), as its
+    Keep is."""
     from . import sessions as S
+    from .council_hosts import DISCARD_FROM_ITS_SESSION, host_of
 
     row = S.get_row(platform.engine, thread_id)
     if row is None:
         raise AttemptsRefused("no such coding session", 404)
+    if host_of(row) is not None and not hosted_held:
+        raise AttemptsRefused(DISCARD_FROM_ITS_SESSION, 409)
     line = next(
         (m for m in reversed(S._messages(row))  # noqa: SLF001
          if m.get("role") == "assistant" and m.get("turnId") == turn_id),

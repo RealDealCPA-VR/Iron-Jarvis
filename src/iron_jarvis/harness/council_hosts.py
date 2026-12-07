@@ -425,6 +425,12 @@ KEEP_FROM_ITS_SESSION = (
     "This council was asked from a Build › Code session: keep its attempt there, where the session is "
     "held while the files land. Nothing was changed."
 )
+#: Review 7 of 23-c: Discard all of a hosted council from Chat › Code's own
+#: door on the hidden host (``attempts.discard`` without ``hosted_held``).
+DISCARD_FROM_ITS_SESSION = (
+    "This council was asked from a Build › Code session: press Discard all on its card there. Nothing was "
+    "changed."
+)
 #: Review 4 of 23-c: a Chat › Code session in the same folder is held for
 #: something that may change its files (a reply starting, a rewind, a git
 #: action, Keep or Discard of its attempts, a night task landing) while no
@@ -745,22 +751,33 @@ def sweep_orphans(platform: Any) -> int:
     except Exception:  # noqa: BLE001 — tried again at the next start
         log.warning("could not read the council sessions to tidy", exc_info=True)
         return 0
+    from ..daemon.routes.build_git import _locked
+
     gone = 0
     for r in rows:
         host = host_of(r)
         if host is None or host["of"] in ids:
             continue
-        try:
+
+        def tidy(r: Any = r, of: str = host["of"]) -> bool:
+            # Review 7 of 23-c: inside the host's git lock (the one Keep,
+            # Discard all and the delete's ``clear_for_delete`` move its
+            # attempts' folders and write its card under) and then
+            # ``_LOCK``, so the look at its card and the drop are one step.
             with _LOCK:
-                if store.get(platform.engine, host["of"]) is not None:
-                    continue
+                if store.get(platform.engine, of) is not None:
+                    return False
                 if _live_cards(r):
                     log.warning("a council session of a deleted Build › Code session still knows an "
                                 "attempt's folder, so it is kept")
-                    continue
+                    return False
                 _drop_one(platform, r)
+                return True
+
+        try:
+            if _locked(str(r.id), tidy):
                 gone += 1
-        except Exception:  # noqa: BLE001
+        except Exception:  # noqa: BLE001 — its lock held past the wait too: tried at the next start
             log.warning("a council session of a deleted Build › Code session could not be tidied", exc_info=True)
     if gone:
         log.info("removed %d council session(s) of deleted Build › Code sessions", gone)
@@ -827,11 +844,18 @@ def _attempts_left(engine: Any, sid: str, councils: "list[tuple[str, str]]") -> 
 
 
 async def rewind_refusal(platform: Any, sid: str, cut: "list[dict[str, Any]]") -> str:
-    """REVIEW 6 OF 23-c — ON THE LOOP, with the Build › Code session ``sid``
-    claimed for its Rewind to here (``hosted/branching.rewind``; the
-    council's Start and Keep take that same claim, so none starts or lands
-    between this look and the cut): why the rewind may not drop ``cut`` (the
-    message rewound to and every event after it), in words ("" = it may). A
+    """REVIEW 6 OF 23-c — ON THE LOOP, inside Rewind to here
+    (``hosted/branching.rewind``), which claims the Build › Code session
+    ``sid`` BEFORE it reads the history ``cut`` comes from, and cuts the log
+    from that same read with the claim still held (review 7). The council's
+    Start writes its ``council`` line, and Keep lands, only while holding
+    that same claim; Discard all of this session's council is refused while
+    the session is held for a rewind (``build_app_council.held_for_rewind``)
+    and from any other door (``attempts.discard``'s ``hosted_held``). So a
+    council whose Start ended before the claim is in ``cut``, and no Start,
+    Keep or Discard all of this session's councils runs between this look
+    and the cut. Returns why the rewind may not drop ``cut`` (the message
+    rewound to and every event after it), in words ("" = it may). A
     ``council`` line among them is the only place that council's card is
     drawn from, so the rewind is refused while that council's host works or
     starts (:data:`COUNCIL_WORKING`) or keeps or discards
