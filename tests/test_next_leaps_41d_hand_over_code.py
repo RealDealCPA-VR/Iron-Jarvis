@@ -1502,8 +1502,11 @@ def test_a_repositorys_own_diff_config_never_changes_the_patch_that_travels(tmp_
     """The repository's own config asks for every form ``git diff`` knows:
     no ``a/``/``b/`` prefixes, no context lines, colour, an outside diff
     program, a submodule's own changes written in, paths relative to a
-    folder, copies found, and an fsmonitor hook that says nothing changed.
-    The patch is the same plain git patch, holds none of the submodule's
+    folder, copies found, an fsmonitor hook that says nothing changed since
+    the token in the user's index (the edit comes after it), aliases named
+    like git's own commands, and a ``post-index-change`` hook that writes
+    into the user's file. The patch is the same plain git patch, holds none
+    of the hook's or the aliases' words, holds none of the submodule's
     files (nor its ``-dirty`` line, which the other computer refused after
     the package crossed), and applies on the taking computer."""
     import shlex
@@ -1526,7 +1529,6 @@ def test_a_repositorys_own_diff_config_never_changes_the_patch_that_travels(tmp_
     _g(repo, "commit", "-q", "-m", "lib")
     (repo / "lib" / "inner.txt").write_text("inner two SUBMODULE-OWN-WORDS\n", encoding="utf-8", newline="\n")
     edited = page.replace("line 4\n", "line four\n")
-    (repo / "page.txt").write_text(edited, encoding="utf-8", newline="\n")
     (repo / "new.txt").write_text("brand new\n", encoding="utf-8", newline="\n")
     hook = tmp_path / "says_nothing_changed.py"
     hook.write_text("import sys\nsys.stdout.write('token\\0')\n", encoding="utf-8")
@@ -1535,8 +1537,22 @@ def test_a_repositorys_own_diff_config_never_changes_the_patch_that_travels(tmp_
         ("diff.external", "echo OUTSIDE-DIFF-PROGRAM"), ("diff.submodule", "diff"), ("diff.relative", "true"),
         ("diff.renames", "copies"), ("core.fsmonitorHookVersion", "2"),
         ("core.fsmonitor", f"{shlex.quote(Path(sys.executable).as_posix())} {shlex.quote(hook.as_posix())}"),
+        ("alias.diff", "!echo ALIAS-OWN-WORDS"), ("alias.add", "!echo ALIAS-OWN-WORDS"),
+        ("alias.bundle", "!echo ALIAS-OWN-WORDS"),
     ):
         _g(repo, "config", key, value)
+    # The user's own git keeps the fsmonitor hook's token in their index; the
+    # edit comes AFTER it, so a hook that says nothing changed hides it from
+    # any git that asks the hook (H-10 review: pack reads a copy of that index).
+    _g(repo, "status", "--porcelain")
+    (repo / "page.txt").write_text(edited, encoding="utf-8", newline="\n")
+    # A hook git runs whenever an index is written: it would put its own words
+    # in the user's file, and so in the patch, and change the user's folder.
+    ran = tmp_path / "post-index-change-ran.txt"
+    hook_file = repo / ".git" / "hooks" / "post-index-change"
+    hook_file.write_text(f"#!/bin/sh\necho HOOK-OWN-WORDS >> page.txt\necho ran > '{ran.as_posix()}'\n",
+                         encoding="utf-8", newline="\n")
+    hook_file.chmod(0o755)
     got = HC.pack(str(repo), tmp_path / "scratch")
     assert isinstance(got, HC.Packed), got
     assert got.changes == 2, "page.txt and new.txt, none hidden; a submodule is another repository"
@@ -1546,6 +1562,9 @@ def test_a_repositorys_own_diff_config_never_changes_the_patch_that_travels(tmp_
     assert b"\x1b[" not in patch and b"OUTSIDE-DIFF-PROGRAM" not in patch
     assert b"SUBMODULE-OWN-WORDS" not in patch and b"inner.txt" not in patch, "never the submodule's files"
     assert b"Subproject commit" not in patch, "a submodule's own work is never one the other computer refuses"
+    assert b"HOOK-OWN-WORDS" not in patch and not ran.exists(), "no hook of the repository ran"
+    assert b"ALIAS-OWN-WORDS" not in patch, "an alias never replaces a command of git's own"
+    assert (repo / "page.txt").read_text(encoding="utf-8") == edited, "the user's file is untouched"
     staged = tmp_path / "arrived"
     staged.mkdir()
     shutil.copy(got.bundle, staged / "0.part")
@@ -1555,6 +1574,164 @@ def test_a_repositorys_own_diff_config_never_changes_the_patch_that_travels(tmp_
     HC.apply_changes(str(where.repo), staged / "1.part")
     assert (where.repo / "page.txt").read_text(encoding="utf-8") == edited
     assert (where.repo / "new.txt").read_text(encoding="utf-8") == "brand new\n"
+
+
+def _arrive(tmp_path: Path, got: Any, title: str) -> Path:
+    """The taking computer: the package unpacked and its changes applied, the
+    same calls the desk makes. The copy's folder."""
+    staged = tmp_path / "arrived"
+    staged.mkdir()
+    shutil.copy(got.bundle, staged / "0.part")
+    shutil.copy(got.patch, staged / "1.part")
+    where = HC.unpack(tmp_path / "desk-home", "laptop", title, staged,
+                      {"head": got.head, "branch": "main", "subdir": got.subdir})
+    HC.apply_changes(str(where.folder), staged / "1.part")
+    return where.repo
+
+
+#: A local setting kept out of git by the user's own index (an ordinary
+#: sentence, never shaped like a credential).
+LOCAL_SETTING = "colour = red, kept on this computer only\n"
+
+
+@pytest.mark.parametrize("bit", ["skip-worktree", "assume-unchanged"])
+def test_a_file_git_is_told_to_leave_alone_keeps_its_local_edit_on_this_computer(tmp_path, bit):
+    """H-10 review: the user's own index says to leave a tracked file alone
+    (the usual way to keep a local setting out of git), so ``git status``
+    shows nothing for it. Nothing of its local edit travels, the card counts
+    only what git shows, the desk has the file as committed, and the user's
+    index keeps its bits."""
+    repo = tmp_path / "work" / "kitchen"
+    repo.mkdir(parents=True)
+    _g(repo, "init", "-q", "-b", "main")
+    (repo / "settings.ini").write_text("colour = blue\n", encoding="utf-8", newline="\n")
+    (repo / "page.txt").write_text("one\ntwo\nthree\n", encoding="utf-8", newline="\n")
+    _g(repo, "add", "-A")
+    _g(repo, "commit", "-q", "-m", "first")
+    _g(repo, "update-index", f"--{bit}", "settings.ini")
+    (repo / "settings.ini").write_text(LOCAL_SETTING, encoding="utf-8", newline="\n")
+    (repo / "page.txt").write_text("one\ntwo and a half\nthree\n", encoding="utf-8", newline="\n")
+    assert _g(repo, "status", "--porcelain") == " M page.txt\n", "git itself shows only page.txt"
+    bits = _g(repo, "ls-files", "-v")
+    got = HC.pack(str(repo), tmp_path / "scratch")
+    assert isinstance(got, HC.Packed), got
+    assert got.changes == 1, "the card counts what git shows"
+    patch = Path(got.patch).read_bytes()
+    assert b"settings.ini" not in patch and b"kept on this computer" not in patch, patch
+    assert _g(repo, "ls-files", "-v") == bits, "the user's index keeps its bits"
+    desk = _arrive(tmp_path, got, "kitchen")
+    assert (desk / "settings.ini").read_text(encoding="utf-8") == "colour = blue\n", "as committed"
+    assert (desk / "page.txt").read_text(encoding="utf-8") == "one\ntwo and a half\nthree\n"
+
+
+@pytest.mark.parametrize("sparse_index", [False, True], ids=["cone", "sparse-index"])
+def test_a_sparse_checkout_never_sends_the_folders_it_leaves_out_as_deleted(tmp_path, sparse_index):
+    """H-10 review: ``core.sparseCheckout`` (the repository's own config)
+    leaves the folder ``b`` out of the working folder on purpose. The patch
+    never deletes it, the card counts only the real changes, the desk has
+    ``b`` as committed with the edits in place, and the user's checkout
+    stays as it was."""
+    repo = tmp_path / "work" / "atlas"
+    (repo / "a").mkdir(parents=True)
+    (repo / "b").mkdir()
+    _g(repo, "init", "-q", "-b", "main")
+    (repo / "a" / "one.txt").write_text("one\n", encoding="utf-8", newline="\n")
+    (repo / "b" / "two.txt").write_text("two\n", encoding="utf-8", newline="\n")
+    (repo / "top.txt").write_text("top\n", encoding="utf-8", newline="\n")
+    _g(repo, "add", "-A")
+    _g(repo, "commit", "-q", "-m", "first")
+    sparse = run_git(["sparse-checkout", "set", "--cone", *(["--sparse-index"] if sparse_index else []), "a"],
+                     repo, identity=False, encoding="utf-8")
+    if not sparse.ok:
+        pytest.skip(f"this computer's git has no cone sparse checkout: {sparse.err[:200]}")
+    assert not (repo / "b" / "two.txt").exists(), "b is left out"
+    (repo / "a" / "one.txt").write_text("one changed\n", encoding="utf-8", newline="\n")
+    (repo / "a" / "new.txt").write_text("new in a\n", encoding="utf-8", newline="\n")
+    status = _g(repo, "status", "--porcelain")
+    assert status == " M a/one.txt\n?? a/new.txt\n", status
+    got = HC.pack(str(repo), tmp_path / "scratch")
+    assert isinstance(got, HC.Packed), got
+    assert got.changes == 2, "a/one.txt and a/new.txt, never the folder left out"
+    patch = Path(got.patch).read_bytes()
+    assert b"deleted file" not in patch and b"two.txt" not in patch, patch
+    assert _g(repo, "status", "--porcelain") == status and not (repo / "b" / "two.txt").exists()
+    desk = _arrive(tmp_path, got, "atlas")
+    assert (desk / "b" / "two.txt").read_text(encoding="utf-8") == "two\n", "the desk has it as committed"
+    assert (desk / "a" / "one.txt").read_text(encoding="utf-8") == "one changed\n"
+    assert (desk / "a" / "new.txt").read_text(encoding="utf-8") == "new in a\n"
+
+
+def test_a_repository_that_splits_its_index_keeps_its_own_index_whole(tmp_path):
+    """H-10 review: ``core.splitIndex`` (the repository's own config) keeps
+    part of the index in a shared file in ``.git``, and with
+    ``splitIndex.sharedIndexExpire=now`` any git that writes an index there
+    may write a new shared file and delete the old one. Packing writes only
+    its own index: the user's shared file stays, and their git still reads
+    their index."""
+    repo = tmp_path / "work" / "ledger"
+    repo.mkdir(parents=True)
+    _g(repo, "init", "-q", "-b", "main")
+    for key, value in (("core.splitIndex", "true"), ("splitIndex.maxPercentChange", "0"),
+                       ("splitIndex.sharedIndexExpire", "now")):
+        _g(repo, "config", key, value)
+    for n in range(1, 4):
+        (repo / f"page{n}.txt").write_text(f"page {n}\n", encoding="utf-8", newline="\n")
+    _g(repo, "add", "-A")
+    _g(repo, "commit", "-q", "-m", "first")
+    (repo / "page1.txt").write_text("page one, changed\n", encoding="utf-8", newline="\n")
+    status = _g(repo, "status", "--porcelain")
+    shared = sorted(p.name for p in (repo / ".git").glob("sharedindex.*"))
+    assert shared, "the repository keeps a shared index"
+    (repo / "page4.txt").write_text("page 4\n", encoding="utf-8", newline="\n")
+    got = HC.pack(str(repo), tmp_path / "scratch")
+    assert isinstance(got, HC.Packed), got
+    assert got.changes == 2
+    assert sorted(p.name for p in (repo / ".git").glob("sharedindex.*")) == shared, "the user's shared index stays"
+    after = run_git(["status", "--porcelain"], repo, identity=False, encoding="utf-8")
+    assert after.ok and after.out == status + "?? page4.txt\n", after.err
+
+
+@pytest.mark.parametrize("when", ["before", "after"])
+def test_a_commit_made_while_the_session_is_packed_never_sends_a_package_the_other_computer_refuses(
+    tmp_path, monkeypatch, when
+):
+    """H-10 review: the user commits from a terminal while the bundle is made
+    (just ``before`` git writes it, or just ``after``). The head the card
+    names is the one the bundle carries, the patch is made against it, and
+    the desk applies it: its file is the sender's, never a package that
+    crosses and is then refused."""
+    repo = tmp_path / "work" / "race"
+    repo.mkdir(parents=True)
+    _g(repo, "init", "-q", "-b", "main")
+    (repo / "list.txt").write_text("one\n", encoding="utf-8", newline="\n")
+    _g(repo, "add", "-A")
+    _g(repo, "commit", "-q", "-m", "one")
+    (repo / "list.txt").write_text("one\ntwo\n", encoding="utf-8", newline="\n")
+    real, done = HC._git, []
+
+    def _commit_then_edit() -> None:
+        if done:
+            return
+        done.append(True)
+        _g(repo, "commit", "-q", "-am", "two")
+        (repo / "list.txt").write_text("one\ntwo\nthree\n", encoding="utf-8", newline="\n")
+
+    def racing(args, cwd, **kw):
+        if args[:2] == ["bundle", "create"] and when == "before":
+            _commit_then_edit()
+        res = real(args, cwd, **kw)
+        if args[:2] == ["bundle", "create"] and when == "after":
+            _commit_then_edit()
+        return res
+
+    monkeypatch.setattr(HC, "_git", racing)
+    got = HC.pack(str(repo), tmp_path / "scratch")
+    monkeypatch.setattr(HC, "_git", real)
+    assert done and isinstance(got, HC.Packed), got
+    carried = _g(tmp_path, "bundle", "list-heads", str(got.bundle)).split()
+    assert carried[:2] == [got.head, "HEAD"], (carried, got.head)
+    desk = _arrive(tmp_path, got, "race")
+    assert (desk / "list.txt").read_text(encoding="utf-8") == "one\ntwo\nthree\n"
 
 
 def test_the_card_counts_the_history_the_bundle_carries_whatever_a_replace_ref_shows(tmp_path):
@@ -1674,29 +1851,135 @@ def test_the_refusal_names_at_most_three_files_and_counts_the_rest():
         "This coding session's uncommitted changes would not go into place on the other computer")
 
 
+#: EVERY git verb a hand-over runs, and every word each may be given (H-10
+#: review): a new verb, or a new option on one (``show``, ``archive``,
+#: ``cat-file --textconv``/``--filters``, ``log -p``, a ``diff`` without the
+#: stored form), is red here until someone reads what it emits and adds it.
+#: A word that is not a literal (a path, a revision, a pathspec) may only
+#: follow the verb.
+_GIT_WORDS: dict[str, set[str]] = {
+    "rev-parse": {"--show-toplevel", "--show-prefix", "--verify", "-q", "--git-path", "HEAD", "index"},
+    "symbolic-ref": {"--short", "-q", "HEAD"},
+    "bundle": {"create", "-q", "list-heads", "HEAD"},
+    "rev-list": {"--count"},
+    "read-tree": set(),
+    "add": {"-A", "--intent-to-add", "--"},
+    "diff": {"--binary", "--name-only", "-z", "--", *HC._PATCH_FORM},
+    "ls-files": {"-z", "--cached", "--others", "--exclude-standard", "--"},
+    "check-attr": {"-z", "--stdin", "--cached", "filter"},
+    "ls-tree": {"-r", "-z"},
+    "log": {"--format=", "--raw", "-z", "--no-abbrev", "--no-renames", "--no-show-signature", "--"},
+    "cat-file": {"--batch-check", "--batch"},
+    "apply": {"--cached", "--check", "--binary", "--whitespace=nowarn", "--numstat", "-z"},
+    "config": set(),
+    "check-ref-format": {"--branch"},
+    "clone": {"-q", "--no-checkout", *HC._CLONE_CONFIG},
+    "checkout": {"-q", "-B"},
+}
+#: Never, in any hand-over git call: a view of a file that is not as git
+#: stores it, or a patch from history.
+_GIT_NEVER = {"--textconv", "--filters", "-p", "--patch", "-u", "show", "archive", "format-patch", "--ext-diff",
+              "--color", "--color=always", "--show-signature"}
+
+
+def _git_call_words(tree: Any) -> "list[tuple[int, list[Any]]]":
+    """Each ``_git``/``_git_ok`` call in ``tree`` as ``(line, words)``: a
+    word is the literal string, or ``None`` for one that is not a literal.
+    The words list must be a literal list, or a name given one in the same
+    function; a ``*name`` in it must be a literal list or tuple there or at
+    the module's top (both branches of an ``a if c else b``). Anything else
+    is an assertion error: a git call this guard cannot read."""
+    import ast
+
+    module = {t.id: n.value for n in tree.body if isinstance(n, ast.Assign) for t in n.targets
+              if isinstance(t, ast.Name)}
+
+    def _local(fn: Any, name: str) -> Any:
+        found = [n.value for n in ast.walk(fn) if isinstance(n, ast.Assign) for t in n.targets
+                 if isinstance(t, ast.Name) and t.id == name]
+        if found:
+            assert len(found) == 1, f"{name} is given more than one value in {fn.name}"
+            return found[0]
+        assert name in module, f"a git call's words come from {name}, which this guard cannot read"
+        return module[name]
+
+    def _words(fn: Any, node: Any) -> "list[Any]":
+        if isinstance(node, ast.Name):
+            return _words(fn, _local(fn, node.id))
+        if isinstance(node, ast.IfExp):
+            return _words(fn, node.body) + _words(fn, node.orelse)
+        assert isinstance(node, (ast.List, ast.Tuple)), f"line {node.lineno}: git's words are not a literal list"
+        out: list[Any] = []
+        for elt in node.elts:
+            if isinstance(elt, ast.Starred):
+                out += _words(fn, elt.value)
+            elif isinstance(elt, ast.Constant) and isinstance(elt.value, str):
+                out.append(elt.value)
+            else:
+                out.append(None)
+        return out
+
+    calls = []
+    for fn in ast.walk(tree):
+        if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        for node in ast.walk(fn):
+            if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                    and node.func.id in ("_git", "_git_ok") and fn.name not in ("_git", "_git_ok")):
+                assert node.args, f"line {node.lineno}: a git call with no words"
+                calls.append((node.lineno, _words(fn, node.args[0])))
+    return calls
+
+
 def test_every_git_call_of_a_hand_over_goes_through_one_door_and_every_diff_takes_the_stored_form():
     """CLOSE THE KIND (H-10): what crosses the link or is on the card comes
     from git calls in ``hand_over_code`` only, each through ``_git`` (which
-    reads no replace ref), every ``diff`` with ``_PATCH_FORM`` (never a
-    textconv's plain text) and every ``log`` without a signature's check.
-    A new git call that skips any of it is red here before it ships."""
+    reads no replace ref, and runs no hook, fsmonitor or split index of the
+    repository's on a throwaway index). Every call's words are read from the
+    code itself: only the verbs and options in :data:`_GIT_WORDS`, never one
+    in :data:`_GIT_NEVER`, every ``diff`` with all of ``_PATCH_FORM`` (never a
+    textconv's plain text) and every ``log`` with no patch and no signature's
+    check. A new git call that skips any of it, or whose words this test
+    cannot read, is red here before it ships."""
+    import ast
     import importlib
-    import re
 
     src = Path(HC.__file__).read_text(encoding="utf-8").replace("\r\n", "\n")
-    assert src.count("run_git(") == 1 and '"GIT_NO_REPLACE_OBJECTS": "1"' in src
-    assert "subprocess" not in src
-    calls = re.findall(r'_git(?:_ok)?\(\[\s*"([a-z-]+)"([^\]]*)\]', src)
-    assert len(calls) >= 20, calls
-    diffs = [rest for verb, rest in calls if verb == "diff"]
-    assert len(diffs) == 2 and all("*_PATCH_FORM" in rest for rest in diffs), diffs
-    logs = [rest for verb, rest in calls if verb == "log"]
-    assert logs and all('"--no-show-signature"' in rest for rest in logs), logs
+    tree = ast.parse(src)
+    runs = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and getattr(n.func, "id", "") == "run_git"]
+    assert len(runs) == 1, "run_git only inside _git"
+    (door,) = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_git"]
+    assert any(n is runs[0] for n in ast.walk(door)), "run_git only inside _git"
+    door_src = ast.get_source_segment(src, door) or ""
+    assert '"GIT_NO_REPLACE_OBJECTS": "1"' in door_src and "_INDEX_KEEP_OUT" in door_src, door_src
+    for banned in ("subprocess", "os.system", "os.popen", "Popen", "create_subprocess", "procs.run"):
+        assert banned not in src, banned
+    calls = _git_call_words(tree)
+    assert len(calls) >= 25, calls
+    # The door is only ever CALLED by name: never handed around under another
+    # name (``g = _git_ok``), whose calls this guard would not see.
+    called = {id(n.func) for n in ast.walk(tree) if isinstance(n, ast.Call)}
+    passed = [n.lineno for n in ast.walk(tree) if isinstance(n, ast.Name)
+              and n.id in ("_git", "_git_ok", "run_git") and id(n) not in called]
+    assert not passed, f"lines {passed}: a git door used other than by a call"
+    for line, words in calls:
+        verb = words[0] if words else None
+        assert verb in _GIT_WORDS, f"line {line}: git {verb!r} is not a hand-over verb"
+        literal = [w for w in words[1:] if w is not None]
+        assert not (set(words) & _GIT_NEVER), f"line {line}: {sorted(set(words) & _GIT_NEVER)}"
+        if verb != "config":  # config's words are its key and value
+            extra = sorted(set(literal) - _GIT_WORDS[verb])
+            assert not extra, f"line {line}: git {verb} {extra} is not in what a hand-over may ask"
+        if verb == "diff":
+            assert set(HC._PATCH_FORM) <= set(literal), f"line {line}: a diff without the stored form"
+        if verb == "log":
+            assert {"--no-show-signature", "--format=", "--raw"} <= set(literal), f"line {line}"
     # The other hand-over modules call no git of their own.
     for name in ("iron_jarvis.agents.hand_over", "iron_jarvis.peers.hand_over_tool",
                  "iron_jarvis.peers.hand_over_door"):
         text = Path(importlib.import_module(name).__file__).read_text(encoding="utf-8")
-        assert "run_git" not in text and "subprocess" not in text and '_git(["' not in text, name
+        for banned in ("run_git", "subprocess", "_git(", "_git_ok(", "procs.run", "Popen", "os.system"):
+            assert banned not in text, (name, banned)
 
 
 # --------------------------------------------------------------------------- #

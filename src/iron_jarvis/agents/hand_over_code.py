@@ -10,12 +10,14 @@ the folder when it works on a branch), through ``git/integration.run_git``
 event loop:
 
 * a ``git bundle`` of everything ``HEAD`` reaches (the branch and its
-  history), :data:`BUNDLE_NAME`;
+  history), :data:`BUNDLE_NAME`; every step after it works on the commit the
+  bundle carries, never on ``HEAD`` again;
 * a patch of every change not committed yet, :data:`PATCH_NAME`: tracked
   files changed or deleted AND new files git does not ignore, made against a
-  THROWAWAY index (``GIT_INDEX_FILE`` in the scratch folder, ``read-tree
-  HEAD`` then ``add -A --intent-to-add``), so the user's own index, staging
-  and files are never touched;
+  THROWAWAY index (``GIT_INDEX_FILE`` in the scratch folder: a COPY of the
+  user's own index, then ``add -A --intent-to-add``), so the patch is what
+  ``git status`` shows, and the user's own index, staging and files are
+  never written;
 * the written hand-off of the session so far (Build › Code T3 release C,
   ``harness/council.handoff_text``: from Iron Jarvis's own record, masked,
   fenced as data).
@@ -233,6 +235,28 @@ def handoff_line(text: str) -> str:
 # --------------------------------------------------------------------------- #
 
 
+#: Every call on a THROWAWAY index (``GIT_INDEX_FILE``) runs with these,
+#: whatever the repository's own config says (H-10 review), and with
+#: ``core.hooksPath`` at a folder that does not exist:
+#:
+#: * ``core.splitIndex=false``: a repository that splits its index keeps part
+#:   of it in a shared file in ``.git``; a git writing ANY index there may
+#:   write a new shared file and delete the user's (``splitIndex.
+#:   sharedIndexExpire``), and the user's own git then could not read their
+#:   index. The throwaway index is written whole, in the scratch folder;
+#: * ``core.fsmonitor=false``: the copy of the user's index carries their
+#:   fsmonitor's token, and a hook that answers wrongly hid an edit from the
+#:   patch. Every file's state is read from the folder itself;
+#: * no hook: git runs ``post-index-change`` whenever an index is written,
+#:   and a repository's hook could change the user's files, and so the
+#:   patch, while it is packed.
+#:
+#: Pinned by ``test_a_repository_that_splits_its_index_keeps_its_own_index_
+#: whole`` and ``test_a_repositorys_own_diff_config_never_changes_the_patch_
+#: that_travels``.
+_INDEX_KEEP_OUT = ("-c", "core.splitIndex=false", "-c", "core.fsmonitor=false")
+
+
 def _git(args: list[str], cwd: Any, *, env_extra: "dict[str, str] | None" = None,
          keep_bytes: bool = False, input: "bytes | None" = None) -> Any:
     """One bounded git call (``core/procs`` through ``run_git``), with no
@@ -240,11 +264,14 @@ def _git(args: list[str], cwd: Any, *, env_extra: "dict[str, str] | None" = None
     Replace refs are not read (``GIT_NO_REPLACE_OBJECTS``, H-10): ``bundle
     create`` packs the history as it really is whatever ``git replace``
     says, so the card's commit count and the history read for stand-ins
-    follow that same history, never a shorter one a replace ref shows."""
+    follow that same history, never a shorter one a replace ref shows. A
+    call on a throwaway index takes :data:`_INDEX_KEEP_OUT`."""
     from ..git.integration import git_env, run_git
 
+    index = (env_extra or {}).get("GIT_INDEX_FILE")
+    keep_out = (*_INDEX_KEEP_OUT, "-c", f"core.hooksPath={index}.no-hooks") if index else ()
     env = git_env({"GIT_NO_REPLACE_OBJECTS": "1", **(env_extra or {})})
-    return run_git(["-c", "core.quotepath=off", *args], Path(cwd), timeout=GIT_S,
+    return run_git(["-c", "core.quotepath=off", *keep_out, *args], Path(cwd), timeout=GIT_S,
                    env=env, identity=False, encoding="utf-8", keep_bytes=keep_bytes, input=input)
 
 
@@ -308,16 +335,17 @@ def _is_stand_in(head: bytes) -> bool:
 NOT_A_BLOB = "-"
 
 
-def _stand_ins_committed(root: Any, spec: str, paths: "set[str]") -> int:
+def _stand_ins_committed(root: Any, spec: str, paths: "set[str]", rev: str = "HEAD") -> int:
     """How many of ``paths`` (from the repository's top, under ``spec``)
     git stores as large file storage's stand-in in EVERY commit the bundle
-    carries (HEAD and its history: a file committed whole once, before it
-    went to large file storage, travels whole in that commit). Only blobs no
-    larger than a stand-in are read. BLOCKING; raises :class:`_GitFailed`."""
+    carries (``rev``, the bundle's head, and its history: a file committed
+    whole once, before it went to large file storage, travels whole in that
+    commit). Only blobs no larger than a stand-in are read. BLOCKING; raises
+    :class:`_GitFailed`."""
     if not paths:
         return 0
     blobs: dict[str, set[str]] = {p: set() for p in paths}
-    tree = _git_ok(["ls-tree", "-r", "-z", "HEAD"], root).out
+    tree = _git_ok(["ls-tree", "-r", "-z", rev], root).out
     for entry in tree.split("\0"):
         # ``<mode> <type> <object>\t<path>``
         meta, _, path = entry.partition("\t")
@@ -330,7 +358,7 @@ def _stand_ins_committed(root: Any, spec: str, paths: "set[str]") -> int:
     # signature's check (``log.showSignature``: its lines stuck to a
     # commit's first entry, which was then not read, H-10).
     raw = _git_ok(["log", "--format=", "--raw", "-z", "--no-abbrev", "--no-renames", "--no-show-signature",
-                   "HEAD", "--", spec], root).out.split("\0")
+                   rev, "--", spec], root).out.split("\0")
     i = 0
     while i < len(raw) - 1:
         meta = raw[i].lstrip("\n")
@@ -528,16 +556,17 @@ def wont_apply_words(names: list[str]) -> str:
 _NAME_CHECKS = 200
 
 
-def _wont_apply(root: Path, patch: Path, index: dict[str, str], scratch: Path) -> "list[str] | None":
-    """None when ``patch`` applies to HEAD as git stores it (a fresh
-    throwaway index of HEAD, ``apply --cached``: the blobs, no filter, the
-    form the other computer's copy holds, its filters off); else the files
-    that would not, by name, from git's own reading of each file's part
-    (``apply --numstat -z``), never from its messages (they are in the
-    user's language). BLOCKING; raises :class:`_GitFailed`."""
+def _wont_apply(root: Path, patch: Path, index: dict[str, str], scratch: Path, sha: str) -> "list[str] | None":
+    """None when ``patch`` applies to ``sha`` (the commit the bundle
+    carries) as git stores it (a fresh throwaway index of it, ``apply
+    --cached``: the blobs, no filter, the form the other computer's copy
+    holds, its filters off); else the files that would not, by name, from
+    git's own reading of each file's part (``apply --numstat -z``), never
+    from its messages (they are in the user's language). BLOCKING; raises
+    :class:`_GitFailed`."""
     if patch.stat().st_size == 0:
         return None
-    _git_ok(["read-tree", "HEAD"], root, env_extra=index)
+    _git_ok(["read-tree", sha], root, env_extra=index)
     check = ["apply", "--cached", "--check", "--binary", "--whitespace=nowarn"]
     if _git([*check, str(patch)], root, env_extra=index).ok:
         return None
@@ -566,6 +595,28 @@ def _wont_apply(root: Path, patch: Path, index: dict[str, str], scratch: Path) -
     return names
 
 
+def _bundle_head(root: Path, bundle: Path) -> "str | None":
+    """The commit ``bundle`` carries as its HEAD (``bundle list-heads``), or
+    None. BLOCKING; raises :class:`_GitFailed`."""
+    for line in _git_ok(["bundle", "list-heads", str(bundle)], root).out.splitlines():
+        parts = line.split()
+        if len(parts) == 2 and parts[1] == "HEAD" and _SHA_RX.match(parts[0]):
+            return parts[0]
+    return None
+
+
+def _users_index(root: Path) -> "Path | None":
+    """The user's own index file (a worktree's own, for a session on a
+    branch), or None when there is none. Only ever READ. BLOCKING."""
+    got = _git(["rev-parse", "--git-path", "index"], root)
+    text = got.out.strip() if got.ok else ""
+    if not text:
+        return None
+    path = Path(text)
+    path = path if path.is_absolute() else root / path
+    return path if path.is_file() else None
+
+
 def pack(folder: str, scratch: Path) -> "Packed | str":
     """The session's work in ``folder`` as a bundle and a patch in
     ``scratch`` (made here), or the refusal in words. BLOCKING; never raises.
@@ -584,7 +635,6 @@ def pack(folder: str, scratch: Path) -> "Packed | str":
         head = _git(["rev-parse", "--verify", "-q", "HEAD"], root)
         if not head.ok or not _SHA_RX.match(head.out.strip()):
             return NO_COMMITS
-        sha = head.out.strip()
         sym = _git(["symbolic-ref", "--short", "-q", "HEAD"], root)
         branch = sym.out.strip() if sym.ok else ""
         try:
@@ -595,24 +645,44 @@ def pack(folder: str, scratch: Path) -> "Packed | str":
         scratch.mkdir(parents=True, exist_ok=True)
         bundle = scratch / BUNDLE_NAME
         _git_ok(["bundle", "create", "-q", str(bundle), "HEAD"], root)
-        count = _git_ok(["rev-list", "--count", "HEAD"], root).out.strip()
+        # THE commit that travels is the one the bundle carries, and every
+        # step below is made against it, never against HEAD again (H-10
+        # review): a commit the user makes from a terminal while this packs
+        # moves HEAD, and a patch made against the new HEAD went to a desk
+        # that checks out the old one, which then refused it.
+        sha = _bundle_head(root, bundle)
+        if sha is None:
+            return NOT_PACKED
+        count = _git_ok(["rev-list", "--count", sha], root).out.strip()
         commits = int(count) if count.isdigit() else 0
-        # The changes not committed yet, against a THROWAWAY index: the
-        # user's own index (what they staged) is never read or written.
+        # The changes not committed yet, against a THROWAWAY index in the
+        # scratch folder: a COPY of the user's own index, which is read and
+        # never written (H-10 review). The copy keeps what the user's index
+        # says about each file, so a file git is told to leave alone
+        # (``--skip-worktree``, ``--assume-unchanged``: a local setting kept
+        # out of git) keeps its local edit here, and a sparse checkout's
+        # folders left out are never sent as deleted: the patch is what
+        # ``git status`` shows. The patch is still made against ``sha``, so
+        # what the user staged changes nothing.
         # Only the session's OWN folder: an uncommitted change or a new file
         # elsewhere in the repository (notes, documents one level up) is not
         # its work and never travels (41-c: a file outside the chat's folder
         # is never sent). What is COMMITTED goes whole with the bundle above,
         # in every folder: the card says so (:func:`repo_words`).
-        index = {"GIT_INDEX_FILE": str(scratch / "index")}
+        index_file = scratch / "index"
+        index = {"GIT_INDEX_FILE": str(index_file)}
         spec = _only(subdir)
-        _git_ok(["read-tree", "HEAD"], root, env_extra=index)
+        own = _users_index(root)
+        if own is not None:
+            shutil.copy2(own, index_file)
+        else:
+            _git_ok(["read-tree", sha], root, env_extra=index)
         _git_ok(["add", "-A", "--intent-to-add", "--", spec], root, env_extra=index)
         # As git STORES each file, whatever the repository's config says
         # (:data:`_PATCH_FORM`).
-        diff = _git_ok(["diff", "--binary", *_PATCH_FORM, "HEAD", "--", spec], root,
+        diff = _git_ok(["diff", "--binary", *_PATCH_FORM, sha, "--", spec], root,
                        env_extra=index, keep_bytes=True)
-        names = _git_ok(["diff", "--name-only", "-z", *_PATCH_FORM, "HEAD", "--", spec], root,
+        names = _git_ok(["diff", "--name-only", "-z", *_PATCH_FORM, sha, "--", spec], root,
                         env_extra=index)
         patch = scratch / PATCH_NAME
         patch.write_bytes(diff.stdout or b"")
@@ -624,12 +694,13 @@ def pack(folder: str, scratch: Path) -> "Packed | str":
         # unchanged since HEAD (a changed file travels in the patch as the
         # sender's git cleans it, never said to stay behind) and stored as a
         # stand-in in every commit the bundle carries.
-        stand_ins = _stand_ins_committed(root, spec, {path for path, _name in found if path not in changed})
+        stand_ins = _stand_ins_committed(root, spec, {path for path, _name in found if path not in changed},
+                                         rev=sha)
         # The patch must apply on the other computer: checked HERE, against
-        # HEAD as git stores it, so a package that would be refused there
-        # never leaves; the files are named (H-10).
-        wont = _wont_apply(root, patch, index, scratch)
-        (scratch / "index").unlink(missing_ok=True)
+        # the bundle's commit as git stores it, so a package that would be
+        # refused there never leaves; the files are named (H-10).
+        wont = _wont_apply(root, patch, index, scratch, sha)
+        index_file.unlink(missing_ok=True)
         if wont is not None:
             log.warning("hand-over: the uncommitted changes would not apply on the other computer (%d file(s))",
                         len(wont))

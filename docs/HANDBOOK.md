@@ -264,7 +264,12 @@ commits, and 4 uncommitted changes.**, that a note of what was done goes with
 it, the size, whether the session is **Local only**, and that it travels
 unencrypted unless both computers are on Tailscale. Press **Send**. Your own
 folder, your branch and what you staged are not changed: the changes are read
-into a copy that is thrown away after the send. The branch is the whole
+into a copy that is thrown away after the send. The uncommitted changes that
+go are the ones git itself shows you: a file you told git to leave alone (a
+setting you keep for this computer only, for example) keeps its edit on the
+laptop and arrives as committed, and the folders a partial checkout leaves
+out arrive whole, never as deleted. A commit you make while the session is
+being packed is never lost on the way: the desk's files match yours. The branch is the whole
 repository's: when the session works in a folder inside a bigger repository,
 every file committed in that repository, in every folder, goes too, with its
 history, and the card says so (**The whole of the repository shop goes with
