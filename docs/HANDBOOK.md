@@ -1,7 +1,7 @@
 # Iron Jarvis — The Handbook
 
 *The user guide. What this app is, how to work it daily, and the rules it
-holds itself to. Current as of v1.698.1 (2026-11-19).*
+holds itself to. Current as of v1.699.0 (2026-11-19).*
 
 ---
 
@@ -126,6 +126,33 @@ Slack…), which opens the Directory; that is also an optional checklist step,
 something needs you — work cut off by a restart, a background task failing, a
 job waiting for an answer — one quiet line appears above the chat box, with
 **Open**.
+
+---
+
+## A reply on your own model, or on your plan, works until it is done (v1.699.0)
+
+A chat reply used to get a fixed number of steps: 6 for a plain reply, 12 for
+work on documents and 24 in the browser, with one more helping for the last
+two. A job that needed more ended early. A reply asked to split a PDF said "I
+did not create the PDF files. This turn ran out of tool budget before the
+split could be executed." That number only ever limited what a reply could
+spend, so it now applies to **pay per use** models only.
+
+- **Free** (a model of your own, on this PC or your network) and **your
+  plan** (Claude Code, Codex and the other tools you signed in to): no fixed
+  number of steps. The reply works until the model finishes or you press
+  **Stop**, and it no longer hands the job to an agent because it ran out of
+  steps. One guard is left for a model stuck in a loop: 1,000 steps, the same
+  safety stop a Build reply has.
+- **Pay per use** (a model billed for each use through a key you added):
+  exactly as before, so a reply cannot run up a bill you did not expect.
+- When Iron Jarvis cannot tell which of the three a model is, it keeps the
+  limit.
+
+Nothing to set up, and nothing else changes: approval cards, Ask first, Local
+only and low trust work as before, and your plan's own limits still apply. A
+coding reply in Chat › Code and Build keeps its own setting, **Steps per
+coding reply**. Agent runs keep theirs, **Steps for runs you start**.
 
 ---
 

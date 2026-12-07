@@ -6304,12 +6304,20 @@ async def chat_stream(
         # `stream_chat_turn`) replaces the armed-set answer for this one turn,
         # and `stay_in_chat` keeps the turn in chat at its last round. Both
         # omitted = the old answers. MIRROR NOTE (lock-step): chat_turn.
-        _rounds = _round_budget({*armed, *ask_armed}, override=round_budget)
+        # NO FIXED NUMBER for a local model or one on the user's plan
+        # (`chat_turn.no_round_limit`): the reply runs to the safety stop and
+        # stays in chat. A pay-per-use model keeps the numbers above. MIRROR
+        # NOTE (lock-step): chat_turn.run_chat_turn.
+        _no_limit = _chat_turn.no_round_limit(
+            d, provider_choice, model_choice, round_budget=round_budget)
+        _stay = bool(stay_in_chat) or _no_limit
+        _rounds = _round_budget(
+            {*armed, *ask_armed}, override=round_budget, no_limit=_no_limit)
         # v1.262.0: office turns AND browser-agent turns end in chat when the
         # rounds run out — the sidebar cannot follow an escalation, and the
         # hand-off discarded the work either way. `_stays_in_chat` is the one
         # answer; the final-answer wording is chosen by the same helper.
-        _office = _stays_in_chat({*armed, *ask_armed}, force=stay_in_chat)
+        _office = _stays_in_chat({*armed, *ask_armed}, force=_stay)
         _cut_office = False
         #: v1.480.0: the reply was asked once to look it up before it ends
         #: (lock-step: chat_turn's ``_looked_first``).
@@ -6996,7 +7004,7 @@ async def chat_stream(
                     # ending on "what is still left to do". Once per turn.
                     # MIRROR NOTE (lock-step): chat_turn.run_chat_turn.
                     _more = _chat_turn.more_rounds(
-                        {*armed, *ask_armed}, override=round_budget, force=stay_in_chat,
+                        {*armed, *ask_armed}, override=round_budget, force=_stay,
                         harness=_harness is not None, used=_extended,
                     )
                     if _more:
@@ -9031,9 +9039,10 @@ async def chat_stream(
                     ):
                         _rounds = max(
                             _rounds,
-                            _round_budget({*armed, *ask_armed}, override=round_budget),
+                            _round_budget({*armed, *ask_armed}, override=round_budget,
+                                          no_limit=_no_limit),
                         )
-                        _office = _stays_in_chat({*armed, *ask_armed}, force=stay_in_chat)
+                        _office = _stays_in_chat({*armed, *ask_armed}, force=_stay)
                     # WHAT A LOOKUP FOUND JOINS THE REPLY (capability search
                     # plan, Phase 2): a tool that reads joins and runs; a
                     # tool that changes anything joins as ASK FIRST (its card
@@ -9065,9 +9074,10 @@ async def chat_stream(
                     ):
                         _rounds = max(
                             _rounds,
-                            _round_budget({*armed, *ask_armed}, override=round_budget),
+                            _round_budget({*armed, *ask_armed}, override=round_budget,
+                                          no_limit=_no_limit),
                         )
-                        _office = _stays_in_chat({*armed, *ask_armed}, force=stay_in_chat)
+                        _office = _stays_in_chat({*armed, *ask_armed}, force=_stay)
                 if _finish_round:
                     # v1.493.0 (the check-again loop): the tests Iron Jarvis
                     # ran AGAIN say there is nothing more to tell the model —

@@ -9667,7 +9667,49 @@ def step_limit_receipt(round_budget: "int | None", cut: bool, rounds: int) -> "d
     return {"limit": int(rounds)}
 
 
-def _round_budget(armed_names, *, override: "int | None" = None) -> int:
+def no_round_limit(d: Any, provider: str, model: str, *,
+                   round_budget: "int | None" = None) -> bool:
+    """Does this reply run with NO fixed number of tool rounds? (The owner's
+    decision: "there should be no budget for local models ... no budget if
+    running on a sub. The budget should be constrained to APIs only.")
+
+    True when the model that answers is the user's own (it stays on this
+    network) or is covered by a plan the user signed in to: the round count
+    only ever bounded what a reply could SPEND, and neither of those is
+    billed per use. Such a reply works until the model ends it or the user
+    presses Stop, and never hands off to an agent for want of rounds; the one
+    guard left is the safety stop (:data:`MAX_TURN_ROUNDS`, the Build reply's
+    own). False, the limits as they were, for:
+
+    * a pay-per-use model (``providers/billing.is_pay_per_use``, the ONE
+      definition of who pays), and a reading that fails: a limit is never
+      lifted on a guess;
+    * the demo model: it is not a model the user chose, and nothing it
+      writes is real work;
+    * a turn whose CALLER set its budget (``round_budget``: a Build reply,
+      the benchmark). That number is the caller's, whatever the model.
+
+    ``provider`` / ``model`` are the lane's own pick (``provider_choice`` /
+    ``model_choice``; ``""`` = the configured default), read at the START of
+    the reply: the failover never moves a plan or local pick to a
+    pay-per-use model. MIRROR NOTE (lock-step): both chat lanes. Never
+    raises."""
+    if round_budget is not None:
+        return False
+    try:
+        from ..providers.billing import is_pay_per_use
+
+        config = d.platform.config
+        p = (str(provider or "").strip() or str(getattr(config, "default_provider", "") or "")).lower()
+        if not p or p == "mock":
+            return False
+        m = str(model or "").strip() or str(getattr(config, "default_model", "") or "")
+        return not is_pay_per_use(p, d.platform.providers, config, m, unsure=True)
+    except Exception:  # noqa: BLE001 — unsure keeps the limit
+        return False
+
+
+def _round_budget(armed_names, *, override: "int | None" = None, no_limit: bool = False) -> int:
     """How many tool rounds this turn gets: _BROWSER_TOOL_ROUNDS for a
     browser-agent turn (v1.262.0), _DOC_TOOL_ROUNDS for an office turn
     (v1.247.0), _MAX_TOOL_ROUNDS otherwise. MIRROR NOTE (lock-step): both
@@ -9676,9 +9718,15 @@ def _round_budget(armed_names, *, override: "int | None" = None) -> int:
     ``override`` (v1.363.0): a budget the CALLER set for this one turn
     (``round_budget`` on ``run_chat_turn`` / ``stream_chat_turn``, already
     validated by :func:`turn_round_budget`). ``None`` — every existing
-    caller — is the old answer exactly."""
+    caller — is the old answer exactly.
+
+    ``no_limit`` (:func:`no_round_limit`): the reply's model is local or on
+    the user's plan, so the only number is the safety stop
+    (:data:`MAX_TURN_ROUNDS`). A caller's ``override`` still wins."""
     if override is not None:
         return override
+    if no_limit:
+        return MAX_TURN_ROUNDS
     if _is_browser_agent_turn(armed_names):
         return _BROWSER_TOOL_ROUNDS
     return _DOC_TOOL_ROUNDS if _is_office_turn(armed_names) else _MAX_TOOL_ROUNDS
@@ -16306,10 +16354,15 @@ async def run_chat_turn(
     # answer for this one turn; `stay_in_chat` keeps the turn in chat at its
     # last round. Both omitted = the old answers. MIRROR NOTE (lock-step):
     # routes/chat.py's stream loop passes the same two values.
-    _rounds = _round_budget(armed, override=round_budget)
+    # NO FIXED NUMBER for a local model or one on the user's plan
+    # (`no_round_limit`): the reply runs to the safety stop and stays in chat.
+    # A pay-per-use model keeps the numbers above. MIRROR NOTE (lock-step).
+    _no_limit = no_round_limit(d, provider_choice, model_choice, round_budget=round_budget)
+    _stay = bool(stay_in_chat) or _no_limit
+    _rounds = _round_budget(armed, override=round_budget, no_limit=_no_limit)
     # v1.262.0: office AND browser-agent turns end in chat at the last round
     # (lock-step with the stream lane's `_stays_in_chat`).
-    _office = _stays_in_chat(armed, force=stay_in_chat)
+    _office = _stays_in_chat(armed, force=_stay)
     _cut_office = False
     #: v1.480.0: the reply was asked once to look it up before it ends
     #: (lock-step: the stream lane's ``_looked_first``).
@@ -16773,7 +16826,7 @@ async def run_chat_turn(
                 # is still left to do" for the user to type "continue". Once
                 # per turn; after it, the turn ends below exactly as before.
                 # MIRROR NOTE (lock-step): routes/chat.py's stream loop.
-                _more = more_rounds(armed, override=round_budget, force=stay_in_chat,
+                _more = more_rounds(armed, override=round_budget, force=_stay,
                                     harness=_harness is not None, used=_extended)
                 if _more:
                     _extended = True
@@ -17501,8 +17554,9 @@ async def run_chat_turn(
                     overrides=overrides, armed_grant=armed_grant, msgs=msgs,
                     ctx=ctx, ceiling=_arm_ceiling,
                 ):
-                    _rounds = max(_rounds, _round_budget(armed, override=round_budget))
-                    _office = _stays_in_chat(armed, force=stay_in_chat)
+                    _rounds = max(_rounds, _round_budget(
+                        armed, override=round_budget, no_limit=_no_limit))
+                    _office = _stays_in_chat(armed, force=_stay)
                 # WHAT A LOOKUP FOUND JOINS THE REPLY (capability search plan,
                 # Phase 2). This lane can ask nobody, so only tools that READ
                 # join; a changer is named in the lookup's result with where
@@ -17526,8 +17580,9 @@ async def run_chat_turn(
                     ctx=ctx, ceiling=_arm_ceiling,
                     **trust_causes(_trust_state), can_ask=False,
                 ):
-                    _rounds = max(_rounds, _round_budget(armed, override=round_budget))
-                    _office = _stays_in_chat(armed, force=stay_in_chat)
+                    _rounds = max(_rounds, _round_budget(
+                        armed, override=round_budget, no_limit=_no_limit))
+                    _office = _stays_in_chat(armed, force=_stay)
             if _finish_round:
                 # v1.493.0 (the check-again loop): the tests Iron Jarvis ran
                 # AGAIN say there is nothing more to tell the model — the

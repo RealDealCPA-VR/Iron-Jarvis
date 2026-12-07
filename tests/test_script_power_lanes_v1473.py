@@ -1141,10 +1141,17 @@ def test_both_lanes_bring_the_file_tool_and_size_the_turn_the_same_way():
     stream = (root / "routes" / "chat.py").read_text(encoding="utf-8").replace("\r\n", "\n")
     assert post.count("if offer_file_tool(") == 1
     assert stream.count("if _chat_turn.offer_file_tool(") == 1
-    assert "_rounds = max(_rounds, _round_budget(armed, override=round_budget))" in post
-    assert "_office = _stays_in_chat(armed, force=stay_in_chat)" in post
-    assert "_round_budget({*armed, *ask_armed}, override=round_budget)," in stream
-    assert "_office = _stays_in_chat({*armed, *ask_armed}, force=stay_in_chat)" in stream
+    # The re-size carries the reply's "no fixed number" answer (a local model
+    # or one on the user's plan, ``chat_turn.no_round_limit``) in both lanes:
+    # the first sizing and the two re-sizes after a tool joins.
+    assert post.count("_rounds = max(_rounds, _round_budget(") == 2
+    assert post.count("armed, override=round_budget, no_limit=_no_limit))") == 2
+    assert post.count("_office = _stays_in_chat(armed, force=_stay)") == 3
+    assert stream.count("_round_budget({*armed, *ask_armed}, override=round_budget,") == 2
+    assert stream.count("no_limit=_no_limit),") == 2
+    assert stream.count("_office = _stays_in_chat({*armed, *ask_armed}, force=_stay)") == 3
+    # No lane sizes or keeps a turn by the caller's flag alone any more.
+    assert "force=stay_in_chat" not in post and "force=stay_in_chat" not in stream
 
 
 # --------------------------------------------------------------------------- #
