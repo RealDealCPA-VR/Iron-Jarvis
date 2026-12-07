@@ -498,6 +498,19 @@ def test_start_from_a_local_only_chat_keeps_its_task_local_only(desk, tmp_path):
     assert task["local_only"] is True
 
 
+def test_a_local_only_works_carry_on_is_local_only_and_its_card_names_no_branch(work):
+    app, poll, fake, repo, sid, branch, first = work
+    platform = app.state.platform
+    platform.config.default_provider, platform.config.default_model = "mock", "mock"  # runs in this process
+    S.update(platform.engine, sid, setup={"local_only": True})
+    _card(platform, poll, fake)
+    assert "on its own branch, edits and runs commands only there" in fake.texts[-1], fake.texts[-1]
+    assert branch not in fake.texts[-1]
+    assert _sync_say(poll, fake, "1")["status"] == "code_started"
+    carry = next(t for t in tasks(platform) if t["id"] != first["id"])
+    assert carry["local_only"] is True and carry["continue_thread"] == sid
+
+
 def test_carry_on_checks_again_and_a_refusal_starts_nothing(work):
     app, poll, fake, *_rest = work
     platform = app.state.platform
