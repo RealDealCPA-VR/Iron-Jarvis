@@ -9,13 +9,18 @@
  *    loses the param (a reload does not pick it again);
  *  - in the chat, the card's press is an `ij:use-model` event: the open chat
  *    picks it and marks it TAKEN (the card's "Picked" waits for that); a
- *    malformed one (no "provider::model") picks nothing and is not taken.
+ *    malformed one (no "provider::model") picks nothing and is not taken;
+ *  - the try's card under a reply says "Picked for this chat" from the
+ *    chat's own model (review, round 4): after the press, when the chat is
+ *    opened again, and no longer once another model is picked.
  *
  * The real chat page; only the transport is mocked (the chat-account-extras
  * harness).
  */
 
 import type { ReactNode } from "react";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 
@@ -211,5 +216,66 @@ describe("Use this model, from a try's card", () => {
     // One save, the good pick's: the malformed one saved nothing.
     expect(setupSaves()).toHaveLength(1);
     expect(setupSaves()[0]).toMatchObject({ provider: "ollama", model: "qwen3:8b" });
+  });
+});
+
+/** The done try as the REAL daemon sends it (the fixture
+ *  tests/test_next_leaps_43d_try.py writes), on this chat. */
+const DONE = {
+  ...(JSON.parse(readFileSync(join(process.cwd(), "__tests__", "fixtures", "model-try-43d.json"), "utf-8")) as {
+    done: Record<string, unknown> & { nothing_changed_words: string };
+  }).done,
+  id: "try1",
+  thread_id: "ts",
+};
+const TRY_CHAT = {
+  ...CHAT,
+  messages: [
+    ...CHAT.messages,
+    { role: "user", content: "try qwen on my last question" },
+    {
+      role: "assistant",
+      content: "Asking Qwen3 8B your last question.",
+      configCards: [
+        { kind: "try", id: "try1", thread_id: "ts", model: "qwen3:8b", name: "Qwen3 8B", server: "Ollama on this PC", choice: "ollama::qwen3:8b", total: 1 },
+      ],
+    },
+  ],
+};
+
+describe("a try's card under a reply, on the chat page (review, round 4)", () => {
+  it("says Picked for this chat from the chat's own model: after the press, when the chat is opened again, and not once another model is picked", async () => {
+    H.api.responses["/chat/threads/ts"] = TRY_CHAT;
+    H.api.responses["/chat/try-model/try1"] = { try: DONE };
+    window.history.replaceState({}, "", "/chat?thread=ts");
+    const first = render(<ChatPage />);
+    const use = await screen.findByTestId("model-try-card-use");
+    expect(use.textContent).toBe("Use this model");
+    expect(screen.getByTestId("model-try-card-nothing-changed").textContent).toBe(DONE.nothing_changed_words);
+    act(() => {
+      use.click();
+    });
+    await waitFor(() => expect(setupSaves().at(-1)).toMatchObject({ provider: "ollama", model: "qwen3:8b" }));
+    expect(screen.getByTestId("model-try-card-use").textContent).toBe("Picked for this chat");
+    expect(screen.queryByTestId("model-try-card-nothing-changed")).toBeNull();
+
+    // The chat opened again (a reload): the card mounts again, and the chat
+    // now answers with the tried model, as the press saved it.
+    first.unmount();
+    window.sessionStorage.clear();
+    window.localStorage.clear();
+    H.api.responses["/chat/threads/ts"] = { ...TRY_CHAT, setup: { provider: "ollama", model: "qwen3:8b" } };
+    window.history.replaceState({}, "", "/chat?thread=ts");
+    render(<ChatPage />);
+    await waitFor(() => expect(screen.getByTestId("model-try-card-use").textContent).toBe("Picked for this chat"));
+    expect((screen.getByTestId("model-try-card-use") as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.queryByTestId("model-try-card-nothing-changed")).toBeNull();
+
+    // Another model picked for the chat: "Picked" would be untrue now.
+    act(() => {
+      announceModelPick("ts", "claude-cli::claude-sonnet-4-6");
+    });
+    await waitFor(() => expect(screen.getByTestId("model-try-card-use").textContent).toBe("Use this model"));
+    expect(screen.getByTestId("model-try-card-nothing-changed").textContent).toBe(DONE.nothing_changed_words);
   });
 });

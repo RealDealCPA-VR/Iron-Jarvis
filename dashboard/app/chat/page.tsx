@@ -3494,11 +3494,17 @@ const MessageRow = memo(function MessageRow({
   memoryPop = false,
   startedHere = false,
   resultBelow = false,
+  modelChoice = "",
   h,
 }: {
   m: ChatMessage;
   i: number;
   isLast: boolean;
+  /** Next leaps 43-d review (round 4): the model the open chat answers with
+   *  now ("provider::model", "" for the default). A try's card under this
+   *  row says "Picked for this chat" from it, also when it mounts again (a
+   *  chat opened again, a reload). A string, so the memo holds. */
+  modelChoice?: string;
   /** Next leaps 15-a: this (newest) reply's "From memory" pop-up appears by
    *  itself now — the page decided (lib/memoryUsed `opensByItself`). */
   memoryPop?: boolean;
@@ -4229,6 +4235,8 @@ const MessageRow = memo(function MessageRow({
           // Next leaps 43-d: a model try's "Use this model" picks it on THIS
           // page (its listener below); every other place links here.
           pickModelHere
+          // Review (round 4): the card's "Picked" follows the chat's model.
+          chatModel={{ thread: threadId, choice: modelChoice }}
           onSettle={(ci, next) => h.settleConfigCard(i, ci, next)}
           // v1.351.0 (G15): Continue only on the newest reply and between
           // turns — an older card's task has already moved on.
@@ -15591,6 +15599,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
                           resultBelow={liveResultBelow(m.liveRun, reportKeys)}
                           rowActivity={m.escalated ? runPairs.activityFor[i] : undefined}
                           connectedNow={connectedNow?.index === i ? connectedNow : null}
+                          modelChoice={choice}
                           memoryPop={
                             memoryPopTurn !== null &&
                             i === messages.length - 1 &&

@@ -163,13 +163,17 @@ until you say so.
   where an answer you got used a tool (read a file, looked something up),
   the new one could not. Files attached to a question are not sent either:
   the model gets the question's words, and the card says so beside it.
-- **Nothing is changed.** Not the chat, not its model, not your settings.
+- **Nothing is changed.** Not the chat, not its model, not your settings,
+  and the card says so: "Trying it changed nothing: not this chat, not its
+  model, not your settings."
   **Use this model** on the card makes the tried model that chat's model (on
   the Chat page itself; from Model servers, or from a chat open beside
   another page, it opens that chat on the Chat page with the model picked),
-  and the chat saves it as if you had picked it from the model menu. The card
-  says **Picked for this chat** once the Chat page has picked it, and from
-  then on it no longer says nothing was changed.
+  and the chat saves it as if you had picked it from the model menu. On the
+  Chat page, the card says **Picked for this chat** while that chat answers
+  with the tried model, also when you open the chat again later, and then
+  leaves out the line that says trying it changed nothing. Pick another
+  model for the chat and the card offers **Use this model** again.
 - **Only your own models.** A model on a model server you run, on this PC or
   your network, can be tried. A cloud model (Claude, an Ollama cloud model,
   or a server that is not on this PC or your network) is refused, and says

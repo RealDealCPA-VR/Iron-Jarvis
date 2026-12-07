@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -554,7 +555,14 @@ async def test_the_cards_words_are_the_daemons_own(wired):
         (True, True), (True, True), (True, False), (False, False), (False, False)]
     # No end words say nothing was changed: the card's own line does, and
     # that line goes once the chat picks the model.
-    assert all("Nothing was changed" not in v["words"] for v in got.values())
+    assert all("Nothing was changed" not in v["words"] and "changed nothing" not in v["words"] for v in got.values())
+    # Review (43-d, round 4): the card's line says what the TRY did, in the
+    # past, so it stays true on a card that mounts again after the chat
+    # picked the model (or anything else changed). Never how things are now.
+    for v in got.values():
+        line = v["nothing_changed_words"]
+        assert line == T.NOTHING_CHANGED_WORDS and line.startswith("Trying it changed nothing"), line
+        assert not re.search(r"\b(are|is) as (they|it) (were|was)\b|\bnow\b", line), line
     text = json.dumps(got, indent=2, ensure_ascii=False, sort_keys=True) + "\n"
     if os.environ.get("IJ_REGEN_MODEL_TRY_43D"):
         GOLDEN.write_text(text, encoding="utf-8", newline="\n")

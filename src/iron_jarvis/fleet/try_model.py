@@ -74,7 +74,11 @@ USAGE_TOOL = "model_try"
 TOOLS_OFF_WORDS = (
     "Answers only: {name} was asked without tools, so where an answer you got used a tool, this one could not."
 )
-NOTHING_CHANGED_WORDS = "Nothing was changed: this chat, its model and your settings are as they were."
+#: What the TRY did, said in the past: true whatever happens after it (the
+#: chat picks the model, another model, a setting changes). Words about how
+#: things are NOW ("are as they were") went false the moment the chat picked
+#: the model, on every card that mounted again (review, 43-d round 4).
+NOTHING_CHANGED_WORDS = "Trying it changed nothing: not this chat, not its model, not your settings."
 NO_CHAT_WORDS = "There is no such chat."
 NO_QUESTIONS_WORDS = "This chat has no answered questions yet to try a model on."
 NOT_YOURS_WORDS = (
@@ -685,8 +689,9 @@ class TryManager:
                     "error": "",
                 }
                 await self._publish(platform, run, ended=False)
-        # The count only: the card's own line says nothing was changed, and
-        # that line goes once the chat picks this model.
+        # The count only: the card's own line says the try changed nothing
+        # (``NOTHING_CHANGED_WORDS``), and the chat page leaves it out while
+        # the chat answers with this model.
         return DONE, f"Asked {len(run.items)} of your questions."
 
     @staticmethod

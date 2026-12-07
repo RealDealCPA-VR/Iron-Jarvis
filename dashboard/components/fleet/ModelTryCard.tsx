@@ -6,14 +6,15 @@
  * Each question, then the answer the chat got and the tried model's answer
  * side by side, each with its time and tokens ("not known" when they are
  * not, never a guess). At 390 px the two answers stack, the chat's first.
- * One line says the model was asked without tools; one says nothing was
- * changed (that line alone: the daemon's end words only count, so once the
- * model is picked nothing on the card says so). A question that was with the
- * model when Stop came says it was asked. While it asks: Stop. Once it has
- * answered: "Use this model",
+ * One line says the model was asked without tools; one says what the try
+ * did ("Trying it changed nothing: …", in the past, so it stays true after
+ * anything changes later; the daemon's end words only count). A question that
+ * was with the model when Stop came says it was asked. While it asks: Stop.
+ * Once it has answered: "Use this model",
  * which makes it that chat's model through the chat page's own model pick
- * (on the chat page an event the page marks as taken, and only then
- * "Picked for this chat"; anywhere else, a link to the chat's address).
+ * (on the chat page an event the page marks as taken; "Picked for this chat"
+ * while the page says that chat answers with the tried model, which also
+ * leaves the try's line out; anywhere else, a link to the chat's address).
  *
  * Read once when shown, then again on each of its own events (one per
  * answer and one at the end), and once when the events socket comes back
@@ -66,9 +67,17 @@ function Facts({ a }: { a: TryAnswer }) {
   );
 }
 
+/** The chat open on the chat page and the model it answers with now
+ *  ("provider::model", "" for the default). */
+export interface ChatModelNow {
+  thread: string | null;
+  choice: string;
+}
+
 export function ModelTryCard({
   start,
   inChat = false,
+  chatModel,
   testId = "model-try-card",
 }: {
   start: TryCardStart;
@@ -76,6 +85,11 @@ export function ModelTryCard({
    *  says "Picked" only when the page took it); elsewhere it opens that chat
    *  with the model picked. */
   inChat?: boolean;
+  /** Review (43-d, round 4): on the chat page, the open chat and its model
+   *  as the page holds it. "Picked for this chat" then follows THAT (a card
+   *  mounted again after the pick, after a reload, or after another model
+   *  was picked), never only this card's own press. */
+  chatModel?: ChatModelNow;
   testId?: string;
 }) {
   const [t, setT] = useState<ModelTry | null>(null);
@@ -156,6 +170,13 @@ export function ModelTryCard({
     if (back && asking) void read();
   }, [connected, asking, read]);
   const answered = (shown?.items ?? []).some((it) => it.new && !it.new.error);
+  // "Picked for this chat": where the page says which model the open chat
+  // answers with, that alone decides (this try's chat, on this model), so a
+  // card mounted again says it too and a later pick of another model takes
+  // it back. Without the page's word (a card on its own), only a press here
+  // that the page took.
+  const pickedNow =
+    inChat && chatModel ? !!chatModel.thread && chatModel.thread === threadId && chatModel.choice === choice : picked;
 
   return (
     <div
@@ -251,10 +272,10 @@ export function ModelTryCard({
                 if (announceModelPick(threadId, choice)) setPicked(true);
                 else setNotTaken(true);
               }}
-              disabled={picked}
+              disabled={pickedNow}
               className="btn-accent btn-sm"
             >
-              {picked ? "Picked for this chat" : "Use this model"}
+              {pickedNow ? "Picked for this chat" : "Use this model"}
             </button>
           ) : (
             <Link data-testid={`${testId}-use`} href={pickModelHref(threadId, choice)} className="btn-accent btn-sm">
@@ -263,9 +284,11 @@ export function ModelTryCard({
           )
         )}
       </div>
-      {/* Once picked, the chat's model HAS changed (by that press): the line
-          that says nothing was changed would no longer be true. */}
-      {shown?.nothing_changed_words && !asking && !picked && (
+      {/* The daemon's line says what the TRY did ("Trying it changed
+          nothing: …"), true on any card, mounted again or not. Once the chat
+          answers with this model, "Picked for this chat" says what matters
+          and the line is left out. */}
+      {shown?.nothing_changed_words && !asking && !pickedNow && (
         <p data-testid={`${testId}-nothing-changed`} className="break-words text-[11px] text-zinc-500">
           {shown.nothing_changed_words}
         </p>

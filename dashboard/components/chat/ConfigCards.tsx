@@ -40,7 +40,7 @@ import {
   type SecretRequestCard,
 } from "@/lib/configCards";
 import { DownloadProgress } from "@/components/fleet/DownloadProgress";
-import { ModelTryCard } from "@/components/fleet/ModelTryCard";
+import { ModelTryCard, type ChatModelNow } from "@/components/fleet/ModelTryCard";
 import {
   DOWNLOAD_EVENT_TYPES,
   LIBRARY_HREF,
@@ -572,6 +572,7 @@ export function ConfigCards({
   stackScope,
   reply,
   pickModelHere = false,
+  chatModel,
 }: {
   cards: ConfigCard[];
   /** Store a card's new state on the message (Undo pressed, secret saved). */
@@ -589,6 +590,10 @@ export function ConfigCards({
    *  for its chat on "Use this model". Anywhere else (Chat beside) the card
    *  links to that chat with the model picked there. */
   pickModelHere?: boolean;
+  /** Next leaps 43-d review (round 4): with `pickModelHere`, the open chat
+   *  and the model it answers with now, so a try's card says "Picked for
+   *  this chat" from the chat's own model, also when it mounts again. */
+  chatModel?: ChatModelNow;
 }) {
   if (!cards.length) return null;
   return (
@@ -600,7 +605,12 @@ export function ConfigCards({
           // Next leaps 43-d: a model tried on this chat's last questions; the
           // card reads the try itself. "Use this model" picks it here on the
           // chat page, and links to the chat everywhere else.
-          <ModelTryCard key={`try:${c.id}`} start={c} inChat={pickModelHere} />
+          <ModelTryCard
+            key={`try:${c.id}`}
+            start={c}
+            inChat={pickModelHere}
+            chatModel={pickModelHere ? chatModel : undefined}
+          />
         ) : c.kind === "rehearsal" ? (
           // Leap 06-a: "rehearse it" — the report reads itself until it ends.
           <RehearsalReport key={`rehearsal-${c.rehearsal_id}`} id={c.rehearsal_id} />

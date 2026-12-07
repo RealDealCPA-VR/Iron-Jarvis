@@ -240,7 +240,10 @@ describe("the try's card", () => {
     // A question is text, never markup.
     expect(screen.getByTestId("model-try-card-item-2").querySelector("b")).toBeNull();
     expect(screen.getByTestId("model-try-card-tools-off").textContent).toMatch(/^Answers only: Qwen3 8B was asked without tools/);
-    expect(screen.getByTestId("model-try-card").textContent).toContain("Nothing was changed");
+    // What the try did, in the past: true on any card, mounted again or not.
+    expect(screen.getByTestId("model-try-card-nothing-changed").textContent).toBe(
+      "Trying it changed nothing: not this chat, not its model, not your settings.",
+    );
     expect(screen.getByTestId("model-try-card-progress").textContent).toBe("Asked 5 of your questions.");
     expect(screen.queryByTestId("model-try-card-stop")).toBeNull();
   });
@@ -278,7 +281,7 @@ describe("the try's card", () => {
     }
   });
 
-  it("with the daemon's own words: 'Nothing was changed' is said once, and nowhere on the card once the chat picked the model", async () => {
+  it("with the daemon's own words: the try's 'changed nothing' line is said once, and nowhere on the card once the chat picked the model", async () => {
     const on = (e: Event) => void takeModelPick(e);
     window.addEventListener(USE_MODEL_EVENT, on);
     try {
@@ -288,17 +291,73 @@ describe("the try's card", () => {
         const use = await screen.findByTestId("model-try-card-use");
         const card = screen.getByTestId("model-try-card");
         expect(screen.getByTestId("model-try-card-progress").textContent).toBe(real.words);
-        expect(card.textContent!.split("Nothing was changed").length - 1).toBe(1);
+        expect(card.textContent!.split(real.nothing_changed_words).length - 1).toBe(1);
+        expect(card.textContent).not.toContain("Nothing was changed");
         fireEvent.click(use);
         expect(use.textContent).toBe("Picked for this chat");
-        // The chat's model changed by that press: no line on the card says otherwise.
-        expect(card.textContent).not.toContain("Nothing was changed");
-        expect(card.textContent).not.toContain(REAL.done.nothing_changed_words);
+        // The chat's model changed by that press: the card says Picked instead.
+        expect(card.textContent).not.toContain(real.nothing_changed_words);
+        expect(card.textContent).not.toContain("changed nothing");
         cleanup();
       }
     } finally {
       window.removeEventListener(USE_MODEL_EVENT, on);
     }
+  });
+
+  // Review (43-d, round 4): "Picked" and the line followed only this card's
+  // own press, so a card mounted again (the chat opened again, a reload)
+  // offered Use this model and the line over a pick already made. On the
+  // chat page they follow the chat's model as the page holds it.
+  const QWEN = "ollama::qwen3:8b";
+  it("mounted again in a chat that now answers with the tried model: Picked for this chat, and no 'changed nothing' line", async () => {
+    const heard: unknown[] = [];
+    const on = (e: Event) => heard.push(takeModelPick(e));
+    window.addEventListener(USE_MODEL_EVENT, on);
+    try {
+      // The reviewer's path: pick, then the card mounts again.
+      render(<ModelTryCard start={START} inChat chatModel={{ thread: "t1", choice: "claude-cli::sonnet" }} />);
+      expect(await screen.findByTestId("model-try-card-nothing-changed")).toBeTruthy();
+      cleanup();
+      render(<ModelTryCard start={START} inChat chatModel={{ thread: "t1", choice: QWEN }} />);
+      const use = await screen.findByTestId("model-try-card-use");
+      expect(use.textContent).toBe("Picked for this chat");
+      expect((use as HTMLButtonElement).disabled).toBe(true);
+      expect(screen.queryByTestId("model-try-card-nothing-changed")).toBeNull();
+      expect(screen.getByTestId("model-try-card").textContent).not.toContain("changed nothing");
+      fireEvent.click(use);
+      expect(heard).toEqual([]);
+    } finally {
+      window.removeEventListener(USE_MODEL_EVENT, on);
+    }
+  });
+
+  it("after the pick, another model picked for the chat: Use this model again, and the line comes back", async () => {
+    const on = (e: Event) => void takeModelPick(e);
+    window.addEventListener(USE_MODEL_EVENT, on);
+    try {
+      const { rerender } = render(<ModelTryCard start={START} inChat chatModel={{ thread: "t1", choice: "claude-cli::sonnet" }} />);
+      const use = await screen.findByTestId("model-try-card-use");
+      fireEvent.click(use);
+      // The page picks it: its chat's model is now the tried one.
+      rerender(<ModelTryCard start={START} inChat chatModel={{ thread: "t1", choice: QWEN }} />);
+      expect(use.textContent).toBe("Picked for this chat");
+      expect(screen.queryByTestId("model-try-card-nothing-changed")).toBeNull();
+      // Then the model menu picks another one: "Picked" would be untrue now.
+      rerender(<ModelTryCard start={START} inChat chatModel={{ thread: "t1", choice: "claude-cli::sonnet" }} />);
+      expect(use.textContent).toBe("Use this model");
+      expect((use as HTMLButtonElement).disabled).toBe(false);
+      expect(screen.getByTestId("model-try-card-nothing-changed").textContent).toBe(REAL.done.nothing_changed_words);
+    } finally {
+      window.removeEventListener(USE_MODEL_EVENT, on);
+    }
+  });
+
+  it("another chat answering with that model is not this try's chat: never Picked", async () => {
+    render(<ModelTryCard start={START} inChat chatModel={{ thread: "t2", choice: QWEN }} />);
+    const use = await screen.findByTestId("model-try-card-use");
+    expect(use.textContent).toBe("Use this model");
+    expect(screen.getByTestId("model-try-card-nothing-changed")).toBeTruthy();
   });
 
   it("a Stop while a question was with the model: the words count answers, and that question says it was asked", async () => {
@@ -509,6 +568,20 @@ describe("a try card under a reply", () => {
     } finally {
       window.removeEventListener(USE_MODEL_EVENT, on);
     }
+  });
+
+  it("on the chat page, the chat's own model reaches the card; anywhere else it is not the card's to say", async () => {
+    const chatModel = { thread: "t1", choice: "ollama::qwen3:8b" };
+    render(<ConfigCards cards={[CARD]} onSettle={() => {}} pickModelHere chatModel={chatModel} />);
+    expect((await screen.findByTestId("model-try-card-use")).textContent).toBe("Picked for this chat");
+    expect(screen.queryByTestId("model-try-card-nothing-changed")).toBeNull();
+    cleanup();
+    render(<ConfigCards cards={[CARD]} onSettle={() => {}} chatModel={chatModel} />);
+    const use = await screen.findByTestId("model-try-card-use");
+    expect(use.tagName).toBe("A");
+    expect(use.textContent).toBe("Use this model");
+    // The try's line is about the try, so it is true here too.
+    expect(screen.getByTestId("model-try-card-nothing-changed").textContent).toBe(REAL.done.nothing_changed_words);
   });
 });
 
