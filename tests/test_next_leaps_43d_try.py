@@ -705,6 +705,22 @@ def test_the_handbook_section_quotes_what_the_card_and_the_daemon_say():
     assert f"keeps the newest {T.KEEP_RUNS} tries" in section
 
 
+def test_the_dashboards_own_copies_of_the_daemons_words_agree():
+    """The same kind, between the daemon and the dashboard's code: the card's
+    words for a try no longer kept when the 404 carries none are the
+    daemon's sentence without its count; the Models tab's line for a server
+    not in the model menu opens as the chat's refusal does; and the door to
+    Connections is found in the daemon's own step words."""
+    card = _src("dashboard/components/fleet/ModelTryCard.tsx")
+    lib = _src("dashboard/lib/modelLibrary.ts")
+    short = re.sub(r" \([^)]*\)", "", T.NOT_KEPT_WORDS)
+    assert short == "That try is no longer kept. Try it again." and _shown(card, short), short
+    opening = T.NOT_IN_MENU_WORDS.split(", so ")[0].replace("{server}", "${server.label}")
+    assert f"`{opening}, so " in lib, opening
+    step_rule = re.search(r"export const STEP_ON_CONNECTIONS = /(.+)/;", lib)
+    assert step_rule and re.search(step_rule.group(1), L.CONNECT_OLLAMA_STEP), (step_rule, L.CONNECT_OLLAMA_STEP)
+
+
 async def test_every_way_out_of_a_try_leaves_it_ended(wired, monkeypatch):
     """A break nobody planned for (here: the prompt cannot be built) ends the
     try as failed, in words, with its end event: never left "asking"."""
