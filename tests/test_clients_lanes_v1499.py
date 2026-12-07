@@ -65,6 +65,19 @@ from tests._fakes.sent import with_beside
 
 LANES = ("post", "stream")
 
+
+@pytest.fixture(autouse=True)
+def _a_line_never_misses_its_wait_on_a_busy_runner():
+    """(H-9) The lanes give the client question (and the client door) CLIENT_QUESTION_WAIT_S of wall clock (1 s) before the
+    reply goes out without it. A loaded CI runner can take longer than that,
+    so a test that waits for the client question (or the client door) would see None and pass only on its retry
+    (the repeat line's did: v1.690.1). Every test here gets a wait no runner
+    reaches; the wait itself is pinned by test_clients_notice_v1499.py::test_a_question_past_the_lanes_wait_is_never_asked, which sets its own. Its
+    own MonkeyPatch, so a test's ``monkeypatch.undo()`` keeps it."""
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(CT, "CLIENT_QUESTION_WAIT_S", 60.0)
+        yield
+
 BLOCK_H = (
     "# Client: Hartleys\n"
     "This chat's folder belongs to Hartleys, a client the owner confirmed.\n"

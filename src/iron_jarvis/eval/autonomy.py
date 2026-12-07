@@ -1081,9 +1081,15 @@ def compute(
     }
 
 
+def _wall_clock() -> float:
+    """The time now (POSIX seconds): the one clock this module reads when it
+    is handed none (H-9: a test sets it to land a request past midnight)."""
+    return datetime.now(timezone.utc).timestamp()
+
+
 def empty(days: int) -> dict:
     """The answer for no data at all (zeros, never an error)."""
-    return compute(threads=[], sessions=[], events=[], days=days, now=datetime.now(timezone.utc).timestamp())
+    return compute(threads=[], sessions=[], events=[], days=days, now=_wall_clock())
 
 
 def read_metrics(engine: Any, days: int = 30, *, now: "float | None" = None) -> dict:
@@ -1099,7 +1105,7 @@ def read_metrics(engine: Any, days: int = 30, *, now: "float | None" = None) -> 
     from ..core.models import Session as SessionRow
 
     days = max(1, min(int(days or 30), 365))
-    now_ts = now if now is not None else datetime.now(timezone.utc).timestamp()
+    now_ts = now if now is not None else _wall_clock()
     since = datetime.fromtimestamp(now_ts - days * 86400.0, tz=timezone.utc).replace(tzinfo=None)
     with _DB(engine) as db:
         threads = [

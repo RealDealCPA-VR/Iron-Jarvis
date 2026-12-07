@@ -49,6 +49,19 @@ from tests.test_work_notices import _chat, _open_item
 LANES = ("post", "stream")
 
 
+@pytest.fixture(autouse=True)
+def _a_line_never_misses_its_wait_on_a_busy_runner():
+    """(H-9) The lanes give the suggestion line's claim WORK_NOTICE_WAIT_S of wall clock (1 s) before the
+    reply goes out without it. A loaded CI runner can take longer than that,
+    so a test that waits for the suggestion line would see None and pass only on its retry
+    (the repeat line's did: v1.690.1). Every test here gets a wait no runner
+    reaches; the wait itself is pinned by test_a_suggestion_line_past_the_lanes_wait_takes_nothing, which sets its own. Its
+    own MonkeyPatch, so a test's ``monkeypatch.undo()`` keeps it."""
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(CT, "WORK_NOTICE_WAIT_S", 60.0)
+        yield
+
+
 def _scripted(platform, monkeypatch, final: str = "Done.") -> None:
     """The chat model: one answer, no tools (both lanes)."""
 
@@ -330,6 +343,36 @@ def test_each_gate_of_the_lanes_helper_holds_on_its_own(desk):
         reset_surface(token)
     assert _row(desk, desk.row.id).shown_at is None
     assert run(dashboard=True, taken=(None, None, None)) == _line(desk)
+
+
+def test_a_suggestion_line_past_the_lanes_wait_takes_nothing(desk, monkeypatch):
+    """(H-9) The lanes' wait (WORK_NOTICE_WAIT_S) is also the claim's
+    deadline: a claim that runs past it shows no line and the suggestion
+    keeps waiting for the next reply in its folder."""
+    import time as _time
+
+    body = ChatBody(messages=[{"role": "user", "content": "hi"}], auto_tools=False)
+
+    def run():
+        return asyncio.run(CT.work_notice_for(desk.platform, body, folder=desk.intake, dashboard=True))
+
+    real = N.line_for_turn
+
+    def late(*a, **kw):
+        # the claim runs only once the lane's deadline has passed: decided by
+        # the clock's value, never by how long a sleep happened to last
+        deadline = kw.get("deadline")
+        while deadline is not None and _time.monotonic() <= deadline:
+            _time.sleep(0.01)
+        return real(*a, **kw)
+
+    monkeypatch.setattr(N, "line_for_turn", late)
+    monkeypatch.setattr(CT, "WORK_NOTICE_WAIT_S", 0.05)
+    # asyncio.run waits for the worker thread, so the late claim has run here
+    assert run() is None and _row(desk, desk.row.id).shown_at is None
+    monkeypatch.setattr(N, "line_for_turn", real)
+    monkeypatch.setattr(CT, "WORK_NOTICE_WAIT_S", 60.0)
+    assert run() == _line(desk) and _row(desk, desk.row.id).shown_at is not None
 
 
 # --------------------------------------------------------------------------- #

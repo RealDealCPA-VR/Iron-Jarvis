@@ -632,3 +632,46 @@ def test_a_question_the_lane_gave_up_on_is_never_marked_asked(platform, tmp_path
     # Both lanes go through client_question_for: a deadline taken BEFORE the
     # thread starts, never a budget the thread starts counting itself.
     assert "budget_s" not in seen and seen.get("deadline") is not None
+
+
+def test_a_question_past_the_lanes_wait_is_never_asked(platform, tmp_path, monkeypatch):
+    """(H-9) The lanes' wait (CLIENT_QUESTION_WAIT_S) is also the store's
+    deadline: a question whose check runs past it is not asked and not marked
+    asked, so it rides a later reply. The tests that wait for the question
+    through the lanes (test_clients_lanes_v1499) get a wait no runner reaches."""
+    import time as _time
+
+    import iron_jarvis.daemon.chat_turn as CT
+
+    folder = os.path.join(str(tmp_path), "Clients", "Hartleys")
+    _chats(platform, folder, 2)
+    _built(platform)
+    assert detect.notice(platform, force=True) == 1
+    (row,) = _rows(platform, "proposed")
+
+    def run(thread_id):
+        return asyncio.run(CT.client_question_for(platform, SimpleNamespace(thread_id=thread_id), folder=folder,
+                                                  suggest_preferences=True, suggestion=None))
+
+    real = store.question_for_turn
+
+    def late(*a, **kw):
+        # the claim runs only once the lane's deadline has passed: decided by
+        # the clock's value, never by how long a sleep happened to last
+        deadline = kw.get("deadline")
+        while deadline is not None and _time.monotonic() <= deadline:
+            _time.sleep(0.01)
+        return real(*a, **kw)
+
+    monkeypatch.setattr(store, "question_for_turn", late)
+    monkeypatch.setattr(CT, "CLIENT_QUESTION_WAIT_S", 0.05)
+    # asyncio.run waits for the worker thread, so the late check has run here
+    assert run("t1") is None
+    (still,) = _rows(platform, "proposed")
+    assert still.asked_at is None
+    monkeypatch.setattr(store, "question_for_turn", real)
+    monkeypatch.setattr(CT, "CLIENT_QUESTION_WAIT_S", 60.0)
+    got = run("t2")
+    assert got is not None and got["id"] == row.id and got["name"] == "Hartleys"
+    (asked,) = _rows(platform, "proposed")
+    assert asked.asked_at is not None

@@ -34,6 +34,7 @@ v1.417.0 (C1.4): the command these pins card on is `python -c "print(1)"`
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import re
 from datetime import datetime, timezone
@@ -560,10 +561,10 @@ def _naive(ts: float) -> datetime:
     return datetime.fromtimestamp(ts, tz=timezone.utc).replace(tzinfo=None)
 
 
-def _seed(engine) -> None:
-    t0 = NOW - 5 * 86400
-    t1 = NOW - 4 * 86400
-    t2 = NOW - 3 * 86400
+def _seed(engine, now: float) -> None:
+    t0 = now - 5 * 86400
+    t1 = now - 4 * 86400
+    t2 = now - 3 * 86400
 
     def m(role, content, at, **kw):
         return {"role": role, "content": content, "at": _iso(at), **kw}
@@ -658,7 +659,7 @@ def _seed(engine) -> None:
              {"build_session": "build:build_c"}),
             ("session_x4", "schedule:nightly", "completed", t2 + 603, "told a chat",
              {"chat_thread_id": "chat_a"}),
-            ("session_old", "schedule:nightly", "completed", NOW - 60 * 86400, "long ago", {}),
+            ("session_old", "schedule:nightly", "completed", now - 60 * 86400, "long ago", {}),
         ):
             db.add(SessionRow(id=sid, origin=origin, outcome=outcome, task=task,
                               options_json=json.dumps(opts), created_at=_naive(at)))
@@ -667,10 +668,28 @@ def _seed(engine) -> None:
         db.commit()
 
 
-def test_the_endpoint_computes_all_three_numbers_exactly(tmp_path):
+#: (H-9) Sunday 2026-11-29 23:59:59 UTC: the last second of a week.
+_SUNDAY_LAST_SECOND = datetime(2026, 11, 29, 23, 59, 59, tzinfo=timezone.utc).timestamp()
+
+
+@pytest.mark.parametrize("now, late", [
+    pytest.param(None, 0.0, id="today"),
+    # Release 47719050699: the shard set its clock on a Sunday and the request
+    # landed after midnight UTC, on the Monday: the page counted 6 weeks, the
+    # test 5 ("6 == 28//7+1").
+    pytest.param(_SUNDAY_LAST_SECOND, 2.0, id="sunday-2359-59-then-monday-0000-01"),
+])
+def test_the_endpoint_computes_all_three_numbers_exactly(tmp_path, monkeypatch, now, late):
+    # (H-9) One clock for the seed, the page and the check: the test's. The
+    # wall clock is put ``late`` seconds past it (a busy runner), and the
+    # endpoint is handed the test's clock, so the two can never disagree.
+    now = datetime.now(timezone.utc).timestamp() if now is None else now
+    monkeypatch.setattr(A, "_wall_clock", lambda: now + late)
+    monkeypatch.setattr(A, "read_metrics", functools.partial(A.read_metrics, now=now))
     app = create_app(str(tmp_path / "home"))
-    _seed(app.state.platform.engine)
+    _seed(app.state.platform.engine, now)
     got = TestClient(app).get("/autonomy/metrics?days=30").json()
+    assert got.get("error") is None and got["days"] == 30
     # 8 tasks: chat_a ×2, chat_b ×1, build_c ×2, S1, S2, S4(+S5).
     assert got["tasks"] == 8
     # task1, task3, task4 (tests passed after), S1, S4 (its follow-up completed).
@@ -698,10 +717,12 @@ def test_the_endpoint_computes_all_three_numbers_exactly(tmp_path):
     weekly = got["weekly"]
     # (review) every week the 30 days touch: 5, or 6 when the window began
     # late in a week (a Monday or a Tuesday "now").
-    first = datetime.fromisoformat(A._week_start(NOW - 30 * 86400)).date()
-    last = datetime.fromisoformat(A._week_start(NOW)).date()
+    first = datetime.fromisoformat(A._week_start(now - 30 * 86400)).date()
+    last = datetime.fromisoformat(A._week_start(now)).date()
     assert len(weekly) == (last - first).days // 7 + 1 and sum(w["tasks"] for w in weekly) == 8
     assert all(re.fullmatch(r"\d{4}-\d{2}-\d{2}", w["week"]) for w in weekly)
+    if now == _SUNDAY_LAST_SECOND:  # the week of the test's clock, never the request's
+        assert (weekly[0]["week"], weekly[-1]["week"], len(weekly)) == ("2026-10-26", "2026-11-23", 5)
 
 
 def test_no_data_answers_zeros_and_a_failed_read_never_500s(tmp_path, monkeypatch):

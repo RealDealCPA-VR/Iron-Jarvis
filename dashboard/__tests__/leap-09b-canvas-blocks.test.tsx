@@ -300,7 +300,10 @@ describe("a workflow built only by dragging", () => {
     expect(screen.getByText("7 steps")).toBeTruthy();
     const saved = await saveBody();
     expect(saved).toEqual(fixture.dragged);
-    expect(screen.getByText("Saved “dragged”: 7 steps. It’s in the Load list.")).toBeTruthy();
+    // (H-9) The note is set after the awaited post, and drawn in React's own
+    // later task: wait for the note itself, never for the post (Release
+    // 47661445298 passed only on its retry).
+    expect(await screen.findByText("Saved “dragged”: 7 steps. It’s in the Load list.")).toBeTruthy();
 
     // Reload under its own name: the same boxes in the same places.
     const top = () =>
@@ -314,9 +317,12 @@ describe("a workflow built only by dragging", () => {
     await load(JSON.parse(JSON.stringify(saved)), "dragged again");
     expect(screen.getByText("Loaded “dragged again”: 7 steps.")).toBeTruthy();
     expect(await saveBody()).toEqual(fixture.dragged);
-    // The layout is kept under the ids a reload gives.
-    const kept = JSON.parse(localStorage.getItem("ij.wf.layout.dragged again") ?? "{}");
-    expect(Object.keys(kept).sort()).toEqual(["s1", "s2", "s3", "trigger"]);
+    // The layout is kept under the ids a reload gives (written after the
+    // awaited post too: the wait holds the read).
+    await waitFor(() => {
+      const kept = JSON.parse(localStorage.getItem("ij.wf.layout.dragged again") ?? "{}");
+      expect(Object.keys(kept).sort()).toEqual(["s1", "s2", "s3", "trigger"]);
+    });
   });
 
   it("drags a step out of a box onto the canvas, and along its list", async () => {
