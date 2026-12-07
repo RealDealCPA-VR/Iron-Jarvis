@@ -40,7 +40,10 @@ path, never overridden):
    while the box holds the path that was checked); nothing else is done in
    it but Cancel, a drop-down like
    Save as type, another box and a key that moves; and a key aimed outside
-   it while it is open is refused (it would land in the dialog).
+   it while it is open is refused (it would land in the dialog). In a Save
+   dialog the program draws itself (a file name box in no Windows dialog
+   box), only the checked path is typed into the name box; everything else
+   there, Save included, is left to the user.
 7. THE ONE RISK DOOR: ``browser/risk.browser_risk_decision`` in its desktop
    form (the control's name and role, the dialog's title), so a press that
    reads as deleting, sending, paying or confirming asks every time, and
@@ -411,19 +414,21 @@ def dialog_title(seen: dict[str, Any], idx: int) -> str:
 
 
 def file_dialog(seen: dict[str, Any], idx: int) -> dict[str, Any] | None:
-    """``{"fields": [<the name box's ids>], "open": <only opens>}`` for the
-    file dialog whose rules the control ``seen["nodes"][idx]`` follows (the
-    nearest dialog box around it, the window read or one anywhere inside it:
-    ``desktop/dialogs.governing``), else None. The name box is the edit AND
-    the drop-down that holds it: typing into either is a path. ``open`` is
-    True only when its commit button reads exactly "Open": every other file
-    dialog (Save, Export, Save as, one in another language) is checked as
-    one that writes, the safe side."""
+    """``{"fields": [<the name box's ids>], "open": <only opens>, "native":
+    <Windows' own>}`` for the file dialog whose rules the control
+    ``seen["nodes"][idx]`` follows (the nearest dialog around it, the window
+    read or one anywhere inside it: ``desktop/dialogs.governing``), else
+    None. The name box is the edit AND the drop-down that holds it: typing
+    into either is a path. ``open`` is True only when its commit button
+    reads exactly "Open": every other file dialog (Save, Export, Save as, one
+    in another language, one the program draws itself) is checked as one
+    that writes, the safe side."""
     nodes = seen["nodes"]
     gov = D.governing(nodes, idx, seen["window"].get("cls"))
     if gov is None:
         return None
-    return {"fields": [str(nodes[i]["id"]) for i in gov["boxes"] if nodes[i].get("id")], "open": gov["open"]}
+    return {"fields": [str(nodes[i]["id"]) for i in gov["boxes"] if nodes[i].get("id")], "open": gov["open"],
+            "native": bool(gov.get("native", True))}
 
 
 def _box_text(nodes: list[dict[str, Any]], gov: dict[str, Any]) -> str:
@@ -580,9 +585,9 @@ class _ActTool(Tool):
         checked = ""
         if gov is not None and not gov["open"]:
             rule = D.step(self.action, key=str(self._payload(args).get("key") or ""), role=node.get("role"),
-                          aid=node.get("aid"), on_box=idx in gov["boxes"])
+                          aid=node.get("aid"), on_box=idx in gov["boxes"], native=gov.get("native", True))
             if rule == D.REFUSE:
-                return _refused(D.IN_DIALOG, program=name, code="in_dialog")
+                return _refused(D.refusal(gov), program=name, code="in_dialog")
             if rule == D.PATH:
                 checked, why = await asyncio.to_thread(check_save_path, ctx, str(args.get("text") or ""))
                 if why:

@@ -26,14 +26,18 @@ dialog?: {checked}}``:
    that path, else ``check_path`` with what the box would hold and nothing
    is done; anything but that, Cancel, a drop-down like Save as type, another
    box and a key that moves is refused (``in_dialog``); and a key aimed
-   outside it while it is open is refused (``dialog_open``).
+   outside it while it is open is refused (``dialog_open``). In a Save
+   dialog the program draws itself (a file name box in no Windows dialog
+   box), only the checked path is typed into the name box; all else there
+   is refused (``in_dialog``).
 3. The action: press = Invoke, else Toggle, else Select, else Expand or
    Collapse (never a click at a screen position); set_value = the Value
    pattern (never a private field); choose = the item by its exact name
    (expanding a drop-down first); key = one key from :data:`VK`, sent only
    after :data:`IDLE_S` seconds without the user's own input, to the control
    it focused, only while that program's window is in front and the keyboard
-   is on that control or inside it (:func:`has_focus`).
+   is on that control (Enter and Space: on it, or on the box of the drop-down
+   it is; a key that moves: on it or inside it; :func:`has_focus`).
 4. The action runs in a thread of its own: a program that opens a dialog
    from a press can keep the call waiting until the dialog closes, so after
    :data:`ACT_WAIT_S` the child answers ``busy`` (the action was sent) rather
@@ -154,26 +158,54 @@ def in_front(hwnd: int) -> bool:
 
 
 #: How many levels above the control holding the keyboard the control named
-#: is looked for (an editable drop-down gives the keyboard to its own box).
+#: is looked for, for a key that only moves (a list gives the keyboard to its
+#: item, an editable drop-down to its own box).
 FOCUS_UP = 4
+#: Keys that do what the control holding the keyboard does (press it, submit
+#: it): sent only while the keyboard is on the control named itself, or on
+#: the box of the drop-down or spinner named (at most :data:`BOX_UP` levels
+#: inside it). A key named on a window, a group or a list never presses a
+#: button inside it that the risk door did not judge (35-b review round 3).
+ACTING_KEYS = frozenset({"Enter", "Space"})
+BOX_HOLDERS = frozenset({"combo box", "spinner"})
+BOX_UP = 2
 
 
-def has_focus(el: Any, uia: Any) -> bool:
-    """Whether the keyboard is on ``el`` or on a control inside it. A key is
-    judged (the risk door, the Save dialog's rules) on the control named, and
-    Windows sends it to whatever holds the keyboard: the two must be the
-    same. A read; False when it cannot be told (the key is then not sent)."""
+def _role(el: Any) -> str:
+    try:
+        return W.role_name(el.CurrentControlType)
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def has_focus(el: Any, uia: Any, key: str = "") -> bool:
+    """Whether the keyboard is on ``el`` (for Enter and Space, on it or on the
+    box of the drop-down or spinner it is; for a key that only moves, on it
+    or on a control inside it). A key is judged (the risk door, the Save
+    dialog's rules) on the control named, and Windows sends it to whatever
+    holds the keyboard: the two must be the same. A read; False when it
+    cannot be told (the key is then not sent)."""
     try:
         if bool(el.CurrentHasKeyboardFocus):
             return True
         cur = uia.GetFocusedElement()
+        if not cur:
+            return False
+        if bool(uia.CompareElements(cur, el)):
+            return True
+        if key in ACTING_KEYS:
+            if _role(el) not in BOX_HOLDERS or _role(cur) != "edit":
+                return False
+            up = BOX_UP
+        else:
+            up = FOCUS_UP
         walker = uia.ControlViewWalker
-        for _ in range(FOCUS_UP + 1):
+        for _ in range(up):
+            cur = walker.GetParentElement(cur)
             if not cur:
                 return False
             if bool(uia.CompareElements(cur, el)):
                 return True
-            cur = walker.GetParentElement(cur)
     except Exception:  # noqa: BLE001 — a control that cannot be told: not sent
         return False
     return False
@@ -268,7 +300,8 @@ def find(tree: "list[tuple[Any, int]]", want: dict[str, Any]) -> int:
 def _nodes(tree: "list[tuple[Any, int]]", root_cls: Any) -> "list[dict[str, Any]]":
     """What ``desktop/dialogs`` needs of each control of the window as it is:
     its depth and role, a window's class, and the name and program id of
-    each control inside a dialog box (read only there)."""
+    each control inside a dialog box and of each box anywhere (read only
+    there)."""
     nodes: list[dict[str, Any]] = []
     boxes: list[int] = []  # the depths of the dialog boxes around the walk
     for i, (el, depth) in enumerate(tree):
@@ -284,7 +317,10 @@ def _nodes(tree: "list[tuple[Any, int]]", root_cls: Any) -> "list[dict[str, Any]
                 node["cls"] = str(el.CurrentClassName or "")
             except Exception:  # noqa: BLE001
                 node["cls"] = ""
-        if boxes:
+        if boxes or role in D.NAME_BOX_ROLES:
+            # Inside a dialog box, every control; anywhere else, each box
+            # that could be a file name box (a Save dialog the program draws
+            # itself, 35-b review round 3).
             node["aid"] = _aid(el)
             try:
                 node["name"] = str(el.CurrentName or "")
@@ -437,7 +473,7 @@ def _key(el: Any, hwnd: int, key: str, act: Act, uia: Any) -> "dict[str, Any] | 
     _sleep(0.15)
     if not in_front(hwnd):
         return W.refuse("not_front", NOT_FRONT)
-    if not has_focus(el, uia):
+    if not has_focus(el, uia, key):
         # The key would land on another control than the one judged.
         return W.refuse("not_focus", NOT_FOCUS)
     if idle_ms() < IDLE_S * 1000 - 300:
@@ -489,9 +525,10 @@ def _act(req: dict, facts: dict[str, Any], act: Act) -> dict[str, Any]:
     gov = D.governing(nodes, idx, root_cls, found)
     if gov is not None and not gov["open"]:
         checked = str((req.get("dialog") or {}).get("checked") or "")
-        rule = D.step(action, key=key, role=nodes[idx]["role"], aid=_aid(el), on_box=idx in gov["boxes"])
+        rule = D.step(action, key=key, role=nodes[idx]["role"], aid=_aid(el), on_box=idx in gov["boxes"],
+                      native=gov.get("native", True))
         if rule == D.REFUSE:
-            return W.refuse("in_dialog", D.IN_DIALOG)
+            return W.refuse("in_dialog", D.refusal(gov))
         if rule == D.PATH:
             if not checked:
                 return W.refuse("check_path", CHECK_PATH, path=value)

@@ -209,7 +209,8 @@ class _During(H.Answers):
 
 
 def _light(tmp_path: Any, monkeypatch: pytest.MonkeyPatch, *, access: str = "act", windows: Any = None,
-           nodes: Any = None, act: Any = None, config: Any = None) -> tuple[Any, Any, dict[str, Any]]:
+           nodes: Any = None, act: Any = None, config: Any = None,
+           bus: Any = None) -> tuple[Any, Any, dict[str, Any]]:
     monkeypatch.setattr(desktop_client, "ask", H.FakeChild(windows or [H.NOTES], nodes or RISKY))
     act = act if act is not None else H.FakeAct()
     monkeypatch.setattr(desktop_client, "act", act)
@@ -218,7 +219,13 @@ def _light(tmp_path: Any, monkeypatch: pytest.MonkeyPatch, *, access: str = "act
     if access == "act":
         store.switch(H.NOTES["path"], "act")
     look = desktop_tools.DesktopLookTool(store, H.Bus())
-    return act, look, {t.name: t for t in acting.acting_tools(store, H.Bus(), config=config)}
+    return act, look, {t.name: t for t in acting.acting_tools(store, bus or H.Bus(), config=config)}
+
+
+def _frames(bus: Any) -> list[dict[str, Any]]:
+    """The ``desktop.acting`` frames published (the border, the pointer and
+    the Stop button: start; their end)."""
+    return [p for t, p in bus.events if t == acting.EVENT_ACTING]
 
 
 async def _go(tmp_path: Any, look: Any, tool: Any, answers: Any, args: dict[str, Any]) -> Any:
@@ -242,23 +249,31 @@ async def test_a_stop_while_a_card_is_open_sends_nothing(
     tmp_path: Any, monkeypatch: pytest.MonkeyPatch, access: str, control: str
 ) -> None:
     # "read": the card asking about acting in Notes; "act": the risk card.
-    act, look, tools = _light(tmp_path, monkeypatch, access=access)
+    bus = H.Bus()
+    act, look, tools = _light(tmp_path, monkeypatch, access=access, bus=bus)
     answers = _During(lambda ctx: acting.stop(ctx.turn_id), "allow")
     res = await _go(tmp_path, look, tools["desktop_press"], answers, {"program": "Notes", "control": control})
     assert len(answers.asked) == 1
     _stopped_before_it_began(res)
     assert act.requests == []
+    # 35-b review round 3: the user already stopped, so no border, pointer or
+    # Stop button shows for a step that will not run (``acting._begin`` reads
+    # the Stop and registers the action under one lock, before any frame).
+    assert _frames(bus) == []
+    assert acting.running() == []
 
 
 async def test_emergency_stop_switched_on_while_the_risk_card_is_open_sends_nothing(
     tmp_path: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     config = SimpleNamespace(autonomy_kill_switch=False)
-    act, look, tools = _light(tmp_path, monkeypatch, config=config)
+    bus = H.Bus()
+    act, look, tools = _light(tmp_path, monkeypatch, config=config, bus=bus)
     answers = _During(lambda ctx: setattr(config, "autonomy_kill_switch", True), "allow")
     res = await _go(tmp_path, look, tools["desktop_press"], answers, {"program": "Notes", "control": "Delete invoice"})
     assert len(answers.asked) == 1
     assert res.ok is False and "Emergency stop is on" in res.error and act.requests == []
+    assert _frames(bus) == []
 
 
 async def test_a_stop_while_the_child_answers_about_the_save_box_sends_nothing_more(
@@ -267,7 +282,9 @@ async def test_a_stop_while_the_child_answers_about_the_save_box_sends_nothing_m
     turn = "turn-35b-stop-check-path"
     inside = str(tmp_path / "report.pdf")
     act = _Hooked(lambda: acting.stop(turn), {"ok": False, "code": "check_path", "path": inside})
-    _act, look, tools = _light(tmp_path, monkeypatch, windows=[SAVE_DIALOG], nodes=_save_nodes(inside), act=act)
+    bus = H.Bus()
+    _act, look, tools = _light(tmp_path, monkeypatch, windows=[SAVE_DIALOG], nodes=_save_nodes(inside), act=act,
+                               bus=bus)
     open_chat_turn(H.Answers(), turn)
     try:
         ctx = H.ctx(tmp_path, turn)
@@ -277,6 +294,12 @@ async def test_a_stop_while_the_child_answers_about_the_save_box_sends_nothing_m
         close_chat_turn(turn)
     _stopped_before_it_began(res)
     assert len(act.requests) == 1  # the first ask only: the box was never pressed
+    # 35-b review round 3: the frames of the first ask only (its start and its
+    # end); the second ask, after the Stop, shows nothing.
+    frames = _frames(bus)
+    assert [p["state"] for p in frames] == ["start", "end"], frames
+    assert frames[0]["id"] == frames[1]["id"]
+    assert acting.running() == []
 
 
 async def test_emergency_stop_while_the_child_answers_about_the_save_box_sends_nothing_more(
@@ -286,11 +309,13 @@ async def test_emergency_stop_while_the_child_answers_about_the_save_box_sends_n
     inside = str(tmp_path / "report.pdf")
     act = _Hooked(lambda: setattr(config, "autonomy_kill_switch", True),
                   {"ok": False, "code": "check_path", "path": inside})
+    bus = H.Bus()
     _act, look, tools = _light(tmp_path, monkeypatch, windows=[SAVE_DIALOG], nodes=_save_nodes(inside), act=act,
-                               config=config)
+                               config=config, bus=bus)
     res = await _go(tmp_path, look, tools["desktop_press"], H.Answers(), {"program": "Notes", "control": "7.1.2"})
     assert res.ok is False and "Emergency stop is on" in res.error, res.error
     assert len(act.requests) == 1
+    assert [p["state"] for p in _frames(bus)] == ["start", "end"]  # the first ask's only
 
 
 # ------------------------------------------------ a reply stopped beforehand --

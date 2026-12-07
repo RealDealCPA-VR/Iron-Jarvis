@@ -18,11 +18,16 @@ front); the other windows on the PC are listed by the child but never read.
   is not pressed, a path outside the chat's folder is not typed, New folder
   is refused, and the full path of a file in the chat's folder is typed and
   saved there;
+* the same dialog of the program's OWN window class (a Save dialog the
+  program draws itself, 35-b review round 3): a path outside the chat's
+  folder is not typed, the checked full path is, and Save is left to the
+  user (refused, nothing saved);
 * with ``IJ_LIVE_DESKTOP_DIALOG=1`` as well (it opens the Windows Save
   dialog, which comes to the front): Export opens the dialog, which is read
   inside the program's window (it is owned, so never listed), the full path
   of a file in the test's own folder is typed into its name box (checked
-  first), Save is pressed, and the program wrote the file there.
+  first), Tab is sent in that box (a key that reaches the child), Save is
+  pressed, and the program wrote the file there.
 """
 
 from __future__ import annotations
@@ -76,6 +81,14 @@ def own_dialog(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Any:
     without taking the front; its working folder is the test's own."""
     (tmp_path / "prog").mkdir()
     yield from _run(_start(monkeypatch, "dialog", cwd=tmp_path / "prog"))
+
+
+@pytest.fixture()
+def own_drawn(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Any:
+    """The same, with the dialog of the program's OWN window class (a Save
+    dialog the program draws itself, not Windows' dialog box)."""
+    (tmp_path / "prog").mkdir()
+    yield from _run(_start(monkeypatch, "drawn", cwd=tmp_path / "prog"))
 
 
 def _run(proc: Any) -> Any:
@@ -241,6 +254,66 @@ async def test_an_owned_save_dialog_is_checked_like_any_other(tmp_path: Path, ow
     assert [a["once_reason"] for a in answers.asked] == ["program", "program"]
 
 
+async def test_a_save_dialog_the_program_draws_itself_is_left_to_you(tmp_path: Path, own_drawn: Any) -> None:
+    # 35-b review round 3: a Save dialog that is not Windows' dialog box (its
+    # window class is the program's own): only a checked full path is typed
+    # into its file name box; Save, Cancel and the rest are left to the user.
+    mine = await _window(TITLE)
+    work = tmp_path / "work"
+    (work / "March").mkdir(parents=True)
+    outside = tmp_path / "elsewhere" / "report.txt"
+    outside.parent.mkdir()
+    store = H.store(tmp_path)
+    look = desktop_tools.DesktopLookTool(store, H.Bus())
+    tools = {t.name: t for t in acting.acting_tools(store, H.Bus())}
+    answers = H.Answers("allow", "allow")  # read, then act: once each
+    turn = open_chat_turn(answers)
+    target = work / "March" / "report.txt"
+    try:
+        ctx = H.ctx(work, turn)
+        seen = await look.execute({"program": mine["id"]}, ctx)
+        assert seen.ok is True, seen.error
+        assert f"[window] {P.DIALOG_TITLE}" in seen.output, seen.output  # read INSIDE the program's window
+        read = acting._seen(turn, "", mine["id"])
+        assert read is not None
+        dialog = next(n for n in read["nodes"] if n["role"] == "window" and n.get("depth", 0) > 0)
+        assert dialog.get("cls") == P.DRAWN_CLASS, dialog
+        box = _node(turn, mine["id"], lambda n: n.get("aid") == "1001" and n["role"] == "edit")
+        save = _node(turn, mine["id"], lambda n: n["role"] == "button" and n["name"] == "Save")
+        at = next(i for i, n in enumerate(read["nodes"]) if n.get("id") == box["id"])
+        assert acting.file_dialog(read, at) == {"fields": [box["id"]], "open": False, "native": False}
+        # A path outside the chat's folder: refused before it is typed.
+        res = await tools["desktop_type"].execute(
+            {"program": mine["id"], "control": box["id"], "text": str(outside)}, ctx)
+        assert res.ok is False and "Jarvis saves only inside this chat's folder" in res.error, res.error
+        # The full path of a file in the chat's folder: typed, checked first.
+        typed = await tools["desktop_type"].execute(
+            {"program": mine["id"], "control": box["id"], "text": str(target)}, ctx)
+        assert typed.ok is True, typed.error
+        # Save is left to the user, even with the checked path in the box.
+        res = await tools["desktop_press"].execute({"program": mine["id"], "control": save["id"]}, ctx)
+        assert res.ok is False and "draws itself" in res.error, res.error
+        # The acting child finds it on the real window too: asked straight
+        # (past the daemon) to press Save with that very path checked, it
+        # refuses.
+        out = await desktop_client.act({
+            "op": "act", "action": "press", "window": mine["id"], "pid": mine["pid"], "path": mine["path"],
+            "element": {"id": save["id"], "name": "Save", "role": "button"},
+            "dialog": {"open": False, "checked": str(target)},
+        })
+        assert out["ok"] is False and out["code"] == "in_dialog" and "draws itself" in out["error"], out
+        again = await look.execute({"program": mine["id"]}, ctx)
+        assert again.ok is True, again.error
+        box = _node(turn, mine["id"], lambda n: n.get("aid") == "1001" and n["role"] == "edit")
+        assert box.get("value") == str(target)  # the checked path, in the box
+    finally:
+        close_chat_turn(turn)
+    await asyncio.sleep(1.0)
+    assert not target.exists() and not outside.exists()  # nothing saved: Save is yours
+    assert not (tmp_path / "prog" / P.DIALOG_NAME).exists()
+    assert [a["once_reason"] for a in answers.asked] == ["program", "program"]
+
+
 @pytest.mark.skipif(os.environ.get("IJ_LIVE_DESKTOP_DIALOG") != "1", reason="opens the Save dialog")
 async def test_an_export_into_a_named_folder(tmp_path: Any, own_program: Any) -> None:
     mine = await _window(TITLE)
@@ -273,6 +346,11 @@ async def test_an_export_into_a_named_folder(tmp_path: Any, own_program: Any) ->
         typed = await tools["desktop_type"].execute(
             {"program": mine["id"], "control": box["id"], "text": str(target)}, ctx)
         assert typed.ok is True, typed.error
+        # One key that reaches the child and is sent (the dialog is in front
+        # anyway): Tab in the name box, with the keyboard on that box
+        # (35-b review round 3: has_focus on a real window).
+        moved = await tools["desktop_key"].execute({"program": mine["id"], "control": box["id"], "key": "Tab"}, ctx)
+        assert moved.ok is True, moved.error
         save = _node(turn, mine["id"], lambda n: n.get("aid") == "1" and n["role"] == "button")
         saved = await tools["desktop_press"].execute({"program": mine["id"], "control": save["id"]}, ctx)
         assert saved.ok is True, saved.error

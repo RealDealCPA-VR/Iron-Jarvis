@@ -18,6 +18,9 @@ writes the Name box's text into the file the name box names), "Cancel" (id 2)
 and "New folder" (id 3: it leaves :data:`NEW_FOLDER_MARK` in its working
 folder). Windows does not list an owned window as a program's window, so
 Jarvis reaches it only inside a look at the program's window (35-b review).
+With ``drawn`` instead, the same dialog is of the program's own window class
+(:data:`DRAWN_CLASS`), the way a program that draws its own Save dialog has
+it (35-b review round 3).
 
 It prints ``ready`` and waits until it is closed or killed. Made-up words
 only; it reads nothing of the PC's.
@@ -30,6 +33,8 @@ import sys
 
 BEFORE = "before 35b"
 DIALOG_TITLE = "Export report"
+#: The class of the Save dialog the program draws itself (``drawn``).
+DRAWN_CLASS = "IJDrawnSave35b"
 DIALOG_NAME = "report.txt"
 NEW_FOLDER_MARK = "new-folder-pressed.txt"
 
@@ -145,9 +150,24 @@ if sys.platform == "win32":  # importable anywhere; it runs only on Windows
                 return 0
         return user32.CallWindowProcW(KEEP["old"], hwnd, msg, wparam, lparam)
 
-    def _owned_dialog(owner: int, hinst: int) -> int:
-        """A dialog box OWNED by ``owner``, shown without taking the front."""
-        dlg = user32.CreateWindowExW(WS_EX_NOACTIVATE, "#32770", DIALOG_TITLE, WS_POPUP | WS_CAPTION | WS_SYSMENU,
+    def _drawn_class(hinst: int) -> str:
+        """A window class of the program's own for its Save dialog (not
+        Windows' dialog box class), the way a program that draws its own
+        dialogs has one."""
+        proc = WNDPROC(lambda h, m, w, p: user32.DefWindowProcW(h, m, w, p))
+        KEEP["drawn_proc"] = proc
+        wc = WNDCLASSW()
+        wc.lpfnWndProc = proc
+        wc.hInstance = hinst
+        wc.lpszClassName = DRAWN_CLASS
+        wc.hbrBackground = 6  # COLOR_WINDOW + 1
+        user32.RegisterClassW(ctypes.byref(wc))
+        return DRAWN_CLASS
+
+    def _owned_dialog(owner: int, hinst: int, cls: str = "#32770") -> int:
+        """A dialog OWNED by ``owner`` (a Windows dialog box, or one of the
+        program's own class), shown without taking the front."""
+        dlg = user32.CreateWindowExW(WS_EX_NOACTIVATE, cls, DIALOG_TITLE, WS_POPUP | WS_CAPTION | WS_SYSMENU,
                                      200, 200, 460, 200, owner, None, hinst, None)
         if not dlg:
             return 0
@@ -206,7 +226,11 @@ def main() -> int:
         print("failed", flush=True)
         return 1
     user32.ShowWindow(top, SW_SHOWNOACTIVATE)
-    if len(sys.argv) > 2 and sys.argv[2] == "dialog" and not _owned_dialog(top, hinst):
+    mode = sys.argv[2] if len(sys.argv) > 2 else ""
+    if mode == "dialog" and not _owned_dialog(top, hinst):
+        print("failed", flush=True)
+        return 1
+    if mode == "drawn" and not _owned_dialog(top, hinst, _drawn_class(hinst)):
         print("failed", flush=True)
         return 1
     print("ready", flush=True)

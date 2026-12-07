@@ -16,6 +16,17 @@ inside. Every dialog box in the window is found, at any depth
 (:func:`governing`): a "Replace the file?" prompt inside a Save dialog is a
 prompt of its own (the risk door asks there), not the Save dialog.
 
+A SAVE DIALOG A PROGRAM DRAWS ITSELF (35-b review round 3). Some programs
+(many Java, GTK and Qt ones) draw their own Save dialog instead of Windows'
+one, in a window of another class. A file name box OUTSIDE every Windows
+dialog box makes the window nearest around it (the one read, or one inside
+it) a file dialog of the program's own (``"native": False``). Its buttons
+carry no ids Iron Jarvis can trust (which one saves, which one cancels, what
+its lists do with the name), so in it Jarvis only types a checked full path
+into the file name box and leaves everything else, Save included, to the
+user (:func:`step`). An Open dialog a program draws itself cannot be told
+from a Save one: it is checked the same way, the safe side.
+
 WHAT JARVIS DOES IN ONE THAT WRITES (its commit button does not read exactly
 "Open": Save, Export, Save as, one in another language, all the safe side),
 :func:`step`:
@@ -49,6 +60,8 @@ COMMIT_ID = "1"
 CANCEL_ID = "2"
 #: Roles text is typed into (a Space there is a typed space).
 TEXT_ROLES = frozenset({"edit", "document", "combo box", "spinner"})
+#: The roles a file name box has (the edit, and the drop-down holding it).
+NAME_BOX_ROLES = frozenset({"edit", "combo box"})
 #: Roles a Space or Enter on presses.
 BUTTON_ROLES = frozenset({"button", "split button"})
 #: Keys that only move the focus or the selection.
@@ -66,6 +79,11 @@ IN_DIALOG = (
     "In a Save dialog Jarvis only types the FULL path into the file name box, chooses in a list like "
     "Save as type, and presses Save or Cancel. Nothing was done."
 )
+IN_OWN_DIALOG = (
+    "This Save dialog is one the program draws itself, not Windows' own, so Iron Jarvis cannot check what "
+    "its buttons and lists do with the file. In it Jarvis only types the FULL path into the file name box "
+    "(checked first); press Save, Cancel or anything else there yourself. Nothing was done."
+)
 KEY_OUTSIDE = (
     "A Save dialog is open in this window, and a key would land in it. Finish it first (type the full path "
     "into its file name box, then press Save) or press Cancel. Nothing was pressed."
@@ -82,7 +100,7 @@ def _depth(node: dict[str, Any]) -> int:
 def is_name_box(role: Any, aid: Any, name: Any) -> bool:
     """Whether a control is a file dialog's name box (the edit or the
     drop-down that holds it)."""
-    return str(role or "") in ("edit", "combo box") and (
+    return str(role or "") in NAME_BOX_ROLES and (
         str(aid or "") in NAME_BOX_IDS or str(name or "").casefold().startswith("file name")
     )
 
@@ -94,10 +112,36 @@ def opens_only(commit_name: Any) -> bool:
 
 
 def _is_dialog_box(nodes: list[dict[str, Any]], i: int, root_cls: Any) -> bool:
+    """Whether ``nodes[i]`` is a Windows dialog box (``#32770``)."""
     if i == 0:
         return str(root_cls or "") == DIALOG_CLASS
     n = nodes[i]
     return n.get("role") == "window" and str(n.get("cls") or "") == DIALOG_CLASS
+
+
+def _end(nodes: list[dict[str, Any]], i: int) -> int:
+    """Where the controls inside ``nodes[i]`` end (walk order)."""
+    depth = _depth(nodes[i])
+    end = i + 1
+    while end < len(nodes) and _depth(nodes[end]) > depth:
+        end += 1
+    return end
+
+
+def _nearest_window(nodes: list[dict[str, Any]], j: int) -> int:
+    """The nearest window around ``nodes[j]``: one inside the window read
+    (role window), else the window read itself (0)."""
+    depth = _depth(nodes[j])
+    for k in range(j - 1, 0, -1):
+        d = _depth(nodes[k])
+        if d >= depth:
+            continue
+        if nodes[k].get("role") == "window":
+            return k
+        depth = d
+        if d <= 0:
+            break
+    return 0
 
 
 def dialogs(nodes: list[dict[str, Any]], root_cls: Any = "") -> list[dict[str, Any]]:
@@ -105,16 +149,18 @@ def dialogs(nodes: list[dict[str, Any]], root_cls: Any = "") -> list[dict[str, A
     controls in walk order (the window first), each with ``depth``, ``role``,
     ``name``, ``aid`` and, for a window inside it, ``cls`` (its window
     class); ``root_cls``: the window's own class. Each found:
-    ``{"at": i, "end": j, "boxes": [indexes], "open": bool}``, the dialog
-    box being ``nodes[at]`` and its controls ``nodes[at+1:end]``. Pure."""
+    ``{"at": i, "end": j, "boxes": [indexes], "open": bool, "native": bool}``,
+    the dialog being ``nodes[at]`` and its controls ``nodes[at+1:end]``:
+    a Windows dialog box holding a file name box (``native``), or the window
+    nearest around a file name box that sits in no Windows dialog box (a
+    dialog the program draws itself: never ``open``). In walk order. Pure."""
     out: list[dict[str, Any]] = []
+    spans: list[tuple[int, int]] = []  # every Windows dialog box
     for i in range(len(nodes)):
         if not _is_dialog_box(nodes, i, root_cls):
             continue
-        depth = _depth(nodes[i])
-        end = i + 1
-        while end < len(nodes) and _depth(nodes[end]) > depth:
-            end += 1
+        end = _end(nodes, i)
+        spans.append((i, end))
         boxes: list[int] = []
         commit: str | None = None
         for j in range(i + 1, end):
@@ -124,7 +170,18 @@ def dialogs(nodes: list[dict[str, Any]], root_cls: Any = "") -> list[dict[str, A
             if commit is None and n.get("role") == "button" and str(n.get("aid") or "") == COMMIT_ID:
                 commit = str(n.get("name") or "")
         if boxes:
-            out.append({"at": i, "end": end, "boxes": boxes, "open": opens_only(commit)})
+            out.append({"at": i, "end": end, "boxes": boxes, "open": opens_only(commit), "native": True})
+    own: dict[int, list[int]] = {}
+    for j in range(1, len(nodes)):
+        n = nodes[j]
+        if not is_name_box(n.get("role"), n.get("aid"), n.get("name")):
+            continue
+        if any(a <= j < e for a, e in spans):
+            continue  # Windows' own dialog box: its rules above
+        own.setdefault(_nearest_window(nodes, j), []).append(j)
+    for at, boxes in own.items():
+        out.append({"at": at, "end": _end(nodes, at), "boxes": boxes, "open": False, "native": False})
+    out.sort(key=lambda f: f["at"])
     return out
 
 
@@ -132,18 +189,20 @@ def governing(
     nodes: list[dict[str, Any]], idx: int, root_cls: Any = "", found: "list[dict[str, Any]] | None" = None
 ) -> dict[str, Any] | None:
     """The file dialog whose rules ``nodes[idx]`` follows: the NEAREST dialog
-    box around it (itself included, then the window when it is one), when
-    that dialog box is a file dialog; else None. Pure."""
+    around it (itself included, then the window read) that is a Windows
+    dialog box or a file dialog the program draws itself, when that one is a
+    file dialog; else None. Pure."""
     found = dialogs(nodes, root_cls) if found is None else found
     if not 0 <= idx < len(nodes):
         return None
+    own = {f["at"] for f in found if not f.get("native", True)}
     depth = _depth(nodes[idx]) + 1
     for j in range(idx, -1, -1):
         d = _depth(nodes[j])
         if d >= depth:
             continue
         depth = d
-        if _is_dialog_box(nodes, j, root_cls):
+        if _is_dialog_box(nodes, j, root_cls) or j in own:
             return next((f for f in found if f["at"] == j), None)
         if d == 0:
             break
@@ -156,12 +215,19 @@ def outside(found: list[dict[str, Any]], idx: int) -> bool:
     return any(not f["open"] and not f["at"] <= idx < f["end"] for f in found)
 
 
-def step(action: str, *, key: str = "", role: Any = "", aid: Any = "", on_box: bool = False) -> str:
+def step(
+    action: str, *, key: str = "", role: Any = "", aid: Any = "", on_box: bool = False, native: bool = True
+) -> str:
     """What one step on a control INSIDE a file dialog that writes needs:
     :data:`FREE`, :data:`PATH`, :data:`COMMIT` or :data:`REFUSE`. ``on_box``:
-    the control is the dialog's file name box. Pure."""
+    the control is the dialog's file name box. ``native``: Windows' own
+    dialog box; in one the program draws itself only typing the checked path
+    into the name box is done, everything else is refused (its words:
+    :data:`IN_OWN_DIALOG`). Pure."""
     role = str(role or "")
     aid = str(aid or "")
+    if not native:
+        return PATH if action == "set_value" and on_box else REFUSE
     if action == "set_value":
         return PATH if on_box else FREE
     if action == "choose":
@@ -184,7 +250,13 @@ def step(action: str, *, key: str = "", role: Any = "", aid: Any = "", on_box: b
     return REFUSE
 
 
+def refusal(gov: dict[str, Any]) -> str:
+    """The words for a step refused in the file dialog ``gov``."""
+    return IN_DIALOG if gov.get("native", True) else IN_OWN_DIALOG
+
+
 __all__ = [
-    "CANCEL_ID", "COMMIT", "COMMIT_ID", "DIALOG_CLASS", "FREE", "IN_DIALOG", "KEY_OUTSIDE", "NAME_BOX_IDS", "PATH",
-    "REFUSE", "dialogs", "governing", "is_name_box", "opens_only", "outside", "step",
+    "CANCEL_ID", "COMMIT", "COMMIT_ID", "DIALOG_CLASS", "FREE", "IN_DIALOG", "IN_OWN_DIALOG", "KEY_OUTSIDE",
+    "NAME_BOX_IDS", "NAME_BOX_ROLES", "PATH", "REFUSE", "dialogs", "governing", "is_name_box", "opens_only",
+    "outside", "refusal", "step",
 ]

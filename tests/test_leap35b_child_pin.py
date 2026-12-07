@@ -118,7 +118,7 @@ def clock(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(A, "_sleep", lambda s: state.__setitem__("now", state["now"] + s))
     monkeypatch.setattr(A, "idle_ms", idle)
     monkeypatch.setattr(A, "in_front", lambda hwnd: state["front"])
-    monkeypatch.setattr(A, "has_focus", lambda el, uia: state["focus"])
+    monkeypatch.setattr(A, "has_focus", lambda el, uia, key="": state["focus"])
     monkeypatch.setattr(A, "send_key", lambda name: state["sent"].append(name))
     return state
 
@@ -174,9 +174,14 @@ def test_a_key_is_refused_when_the_keyboard_is_not_on_the_control_named(clock: d
 class _Node:
     """A control for ``desktop_act_worker.has_focus`` (nothing real)."""
 
-    def __init__(self, parent: "_Node | None" = None, *, focus: bool = False) -> None:
+    def __init__(self, parent: "_Node | None" = None, *, focus: bool = False, ctype: int = 50033) -> None:
         self.parent = parent
         self.CurrentHasKeyboardFocus = focus
+        self.CurrentControlType = ctype  # UI Automation's control type (50033: a pane)
+        self.focused = 0
+
+    def SetFocus(self) -> None:  # noqa: N802 — the Windows name
+        self.focused += 1
 
 
 class _Walker:
@@ -221,3 +226,53 @@ def test_the_keyboard_counts_as_on_a_control_only_when_it_is_on_it_or_inside_it(
     # Nothing holds it, or it cannot be told: not on it (the key is not sent).
     assert A.has_focus(combo, _Uia(None)) is False
     assert A.has_focus(combo, _Uia(inner, fail=True)) is False
+
+
+BUTTON, COMBO, EDIT, LIST_ITEM, LIST, GROUP, WINDOW = 50000, 50003, 50004, 50007, 50008, 50026, 50032
+
+
+def test_enter_and_space_count_only_on_the_control_named_or_its_own_box() -> None:
+    # 35-b review round 3: Enter and Space do what the control holding the
+    # keyboard does. Named on a window, a group or a list while a button or an
+    # item inside it holds the keyboard, they would press THAT control, which
+    # the risk door never judged (Enter named on "Invoices" pressing "Delete
+    # invoice"): not on it.
+    window = _Node(ctype=WINDOW)
+    group = _Node(window, ctype=GROUP)
+    delete = _Node(group, ctype=BUTTON)
+    combo = _Node(window, ctype=COMBO)
+    own_box = _Node(_Node(combo), ctype=EDIT)  # the drop-down's own box, two levels in
+    a_list = _Node(window, ctype=LIST)
+    item = _Node(a_list, ctype=LIST_ITEM)
+    for key in ("Enter", "Space"):
+        assert A.has_focus(window, _Uia(delete), key) is False, key
+        assert A.has_focus(group, _Uia(delete), key) is False, key
+        assert A.has_focus(a_list, _Uia(item), key) is False, key
+        assert A.has_focus(delete, _Uia(delete), key) is True, key       # the control itself
+        assert A.has_focus(combo, _Uia(own_box), key) is True, key        # an editable drop-down's box
+        assert A.has_focus(combo, _Uia(_Node(_Node(_Node(combo)), ctype=EDIT)), key) is False, key  # deeper
+        assert A.has_focus(group, _Uia(_Node(group, ctype=EDIT)), key) is False, key  # a group is no box
+    # A key that only moves still counts inside the control named (a list
+    # gives the keyboard to its item).
+    for key in ("Down", "Tab", "Escape"):
+        assert A.has_focus(a_list, _Uia(item), key) is True, key
+        assert A.has_focus(window, _Uia(delete), key) is True, key
+
+
+def test_enter_named_on_a_window_never_presses_the_button_holding_the_keyboard(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Through the shipped ``_key`` and the real ``has_focus`` (only the clock,
+    # the user's input, the front window and the keyboard are pretend).
+    sent: list[str] = []
+    monkeypatch.setattr(A, "_now", lambda: 0.0)
+    monkeypatch.setattr(A, "_sleep", lambda s: None)
+    monkeypatch.setattr(A, "idle_ms", lambda: 10_000)
+    monkeypatch.setattr(A, "in_front", lambda hwnd: True)
+    monkeypatch.setattr(A, "send_key", sent.append)
+    window = _Node(ctype=WINDOW)
+    delete = _Node(window, ctype=BUTTON)
+    out = A._key(window, 1, "Enter", A.Act(), _Uia(delete))
+    assert out is not None and out["code"] == "not_focus" and sent == []
+    assert A._key(window, 1, "Tab", A.Act(), _Uia(delete)) is None and sent == ["Tab"]
+    assert A._key(delete, 1, "Enter", A.Act(), _Uia(delete)) is None and sent == ["Tab", "Enter"]
