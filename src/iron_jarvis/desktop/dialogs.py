@@ -80,9 +80,10 @@ IN_DIALOG = (
     "Save as type, and presses Save or Cancel. Nothing was done."
 )
 IN_OWN_DIALOG = (
-    "This Save dialog is one the program draws itself, not Windows' own, so Iron Jarvis cannot check what "
-    "its buttons and lists do with the file. In it Jarvis only types the FULL path into the file name box "
-    "(checked first); press Save, Cancel or anything else there yourself. Nothing was done."
+    "Jarvis treats this as a Save dialog the program draws itself (a file name box outside Windows' own "
+    "Save dialog), so Iron Jarvis cannot check what its buttons and lists do with the file. In it Jarvis "
+    "only types the FULL path into the file name box (checked first); press Save, Cancel or anything else "
+    "there yourself. Nothing was done."
 )
 KEY_OUTSIDE = (
     "A Save dialog is open in this window, and a key would land in it. Finish it first (type the full path "

@@ -492,7 +492,7 @@ async def test_a_key_outside_an_open_save_dialog_is_refused(db_dir: Path, monkey
 # name box, and everything else there (Save, Cancel, its lists, another box,
 # any key) is left to the user.
 
-DRAWN_WORDS = "one the program draws itself"
+DRAWN_WORDS = "a Save dialog the program draws itself"
 
 
 def _drawn_nodes(value: str = "report.pdf", cls: str = "SunAwtDialog") -> list[dict[str, Any]]:
