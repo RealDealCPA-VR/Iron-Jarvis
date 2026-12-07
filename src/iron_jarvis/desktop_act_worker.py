@@ -28,7 +28,8 @@ dialog?: {checked}}``:
    else ``check_path`` with what the box would hold and nothing is done;
    anything but that, Cancel, a drop-down like Save as type, another box and
    a key that moves is refused (``in_dialog``: Enter on a file, the list or
-   the tree, and anything inside the list or the tree but a key that moves,
+   the tree, anything on or inside the list or the tree but a key that
+   moves, and Space, Up, Down, Page Up or Page Down in the file name box,
    too); and a key aimed
    outside it while it is open is refused (``dialog_open``). In a Save
    dialog the program draws itself (a file name box in no Windows dialog
@@ -37,8 +38,9 @@ dialog?: {checked}}``:
    (``in_dialog``): a Windows dialog box whose walk here was cut
    (:func:`_walk`'s ``cut``: :data:`FIND_MAX` reached, more controls under
    one than are walked, a control that went away) before a file name box
-   was found in it, and a control the daemon judged inside a file dialog
-   (``dialog`` in the request) that this walk finds in none.
+   was found in it (:data:`dialogs.UNSURE`), and a control the daemon judged
+   inside a file dialog (``dialog`` in the request) that this walk finds in
+   none (:data:`dialogs.DIALOG_CHANGED`: the dialog changed since the look).
 3. The action: press = Invoke, else Toggle, else Select, else Expand or
    Collapse (never a click at a screen position); set_value = the Value
    pattern (never a private field); choose = the item by its exact name
@@ -563,7 +565,9 @@ def _act(req: dict, facts: dict[str, Any], act: Act) -> dict[str, Any]:
     found = D.dialogs(nodes, root_cls)
     gov = D.governing(nodes, idx, root_cls, found)
     if gov is None and req.get("dialog") is not None:
-        return W.refuse("in_dialog", D.UNSURE)
+        # This walk found the window's dialogs whole (a cut one is ``unsure``,
+        # not None): the dialog the daemon read is gone or changed.
+        return W.refuse("in_dialog", D.DIALOG_CHANGED)
     recheck = None
     if gov is not None:
         checked = str((req.get("dialog") or {}).get("checked") or "")

@@ -236,7 +236,8 @@ async def test_an_owned_save_dialog_is_checked_like_any_other(tmp_path: Path, ow
         assert res.ok is False and "only inside this chat's folder" in res.error, res.error
         # Anything but the name box, Save and Cancel: refused.
         res = await tools["desktop_press"].execute({"program": mine["id"], "control": new_folder["id"]}, ctx)
-        assert res.ok is False and "In a Save dialog" in res.error, res.error
+        assert res.ok is False and "In a Save, Export or Open dialog Jarvis only" in res.error, res.error
+        assert res.data["code"] == "in_dialog"
         again = await look.execute({"program": mine["id"]}, ctx)
         assert again.ok is True, again.error
         box = _node(turn, mine["id"], lambda n: n.get("aid") == "1001" and n["role"] == "edit")

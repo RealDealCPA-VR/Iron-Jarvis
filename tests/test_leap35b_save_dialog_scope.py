@@ -1561,7 +1561,8 @@ def test_the_child_refuses_what_the_daemon_judged_in_a_file_dialog_when_it_finds
     facts = {"id": "w404", "hwnd": 404, "pid": 100, "path": H.NOTES["path"], "cls": "NotesMainWnd"}
     for dialog in ({"checked": ""}, {"checked": "C:\\Work\\report.pdf"}):
         out = A._act({"action": "press", "element": _el(els, "export", "button"), "dialog": dialog}, facts, A.Act())
-        assert out["ok"] is False and out["code"] == "in_dialog" and UNSURE_WORDS in out["error"], out
+        # 35-b review round 6: its own words (the dialog changed), not "could not read all of this dialog".
+        assert out["ok"] is False and out["code"] == "in_dialog" and out["error"] == D.DIALOG_CHANGED, out
     assert els["export"].calls == []
     # Without the daemon's word, the same press goes (no file dialog here).
     assert A._act({"action": "press", "element": _el(els, "export", "button")}, facts, A.Act()) == {"ok": True}

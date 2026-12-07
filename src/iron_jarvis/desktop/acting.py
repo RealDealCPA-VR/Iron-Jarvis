@@ -41,14 +41,17 @@ path, never overridden):
    commits only while the box holds the path that was checked, read again
    after the keyboard is put on the control); nothing else is done in it but
    Cancel, a drop-down like Save as type, another box and a key that moves
-   (Enter on a file, the list or the tree, and anything inside the list or
-   the tree but a key that moves, is refused); and a key aimed outside
+   (Enter on a file, the list or the tree, anything on or inside the list or
+   the tree but a key that moves, and Space, Up, Down, Page Up or Page Down
+   in the file name box, are refused); and a key aimed outside
    it while it is open is refused (it would land in the dialog). In a Save
    dialog the program draws itself (a file name box in no Windows dialog
    box), only the checked path is typed into the name box; everything else
    there, Save included, is left to the user. A Windows dialog box whose
    look was cut before a file name box was found in it (``unsure``) is one
-   Jarvis cannot check: every step in it is refused.
+   Jarvis cannot check: every step in it is refused, and the words say what
+   works (``dialogs.UNSURE``: the default depth or deeper; a dialog box with
+   more controls than one look holds is the user's).
 7. THE ONE RISK DOOR: ``browser/risk.browser_risk_decision`` in its desktop
    form (the control's name and role, the dialog's title), so a press that
    reads as deleting, sending, paying or confirming asks every time, and

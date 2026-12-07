@@ -50,19 +50,22 @@ button reads), :func:`step`:
   child checks the box again after it puts the keyboard on the control, just
   before the key;
 * types into another box outside the list and the tree (Search, the
-  address), chooses in a drop-down that is not the file name box (Save as
-  type), presses Cancel (id ``2``, or Space or Enter on it), or presses a key
-  from :data:`MOVE_KEYS` (Tab, Shift+Tab, Esc, the arrows, Home, End, Page
-  Up, Page Down) (:data:`FREE`);
+  address; a Space there is a typed space), chooses in a drop-down that is
+  not the file name box (Save as type), presses Cancel (id ``2``, or Space or
+  Enter on it), or presses a key from :data:`MOVE_KEYS` (Tab, Shift+Tab, Esc,
+  the arrows, Home, End, Page Up, Page Down), in the file name box itself
+  only one from :data:`NAME_BOX_KEYS` (:data:`FREE`);
 * nothing else (:data:`REFUSE`): not a file in the list (pressing it, or
   Enter on it, saves over it: focusing a file puts its name in the box), not
-  Enter on the list or a folder in the tree, nothing INSIDE the list or the
-  tree but a key from :data:`MOVE_KEYS` (:func:`in_view`: the box showing a
-  file's name in the Details view too, and anything inside a file's or a
-  folder's row whatever holds the row), not New folder (it writes where the
-  dialog stands), not the file name box's own drop-down (it puts a name in
-  the box unchecked), no other button. The full path in the file name box is
-  the one way.
+  Enter on the list or a folder in the tree, nothing on or INSIDE the list or
+  the tree but a key from :data:`MOVE_KEYS` (:func:`in_view`: the box showing
+  a file's name in the Details view too, and a file's or a folder's row and
+  anything inside it, whatever holds the row), not New folder (it writes
+  where the dialog stands), not the file name box's own drop-down (it puts a
+  name in the box unchecked), not Space, Up, Down, Page Up or Page Down in
+  the file name box (a space, or a name the box remembers, put in it
+  unchecked: 35-b review round 6), no other button. The full path in the
+  file name box is the one way.
 
 WHEN IT CANNOT TELL, IT REFUSES (35-b review round 5). A look or a walk can
 stop before it reaches a dialog box's file name box: the daemon's look stops
@@ -74,7 +77,11 @@ Each marks the control whose controls were not all read ``"cut"``. A Windows
 dialog box with no file name box found and a cut anywhere inside it is
 ``"unsure"`` (:func:`dialogs`): every step on a control in it is refused
 (:data:`UNSURE`), and a key aimed outside it is refused like one aimed
-outside a file dialog.
+outside a file dialog. What works, said in :data:`UNSURE` (35-b review
+round 6): a look cut by the depth asked reads the dialog whole again at the
+default depth or deeper; a smaller depth cuts more. A dialog box with more
+controls than one look holds (a long list of fonts) is refused at every
+depth, whatever it is: the user acts there.
 
 A key aimed at a control OUTSIDE every such dialog while one is open in the
 window is refused too (:func:`outside`): the dialog holds the keyboard, so
@@ -118,6 +125,11 @@ ROW_ROLES = frozenset({"list item", "tree item", "data item"})
 MOVE_KEYS = frozenset({
     "Escape", "Tab", "Shift+Tab", "Up", "Down", "Left", "Right", "Home", "End", "PageUp", "PageDown",
 })
+#: The keys that move only the cursor or the keyboard in a file name box, the
+#: only keys pressed there besides Enter (the commit). Space types a space
+#: into the path, and Up, Down, Page Up and Page Down pick a name the box
+#: remembers, as its own drop-down does (35-b review round 6).
+NAME_BOX_KEYS = frozenset({"Escape", "Tab", "Shift+Tab", "Left", "Right", "Home", "End"})
 
 #: What a step in a file dialog needs (:func:`step`).
 FREE = ""
@@ -128,8 +140,9 @@ REFUSE = "refuse"
 IN_DIALOG = (
     "In a Save, Export or Open dialog Jarvis only types the FULL path into the file name box and then "
     "presses Save or Open (or Enter in a box) while the box holds it, presses Cancel, chooses in a list "
-    "like Save as type, types into another box like Search, and presses a key that moves (Tab, Esc, the "
-    "arrows, Home, End, Page Up, Page Down). Nothing was done."
+    "like Save as type, types into another box like Search (a Space too), and presses a key that moves "
+    "(Tab, Shift+Tab, Esc, the arrows, Home, End, Page Up, Page Down; in the file name box only Tab, "
+    "Shift+Tab, Esc, Left, Right, Home and End). Nothing was done."
 )
 IN_OWN_DIALOG = (
     "Jarvis treats this as a Save dialog the program draws itself (a file name box outside Windows' own "
@@ -138,9 +151,16 @@ IN_OWN_DIALOG = (
     "there yourself. Nothing was done."
 )
 UNSURE = (
-    "Jarvis could not read all of this dialog, so it cannot tell whether it is a Save or Open dialog, and "
-    "it does not act in one it cannot check. Read the window again with a smaller depth (desktop_look) so "
-    "the whole dialog is read, or do this step yourself. Nothing was done."
+    "Jarvis could not read all of this dialog box, so it cannot tell whether it is a Save or Open dialog, "
+    "and it does not act in one it cannot check. Read the window again (desktop_look) at the default depth "
+    "or deeper so its file name box is read; if it has more controls than one look holds, do this step "
+    "yourself. Nothing was done."
+)
+#: The acting child, reading the window whole, finds no file dialog around a
+#: control the daemon judged inside one (35-b review round 6).
+DIALOG_CHANGED = (
+    "The dialog changed since Jarvis read it: this control is no longer in a Save or Open dialog. Read the "
+    "window again (desktop_look). Nothing was done."
 )
 PROMPT = (
     "This is a question a Save or Open dialog asks (like \"Replace the file?\"), and Jarvis does not answer "
@@ -298,11 +318,17 @@ def governing(
 
 
 def in_view(nodes: list[dict[str, Any]], idx: int, gov: dict[str, Any]) -> bool:
-    """Whether ``nodes[idx]`` sits inside a list, tree or grid of the file
-    dialog ``gov``, or inside a file's or a folder's row (:data:`VIEW_ROLES`,
-    :data:`ROW_ROLES`, between it and the dialog). Pure."""
+    """Whether ``nodes[idx]`` is, or sits inside, a list, tree or grid of the
+    file dialog ``gov``, or a file's or a folder's row (:data:`VIEW_ROLES`,
+    :data:`ROW_ROLES`: the control itself, then those between it and the
+    dialog; 35-b review round 6: a row held by a group is in the view
+    itself). Pure."""
+    if not 0 <= idx < len(nodes):
+        return False
+    if nodes[idx].get("role") in VIEW_ROLES or nodes[idx].get("role") in ROW_ROLES:
+        return True
     at = int(gov.get("at") or 0)
-    depth = _depth(nodes[idx]) if 0 <= idx < len(nodes) else 0
+    depth = _depth(nodes[idx])
     for k in range(idx - 1, at, -1):
         d = _depth(nodes[k])
         if d >= depth:
@@ -329,8 +355,8 @@ def step(
     the control is the dialog's file name box. ``native``: Windows' own
     dialog box; in one the program draws itself only typing the checked path
     into the name box is done, everything else is refused (its words:
-    :data:`IN_OWN_DIALOG`). ``view``: the control sits inside the dialog's
-    list or tree (:func:`in_view`): only a key that moves. Pure."""
+    :data:`IN_OWN_DIALOG`). ``view``: the control is or sits inside the
+    dialog's list or tree (:func:`in_view`): only a key that moves. Pure."""
     role = str(role or "")
     aid = str(aid or "")
     if not native:
@@ -346,9 +372,6 @@ def step(
             return COMMIT
         return FREE if aid == CANCEL_ID else REFUSE
     if action == "key":
-        if key == "Space":
-            # A space typed in a box; on anything else, a press.
-            return FREE if role in TEXT_ROLES else step("press", role=role, aid=aid, on_box=on_box)
         if key == "Enter":
             # Enter in a box is the dialog's commit (it presses Save); on a
             # button it presses THAT button; on anything else (a file in the
@@ -360,6 +383,14 @@ def step(
             if role in BUTTON_ROLES:
                 return step("press", role=role, aid=aid, on_box=on_box)
             return REFUSE
+        if on_box:
+            # The file name box takes only the checked path: a key that
+            # moves the cursor or the keyboard, nothing that puts text in it
+            # (35-b review round 6).
+            return FREE if key in NAME_BOX_KEYS else REFUSE
+        if key == "Space":
+            # A space typed in another box; on anything else, a press.
+            return FREE if role in TEXT_ROLES else step("press", role=role, aid=aid)
         return FREE if key in MOVE_KEYS else REFUSE
     return REFUSE
 
@@ -387,8 +418,9 @@ def refusal(gov: dict[str, Any]) -> str:
 
 
 __all__ = [
-    "CANCEL_ID", "COMMIT", "COMMIT_ID", "DIALOG_CLASS", "FREE", "IN_DIALOG", "IN_OWN_DIALOG", "KEY_OUTSIDE",
-    "NAME_BOX_ROLES", "NAME_EDIT_ID", "NAME_HOST_IDS", "NAME_HOST_WORDS", "PATH", "PROMPT", "REFUSE",
+    "CANCEL_ID", "COMMIT", "COMMIT_ID", "DIALOG_CHANGED", "DIALOG_CLASS", "FREE", "IN_DIALOG", "IN_OWN_DIALOG",
+    "KEY_OUTSIDE", "NAME_BOX_KEYS", "NAME_BOX_ROLES", "NAME_EDIT_ID", "NAME_HOST_IDS", "NAME_HOST_WORDS", "PATH",
+    "PROMPT", "REFUSE",
     "ROW_ROLES", "UNSURE", "VIEW_ROLES", "dialogs", "governing", "in_view", "is_name_box", "judge", "outside",
     "refusal", "step",
 ]
