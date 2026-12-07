@@ -3071,6 +3071,9 @@ function createMainWindow() {
   // ending before it terminates anything — record it so the supervisor reads
   // the children's deaths correctly.
   mainWin.on("session-end", () => markWindowsSessionEnding("ending this session"));
+  // 37-b: opened while the talk key's microphone is open, its taskbar button
+  // wears the microphone badge too.
+  watchMainForListening(mainWin);
 
   mainWin.once("ready-to-show", () => {
     mainWin.show();
@@ -4011,12 +4014,16 @@ function quickAskTake(event) {
 // the page starts dictation at once and sends on a pause (the Voice Chat
 // rule), or when the key is pressed again (`quick-ask:stop-listening`), and
 // reads that one reply aloud. THE MICROPHONE IS OPEN ONLY BETWEEN THE PRESS
-// AND THE SEND, and while it is open there is a sign outside the window too:
-// a microphone badge on the taskbar button (`setOverlayIcon`, Windows) and
-// the tray's tooltip "Iron Jarvis — Listening" (`setListeningSign`), both
-// cleared the moment the page says the microphone closed, and also when the
-// window is hidden, navigates, crashes or is destroyed (`watchQuickListening`),
-// whatever the page said last.
+// AND THE SEND, and while it is open there is a sign outside the window too
+// (`setListeningSign`): the tray icon turns into the microphone badge with
+// the tooltip "Iron Jarvis — Listening" (the tray is the one sign that always
+// exists: the answer window has no taskbar button and a main window closed to
+// the tray is destroyed), and the main window's taskbar button, when there is
+// one, wears the same badge (`setOverlayIcon`, Windows; also a main window
+// opened mid-listen, `watchMainForListening`). All of it is cleared the moment
+// the page says the microphone closed, and also when the window is hidden,
+// navigates, crashes or is destroyed (`watchQuickListening`), whatever the
+// page said last.
 // NEVER REGISTERED BY ITSELF. A global key takes that key from every other
 // program, so the key is the `talk_shortcut` setting (settings/schema.py, read
 // from config.toml like the desktop switches, about every 15 seconds): not
@@ -4045,6 +4052,8 @@ let listeningSignOn = false;
 //: microphone closes. `keepTrayTip` keeps it current.
 let trayTipBase = "Iron Jarvis — running";
 let _trayTipRaw = null;
+//: The tray's own picture (createTray), put back when the microphone closes.
+let trayImageBase = null;
 let _listeningBadge = null;
 //: The setting as this shell last read it (undefined before the first read).
 let _talkChoiceSeen = undefined;
@@ -4225,20 +4234,32 @@ function listeningBadge() {
   return _listeningBadge;
 }
 
-//: The sign outside the window, on exactly while the microphone is open:
-//: the badge with its words on the main window's taskbar button (Windows;
-//: elsewhere the tooltip alone) and the tray's tooltip.
+//: The badge on one window's taskbar button (Windows), as the sign is now:
+//: on while the microphone is open, taken off when it closes.
+function listeningOverlay(win) {
+  if (!win || win.isDestroyed() || typeof win.setOverlayIcon !== "function") return false;
+  try {
+    win.setOverlayIcon(listeningSignOn ? listeningBadge() : null, listeningSignOn ? LISTENING_WORDS : "");
+    return true;
+  } catch {
+    return false; /* no taskbar button */
+  }
+}
+
+//: The sign outside the window, on exactly while the microphone is open.
+//: The TRAY is the sign that always exists (the answer window has no taskbar
+//: button, and a main window closed to the tray is destroyed): its icon turns
+//: into the microphone badge and its tooltip says "Iron Jarvis — Listening"
+//: (on Linux the picture alone: no tooltip shows there). The main window's
+//: taskbar button wears the badge too while there is one. Only a change is
+//: drawn: a report that leaves the sign off touches nothing (36-c's own
+//: taskbar sign is never wiped by a page that is not listening).
 function setListeningSign(on) {
   const want = on === true;
+  const was = listeningSignOn;
   listeningSignOn = want;
-  const main = mainWin && !mainWin.isDestroyed() ? mainWin : null;
-  if (main && typeof main.setOverlayIcon === "function") {
-    try {
-      main.setOverlayIcon(want ? listeningBadge() : null, want ? LISTENING_WORDS : "");
-    } catch {
-      /* no taskbar button */
-    }
-  }
+  if (!want && !was) return want;
+  listeningOverlay(mainWin);
   if (tray) {
     try {
       const raw = _trayTipRaw || ((t) => tray.setToolTip(t));
@@ -4246,8 +4267,24 @@ function setListeningSign(on) {
     } catch {
       /* tray gone */
     }
+    try {
+      const badge = listeningBadge();
+      if (want && !badge.isEmpty()) tray.setImage(badge);
+      else if (!want && trayImageBase) tray.setImage(trayImageBase);
+    } catch {
+      /* tray gone */
+    }
   }
   return want;
+}
+
+//: A main window shown while the microphone is open (built again from the
+//: tray, or brought back) wears the badge too (createMainWindow).
+function watchMainForListening(win) {
+  if (!win || typeof win.on !== "function") return;
+  win.on("show", () => {
+    if (listeningSignOn) listeningOverlay(win);
+  });
 }
 
 //: The tray's tooltip is set from many places (an update, the offline
@@ -4271,11 +4308,13 @@ function quickAskListening(event, raw) {
   const r = raw && typeof raw === "object" ? raw : {};
   const active = r.active === true;
   const mic = r.mic === true;
-  const wasOn = quickListenActive || quickMicOpen;
   quickListenActive = active;
   quickMicOpen = mic;
-  if (wasOn && !active && !mic) {
-    // Sent, stopped with Esc, or nothing was heard: this press is answered.
+  if (!active && !mic) {
+    // Sent, stopped with Esc, nothing was heard, or the microphone could not
+    // open at all (the page then never said it listened: the press is still
+    // answered, so the next press listens again instead of being taken for
+    // the second one). The page says nothing before its first press.
     quickListenWanted = false;
     quickStopPending = false;
   }
@@ -6610,8 +6649,11 @@ function createTray() {
   } catch {
     image = nativeImage.createEmpty();
   }
+  // 37-b: kept, so the tray's own picture comes back when the microphone
+  // badge (the talk key's sign) goes.
+  trayImageBase = image.isEmpty() ? nativeImage.createEmpty() : image;
   try {
-    tray = new Tray(image.isEmpty() ? nativeImage.createEmpty() : image);
+    tray = new Tray(trayImageBase);
   } catch (err) {
     desktopLog("error", "[tray] could not create tray:", err && err.message);
     return;

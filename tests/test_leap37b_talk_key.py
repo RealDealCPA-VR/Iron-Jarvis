@@ -3,8 +3,10 @@
 A press of the talk key in any program opens Quick Ask's answer window
 LISTENING (`/chat?new=1&compact=1&popout=1&listen=1`); a pause or a second
 press sends what was heard, and that one reply is read aloud. While the
-microphone is open there is a sign outside the window too: a microphone badge
-on the taskbar button and the tray's tooltip "Iron Jarvis — Listening", set
+microphone is open there is a sign outside the window too: the tray's picture
+turns into the microphone badge with the tooltip "Iron Jarvis — Listening"
+(the tray always exists; a main window closed to the tray does not), and the
+main window's taskbar button, when there is one, wears the badge too; set
 EXACTLY while the page says its microphone is open, and cleared when it
 closes, and also when the window is hidden, navigates, crashes or is
 destroyed, whatever the page said last.
@@ -53,6 +55,7 @@ def _talk_decls() -> list[str]:
         _decl("listeningSignOn"),
         _decl("trayTipBase"),
         _decl("_trayTipRaw"),
+        _decl("trayImageBase"),
         _decl("_listeningBadge"),
         _decl("_talkChoiceSeen"),
     ]
@@ -242,7 +245,8 @@ let mainWin = {
   setOverlayIcon(img, words) { overlay.push(img ? [img.p, words] : [null, words]); },
 };
 const tips = [];
-let tray = { setToolTip(t) { tips.push(t); } };
+const images = [];
+let tray = { setToolTip(t) { tips.push(t); }, setImage(img) { images.push(img.p); } };
 const nativeImage = {
   createFromPath(p) { return { p, isEmpty() { return false; } }; },
   createEmpty() { return { p: "", isEmpty() { return true; } }; },
@@ -297,11 +301,17 @@ class BrowserWindow {
   loadURL(u) { this.webContents.loaded.push(u); }
 }
 __LIFTED__
+// As createTray does: the tray's own picture is kept, then its words.
+trayImageBase = { p: "TRAY", isEmpty() { return false; } };
 keepTrayTip(tray);
 tray.setToolTip("Iron Jarvis — running");
 const ev = (win) => ({ senderFrame: { url: "http://localhost:8788/chat" }, sender: win.webContents });
 const page = (win, active, mic) => quickAskListening(ev(win), { active, mic });
-const sign = () => ({ overlay: overlay.length ? overlay[overlay.length - 1] : "none", tip: tips[tips.length - 1] });
+const sign = () => ({
+  overlay: overlay.length ? overlay[overlay.length - 1] : "none",
+  tip: tips[tips.length - 1],
+  img: images.length ? images[images.length - 1] : "none",
+});
 const out = {};
 // 1. The first press, with no window: the answer window opens listening.
 out.first = pressTalkKey();
@@ -373,6 +383,44 @@ out.signBeforeDestroy = sign();
 win.destroy();
 out.signAfterDestroy = sign();
 out.liveAfterDestroy = liveQuickAnswer();
+// 10. Closed to the tray, the most common state: the main window is
+// destroyed (hideToTray), so there is no taskbar button to badge. The tray is
+// the sign: its picture turns into the microphone, with its words.
+mainWin = null;
+const overlaysBefore = overlay.length;
+out.tenth = pressTalkKey();
+const win2 = built[built.length - 1];
+win2.webContents.emit("did-finish-load");
+page(win2, true, true);
+out.trayOnlyOpen = sign();
+out.trayOnlyOverlays = overlay.length - overlaysBefore;
+// The main window opened from the tray mid-listen: its button wears the badge.
+const main2Overlay = [];
+const main2 = {
+  h: {},
+  isDestroyed() { return false; },
+  on(e, fn) { this.h[e] = fn; },
+  setOverlayIcon(img, words) { main2Overlay.push(img ? [img.p, words] : [null, words]); },
+};
+watchMainForListening(main2);
+mainWin = main2;
+main2.h.show();
+out.main2OnShow = main2Overlay.slice();
+// The microphone closes: the tray's own picture and words come back, and the
+// new main window's badge goes.
+page(win2, false, false);
+out.trayOnlyClosed = sign();
+out.main2AfterClose = main2Overlay.slice();
+// Shown again with the microphone closed: nothing is put on it.
+main2.h.show();
+out.main2ShownQuiet = main2Overlay.length;
+// 11. A press on the window on screen whose microphone cannot open: the page
+// says {active: false, mic: false} at once (it never said it listened), and
+// the next press listens again; it is not taken for the second press.
+out.failPress = pressTalkKey();
+page(win2, false, false);
+out.afterFailPress = pressTalkKey();
+out.sentAfterFail = win2.webContents.sent.slice(-2);
 console.log(JSON.stringify(out));
 """
 
@@ -410,7 +458,9 @@ def _press_lifted() -> str:
             _lift("function sendToQuickAnswer("),
             _lift("function pressTalkKey("),
             _lift("function listeningBadge("),
+            _lift("function listeningOverlay("),
             _lift("function setListeningSign("),
+            _lift("function watchMainForListening("),
             _lift("function keepTrayTip("),
             _lift("function quickAskListening("),
             _lift("function endQuickListening("),
@@ -426,53 +476,74 @@ def test_one_press_opens_listening_a_second_sends_and_the_sign_is_on_exactly_whi
     badge = "D/assets/listening-badge.png"
     running = "Iron Jarvis — running"
     listening = "Iron Jarvis — Listening"
+    update = "Iron Jarvis — update installs when the work finishes"
     # 1. One press: the answer window, on a new chat, compact, listening;
     # never `quick=1` (a press carries no words) and never the main window.
     assert out["first"] == "open"
     assert out["loaded"] == ["http://localhost:8788/chat?new=1&compact=1&popout=1&listen=1"]
     assert out["visible"] is True
-    # No sign before the microphone is open, even while the page starts.
-    assert out["signBeforeMic"] == {"overlay": "none", "tip": running}
-    assert out["signStarting"] == {"overlay": [None, ""], "tip": running}
-    # The microphone opens: a microphone badge WITH its words, and the tray.
-    assert out["signOpen"] == {"overlay": [badge, "Listening"], "tip": listening}
+    # No sign before the microphone is open, even while the page starts; a
+    # report that leaves the sign off draws nothing (36-c's sign is its own).
+    assert out["signBeforeMic"] == {"overlay": "none", "tip": running, "img": "none"}
+    assert out["signStarting"] == {"overlay": "none", "tip": running, "img": "none"}
+    # The microphone opens: the tray's picture turns into the microphone badge
+    # with its words, and the main window's button wears the badge too.
+    assert out["signOpen"] == {"overlay": [badge, "Listening"], "tip": listening, "img": badge}
     assert out["tipWhileOpen"] == listening
     # 2. The second press sends what was heard.
     assert out["second"] == "send"
     assert out["sentAfterSecond"] == ["quick-ask:stop-listening"]
-    # The microphone closed: the sign goes, and the tray's NEWEST words return.
-    assert out["signAfterSend"] == {"overlay": [None, ""], "tip": "Iron Jarvis — update installs when the work finishes"}
+    # The microphone closed: the sign goes, the tray's own picture and its
+    # NEWEST words return.
+    assert out["signAfterSend"] == {"overlay": [None, ""], "tip": update, "img": "TRAY"}
     # 3. On screen and not listening: the same window listens again, no reload.
     assert out["third"] == "listen"
     assert out["sentAfterThird"] == ["quick-ask:stop-listening", "quick-ask:listen"]
     assert out["loadsAfterThird"] == 1
-    assert out["signThird"]["overlay"] == [badge, "Listening"]
+    assert out["signThird"] == {"overlay": [badge, "Listening"], "tip": listening, "img": badge}
     # 4. Hidden (Esc, its close button): the page closes its microphone, and the
     # sign is gone at once, whatever the page said last.
     assert out["sentAfterHide"][-1] == "quick-ask:mic-off"
-    assert out["signAfterHide"] == {"overlay": [None, ""], "tip": "Iron Jarvis — update installs when the work finishes"}
+    assert out["signAfterHide"] == {"overlay": [None, ""], "tip": update, "img": "TRAY"}
     # 5. Only the answer window's own dashboard frame moves the sign.
     assert out["otherRefused"] is False and out["offSiteRefused"] is False
-    assert out["signAfterRefused"]["overlay"] == [None, ""]
+    assert out["signAfterRefused"] == {"overlay": [None, ""], "tip": update, "img": "TRAY"}
     # 6. Hidden, a press opens the same window listening again; a second press
     # before the page said anything is said again once the page listens.
     assert out["fourth"] == "open"
     assert out["loadsAfterFourth"] == ["http://localhost:8788/chat?new=1&compact=1&popout=1&listen=1"]
     assert out["fifth"] == "send"
     assert out["stopSaidAgain"] == ["quick-ask:stop-listening"]
-    assert out["signAfterLateStop"]["overlay"] == [None, ""]
+    assert out["signAfterLateStop"] == {"overlay": [None, ""], "tip": update, "img": "TRAY"}
     # 7. A crash with the microphone open: the sign goes.
     assert out["signBeforeCrash"]["overlay"] == [badge, "Listening"]
-    assert out["signAfterCrash"] == {"overlay": [None, ""], "tip": "Iron Jarvis — update installs when the work finishes"}
+    assert out["signBeforeCrash"]["img"] == badge
+    assert out["signAfterCrash"] == {"overlay": [None, ""], "tip": update, "img": "TRAY"}
     # 8. Another page loaded in the window: the sign goes and the next press
     # listens (it is not taken for a second press).
-    assert out["signAfterNavigate"]["overlay"] == [None, ""]
+    assert out["signAfterNavigate"] == {"overlay": [None, ""], "tip": update, "img": "TRAY"}
     assert out["afterNavigatePress"] == "listen"
     # 9. Destroyed with the microphone open: the sign goes.
     assert out["signBeforeDestroy"]["overlay"] == [badge, "Listening"]
-    assert out["signAfterDestroy"]["overlay"] == [None, ""]
-    assert out["signAfterDestroy"]["tip"] != listening
+    assert out["signAfterDestroy"] == {"overlay": [None, ""], "tip": update, "img": "TRAY"}
     assert out["liveAfterDestroy"] is None
+    # 10. Closed to the tray (no main window, so no taskbar button): the press
+    # still opens listening and the TRAY says so, picture and words; nothing
+    # is drawn on a window that is gone.
+    assert out["tenth"] == "open"
+    assert out["trayOnlyOpen"] == {"overlay": [None, ""], "tip": listening, "img": badge}
+    assert out["trayOnlyOverlays"] == 0
+    # A main window opened mid-listen wears the badge as it shows ...
+    assert out["main2OnShow"] == [[badge, "Listening"]]
+    # ... and loses it, with the tray's, when the microphone closes.
+    assert out["trayOnlyClosed"] == {"overlay": [None, ""], "tip": update, "img": "TRAY"}
+    assert out["main2AfterClose"] == [[badge, "Listening"], [None, ""]]
+    assert out["main2ShownQuiet"] == 2
+    # 11. A press whose microphone could not open is answered by the page's
+    # report, so the next press listens again (not swallowed as a "send").
+    assert out["failPress"] == "listen"
+    assert out["afterFailPress"] == "listen"
+    assert out["sentAfterFail"] == ["quick-ask:listen", "quick-ask:listen"]
 
 
 # ---------------------------------------------------------------------------
@@ -540,6 +611,13 @@ def test_the_handlers_the_preload_and_the_start_up_are_wired():
     assert "watchQuickListening(win);" in _lift("function createQuickAnswerWindow(")
     tray = _lift("function createTray(")
     assert tray.index("keepTrayTip(tray);") < tray.index('tray.setToolTip("Iron Jarvis — running")')
+    # The tray's own picture is kept to come back after the microphone badge,
+    # and it IS the picture the tray is made with.
+    assert "trayImageBase = image.isEmpty() ? nativeImage.createEmpty() : image;" in tray
+    assert "tray = new Tray(trayImageBase);" in tray
+    # A main window made while listening wears the badge as it shows.
+    main = _lift("function createMainWindow(")
+    assert "watchMainForListening(mainWin);" in main
     pre = _read("desktop/preload.js")
     at = pre.index("quickAsk: {")
     block = pre[at : pre.index("\n  },", at)]
