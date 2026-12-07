@@ -175,6 +175,15 @@ def validate(body: Any) -> tuple[dict[str, Any] | None, str]:
         "ask_back": body.get("ask_back") is True,
         "files": clean_files,
     }
+    if body.get("code") is not None:
+        # 41-d: a coding session: its kind, its commit and branch, and
+        # exactly two files, the bundle and the patch.
+        from ..agents.hand_over_code import validate_code
+
+        code = validate_code(body.get("code"), clean_files)
+        if code is None:
+            return None, BAD_BODY
+        clean["code"] = code
     return clean, ""
 
 
