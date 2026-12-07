@@ -40,6 +40,11 @@ _SINGLE_QUOTED = re.compile(r"'([^'\\\n]*(?:\\.[^'\\\n]*)*)'")
 #: many passes however many braces a hostile reply holds.
 MAX_BALANCED = 16
 
+#: How the bracket scans walk a text, one character a step: ``enumerate``
+#: itself, behind one name so a test can count the steps (H-10:
+#: ``test_the_scan_is_linear_in_the_text`` measures work, never wall time).
+_scan = enumerate
+
 
 def _try(text: str) -> Any | None:
     try:
@@ -62,7 +67,7 @@ def first_balanced(text: str, opener: str = "{") -> str | None:
     Returns the raw slice, or None when no complete one exists."""
     closer = "}" if opener == "{" else "]"
     start, depth, in_str, escape = -1, 0, False, False
-    for i, ch in enumerate(text):
+    for i, ch in _scan(text):
         if start < 0:
             if ch == opener:
                 start, depth = i, 1
@@ -97,7 +102,7 @@ def balanced_spans(text: str, opener: str = "{") -> list[tuple[int, int]]:
     spans: list[tuple[int, int]] = []
     stack: list[int] = []
     in_str = escape = False
-    for i, ch in enumerate(text):
+    for i, ch in _scan(text):
         if not stack:
             if ch == opener:
                 stack.append(i)

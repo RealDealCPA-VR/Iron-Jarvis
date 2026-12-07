@@ -18,7 +18,7 @@ No real provider is called anywhere here.
 
 from __future__ import annotations
 
-import time
+import pytest
 
 from iron_jarvis.capability_search import route as RT
 from iron_jarvis.core import jsonish
@@ -65,20 +65,65 @@ def test_hostile_text_is_tried_a_bounded_number_of_times(monkeypatch):
     assert len(calls) <= 2
 
 
+def _hostile(n: int) -> str:
+    """``n`` placeholders of each kind, then ``n`` openers that never close."""
+    return ("{a} [b] " * n) + "{" * n
+
+
+def _work(text: str) -> tuple[int, int]:
+    """The WORK of one ``loads_lenient`` read, never its wall time (H-10: the
+    timed version failed on a busy runner, Release 47788985827, and passed
+    only on its rerun): the characters the bracket scan walks (every step
+    goes through ``jsonish._scan``, ``enumerate`` itself) and the characters
+    handed to the parser (``jsonish._try``)."""
+    scanned = [0]
+    parsed = [0]
+    real_scan, real_try = jsonish._scan, jsonish._try
+
+    def scan(text):
+        for step in real_scan(text):
+            scanned[0] += 1
+            yield step
+
+    def parse(text):
+        parsed[0] += len(text)
+        return real_try(text)
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(jsonish, "_scan", scan)
+        mp.setattr(jsonish, "_try", parse)
+        assert jsonish.loads_lenient(text) is None
+    return scanned[0], parsed[0]
+
+
 def test_the_scan_is_linear_in_the_text():
-    """One pass per bracket kind: 8x the text costs about 8x the time, never
-    64x. Generous bounds — this guards the shape, not the machine."""
+    """One pass per bracket kind: 8x the text costs about 8x the work, never
+    64x. Counted, so a busy machine cannot fail it and a quadratic scan
+    cannot pass it (``test_the_count_sees_a_scan_that_starts_again_at_every_opener``)."""
+    small, big = _hostile(200), _hostile(1_600)
+    (scan_s, parse_s), (scan_b, parse_b) = _work(small), _work(big)
+    assert scan_b >= len(big), "the scan's own steps are counted"
+    ratio = (scan_b + parse_b) / (scan_s + parse_s)
+    assert 7.5 <= ratio <= 8.5, (scan_s, parse_s, scan_b, parse_b)
 
-    def cost(n: int) -> float:
-        text = ("{a} [b] " * n) + "{" * n
-        t0 = time.perf_counter()
-        for _ in range(3):
-            jsonish.loads_lenient(text)
-        return time.perf_counter() - t0
 
-    small, big = cost(2_000), cost(16_000)
-    assert big < 2.0, big
-    assert big < max(small, 0.002) * 30, (small, big)
+def test_the_count_sees_a_scan_that_starts_again_at_every_opener(monkeypatch):
+    """The yardstick is not blind: a scan that starts again at every opener
+    (the shape v1.499.3 removed), counted the same way, costs far more than
+    8x for 8x the text."""
+
+    def again_at_every_opener(text: str, opener: str = "{") -> list[tuple[int, int]]:
+        spans = []
+        for i, ch in jsonish._scan(text):
+            if ch == opener:
+                got = jsonish.first_balanced(text[i:], opener)
+                if got:
+                    spans.append((i, i + len(got)))
+        return spans
+
+    monkeypatch.setattr(jsonish, "balanced_spans", again_at_every_opener)
+    (scan_s, parse_s), (scan_b, parse_b) = _work(_hostile(200)), _work(_hostile(1_600))
+    assert (scan_b + parse_b) / (scan_s + parse_s) > 30, (scan_s, scan_b)
 
 
 # --------------------------------------------------------------------------- #

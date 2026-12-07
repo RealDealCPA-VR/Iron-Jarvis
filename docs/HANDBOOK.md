@@ -176,8 +176,11 @@ yourself, it is your own coding session again.
 is not in a git repository, a repository with no commit yet, a session that is
 working on a reply, a Local only session to a computer off your own network,
 and more than one hand-over carries (20 files, 25 MB each, 100 MB in all; the
-branch and the changes count as two files). If the desk cannot open it (its
-Iron Jarvis folder is too deep for git, the changes do not apply there, its
+branch and the changes count as two files). So are uncommitted changes the
+desk could not put in place as git stores them: the laptop tries them on a
+throwaway copy first, and the card names up to three of their files and asks
+you to commit them. If the desk cannot open it (its Iron Jarvis folder is too
+deep for git, the changes still do not apply there, its
 model is not on its own network for a Local only session, or something else
 fails once the session there has opened), the laptop is told why, and nothing
 is left half made on the desk.
@@ -189,8 +192,13 @@ says so in its first line: a task from another computer may only use what
 Iron Jarvis lets it use, which another tool's own commands cannot be held to.
 
 **Files that go through a git filter.** A file git keeps through a filter
-travels as git stores it. For a file kept outside git by large file storage,
-that is a small stand-in, not the file: the card says so only when every
+travels as git stores it, and so do its uncommitted changes: a file the
+repository keeps encrypted goes encrypted, never as the plain text a diff
+setting of the repository's own would show (until v1.696.1, an uncommitted
+change to such a file went as plain text, and the desk then refused it). The
+repository's own diff settings never change what arrives. For a file kept
+outside git by large file storage, that is a small stand-in, not the file:
+the card says so only when every
 version of it that travels is a stand-in. Any other filtered file (one whose
 filter strips or tidies its text, for example) can travel whole, and the card
 says that too. The card counts both kinds before you press Send, and the

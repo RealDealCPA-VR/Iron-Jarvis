@@ -109,7 +109,9 @@ describe("the canvas", () => {
     expect(canvasForSend()).toBeNull();
     fireEvent.click(block("t:1"));
     await screen.findByText(/Selected: 1 table\. Ask in the chat to change only this part\./);
-    expect(canvasForSend()).toEqual({ path: PATH, block_ids: ["t:1"], text: "", sha256: SHA });
+    // (H-10) What the chat sends is set by an effect AFTER the line above is
+    // drawn: wait for it, never for the line.
+    await waitFor(() => expect(canvasForSend()).toEqual({ path: PATH, block_ids: ["t:1"], text: "", sha256: SHA }));
     fireEvent.click(block("p:1"), { ctrlKey: true });
     await waitFor(() => expect(canvasForSend()?.block_ids).toEqual(["p:1", "t:1"]));
     fireEvent.click(screen.getByText("Clear"));
@@ -149,7 +151,7 @@ describe("the canvas", () => {
     await waitFor(() => expect(canvasForSend()).not.toBeNull());
     fireEvent.click(screen.getByRole("button", { name: "Earlier version" }));
     await screen.findByText("Version 2 of 3");
-    expect(canvasForSend()).toBeNull();
+    await waitFor(() => expect(canvasForSend()).toBeNull());
     fireEvent.click(block("t:1"));
     expect(canvasForSend()).toBeNull();
     expect(block("t:1").dataset.selected).toBeUndefined();
@@ -243,7 +245,11 @@ describe("the canvas", () => {
     H.events = [{ id: "u2", type: "action.reverted", session_id: null, ts: "", payload: { action_id: "a2" } }, ...H.events];
     view.rerender(<DocCanvas path={PATH} onClose={() => {}} />);
     await screen.findByText("Before the change");
-    expect(canvasForSend()).toBeNull();
+    // (H-10) load() commits the new tree and an empty selection; what the
+    // chat sends is cleared by the effect that runs AFTER that commit, so on
+    // a busy runner the text was found first (Release 47788985827, suite (3),
+    // on its retry too): wait for what is asserted.
+    await waitFor(() => expect(canvasForSend()).toBeNull());
   });
 
   it("keeps the read-only page view one press away, and sends no selection from it", async () => {
@@ -252,7 +258,7 @@ describe("the canvas", () => {
     await waitFor(() => expect(canvasForSend()).not.toBeNull());
     fireEvent.click(screen.getByText("Page view"));
     await screen.findByTestId("page-view-stub");
-    expect(canvasForSend()).toBeNull();
+    await waitFor(() => expect(canvasForSend()).toBeNull());
     fireEvent.click(screen.getByText("Back to the canvas"));
     await screen.findByText("Quarterly report");
   });

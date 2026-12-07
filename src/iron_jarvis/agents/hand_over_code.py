@@ -236,12 +236,16 @@ def handoff_line(text: str) -> str:
 def _git(args: list[str], cwd: Any, *, env_extra: "dict[str, str] | None" = None,
          keep_bytes: bool = False, input: "bytes | None" = None) -> Any:
     """One bounded git call (``core/procs`` through ``run_git``), with no
-    terminal prompt and no variable pointing it at another repository."""
+    terminal prompt and no variable pointing it at another repository.
+    Replace refs are not read (``GIT_NO_REPLACE_OBJECTS``, H-10): ``bundle
+    create`` packs the history as it really is whatever ``git replace``
+    says, so the card's commit count and the history read for stand-ins
+    follow that same history, never a shorter one a replace ref shows."""
     from ..git.integration import git_env, run_git
 
+    env = git_env({"GIT_NO_REPLACE_OBJECTS": "1", **(env_extra or {})})
     return run_git(["-c", "core.quotepath=off", *args], Path(cwd), timeout=GIT_S,
-                   env=git_env(env_extra), identity=False, encoding="utf-8", keep_bytes=keep_bytes,
-                   input=input)
+                   env=env, identity=False, encoding="utf-8", keep_bytes=keep_bytes, input=input)
 
 
 def _git_ok(args: list[str], cwd: Any, **kw: Any) -> Any:
@@ -322,9 +326,11 @@ def _stand_ins_committed(root: Any, spec: str, paths: "set[str]") -> int:
             # Not a blob (a link to another repository): never a stand-in.
             blobs[path].add(parts[2] if parts[1] == "blob" else NOT_A_BLOB)
     # Every version each path had: ``:<mode> <mode> <before> <after> <how>``
-    # then the path, NUL apart, for every commit HEAD reaches.
-    raw = _git_ok(["log", "--format=", "--raw", "-z", "--no-abbrev", "--no-renames", "HEAD", "--", spec],
-                  root).out.split("\0")
+    # then the path, NUL apart, for every commit HEAD reaches. Never a
+    # signature's check (``log.showSignature``: its lines stuck to a
+    # commit's first entry, which was then not read, H-10).
+    raw = _git_ok(["log", "--format=", "--raw", "-z", "--no-abbrev", "--no-renames", "--no-show-signature",
+                   "HEAD", "--", spec], root).out.split("\0")
     i = 0
     while i < len(raw) - 1:
         meta = raw[i].lstrip("\n")
@@ -473,6 +479,93 @@ def _only(subdir: str) -> str:
     return f":(literal){subdir}" if subdir else "."
 
 
+#: How the patch of the uncommitted changes is written (and the list of
+#: the files it touches, so the card's count is the patch's), WHATEVER the
+#: repository's own config says (H-10). The patch is a file's version as
+#: git STORES it (its clean filter run), the same bytes the bundle carries:
+#:
+#: * ``--no-textconv``: never a diff driver's view of a file. ``git diff``
+#:   runs ``diff.<driver>.textconv`` by default, and a repository that keeps
+#:   a file encrypted (git-crypt) shows its PLAIN text through one: an
+#:   uncommitted edit to it left the PC as plain text, and the other
+#:   computer then refused the patch;
+#: * ``--no-ext-diff``: never an outside diff program's output
+#:   (``diff.external``, ``diff.<driver>.command``);
+#: * ``--no-color``: ``color.ui=always`` would colour it;
+#: * ``--src-prefix=a/ --dst-prefix=b/``: ``diff.noprefix`` wrote a patch
+#:   with no ``a/``/``b/``, which ``git apply`` on the other computer
+#:   refused (``diff.mnemonicPrefix``, ``diff.srcPrefix`` too);
+#: * ``-U3``: ``diff.context=0`` wrote hunks ``git apply`` refused;
+#: * ``--ignore-submodules=all``: a submodule is another repository. Its own
+#:   uncommitted work wrote ``Subproject commit <id>-dirty``, which the
+#:   other computer refused after the package crossed ("failed to read"),
+#:   ``diff.submodule=diff`` would write its files in, and a moved pointer
+#:   is never put in place there (``git apply`` without an index skips it).
+#:   So no submodule is in the patch or in the count.
+#:
+#: Pinned by ``test_a_file_the_repository_keeps_encrypted_travels_as_git_
+#: stores_it_never_as_plain_text`` and ``test_a_repositorys_own_diff_config_
+#: never_changes_the_patch_that_travels``.
+_PATCH_FORM = ("--no-textconv", "--no-ext-diff", "--no-color", "--src-prefix=a/", "--dst-prefix=b/", "-U3",
+               "--ignore-submodules=all")
+
+
+def wont_apply_words(names: list[str]) -> str:
+    """The refusal when the patch would not apply on the other computer to
+    the branch as git stores it: the files, named, before anything is sent."""
+    shown = ", ".join(names[:3]) if names else ""
+    if len(names) > 3:
+        shown += f" and {len(names) - 3} more"
+    what = f"The uncommitted changes to {shown}" if shown else "This coding session's uncommitted changes"
+    return (
+        f"{what} would not go into place on the other computer as git stores them, so nothing was sent. "
+        "Commit them, then send it again."
+    )
+
+
+#: At most this many of a patch's files are checked one by one, to name the
+#: ones that would not apply (only when the whole patch would not).
+_NAME_CHECKS = 200
+
+
+def _wont_apply(root: Path, patch: Path, index: dict[str, str], scratch: Path) -> "list[str] | None":
+    """None when ``patch`` applies to HEAD as git stores it (a fresh
+    throwaway index of HEAD, ``apply --cached``: the blobs, no filter, the
+    form the other computer's copy holds, its filters off); else the files
+    that would not, by name, from git's own reading of each file's part
+    (``apply --numstat -z``), never from its messages (they are in the
+    user's language). BLOCKING; raises :class:`_GitFailed`."""
+    if patch.stat().st_size == 0:
+        return None
+    _git_ok(["read-tree", "HEAD"], root, env_extra=index)
+    check = ["apply", "--cached", "--check", "--binary", "--whitespace=nowarn"]
+    if _git([*check, str(patch)], root, env_extra=index).ok:
+        return None
+    # One part per file: a line that starts "diff --git " opens one (no
+    # hunk line and no binary line can start so: a hunk's lines start with
+    # " ", "+", "-" or "\", and a binary line's characters hold no space).
+    body = patch.read_bytes()
+    starts = [0] if body.startswith(b"diff --git ") else []
+    at = body.find(b"\ndiff --git ")
+    while at >= 0:
+        starts.append(at + 1)
+        at = body.find(b"\ndiff --git ", at + 1)
+    names: list[str] = []
+    part = scratch / "part.patch"
+    for i, start in enumerate(starts[:_NAME_CHECKS]):
+        end = starts[i + 1] if i + 1 < len(starts) else len(body)
+        part.write_bytes(body[start:end])
+        if _git([*check, str(part)], root, env_extra=index).ok:
+            continue
+        # ``<added>\t<deleted>\t<path>\0``; a rename: ``<added>\t<deleted>\t\0<from>\0<to>\0``.
+        fields = [f for f in _git(["apply", "--numstat", "-z", str(part)], root).out.split("\0") if f]
+        first = fields[0].split("\t", 2) if fields else []
+        name = first[2] if len(first) == 3 and first[2] else (fields[-1] if len(fields) > 1 else "")
+        names.append(name or "a file")
+    part.unlink(missing_ok=True)
+    return names
+
+
 def pack(folder: str, scratch: Path) -> "Packed | str":
     """The session's work in ``folder`` as a bundle and a patch in
     ``scratch`` (made here), or the refusal in words. BLOCKING; never raises.
@@ -515,9 +608,11 @@ def pack(folder: str, scratch: Path) -> "Packed | str":
         spec = _only(subdir)
         _git_ok(["read-tree", "HEAD"], root, env_extra=index)
         _git_ok(["add", "-A", "--intent-to-add", "--", spec], root, env_extra=index)
-        diff = _git_ok(["diff", "--binary", "--no-color", "--no-ext-diff", "HEAD", "--", spec], root,
+        # As git STORES each file, whatever the repository's config says
+        # (:data:`_PATCH_FORM`).
+        diff = _git_ok(["diff", "--binary", *_PATCH_FORM, "HEAD", "--", spec], root,
                        env_extra=index, keep_bytes=True)
-        names = _git_ok(["diff", "--name-only", "-z", "--no-ext-diff", "HEAD", "--", spec], root,
+        names = _git_ok(["diff", "--name-only", "-z", *_PATCH_FORM, "HEAD", "--", spec], root,
                         env_extra=index)
         patch = scratch / PATCH_NAME
         patch.write_bytes(diff.stdout or b"")
@@ -530,7 +625,15 @@ def pack(folder: str, scratch: Path) -> "Packed | str":
         # sender's git cleans it, never said to stay behind) and stored as a
         # stand-in in every commit the bundle carries.
         stand_ins = _stand_ins_committed(root, spec, {path for path, _name in found if path not in changed})
+        # The patch must apply on the other computer: checked HERE, against
+        # HEAD as git stores it, so a package that would be refused there
+        # never leaves; the files are named (H-10).
+        wont = _wont_apply(root, patch, index, scratch)
         (scratch / "index").unlink(missing_ok=True)
+        if wont is not None:
+            log.warning("hand-over: the uncommitted changes would not apply on the other computer (%d file(s))",
+                        len(wont))
+            return wont_apply_words(wont)
     except _GitFailed as exc:
         log.warning("hand-over: git %s failed while packing a coding session (%s)", exc.what,
                     "timed out" if exc.timed_out else exc.detail[:300])

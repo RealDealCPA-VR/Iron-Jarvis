@@ -45,7 +45,15 @@ vi.mock("@/lib/api", () => {
 });
 
 import { SendToComputer } from "@/components/chat/SendToComputer";
-import { CODE_CARRIES_ON, codeCardTitle, codeLine, decodeView, handOverPath } from "@/lib/handOver";
+import {
+  CODE_CARRIES_ON,
+  CODE_HANDOFF_LINE,
+  LOCAL_ONLY_LINE,
+  codeCardTitle,
+  codeLine,
+  decodeView,
+  handOverPath,
+} from "@/lib/handOver";
 
 const PLAIN = "The chat and its files travel between the two computers unencrypted, unless both are on Tailscale.";
 const NOT_A_REPO =
@@ -187,6 +195,54 @@ describe("the card for a coding session", () => {
     render(<SendToComputer kind="code" peer="desk" threadId="chat_s1" onClose={() => {}} />);
     await screen.findByTestId("send-to-code-branch");
     expect(screen.queryByTestId("send-to-code-repo")).toBeNull();
+  });
+
+  // H-10: the Local only line had no test (63 passed with it cut).
+  it("a Local only session says so, before Send", async () => {
+    getMock.mockResolvedValueOnce(view({ local_only: true }));
+    render(<SendToComputer kind="code" peer="desk" threadId="chat_s1" onClose={() => {}} />);
+    await waitFor(() => expect(screen.getByTestId("send-to-local-only").textContent).toBe(LOCAL_ONLY_LINE));
+    expect(postMock).not.toHaveBeenCalled();
+  });
+
+  it("a session that is not Local only has no Local only line", async () => {
+    getMock.mockResolvedValueOnce(view());
+    render(<SendToComputer kind="code" peer="desk" threadId="chat_s1" onClose={() => {}} />);
+    await screen.findByTestId("send-to-code-branch");
+    expect(screen.queryByTestId("send-to-local-only")).toBeNull();
+  });
+
+  // H-10: every line the card can show, in its order, word for word: a line
+  // cut from the card is a red test.
+  it("shows every line a coding session's card can show, in order", async () => {
+    const repo =
+      "The whole of the repository shop goes with it, every file committed in it in every folder and their history, not only this session's folder site. Only the uncommitted changes are limited to site.";
+    const filter =
+      "1 file in this session's folder is kept outside git by large file storage. Only git's small stand-in for it travels, not the file. 2 files in this session's folder go through a git filter. They travel as git stores them, which can be the whole files.";
+    const tool =
+      "There it carries on in Chat › Code with Iron Jarvis itself, not in Codex, because a task from another computer may only use what Iron Jarvis lets it use.";
+    getMock.mockResolvedValueOnce(
+      view({
+        local_only: true,
+        total_bytes: (5 * 1024 * 1024) / 2,
+        code: { branch: "fix-dates", commits: 3, changes: 2, handoff: true, repo_note: repo, filter_note: filter, tool_note: tool },
+      }),
+    );
+    render(<SendToComputer kind="code" peer="desk" threadId="chat_s1" onClose={() => {}} />);
+    const card = await screen.findByTestId("send-to-code");
+    const lines = Array.from(card.querySelectorAll("p")).map((p) => p.textContent);
+    expect(lines).toEqual([
+      "The branch fix-dates with 3 commits, and 2 uncommitted changes.",
+      CODE_HANDOFF_LINE,
+      repo,
+      filter,
+      tool,
+      "2.5 MB in all.",
+      LOCAL_ONLY_LINE,
+      CODE_CARRIES_ON,
+      PLAIN,
+    ]);
+    expect(postMock).not.toHaveBeenCalled();
   });
 
   it("wraps at 390 px (no fixed width)", async () => {

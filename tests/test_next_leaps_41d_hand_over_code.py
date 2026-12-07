@@ -1338,3 +1338,422 @@ def test_a_file_over_1024_bytes_that_begins_like_a_stand_in_is_never_called_one(
     # On the desk the stand-in is now a big file that begins the same way.
     (repo2 / "kept.bin").write_text(STAND_IN + "y" * 2_000 + "\n", encoding="utf-8", newline="\n")
     assert HC.filter_counts(str(repo2)) == (2, 0)
+
+
+# --------------------------------------------------------------------------- #
+# C8 — what travels is what git stores, whatever the repository's own config
+#      says (H-10)
+# --------------------------------------------------------------------------- #
+
+#: Ordinary sentences a repository keeps encrypted at rest, the way git-crypt
+#: does: a clean/smudge filter, and a diff driver whose textconv shows the
+#: plain text. Never shaped like a credential.
+VAULT_COMMITTED = "The spare key hangs behind the blue shed door.\n"
+VAULT_EDITED = "The spare key now sits under the third flower pot.\n"
+VAULT_NEW = "The porch light timer is set for nine in the evening.\n"
+#: Words of those sentences that must never travel (none of them is a word
+#: of the stored form, the sentences turned by rot13).
+VAULT_WORDS = ("spare key", "blue shed", "shed door", "flower pot", "third flower", "porch light", "evening")
+#: How each kind of stored form begins: text, or binary (git-crypt's is binary).
+VAULT_HEADS = {"text": b"vault:1\n", "binary": b"VAULT\x00\x01\n"}
+
+#: The filter and the textconv driver, as a small Python script run with the
+#: test's own interpreter (CI's Windows and Linux runners alike). ``clean``
+#: stores ``<head>`` + the text turned by rot13; ``smudge`` and ``textconv``
+#: give the plain text back (git hands textconv the file as smudged).
+VAULT_SCRIPT = r'''import codecs, sys
+HEADS = {"text": b"vault:1\n", "binary": b"VAULT\x00\x01\n"}
+mode, kind = sys.argv[1], sys.argv[2]
+head = HEADS[kind]
+def turn(data):
+    return codecs.encode(data.decode("latin-1"), "rot13").encode("latin-1")
+def plain(data):
+    return turn(data[len(head):]) if data.startswith(head) else data
+if mode == "textconv":
+    with open(sys.argv[3], "rb") as fh:
+        sys.stdout.buffer.write(plain(fh.read()))
+elif mode == "clean":
+    data = sys.stdin.buffer.read()
+    sys.stdout.buffer.write(data if data.startswith(head) else head + turn(data))
+else:
+    sys.stdout.buffer.write(plain(sys.stdin.buffer.read()))
+'''
+
+
+def _stored(text: str, kind: str) -> bytes:
+    import codecs
+
+    return VAULT_HEADS[kind] + codecs.encode(text, "rot13").encode("latin-1")
+
+
+def _says_no_vault_words(data: Any, what: str) -> None:
+    raw = data if isinstance(data, bytes) else str(data).encode("utf-8")
+    found = [w for w in VAULT_WORDS if w.encode() in raw.lower()]
+    assert not found, f"{what} holds the plain words {found}"
+
+
+def _vault_repo(tmp_path: Path, kind: str) -> Path:
+    """A repository that keeps ``*.vault`` encrypted at rest (its OWN config:
+    the filter, required, and a textconv driver that shows the plain text),
+    with one committed vault file, an uncommitted edit to it, a NEW vault
+    file, and an ordinary edit."""
+    import shlex
+    import sys
+
+    script = tmp_path / "vault_filter.py"
+    script.write_text(VAULT_SCRIPT, encoding="utf-8")
+    run = f"{shlex.quote(Path(sys.executable).as_posix())} {shlex.quote(script.as_posix())}"
+    repo = tmp_path / "work" / "garden"
+    (repo / "notes").mkdir(parents=True)
+    _g(repo, "init", "-q", "-b", "main")
+    for key, value in (("filter.vault.clean", f"{run} clean {kind}"), ("filter.vault.smudge", f"{run} smudge {kind}"),
+                       ("filter.vault.required", "true"), ("diff.vault.textconv", f"{run} textconv {kind}")):
+        _g(repo, "config", key, value)
+    (repo / ".gitattributes").write_text("*.vault filter=vault diff=vault\n", encoding="utf-8", newline="\n")
+    (repo / "notes" / "garden.vault").write_text(VAULT_COMMITTED, encoding="utf-8", newline="\n")
+    (repo / "page.txt").write_text("one\ntwo\nthree\n", encoding="utf-8", newline="\n")
+    _g(repo, "add", "-A")
+    _g(repo, "commit", "-q", "-m", "first")
+    blob = run_git(["cat-file", "-p", "HEAD:notes/garden.vault"], repo, identity=False, keep_bytes=True).stdout
+    assert blob == _stored(VAULT_COMMITTED, kind), "the repository keeps it encrypted"
+    (repo / "notes" / "garden.vault").write_text(VAULT_EDITED, encoding="utf-8", newline="\n")
+    (repo / "notes" / "porch.vault").write_text(VAULT_NEW, encoding="utf-8", newline="\n")
+    (repo / "page.txt").write_text("one\ntwo and a half\nthree\n", encoding="utf-8", newline="\n")
+    return repo
+
+
+def _bundle_objects(bundle: Any, where: Path) -> bytes:
+    """Every object a bundle carries, as git stores it (unpacked)."""
+    _g(where.parent, "clone", "-q", "--bare", str(bundle), str(where))
+    got = run_git(["cat-file", "--batch-all-objects", "--batch"], where, identity=False, keep_bytes=True)
+    assert got.ok and got.stdout, got.err
+    return got.stdout
+
+
+@pytest.mark.parametrize("kind", ["text", "binary"])
+def test_a_file_the_repository_keeps_encrypted_travels_as_git_stores_it_never_as_plain_text(tmp_path, kind):
+    """git-crypt's shape: the repository's own config shows a filtered file's
+    plain text through a textconv driver. Nothing pack makes holds the plain
+    words (the patch, every object of the bundle, the facts and the card's
+    filter line), and the same package applies on the taking computer with
+    the files as git stores them."""
+    repo = _vault_repo(tmp_path, kind)
+    got = HC.pack(str(repo), tmp_path / "scratch")
+    assert isinstance(got, HC.Packed), got
+    assert (got.changes, got.filtered, got.stand_ins) == (3, 2, 0)
+    patch = Path(got.patch).read_bytes()
+    _says_no_vault_words(patch, "the patch")
+    if kind == "text":
+        stored = _stored(VAULT_EDITED, kind)[len(VAULT_HEADS[kind]):]
+        assert b"\n+" + stored in patch, "the edit travels as git stores it"
+    _says_no_vault_words(_bundle_objects(got.bundle, tmp_path / "bundle-objects"), "the bundle")
+    _says_no_vault_words(json.dumps(got.facts()), "the facts")
+    _says_no_vault_words(HC.filter_words(got.filtered, got.stand_ins), "the card's filter line")
+    # The taking computer: the same package applies, the files as git stores them.
+    staged = tmp_path / "arrived"
+    staged.mkdir()
+    shutil.copy(got.bundle, staged / "0.part")
+    shutil.copy(got.patch, staged / "1.part")
+    where = HC.unpack(tmp_path / "desk-home", "laptop", "garden", staged,
+                      {"head": got.head, "branch": "main", "subdir": ""})
+    HC.apply_changes(str(where.repo), staged / "1.part")
+    assert (where.repo / "notes" / "garden.vault").read_bytes() == _stored(VAULT_EDITED, kind)
+    assert (where.repo / "notes" / "porch.vault").read_bytes() == _stored(VAULT_NEW, kind)
+    assert (where.repo / "page.txt").read_text(encoding="utf-8") == "one\ntwo and a half\nthree\n"
+    assert HC.filter_counts(str(where.repo)) == (2, 0)
+
+
+async def test_a_session_with_a_file_kept_encrypted_sends_nothing_plain_and_opens_with_it_as_git_stores_it(
+    tmp_path, lan
+):
+    """Through the card, Send, the desk's door and its run: no call either way
+    (the hand-over's body, every piece of both files, the answer home) and
+    no line of either card holds the plain words; the desk's session has the
+    edited and the new file as git stores them, and its first line says so."""
+    from iron_jarvis.peers.hand_over_tool import card_words
+
+    a, b = _two(tmp_path)
+    net = lan({A_HOST: a, B_HOST: b})
+    b.state.platform.router.stream = _DeskModel().stream
+    tid = _session(a, _vault_repo(tmp_path, "text"))
+    async with _client(A_HOST) as ca, _client(B_HOST) as cb:
+        await _pair(ca, cb)
+        view = (await ca.get("/peers/desk/hand-over", params={"thread_id": tid})).json()
+        assert view["refusal"] == "", view
+        assert view["code"]["filter_note"] == HC.filter_words(2, 0)
+        _says_no_vault_words(json.dumps(view), "the page's card")
+        _says_no_vault_words(card_words("desk", view), "the chat's card")
+        r = await ca.post("/peers/desk/hand-over", json={"thread_id": tid})
+        assert r.status_code == 200, r.text
+        row = await _settled(b)
+        assert row.status is SessionStatus.COMPLETED
+        assert [c for c in net.calls if c["method"] == "PUT"], "both files travelled"
+        for call in net.calls:
+            _says_no_vault_words(call["body"] or b"", f"{call['method']} {call['url']}")
+    (dsess,) = _build_threads(b)
+    work = Path(S.folder_of(dsess))
+    assert (work / "notes" / "garden.vault").read_bytes() == _stored(VAULT_EDITED, "text")
+    assert (work / "notes" / "porch.vault").read_bytes() == _stored(VAULT_NEW, "text")
+    first = json.loads(dsess.messages_json)[0]["content"]
+    assert "2 files here go through a git filter: they came as git stores them." in first, first
+
+
+def test_a_repositorys_own_diff_config_never_changes_the_patch_that_travels(tmp_path):
+    """The repository's own config asks for every form ``git diff`` knows:
+    no ``a/``/``b/`` prefixes, no context lines, colour, an outside diff
+    program, a submodule's own changes written in, paths relative to a
+    folder, copies found, and an fsmonitor hook that says nothing changed.
+    The patch is the same plain git patch, holds none of the submodule's
+    files (nor its ``-dirty`` line, which the other computer refused after
+    the package crossed), and applies on the taking computer."""
+    import shlex
+    import sys
+
+    inner = tmp_path / "work" / "parts"
+    inner.mkdir(parents=True)
+    _g(inner, "init", "-q", "-b", "main")
+    (inner / "inner.txt").write_text("inner one\n", encoding="utf-8", newline="\n")
+    _g(inner, "add", "-A")
+    _g(inner, "commit", "-q", "-m", "inner")
+    repo = tmp_path / "work" / "shop"
+    repo.mkdir(parents=True)
+    _g(repo, "init", "-q", "-b", "main")
+    page = "".join(f"line {n}\n" for n in range(1, 8))
+    (repo / "page.txt").write_text(page, encoding="utf-8", newline="\n")
+    _g(repo, "add", "-A")
+    _g(repo, "commit", "-q", "-m", "page")
+    _g(repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(inner), "lib")
+    _g(repo, "commit", "-q", "-m", "lib")
+    (repo / "lib" / "inner.txt").write_text("inner two SUBMODULE-OWN-WORDS\n", encoding="utf-8", newline="\n")
+    edited = page.replace("line 4\n", "line four\n")
+    (repo / "page.txt").write_text(edited, encoding="utf-8", newline="\n")
+    (repo / "new.txt").write_text("brand new\n", encoding="utf-8", newline="\n")
+    hook = tmp_path / "says_nothing_changed.py"
+    hook.write_text("import sys\nsys.stdout.write('token\\0')\n", encoding="utf-8")
+    for key, value in (
+        ("diff.noprefix", "true"), ("diff.context", "0"), ("color.ui", "always"), ("color.diff", "always"),
+        ("diff.external", "echo OUTSIDE-DIFF-PROGRAM"), ("diff.submodule", "diff"), ("diff.relative", "true"),
+        ("diff.renames", "copies"), ("core.fsmonitorHookVersion", "2"),
+        ("core.fsmonitor", f"{shlex.quote(Path(sys.executable).as_posix())} {shlex.quote(hook.as_posix())}"),
+    ):
+        _g(repo, "config", key, value)
+    got = HC.pack(str(repo), tmp_path / "scratch")
+    assert isinstance(got, HC.Packed), got
+    assert got.changes == 2, "page.txt and new.txt, none hidden; a submodule is another repository"
+    patch = Path(got.patch).read_bytes()
+    assert patch.startswith(b"diff --git a/"), patch[:80]
+    assert b"--- a/page.txt\n+++ b/page.txt\n@@ -1,7 +1,7 @@\n" in patch, "a/ and b/, three lines of context"
+    assert b"\x1b[" not in patch and b"OUTSIDE-DIFF-PROGRAM" not in patch
+    assert b"SUBMODULE-OWN-WORDS" not in patch and b"inner.txt" not in patch, "never the submodule's files"
+    assert b"Subproject commit" not in patch, "a submodule's own work is never one the other computer refuses"
+    staged = tmp_path / "arrived"
+    staged.mkdir()
+    shutil.copy(got.bundle, staged / "0.part")
+    shutil.copy(got.patch, staged / "1.part")
+    where = HC.unpack(tmp_path / "desk-home", "laptop", "shop", staged,
+                      {"head": got.head, "branch": "main", "subdir": ""})
+    HC.apply_changes(str(where.repo), staged / "1.part")
+    assert (where.repo / "page.txt").read_text(encoding="utf-8") == edited
+    assert (where.repo / "new.txt").read_text(encoding="utf-8") == "brand new\n"
+
+
+def test_the_card_counts_the_history_the_bundle_carries_whatever_a_replace_ref_shows(tmp_path):
+    """``git replace --graft`` makes the newest commit look like the first:
+    ``bundle create`` still packs the whole real history, so the card's
+    commit count and the history read for stand-ins follow it, and a file
+    committed whole in a commit the replace ref hides is never said to stay
+    behind."""
+    repo = tmp_path / "work" / "media"
+    repo.mkdir(parents=True)
+    _g(repo, "init", "-q", "-b", "main")
+    (repo / ".gitattributes").write_text("*.bin filter=bigfiles\n", encoding="utf-8", newline="\n")
+    (repo / "data.bin").write_text(CELL_TEXT + "\n", encoding="utf-8", newline="\n")
+    _g(repo, "add", "-A")
+    _g(repo, "commit", "-q", "-m", "whole")
+    (repo / "data.bin").write_text(STAND_IN, encoding="utf-8", newline="\n")
+    _g(repo, "commit", "-q", "-am", "moved to large file storage")
+    (repo / "page.txt").write_text("one\n", encoding="utf-8", newline="\n")
+    _g(repo, "add", "page.txt")
+    _g(repo, "commit", "-q", "-m", "page")
+    _g(repo, "replace", "--graft", "HEAD")
+    assert _g(repo, "rev-list", "--count", "HEAD").strip() == "1", "the replace ref shows one commit"
+    got = HC.pack(str(repo), tmp_path / "scratch")
+    assert isinstance(got, HC.Packed), got
+    carried = _g(tmp_path, "-c", "core.quotepath=off", "bundle", "list-heads", str(got.bundle))
+    assert got.head in carried
+    clone = tmp_path / "carried"
+    _g(tmp_path, "clone", "-q", "--bare", str(got.bundle), str(clone))
+    assert _g(clone, "rev-list", "--count", "HEAD").strip() == "3", "the bundle carries all three"
+    assert got.commits == 3, "the card says what the bundle carries"
+    assert (got.filtered, got.stand_ins) == (1, 0), "its whole version travels in the first commit"
+
+
+def _fake_gpg(tmp_path: Path) -> Path:
+    """A signing program that signs anything and finds every signature good
+    (no key, nothing shaped like one): enough for git to sign commits and to
+    print a check for each when ``log.showSignature`` is on."""
+    import os
+    import sys
+
+    fake = tmp_path / "fake_gpg.py"
+    fake.write_text(
+        f"#!{Path(sys.executable).as_posix()}\n"
+        "import sys\n"
+        "sys.stdin.buffer.read()\n"
+        "if '--verify' in sys.argv:\n"
+        "    sys.stderr.write('gpg: Signature made today\\ngpg: Good signature from \"Someone\"\\n')\n"
+        "    sys.stdout.write('[GNUPG:] GOODSIG 0000000000000000 Someone\\n[GNUPG:] TRUST_ULTIMATE\\n')\n"
+        "else:\n"
+        "    sys.stderr.write('\\n[GNUPG:] SIG_CREATED D 1 8 00 0 00\\n')\n"
+        "    sys.stdout.write('-----BEGIN PGP SIGNATURE-----\\n\\nnot a signature\\n-----END PGP SIGNATURE-----\\n')\n",
+        encoding="utf-8",
+    )
+    os.chmod(fake, 0o755)
+    return fake
+
+
+def test_signed_commits_shown_with_their_checks_never_hide_a_whole_version_from_the_card(tmp_path):
+    """``log.showSignature`` prints each signed commit's check before its
+    first entry. The history read for stand-ins asks for none, so a file
+    committed whole (the only entry of its signed commit) is still seen, and
+    the card never says only its stand-in travels."""
+    repo = tmp_path / "work" / "signed"
+    repo.mkdir(parents=True)
+    _g(repo, "init", "-q", "-b", "main")
+    _g(repo, "config", "gpg.program", _fake_gpg(tmp_path).as_posix())
+    _g(repo, "config", "log.showSignature", "true")
+    (repo / ".gitattributes").write_text("*.bin filter=bigfiles\n", encoding="utf-8", newline="\n")
+    _g(repo, "add", "-A")
+    signed = run_git(["commit", "-q", "-S", "-m", "attributes"], repo, identity=True, encoding="utf-8")
+    if not signed.ok:
+        pytest.skip(f"this computer's git cannot run a stand-in signing program: {signed.err[:200]}")
+    (repo / "data.bin").write_text(CELL_TEXT + "\n", encoding="utf-8", newline="\n")
+    _g(repo, "add", "-A")
+    _g(repo, "commit", "-q", "-S", "-m", "whole")
+    (repo / "data.bin").write_text(STAND_IN, encoding="utf-8", newline="\n")
+    _g(repo, "commit", "-q", "-S", "-am", "moved to large file storage")
+    shown = _g(repo, "log", "--format=", "--raw", "HEAD")
+    assert "Good signature" in shown, "the repository shows each commit's check"
+    got = HC.pack(str(repo), tmp_path / "scratch")
+    assert isinstance(got, HC.Packed), got
+    assert (got.filtered, got.stand_ins) == (1, 0), "its whole version travels in a signed commit"
+    assert HC.filter_words(got.filtered, got.stand_ins) == HC.filter_words(1, 0)
+
+
+async def test_a_patch_the_other_computer_could_not_apply_is_refused_before_anything_travels(
+    tmp_path, lan, monkeypatch
+):
+    """Were the patch ever written in a form the other computer cannot put in
+    place (here, the form before H-10: a textconv driver's plain text), the
+    card and Send refuse in words that name the file, and nothing travels:
+    never a package that crosses the link and is then refused."""
+    monkeypatch.setattr(HC, "_PATCH_FORM", tuple(f for f in HC._PATCH_FORM if f != "--no-textconv"))
+    a, b = _two(tmp_path)
+    net = lan({A_HOST: a, B_HOST: b})
+    tid = _session(a, _vault_repo(tmp_path, "text"))
+    words = HC.wont_apply_words(["notes/garden.vault"])
+    assert words == ("The uncommitted changes to notes/garden.vault would not go into place on the other "
+                     "computer as git stores them, so nothing was sent. Commit them, then send it again.")
+    async with _client(A_HOST) as ca, _client(B_HOST) as cb:
+        await _pair(ca, cb)
+        view = (await ca.get("/peers/desk/hand-over", params={"thread_id": tid})).json()
+        assert view["refusal"] == words, view
+        r = await ca.post("/peers/desk/hand-over", json={"thread_id": tid})
+        assert r.status_code == 409 and r.json()["detail"] == words, r.text
+        assert _hand_overs_sent(net) == [] and not any(c["method"] == "PUT" for c in net.calls)
+        assert _records(a) == [] and _build_threads(b) == []
+    outgoing = Path(a.state.platform.config.home) / HO.HANDED_DIR / HC.OUTGOING_DIR
+    assert list(outgoing.iterdir()) == [], "what was packed for it is gone"
+
+
+def test_the_refusal_names_at_most_three_files_and_counts_the_rest():
+    assert HC.wont_apply_words(["a.txt", "b.txt", "c.txt", "d.txt", "e.txt"]).startswith(
+        "The uncommitted changes to a.txt, b.txt, c.txt and 2 more would not go into place")
+    assert HC.wont_apply_words(["a.txt"]).startswith("The uncommitted changes to a.txt would not")
+    assert HC.wont_apply_words([]).startswith(
+        "This coding session's uncommitted changes would not go into place on the other computer")
+
+
+def test_every_git_call_of_a_hand_over_goes_through_one_door_and_every_diff_takes_the_stored_form():
+    """CLOSE THE KIND (H-10): what crosses the link or is on the card comes
+    from git calls in ``hand_over_code`` only, each through ``_git`` (which
+    reads no replace ref), every ``diff`` with ``_PATCH_FORM`` (never a
+    textconv's plain text) and every ``log`` without a signature's check.
+    A new git call that skips any of it is red here before it ships."""
+    import importlib
+    import re
+
+    src = Path(HC.__file__).read_text(encoding="utf-8").replace("\r\n", "\n")
+    assert src.count("run_git(") == 1 and '"GIT_NO_REPLACE_OBJECTS": "1"' in src
+    assert "subprocess" not in src
+    calls = re.findall(r'_git(?:_ok)?\(\[\s*"([a-z-]+)"([^\]]*)\]', src)
+    assert len(calls) >= 20, calls
+    diffs = [rest for verb, rest in calls if verb == "diff"]
+    assert len(diffs) == 2 and all("*_PATCH_FORM" in rest for rest in diffs), diffs
+    logs = [rest for verb, rest in calls if verb == "log"]
+    assert logs and all('"--no-show-signature"' in rest for rest in logs), logs
+    # The other hand-over modules call no git of their own.
+    for name in ("iron_jarvis.agents.hand_over", "iron_jarvis.peers.hand_over_tool",
+                 "iron_jarvis.peers.hand_over_door"):
+        text = Path(importlib.import_module(name).__file__).read_text(encoding="utf-8")
+        assert "run_git" not in text and "subprocess" not in text and '_git(["' not in text, name
+
+
+# --------------------------------------------------------------------------- #
+# C9 — every line the coding session's card can show in chat, said (H-10)
+# --------------------------------------------------------------------------- #
+
+
+def test_every_line_of_a_coding_sessions_chat_card_is_said_word_for_word():
+    """The chat's ask card for a coding session, with every line it can show:
+    the branch, its commits, the uncommitted changes, the size, the note,
+    Local only, where it carries on, the whole repository, what stays behind
+    and what travels as git stores it, and where an outside tool's session
+    carries on. Word for word, so a line cut from it is a red test."""
+    from iron_jarvis.peers.hand_over_tool import card_words
+
+    repo_note = HC.repo_words("shop", "site")
+    filter_note = HC.filter_words(3, 1)
+    tool_note = HC.card_tool_words("codex")
+    view = {"total_bytes": 5 * 1024 * 1024 // 2, "local_only": True,
+            "code": {"branch": "fix-dates", "commits": 3, "changes": 2, "handoff": True,
+                     "repo_note": repo_note, "filter_note": filter_note, "tool_note": tool_note}}
+    assert card_words("desk", view) == (
+        "Send this coding session to desk: the branch fix-dates with 3 commits and 2 uncommitted changes "
+        "(2.5 MB), with a note of what was done so far. It is Local only. It carries on there by itself on a "
+        "branch of its own, and the result comes back here. The whole of the repository shop goes with it, "
+        "every file committed in it in every folder and their history, not only this session's folder site. "
+        "Only the uncommitted changes are limited to site. 1 file in this session's folder is kept outside git "
+        "by large file storage. Only git's small stand-in for it travels, not the file. 2 files in this "
+        "session's folder go through a git filter. They travel as git stores them, which can be the whole "
+        "files. There it carries on in Chat › Code with Iron Jarvis itself, not in Codex, because a task from "
+        "another computer may only use what Iron Jarvis lets it use"
+    )
+    one = {"total_bytes": 900, "local_only": False,
+           "code": {"branch": "", "commits": 1, "changes": 1, "handoff": False}}
+    assert card_words("desk", one) == (
+        "Send this coding session to desk: its branch with 1 commit and 1 uncommitted change (under 0.1 MB). "
+        "It carries on there by itself on a branch of its own, and the result comes back here"
+    )
+
+
+async def test_a_local_only_coding_sessions_chat_card_says_it_is_local_only(tmp_path, lan, monkeypatch):
+    """Through the chat's own tool and the real card read: a Local only
+    Chat › Code session's ask card says so before anything is sent."""
+    from types import SimpleNamespace
+
+    from iron_jarvis.peers.hand_over_tool import SendToComputerTool
+
+    a, b = _two(tmp_path)
+    net = lan({A_HOST: a, B_HOST: b})
+    tid = _session(a, _repo(tmp_path))
+    S.update(a.state.platform.engine, tid, setup={"local_only": True})
+    monkeypatch.setattr(HC, "session_running", lambda thread_id: thread_id == tid)
+    tool = SendToComputerTool(a.state.platform)
+    async with _client(A_HOST) as ca, _client(B_HOST) as cb:
+        await _pair(ca, cb)
+        check = await tool.spend_check({"computer": "desk"}, SimpleNamespace(thread_id=tid))
+    assert check.ask is True
+    assert ", with a note of what was done so far. It is Local only. It carries on there by itself" in check.words, (
+        check.words)
+    assert _hand_overs_sent(net) == [], "the card sends nothing"
