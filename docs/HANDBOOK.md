@@ -154,25 +154,33 @@ commits, and 4 uncommitted changes.**, that a note of what was done goes with
 it, the size, whether the session is **Local only**, and that it travels
 unencrypted unless both computers are on Tailscale. Press **Send**. Your own
 folder, your branch and what you staged are not changed: the changes are read
-into a copy that is thrown away after the send. Changes and new files
-elsewhere in the same repository, outside the session's folder, stay on the
-laptop.
+into a copy that is thrown away after the send. The branch is the whole
+repository's: when the session works in a folder inside a bigger repository,
+every file committed in that repository, in every folder, goes too, with its
+history, and the card says so (**The whole of the repository shop goes with
+it, …, not only this session's folder site.**). Only the uncommitted changes
+are limited to the session's folder: changes and new files you have not
+committed elsewhere in the repository stay on the laptop.
 
 **On the desk.** The session is **From laptop: <title>**, in a new folder
 under **handed-over/laptop/** (the computer's and the title's names are cut
 short there, so git can make the session's branch), on its own branch. Its first line says what
 arrived; the next line is the note of what was done. Iron Jarvis carries the
 work on there as a task from another computer: it may only edit files in that
-folder, it does not use the desk's memory, and it cannot run commands. When
-you write in that session yourself, it is your own coding session again.
+folder, it does not use the desk's memory, and it cannot run commands. A
+Local only session stays Local only there: the work the desk does on it, and
+the session itself when you write in it later. When you write in that session
+yourself, it is your own coding session again.
 
 **What is refused, in words, before anything leaves.** A session whose folder
 is not in a git repository, a repository with no commit yet, a session that is
 working on a reply, a Local only session to a computer off your own network,
 and more than one hand-over carries (20 files, 25 MB each, 100 MB in all; the
 branch and the changes count as two files). If the desk cannot open it (its
-Iron Jarvis folder is too deep for git, or the changes do not apply there),
-the laptop is told why, and nothing is left half made on the desk.
+Iron Jarvis folder is too deep for git, the changes do not apply there, its
+model is not on its own network for a Local only session, or something else
+fails once the session there has opened), the laptop is told why, and nothing
+is left half made on the desk.
 
 **An outside coding tool.** A Build › Code session (Claude Code, Codex or
 another coding tool) carries on in Chat › Code on the desk, with Iron Jarvis
@@ -190,7 +198,7 @@ session's first line on the desk counts them again. The desk never fetches
 the contents of a stand-in, with its own sign-in or otherwise.
 
 A question the desk would ask while it works on a coding session is not sent
-back: it decides by itself and says so.
+back, even when you let that computer ask you questions: it decides by itself.
 
 ## A workflow can wait until something happens (v1.695.0)
 

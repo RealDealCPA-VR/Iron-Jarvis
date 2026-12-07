@@ -123,10 +123,10 @@ describe("the card for a coding session", () => {
   });
 
   it("the words follow the counts", () => {
-    expect(codeLine({ branch: "", commits: 1, changes: 0, handoff: false, toolNote: "", filterNote: "" })).toBe(
+    expect(codeLine({ branch: "", commits: 1, changes: 0, handoff: false, toolNote: "", filterNote: "", repoNote: "" })).toBe(
       "The branch with 1 commit, and no uncommitted changes.",
     );
-    expect(codeLine({ branch: "fix", commits: 2, changes: 1, handoff: false, toolNote: "", filterNote: "" })).toBe(
+    expect(codeLine({ branch: "fix", commits: 2, changes: 1, handoff: false, toolNote: "", filterNote: "", repoNote: "" })).toBe(
       "The branch fix with 2 commits, and 1 uncommitted change.",
     );
     expect(decodeView(view({ code: { branch: 7, commits: -1, changes: "x" } }), "desk")?.code).toEqual({
@@ -136,6 +136,7 @@ describe("the card for a coding session", () => {
       handoff: false,
       toolNote: "",
       filterNote: "",
+      repoNote: "",
     });
     expect(decodeView(view({ code: undefined }), "desk")?.code).toBeNull();
   });
