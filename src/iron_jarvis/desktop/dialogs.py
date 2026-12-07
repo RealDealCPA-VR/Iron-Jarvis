@@ -1,5 +1,10 @@
-"""A file dialog that WRITES (next leaps 35-b): what Jarvis may do in a
-program's Save, Save as or Export dialog, decided BY CODE.
+"""A file dialog (next leaps 35-b): what Jarvis may do in a program's Save,
+Save as, Export or Open dialog, decided BY CODE. Every file dialog is
+checked as one that WRITES, whatever its buttons read (35-b review round 5:
+Windows' own Save dialog relabels Save to "Open" while a folder is selected
+in its list, so no word on a button may switch a check off). The cost: a
+file outside the chat's folder cannot be picked through a program's Open
+dialog either; the refusal says so, and the user opens it themselves.
 
 The daemon (``desktop/acting.py``, on the window as Jarvis last read it) and
 the acting child (``desktop_act_worker.py``, on the window as it is when it
@@ -16,8 +21,10 @@ does not list it as a window of its own (``desktop_worker.op_windows`` skips
 owned windows, and stays so) and a look at the program's window shows it
 inside. Every dialog box in the window is found, at any depth
 (:func:`dialogs`), and a control follows the NEAREST dialog box around it
-(:func:`governing`): a "Replace the file?" prompt inside a Save dialog is a
-prompt of its own (the risk door asks there), not the Save dialog.
+(:func:`governing`); a dialog box that is not a file dialog but sits inside
+one (a question it asks: "Replace the file?", "Save in Documents
+instead?") refuses everything (:data:`PROMPT`): its answer can save where
+no path was checked (35-b review round 5).
 
 A SAVE DIALOG A PROGRAM DRAWS ITSELF (35-b review round 3). Some programs
 (many Java, GTK and Qt ones) draw their own Save dialog instead of Windows'
@@ -32,25 +39,42 @@ into the file name box and leaves everything else, Save included, to the
 user (:func:`step`). An Open dialog a program draws itself cannot be told
 from a Save one: it is checked the same way, the safe side.
 
-WHAT JARVIS DOES IN ONE THAT WRITES (its commit button does not read exactly
-"Open": Save, Export, Save as, one in another language, all the safe side),
-:func:`step`:
+WHAT JARVIS DOES IN ONE (Windows' own, in any language, whatever its commit
+button reads), :func:`step`:
 
 * types into the file name box only the full path the daemon checked
   (:data:`PATH`);
-* commits it (Save pressed, Enter in a box, Space or Enter on Save) only
+* commits it (its commit button pressed, id ``1``, which reads Save, Open
+  or anything else; Enter in a box; Space or Enter on that button) only
   while the file name box holds exactly that path (:data:`COMMIT`); the
   child checks the box again after it puts the keyboard on the control, just
   before the key;
-* types into another box, chooses in a drop-down that is not the file name
-  box (Save as type), presses Cancel, or a key that only moves (:data:`FREE`);
+* types into another box outside the list and the tree (Search, the
+  address), chooses in a drop-down that is not the file name box (Save as
+  type), presses Cancel (id ``2``, or Space or Enter on it), or presses a key
+  from :data:`MOVE_KEYS` (Tab, Shift+Tab, Esc, the arrows, Home, End, Page
+  Up, Page Down) (:data:`FREE`);
 * nothing else (:data:`REFUSE`): not a file in the list (pressing it, or
   Enter on it, saves over it: focusing a file puts its name in the box), not
   Enter on the list or a folder in the tree, nothing INSIDE the list or the
-  tree but a key that moves (:func:`in_view`: the box showing a file's name
-  in the Details view too), not New folder (it writes where the dialog
-  stands), not the file name box's own drop-down (it puts a name in the box
-  unchecked). The full path in the file name box is the one way.
+  tree but a key from :data:`MOVE_KEYS` (:func:`in_view`: the box showing a
+  file's name in the Details view too, and anything inside a file's or a
+  folder's row whatever holds the row), not New folder (it writes where the
+  dialog stands), not the file name box's own drop-down (it puts a name in
+  the box unchecked), no other button. The full path in the file name box is
+  the one way.
+
+WHEN IT CANNOT TELL, IT REFUSES (35-b review round 5). A look or a walk can
+stop before it reaches a dialog box's file name box: the daemon's look stops
+at ``desktop_worker.MAX_NODES`` controls and at the depth asked; the child's
+walk at ``desktop_act_worker.FIND_MAX``; both keep at most ``MAX_NODES``
+controls under one control; a control that goes away mid-walk takes the
+controls under it; a part of another program on the never list is not read.
+Each marks the control whose controls were not all read ``"cut"``. A Windows
+dialog box with no file name box found and a cut anywhere inside it is
+``"unsure"`` (:func:`dialogs`): every step on a control in it is refused
+(:data:`UNSURE`), and a key aimed outside it is refused like one aimed
+outside a file dialog.
 
 A key aimed at a control OUTSIDE every such dialog while one is open in the
 window is refused too (:func:`outside`): the dialog holds the keyboard, so
@@ -86,20 +110,26 @@ BUTTON_ROLES = frozenset({"button", "split button"})
 #: a control INSIDE one (a file, the box showing a file's name in the
 #: Details view, a folder) takes only a key that moves (35-b review round 4).
 VIEW_ROLES = frozenset({"list", "tree", "data grid", "table"})
-#: Keys that only move the focus or the selection.
+#: A file's or a folder's row: a control inside one is in the view whatever
+#: holds the row (35-b review round 5: a view Windows shows as a group).
+ROW_ROLES = frozenset({"list item", "tree item", "data item"})
+#: Keys that only move the focus or the selection (Esc closes the dialog,
+#: as Cancel does).
 MOVE_KEYS = frozenset({
     "Escape", "Tab", "Shift+Tab", "Up", "Down", "Left", "Right", "Home", "End", "PageUp", "PageDown",
 })
 
-#: What a step in a dialog that writes needs (:func:`step`).
+#: What a step in a file dialog needs (:func:`step`).
 FREE = ""
 PATH = "path"
 COMMIT = "commit"
 REFUSE = "refuse"
 
 IN_DIALOG = (
-    "In a Save dialog Jarvis only types the FULL path into the file name box, chooses in a list like "
-    "Save as type, and presses Save or Cancel. Nothing was done."
+    "In a Save, Export or Open dialog Jarvis only types the FULL path into the file name box and then "
+    "presses Save or Open (or Enter in a box) while the box holds it, presses Cancel, chooses in a list "
+    "like Save as type, types into another box like Search, and presses a key that moves (Tab, Esc, the "
+    "arrows, Home, End, Page Up, Page Down). Nothing was done."
 )
 IN_OWN_DIALOG = (
     "Jarvis treats this as a Save dialog the program draws itself (a file name box outside Windows' own "
@@ -107,9 +137,18 @@ IN_OWN_DIALOG = (
     "only types the FULL path into the file name box (checked first); press Save, Cancel or anything else "
     "there yourself. Nothing was done."
 )
+UNSURE = (
+    "Jarvis could not read all of this dialog, so it cannot tell whether it is a Save or Open dialog, and "
+    "it does not act in one it cannot check. Read the window again with a smaller depth (desktop_look) so "
+    "the whole dialog is read, or do this step yourself. Nothing was done."
+)
+PROMPT = (
+    "This is a question a Save or Open dialog asks (like \"Replace the file?\"), and Jarvis does not answer "
+    "it: its answer can save where Iron Jarvis did not check. Answer it yourself. Nothing was done."
+)
 KEY_OUTSIDE = (
-    "A Save dialog is open in this window, and a key would land in it. Finish it first (type the full path "
-    "into its file name box, then press Save) or press Cancel. Nothing was pressed."
+    "A Save or Open dialog is open in this window, and a key would land in it. Finish it first (type the "
+    "full path into its file name box, then press Save or Open) or press Cancel. Nothing was pressed."
 )
 
 
@@ -151,12 +190,6 @@ def is_name_box(nodes: list[dict[str, Any]], j: int, native: bool = True) -> boo
     return p >= 0 and nodes[p].get("role") == "combo box" and is_name_box(nodes, p, native)
 
 
-def opens_only(commit_name: Any) -> bool:
-    """Whether a commit button reads exactly "Open" (a dialog that only
-    opens). Every other word is a dialog that writes: the safe side."""
-    return " ".join(str(commit_name or "").replace("&", "").split()).casefold() == "open"
-
-
 def _is_dialog_box(nodes: list[dict[str, Any]], i: int, root_cls: Any) -> bool:
     """Whether ``nodes[i]`` is a Windows dialog box (``#32770``)."""
     if i == 0:
@@ -194,12 +227,16 @@ def dialogs(nodes: list[dict[str, Any]], root_cls: Any = "") -> list[dict[str, A
     """Every file dialog in a window, at any depth. ``nodes``: the window's
     controls in walk order (the window first), each with ``depth``, ``role``,
     ``name``, ``aid`` and, for a window inside it, ``cls`` (its window
-    class); ``root_cls``: the window's own class. Each found:
-    ``{"at": i, "end": j, "boxes": [indexes], "open": bool, "native": bool}``,
-    the dialog being ``nodes[at]`` and its controls ``nodes[at+1:end]``:
-    a Windows dialog box holding a file name box (``native``), or the window
-    nearest around a file name box that sits in no Windows dialog box (a
-    dialog the program draws itself: never ``open``). In walk order. Pure."""
+    class), and ``cut`` on a control whose controls were not all read;
+    ``root_cls``: the window's own class. Each found:
+    ``{"at": i, "end": j, "boxes": [indexes], "native": bool}``, the dialog
+    being ``nodes[at]`` and its controls ``nodes[at+1:end]``: a Windows
+    dialog box holding a file name box (``native``); a Windows dialog box
+    with no file name box found but a cut inside it (``"unsure": True``, no
+    boxes: it may hold one that was not read); or the window nearest around
+    a file name box that sits in no Windows dialog box (a dialog the program
+    draws itself). No word on any button decides any of it. In walk order.
+    Pure."""
     out: list[dict[str, Any]] = []
     spans: list[tuple[int, int]] = []  # every Windows dialog box
     for i in range(len(nodes)):
@@ -207,16 +244,12 @@ def dialogs(nodes: list[dict[str, Any]], root_cls: Any = "") -> list[dict[str, A
             continue
         end = _end(nodes, i)
         spans.append((i, end))
-        boxes: list[int] = []
-        commit: str | None = None
-        for j in range(i + 1, end):
-            n = nodes[j]
-            if is_name_box(nodes, j, True):
-                boxes.append(j)
-            if commit is None and n.get("role") == "button" and str(n.get("aid") or "") == COMMIT_ID:
-                commit = str(n.get("name") or "")
+        boxes = [j for j in range(i + 1, end) if is_name_box(nodes, j, True)]
         if boxes:
-            out.append({"at": i, "end": end, "boxes": boxes, "open": opens_only(commit), "native": True})
+            out.append({"at": i, "end": end, "boxes": boxes, "native": True})
+        elif any(nodes[j].get("cut") for j in range(i, end)):
+            # Its file name box may lie past the cut: the safe side.
+            out.append({"at": i, "end": end, "boxes": [], "native": True, "unsure": True})
     own: dict[int, list[int]] = {}
     for j in range(1, len(nodes)):
         if any(a <= j < e for a, e in spans):
@@ -225,7 +258,7 @@ def dialogs(nodes: list[dict[str, Any]], root_cls: Any = "") -> list[dict[str, A
             continue
         own.setdefault(_nearest_window(nodes, j), []).append(j)
     for at, boxes in own.items():
-        out.append({"at": at, "end": _end(nodes, at), "boxes": boxes, "open": False, "native": False})
+        out.append({"at": at, "end": _end(nodes, at), "boxes": boxes, "native": False})
     out.sort(key=lambda f: f["at"])
     return out
 
@@ -236,19 +269,29 @@ def governing(
     """The file dialog whose rules ``nodes[idx]`` follows: the NEAREST dialog
     around it (itself included, then the window read) that is a Windows
     dialog box or a file dialog the program draws itself, when that one is a
-    file dialog; else None. Pure."""
+    file dialog (found by :func:`dialogs`, ``unsure`` ones included). A
+    dialog box that is not one but sits INSIDE one (a question the file
+    dialog asks: "Replace the file?", "Save in Documents instead?") gives
+    the file dialog around it with ``"prompt": True``: every step there is
+    refused (:data:`PROMPT`, 35-b review round 5; its answer can write where
+    no path was checked). Else None. Pure."""
     found = dialogs(nodes, root_cls) if found is None else found
     if not 0 <= idx < len(nodes):
         return None
+    by_at = {f["at"]: f for f in found}
     own = {f["at"] for f in found if not f.get("native", True)}
     depth = _depth(nodes[idx]) + 1
+    inner = False  # a dialog box around it that is not a file dialog
     for j in range(idx, -1, -1):
         d = _depth(nodes[j])
         if d >= depth:
             continue
         depth = d
         if _is_dialog_box(nodes, j, root_cls) or j in own:
-            return next((f for f in found if f["at"] == j), None)
+            f = by_at.get(j)
+            if f is not None:
+                return {**f, "prompt": True} if inner else f
+            inner = True
         if d == 0:
             break
     return None
@@ -256,30 +299,32 @@ def governing(
 
 def in_view(nodes: list[dict[str, Any]], idx: int, gov: dict[str, Any]) -> bool:
     """Whether ``nodes[idx]`` sits inside a list, tree or grid of the file
-    dialog ``gov`` (:data:`VIEW_ROLES`, between it and the dialog). Pure."""
+    dialog ``gov``, or inside a file's or a folder's row (:data:`VIEW_ROLES`,
+    :data:`ROW_ROLES`, between it and the dialog). Pure."""
     at = int(gov.get("at") or 0)
     depth = _depth(nodes[idx]) if 0 <= idx < len(nodes) else 0
     for k in range(idx - 1, at, -1):
         d = _depth(nodes[k])
         if d >= depth:
             continue
-        if nodes[k].get("role") in VIEW_ROLES:
+        if nodes[k].get("role") in VIEW_ROLES or nodes[k].get("role") in ROW_ROLES:
             return True
         depth = d
     return False
 
 
 def outside(found: list[dict[str, Any]], idx: int) -> bool:
-    """Whether a dialog that writes is open in the window with ``nodes[idx]``
-    outside it (a key aimed there would land in the dialog). Pure."""
-    return any(not f["open"] and not f["at"] <= idx < f["end"] for f in found)
+    """Whether a file dialog (or a dialog box that may be one, ``unsure``) is
+    open in the window with ``nodes[idx]`` outside it (a key aimed there
+    would land in the dialog). Pure."""
+    return any(not f["at"] <= idx < f["end"] for f in found)
 
 
 def step(
     action: str, *, key: str = "", role: Any = "", aid: Any = "", on_box: bool = False, native: bool = True,
     view: bool = False,
 ) -> str:
-    """What one step on a control INSIDE a file dialog that writes needs:
+    """What one step on a control INSIDE a file dialog needs:
     :data:`FREE`, :data:`PATH`, :data:`COMMIT` or :data:`REFUSE`. ``on_box``:
     the control is the dialog's file name box. ``native``: Windows' own
     dialog box; in one the program draws itself only typing the checked path
@@ -319,13 +364,31 @@ def step(
     return REFUSE
 
 
+def judge(nodes: list[dict[str, Any]], idx: int, gov: dict[str, Any], action: str, *, key: str = "",
+          aid: Any = "") -> str:
+    """What one step on ``nodes[idx]`` needs in the file dialog ``gov``
+    (:func:`governing`): the one call the daemon and the child both make.
+    In a dialog box Jarvis could not read to its file name box (``unsure``)
+    and in a question the file dialog asks (``prompt``), everything is
+    refused; else :func:`step`. Pure."""
+    if gov.get("unsure") or gov.get("prompt"):
+        return REFUSE
+    return step(action, key=key, role=nodes[idx].get("role"), aid=aid, on_box=idx in gov["boxes"],
+                native=gov.get("native", True), view=in_view(nodes, idx, gov))
+
+
 def refusal(gov: dict[str, Any]) -> str:
     """The words for a step refused in the file dialog ``gov``."""
+    if gov.get("prompt"):
+        return PROMPT
+    if gov.get("unsure"):
+        return UNSURE
     return IN_DIALOG if gov.get("native", True) else IN_OWN_DIALOG
 
 
 __all__ = [
     "CANCEL_ID", "COMMIT", "COMMIT_ID", "DIALOG_CLASS", "FREE", "IN_DIALOG", "IN_OWN_DIALOG", "KEY_OUTSIDE",
-    "NAME_BOX_ROLES", "NAME_EDIT_ID", "NAME_HOST_IDS", "NAME_HOST_WORDS", "PATH", "REFUSE", "VIEW_ROLES",
-    "dialogs", "governing", "in_view", "is_name_box", "opens_only", "outside", "refusal", "step",
+    "NAME_BOX_ROLES", "NAME_EDIT_ID", "NAME_HOST_IDS", "NAME_HOST_WORDS", "PATH", "PROMPT", "REFUSE",
+    "ROW_ROLES", "UNSURE", "VIEW_ROLES", "dialogs", "governing", "in_view", "is_name_box", "judge", "outside",
+    "refusal", "step",
 ]

@@ -13,7 +13,8 @@ pretend acting child:
 * Save pressed while the name box holds a path the child reports is checked
   first: outside, it is not pressed; inside, it is pressed only with that
   path pinned (the child presses only while the box still holds it);
-* an Open dialog (its button reads "Open") is not a save.
+* an Open dialog (its button reads "Open", in any language) is checked
+  exactly like a Save one (35-b review round 5).
 
 Child side (``desktop_act_worker._act`` on a pretend window, nothing on this
 PC touched): in a file dialog that writes, typing into the name box types
@@ -98,7 +99,7 @@ def db_dir(tmp_path: Path) -> Path:
 @pytest.mark.parametrize(
     ("typed", "words"),
     [
-        ("C:\\Elsewhere\\report.pdf", "Jarvis saves only inside this chat's folder"),
+        ("C:\\Elsewhere\\report.pdf", "only inside this chat's folder"),
         ("report.pdf", "needs the FULL path"),
         ("\\\\fileserver\\share\\report.pdf", "needs the FULL path"),
         ("//fileserver/share/report.pdf", "needs the FULL path"),
@@ -124,8 +125,7 @@ async def test_a_path_inside_the_chats_folder_is_typed_as_the_full_checked_path(
     assert res.ok is True, res.error
     sent = act.requests[0]
     assert sent["action"] == "set_value"
-    assert sent["dialog"]["checked"] == str(want.resolve())
-    assert sent["dialog"]["open"] is False
+    assert sent["dialog"] == {"checked": str(want.resolve())}
 
 
 async def test_a_tasks_own_limits_refuse_too(db_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -204,7 +204,7 @@ async def test_a_path_in_iron_jarviss_protected_folders_is_refused_every_way_in(
                            ("desktop_key", {"control": "7.1.2", "key": "Space"})]:
             res = await tools[tool].execute({"program": "Notes", **args}, c)
             assert res.ok is False and PROTECTED_WORDS in res.error, (tool, res.error)
-            assert "Save was not pressed, so nothing was saved" in res.error
+            assert "was not pressed, so nothing was saved" in res.error
     finally:
         close_chat_turn(turn)
     assert answers.asked == [] and act.requests == []
@@ -221,7 +221,7 @@ async def test_a_path_in_iron_jarviss_protected_folders_is_refused_every_way_in(
         res = await tools["desktop_press"].execute({"program": "Notes", "control": "7.1.2"}, c)
     finally:
         close_chat_turn(turn)
-    assert res.ok is False and PROTECTED_WORDS in res.error and "Save was not pressed" in res.error, res.error
+    assert res.ok is False and PROTECTED_WORDS in res.error and "was not pressed, so nothing was saved" in res.error, res.error
     assert answers.asked == [] and len(act.requests) == 1
     # (4) A dialog the look did not show (it opened after the look): the
     # child finds it and answers with the path it was asked to type, which is
@@ -253,7 +253,7 @@ async def test_save_is_pressed_only_with_a_checked_path_pinned(db_dir: Path, mon
     outside = "C:\\Elsewhere\\report.pdf"
     act.answers = [{"ok": False, "code": "check_path", "path": outside}]
     res = await _do(db_dir, look, tools["desktop_press"], {"program": "Notes", "control": "7.1.2"})
-    assert res.ok is False and "Save was not pressed, so nothing was saved" in res.error
+    assert res.ok is False and "was not pressed, so nothing was saved" in res.error
     assert len(act.requests) == 1 and not act.requests[0]["dialog"]["checked"]
     inside = str(db_dir / "work" / "report.pdf")
     act.requests.clear()
@@ -290,7 +290,7 @@ async def test_a_save_of_what_the_box_was_read_holding_is_checked_before_any_car
         res = await tools[tool].execute({"program": "Notes", **args}, c)
     finally:
         close_chat_turn(turn)
-    assert res.ok is False and "Save was not pressed, so nothing was saved" in res.error, res.error
+    assert res.ok is False and "was not pressed, so nothing was saved" in res.error, res.error
     assert res.data["code"] == "outside"
     assert answers.asked == [] and act.requests == []
 
@@ -317,27 +317,43 @@ async def test_a_path_jarvis_typed_is_what_the_save_is_checked_on(
         close_chat_turn(turn)
     assert res.ok is True, res.error
     assert [r["action"] for r in act.requests] == ["set_value", "key"]
-    assert act.requests[1]["dialog"] == {"open": False, "checked": ""}  # the child checks the box again
+    assert act.requests[1]["dialog"] == {"checked": ""}  # the child checks the box again
 
 
-async def test_an_open_dialog_is_not_a_save(db_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    act, look, tools = _setup(db_dir, monkeypatch, commit="&Open")
+@pytest.mark.parametrize("commit", ["Open", "&Open", "Öffnen"])
+async def test_an_open_dialog_is_checked_like_a_save(
+    db_dir: Path, monkeypatch: pytest.MonkeyPatch, commit: str
+) -> None:
+    # 35-b review round 5: no word on a button switches a check off. In a
+    # program's Open dialog a file outside the chat's folder is refused in
+    # words that tell the user to pick it themselves.
+    act, look, tools = _setup(db_dir, monkeypatch, commit=commit)
     res = await _do(db_dir, look, tools["desktop_type"],
                     {"program": "Notes", "control": "7.1.1.1", "text": "C:\\Elsewhere\\notes.txt"})
+    assert res.ok is False and "only inside this chat's folder" in res.error, res.error
+    assert "pick it in the dialog yourself" in res.error and "Nothing was typed." in res.error
+    assert act.requests == []
+    # A file inside it: typed as the full checked path, the child told it is
+    # in a file dialog.
+    want = db_dir / "work" / "notes.txt"
+    res = await _do(db_dir, look, tools["desktop_type"], {"program": "Notes", "control": "7.1.1.1", "text": str(want)})
     assert res.ok is True, res.error
-    assert act.requests[0]["dialog"]["open"] is True
+    assert len(act.requests) == 1 and act.requests[0]["dialog"] == {"checked": str(want.resolve())}
 
 
 def test_the_daemon_reads_a_file_dialog_from_what_was_read() -> None:
     seen = {"window": DIALOG, "nodes": _nodes()}
-    assert acting.file_dialog(seen, 2) == {"fields": ["7.1.1", "7.1.1.1"], "open": False, "native": True}
-    assert acting.file_dialog({"window": DIALOG, "nodes": _nodes("Open")}, 2)["open"] is True
+    assert acting.file_dialog(seen, 2) == {"fields": ["7.1.1", "7.1.1.1"], "native": True}
+    # Whatever its commit button reads (35-b review round 5): the same.
+    for commit in ("Open", "&Open", "Öffnen"):
+        assert acting.file_dialog({"window": DIALOG, "nodes": _nodes(commit)}, 2) == {
+            "fields": ["7.1.1", "7.1.1.1"], "native": True}
     # The same controls in a window that is not Windows' dialog box: a dialog
-    # the program draws itself (35-b review round 3), never one that only
-    # opens, whatever its button reads.
+    # the program draws itself (35-b review round 3), whatever its button
+    # reads.
     for commit in ("Save", "Open"):
         drawn = acting.file_dialog({"window": H.NOTES, "nodes": _nodes(commit)}, 2)
-        assert drawn == {"fields": ["7.1.1", "7.1.1.1"], "open": False, "native": False}
+        assert drawn == {"fields": ["7.1.1", "7.1.1.1"], "native": False}
     assert acting.dialog_title(seen, 3) == "Export report"
 
 
@@ -348,8 +364,12 @@ def test_the_daemon_reads_a_file_dialog_from_what_was_read() -> None:
 # there exactly as in a dialog read on its own.
 
 
-def _owned_nodes(value: str = "report.pdf") -> list[dict[str, Any]]:
-    return [
+def _owned_nodes(value: str = "report.pdf", commit: str = "Save", folder: bool = False) -> list[dict[str, Any]]:
+    """Windows' Save dialog owned by the program's window. ``commit``: what
+    its aid-1 button reads (Windows shows "Open" there while a folder is
+    selected in its list); ``folder``: a folder, "Reports", first in the list
+    (the one selected)."""
+    nodes = [
         {"depth": 0, "role": "window", "name": "Report - Notes", "enabled": True, "id": "42.1"},
         {"depth": 1, "role": "button", "name": "Export", "enabled": True, "id": "42.1.2"},
         {"depth": 1, "role": "window", "name": "Export report", "enabled": True, "id": "42.1.7", "cls": "#32770"},
@@ -365,18 +385,24 @@ def _owned_nodes(value: str = "report.pdf") -> list[dict[str, Any]]:
         {"depth": 4, "role": "edit", "name": "Name", "enabled": True, "id": "42.1.7.3.1.1",
          "aid": "System.ItemNameDisplay", "value": "old.pdf"},
         {"depth": 2, "role": "button", "name": "New folder", "enabled": True, "id": "42.1.7.4"},
-        {"depth": 2, "role": "button", "name": "Save", "enabled": True, "id": "42.1.7.5", "aid": "1"},
+        {"depth": 2, "role": "button", "name": commit, "enabled": True, "id": "42.1.7.5", "aid": "1"},
         {"depth": 2, "role": "button", "name": "Cancel", "enabled": True, "id": "42.1.7.6", "aid": "2"},
         {"depth": 2, "role": "tree", "name": "Navigation pane", "enabled": True, "id": "42.1.7.7"},
         {"depth": 3, "role": "tree item", "name": "Documents", "enabled": True, "id": "42.1.7.7.1"},
         {"depth": 1, "role": "edit", "name": "Note", "enabled": True, "id": "42.1.9"},
     ]
+    if folder:
+        at = next(i for i, n in enumerate(nodes) if n["id"] == "42.1.7.3.1")
+        nodes.insert(at, {"depth": 3, "role": "list item", "name": "Reports", "enabled": True, "id": "42.1.7.3.0"})
+    return nodes
 
 
 def _setup_owned(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, value: str = "report.pdf"
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, value: str = "report.pdf", commit: str = "Save",
+    folder: bool = False, nodes: "list[dict[str, Any]] | None" = None,
 ) -> tuple[Any, Any, dict[str, Any]]:
-    monkeypatch.setattr(desktop_client, "ask", H.FakeChild([H.NOTES], _owned_nodes(value)))
+    nodes = _owned_nodes(value, commit, folder) if nodes is None else nodes
+    monkeypatch.setattr(desktop_client, "ask", H.FakeChild([H.NOTES], nodes))
     act = H.FakeAct()
     monkeypatch.setattr(desktop_client, "act", act)
     store = H.store(tmp_path / "db")
@@ -392,14 +418,14 @@ async def test_an_owned_save_dialog_inside_the_programs_window_is_checked(
 ) -> None:
     act, look, tools = _setup_owned(db_dir, monkeypatch)
     seen = {"window": H.NOTES, "nodes": _owned_nodes()}
-    assert acting.file_dialog(seen, 4) == {"fields": ["42.1.7.1", "42.1.7.1.1"], "open": False, "native": True}
+    assert acting.file_dialog(seen, 4) == {"fields": ["42.1.7.1", "42.1.7.1.1"], "native": True}
     assert acting.file_dialog(seen, 1) is None and acting.file_dialog(seen, 14) is None  # the program's own
     # A path outside the chat's folder, typed into the owned dialog's name box
     # (the edit and the drop-down that holds it): refused before it is typed.
     for box in ("42.1.7.1.1", "42.1.7.1"):
         res = await _do(db_dir, look, tools["desktop_type"],
                         {"program": "Notes", "control": box, "text": "C:\\Elsewhere\\report.pdf"})
-        assert res.ok is False and "Jarvis saves only inside this chat's folder" in res.error, res.error
+        assert res.ok is False and "only inside this chat's folder" in res.error, res.error
     assert act.requests == []
     # Inside it: typed as the full checked path.
     want = db_dir / "work" / "March" / "report.pdf"
@@ -410,15 +436,15 @@ async def test_an_owned_save_dialog_inside_the_programs_window_is_checked(
     # Save while the box, as read, holds a bare name: refused before the child.
     act.requests.clear()
     res = await _do(db_dir, look, tools["desktop_press"], {"program": "Notes", "control": "42.1.7.5"})
-    assert res.ok is False and "Save was not pressed" in res.error, res.error
+    assert res.ok is False and "was not pressed, so nothing was saved" in res.error, res.error
     assert act.requests == []
     # Read holding a path inside, the box holding one outside when the child
     # acts: checked again there, not pressed.
     monkeypatch.setattr(desktop_client, "ask", H.FakeChild([H.NOTES], _owned_nodes(str(want))))
     act.answers = [{"ok": False, "code": "check_path", "path": "C:\\Elsewhere\\report.pdf"}]
     res = await _do(db_dir, look, tools["desktop_press"], {"program": "Notes", "control": "42.1.7.5"})
-    assert res.ok is False and "Save was not pressed" in res.error, res.error
-    assert len(act.requests) == 1 and act.requests[0]["dialog"] == {"open": False, "checked": ""}
+    assert res.ok is False and "was not pressed, so nothing was saved" in res.error, res.error
+    assert len(act.requests) == 1 and act.requests[0]["dialog"] == {"checked": ""}
 
 
 @pytest.mark.parametrize(
@@ -463,7 +489,7 @@ async def test_anything_else_in_a_save_dialog_is_refused(
         res = await tools[tool].execute({"program": "Notes", **args}, c)
     finally:
         close_chat_turn(turn)
-    assert res.ok is False and "In a Save dialog Jarvis only" in res.error, res.error
+    assert res.ok is False and "In a Save, Export or Open dialog Jarvis only" in res.error, res.error
     assert res.data["code"] == "in_dialog"
     assert answers.asked == [] and act.requests == []
 
@@ -498,7 +524,7 @@ async def test_save_cancel_the_type_list_and_moving_keys_go_to_the_child(
         close_chat_turn(turn)
     assert res.ok is True, res.error
     # The child is told it is in a dialog that writes: it checks the box again.
-    assert len(act.requests) == 1 and act.requests[0]["dialog"] == {"open": False, "checked": ""}
+    assert len(act.requests) == 1 and act.requests[0]["dialog"] == {"checked": ""}
 
 
 async def test_a_key_outside_an_open_save_dialog_is_refused(db_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -506,7 +532,7 @@ async def test_a_key_outside_an_open_save_dialog_is_refused(db_dir: Path, monkey
     # The dialog holds the keyboard: a key aimed at the program's own box
     # would land in it.
     res = await _do(db_dir, look, tools["desktop_key"], {"program": "Notes", "control": "42.1.9", "key": "Tab"})
-    assert res.ok is False and "A Save dialog is open in this window" in res.error, res.error
+    assert res.ok is False and "A Save or Open dialog is open in this window" in res.error, res.error
     assert act.requests == []
     # A press or a typed word goes to that control itself: not refused.
     res = await _do(db_dir, look, tools["desktop_type"], {"program": "Notes", "control": "42.1.9", "text": "hi"})
@@ -572,12 +598,12 @@ def _setup_drawn(
 
 def test_a_file_name_box_in_no_windows_dialog_box_makes_its_window_a_file_dialog() -> None:
     seen = {"window": H.NOTES, "nodes": _drawn_nodes()}
-    want = {"fields": ["42.1.7.1.1"], "open": False, "native": False}
+    want = {"fields": ["42.1.7.1.1"], "native": False}
     for i in (2, 4, 5, 8, 10, 11):  # the dialog itself, its box, its lists, its buttons
         assert acting.file_dialog(seen, i) == want, i
     assert acting.file_dialog(seen, 1) is None and acting.file_dialog(seen, 12) is None  # the program's own
     root = {"window": DRAWN_ROOT, "nodes": _drawn_root_nodes()}
-    assert acting.file_dialog(root, 2) == {"fields": ["9.1.1.1"], "open": False, "native": False}
+    assert acting.file_dialog(root, 2) == {"fields": ["9.1.1.1"], "native": False}
     # A window INSIDE Windows' own dialog box is not one of these: the dialog
     # box's own rules hold for everything in it (Save there is pressed once
     # the box holds a checked path).
@@ -587,7 +613,7 @@ def test_a_file_name_box_in_no_windows_dialog_box_makes_its_window_a_file_dialog
         + nodes[5:]
     seen = {"window": H.NOTES, "nodes": nested}
     box = next(i for i, n in enumerate(nested) if n.get("aid") == "1001")
-    assert acting.file_dialog(seen, box) == {"fields": ["42.1.7.1", "42.1.7.1.1"], "open": False, "native": True}
+    assert acting.file_dialog(seen, box) == {"fields": ["42.1.7.1", "42.1.7.1.1"], "native": True}
 
 
 @pytest.mark.parametrize("root", [False, True])
@@ -598,12 +624,12 @@ async def test_only_a_checked_path_is_typed_into_a_dialog_the_program_draws(
     box = "9.1.1.1" if root else "42.1.7.1.1"
     res = await _do(db_dir, look, tools["desktop_type"],
                     {"program": "Notes", "control": box, "text": "C:\\Elsewhere\\report.pdf"})
-    assert res.ok is False and "Jarvis saves only inside this chat's folder" in res.error, res.error
+    assert res.ok is False and "only inside this chat's folder" in res.error, res.error
     assert "Nothing was typed." in res.error and act.requests == []
     want = db_dir / "work" / "March" / "report.pdf"
     res = await _do(db_dir, look, tools["desktop_type"], {"program": "Notes", "control": box, "text": str(want)})
     assert res.ok is True, res.error
-    assert act.requests[-1]["dialog"] == {"open": False, "checked": str(want.resolve())}
+    assert act.requests[-1]["dialog"] == {"checked": str(want.resolve())}
 
 
 _DRAWN_STEPS = [
@@ -647,7 +673,7 @@ async def test_a_key_outside_a_dialog_the_program_draws_is_refused_and_its_own_c
 ) -> None:
     act, look, tools = _setup_drawn(db_dir, monkeypatch)
     res = await _do(db_dir, look, tools["desktop_key"], {"program": "Notes", "control": "42.1.9", "key": "Tab"})
-    assert res.ok is False and "A Save dialog is open in this window" in res.error, res.error
+    assert res.ok is False and "A Save or Open dialog is open in this window" in res.error, res.error
     assert act.requests == []
     res = await _do(db_dir, look, tools["desktop_type"], {"program": "Notes", "control": "42.1.9", "text": "hi"})
     assert res.ok is True, res.error
@@ -721,6 +747,8 @@ def _uia_over(monkeypatch: pytest.MonkeyPatch, root: El) -> list[str]:
 
     class Walker:
         def GetFirstChildElement(self, el: El) -> "El | None":  # noqa: N802
+            if getattr(el, "gone", False):
+                raise OSError("the control went away")  # what is under it cannot be read
             return el.kids[0] if el.kids else None
 
         def GetNextSiblingElement(self, el: El) -> "El | None":  # noqa: N802
@@ -804,16 +832,21 @@ def test_an_action_that_had_not_started_never_starts_after_the_answer() -> None:
     assert act.go() is False      # and the action thread can no longer start it
 
 
-def _owned_child(monkeypatch: pytest.MonkeyPatch, box_value: str) -> tuple[dict[str, El], list[str], Any]:
+def _owned_child(
+    monkeypatch: pytest.MonkeyPatch, box_value: str, commit: str = "Save", folder: bool = False
+) -> tuple[dict[str, El], list[str], Any]:
     """The program's window with its OWNED Save dialog inside it, as UI
-    Automation shows it (the window Jarvis acts in is the program's own)."""
+    Automation shows it (the window Jarvis acts in is the program's own).
+    ``commit``: what its aid-1 button reads; ``folder``: a folder, "Reports",
+    first in its list (focusing a folder puts nothing in the name box)."""
     els = {
         "export": El("Export", 50000, rid="42.1.2"),
         "box": El("File name:", 50004, aid="1001", rid="42.1.7.1.1", value=box_value),
         "type_item": El("PDF files", 50007, rid="42.1.7.2.1"),
+        "folder_item": El("Reports", 50007, rid="42.1.7.3.0"),
         "item": El("old.pdf", 50007, rid="42.1.7.3.1"),
         "new_folder": El("New folder", 50000, rid="42.1.7.4"),
-        "save": El("Save", 50000, aid="1", rid="42.1.7.5"),
+        "save": El(commit, 50000, aid="1", rid="42.1.7.5"),
         "cancel": El("Cancel", 50000, aid="2", rid="42.1.7.6"),
         "tree_item": El("Documents", 50024, rid="42.1.7.7.1"),
         "note": El("Note", 50004, rid="42.1.9"),
@@ -823,7 +856,7 @@ def _owned_child(monkeypatch: pytest.MonkeyPatch, box_value: str) -> tuple[dict[
     els["item"].kids = [els["item_name"]]
     els["name_combo"] = El("File name:", 50003, "FileNameControlHost", "42.1.7.1", kids=[els["box"]])
     els["type_combo"] = El("Save as type:", 50003, "FileTypeControlHost", "42.1.7.2", kids=[els["type_item"]])
-    els["list"] = El("Items View", 50008, rid="42.1.7.3", kids=[els["item"]])
+    els["list"] = El("Items View", 50008, rid="42.1.7.3", kids=([els["folder_item"]] if folder else []) + [els["item"]])
     els["tree"] = El("Navigation pane", 50023, rid="42.1.7.7", kids=[els["tree_item"]])
     els["dialog"] = El("Export report", 50032, rid="42.1.7", cls="#32770", kids=[
         els["name_combo"], els["type_combo"], els["list"], els["new_folder"], els["save"], els["cancel"],
@@ -985,15 +1018,14 @@ async def test_the_daemon_finds_an_owned_save_dialog_in_what_the_real_reader_rea
         dialog = next(n for n in nodes if n["role"] == "window" and n["depth"] > 0)
         assert dialog["cls"] == "#32770" and "cls" not in nodes[0]
         box = next(i for i, n in enumerate(nodes) if n.get("aid") == "1001")
-        assert acting.file_dialog(mine, box) == {"fields": ["42.1.7.1", "42.1.7.1.1"], "open": False,
-                                                 "native": True}
+        assert acting.file_dialog(mine, box) == {"fields": ["42.1.7.1", "42.1.7.1.1"], "native": True}
         assert "#32770" not in seen.output  # the class is never shown to the model
         # Each refused by the daemon, before any card and before the child.
         for tool, args, words in [
-            ("desktop_type", {"control": "42.1.7.1.1", "text": "C:\\Elsewhere\\x.pdf"}, "saves only inside"),
-            ("desktop_key", {"control": "42.1.7.1.1", "key": "Enter"}, "Save was not pressed"),
-            ("desktop_press", {"control": "42.1.7.3.1"}, "In a Save dialog Jarvis only"),
-            ("desktop_key", {"control": "42.1.9", "key": "Tab"}, "A Save dialog is open in this window"),
+            ("desktop_type", {"control": "42.1.7.1.1", "text": "C:\\Elsewhere\\x.pdf"}, "only inside this chat's folder"),
+            ("desktop_key", {"control": "42.1.7.1.1", "key": "Enter"}, "was not pressed, so nothing was saved"),
+            ("desktop_press", {"control": "42.1.7.3.1"}, "In a Save, Export or Open dialog Jarvis only"),
+            ("desktop_key", {"control": "42.1.9", "key": "Tab"}, "A Save or Open dialog is open in this window"),
         ]:
             res = await tools[tool].execute({"program": "Notes", **args}, c)
             assert res.ok is False and words in res.error, (tool, args, res.error)
@@ -1153,13 +1185,13 @@ def test_an_id_of_1001_alone_is_not_a_file_name_box() -> None:
 @pytest.mark.parametrize("host", ["FileNameControlHost", "1148"])
 def test_windows_own_save_dialog_is_found_by_its_ids_in_any_language(host: str) -> None:
     found = D.dialogs(_foreign(host), "#32770")
-    assert found == [{"at": 0, "end": 5, "boxes": [1, 2], "open": False, "native": True}]
+    assert found == [{"at": 0, "end": 5, "boxes": [1, 2], "native": True}]
     # The words of the drop-down's id, outside a Windows dialog box: still a
     # file name box (no program's own form gives a control that id); a number
     # there is not.
     drawn = D.dialogs(_foreign(host), "SunAwtDialog")
     if host == "FileNameControlHost":
-        assert drawn == [{"at": 0, "end": 5, "boxes": [1, 2], "open": False, "native": False}]
+        assert drawn == [{"at": 0, "end": 5, "boxes": [1, 2], "native": False}]
     else:
         assert drawn == []
 
@@ -1267,3 +1299,356 @@ def test_the_child_finds_windows_own_save_dialog_in_another_language(monkeypatch
     out = A._act({"action": "press", "element": {"id": "7.1.2", "name": "Speichern", "role": "button"},
                   "dialog": {"checked": "C:\\Work\\bericht.pdf"}}, facts, A.Act())
     assert out["ok"] is False and out["code"] == "check_path" and save.calls == []
+
+
+# ------------------------------------ whatever its buttons read (review 5) --
+# Windows' own Save dialog relabels its Save button "Open" while a folder is
+# selected in its list, and Jarvis gets there by itself (a key that moves in
+# the list is allowed). No word on a button switches a check off: every file
+# dialog is checked as one that writes, in the daemon and in the child.
+
+IN_WORDS = "In a Save, Export or Open dialog Jarvis only"
+RELABELS = ["Open", "&Open", "Öffnen"]
+
+
+@pytest.mark.parametrize("commit", RELABELS)
+@pytest.mark.parametrize(
+    ("tool", "args", "value", "words", "code"),
+    [
+        # a path anywhere else typed into the name box
+        ("desktop_type", {"control": "42.1.7.1.1", "text": "C:\\Elsewhere\\report.pdf"}, "report.pdf",
+         "only inside this chat's folder", "outside"),
+        # Enter on a file in the list (focusing it puts its name in the box)
+        ("desktop_key", {"control": "42.1.7.3.1", "key": "Enter"}, "", IN_WORDS, "in_dialog"),
+        # New folder (it writes where the dialog stands)
+        ("desktop_press", {"control": "42.1.7.4"}, "", IN_WORDS, "in_dialog"),
+        # its aid-1 button while the box holds a path anywhere else
+        ("desktop_press", {"control": "42.1.7.5"}, "C:\\Elsewhere\\report.pdf",
+         "was not pressed, so nothing was saved", "outside"),
+    ],
+)
+async def test_a_save_dialog_whose_button_reads_open_is_checked_the_same(
+    db_dir: Path, monkeypatch: pytest.MonkeyPatch, commit: str, tool: str, args: dict[str, Any], value: str,
+    words: str, code: str,
+) -> None:
+    value = value or str(db_dir / "work" / "report.pdf")
+    act, look, tools = _setup_owned(db_dir, monkeypatch, value=value, commit=commit, folder=True)
+    answers = H.Answers("allow", "allow")
+    turn = open_chat_turn(answers)
+    try:
+        c = H.ctx(db_dir / "work", turn)
+        (db_dir / "work").mkdir(exist_ok=True)
+        assert (await look.execute({"program": "Notes"}, c)).ok is True
+        res = await tools[tool].execute({"program": "Notes", **args}, c)
+    finally:
+        close_chat_turn(turn)
+    assert res.ok is False and words in res.error, res.error
+    assert res.data["code"] == code
+    assert answers.asked == [] and act.requests == []
+
+
+@pytest.mark.parametrize("commit", RELABELS)
+@pytest.mark.parametrize(
+    ("req", "box", "code", "target"),
+    [
+        ({"action": "set_value", "value": "C:\\Elsewhere\\report.pdf", "element": ("box", "edit")},
+         "report.pdf", "check_path", "box"),
+        ({"action": "key", "key": "Enter", "element": ("item", "list item"),
+          "dialog": {"checked": "C:\\Work\\report.pdf"}}, "C:\\Work\\report.pdf", "in_dialog", "item"),
+        ({"action": "press", "element": ("new_folder", "button")}, "C:\\Work\\report.pdf", "in_dialog",
+         "new_folder"),
+        ({"action": "press", "element": ("save", "button")}, "C:\\Elsewhere\\report.pdf", "check_path", "save"),
+        ({"action": "press", "element": ("save", "button"), "dialog": {"checked": "C:\\Work\\report.pdf"}},
+         "C:\\Elsewhere\\report.pdf", "check_path", "save"),
+    ],
+)
+def test_the_child_checks_a_save_dialog_whose_button_reads_open(
+    monkeypatch: pytest.MonkeyPatch, commit: str, req: dict[str, Any], box: str, code: str, target: str
+) -> None:
+    els, sent, facts = _owned_child(monkeypatch, box, commit=commit, folder=True)
+    key, role = req["element"]
+    out = A._act({**req, "element": _el(els, key, role)}, facts, A.Act())
+    assert out["ok"] is False and out["code"] == code, out
+    assert els[target].calls == [] and els["box"].calls == [] and sent == []
+    assert els["box"].value == box
+
+
+# -------------------------------------- when it cannot tell, it refuses --
+# 35-b review round 5. A walk can stop before it reaches a Windows dialog
+# box's file name box. Each way the reader's look (the daemon's side) and the
+# child's walk stop marks the control whose controls were not all read, and a
+# dialog box with no file name box found and such a mark inside it is one
+# Jarvis cannot check: every step in it is refused, and so is a key aimed
+# outside it.
+
+UNSURE_WORDS = "it cannot tell whether it is a Save or Open dialog"
+
+
+class _Gone(El):
+    """A control that goes away while it is read: reading ``raises`` fails."""
+
+    def __init__(self, *args: Any, raises: str = "", **kwargs: Any) -> None:
+        self._raises = raises
+        super().__init__(*args, **kwargs)
+
+    def __getattribute__(self, name: str) -> Any:
+        if name != "_raises" and name == object.__getattribute__(self, "_raises"):
+            raise OSError("the control went away")
+        return object.__getattribute__(self, name)
+
+
+def _deep_child(
+    monkeypatch: pytest.MonkeyPatch, *, files: int = 3, pane: "El | None" = None
+) -> tuple[dict[str, El], list[str], Any]:
+    """Windows' Save dialog as it nests inside the program's window: Save and
+    Cancel first, then its view, which holds the list of files BEFORE the
+    pane holding the file name box (deeper than the buttons)."""
+    els: dict[str, El] = {
+        "export": El("Export", 50000, rid="42.1.2"),
+        "save": El("Save", 50000, aid="1", rid="42.1.7.1"),
+        "cancel": El("Cancel", 50000, aid="2", rid="42.1.7.2"),
+        "box": El("File name:", 50004, aid="1001", rid="42.1.7.3.2.1.1", value="C:\\Elsewhere\\report.pdf"),
+        "note": El("Note", 50004, rid="42.1.9"),
+    }
+    els["list"] = El("Items View", 50008, rid="42.1.7.3.1",
+                     kids=[El(f"file{i}.pdf", 50007, rid=f"42.1.7.3.1.{i}") for i in range(files)])
+    els["name_combo"] = El("File name:", 50003, "FileNameControlHost", "42.1.7.3.2.1", kids=[els["box"]])
+    els["name_pane"] = pane or El("", 50033, rid="42.1.7.3.2")
+    els["name_pane"].kids = [els["name_combo"]]
+    els["view"] = El("", 50033, rid="42.1.7.3", kids=[els["list"], els["name_pane"]])
+    els["dialog"] = El("Export report", 50032, rid="42.1.7", cls="#32770",
+                       kids=[els["save"], els["cancel"], els["view"]])
+    root = El("Report - Notes", 50032, rid="42.1", cls="AppWindowClass",
+              kids=[els["export"], els["dialog"], els["note"]])
+    sent = _uia_over(monkeypatch, root)
+    facts = {"id": "w101", "hwnd": 101, "pid": 100, "path": H.NOTES["path"], "cls": "AppWindowClass"}
+    return els, sent, facts
+
+
+def _reader_cut(monkeypatch: pytest.MonkeyPatch, way: str) -> tuple[dict[str, El], Any, dict[str, Any]]:
+    """The deep Save dialog, with the reader's look cut before its file name
+    box in one ``way``. Returns the controls, the child's facts and the
+    extra arguments of the look."""
+    look: dict[str, Any] = {}
+    pane: "El | None" = None
+    if way == "max_nodes":
+        monkeypatch.setattr(W, "MAX_NODES", 10)
+    elif way == "depth":
+        look["depth"] = 3
+    elif way in ("gone_pid", "gone_role"):
+        pane = _Gone("", 50033, rid="42.1.7.3.2",
+                     raises="CurrentProcessId" if way == "gone_pid" else "CurrentControlType")
+    elif way == "gone_kids":
+        pane = El("", 50033, rid="42.1.7.3.2")
+        pane.gone = True  # type: ignore[attr-defined]
+    elif way == "other":
+        pane = El("", 50033, rid="42.1.7.3.2")
+        pane.CurrentProcessId = 999  # a part of a program on the never list
+        monkeypatch.setattr(W, "_part_refused", lambda pid, el, req, seen: pid == 999)
+    els, _sent, facts = _deep_child(monkeypatch, files=20 if way == "max_nodes" else 3, pane=pane)
+    return els, facts, look
+
+
+READER_CUTS = ["max_nodes", "depth", "gone_pid", "gone_role", "gone_kids", "other"]
+
+
+@pytest.mark.parametrize("way", READER_CUTS)
+async def test_a_dialog_box_the_look_could_not_read_to_its_name_box_refuses_everything(
+    db_dir: Path, monkeypatch: pytest.MonkeyPatch, way: str
+) -> None:
+    els, facts, extra = _reader_cut(monkeypatch, way)
+    facts = {**facts, "title": H.NOTES["title"], "product": "Notes", "rect": H.NOTES["rect"]}
+    monkeypatch.setattr(W, "_checked", lambda req: (facts, None))
+    monkeypatch.setattr(desktop_client, "ask", _RealReader(H.NOTES))
+    act = H.FakeAct()
+    monkeypatch.setattr(desktop_client, "act", act)
+    store = H.store(db_dir / "db")
+    store.answer(H.NOTES["path"], name="Notes", publisher="Example Software", access="read", expect=None)
+    store.switch(H.NOTES["path"], "act")
+    look = desktop_tools.DesktopLookTool(store, H.Bus())
+    tools = {t.name: t for t in acting.acting_tools(store, H.Bus())}
+    answers = H.Answers("allow", "allow", "allow")
+    turn = open_chat_turn(answers)
+    (db_dir / "work").mkdir()
+    try:
+        c = H.ctx(db_dir / "work", turn)
+        assert (await look.execute({"program": "Notes", **extra}, c)).ok is True
+        mine = acting._seen(turn, "", H.NOTES["id"])
+        assert mine is not None
+        assert not any(n.get("aid") == "1001" for n in mine["nodes"])  # the name box was not read
+        found = D.dialogs(mine["nodes"], "AppWindowClass")
+        assert [f.get("unsure") for f in found] == [True], found
+        for tool, args, words, code in [
+            ("desktop_press", {"control": "42.1.7.1"}, UNSURE_WORDS, "in_dialog"),      # Save
+            ("desktop_press", {"control": "42.1.7.2"}, UNSURE_WORDS, "in_dialog"),      # Cancel
+            ("desktop_key", {"control": "42.1.7.1", "key": "Space"}, UNSURE_WORDS, "in_dialog"),
+            # the program's own button, read before the dialog: the key would land in it
+            ("desktop_key", {"control": "42.1.2", "key": "Tab"}, "A Save or Open dialog is open", "dialog_open"),
+        ]:
+            res = await tools[tool].execute({"program": "Notes", **args}, c)
+            assert res.ok is False and words in res.error, (tool, args, res.error)
+            assert res.data["code"] == code
+    finally:
+        close_chat_turn(turn)
+    assert answers.asked == [] and act.requests == []
+    assert all(el.calls == [] for el in els.values())
+
+
+def test_a_dialog_box_read_whole_without_a_name_box_is_no_file_dialog() -> None:
+    # The other side of the rule: "Go to line" read whole is acted in as any
+    # other dialog (the tests above it), and a cut OUTSIDE a dialog box does
+    # not make it unsure.
+    nodes = [{**n, "depth": n["depth"] + 1} for n in _goto_nodes()]
+    nodes[0] = {**nodes[0], "role": "window", "cls": "#32770"}
+    window = [{"depth": 0, "role": "window", "name": "Notes", "id": "42.1"}, *nodes,
+              {"depth": 1, "role": "list", "name": "Pages", "id": "42.1.5", "cut": True}]
+    assert D.dialogs(window, "NotesMainWnd") == []
+    window[2] = {**window[2], "cut": True}  # a cut inside it
+    assert D.dialogs(window, "NotesMainWnd") == [
+        {"at": 1, "end": 7, "boxes": [], "native": True, "unsure": True}]
+
+
+def _child_cut(monkeypatch: pytest.MonkeyPatch, way: str) -> tuple[dict[str, El], list[str], Any]:
+    pane: "El | None" = None
+    if way == "find_max":
+        monkeypatch.setattr(A, "FIND_MAX", 9)
+    elif way == "kids_cap":
+        monkeypatch.setattr(W, "MAX_NODES", 2)
+    elif way == "gone_kids":
+        pane = El("", 50033, rid="42.1.7.3.2")
+        pane.gone = True  # type: ignore[attr-defined]
+    els, sent, facts = _deep_child(monkeypatch, files=20 if way == "find_max" else 3, pane=pane)
+    if way == "gone_role":
+        # the name box's own drop-down (in another language: found by its
+        # ids only) cannot be read: the box inside it is no file name box by
+        # itself (1001 alone never is)
+        els["box"].CurrentName = "Dateiname:"
+        combo = _Gone("Dateiname:", 50003, "FileNameControlHost", "42.1.7.3.2.1", kids=[els["box"]],
+                      raises="CurrentControlType")
+        els["name_pane"].kids = [combo]
+    return els, sent, facts
+
+
+CHILD_CUTS = ["find_max", "kids_cap", "gone_kids", "gone_role"]
+
+
+@pytest.mark.parametrize("way", CHILD_CUTS)
+@pytest.mark.parametrize(
+    ("req", "target"),
+    [
+        ({"action": "press", "element": ("save", "button")}, "save"),
+        ({"action": "press", "element": ("cancel", "button")}, "cancel"),
+        ({"action": "key", "key": "Enter", "element": ("save", "button")}, "save"),
+    ],
+)
+def test_the_child_refuses_in_a_dialog_box_its_walk_could_not_read_to_its_name_box(
+    monkeypatch: pytest.MonkeyPatch, way: str, req: dict[str, Any], target: str
+) -> None:
+    els, sent, facts = _child_cut(monkeypatch, way)
+    key, role = req["element"]
+    out = A._act({**req, "element": _el(els, key, role)}, facts, A.Act())
+    assert out["ok"] is False and out["code"] == "in_dialog", out
+    assert UNSURE_WORDS in out["error"]
+    assert els[target].calls == [] and sent == []
+
+
+def test_the_child_refuses_what_the_daemon_judged_in_a_file_dialog_when_it_finds_none(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    els = {"width": El("Width", 50004, rid="42.1.1"), "export": El("Export", 50000, rid="42.1.2")}
+    root = El("Picture - Notes", 50032, rid="42.1", cls="NotesMainWnd", kids=[els["width"], els["export"]])
+    _uia_over(monkeypatch, root)
+    facts = {"id": "w404", "hwnd": 404, "pid": 100, "path": H.NOTES["path"], "cls": "NotesMainWnd"}
+    for dialog in ({"checked": ""}, {"checked": "C:\\Work\\report.pdf"}):
+        out = A._act({"action": "press", "element": _el(els, "export", "button"), "dialog": dialog}, facts, A.Act())
+        assert out["ok"] is False and out["code"] == "in_dialog" and UNSURE_WORDS in out["error"], out
+    assert els["export"].calls == []
+    # Without the daemon's word, the same press goes (no file dialog here).
+    assert A._act({"action": "press", "element": _el(els, "export", "button")}, facts, A.Act()) == {"ok": True}
+
+
+# --------------------------------- a question the file dialog asks --
+# 35-b review round 5: a dialog box inside a file dialog with no file name box
+# of its own ("Replace the file?", "Save in Documents instead?") was a dialog
+# of its own, with no rule. Its answer can save where no path was checked, so
+# every step in it is refused and the user answers it.
+
+PROMPT_WORDS = "This is a question a Save or Open dialog asks"
+
+
+def _with_prompt(value: str) -> list[dict[str, Any]]:
+    nodes = _owned_nodes(value)
+    at = next(i for i, n in enumerate(nodes) if n["id"] == "42.1.9")
+    return nodes[:at] + [
+        {"depth": 2, "role": "window", "name": "Confirm Save As", "enabled": True, "id": "42.1.7.8", "cls": "#32770"},
+        {"depth": 3, "role": "text", "name": "report.pdf already exists. Do you want to replace it?",
+         "enabled": True, "id": "42.1.7.8.1"},
+        {"depth": 3, "role": "button", "name": "Yes", "enabled": True, "id": "42.1.7.8.2", "aid": "6"},
+        {"depth": 3, "role": "button", "name": "No", "enabled": True, "id": "42.1.7.8.3", "aid": "7"},
+    ] + nodes[at:]
+
+
+@pytest.mark.parametrize(
+    ("tool", "args"),
+    [
+        ("desktop_press", {"control": "42.1.7.8.2"}),                 # Yes
+        ("desktop_press", {"control": "42.1.7.8.3"}),                 # No
+        ("desktop_key", {"control": "42.1.7.8.2", "key": "Enter"}),
+        ("desktop_key", {"control": "42.1.7.8.2", "key": "Tab"}),
+    ],
+)
+async def test_a_question_the_save_dialog_asks_is_left_to_you(
+    db_dir: Path, monkeypatch: pytest.MonkeyPatch, tool: str, args: dict[str, Any]
+) -> None:
+    inside = str(db_dir / "work" / "report.pdf")
+    act, look, tools = _setup_owned(db_dir, monkeypatch, nodes=_with_prompt(inside))
+    answers = H.Answers("allow", "allow")
+    turn = open_chat_turn(answers)
+    try:
+        c = H.ctx(db_dir / "work", turn)
+        (db_dir / "work").mkdir(exist_ok=True)
+        assert (await look.execute({"program": "Notes"}, c)).ok is True
+        res = await tools[tool].execute({"program": "Notes", **args}, c)
+    finally:
+        close_chat_turn(turn)
+    assert res.ok is False and PROMPT_WORDS in res.error and "Nothing was done." in res.error, res.error
+    assert res.data["code"] == "in_dialog"
+    assert answers.asked == [] and act.requests == []
+
+
+def test_the_child_leaves_a_question_the_save_dialog_asks_to_you(monkeypatch: pytest.MonkeyPatch) -> None:
+    els, sent, facts = _owned_child(monkeypatch, "C:\\Work\\report.pdf")
+    els["yes"] = El("Yes", 50000, aid="6", rid="42.1.7.8.2")
+    els["prompt"] = El("Confirm Save As", 50032, rid="42.1.7.8", cls="#32770", kids=[els["yes"]])
+    els["dialog"].kids.append(els["prompt"])
+    for req in ({"action": "press"}, {"action": "key", "key": "Enter"}):
+        out = A._act({**req, "element": _el(els, "yes", "button"), "dialog": {"checked": "C:\\Work\\report.pdf"}},
+                     facts, A.Act())
+        assert out["ok"] is False and out["code"] == "in_dialog" and PROMPT_WORDS in out["error"], out
+    assert els["yes"].calls == [] and sent == []
+
+
+# ------------------------- a file's row in a view Windows shows as a group --
+# 35-b review round 5: the box showing a file's name sits in the file's row;
+# that row is in the view whatever holds it (a list, or a group in another
+# view), so typing there (a rename) is refused.
+
+
+async def test_a_files_row_in_a_group_is_in_the_view(db_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    nodes = [{**n, "role": "group"} if n["id"] == "42.1.7.3" else n for n in _owned_nodes()]
+    act, look, tools = _setup_owned(db_dir, monkeypatch, nodes=nodes)
+    for tool, args in [("desktop_type", {"control": "42.1.7.3.1.1", "text": "new.pdf"}),
+                       ("desktop_key", {"control": "42.1.7.3.1.1", "key": "Enter"})]:
+        res = await _do(db_dir, look, tools[tool], {"program": "Notes", **args})
+        assert res.ok is False and IN_WORDS in res.error, (tool, res.error)
+        assert res.data["code"] == "in_dialog"
+    assert act.requests == []
+
+
+def test_the_child_refuses_typing_in_a_files_row_in_a_group(monkeypatch: pytest.MonkeyPatch) -> None:
+    els, sent, facts = _owned_child(monkeypatch, "C:\\Work\\report.pdf")
+    els["list"].CurrentControlType = 50026  # a group
+    out = A._act({"action": "set_value", "value": "new.pdf", "element": _el(els, "item_name", "edit"),
+                  "dialog": {"checked": "C:\\Work\\report.pdf"}}, facts, A.Act())
+    assert out["ok"] is False and out["code"] == "in_dialog", out
+    assert els["item_name"].calls == [] and els["item_name"].value == "old.pdf"

@@ -29,8 +29,9 @@ path, never overridden):
    in windows of <program>?", the "program" safety reason, under the
    program's lock); a No keeps it to reading, kept.
 5. The never list again, read after the answer.
-6. A file dialog that writes (Save, Export ...: ``desktop/dialogs.py``), the
-   window read or one ANYWHERE in it (a program's Save dialog is owned by its
+6. A file dialog (Save, Export, Open ...: ``desktop/dialogs.py``; every one
+   is checked as one that writes, whatever its buttons read), the window
+   read or one ANYWHERE in it (a program's Save dialog is owned by its
    window, so it is read inside the program's window): its path is checked
    BY CODE against where this chat may write (its folder:
    ``tools/base.safe_path``; a task's own limits; Iron Jarvis's protected
@@ -45,7 +46,9 @@ path, never overridden):
    it while it is open is refused (it would land in the dialog). In a Save
    dialog the program draws itself (a file name box in no Windows dialog
    box), only the checked path is typed into the name box; everything else
-   there, Save included, is left to the user.
+   there, Save included, is left to the user. A Windows dialog box whose
+   look was cut before a file name box was found in it (``unsure``) is one
+   Jarvis cannot check: every step in it is refused.
 7. THE ONE RISK DOOR: ``browser/risk.browser_risk_decision`` in its desktop
    form (the control's name and role, the dialog's title), so a press that
    reads as deleting, sending, paying or confirming asks every time, and
@@ -166,16 +169,20 @@ CHANGED_MEANWHILE = (
 )
 FULL_PATH = (
     "The file name box needs the FULL path of the file (in a folder inside {folder}), so Iron Jarvis can "
-    "check where it goes before anything is saved."
+    "check where it goes before anything is saved or opened."
 )
 OUTSIDE = (
-    "Jarvis saves only inside this chat's folder ({folder}), and {path} is not in it. Name a file inside "
-    "that folder, or open a chat in the folder it belongs in."
+    "In a Save, Export or Open dialog Jarvis uses files only inside this chat's folder ({folder}), and "
+    "{path} is not in it. Name a file inside that folder, or open a chat in the folder it belongs in. To "
+    "open or save a file anywhere else, pick it in the dialog yourself."
 )
 PROTECTED = "{path} is in one of Iron Jarvis's own protected folders, so Jarvis does not save there."
 #: What follows a path refusal: before typing, and before a Save press.
 NOT_TYPED = " Nothing was typed."
-NOT_SAVED = " Save was not pressed, so nothing was saved. Type the full path into the file name box first (desktop_type)."
+NOT_SAVED = (
+    " Save (or Open) was not pressed, so nothing was saved or opened. Type the full path into the file name "
+    "box first (desktop_type)."
+)
 SAVE_UNCHECKED = (
     "The file name box does not hold a path Iron Jarvis checked, so nothing was done. Type the full path "
     "into the file name box first (desktop_type)."
@@ -416,21 +423,24 @@ def dialog_title(seen: dict[str, Any], idx: int) -> str:
 
 
 def file_dialog(seen: dict[str, Any], idx: int) -> dict[str, Any] | None:
-    """``{"fields": [<the name box's ids>], "open": <only opens>, "native":
-    <Windows' own>}`` for the file dialog whose rules the control
+    """``{"fields": [<the name box's ids>], "native": <Windows' own>}`` (and
+    ``"unsure": True`` for a dialog box whose look was cut before a file
+    name box was found in it) for the file dialog whose rules the control
     ``seen["nodes"][idx]`` follows (the nearest dialog around it, the window
     read or one anywhere inside it: ``desktop/dialogs.governing``), else
     None. The name box is the edit AND the drop-down that holds it: typing
-    into either is a path. ``open`` is True only when its commit button
-    reads exactly "Open": every other file dialog (Save, Export, Save as, one
-    in another language, one the program draws itself) is checked as one
-    that writes, the safe side."""
+    into either is a path. Every file dialog (Save, Export, Save as, Open,
+    one in another language, one the program draws itself) is checked as
+    one that writes, whatever its buttons read."""
     nodes = seen["nodes"]
     gov = D.governing(nodes, idx, seen["window"].get("cls"))
     if gov is None:
         return None
-    return {"fields": [str(nodes[i]["id"]) for i in gov["boxes"] if nodes[i].get("id")], "open": gov["open"],
-            "native": bool(gov.get("native", True))}
+    out = {"fields": [str(nodes[i]["id"]) for i in gov["boxes"] if nodes[i].get("id")],
+           "native": bool(gov.get("native", True))}
+    if gov.get("unsure"):
+        out["unsure"] = True
+    return out
 
 
 def _box_text(nodes: list[dict[str, Any]], gov: dict[str, Any]) -> str:
@@ -578,17 +588,18 @@ class _ActTool(Tool):
         refusal = _never_refusal(target, name, extra, mine)
         if refusal is not None:
             return refusal
-        # (6) a file dialog that writes, the window read or one anywhere in it
-        # (desktop/dialogs): only its checked path, its commit, and nothing
-        # else; and no key aimed outside it while it is open.
+        # (6) a file dialog, the window read or one anywhere in it, whatever
+        # its buttons read (desktop/dialogs): only its checked path, its
+        # commit, and nothing else; a dialog box the look could not read to
+        # its file name box refuses everything; and no key aimed outside
+        # either while it is open.
         root_cls = target.get("cls")
         found = D.dialogs(seen["nodes"], root_cls)
         gov = D.governing(seen["nodes"], idx, root_cls, found)
         checked = ""
-        if gov is not None and not gov["open"]:
-            rule = D.step(self.action, key=str(self._payload(args).get("key") or ""), role=node.get("role"),
-                          aid=node.get("aid"), on_box=idx in gov["boxes"], native=gov.get("native", True),
-                          view=D.in_view(seen["nodes"], idx, gov))
+        if gov is not None:
+            rule = D.judge(seen["nodes"], idx, gov, self.action, key=str(self._payload(args).get("key") or ""),
+                           aid=node.get("aid"))
             if rule == D.REFUSE:
                 return _refused(D.refusal(gov), program=name, code="in_dialog")
             if rule == D.PATH:
@@ -646,7 +657,7 @@ class _ActTool(Tool):
             **self._payload(args),
         }
         if gov is not None:
-            request["dialog"] = {"open": bool(gov["open"]), "checked": checked}
+            request["dialog"] = {"checked": checked}
         out, how = await self._go(request, turn, target, node, name, doing)
         if (
             not how and out is not None and out.get("code") == "check_path"

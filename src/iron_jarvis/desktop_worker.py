@@ -450,21 +450,34 @@ def op_look(req: dict) -> dict[str, Any]:
     others: dict[int, bool] = {}
     # Each entry: the element, its depth, whether a field around it reads as
     # private (its value is then not read either: an unnamed box inside a
-    # box named "Account number"), and its parent's name (a field named just
-    # "Number" inside a group named "Card" reads as "Card Number").
-    stack: list[tuple[Any, int, bool, str]] = [(root, 0, False, "")]
+    # box named "Account number"), its parent's name (a field named just
+    # "Number" inside a group named "Card" reads as "Card Number"), and its
+    # parent's place in ``nodes``.
+    stack: list[tuple[Any, int, bool, str, int]] = [(root, 0, False, "", -1)]
+
+    def _cut(at: int) -> None:
+        # 35-b review round 5: the controls under ``nodes[at]`` were not all
+        # read. ``desktop/dialogs`` refuses in a dialog box cut before its
+        # file name box; never shown to the model (``render``).
+        if 0 <= at < len(nodes):
+            nodes[at]["cut"] = True
+
     while stack:
-        el, depth, inside_private, parent_name = stack.pop()
+        el, depth, inside_private, parent_name, parent = stack.pop()
         if len(nodes) >= MAX_NODES:
             truncated = True
+            # The control not read sits inside every dialog box whose
+            # controls were not all read, and so does its parent.
+            _cut(parent)
             break
         try:
             pid = int(el.CurrentProcessId or 0)
         except Exception:  # noqa: BLE001 — a control that went away
+            _cut(parent)
             continue
         if pid and pid not in ours and _part_refused(pid, el, req, others):
             # Never read: no name, no value, nothing under it.
-            nodes.append({"depth": depth, "role": "other", "name": OTHER_PART, "id": ""})
+            nodes.append({"depth": depth, "role": "other", "name": OTHER_PART, "id": "", "cut": True})
             continue
         try:
             role = role_name(el.CurrentControlType)
@@ -473,6 +486,7 @@ def op_look(req: dict) -> dict[str, Any]:
             is_password = bool(el.CurrentIsPassword)
             enabled = bool(el.CurrentIsEnabled)
         except Exception:  # noqa: BLE001 — a control that went away
+            _cut(parent)
             continue
         node: dict[str, Any] = {"depth": depth, "role": role, "name": name, "enabled": enabled,
                                 "id": _runtime_id(el)}
@@ -511,19 +525,23 @@ def op_look(req: dict) -> dict[str, Any]:
             if value and value != name:
                 node["value"] = value
         nodes.append(node)
-        if depth + 1 > depth_max:
-            continue
+        here = len(nodes) - 1
         holder = role in FIELD_HOLDERS
         children: list[Any] = []
         try:
             child = walker.GetFirstChildElement(el)
+            if child and depth + 1 > depth_max:
+                _cut(here)  # deeper than the depth asked: not read
+                child = None
+            # More than MAX_NODES under one control always ends in the stop
+            # at MAX_NODES above, which marks it.
             while child and len(children) < MAX_NODES:
                 children.append(child)
                 child = walker.GetNextSiblingElement(child)
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception:  # noqa: BLE001 — what is under it was not all read
+            _cut(here)
         for child in reversed(children):
-            stack.append((child, depth + 1, inside_private or (private and holder), name if holder else ""))
+            stack.append((child, depth + 1, inside_private or (private and holder), name if holder else "", here))
     if not nodes or (len(nodes) == 1 and not nodes[0].get("name")):
         return refuse("no_controls", "This program does not show its controls to Windows, so it cannot be read this way.")
     return {"ok": True, "window": {k: facts[k] for k in ("id", "title", "product", "rect")},

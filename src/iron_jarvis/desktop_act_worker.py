@@ -16,8 +16,8 @@ dialog?: {checked}}``:
    program, not on the never list), and the control is found by the id the
    look gave it, with the same name and role (else "changed": read again).
    A control drawn by another process on the never list is refused.
-2. A FILE DIALOG that writes (a Windows dialog box with a file name box whose
-   commit button does not read exactly "Open"; the window itself or one
+2. A FILE DIALOG (a Windows dialog box with a file name box, whatever its
+   buttons read: Save, Open, another language; the window itself or one
    ANYWHERE in it, found again here on the window as it is: a program's Save
    dialog is owned by its window and sits inside it; ``desktop/dialogs.py``
    decides, the daemon's same rules): typing into its name box types only
@@ -33,7 +33,12 @@ dialog?: {checked}}``:
    outside it while it is open is refused (``dialog_open``). In a Save
    dialog the program draws itself (a file name box in no Windows dialog
    box), only the checked path is typed into the name box; all else there
-   is refused (``in_dialog``).
+   is refused (``in_dialog``). WHEN IT CANNOT TELL, IT REFUSES
+   (``in_dialog``): a Windows dialog box whose walk here was cut
+   (:func:`_walk`'s ``cut``: :data:`FIND_MAX` reached, more controls under
+   one than are walked, a control that went away) before a file name box
+   was found in it, and a control the daemon judged inside a file dialog
+   (``dialog`` in the request) that this walk finds in none.
 3. The action: press = Invoke, else Toggle, else Select, else Expand or
    Collapse (never a click at a screen position); set_value = the Value
    pattern (never a private field); choose = the item by its exact name
@@ -259,14 +264,22 @@ def _aid(el: Any) -> str:
         return ""
 
 
-def _walk(uia: Any, root: Any, limit: int = FIND_MAX) -> "list[tuple[Any, int]]":
+def _walk(
+    uia: Any, root: Any, limit: int = FIND_MAX, cut: "set[int] | None" = None
+) -> "list[tuple[Any, int]]":
     """The window's controls, depth first, each with its depth (the window
-    0), at most ``limit``."""
+    0), at most ``limit``. ``cut``, when given, gets the index of each
+    control whose controls were not all walked: the walk stopped at
+    ``limit`` before them, it has more than ``desktop_worker.MAX_NODES``, or
+    reading them failed (a control that went away). ``desktop/dialogs``
+    refuses in a dialog box cut before its file name box (35-b review round
+    5)."""
     walker = uia.ControlViewWalker
     out: list[tuple[Any, int]] = []
-    stack: list[tuple[Any, int]] = [(root, 0)]
+    stack: list[tuple[Any, int, int]] = [(root, 0, -1)]
     while stack and len(out) < limit:
-        el, depth = stack.pop()
+        el, depth, _parent = stack.pop()
+        here = len(out)
         out.append((el, depth))
         kids: list[Any] = []
         try:
@@ -274,9 +287,17 @@ def _walk(uia: Any, root: Any, limit: int = FIND_MAX) -> "list[tuple[Any, int]]"
             while child and len(kids) < W.MAX_NODES:
                 kids.append(child)
                 child = walker.GetNextSiblingElement(child)
+            if child and cut is not None:
+                cut.add(here)  # more controls under it than are walked
         except Exception:  # noqa: BLE001
-            pass
-        stack.extend((k, depth + 1) for k in reversed(kids))
+            if cut is not None:
+                cut.add(here)
+        stack.extend((k, depth + 1, here) for k in reversed(kids))
+    if stack and cut is not None:
+        # Stopped at the limit: the next control not walked sits inside every
+        # dialog box whose controls were not all walked, and so does its
+        # parent.
+        cut.add(stack[-1][2])
     return out
 
 
@@ -301,35 +322,34 @@ def find(tree: "list[tuple[Any, int]]", want: dict[str, Any]) -> int:
     return -1
 
 
-def _nodes(tree: "list[tuple[Any, int]]", root_cls: Any) -> "list[dict[str, Any]]":
+def _nodes(
+    tree: "list[tuple[Any, int]]", root_cls: Any, cut: "set[int] | frozenset[int]" = frozenset()
+) -> "list[dict[str, Any]]":
     """What ``desktop/dialogs`` needs of each control of the window as it is:
-    its depth and role, a window's class, and the name and program id of
-    each control inside a dialog box and of each box anywhere (read only
-    there)."""
+    its depth and role, a window's class, the name and program id of each
+    control inside a dialog box and of each box anywhere (read only there),
+    and ``cut`` on a control whose controls were not all walked
+    (:func:`_walk`)."""
     nodes: list[dict[str, Any]] = []
     boxes: list[int] = []  # the depths of the dialog boxes around the walk
     for i, (el, depth) in enumerate(tree):
         while boxes and boxes[-1] >= depth:
             boxes.pop()
+        node: dict[str, Any] = {"depth": depth, "role": ""}
+        if i in cut:
+            node["cut"] = True
         try:
-            role = W.role_name(el.CurrentControlType)
-        except Exception:  # noqa: BLE001
-            role = ""
-        node: dict[str, Any] = {"depth": depth, "role": role}
-        if role == "window" and i > 0:
-            try:
+            node["role"] = W.role_name(el.CurrentControlType)
+            if node["role"] == "window" and i > 0:
                 node["cls"] = str(el.CurrentClassName or "")
-            except Exception:  # noqa: BLE001
-                node["cls"] = ""
-        if boxes or role in D.NAME_BOX_ROLES:
-            # Inside a dialog box, every control; anywhere else, each box
-            # that could be a file name box (a Save dialog the program draws
-            # itself, 35-b review round 3).
-            node["aid"] = _aid(el)
-            try:
+            if boxes or node["role"] in D.NAME_BOX_ROLES:
+                # Inside a dialog box, every control; anywhere else, each box
+                # that could be a file name box (a Save dialog the program
+                # draws itself, 35-b review round 3).
+                node["aid"] = str(el.CurrentAutomationId or "")
                 node["name"] = str(el.CurrentName or "")
-            except Exception:  # noqa: BLE001
-                node["name"] = ""
+        except Exception:  # noqa: BLE001 — a control that went away: not read whole
+            node["cut"] = True
         nodes.append(node)
         if (i == 0 and str(root_cls or "") == D.DIALOG_CLASS) or node.get("cls") == D.DIALOG_CLASS:
             boxes.append(depth)
@@ -506,7 +526,8 @@ def _act(req: dict, facts: dict[str, Any], act: Act) -> dict[str, Any]:
 
     UIA, uia = W._automation()
     root = uia.ElementFromHandle(int(facts["hwnd"]))
-    tree = _walk(uia, root)
+    cut: set[int] = set()
+    tree = _walk(uia, root, FIND_MAX, cut)
     idx = find(tree, dict(req.get("element") or {}))
     if idx < 0:
         return W.refuse("changed", CHANGED)
@@ -529,20 +550,24 @@ def _act(req: dict, facts: dict[str, Any], act: Act) -> dict[str, Any]:
     action = str(req.get("action") or "")
     value = str(req.get("value") or "")
     key = str(req.get("key") or "")
-    # (2) a file dialog that writes, the window itself or one anywhere in it
-    # (an owned Save dialog sits inside its program's window), found again
-    # here on the window as it is: only the path the daemon checked, its
-    # commit only while the box holds that path, nothing else; and no key
-    # aimed outside it while it is open (desktop/dialogs).
+    # (2) a file dialog, the window itself or one anywhere in it (an owned
+    # Save dialog sits inside its program's window), found again here on the
+    # window as it is, whatever its buttons read: only the path the daemon
+    # checked, its commit only while the box holds that path, nothing else;
+    # a dialog box this walk could not read to its file name box, or a
+    # control the daemon judged in a file dialog that this walk finds in
+    # none, refuses everything; and no key aimed outside it while it is open
+    # (desktop/dialogs).
     root_cls = facts.get("cls")
-    nodes = _nodes(tree, root_cls)
+    nodes = _nodes(tree, root_cls, cut)
     found = D.dialogs(nodes, root_cls)
     gov = D.governing(nodes, idx, root_cls, found)
+    if gov is None and req.get("dialog") is not None:
+        return W.refuse("in_dialog", D.UNSURE)
     recheck = None
-    if gov is not None and not gov["open"]:
+    if gov is not None:
         checked = str((req.get("dialog") or {}).get("checked") or "")
-        rule = D.step(action, key=key, role=nodes[idx]["role"], aid=_aid(el), on_box=idx in gov["boxes"],
-                      native=gov.get("native", True), view=D.in_view(nodes, idx, gov))
+        rule = D.judge(nodes, idx, gov, action, key=key, aid=_aid(el))
         if rule == D.REFUSE:
             return W.refuse("in_dialog", D.refusal(gov))
         if rule == D.PATH:

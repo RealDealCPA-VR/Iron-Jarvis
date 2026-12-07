@@ -225,15 +225,15 @@ async def test_an_owned_save_dialog_is_checked_like_any_other(tmp_path: Path, ow
         assert acting.file_dialog(read, at) is not None, read["nodes"]
         # Save while the box holds a bare name: checked first, not pressed.
         res = await tools["desktop_press"].execute({"program": mine["id"], "control": save["id"]}, ctx)
-        assert res.ok is False and "Save was not pressed" in res.error, res.error
+        assert res.ok is False and "was not pressed, so nothing was saved" in res.error, res.error
         # Enter in the box holding it: refused by code before any card (no
         # key is sent: it never reaches the child).
         res = await tools["desktop_key"].execute({"program": mine["id"], "control": box["id"], "key": "Enter"}, ctx)
-        assert res.ok is False and "Save was not pressed" in res.error, res.error
+        assert res.ok is False and "was not pressed, so nothing was saved" in res.error, res.error
         # A path outside the chat's folder: refused before it is typed.
         res = await tools["desktop_type"].execute(
             {"program": mine["id"], "control": box["id"], "text": str(outside)}, ctx)
-        assert res.ok is False and "Jarvis saves only inside this chat's folder" in res.error, res.error
+        assert res.ok is False and "only inside this chat's folder" in res.error, res.error
         # Anything but the name box, Save and Cancel: refused.
         res = await tools["desktop_press"].execute({"program": mine["id"], "control": new_folder["id"]}, ctx)
         assert res.ok is False and "In a Save dialog" in res.error, res.error
@@ -281,11 +281,11 @@ async def test_a_save_dialog_the_program_draws_itself_is_left_to_you(tmp_path: P
         box = _node(turn, mine["id"], lambda n: n.get("aid") == "1001" and n["role"] == "edit")
         save = _node(turn, mine["id"], lambda n: n["role"] == "button" and n["name"] == "Save")
         at = next(i for i, n in enumerate(read["nodes"]) if n.get("id") == box["id"])
-        assert acting.file_dialog(read, at) == {"fields": [box["id"]], "open": False, "native": False}
+        assert acting.file_dialog(read, at) == {"fields": [box["id"]], "native": False}
         # A path outside the chat's folder: refused before it is typed.
         res = await tools["desktop_type"].execute(
             {"program": mine["id"], "control": box["id"], "text": str(outside)}, ctx)
-        assert res.ok is False and "Jarvis saves only inside this chat's folder" in res.error, res.error
+        assert res.ok is False and "only inside this chat's folder" in res.error, res.error
         # The full path of a file in the chat's folder: typed, checked first.
         typed = await tools["desktop_type"].execute(
             {"program": mine["id"], "control": box["id"], "text": str(target)}, ctx)
@@ -299,7 +299,7 @@ async def test_a_save_dialog_the_program_draws_itself_is_left_to_you(tmp_path: P
         out = await desktop_client.act({
             "op": "act", "action": "press", "window": mine["id"], "pid": mine["pid"], "path": mine["path"],
             "element": {"id": save["id"], "name": "Save", "role": "button"},
-            "dialog": {"open": False, "checked": str(target)},
+            "dialog": {"checked": str(target)},
         })
         assert out["ok"] is False and out["code"] == "in_dialog" and "draws itself" in out["error"], out
         again = await look.execute({"program": mine["id"]}, ctx)
