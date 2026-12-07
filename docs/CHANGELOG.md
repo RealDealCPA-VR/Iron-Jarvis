@@ -16,7 +16,7 @@
 
 ## v1.697.0
 
-**Talk to Iron Jarvis from any program with the talk key.** With your hands in another program, press the talk key, say what you want and pause.
+**Ask the council from Build › Code, or in any chat.** The council (*The council: one task, several coding tools* below) is no longer only in Chat › Code. **Talk to Iron Jarvis from any program with the talk key.** With your hands in another program, press the talk key, say what you want and pause.
 
 ## v1.696.0
 

@@ -195,11 +195,17 @@ asked: each attempt's row while it works (**Stop** ends them all), then the
 same card with **Keep** and **Discard all**. The coding tools are given a
 summary of that session so far. Keep lands in the session's folder: on its
 own branch when the session works on one (merged there), otherwise as
-changes not committed yet, for you to look over. Start and Keep wait while
-the session's own tool or its helpers are still working in the folder, its
-tests are being checked, it is open in a terminal, or another coding session
-there (in Build › Code or Chat › Code) has a reply running or is changing
-its files, and they say which. While the session is busy with
+changes not committed yet, for you to look over. Start and Keep do not go
+ahead, and say why, while the session's own tool or its helpers are still
+working in the folder, its tests are being checked, it is open in a
+terminal, another coding session there (in Build › Code or Chat › Code) has
+a reply running, a Chat › Code session there is busy changing its files, or
+another session's council there is starting, keeping or discarding. When
+another Build › Code session is in the middle of changing the folder's files
+(a rewind, a revert in its Changes pane, a git action), Start waits for that
+change to finish and makes the council's copies from the folder as it left
+it; after two minutes of waiting it says the folder is busy, and nothing
+starts. While the session is busy with
 something else (being rewound, moved to another account, or the council
 starting or keeping an attempt in another window), they say that instead. A
 message sent while the council starts is told "This session is starting the
@@ -216,6 +222,17 @@ their next step; a coding tool that cannot change its mode in the middle of a
 reply is stopped, and its row says why. A second council asked while one
 still works does not start: the message says to wait for its card or press
 **Stop** on it.
+
+Deleting a Build › Code session takes its councils with it: every attempt's
+folder goes to Iron Jarvis's trash (each attempt's branch is kept), and the
+council's hidden session goes too. While its council is still working, or
+keeping or discarding an attempt, the delete does not happen: the message
+says to wait for the council's card or press **Stop** on it, or to try again
+in a moment. If an attempt's folder cannot be moved (a program still has a
+file open there), the session is not deleted and the message names that
+folder; another attempt's folder that already moved stays in the trash.
+Archiving a session keeps its councils as they are: bring it back and the
+card is there again.
 
 **In any chat.** Say it in your own words: "ask the council to add a rate
 limit in my shop folder". When the folder is only named, not given with its
