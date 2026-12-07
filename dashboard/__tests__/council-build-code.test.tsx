@@ -450,4 +450,13 @@ describe("the council asked in chat", () => {
     expect(screen.getByTestId("approval-cost")).toHaveTextContent("the whole card in words");
     expect(screen.getByTestId("approval-why")).toHaveTextContent("the whole card on one line");
   });
+
+  it("after a reload (no start card) the card in words keeps one line per seat (review 4)", () => {
+    const words = "The council will do this task 2 times.\n• Codex · on this PC\n• glm-local (Ollama) · on this PC";
+    render(<ApprovalCard approval={{ ...approval, costNote: words }} scope="chat" />);
+    const cost = screen.getByTestId("approval-cost");
+    expect(cost.textContent).toBe(words);
+    // The lines are drawn as lines, not run together into one paragraph.
+    expect(cost.className.split(/\s+/)).toContain("whitespace-pre-line");
+  });
 });

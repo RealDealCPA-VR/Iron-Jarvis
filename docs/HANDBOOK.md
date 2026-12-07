@@ -196,9 +196,10 @@ same card with **Keep** and **Discard all**. The coding tools are given a
 summary of that session so far. Keep lands in the session's folder: on its
 own branch when the session works on one (merged there), otherwise as
 changes not committed yet, for you to look over. Start and Keep wait while
-anything is still working in the folder (the session's own tool or its
-helpers, its tests being checked, the session open in a terminal, or another
-session's reply there), and say which. While the session is busy with
+the session's own tool or its helpers are still working in the folder, its
+tests are being checked, it is open in a terminal, or another coding session
+there (in Build › Code or Chat › Code) has a reply running or is changing
+its files, and they say which. While the session is busy with
 something else (being rewound, moved to another account, or the council
 starting or keeping an attempt in another window), they say that instead. A
 message sent while the council starts is told "This session is starting the
@@ -223,8 +224,8 @@ is the start card, in full. **Allow once** starts the council in a new coding
 session in that folder (it starts with the folder's own defaults); **Deny**
 starts nothing. It asks every time, whatever the chat's level, and the reply
 has **Open the council's session**, where its card is when it ends. From a
-phone or another program that cannot show a card, the council does not start:
-the answer says it needs your OK in the Iron Jarvis window.
+phone message or another program that cannot show a card, the council does
+not start: the answer says it needs your OK in the Iron Jarvis window.
 
 **Behind it.** A Build › Code session's council runs in one Chat › Code
 session of its own in the same folder, which is never listed (not in Chat ›

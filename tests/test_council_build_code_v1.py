@@ -174,6 +174,29 @@ def council_lines(svc: StandInHost, sid: str) -> list[dict]:
     return [e for e in svc.live[sid].log.mine if e.get("type") == H.EVENT]
 
 
+def hold_reply(app, thread_id: str, turn_id: str) -> tuple[Any, asyncio.Event]:
+    """A Chat › Code reply running on ``thread_id`` in the REAL durable
+    registry (its frames wait on the returned event)."""
+    from iron_jarvis.daemon.routes.chat import _turn_logs
+
+    gate = asyncio.Event()
+
+    async def frames():
+        await gate.wait()
+        if False:  # an async generator that yields nothing
+            yield ""
+
+    lg = _turn_logs(SimpleNamespace(platform=app.state.platform)).start(turn_id, thread_id, frames())
+    lg.surface = "build"
+    return lg, gate
+
+
+async def let_go(*gates: asyncio.Event) -> None:
+    for g in gates:
+        g.set()
+    await asyncio.sleep(0.05)
+
+
 def head_of(folder: Path) -> str:
     return git("rev-parse", "HEAD", cwd=folder)
 
@@ -300,6 +323,24 @@ async def test_a_council_from_a_codex_session_ends_with_one_card_there_and_keep_
     svc.live[other.id].turn = RunningTurn()  # another session's reply in the folder
     await keep_refused(BR.OTHER_SESSION)
     svc.live[other.id].turn = None
+    # A Chat › Code session working in the folder directly (review 4 of
+    # 23-c): its reply running, or it held for something that may change its
+    # files (a rewind, a git action): refused, nothing changed.
+    from iron_jarvis.daemon.routes import build as RB
+
+    jarvis = await asyncio.to_thread(S.create, app.state.platform.engine, str(repo), "Jarvis in the shop", {})
+    jarvis_reply, gate = hold_reply(app, jarvis.id, "t-jarvis-reply")
+    try:
+        await keep_refused(BR.OTHER_SESSION)
+    finally:
+        await let_go(gate)
+    await until(lambda: jarvis_reply.status != "running")
+    RB._STARTING.add(jarvis.id)
+    try:
+        await keep_refused(H.OTHER_SESSION_BUSY)
+    finally:
+        RB._STARTING.discard(jarvis.id)
+    assert live.claim == ""
     svc._in_a_terminal = lambda _row: True  # the session is open in a terminal
     await keep_refused(BR.IN_TERMINAL.format(label=lab))
     del svc._in_a_terminal
@@ -428,6 +469,90 @@ async def test_start_waits_while_the_sessions_tool_works_and_the_card_stays_good
     assert card["plan_id"] in C._PLANS
     host = H._find(app.state.platform.engine, row.id)
     assert not host or not S._messages(host[0])
+
+
+async def test_start_waits_for_a_chat_code_session_working_in_the_folder(app, fake, repo, monkeypatch):
+    """Review 4 of 23-c: a Chat › Code session working in the Build › Code
+    session's folder — the same folder, one inside it or one that holds it —
+    with a reply running (in the durable registry, or only in the turn
+    registry), or held for something that may change its files (a rewind, a
+    git action): Start refuses in words, the card stays good, nothing is
+    written. Not counted: one on its own branch copy, one in a folder whose
+    name only begins the same, one only compacting, and the council's own
+    host (``host_busy`` answers for it)."""
+    from iron_jarvis.core.turns import TURNS
+    from iron_jarvis.daemon.routes import build as RB
+
+    await enable(app)
+    wire_models(app, monkeypatch, World({"ollama": failing_script()}))
+    svc = host_tools(app, SCRIPTS)
+    row = codex_session(app, svc, repo)
+    sid = row.id
+    engine = app.state.platform.engine
+    first = head_of(repo)
+    seats = [{"provider": "ollama", "model": "glm-local"}]
+    status, card = await asgi(app, "POST", f"/build/app/sessions/{sid}/council/plan", {"task": TASK, "seats": seats})
+    assert status == 200, card
+    host = H._find(engine, sid)[0]
+
+    async def start_refused(words: str) -> None:
+        status, body = await asgi(app, "POST", f"/build/app/sessions/{sid}/council/start",
+                                  {"plan_id": card["plan_id"]})
+        assert (status, body.get("detail")) == (409, f"{words} {H.NOTHING_STARTED}"), body
+        assert card["plan_id"] in C._PLANS, "the card stays good"
+        assert svc.live[sid].claim == "" and council_lines(svc, sid) == []
+        assert not S._messages(S.get_row(engine, host.id)), "nothing was sent to the host"
+        assert git("status", "--porcelain", cwd=repo) == "" and head_of(repo) == first
+
+    async def chat_code(folder: Path, title: str, setup: "dict[str, Any] | None" = None) -> Any:
+        return await asyncio.to_thread(S.create, engine, str(folder), title, setup or {})
+
+    # The same folder, a folder inside it, a folder that holds it.
+    inside = repo / "src"
+    inside.mkdir(exist_ok=True)
+    for n, folder in enumerate((repo, inside, repo.parent)):
+        jarvis = await chat_code(folder, f"Jarvis {n}")
+        reply, gate = hold_reply(app, jarvis.id, f"t-jarvis-{n}")
+        try:
+            await start_refused(BR.OTHER_SESSION)
+        finally:
+            await let_go(gate)
+        await until(lambda: reply.status != "running")
+    # A reply only the turn registry knows of (no durable log).
+    jarvis = await chat_code(repo, "Jarvis in the turn registry")
+    with TURNS.thread_turn(jarvis.id):
+        await start_refused(BR.OTHER_SESSION)
+    # Held for a rewind or a git action, no reply running.
+    RB._STARTING.add(jarvis.id)
+    try:
+        await start_refused(H.OTHER_SESSION_BUSY)
+        # ... but only compacting writes no file: not counted.
+        RB._COMPACTING.add(jarvis.id)
+        try:
+            assert await asyncio.to_thread(H.folder_busy, svc, row) == ""
+        finally:
+            RB._COMPACTING.discard(jarvis.id)
+    finally:
+        RB._STARTING.discard(jarvis.id)
+
+    # NOT counted, each with a reply running: one on its own branch copy (it
+    # works in that copy, beside the folder), one in a folder whose name only
+    # begins the same, and the council's own host.
+    made = B.start(str(repo), title="Jarvis on its branch")
+    work = Path(made.pop("folder", "") or made["worktree"])
+    on_branch = await chat_code(work, "Jarvis on its branch", {"git": made})
+    assert S.git_of(on_branch) and S.folder_of(on_branch) == str(work)
+    beside = repo.parent / f"{repo.name}-other"
+    beside.mkdir(exist_ok=True)
+    next_door = await chat_code(beside, "Jarvis next door")
+    held = [hold_reply(app, t.id, f"t-not-{n}") for n, t in enumerate((on_branch, next_door, host))]
+    try:
+        assert await asyncio.to_thread(H.folder_busy, svc, row) == ""
+    finally:
+        await let_go(*(g for _lg, g in held))
+    for lg, _g in held:
+        await until(lambda lg=lg: lg.status != "running")
+    assert card["plan_id"] in C._PLANS and council_lines(svc, sid) == []
 
 
 def other_doors(svc: StandInHost, rec: Any) -> tuple[str, str, str]:

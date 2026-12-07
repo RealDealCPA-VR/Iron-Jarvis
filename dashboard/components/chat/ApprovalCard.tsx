@@ -471,8 +471,13 @@ export function ApprovalCard({
 
       {approval.costNote && !startCard && (
         // v1.381.0 review: a long word (a quoted shell line, a path) wraps
-        // instead of widening the card past a phone's 390 px.
-        <p data-testid="approval-cost" className="text-[11px] leading-relaxed text-zinc-400 [overflow-wrap:anywhere]">
+        // instead of widening the card past a phone's 390 px. Next leaps
+        // 23-c review 4: its lines stay lines (the council's start card in
+        // words, read back after a reload, is one line per seat).
+        <p
+          data-testid="approval-cost"
+          className="whitespace-pre-line text-[11px] leading-relaxed text-zinc-400 [overflow-wrap:anywhere]"
+        >
           {approval.costNote}
         </p>
       )}

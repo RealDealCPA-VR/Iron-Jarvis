@@ -38,6 +38,8 @@ from iron_jarvis.harness import council_hosts as H
 from iron_jarvis.harness import sessions as S
 from tests.test_build_sessions_v1367 import asgi
 from tests.test_council_build_code_v1 import codex_session, host_tools
+from tests.test_council_build_code_v1 import hold_reply as _hold
+from tests.test_council_build_code_v1 import let_go as _let_go
 from tests.test_council_tools_v1 import (  # noqa: F401 — the shared fixtures
     _isolated,
     app,
@@ -58,29 +60,6 @@ def _scene(app, repo) -> tuple[Any, Any, Any]:
     host = H.host_for(app.state.platform.engine, row)
     plain = S.create(app.state.platform.engine, str(repo), title="Shop work by hand")
     return row, host, plain
-
-
-def _hold(app, thread_id: str, turn_id: str) -> tuple[Any, asyncio.Event]:
-    """A Chat › Code reply running on ``thread_id`` in the durable registry
-    (its frames wait on the returned event)."""
-    from iron_jarvis.daemon.routes.chat import _turn_logs
-
-    gate = asyncio.Event()
-
-    async def frames():
-        await gate.wait()
-        if False:  # an async generator that yields nothing
-            yield ""
-
-    lg = _turn_logs(SimpleNamespace(platform=app.state.platform)).start(turn_id, thread_id, frames())
-    lg.surface = "build"
-    return lg, gate
-
-
-async def _let_go(*gates: asyncio.Event) -> None:
-    for g in gates:
-        g.set()
-    await asyncio.sleep(0.05)
 
 
 # --------------------------------------------------------------------------- #

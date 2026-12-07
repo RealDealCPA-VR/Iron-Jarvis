@@ -145,8 +145,11 @@ describe("the mission card says what a priced ask costs, before Allow", () => {
     // The quiet line: the undo line's own look — theme tokens, whole pixels,
     // no border, no box.
     // v1.449.0 (plan 0h.5 item 17, moved on purpose): the mission screen mounts
-    // THE chat card, so the line is the chat card's own quiet cost line.
-    expect(cost.className).toBe("text-[11px] leading-relaxed text-zinc-400 [overflow-wrap:anywhere]");
+    // THE chat card, so the line is the chat card's own quiet cost line
+    // (23-c review 4: its own line breaks kept, which changes no look).
+    expect(cost.className).toBe(
+      "whitespace-pre-line text-[11px] leading-relaxed text-zinc-400 [overflow-wrap:anywhere]",
+    );
     // Allow still answers exactly that ask, once.
     fireEvent.click(allow);
     await waitFor(() => expect(H.posts).toEqual([{ path: "/chat/approvals/ask-7", body: { decision: "once" } }]));

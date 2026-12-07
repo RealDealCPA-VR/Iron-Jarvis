@@ -216,9 +216,10 @@ def register(app: FastAPI, d: Any) -> None:
             return _no(H.held_words(live, label, keep=False))
         try:
             # Anything still writing in its folder (its tool by itself, its
-            # helpers, its check, a terminal, another session's reply there):
-            # the copies would catch the folder midway. Read with the session
-            # held, so no message of its own starts meanwhile.
+            # helpers, its check, a terminal, another Build › Code session's
+            # reply there, a Chat › Code session working there): the copies
+            # would catch the folder midway. Read with the session held, so
+            # no message of its own starts meanwhile.
             busy = await asyncio.to_thread(H.folder_busy, service, row)
             if busy:
                 return _no(f"{busy} {H.NOTHING_STARTED}")
@@ -322,7 +323,7 @@ def register(app: FastAPI, d: Any) -> None:
         _GIT_ACTING.add(host.id)
         try:
             # The folder's busy rule (its check, its tool by itself, a helper,
-            # a terminal, another session's reply there) is read INSIDE the
+            # a terminal, another session's reply or work there) is read INSIDE the
             # locks below, by ``attempts.keep`` (``council_hosts.
             # keep_refusal``): the check and the landing are one step.
             platform = d.platform

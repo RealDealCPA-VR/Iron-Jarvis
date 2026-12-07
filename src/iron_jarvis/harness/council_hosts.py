@@ -413,6 +413,72 @@ KEEP_FROM_ITS_SESSION = (
     "This council was asked from a Build › Code session: keep its attempt there, where the session is "
     "held while the files land. Nothing was changed."
 )
+#: Review 4 of 23-c: a Chat › Code session in the same folder is held for
+#: something that may change its files (a reply starting, a rewind, a git
+#: action, Keep or Discard of its attempts, a night task landing) while no
+#: reply of its runs. A reply of its that runs is ``branching.OTHER_SESSION``,
+#: the words a Build › Code session's reply there gets.
+OTHER_SESSION_BUSY = "Another session is busy in this folder right now: wait until it is done first."
+
+
+def _overlaps(mine: str, theirs: str) -> bool:
+    """The same folder, one inside the other, or one holding it
+    (``branching._same_folder_running``'s own test). Pure."""
+    import os
+
+    a = os.path.normcase(os.path.abspath(mine))
+    b = os.path.normcase(os.path.abspath(theirs))
+    return a == b or b.startswith(a.rstrip(os.sep) + os.sep) or a.startswith(b.rstrip(os.sep) + os.sep)
+
+
+def chat_code_busy_words(svc: Any, rec: Any) -> str:
+    """REVIEW 4 OF 23-c: a CHAT › CODE session working in the Build › Code
+    session ``rec``'s folder — its own working folder (``sessions.folder_of``:
+    one on its own branch works in its copy, elsewhere) is that folder, one
+    inside it or one that holds it — with a reply running (the durable
+    registry's ``running()`` or ``TURNS.thread_states``, as
+    ``routes/build._running_turn`` reads it): ``branching.OTHER_SESSION``;
+    or held for something that may change its files
+    (``routes/build._STARTING``, its Compact left out — that writes no
+    file): :data:`OTHER_SESSION_BUSY`. A council HOST is never counted: its
+    attempts work in copies, and ``build_app_council.host_busy`` answers for
+    it (Keep holds its own host in ``_STARTING``). "" = none. BLOCKING (one
+    read of the rows). Raises when it cannot read (:func:`folder_busy` says
+    that as :data:`FOLDER_UNSURE`)."""
+    from sqlmodel import select
+
+    from ..core.db import session_scope
+    from ..core.models import BUILD_SURFACE, ChatThreadRecord as T
+    from ..core.turns import TURNS
+    from ..daemon.routes import build as RB
+    from ..hosted import branching as BR
+    from . import sessions as S
+
+    mine = str(getattr(rec, "folder", "") or "").strip()
+    if not mine:
+        return ""
+    logs = getattr(getattr(svc, "platform", None), "turn_logs", None)
+    running = {str(lg.thread_id) for lg in (logs.running() if logs is not None else []) if lg.thread_id}
+    running |= {str(t) for t, s in TURNS.thread_states().items() if (s or {}).get("running")}
+    held = frozenset(RB._STARTING) - frozenset(RB._COMPACTING)  # noqa: SLF001 — the sessions held now
+    ids = sorted((running | set(held)) - {""})
+    if not ids:
+        return ""
+    with session_scope(svc.engine) as db:
+        rows = list(db.exec(select(T).where(T.id.in_(ids), T.surface == BUILD_SURFACE)))  # type: ignore[attr-defined]
+        for r in rows:
+            db.expunge(r)
+    found = ""
+    for r in sorted(rows, key=lambda r: str(r.id)):
+        if is_hidden(r):
+            continue
+        theirs = S.folder_of(r)
+        if not theirs or not _overlaps(mine, theirs):
+            continue
+        if r.id in running:
+            return BR.OTHER_SESSION
+        found = OTHER_SESSION_BUSY
+    return found
 
 
 def folder_busy(svc: Any, rec: Any) -> str:
@@ -420,10 +486,12 @@ def folder_busy(svc: Any, rec: Any) -> str:
     written now, in words ("" = it may): its check runs
     (``hosted/proof.checking``), or anything Iron Jarvis knows of writes in
     it — a reply, its tool working by itself or its helpers, a helper
-    session, the session open in a terminal, another session's reply in the
-    same folder (``hosted/branching.files_busy_words``, the Changes pane's
-    one rule). The council's start (with the session held) and Keep (inside
-    its locks) both refuse by it. BLOCKING. Never raises (unsure is busy)."""
+    session, the session open in a terminal, another Build › Code session's
+    reply in the same folder (``hosted/branching.files_busy_words``, the
+    Changes pane's one rule), and a Chat › Code session working there
+    (:func:`chat_code_busy_words`, review 4). The council's start (with the
+    session held) and Keep (inside its locks) both refuse by it. BLOCKING.
+    Never raises (unsure is busy)."""
     from ..hosted import branching as BR
     from ..hosted import proof as PROOF
     from ..hosted import session_git as SG
@@ -434,7 +502,7 @@ def folder_busy(svc: Any, rec: Any) -> str:
         if PROOF.checking(svc, rec.id):
             return SG.CHECKING_NOW
         live = getattr(svc, "live", {}).get(rec.id)
-        return BR.files_busy_words(svc, rec, live)
+        return BR.files_busy_words(svc, rec, live) or chat_code_busy_words(svc, rec)
     except Exception:  # noqa: BLE001 — unsure is busy
         log.warning("could not tell whether a Build › Code session's folder is free", exc_info=True)
         return FOLDER_UNSURE
@@ -579,8 +647,8 @@ __all__ = [
     "COUNCIL_STARTING", "COUNCIL_WORKING", "DISCARD_RUNNING",
     "EVENT", "FOLDER_UNSURE", "HELD", "HOST_KEY", "HostRefused", "KEEP_WHILE_RUNNING", "KIND_BUILD_CODE",
     "MESSAGE_ON_HOST", "NOTHING_CHANGED_TAIL", "NOTHING_STARTED", "NOTHING_STARTED_TAIL", "NOT_HOSTED", "NO_FOLDER",
-    "PLANNING", "RUNNING", "account_title", "address_of", "addresses", "card_words",
-    "clean_host", "host_for", "host_of", "hosted_handoff", "hosted_row_of", "is_hidden", "keep_refusal",
+    "OTHER_SESSION_BUSY", "PLANNING", "RUNNING", "account_title", "address_of", "addresses", "card_words",
+    "chat_code_busy_words", "clean_host", "host_for", "host_of", "hosted_handoff", "hosted_row_of", "is_hidden", "keep_refusal",
     "folder_busy", "held_words", "lands_in_folder", "last_question", "level_for", "level_now", "notice_fields",
     "read_events",
     "session_caller", "session_parent", "session_pin", "tool_label", "write_event",
