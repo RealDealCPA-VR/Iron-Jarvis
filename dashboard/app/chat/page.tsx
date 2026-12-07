@@ -16770,8 +16770,13 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
                       }}
                     />
                     {/* 37-b (D-37.2): the talk key, offered once in the desktop
-                        app, the first time you talk here or open Quick Ask. */}
-                    <TalkKeyOffer trigger={compact || dictation.listening} />
+                        app, the first time you talk here or open Quick Ask;
+                        it waits while the talk key's strip is up (one row
+                        above the box at a time in Quick Ask's small window). */}
+                    <TalkKeyOffer
+                      trigger={compact || dictation.listening}
+                      hold={quickListen.active || quickListen.finishing}
+                    />
                     {/* Voice status strip — live mic/speech feedback for both the
                         composer mic and hands-free Voice Chat. */}
                     {(voiceMode ||
@@ -16812,7 +16817,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
                           <span className="text-zinc-400">
                             listening…
                             {quickListen.active
-                              ? " pause to send, or press the talk key again"
+                              ? " pause or press again to send"
                               : voiceMode
                                 ? " pause to send"
                                 : ""}

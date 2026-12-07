@@ -135,36 +135,37 @@ With your hands in another program, press the talk key, say what you want and
 pause. Quick Ask opens listening, sends what you said, shows the answer and
 reads it aloud.
 
-**Turning it on.** A key that works in every program takes that key away
-from all the others, so Iron Jarvis never holds one by itself. The first time
-you open Quick Ask, or use the chat's microphone, in the desktop app, one line
-offers it: "Talk to Iron Jarvis from any program: press Ctrl+Alt+Space, say
-what you want, and pause. While the talk key is on, other programs no longer
-get that key." Press **Turn on the talk key**, **No thanks**, or **Another
-key…** to pick a different one. It is offered once. Later, ask in chat ("turn
-on the talk key": it asks you before it takes a key, every time; turning it
-off happens at once) or open **Settings › System › Desktop app**: the row **Talk
+**Turning it on.** A key that works in every program takes that key away from
+all the others, so Iron Jarvis never holds one by itself. The first time you
+open Quick Ask, or use the chat's microphone, in the desktop app, one line
+offers it: "Talk to Iron Jarvis from any program with Ctrl+Alt+Space. While it
+is on, other programs no longer get that key." Press **Turn on the talk key**,
+**No thanks**, or **Another key…** to pick a different one. It is offered
+once. One offer is on screen at a time: it waits while Quick Ask is listening,
+and while replies are still the demo's (until you choose a model), so the
+small Quick Ask window keeps room to read. Later, ask in chat ("turn on the
+talk key": it asks you before it takes a key, every time; turning it off
+happens at once) or open **Settings › System › Desktop app**: the row **Talk
 key: talk to Iron Jarvis from any program** has **Off**, **Ctrl+Alt+Space
-(suggested)**, **Ctrl+Shift+Alt+Space** and **Ctrl+Alt+Enter**, and like
-every setting its change has Undo. The desktop app picks the change up within
-about 15 seconds. The line under the row says what the app really holds: the
-key, or that another program holds the key you picked, in which case no talk
-key is on (nothing else is taken in its place) until you pick another;
-Iron Jarvis also tries again later. **Help** lists it beside the other two
-keys.
+(suggested)**, **Ctrl+Shift+Alt+Space** and **Ctrl+Alt+Enter**, and like every
+setting its change has Undo. The desktop app picks the change up within about
+15 seconds. The line under the row says what the app really holds: the key, or
+that another program holds the key you picked, in which case no talk key is on
+(nothing else is taken in its place) until you pick another; Iron Jarvis also
+tries again later. **Help** lists it beside the other two keys.
 
 **Using it.** Press the key in any program. Quick Ask opens with the
-microphone on: a red dot, a microphone and the words "listening… pause to
-send, or press the talk key again", and the words you say appear as you say
-them. Outside the window, the Iron Jarvis icon in the tray (by the clock)
-turns into a red microphone and says **Iron Jarvis — Listening**; when the
-main window is open, its taskbar button shows the microphone too. Pause and
-what you said is sent, or press the key again to send it at once. The answer
-is shown and read aloud: that one answer, even when **Read replies aloud** is
-off. Close Quick Ask and that reading stops (with **Read replies aloud** on,
-replies are read as they are everywhere else). If Quick Ask is already open,
-a press listens there. The tray's **Talk to Iron Jarvis** does the same as
-the key, so it works with no key at all.
+microphone on: a red dot, a microphone and the words "listening… pause or
+press again to send", and the words you say appear as you say them. Outside
+the window, the Iron Jarvis icon in the tray (by the clock) turns into a red
+microphone and says **Iron Jarvis — Listening**; when the main window is open,
+its taskbar button shows the microphone too. Pause and what you said is sent,
+or press the key again to send it at once. The answer is shown and read aloud:
+that one answer, even when **Read replies aloud** is off. Close Quick Ask and
+that reading stops (with **Read replies aloud** on, replies are read as they
+are everywhere else). If Quick Ask is already open, a press listens there. The
+tray's **Talk to Iron Jarvis** does the same as the key, so it works with no
+key at all.
 
 **The microphone is open only between your press and the send.** It closes
 when what you said is sent; when you press Esc (nothing is sent, and the

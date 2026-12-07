@@ -83,6 +83,9 @@ const H = vi.hoisted(() => {
       resetStream: vi.fn(),
     },
     events: [] as { id: string; type: string; payload: Record<string, unknown> }[],
+    // The app's daemon provider, when a test sets it (null: as outside it):
+    // what /health said so far (null: not answered yet).
+    daemon: null as null | { health: Record<string, unknown> | null },
   };
 });
 
@@ -178,6 +181,16 @@ vi.mock("@/lib/useTTS", () => ({
     speak: H.tts.speak, resetStream: H.tts.resetStream, speakMore: H.tts.speakMore, cancel: H.tts.cancel,
   }),
 }));
+vi.mock("@/lib/daemon", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/daemon")>();
+  return {
+    ...actual,
+    useDaemon: () => {
+      const base = actual.useDaemon();
+      return H.daemon ? { ...base, provided: true, health: H.daemon.health as unknown as typeof base.health } : base;
+    },
+  };
+});
 vi.mock("@/lib/useProviderHealth", () => ({
   useProviderHealth: () => ({ byProvider: {}, defaultProvider: "", loading: false, stale: false, refresh: () => {} }),
 }));
@@ -262,6 +275,7 @@ beforeEach(() => {
   H.stream.release = null;
   H.stream.aborts = 0;
   H.events.length = 0;
+  H.daemon = null;
   Object.assign(H.dict, {
     supported: true, reason: null, engine: "server", listening: false, processing: false,
     transcript: "", interim: "", error: null, starts: 0, stops: 0, resets: 0,
@@ -339,7 +353,7 @@ describe("the talk key opens Quick Ask listening (37-b)", () => {
     // The reply being read aloud stops first: the microphone must not hear it.
     expect(H.tts.cancel).toHaveBeenCalled();
     const strip = await screen.findByTestId("quick-listen-strip");
-    expect(strip.textContent).toContain("listening… pause to send, or press the talk key again");
+    expect(strip.textContent).toContain("listening… pause or press again to send");
     // An icon too, never the dot's colour alone.
     expect(strip.querySelector("svg")).not.toBeNull();
     expect(window.location.search).not.toContain("listen=");
@@ -798,12 +812,53 @@ describe("the talk key is offered once, never held unasked (D-37.2)", () => {
     expect(window.localStorage.getItem(TALK_KEY_OFFERED)).toBeNull();
   });
 
+  it("it waits, unshown and not remembered, while the strip is up, then shows", async () => {
+    const { getState } = withShell(SHELL_OFF);
+    const { rerender } = render(<TalkKeyOffer trigger hold />);
+    await waitFor(() => expect(getState).toHaveBeenCalledTimes(1));
+    await settle();
+    expect(screen.queryByTestId("talk-key-offer")).toBeNull();
+    expect(window.localStorage.getItem(TALK_KEY_OFFERED)).toBeNull();
+    rerender(<TalkKeyOffer trigger hold={false} />);
+    await screen.findByTestId("talk-key-offer");
+    expect(window.localStorage.getItem(TALK_KEY_OFFERED)).toBe("1");
+  });
+
+  it("one offer at a time: it waits until Iron Jarvis answered, and while the demo model is the default", async () => {
+    // Not answered yet: whether the demo is up is not known, so it waits.
+    H.daemon = { health: null };
+    const { getState } = withShell(SHELL_OFF);
+    const { rerender } = render(<TalkKeyOffer trigger />);
+    await waitFor(() => expect(getState).toHaveBeenCalledTimes(1));
+    await settle();
+    expect(screen.queryByTestId("talk-key-offer")).toBeNull();
+    // The demo model is the default: the demo's own offer is the one there.
+    H.daemon = { health: { default_provider: "mock", default_model: "", providers: [] } };
+    rerender(<TalkKeyOffer trigger />);
+    await settle();
+    expect(screen.queryByTestId("talk-key-offer")).toBeNull();
+    expect(window.localStorage.getItem(TALK_KEY_OFFERED)).toBeNull();
+    // A model is chosen: the demo's offer is gone, so this one shows.
+    H.daemon = { health: { default_provider: "ollama", default_model: "a-model", providers: [] } };
+    rerender(<TalkKeyOffer trigger />);
+    await screen.findByTestId("talk-key-offer");
+    expect(window.localStorage.getItem(TALK_KEY_OFFERED)).toBe("1");
+  });
+
   it("the answer window offers it the first time Quick Ask opens", async () => {
     withShell(SHELL_OFF);
     window.history.replaceState({}, "", COMPACT_URL);
     render(<ChatPage />);
     await screen.findByTestId("talk-key-offer");
     expect(H.api.puts.some((p) => p.path === "/settings/values")).toBe(false);
+    // A press: one row above the box at a time, so the offer waits while
+    // the strip is up, and comes back when the microphone closes.
+    press("listen");
+    await listeningNow();
+    expect(screen.queryByTestId("talk-key-offer")).toBeNull();
+    fireEvent.click(screen.getByText("stop listening"));
+    await screen.findByTestId("talk-key-offer");
+    expect(screen.queryByTestId("quick-listen-strip")).toBeNull();
   });
 
   it("the main window's chat offers it the first time its microphone listens, and not before", async () => {
