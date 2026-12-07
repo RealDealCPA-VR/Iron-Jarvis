@@ -59,6 +59,17 @@ export interface HandOverView {
   /** Words: why it may not go ("" when it may). */
   refusal: string;
   plainHttp: string;
+  /** 41-d: a coding session's work (its branch, commits, uncommitted
+   *  changes, whether a hand-off note goes); null for a chat. */
+  code: HandOverCode | null;
+}
+
+/** 41-d: what of a Chat › Code session goes (never its words or paths). */
+export interface HandOverCode {
+  branch: string;
+  commits: number;
+  changes: number;
+  handoff: boolean;
 }
 
 // --------------------------------------------------------------------------- //
@@ -85,6 +96,32 @@ export const LOCAL_ONLY_LINE = "This chat is Local only: it stays on computers o
 
 export function hint(name: string): string {
   return `Hand this chat over to ${name}`;
+}
+
+// 41-d: a coding session (Chat › Code's ⋯ menu).
+export function codeCardTitle(name: string): string {
+  return `Send this coding session to ${name}`;
+}
+
+export function codeHint(name: string): string {
+  return `Hand this coding session over to ${name}, with its branch and your uncommitted changes`;
+}
+
+export const CODE_CARRIES_ON =
+  "It carries on there by itself, as a coding session on its own branch with your uncommitted changes in place. The result comes back into this session.";
+
+/** "The branch main with 3 commits, and 4 uncommitted changes." */
+export function codeLine(c: HandOverCode): string {
+  const on = c.branch ? `The branch ${c.branch}` : "The branch";
+  let s = `${on} with ${c.commits} commit${c.commits === 1 ? "" : "s"}`;
+  s += c.changes > 0 ? `, and ${c.changes} uncommitted change${c.changes === 1 ? "" : "s"}.` : ", and no uncommitted changes.";
+  return s;
+}
+
+export const CODE_HANDOFF_LINE = "A note of what was done so far, written from Iron Jarvis's own record.";
+
+export function codeSizeLine(totalBytes: number): string {
+  return `${mb(totalBytes)} in all.`;
 }
 
 export function mb(size: number): string {
@@ -232,7 +269,15 @@ export function decodeView(raw: unknown, peer: string): HandOverView | null {
     localOnly: r.local_only === true,
     refusal: str(r.refusal),
     plainHttp: str(r.plain_http),
+    code: decodeCode(r.code),
   };
+}
+
+function decodeCode(raw: unknown): HandOverCode | null {
+  if (!raw || typeof raw !== "object") return null;
+  const r = raw as Record<string, unknown>;
+  const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? Math.floor(v) : 0);
+  return { branch: str(r.branch), commits: num(r.commits), changes: num(r.changes), handoff: r.handoff === true };
 }
 
 export function handOverPath(name: string): string {

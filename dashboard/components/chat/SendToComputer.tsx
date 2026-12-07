@@ -36,6 +36,11 @@ import { failureOf } from "@/lib/loadFailed";
 import {
   CANCEL,
   CARRIES_ON,
+  CODE_CARRIES_ON,
+  CODE_HANDOFF_LINE,
+  codeCardTitle,
+  codeLine,
+  codeSizeLine,
   LOCAL_ONLY_LINE,
   NOT_READ,
   NOT_SAVED,
@@ -63,9 +68,11 @@ export interface SendToComputerProps {
   onClose: () => void;
   /** Sent and started there: the daemon's words. */
   onSent?: (words: string) => void;
+  /** 41-d: "code" for a Chat › Code session (its title before the read). */
+  kind?: "chat" | "code";
 }
 
-export function SendToComputer({ peer, threadId, onClose, onSent }: SendToComputerProps) {
+export function SendToComputer({ peer, threadId, onClose, onSent, kind = "chat" }: SendToComputerProps) {
   // What was read, and for which computer and chat: the card shows (and Send
   // posts) only a read of the chat and computer it is open for now, so a
   // card whose chat changed under it never shows one chat and sends another.
@@ -144,20 +151,39 @@ export function SendToComputer({ peer, threadId, onClose, onSent }: SendToComput
   }
 
   const refusal = view?.refusal ?? "";
+  const code = view?.code ?? null;
+  const title = kind === "code" || code ? codeCardTitle(peer) : cardTitle(peer);
   return (
     <div
       role="dialog"
-      aria-label={cardTitle(peer)}
+      aria-label={title}
       data-testid="send-to-computer"
       className="w-full max-w-md min-w-0 space-y-2 rounded-lg border border-white/10 bg-zinc-900 p-3 text-[13px] text-zinc-200"
     >
-      <p className="font-medium">{cardTitle(peer)}</p>
+      <p className="font-medium">{title}</p>
       {reading && (
         <p className="flex items-center gap-1.5 text-[12px] text-zinc-500" role="status">
           <Loader2 className="h-3 w-3 animate-spin" aria-hidden /> {READING}
         </p>
       )}
-      {view && (
+      {view && code && (
+        // 41-d: a coding session: its branch, its changes, the note.
+        <div className="min-w-0 space-y-1.5 text-[12px] text-zinc-400" data-testid="send-to-code">
+          <p data-testid="send-to-code-branch" className="min-w-0 break-words">
+            {codeLine(code)}
+          </p>
+          {code.handoff && <p>{CODE_HANDOFF_LINE}</p>}
+          <p data-testid="send-to-code-size">{codeSizeLine(view.totalBytes)}</p>
+          {view.localOnly && <p data-testid="send-to-local-only">{LOCAL_ONLY_LINE}</p>}
+          {!refusal && <p>{CODE_CARRIES_ON}</p>}
+          {view.plainHttp && (
+            <p data-testid="send-to-plain-http" className="text-zinc-500">
+              {view.plainHttp}
+            </p>
+          )}
+        </div>
+      )}
+      {view && !code && (
         <div className="min-w-0 space-y-1.5 text-[12px] text-zinc-400">
           <p data-testid="send-to-messages">{messagesLine(view)}</p>
           <p data-testid="send-to-files" className="min-w-0 break-words">

@@ -35,6 +35,7 @@ import {
   House,
   Loader2,
   Lock,
+  MonitorUp,
   MoreHorizontal,
   Pencil,
   Square,
@@ -42,6 +43,10 @@ import {
 } from "lucide-react";
 // 29-b (R4.33): the session's own sealed room (its switch and its mark).
 import { SealedRoomSwitch } from "@/components/harness/SealedRoomSwitch";
+// Next leaps 41-d: "Send to <computer>" for a coding session (41-c's card).
+import { SendToComputer } from "@/components/chat/SendToComputer";
+import { codeHint, computersThatTakeChats, sendToLabel } from "@/lib/handOver";
+import { decodePeers } from "@/lib/otherComputers";
 import { SEALED_MARK, SEALED_MARK_TITLE } from "@/lib/sealedRoom";
 import { branchLine, getBranchStatus, type BranchStatus } from "@/lib/buildGit";
 // v1.406.0 part 4: the next-step box under the newest settled reply.
@@ -996,6 +1001,27 @@ export function HarnessSession({
   const [harnessFitRef, harnessFit] = useToolbarFit(HARNESS_FIT_ORDER);
   const harnessOn = (step: FitStep) => fitStepOn(HARNESS_FIT_ORDER, harnessFit, step);
   const [menuOpen, setMenuOpen] = useState(false);
+  // Next leaps 41-d: the paired computers whose own card lets this one hand
+  // them work (read when the ⋯ menu opens), and the card open for one of
+  // them, kept WITH the session it was opened in (41-c's rule: a send that
+  // lands after the user moved on never speaks in the next session).
+  const [handOverPeers, setHandOverPeers] = useState<string[]>([]);
+  const [sendTo, setSendTo] = useState<{ peer: string; threadId: string } | null>(null);
+  const [sentWords, setSentWords] = useState<{ threadId: string; words: string } | null>(null);
+  useEffect(() => {
+    if (!menuOpen) return;
+    let live = true;
+    get<unknown>("/peers")
+      .then((raw) => {
+        if (live) setHandOverPeers(computersThatTakeChats(decodePeers(raw).peers).map((p) => p.name));
+      })
+      .catch(() => {
+        if (live) setHandOverPeers([]);
+      });
+    return () => {
+      live = false;
+    };
+  }, [menuOpen]);
   const [renaming, setRenaming] = useState<string | null>(null);
   // v1.392.0 (long jobs, Phase 3): the running reply's stall notice (the
   // daemon's `stall` frame; cleared by its `over` and by the turn's end), a
@@ -3999,6 +4025,27 @@ export function HarnessSession({
                     onChange={(sealed) => setView((v) => (v ? { ...v, sealedRoom: sealed } : v))}
                   />
                 ) : null}
+                {/* Next leaps 41-d: one row per paired computer whose own
+                    card lets this one hand it work. Not while a reply runs
+                    (the work would go half-done). */}
+                {handOverPeers.map((name) => (
+                  <button
+                    key={`send-to-${name}`}
+                    type="button"
+                    data-testid={`harness-send-to-${name}`}
+                    title={codeHint(name)}
+                    disabled={view.running}
+                    onClick={() => {
+                      setMenuOpen(false);
+                      setSentWords(null);
+                      setSendTo({ peer: name, threadId });
+                    }}
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[13px] text-zinc-300 hover:bg-white/[0.06] disabled:opacity-40"
+                  >
+                    <MonitorUp size={14} aria-hidden className="shrink-0 text-zinc-400" />
+                    <span className="min-w-0 flex-1">{sendToLabel(name)}</span>
+                  </button>
+                ))}
                 {/* 24-a (R3.6): the Board's Coding view, through this menu
                     (never a new header button). */}
                 <Link
@@ -4045,6 +4092,23 @@ export function HarnessSession({
             </p>
           ) : null}
         </header>
+        {sendTo && sendTo.threadId === threadId ? (
+          // Next leaps 41-d: what goes, then Send (41-c's card).
+          <div className={`px-1 pt-2 ${HARNESS_COLUMN}`}>
+            <SendToComputer
+              kind="code"
+              peer={sendTo.peer}
+              threadId={sendTo.threadId}
+              onClose={() => setSendTo(null)}
+              onSent={(words) => setSentWords({ threadId: sendTo.threadId, words })}
+            />
+          </div>
+        ) : null}
+        {sentWords && sentWords.threadId === threadId && sentWords.words ? (
+          <p data-testid="harness-sent-to" role="status" className={`px-1 pt-2 text-[12px] text-zinc-400 ${HARNESS_COLUMN}`}>
+            {sentWords.words}
+          </p>
+        ) : null}
         {capOpen ? (
           // v1.392.0 (decision 8): the session's optional cap on a reply.
           <div className={`px-1 pt-2 ${HARNESS_COLUMN}`}>
