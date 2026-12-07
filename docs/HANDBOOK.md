@@ -156,20 +156,23 @@ keys.
 **Using it.** Press the key in any program. Quick Ask opens with the
 microphone on: a red dot, a microphone and the words "listening… pause to
 send, or press the talk key again", and the words you say appear as you say
-them. Outside the window, the Iron Jarvis taskbar icon shows a microphone and
-the tray says **Iron Jarvis — Listening**. Pause and what you said is sent,
-or press the key again to send it at once. The answer is shown and read
-aloud: that one answer, even when **Read replies aloud** is off. If Quick Ask
-is already open, a press listens there. The tray's **Talk to Iron Jarvis**
-does the same as the key, so it works with no key at all.
+them. Outside the window, the Iron Jarvis icon in the tray (by the clock)
+turns into a red microphone and says **Iron Jarvis — Listening**; when the
+main window is open, its taskbar button shows the microphone too. Pause and
+what you said is sent, or press the key again to send it at once. The answer
+is shown and read aloud: that one answer, even when **Read replies aloud** is
+off. Close Quick Ask and that reading stops (with **Read replies aloud** on,
+replies are read as they are everywhere else). If Quick Ask is already open,
+a press listens there. The tray's **Talk to Iron Jarvis** does the same as
+the key, so it works with no key at all.
 
 **The microphone is open only between your press and the send.** It closes
 when what you said is sent; when you press Esc (nothing is sent, and the
 window stays); when you press **stop listening**; when the Quick Ask window is
 hidden or closed; and by itself after 20 seconds of hearing nothing, with one
 line saying so. One press listens at most two minutes, then sends what it
-heard. The taskbar microphone and the tray's "Listening" go the moment the
-microphone closes.
+heard. The microphone in the tray and on the taskbar, and the tray's
+"Listening", go the moment the microphone closes.
 
 **What hears you.** The same dictation as the chat's microphone: by default
 the offline speech model on this computer; another only if you picked one in
