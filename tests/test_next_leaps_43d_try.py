@@ -587,10 +587,19 @@ def _read(rel: str) -> str:
     return (ROOT / rel).read_text(encoding="utf-8").replace("\r\n", "\n")
 
 
+def _src(rel: str) -> str:
+    """A dashboard file's code, its comments taken out (a comment quoting a
+    word is not the app showing it): a line that is a ``//`` comment, then a
+    ``/* … */`` that opens a line or a JSX ``{…}`` (never a ``/*`` inside a
+    path or a ``//`` comment, such as "documents/*")."""
+    code = re.sub(r"^[ \t]*//[^\n]*", "", _read(rel), flags=re.M)
+    return re.sub(r"(?:^[ \t]*|\{)/\*.*?\*/", " ", code, flags=re.S | re.M)
+
+
 def _shown(src: str, words: str) -> bool:
-    """*words* is in a component's source as a string, or as the text of an
-    element (a press, a label; after a tag or a ``{…}`` beside it), never
-    only in a comment."""
+    """*words* is in a component's code (:func:`_src`) as a string, or as
+    the text of an element (a press, a label; after a tag or a ``{…}`` beside
+    it)."""
     w = re.escape(words)
     return re.search(rf'"{w}"|`{w}`|[>}}]\s*{w}\s*[<{{]', src) is not None
 
@@ -598,7 +607,7 @@ def _shown(src: str, words: str) -> bool:
 def _progress_words(name: str, done: int, total: int) -> str:
     """The card's progress line, made from ``lib/modelTry.tryProgressWords``'s
     own template."""
-    lib = _read("dashboard/lib/modelTry.ts")
+    lib = _src("dashboard/lib/modelTry.ts")
     m = re.search(r"`(Asking \$\{t\.name\}: \$\{t\.done\} of \$\{t\.total\} answered\.)`", lib)
     assert m, "tryProgressWords' template moved: read it here again"
     return m.group(1).replace("${t.name}", name).replace("${t.done}", str(done)).replace("${t.total}", str(total))
@@ -617,10 +626,10 @@ def test_the_vocabulary_row_quotes_the_words_the_card_shows():
     assert lines, row
     tools_off, nothing_changed = lines.groups()
     pattern = "".join(".+?" if part == "…" else re.escape(part) for part in re.split(r"(…)", tools_off))
-    card = _read("dashboard/components/fleet/ModelTryCard.tsx")
-    lib = _read("dashboard/lib/modelTry.ts")
-    models_tab = _read("dashboard/components/fleet/ModelLibrary.tsx")
-    run_words = _read("dashboard/lib/runWords.ts")
+    card = _src("dashboard/components/fleet/ModelTryCard.tsx")
+    lib = _src("dashboard/lib/modelTry.ts")
+    models_tab = _src("dashboard/components/fleet/ModelLibrary.tsx")
+    run_words = _src("dashboard/lib/runWords.ts")
     checks = {
         tools_off: re.match(pattern, T.TOOLS_OFF_WORDS.format(name="Qwen3 8B")) is not None,
         nothing_changed: nothing_changed == T.NOTHING_CHANGED_WORDS,
@@ -653,9 +662,9 @@ def test_the_handbook_section_quotes_what_the_card_and_the_daemon_say():
     hb = _read("docs/HANDBOOK.md")
     start = hb.index("## Try a new model on your last five questions (v")
     section = " ".join(hb[start:hb.index("\n---\n", start)].split())
-    card = _read("dashboard/components/fleet/ModelTryCard.tsx")
-    lib = _read("dashboard/lib/modelTry.ts")
-    models_tab = _read("dashboard/components/fleet/ModelLibrary.tsx")
+    card = _src("dashboard/components/fleet/ModelTryCard.tsx")
+    lib = _src("dashboard/lib/modelTry.ts")
+    models_tab = _src("dashboard/components/fleet/ModelLibrary.tsx")
     real = json.loads(GOLDEN.read_text(encoding="utf-8"))
     said = {
         "try qwen on my last five questions": "try qwen on my last five questions" in PHRASINGS["model_try"],
@@ -676,7 +685,7 @@ def test_the_handbook_section_quotes_what_the_card_and_the_daemon_say():
     quoted = set(re.findall(r'"([^"]+)"', section))
     assert quoted == set(said), (quoted - set(said), set(said) - quoted)
     pressed = {
-        "Models": _shown(_read("dashboard/app/fleet/page.tsx"), "Models"),
+        "Models": _shown(_src("dashboard/app/fleet/page.tsx"), "Models"),
         "Installed": _shown(models_tab, "Installed"),
         "Try it": _shown(models_tab, "Try it"),
         "Not now": _shown(models_tab, "Not now"),
