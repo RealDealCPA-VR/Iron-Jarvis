@@ -315,6 +315,91 @@ def fill(pkg: Any, engine: Any, home: Any) -> None:
 
 
 # --------------------------------------------------------------------------- #
+# the session's ONE writer
+# --------------------------------------------------------------------------- #
+#
+# A coding session's transcript has one writer, ``harness/sessions.
+# append_lines`` (``daemon/chat_append`` refuses a coding session). The three
+# lines a hand-over writes into one go through it, each only for a session
+# that IS that hand-over's (its row names the session): the laptop's "Sent
+# to" line, the answer that comes home through the hand-over's room, and the
+# desk's run's own answer in the session it opened.
+
+
+def _is_session(engine: Any, thread_id: str) -> bool:
+    from ..harness import sessions as S
+
+    return S.get_row(engine, str(thread_id or "")) is not None
+
+
+def _owns(engine: Any, *, direction: str, chat_id: str, room_id: str = "", session_id: str = "") -> bool:
+    """A hand-over row of ``direction`` names this coding session (and its
+    room, or its run). BLOCKING."""
+    from sqlmodel import select
+
+    from ..core.db import session_scope
+    from ..peers.models import HandOverRecord as H
+
+    if not chat_id:
+        return False
+    stmt = select(H.id).where(H.direction == direction, H.chat_id == chat_id)
+    if room_id:
+        stmt = stmt.where(H.room_id == room_id)
+    if session_id:
+        stmt = stmt.where(H.session_id == session_id)
+    with session_scope(engine) as db:
+        return db.exec(stmt.limit(1)).first() is not None
+
+
+def write_to_session(engine: Any, thread_id: str, lines: list[dict[str, Any]]) -> bool:
+    """Append ``lines`` to the coding session ``thread_id`` through its one
+    writer (whitelisted there). False when it is not a coding session or the
+    write failed. BLOCKING; never raises."""
+    from ..harness import sessions as S
+
+    try:
+        if not _is_session(engine, thread_id):
+            return False
+        return bool(S.append_lines(engine, thread_id, lines, title_from_first=False).get("ok"))
+    except Exception:  # noqa: BLE001
+        log.warning("hand-over: a line could not be written into a coding session", exc_info=True)
+        return False
+
+
+def answer_home(engine: Any, room_id: str, thread_id: str, line: dict[str, Any]) -> bool:
+    """The laptop: the answer that came home through a sent coding
+    session's room lands in that session (only a room a hand-over of THAT
+    session opened). BLOCKING; never raises."""
+    try:
+        if not room_id or not _owns(engine, direction="out", chat_id=thread_id, room_id=room_id):
+            return False
+    except Exception:  # noqa: BLE001
+        return False
+    keep = {k: line[k] for k in ("role", "content", "documents") if k in line}
+    return write_to_session(engine, thread_id, [keep])
+
+
+def deliver_run_line(engine: Any, session: Any, thread_id: str, line: dict[str, Any]) -> bool:
+    """The desk: the run a handed-over coding session started answers in
+    that session (only the run its hand-over row names). BLOCKING; never
+    raises."""
+    try:
+        opts = json.loads(getattr(session, "options_json", "") or "{}")
+    except ValueError:
+        return False
+    from .hand_over import HAND_OVER_OPTION
+
+    if not isinstance(opts, dict) or not opts.get(HAND_OVER_OPTION):
+        return False
+    try:
+        if not _owns(engine, direction="in", chat_id=thread_id, session_id=str(getattr(session, "id", ""))):
+            return False
+    except Exception:  # noqa: BLE001
+        return False
+    return write_to_session(engine, thread_id, [line])
+
+
+# --------------------------------------------------------------------------- #
 # the wire (the desk reads it defensively)
 # --------------------------------------------------------------------------- #
 

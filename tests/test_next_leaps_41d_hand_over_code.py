@@ -1,0 +1,389 @@
+"""Next leaps 41-d (build-out plan R5.34): send a coding session to another computer.
+
+"Send to desk" on a Chat › Code session hands the session to a paired
+computer that allows hand-overs (41-c's "Hand me a whole chat"): its branch
+as a ``git bundle`` and its uncommitted changes as a patch (both made through
+``core/procs`` against a throwaway index), and the written hand-off of what
+was done (Build › Code T3 release C). The desk clones the bundle into a new
+folder, opens a coding session through ``routes/build.create_session_row``
+on a branch of its own, puts the changes in place, and carries the work on as
+another computer's task (low trust, no memory, the keep list).
+
+Through the REAL code (41-c's two-computer harness: two ``create_app``
+factories, the real pairing, the hand-over door, the task-door reply and the
+inbound room) and REAL git on scratch repositories. Stand-ins: the network
+between the two computers and the desk's model.
+
+  C1 THE ACCEPTANCE: a scratch repository with one commit and one unsaved
+     edit (and a new file) arrives on the other computer with both, on a new
+     branch; the run there is another computer's task; its answer comes home.
+  C2 the bundle and the patch round-trip on a scratch repository, and the
+     user's own index (what they staged) and files are never touched.
+  C3 a session whose folder is not a git repository is refused in words, at
+     the card and at Send, and nothing travels.
+  C4 a session that used an outside coding tool carries on in Chat › Code on
+     the desk, and the session and the run say so.
+  C5 a session working on a reply is not sent; the door refuses a coding
+     hand-over whose files are not the bundle and the patch, or whose folder
+     climbs out of the repository.
+"""
+
+from __future__ import annotations
+
+import json
+import shutil
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from iron_jarvis.agents import hand_over as HO
+from iron_jarvis.agents import hand_over_code as HC
+from iron_jarvis.agents import task_door as td
+from iron_jarvis.core.db import session_scope
+from iron_jarvis.core.models import ChatThreadRecord, SessionStatus
+from iron_jarvis.git.integration import run_git
+from iron_jarvis.harness import sessions as S
+from iron_jarvis.peers import hand_over_door as HD
+from iron_jarvis.providers.adapters.base import LLMResponse
+from tests.test_next_leaps_41c_hand_over import (  # noqa: F401 — fixtures
+    A_HOST,
+    B_HOST,
+    _client,
+    _fresh,
+    _hand_overs_sent,
+    _messages,
+    _pair,
+    _records,
+    _settled,
+    _two,
+    _until,
+    lan,
+)
+
+pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="git is not installed")
+
+TITLE = "Seed swap signup page"
+ASK = "Make the signup page show the date of the seed swap."
+DONE = "The signup page now shows the date, and the new note is in NOTES.md."
+COMMITTED = "<h1>Seed swap</h1>\n"
+EDITED = "<h1>Seed swap</h1>\n<p>Saturday 14 March</p>\n"
+NEW_FILE = "Remember to bring envelopes.\n"
+
+
+def _g(cwd: Path, *args: str) -> str:
+    res = run_git(["-c", "core.autocrlf=false", *args], Path(cwd), identity=True, encoding="utf-8")
+    assert res.ok, (args, res.err)
+    return res.out
+
+
+def _repo(tmp_path: Path, name: str = "seed-swap") -> Path:
+    """A scratch repository: one commit, one unsaved edit, one new file, one
+    deleted file and one change the user STAGED (their own index)."""
+    repo = tmp_path / "work" / name
+    repo.mkdir(parents=True)
+    _g(repo, "init", "-q", "-b", "main")
+    (repo / "index.html").write_text(COMMITTED, encoding="utf-8", newline="\n")
+    (repo / "old.txt").write_text("going away\n", encoding="utf-8", newline="\n")
+    (repo / "staged.txt").write_text("one\n", encoding="utf-8", newline="\n")
+    (repo / ".gitignore").write_text("secret.env\n", encoding="utf-8", newline="\n")
+    _g(repo, "add", "-A")
+    _g(repo, "commit", "-q", "-m", "First page")
+    (repo / "index.html").write_text(EDITED, encoding="utf-8", newline="\n")
+    (repo / "NOTES.md").write_text(NEW_FILE, encoding="utf-8", newline="\n")
+    (repo / "old.txt").unlink()
+    (repo / "staged.txt").write_text("two\n", encoding="utf-8", newline="\n")
+    _g(repo, "add", "staged.txt")
+    (repo / "secret.env").write_text("ignored, never sent\n", encoding="utf-8", newline="\n")
+    return repo
+
+
+def _session(app, folder: Path, *, title: str = TITLE) -> str:
+    """A saved Chat › Code session in ``folder`` with a question and a reply."""
+    engine = app.state.platform.engine
+    row = S.create(engine, str(folder), title)
+    S.append_lines(engine, row.id, [
+        {"role": "user", "content": ASK},
+        {"role": "assistant", "content": "I added the date line to index.html and started NOTES.md."},
+    ], title_from_first=False)
+    return row.id
+
+
+class _DeskModel:
+    """The desk's scripted model: answers at once, and records what it read."""
+
+    def __init__(self) -> None:
+        self.read: list[str] = []
+
+    async def stream(self, *, system, messages, tools, session_id=None, **kw):
+        self.read.append(json.dumps([getattr(m, "content", m) for m in messages], default=str, ensure_ascii=False))
+        yield {"type": "final", "response": LLMResponse(text=DONE), "provider": "openai", "model": "gpt-5"}
+
+
+def _build_threads(app) -> list[ChatThreadRecord]:
+    with session_scope(app.state.platform.engine) as db:
+        rows = [r for r in db.exec(__import__("sqlmodel").select(ChatThreadRecord)) if r.surface == "build"]
+        for r in rows:
+            db.expunge(r)
+        return rows
+
+
+# --------------------------------------------------------------------------- #
+# C1 — THE ACCEPTANCE
+# --------------------------------------------------------------------------- #
+
+
+async def test_a_repository_with_a_commit_and_an_unsaved_edit_arrives_on_the_desk_on_a_new_branch(
+    tmp_path, lan, monkeypatch
+):
+    monkeypatch.setattr(HO, "PIECE_BYTES", 2_000)
+    a, b = _two(tmp_path)
+    net = lan({A_HOST: a, B_HOST: b})
+    desk = _DeskModel()
+    b.state.platform.router.stream = desk.stream
+    repo = _repo(tmp_path)
+    head = _g(repo, "rev-parse", "HEAD").strip()
+    staged_before = _g(repo, "diff", "--cached")
+    tid = _session(a, repo)
+    async with _client(A_HOST) as ca, _client(B_HOST) as cb:
+        await _pair(ca, cb)
+        view = (await ca.get("/peers/desk/hand-over", params={"thread_id": tid})).json()
+        assert view["refusal"] == "", view
+        assert [f["name"] for f in view["files"]] == [HC.BUNDLE_NAME, HC.PATCH_NAME]
+        assert view["code"] == {"branch": "main", "commits": 1, "changes": 4, "handoff": True}
+        assert _hand_overs_sent(net) == [], "the card sends nothing"
+        outgoing = Path(a.state.platform.config.home) / HO.HANDED_DIR / HC.OUTGOING_DIR
+        assert not outgoing.exists() or list(outgoing.iterdir()) == [], "the card's look leaves nothing behind"
+
+        r = await ca.post("/peers/desk/hand-over", json={"thread_id": tid})
+        assert r.status_code == 200, r.text
+        assert r.json()["words"] == HC.sent_line("desk")
+        assert list(outgoing.iterdir()) == [], "the bundle and the patch made for the send are gone"
+
+        (sent,) = _hand_overs_sent(net)
+        assert sent["code"]["kind"] == HC.CODE_KIND and sent["code"]["head"] == head
+        assert sent["code"]["tool"] == HC.TOOL_JARVIS and "index.html" in sent["code"]["handoff"]
+        assert all(b"ignored, never sent" not in (c["body"] or b"") for c in net.calls)
+
+        row = await _settled(b)
+        assert row.status is SessionStatus.COMPLETED
+        # The run there is another computer's task: low trust, no memory.
+        assert row.trust == "low" and row.origin == td.remote_origin("laptop")
+        opts = json.loads(row.options_json)
+        assert opts["skip_memory"] is True and opts[HO.HAND_OVER_OPTION]
+
+        # The desk: a NEW coding session, on a branch of its own, in a clone.
+        (dsess,) = _build_threads(b)
+        assert dsess.title == HO.from_title("laptop", TITLE)
+        git = S.git_of(dsess)
+        assert git and git["branch"].startswith("ij/"), git
+        work = Path(S.folder_of(dsess))
+        assert row.workspace_path and Path(row.workspace_path).resolve() == work.resolve()
+        landed = Path(b.state.platform.config.home) / HO.HANDED_DIR / "laptop"
+        assert work.resolve().is_relative_to(landed.resolve())
+        # The commit is there; the edit is there, UNCOMMITTED, in place.
+        assert _g(work, "log", "--format=%H").split() == [head]
+        assert _g(work, "rev-parse", "--abbrev-ref", "HEAD").strip() == git["branch"]
+        assert (work / "index.html").read_text(encoding="utf-8") == EDITED
+        assert (work / "NOTES.md").read_text(encoding="utf-8") == NEW_FILE
+        assert (work / "staged.txt").read_text(encoding="utf-8") == "two\n"
+        assert not (work / "old.txt").exists() and not (work / "secret.env").exists()
+        status = {ln[3:] for ln in _g(work, "status", "--porcelain").splitlines()}
+        assert {"index.html", "NOTES.md", "old.txt", "staged.txt"} <= status
+        assert HD.waiting() == [], "nothing is left half-arrived"
+
+        # The session says what arrived, and holds the hand-off note, fenced.
+        msgs = json.loads(dsess.messages_json)
+        assert "handed this coding session over" in msgs[0]["content"] and "1 commit" in msgs[0]["content"]
+        assert "4 uncommitted changes" in msgs[0]["content"]
+        assert "index.html" in msgs[1]["content"] and "UNTRUSTED" in msgs[1]["content"].upper()
+        # The desk's model read the hand-off and the ask inside the fence.
+        assert any(ASK in r and "index.html" in r for r in desk.read)
+
+        # The answer comes home into the laptop's session.
+        async def back():
+            ms = await _messages(ca, tid)
+            return any(DONE in str(m.get("content")) for m in ms)
+
+        assert await _until(back), await _messages(ca, tid)
+        (out_rec,) = [x for x in _records(a) if x.direction == HO.OUT]
+        assert out_rec.state == HO.BACK
+
+    # The laptop's own repository, index and files are as they were.
+    assert _g(repo, "diff", "--cached") == staged_before
+    assert (repo / "index.html").read_text(encoding="utf-8") == EDITED
+    assert _g(repo, "rev-parse", "HEAD").strip() == head
+
+
+# --------------------------------------------------------------------------- #
+# C2 — the bundle and the patch round-trip
+# --------------------------------------------------------------------------- #
+
+
+def test_the_bundle_and_the_patch_round_trip_and_the_users_index_is_untouched(tmp_path):
+    repo = _repo(tmp_path)
+    head = _g(repo, "rev-parse", "HEAD").strip()
+    staged_before = _g(repo, "diff", "--cached")
+    status_before = _g(repo, "status", "--porcelain")
+    got = HC.pack(str(repo), tmp_path / "scratch")
+    assert isinstance(got, HC.Packed), got
+    assert got.head == head and got.branch == "main" and got.commits == 1 and got.changes == 4
+    assert _g(repo, "diff", "--cached") == staged_before, "the user's staging is never touched"
+    assert _g(repo, "status", "--porcelain") == status_before
+    assert not (tmp_path / "scratch" / "index").exists(), "the throwaway index goes"
+    patch = Path(got.patch).read_bytes()
+    assert b"secret.env" not in patch, "a file git ignores is never in the patch"
+
+    staged = tmp_path / "arrived"
+    staged.mkdir()
+    shutil.copy(got.bundle, staged / "0.part")
+    shutil.copy(got.patch, staged / "1.part")
+    code = {"head": head, "branch": "main", "subdir": ""}
+    repo2, folder = HC.unpack(tmp_path / "desk-home", "laptop", TITLE, staged, code)
+    assert folder == repo2
+    assert _g(repo2, "rev-parse", "HEAD").strip() == head
+    assert _g(repo2, "rev-parse", "--abbrev-ref", "HEAD").strip() == "main"
+    HC.apply_changes(str(repo2), staged / "1.part")
+    for name in ("index.html", "NOTES.md", "staged.txt"):
+        assert (repo2 / name).read_bytes() == (repo / name).read_bytes(), name
+    assert not (repo2 / "old.txt").exists()
+    assert _g(repo2, "rev-parse", "HEAD").strip() == head, "the changes stay uncommitted"
+    # A second arrival of the same title gets a NEW folder.
+    repo3, _ = HC.unpack(tmp_path / "desk-home", "laptop", TITLE, staged, code)
+    assert repo3 != repo2 and repo3.name == f"{repo2.name} (2)"
+
+
+def test_a_session_in_a_subfolder_of_its_repository_lands_in_the_same_subfolder(tmp_path):
+    repo = _repo(tmp_path)
+    sub = repo / "site"
+    sub.mkdir()
+    (sub / "page.txt").write_text("x\n", encoding="utf-8")
+    _g(repo, "add", "site/page.txt")
+    _g(repo, "commit", "-q", "-m", "site")
+    got = HC.pack(str(sub), tmp_path / "scratch")
+    assert isinstance(got, HC.Packed) and got.subdir == "site"
+    staged = tmp_path / "arrived"
+    staged.mkdir()
+    shutil.copy(got.bundle, staged / "0.part")
+    repo2, folder = HC.unpack(tmp_path / "desk-home", "laptop", TITLE, staged,
+                              {"head": got.head, "branch": "", "subdir": got.subdir})
+    assert folder == (repo2 / "site").resolve()
+    assert _g(repo2, "rev-parse", "--abbrev-ref", "HEAD").strip() == "handed-over"
+
+
+# --------------------------------------------------------------------------- #
+# C3 — not a git repository
+# --------------------------------------------------------------------------- #
+
+
+def test_a_folder_that_is_not_a_repository_or_has_no_commit_is_refused_in_words(tmp_path):
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    (plain / "a.txt").write_text("a", encoding="utf-8")
+    assert HC.pack(str(plain), tmp_path / "s1") == HC.NOT_A_REPO
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    _g(empty, "init", "-q")
+    assert HC.pack(str(empty), tmp_path / "s2") == HC.NO_COMMITS
+
+
+async def test_a_session_whose_folder_is_not_a_repository_is_refused_and_nothing_travels(tmp_path, lan):
+    a, b = _two(tmp_path)
+    net = lan({A_HOST: a, B_HOST: b})
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    (plain / "a.txt").write_text("a", encoding="utf-8")
+    tid = _session(a, plain)
+    async with _client(A_HOST) as ca, _client(B_HOST) as cb:
+        await _pair(ca, cb)
+        view = (await ca.get("/peers/desk/hand-over", params={"thread_id": tid})).json()
+        assert view["refusal"] == HC.NOT_A_REPO
+        r = await ca.post("/peers/desk/hand-over", json={"thread_id": tid})
+        assert r.status_code == 409 and r.json()["detail"] == HC.NOT_A_REPO
+        assert _hand_overs_sent(net) == [] and not any(c["method"] == "PUT" for c in net.calls)
+        assert _records(a) == []
+        assert _build_threads(b) == []
+
+
+# --------------------------------------------------------------------------- #
+# C4 — the tool falls back to Chat › Code, and says so
+# --------------------------------------------------------------------------- #
+
+
+async def test_a_session_that_used_an_outside_tool_carries_on_in_chat_code_and_says_so(
+    tmp_path, lan, monkeypatch
+):
+    real_fill = HC.fill
+
+    def _codex_fill(pkg, engine, home):
+        real_fill(pkg, engine, home)
+        if pkg.code:
+            pkg.code["tool"] = "codex"
+
+    monkeypatch.setattr(HC, "fill", _codex_fill)
+    a, b = _two(tmp_path)
+    lan({A_HOST: a, B_HOST: b})
+    desk = _DeskModel()
+    b.state.platform.router.stream = desk.stream
+    tid = _session(a, _repo(tmp_path))
+    async with _client(A_HOST) as ca, _client(B_HOST) as cb:
+        await _pair(ca, cb)
+        r = await ca.post("/peers/desk/hand-over", json={"thread_id": tid})
+        assert r.status_code == 200, r.text
+        row = await _settled(b)
+    said = HC.tool_words("codex", "laptop")
+    assert "Codex" in said and "Chat › Code" in said
+    (dsess,) = _build_threads(b)
+    assert dsess.surface == "build", "a Chat › Code session, never an outside tool's"
+    assert said in json.loads(dsess.messages_json)[0]["content"]
+    assert said in row.task and any(said in r for r in desk.read)
+
+
+# --------------------------------------------------------------------------- #
+# C5 — a busy session; the door's checks
+# --------------------------------------------------------------------------- #
+
+
+async def test_a_session_working_on_a_reply_is_not_sent(tmp_path, lan, monkeypatch):
+    a, b = _two(tmp_path)
+    net = lan({A_HOST: a, B_HOST: b})
+    tid = _session(a, _repo(tmp_path))
+    monkeypatch.setattr(HC, "session_running", lambda thread_id: thread_id == tid)
+    async with _client(A_HOST) as ca, _client(B_HOST) as cb:
+        await _pair(ca, cb)
+        r = await ca.post("/peers/desk/hand-over", json={"thread_id": tid})
+        assert r.status_code == 409 and r.json()["detail"] == HC.RUNNING
+        assert _hand_overs_sent(net) == []
+
+
+def _body(**code: Any) -> dict[str, Any]:
+    from iron_jarvis.peers.link import PROTOCOL
+
+    files = code.pop("files", [HC.BUNDLE_NAME, HC.PATCH_NAME])
+    return {
+        "protocol": PROTOCOL, "title": TITLE, "history": [{"role": "user", "content": ASK}],
+        "files": [{"n": i, "name": n, "size": 10, "sha256": "a" * 64} for i, n in enumerate(files)],
+        "code": {"kind": "code", "tool": "jarvis", "head": "b" * 40, "branch": "main", "subdir": "",
+                 "commits": 1, "changes": 1, "handoff": "", **code},
+    }
+
+
+@pytest.mark.parametrize("bad", [
+    {"files": ["notes.txt", HC.PATCH_NAME]},
+    {"files": [HC.BUNDLE_NAME]},
+    {"subdir": "../outside"},
+    {"subdir": "C:/Windows"},
+    {"head": "not-a-commit"},
+    {"kind": "chat"},
+    {"tool": "../../x"},
+])
+def test_the_door_refuses_a_coding_hand_over_it_cannot_trust(bad):
+    clean, words = HD.validate(_body(**bad))
+    assert clean is None and words == HD.BAD_BODY
+
+
+def test_the_door_reads_a_coding_hand_over_and_fences_nothing_away():
+    clean, words = HD.validate(_body(handoff="x" * 50_000, subdir="site/pages"))
+    assert words == "" and clean is not None
+    assert clean["code"]["subdir"] == "site/pages"
+    assert len(clean["code"]["handoff"]) == HC.HANDOFF_CHARS

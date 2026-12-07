@@ -951,7 +951,9 @@ async def _send_claimed(platform: Any, store: Any, peer: Any, pkg: Package, rec_
             "reply_token": kwargs.get("reply_token", ""),
             "files": manifest,
         }
-        if kwargs.get("ask_back") is True:
+        if kwargs.get("ask_back") is True and not pkg.code:
+            # 41-d: a coding session draws no question card, so the desk's
+            # run is told it cannot ask (41-b) and decides by itself.
             body["ask_back"] = True
         if pkg.code:
             body["code"] = dict(pkg.code)
@@ -1036,6 +1038,13 @@ def _write_sent_line(platform: Any, rec_id: str, chat_id: str, name: str, at: da
         if state_now == BACK and back_at is not None:
             facts["backAt"] = back_at.isoformat() + "+00:00"
         line = {"role": "assistant", "content": _sent_words(name, code), LINE_TO: facts}
+        if code:
+            # 41-d: a coding session has one writer (its own; the line's
+            # words say it all, the session draws no "Working on" state).
+            from .hand_over_code import write_to_session
+
+            write_to_session(platform.engine, chat_id, [line])
+            return
         append_to_chat_thread(
             platform.engine, chat_id, [line],
             event_bus=getattr(platform, "event_bus", None), who="hand_over",

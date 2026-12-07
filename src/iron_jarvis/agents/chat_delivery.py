@@ -294,9 +294,18 @@ def deliver_session_line(
                 return {"ok": True, "updated_at": None, "why": "it stopped reporting here",
                         "appended": 0, "skipped": 1}
             return _write_report(engine, event_bus, thread_id, line, source)
-        return _chat_append.append_to_chat_thread(
+        out = _chat_append.append_to_chat_thread(
             engine, thread_id, [line], event_bus=event_bus, who=who
         )
+        if out.get("refused"):
+            # Next leaps 41-d: the run a handed-over coding session started
+            # answers in that session, through its own writer (only the run
+            # its hand-over names).
+            from .hand_over_code import deliver_run_line
+
+            if deliver_run_line(engine, session, thread_id, line):
+                return {**out, "ok": True, "refused": False, "why": "", "appended": 1}
+        return out
     except Exception as exc:  # noqa: BLE001 — a delivery miss must never fail a finalize
         log.exception("chat delivery failed for session %s", getattr(session, "id", ""))
         return {
