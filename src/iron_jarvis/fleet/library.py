@@ -1016,6 +1016,8 @@ NO_ACTION_WORDS: dict[str, str] = {
     "unknown": "Iron Jarvis has not told yet what kind of server this is, so it offers no Load, Unload or Remove here.",
 }
 REMOVE_WORDS = "This cannot be undone. You can download it again{size}."
+#: An unload journals nothing (no Undo loads a model back): its way back.
+UNLOAD_BACK_WORDS = "Press Load to load it again."
 REMOVE_ASKS = "Remove asks first: press Remove on its card on Model servers › Models, or ask in chat."
 NOT_INSTALLED_WORDS = "{name} is not on {server}. Download it first on Model servers › Models."
 BUSY_ACTION_WORDS = "{server} is busy loading, unloading or removing a model. Wait for it to finish, then try again."
@@ -1311,12 +1313,42 @@ def set_by_load(home: Any) -> dict[str, int]:
 def _record_set_by_load(home: Any, keys: list[str], tokens: int) -> None:
     """Remember that Load wrote *tokens* under *keys* (atomic write). Never
     raises: not remembered = treated as the user's own window, as before."""
-    path = _set_by_load_path(home)
-    if path is None:
-        return
     now = set_by_load(home)
     for k in keys:
         now[k] = tokens
+    _write_set_by_load(home, now)
+
+
+#: The settings writer's actor for the windows Load writes (:func:`pin_context`).
+LOAD_ACTOR = "model_library"
+
+
+def forget_load_windows(home: Any, before: Any, after: Any) -> None:
+    """43-d's release (the 43-b Undo gap): a window someone other than Load
+    wrote or took away (an Undo, the user's own edit) is no longer Load's.
+    Forgets Load's record of every key whose value *before* and *after* that
+    write differ, so typing back the very number Load wrote is still the
+    user's own (it then wins over the server's reading). Called by the
+    settings writer under its own lock, for every write but Load's. Never
+    raises."""
+    try:
+        b = before if isinstance(before, dict) else {}
+        a = after if isinstance(after, dict) else {}
+        changed = {str(k) for k in set(b) | set(a) if b.get(k) != a.get(k)}
+        recorded = set_by_load(home)
+        drop = changed & set(recorded)
+        if not drop:
+            return
+        _write_set_by_load(home, {k: v for k, v in recorded.items() if k not in drop})
+    except Exception:  # noqa: BLE001 — a record not forgotten reads as before
+        return
+
+
+def _write_set_by_load(home: Any, now: dict[str, int]) -> None:
+    """Write the record of Load's windows (atomic) and keep it. Never raises."""
+    path = _set_by_load_path(home)
+    if path is None:
+        return
     try:
         tmp = path.with_suffix(".tmp")
         tmp.write_text(json.dumps(now, sort_keys=True), encoding="utf-8")
@@ -1336,7 +1368,7 @@ def written_by_load(config: Any, key: str, tokens: Any) -> bool:
         return False
 
 
-def pin_context(d: Any, node_id: str, model: str, tokens: int, *, actor: str = "model_library") -> bool:
+def pin_context(d: Any, node_id: str, model: str, tokens: int, *, actor: str = LOAD_ACTOR) -> bool:
     """Write *tokens* as *model*'s window on *node_id* through the settings
     writer (journaled, so Undo puts it back). Read, compared and written
     under the writer's own lock; a window that is already there is not
@@ -1484,7 +1516,13 @@ def unload(d: Any, node_id: str, model: str) -> dict[str, Any]:
         words = f"{shown} was not loaded on {target.label}; nothing to unload."
     elif still is None and not why:
         freed = fmt_room(was.get("size_bytes")) if was.get("size_bytes") else ""
-        words = f"Unloaded {shown} from {target.label}" + (f"; {freed} of memory is free again." if freed else ".")
+        # 43-d's release (the 43-b Undo gap): an unload journals nothing, so
+        # no Undo loads it back; the way back is said with it.
+        words = (
+            f"Unloaded {shown} from {target.label}"
+            + (f"; {freed} of memory is free again." if freed else ".")
+            + " " + UNLOAD_BACK_WORDS
+        )
     else:
         words = (
             f"{target.label} took the request to unload {shown}, but still lists it as loaded"

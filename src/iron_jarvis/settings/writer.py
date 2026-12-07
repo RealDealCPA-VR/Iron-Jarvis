@@ -172,6 +172,27 @@ _PERSON_CHANGE_RECORDS: dict[str, dict[str, Any]] = {
 }
 _NOT_A_PERSON = frozenset({"phone", "undo"})
 
+#: Next leaps 43-d's release (the 43-b Undo gap): the windows setting the
+#: model library's Load writes. A write of it by anyone else (the Settings
+#: page, chat, an Undo) makes the keys it changed the user's own again
+#: (``fleet.library.forget_load_windows``), under this writer's lock.
+_WINDOWS = "model_context_windows"
+
+
+def _load_actor() -> str:
+    from ..fleet.library import LOAD_ACTOR
+
+    return LOAD_ACTOR
+
+
+def _forget_load_windows(cfg: Any, before: Any, after: Any) -> None:
+    try:
+        from ..fleet.library import forget_load_windows
+
+        forget_load_windows(getattr(cfg, "home", None), before, after)
+    except Exception:  # noqa: BLE001 — a record not forgotten reads as before
+        log.debug("could not forget a window Load wrote", exc_info=True)
+
 
 #: v1.414.0: each "Share my profile with <tool>" setting and its CLI id
 #: (``profile/share.CLIS`` — pinned equal).
@@ -622,6 +643,8 @@ class ConfigWriter:
             self._side_effects(out.updated)
             now = {k: self.current(k, device_id=device_id) for k in clean}
             out.after = dict(now)
+            if _WINDOWS in clean and actor != _load_actor():
+                _forget_load_windows(cfg, prior.get(_WINDOWS), now.get(_WINDOWS))
             if actor not in _NOT_A_PERSON:
                 records = {f: v for k in clean if prior[k] != now[k]
                            for f, v in _PERSON_CHANGE_RECORDS.get(k, {}).items()}
@@ -734,11 +757,15 @@ class ConfigWriter:
         plain = {k: v for k, v in ok.items() if _plain(k)}
         rest = {k: v for k, v in ok.items() if k not in plain}
         with self._lock:
+            windows_before = self.current(_WINDOWS) if _WINDOWS in plain else None
             restored = (
                 list(restore_fn(self.platform.config, {schema.get(k).field_name: v for k, v in plain.items()}))
                 if plain
                 else []
             )
+            if _WINDOWS in plain:
+                # 43-d's release: an Undo's window is no longer Load's.
+                _forget_load_windows(self.platform.config, windows_before, self.current(_WINDOWS))
             out = self.apply(rest, actor="undo", device_id=device_id, journal=False, restoring=True)
             self._side_effects(restored)
             out.updated = restored + out.updated

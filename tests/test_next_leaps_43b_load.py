@@ -740,6 +740,155 @@ def test_activity_has_one_line_for_each_load_unload_and_removal(tmp_path, ollama
     assert sorted(shown) == sorted(["model.loaded", "model.loaded", "model.unloaded", "model.removed"]), shown
 
 
+# --------------------------------------------------------------------------- #
+# 11. Undo, run for real (43-d's release, the gap the v1.671.0 validator found:
+#     the tests above saw a journal row, never ran its Undo). Each runs the
+#     real ``POST /undo/{id}`` against the real journal and settings writer,
+#     then reads the stand-in server: an Undo puts back the room SETTING Load
+#     wrote and never reaches the model server, so it neither unloads a
+#     loaded model nor brings back an unloaded or removed one.
+# --------------------------------------------------------------------------- #
+def _with_undo(app, d) -> None:
+    from iron_jarvis.daemon.routes import undo as undo_routes
+
+    undo_routes.register(app, d)
+
+
+def _undo_rows(d) -> list[Any]:
+    from sqlmodel import select
+
+    from iron_jarvis.core.db import session_scope
+    from iron_jarvis.core.models import UndoJournal
+
+    with session_scope(d.platform.engine) as db:
+        return list(db.exec(select(UndoJournal)).all())
+
+
+def test_undo_of_a_load_puts_the_room_setting_back_and_leaves_the_model_loaded(tmp_path, ollama, monkeypatch):
+    from iron_jarvis.daemon.chat_turn import _ladder_window_source
+
+    d, app, _ = _wire(tmp_path, [_box(ollama.url)], monkeypatch=monkeypatch)
+    _with_undo(app, d)
+    writes = _writes(d)
+    with TestClient(app) as c:
+        assert c.post("/fleet/nodes/box/models/load", json={"model": QWEN}).json()["pinned"] is True
+        action_id = writes[0][2].action_id
+        assert d.platform.config.model_context_windows == {"fleet-box::qwen3:8b": 32768}
+        asked = len(ollama.requests)
+        r = c.post(f"/undo/{action_id}")
+        assert r.status_code == 200, r.text
+    # The setting is as it was before Load: no window for it, so chat plans
+    # with no pin Load wrote.
+    assert not d.platform.config.model_context_windows
+    assert _ladder_window_source(d, "fleet-box", QWEN) != (32768, "pin")
+    # Load's record of it is gone with it (the writer forgets it under its lock).
+    assert "fleet-box::qwen3:8b" not in L.set_by_load(tmp_path)
+    L._set_by_load.clear()
+    assert "fleet-box::qwen3:8b" not in L.set_by_load(tmp_path), "forgotten on disk too"
+    # The server: untouched by the Undo. The model is still loaded, with its room.
+    assert ollama.loaded == {QWEN: 32768}
+    assert len(ollama.requests) == asked, ollama.requests[asked:]
+    # The very number Load wrote, typed back by the user, is theirs: it wins
+    # over the server's own reading.
+    from iron_jarvis.daemon.routes.settings import config_writer
+
+    node = _box(ollama.url)
+    sampler = _Sampler()
+    d.platform.fleet, d.platform.fleet_sampler = d.fleet, sampler
+    ollama.loaded[QWEN] = 16384
+    sampler.read(node)
+    config_writer(d).apply({"model_context_windows": {"fleet-box::qwen3:8b": 32768}}, actor="settings")
+    assert _ladder_window_source(d, "fleet-box", QWEN) == (32768, "pin")
+
+
+def test_undo_of_a_load_over_a_window_you_typed_puts_yours_back(tmp_path, ollama, monkeypatch):
+    from iron_jarvis.daemon.chat_turn import _ladder_window_source
+    from iron_jarvis.daemon.routes.settings import config_writer
+
+    d, app, _ = _wire(tmp_path, [_box(ollama.url)], monkeypatch=monkeypatch)
+    _with_undo(app, d)
+    config_writer(d).apply({"model_context_windows": {"fleet-box::qwen3:8b": 40960}}, actor="settings")
+    writes = _writes(d)
+    with TestClient(app) as c:
+        assert c.post("/fleet/nodes/box/models/load", json={"model": QWEN}).json()["pinned"] is True
+        assert d.platform.config.model_context_windows["fleet-box::qwen3:8b"] == 32768
+        r = c.post(f"/undo/{writes[0][2].action_id}")
+        assert r.status_code == 200, r.text
+    assert d.platform.config.model_context_windows["fleet-box::qwen3:8b"] == 40960
+    assert _ladder_window_source(d, "fleet-box", QWEN) == (40960, "pin")
+    assert ollama.loaded == {QWEN: 32768}
+
+
+def test_a_window_you_change_and_change_back_to_loads_number_stays_yours(tmp_path, ollama, monkeypatch):
+    from iron_jarvis.daemon.chat_turn import _ladder_window_source
+    from iron_jarvis.daemon.routes.settings import config_writer
+
+    node = _box(ollama.url)
+    d, *_ = _wire(tmp_path, [node], monkeypatch=monkeypatch)
+    sampler = _Sampler()
+    d.platform.fleet, d.platform.fleet_sampler = d.fleet, sampler
+    assert L.load(d, "box", QWEN)["pinned"] is True
+    writer = config_writer(d)
+    writer.apply({"model_context_windows": {"fleet-box::qwen3:8b": 40960}}, actor="settings")
+    assert "fleet-box::qwen3:8b" not in L.set_by_load(tmp_path)
+    writer.apply({"model_context_windows": {"fleet-box::qwen3:8b": 32768}}, actor="settings")
+    ollama.loaded[QWEN] = 16384
+    sampler.read(node)
+    assert _ladder_window_source(d, "fleet-box", QWEN) == (32768, "pin")
+
+
+async def test_unload_and_remove_have_no_undo_and_no_undo_brings_a_model_back(tmp_path, ollama, monkeypatch):
+    """Unload and Remove journal nothing: from chat their ledger row is
+    refused by ``POST /undo`` in words, and the one Undo in the story (Load's
+    room setting, what chat's "undo that" finds) puts the setting back and
+    leaves the server as Unload and Remove left it."""
+    from iron_jarvis.core.config import default_permissions
+    from iron_jarvis.settings.records import find_undo_target
+    from iron_jarvis.tools.base import ToolContext
+    from iron_jarvis.tools.permissions import PermissionEngine
+    from iron_jarvis.tools.registry import ToolRegistry
+
+    d, app, _ = _wire(tmp_path, [_box(ollama.url)], monkeypatch=monkeypatch)
+    _with_undo(app, d)
+    monkeypatch.setattr(L, "_pause", lambda _s: None)
+    writes = _writes(d)
+    platform = types.SimpleNamespace(config_writer=types.SimpleNamespace(d=d))
+    reg = ToolRegistry()
+    for tool in (LT.ModelLoadTool(platform), LT.ModelUnloadTool(platform)):
+        reg.register(tool)
+    ctx = ToolContext(workspace=tmp_path, session_id="chat", agent_run_id="", config=d.platform.config,
+                      event_bus=d.platform.event_bus, engine=d.platform.engine)
+    perms = PermissionEngine(default_permissions())
+    assert (await reg.invoke("model_load", {"model": QWEN}, ctx, perms)).ok
+    unloaded = await reg.invoke("model_unload", {"model": QWEN}, ctx, perms)
+    assert unloaded.ok and "Press Load to load it again" in unloaded.output
+    assert [r.kind for r in _undo_rows(d)] == ["setting_restore"], "only Load's room setting is journaled"
+
+    from sqlmodel import select
+
+    from iron_jarvis.core.db import session_scope
+    from iron_jarvis.core.models import ToolInvocation
+
+    with session_scope(d.platform.engine) as db:
+        (unload_row,) = db.exec(select(ToolInvocation).where(ToolInvocation.tool == "model_unload")).all()
+    with TestClient(app) as c:
+        refused = c.post(f"/undo/{unload_row.id}")
+        assert refused.status_code == 422 and "cannot be undone" in refused.json()["detail"]
+        assert ollama.loaded == {}, "an Undo never loads a model back"
+        removed = c.post("/fleet/nodes/box/models/remove", json={"model": QWEN, "confirm": True}).json()
+        assert removed["removed"] is True
+        assert [r.kind for r in _undo_rows(d)] == ["setting_restore"], "Remove journals nothing"
+        # Chat's "undo that" finds the newest change that can be undone: Load's
+        # room setting. Undoing it puts the setting back; the model stays gone.
+        target = find_undo_target(d.platform.engine, "")
+        assert target is not None and target["action_id"] == writes[0][2].action_id
+        asked = len(ollama.requests)
+        assert c.post(f"/undo/{target['action_id']}").status_code == 200
+    assert not d.platform.config.model_context_windows
+    assert QWEN not in ollama.installed and ollama.loaded == {}
+    assert len(ollama.requests) == asked, "no Undo reaches the model server"
+
+
 def test_the_feature_lookup_line_for_local_models_names_load_unload_and_remove():
     # Chat answers "can Iron Jarvis unload a model for me?" from the library's
     # page step (a question arms the reader only): it must name the presses.
