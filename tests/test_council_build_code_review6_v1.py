@@ -370,6 +370,16 @@ async def test_a_host_whose_session_is_gone_is_tidied_and_one_that_knows_a_folde
     assert await asyncio.to_thread(H.sweep_orphans, platform) == 0
 
 
+def test_a_pc_with_no_council_host_reads_nothing_else_and_says_nothing(app, monkeypatch, caplog):
+    def unread(*_a: Any, **_k: Any) -> Any:
+        raise RuntimeError("the Build › Code rows were read")
+
+    monkeypatch.setattr(store, "all_ids", unread)
+    caplog.set_level("INFO")
+    assert H.sweep_orphans(app.state.platform) == 0
+    assert not [r for r in caplog.records if r.name.endswith("council_hosts")], caplog.text
+
+
 def test_the_daemons_start_runs_the_sweep():
     src = (Path(__file__).resolve().parents[1] / "src" / "iron_jarvis" / "daemon" / "app.py").read_text(
         encoding="utf-8").replace("\r\n", "\n")

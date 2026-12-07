@@ -739,6 +739,8 @@ def sweep_orphans(platform: Any) -> int:
                                                 col(T.setup_json).contains(HOST_KEY))))  # type: ignore[attr-defined]
             for r in rows:
                 db.expunge(r)
+        if not rows:
+            return 0  # a PC that never asked the council from Build › Code
         ids = store.all_ids(platform.engine)
     except Exception:  # noqa: BLE001 — tried again at the next start
         log.warning("could not read the council sessions to tidy", exc_info=True)
