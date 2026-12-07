@@ -53,7 +53,8 @@ button reads), :func:`step`:
   address; a Space there is a typed space), chooses in a drop-down that is
   not the file name box (Save as type), presses Cancel (id ``2``, or Space or
   Enter on it), or presses a key from :data:`MOVE_KEYS` (Tab, Shift+Tab, Esc,
-  the arrows, Home, End, Page Up, Page Down), in the file name box itself
+  the arrows, Home, End, Page Up, Page Down), where the key can land in the
+  file name box (on it, or aimed at a control around it: :func:`lands`)
   only one from :data:`NAME_BOX_KEYS` (:data:`FREE`);
 * nothing else (:data:`REFUSE`): not a file in the list (pressing it, or
   Enter on it, saves over it: focusing a file puts its name in the box), not
@@ -62,9 +63,10 @@ button reads), :func:`step`:
   a file's name in the Details view too, and a file's or a folder's row and
   anything inside it, whatever holds the row), not New folder (it writes
   where the dialog stands), not the file name box's own drop-down (it puts a
-  name in the box unchecked), not Space, Up, Down, Page Up or Page Down in
-  the file name box (a space, or a name the box remembers, put in it
-  unchecked: 35-b review round 6), no other button. The full path in the
+  name in the box unchecked), not Space, Up, Down, Page Up or Page Down
+  where they can land in the file name box (a space, or a name the box
+  remembers, put in it unchecked: 35-b review round 6; aimed at the dialog
+  or a pane around the box, round 7), no other button. The full path in the
   file name box is the one way.
 
 WHEN IT CANNOT TELL, IT REFUSES (35-b review round 5). A look or a walk can
@@ -83,9 +85,24 @@ default depth or deeper; a smaller depth cuts more. A dialog box with more
 controls than one look holds (a long list of fonts) is refused at every
 depth, whatever it is: the user acts there.
 
+A window inside the one read whose CLASS could not be read (the acting
+child: a control whose role could not be read, too) may be a Windows dialog
+box or not: it is ``"unsure"`` whatever it holds (35-b review round 7).
+
 A key aimed at a control OUTSIDE every such dialog while one is open in the
 window is refused too (:func:`outside`): the dialog holds the keyboard, so
 the key would land in it.
+
+A KEY IS JUDGED WHERE IT CAN LAND (35-b review round 7). Windows sends a key
+to whatever holds the keyboard, and the acting child sends one only while
+that is the control named or one :func:`lands` names inside it (a key that
+moves: up to :data:`FOCUS_UP` levels in, so Down aimed at the dialog lands in
+its file name box; Enter and Space: only the control itself, or the box of a
+drop-down or spinner named). :func:`verdict` judges the key on EVERY one of
+those controls, each under the dialog whose rules it follows, and refuses it
+if any refuses it; the child also refuses a key whose keyboard is, when the
+key goes, on a control its walk did not judge that is or sits in a window or
+a box (``desktop_act_worker.landed``).
 """
 
 from __future__ import annotations
@@ -130,6 +147,17 @@ MOVE_KEYS = frozenset({
 #: into the path, and Up, Down, Page Up and Page Down pick a name the box
 #: remembers, as its own drop-down does (35-b review round 6).
 NAME_BOX_KEYS = frozenset({"Escape", "Tab", "Shift+Tab", "Left", "Right", "Home", "End"})
+#: Where a key aimed at a control can land (:func:`lands`; the acting child's
+#: ``has_focus`` reads these, so the two never differ): a key that moves, on
+#: any control up to FOCUS_UP levels inside the control named (a list gives
+#: the keyboard to its item, a dialog to its file name box); Enter and Space,
+#: which press or submit what holds the keyboard, only on the control named
+#: itself or on the edit of a drop-down or spinner named, at most BOX_UP
+#: levels inside it.
+FOCUS_UP = 4
+BOX_UP = 2
+ACTING_KEYS = frozenset({"Enter", "Space"})
+BOX_HOLDERS = frozenset({"combo box", "spinner"})
 
 #: What a step in a file dialog needs (:func:`step`).
 FREE = ""
@@ -141,8 +169,9 @@ IN_DIALOG = (
     "In a Save, Export or Open dialog Jarvis only types the FULL path into the file name box and then "
     "presses Save or Open (or Enter in a box) while the box holds it, presses Cancel, chooses in a list "
     "like Save as type, types into another box like Search (a Space too), and presses a key that moves "
-    "(Tab, Shift+Tab, Esc, the arrows, Home, End, Page Up, Page Down; in the file name box only Tab, "
-    "Shift+Tab, Esc, Left, Right, Home and End). Nothing was done."
+    "(Tab, Shift+Tab, Esc, the arrows, Home, End, Page Up, Page Down; where the key can land in the file "
+    "name box, as when it is aimed at the dialog around it, only Tab, Shift+Tab, Esc, Left, Right, Home and "
+    "End). Nothing was done."
 )
 IN_OWN_DIALOG = (
     "Jarvis treats this as a Save dialog the program draws itself (a file name box outside Windows' own "
@@ -211,10 +240,13 @@ def is_name_box(nodes: list[dict[str, Any]], j: int, native: bool = True) -> boo
 
 
 def _is_dialog_box(nodes: list[dict[str, Any]], i: int, root_cls: Any) -> bool:
-    """Whether ``nodes[i]`` is a Windows dialog box (``#32770``)."""
+    """Whether ``nodes[i]`` is, or may be, a Windows dialog box (``#32770``;
+    ``may_be_dialog``: a window whose class could not be read)."""
     if i == 0:
         return str(root_cls or "") == DIALOG_CLASS
     n = nodes[i]
+    if n.get("may_be_dialog"):
+        return True
     return n.get("role") == "window" and str(n.get("cls") or "") == DIALOG_CLASS
 
 
@@ -252,8 +284,10 @@ def dialogs(nodes: list[dict[str, Any]], root_cls: Any = "") -> list[dict[str, A
     ``{"at": i, "end": j, "boxes": [indexes], "native": bool}``, the dialog
     being ``nodes[at]`` and its controls ``nodes[at+1:end]``: a Windows
     dialog box holding a file name box (``native``); a Windows dialog box
-    with no file name box found but a cut inside it (``"unsure": True``, no
-    boxes: it may hold one that was not read); or the window nearest around
+    with no file name box found but a cut inside it, or a window whose class
+    could not be read (``may_be_dialog``), whatever it holds
+    (``"unsure": True``, no boxes: it may hold one that was not read, or be
+    one); or the window nearest around
     a file name box that sits in no Windows dialog box (a dialog the program
     draws itself). No word on any button decides any of it. In walk order.
     Pure."""
@@ -265,7 +299,12 @@ def dialogs(nodes: list[dict[str, Any]], root_cls: Any = "") -> list[dict[str, A
         end = _end(nodes, i)
         spans.append((i, end))
         boxes = [j for j in range(i + 1, end) if is_name_box(nodes, j, True)]
-        if boxes:
+        if i > 0 and nodes[i].get("may_be_dialog"):
+            # A window whose class could not be read: a Windows dialog box or
+            # a program's own, it cannot tell (35-b review round 7). The safe
+            # side, whatever it holds.
+            out.append({"at": i, "end": end, "boxes": [], "native": True, "unsure": True})
+        elif boxes:
             out.append({"at": i, "end": end, "boxes": boxes, "native": True})
         elif any(nodes[j].get("cut") for j in range(i, end)):
             # Its file name box may lie past the cut: the safe side.
@@ -395,17 +434,71 @@ def step(
     return REFUSE
 
 
-def judge(nodes: list[dict[str, Any]], idx: int, gov: dict[str, Any], action: str, *, key: str = "",
-          aid: Any = "") -> str:
-    """What one step on ``nodes[idx]`` needs in the file dialog ``gov``
-    (:func:`governing`): the one call the daemon and the child both make.
-    In a dialog box Jarvis could not read to its file name box (``unsure``)
-    and in a question the file dialog asks (``prompt``), everything is
-    refused; else :func:`step`. Pure."""
+def lands(nodes: list[dict[str, Any]], idx: int, key: str) -> list[int]:
+    """Every control a key aimed at ``nodes[idx]`` can land on, ``idx``
+    first: a key that moves, every control up to :data:`FOCUS_UP` levels
+    inside it; Enter and Space, only on it, or (named on a drop-down or a
+    spinner) on an edit at most :data:`BOX_UP` levels inside it. The acting
+    child's ``has_focus`` sends a key to no other. Pure."""
+    if not 0 <= idx < len(nodes):
+        return []
+    out = [idx]
+    if key in ACTING_KEYS:
+        if nodes[idx].get("role") not in BOX_HOLDERS:
+            return out
+        reach, only = BOX_UP, "edit"
+    else:
+        reach, only = FOCUS_UP, ""
+    base = _depth(nodes[idx])
+    for j in range(idx + 1, _end(nodes, idx)):
+        if _depth(nodes[j]) - base <= reach and (not only or nodes[j].get("role") == only):
+            out.append(j)
+    return out
+
+
+def _one(nodes: list[dict[str, Any]], idx: int, gov: dict[str, Any], action: str, key: str, aid: Any) -> str:
+    """What one step on ``nodes[idx]`` itself needs in ``gov``."""
     if gov.get("unsure") or gov.get("prompt"):
         return REFUSE
     return step(action, key=key, role=nodes[idx].get("role"), aid=aid, on_box=idx in gov["boxes"],
                 native=gov.get("native", True), view=in_view(nodes, idx, gov))
+
+
+def verdict(
+    nodes: list[dict[str, Any]], idx: int, gov: dict[str, Any], action: str, *, key: str = "", aid: Any = "",
+    root_cls: Any = "", found: "list[dict[str, Any]] | None" = None,
+) -> tuple[str, dict[str, Any]]:
+    """What one step on ``nodes[idx]`` needs in the file dialog ``gov``
+    (:func:`governing`), and the file dialog whose words a refusal says
+    (:func:`refusal`): the one call the daemon and the child both make. In a
+    dialog box Jarvis could not read to its file name box (``unsure``) and
+    in a question the file dialog asks (``prompt``), everything is refused;
+    else :func:`step`. A KEY is judged on every control it can land on
+    (:func:`lands`), each under the file dialog whose rules it follows: it
+    is refused if any of them refuses it (35-b review round 7: Down aimed at
+    the dialog lands in its file name box), and it is a commit only where the
+    control named is one. ``root_cls`` and ``found``: as for
+    :func:`governing`. Pure."""
+    rule = _one(nodes, idx, gov, action, key, aid)
+    if action != "key" or rule == REFUSE:
+        return rule, gov
+    found = dialogs(nodes, root_cls) if found is None else found
+    for j in lands(nodes, idx, key)[1:]:
+        where = governing(nodes, j, root_cls, found)
+        if where is None:
+            return REFUSE, gov  # inside a file dialog, so never: the safe side
+        landed = _one(nodes, j, where, "key", key, nodes[j].get("aid"))
+        if landed == REFUSE or (landed == COMMIT and rule != COMMIT):
+            return REFUSE, where
+    return rule, gov
+
+
+def judge(
+    nodes: list[dict[str, Any]], idx: int, gov: dict[str, Any], action: str, *, key: str = "", aid: Any = "",
+    root_cls: Any = "", found: "list[dict[str, Any]] | None" = None,
+) -> str:
+    """:func:`verdict`'s rule alone. Pure."""
+    return verdict(nodes, idx, gov, action, key=key, aid=aid, root_cls=root_cls, found=found)[0]
 
 
 def refusal(gov: dict[str, Any]) -> str:
@@ -418,9 +511,10 @@ def refusal(gov: dict[str, Any]) -> str:
 
 
 __all__ = [
-    "CANCEL_ID", "COMMIT", "COMMIT_ID", "DIALOG_CHANGED", "DIALOG_CLASS", "FREE", "IN_DIALOG", "IN_OWN_DIALOG",
+    "ACTING_KEYS", "BOX_HOLDERS", "BOX_UP", "CANCEL_ID", "COMMIT", "COMMIT_ID", "DIALOG_CHANGED", "DIALOG_CLASS",
+    "FOCUS_UP", "FREE", "IN_DIALOG", "IN_OWN_DIALOG",
     "KEY_OUTSIDE", "NAME_BOX_KEYS", "NAME_BOX_ROLES", "NAME_EDIT_ID", "NAME_HOST_IDS", "NAME_HOST_WORDS", "PATH",
     "PROMPT", "REFUSE",
-    "ROW_ROLES", "UNSURE", "VIEW_ROLES", "dialogs", "governing", "in_view", "is_name_box", "judge", "outside",
-    "refusal", "step",
+    "ROW_ROLES", "UNSURE", "VIEW_ROLES", "dialogs", "governing", "in_view", "is_name_box", "judge", "lands", "outside",
+    "refusal", "step", "verdict",
 ]

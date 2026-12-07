@@ -29,8 +29,9 @@ dialog?: {checked}}``:
    anything but that, Cancel, a drop-down like Save as type, another box and
    a key that moves is refused (``in_dialog``: Enter on a file, the list or
    the tree, anything on or inside the list or the tree but a key that
-   moves, and Space, Up, Down, Page Up or Page Down in the file name box,
-   too); and a key aimed
+   moves, and Space, Up, Down, Page Up or Page Down where they can land in
+   the file name box, too: a key is judged on every control it can land on,
+   ``dialogs.verdict``); and a key aimed
    outside it while it is open is refused (``dialog_open``). In a Save
    dialog the program draws itself (a file name box in no Windows dialog
    box), only the checked path is typed into the name box; all else there
@@ -38,7 +39,9 @@ dialog?: {checked}}``:
    (``in_dialog``): a Windows dialog box whose walk here was cut
    (:func:`_walk`'s ``cut``: :data:`FIND_MAX` reached, more controls under
    one than are walked, a control that went away) before a file name box
-   was found in it (:data:`dialogs.UNSURE`), and a control the daemon judged
+   was found in it (:data:`dialogs.UNSURE`), a control inside the window
+   whose role, or whose class as a window, cannot be read (it may be a
+   dialog box: ``may_be_dialog``), and a control the daemon judged
    inside a file dialog (``dialog`` in the request) that this walk finds in
    none (:data:`dialogs.DIALOG_CHANGED`: the dialog changed since the look).
 3. The action: press = Invoke, else Toggle, else Select, else Expand or
@@ -48,7 +51,9 @@ dialog?: {checked}}``:
    after :data:`IDLE_S` seconds without the user's own input, to the control
    it focused, only while that program's window is in front and the keyboard
    is on that control (Enter and Space: on it, or on the box of the drop-down
-   it is; a key that moves: on it or inside it; :func:`has_focus`).
+   it is; a key that moves: on it or inside it; :func:`has_focus`), and only
+   while that is a control the key was judged on, or an unread one that is
+   no window or box (:func:`landed`).
 4. The action runs in a thread of its own: a program that opens a dialog
    from a press can keep the call waiting until the dialog closes, so after
    :data:`ACT_WAIT_S` the child answers ``busy`` (the action was sent) rather
@@ -170,16 +175,26 @@ def in_front(hwnd: int) -> bool:
 
 #: How many levels above the control holding the keyboard the control named
 #: is looked for, for a key that only moves (a list gives the keyboard to its
-#: item, an editable drop-down to its own box).
-FOCUS_UP = 4
+#: item, an editable drop-down to its own box). Kept in ``desktop/dialogs``,
+#: whose ``lands`` judges a key on every control this lets it land on.
+FOCUS_UP = D.FOCUS_UP
 #: Keys that do what the control holding the keyboard does (press it, submit
 #: it): sent only while the keyboard is on the control named itself, or on
 #: the box of the drop-down or spinner named (at most :data:`BOX_UP` levels
 #: inside it). A key named on a window, a group or a list never presses a
 #: button inside it that the risk door did not judge (35-b review round 3).
-ACTING_KEYS = frozenset({"Enter", "Space"})
-BOX_HOLDERS = frozenset({"combo box", "spinner"})
-BOX_UP = 2
+ACTING_KEYS = D.ACTING_KEYS
+BOX_HOLDERS = D.BOX_HOLDERS
+BOX_UP = D.BOX_UP
+#: What the keyboard may not be on, unjudged, when a key goes (:func:`landed`):
+#: a window (a file dialog, or a question it asks), a box (a file name box),
+#: or a control whose role cannot be read.
+UNJUDGED_REFUSED = frozenset({"", "window"}) | D.NAME_BOX_ROLES
+LANDS_UNREAD = (
+    "The keyboard is on a control inside this one that Jarvis has not read (the window changed since, or it "
+    "holds more controls than Jarvis reads), so the key was not pressed. Read the window again (desktop_look) "
+    "and name the control that holds the keyboard. Nothing was pressed."
+)
 
 
 def _role(el: Any) -> str:
@@ -204,12 +219,14 @@ def has_focus(el: Any, uia: Any, key: str = "") -> bool:
             return False
         if bool(uia.CompareElements(cur, el)):
             return True
-        if key in ACTING_KEYS:
-            if _role(el) not in BOX_HOLDERS or _role(cur) != "edit":
+        # The same reach as desktop/dialogs.lands, which judged the key on
+        # every control it names.
+        if key in D.ACTING_KEYS:
+            if _role(el) not in D.BOX_HOLDERS or _role(cur) != "edit":
                 return False
-            up = BOX_UP
+            up = D.BOX_UP
         else:
-            up = FOCUS_UP
+            up = D.FOCUS_UP
         walker = uia.ControlViewWalker
         for _ in range(up):
             cur = walker.GetParentElement(cur)
@@ -220,6 +237,38 @@ def has_focus(el: Any, uia: Any, key: str = "") -> bool:
     except Exception:  # noqa: BLE001 — a control that cannot be told: not sent
         return False
     return False
+
+
+def landed(el: Any, uia: Any, judged: "list[Any]") -> "dict[str, Any] | None":
+    """After :func:`has_focus`, just before the key: the refusal when the
+    control that holds the keyboard was not judged, else None (35-b review
+    round 7). ``judged``: ``el`` and every control ``desktop/dialogs.lands``
+    names for this key, as this walk found them; ``dialogs.verdict`` judged
+    the key on each before it. When the keyboard is on none of them (the
+    window changed after the walk, or the walk stopped before that control),
+    the key goes only if neither that control nor one between it and ``el``
+    is a window or a box, or one whose role cannot be read
+    (:data:`UNJUDGED_REFUSED`): none is then a file dialog, its file name
+    box or a question it asks. A read."""
+    try:
+        cur = uia.GetFocusedElement()
+        if not cur:
+            return W.refuse("not_focus", NOT_FOCUS)
+        for one in judged:
+            if bool(uia.CompareElements(cur, one)):
+                return None
+        walker = uia.ControlViewWalker
+        for _ in range(D.FOCUS_UP):
+            if _role(cur) in UNJUDGED_REFUSED:
+                return W.refuse("not_focus", LANDS_UNREAD)
+            cur = walker.GetParentElement(cur)
+            if not cur:
+                break
+            if bool(uia.CompareElements(cur, el)):
+                return None
+    except Exception:  # noqa: BLE001 — it cannot be told: not sent
+        return W.refuse("not_focus", NOT_FOCUS)
+    return W.refuse("not_focus", LANDS_UNREAD)
 
 
 def send_key(name: str) -> None:
@@ -330,8 +379,10 @@ def _nodes(
     """What ``desktop/dialogs`` needs of each control of the window as it is:
     its depth and role, a window's class, the name and program id of each
     control inside a dialog box and of each box anywhere (read only there),
-    and ``cut`` on a control whose controls were not all walked
-    (:func:`_walk`)."""
+    ``cut`` on a control whose controls were not all walked (:func:`_walk`),
+    and ``may_be_dialog`` on a control inside the window whose role, or
+    whose class as a window, cannot be read (it may be a Windows dialog box:
+    ``dialogs.dialogs`` makes it ``unsure``, 35-b review round 7)."""
     nodes: list[dict[str, Any]] = []
     boxes: list[int] = []  # the depths of the dialog boxes around the walk
     for i, (el, depth) in enumerate(tree):
@@ -342,9 +393,18 @@ def _nodes(
             node["cut"] = True
         try:
             node["role"] = W.role_name(el.CurrentControlType)
-            if node["role"] == "window" and i > 0:
+        except Exception:  # noqa: BLE001 — a control that went away: not read whole
+            node["cut"] = True
+            if i > 0:
+                node["may_be_dialog"] = True
+        if node["role"] == "window" and i > 0:
+            try:
                 node["cls"] = str(el.CurrentClassName or "")
-            if boxes or node["role"] in D.NAME_BOX_ROLES:
+            except Exception:  # noqa: BLE001 — a window that went away: a dialog box or not, unknown
+                node["cut"] = True
+                node["may_be_dialog"] = True
+        try:
+            if boxes or node["role"] in D.NAME_BOX_ROLES or node.get("may_be_dialog"):
                 # Inside a dialog box, every control; anywhere else, each box
                 # that could be a file name box (a Save dialog the program
                 # draws itself, 35-b review round 3).
@@ -353,7 +413,8 @@ def _nodes(
         except Exception:  # noqa: BLE001 — a control that went away: not read whole
             node["cut"] = True
         nodes.append(node)
-        if (i == 0 and str(root_cls or "") == D.DIALOG_CLASS) or node.get("cls") == D.DIALOG_CLASS:
+        if ((i == 0 and str(root_cls or "") == D.DIALOG_CLASS) or node.get("cls") == D.DIALOG_CLASS
+                or node.get("may_be_dialog")):
             boxes.append(depth)
     return nodes
 
@@ -490,11 +551,13 @@ def _choose(uia: Any, el: Any, UIA: Any, option: str, act: Act) -> "dict[str, An
 def _key(
     el: Any, hwnd: int, key: str, act: Act, uia: Any,
     recheck: "Callable[[], dict[str, Any] | None] | None" = None,
+    judged: "list[Any] | None" = None,
 ) -> "dict[str, Any] | None":
     """One key to ``el``. ``recheck``: a Save dialog's commit check (the box
     holds the checked path), run again after the keyboard is put on ``el``
     and just before the key: focusing a control can change what the box
-    holds (a file focused in the list puts its name there)."""
+    holds (a file focused in the list puts its name there). ``judged``: the
+    controls the key was judged on (:func:`landed`)."""
     if key not in VK and key != "Shift+Tab":
         return W.refuse("bad_key", "That key is not one Jarvis presses. Nothing was pressed.")
     if not wait_idle():
@@ -509,6 +572,11 @@ def _key(
     if not has_focus(el, uia, key):
         # The key would land on another control than the one judged.
         return W.refuse("not_focus", NOT_FOCUS)
+    if judged is not None:
+        # And it lands on a control it was judged on (35-b review round 7).
+        refused = landed(el, uia, judged)
+        if refused is not None:
+            return refused
     if idle_ms() < IDLE_S * 1000 - 300:
         # The user's own input came back while the window was brought up.
         return W.refuse("user_busy", USER_BUSY)
@@ -571,9 +639,10 @@ def _act(req: dict, facts: dict[str, Any], act: Act) -> dict[str, Any]:
     recheck = None
     if gov is not None:
         checked = str((req.get("dialog") or {}).get("checked") or "")
-        rule = D.judge(nodes, idx, gov, action, key=key, aid=_aid(el))
+        # A key is judged on every control it can land on (round 7).
+        rule, where = D.verdict(nodes, idx, gov, action, key=key, aid=_aid(el), root_cls=root_cls, found=found)
         if rule == D.REFUSE:
-            return W.refuse("in_dialog", D.refusal(gov))
+            return W.refuse("in_dialog", D.refusal(where))
         if rule == D.PATH:
             if not checked:
                 return W.refuse("check_path", CHECK_PATH, path=value)
@@ -603,7 +672,9 @@ def _act(req: dict, facts: dict[str, Any], act: Act) -> dict[str, Any]:
     elif action == "choose":
         refused = _choose(uia, el, UIA, str(req.get("option") or ""), act)
     elif action == "key":
-        refused = _key(el, int(facts["hwnd"]), key, act, uia, recheck)
+        # The controls it was judged on: the key goes to no other (landed).
+        judged = [tree[j][0] for j in D.lands(nodes, idx, key)]
+        refused = _key(el, int(facts["hwnd"]), key, act, uia, recheck, judged)
     else:
         return W.refuse("bad_request", "The request was not understood.")
     return refused or {"ok": True}

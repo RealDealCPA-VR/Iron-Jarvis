@@ -35,7 +35,9 @@ path, never overridden):
    window, so it is read inside the program's window): its path is checked
    BY CODE against where this chat may write (its folder:
    ``tools/base.safe_path``; a task's own limits; Iron Jarvis's protected
-   folders) before it is typed; a commit (Save, Enter in a box, Space or
+   folders; never a path the dialog would read as another file, such as a
+   shortcut: :func:`_not_as_named`) before it is typed; a commit (Save,
+   Enter in a box, Space or
    Enter on Save) is checked on what the box held as Jarvis last read it, or
    typed it since, before any card, and again by the child as the box is (it
    commits only while the box holds the path that was checked, read again
@@ -43,7 +45,8 @@ path, never overridden):
    Cancel, a drop-down like Save as type, another box and a key that moves
    (Enter on a file, the list or the tree, anything on or inside the list or
    the tree but a key that moves, and Space, Up, Down, Page Up or Page Down
-   in the file name box, are refused); and a key aimed outside
+   where they can land in the file name box, are refused: a key is judged on
+   every control it can land on, ``dialogs.verdict``); and a key aimed outside
    it while it is open is refused (it would land in the dialog). In a Save
    dialog the program draws itself (a file name box in no Windows dialog
    box), only the checked path is typed into the name box; everything else
@@ -180,6 +183,33 @@ OUTSIDE = (
     "open or save a file anywhere else, pick it in the dialog yourself."
 )
 PROTECTED = "{path} is in one of Iron Jarvis's own protected folders, so Jarvis does not save there."
+#: A path whose text a Save or Open dialog reads as ANOTHER file than it
+#: names (35-b review round 7; :func:`_not_as_named`).
+#: A shortcut: the dialog follows it to what it points to (Windows' own
+#: dialog does, unless the program asked it not to).
+SHORTCUT_ENDINGS = (".lnk", ".url", ".pif")
+SHORTCUT = (
+    "{path} goes through a shortcut ({part}): a Save or Open dialog follows a shortcut to the file or folder "
+    "it points to, which can be outside this chat's folder, so Jarvis does not use it. Name the file itself, "
+    "through real folders."
+)
+STREAM = (
+    "{path} has a colon (:) after the drive, which Windows reads as a hidden part of a file, not a file of "
+    "its own, so Jarvis does not use it. Name the file without one."
+)
+NOT_AS_WRITTEN = (
+    "Windows reads {path} as {other}, which is not the file the path names, so Jarvis does not use it. "
+    "Name the file without a dot or a space at the end of a name, and not with a name Windows keeps for a "
+    "device (like NUL)."
+)
+SETTING_NAME = (
+    "{path} has a name between percent signs (like %TEMP%), which a Save or Open dialog can replace with a "
+    "folder of this PC, so it may not be the file the path names. Name the file without one."
+)
+HARD_LINK = (
+    "{path} is also a file somewhere else on this PC (a hard link), so saving over it would change that file "
+    "too. Name a new file, or one that is only in this folder."
+)
 #: What follows a path refusal: before typing, and before a Save press.
 NOT_TYPED = " Nothing was typed."
 NOT_SAVED = (
@@ -466,24 +496,81 @@ def _note_typed(seen: dict[str, Any], indexes: list[int], value: str) -> None:
                 nodes[i] = {**nodes[i], "value": value}
 
 
+def _not_as_named(target: Path, root: Path) -> str:
+    """Why a Save or Open dialog, given ``str(target)`` (the full path Jarvis
+    types: ``safe_path`` resolved it, so ``..``, a junction or a symbolic
+    link and a short 8.3 name are already the folders they lead to, checked
+    inside the chat's folder), would use ANOTHER file than that text names;
+    "" when it would not (35-b review round 7). A shortcut (``.lnk``,
+    ``.url``, ``.pif``, read as Windows keeps the name, without dots or
+    spaces at its end), as the file or a folder on the way, and a folder
+    shortcut (a folder holding ``desktop.ini`` and ``target.lnk``) from the
+    chat's folder down: the dialog follows it. A name between percent signs:
+    the dialog can put a folder there. Windows' own reading of the text
+    (``os.path.abspath`` is ``GetFullPathNameW`` on Windows) when it differs:
+    a dot or a space dropped at the end of a name, a name this Windows keeps
+    for a device (``NUL``; ``CON`` and ``COM1`` too on older versions), a
+    long-path prefix. A hard link: the same file under another name.
+    BLOCKING (reads the folders on the way)."""
+    import re  # noqa: PLC0415
+    import stat  # noqa: PLC0415
+
+    text = str(target)
+    for part in target.parts[1:]:
+        if part.rstrip(" .").casefold().endswith(SHORTCUT_ENDINGS):
+            return SHORTCUT.format(path=text, part=part)
+    try:
+        inner = target.relative_to(root).parts[:-1]
+        folders = [root, *(root.joinpath(*inner[: k + 1]) for k in range(len(inner)))]
+    except ValueError:
+        folders = [target.parent]  # a task's scratch folder (safe_path)
+    for folder in folders:
+        if (folder / "desktop.ini").is_file() and (folder / "target.lnk").is_file():
+            return SHORTCUT.format(path=text, part=folder.name or str(folder))
+    if re.search(r"%[^%\\/]+%", text):
+        return SETTING_NAME.format(path=text)
+    if os.name == "nt":
+        other = os.path.abspath(text)
+        if text.startswith(("\\\\", "//")) or os.path.normcase(other) != os.path.normcase(text):
+            return NOT_AS_WRITTEN.format(path=text, other=other)
+    try:
+        st = os.stat(text)
+    except OSError:
+        return ""  # a new file
+    if stat.S_ISREG(st.st_mode) and st.st_nlink > 1:
+        return HARD_LINK.format(path=text)
+    return ""
+
+
 def check_save_path(ctx: Any, raw: str) -> tuple[str, str]:
     """``(full path, "")`` when ``raw`` is a full path this chat may write
     (its folder; a task's own limits; never Iron Jarvis's protected
-    folders), else ``("", refusal)``. BLOCKING (resolves the path)."""
+    folders) and a file dialog given it uses the file it names
+    (:func:`_not_as_named`; never a stream of a file, :data:`STREAM`), else
+    ``("", refusal)``. BLOCKING (resolves the path)."""
     from ..core.fs_policy import is_protected_path  # noqa: PLC0415
     from ..tools.base import safe_path  # noqa: PLC0415
 
     workspace = Path(getattr(ctx, "workspace", None) or ".")
     folder = str(workspace)
     text = " ".join(str(raw or "").split()).strip().strip('"')
-    if not text or not os.path.isabs(text) or text.startswith(("\\\\", "//")):
+    # Another computer, a device, a long-path prefix (``\\host``, ``//host``,
+    # ``\\?\``, ``\\.\``, ``\??\``): never a plain full path.
+    if not text or not os.path.isabs(text) or text.replace("/", "\\").startswith(("\\\\", "\\??\\")):
         return "", FULL_PATH.format(folder=folder)
+    if os.name == "nt" and ":" in os.path.splitdrive(text)[1]:
+        # A stream of a file (``x.pdf:hidden``); safe_path refuses it too,
+        # in its own words (35-b review round 7).
+        return "", STREAM.format(path=text)
     try:
         target = safe_path(workspace, text)
     except PermissionError:
         return "", OUTSIDE.format(folder=folder, path=text)
     if target == workspace.resolve():
         return "", FULL_PATH.format(folder=folder)
+    why = _not_as_named(target, workspace.resolve())
+    if why:
+        return "", why
     if is_protected_path(target):
         return "", PROTECTED.format(path=str(target))
     scope = getattr(ctx, "task_scope", None)
@@ -601,10 +688,12 @@ class _ActTool(Tool):
         gov = D.governing(seen["nodes"], idx, root_cls, found)
         checked = ""
         if gov is not None:
-            rule = D.judge(seen["nodes"], idx, gov, self.action, key=str(self._payload(args).get("key") or ""),
-                           aid=node.get("aid"))
+            # A key is judged on every control it can land on (round 7).
+            rule, where = D.verdict(seen["nodes"], idx, gov, self.action,
+                                    key=str(self._payload(args).get("key") or ""), aid=node.get("aid"),
+                                    root_cls=root_cls, found=found)
             if rule == D.REFUSE:
-                return _refused(D.refusal(gov), program=name, code="in_dialog")
+                return _refused(D.refusal(where), program=name, code="in_dialog")
             if rule == D.PATH:
                 checked, why = await asyncio.to_thread(check_save_path, ctx, str(args.get("text") or ""))
                 if why:

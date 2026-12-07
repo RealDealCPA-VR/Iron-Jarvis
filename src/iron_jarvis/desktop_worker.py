@@ -503,7 +503,10 @@ def op_look(req: dict) -> dict[str, Any]:
             try:
                 node["cls"] = _clip(el.CurrentClassName, 60)
             except Exception:  # noqa: BLE001 — a window that went away
+                # A dialog box or not, it cannot tell: ``desktop/dialogs``
+                # refuses everything in it (35-b review round 7).
                 node["cls"] = ""
+                node["may_be_dialog"] = True
         box = rect_of(el)
         if box is not None:
             node["rect"] = box

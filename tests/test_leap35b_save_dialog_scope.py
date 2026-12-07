@@ -684,6 +684,15 @@ async def test_a_key_outside_a_dialog_the_program_draws_is_refused_and_its_own_c
 
 
 class El:
+    #: The control that holds the keyboard (``_uia_over`` clears it): the one
+    #: last focused, unless its ``on_focus`` hands the keyboard on, the way a
+    #: dialog gives it to its file name box (35-b review round 7).
+    focused: "El | None" = None
+
+    @property
+    def CurrentHasKeyboardFocus(self) -> bool:  # noqa: N802 — UI Automation's name
+        return El.focused is self
+
     def __init__(self, name: str, ctype: int, aid: str = "", rid: str = "", value: str = "",
                  kids: "list[El] | None" = None, cls: str = "") -> None:
         self.CurrentName = name
@@ -706,6 +715,7 @@ class El:
 
     def SetFocus(self) -> None:  # noqa: N802
         self.calls.append("focus")
+        El.focused = self
         if self.on_focus is not None:
             self.on_focus()
 
@@ -743,7 +753,9 @@ def _child(monkeypatch: pytest.MonkeyPatch, box_value: str) -> tuple[El, El, Any
 
 def _uia_over(monkeypatch: pytest.MonkeyPatch, root: El) -> list[str]:
     """A pretend UI Automation over the tree of ``root`` (nothing real).
-    Returns the keys the child would have sent."""
+    Returns the keys the child would have sent. The keyboard is on
+    ``El.focused`` (cleared here)."""
+    El.focused = None
 
     class Walker:
         def GetFirstChildElement(self, el: El) -> "El | None":  # noqa: N802
@@ -761,6 +773,15 @@ def _uia_over(monkeypatch: pytest.MonkeyPatch, root: El) -> list[str]:
                 stack.extend(p.kids)
             return None
 
+        def GetParentElement(self, el: El) -> "El | None":  # noqa: N802
+            stack = [root]
+            while stack:
+                p = stack.pop()
+                if any(k is el for k in p.kids):
+                    return p
+                stack.extend(p.kids)
+            return None
+
     class UIA:
         UIA_ValueValuePropertyId = 1
         UIA_InvokePatternId = "invoke"
@@ -775,6 +796,12 @@ def _uia_over(monkeypatch: pytest.MonkeyPatch, root: El) -> list[str]:
 
         def ElementFromHandle(self, _h: int) -> El:  # noqa: N802
             return root
+
+        def GetFocusedElement(self) -> "El | None":  # noqa: N802
+            return El.focused
+
+        def CompareElements(self, a: Any, b: Any) -> bool:  # noqa: N802
+            return a is b
 
     monkeypatch.setattr(W, "_automation", lambda: (UIA, Auto()))
     monkeypatch.setattr(W, "_window_pid", lambda hwnd: 100)
