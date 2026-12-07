@@ -9,6 +9,11 @@ program once.
 * :mod:`.client`    ONE short-lived child per question (``desktop_worker.py``),
                     through ``core/procs``, killed at its deadline.
 * :mod:`.tools`     ``desktop_windows``, ``desktop_look``, ``desktop_programs``.
+* :mod:`.acting`    35-b: ``desktop_press``, ``desktop_type``, ``desktop_choose``,
+                    ``desktop_key``, and Stop.
+* :mod:`.dialogs`   35-b: what Jarvis may do in a Save dialog, by code. Pure:
+                    the acting child imports it too.
 
-Keep this file light: the child imports :mod:`.never` through it.
+Keep this file light: the children import :mod:`.never` and :mod:`.dialogs`
+through it.
 """

@@ -683,11 +683,14 @@ controls, the way Windows lets screen readers use them, never with your mouse.
   Home, End, Page Up, Page Down, Space). A key is sent only after two seconds
   without your own typing or mouse, and only with that program in front; if
   you keep working, it is not sent.
-- **Saving a file.** When Jarvis types a file name into a program's Save box,
-  the full path is checked first: it must be inside the chat's folder and a
-  place Jarvis may write to. Anything else is refused before a single letter
-  is typed, and Save is pressed only while the box still holds the path that
-  was checked.
+- **Saving a file.** In a program's Save or Export dialog, Jarvis types the
+  full path of the file into the file name box, and that path is checked
+  first: it must be inside the chat's folder and a place Jarvis may write to.
+  A path anywhere else is refused before a single letter is typed, and Save
+  is pressed only while the box still holds the path that was checked. In
+  that dialog Jarvis does nothing else but press Cancel or choose in a list
+  like "Save as type": it does not pick a file in the dialog's list or make a
+  new folder there.
 - **You see it.** While Jarvis acts, an orange border shows on the window,
   with a ring where it acts and the words of what it does ("Pressing Export
   in Notes"). Neither takes your mouse or your keyboard.
@@ -695,8 +698,9 @@ controls, the way Windows lets screen readers use them, never with your mouse.
   window, and the key **Ctrl+Alt+Esc** works anywhere (**Ctrl+Alt+F12** when
   another app holds it); the chat's own Stop works too. Stop cuts the step
   under way off at once, and nothing more is done in any window in that
-  reply. The button and the key stay about 15 seconds after the last step, so
-  you can stop a run between two steps.
+  reply, not even a step you then allow on a card that was still open. The
+  button and the key stay about 15 seconds after the last step, so you can
+  stop a run between two steps.
 - **A step that was cut off may already have happened.** Jarvis says so, and
   never tries it again by itself. The same goes for a program that did not
   answer in time.
@@ -704,6 +708,8 @@ controls, the way Windows lets screen readers use them, never with your mouse.
   window after it.
 - **Settings › Permissions & ledger › Programs**: each program's switch is now
   **No**, **Read only** or **Read and act**. Choosing there is your answer too.
+  "Stop reading Notes" in chat switches it off, reading and acting both; its
+  Undo gives back what it was.
 - **Emergency stop** refuses every action in a program's window. Acting works
   only from a chat in Iron Jarvis on this PC: not from a coding tool connected
   to Iron Jarvis, another computer's task, a schedule or an agent run, and not
