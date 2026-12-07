@@ -444,6 +444,7 @@ class DelegateTool(Tool):
             inherited_grants,
             inherited_origin,
             inherited_trust,
+            inherited_woke,
             inherited_workspace_root,
         )
         from . import team as _team
@@ -852,7 +853,14 @@ class DelegateTool(Tool):
                 origin=origin,
                 # v1.372.0: a harness turn's local-only helper (passed only
                 # then — every other call keeps its exact kwargs).
-                **({"options": _helper_options} if _helper_options else {}),
+                # Leap 08-c (review 3): a helper of a try a goal's own wake
+                # started is part of that try, so its end is quiet as the
+                # try's is (``inherited_woke``; passed only then).
+                **(
+                    {"options": {**(_helper_options or {}), **_woke}}
+                    if (_woke := inherited_woke(parent)) or _helper_options
+                    else {}
+                ),
             )
             # The child must ALWAYS settle (v1.167.0). A bare await left the child
             # session ACTIVE forever when the parent was cancelled mid-delegation

@@ -576,3 +576,76 @@ async def test_the_loop_waits_at_least_its_floor_between_two_looks(desk, monkeyp
     assert len(looks) >= 3, waits
     assert len(floors) >= len(looks) - 1, waits
     assert all(s == W._MIN_PASS_S for s in floors), waits
+
+
+def _chat_local_only(p, on: bool) -> None:
+    with session_scope(p.engine) as db:
+        row = db.get(ChatThreadRecord, CHAT)
+        row.setup_json = json.dumps({"local_only": True}) if on else "{}"
+        db.add(row)
+        db.commit()
+
+
+async def test_a_goal_whose_chat_is_local_only_now_has_its_page_unread_and_none_can_be_set(desk, monkeypatch):
+    """Review 3: a goal's tries run Local only while its chat is Local only
+    NOW (switched on later, or held for an app it read), so its page is not
+    read either, and no door sets a page for it; when the chat stops being
+    Local only, the page is read again without a restart."""
+    from types import SimpleNamespace
+
+    from iron_jarvis.capability_search import task_step
+    from iron_jarvis.providers.egress import local_only_scope
+    from iron_jarvis.settings.records_history import _change_contract_wake
+
+    app, p, clock = desk
+    pages = _Pages()
+    goal = await _goal(p)  # made while its chat is not Local only: allowed
+    waker = W.GoalWaker(p, reader=pages)
+    await waker.refresh()
+    assert W.watched_pages(p.engine) == {PAGE: [goal.id]}
+
+    _chat_local_only(p, True)
+    out = await waker.tick()
+    assert out["read"] == [] and pages.reads == [], "its chat is Local only now: the page is not read"
+    assert W.watched_pages(p.engine) == {}
+    client = TestClient(app)
+    assert client.get(f"/goals/{goal.id}").json()["goal"]["wake"]["page_problem"] == W.LOCAL_ONLY_PAGE_HELD_WORDS
+
+    # No door sets a page for it: the store (every door, under its lock) …
+    with pytest.raises(ValueError, match="Local only"):
+        p.goal_engine.store.set_wake(goal.id, [{"kind": "page_changed", "url": PAGE}])
+    # … goal_update from chat …
+    tool = SimpleNamespace(platform=p)
+    res = await _change_contract_wake(tool, p.goal_engine, goal.id, {"name": "prices"}, {"watch_page": PAGE})
+    assert not res.ok and "Local only" in res.error, res
+    # … a new goal from that chat …
+    with pytest.raises(ValueError, match="Local only"):
+        await _goal(p)
+    # … and POST /goals, before the understanding step spends a model call.
+    calls: list = []
+
+    async def understand(*a, **kw):
+        calls.append(a)
+        return None, None
+
+    monkeypatch.setattr(task_step, "understand", understand)
+    r = client.post("/goals", json={
+        "contract_text": "Keep my price sheet current.", "budget": {"max_dollars": 1},
+        "chat_thread_id": CHAT, "wake_on": [{"kind": "page_changed", "url": PAGE}],
+    })
+    assert r.status_code == 400 and "Local only" in r.json()["detail"], r.text
+    assert calls == []
+
+    # Its chat is not Local only any more: the page is read again at the next
+    # look, with no restart and no change to the goal.
+    _chat_local_only(p, False)
+    out = await waker.tick()
+    assert out["read"] == [PAGE] and pages.reads == [PAGE]
+    assert client.get(f"/goals/{goal.id}").json()["goal"]["wake"].get("page_problem", "") == ""
+
+    # goal_update from a Local only TURN (another chat's) sets no page either.
+    p.goal_engine.store.set_wake(goal.id, [])
+    with local_only_scope(True):
+        res = await _change_contract_wake(tool, p.goal_engine, goal.id, {"name": "prices"}, {"watch_page": PAGE})
+    assert not res.ok and "Local only" in res.error, res
+    assert p.goal_engine.store.get(goal.id).decoded_wake()["on"] == []

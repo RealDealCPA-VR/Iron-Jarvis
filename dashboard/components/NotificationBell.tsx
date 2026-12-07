@@ -429,6 +429,13 @@ export function isRehearsalRun(p: Record<string, unknown>): boolean {
   return p.outcome === "rehearsed" || p.rehearsal === true;
 }
 
+/** Leap 08-c (review 3): a try a goal's own wake started, or a helper run it
+ *  handed work to (the `woken` mark). The goal's report says it, a few a
+ *  day; the twin of the daemon's comm/notifier.is_woken_goal_run. */
+export function isWokenGoalRun(p: Record<string, unknown>): boolean {
+  return p.woken === true;
+}
+
 /** "finished" → "finished. 1 step could not be checked" when the run's
  *  plan had a step nobody could check (the intelligence plan, release 4). */
 function uncheckedTail(words: string, count: unknown): string {
@@ -645,6 +652,8 @@ export function toActivity(e: IJEvent): ActivityItem | null {
     // Rehearse reads its report where they pressed it. The twin of the
     // daemon's comm/notifier.is_rehearsal_run.
     if (isRehearsalRun(p)) return null;
+    // Leap 08-c (review 3): nor a goal's woken try: the goal says it.
+    if (isWokenGoalRun(p)) return null;
     // v1.351.0 (G03): a run nobody was watching (a schedule, a goal, a
     // workflow step, a reflex, the phone, autonomy) tells the user how it
     // ended — before this only missions rang, so a 7 am schedule that failed

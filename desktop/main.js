@@ -6386,6 +6386,10 @@ function runOutcomeNotice(entry) {
   // Leap 06-a: a REHEARSAL's run says nothing from the tray (the daemon's
   // comm/notifier.is_rehearsal_run, the bell's isRehearsalRun).
   if (p.outcome === "rehearsed" || p.rehearsal === true) return null;
+  // Leap 08-c (review 3): nor a try a goal's own wake started (or its
+  // helper): the goal's report says it (comm/notifier.is_woken_goal_run,
+  // the bell's isWokenGoalRun).
+  if (p.woken === true) return null;
   const origin = typeof p.origin === "string" ? p.origin.trim() : "";
   if (origin === "job:mission" || origin === "chat") {
     // v1.420.0 (C6.10): a MISSION's root run (the bell's mission row, word

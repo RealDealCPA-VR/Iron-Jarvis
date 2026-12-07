@@ -125,6 +125,29 @@ CAPPED_WORDS = f"It already told you {REPORTS_PER_DAY} times today, so it did no
 LOCAL_ONLY_PAGE_WORDS = (
     "a goal kept on this computer (Local only) cannot watch a web page: reading one leaves this computer"
 )
+#: The card's line for a goal whose chat is kept on this computer NOW (its
+#: page is not read until that changes).
+LOCAL_ONLY_PAGE_HELD_WORDS = (
+    "Its chat is kept on this computer (Local only), so the watcher does not read its web page: "
+    "reading one leaves this computer."
+)
+#: Leap 08-c (review 3): the run option that marks a try a goal's OWN WAKE
+#: started (its value: the goal's id), and every helper run that try hands
+#: work to (``orchestrator.inherited_woke``). Its ``session.completed``
+#: carries ``woken`` and reaches no destination, no bell row and no tray
+#: notice (``comm/notifier.is_woken_goal_run``): the goal's own quiet
+#: decision (:func:`decide_report`) is its one notice.
+WOKE_OPTION = "goal_woke"
+
+
+def woke_mark(options: Any) -> str:
+    """The goal a run's stored options say woke it ("" for none). Pure;
+    never raises."""
+    try:
+        value = options.get(WOKE_OPTION) if isinstance(options, dict) else None
+    except Exception:  # noqa: BLE001
+        return ""
+    return str(value).strip()[:80] if isinstance(value, str) else ""
 
 # --------------------------------------------------------------------------- #
 # the clock (tests inject one; never a sleep)
@@ -613,12 +636,40 @@ def page_fingerprint(text: str) -> str:
     return hashlib.sha256(folded.encode("utf-8", "replace")).hexdigest()
 
 
+def chat_kept_home(db_engine: Any, chat_thread_id: Any) -> bool:
+    """Is the chat ``chat_thread_id`` kept on this computer NOW (Local only
+    switched on, or held for an app it read: ``egress.thread_local_only``)?
+    BLOCKING (one row read); never raises (no chat, or a read that fails:
+    False, as ``thread_local_only`` reads it)."""
+    chat = str(chat_thread_id or "").strip()
+    if not chat:
+        return False
+    try:
+        from ..providers.egress import thread_local_only
+
+        return thread_local_only(db_engine, chat)
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def kept_home(db_engine: Any, goal: Any) -> bool:
+    """Review 3: is this goal's work kept on this computer NOW? Made inside
+    Local only work (its own ``local_only``), OR its chat is Local only now
+    (its tries run Local only then: ``GoalEngine._report_options``). The ONE
+    test every page door and the page reader use: such a goal's page is not
+    read, and no page may be set for it. BLOCKING; never raises."""
+    if getattr(goal, "local_only", False) is True:
+        return True
+    return chat_kept_home(db_engine, getattr(goal, "chat_thread_id", ""))
+
+
 def watched_pages(db_engine: Any) -> dict[str, list[str]]:
-    """``{page: [goal ids]}`` for every ACTIVE, live goal (not Local only)
-    that watches a page. BLOCKING; never raises."""
+    """``{page: [goal ids]}`` for every ACTIVE, live goal that watches a page
+    and is not kept on this computer now (:func:`kept_home`). BLOCKING;
+    never raises."""
     out: dict[str, list[str]] = {}
     for goal in _waking_goals(db_engine):
-        if goal.state != "active" or getattr(goal, "local_only", False) is True or not _live(goal):
+        if goal.state != "active" or not _live(goal) or kept_home(db_engine, goal):
             continue
         for entry in goal.decoded_wake()["on"]:
             if entry.get("kind") == "page_changed" and entry.get("url"):
@@ -791,6 +842,9 @@ def page_problem_words(db_engine: Any, goal: Any) -> str:
     urls = [page_key(e.get("url")) for e in goal.decoded_wake()["on"] if e.get("kind") == "page_changed"]
     if not urls:
         return ""
+    if kept_home(db_engine, goal):
+        # Review 3: its chat is Local only now, so its page is not read.
+        return LOCAL_ONLY_PAGE_HELD_WORDS
     try:
         from sqlmodel import select
 
@@ -853,6 +907,10 @@ class GoalWaker:
         #: owed (a page watched by an active goal, or a held start).
         self._kinds: set[str] = set()
         self._work = False
+        #: Review 3: the newest refresh's number. A refresh applies what it
+        #: read only while no newer one has started (a newer one reads the
+        #: records later, so its view is never older).
+        self._refresh_gen = 0
         self._stopped = False
         self._listener_off: "Callable[[], None] | None" = None
 
@@ -902,8 +960,18 @@ class GoalWaker:
                 pass
 
     async def refresh(self) -> None:
-        """Read which goals wake on what; arm the hub and the loop to match."""
+        """Read which goals wake on what; arm the hub and the loop to match.
+        Review 3: refreshes run all the time (after every try, at every
+        change of a goal) and each reads off the loop, so one that read
+        BEFORE a change could land AFTER a newer one and write its older view
+        over it (a goal made meanwhile left deaf, the page loop ended). Each
+        takes a number before it reads, and only the newest applies what it
+        read (all on the loop, so the check and the apply are one step)."""
+        self._refresh_gen += 1
+        gen = self._refresh_gen
         goals = await asyncio.to_thread(_waking_goals, self.platform.engine)
+        if gen != self._refresh_gen:
+            return  # a newer refresh started after this read began: it applies
         kinds: set[str] = set()
         work = False
         for g in goals:

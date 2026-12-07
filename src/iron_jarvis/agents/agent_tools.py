@@ -332,6 +332,7 @@ class SpawnAgentTool(Tool):
             inherited_grants,
             inherited_origin,
             inherited_trust,
+            inherited_woke,
             inherited_workspace_root,
         )
         from . import team as _team
@@ -640,7 +641,14 @@ class SpawnAgentTool(Tool):
                 # A mission's teammate may ask the user (v1.309.0).
                 origin=origin,
                 # v1.372.0: a harness turn's local-only helper (only then).
-                **({"options": _helper_options} if _helper_options else {}),
+                # Leap 08-c (review 3): a helper of a try a goal's own wake
+                # started is part of that try, so its end is quiet as the
+                # try's is (``inherited_woke``; passed only then).
+                **(
+                    {"options": {**(_helper_options or {}), **_woke}}
+                    if (_woke := inherited_woke(parent)) or _helper_options
+                    else {}
+                ),
             )
             await publish_delegation_started(
                 self.platform,

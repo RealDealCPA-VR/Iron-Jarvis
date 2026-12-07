@@ -963,6 +963,19 @@ def is_background_run(payload: Any) -> bool:
     return bool(_text(payload.get("background")))
 
 
+def is_woken_goal_run(payload: Any) -> bool:
+    """Leap 08-c (review 3): a ``session.completed`` of a try a goal's own
+    WAKE started, or of a helper run it handed work to (the ``woken`` mark
+    its completion payload carries). No destination, no bell row and no tray
+    notice says it, completed, failed or stopped alike: the goal's quiet
+    decision (``goals/wake.decide_report``: something new, a few a day,
+    Tell me less) is its one notice, and its finish (``goal.satisfied``), a
+    pause (``goal.tripped``) and an ask keep their own. The Python twin of
+    ``NotificationBell``'s ``isWokenGoalRun`` and desktop/main.js
+    ``runOutcomeNotice``."""
+    return isinstance(payload, dict) and payload.get("woken") is True
+
+
 #: Next leaps 07-b: ``browser/replay.EVENT_FINISHED`` (a recorded task's run).
 REPLAY_FINISHED = "browser.replay_finished"
 
@@ -1071,6 +1084,9 @@ def bell_pings(event: Any) -> bool:
             return False
         if is_rehearsal_run(payload):
             # Leap 06-a: a rehearsal's run is said by its own report card.
+            return False
+        if is_woken_goal_run(payload):
+            # Leap 08-c (review 3): a goal's woken try is said by the goal.
             return False
         origin = _text(payload.get("origin"))
         if origin == _MISSION_ORIGIN:
@@ -1520,6 +1536,11 @@ class Notifier:
             # tidy-up) reaches no destination either: the night's one notice
             # says what it made, and only that.
             if is_background_run(payload):
+                return {}
+            # Leap 08-c (review 3, D-08.3): nor a try a goal's own wake
+            # started (or its helper): the goal's quiet decision says it, a
+            # few a day, and Tell me less keeps only its finish.
+            if is_woken_goal_run(payload):
                 return {}
             if bell_pings(event) or (
                 etype == EventType.SESSION_COMPLETED

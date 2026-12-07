@@ -511,3 +511,52 @@ async def test_what_may_wake_a_goal_is_checked_when_it_is_set(desk):
     wake = r.json()["goal"]["wake"]
     assert wake["words"] == "Wakes when a watcher on a web page sees example.org/prices change."
     assert wake["on"] == [{"kind": "page_changed", "url": "https://example.org/prices"}]
+
+
+async def test_an_older_refresh_that_lands_late_never_writes_over_a_newer_one(desk, monkeypatch):
+    """Review 3: refreshes read off the loop and run all the time. One that
+    read BEFORE a goal was made but landed AFTER the refresh that goal's
+    creation ran wrote its older view over it: the hub waiter was taken off
+    and the goal stayed deaf, with nothing said, until another goal event.
+    Only the newest refresh applies what it read."""
+    import threading
+
+    app, p, clock = desk
+    monkeypatch.setattr(p.orchestrator, "run_session", _completing_run(p))
+    waker = await _waker(p)
+    assert waker.armed_kinds() == set()
+    real = W._waking_goals
+    first_read, release = threading.Event(), threading.Event()
+    reads: list[int] = []
+
+    def slow_first(engine):
+        out = real(engine)
+        reads.append(len(out))
+        if len(reads) == 1:
+            first_read.set()
+            release.wait(30)  # held in its worker thread until released
+        return out
+
+    monkeypatch.setattr(W, "_waking_goals", slow_first)
+    try:
+        older = asyncio.ensure_future(waker.refresh())
+        assert await asyncio.to_thread(first_read.wait, 30), "the older refresh has read (no goal yet)"
+        # Made on the loop's own thread: the store's listener runs the newer
+        # refresh as one of the waker's jobs, which settle() waits for.
+        goal = p.goal_engine.store.create(
+            name="invoices", contract_text="File every invoice that comes in.", budget={"max_dollars": 5},
+            chat_thread_id=CHAT, origin="chat", wake_on=[{"kind": "email"}],
+        )
+        await waker.settle()
+        assert waker.armed_kinds() == {"email"}, "the newer refresh armed the new goal"
+        release.set()
+        await older
+        assert reads[0] == 0, reads
+        assert waker.armed_kinds() == {"email"}, "the older view never writes over the newer one"
+        # And it hears: an email starts its try.
+        await _email(p, "Invoice 12")
+        await waker.settle()
+        assert len(_tries(p, goal.id)) == 1
+    finally:
+        release.set()
+        await waker.stop()

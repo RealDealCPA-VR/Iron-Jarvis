@@ -294,7 +294,12 @@ class GoalStore:
         # and none for a goal kept on this computer).
         from . import wake as _wake
 
-        problem = _wake.wakes_problem(wake_on, local_only=local_only is True)
+        # Review 3: kept on this computer means made inside Local only work OR
+        # set up from a chat that is Local only now (``wake.kept_home``).
+        problem = _wake.wakes_problem(
+            wake_on,
+            local_only=local_only is True or (bool(wake_on) and _wake.chat_kept_home(self.engine, chat_thread_id)),
+        )
         if problem:
             raise ValueError(problem)
         record = GoalContractRecord(
@@ -805,7 +810,8 @@ class GoalStore:
             row = db.get(GoalContractRecord, goal_id)
             if row is None:
                 raise ValueError(f"no such goal: {goal_id}")
-            problem = _wake.wakes_problem(wake_on, local_only=bool(getattr(row, "local_only", False)))
+            # Review 3: the goal's own flag OR its chat's Local only now.
+            problem = _wake.wakes_problem(wake_on, local_only=bool(wake_on) and _wake.kept_home(self.engine, row))
             if problem:
                 raise ValueError(problem)
             before = str(row.wake_json or "")

@@ -922,8 +922,15 @@ async def _change_contract_wake(
     try:
         if args.get("watch_page") is not None or args.get("wake_on") is not None:
             wakes = wakes_of(args)
+            # Review 3: this turn's own Local only counts too (a page set from
+            # Local only work would be read off this computer); the goal's own
+            # flag and its chat's Local only now (``W.kept_home``) are checked
+            # by ``set_wake`` under its lock, for every door.
+            from ..providers.egress import local_only_now
+
+            here = local_only_now()
             problem = await asyncio.to_thread(
-                lambda: W.wakes_problem(wakes, platform=platform, local_only=bool(before.get("local_only")))
+                lambda: W.wakes_problem(wakes, platform=platform, local_only=here or bool(before.get("local_only")))
             )
             if problem:
                 return ToolResult(ok=False, error=f"The goal from chat '{name}' was not changed: {problem.rstrip('.')}.")

@@ -611,6 +611,11 @@ def _completion_payload(session: Session, **extra: Any) -> dict:
         # no destination, completed, failed or stopped alike
         # (``comm/notifier.is_background_run``).
         **({"background": _bg} if (_bg := _background_of(session)) else {}),
+        # Leap 08-c (review 3): a run a goal's own WAKE started (or a helper
+        # it handed work to) says so (only then): it reaches no destination,
+        # no bell row and no tray notice; the goal's quiet decision is its
+        # one notice (``comm/notifier.is_woken_goal_run``).
+        **({"woken": True} if _woken_of(session) else {}),
         # The intelligence plan, release 4: steps that were done but could
         # not be checked (only then, so every other payload is unchanged):
         # the bell's line says so instead of a plain "finished".
@@ -626,6 +631,38 @@ def _is_rehearsal(session: Session) -> bool:
     from ..tools.rehearsal import rehearsal_of
 
     return bool(rehearsal_of(session))
+
+
+def _woken_of(session: Any) -> bool:
+    """Leap 08-c (review 3): did a goal's own wake start this run (or the try
+    it helps), from its OWN options? Run again and Continue drop the mark (a
+    person's own run). Never raises."""
+    try:
+        from ..goals.wake import woke_mark
+        from ..scheduling.knobs import session_options
+
+        return bool(woke_mark(session_options(session)))
+    except Exception:  # noqa: BLE001 — unsure: its notice is said as before
+        return False
+
+
+def inherited_woke(parent: Any) -> dict[str, str]:
+    """Leap 08-c (review 3): ``{goals/wake.WOKE_OPTION: <goal id>}`` for a
+    helper run (delegate / spawn_agent) whose PARENT run a goal's own wake
+    started, else ``{}``: the helper is part of that try, whose notice is
+    the goal's own. Read from the parent's row, never from a context
+    variable (a mark that silences must not reach work started beside the
+    try). Never raises."""
+    if parent is None:
+        return {}
+    try:
+        from ..goals.wake import WOKE_OPTION, woke_mark
+        from ..scheduling.knobs import session_options
+
+        gid = woke_mark(session_options(parent))
+    except Exception:  # noqa: BLE001
+        return {}
+    return {WOKE_OPTION: gid} if gid else {}
 
 
 def _background_of(session: Any) -> str:
@@ -3127,6 +3164,10 @@ class Orchestrator:
         from ..providers.background_call import RUN_OPTION as _BG_OPTION
 
         options.pop(_BG_OPTION, None)
+        # Leap 08-c (review 3): nor a goal's woken try (a helper of one).
+        from ..goals.wake import WOKE_OPTION as _WOKE_OPTION
+
+        options.pop(_WOKE_OPTION, None)
         # Idea 39 (39-a): a goal's try is reported by the GOAL after its
         # checks; a rerun of it is the user's own run, whose line comes home.
         _src = options.get(_chat_delivery.REPORT_OPTION)
@@ -3295,6 +3336,11 @@ class Orchestrator:
         from ..providers.background_call import RUN_OPTION as _BG_OPTION
 
         options.pop(_BG_OPTION, None)
+        # Leap 08-c (review 3): nor a goal's woken try: a follow-up's end is
+        # said as any run's is.
+        from ..goals.wake import WOKE_OPTION as _WOKE_OPTION
+
+        options.pop(_WOKE_OPTION, None)
         # Intent-first release 5: the understanding step of a follow-up on a
         # run the user typed reads the NEW message (the follow-up's task is a
         # recap holding the earlier result); any other run keeps none.

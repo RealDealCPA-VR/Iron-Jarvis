@@ -1347,6 +1347,12 @@ class GoalEngine:
             wake_kw = _wake.trust_for(wake, goal.name, getattr(self.p, "config", None))
             if wake.get("local_only"):
                 report_kw = {"options": {**dict(report_kw.get("options") or {}), "local_only": True}}
+            # Leap 08-c (review 3, D-08.3, G6): the run says its goal's wake
+            # started it, so its end reaches no phone, no This PC toast, no
+            # bell row and no tray notice: the goal's quiet decision
+            # (``_report_try``) is its one notice, and its finish, a pause
+            # and an ask keep their own.
+            report_kw = {"options": {**dict(report_kw.get("options") or {}), _wake.WOKE_OPTION: goal.id}}
         # Leap 08-a: the agent resolved at this try's gate (``run_iteration``);
         # a bare ``_iterate`` caller resolves here (refusals were said there).
         who = self._who.get(goal.id)
