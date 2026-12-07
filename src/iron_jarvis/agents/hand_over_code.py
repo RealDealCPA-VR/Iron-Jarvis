@@ -665,8 +665,10 @@ def pack(folder: str, scratch: Path) -> "Packed | str":
         # ``git status`` shows. So what the user STAGED decides which files
         # are in the patch (a file ``.gitignore`` covers that was added with
         # ``git add -f`` goes; one taken out with ``git rm --cached`` goes as
-        # deleted), never which version of a file goes: the patch is the
-        # folder's files against ``sha``, never the index's (H-10 review 3,
+        # deleted when ``.gitignore`` covers it, and otherwise as it is in the
+        # folder, like any untracked file: ``add -A`` below adds it back),
+        # never which version of a file goes: the patch is the folder's files
+        # against ``sha``, never the index's (H-10 review 3 and 4,
         # ``test_what_the_user_staged_decides_which_files_travel_never_
         # which_version_of_one``).
         # Only the session's OWN folder: an uncommitted change or a new file

@@ -1668,39 +1668,47 @@ def test_what_the_user_staged_decides_which_files_travel_never_which_version_of_
     (``git add -f``, never committed) travels, counted on the card and not
     named (the card names no uncommitted file: left open); a file taken out
     of git with ``git rm --cached`` arrives deleted, its new words staying
-    here; and a file staged and then edited again travels as it is now in
-    the folder, never as staged. The user's index is as it was."""
+    here, when ``.gitignore`` covers it, and otherwise travels as it is in
+    the folder, like any new file (``git status`` shows it untracked: H-10
+    review 4); and a file staged and then edited again travels as it is now
+    in the folder, never as staged. The user's index is as it was."""
     repo = tmp_path / "work" / "pantry"
     repo.mkdir(parents=True)
     _g(repo, "init", "-q", "-b", "main")
     (repo / ".gitignore").write_text("*.local\n", encoding="utf-8", newline="\n")
     (repo / "shelf.local").write_text("jam on the top shelf\n", encoding="utf-8", newline="\n")
     (repo / "list.txt").write_text("flour\n", encoding="utf-8", newline="\n")
+    (repo / "jar.txt").write_text("honey\n", encoding="utf-8", newline="\n")
     _g(repo, "add", "-A")
     _g(repo, "add", "-f", "shelf.local")
     _g(repo, "commit", "-q", "-m", "first")
-    _g(repo, "rm", "-q", "--cached", "shelf.local")
+    _g(repo, "rm", "-q", "--cached", "shelf.local", "jar.txt")
     (repo / "shelf.local").write_text("rice by the window\n", encoding="utf-8", newline="\n")
+    (repo / "jar.txt").write_text("honey with a new lid\n", encoding="utf-8", newline="\n")
     (repo / "door.local").write_text("the oats are behind the door\n", encoding="utf-8", newline="\n")
     _g(repo, "add", "-f", "door.local")
     (repo / "list.txt").write_text("flour\nsugar\n", encoding="utf-8", newline="\n")
     _g(repo, "add", "list.txt")
     (repo / "list.txt").write_text("flour\nsugar\nsalt\n", encoding="utf-8", newline="\n")
     status = _g(repo, "status", "--porcelain")
-    assert status == "A  door.local\nMM list.txt\nD  shelf.local\n", status
+    assert status == "A  door.local\nD  jar.txt\nMM list.txt\nD  shelf.local\n?? jar.txt\n", status
     got = HC.pack(str(repo), tmp_path / "scratch")
     assert isinstance(got, HC.Packed), got
-    assert got.changes == 3, "door.local, list.txt and shelf.local, as git status shows them"
+    assert got.changes == 4, "door.local, jar.txt, list.txt and shelf.local, as git status shows them"
     assert "door.local" not in json.dumps(got.facts()), "counted, not named"
     patch = Path(got.patch).read_bytes()
     assert b"the oats are behind the door" in patch, "an ignored file added on purpose travels"
-    assert b"deleted file" in patch and b"rice by the window" not in patch, patch
+    assert b"deleted file mode" in patch and b"rice by the window" not in patch, patch
+    assert patch.count(b"deleted file mode") == 1, "only the ignored one goes as deleted"
+    assert b"+honey with a new lid" in patch, "a file taken out of git that is not ignored goes as it is"
     assert b"+salt" in patch, "as it is now in the folder"
     assert _g(repo, "status", "--porcelain") == status, "the user's index is as it was"
     desk = _arrive(tmp_path, got, "pantry")
     assert (desk / "list.txt").read_text(encoding="utf-8") == "flour\nsugar\nsalt\n", "never as staged"
     assert (desk / "door.local").read_text(encoding="utf-8") == "the oats are behind the door\n"
-    assert not (desk / "shelf.local").exists(), "taken out of git here, so deleted there"
+    assert not (desk / "shelf.local").exists(), "taken out of git here and ignored, so deleted there"
+    assert (desk / "jar.txt").read_text(encoding="utf-8") == "honey with a new lid\n", \
+        "taken out of git here but not ignored: it arrives as it is in the folder, like any new file"
 
 
 def test_a_repository_that_splits_its_index_keeps_its_own_index_whole(tmp_path):
@@ -1938,6 +1946,18 @@ _HAND_OVER_MODULES = ("iron_jarvis.agents.hand_over_code", "iron_jarvis.agents.h
 _FROM_GIT_MODULES = {("iron_jarvis.git.integration", "git_env"), ("iron_jarvis.git.integration", "run_git"),
                      ("iron_jarvis.harness.branches", "git_path"), ("iron_jarvis.harness.branches", "short_name")}
 _RUNS_GIT = r'\brun_git\b|\[\s*"git"\s*,'
+#: Modules that start a process (``core/procs``, the only way the app starts
+#: one, and what it wraps): a hand-over module takes none of them, whole or
+#: any name from one under any name, so nothing there starts a process (git
+#: or other) but through ``_git`` (H-10 review 4).
+_STARTS_PROCESSES = ("iron_jarvis.core.procs", "subprocess", "asyncio.subprocess", "multiprocessing",
+                     "concurrent.futures.process", "pty")
+#: What starts a process from ``os`` or ``asyncio`` (``os.system``,
+#: ``asyncio.create_subprocess_exec``, ``subprocess.Popen``): a hand-over
+#: module never reaches one, as an attribute, an imported name or a
+#: ``getattr`` string (H-10 review 4).
+_PROCESS_NAMES = (r"^(system|popen|startfile|spawn\w*|exec[lv]\w*|posix_spawn\w*|fork\w*|create_subprocess_\w+"
+                  r"|Popen|getoutput|getstatusoutput|check_output|check_call)$")
 
 
 def _git_call_words(tree: Any) -> "list[tuple[int, list[Any]]]":
@@ -2063,27 +2083,40 @@ def _git_call_words(tree: Any) -> "list[tuple[int, list[Any]]]":
     return calls
 
 
-def _git_reached_other_ways(modname: str) -> "list[str]":
-    """Each way ``modname`` reaches git other than a call of a door by its
-    name (H-10 review 3), from the code itself: ``run_git`` called anywhere
-    but inside ``_git`` (by its name or through a module); a door reached
-    through a module (``GI.run_git``, ``HC._git_ok``), named in a string
-    (``getattr(m, "run_git")``, ``globals()["_git"]``), imported under
-    another name or imported at all (``_git``, ``_git_ok``), or used other
-    than by a call (``g = _git_ok``); ``run_git``/``git_env`` imported
-    outside ``_git``; a module that runs git itself (:data:`_RUNS_GIT`) taken
-    whole, or any name taken from one (where the name is DEFINED, so a
-    package's re-export counts) other than :data:`_FROM_GIT_MODULES`;
-    ``importlib``, ``__import__``, ``eval``, ``exec`` or ``compile``. In any
-    module but ``hand_over_code``, a door's name at all."""
+def _git_reached_other_ways(modname: str, extra: str = "") -> "list[str]":
+    """Each way ``modname`` (its source, with ``extra`` added at the end)
+    reaches git other than a call of a door by its name (H-10 review 3),
+    from the code itself: ``run_git`` called anywhere but inside ``_git``
+    (by its name or through a module); a door reached through a module
+    (``GI.run_git``, ``HC._git_ok``), named in a string (``getattr(m,
+    "run_git")``, ``globals()["_git"]``), imported under another name or
+    imported at all (``_git``, ``_git_ok``), or used other than by a call
+    (``g = _git_ok``); ``run_git``/``git_env`` imported outside ``_git``; a
+    module that runs git itself (:data:`_RUNS_GIT`) taken whole, or any name
+    taken from one (where the name is DEFINED, so a package's re-export
+    counts) other than :data:`_FROM_GIT_MODULES`; ``importlib``,
+    ``__import__``, ``eval``, ``exec`` or ``compile``. In any module but
+    ``hand_over_code``, a door's name at all. And (H-10 review 4) any
+    process started another way: a module of :data:`_STARTS_PROCESSES`
+    imported whole or any name taken from one, under any name (judged where
+    the name is DEFINED too); a name of :data:`_PROCESS_NAMES` reached as an
+    attribute (``os.system``, ``P.run`` is caught as ``procs`` taken whole),
+    imported, or given to ``getattr`` as a string; a list or tuple whose
+    first word is ``"git"`` outside ``_git``."""
     import ast
     import importlib
     import re
 
     mod = importlib.import_module(modname)
-    tree = ast.parse(Path(mod.__file__).read_text(encoding="utf-8").replace("\r\n", "\n"))
+    tree = ast.parse(Path(mod.__file__).read_text(encoding="utf-8").replace("\r\n", "\n") + extra)
     home = modname == HC.__name__
     top = Path(HC.__file__).resolve().parents[1]
+
+    def _starts(name: str) -> bool:
+        return any(name == m or name.startswith(m + ".") for m in _STARTS_PROCESSES)
+
+    def _process_name(name: Any) -> bool:
+        return isinstance(name, str) and bool(re.match(_PROCESS_NAMES, name))
 
     def _file(name: str) -> "Path | None":
         parts = name.split(".")
@@ -2116,10 +2149,23 @@ def _git_reached_other_ways(modname: str) -> "list[str]":
                 bad.append(f"{at}: {n.id} outside hand_over_code")
             elif id(n) not in called:
                 bad.append(f"{at}: {n.id} used other than by a call")
+        # H-10 review 4: no process is started any other way, git or other.
+        if isinstance(n, ast.Attribute) and _process_name(n.attr):
+            bad.append(f"{at}: .{n.attr} starts a process")
+        if (isinstance(n, ast.Call) and getattr(n.func, "id", None) == "getattr" and len(n.args) > 1
+                and isinstance(n.args[1], ast.Constant) and _process_name(n.args[1].value)):
+            bad.append(f"{at}: getattr(..., {n.args[1].value!r}) starts a process")
+        if (isinstance(n, (ast.List, ast.Tuple)) and n.elts and isinstance(n.elts[0], ast.Constant)
+                and isinstance(n.elts[0].value, str)
+                and n.elts[0].value.replace("\\", "/").rsplit("/", 1)[-1].lower() in ("git", "git.exe")
+                and id(n) not in in_door):
+            bad.append(f"{at}: a list that starts git outside _git")
         if isinstance(n, ast.Import):
             for a in n.names:
                 if a.name.split(".")[0] == "importlib" or a.name.rsplit(".", 1)[-1] in _DOORS or _runs_git(a.name):
                     bad.append(f"{at}: import {a.name}")
+                elif _starts(a.name):
+                    bad.append(f"{at}: import {a.name}, which starts processes")
         if isinstance(n, ast.ImportFrom):
             parts = modname.split(".")[:-1]
             if n.level:
@@ -2134,6 +2180,10 @@ def _git_reached_other_ways(modname: str) -> "list[str]":
                     bad.append(f"{at}: {a.name} imported" + (f" as {a.asname}" if a.asname else ""))
                     continue
                 whole = f"{where}.{a.name}"
+                if _starts(where) or _starts(whole) or _process_name(a.name):
+                    bad.append(f"{at}: {a.name} from {where}, which starts processes"
+                               + (f", as {a.asname}" if a.asname else ""))
+                    continue
                 if _file(whole) is not None:
                     if _runs_git(whole):
                         bad.append(f"{at}: {whole}, which runs git, taken whole")
@@ -2141,6 +2191,9 @@ def _git_reached_other_ways(modname: str) -> "list[str]":
                 got = getattr(importlib.import_module(where), a.name, None)
                 defined = getattr(got, "__module__", None) if callable(got) else None
                 source = defined if isinstance(defined, str) else where
+                if _starts(source):
+                    bad.append(f"{at}: {a.name} from {where}, defined in {source}, which starts processes")
+                    continue
                 if not (_runs_git(source) or _runs_git(where)):
                     continue
                 if ((source, a.name) not in _FROM_GIT_MODULES or a.asname
@@ -2198,8 +2251,41 @@ def test_every_git_call_of_a_hand_over_goes_through_one_door_and_every_diff_take
             assert banned not in text, (name, banned)
 
 
-# --------------------------------------------------------------------------- #
-# C9 — every line the coding session's card can show in chat, said (H-10)
+#: H-10 review 4: ways to start git (or any process) from a hand-over module
+#: other than ``_git``, each a function nothing calls; the review-3 guard
+#: let the first three through (``from ..core.procs import run as prun``,
+#: ``procs`` taken whole as ``P``, in ``hand_over_code`` and in
+#: ``peers/hand_over_tool``: 1 passed each).
+_STARTED_OTHER_WAYS = {
+    "procs-run-renamed": "    from ..core.procs import run as prun\n"
+                         "    return prun([str(root), \"show\", \"HEAD\"], cwd=str(root))",
+    "procs-whole": "    from ..core import procs as P\n    return P.run([str(root), \"show\", \"HEAD\"], cwd=str(root))",
+    "procs-imported-whole": "    import iron_jarvis.core.procs as P\n    return P.run([str(root)], cwd=str(root))",
+    "procs-spawn": "    from ..core.procs import spawn\n    return spawn([str(root)])",
+    "subprocess": "    import subprocess as sp\n    return sp.check_output([str(root)])",
+    "subprocess-name": "    from subprocess import run as r\n    return r([str(root)])",
+    "asyncio-subprocess": "    from asyncio import subprocess as aps\n    return aps.PIPE",
+    "asyncio-create": "    import asyncio\n    return asyncio.create_subprocess_exec(str(root))",
+    "asyncio-create-name": "    from asyncio import create_subprocess_exec as cse\n    return cse(str(root))",
+    "os-system": "    import os\n    return os.system(str(root))",
+    "os-name": "    from os import popen as po\n    return po(str(root))",
+    "getattr-os": "    import os\n    return getattr(os, \"system\")(str(root))",
+    "multiprocessing": "    import multiprocessing\n    return multiprocessing.cpu_count()",
+    "git-list": "    words = (\"git\", \"show\", \"HEAD\")\n    return words, root",
+    "git-exe-list": "    return [\"C:/Program Files/Git/cmd/git.exe\", \"show\", str(root)]",
+}
+
+
+@pytest.mark.parametrize("way", sorted(_STARTED_OTHER_WAYS))
+@pytest.mark.parametrize("modname", _HAND_OVER_MODULES)
+def test_the_git_guard_sees_a_process_started_any_other_way(modname, way):
+    """H-10 review 4: the guard's own check, through the real source of each
+    hand-over module with one more function (nothing calls it) that starts a
+    process another way. Each is red in all four modules; the real modules
+    alone are green (the test above)."""
+    body = _STARTED_OTHER_WAYS[way]
+    found = _git_reached_other_ways(modname, f"\n\ndef _h10_review4_unused(root):\n{body}\n")
+    assert found, f"{modname}: {way} got past the guard"
 # --------------------------------------------------------------------------- #
 
 
