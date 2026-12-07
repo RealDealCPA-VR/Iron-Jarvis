@@ -203,6 +203,54 @@ async def test_the_undo_of_tell_me_less_puts_back_only_when_it_tells(desk, then,
     assert sched is not None and sched.enabled is False, "its schedule stays off"
 
 
+@pytest.mark.parametrize("moved", ["tell", "wake"])
+async def test_the_cards_tell_me_less_is_never_undone_over_a_goal_moved_since(desk, moved):
+    """Review: the card's change kept no record of what it LEFT, so its Undo
+    wrote back over whatever moved what wakes the goal or when it tells
+    since. It keeps one now (as a chat change does), so a goal moved since,
+    by anything, is refused in the one sentence and nothing is written."""
+    app, p, clock, told, _state = desk
+    goal = await _goal(p, wake_on=[{"kind": "email"}])
+    client = TestClient(app)
+    r = client.post(f"/goals/{goal.id}/tell", json={"tell": "less"})
+    assert r.status_code == 200, r.text
+    store = p.goal_engine.store
+    if moved == "tell":
+        store.set_tell(goal.id, "on_change")  # moved with no record of its own
+    else:
+        store.set_wake(goal.id, [{"kind": "page_changed", "url": "https://example.org/prices"}])
+    u = client.post(f"/undo/{r.json()['action_id']}", json={})
+    assert u.status_code == 409 and "no longer as this change left it" in u.json()["detail"], u.text
+    row = store.get(goal.id)
+    if moved == "tell":
+        assert row.tell == "on_change"
+    else:
+        assert row.tell == "less" and row.decoded_wake()["on"][0]["kind"] == "page_changed"
+
+
+async def test_the_undo_of_a_wake_change_writes_back_only_what_it_touched(desk):
+    """Review: Tell me less's Undo never writes what wakes the goal, and a
+    wake change's Undo never when it tells (``wake_fields_touched``), even
+    where nothing refused it first (a change recorded with no ``left``)."""
+    from iron_jarvis.settings import records_history as H
+
+    app, p, clock, told, _state = desk
+    store = p.goal_engine.store
+    goal = await _goal(p, wake_on=[{"kind": "email"}])
+    snap = H.snap_goal_contract(p, goal.id)
+    store.set_tell(goal.id, "less")
+    store.set_wake(goal.id, [])
+    said = H.restore_goal_contract(p, goal.id, {**snap, H.WAKE_CHANGE_MARK: ["tell"]})
+    row = store.get(goal.id)
+    assert row.tell == "" and row.decoded_wake()["on"] == [], "only when it tells was put back"
+    assert said.endswith("tells you") and "what wakes" not in said, said
+    store.set_tell(goal.id, "less")
+    said = H.restore_goal_contract(p, goal.id, {**snap, H.WAKE_CHANGE_MARK: ["wake_json"]})
+    row = store.get(goal.id)
+    assert row.tell == "less" and row.decoded_wake()["on"] == [{"kind": "email"}], "only what wakes it"
+    assert "what wakes the goal" in said and "tells you" not in said, said
+
+
 async def test_a_goal_that_keeps_waking_to_nothing_new_widens_its_gap_and_says_so(desk):
     app, p, clock, told, state = desk
     goal = await _goal(p, wake_on=[{"kind": "email"}])

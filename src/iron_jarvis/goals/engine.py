@@ -286,6 +286,10 @@ class GoalEngine:
         #: premise ``add_spend`` rests on). In-memory on purpose: a restart
         #: releases it, and :meth:`rehydrate` owns the durable half.
         self._iterating: set[str] = set()
+        #: Leap 08-c (review): goal ids whose in-flight try a start WOKE, so a
+        #: schedule's fire that meets it is refused quietly even once what
+        #: wakes the goal was changed meanwhile.
+        self._woken_now: set[str] = set()
         #: Leap 08-a: the agent each IN-FLIGHT try runs as (resolved at its
         #: gate), keyed by goal id; read by :meth:`_iterate` and
         #: :meth:`_run_session`, dropped when the try ends.
@@ -891,6 +895,15 @@ class GoalEngine:
                 # this try has ended and the gap has passed.
                 await asyncio.to_thread(self._take_wake, goal.id, wake, busy=True)
                 return quiet("an iteration is already running for this goal", held=True)
+            if not by_person and (goal.decoded_wake()["on"] or goal.id in self._woken_now):
+                # Leap 08-c (review, D-08.3, G6): a goal that wakes on
+                # something has a try running at any time, so its schedule's
+                # fire (or another try nobody pressed Run now for) meeting
+                # one is routine: refused QUIETLY (no event, no phone line,
+                # no chat report; the fire's row says it), as a start that
+                # woke it is held quietly in the other order. Run now still
+                # answers why, out loud.
+                return quiet("an iteration is already running for this goal")
             return await self._refuse(
                 goal, "an iteration is already running for this goal"
             )
@@ -922,12 +935,15 @@ class GoalEngine:
                 held = await asyncio.to_thread(self._take_wake, goal.id, wake, busy=False) != "run"
             if not why_not and not held:
                 self._who[goal.id] = who
+                if woke:
+                    self._woken_now.add(goal.id)
                 # ``wake`` only for a woken try: every other call is as before.
                 result = await self._iterate(
                     goal, iteration=int(spent["iterations"]) + 1, **({"wake": wake} if woke else {})
                 )
         finally:
             self._iterating.discard(goal.id)
+            self._woken_now.discard(goal.id)
             self._who.pop(goal.id, None)
             if str(getattr(goal, "wake_json", "") or ""):
                 # Leap 08-c (review): a start held while this try ran is due

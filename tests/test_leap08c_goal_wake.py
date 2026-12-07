@@ -324,6 +324,54 @@ async def test_a_start_held_while_a_try_runs_is_not_due_until_that_try_ends(desk
     assert out["held"] == [goal.id] and len(_tries(p, goal.id)) == 2
 
 
+async def test_a_schedules_fire_that_meets_a_woken_try_is_refused_quietly(desk, monkeypatch):
+    """Review (D-08.3, G6): a goal that wakes on something has a try running
+    at any time, so its schedule firing during one is routine. That fire
+    (``platform._run_scheduled`` calls ``run_iteration(goal_id)``) is refused
+    QUIETLY: no ``goal.iteration_refused`` (a default alert: a phone line),
+    the fire's row keeps the reason. Even once what wakes it was changed
+    while the woken try runs. Run now still answers out loud."""
+    app, p, clock = desk
+    gate = asyncio.Event()
+    done = _completing_run(p)
+
+    async def run_session(session_id, **kw):
+        await gate.wait()
+        return await done(session_id, **kw)
+
+    monkeypatch.setattr(p.orchestrator, "run_session", run_session)
+    goal = await _goal(p, [{"kind": "email", "match": "invoice"}])
+    waker = W.GoalWaker(p)
+    await waker.refresh()
+    try:
+        await _email(p, "Invoice 7")
+        for _ in range(500):
+            if len(_tries(p, goal.id)) == 1 and goal.id in p.goal_engine._iterating:
+                break
+            await asyncio.sleep(0.01)
+        assert len(_tries(p, goal.id)) == 1, "the woken try runs"
+
+        fired = await p.goal_engine.run_iteration(goal.id)  # the schedule's fire
+        assert fired["refused"] is True and fired.get("quiet") is True, fired
+        assert "already running" in fired["reason"]
+        assert _events(p, GOAL_ITERATION_REFUSED, goal.id) == [], "no notice for a fire nobody asked about"
+
+        # What wakes it changed while the woken try runs: the fire meets it
+        # quietly all the same.
+        p.goal_engine.store.set_wake(goal.id, [])
+        fired = await p.goal_engine.run_iteration(goal.id)
+        assert fired.get("quiet") is True, fired
+        assert _events(p, GOAL_ITERATION_REFUSED, goal.id) == []
+
+        pressed = await p.goal_engine.run_iteration(goal.id, by_person=True)  # Run now
+        assert pressed["refused"] is True and not pressed.get("quiet"), pressed
+        assert len(_events(p, GOAL_ITERATION_REFUSED, goal.id)) == 1, "Run now is answered out loud"
+    finally:
+        gate.set()
+        await waker.settle()
+    assert len(_tries(p, goal.id)) == 1
+
+
 def _refuse_by_agent(p, goal, monkeypatch):
     async def refuse(_goal):
         return None, "its agent is paused"

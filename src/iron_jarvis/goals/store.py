@@ -823,20 +823,24 @@ class GoalStore:
         notify_changed(self.engine, goal_id)
         return row, before
 
-    def put_wake_back(self, goal_id: str, wake_json: str, tell: str) -> "GoalContractRecord | None":
+    def put_wake_back(
+        self, goal_id: str, *, wake_json: "str | None" = None, tell: "str | None" = None
+    ) -> "GoalContractRecord | None":
         """Undo of a change to what wakes a goal or when it tells you: put
-        ``wake_json`` and ``tell`` back exactly (both were checked when they
-        were set), in ONE transaction under the wake lock, and nothing else
-        (never its state, its schedule or the rest of its books). None when
-        the goal is gone."""
+        back exactly the one(s) given (``None`` = left as it is; each was
+        checked when it was set), in ONE transaction under the wake lock, and
+        nothing else (never its state, its schedule or the rest of its
+        books). None when the goal is gone."""
         from . import wake as _wake
 
         with _wake.WAKE_LOCK, session_scope(self.engine) as db:
             row = db.get(GoalContractRecord, goal_id)
             if row is None:
                 return None
-            row.wake_json = str(wake_json or "")
-            row.tell = str(tell or "")
+            if wake_json is not None:
+                row.wake_json = str(wake_json or "")
+            if tell is not None:
+                row.tell = str(tell or "")
             state = row.decoded_wake_state()
             _wake.keep_seen_pages(state, row.wake_json)
             row.wake_state_json = json.dumps(state, default=str) if state else ""

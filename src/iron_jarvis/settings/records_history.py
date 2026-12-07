@@ -544,20 +544,24 @@ def restore_goal_contract(platform: Any, goal_id: str, prior: dict[str, Any] | N
         if eng is None or eng.delete_goal(goal_id) is None:
             return "undo: the goal from chat was already gone"
         return f"undo: removed the goal from chat '{goal_id}'"
-    from ..tools.rehearse_first import MODE_CHANGE_MARK as _MODE_MARK
-
-    if prior.get(WAKE_CHANGE_MARK) and not any(
-        prior.get(m) for m in (REPORT_CHANGE_MARK, BUDGET_CHANGE_MARK, _MODE_MARK)
-    ):
+    if wake_change_only(prior):
         # Leap 08-c (review): a change to what wakes a goal, or to when it
         # tells you, is always made on its own and changes nothing else, so
-        # its Undo puts back THOSE two and nothing else: never the state the
-        # snapshot had (Tell me less, then Stop, then Undo must leave the
-        # goal stopped), never its breaker or its schedule.
-        back = store.put_wake_back(goal_id, str(prior.get("wake_json") or ""), str(prior.get("tell") or ""))
+        # its Undo puts back THE FIELD(S) IT TOUCHED and nothing else: never
+        # the state the snapshot had (Tell me less, then Stop, then Undo
+        # must leave the goal stopped), never its breaker or its schedule,
+        # and Tell me less's Undo never what wakes it. A later change to
+        # either (recorded or not) refuses this Undo before it gets here
+        # (``records._left_view`` judges both).
+        touched = wake_fields_touched(prior)
+        back = store.put_wake_back(goal_id, **{f: str(prior.get(f) or "") for f in touched})
         name = prior.get("name") or goal_id
         if back is None:
             return f"undo: the goal from chat '{name}' was already gone"
+        if touched == ("tell",):
+            return f"undo: put back when the goal from chat '{name}' tells you"
+        if touched == ("wake_json",):
+            return f"undo: put back what wakes the goal from chat '{name}'"
         return f"undo: put back what wakes the goal from chat '{name}' and when it tells you"
     fields = set(GoalContractRecord.model_fields)
     with session_scope(platform.engine) as db:
@@ -590,9 +594,9 @@ def restore_goal_contract(platform: Any, goal_id: str, prior: dict[str, Any] | N
                 row.budget_json = str(prior.get("budget_json"))
             if prior.get(WAKE_CHANGE_MARK):
                 # Leap 08-c: the Undo of a change to what wakes it, or of Tell
-                # me less, puts both back (never its wake's books).
-                row.wake_json = str(prior.get("wake_json") or "")
-                row.tell = str(prior.get("tell") or "")
+                # me less, puts back what it touched (never its wake's books).
+                for f in wake_fields_touched(prior):
+                    setattr(row, f, str(prior.get(f) or ""))
             if row.state != "tripped":
                 # Leap 08-a: a goal put back PAUSED AT ITS BUDGET is marked so
                 # again (merged into today's breaker: its failures are the
@@ -697,8 +701,39 @@ REPORT_CHANGE_MARK = "_report_change"
 BUDGET_CHANGE_MARK = "_budget_change"
 #: Leap 08-c: the snapshot marker of a change to what wakes a goal, or to
 #: when it tells you (Tell me less), so its Undo puts them back; an Undo of a
-#: pause alone never touches them.
+#: pause alone never touches them. Its value names the field(s) the change
+#: touched (``["tell"]``, ``["wake_json"]`` or both, :func:`wake_fields_touched`);
+#: ``True`` (no list) reads as both.
 WAKE_CHANGE_MARK = "_wake_change"
+#: Leap 08-c (review): what a wake change's Undo is judged by (``records.
+#: _left_view``: a later change to EITHER is a change made since, recorded or
+#: not) and, of these, what it writes back: only the field(s) it touched.
+WAKE_FIELDS = ("wake_json", "tell")
+
+
+def wake_change_only(prior: Any) -> bool:
+    """Whether the snapshot *prior* is of a change to what wakes a goal or
+    when it tells you, made on its own (its Undo writes back only
+    :data:`WAKE_FIELDS`, never the state). Pure."""
+    from ..tools.rehearse_first import MODE_CHANGE_MARK as _MODE_MARK
+
+    return (
+        isinstance(prior, dict) and bool(prior.get(WAKE_CHANGE_MARK))
+        and not any(prior.get(m) for m in (REPORT_CHANGE_MARK, BUDGET_CHANGE_MARK, _MODE_MARK))
+    )
+
+
+def wake_fields_touched(prior: Any) -> tuple[str, ...]:
+    """The field(s) of :data:`WAKE_FIELDS` the change marked in *prior*
+    touched: what its Undo writes back (review: Tell me less's Undo never
+    writes what wakes the goal, a wake change's never when it tells). Both
+    when the mark names none. Pure."""
+    mark = prior.get(WAKE_CHANGE_MARK) if isinstance(prior, dict) else None
+    if isinstance(mark, (list, tuple)):
+        named = tuple(f for f in WAKE_FIELDS if f in mark)
+        if named:
+            return named
+    return WAKE_FIELDS
 
 
 def _contract_name(before: dict[str, Any], goal_id: str) -> str:

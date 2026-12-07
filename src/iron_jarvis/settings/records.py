@@ -2565,7 +2565,8 @@ _LEFT_FIELDS: dict[str, tuple[str, ...]] = {
     # Idea 39's rule: a rule's Undo never writes its reports back.
     "reflex": (*(f for f in _REFLEX_FIELDS if f != "chat_thread_id"), "local_only"),
     "grant": ("revoked_at",),
-    # A goal from chat's Undo puts back its state and budget (never its books).
+    # A goal from chat's Undo puts back its state and budget (never its books);
+    # a change to what wakes it or when it tells: those two (``_left_view``).
     "goal_contract": ("state", "budget_json"),
 }
 
@@ -2642,6 +2643,13 @@ def _left_view(record: str, snap: Any, prior: Any) -> Any:
         drop = _LEFT_WHOLE[record]
         return {k: v for k, v in snap.items() if k not in drop}
     fields = _LEFT_FIELDS[record]
+    if record == "goal_contract" and isinstance(prior, dict) and prior.get(_hist().WAKE_CHANGE_MARK):
+        # Leap 08-c (review): a change to what wakes a goal or when it tells
+        # you is judged by BOTH (a later change to either, recorded or not,
+        # refuses its Undo), and, made on its own, by nothing else: its Undo
+        # writes back only what it touched, never the state.
+        wake = _hist().WAKE_FIELDS
+        fields = wake if _hist().wake_change_only(prior) else (*fields, *wake)
     if prior is None or (
         record in _LEFT_REPORTS and isinstance(prior, dict) and prior.get(_hist().REPORT_CHANGE_MARK)
     ):
@@ -4691,8 +4699,11 @@ class GoalUpdateTool(_GoalTool):
             marks.append(_hist().REPORT_CHANGE_MARK)
         if args.get("budget") is not None:
             marks.append(_hist().BUDGET_CHANGE_MARK)
-        if any(args.get(k) is not None for k in ("tell", "watch_page", "wake_on")):
-            # Leap 08-c: its Undo puts what wakes it and when it tells back.
+        touched = [f for f, keys in (("wake_json", ("watch_page", "wake_on")), ("tell", ("tell",)))
+                   if any(args.get(k) is not None for k in keys)]
+        if touched:
+            # Leap 08-c: its Undo puts back what it touched of what wakes it
+            # and when it tells (review: only that, ``wake_fields_touched``).
             marks.append(_hist().WAKE_CHANGE_MARK)
         if out is None or not marks:
             return out
@@ -4700,7 +4711,7 @@ class GoalUpdateTool(_GoalTool):
             desc = json.loads(out["pre_inline"])
             if desc.get("record") == "goal_contract" and isinstance(desc.get("prior"), dict):
                 for mark in marks:
-                    desc["prior"][mark] = True
+                    desc["prior"][mark] = touched if mark == _hist().WAKE_CHANGE_MARK else True
                 out["pre_inline"] = json.dumps(desc, default=str)
         except Exception:  # noqa: BLE001 — the Undo still puts the state back
             pass

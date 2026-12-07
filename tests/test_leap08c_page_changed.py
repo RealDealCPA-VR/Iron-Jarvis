@@ -402,6 +402,115 @@ async def test_a_goal_that_starts_watching_a_page_starts_from_its_own_first_read
     await waker.stop()
 
 
+CHAIRS = "https://example.org/chairs"
+
+
+async def _waiting_goal(p, url=CHAIRS):
+    """A goal made in chat that waits to be kept ("Ready to rehearse",
+    D-06.1: how a goal made in chat starts by default)."""
+    return await p.goal_engine.create_goal(
+        name="chairs", contract_text="Tell me when the blue chair is under $100.", budget={"max_dollars": 5},
+        chat_thread_id=CHAT, origin="chat", wake_on=[{"kind": "page_changed", "url": url}], mode="rehearse_first",
+    )
+
+
+async def _until(cond, what):
+    """Until ``cond()`` holds: a bounded poll of a condition (a write made off
+    the loop tells the waker across threads), never a measure of time."""
+    for _ in range(1000):
+        if cond():
+            return
+        await asyncio.sleep(0.01)
+    raise AssertionError(what)
+
+
+async def test_a_page_is_read_only_while_a_kept_goal_watches_it(desk, monkeypatch):
+    """Review: a goal that waits to be kept never has its page read, even
+    while another (kept) goal keeps the waker's loop running; kept, its page
+    is read from the next look."""
+    from iron_jarvis.tools import rehearse_first as RF
+
+    app, p, clock = desk
+    monkeypatch.setattr(p.orchestrator, "run_session", _completing_run(p))
+    pages = _Pages()
+    pages.text[CHAIRS] = ("Chairs", "Blue chair $120")
+    await _goal(p)  # kept (live), watches PAGE
+    waiting = await _waiting_goal(p)
+    waker = W.GoalWaker(p, reader=pages)
+    try:
+        await waker.refresh()
+        out = await waker.tick()
+        await waker.settle()
+        assert out["read"] == [PAGE] and pages.reads == [PAGE], "a goal that waits to be kept: its page is not read"
+        assert list(W.watched_pages(p.engine)) == [PAGE]
+        clock[0] = T0 + timedelta(days=1)
+        out = await waker.tick()
+        await waker.settle()
+        assert CHAIRS not in out["read"] and CHAIRS not in pages.reads, "still waiting: still not read"
+        # Kept (the mode Keep it without rehearsing writes): read from its next look.
+        RF.set_mode(p.engine, "goal", waiting.id, RF.LIVE)
+        clock[0] = T0 + timedelta(days=1, seconds=60)
+        out = await waker.tick()
+        await waker.settle()
+        assert out["read"] == [CHAIRS] and pages.reads.count(CHAIRS) == 1
+        assert _tries(p, waiting.id) == [], "its first reading is its baseline"
+    finally:
+        await waker.stop()
+
+
+async def _keep_without_rehearsing(p, goal):
+    from iron_jarvis.tools import rehearse_first as RF
+
+    went = await RF.go_live(p, "goal", goal.id)  # POST /rehearsals/live's door
+    assert went["ok"] and went["previous"] == RF.FIRST, went
+
+
+async def _keep_on_its_rehearsal(p, goal):
+    from types import SimpleNamespace
+
+    from iron_jarvis.tools import rehearse_first as RF
+
+    row = p.goal_engine.store.get(goal.id)
+    rec = SimpleNamespace(subject_kind="goal", subject_id=goal.id, subject_shape=RF.subject_shape("goal", row))
+    got = await asyncio.to_thread(RF.keep_subject, p.engine, rec, W.now())  # Keep it on its report
+    assert got == {"status": "ok", "previous": RF.FIRST}, got
+
+
+@pytest.mark.parametrize("keep", [_keep_without_rehearsing, _keep_on_its_rehearsal])
+async def test_keeping_a_goal_that_watches_a_page_arms_the_waker_by_itself(desk, monkeypatch, keep):
+    """Review: the mode's own notice (``rehearse_first._goal_changed``) is
+    what tells the waker a kept goal now wakes: nothing else refreshes it
+    here (a first try that started is held in its run, so its end tells
+    nothing yet)."""
+    app, p, clock = desk
+    gate = asyncio.Event()
+    done = _completing_run(p)
+
+    async def run_session(session_id, **kw):
+        await gate.wait()
+        return await done(session_id, **kw)
+
+    monkeypatch.setattr(p.orchestrator, "run_session", run_session)
+    pages = _Pages()
+    pages.text[CHAIRS] = ("Chairs", "Blue chair $120")
+    waker = W.GoalWaker(p, reader=pages)
+    waker.start(asyncio.get_running_loop())
+    goal = None
+    try:
+        goal = await _waiting_goal(p)
+        await waker.settle()
+        assert waker.armed_kinds() == set() and not waker.loop_running(), "waiting to be kept: nothing armed"
+        await keep(p, goal)
+        await _until(lambda: waker.armed_kinds() == {"page_changed"}, "kept: the waker was never told")
+        await _until(waker.loop_running, "kept: the loop never started")
+        assert all(t.status != SessionStatus.COMPLETED for t in _tries(p, goal.id)), "no try ended meanwhile"
+    finally:
+        gate.set()
+        if goal is not None:
+            await _until(lambda: goal.id not in p.goal_engine._iterating, "its first try never ended")
+        await waker.stop()
+
+
 async def _loop_waits(p, waker, *, passes):
     """Run the waker's real loop with a stand-in for its waits: every wait it
     asks for is recorded (no clock, no sleep), and the loop ends after

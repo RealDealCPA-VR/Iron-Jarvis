@@ -142,11 +142,11 @@ async def test_chat_changes_when_a_goal_tells_you_and_what_wakes_it_with_an_undo
 
 @pytest.mark.asyncio
 async def test_the_undo_of_a_wake_change_from_chat_never_moves_the_goals_state(tmp_path):
-    """Review: the Undo put back the snapshot's state too. From chat, a goal
-    changed after the change (stopped, paused) is not undone at all: the
-    Undo says it is no longer as the change left it (409). Changed in
-    nothing else, the Undo puts back only what wakes it and when it tells
-    you, never the state (a goal paused BEFORE the change stays paused)."""
+    """Review: the Undo put back the snapshot's state too. Now, from chat as
+    from the card, the Undo of a change to what wakes a goal or when it
+    tells puts back only what that change touched: a goal stopped or paused
+    since stays stopped or paused (the Handbook's sentence), and a goal
+    paused BEFORE the change stays paused."""
     app = create_app(str(tmp_path))
     p = app.state.platform
     p.config.default_provider, p.config.default_model = "mock", ""
@@ -166,11 +166,10 @@ async def test_the_undo_of_a_wake_change_from_chat_never_moves_the_goals_state(t
             await p.goal_engine.stop_goal(goal.id)
         else:
             store.transition(goal.id, "paused")
-        client = TestClient(app)
-        action = client.get(f"/config/changes/{card['change_id']}").json()["action_id"]
-        r = client.post(f"/undo/{action}")
-        assert r.status_code == 409 and "no longer as this change left it" in r.json()["detail"], r.text
-        assert store.get(goal.id).state == state, args
+        await _undo_card(app, card)
+        row = store.get(goal.id)
+        assert row.state == state, args
+        assert row.tell == "" and row.decoded_wake()["on"] == [], args
 
     # A goal paused BEFORE the change: its Undo puts back what wakes it and
     # when it tells, and the goal stays paused (the snapshot's state is
@@ -185,6 +184,80 @@ async def test_the_undo_of_a_wake_change_from_chat_never_moves_the_goals_state(t
     await _undo_card(app, _card(frames, "Goal changed"))
     row = store.get(goal.id)
     assert row.state == "paused" and row.tell == "" and row.decoded_wake()["on"] == []
+
+
+NEWER = "Undo the newer change to the goal “quotes” first"
+
+
+async def _chat_change(app, p, goal_id, args, said):
+    p.router.stream = _calls_stream([("goal_update", {"goal": goal_id, **args})])
+    frames = await _drive_stream(app, _body(said), await _approve_all(app, []))
+    card = _card(frames, "Goal changed")
+    return TestClient(app).get(f"/config/changes/{card['change_id']}").json()["action_id"]
+
+
+@pytest.mark.asyncio
+async def test_the_undo_of_tell_me_less_never_wipes_a_later_change_to_what_wakes_the_goal(tmp_path):
+    """Review (P1): Tell me less, then "watch this page", then the Undo of
+    Tell me less put back the snapshot's wake too: the page watch was gone,
+    with no refusal. The later change is a newer change to the same goal
+    (``records._left_view`` judges both), so the Undo waits for it: newest
+    first, and nothing is written over."""
+    app = create_app(str(tmp_path))
+    p = app.state.platform
+    p.config.default_provider, p.config.default_model = "mock", ""
+    store = p.goal_engine.store
+    goal = await p.goal_engine.create_goal(
+        name="quotes", contract_text="Get every supplier quote in.", budget={"max_dollars": 5}, origin="chat",
+    )
+    less = await _chat_change(app, p, goal.id, {"tell": "less"}, "tell me less about my quotes goal")
+    watch = await _chat_change(app, p, goal.id, {"watch_page": PAGE}, f"change my quotes goal to watch {PAGE}")
+    client = TestClient(app)
+
+    r = client.post(f"/undo/{less}")
+    assert r.status_code == 409 and NEWER in r.json()["detail"], r.text
+    row = store.get(goal.id)
+    assert row.decoded_wake()["on"] == [{"kind": "page_changed", "url": PAGE}] and row.tell == W.TELL_LESS
+
+    # Newest first: the page's Undo puts back only what wakes it ...
+    r = client.post(f"/undo/{watch}")
+    assert r.status_code == 200 and "what wakes the goal" in r.text and "tells you" not in r.text, r.text
+    row = store.get(goal.id)
+    assert row.decoded_wake()["on"] == [] and row.tell == W.TELL_LESS
+    # ... then Tell me less's only when it tells.
+    r = client.post(f"/undo/{less}")
+    assert r.status_code == 200 and "tells you" in r.text and "what wakes" not in r.text, r.text
+    row = store.get(goal.id)
+    assert row.tell == "" and row.decoded_wake()["on"] == []
+
+
+@pytest.mark.asyncio
+async def test_the_undo_of_the_cards_tell_me_less_never_wipes_a_later_change_to_what_wakes_the_goal(tmp_path):
+    """Review (P2): the same through the Autonomy card's Tell me less
+    (``POST /goals/{id}/tell``), whose Undo stays beside "It will tell you
+    less." on the card and in the record of changes."""
+    app = create_app(str(tmp_path))
+    p = app.state.platform
+    p.config.default_provider, p.config.default_model = "mock", ""
+    store = p.goal_engine.store
+    goal = await p.goal_engine.create_goal(
+        name="quotes", contract_text="Get every supplier quote in.", budget={"max_dollars": 5}, origin="chat",
+    )
+    client = TestClient(app)
+    pressed = client.post(f"/goals/{goal.id}/tell", json={"tell": "less"})
+    assert pressed.status_code == 200, pressed.text
+    less = pressed.json()["action_id"]
+    watch = await _chat_change(app, p, goal.id, {"watch_page": PAGE}, f"change my quotes goal to watch {PAGE}")
+
+    r = client.post(f"/undo/{less}")
+    assert r.status_code == 409 and NEWER in r.json()["detail"], r.text
+    row = store.get(goal.id)
+    assert row.decoded_wake()["on"] == [{"kind": "page_changed", "url": PAGE}] and row.tell == W.TELL_LESS
+    assert client.post(f"/undo/{watch}").status_code == 200
+    r = client.post(f"/undo/{less}")
+    assert r.status_code == 200, r.text
+    row = store.get(goal.id)
+    assert row.tell == "" and row.decoded_wake()["on"] == []
 
 
 @pytest.mark.asyncio

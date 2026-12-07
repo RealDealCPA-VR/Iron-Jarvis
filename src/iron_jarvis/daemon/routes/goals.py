@@ -664,6 +664,7 @@ def register(app: FastAPI, d) -> None:
         _record_or_404(goal_id)
         from ...goals.wake import norm_tell
         from ...settings import page_records as _pr
+        from ...settings import records as _records
         from ...settings.records_history import WAKE_CHANGE_MARK
 
         try:
@@ -678,10 +679,23 @@ def register(app: FastAPI, d) -> None:
         action_id = ""
         if isinstance(prior, dict) and norm_tell(before) != tell:
             words = "Tell me less" if tell == "less" else "Tell me when something changes"
+            # Review: what it touched (when it tells) and the two it is
+            # judged by as ``set_tell`` read and wrote them under its lock
+            # (``before``: the tell it had; what wakes it, untouched), and
+            # what it LEFT, as a chat change keeps it (``records.LEFT_KEY``):
+            # a later change to what wakes it or when it tells, recorded or
+            # not, then refuses this Undo instead of being written over.
+            marked = {
+                **prior, "wake_json": str(record.wake_json or ""), "tell": str(before or ""),
+                WAKE_CHANGE_MARK: ["tell"],
+            }
+            left = _records._left_sha(  # noqa: SLF001 — the one fingerprint
+                "goal_contract", {"wake_json": str(record.wake_json or ""), "tell": str(record.tell or "")}, marked
+            )
             action_id = _pr.journal_removal(
                 d.platform, tool="goal_update", record="goal_contract", name=goal_id,
-                prior={**prior, WAKE_CHANGE_MARK: True},
-                summary=f"{words}: the goal '{prior.get('name') or goal_id}'.",
+                prior=marked, summary=f"{words}: the goal '{prior.get('name') or goal_id}'.",
+                extra={_records.LEFT_KEY: left},
             )
         return {
             "goal": _payload(record),
