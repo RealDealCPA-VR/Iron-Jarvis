@@ -459,3 +459,18 @@ def test_only_a_hand_overs_own_room_and_run_write_into_a_coding_session(tmp_path
     assert HC.deliver_run_line(engine, mine, tid, {**line, "content": "the run's answer"}) is True
     assert [m["content"] for m in json.loads(S.get_row(engine, tid).messages_json)] == [
         "an answer", "the run's answer"]
+
+
+async def test_a_session_too_large_to_carry_is_refused_by_its_sizes_in_its_own_words(tmp_path, lan, monkeypatch):
+    monkeypatch.setattr(HO, "FILE_BYTES", 100)
+    a, b = _two(tmp_path)
+    net = lan({A_HOST: a, B_HOST: b})
+    tid = _session(a, _repo(tmp_path))
+    async with _client(A_HOST) as ca, _client(B_HOST) as cb:
+        await _pair(ca, cb)
+        r = await ca.post("/peers/desk/hand-over", json={"thread_id": tid})
+        assert r.status_code == 409, r.text
+        said = r.json()["detail"]
+        assert said.startswith("This coding session's branch with its history is ") and "Nothing was sent." in said
+        assert "bundle" not in said and "patch" not in said, "never the files' own names"
+        assert _hand_overs_sent(net) == []

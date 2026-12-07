@@ -511,7 +511,13 @@ def build_package(engine: Any, thread_id: str, home: Any = "") -> Package:
         return pkg
     big = [(f.name, f.size) for f in pkg.files if f.size > FILE_BYTES]
     if len(pkg.files) > FILES_MAX or pkg.total_bytes > TOTAL_BYTES or big:
-        pkg.refusal = too_much_words(len(pkg.files), pkg.total_bytes, big)
+        if pkg.code:
+            # 41-d: in the session's own words (never the files' names).
+            from .hand_over_code import too_big_words
+
+            pkg.refusal = too_big_words(pkg.files)
+        else:
+            pkg.refusal = too_much_words(len(pkg.files), pkg.total_bytes, big)
     return pkg
 
 

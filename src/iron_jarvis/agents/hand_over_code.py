@@ -103,6 +103,19 @@ CARRIES_ON = (
 NOT_OPENED = "the coding session could not be opened there, so nothing was started."
 
 
+def too_big_words(files: list[Any]) -> str:
+    """D-41.3 for a coding session: its branch and its changes, by size."""
+    from .hand_over import FILE_BYTES, TOTAL_BYTES, _mb
+
+    sizes = {getattr(f, "name", ""): int(getattr(f, "size", 0) or 0) for f in files}
+    branch, changes = sizes.get(BUNDLE_NAME, 0), sizes.get(PATCH_NAME, 0)
+    return (
+        f"This coding session's branch with its history is {_mb(branch)} and its uncommitted changes are "
+        f"{_mb(changes)}. One hand-over carries at most {_mb(TOTAL_BYTES)} in all, and each of the two at "
+        f"most {_mb(FILE_BYTES)}. Nothing was sent."
+    )
+
+
 def sent_line(name: str) -> str:
     return (
         f"Sent this coding session to {name}. It carries on there by itself, on its own branch, and the "
