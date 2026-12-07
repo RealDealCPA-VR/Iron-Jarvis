@@ -241,10 +241,13 @@ describe("the try's card", () => {
       render(<ModelTryCard start={START} inChat />);
       const use = await screen.findByTestId("model-try-card-use");
       expect(use.tagName).toBe("BUTTON");
+      expect(screen.getByTestId("model-try-card-nothing-changed")).toBeTruthy();
       fireEvent.click(use);
       expect(heard).toEqual([{ thread: "t1", choice: "ollama::qwen3:8b" }]);
       expect(use.textContent).toBe("Picked for this chat");
       expect((use as HTMLButtonElement).disabled).toBe(true);
+      // The chat's model changed by that press: "nothing was changed" goes.
+      expect(screen.queryByTestId("model-try-card-nothing-changed")).toBeNull();
       fireEvent.click(use);
       expect(heard).toHaveLength(1);
       // Nothing was sent to the daemon: the chat page's own pick saves it.

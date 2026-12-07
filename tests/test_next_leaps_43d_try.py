@@ -480,6 +480,26 @@ async def test_a_stop_while_the_prompt_is_built_ends_the_try_and_the_next_one_st
         release.set()
 
 
+async def test_a_try_stopped_before_its_job_begins_is_ended_and_the_next_one_starts(wired):
+    """The earliest Stop of all: asked before the try's background job has
+    taken its first step (so ``_run`` and its ``finally`` never run). The try
+    is still ended as stopped, and the next try starts."""
+    app, platform, d, tried, own, seen, routed = wired
+    tid = _save_chat(platform)
+    mgr = T.manager_for(d)
+    run = await mgr.start(d, tid, "ollama", QWEN, by="page")
+    assert mgr.stop(run.id) is run  # no await between: the job has not begun
+    await asyncio.wait([run.job], timeout=10)
+    assert run.job.cancelled(), "the job began before the stop (the case is not reached)"
+    assert run.state == T.STOPPED and run.words == "Stopped. 0 of 5 were asked.", (run.state, run.words)
+    assert mgr.running() is None and tried.calls == []
+    second = await mgr.start(d, tid, "ollama", QWEN, by="page")
+    await asyncio.wait_for(second.job, timeout=30)
+    assert second.state == T.DONE and len(tried.calls) == 5 and own.calls == []
+    ended = [(p["id"], p["state"]) for k, p in seen if k == EventType.MODEL_TRY_ENDED]
+    assert ended == [(run.id, T.STOPPED), (second.id, T.DONE)], ended
+
+
 async def test_every_way_out_of_a_try_leaves_it_ended(wired, monkeypatch):
     """A break nobody planned for (here: the prompt cannot be built) ends the
     try as failed, in words, with its end event: never left "asking"."""

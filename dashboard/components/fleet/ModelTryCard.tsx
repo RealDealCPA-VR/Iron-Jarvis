@@ -234,8 +234,12 @@ export function ModelTryCard({
           )
         )}
       </div>
-      {shown?.nothing_changed_words && !asking && (
-        <p className="break-words text-[11px] text-zinc-500">{shown.nothing_changed_words}</p>
+      {/* Once picked, the chat's model HAS changed (by that press): the line
+          that says nothing was changed would no longer be true. */}
+      {shown?.nothing_changed_words && !asking && !picked && (
+        <p data-testid={`${testId}-nothing-changed`} className="break-words text-[11px] text-zinc-500">
+          {shown.nothing_changed_words}
+        </p>
       )}
     </div>
   );

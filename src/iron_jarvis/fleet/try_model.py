@@ -520,6 +520,8 @@ class TryManager:
         self._lock = threading.Lock()
         self._runs: dict[str, TryRun] = {}
         self._order: list[str] = []
+        #: End events sent from a job's done callback, held until sent.
+        self._tails: set[asyncio.Task[Any]] = set()
 
     # -- reads ----------------------------------------------------------------
     def get(self, run_id: str) -> "TryRun | None":
@@ -585,8 +587,29 @@ class TryManager:
                 else:
                     self._order.insert(0, old)
                     break
-        run.job = asyncio.create_task(self._run(d, run, chat))
+        job = asyncio.create_task(self._run(d, run, chat))
+        # A job stopped before its first step never runs ``_run`` (nor its
+        # ``finally``): the try is ended when the job is over, whatever way.
+        job.add_done_callback(lambda _job: self._never_left_asking(d, run))
+        run.job = job
         return run
+
+    def _never_left_asking(self, d: Any, run: TryRun) -> None:
+        """The try's job is over: a try it did not end (it was stopped before
+        it began) is ended here as stopped, checked and written under the
+        lock, and its end event is sent. Never raises."""
+        with self._lock:
+            if run.state != ASKING:
+                return
+            run.state = STOPPED
+            run.words = f"Stopped. {self._count(run)} of {len(run.items)} were asked."
+            run.ended_at = time.time()
+        try:
+            tail = asyncio.get_running_loop().create_task(self._publish(d.platform, run, ended=True))
+            self._tails.add(tail)
+            tail.add_done_callback(self._tails.discard)
+        except Exception:  # noqa: BLE001 — the card reads the try again
+            pass
 
     def stop(self, run_id: str) -> "TryRun | None":
         """Stop a running try (its state is read and the stop asked under the
