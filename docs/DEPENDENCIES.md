@@ -373,7 +373,7 @@ path assembled from pieces, so search before you delete a route.
 | `/oauth` | `daemon/routes/connections.py` | components/settings |
 | `/office` | `daemon/routes/documents.py` | components/chat |
 | `/onboarding` | `daemon/routes/settings.py` | app/chat, components, components/overview, components/settings, lib |
-| `/peers` | `daemon/routes/peers.py` | app/chat, components/agents, components/harness, components/settings, lib |
+| `/peers` | `daemon/routes/peers.py` | app/chat, components/agents, components/buildCode, components/harness, components/settings, lib |
 | `/phone` | `daemon/routes/phone.py` | components/settings, lib |
 | `/problem-reports` | `daemon/routes/problem_reports.py` | lib |
 | `/profile` | `daemon/routes/profile.py`, `daemon/routes/profile_share.py` | components/buildCode, components/memory, components/settings |

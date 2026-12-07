@@ -4,7 +4,7 @@
 
 ## v1.696.0
 
-**Send a coding session to your other computer.** A coding session in **Chat › Code** can now go to your desk the way a chat can: its branch with all its commits, the changes you have not committed yet, and a note of what was done so far.
+**Send a coding session to your other computer.** A coding session in **Chat › Code** or **Build › Code** can now go to your desk the way a chat can: its branch with all its commits, the changes you have not committed yet in the session's folder, and a note of what was done so far.
 
 ## v1.695.0
 

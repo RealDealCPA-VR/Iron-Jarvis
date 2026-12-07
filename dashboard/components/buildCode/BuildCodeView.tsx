@@ -62,6 +62,10 @@ import { createPortal } from "react-dom";
 import Link from "next/link";
 import { closeChatSlot, useChatSlot } from "@/lib/sidebarSlot";
 import { CODING_BOARD_HREF, OPEN_BOARD_LABEL, OPEN_BOARD_TITLE } from "@/lib/codingBoard";
+// Next leaps 41-d: "Send to <computer>" for a Build › Code session (41-c's card).
+import { SendToComputer } from "@/components/chat/SendToComputer";
+import { codeHint, computersThatTakeChats, sendToLabel } from "@/lib/handOver";
+import { decodePeers } from "@/lib/otherComputers";
 import {
   AlertTriangle,
   Archive,
@@ -501,6 +505,27 @@ function SessionPane({
   const [menuOpen, setMenuOpen] = useState(false);
   const [menuIndex, setMenuIndex] = useState(0);
   const [moreOpen, setMoreOpen] = useState(false);
+  // Next leaps 41-d: the paired computers whose own card lets this one hand
+  // them work (read when the ⋯ menu opens), and the card open for one of
+  // them, kept WITH the session it was opened in (41-c's rule: a send that
+  // lands after the user moved on never speaks in the next session).
+  const [handOverPeers, setHandOverPeers] = useState<string[]>([]);
+  const [sendTo, setSendTo] = useState<{ peer: string; sessionId: string } | null>(null);
+  const [sentWords, setSentWords] = useState<{ sessionId: string; words: string } | null>(null);
+  useEffect(() => {
+    if (!moreOpen) return;
+    let live = true;
+    get<unknown>("/peers")
+      .then((raw) => {
+        if (live) setHandOverPeers(computersThatTakeChats(decodePeers(raw).peers).map((p) => p.name));
+      })
+      .catch(() => {
+        if (live) setHandOverPeers([]);
+      });
+    return () => {
+      live = false;
+    };
+  }, [moreOpen]);
   const [viewCommands, setViewCommands] = useState<ToolCommand[] | null>(null);
   /** v1.411.0: the conversation keeps its last model and effort (Pi). */
   const [keepsLast, setKeepsLast] = useState(false);
@@ -2398,6 +2423,27 @@ function SessionPane({
                 >
                   {OPEN_BOARD_LABEL}
                 </Link>
+                {/* Next leaps 41-d: one row per paired computer whose own
+                    card lets this one hand it work. Not while a reply runs
+                    (the work would go half-done). */}
+                {handOverPeers.map((name) => (
+                  <button
+                    key={`send-to-${name}`}
+                    type="button"
+                    role="menuitem"
+                    data-testid={`code-send-to-${name}`}
+                    title={codeHint(name)}
+                    disabled={running}
+                    onClick={() => {
+                      setMoreOpen(false);
+                      setSentWords(null);
+                      setSendTo({ peer: name, sessionId: session.id });
+                    }}
+                    className="flex w-full items-center rounded-lg px-2.5 py-1.5 text-left text-[13px] text-zinc-300 hover:bg-white/[0.06] disabled:opacity-50"
+                  >
+                    {sendToLabel(name)}
+                  </button>
+                ))}
                 <button
                   type="button"
                   role="menuitem"
@@ -2414,6 +2460,23 @@ function SessionPane({
           </div>
         </div>
 
+        {sendTo && sendTo.sessionId === session.id ? (
+          // Next leaps 41-d: what goes, then Send (41-c's card).
+          <div className={`px-4 pt-2 ${HARNESS_COLUMN}`}>
+            <SendToComputer
+              kind="code"
+              peer={sendTo.peer}
+              threadId={sendTo.sessionId}
+              onClose={() => setSendTo(null)}
+              onSent={(words) => setSentWords({ sessionId: sendTo.sessionId, words })}
+            />
+          </div>
+        ) : null}
+        {sentWords && sentWords.sessionId === session.id && sentWords.words ? (
+          <p data-testid="code-sent-to" role="status" className={`px-4 pt-2 text-[12px] text-zinc-400 ${HARNESS_COLUMN}`}>
+            {sentWords.words}
+          </p>
+        ) : null}
         <div
           ref={scrollRef}
           onScroll={onScroll}

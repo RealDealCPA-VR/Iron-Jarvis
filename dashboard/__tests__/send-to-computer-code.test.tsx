@@ -8,9 +8,11 @@
  *  - a session that may not go (not a git repository) shows the daemon's
  *    words and no Send;
  *  - Send posts the session's id;
- *  - Chat › Code's ⋯ menu has one row per computer that takes hand-overs,
- *    not pressable while a reply runs, and the card is kept with the session
- *    it was opened in.
+ *  - Chat › Code's and Build › Code's ⋯ menus have one row per computer
+ *    that takes hand-overs, not pressable while a reply runs, and the card
+ *    is kept with the session it was opened in;
+ *  - a session of an outside coding tool says on the card, before Send,
+ *    that it carries on in Chat › Code there.
  *
  * Driven through the REAL SendToComputer and lib/handOver; only lib/api is
  * stubbed.
@@ -121,10 +123,10 @@ describe("the card for a coding session", () => {
   });
 
   it("the words follow the counts", () => {
-    expect(codeLine({ branch: "", commits: 1, changes: 0, handoff: false })).toBe(
+    expect(codeLine({ branch: "", commits: 1, changes: 0, handoff: false, toolNote: "" })).toBe(
       "The branch with 1 commit, and no uncommitted changes.",
     );
-    expect(codeLine({ branch: "fix", commits: 2, changes: 1, handoff: false })).toBe(
+    expect(codeLine({ branch: "fix", commits: 2, changes: 1, handoff: false, toolNote: "" })).toBe(
       "The branch fix with 2 commits, and 1 uncommitted change.",
     );
     expect(decodeView(view({ code: { branch: 7, commits: -1, changes: "x" } }), "desk")?.code).toEqual({
@@ -132,8 +134,27 @@ describe("the card for a coding session", () => {
       commits: 0,
       changes: 0,
       handoff: false,
+      toolNote: "",
     });
     expect(decodeView(view({ code: undefined }), "desk")?.code).toBeNull();
+  });
+
+  it("a session of an outside coding tool says where it carries on, before Send", async () => {
+    const note =
+      "There it carries on in Chat › Code with Iron Jarvis itself, not in Codex, because a task from another computer may only use what Iron Jarvis lets it use.";
+    getMock.mockResolvedValueOnce(
+      view({ code: { branch: "main", commits: 3, changes: 4, handoff: true, tool_note: note } }),
+    );
+    render(<SendToComputer kind="code" peer="desk" threadId="app_s1" onClose={() => {}} />);
+    await waitFor(() => expect(screen.getByTestId("send-to-code-tool").textContent).toBe(note));
+    expect(postMock).not.toHaveBeenCalled();
+  });
+
+  it("Iron Jarvis's own session has no tool line", async () => {
+    getMock.mockResolvedValueOnce(view());
+    render(<SendToComputer kind="code" peer="desk" threadId="chat_s1" onClose={() => {}} />);
+    await screen.findByTestId("send-to-code-branch");
+    expect(screen.queryByTestId("send-to-code-tool")).toBeNull();
   });
 
   it("wraps at 390 px (no fixed width)", async () => {
@@ -156,5 +177,17 @@ describe("Chat › Code's ⋯ menu", () => {
     expect(src).toContain("sendTo && sendTo.threadId === threadId ?");
     expect(src).toMatch(/<SendToComputer\s+kind="code"/);
     expect(src).toContain("sentWords.threadId === threadId");
+  });
+});
+
+describe("Build › Code's ⋯ menu", () => {
+  it("has one row per computer that takes hand-overs, not while a reply runs, and keeps the card with its session", () => {
+    const src = readSrc("components/buildCode/BuildCodeView.tsx").replace(/\r\n/g, "\n");
+    expect(src).toContain("computersThatTakeChats(decodePeers(raw).peers)");
+    expect(src).toMatch(/data-testid=\{`code-send-to-\$\{name\}`\}[\s\S]{0,200}disabled=\{running\}/);
+    expect(src).toContain("setSendTo({ peer: name, sessionId: session.id })");
+    expect(src).toContain("sendTo && sendTo.sessionId === session.id ?");
+    expect(src).toMatch(/<SendToComputer\s+kind="code"/);
+    expect(src).toContain("sentWords.sessionId === session.id");
   });
 });

@@ -70,6 +70,9 @@ export interface HandOverCode {
   commits: number;
   changes: number;
   handoff: boolean;
+  /** A session of an outside coding tool (Build › Code): where it carries
+   *  on there, and why (the daemon's words; "" for Iron Jarvis's own). */
+  toolNote: string;
 }
 
 // --------------------------------------------------------------------------- //
@@ -277,7 +280,13 @@ function decodeCode(raw: unknown): HandOverCode | null {
   if (!raw || typeof raw !== "object") return null;
   const r = raw as Record<string, unknown>;
   const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? Math.floor(v) : 0);
-  return { branch: str(r.branch), commits: num(r.commits), changes: num(r.changes), handoff: r.handoff === true };
+  return {
+    branch: str(r.branch),
+    commits: num(r.commits),
+    changes: num(r.changes),
+    handoff: r.handoff === true,
+    toolNote: str(r.tool_note),
+  };
 }
 
 export function handOverPath(name: string): string {
