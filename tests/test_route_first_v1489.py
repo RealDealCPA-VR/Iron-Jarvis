@@ -70,7 +70,13 @@ class Routing(Model):
 
 
 @pytest.fixture()
-def desk(tmp_path):
+def desk(tmp_path, monkeypatch):
+    # The first round waits for the routing call until it is IN (it answers
+    # at once here), never for a real 1.5 s: on a loaded runner the call's
+    # own preparation (the list, read in a thread) took longer, the first
+    # round went without it, and the test passed only on CI's retry. The
+    # tests of a slow call set their own (``quick_head_start``, after this).
+    monkeypatch.setattr(RT, "HEAD_START_S", 60.0)
     app = create_app(str(tmp_path / "home"))
     ws = tmp_path / "work"
     ws.mkdir()
