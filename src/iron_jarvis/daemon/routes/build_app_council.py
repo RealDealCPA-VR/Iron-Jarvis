@@ -15,7 +15,9 @@ Code's own routes use (``council.prepare``, ``build_attempts.maybe_start``,
   since is refused), with the session HELD (``service._claim``: no message
   starts while the attempts' copies are made from its folder), never while
   its tool works; a session held by anything else is refused in that
-  holder's words (``council_hosts.held_words``, Keep too). The copies are
+  holder's words (``council_hosts.held_words``, Keep too); its row is read
+  again once it is held (review 7: an archive that ended meanwhile refuses
+  it). The copies are
   made under the folder's lock, the folder's busy rule read again inside it
   (``council_hosts.copy_locked``). The tools are
   handed a summary of THIS session so far. The
@@ -30,7 +32,9 @@ Code's own routes use (``council.prepare``, ``build_attempts.maybe_start``,
   a session on its own branch gets the kept branch MERGED in; a session in
   its folder directly gets the result as changes NOT COMMITTED.
 * ``POST /build/app/sessions/{sid}/council/discard {thread, turn_id}`` —
-  Discard all (every copy to the trash, every branch kept).
+  Discard all (every copy to the trash, every branch kept); never while
+  the session is being rewound (review 7, ``held_for_rewind``), and only
+  through this route (``attempts.discard``'s ``hosted_held``).
 """
 
 from __future__ import annotations
