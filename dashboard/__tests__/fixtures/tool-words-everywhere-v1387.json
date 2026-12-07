@@ -72,10 +72,12 @@
     "client_preference_change",
     "client_preference_forget",
     "client_update",
+    "code_carry_on",
     "code_handoff_check",
     "code_handoff_list",
     "code_handoff_start",
     "code_handoff_stop",
+    "code_list",
     "code_load",
     "code_run",
     "code_search",
@@ -376,10 +378,12 @@
     "client_preference_change": "change a preference kept for one client",
     "client_preference_forget": "forget a preference kept for one client",
     "client_update": "change one of your clients",
+    "code_carry_on": "ask on your phone before carrying coding work on in the same session",
     "code_handoff_check": "check on a helper coding tool",
     "code_handoff_list": "list the coding tools that can help",
     "code_handoff_start": "hand work to another coding tool",
     "code_handoff_stop": "stop a helper coding tool",
+    "code_list": "list the coding work you started from your phone today",
     "code_load": "open a saved script",
     "code_run": "run a saved script",
     "code_search": "search its saved scripts",
@@ -833,6 +837,10 @@
       "Changed one of your clients",
       "Changing one of your clients"
     ],
+    "code_carry_on": [
+      "Asked on your phone before carrying coding work on in the same session",
+      "Asking on your phone before carrying coding work on in the same session"
+    ],
     "code_handoff_check": [
       "Checked on a helper coding tool",
       "Checking on a helper coding tool"
@@ -848,6 +856,10 @@
     "code_handoff_stop": [
       "Stopped a helper coding tool",
       "Stopping a helper coding tool"
+    ],
+    "code_list": [
+      "Listed the coding work you started from your phone today",
+      "Listing the coding work you started from your phone today"
     ],
     "code_load": [
       "Opened a saved script",
@@ -1670,10 +1682,12 @@
     "client_preference_change": "",
     "client_preference_forget": "",
     "client_update": "",
+    "code_carry_on": "",
     "code_handoff_check": "",
     "code_handoff_list": "",
     "code_handoff_start": "",
     "code_handoff_stop": "",
+    "code_list": "",
     "code_load": "",
     "code_run": "",
     "code_search": "",

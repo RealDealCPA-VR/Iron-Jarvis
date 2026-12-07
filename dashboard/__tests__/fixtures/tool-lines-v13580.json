@@ -264,6 +264,10 @@
       "ok": "changed one of your clients",
       "failed": "tried a client change and it failed"
     },
+    "code_carry_on": {
+      "ok": "asked on your phone before carrying coding work on in the same session",
+      "failed": "tried a carry-on card and it failed"
+    },
     "code_handoff_check": {
       "ok": "checked on a helper coding tool",
       "failed": "tried a helper check and it failed"
@@ -279,6 +283,10 @@
     "code_handoff_stop": {
       "ok": "stopped a helper coding tool",
       "failed": "tried a helper stop and it failed"
+    },
+    "code_list": {
+      "ok": "listed the coding work you started from your phone today",
+      "failed": "tried a coding work list and it failed"
     },
     "code_load": {
       "ok": "opened a saved script",

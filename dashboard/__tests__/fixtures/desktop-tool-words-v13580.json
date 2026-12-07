@@ -794,6 +794,18 @@
       "desktop": "ask on your phone before starting coding work in a folder"
     },
     {
+      "tool": "code_list",
+      "kind": "table",
+      "card": "list the coding work you started from your phone today",
+      "desktop": "list the coding work you started from your phone today"
+    },
+    {
+      "tool": "code_carry_on",
+      "kind": "table",
+      "card": "ask on your phone before carrying coding work on in the same session",
+      "desktop": "ask on your phone before carrying coding work on in the same session"
+    },
+    {
       "tool": "pr_comments_quiet",
       "kind": "table",
       "card": "stop or start telling you about new review comments on a pull request",

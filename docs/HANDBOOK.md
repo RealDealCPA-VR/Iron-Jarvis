@@ -129,6 +129,53 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## Follow, stop or carry on coding work from your phone (v1.698.0)
+
+Coding work you start from your phone (`/code website: fix the contact form`)
+can now be followed, stopped and carried on from the phone too.
+
+**See it.** Send `/code`. Iron Jarvis lists the coding work you started from
+your phone today, and any of it still waiting or running, numbered and read
+from its own records:
+
+"Coding work you started from your phone today:
+1. Running in website (branch ij/fix-the-contact-form): fix the contact form.
+2. Done in shop (branch ij/add-a-footer): add a footer; tests passed; 2 files
+changed."
+
+You can also ask in plain words ("how is the website work going?").
+
+- **Stop it.** Send `stop 1`. Work still waiting never starts; work running
+  stops, its branch keeps what it did so far (committed there), and nothing is
+  merged. The number means the row the list showed you, for an hour; send
+  `/code` again for fresh numbers. Without a list, "stop 1" is a normal
+  message.
+- **Carry it on.** Once it has ended, say what it should do next: "also add a
+  test for it", or `/code 1: add a test for it`. Your phone answers with ONE
+  card, "Carry on in the same session? It carries on the coding work in
+  website (code/website) on its branch ij/fix-the-contact-form, edits and
+  runs commands only there, may take up to 90 minutes, and nothing is merged.
+  … What it will do: add a test for it", with **Carry on** and **Not now**
+  (or reply 1 or 2). Nothing starts until you press **Carry on**.
+- **The same session, the same branch.** It runs in the session the first
+  work ran in, on its branch, inside the night shift's limits, the way the
+  first work did: your phone hears "Carrying on in website, on its branch …"
+  when it starts and ONE message when it ends, which counts only what this
+  step changed. Its work is committed on the same branch, so the branch holds
+  both. Its ordinary questions come to your phone as before; anything that
+  always asks first (such as a commit the coding model wants to make itself)
+  stays on the PC and is skipped if nobody answers there.
+- **Checked before the card, and again when you press Carry on.** Work still
+  running, work that never started, a session that was archived or deleted
+  or has no branch of its own, Emergency stop, Local only work whose model is
+  not on this PC or your network, and a folder whose coding work runs in a
+  sealed room while the session is not sealed are each refused in words, and
+  no card is shown.
+- **Only yours.** The list shows only what you started; someone else on the
+  same destination sees their own. `/help` lists it.
+
+---
+
 ## Talk to Iron Jarvis from any program with the talk key (v1.697.0)
 
 With your hands in another program, press the talk key, say what you want and
