@@ -335,7 +335,7 @@ path assembled from pieces, so search before you delete a route.
 | `/comm` | `daemon/routes/comm.py` | app/chat, app/schedules, components/chat, components/settings |
 | `/computeruse` | `daemon/routes/computeruse.py` | app/computeruse, app/help, components, components/settings, components/terminal, lib |
 | `/config` | `daemon/routes/settings.py` | components/chat, components/settings |
-| `/connections` | `daemon/routes/connections.py` | app/connections, app/creative, app/fleet, app/help, app/integrations, components, components/agents, components/chat, components/connections, components/onboarding, components/settings, lib |
+| `/connections` | `daemon/routes/connections.py` | app/connections, app/creative, app/fleet, app/help, app/integrations, components, components/agents, components/chat, components/connections, components/fleet, components/onboarding, components/settings, lib |
 | `/connectors` | `daemon/routes/connectors.py` | app/chat, components/settings |
 | `/creative` | `daemon/routes/creative.py` | app/artifacts, app/creative, app/help, app/projects, components, components/harness, components/project, components/terminal, lib |
 | `/desktop` | `daemon/routes/desktop.py` | components/settings |
