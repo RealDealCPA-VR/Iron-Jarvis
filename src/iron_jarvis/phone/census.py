@@ -434,6 +434,7 @@ ALLOWED: frozenset[tuple[str, str]] = frozenset({
     ('POST', '/goals/{goal_id}/resume'),
     ('POST', '/goals/{goal_id}/run'),
     ('POST', '/goals/{goal_id}/stop'),
+    ('POST', '/goals/{goal_id}/tell'),
     ('GET', '/grants'),
     ('POST', '/grants/{grant_id}/revoke'),
     ('GET', '/guide/ground'),
