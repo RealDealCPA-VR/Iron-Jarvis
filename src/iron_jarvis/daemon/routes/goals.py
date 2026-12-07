@@ -685,13 +685,12 @@ def register(app: FastAPI, d) -> None:
             # what it LEFT, as a chat change keeps it (``records.LEFT_KEY``):
             # a later change to what wakes it or when it tells, recorded or
             # not, then refuses this Undo instead of being written over.
+            after = record.model_dump()
             marked = {
-                **prior, "wake_json": str(record.wake_json or ""), "tell": str(before or ""),
-                WAKE_CHANGE_MARK: ["tell"],
+                **prior, **{f: after.get(f) for f in ("state", "budget_json", "wake_json")},
+                "tell": str(before or ""), WAKE_CHANGE_MARK: ["tell"],
             }
-            left = _records._left_sha(  # noqa: SLF001 — the one fingerprint
-                "goal_contract", {"wake_json": str(record.wake_json or ""), "tell": str(record.tell or "")}, marked
-            )
+            left = _records._left_sha("goal_contract", after, marked)  # noqa: SLF001 — the one fingerprint
             action_id = _pr.journal_removal(
                 d.platform, tool="goal_update", record="goal_contract", name=goal_id,
                 prior=marked, summary=f"{words}: the goal '{prior.get('name') or goal_id}'.",

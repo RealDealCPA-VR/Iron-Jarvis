@@ -152,7 +152,9 @@ that matters to it happens, and it tells you only when there is something new.
 - **One try at a time, at least 15 minutes apart.** A start inside that time,
   or while a try is running, is kept (the newest one) and starts one try once
   the time has passed. Ten emails in a minute start one try at once and one
-  more 15 minutes later (for the newest), never ten.
+  more 15 minutes later (for the newest), never ten. When the goal's
+  schedule comes round while a try is running, that time is skipped without
+  a notice (its row on the schedule says why).
 - **A watcher on a web page** reads the page at most every 15 minutes, and
   only while a goal that is not paused, stopped or waiting to be kept watches
   it. A goal's own first reading is where it starts, so a change made before
@@ -177,10 +179,13 @@ that matters to it happens, and it tells you only when there is something new.
 - **Tell me less.** On the goal's card (**Autonomy**) and under a goal's
   report in the chat: after it, the goal tells you only when it finishes or
   needs you. **Undo** puts back when it tells you and nothing else: a goal
-  you paused or stopped since stays paused or stopped. On the card, **Tell
+  you paused or stopped since stays paused or stopped. If what wakes the
+  goal, or when it tells you, was changed again since, Undo leaves it as it
+  is and says so (undo the newer change first). On the card, **Tell
   me when something changes** turns it back on later. You can also say
   "tell me less about my quotes goal" in chat, or "change my quotes goal to
-  watch https://example.org/prices"; each asks first and has an Undo.
+  watch https://example.org/prices"; each asks first and has an Undo, which
+  works the same way.
 - **What the card says.** "Wakes when an email arrives that mentions
   “quote”." and how often it woke and ran ("Woke 40 times, ran 6.").
 - **Stop.** Pause or stop the goal: nothing wakes it, and its pages are not
