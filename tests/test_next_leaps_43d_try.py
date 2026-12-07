@@ -571,6 +571,131 @@ async def test_the_cards_words_are_the_daemons_own(wired):
         "the card's fixture is not what the daemon sends: regenerate with IJ_REGEN_MODEL_TRY_43D=1")
 
 
+# --- the words written down elsewhere ----------------------------------------
+# Review (43-d, round 6). Every round of this release found one sentence
+# written in two places that had drifted apart; the last was VOCABULARY.md's
+# row naming the card's line "Nothing was changed" after the daemon's words
+# had changed. The two tests below read the word table's row and the
+# Handbook's section and compare every word they quote with what the daemon
+# or the card really says, so neither can drift again unseen.
+
+ROOT = Path(__file__).parents[1]
+
+
+def _read(rel: str) -> str:
+    # CI's Windows runners check out with CRLF: normalized at the reader.
+    return (ROOT / rel).read_text(encoding="utf-8").replace("\r\n", "\n")
+
+
+def _shown(src: str, words: str) -> bool:
+    """*words* is in a component's source as a string, or as the text of an
+    element (a press, a label; after a tag or a ``{…}`` beside it), never
+    only in a comment."""
+    w = re.escape(words)
+    return re.search(rf'"{w}"|`{w}`|[>}}]\s*{w}\s*[<{{]', src) is not None
+
+
+def _progress_words(name: str, done: int, total: int) -> str:
+    """The card's progress line, made from ``lib/modelTry.tryProgressWords``'s
+    own template."""
+    lib = _read("dashboard/lib/modelTry.ts")
+    m = re.search(r"`(Asking \$\{t\.name\}: \$\{t\.done\} of \$\{t\.total\} answered\.)`", lib)
+    assert m, "tryProgressWords' template moved: read it here again"
+    return m.group(1).replace("${t.name}", name).replace("${t.done}", str(done)).replace("${t.total}", str(total))
+
+
+def test_the_vocabulary_row_quotes_the_words_the_card_shows():
+    """VOCABULARY.md's 43-d row: its two lines are the daemon's own
+    (``TOOLS_OFF_WORDS``, "…" standing for the model's name, and
+    ``NOTHING_CHANGED_WORDS``), and every other word it quotes is shown by
+    the card, the Models tab or a run's record. A quoted word nothing here
+    maps is red too, so a new one is checked as soon as it is written."""
+    rows = [ln for ln in _read("VOCABULARY.md").splitlines() if ln.startswith("|") and "next leaps 43-d" in ln]
+    assert len(rows) == 1, rows
+    row = rows[0]
+    lines = re.search(r"its lines are \*\*(.+?)\*\* and \*\*(.+?)\*\*", row)
+    assert lines, row
+    tools_off, nothing_changed = lines.groups()
+    pattern = "".join(".+?" if part == "…" else re.escape(part) for part in re.split(r"(…)", tools_off))
+    card = _read("dashboard/components/fleet/ModelTryCard.tsx")
+    lib = _read("dashboard/lib/modelTry.ts")
+    models_tab = _read("dashboard/components/fleet/ModelLibrary.tsx")
+    run_words = _read("dashboard/lib/runWords.ts")
+    checks = {
+        tools_off: re.match(pattern, T.TOOLS_OFF_WORDS.format(name="Qwen3 8B")) is not None,
+        nothing_changed: nothing_changed == T.NOTHING_CHANGED_WORDS,
+        "Try it": _shown(models_tab, "Try it"),
+        "Chat": _shown(models_tab, "Chat"),
+        "Not now": _shown(models_tab, "Not now"),
+        "The answer you got": _shown(card, "The answer you got"),
+        "time not known": _shown(lib, "time not known"),
+        "tokens not known": _shown(lib, "tokens not known"),
+        "Asking Qwen3 8B: 2 of 5 answered.": _progress_words("Qwen3 8B", 2, 5) == "Asking Qwen3 8B: 2 of 5 answered.",
+        "Stop": _shown(card, "Stop"),
+        "Use this model": _shown(card, "Use this model"),
+        "Picked for this chat": _shown(card, "Picked for this chat"),
+        "model try": 'noun: "model try"' in run_words,
+    }
+    quoted = re.findall(r"\*\*(.+?)\*\*", row)
+    assert not set(quoted) - set(checks), f"quoted in the row, not checked here: {set(quoted) - set(checks)}"
+    assert not set(checks) - set(quoted), f"checked here, no longer in the row: {set(checks) - set(quoted)}"
+    wrong = [w for w, ok in checks.items() if not ok]
+    assert not wrong, f"the row quotes words the app does not show: {wrong}"
+
+
+def test_the_handbook_section_quotes_what_the_card_and_the_daemon_say():
+    """The Handbook's 43-d section: every sentence it quotes and every press
+    it names (in bold: a tab, a card, a press) is what the daemon or the
+    card says, and its numbers are the daemon's and the card's."""
+    from iron_jarvis.capability_search.phrasings import PHRASINGS
+    from iron_jarvis.providers.failure_words import peer_gone_words
+
+    hb = _read("docs/HANDBOOK.md")
+    start = hb.index("## Try a new model on your last five questions (v")
+    section = " ".join(hb[start:hb.index("\n---\n", start)].split())
+    card = _read("dashboard/components/fleet/ModelTryCard.tsx")
+    lib = _read("dashboard/lib/modelTry.ts")
+    models_tab = _read("dashboard/components/fleet/ModelLibrary.tsx")
+    real = json.loads(GOLDEN.read_text(encoding="utf-8"))
+    said = {
+        "try qwen on my last five questions": "try qwen on my last five questions" in PHRASINGS["model_try"],
+        "try qwen": any(p.startswith("try qwen ") for p in PHRASINGS["model_try"]),
+        "Connect Ollama on Connections to have it in the model menu.": (
+            L.CONNECT_OLLAMA_STEP == "Connect Ollama on Connections to have it in the model menu."),
+        "time not known": _shown(lib, "time not known"),
+        "tokens not known": _shown(lib, "tokens not known"),
+        "under 0.1 s": _shown(lib, "under 0.1 s"),
+        "Asking Qwen3 8B: 2 of 5 answered.": _progress_words("Qwen3 8B", 2, 5) == "Asking Qwen3 8B: 2 of 5 answered.",
+        "Stopped. 2 of 5 were answered.": real["stopped_while_asking"]["words"] == "Stopped. 2 of 5 were answered.",
+        "Asked, then stopped before it answered.": _shown(card, "Asked, then stopped before it answered."),
+        "Trying it changed nothing: not this chat, not its model, not your settings.": (
+            T.NOTHING_CHANGED_WORDS == "Trying it changed nothing: not this chat, not its model, not your settings."),
+        "desk no longer shares its models with this computer.": (
+            peer_gone_words("desk") == "desk no longer shares its models with this computer."),
+    }
+    quoted = set(re.findall(r'"([^"]+)"', section))
+    assert quoted == set(said), (quoted - set(said), set(said) - quoted)
+    pressed = {
+        "Models": _shown(_read("dashboard/app/fleet/page.tsx"), "Models"),
+        "Installed": _shown(models_tab, "Installed"),
+        "Try it": _shown(models_tab, "Try it"),
+        "Not now": _shown(models_tab, "Not now"),
+        "Open Connections": _shown(models_tab, "Open Connections"),
+        "Stop": _shown(card, "Stop"),
+        "Use this model": _shown(card, "Use this model"),
+        "Picked for this chat": _shown(card, "Picked for this chat"),
+    }
+    # A bullet's own heading ends with a full stop ("**Answers only.**").
+    bold = {b for b in re.findall(r"\*\*(.+?)\*\*", section) if not b.endswith(".")}
+    assert bold == set(pressed), (bold - set(pressed), set(pressed) - bold)
+    wrong = [w for w, ok in {**said, **pressed}.items() if not ok]
+    assert not wrong, f"the Handbook quotes words the app does not say: {wrong}"
+    # Its numbers.
+    assert T.ASK_LAST == 5 and "five newest answered questions" in section
+    assert "readRecentChats(limit = 8)" in lib and "your eight newest are listed" in section
+    assert f"keeps the newest {T.KEEP_RUNS} tries" in section
+
+
 async def test_every_way_out_of_a_try_leaves_it_ended(wired, monkeypatch):
     """A break nobody planned for (here: the prompt cannot be built) ends the
     try as failed, in words, with its end event: never left "asking"."""
