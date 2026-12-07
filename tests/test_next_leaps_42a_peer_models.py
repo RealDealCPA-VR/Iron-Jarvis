@@ -2834,6 +2834,10 @@ def test_every_reading_of_cost_or_place_asks_the_gone_check_or_says_why_it_need_
         ("goals/tools.py", "local_only_refusal"), ("harness/attempts.py", "check_target"),
         ("harness/council.py", "_reviewer_candidate"), ("harness/council.py", "review_refusal"),
         ("harness/phone_code.py", "problem"), ("improve/budget.py", "may_spend"),
+        # Next leaps 12-b: a carry-on from the phone, refused before its card
+        # (its behaviour test: tests/test_leap12b_carry_on.py
+        # ::test_a_carry_on_whose_model_a_paired_computer_stopped_sharing_says_so_by_name).
+        ("harness/phone_code.py", "_carry_facts"),
         ("learning/repeats.py", "_home_if_here"), ("providers/router.py", "ModelRouter._local_only_gate"),
         # Next leaps 41-c: a Local only chat handed over, refused at the door
         # before any file travels (its behaviour test:

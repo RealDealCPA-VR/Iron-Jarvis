@@ -1338,10 +1338,14 @@ def _carry_facts(platform: Any, who: Asking, work: Work) -> tuple[str, dict[str,
     provider, model = NR._night_pair(  # noqa: SLF001 — the carry-on's own pair
         platform, {"provider": setup.get("provider"), "model": setup.get("model")})
     providers = getattr(platform, "providers", None)
-    if egress.peer_gone(provider, providers):
+    # 42-a's one rule, FIRST: a model a paired computer no longer shares is
+    # said as that (by the computer's name), never "billed per use" or "not
+    # on this PC or your network".
+    gone = egress.peer_gone_name(provider, providers)
+    if gone:
         from ..providers.failure_words import peer_gone_words
 
-        return f"{peer_gone_words(egress.friendly_name(provider, providers))} Carry it on from the PC instead.", {}
+        return f"{peer_gone_words(gone)} Carry it on from the PC instead.", {}
     local = who.local_only is True or work.local_only or setup.get("local_only") is True
     if local:
         try:

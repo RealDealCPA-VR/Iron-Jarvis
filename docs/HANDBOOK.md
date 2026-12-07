@@ -167,8 +167,9 @@ You can also ask in plain words ("how is the website work going?").
   stays on the PC and is skipped if nobody answers there.
 - **Checked before the card, and again when you press Carry on.** Work still
   running, work that never started, a session that was archived or deleted
-  or has no branch of its own, Emergency stop, Local only work whose model is
-  not on this PC or your network, and a folder whose coding work runs in a
+  or has no branch of its own, Emergency stop, a model your other computer no
+  longer shares, Local only work whose model is not on this PC or your
+  network, and a folder whose coding work runs in a
   sealed room while the session is not sealed are each refused in words, and
   no card is shown.
 - **Only yours.** The list shows only what you started; someone else on the

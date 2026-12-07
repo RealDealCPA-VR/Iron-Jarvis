@@ -572,6 +572,28 @@ def test_a_refused_check_shows_no_card_and_keeps_nothing(work, monkeypatch, case
     assert [t["id"] for t in tasks(platform)] == [first["id"]]
 
 
+@pytest.mark.parametrize("local_only", [False, True])
+def test_a_carry_on_whose_model_a_paired_computer_stopped_sharing_says_so_by_name(work, local_only):
+    from iron_jarvis.providers import egress
+    from iron_jarvis.providers.failure_words import peer_gone_words
+
+    app, poll, fake, repo, sid, branch, first = work
+    platform = app.state.platform
+    gone = "fleet-peer-0123456789"  # a paired computer's model, no longer shared (not registered here)
+    assert egress.peer_gone(gone, platform.providers)
+    S.update(platform.engine, sid, setup={"provider": gone, "model": "qwen3-coder", "local_only": local_only})
+    assert _sync_say(poll, fake, "/code")["status"] == "code_list"
+    res = _sync_say(poll, fake, "/code 1: add a test for it")
+    assert res["status"] == "code_refused", res
+    said = fake.texts[-1]
+    assert said == (f"Iron Jarvis: {peer_gone_words(egress.peer_gone_name(gone, platform.providers))} "
+                    "Carry it on from the PC instead."), said
+    for wrong in ("billed per use", "is not one", "not on this PC", gone):
+        assert wrong not in said, said
+    assert prompts(platform, PC.CODE_CARRY_ON_KIND) == []
+    assert [t["id"] for t in tasks(platform)] == [first["id"]]
+
+
 def test_no_words_no_list_and_no_work_say_so_and_ask_nothing(desk, tmp_path):
     app, poll, fake = desk
     platform = app.state.platform
