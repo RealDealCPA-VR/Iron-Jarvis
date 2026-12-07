@@ -40,7 +40,7 @@
 
 ## v1.697.0
 
-**Talk to Iron Jarvis from any program with the talk key.** With your hands in another program, press the talk key, say what you want and pause.
+**Talk to Iron Jarvis from any program with the talk key.** With your hands in another program, press the talk key, say what you want and pause. **Jarvis can act in a program's window you allowed, and you can stop it at any time.** In a chat in Iron Jarvis on Windows, Jarvis can now do things in another program's window, not only read it: press a button, type in a box, choose an item in a list, or press a key.
 
 ## v1.696.0
 

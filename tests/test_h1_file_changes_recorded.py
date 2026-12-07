@@ -54,6 +54,17 @@ EXEMPT = {
     "browser_press_key": "acts on a web page; a file the page saves is the page's, the call names none",
     "browser_type": "acts on a web page; a file the page saves is the page's, the call names none",
     "web_action": "acts on a web page; a file the page saves is the page's, the call names none",
+    # Next leaps 35-b: the four acting tools. A Save box's path is checked by
+    # code before it is typed (desktop/acting.check_save_path) and the file is
+    # counted by the reply's folder comparison (folder_changes.UNJOURNALED_TOOLS).
+    "desktop_press": "acts in another program's window; a file that program saves is the program's, and the "
+                     "reply's folder comparison counts it",
+    "desktop_type": "acts in another program's window; a file that program saves is the program's, and the "
+                    "reply's folder comparison counts it",
+    "desktop_choose": "acts in another program's window; a file that program saves is the program's, and the "
+                      "reply's folder comparison counts it",
+    "desktop_key": "acts in another program's window; a file that program saves is the program's, and the "
+                   "reply's folder comparison counts it",
     "create_agent": "writes Iron Jarvis's own instructions file for the agent, at a place the call does "
                     "not name",
     "notebook": "writes the run's own NOTES.md, at a place the call does not name",

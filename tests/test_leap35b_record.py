@@ -145,3 +145,18 @@ async def test_typing_writes_one_row_without_the_text_and_a_refusal_writes_one_t
     for row in rows:
         assert TYPED not in (row.args_json or "") and TYPED not in (row.output or "")
         assert json.loads(row.args_json)["text"] == "***REDACTED***"
+
+
+@pytest.mark.parametrize("name", ["desktop_press", "desktop_type", "desktop_choose", "desktop_key"])
+def test_an_action_counts_as_one_that_may_have_written_a_file(name: str) -> None:
+    """An Export or a Save in a program's window writes a file without a file
+    tool: the reply's folder comparison counts what it did, and neither honesty
+    note says "no file was written" after one (``folder_changes``)."""
+    from iron_jarvis.daemon.chat_turn import _writes_local_files_unnamed
+    from iron_jarvis.harness.finish import _wrote_unjournaled
+    from iron_jarvis.harness.folder_changes import JOURNALED_TOOLS, unjournaled
+    from iron_jarvis.tools.base import ToolResult
+
+    assert unjournaled(name) and name not in JOURNALED_TOOLS
+    assert _wrote_unjournaled(name, ToolResult(ok=True, output="done"))
+    assert _writes_local_files_unnamed(name)

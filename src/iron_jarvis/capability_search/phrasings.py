@@ -1516,9 +1516,11 @@ PHRASINGS: dict[str, tuple[str, ...]] = {
         # 35-b: typing, pressing and filling in a program's window are
         # offered now (desktop_press, desktop_type ...), so those phrasings
         # moved there; what stays is the mouse, the keyboard taken over and
-        # watching the screen.
+        # watching the screen. 'Can you see my screen and act on it?' stays:
+        # seeing the whole screen is still not offered, and its "see" is how
+        # "see my desktop" (Windows+D) finds this line before the readers.
         'Take over my keyboard and type wherever I am',
-        'Can you watch my screen all day and act on it?',
+        'Can you see my screen and act on it?',
         'Drive the mouse pointer around my screen',
         'Automate my desktop and click with the mouse while I watch',
         'Record my screen while you work',
