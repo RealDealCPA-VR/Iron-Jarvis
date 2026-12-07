@@ -563,6 +563,7 @@ import {
 } from "@/lib/composerStore";
 import { clearDraft, readDraft, writeDraft } from "@/lib/chatDrafts";
 import { CHAT_THREAD_EVENT, atOfEvent, threadOfEvent } from "@/lib/chatThreadLink";
+import { USE_MODEL_EVENT, USE_MODEL_PARAM, modelPickOfEvent } from "@/lib/modelTry";
 import { CONTINUE_PROMPT, mergeContinuation } from "@/lib/continueReply";
 import { canRetryWithDefault, providerTrouble } from "@/lib/providerFallback";
 import {
@@ -5687,6 +5688,10 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
     setChatAccountNow(accountAfterPick(chatAccountRef.current, v, account, accountsView));
     markSetupChanged();
   }
+  // Next leaps 43-d: "Use this model" on a model try's card reaches the
+  // latest pick (an event or the address, read outside a render).
+  const pickModelRef = useRef(pickModel);
+  pickModelRef.current = pickModel;
   // The chip's words: the picker's label, the default named as itself, the
   // raw id in the inner title (components/chat/ModelMenu modelTriggerOf).
   // v1.424.0: and the chat's account after the model ("Opus 4.8 · Work").
@@ -6114,6 +6119,10 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
       // folder chip's own pick (its check and its file tools). It NEVER sends:
       // the folder's card and Continue wait for the owner's own press.
       const folderParam = (params.get("folder") || "").trim().slice(0, 1000);
+      // Next leaps 43-d: "Use this model" on a model try's card shown on
+      // another page lands here as `?thread=<id>&use_model=<provider::model>`:
+      // that chat opens, then the model menu's own pick makes it its model.
+      const useModel = (params.get(USE_MODEL_PARAM) || "").trim().slice(0, 300);
       if (archived) {
         setArchivedView(true);
         void refreshArchived();
@@ -6167,6 +6176,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
         void openThread(thread, landing === null ? {} : { at: landing }).then(() => {
           const file = takeMainWindowFile(thread);
           if (file) openPlaceRef.current(file);
+          if (useModel.includes("::")) pickModelRef.current(useModel);
         });
       } else if (!ask && !skill && !wantPersona && !fresh && !about && !quick && !folderParam) {
         // v1.311.0: no landing params — reopen the conversation this window
@@ -6176,7 +6186,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
         const open = readOpenThread();
         if (open && open.project === wantedProjectId()) void openThread(open.id, { restore: true });
       }
-      if (ask || skill || thread || wantPersona || fresh || openModels || about || archived || quick || folderParam || listenParam) {
+      if (ask || skill || thread || wantPersona || fresh || openModels || about || archived || quick || folderParam || listenParam || useModel) {
         // Strip the params so a refresh doesn't resurrect stale state over
         // whatever the user has done since (37-b: a reload never listens).
         const url = new URL(window.location.href);
@@ -6192,6 +6202,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
         url.searchParams.delete("folder");
         url.searchParams.delete(QUICK_ASK_PARAM);
         url.searchParams.delete(QUICK_LISTEN_PARAM);
+        url.searchParams.delete(USE_MODEL_PARAM);
         window.history.replaceState(null, "", url.toString());
       }
     } catch {
@@ -6245,6 +6256,21 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
       window.removeEventListener("popstate", fromAddress);
       nav?.removeEventListener?.("currententrychange", fromAddress);
     };
+  }, []);
+
+  // Next leaps 43-d: "Use this model" on a model try's card under a reply:
+  // the tried model becomes that chat's model through the model menu's own
+  // pick (the page owns the chat's setup and saves it). Another chat than
+  // the one open is opened first.
+  useEffect(() => {
+    const onPick = (e: Event) => {
+      const want = modelPickOfEvent(e);
+      if (!want) return;
+      if (saveTargetRef.current.id === want.thread) pickModelRef.current(want.choice);
+      else void openThreadRef.current(want.thread).then(() => pickModelRef.current(want.choice));
+    };
+    window.addEventListener(USE_MODEL_EVENT, onPick);
+    return () => window.removeEventListener(USE_MODEL_EVENT, onPick);
   }, []);
 
   function choosePersona(value: string) {

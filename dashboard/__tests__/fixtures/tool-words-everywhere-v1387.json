@@ -175,6 +175,7 @@
     "model_server_add",
     "model_server_default",
     "model_server_remove",
+    "model_try",
     "model_unload",
     "multi_edit",
     "night_issues_set",
@@ -482,6 +483,7 @@
     "model_server_add": "add a model server",
     "model_server_default": "set the default model to one of a model server's",
     "model_server_remove": "remove a model server",
+    "model_try": "start a model try on your last questions",
     "model_unload": "unload a model",
     "multi_edit": "change a file",
     "night_issues_set": "turn queuing a folder's GitHub issues labelled jarvis for tonight on or off, or set one aside",
@@ -1191,6 +1193,10 @@
       "Removed a model server",
       "Removing a model server"
     ],
+    "model_try": [
+      "Started a model try on your last questions",
+      "Starting a model try on your last questions"
+    ],
     "model_unload": [
       "Unloaded a model",
       "Unloading a model"
@@ -1791,6 +1797,7 @@
     "model_server_add": "",
     "model_server_default": "",
     "model_server_remove": "",
+    "model_try": "",
     "model_unload": "",
     "multi_edit": "change",
     "night_issues_set": "",

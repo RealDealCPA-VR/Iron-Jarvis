@@ -24,6 +24,11 @@
  *   says the room the server gave it, which chat now plans for. Remove first
  *   shows its card ("This cannot be undone. You can download it again
  *   (5.2 GB).") and removes only from that card's own press.
+ * - Try it (43-d): on an installed model whose server is in the model menu,
+ *   pick a chat (the newest first) and its last five questions are asked of
+ *   that model; the card below the row shows each answer beside the one the
+ *   chat got. Nothing is changed; "Use this model" opens that chat with it
+ *   picked.
  *
  * At 390 px every row stacks: its words first, then its marks, then its
  * press; nothing sits side by side that cannot wrap (G11).
@@ -33,6 +38,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Boxes, Download as DownloadIcon, HardDrive, Loader2, Search } from "lucide-react";
 import { Badge, Card, Empty, ErrorNote, SkeletonRows } from "@/components/ui";
 import { DownloadProgress } from "@/components/fleet/DownloadProgress";
+import { ModelTryCard, type TryCardStart } from "@/components/fleet/ModelTryCard";
+import { readRecentChats, startTry, type ChatChoice } from "@/lib/modelTry";
 import { useEvents } from "@/lib/useEvents";
 import {
   CHANGE_EVENT_TYPES,
@@ -51,6 +58,7 @@ import {
   type DownloadSize,
   type InstalledModel,
   type LibraryModel,
+  type LibraryServer,
   type LibraryView,
   type RemoveCard,
 } from "@/lib/modelLibrary";
@@ -207,19 +215,56 @@ function ModelRow({
  *  is gone once the list is read again, and its words with it. */
 function InstalledRow({
   m,
-  node,
+  server,
   onChanged,
   onRemoved,
 }: {
   m: InstalledModel;
-  node: string;
+  server: LibraryServer;
   onChanged: () => void;
   onRemoved: (words: string) => void;
 }) {
-  const [busy, setBusy] = useState<"" | "load" | "unload" | "card" | "remove">("");
+  const node = server.id;
+  const [busy, setBusy] = useState<"" | "load" | "unload" | "card" | "remove" | "chats" | "try">("");
   const [said, setSaid] = useState("");
   const [card, setCard] = useState<RemoveCard | null>(null);
   const [err, setErr] = useState("");
+  // 43-d: Try it — the chats to pick from, the one picked, the try started.
+  const [chats, setChats] = useState<ChatChoice[] | null>(null);
+  const [chat, setChat] = useState("");
+  const [trying, setTrying] = useState<TryCardStart | null>(null);
+
+  async function openTry() {
+    setBusy("chats");
+    setErr("");
+    setSaid("");
+    try {
+      const list = await readRecentChats();
+      setChats(list);
+      setChat(list[0]?.id ?? "");
+    } catch (e) {
+      setErr(errorWords(e));
+    } finally {
+      setBusy("");
+    }
+  }
+
+  async function runTry() {
+    if (!chat) return;
+    setBusy("try");
+    setErr("");
+    try {
+      const t = await startTry(chat, { node, model: m.id });
+      if (t) {
+        setTrying({ id: t.id, thread_id: t.thread_id, name: t.name, server: t.server, choice: t.choice, total: t.total });
+        setChats(null);
+      }
+    } catch (e) {
+      setErr(errorWords(e));
+    } finally {
+      setBusy("");
+    }
+  }
 
   async function act(kind: "load" | "unload" | "card" | "remove") {
     setBusy(kind);
@@ -285,8 +330,69 @@ function InstalledRow({
               Remove
             </button>
           )}
+          {server.in_menu && !chats && (
+            <button type="button" data-testid={`installed-try-${m.id}`} onClick={() => void openTry()} disabled={!!busy} className={quiet}>
+              {busy === "chats" && <Loader2 size={12} className="animate-spin" aria-hidden />}
+              Try it
+            </button>
+          )}
         </div>
       </div>
+      {chats && (
+        <div
+          data-testid={`installed-try-pick-${m.id}`}
+          className="space-y-2 rounded-lg border border-white/[0.06] bg-white/[0.02] p-3 text-xs text-zinc-300"
+        >
+          {chats.length === 0 ? (
+            <p className="break-words">You have no chats yet. Ask something in Chat first, then try {m.name} on it.</p>
+          ) : (
+            <>
+              <p className="break-words">
+                Asks {m.name} the last five questions of a chat and shows each answer beside the one you got. Nothing
+                is changed.
+              </p>
+              <label className="flex min-w-0 flex-col gap-1 sm:flex-row sm:items-center sm:gap-2">
+                <span className="shrink-0 text-zinc-500">Chat</span>
+                <select
+                  data-testid={`installed-try-chat-${m.id}`}
+                  value={chat}
+                  onChange={(e) => setChat(e.target.value)}
+                  className="min-w-0 rounded-md border border-white/10 bg-transparent px-2 py-1 text-xs text-zinc-200"
+                >
+                  {chats.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.title}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </>
+          )}
+          <div className="flex flex-wrap items-center gap-2">
+            {chats.length > 0 && (
+              <button
+                type="button"
+                data-testid={`installed-try-start-${m.id}`}
+                onClick={() => void runTry()}
+                disabled={!!busy || !chat}
+                className="btn-accent btn-sm inline-flex items-center gap-1.5"
+              >
+                {busy === "try" && <Loader2 size={12} className="animate-spin" aria-hidden />}
+                Try it
+              </button>
+            )}
+            <button
+              type="button"
+              data-testid={`installed-try-not-now-${m.id}`}
+              onClick={() => setChats(null)}
+              className="rounded-md px-2 py-1 text-xs text-zinc-400 transition-colors hover:bg-white/[0.06] hover:text-zinc-200"
+            >
+              Not now
+            </button>
+          </div>
+        </div>
+      )}
+      {trying && <ModelTryCard key={trying.id} start={trying} testId={`installed-try-card-${m.id}`} />}
       {card && (
         <div
           data-testid={`installed-remove-card-${m.id}`}
@@ -499,7 +605,7 @@ export function ModelLibrary() {
                   <InstalledRow
                     key={m.id}
                     m={m}
-                    node={server.id}
+                    server={server}
                     onChanged={() => void load(node)}
                     onRemoved={setRemoved}
                   />

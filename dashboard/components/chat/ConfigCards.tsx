@@ -40,6 +40,7 @@ import {
   type SecretRequestCard,
 } from "@/lib/configCards";
 import { DownloadProgress } from "@/components/fleet/DownloadProgress";
+import { ModelTryCard } from "@/components/fleet/ModelTryCard";
 import {
   DOWNLOAD_EVENT_TYPES,
   LIBRARY_HREF,
@@ -590,6 +591,10 @@ export function ConfigCards({
       {cards.map((c, i) =>
         c.kind === "download" ? (
           <ModelDownloadCardView key={`download:${c.id}`} card={c} />
+        ) : c.kind === "try" ? (
+          // Next leaps 43-d: a model tried on this chat's last questions; the
+          // card reads the try itself and "Use this model" picks it here.
+          <ModelTryCard key={`try:${c.id}`} start={c} inChat />
         ) : c.kind === "rehearsal" ? (
           // Leap 06-a: "rehearse it" — the report reads itself until it ends.
           <RehearsalReport key={`rehearsal-${c.rehearsal_id}`} id={c.rehearsal_id} />

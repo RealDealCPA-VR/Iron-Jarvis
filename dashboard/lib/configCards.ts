@@ -128,6 +128,21 @@ export interface ModelDownloadCard {
   bytes_total: number | null;
 }
 
+/** Next leaps 43-d: a model try chat started (`model_try`). The card reads
+ *  the questions and both answers from `GET /chat/try-model/{id}` itself
+ *  (components/fleet/ModelTryCard); it carries only which try it is. */
+export interface ModelTryConfigCard {
+  kind: "try";
+  id: string;
+  thread_id: string;
+  model: string;
+  name: string;
+  server: string;
+  /** The model menu's choice ("provider::model") for "Use this model". */
+  choice: string;
+  total: number;
+}
+
 /** Leap 06-a: "rehearse it" — the rehearsal's report card. The card reads
  *  `GET /rehearsals/{id}` itself (components/RehearsalReport). */
 export interface RehearsalCard {
@@ -142,6 +157,7 @@ export type ConfigCard =
   | ConfigChangeCard
   | SecretRequestCard
   | ModelDownloadCard
+  | ModelTryConfigCard
   | RehearsalCard
   | StackCard
   | RecordingCard;
@@ -187,6 +203,22 @@ export function decodeConfigCards(raw: unknown): ConfigCard[] {
         size_words: str(r.size_words).slice(0, 60),
         free_after_words: str(r.free_after_words).slice(0, 120),
         bytes_total: typeof r.bytes_total === "number" && Number.isFinite(r.bytes_total) ? r.bytes_total : null,
+      });
+    } else if (
+      r.kind === "try" &&
+      /^[A-Za-z0-9_-]{1,80}$/.test(str(r.id)) &&
+      /^[A-Za-z0-9_-]{1,80}$/.test(str(r.thread_id)) &&
+      str(r.choice).includes("::")
+    ) {
+      out.push({
+        kind: "try",
+        id: str(r.id),
+        thread_id: str(r.thread_id),
+        model: str(r.model).slice(0, 200),
+        name: (str(r.name) || str(r.model)).slice(0, 120),
+        server: str(r.server).slice(0, 80),
+        choice: str(r.choice).slice(0, 300),
+        total: typeof r.total === "number" && Number.isFinite(r.total) ? Math.max(0, Math.min(5, r.total)) : 0,
       });
     } else if (r.kind === "secret" && str(r.name) && str(r.request_id)) {
       out.push({
@@ -305,6 +337,7 @@ export function looksLikeSecret(text: string): boolean {
 /** A card's identity: the change it records, or the credential it asks for. */
 export function cardId(c: ConfigCard): string {
   if (c.kind === "download") return `download:${c.id}`;
+  if (c.kind === "try") return `try:${c.id}`;
   if (c.kind === "rehearsal") return `rehearsal:${c.rehearsal_id}`;
   if (c.kind === "stack") return `stack:${c.plan_id}`;
   if (c.kind === "recording") return `recording:${c.recording_id}`;

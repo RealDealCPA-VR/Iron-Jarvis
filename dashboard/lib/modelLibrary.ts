@@ -67,6 +67,10 @@ export interface LibraryServer {
   downloads: boolean;
   download_why: string;
   actions: LibraryActions;
+  /** 43-d: its models are in the model menu (so a chat can be asked with
+   *  them: "Try it"); when not, the one step that puts them there. */
+  in_menu: boolean;
+  menu_step: string;
 }
 
 /** 43-b: one model a server has installed. `loaded` null = not known. */
@@ -186,6 +190,8 @@ function decodeServer(raw: unknown): LibraryServer | null {
     downloads: r.downloads === true,
     download_why: str(r.download_why, 400),
     actions: { load: a.load === true, unload: a.unload === true, remove: a.remove === true, why: str(a.why, 400) },
+    in_menu: r.in_menu === true,
+    menu_step: str(r.menu_step, 300),
   };
 }
 
