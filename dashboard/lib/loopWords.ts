@@ -315,6 +315,13 @@ const ROWS: Readonly<Record<string, Row>> = {
     problem: "Workflows that wait aren't being carried on",
     href: "/workflows",
   },
+  // Idea 08 (08-c): the waker that reads a watched web page and starts a
+  // goal's held try.
+  goal_wake: {
+    label: "Goals",
+    problem: "Goals that watch a web page aren't being woken",
+    href: "/autonomy",
+  },
   // Next leaps 20-a (D-20.1): the things you asked for that Iron Jarvis can't
   // do yet are removed after 90 days, at start-up and once a day.
   prune_capability_misses: {
