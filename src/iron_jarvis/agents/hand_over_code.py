@@ -662,8 +662,13 @@ def pack(folder: str, scratch: Path) -> "Packed | str":
         # (``--skip-worktree``, ``--assume-unchanged``: a local setting kept
         # out of git) keeps its local edit here, and a sparse checkout's
         # folders left out are never sent as deleted: the patch is what
-        # ``git status`` shows. The patch is still made against ``sha``, so
-        # what the user staged changes nothing.
+        # ``git status`` shows. So what the user STAGED decides which files
+        # are in the patch (a file ``.gitignore`` covers that was added with
+        # ``git add -f`` goes; one taken out with ``git rm --cached`` goes as
+        # deleted), never which version of a file goes: the patch is the
+        # folder's files against ``sha``, never the index's (H-10 review 3,
+        # ``test_what_the_user_staged_decides_which_files_travel_never_
+        # which_version_of_one``).
         # Only the session's OWN folder: an uncommitted change or a new file
         # elsewhere in the repository (notes, documents one level up) is not
         # its work and never travels (41-c: a file outside the chat's folder

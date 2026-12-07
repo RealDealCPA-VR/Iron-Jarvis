@@ -1661,6 +1661,48 @@ def test_a_sparse_checkout_never_sends_the_folders_it_leaves_out_as_deleted(tmp_
     assert (desk / "a" / "new.txt").read_text(encoding="utf-8") == "new in a\n"
 
 
+def test_what_the_user_staged_decides_which_files_travel_never_which_version_of_one(tmp_path):
+    """H-10 review 3: the patch is what ``git status`` shows, so what the user
+    STAGED decides which files are in it, never which version of a file
+    goes. A file ``.gitignore`` covers that the user added on purpose
+    (``git add -f``, never committed) travels, counted on the card and not
+    named (the card names no uncommitted file: left open); a file taken out
+    of git with ``git rm --cached`` arrives deleted, its new words staying
+    here; and a file staged and then edited again travels as it is now in
+    the folder, never as staged. The user's index is as it was."""
+    repo = tmp_path / "work" / "pantry"
+    repo.mkdir(parents=True)
+    _g(repo, "init", "-q", "-b", "main")
+    (repo / ".gitignore").write_text("*.local\n", encoding="utf-8", newline="\n")
+    (repo / "shelf.local").write_text("jam on the top shelf\n", encoding="utf-8", newline="\n")
+    (repo / "list.txt").write_text("flour\n", encoding="utf-8", newline="\n")
+    _g(repo, "add", "-A")
+    _g(repo, "add", "-f", "shelf.local")
+    _g(repo, "commit", "-q", "-m", "first")
+    _g(repo, "rm", "-q", "--cached", "shelf.local")
+    (repo / "shelf.local").write_text("rice by the window\n", encoding="utf-8", newline="\n")
+    (repo / "door.local").write_text("the oats are behind the door\n", encoding="utf-8", newline="\n")
+    _g(repo, "add", "-f", "door.local")
+    (repo / "list.txt").write_text("flour\nsugar\n", encoding="utf-8", newline="\n")
+    _g(repo, "add", "list.txt")
+    (repo / "list.txt").write_text("flour\nsugar\nsalt\n", encoding="utf-8", newline="\n")
+    status = _g(repo, "status", "--porcelain")
+    assert status == "A  door.local\nMM list.txt\nD  shelf.local\n", status
+    got = HC.pack(str(repo), tmp_path / "scratch")
+    assert isinstance(got, HC.Packed), got
+    assert got.changes == 3, "door.local, list.txt and shelf.local, as git status shows them"
+    assert "door.local" not in json.dumps(got.facts()), "counted, not named"
+    patch = Path(got.patch).read_bytes()
+    assert b"the oats are behind the door" in patch, "an ignored file added on purpose travels"
+    assert b"deleted file" in patch and b"rice by the window" not in patch, patch
+    assert b"+salt" in patch, "as it is now in the folder"
+    assert _g(repo, "status", "--porcelain") == status, "the user's index is as it was"
+    desk = _arrive(tmp_path, got, "pantry")
+    assert (desk / "list.txt").read_text(encoding="utf-8") == "flour\nsugar\nsalt\n", "never as staged"
+    assert (desk / "door.local").read_text(encoding="utf-8") == "the oats are behind the door\n"
+    assert not (desk / "shelf.local").exists(), "taken out of git here, so deleted there"
+
+
 def test_a_repository_that_splits_its_index_keeps_its_own_index_whole(tmp_path):
     """H-10 review: ``core.splitIndex`` (the repository's own config) keeps
     part of the index in a shared file in ``.git``, and with
@@ -1882,17 +1924,59 @@ _GIT_NEVER = {"--textconv", "--filters", "-p", "--patch", "-u", "show", "archive
               "--color", "--color=always", "--show-signature"}
 
 
+#: The git doors: only ``_git`` calls ``run_git``, and every other git call of
+#: a hand-over is ``_git(...)`` or ``_git_ok(...)`` in ``hand_over_code``.
+_DOORS = ("run_git", "_git", "_git_ok")
+#: The hand-over modules: ``hand_over_code`` makes every git call; the others
+#: make none (H-10).
+_HAND_OVER_MODULES = ("iron_jarvis.agents.hand_over_code", "iron_jarvis.agents.hand_over",
+                      "iron_jarvis.peers.hand_over_tool", "iron_jarvis.peers.hand_over_door")
+#: All a hand-over module may take from a module that runs git itself (its
+#: code calls ``run_git`` or starts ``["git", ...]``): ``run_git`` and
+#: ``git_env`` only inside ``_git``, and never such a module whole (H-10
+#: review 3).
+_FROM_GIT_MODULES = {("iron_jarvis.git.integration", "git_env"), ("iron_jarvis.git.integration", "run_git"),
+                     ("iron_jarvis.harness.branches", "git_path"), ("iron_jarvis.harness.branches", "short_name")}
+_RUNS_GIT = r'\brun_git\b|\[\s*"git"\s*,'
+
+
 def _git_call_words(tree: Any) -> "list[tuple[int, list[Any]]]":
     """Each ``_git``/``_git_ok`` call in ``tree`` as ``(line, words)``: a
     word is the literal string, or ``None`` for one that is not a literal.
     The words list must be a literal list, or a name given one in the same
     function; a ``*name`` in it must be a literal list or tuple there or at
-    the module's top (both branches of an ``a if c else b``). Anything else
-    is an assertion error: a git call this guard cannot read."""
+    the module's top (both branches of an ``a if c else b``). A word that is
+    NOT a literal is followed back to every string that may reach it (H-10
+    review 3): what its name is given in the same function (an assignment, a
+    ``for``, a ``with``, a default), what each call of that function in the
+    module passes for it, the module's top, and the strings an expression is
+    built from; a git call's own output is not followed. If any of those
+    starts with ``-`` (an option) or is in :data:`_GIT_NEVER`, the test is
+    red: an option reaches git only as a literal word. Anything else this
+    guard cannot read (a call outside a function, a list that is not
+    literal) is an assertion error too."""
     import ast
 
     module = {t.id: n.value for n in tree.body if isinstance(n, ast.Assign) for t in n.targets
               if isinstance(t, ast.Name)}
+    fns = [n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
+    inner: dict[int, Any] = {}  # each node's innermost function (ast.walk goes outside in)
+    for fn in fns:
+        for n in ast.walk(fn):
+            inner[id(n)] = fn
+    calls_of: dict[str, list[Any]] = {}
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Name):
+            calls_of.setdefault(n.func.id, []).append(n)
+
+    def _names(target: Any) -> "set[str]":
+        if isinstance(target, ast.Name):
+            return {target.id}
+        if isinstance(target, (ast.Tuple, ast.List)):
+            return set().union(*(_names(e) for e in target.elts)) if target.elts else set()
+        if isinstance(target, ast.Starred):
+            return _names(target.value)
+        return set()
 
     def _local(fn: Any, name: str) -> Any:
         found = [n.value for n in ast.walk(fn) if isinstance(n, ast.Assign) for t in n.targets
@@ -1902,6 +1986,52 @@ def _git_call_words(tree: Any) -> "list[tuple[int, list[Any]]]":
             return found[0]
         assert name in module, f"a git call's words come from {name}, which this guard cannot read"
         return module[name]
+
+    def _given(fn: Any, name: str) -> "list[tuple[Any, Any]]":
+        """``(function, expression)`` for each value ``name`` may hold in ``fn``."""
+        if fn is None:
+            return [(None, module[name])] if name in module else []
+        out: list[tuple[Any, Any]] = []
+        for n in ast.walk(fn):
+            if isinstance(n, ast.Assign) and any(name in _names(t) for t in n.targets):
+                out.append((fn, n.value))
+            elif isinstance(n, (ast.AnnAssign, ast.AugAssign)) and name in _names(n.target) and n.value:
+                out.append((fn, n.value))
+            elif isinstance(n, ast.NamedExpr) and n.target.id == name:
+                out.append((fn, n.value))
+            elif isinstance(n, (ast.For, ast.AsyncFor, ast.comprehension)) and name in _names(n.target):
+                out.append((fn, n.iter))
+            elif isinstance(n, ast.withitem) and n.optional_vars is not None and name in _names(n.optional_vars):
+                out.append((fn, n.context_expr))
+        a = fn.args
+        positional = [p.arg for p in (*a.posonlyargs, *a.args)]
+        if name in positional or name in [p.arg for p in a.kwonlyargs]:
+            defaults = dict(zip(positional[len(positional) - len(a.defaults):], a.defaults))
+            defaults.update({p.arg: d for p, d in zip(a.kwonlyargs, a.kw_defaults) if d is not None})
+            if name in defaults:
+                out.append((fn, defaults[name]))
+            for call in calls_of.get(fn.name, []):
+                where = inner.get(id(call))
+                if name in positional and positional.index(name) < len(call.args):
+                    out.append((where, call.args[positional.index(name)]))
+                out += [(where, s.value) for s in call.args if isinstance(s, ast.Starred)]
+                out += [(where, k.value) for k in call.keywords if k.arg in (name, None)]
+        if not out and name in module:
+            out.append((None, module[name]))
+        return out
+
+    def _strings(fn: Any, node: Any, seen: "set[tuple[int, str]]") -> "list[str]":
+        """Every string that may reach ``node``'s value (over-read, never under)."""
+        if isinstance(node, ast.Constant):
+            return [node.value] if isinstance(node.value, str) else []
+        if isinstance(node, ast.Name):
+            if (id(fn), node.id) in seen:
+                return []
+            seen.add((id(fn), node.id))
+            return [s for where, value in _given(fn, node.id) for s in _strings(where, value, seen)]
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in ("_git", "_git_ok"):
+            return []  # a git call's output; its own words are read where it is
+        return [s for child in ast.iter_child_nodes(node) for s in _strings(fn, child, seen)]
 
     def _words(fn: Any, node: Any) -> "list[Any]":
         if isinstance(node, ast.Name):
@@ -1916,19 +2046,107 @@ def _git_call_words(tree: Any) -> "list[tuple[int, list[Any]]]":
             elif isinstance(elt, ast.Constant) and isinstance(elt.value, str):
                 out.append(elt.value)
             else:
+                reach = [s for s in _strings(fn, elt, set()) if s.startswith("-") or s in _GIT_NEVER]
+                assert not reach, f"line {elt.lineno}: {sorted(set(reach))} reach git other than as a literal word"
                 out.append(None)
         return out
 
     calls = []
-    for fn in ast.walk(tree):
-        if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            continue
-        for node in ast.walk(fn):
-            if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
-                    and node.func.id in ("_git", "_git_ok") and fn.name not in ("_git", "_git_ok")):
-                assert node.args, f"line {node.lineno}: a git call with no words"
-                calls.append((node.lineno, _words(fn, node.args[0])))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in ("_git", "_git_ok"):
+            fn = inner.get(id(node))
+            assert fn is not None, f"line {node.lineno}: a git call outside any function"
+            if fn.name in ("_git", "_git_ok"):
+                continue
+            assert node.args, f"line {node.lineno}: a git call with no words"
+            calls.append((node.lineno, _words(fn, node.args[0])))
     return calls
+
+
+def _git_reached_other_ways(modname: str) -> "list[str]":
+    """Each way ``modname`` reaches git other than a call of a door by its
+    name (H-10 review 3), from the code itself: ``run_git`` called anywhere
+    but inside ``_git`` (by its name or through a module); a door reached
+    through a module (``GI.run_git``, ``HC._git_ok``), named in a string
+    (``getattr(m, "run_git")``, ``globals()["_git"]``), imported under
+    another name or imported at all (``_git``, ``_git_ok``), or used other
+    than by a call (``g = _git_ok``); ``run_git``/``git_env`` imported
+    outside ``_git``; a module that runs git itself (:data:`_RUNS_GIT`) taken
+    whole, or any name taken from one (where the name is DEFINED, so a
+    package's re-export counts) other than :data:`_FROM_GIT_MODULES`;
+    ``importlib``, ``__import__``, ``eval``, ``exec`` or ``compile``. In any
+    module but ``hand_over_code``, a door's name at all."""
+    import ast
+    import importlib
+    import re
+
+    mod = importlib.import_module(modname)
+    tree = ast.parse(Path(mod.__file__).read_text(encoding="utf-8").replace("\r\n", "\n"))
+    home = modname == HC.__name__
+    top = Path(HC.__file__).resolve().parents[1]
+
+    def _file(name: str) -> "Path | None":
+        parts = name.split(".")
+        if parts[0] != "iron_jarvis":
+            return None
+        base = top.joinpath(*parts[1:])
+        return next((f for f in (base.with_suffix(".py"), base / "__init__.py") if f.is_file()), None)
+
+    def _runs_git(name: str) -> bool:
+        f = _file(name)
+        return name != HC.__name__ and f is not None and bool(re.search(_RUNS_GIT, f.read_text(encoding="utf-8")))
+
+    door = next((n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_git"), None)
+    in_door = {id(n) for n in ast.walk(door)} if (home and door) else set()
+    called = {id(n.func) for n in ast.walk(tree) if isinstance(n, ast.Call)}
+    bad: list[str] = []
+    for n in ast.walk(tree):
+        at = f"line {getattr(n, 'lineno', '?')}"
+        if isinstance(n, ast.Call) and "run_git" in (getattr(n.func, "id", None), getattr(n.func, "attr", None)):
+            if id(n) not in in_door:
+                bad.append(f"{at}: run_git called outside _git")
+        if isinstance(n, ast.Call) and getattr(n.func, "id", None) in ("__import__", "eval", "exec", "compile"):
+            bad.append(f"{at}: {n.func.id}")
+        if isinstance(n, ast.Attribute) and n.attr in _DOORS:
+            bad.append(f"{at}: {n.attr} reached through a module")
+        if isinstance(n, ast.Constant) and isinstance(n.value, str) and n.value in _DOORS:
+            bad.append(f"{at}: {n.value!r} named in a string")
+        if isinstance(n, ast.Name) and n.id in _DOORS:
+            if not home:
+                bad.append(f"{at}: {n.id} outside hand_over_code")
+            elif id(n) not in called:
+                bad.append(f"{at}: {n.id} used other than by a call")
+        if isinstance(n, ast.Import):
+            for a in n.names:
+                if a.name.split(".")[0] == "importlib" or a.name.rsplit(".", 1)[-1] in _DOORS or _runs_git(a.name):
+                    bad.append(f"{at}: import {a.name}")
+        if isinstance(n, ast.ImportFrom):
+            parts = modname.split(".")[:-1]
+            if n.level:
+                where = ".".join(parts[: len(parts) - (n.level - 1)] + ([n.module] if n.module else []))
+            else:
+                where = n.module or ""
+            for a in n.names:
+                if where.split(".")[0] == "importlib" or a.name == "*":
+                    bad.append(f"{at}: from {where} import {a.name}")
+                    continue
+                if a.name in _DOORS and (a.asname or a.name != "run_git" or not home):
+                    bad.append(f"{at}: {a.name} imported" + (f" as {a.asname}" if a.asname else ""))
+                    continue
+                whole = f"{where}.{a.name}"
+                if _file(whole) is not None:
+                    if _runs_git(whole):
+                        bad.append(f"{at}: {whole}, which runs git, taken whole")
+                    continue
+                got = getattr(importlib.import_module(where), a.name, None)
+                defined = getattr(got, "__module__", None) if callable(got) else None
+                source = defined if isinstance(defined, str) else where
+                if not (_runs_git(source) or _runs_git(where)):
+                    continue
+                if ((source, a.name) not in _FROM_GIT_MODULES or a.asname
+                        or (a.name in ("run_git", "git_env") and id(n) not in in_door)):
+                    bad.append(f"{at}: {a.name} from {source}, which runs git")
+    return bad
 
 
 def test_every_git_call_of_a_hand_over_goes_through_one_door_and_every_diff_takes_the_stored_form():
@@ -1939,14 +2157,17 @@ def test_every_git_call_of_a_hand_over_goes_through_one_door_and_every_diff_take
     code itself: only the verbs and options in :data:`_GIT_WORDS`, never one
     in :data:`_GIT_NEVER`, every ``diff`` with all of ``_PATCH_FORM`` (never a
     textconv's plain text) and every ``log`` with no patch and no signature's
-    check. A new git call that skips any of it, or whose words this test
-    cannot read, is red here before it ships."""
+    check; an option given through a name or built at run time is red
+    (:func:`_git_call_words`). No hand-over module reaches git another way
+    (:func:`_git_reached_other_ways`). A new git call that skips any of it,
+    or whose words this test cannot read, is red here before it ships."""
     import ast
     import importlib
 
     src = Path(HC.__file__).read_text(encoding="utf-8").replace("\r\n", "\n")
     tree = ast.parse(src)
-    runs = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and getattr(n.func, "id", "") == "run_git"]
+    runs = [n for n in ast.walk(tree) if isinstance(n, ast.Call)
+            and "run_git" in (getattr(n.func, "id", None), getattr(n.func, "attr", None))]
     assert len(runs) == 1, "run_git only inside _git"
     (door,) = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_git"]
     assert any(n is runs[0] for n in ast.walk(door)), "run_git only inside _git"
@@ -1954,14 +2175,10 @@ def test_every_git_call_of_a_hand_over_goes_through_one_door_and_every_diff_take
     assert '"GIT_NO_REPLACE_OBJECTS": "1"' in door_src and "_INDEX_KEEP_OUT" in door_src, door_src
     for banned in ("subprocess", "os.system", "os.popen", "Popen", "create_subprocess", "procs.run"):
         assert banned not in src, banned
+    for name in _HAND_OVER_MODULES:
+        assert not _git_reached_other_ways(name), (name, _git_reached_other_ways(name))
     calls = _git_call_words(tree)
     assert len(calls) >= 25, calls
-    # The door is only ever CALLED by name: never handed around under another
-    # name (``g = _git_ok``), whose calls this guard would not see.
-    called = {id(n.func) for n in ast.walk(tree) if isinstance(n, ast.Call)}
-    passed = [n.lineno for n in ast.walk(tree) if isinstance(n, ast.Name)
-              and n.id in ("_git", "_git_ok", "run_git") and id(n) not in called]
-    assert not passed, f"lines {passed}: a git door used other than by a call"
     for line, words in calls:
         verb = words[0] if words else None
         assert verb in _GIT_WORDS, f"line {line}: git {verb!r} is not a hand-over verb"
@@ -1975,8 +2192,7 @@ def test_every_git_call_of_a_hand_over_goes_through_one_door_and_every_diff_take
         if verb == "log":
             assert {"--no-show-signature", "--format=", "--raw"} <= set(literal), f"line {line}"
     # The other hand-over modules call no git of their own.
-    for name in ("iron_jarvis.agents.hand_over", "iron_jarvis.peers.hand_over_tool",
-                 "iron_jarvis.peers.hand_over_door"):
+    for name in _HAND_OVER_MODULES[1:]:
         text = Path(importlib.import_module(name).__file__).read_text(encoding="utf-8")
         for banned in ("run_git", "subprocess", "_git(", "_git_ok(", "procs.run", "Popen", "os.system"):
             assert banned not in text, (name, banned)

@@ -268,7 +268,10 @@ into a copy that is thrown away after the send. The uncommitted changes that
 go are the ones git itself shows you: a file you told git to leave alone (a
 setting you keep for this computer only, for example) keeps its edit on the
 laptop and arrives as committed, and the folders a partial checkout leaves
-out arrive whole, never as deleted. A commit you make while the session is
+out arrive whole, never as deleted. A new file you added to git yourself goes
+too, even one git is told to ignore, counted on the card but not named, and a
+file you took out of git while keeping it in your folder arrives deleted. Each
+file goes as it is in your folder now, not as you staged it. A commit you make while the session is
 being packed is never lost on the way: the desk's files match yours. The branch is the whole
 repository's: when the session works in a folder inside a bigger repository,
 every file committed in that repository, in every folder, goes too, with its
