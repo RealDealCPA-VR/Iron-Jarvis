@@ -699,16 +699,22 @@ controls, the way Windows lets screen readers use them, never with your mouse.
   open a file from outside the chat's folder through a program's Open
   dialog: it says so, and you pick that file yourself.
   Besides that, in the dialog Jarvis presses Cancel, chooses in a list like
-  "Save as type", types into another box such as Search, and presses keys
-  that move (Tab, Esc, the arrows, Home, End, Page Up, Page Down). Nothing
-  else: it does not pick a file in the dialog's list, by a press or by
-  Enter; in that list and the folder tree beside it, it presses only keys
-  that move; it does not make a new folder; and it does not answer a
-  question the dialog asks, like "Replace the file?": you answer it. When
-  Jarvis could not read the whole dialog, so it cannot tell whether it is a
-  Save or Open dialog, it does nothing in it and says so.
-  Another program's box or dialog that is not a Save dialog, like "Go to
-  line", is not taken for one.
+  "Save as type", types into another box such as Search (a space too), and
+  presses keys that move (Tab, Shift+Tab, Esc, the arrows, Home, End, Page
+  Up, Page Down). In the file name box itself, besides Enter, it presses
+  only Tab, Shift+Tab, Esc, Left, Right, Home and End: a space, or a name
+  the box remembers (Up, Down, Page Up, Page Down), would put text there
+  that was not checked. Nothing else: it does not pick a file in the
+  dialog's list, by a press or by Enter; on that list, the folder tree
+  beside it and the files and folders in them, it presses only keys that
+  move; it does not make a new folder; and it does not answer a question
+  the dialog asks, like "Replace the file?": you answer it. When Jarvis
+  could not read the whole dialog, so it cannot tell whether it is a Save
+  or Open dialog, it does nothing in it and says so. A Windows dialog box
+  with more controls than Jarvis reads at once, like one with a long list
+  of fonts, is one of these whatever it is: there, you act yourself.
+  Another program's box, or a dialog Jarvis read whole that is not a Save
+  dialog (like "Go to line"), is not taken for one.
 - **A Save dialog a program draws itself.** Some programs show their own
   Save dialog instead of Windows' one. When its box is named "File name",
   Jarvis types only a full path checked the same way into it, and leaves

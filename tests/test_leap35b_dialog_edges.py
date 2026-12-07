@@ -258,12 +258,12 @@ def _font_dialog(monkeypatch: pytest.MonkeyPatch, fonts: int) -> tuple[dict[str,
     return els, sent, facts
 
 
-@pytest.mark.parametrize("depth", [None, 2, 30])
 async def test_a_dialog_box_with_more_controls_than_one_look_is_refused_at_every_depth(
-    db_dir: Path, monkeypatch: pytest.MonkeyPatch, depth: "int | None"
+    db_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # The cost of failing closed, said in the Handbook: a Windows dialog box
-    # Jarvis cannot read whole is one it cannot check, whatever it is.
+    # Jarvis cannot read whole is one it cannot check, whatever it is. Every
+    # depth a look takes that reads its buttons (1 does not), and the default.
     monkeypatch.setattr(W, "MAX_NODES", 20)
     els, _sent, facts = _font_dialog(monkeypatch, fonts=30)
     act, look, tools = _reader(db_dir, monkeypatch, facts)
@@ -272,10 +272,11 @@ async def test_a_dialog_box_with_more_controls_than_one_look_is_refused_at_every
     (db_dir / "work").mkdir()
     try:
         c = H.ctx(db_dir / "work", turn)
-        assert (await look.execute({"program": "Notes", **({"depth": depth} if depth else {})}, c)).ok is True
-        for control in ("42.1.7.1", "42.1.7.2"):  # OK, Cancel
-            res = await tools["desktop_press"].execute({"program": "Notes", "control": control}, c)
-            assert res.ok is False and TOO_BIG in res.error and res.data["code"] == "in_dialog", res.error
+        for depth in (None, *range(2, 31)):
+            assert (await look.execute({"program": "Notes", **({"depth": depth} if depth else {})}, c)).ok is True
+            for control in ("42.1.7.1", "42.1.7.2"):  # OK, Cancel
+                res = await tools["desktop_press"].execute({"program": "Notes", "control": control}, c)
+                assert res.ok is False and TOO_BIG in res.error and res.data["code"] == "in_dialog", (depth, res.error)
     finally:
         close_chat_turn(turn)
     assert answers.asked == [] and act.requests == []
