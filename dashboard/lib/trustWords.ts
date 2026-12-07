@@ -48,6 +48,9 @@ export const LOW_TRUST_FAMILIES: ReadonlyArray<{ words: string; tools: readonly 
       // yes downloads an image and runs an install step with the internet on).
       "night_room_set",
       "coding_session_sealed",
+      // 23-c (R4.13): the council (it starts coding tools and models on
+      // your plans in your folder).
+      "council_start",
       // 26-a (R2.16): whether you are told about a pull request's new
       // review comments (a flagged comment must not silence the others).
       "pr_comments_quiet",

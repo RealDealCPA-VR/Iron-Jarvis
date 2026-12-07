@@ -19,6 +19,10 @@
  * Next leaps 23-b (D-23.2): the REVIEWER is one more seat row (its place and
  * cost) with its one line, or one line saying why none reads ("No reviewer:
  * this session is Local only…").
+ *
+ * Next leaps 23-c: with no `onStart` the card has no buttons — the council
+ * asked in chat shows it inside its approval card, whose "Allow once" is
+ * the Start.
  */
 
 import { Loader2 } from "lucide-react";
@@ -33,8 +37,9 @@ export function CouncilStartCard({
   plan: CouncilPlan;
   /** Start was pressed and is on its way. */
   busy?: boolean;
-  onStart: (planId: string) => void;
-  onCancel: () => void;
+  /** Absent: no Start or Cancel (the approval card around it asks). */
+  onStart?: (planId: string) => void;
+  onCancel?: () => void;
 }) {
   return (
     <section
@@ -103,6 +108,7 @@ export function CouncilStartCard({
           {plan.handoffWords}
         </p>
       ) : null}
+      {onStart ? (
       <div className="mt-2 flex flex-wrap items-center gap-2">
         <button
           type="button"
@@ -124,6 +130,7 @@ export function CouncilStartCard({
           Cancel
         </button>
       </div>
+      ) : null}
     </section>
   );
 }

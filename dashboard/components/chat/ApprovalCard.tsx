@@ -100,6 +100,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { ApprovalPreview } from "@/components/chat/ApprovalPreview";
+import { CouncilStartCard } from "@/components/council/CouncilStartCard";
 import { Markdown } from "@/components/Markdown";
 import { LoaderInline } from "@/components/ui";
 import { post } from "@/lib/api";
@@ -179,6 +180,10 @@ function ExampleLine({ args }: { args: Record<string, unknown> }) {
  *  the full card's explanation uses). */
 const PLAN_ASK_SENTENCE =
   "No step runs until you answer. “Allow once” lets it follow this plan; Deny ends the run before any step runs.";
+
+/** Next leaps 23-c: the one line under the council's start card when it is
+ *  asked in chat (the card itself says every seat and what it costs). */
+export const COUNCIL_CARD_WHY = "“Allow once” starts the council exactly as this card shows; Deny starts nothing.";
 
 /** "Waiting for you" in the words the daemon's wait actually has. */
 export function waitingLine(timeoutS: number | undefined): string {
@@ -377,6 +382,8 @@ export function ApprovalCard({
   const buildPlan = buildPlanAsk
     ? (typeof args.plan === "string" && args.plan.trim() ? args.plan : (planText ?? "")).trim()
     : "";
+  // Next leaps 23-c: the council's start card, shown in full (one call only).
+  const startCard = !batch ? approval.startCard : undefined;
   return (
     <div
       role="alertdialog"
@@ -460,7 +467,9 @@ export function ApprovalCard({
               )
           : Object.keys(args).length > 0 && <ApprovalPreview tool={approval.tool} args={args} />}
 
-      {approval.costNote && (
+      {startCard ? <CouncilStartCard plan={startCard} /> : null}
+
+      {approval.costNote && !startCard && (
         // v1.381.0 review: a long word (a quoted shell line, a path) wraps
         // instead of widening the card past a phone's 390 px.
         <p data-testid="approval-cost" className="text-[11px] leading-relaxed text-zinc-400 [overflow-wrap:anywhere]">
@@ -503,7 +512,9 @@ export function ApprovalCard({
             ? PLAN_RUN_SENTENCE
             : planAsk
               ? PLAN_ASK_SENTENCE
-              : why}
+              : startCard
+                ? COUNCIL_CARD_WHY
+                : why}
           {!planAsk && !buildPlanAsk && undo && (
             <>
               {" "}

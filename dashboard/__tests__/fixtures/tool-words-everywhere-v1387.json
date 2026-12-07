@@ -96,6 +96,7 @@
     "config_undo",
     "consult",
     "convert_document",
+    "council_start",
     "create_agent",
     "delegate",
     "delegate_remote",
@@ -402,6 +403,7 @@
     "config_undo": "undo your last change",
     "consult": "ask a teammate for advice",
     "convert_document": "make a file",
+    "council_start": "start the council on a coding task in a folder",
     "create_agent": "create a new agent",
     "delegate": "hand part of the work to a helper agent",
     "delegate_remote": "hand work to another computer",
@@ -928,6 +930,10 @@
     "consult": [
       "Asked a teammate for advice",
       "Asking a teammate for advice"
+    ],
+    "council_start": [
+      "Started the council on a coding task in a folder",
+      "Starting the council on a coding task in a folder"
     ],
     "create_agent": [
       "Created a new agent",
@@ -1706,6 +1712,7 @@
     "config_undo": "",
     "consult": "",
     "convert_document": "make",
+    "council_start": "",
     "create_agent": "",
     "delegate": "",
     "delegate_remote": "",

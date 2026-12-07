@@ -64,6 +64,7 @@ import { closeChatSlot, useChatSlot } from "@/lib/sidebarSlot";
 import { CODING_BOARD_HREF, OPEN_BOARD_LABEL, OPEN_BOARD_TITLE } from "@/lib/codingBoard";
 // Next leaps 41-d: "Send to <computer>" for a Build › Code session (41-c's card).
 import { SendToComputer } from "@/components/chat/SendToComputer";
+import { ASK_THE_COUNCIL, ASK_THE_COUNCIL_RUNNING, CodeCouncilAsk } from "@/components/council/CodeCouncil";
 import { codeHint, computersThatTakeChats, sendToLabel } from "@/lib/handOver";
 import { decodePeers } from "@/lib/otherComputers";
 import {
@@ -511,6 +512,8 @@ function SessionPane({
   // lands after the user moved on never speaks in the next session).
   const [handOverPeers, setHandOverPeers] = useState<string[]>([]);
   const [sendTo, setSendTo] = useState<{ peer: string; sessionId: string } | null>(null);
+  /** Next leaps 23-c: the session whose "Ask the council…" box is open. */
+  const [councilAsk, setCouncilAsk] = useState<string | null>(null);
   const [sentWords, setSentWords] = useState<{ sessionId: string; words: string } | null>(null);
   useEffect(() => {
     if (!moreOpen) return;
@@ -2423,6 +2426,24 @@ function SessionPane({
                 >
                   {OPEN_BOARD_LABEL}
                 </Link>
+                {/* Next leaps 23-c: the council, asked from this session —
+                    the same start card and result card as Chat › Code's,
+                    drawn in this conversation. Not while a reply runs (every
+                    attempt starts from the folder as it is). */}
+                <button
+                  type="button"
+                  role="menuitem"
+                  data-testid="code-ask-council"
+                  disabled={running || isArchived(session)}
+                  title={running ? ASK_THE_COUNCIL_RUNNING : undefined}
+                  onClick={() => {
+                    setMoreOpen(false);
+                    setCouncilAsk(session.id);
+                  }}
+                  className="flex w-full items-center rounded-lg px-2.5 py-1.5 text-left text-[13px] text-zinc-300 hover:bg-white/[0.06] disabled:opacity-50"
+                >
+                  {ASK_THE_COUNCIL}
+                </button>
                 {/* Next leaps 41-d: one row per paired computer whose own
                     card lets this one hand it work. Not while a reply runs
                     (the work would go half-done). */}
@@ -2460,6 +2481,21 @@ function SessionPane({
           </div>
         </div>
 
+        {councilAsk === session.id ? (
+          // Next leaps 23-c: the task, the seats, then the start card.
+          <div className={`px-4 pt-2 ${HARNESS_COLUMN}`}>
+            <CodeCouncilAsk
+              sessionId={session.id}
+              onClose={() => setCouncilAsk(null)}
+              onStarted={(c) => {
+                setCouncilAsk(null);
+                // Its line is in the session's log too (read back with it).
+                const line: CodeEvent = { type: "council", at: new Date().toISOString(), ...c };
+                setEvents((prev) => [...prev, line]);
+              }}
+            />
+          </div>
+        ) : null}
         {sendTo && sendTo.sessionId === session.id ? (
           // Next leaps 41-d: what goes, then Send (41-c's card).
           <div className={`px-4 pt-2 ${HARNESS_COLUMN}`}>
@@ -2575,6 +2611,8 @@ function SessionPane({
                 proofActions={proofActions}
                 checkingNow={session.checking === true}
                 ciActions={ciActions}
+                sessionId={session.id}
+                running={running}
               />
             )}
             {gitKey ? (

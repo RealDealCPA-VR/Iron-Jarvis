@@ -219,6 +219,8 @@ const WORDS: Record<string, string> = {
   // Next leaps 12-b: what you started from the phone, and carrying it on.
   code_list: "list the coding work you started from your phone today",
   code_carry_on: "ask on your phone before carrying coding work on in the same session",
+  // Next leaps 23-c: the council asked in chat (its card is the start card).
+  council_start: "start the council on a coding task in a folder",
   // 26-a (R2.16): "Stop telling me about comments here" from chat.
   pr_comments_quiet: "stop or start telling you about new review comments on a pull request",
   night_issues_set: "turn queuing a folder's GitHub issues labelled jarvis for tonight on or off, or set one aside",

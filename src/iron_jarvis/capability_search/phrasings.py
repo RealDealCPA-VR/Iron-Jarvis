@@ -2796,6 +2796,16 @@ PHRASINGS: dict[str, tuple[str, ...]] = {
         "stop isolating this folder's night tasks",
         'let night tasks here run without protection',
     ),
+    'council_start': (
+        'ask the council to add a rate limit in my shop folder',
+        'have my coding tools race on this task',
+        'let Claude Code and Codex both try this and I keep one',
+        'get several attempts at this fix in my repo',
+        'put this coding task to the council',
+        'try this change with a few tools side by side',
+        'have the council fix the failing test in my project',
+        'run the same task on Codex and a local model',
+    ),
     'coding_session_sealed': (
         'run this coding session in the safe box',
         'keep this session away from my other files',

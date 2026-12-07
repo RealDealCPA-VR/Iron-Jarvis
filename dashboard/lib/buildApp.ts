@@ -1197,7 +1197,10 @@ type CodeEventBody =
    *  returned (never read: it goes back to the message box). */
   | { type: "steer"; at: string; id: string; state: SteerState; text: string; files: string[]; how: string }
   /** 22-a (R1.9): Iron Jarvis's own check of a reply (lib/buildAppProof). */
-  | { type: "proof"; at: string; proof: ProofMark };
+  | { type: "proof"; at: string; proof: ProofMark }
+  /** Next leaps 23-c: a council asked from this session's ⋯ menu — the
+   *  hidden session it runs on and its turn (lib/council reads its card). */
+  | { type: "council"; at: string; thread: string; turn: string; task: string };
 
 export type SteerState = "sent" | "read" | "returned";
 
@@ -1429,6 +1432,12 @@ function decodeEventBody(raw: unknown, hint: string): CodeEventBody | null {
     case "proof": {
       const proof = decodeProofMark(r);
       return proof ? { type, at, proof } : null;
+    }
+    case "council": {
+      // Next leaps 23-c: ids only (the card is read from the daemon).
+      const thread = str(r.thread, 80);
+      const turn = str(r.turn, 80);
+      return thread && turn ? { type, at, thread, turn, task: str(r.task, 600) } : null;
     }
     default:
       return null;
@@ -1753,7 +1762,9 @@ export type ConvItem =
   | { kind: "steer"; key: string; id: string; text: string; files: string[]; state: SteerState; how: string; tool?: string }
   /** 22-a (R1.9): Iron Jarvis's check of one reply, at the place its first
    *  record arrived, showing the newest record for that reply. */
-  | { kind: "proof"; key: string; proof: ProofMark };
+  | { kind: "proof"; key: string; proof: ProofMark }
+  /** Next leaps 23-c: the council's card, where it was asked. */
+  | { kind: "council"; key: string; thread: string; turn: string; task: string };
 
 /** v1.417.0 (C4.9): one turn's receipt, read off its own events — the model
  *  the newest `session` event named, how long it took (its `user` to its
@@ -2067,6 +2078,8 @@ function foldStep(s: FoldState, ev: CodeEvent): void {
     && ev.type !== "handoff"
     // 22-a: and Iron Jarvis's check of a reply.
     && ev.type !== "proof"
+    // 23-c: and a council asked from the ⋯ menu.
+    && ev.type !== "council"
     // v1.427.2: a step closed "did not finish" is the app's own row too.
     && !(ev.type === "tool" && ev.status === "stopped")
     && Number.isFinite(Date.parse(ev.at))) {
@@ -2344,6 +2357,14 @@ function foldStep(s: FoldState, ev: CodeEvent): void {
       }
       break;
     }
+    case "council": {
+      // Next leaps 23-c: one card per council (its line may arrive twice:
+      // drawn at Start, then read back with the session).
+      if (!s.items.some((it) => it.kind === "council" && it.turn === ev.turn)) {
+        s.items.push({ kind: "council", key: key("k"), thread: ev.thread, turn: ev.turn, task: ev.task });
+      }
+      break;
+    }
     case "proof": {
       // 22-a (R1.9): one row per reply checked; a newer record of the same
       // reply ("checking" → its outcome, a card → its answer) replaces it in
@@ -2559,11 +2580,12 @@ export function withNewerNotices(drawn: CodeEvent[], saved: CodeEvent[]): CodeEv
   for (const e of drawn) {
     const at = stampKey((e as { at?: unknown }).at);
     if (at && at > last) last = at;
-    if (e.type === "notice" || e.type === "proof") shown.add(noticeKey(e));
+    if (e.type === "notice" || e.type === "proof" || e.type === "council") shown.add(noticeKey(e));
   }
   const newer = saved.filter((e) => {
     // 22-a: a check's record is written after the reply's end, like a notice.
-    if (e.type !== "notice" && e.type !== "proof") return false;
+    // 23-c: and a council's line, written outside any reply.
+    if (e.type !== "notice" && e.type !== "proof" && e.type !== "council") return false;
     const at = stampKey((e as { at?: unknown }).at);
     return !!at && at >= last && !shown.has(noticeKey(e));
   });
@@ -2594,7 +2616,7 @@ export function stampKey(at: unknown): string {
 function noticeKey(e: CodeEvent): string {
   const r = e as { at?: unknown; text?: unknown };
   // 22-a: a check's record is told apart by the reply it names, its state and its line.
-  const text = e.type === "proof" ? `${e.proof.forTurn}\u0000${e.proof.state}\u0000${e.proof.line}` : r.text;
+  const text = e.type === "proof" ? `${e.proof.forTurn}\u0000${e.proof.state}\u0000${e.proof.line}` : e.type === "council" ? `council:${e.turn}` : r.text;
   return `${stampKey(r.at)}\u0000${typeof text === "string" ? text : ""}`;
 }
 

@@ -1594,7 +1594,14 @@ def list_grouped(engine: Any, *, include_archived: bool = False,
     groups: dict[str, dict[str, Any]] = {}
     order: list[str] = []
     paths: dict[str, str] = {}
+    from .council_hosts import is_hidden
+
     for r in rows:
+        if is_hidden(r):
+            # Next leaps 23-c: a council's host (the hidden session a Build ›
+            # Code session's council runs on) is never listed: its card is in
+            # that Build › Code conversation.
+            continue
         # v1.375.0: a session on its own branch is grouped under the folder
         # the user PICKED (its repository's), never under a stray
         # "<repo>.ij-worktrees" group of its own. v1.379.0: every session

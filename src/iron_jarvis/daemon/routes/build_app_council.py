@@ -1,0 +1,347 @@
+"""THE COUNCIL FROM BUILD › CODE — the routes (next leaps 23-c, R4.13;
+``harness/council_hosts``, ``harness/council``).
+
+A Build › Code session's ⋯ menu has "Ask the council…": the SAME start card
+and the SAME result card as Chat › Code's, inside the session's conversation.
+The council runs on the session's hidden HOST (a Chat › Code session in the
+same folder, ``council_hosts.host_for``), through the very functions Chat ›
+Code's own routes use (``council.prepare``, ``build_attempts.maybe_start``,
+``attempts.keep`` / ``discard``):
+
+* ``POST /build/app/sessions/{sid}/council/plan {task, seats}`` — the START
+  CARD, reads only ("" task = the session's last message).
+* ``POST /build/app/sessions/{sid}/council/start {plan_id}`` — starts ONLY
+  what that card showed (the plan id proves it was seen, a seat that changed
+  since is refused), with the session HELD (``service._claim``: no message
+  starts while the attempts' copies are made from its folder), never while
+  its tool works. The tools are handed a summary of THIS session so far. The
+  session's log gets one ``council`` line ({thread, turn, task}); answers
+  ``{thread, turn}``.
+* ``GET /build/app/sessions/{sid}/council?thread=&turn=`` — the card: the
+  reply line's saved card once it ended, else each attempt as its frames
+  last said it. Read while the card is on screen only.
+* ``POST /build/app/sessions/{sid}/council/keep {thread, turn_id, attempt}``
+  — Keep, with the session HELD and its folder free (the folder rules of the
+  Changes pane), under the host's git lock, the session's and the folder's:
+  a session on its own branch gets the kept branch MERGED in; a session in
+  its folder directly gets the result as changes NOT COMMITTED.
+* ``POST /build/app/sessions/{sid}/council/discard {thread, turn_id}`` —
+  Discard all (every copy to the trash, every branch kept).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import secrets
+from types import SimpleNamespace
+from typing import Any
+
+from fastapi import FastAPI
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field
+
+from ...core.failures import plain_failure
+from ...harness import attempts as A
+from ...harness import council_hosts as H
+from ...harness import sessions as S
+
+log = logging.getLogger(__name__)
+
+#: What holds the Build › Code session while the council starts or Keep lands.
+CLAIM = "the council"
+
+
+class PlanBody(BaseModel):
+    task: str = Field(default="", max_length=20_000)
+    seats: list[dict[str, str]] = Field(default_factory=list, max_length=10)
+
+
+class StartBody(BaseModel):
+    plan_id: str = Field(min_length=1, max_length=80)
+    device_id: str = Field(default="", max_length=200)
+
+
+class KeepBody(BaseModel):
+    thread: str = Field(min_length=1, max_length=80)
+    turn_id: str = Field(min_length=1, max_length=80)
+    attempt: str = Field(min_length=1, max_length=20)
+
+
+class DiscardBody(BaseModel):
+    thread: str = Field(min_length=1, max_length=80)
+    turn_id: str = Field(min_length=1, max_length=80)
+
+
+def _no(words: str, status: int = 409) -> JSONResponse:
+    return JSONResponse(status_code=status, content={"detail": words})
+
+
+def _host_row(engine: Any, sid: str, thread: str) -> Any:
+    """The host ``thread`` when it is THIS session's, else None. BLOCKING."""
+    row = S.get_row(engine, thread)
+    if row is None or (H.host_of(row) or {}).get("of") != sid:
+        return None
+    return row
+
+
+def live_attempts(frames: list[list[str]]) -> "tuple[list[dict[str, Any]], dict[str, Any] | None]":
+    """Each attempt as its ``attempt`` frames last said it (their order
+    kept), and the reviewer's newest ``council_review`` frame. Pure."""
+    from ...harness.council import EV_REVIEW
+
+    items: dict[str, dict[str, Any]] = {}
+    review: "dict[str, Any] | None" = None
+    for pair in frames or []:
+        if not isinstance(pair, (list, tuple)) or len(pair) != 2:
+            continue
+        event, raw = pair
+        if event not in (A.EVENT, EV_REVIEW):
+            continue
+        try:
+            data = json.loads(raw)
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(data, dict):
+            continue
+        if event == EV_REVIEW:
+            review = data
+            continue
+        aid = str(data.get("id") or "")
+        if aid and (aid in items or len(items) < A.MAX_ATTEMPTS):
+            items[aid] = {**items.get(aid, {}), **data}
+    return [{k: v for k, v in it.items() if k != "card"} for it in items.values()], review
+
+
+def card_view(engine: Any, row: Any, turn_id: str, lg: Any) -> dict[str, Any]:
+    """The council card of ``turn_id`` on the host ``row``. BLOCKING."""
+    line = next((m for m in reversed(S._messages(row))  # noqa: SLF001
+                 if m.get("role") == "assistant" and m.get("turnId") == turn_id), None)
+    card = A.saved_card(line.get(A.LINE_KEY)) if isinstance(line, dict) else None
+    running = lg is not None and getattr(lg, "status", "") == "running"
+    out: dict[str, Any] = {"thread": row.id, "turn": turn_id, "running": running, "card": card,
+                           "attempts": [], "reviewing": None,
+                           "archived": getattr(row, "archived_at", None) is not None}
+    if lg is not None and card is None:
+        items, review = live_attempts(list(getattr(lg, "frames", []) or []))
+        out["attempts"] = items
+        if isinstance(review, dict) and review.get("state") == "reading":
+            out["reviewing"] = review
+    return out
+
+
+def register(app: FastAPI, d: Any) -> None:
+    from ...harness import council as _C
+    from ...hosted import branching as BR
+    from ...hosted import checkpoints as CK
+    from ...hosted import proof as PROOF
+    from ...hosted import service as SV
+    from .build import _COMPACTING, _STARTING, COMPACTING_SENTENCE, RUNNING_SENTENCE, SessionBusy, _running_turn
+    from .build_attempts import _archiver, maybe_start
+    from .build_git import _GIT_ACTING, GIT_BUSY, GIT_RUNNING, _locked
+    from .chat import _turn_logs
+
+    def svc() -> Any:
+        return SV.service_for(d.platform)
+
+    async def _row(service: Any, sid: str) -> Any:
+        try:
+            return await service._row(sid)  # noqa: SLF001 — the service's own row read
+        except SV.Refused:
+            return None
+
+    @app.post("/build/app/sessions/{sid}/council/plan")
+    async def code_council_plan(sid: str, body: PlanBody) -> Any:
+        """THE START CARD for a council asked from this Build › Code session
+        (reads only; the host is found or made once)."""
+        service = svc()
+        row = await _row(service, sid)
+        if row is None:
+            return _no(H.GONE, 404)
+        try:
+            host = await asyncio.to_thread(H.host_for, d.platform.engine, row)
+        except H.HostRefused as exc:
+            return _no(str(exc), exc.status)
+        events = await H.read_events(service, sid)
+        task = (body.task or "").strip() or H.last_question(events)
+        try:
+            prep = await _C.prepare(d, host.id, task, list(body.seats or []))
+        except _C.CouncilRefused as exc:
+            return _no(str(exc), exc.status)
+        # The tools are handed a summary of THIS session (its own log).
+        prep.history = any(e.get("type") == "user" for e in events)
+        _C.keep_plan(prep)
+        return prep.card()
+
+    @app.post("/build/app/sessions/{sid}/council/start")
+    async def code_council_start(sid: str, body: StartBody) -> Any:
+        """START what the card showed, the session held meanwhile; its log
+        gets the ``council`` line the conversation draws the card from."""
+        service = svc()
+        row = await _row(service, sid)
+        if row is None:
+            return _no(H.GONE, 404)
+        live = service._live(row)  # noqa: SLF001
+        label = H.tool_label(row)
+        try:
+            service._claim(live, CLAIM)  # noqa: SLF001 — no message starts while the copies are made
+        except SV.Refused:
+            return _no(H.RUNNING.format(tool=label))
+        try:
+            if getattr(live, "working_alone", False):
+                return _no(H.RUNNING.format(tool=label))
+            try:
+                host = await asyncio.to_thread(H.host_for, d.platform.engine, row)
+                shown = _C.take_plan(body.plan_id, host.id)
+            except H.HostRefused as exc:
+                return _no(str(exc), exc.status)
+            except _C.CouncilRefused as exc:
+                return _no(str(exc), exc.status)
+            try:
+                now = await _C.prepare(d, host.id, shown.task, shown.seats_in)
+            except _C.CouncilRefused as exc:
+                return _no(str(exc), exc.status)
+            what = _C.changed(shown, now)
+            if what:
+                return _no(_C.PLAN_CHANGED.format(what=what))
+            events = await H.read_events(service, sid)
+            now.history = shown.history
+            now.handoff = ""
+            if any(s.kind == _C.KIND_TOOL for s in now.seats):
+                now.handoff = await asyncio.to_thread(
+                    H.hosted_handoff, events, folder=str(row.folder or ""), tool=label,
+                    event_bus=getattr(d.platform, "event_bus", None),
+                )
+            turn_id = "bt_" + secrets.token_hex(8)
+            try:
+                lg = await maybe_start(d, host.id, shown.task, turn_id,
+                                       SimpleNamespace(device_id=body.device_id or ""), council=now)
+            except SessionBusy:
+                _C.put_back(shown)
+                return _no(RUNNING_SENTENCE)
+            if lg is None:  # never for a council (its request is never None)
+                return _no("The council could not start.", 500)
+            await H.write_event(service, sid, {"thread": host.id, "turn": turn_id,
+                                               "task": " ".join(shown.task.split())[:600]})
+            return {"thread": host.id, "turn": turn_id}
+        except Exception as exc:  # noqa: BLE001 — said, never a bare 500
+            from fastapi import HTTPException
+
+            if isinstance(exc, HTTPException):
+                return _no(str(exc.detail), exc.status_code)
+            log.warning("a council from Build › Code could not start", exc_info=True)
+            return _no(plain_failure("The council could not start.", exc), 500)
+        finally:
+            if live.claim == CLAIM:
+                live.claim = ""
+
+    @app.get("/build/app/sessions/{sid}/council")
+    async def code_council_read(sid: str, thread: str = "", turn: str = "") -> Any:
+        """The card of one council this session asked (while it is on screen)."""
+        if not thread or not turn or len(thread) > 80 or len(turn) > 80:
+            return _no(H.NOT_HOSTED, 404)
+        row = await asyncio.to_thread(_host_row, d.platform.engine, sid, thread)
+        if row is None:
+            return _no(H.NOT_HOSTED, 404)
+        lg = _turn_logs(d).get(turn)
+        if lg is not None and getattr(lg, "thread_id", "") != thread:
+            lg = None
+        return await asyncio.to_thread(card_view, d.platform.engine, row, turn, lg)
+
+    def _busy(thread: str) -> "JSONResponse | None":
+        if thread in _GIT_ACTING:
+            return _no(GIT_BUSY)
+        if thread in _COMPACTING:
+            return _no(COMPACTING_SENTENCE)
+        running = _running_turn(d, thread)
+        if thread in _STARTING or running:
+            return _no(A.KEEP_RUNNING if running and running in A.running_for(thread) else GIT_RUNNING)
+        return None
+
+    def _git_answer(exc: Exception) -> JSONResponse:
+        status = getattr(exc, "status", None)
+        if isinstance(status, int):
+            return _no(plain_failure("That could not be done right now. Try again in a moment.", exc), status)
+        raise exc
+
+    @app.post("/build/app/sessions/{sid}/council/keep")
+    async def code_council_keep(sid: str, body: KeepBody) -> Any:
+        """KEEP one attempt into THIS session's folder (or branch), the
+        session held and its folder free while the files land."""
+        service = svc()
+        row = await _row(service, sid)
+        if row is None:
+            return _no(H.GONE, 404)
+        host = await asyncio.to_thread(_host_row, d.platform.engine, sid, body.thread)
+        if host is None:
+            return _no(H.NOT_HOSTED, 404)
+        refused = _busy(host.id)
+        if refused is not None:
+            return refused
+        if PROOF.checking(service, sid):
+            from ...hosted import session_git as SG
+
+            return _no(SG.CHECKING_NOW)
+        live = service._live(row)  # noqa: SLF001
+        try:
+            service._claim(live, CLAIM)  # noqa: SLF001
+        except SV.Refused:
+            return _no(H.KEEP_WHILE_RUNNING.format(tool=H.tool_label(row)))
+        _STARTING.add(host.id)
+        _GIT_ACTING.add(host.id)
+        try:
+            try:
+                await BR._files_free(service, row, live)  # noqa: SLF001 — the folder's one busy rule
+            except SV.Refused as exc:
+                return _no(str(exc), getattr(exc, "status", 409))
+            platform = d.platform
+            archive = _archiver(d)
+            folder = str(getattr(row, "folder", "") or "")
+
+            def keep() -> dict[str, Any]:
+                return A.keep(platform, host.id, body.turn_id, body.attempt, before_trash=archive,
+                              hosted_held=True)
+
+            return await asyncio.to_thread(
+                _locked, host.id,
+                lambda: _locked(f"app:{sid}", lambda: CK.folder_locked(folder, keep) if folder else keep()),
+            )
+        except A.AttemptsRefused as exc:
+            return _no(str(exc), exc.status)
+        except Exception as exc:  # noqa: BLE001 — GitRefused from a lock wait
+            return _git_answer(exc)
+        finally:
+            _GIT_ACTING.discard(host.id)
+            _STARTING.discard(host.id)
+            if live.claim == CLAIM:
+                live.claim = ""
+
+    @app.post("/build/app/sessions/{sid}/council/discard")
+    async def code_council_discard(sid: str, body: DiscardBody) -> Any:
+        """DISCARD ALL of one council this session asked: every attempt's
+        copy to the trash, every branch kept, its tool sessions archived."""
+        host = await asyncio.to_thread(_host_row, d.platform.engine, sid, body.thread)
+        if host is None:
+            return _no(H.NOT_HOSTED, 404)
+        refused = _busy(host.id)
+        if refused is not None:
+            return refused
+        _STARTING.add(host.id)
+        _GIT_ACTING.add(host.id)
+        platform = d.platform
+        try:
+            archive = _archiver(d)
+            return await asyncio.to_thread(
+                _locked, host.id, lambda: A.discard(platform, host.id, body.turn_id, before_trash=archive),
+            )
+        except A.AttemptsRefused as exc:
+            return _no(str(exc), exc.status)
+        except Exception as exc:  # noqa: BLE001 — GitRefused from the lock wait
+            return _git_answer(exc)
+        finally:
+            _GIT_ACTING.discard(host.id)
+            _STARTING.discard(host.id)
+
+
+__all__ = ["CLAIM", "DiscardBody", "KeepBody", "PlanBody", "StartBody", "card_view", "live_attempts", "register"]

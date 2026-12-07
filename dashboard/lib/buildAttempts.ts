@@ -115,6 +115,10 @@ export interface AttemptsCard {
    *  changes not committed (``landed`` once it did). */
   carried: boolean;
   landed: boolean;
+  /** Next leaps 23-c: a council asked from a Build › Code session that works
+   *  in its folder directly — Keep lands the kept result in that folder as
+   *  changes not committed (it never moves the session). */
+  inFolder?: boolean;
   /** Review: a card a session got when it was BRANCHED from another one —
    *  that session's attempts (keep or discard them there). "" = this one's. */
   fromSession: string;
@@ -337,6 +341,7 @@ export function decodeAttemptsCard(raw: unknown): AttemptsCard | null {
     keepNote: str(r.keep_note, 600),
     carried: r.carried === true,
     landed: r.landed === true,
+    inFolder: r.in_folder === true,
     fromSession: str(r.from_session, 80),
     discardedAt: str(r.discarded_at, 40),
     council: r.council === true,
@@ -507,7 +512,7 @@ export function cardLead(card: AttemptsCard): string {
   if (card.adopt) {
     return "Keep one: this session then works on its branch. The other attempts' folders go to the trash; their branches stay.";
   }
-  if (card.carried) {
+  if (card.carried || card.inFolder) {
     return "Keep one: its result goes into this session's folder, not committed yet. The other attempts' folders go to the trash; their branches stay.";
   }
   return "Keep one: only its work joins this session's branch. The other attempts' folders go to the trash; their branches stay.";

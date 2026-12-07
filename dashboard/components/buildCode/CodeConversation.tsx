@@ -49,6 +49,7 @@ import { MENU_BUTTON_HOVER_FADE, useMenuClose } from "@/components/buildCode/use
 import { HandoffRow } from "@/components/buildCode/ToolSwitch";
 import { ProofLine, type ProofActions } from "@/components/buildCode/ProofLine";
 import { CiLine } from "@/components/buildCode/CiLine";
+import { CodeCouncilCard } from "@/components/council/CodeCouncil";
 import { ciOfferLive, type CiActions } from "@/lib/buildCodeCi";
 import {
   CONTINUE_ON_ANOTHER_TOOL,
@@ -593,6 +594,8 @@ const Item = memo(function Item({
   checkingNow = true,
   ciActions,
   ciLive = false,
+  councilSession = "",
+  councilBusy = false,
 }: {
   item: ConvItem;
   folder: string;
@@ -614,6 +617,10 @@ const Item = memo(function Item({
    *  whether this line's offer is still worth a press. */
   ciActions?: CiActions | null;
   ciLive?: boolean;
+  /** Next leaps 23-c: on a council's row — the session it was asked from
+   *  (its Keep goes there), and whether that session's tool works now. */
+  councilSession?: string;
+  councilBusy?: boolean;
 }) {
   codeRowDraws.items += 1;
   switch (item.kind) {
@@ -701,6 +708,18 @@ const Item = memo(function Item({
     case "proof":
       // 22-a (R1.9): Iron Jarvis's own check of the reply above.
       return <ProofLine proof={item.proof} newestAsk={newestAsk} checkingNow={checkingNow} actions={proofActions} />;
+    case "council":
+      // Next leaps 23-c: the council asked from this session's ⋯ menu — the
+      // same card as Chat › Code's.
+      return councilSession ? (
+        <CodeCouncilCard
+          sessionId={councilSession}
+          thread={item.thread}
+          turn={item.turn}
+          task={item.task}
+          sessionBusy={councilBusy}
+        />
+      ) : null;
     case "handoff":
       // v1.545.0: the summary the tool was given with this message (folded).
       return <HandoffRow toLabel={toolLabel(item.to)} resumes={item.resumes} text={item.text} note={item.note} />;
@@ -916,6 +935,8 @@ export const CodeConversation = memo(function CodeConversation({
   proofActions = null,
   checkingNow = true,
   ciActions = null,
+  sessionId = "",
+  running = false,
 }: {
   items: readonly ConvItem[];
   /** v1.473.0: the first row drawn (earlier rows wait behind "Show
@@ -963,6 +984,10 @@ export const CodeConversation = memo(function CodeConversation({
   /** 22-c (R4.10): Fix it and the ask-once card on the pull request's
    *  failed-checks line (absent = the lines are drawn with nothing to press). */
   ciActions?: CiActions | null;
+  /** Next leaps 23-c: the session (a council's card keeps into it; "" = no
+   *  council card is drawn) and whether its tool works now. */
+  sessionId?: string;
+  running?: boolean;
 }) {
   // v1.545.0: a session can switch its coding tool, so each row is named for
   // the tool that wrote ITS turn (the fold reads it off the record;
@@ -1060,6 +1085,8 @@ export const CodeConversation = memo(function CodeConversation({
           checkingNow={checkingNow}
           ciActions={item.kind === "notice" && item.ci ? ciActions : undefined}
           ciLive={i === liveCi}
+          councilSession={item.kind === "council" ? sessionId : undefined}
+          councilBusy={item.kind === "council" ? running : undefined}
           actions={
             messageActions && item.kind === "user" && !item.carry && item.at &&
             (messageActions.facts.at.has(item.at) || messageActions.facts.filesAt.has(item.at))

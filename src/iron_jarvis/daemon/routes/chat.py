@@ -1344,6 +1344,16 @@ def _clean_setup(raw: Any) -> str:
     room_holds = _clean_room_holds(raw.get(_ROOM_HOLDS))
     if room_holds:
         out[_ROOM_HOLDS] = room_holds
+    # Next leaps 23-c: a council's HOST — the hidden Chat › Code session a
+    # Build › Code session's council runs on ({kind, of}); only
+    # ``harness/council_hosts.host_for`` writes it, and every later write
+    # keeps it (a host never turns into a listed session).
+    from ...harness.council_hosts import HOST_KEY as _HOST_KEY
+    from ...harness.council_hosts import clean_host as _clean_host
+
+    council_host = _clean_host(raw.get(_HOST_KEY))
+    if council_host:
+        out[_HOST_KEY] = council_host
     return json.dumps(out, separators=(",", ":")) if out else ""
 
 
@@ -8011,6 +8021,13 @@ async def chat_stream(
                                 # turns it on for the chat on "Allow for this
                                 # chat". Additive: an older page ignores it.
                                 _frame["use_extension"] = dict(_use_ext)
+                            if (_sc is not None and _spend_card and _count == 1
+                                    and isinstance(getattr(_sc, "card", None), dict)):
+                                # Next leaps 23-c: a card shown IN FULL (the
+                                # council's start card: every seat, where it
+                                # runs and what it costs). Additive: an older
+                                # page shows `why` and `cost_note` as before.
+                                _frame["start_card"] = dict(_sc.card)
                             # Fourth review BS1: the card is FILED with its
                             # kind — the cards the lane later narrows to
                             # "once" (below) — so the registry refuses a

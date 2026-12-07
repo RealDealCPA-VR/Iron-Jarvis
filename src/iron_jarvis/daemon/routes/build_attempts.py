@@ -359,8 +359,11 @@ async def maybe_start(d: Any, thread_id: str, text: str, turn_id: str, body: Any
 
             handoff = ""
             if any(t.kind == "tool" for t in targets):
-                handoff = await asyncio.to_thread(_C.handoff_text, row,
-                                                  event_bus=getattr(platform, "event_bus", None))
+                # Next leaps 23-c: a council asked from Build › Code hands the
+                # tools a summary of THAT session (its caller wrote it).
+                given = getattr(council, "handoff", None)
+                handoff = given if isinstance(given, str) else await asyncio.to_thread(
+                    _C.handoff_text, row, event_bus=getattr(platform, "event_bus", None))
             plan.council = _C.Run(
                 check=dict(council.check), handoff=handoff,
                 seats={a.id: council.seats[i] for i, a in enumerate(attempts)},
@@ -432,6 +435,19 @@ def _archiver(d: Any) -> Any:
     return _C.archiver(d.platform, asyncio.get_running_loop())
 
 
+async def _hosted_refusal(d: Any, thread_id: str) -> "JSONResponse | None":
+    """Next leaps 23-c: a council HOST (the hidden Chat › Code session a
+    Build › Code session's council runs on, ``harness/council_hosts``) is
+    asked the council only from that Build › Code session's own routes
+    (``routes/build_app_council``), which hold it while it starts."""
+    from ...harness.council_hosts import ASK_FROM_ITS_SESSION, is_hidden
+
+    row = await asyncio.to_thread(S.get_row, d.platform.engine, thread_id)
+    if row is not None and is_hidden(row):
+        return JSONResponse(status_code=409, content={"detail": ASK_FROM_ITS_SESSION})
+    return None
+
+
 def register(app: FastAPI, d: Any) -> None:
     from .build import _COMPACTING, _STARTING, COMPACTING_SENTENCE, _running_turn
     from .build_git import _GIT_ACTING, GIT_BUSY, GIT_RUNNING, _locked
@@ -445,6 +461,9 @@ def register(app: FastAPI, d: Any) -> None:
         tool under Local only, a pay-per-use seat past its limit, …)."""
         from ...harness import council as _C
 
+        hosted = await _hosted_refusal(d, thread_id)
+        if hosted is not None:
+            return hosted
         try:
             prep = await _C.prepare(d, thread_id, body.task, list(body.seats or []))
         except _C.CouncilRefused as exc:
@@ -476,6 +495,9 @@ def register(app: FastAPI, d: Any) -> None:
                 return _follow_response(existing.follow(with_ids=body.ids))
         else:
             turn_id = "bt_" + secrets.token_hex(8)
+        hosted = await _hosted_refusal(d, thread_id)
+        if hosted is not None:
+            return hosted
         try:
             shown = _C.take_plan(body.plan_id, thread_id)
             now = await _C.prepare(d, thread_id, shown.task, shown.seats_in)

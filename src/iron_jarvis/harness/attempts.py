@@ -1003,6 +1003,11 @@ class StartPoint:
     #: screen left them out (``[{path, why}]``, ``why`` in plain words). They
     #: stay in the session's folder as they were; no attempt has them.
     left_out: list[dict[str, str]] = field(default_factory=list)
+    #: Next leaps 23-c: the HOST of a Build › Code session that works in its
+    #: folder directly (``council_hosts.lands_in_folder``): Keep never moves
+    #: it (``adopt`` is False) — the kept result lands in the folder as
+    #: changes not committed.
+    in_folder: bool = False
 
 
 #: The subject of the commit that carries a session's work not committed yet
@@ -1193,8 +1198,12 @@ def start_point(row: Any) -> StartPoint:
     if not head:
         raise AttemptsRefused(NEEDS_GIT, 409)
     carried, left_out = snapshot_commit(root, head)
-    return StartPoint(checkout=folder, sha=carried or head, base=str(info.get("branch") or ""), adopt=True,
-                      folder=folder, head=head, carried=bool(carried), left_out=left_out)
+    from .council_hosts import lands_in_folder
+
+    in_folder = lands_in_folder(row)
+    return StartPoint(checkout=folder, sha=carried or head, base=str(info.get("branch") or ""),
+                      adopt=not in_folder, folder=folder, head=head, carried=bool(carried), left_out=left_out,
+                      in_folder=in_folder)
 
 
 KEEP_CHANGED_SINCE = (
@@ -2164,6 +2173,9 @@ def card_head(plan: Plan) -> dict[str, Any]:
     if plan.start.carried:
         # Review: they started from the session's work not committed yet.
         out["carried"] = True
+    if plan.start.in_folder:
+        # Next leaps 23-c: Keep lands in a Build › Code session's folder.
+        out["in_folder"] = True
     left = _saved_left_out(plan.start.left_out)
     if left:
         # Third plan G13: what the night commit's screen kept out of them.
@@ -2536,7 +2548,7 @@ def saved_card(raw: Any, *, cut_off: bool = False) -> "dict[str, Any] | None":
         if isinstance(v, str) and v:
             out[key] = v[:cap]
     out["adopt"] = raw.get("adopt") is True
-    for key in ("carried", "landed", "council"):
+    for key in ("carried", "landed", "council", "in_folder"):
         if raw.get(key) is True:
             out[key] = True
     if isinstance(raw.get("check"), str) and raw["check"]:
@@ -2659,7 +2671,7 @@ def _keep_message(card: dict[str, Any], item: dict[str, Any]) -> str:
 
 
 def keep(platform: Any, thread_id: str, turn_id: str, attempt_id: str, *,
-         before_trash: Any = None) -> dict[str, Any]:
+         before_trash: Any = None, hosted_held: bool = False) -> dict[str, Any]:
     """KEEP ONE ATTEMPT (a person's press). BLOCKING (git); the route runs it
     off the loop under the session's git lock, refused while the session runs.
 
@@ -2701,6 +2713,13 @@ def keep(platform: Any, thread_id: str, turn_id: str, attempt_id: str, *,
         raise AttemptsRefused(f"You already kept the attempt on {kept.get('label') or card['kept']}.", 409)
     if any(i.get("state") not in FINAL_STATES for i in card["items"]):
         raise AttemptsRefused(KEEP_RUNNING, 409)
+    # Next leaps 23-c: a council asked from a Build › Code session lands in
+    # THAT session's folder — never while its tool's reply works there.
+    from .council_hosts import keep_refusal, lands_in_folder
+
+    busy = keep_refusal(platform, row, held=hosted_held)
+    if busy:
+        raise AttemptsRefused(busy, 409)
     facts = B.clean_git_record(item.get("git"))
     if facts is None:
         raise AttemptsRefused(KEEP_NO_BRANCH, 409)
@@ -2709,10 +2728,17 @@ def keep(platform: Any, thread_id: str, turn_id: str, attempt_id: str, *,
         raise AttemptsRefused(KEEP_GONE, 409)
     label = str(item.get("label") or attempt_id)
     adopt = card.get("adopt") is True
+    # Next leaps 23-c: the host of a Build › Code session that works in its
+    # folder directly never MOVES onto the kept branch (the Build › Code
+    # session would not follow it): the result lands in the folder as
+    # changes not committed instead (``start_point``'s ``in_folder``).
+    in_folder = card.get("in_folder") is True
     session_facts = S.git_of(row)
-    if adopt and session_facts is not None:
+    if (adopt or in_folder) and session_facts is not None:
         raise AttemptsRefused(KEEP_MOVED, 409)
-    if not adopt and (session_facts is None or session_facts.get("removed_at")):
+    if in_folder and not lands_in_folder(row):
+        raise AttemptsRefused(KEEP_SESSION_GONE, 409)
+    if not adopt and not in_folder and (session_facts is None or session_facts.get("removed_at")):
         raise AttemptsRefused(KEEP_SESSION_GONE, 409)
     if not adopt and session_facts is not None and session_facts.get("branch") != facts.get("base"):
         # A session BRANCHED from this one carries the card in its transcript.
@@ -2728,7 +2754,23 @@ def keep(platform: Any, thread_id: str, turn_id: str, attempt_id: str, *,
             got = B.commit(facts, _keep_message(card, item))
             made = B._ref_sha(wt, "HEAD")  # noqa: SLF001
             out["commit"] = str(got.get("sha", ""))
-        if carried and not adopt:
+        if in_folder:
+            # Next leaps 23-c: into the Build › Code session's folder (its
+            # repository's root), as changes NOT COMMITTED, only while it
+            # still holds exactly what the attempts started from.
+            start_tree = _tree_of(wt, str(card.get("base_commit") or ""))
+            kept_tree = _tree_of(wt, "HEAD")
+            if not start_tree or not kept_tree:
+                raise AttemptsRefused(KEEP_NO_BRANCH, 409)
+            if start_tree == kept_tree:
+                raise AttemptsRefused(f"Nothing to keep: the attempt on {label} made no changes.", 409)
+            info = B.inspect_folder(S.folder_of(row)) if S.folder_of(row) else {}
+            root = Path(str(info.get("root") or ""))
+            if not info.get("repo") or not root.is_dir():
+                raise AttemptsRefused(KEEP_SESSION_GONE, 409)
+            land(root, start_tree, kept_tree)
+            out["landed"] = True
+        elif carried and not adopt:
             # Review (v1.397.0): the attempts started from the session's work
             # NOT COMMITTED yet. Its branch cannot take a merge over that
             # work, and committing the session's own work is the user's call:
@@ -2839,7 +2881,10 @@ def keep(platform: Any, thread_id: str, turn_id: str, attempt_id: str, *,
         )
     if notes:
         card["keep_note"] = " ".join(notes)[:600]
-    if adopt:
+    if in_folder:
+        said = (f"Kept the attempt on {label}: its result is in {S.folder_of(row) or 'your folder'}, not "
+                "committed yet.")
+    elif adopt:
         said = (f"Kept the attempt on {label}: this session now works on its branch "
                 f"{facts.get('branch')}.")
     elif out.get("landed"):

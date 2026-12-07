@@ -454,6 +454,11 @@ class Prepared:
     #: (None = no reviewer), and why one may not read when it may not.
     reviewer: "ReviewerSeat | None" = None
     reviewer_note: str = ""
+    #: Next leaps 23-c: the hand-off the tool seats are given, written by the
+    #: caller (a Build › Code session's own log, ``council_hosts.
+    #: hosted_handoff``); None = written from the Chat › Code session's own
+    #: transcript (:func:`handoff_text`).
+    handoff: "str | None" = None
 
     def fingerprint(self) -> str:
         body = json.dumps({"seats": [s.facts() for s in self.seats],
@@ -575,9 +580,13 @@ def changed(old: Prepared, new: Prepared) -> str:
     return "the seats"
 
 
-async def prepare(d: Any, thread_id: str, task: str, seats: list[Any]) -> Prepared:
+async def prepare(d: Any, thread_id: str, task: str, seats: list[Any], *, row: Any = None) -> Prepared:
     """Read everything the start card shows and refuse in words what may not
-    run. Off the loop for every read; starts nothing."""
+    run. Off the loop for every read; starts nothing.
+
+    Next leaps 23-c: ``row`` — a session NOT SAVED yet (chat's
+    ``council_start``: the card is read for the new Chat › Code session its
+    yes makes, so a card nobody says yes to leaves no session behind)."""
     from ..agents import model_team as MT
     from ..agents.orchestrator import emergency_stop_on
     from ..daemon.routes.build import _setup_of, _turn_pair, turn_account
@@ -595,7 +604,8 @@ async def prepare(d: Any, thread_id: str, task: str, seats: list[Any]) -> Prepar
         raise CouncilRefused(NO_SEATS)
     if len(cleaned) > A.MAX_ATTEMPTS:
         raise CouncilRefused(TOO_MANY)
-    row = await asyncio.to_thread(S.get_row, platform.engine, thread_id)
+    if row is None:
+        row = await asyncio.to_thread(S.get_row, platform.engine, thread_id)
     if row is None:
         raise CouncilRefused("no such coding session", 404)
     if getattr(row, "archived_at", None) is not None:

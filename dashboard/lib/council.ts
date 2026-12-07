@@ -18,7 +18,7 @@
 
 import { ApiError, get, post } from "@/lib/api";
 import { decodeCodingTools } from "@/lib/buildApp";
-import type { TryOnPick } from "@/lib/buildAttempts";
+import { applyAttemptFrame, type AttemptView, type KeepAnswer, type TryOnPick } from "@/lib/buildAttempts";
 
 /** A coding tool the chip can offer (installed, and not signed out). */
 export interface CouncilTool {
@@ -206,4 +206,122 @@ export function decodeCouncilReading(raw: unknown): CouncilReading | null {
 export function councilReadingWords(r: CouncilReading): string {
   const what = r.count === 1 ? "the attempt that passed" : `the ${r.count} attempts that passed, side by side`;
   return r.reviewer === "The reviewer" ? `The reviewer is reading ${what}.` : `${r.reviewer}, the reviewer, is reading ${what}.`;
+}
+
+// --------------------------------------------- from a Build › Code session
+
+/**
+ * Next leaps 23-c: THE COUNCIL FROM A BUILD › CODE SESSION (the daemon's
+ * routes/build_app_council). Its ⋯ menu's "Ask the council…" shows the SAME
+ * start card (`/build/app/sessions/{id}/council/plan`, which reads only; ""
+ * task = the session's last message); Start sends the card's plan id, and
+ * the session's conversation gets a `council` line the SAME result card is
+ * drawn from (`GET …/council?thread=&turn=`). Keep and Discard all go through
+ * that session's own routes, which hold it while the files land.
+ */
+const codeBase = (sessionId: string) => `/build/app/sessions/${encodeURIComponent(sessionId)}/council`;
+
+export async function planCodeCouncil(
+  sessionId: string,
+  task: string,
+  picks: readonly TryOnPick[],
+): Promise<PlanAnswer> {
+  try {
+    const raw = await post<unknown>(`${codeBase(sessionId)}/plan`, { task, seats: councilSeats(picks) });
+    const plan = decodeCouncilPlan(raw);
+    return plan ? { plan, refused: "" } : { plan: null, refused: "The council's card could not be read. Try again." };
+  } catch (e) {
+    const words = e instanceof ApiError || e instanceof Error ? e.message : "";
+    return { plan: null, refused: words || "The council's card could not be read. Try again." };
+  }
+}
+
+export interface CodeCouncilStart {
+  /** The hidden session the council runs on, and its turn ("" = refused). */
+  thread: string;
+  turn: string;
+  /** The daemon's one sentence when it refused (nothing started). */
+  refused: string;
+}
+
+/** Start what the card showed (a person's press on Start). */
+export async function startCodeCouncil(sessionId: string, planId: string): Promise<CodeCouncilStart> {
+  try {
+    const r = rec(await post<unknown>(`${codeBase(sessionId)}/start`, { plan_id: planId }));
+    const thread = str(r?.thread, 80);
+    const turn = str(r?.turn, 80);
+    return thread && turn ? { thread, turn, refused: "" } : { thread: "", turn: "", refused: "The council could not start." };
+  } catch (e) {
+    const words = e instanceof ApiError || e instanceof Error ? e.message : "";
+    return { thread: "", turn: "", refused: words || "The council could not start." };
+  }
+}
+
+/** One council a Build › Code session asked, as its card reads now. */
+export interface CodeCouncilView {
+  running: boolean;
+  /** The reply line's saved card (raw: AttemptsCardView decodes it), once it ended. */
+  card: unknown;
+  /** Each attempt as its frames last said it, while it runs. */
+  attempts: AttemptView[];
+  reviewing: CouncilReading | null;
+  archived: boolean;
+}
+
+export function decodeCodeCouncil(raw: unknown): CodeCouncilView | null {
+  const r = rec(raw);
+  if (!r) return null;
+  let attempts: AttemptView[] = [];
+  for (const item of Array.isArray(r.attempts) ? r.attempts.slice(0, 3) : []) {
+    const a = rec(item);
+    if (a) attempts = applyAttemptFrame(attempts, a);
+  }
+  const card = rec(r.card);
+  return {
+    running: r.running === true,
+    card: card ?? null,
+    attempts: card ? [] : attempts,
+    reviewing: card ? null : decodeCouncilReading(r.reviewing),
+    archived: r.archived === true,
+  };
+}
+
+/** The card now (read while it is on screen). Null when it cannot be read. */
+export async function readCodeCouncil(sessionId: string, thread: string, turn: string): Promise<CodeCouncilView | null> {
+  try {
+    const q = `thread=${encodeURIComponent(thread)}&turn=${encodeURIComponent(turn)}`;
+    return decodeCodeCouncil(await get<unknown>(`${codeBase(sessionId)}?${q}`));
+  } catch {
+    return null;
+  }
+}
+
+async function codePress(path: string, body: Record<string, string>, failed: string): Promise<KeepAnswer> {
+  try {
+    const out = rec(await post<unknown>(path, body));
+    return { ok: true, words: str(out?.words, 600), note: str(out?.note, 600) };
+  } catch (e) {
+    const words = e instanceof Error && e.message ? e.message : failed;
+    return { ok: false, words, note: "" };
+  }
+}
+
+/** Keep one attempt into the Build › Code session's folder (or branch). */
+export function keepCodeCouncil(sessionId: string, thread: string, turn: string, attempt: string): Promise<KeepAnswer> {
+  return codePress(`${codeBase(sessionId)}/keep`, { thread, turn_id: turn, attempt }, "The attempt could not be kept.");
+}
+
+/** Discard all: every attempt's folder to the trash, every branch kept. */
+export function discardCodeCouncil(sessionId: string, thread: string, turn: string): Promise<KeepAnswer> {
+  return codePress(`${codeBase(sessionId)}/discard`, { thread, turn_id: turn }, "The attempts could not be discarded.");
+}
+
+/** Stop a running council (its turn, like any reply's Stop). */
+export async function stopCodeCouncil(turn: string): Promise<boolean> {
+  try {
+    await post<unknown>(`/chat/turns/${encodeURIComponent(turn)}/stop`, {});
+    return true;
+  } catch {
+    return false;
+  }
 }

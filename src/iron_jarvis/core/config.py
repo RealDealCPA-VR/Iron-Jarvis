@@ -640,6 +640,9 @@ def default_permissions() -> dict[str, str]:
         # sender on ONE card (Carry on, Not now); their Carry on queues it.
         "code_list": "allow",
         "code_carry_on": "allow",
+        # Next leaps 23-c: the council asked in chat — its card is the
+        # council's start card (each seat and its cost), asked every time.
+        "council_start": "ask",
         # 26-a (R2.16): the review comments on a coding session's pull
         # request: reading them is allowed; "Stop telling me about comments
         # here" asks (with an Undo).

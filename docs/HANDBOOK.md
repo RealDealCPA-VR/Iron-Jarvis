@@ -179,6 +179,43 @@ coding reply**. Agent runs keep theirs, **Steps for runs you start**.
 
 ---
 
+## Ask the council from Build › Code, or in any chat (v1.697.0)
+
+The council (*The council: one task, several coding tools* below) is no
+longer only in Chat › Code.
+
+**From a Build › Code session.** Open the session's **⋯** menu and press
+**Ask the council…** (not while a reply is running). Write the task, or leave
+the box empty to use your last message, pick the coding tools and models with
+**Council…**, and press **Show the card**. It is the same start card: each
+seat, where it runs and what it costs, the reviewer, the usage and the one
+check every attempt is judged by. Nothing starts until you press **Start**.
+The council's card then appears in that session's conversation, where you
+asked: each attempt's row while it works (**Stop** ends them all), then the
+same card with **Keep** and **Discard all**. The coding tools are given a
+summary of that session so far. Keep lands in the session's folder: on its
+own branch when the session works on one (merged there), otherwise as
+changes not committed yet, for you to look over. Keep waits while the
+session's own tool is working.
+
+**In any chat.** Say it in your own words: "ask the council to add a rate
+limit in my shop folder". When the folder is only named, not given with its
+full location, a question card asks where it is first. Then the approval card
+is the start card, in full. **Allow once** starts the council in a new coding
+session in that folder (it starts with the folder's own defaults); **Deny**
+starts nothing. It asks every time, whatever the chat's level, and the reply
+has **Open the council's session**, where its card is when it ends. From a
+phone or another program that cannot show a card, the council does not start:
+the answer says it needs your OK in the Iron Jarvis window.
+
+**Behind it.** A Build › Code session's council runs in one Chat › Code
+session of its own in the same folder, which is never listed (not in Chat ›
+Code's list, not on the Board, and not when a chat looks for a coding
+session). Asking the council there directly is refused, so its card only
+ever lives in the Build › Code session.
+
+---
+
 ## Follow, stop or carry on coding work from your phone (v1.698.0)
 
 Coding work you start from your phone (`/code website: fix the contact form`)

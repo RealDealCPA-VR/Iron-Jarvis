@@ -73,6 +73,7 @@ import { decodeDoubleCheck, type DoubleCheckMark } from "./doubleCheck";
 import { stepTarget } from "./workTarget";
 import { capStepDetails, cleanStepDetail, type StepDetail } from "./stepDetail";
 import { onceReasonOf, type OnceReason } from "./onceReason";
+import { decodeCouncilPlan, type CouncilPlan } from "./council";
 import { WORK_HISTORY_TOOL, decodeWorkRows, type WorkHistoryRowData } from "./workHistory";
 
 // v1.324.0: type-only re-exports (they erase — a mock of this module with a
@@ -174,6 +175,9 @@ export type SSEEvent =
       /** Next leaps 20-b: this card asks to use an extension that is not on
        *  for this chat ("Allow for this chat" turns it on here). */
       use_extension?: { id: string; name: string };
+      /** Next leaps 23-c: the council's start card, shown in full (decoded;
+       *  absent on every other card and when it cannot be read). */
+      start_card?: CouncilPlan;
     }
   | {
       /** The pause above ended — by a click or by the timeout. */
@@ -856,6 +860,10 @@ export function sseEventFrom(
       // saved extension's name only (whitelisted like every field here).
       const useExt = useExtensionOf(data.use_extension);
       if (useExt) ev.use_extension = useExt;
+      // Next leaps 23-c: the council's start card (lib/council's own decoder:
+      // a card it cannot read is left out, and the words still say it).
+      const startCard = data.start_card ? decodeCouncilPlan(data.start_card) : null;
+      if (startCard) ev.start_card = startCard;
       return ev;
     }
     case "approval_resolved": {
@@ -1611,6 +1619,10 @@ export interface PendingApproval {
    *  not on for it); "Allow for this chat" turns it on, as the Tools menu ›
    *  Connections does. Absent on every other card. */
   useExtension?: { id: string; name: string };
+  /** Next leaps 23-c: a card shown IN FULL (the council's start card:
+   *  every seat, where it runs and what it costs). Absent on every other
+   *  card. */
+  startCard?: CouncilPlan;
 }
 
 /**
@@ -2297,6 +2309,7 @@ export function useChatStream(opts: UseChatStreamOptions = {}): UseChatStream {
                 ...(ev.asker ? { asker: ev.asker } : {}),
                 ...(ev.quarantined === true ? { quarantined: true } : {}),
                 ...(ev.use_extension ? { useExtension: ev.use_extension } : {}),
+                ...(ev.start_card ? { startCard: ev.start_card } : {}),
               };
               if (!replaying) setApproval(pending);
               break;

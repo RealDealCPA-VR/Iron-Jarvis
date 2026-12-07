@@ -806,6 +806,12 @@
       "desktop": "ask on your phone before carrying coding work on in the same session"
     },
     {
+      "tool": "council_start",
+      "kind": "table",
+      "card": "start the council on a coding task in a folder",
+      "desktop": "start the council on a coding task in a folder"
+    },
+    {
       "tool": "pr_comments_quiet",
       "kind": "table",
       "card": "stop or start telling you about new review comments on a pull request",

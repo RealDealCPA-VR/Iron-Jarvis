@@ -528,6 +528,11 @@ def cards(engine: Any, svc: Any = None, *, folder: str = "", project_id: str = "
                 .order_by(T.updated_at.desc())  # type: ignore[attr-defined]
                 .limit(MAX_PER_KIND + 1))
         chat_rows = list(db.exec(stmt))
+    # Next leaps 23-c: a council's HOST (hidden: its council is shown in the
+    # Build › Code session it was asked from) is no card of its own.
+    from .council_hosts import is_hidden
+
+    chat_rows = [r for r in chat_rows if not is_hidden(r[4] or "")]
     if len(chat_rows) > MAX_PER_KIND:
         truncated, chat_rows = True, chat_rows[:MAX_PER_KIND]
     try:

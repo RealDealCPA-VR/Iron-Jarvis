@@ -166,8 +166,13 @@ def _chat_code_rows(db: Any, scan: int) -> list[dict[str, Any]]:
         .limit(scan)
     )
     out: list[dict[str, Any]] = []
+    from ..harness.council_hosts import is_hidden
+
     for tid, title, updated, setup, role, err, cut in db.exec(stmt):
         row = SimpleNamespace(setup_json=setup or "")
+        if is_hidden(row):
+            # Next leaps 23-c: a council's hidden host is never listed.
+            continue
         out.append({
             "view": VIEW_CHAT_CODE,
             "id": str(tid),

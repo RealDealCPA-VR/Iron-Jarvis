@@ -115,11 +115,13 @@ Snapshots and restores are BLOCKING (SQLite); the tools run them through
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import contextvars
 import json
 import logging
 import os
 import re
+import threading
 from typing import Any
 
 from ..core.ids import new_id
@@ -160,6 +162,8 @@ TIERS: dict[str, str] = {
     # Carry on on its card does).
     "code_list": "allow",
     "code_carry_on": "allow",
+    # 23-c: ask — its card is the council's start card, asked every time.
+    "council_start": "ask",
     "night_task_add": "ask",
     "night_task_list": "allow",
     "night_task_cancel": "ask",
@@ -2818,6 +2822,223 @@ class CodeCarryOnTool(Tool):
         )
 
 
+# --- Next leaps 23-c (R4.13): the council, asked in chat
+
+COUNCIL_NO_TASK = "Say what the council should do: the task, in your own words."
+COUNCIL_NO_SEATS = (
+    "Say which coding tools and models should be on the council (for example Claude Code, Codex and "
+    "glm-local): none of your coding tools is signed in."
+)
+COUNCIL_NO_CARD = (
+    "The council starts only from its card, which shows each seat and what it costs. Ask again and "
+    "the card is shown; nothing started."
+)
+#: Asked inside a coding session: that session's own Council… chip is the
+#: way (a new session beside it would be a second conversation).
+COUNCIL_IN_SESSION = (
+    "In a coding session the council is picked with the Council… chip in the message box: pick the "
+    "coding tools and models there, then send the task. Nothing started."
+)
+#: The approval card's first line: the task, as the seats will be given it.
+COUNCIL_TASK_LINE = "The council's task: {task}"
+COUNCIL_STARTED = (
+    "The council started in a new coding session in {folder}: {n} attempts at the task. Its card is in "
+    "that session in Chat › Code, where you keep one when they end."
+)
+#: The start cards chat showed: (chat, folder, task, seats as asked) -> the
+#: plan id ``council.keep_plan`` gave it. ``execute`` starts only a card that
+#: was shown (and refuses one that changed since, ``council.changed``).
+_COUNCIL_CARDS: dict[str, str] = {}
+_COUNCIL_CARDS_MAX = 64
+_COUNCIL_LOCK = threading.Lock()
+
+
+def _council_key(ctx: Any, args: dict[str, Any]) -> str:
+    seats = [str(s) for s in (args.get("seats") or []) if isinstance(s, str)] if isinstance(
+        args.get("seats"), list) else []
+    return json.dumps([str(getattr(ctx, "thread_id", "") or ""), str(args.get("folder") or "").strip(),
+                       str(args.get("task") or "").strip(), seats])
+
+
+def _council_in_session(ctx: Any) -> bool:
+    """Asked inside a Chat › Code session (its tools run as ``build:<id>``)."""
+    from ..harness.sessions import SESSION_PREFIX
+
+    return str(getattr(ctx, "session_id", "") or "").startswith(SESSION_PREFIX)
+
+
+def _council_default_seats(platform: Any) -> list[str]:
+    """No seats named: the user's coding tools that are installed and signed
+    in (at most three), by name. BLOCKING (the tool list's cached reads)."""
+    from ..hosted.service import service_for
+
+    try:
+        rows = service_for(platform).harnesses()
+    except Exception:  # noqa: BLE001 — none known: the user names them
+        return []
+    return [str(r.get("label") or r.get("id")) for r in rows
+            if r.get("installed") and r.get("signed_in") is True][:3]
+
+
+class CouncilStartTool(Tool):
+    """Next leaps 23-c (R4.13): "ask the council to add a rate limit in my
+    shop folder". Its approval card IS the council's start card
+    (``council_hosts.card_words``: every seat, where it runs and what it
+    costs, the reviewer, the usage, the one check), asked EVERY time in every
+    level, from an attended chat only. Only the yes on it starts the council,
+    in a NEW Chat › Code session in that folder, through the same
+    ``routes/build_attempts.maybe_start`` the Code views start it with; a
+    seat that changed since the card is refused in words. Both chat lanes
+    arm it through :func:`build_tools_for`."""
+
+    name = "council_start"
+    description = (
+        "Ask the council: the user's coding tools (Claude Code, Codex, …) and Jarvis on a model each do ONE "
+        "coding task in their own copy of a folder, then the user keeps one. `folder` the folder's full "
+        "location (empty = this chat's project folder), `task` EXACTLY what the user asked the council to do "
+        "(their own words), `seats` the coding tools and models the user named (at most 3; empty = their "
+        "signed-in coding tools). The user sees the start card (each seat, where it runs and what it costs) "
+        "and says yes before anything starts. Never call it unless the user asked for the council."
+    )
+    input_schema = {
+        "type": "object",
+        "properties": {
+            "folder": {"type": "string"},
+            "task": {"type": "string"},
+            "seats": {"type": "array", "items": {"type": "string"}, "maxItems": 3},
+        },
+        "required": ["task"],
+    }
+    #: "in my shop folder" names no place on this PC: the folder's full
+    #: location is asked on a question card BEFORE the start card (v1.489.0).
+    user_details = FOLDER_QUESTION
+    user_details_lead = "To ask the council, Iron Jarvis needs to know which folder the code is in."
+
+    def __init__(self, platform: Any) -> None:
+        self.platform = platform
+
+    def missing_details(self, args: dict[str, Any], ctx: Any = None) -> dict[str, dict[str, Any]]:
+        """The folder, when the user has to say where it is (:func:`folder_to_ask`);
+        never inside a coding session (refused there in words)."""
+        if _council_in_session(ctx):
+            return {}
+        given = args if isinstance(args, dict) else {}
+        return dict(self.user_details) if folder_to_ask(self.platform, ctx, given.get("folder")) else {}
+
+    async def _prepare(self, args: dict[str, Any], ctx: Any) -> "tuple[Any, str, str, dict[str, Any]]":
+        """``(Prepared, folder, "", setup)`` — the start card read for a NEW
+        session in the folder (not saved: a card nobody says yes to leaves
+        no session behind) — or ``(None, folder, refusal, {})``."""
+        from ..core.models import BUILD_SURFACE, ChatThreadRecord
+        from ..daemon.routes.chat import _clean_setup
+        from ..harness import council as C
+        from ..harness import sessions as S
+        from ..providers.egress import local_only_now
+
+        d = _d(self.platform)
+        if d is None:
+            return None, "", NEEDS_THE_APP, {}
+        if _council_in_session(ctx):
+            return None, "", COUNCIL_IN_SESSION, {}
+        task = str(args.get("task") or "").strip()
+        if not task:
+            return None, "", COUNCIL_NO_TASK, {}
+        folder, problem = await asyncio.to_thread(resolve_folder, self.platform, ctx, args.get("folder"))
+        if problem:
+            return None, "", problem, {}
+        bad = await asyncio.to_thread(S.folder_problem, folder)
+        if bad:
+            return None, folder, f"This folder cannot be used: {bad}", {}
+        raw = args.get("seats") if isinstance(args.get("seats"), list) else []
+        seats = [" ".join(str(s).split())[:120] for s in raw if isinstance(s, str) and s.strip()][:3]
+        if not seats:
+            seats = await asyncio.to_thread(_council_default_seats, self.platform)
+        if not seats:
+            return None, folder, COUNCIL_NO_SEATS, {}
+        setup: dict[str, Any] = {"workspace_dir": folder}
+        # A new Chat › Code session in the folder starts with the folder's own
+        # defaults (its model, reasoning and permission level), as the start
+        # composer's would; "Don't ask" is never one of them.
+        own = (await asyncio.to_thread(snap_build_defaults, self.platform, folder)).get("code") or {}
+        setup.update({k: str(own[k]) for k in ("provider", "model", "reasoning", "approval_mode") if own.get(k)})
+        if local_only_now():
+            # Made inside Local only work, the session is Local only.
+            setup["local_only"] = True
+        row = ChatThreadRecord(title="", surface=BUILD_SURFACE, messages_json="[]", setup_json=_clean_setup(setup))
+        try:
+            prep = await C.prepare(d, "", task, [{"name": s} for s in seats], row=row)
+        except C.CouncilRefused as exc:
+            return None, folder, str(exc), {}
+        return prep, folder, "", setup
+
+    async def spend_check(self, args: dict[str, Any], ctx: ToolContext) -> "SpendCheck | None":
+        """The start card, every time (never skipped by Don't ask or Auto;
+        an unattended run refuses). A call the council refuses runs with no
+        card and says why in words."""
+        from ..harness import council as C
+        from ..harness.council_hosts import card_words
+
+        prep, _folder, _refusal, _setup = await self._prepare(args, ctx)
+        if prep is None:
+            return SpendCheck(ask=False)
+        plan_id = C.keep_plan(prep)
+        card = prep.card()
+        with _COUNCIL_LOCK:
+            _COUNCIL_CARDS[_council_key(ctx, args)] = plan_id
+            while len(_COUNCIL_CARDS) > _COUNCIL_CARDS_MAX:
+                _COUNCIL_CARDS.pop(next(iter(_COUNCIL_CARDS)))
+        # The task the model wrote heads the card (what the seats are given),
+        # then the start card itself, word for word.
+        words = COUNCIL_TASK_LINE.format(task=" ".join(prep.task.split())[:400]) + "\n" + card_words(card)
+        return SpendCheck(ask=True, words=words, cost_note=str(card.get("usage_line") or ""),
+                          once_only=True, attended_only=True, card=card)
+
+    async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+        import secrets
+        from types import SimpleNamespace
+
+        from ..core.failures import plain_failure
+        from ..daemon.routes.build_attempts import maybe_start
+        from ..harness import council as C
+        from ..harness import sessions as S
+
+        if _council_in_session(ctx):
+            return ToolResult(ok=False, error=COUNCIL_IN_SESSION)
+        with _COUNCIL_LOCK:
+            plan_id = _COUNCIL_CARDS.pop(_council_key(ctx, args), "")
+        if not plan_id:
+            return ToolResult(ok=False, error=COUNCIL_NO_CARD)
+        try:
+            shown = C.take_plan(plan_id, "")
+        except C.CouncilRefused as exc:
+            return ToolResult(ok=False, error=str(exc))
+        now, folder, refusal, setup = await self._prepare(args, ctx)
+        if now is None:
+            return ToolResult(ok=False, error=refusal)
+        what = C.changed(shown, now)
+        if what:
+            return ToolResult(ok=False, error=C.PLAN_CHANGED.format(what=what))
+        d = _d(self.platform)
+        title = "Council: " + " ".join(now.task.split())[:70]
+        row = await asyncio.to_thread(S.create, _engine(self.platform), folder, title, setup)
+        turn_id = "bt_" + secrets.token_hex(8)
+        try:
+            lg = await maybe_start(d, row.id, now.task, turn_id, SimpleNamespace(device_id=""), council=now)
+        except Exception as exc:  # noqa: BLE001 — said; the empty session is not kept
+            from ..daemon.routes.chat import delete_thread
+
+            with contextlib.suppress(Exception):
+                await asyncio.to_thread(delete_thread, _engine(self.platform), row.id)
+            return ToolResult(ok=False, error=plain_failure("The council could not start.", exc))
+        if lg is None:
+            return ToolResult(ok=False, error="The council could not start.")
+        return ToolResult(
+            ok=True,
+            output=COUNCIL_STARTED.format(folder=folder, n=len(now.seats)),
+            data={"session_id": row.id, "turn_id": turn_id, "folder": folder, "seats": len(now.seats)},
+        )
+
+
 # --- 26-a (R2.16): review comments on a coding session's pull request
 
 #: How a comment's state is said.
@@ -3077,7 +3298,10 @@ def coding_session(platform: Any, ctx: Any, ref: Any) -> Any:
             select(ChatThreadRecord).where(ChatThreadRecord.surface == BUILD_SURFACE)
             .order_by(col(ChatThreadRecord.updated_at).desc()).limit(200)
         ).all()
-    found = [r for r in rows if want.casefold() in (r.title or "").casefold()]
+    from ..harness.council_hosts import is_hidden
+
+    # Next leaps 23-c: a council's hidden host is never found by its title.
+    found = [r for r in rows if not is_hidden(r) and want.casefold() in (r.title or "").casefold()]
     if len(found) > 1:
         # Review 1 of 29-b: several titles hold the words: NEVER the first of
         # them (the user's yes would change a session they did not mean),
@@ -3265,11 +3489,12 @@ def coding_board_view(platform: Any, folder: str = "") -> dict[str, Any]:
 
 
 def build_record_tools(platform: Any) -> list[Tool]:
-    """The twenty-one tools, for ``records.record_tools``."""
+    """The twenty-two tools, for ``records.record_tools``."""
     return [
         CodeStartTool(platform),
         CodeListTool(platform),
         CodeCarryOnTool(platform),
+        CouncilStartTool(platform),
         NightTaskAddTool(platform),
         NightTaskListTool(platform),
         NightTaskCancelTool(platform),
@@ -3807,6 +4032,17 @@ def room_tools_for(text: str) -> list[str]:
         return []
 
 
+#: Next leaps 23-c: the user asks THE COUNCIL for a task ("ask the council to
+#: add a rate limit in my shop folder", "have the council fix …", "put this to
+#: the council"); never the word alone ("what is the council?").
+_COUNCIL_ASK = re.compile(
+    r"\b(?:ask|use|get|have|call|start|run|convene|let)\s+(?:the\s+|a\s+|my\s+)?council\b"
+    r"|\b(?:to|with|by)\s+(?:the\s+|a\s+|my\s+)council\b"
+    r"|\bcouncil\s+(?:to|on|for|should)\s+\w",
+    re.IGNORECASE,
+)
+
+
 def build_tools_for(text: str) -> list[str]:
     """The tools of this module a chat message asks for (called ONCE by
     ``records.record_tools_for``). A request about tonight's list arms the
@@ -3824,6 +4060,10 @@ def build_tools_for(text: str) -> list[str]:
             out.append("code_start")
         # 12-b: following that work, and carrying it on (the same door).
         out += phone_code_follow_tools(t)
+        # Next leaps 23-c (R4.13): "ask the council to …" arms the council's
+        # start (its card is the start card; only the yes starts it).
+        if _COUNCIL_ASK.search(t) is not None:
+            out.append("council_start")
         nightish = any(w in low for w in ("tonight", "night", "overnight", "task", "queue", "sleep", "move", "bump"))
         # 22-a (R1.9): the check after each Build › Code reply.
         checkish = "test" in low or "check" in low

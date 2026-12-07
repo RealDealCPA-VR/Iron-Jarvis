@@ -5423,6 +5423,8 @@ const TOOL_WORDS = {
   // Next leaps 12-b: what you started from the phone, and carrying it on (pinned equal).
   code_list: "list the coding work you started from your phone today",
   code_carry_on: "ask on your phone before carrying coding work on in the same session",
+  // Next leaps 23-c: the council asked in chat; its card is the start card (pinned equal).
+  council_start: "start the council on a coding task in a folder",
   // 26-a (R2.16): "Stop telling me about comments here" from chat (pinned equal).
   pr_comments_quiet: "stop or start telling you about new review comments on a pull request",
   // 26-c (R3.11): a folder's "Queue issues labelled jarvis" switch from chat (pinned equal).
@@ -5567,6 +5569,7 @@ const TOOL_WORDS_BUILTIN = {
   config_undo: "undo your last change",
   consult: "ask a teammate for advice",
   convert_document: "make a file",
+  council_start: "start the council on a coding task in a folder",
   create_agent: "create a new agent",
   delegate: "hand part of the work to a helper agent",
   delegate_remote: "hand work to another computer",

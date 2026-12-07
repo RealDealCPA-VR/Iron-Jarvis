@@ -319,6 +319,10 @@ _OFF_ROSTER_BY_DESIGN = {
     # with work of their own today). Pinned by tests/test_leap12b_carry_on.py
     # and tests/test_leap12b_status_stop.py.
     "code_list", "code_carry_on",
+    # Next leaps 23-c (R4.13): the council asked in chat — its card is the
+    # start card, asked every time; chat arms it (records_build.build_tools_for);
+    # pinned by tests/test_council_chat_v1.py.
+    "council_start",
     # 26-a (R2.16): the review comments on a coding session's pull request
     # (read only) and "Stop telling me about comments here" (a card + Undo
     # where the user is present); chat arms them (records_build.build_tools_for);

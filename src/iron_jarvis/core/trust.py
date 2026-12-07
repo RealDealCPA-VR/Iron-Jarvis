@@ -113,6 +113,9 @@ LOW_TRUST_DENY: frozenset[str] = frozenset(
         # 29-b: nor a coding session's own sealed room (a flagged page must
         # not turn it off and let the session reach the user's files).
         "coding_session_sealed",
+        # 23-c: nor the council (a flagged page must not start coding tools
+        # and models on the user's plans in their folder).
+        "council_start",
         # 26-c: nor a folder's "Queue issues labelled jarvis" switch (a flagged
         # page must not start unattended work from GitHub).
         "night_issues_set",

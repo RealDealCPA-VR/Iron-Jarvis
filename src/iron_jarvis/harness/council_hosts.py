@@ -1,0 +1,343 @@
+"""THE COUNCIL FROM BUILD › CODE, AND ASKED IN CHAT (next leaps 23-c, R4.13
+of the build-out plan; ``docs/next-leaps/06-coding-proof-council-board-
+landing.md``, idea 23 "Race the tools").
+
+The council (``harness/council``, 23-a and 23-b) is an attempts turn of a
+Chat › Code session. This module lets two more places start one, and starts
+nothing itself:
+
+* **Build › Code** (``routes/build_app_council``): a council asked from a
+  Build › Code session runs on that session's HOST — a HIDDEN Chat › Code
+  session in the same folder, one per Build › Code session
+  (:func:`host_for`), never in the Chat › Code list
+  (``sessions.list_grouped``). Its permission level is the Build › Code
+  session's own, read through ``hosted/handoff.MODE_STRICTNESS``
+  (:func:`level_for`; a session that only reads and plans is refused), so a
+  tool seat is never looser than the session it was asked from. A session on
+  its OWN branch (22-b) lends its branch facts to the host: Keep merges into
+  that branch (or lands as changes not committed when the attempts carried
+  work not committed). A session in its folder directly: Keep lands the kept
+  result in the folder as changes NOT COMMITTED (``attempts.land``), never a
+  move onto the attempt's branch (:func:`lands_in_folder`). Keep waits while
+  the Build › Code session's tool works (:func:`keep_refusal`). The tools
+  are handed a summary of the Build › Code session so far (Release C's
+  written hand-off from its own log, :func:`hosted_handoff`).
+* **Chat** (``settings/records_build.CouncilStartTool``): "ask the council to
+  add a rate limit in my shop folder" — its approval card IS the start card
+  (:func:`card_words`), asked every time in every level, and only the
+  person's yes on it starts the council, in a NEW (visible) Chat › Code
+  session in that folder, through the same ``routes/build_attempts.
+  maybe_start`` the Code views start it with.
+
+Everything here is BLOCKING unless it is ``async``.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import threading
+from typing import Any
+
+log = logging.getLogger(__name__)
+
+#: The host's setup key: ``{"kind": "build_code", "of": <Build › Code id>}``.
+HOST_KEY = "council_host"
+KIND_BUILD_CODE = "build_code"
+#: The event a Build › Code session's log gets when a council starts from it
+#: (its conversation draws the start's result card there).
+EVENT = "council"
+#: The host's title (never on screen: the host is hidden).
+HOST_TITLE = "The council for {title}"
+
+PLANNING = (
+    "This session only reads and plans, so the council would change nothing in it. Change its mode first; "
+    "nothing started."
+)
+NO_FOLDER = "This session has no folder, so the council has no folder to copy. Nothing started."
+ARCHIVED = "This session is archived. Bring it back before you ask the council; nothing started."
+RUNNING = (
+    "The council starts once {tool}'s reply has ended, so every attempt starts from this folder as it is "
+    "then. Nothing started."
+)
+KEEP_WHILE_RUNNING = (
+    "Keep waits until {tool}'s reply in its session has ended: the kept files go into the folder it works "
+    "in. Nothing was changed."
+)
+NOT_HOSTED = "That council is not one of this session's."
+ASK_FROM_ITS_SESSION = (
+    "This session holds the council of a Build › Code session: ask the council there. Nothing started."
+)
+GONE = "There is no such coding session."
+
+#: A Build › Code session's strictness (``handoff.MODE_STRICTNESS``) as
+#: Chat › Code's permission level: asks before files -> "Ask before every
+#: action"; changes files, asks before commands -> "Accept edits"; asks
+#: nothing -> "Auto" (read as asking before commands for a tool, so a tool
+#: seat is stricter, never looser).
+_LEVEL = {1: "always_ask", 2: "accept_edits", 3: "auto"}
+
+_LOCK = threading.Lock()
+
+
+class HostRefused(Exception):
+    def __init__(self, message: str, status: int = 409) -> None:
+        super().__init__(message)
+        self.status = status
+
+
+def clean_host(raw: Any) -> "dict[str, str] | None":
+    """``setup.council_host`` as stored (the chat setup whitelist's rule):
+    the kind and the Build › Code session's id, strings only; None for
+    anything else."""
+    if not isinstance(raw, dict) or raw.get("kind") != KIND_BUILD_CODE:
+        return None
+    of = raw.get("of")
+    if not isinstance(of, str) or not of.strip() or len(of) > 80:
+        return None
+    return {"kind": KIND_BUILD_CODE, "of": of.strip()}
+
+
+def host_of(row_or_setup: Any) -> "dict[str, str] | None":
+    """The host record of a Chat › Code row (or its setup dict / JSON), or
+    None for every ordinary session. Never raises."""
+    try:
+        setup: Any = row_or_setup
+        if not isinstance(setup, dict):
+            raw = getattr(row_or_setup, "setup_json", row_or_setup)
+            setup = json.loads(raw) if isinstance(raw, str) and raw else {}
+        return clean_host(setup.get(HOST_KEY)) if isinstance(setup, dict) else None
+    except (TypeError, ValueError):
+        return None
+
+
+def is_hidden(row: Any) -> bool:
+    """A council host is never listed in Chat › Code."""
+    return host_of(row) is not None
+
+
+def tool_label(rec: Any) -> str:
+    from ..hosted import words as W
+
+    return W.label(str(getattr(rec, "harness", "") or "")) or "The coding tool"
+
+
+def level_for(rec: Any) -> str:
+    """The host's permission level for this Build › Code session (never
+    looser than its mode), or :class:`HostRefused` for a mode that only
+    reads and plans. Pure."""
+    from ..hosted.handoff import strictness
+
+    n = strictness(str(getattr(rec, "harness", "") or ""), str(getattr(rec, "mode", "") or ""))
+    if n <= 0:
+        raise HostRefused(PLANNING)
+    return _LEVEL.get(n, "always_ask")
+
+
+def _same_place(row: Any, folder: str, facts: "dict[str, str] | None") -> bool:
+    from . import sessions as S
+
+    if facts is not None:
+        mine = S.git_of(row)
+        return bool(mine) and mine.get("worktree") == facts.get("worktree") and \
+            mine.get("branch") == facts.get("branch")
+    return S.git_of(row) is None and S.folder_of(row) == folder
+
+
+def _find(engine: Any, sid: str) -> list[Any]:
+    """Every unarchived host of this Build › Code session (newest first)."""
+    from sqlmodel import col, select
+
+    from ..core.db import session_scope
+    from ..core.models import BUILD_SURFACE, ChatThreadRecord
+
+    T = ChatThreadRecord
+    with session_scope(engine) as db:
+        stmt = select(T).where(T.surface == BUILD_SURFACE, T.archived_at.is_(None),  # type: ignore[union-attr]
+                               col(T.setup_json).contains(HOST_KEY)).order_by(T.updated_at.desc())  # type: ignore[attr-defined]
+        rows = list(db.exec(stmt))
+        for r in rows:
+            db.expunge(r)
+    return [r for r in rows if (host_of(r) or {}).get("of") == sid]
+
+
+def host_for(engine: Any, rec: Any) -> Any:
+    """THE HOST of this Build › Code session: found, or made once (the look
+    and the make under ONE lock, so two cards at once never make two). Its
+    folder and branch follow the session's NOW (a host whose place no longer
+    matches is left, and a new one is made); its level is set from the
+    session's mode each time. :class:`HostRefused` in words. BLOCKING."""
+    from . import sessions as S
+    from ..hosted import session_git as SG
+
+    if rec is None:
+        raise HostRefused(GONE, 404)
+    if getattr(rec, "archived_at", None) is not None:
+        raise HostRefused(ARCHIVED)
+    facts = SG.facts_of(rec)
+    folder = str((facts or {}).get("worktree") or getattr(rec, "folder", "") or "")
+    if not folder or getattr(rec, "no_folder", False):
+        raise HostRefused(NO_FOLDER)
+    level = level_for(rec)
+    with _LOCK:
+        for row in _find(engine, rec.id):
+            if _same_place(row, folder, facts):
+                if (S._setup(row).get("approval_mode") or "") != level:  # noqa: SLF001
+                    row = S.update(engine, row.id, setup={"approval_mode": level}) or row
+                return row
+        setup: dict[str, Any] = {"approval_mode": level, HOST_KEY: {"kind": KIND_BUILD_CODE, "of": rec.id}}
+        if facts is not None:
+            setup["git"] = dict(facts)
+        title = HOST_TITLE.format(title=str(getattr(rec, "title", "") or "a Build › Code session"))
+        return S.create(engine, folder, title=title, setup=setup)
+
+
+def hosted_row_of(engine: Any, row: Any) -> Any:
+    """The Build › Code session a host serves (its record), or None."""
+    from ..hosted import store
+
+    host = host_of(row)
+    return store.get(engine, host["of"]) if host else None
+
+
+def lands_in_folder(row: Any) -> bool:
+    """Keep of a council hosted for a Build › Code session that works in its
+    folder directly LANDS the result there as changes not committed (it
+    never moves anything onto the attempt's branch)."""
+    from . import sessions as S
+
+    return host_of(row) is not None and S.git_of(row) is None
+
+
+KEEP_FROM_ITS_SESSION = (
+    "This council was asked from a Build › Code session: keep its attempt there, where the session is "
+    "held while the files land. Nothing was changed."
+)
+
+
+def _busy(platform: Any, sid: str) -> bool:
+    """The Build › Code session's tool works now: a reply runs, or it still
+    works in the background (never the Keep's own hold of the session)."""
+    svc = getattr(platform, "hosted", None)
+    live = getattr(svc, "live", {}).get(sid) if svc is not None else None
+    if live is None:
+        return False
+    try:
+        turn = getattr(live, "turn", None)
+        if turn is not None and getattr(turn, "running", False):
+            return True
+        return bool(getattr(live, "working_alone", False)) or bool(getattr(live, "starting", False))
+    except Exception:  # noqa: BLE001 — unsure is busy
+        return True
+
+
+def keep_refusal(platform: Any, row: Any, *, held: bool = False) -> str:
+    """Why Keep may not land in a Build › Code session's folder now ("" =
+    it may): ONLY through that session's own route, which holds the session
+    (``held``), and never while its tool works there. BLOCKING (one read)."""
+    if host_of(row) is None:
+        return ""
+    if not held:
+        return KEEP_FROM_ITS_SESSION
+    rec = hosted_row_of(platform.engine, row)
+    if rec is None:
+        return GONE
+    if _busy(platform, rec.id):
+        return KEEP_WHILE_RUNNING.format(tool=tool_label(rec))
+    return ""
+
+
+def last_question(events: list[dict[str, Any]]) -> str:
+    """The Build › Code session's last message of the user's (its words)."""
+    for ev in reversed(events or []):
+        if ev.get("type") == "user" and str(ev.get("text") or "").strip() and not ev.get("carry"):
+            return str(ev["text"]).strip()
+    return ""
+
+
+def hosted_handoff(events: list[dict[str, Any]], *, folder: str, tool: str, event_bus: Any = None) -> str:
+    """Release C's written hand-off of the Build › Code session so far, for
+    the council's tool seats: from Iron Jarvis's OWN record of that session,
+    masked, scanned and fenced (``hosted/tool_switch.build``). "" when it
+    holds nothing. Never raises."""
+    try:
+        from ..hosted import tool_switch as TS
+
+        return TS.build(list(events or []), to_tool="", folder=folder, fallback_tool=tool, event_bus=event_bus)
+    except Exception:  # noqa: BLE001 — the task's own words still go
+        log.warning("the council's hand-off of a Build › Code session could not be written", exc_info=True)
+        return ""
+
+
+async def read_events(svc: Any, sid: str) -> list[dict[str, Any]]:
+    """The Build › Code session's log as its view reads it (newest
+    ``DEFAULT_EVENTS``). Never raises ([] when it cannot be read)."""
+    try:
+        view = await svc.view(sid)
+        events = view.get("events") if isinstance(view, dict) else None
+        return [e for e in events or [] if isinstance(e, dict)]
+    except Exception:  # noqa: BLE001
+        log.info("a Build › Code session's log could not be read for the council", exc_info=True)
+        return []
+
+
+async def write_event(svc: Any, sid: str, record: dict[str, Any]) -> bool:
+    """The council's line goes into the Build › Code session's log (its
+    conversation draws the result card from it). False when it could not."""
+    from ..hosted.events import make
+
+    try:
+        live = svc.live.get(sid)
+        if live is None:
+            row = await svc._row(sid)  # noqa: SLF001 — the service's own row read
+            live = svc._live(row)  # noqa: SLF001
+        live.log.append(make(EVENT, **record))
+        return True
+    except Exception:  # noqa: BLE001
+        log.warning("the council's line could not be written in a Build › Code session", exc_info=True)
+        return False
+
+
+def card_words(card: dict[str, Any]) -> str:
+    """The START CARD (``council.Prepared.card()``) in words, for an approval
+    card in chat: the lead, every seat with where it runs and what it costs,
+    the reviewer, the usage line, the one check and what the tools are given
+    — the same facts, in the same order, as Chat › Code's start card. Pure."""
+    lines = [str(card.get("lead") or "").strip()]
+    for s in card.get("seats") or []:
+        bits = [str(s.get("label") or "")]
+        if s.get("where_words"):
+            bits.append(str(s["where_words"]))
+        cost = str(s.get("cost_words") or "")
+        if isinstance(s.get("percent"), int):
+            cost += f" · {s['percent']}% of this window used"
+        if cost:
+            bits.append(cost)
+        lines.append("• " + " · ".join(b for b in bits if b))
+    rv = card.get("reviewer")
+    if isinstance(rv, dict) and rv.get("label"):
+        # The reviewer is one more seat row (its place and cost), then its line.
+        cost = str(rv.get("cost_words") or "")
+        if isinstance(rv.get("percent"), int):
+            cost += f" · {rv['percent']}% of this window used"
+        bits = [str(rv["label"]), "the reviewer · " + str(rv.get("where_words") or ""), cost]
+        lines.append("• " + " · ".join(b for b in bits if b))
+    if isinstance(rv, dict) and rv.get("line"):
+        lines.append(str(rv["line"]))
+    elif card.get("reviewer_note"):
+        lines.append(str(card["reviewer_note"]))
+    lines.append(str(card.get("usage_line") or ""))
+    check = card.get("check") if isinstance(card.get("check"), dict) else {}
+    if check.get("words"):
+        lines.append(str(check["words"]))
+    if card.get("handoff_words"):
+        lines.append(str(card["handoff_words"]))
+    return "\n".join(x for x in lines if x)
+
+
+__all__ = [
+    "ARCHIVED", "ASK_FROM_ITS_SESSION", "EVENT", "HOST_KEY", "HostRefused", "KEEP_WHILE_RUNNING", "KIND_BUILD_CODE", "NOT_HOSTED",
+    "NO_FOLDER", "PLANNING", "RUNNING", "card_words", "clean_host", "host_for", "host_of", "hosted_handoff",
+    "hosted_row_of", "is_hidden", "keep_refusal", "lands_in_folder", "last_question", "level_for",
+    "read_events", "tool_label", "write_event",
+]

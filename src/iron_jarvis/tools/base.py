@@ -176,6 +176,12 @@ class SpendCheck:
     #: everyday git and GitHub work (``harness/git_guard.auto_runs``); what
     #: cannot be put back keeps False and cards in every level.
     auto_skips: bool = False
+    #: Next leaps 23-c: a card the approval shows IN FULL instead of the
+    #: one-line ``words`` (the council's start card, ``council.Prepared.card``):
+    #: the stream lane's ``approval`` frame carries it as ``start_card``.
+    #: ``words`` still says the same facts (the POST lane's refusal, the
+    #: ledger). None on every other check.
+    card: "dict[str, Any] | None" = None
 
 
 @dataclass

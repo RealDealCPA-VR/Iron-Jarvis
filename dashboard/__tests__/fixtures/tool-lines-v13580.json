@@ -356,6 +356,10 @@
       "ok": "made 1 file",
       "failed": "tried a file save and it failed"
     },
+    "council_start": {
+      "ok": "started the council on a coding task in a folder",
+      "failed": "tried a council and it failed"
+    },
     "create_agent": {
       "ok": "created a new agent",
       "failed": "tried an agent creation and it failed"

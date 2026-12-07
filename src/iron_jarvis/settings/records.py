@@ -165,6 +165,9 @@ RECORD_TOOL_TIERS: dict[str, str] = {
     # only their Carry on queues it).
     "code_list": "allow",
     "code_carry_on": "allow",
+    # Next leaps 23-c (R4.13): the council asked in chat. Ask: its card is the
+    # start card, asked every time in every level (``records_build``).
+    "council_start": "ask",
     # 26-a (R2.16): a pull request's review comments (read only) and "Stop
     # telling me about comments here" (with an Undo).
     "pr_comments_list": "allow",

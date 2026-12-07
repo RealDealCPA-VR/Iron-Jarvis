@@ -366,6 +366,8 @@ const AGENT_TOOLS: Readonly<Record<string, AgentToolWords>> = {
   // Next leaps 12-b: what you started from the phone, and carrying it on.
   code_list: { did: "Listed the coding work you started from your phone today", noun: "coding work list" },
   code_carry_on: { did: "Asked on your phone before carrying coding work on in the same session", noun: "carry-on card" },
+  // Next leaps 23-c: the council asked in chat.
+  council_start: { did: "Started the council on a coding task in a folder", noun: "council" },
   // 26-a (R2.16): a pull request's review comments.
   pr_comments_list: { did: "Read the review comments on a pull request", noun: "review comments lookup" },
   pr_comments_quiet: { did: "Switched telling you about a pull request's review comments", noun: "review comments switch" },
