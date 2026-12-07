@@ -4223,7 +4223,8 @@ function pressTalkKey() {
   return "open";
 }
 
-//: The taskbar's microphone badge (desktop/assets/listening-badge.png).
+//: The microphone badge (desktop/assets/listening-badge.png): the tray's
+//: picture while listening, and the main window's taskbar overlay.
 function listeningBadge() {
   if (_listeningBadge && !_listeningBadge.isEmpty()) return _listeningBadge;
   try {

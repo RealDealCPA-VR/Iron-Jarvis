@@ -5490,6 +5490,9 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
   // turn only, even with "Read replies aloud" off (the press is the consent).
   const spokenTurnRef = useRef<SpokenTurn | null>(null);
   const speakTurnRef = useRef(false);
+  // That turn handed to an agent run: the run whose final reply is read
+  // aloud the same way (its session id; null: none).
+  const spokenSessionRef = useRef<string | null>(null);
   // The answer window was hidden since the last press: nothing the key sent
   // is read aloud any more (lib/quickListen `onHidden`).
   const quickHiddenRef = useRef(false);
@@ -9430,7 +9433,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
           if (settled !== server) queueSave(adopted, box);
           awaitingWhoRef.current = null;
           if (line.documents?.length) showDocPreview(line.documents);
-          tts.speak(line.content); // no-op unless voice replies are on
+          tts.speak(line.content, takeSpokenSession(id)); // no-op unless voice replies are on (37-b: or the talk key's run)
           awaitingIdRef.current = null;
           setAwaitingId(null);
           inputRef.current?.focus(); // type-ready for the next turn
@@ -9493,7 +9496,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
       // also WINS the rail over the project panel, which is the point: a file
       // just created should not be hidden behind whatever the project shows.
       if (runResult?.documents?.length) showDocPreview(runResult.documents);
-      tts.speak(content); // no-op unless voice replies are on
+      tts.speak(content, takeSpokenSession(id)); // no-op unless voice replies are on (37-b: or the talk key's run)
       queueSave(full); // agent turns are conversations worth keeping too
       awaitingIdRef.current = null;
       setAwaitingId(null);
@@ -9807,8 +9810,9 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
     onHidden: () => {
       quickHiddenRef.current = true;
       spokenTurnRef.current = null;
-      if (speakTurnRef.current) {
+      if (speakTurnRef.current || spokenSessionRef.current) {
         speakTurnRef.current = false;
+        spokenSessionRef.current = null;
         if (!tts.enabled) tts.cancel();
       }
     },
@@ -9819,6 +9823,14 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
   function sendSpoken(text: string) {
     if (!quickHiddenRef.current) spokenTurnRef.current = { text: text.trim(), at: Date.now() };
     send(text);
+  }
+
+  /** Whether the agent run `id` is the one the talk key's turn handed off:
+   *  its final reply is then read aloud, once (the ref is spent). */
+  function takeSpokenSession(id: string): boolean {
+    if (!id || spokenSessionRef.current !== id) return false;
+    spokenSessionRef.current = null;
+    return true;
   }
 
   /** The send on a pause: Voice Chat's, or the talk key's (whose microphone
@@ -10991,6 +11003,8 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
             ...(escalateAgent ? { agentType: escalateAgent } : {}),
             // v1.344.0: what this turn already ran rides into the session.
             ...(priorToolResults?.length ? { priorToolResults } : {}),
+            // 37-b: the talk key's turn: the run's reply is read aloud too.
+            ...(speakTurnRef.current ? { spoken: true } : {}),
           });
           return;
         }
@@ -11337,6 +11351,8 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
           // The turn's own validated roster pick (v1.139.0); null/absent
           // keeps the builder default.
           ...(res.escalate_agent ? { agentType: res.escalate_agent } : {}),
+          // 37-b: MIRROR NOTE, the stream lane carries it the same way.
+          ...(speakTurnRef.current ? { spoken: true } : {}),
         });
         return;
       }
@@ -11919,6 +11935,9 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
        *  continue THIS session (its id) with `resume: true`, so the run picks
        *  up its own conversation instead of starting over. */
       keepGoing?: string;
+      /** 37-b: the turn handing off is the one the talk key sent, so this
+       *  run's final reply is read aloud too (`spokenSessionRef`). */
+      spoken?: boolean;
     } = {},
   ) {
     // AN review (v1.449.0): a hand-off is under way until this run is named
@@ -12217,6 +12236,9 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
       queueSave(marked, box);
       // Hand off to the event watcher + polling fallback to surface the reply.
       awaitingIdRef.current = session.id;
+      // 37-b: the run the talk key's turn handed off is read aloud when it
+      // ends (unless the window was hidden since); any other run is not.
+      spokenSessionRef.current = opts.spoken && !quickHiddenRef.current ? session.id : null;
       setAwaitingId(session.id);
     } catch (e) {
       // Torn down mid-POST (v1.226.0): the bubble was saved into its own box

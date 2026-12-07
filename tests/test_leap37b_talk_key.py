@@ -231,6 +231,126 @@ def test_the_talk_key_is_never_registered_by_itself_and_only_the_key_picked(tmp_
 
 
 # ---------------------------------------------------------------------------
+# Armed at start-up: the 15-second read, and a taken key tried again later
+# ---------------------------------------------------------------------------
+
+_INSTALL = """
+const fs = require("fs");
+const path = require("path");
+const HOME = process.argv[2];
+const registered = [];
+const handlers = {};
+const taken = new Set();
+const globalShortcut = {
+  register(accel, fn) { if (taken.has(accel)) return false; registered.push(accel); handlers[accel] = fn; return true; },
+  unregister(accel) { delete handlers[accel]; },
+};
+function desktopLog() {}
+function refreshMenus() {}
+function pressTalkKey() {}
+function updateChannelHome() { return HOME; }
+function globalConfigFile() { return path.join(HOME, "no-global.toml"); }
+const hotkeyState = { window: null, spotlight: null };
+const intervals = [];
+function setInterval(fn, ms) { const t = { fn, ms, unrefd: false, unref() { this.unrefd = true; } }; intervals.push(t); return t; }
+const appHandlers = {};
+const app = { on(ev, fn) { (appHandlers[ev] = appHandlers[ev] || []).push(fn); } };
+__LIFTED__
+const write = (text) => fs.writeFileSync(path.join(HOME, "config.toml"), text);
+const focus = () => { for (const fn of appHandlers["browser-window-focus"] || []) fn(); };
+const out = {};
+// Picked, but another program holds the key when the app starts.
+write('talk_shortcut = "ctrl+alt+space"\\n');
+taken.add("CommandOrControl+Alt+Space");
+installTalkKey();
+installTalkKey(); // armed once, however often it is called
+out.start = { registered: registered.slice(), talk: talkKeyState() };
+out.intervals = intervals.map((t) => ({ ms: t.ms, unref: t.unrefd }));
+out.focusHooks = (appHandlers["browser-window-focus"] || []).length;
+const poll = intervals.find((t) => t.ms === DESKTOP_SWITCHES_POLL_MS);
+const again = intervals.find((t) => t.ms === HOTKEY_RETRY_MS);
+// The other program lets it go: the 15-second read alone sees no change ...
+taken.clear();
+poll.fn();
+out.afterPoll = registered.slice();
+// ... the retry takes it.
+again.fn();
+out.afterRetry = { registered: registered.slice(), talk: talkKeyState() };
+// Held: neither retry takes anything more.
+const held = registered.length;
+again.fn();
+focus();
+out.heldNoMore = registered.length - held;
+// Another key picked, held by another program: read by the poll ...
+taken.add("CommandOrControl+Alt+Enter");
+write('talk_shortcut = "ctrl+alt+enter"\\n');
+poll.fn();
+out.takenAgain = { registered: registered.slice(), talk: talkKeyState() };
+// ... and taken when a window of the app gets the focus after it is free.
+taken.clear();
+focus();
+out.afterFocus = { registered: registered.slice(), talk: talkKeyState() };
+// Off, read by the poll: let go.
+write('talk_shortcut = "off"\\n');
+poll.fn();
+out.off = talkKeyState();
+console.log(JSON.stringify(out));
+"""
+
+
+@requires_node
+def test_installed_once_a_taken_key_is_tried_again_by_the_retry_and_on_focus(tmp_path):
+    lifted = "\n".join(
+        _talk_decls()
+        + [_decl("_talkKeyTimer"), _decl("DESKTOP_SWITCHES_POLL_MS"), _decl("HOTKEY_RETRY_MS")]
+        + [
+            _lift("function talkLadder("),
+            _lift("function talkKeySetting("),
+            _lift("function readTalkKeySetting("),
+            _lift("function accelLabel("),
+            _lift("function registerLadder("),
+            _lift("function applyTalkKey("),
+            _lift("function talkKeyState("),
+            _lift("function syncTalkKey("),
+            _lift("function installTalkKey("),
+        ]
+    )
+    script = _INSTALL.replace("__LIFTED__", lifted)
+    f = tmp_path / "install.js"
+    f.write_text(script, encoding="utf-8")
+    import subprocess
+
+    home = tmp_path / "home"
+    home.mkdir()
+    proc = subprocess.run(
+        ["node", str(f), str(home)], capture_output=True, text=True, encoding="utf-8", timeout=60
+    )
+    assert proc.returncode == 0, proc.stderr
+    out = json.loads(proc.stdout.strip().splitlines()[-1])
+    # Read at once: the key picked is held by another program, so none is.
+    assert out["start"]["registered"] == []
+    assert out["start"]["talk"]["taken"] is True and out["start"]["talk"]["key"] is None
+    # Armed once: the 15-second read and the retry, neither keeping the app up.
+    assert out["intervals"] == [{"ms": 15000, "unref": True}, {"ms": 30 * 60 * 1000, "unref": True}]
+    assert out["focusHooks"] == 1
+    # Freed: the 15-second read alone does not take it (nothing changed) ...
+    assert out["afterPoll"] == []
+    # ... the retry does, the same key and no other.
+    assert out["afterRetry"]["registered"] == ["CommandOrControl+Alt+Space"]
+    assert out["afterRetry"]["talk"] == {
+        "choice": "ctrl+alt+space", "key": "Ctrl+Alt+Space", "wanted": "Ctrl+Alt+Space", "taken": False,
+    }
+    assert out["heldNoMore"] == 0
+    # Another pick, taken: the poll reads it and nothing else is held ...
+    assert out["takenAgain"]["registered"] == ["CommandOrControl+Alt+Space"]
+    assert out["takenAgain"]["talk"]["taken"] is True and out["takenAgain"]["talk"]["key"] is None
+    # ... and the window's focus takes it once it is free.
+    assert out["afterFocus"]["registered"][-1] == "CommandOrControl+Alt+Enter"
+    assert out["afterFocus"]["talk"]["taken"] is False
+    assert out["off"] == {"choice": "off", "key": None, "wanted": None, "taken": False}
+
+
+# ---------------------------------------------------------------------------
 # A press: one opens listening, a second sends; the sign exactly while the
 # microphone is open, and gone on hide, navigate, crash and destroy
 # ---------------------------------------------------------------------------
@@ -673,6 +793,31 @@ def test_the_choices_are_one_list_in_the_schema_the_config_and_the_shell(tmp_pat
     assert cfg(talk_shortcut="CTRL+ALT+SPACE").talk_shortcut == "ctrl+alt+space"
     assert cfg(talk_shortcut="ctrl+alt+delete").talk_shortcut is None
     assert cfg(talk_shortcut=True).talk_shortcut is None
+
+
+def _sign_sentences() -> dict[str, str]:
+    """Every user-facing text that says where the listening sign shows: the
+    Settings row's help (drawn under the row, and what chat reads when it
+    describes the row), the Handbook section and the word list's row."""
+    hb = _read("docs/HANDBOOK.md")
+    at = hb.index("\n## Talk to Iron Jarvis from any program with the talk key")
+    section = hb[at + 1 : hb.index("\n## ", at + 1)]
+    vocab = next(line for line in _read("VOCABULARY.md").splitlines() if "| **talk key**;" in line)
+    return {"settings row": schema.get("talk_shortcut").help, "Handbook": section, "word list": vocab}
+
+
+def test_every_sentence_that_says_where_the_sign_shows_names_the_tray():
+    # The tray is the sign that always exists: a main window closed to the
+    # tray is destroyed and the answer window has no taskbar button (step 10
+    # of the press test). So each text says the tray turns into a microphone,
+    # and a taskbar is named only as the MAIN WINDOW's, in the same sentence.
+    for where, text in _sign_sentences().items():
+        flat = " ".join(text.split())
+        assert re.search(r"tray[^.]*?turns into a (red )?microphone", flat), where
+        assert "Listening" in flat, where
+        for sentence in re.split(r"(?<=[.!?])\s+", flat):
+            if "taskbar" in sentence.lower():
+                assert "main window" in sentence, (where, sentence)
 
 
 @requires_node

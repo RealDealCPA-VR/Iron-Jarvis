@@ -14,8 +14,10 @@
  *    the words still being heard, stops the microphone and sends once;
  *  - Esc stops the microphone, sends nothing and leaves the window open;
  *    the window hidden (`quick-ask:mic-off`) stops it too;
- *  - the page tells the desktop app `{active, mic}` (the taskbar sign);
- *  - the reply to THAT turn is read aloud with voice off, that turn only;
+ *  - the page tells the desktop app `{active, mic}` (the tray's sign);
+ *  - the reply to THAT turn is read aloud with voice off, that turn only,
+ *    on both lanes, and so is the reply of an agent run that turn handed
+ *    off (unless the window was closed meanwhile);
  *  - the hook's own caps (nothing heard, the longest listen, a microphone
  *    that cannot open) and the real `useTTS` reading a forced turn;
  *  - the talk key is offered ONCE (nothing held until "Turn on the talk
@@ -43,6 +45,8 @@ const H = vi.hoisted(() => {
   const stream = {
     bodies: [] as Record<string, unknown>[],
     release: null as null | ((r: Record<string, unknown>) => void),
+    // Ends the stream with an error (a 404: an older daemon with no stream).
+    fail: null as null | ((e: unknown) => void),
     aborts: 0,
   };
   // The page's ONE dictation engine, driven by the test.
@@ -71,6 +75,8 @@ const H = vi.hoisted(() => {
       posts: [] as { path: string; body: Record<string, unknown> }[],
       puts: [] as { path: string; body: Record<string, unknown> }[],
       getResponses: {} as Record<string, unknown>,
+      // What a POST answers, by path ({} when not set).
+      postResponses: {} as Record<string, unknown>,
     },
     stream,
     dict,
@@ -100,7 +106,7 @@ vi.mock("@/lib/api", () => ({
   },
   post: async (path: string, body: Record<string, unknown>) => {
     H.api.posts.push({ path, body });
-    return {};
+    return H.api.postResponses[path] ?? {};
   },
   put: async (path: string, body: Record<string, unknown>) => {
     H.api.puts.push({ path, body });
@@ -122,8 +128,9 @@ vi.mock("@/lib/useChatStream", () => ({
     mcpAsks: [],
     run: (body: Record<string, unknown>) => {
       H.stream.bodies.push(body);
-      return new Promise<Record<string, unknown>>((res) => {
+      return new Promise<Record<string, unknown>>((res, rej) => {
         H.stream.release = res;
+        H.stream.fail = rej;
       });
     },
     abort: () => {
@@ -271,8 +278,10 @@ const settle = () =>
 beforeEach(() => {
   H.api.posts.length = 0;
   H.api.puts.length = 0;
+  H.api.postResponses = {};
   H.stream.bodies.length = 0;
   H.stream.release = null;
+  H.stream.fail = null;
   H.stream.aborts = 0;
   H.events.length = 0;
   H.daemon = null;
@@ -495,6 +504,108 @@ describe("the talk key opens Quick Ask listening (37-b)", () => {
     await screen.findByText("Noon it is.");
     expect(H.tts.speakMore).not.toHaveBeenCalled();
     expect(H.tts.speak.mock.calls.every((c) => c[1] !== true)).toBe(true);
+  });
+
+  // A turn the chat hands to an agent run (the stream's `escalate`): the
+  // run "s1" is still running until `finish()` ends it with `summary`, its
+  // reply either written into the chat by the daemon (`daemonLine`) or
+  // composed here (the chat read fails, as from an older daemon).
+  function agentRun(summary: string, daemonLine: boolean) {
+    H.api.postResponses["/sessions"] = { id: "s1", status: "running" };
+    H.api.getResponses["/sessions/s1?transcript=0"] = { session: { id: "s1", status: "running" } };
+    return () => {
+      H.api.getResponses["/sessions/s1?transcript=0"] = { session: { id: "s1", status: "completed", summary } };
+      if (daemonLine) {
+        const asked = H.stream.bodies[H.stream.bodies.length - 1].messages as { role: string; content: string }[];
+        H.api.getResponses["/chat/threads/t1"] = {
+          id: "t1",
+          title: "t",
+          messages: [...asked, { role: "assistant", content: summary, sessionId: "s1" }],
+        };
+      }
+    };
+  }
+  const handOff = async () => {
+    await act(async () => {
+      H.stream.release!({ reply: "", escalate: true, escalateReason: "this one needs the full agent" });
+    });
+    await waitFor(() => expect(H.api.posts.some((p) => p.path === "/sessions")).toBe(true));
+  };
+
+  it.each([
+    ["written into the chat by the daemon", true],
+    ["composed on the page", false],
+  ])("handed to an agent run, the run's reply is read aloud too, with voice off (%s)", async (_how, daemonLine) => {
+    window.history.replaceState({}, "", LISTEN_URL);
+    const finish = agentRun("Your downloads folder is tidy.", daemonLine);
+    render(<ChatPage />);
+    await listeningNow();
+    setDict({ transcript: "tidy up my downloads folder" });
+    await waitFor(() => expect(H.stream.bodies).toHaveLength(1));
+    await handOff();
+    finish();
+    await elapse(1600);
+    await waitFor(() => expect(H.tts.speak).toHaveBeenCalledWith("Your downloads folder is tidy.", true));
+  });
+
+  it("an agent run is not read aloud once the window was closed during it, nor when a typed turn handed it off", async () => {
+    // Closed while the run works: its reply lands, shown and not read.
+    window.history.replaceState({}, "", LISTEN_URL);
+    const finish = agentRun("The report is ready.", false);
+    render(<ChatPage />);
+    await listeningNow();
+    setDict({ transcript: "write the weekly report" });
+    await waitFor(() => expect(H.stream.bodies).toHaveLength(1));
+    await handOff();
+    press("micOff");
+    finish();
+    await elapse(1600);
+    await waitFor(() => expect(H.tts.speak).toHaveBeenCalledWith("The report is ready.", false));
+    expect(H.tts.speak.mock.calls.every((c) => c[1] !== true)).toBe(true);
+    cleanup();
+    vi.clearAllMocks();
+    // Typed, not said: "Read replies aloud" decides (off).
+    H.api.posts.length = 0;
+    H.stream.bodies.length = 0;
+    H.dict.starts = 0;
+    window.history.replaceState({}, "", COMPACT_URL);
+    const typedFinish = agentRun("Sorted by date.", false);
+    render(<ChatPage />);
+    fireEvent.change(box(), { target: { value: "sort my downloads by date" } });
+    fireEvent.keyDown(box(), { key: "Enter" });
+    await waitFor(() => expect(H.stream.bodies).toHaveLength(1));
+    await handOff();
+    typedFinish();
+    await elapse(1600);
+    await waitFor(() => expect(H.tts.speak).toHaveBeenCalledWith("Sorted by date.", false));
+    expect(H.tts.speak.mock.calls.every((c) => c[1] !== true)).toBe(true);
+  });
+
+  it.each([
+    ["its reply", false],
+    ["a hand-off's run", true],
+  ])("with no stream (an older daemon's POST lane), the key's turn is read aloud the same: %s", async (_what, handsOff) => {
+    window.history.replaceState({}, "", LISTEN_URL);
+    const finish = agentRun("The run's own answer.", false);
+    H.api.postResponses["/chat"] = handsOff
+      ? { reply: "", escalate: true, escalate_reason: "this one needs the full agent" }
+      : { reply: "The answer from the POST lane." };
+    render(<ChatPage />);
+    await listeningNow();
+    setDict({ transcript: "what is left on my list" });
+    await waitFor(() => expect(H.stream.bodies).toHaveLength(1));
+    await act(async () => {
+      H.stream.fail!(new H.FakeStreamError("no stream here", 404));
+    });
+    await waitFor(() => expect(H.api.posts.some((p) => p.path === "/chat")).toBe(true));
+    if (!handsOff) {
+      await waitFor(() => expect(H.tts.speak).toHaveBeenCalledWith("The answer from the POST lane.", true));
+      return;
+    }
+    await waitFor(() => expect(H.api.posts.some((p) => p.path === "/sessions")).toBe(true));
+    finish();
+    await elapse(1600);
+    await waitFor(() => expect(H.tts.speak).toHaveBeenCalledWith("The run's own answer.", true));
   });
 
   it("a press while the window is already open listens again; stop listening closes it", async () => {

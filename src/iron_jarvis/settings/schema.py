@@ -1481,8 +1481,9 @@ SETTINGS: tuple[SettingDef, ...] = (
     # time; off applies at once. Read by the DESKTOP SHELL
     # (desktop/main.js readTalkKeySetting); the daemon never acts on it.
     S("talk_shortcut", "Talk key: talk to Iron Jarvis from any program", "system", "enum",
-      "Press this key in any program and Quick Ask opens listening, with a red dot, the word "
-      "Listening and a microphone on the taskbar icon. Stop talking for a moment, or press the "
+      "Press this key in any program and Quick Ask opens listening, with a red dot, a microphone "
+      "and the word listening, and the Iron Jarvis icon in the tray turns into a microphone that "
+      "says Listening. Stop talking for a moment, or press the "
       "key again, and what you said is sent; that answer is read aloud. The microphone is open "
       "only between your press and the send. While it is on, other programs no longer get this "
       "key. Not set: Iron Jarvis offers it once and holds no key.",

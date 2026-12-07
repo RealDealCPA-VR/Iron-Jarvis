@@ -266,7 +266,8 @@ contextBridge.exposeInMainWorld("ironjarvis", {
     },
     // 37-b, the talk key: the page says whether it listens and whether its
     // microphone is open (`{active, mic}`, two booleans: main puts the
-    // microphone sign on the taskbar and the tray exactly while `mic`), and
+    // microphone sign on the tray (and the main window's taskbar button)
+    // exactly while `mic`), and
     // hears a press: listen, send what was heard, or close the microphone
     // (the window was hidden; nothing is sent).
     listening: (state) =>
