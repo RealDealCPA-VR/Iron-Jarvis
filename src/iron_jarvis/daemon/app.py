@@ -2513,6 +2513,13 @@ def create_app(project_root: str | None = None) -> FastAPI:
         bg_tasks["build_code_stores"] = asyncio.create_task(
             _sweep_left_stores(platform.config.home, platform.engine)
         )
+        # Next leaps 23-c (review 6): a council's hidden session whose Build ›
+        # Code session is gone (the daemon stopped inside that delete) goes
+        # too, off the loop; one whose card still knows an attempt's folder
+        # is kept. Nothing while the database is set aside.
+        from ..harness.council_hosts import sweep_orphans as _sweep_council_hosts
+
+        bg_tasks["council_hosts"] = asyncio.create_task(asyncio.to_thread(_sweep_council_hosts, platform))
 
         # Next leaps 28-a: the folder's coding record. Build › Code checks give
         # their replies' verdicts (one listener per process, this daemon's

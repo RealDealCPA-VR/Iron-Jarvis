@@ -808,7 +808,14 @@ def _make_row(svc: Any, row: Any, new_hid: str, kept: list[dict[str, Any]], drop
 
 def _stripped(ev: dict[str, Any]) -> dict[str, Any]:
     """An event as a new log holds it: a turn's id and the log's own ``seq``
-    belong to the session they were written in."""
+    belong to the session they were written in. Next leaps 23-c (review 6):
+    a council's line becomes a notice saying its card stays with the
+    original session (``council_hosts.branched_line``): its host serves
+    that session, so the card is never read here."""
+    if ev.get("type") == "council":
+        from ..harness.council_hosts import branched_line
+
+        return branched_line(ev)
     return {k: v for k, v in ev.items() if k != "seq"}
 
 
@@ -1119,6 +1126,16 @@ async def rewind(svc: Any, sid: str, to: str, *, files: bool = False, expect: st
     notes = [REWIND_DONE]
     ended: list[Any] = []
     try:
+        # Next leaps 23-c (review 6): a council's line in the part that goes
+        # is the only place its card is drawn from — refused, before anything
+        # changes, while that council works, keeps or discards, or its
+        # attempts are still in their folders (read with the session held,
+        # the claim the council's Start and Keep take too).
+        from ..harness import council_hosts as _CH
+
+        held = await _CH.rewind_refusal(svc.platform, row.id, history[idx:])
+        if held:
+            raise Refused(held)
         new_hid = row.harness_session_id
         pending: dict[str, Any] | None = None
         if row.harness == CLAUDE:

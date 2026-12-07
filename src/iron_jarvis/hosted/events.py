@@ -55,7 +55,8 @@ writer thread in batches (:class:`EventLog`). Consecutive ``text`` /
 shape is unchanged — still a delta), so a long answer is a handful of lines,
 not thousands. Bounded: past :data:`MAX_LINES` lines or :data:`MAX_BYTES`
 bytes the oldest lines are dropped and ``meta.json`` counts them, so a reader
-can say that older events were dropped.
+can say that older events were dropped (never a council's line:
+:data:`ALWAYS_KEPT`).
 """
 
 from __future__ import annotations
@@ -117,6 +118,18 @@ LOG_FULL_KEY = "full"
 MAX_LINES = 20_000
 MAX_BYTES = 20 * 1024 * 1024
 TRIM_TO = 0.8
+#: Next leaps 23-c (review 6): the lines the log's bounds never drop — a
+#: council's line (``harness/council_hosts.EVENT``) is the only place its
+#: card, with Keep and Discard all, is drawn from. Small, one per council.
+ALWAYS_KEPT = ("council",)
+_ALWAYS_KEPT_LEADS = tuple(f'{{"type": "{t}"'.encode() for t in ALWAYS_KEPT)
+
+
+def _always_kept(row: Any) -> bool:
+    """A row (a dict, or a line as written) the log's bounds never drop."""
+    if isinstance(row, (bytes, bytearray)):
+        return bytes(row).lstrip(b"\n").startswith(_ALWAYS_KEPT_LEADS)
+    return isinstance(row, dict) and row.get("type") in ALWAYS_KEPT
 #: How often the writer thread writes what it holds (seconds).
 FLUSH_EVERY_S = 0.25
 
@@ -472,8 +485,10 @@ class EventLog:
                 i += 1
             queue = rows[i:] + self._pending
             extra = max(0, len(queue) - MAX_LINES)
-            self._pending = queue[extra:]
-        self._lost += i + extra
+            # Review 6 of 23-c: a council's line is never one that goes.
+            held = [r for r in rows[:i] + queue[:extra] if _always_kept(r)]
+            self._pending = held + queue[extra:]
+        self._lost += i + extra - len(held)
         if self._failing:
             return
         self._failing = True
@@ -510,6 +525,8 @@ class EventLog:
         while keep and total > int(MAX_BYTES * TRIM_TO):
             total -= len(keep[0])
             keep = keep[1:]
+        # Review 6 of 23-c: a council's line stays, in order, before the rest.
+        keep = [r for r in rows[: len(rows) - len(keep)] if _always_kept(r)] + keep
         dropped = len(rows) - len(keep)
         tmp = self.path.with_name(self.path.name + ".tmp")
         with open(tmp, "wb") as fh:

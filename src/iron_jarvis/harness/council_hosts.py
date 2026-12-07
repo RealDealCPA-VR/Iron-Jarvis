@@ -622,12 +622,35 @@ async def hold_for_delete(platform: Any, sid: str) -> DeleteHold:
     return DeleteHold(ids)
 
 
-def clear_for_delete(platform: Any, hold: DeleteHold) -> str:
+def _live_cards(row: Any) -> "list[tuple[dict[str, Any], list[dict[str, Any]]]]":
+    """``(card, its attempts still in their folders)`` of every council card
+    on the host ``row`` that has any. BLOCKING (a stat per folder)."""
+    from . import attempts as A
+    from . import sessions as S
+
+    out = []
+    for m in S._messages(row):  # noqa: SLF001
+        if m.get("role") != "assistant":
+            continue
+        card = A.saved_card(m.get(A.LINE_KEY))
+        if card is None:
+            continue
+        live = A.live_items(card, row)
+        if live:
+            out.append((card, live))
+    return out
+
+
+def clear_for_delete(platform: Any, hold: DeleteHold, archive: Any = None) -> str:
     """Every held host's attempt folders go to the trash, their branches
     kept (``attempts.discard_for_delete``, Chat › Code's delete's own), each
     under its host's git lock. "" when every one moved (or there were none);
     else the words of what stayed, and the delete is refused with the
-    session and its hosts kept (what moved is said on the card). BLOCKING."""
+    session and its hosts kept (what moved is said on the card). Review 6:
+    ``archive`` (``council.archiver``, as Keep and Discard all pass it)
+    archives the sessions the council's coding tools worked in FIRST, so
+    their programs stop and their folders can move, and none stays listed
+    on a folder in the trash. BLOCKING."""
     from ..daemon.routes.build_git import _locked
     from . import attempts as A
     from . import branches as B
@@ -637,7 +660,14 @@ def clear_for_delete(platform: Any, hold: DeleteHold) -> str:
     for t in hold.ids:
         def one(t: str = t) -> str:
             row = S.get_row(platform.engine, t)
-            return A.discard_for_delete(platform, row) if row is not None else ""
+            if row is None:
+                return ""
+            if archive is not None:
+                seats = [str(it.get("session")) for _card, live in _live_cards(row) for it in live
+                         if it.get("session")]
+                if seats:
+                    archive(list(dict.fromkeys(seats)))
+            return A.discard_for_delete(platform, row)
 
         try:
             words = _locked(t, one)
@@ -655,13 +685,6 @@ def drop_hosts(platform: Any, sid: str) -> None:
     Code's delete does), under :data:`_LOCK`, the lock :func:`host_for`
     makes a host under. BLOCKING. Never raises (a host that could not go is
     logged)."""
-    from ..daemon.routes.chat import delete_thread
-    from . import sessions as S
-    from .evidence import trash_session_evidence
-    from .page_shot import trash_session_shots
-    from .reply_record import drop_failed
-
-    home = getattr(getattr(platform, "config", None), "home", None)
     with _LOCK:
         try:
             rows = _find(platform.engine, sid, archived=True)
@@ -669,16 +692,182 @@ def drop_hosts(platform: Any, sid: str) -> None:
             log.warning("could not read the council sessions of a deleted Build › Code session", exc_info=True)
             return
         for r in rows:
-            try:
-                S.end_session_programs(r.id)
-                delete_thread(platform.engine, r.id)
-                drop_failed(platform.engine, S.session_id_for(r.id))
-                if home is not None:
-                    trash_session_shots(home, r.id)
-                    trash_session_evidence(home, r.id)
-            except Exception:  # noqa: BLE001 — the session itself is gone; said in the log
-                log.warning("a council session of a deleted Build › Code session could not be removed",
-                            exc_info=True)
+            _drop_one(platform, r)
+
+
+def _drop_one(platform: Any, r: Any) -> None:
+    """One host goes (:func:`drop_hosts`), called under :data:`_LOCK`.
+    BLOCKING. Never raises (logged)."""
+    from ..daemon.routes.chat import delete_thread
+    from . import sessions as S
+    from .evidence import trash_session_evidence
+    from .page_shot import trash_session_shots
+    from .reply_record import drop_failed
+
+    home = getattr(getattr(platform, "config", None), "home", None)
+    try:
+        S.end_session_programs(r.id)
+        delete_thread(platform.engine, r.id)
+        drop_failed(platform.engine, S.session_id_for(r.id))
+        if home is not None:
+            trash_session_shots(home, r.id)
+            trash_session_evidence(home, r.id)
+    except Exception:  # noqa: BLE001 — the session itself is gone; said in the log
+        log.warning("a council session of a deleted Build › Code session could not be removed", exc_info=True)
+
+
+def sweep_orphans(platform: Any) -> int:
+    """REVIEW 6 OF 23-c, at the daemon's start (off the loop): a host whose
+    Build › Code session is gone — the daemon stopped between the delete's
+    ``store.delete`` and its :func:`drop_hosts` — goes now, re-read under
+    :data:`_LOCK` (the lock :func:`host_for` makes a host under). A host
+    whose card still knows an attempt's folder beside the repository is
+    KEPT and logged: only a delete moves those. Nothing while the database
+    is set aside. Returns how many went. BLOCKING. Never raises."""
+    from sqlmodel import col, select
+
+    from ..core.db import read_set_aside_marker, session_scope
+    from ..core.models import BUILD_SURFACE, ChatThreadRecord as T
+    from ..hosted import store
+
+    home = getattr(getattr(platform, "config", None), "home", None)
+    try:
+        if home is not None and read_set_aside_marker(home) is not None:
+            return 0
+        with session_scope(platform.engine) as db:
+            rows = list(db.exec(select(T).where(T.surface == BUILD_SURFACE,
+                                                col(T.setup_json).contains(HOST_KEY))))  # type: ignore[attr-defined]
+            for r in rows:
+                db.expunge(r)
+        ids = store.all_ids(platform.engine)
+    except Exception:  # noqa: BLE001 — tried again at the next start
+        log.warning("could not read the council sessions to tidy", exc_info=True)
+        return 0
+    gone = 0
+    for r in rows:
+        host = host_of(r)
+        if host is None or host["of"] in ids:
+            continue
+        try:
+            with _LOCK:
+                if store.get(platform.engine, host["of"]) is not None:
+                    continue
+                if _live_cards(r):
+                    log.warning("a council session of a deleted Build › Code session still knows an "
+                                "attempt's folder, so it is kept")
+                    continue
+                _drop_one(platform, r)
+                gone += 1
+        except Exception:  # noqa: BLE001
+            log.warning("a council session of a deleted Build › Code session could not be tidied", exc_info=True)
+    if gone:
+        log.info("removed %d council session(s) of deleted Build › Code sessions", gone)
+    return gone
+
+
+# --- Review 6 of 23-c: the council's line stays where its card is reachable
+
+#: Rewind to here of a Build › Code session would cut away the ``council``
+#: line of a council whose attempts are still in their folders (its card,
+#: with Keep and Discard all, is drawn ONLY from that line).
+REWIND_ATTEMPTS = (
+    "The council's attempts on {names} are still in their folders: keep one or press Discard all on its "
+    "card first. Nothing was changed."
+)
+#: A card in the part a rewind would cut could not be read (unsure is kept).
+REWIND_UNSURE = (
+    "Iron Jarvis could not read the council's card in this part of the conversation, so nothing was "
+    "changed. Try again in a moment."
+)
+#: What a Branch from here holds where the original's ``council`` line was:
+#: that council's host serves the ORIGINAL session, so its card (Keep,
+#: Discard all) is read and pressed there only.
+BRANCHED = (
+    "The council asked here stays with the session this one was branched from: keep or discard its "
+    "attempts there."
+)
+
+
+def councils_in(events: "list[dict[str, Any]]") -> "list[tuple[str, str]]":
+    """``(host, turn)`` of every ``council`` line among ``events``, each
+    once, in order. Pure."""
+    out: list[tuple[str, str]] = []
+    for ev in events or []:
+        if isinstance(ev, dict) and ev.get("type") == EVENT:
+            pair = (str(ev.get("thread") or ""), str(ev.get("turn") or ""))
+            if all(pair) and pair not in out:
+                out.append(pair)
+    return out
+
+
+def _attempts_left(engine: Any, sid: str, councils: "list[tuple[str, str]]") -> str:
+    """:data:`REWIND_ATTEMPTS` for the first of ``councils`` — a host of
+    THIS session's (another's card is never drawn here) — whose saved card
+    has attempts still in their folders; "" for none. BLOCKING (a stat per
+    folder). Raises when a host cannot be read."""
+    from . import attempts as A
+    from . import sessions as S
+
+    for thread, turn in councils:
+        row = S.get_row(engine, thread)
+        if row is None or (host_of(row) or {}).get("of") != sid:
+            continue
+        line = next((m for m in reversed(S._messages(row))  # noqa: SLF001
+                     if m.get("role") == "assistant" and m.get("turnId") == turn), None)
+        card = A.saved_card(line.get(A.LINE_KEY)) if isinstance(line, dict) else None
+        if card is None:
+            continue
+        live = A.live_items(card, row)
+        if live:
+            return REWIND_ATTEMPTS.format(
+                names=A._names(str(it.get("label") or it.get("id")) for it in live))  # noqa: SLF001
+    return ""
+
+
+async def rewind_refusal(platform: Any, sid: str, cut: "list[dict[str, Any]]") -> str:
+    """REVIEW 6 OF 23-c — ON THE LOOP, with the Build › Code session ``sid``
+    claimed for its Rewind to here (``hosted/branching.rewind``; the
+    council's Start and Keep take that same claim, so none starts or lands
+    between this look and the cut): why the rewind may not drop ``cut`` (the
+    message rewound to and every event after it), in words ("" = it may). A
+    ``council`` line among them is the only place that council's card is
+    drawn from, so the rewind is refused while that council's host works or
+    starts (:data:`COUNCIL_WORKING`) or keeps or discards
+    (:data:`COUNCIL_ACTING`) — read FIRST: a council that has ended has
+    saved its card — and then while the card's attempts are still in their
+    folders (:data:`REWIND_ATTEMPTS`), as Chat › Code's own rewind is
+    (``attempts.rewind_facts``). A card that cannot be read refuses
+    (:data:`REWIND_UNSURE`). Never raises."""
+    import asyncio
+    from types import SimpleNamespace
+
+    from ..daemon.routes import build as RB
+    from ..daemon.routes.build_git import _GIT_ACTING
+
+    councils = councils_in(cut)
+    if not councils:
+        return ""
+    d = SimpleNamespace(platform=platform)
+    nothing = NOTHING_CHANGED_TAIL
+    for t in dict.fromkeys(t for t, _turn in councils):
+        if t in _GIT_ACTING:
+            return COUNCIL_ACTING.format(nothing=nothing)
+        if t in RB._STARTING or RB._running_turn(d, t):  # noqa: SLF001
+            return COUNCIL_WORKING.format(nothing=nothing)
+    try:
+        return await asyncio.to_thread(_attempts_left, platform.engine, sid, councils)
+    except Exception:  # noqa: BLE001 — unsure is kept
+        log.warning("could not read a council's card before a Build › Code rewind", exc_info=True)
+        return REWIND_UNSURE
+
+
+def branched_line(ev: "dict[str, Any]") -> "dict[str, Any]":
+    """A Branch from here's copy of a ``council`` line: a notice saying
+    where that council's card is (:data:`BRANCHED`), at the line's time.
+    Pure."""
+    from ..hosted.events import now_iso
+
+    return {"type": "notice", "at": str(ev.get("at") or "") or now_iso(), "text": BRANCHED}
 
 
 def held_words(live: Any, tool: str, *, keep: bool) -> str:
@@ -816,7 +1005,9 @@ def card_words(card: dict[str, Any]) -> str:
 
 
 __all__ = [
-    "ARCHIVED", "ASK_FROM_ITS_SESSION", "CLAIM_KEEP", "CLAIM_START", "COUNCIL_ACTING", "COUNCIL_HOST_BUSY",
+    "ARCHIVED", "ASK_FROM_ITS_SESSION", "BRANCHED", "CLAIM_KEEP", "CLAIM_START", "COUNCIL_ACTING",
+    "COUNCIL_HOST_BUSY", "REWIND_ATTEMPTS", "REWIND_UNSURE", "branched_line", "councils_in", "rewind_refusal",
+    "sweep_orphans",
     "COUNCIL_STARTING", "COUNCIL_WORKING", "CopyRefused", "DISCARD_RUNNING", "DeleteHold", "NOT_DELETED",
     "NOT_DELETED_TAIL", "clear_for_delete", "copy_locked", "drop_hosts", "hold_for_delete",
     "EVENT", "FOLDER_UNSURE", "HELD", "HOST_KEY", "HostRefused", "KEEP_WHILE_RUNNING", "KIND_BUILD_CODE",

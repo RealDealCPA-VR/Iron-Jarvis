@@ -2869,7 +2869,12 @@ class HostedService:
                 councils = await CH.hold_for_delete(self.platform, sid)
             except CH.HostRefused as exc:
                 raise Refused(str(exc), exc.status) from None
-            left = await asyncio.to_thread(CH.clear_for_delete, self.platform, councils)
+            # (Review 6: the sessions its coding tools worked in are archived
+            # first, as Keep and Discard all do, so their folders can move.)
+            from ..harness import council as _CC
+
+            left = await asyncio.to_thread(CH.clear_for_delete, self.platform, councils,
+                                           _CC.archiver(self.platform, asyncio.get_running_loop()))
             if left:
                 raise Refused(f"{left} {CH.NOT_DELETED}", 409)
             HO.stop_helpers_soon(self, sid)  # v1.474.0: its helpers stop with it
