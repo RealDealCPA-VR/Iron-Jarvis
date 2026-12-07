@@ -197,6 +197,8 @@ async def test_a_repository_with_a_commit_and_an_unsaved_edit_arrives_on_the_des
         assert "handed this coding session over" in msgs[0]["content"] and "1 commit" in msgs[0]["content"]
         assert "4 uncommitted changes" in msgs[0]["content"]
         assert "index.html" in msgs[1]["content"] and "UNTRUSTED" in msgs[1]["content"].upper()
+        # The run there answered in that session, through its one writer.
+        assert any(DONE in str(m.get("content")) for m in msgs[2:]), msgs
         # The desk's model read the hand-off and the ask inside the fence.
         assert any(ASK in r and "index.html" in r for r in desk.read)
 
@@ -387,3 +389,64 @@ def test_the_door_reads_a_coding_hand_over_and_fences_nothing_away():
     assert words == "" and clean is not None
     assert clean["code"]["subdir"] == "site/pages"
     assert len(clean["code"]["handoff"]) == HC.HANDOFF_CHARS
+
+
+async def test_a_local_only_session_is_not_sent_off_the_network_and_its_packed_work_goes(tmp_path, lan):
+    from sqlmodel import select
+
+    from iron_jarvis.peers.models import PeerRecord
+
+    a, b = _two(tmp_path)
+    net = lan({A_HOST: a, B_HOST: b})
+    engine = a.state.platform.engine
+    tid = _session(a, _repo(tmp_path))
+    S.update(engine, tid, setup={"local_only": True})
+    with session_scope(engine) as db:
+        assert json.loads(db.get(ChatThreadRecord, tid).setup_json)["local_only"] is True
+    async with _client(A_HOST) as ca, _client(B_HOST) as cb:
+        await _pair(ca, cb)
+        with session_scope(engine) as db:
+            peer = db.exec(select(PeerRecord).where(PeerRecord.name == "desk")).one()
+            peer.address = "http://203.0.113.7:8787"
+            db.add(peer)
+            db.commit()
+        r = await ca.post("/peers/desk/hand-over", json={"thread_id": tid})
+        assert r.status_code == 409 and r.json()["detail"] == HO.local_only_words("desk")
+        assert _hand_overs_sent(net) == [] and not any(c["method"] == "PUT" for c in net.calls)
+        assert _records(a) == []
+    outgoing = Path(a.state.platform.config.home) / HO.HANDED_DIR / HC.OUTGOING_DIR
+    assert list(outgoing.iterdir()) == [], "the work packed for a refused send is gone too"
+
+
+def test_only_a_hand_overs_own_room_and_run_write_into_a_coding_session(tmp_path):
+    """The session's one writer is reached from a hand-over ONLY for the
+    session its row names: another room's answer, or a run that is not the
+    hand-over's, writes nothing there."""
+    from types import SimpleNamespace
+
+    from iron_jarvis.core.db import make_engine, init_db
+    from iron_jarvis.peers.models import HandOverRecord
+
+    engine = make_engine(tmp_path / "ij.db")
+    init_db(engine)
+    folder = tmp_path / "f"
+    folder.mkdir()
+    tid = S.create(engine, str(folder), "s").id
+    line = {"role": "assistant", "content": "an answer"}
+    assert HC.answer_home(engine, "athr_other", tid, line) is False
+    run = SimpleNamespace(id="session_x", options_json=json.dumps({HO.HAND_OVER_OPTION: "ho_1"}))
+    assert HC.deliver_run_line(engine, run, tid, line) is False
+    with session_scope(engine) as db:
+        db.add(HandOverRecord(direction=HO.OUT, chat_id=tid, room_id="athr_mine", state=HO.WORKING))
+        db.add(HandOverRecord(direction=HO.IN, chat_id=tid, session_id="session_mine", state=HO.WORKING))
+        db.commit()
+    assert HC.answer_home(engine, "athr_other", tid, line) is False, "another room's answer"
+    assert HC.deliver_run_line(engine, run, tid, line) is False, "another run"
+    plain = SimpleNamespace(id="session_mine", options_json="{}")
+    assert HC.deliver_run_line(engine, plain, tid, line) is False, "a run with no hand-over"
+    assert json.loads(S.get_row(engine, tid).messages_json) == []
+    assert HC.answer_home(engine, "athr_mine", tid, line) is True
+    mine = SimpleNamespace(id="session_mine", options_json=json.dumps({HO.HAND_OVER_OPTION: "ho_1"}))
+    assert HC.deliver_run_line(engine, mine, tid, {**line, "content": "the run's answer"}) is True
+    assert [m["content"] for m in json.loads(S.get_row(engine, tid).messages_json)] == [
+        "an answer", "the run's answer"]

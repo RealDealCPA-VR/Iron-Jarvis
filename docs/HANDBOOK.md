@@ -129,6 +129,49 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## Send a coding session to your other computer (v1.696.0)
+
+A coding session in **Chat › Code** can now go to your desk the way a chat
+can: its branch with all its commits, the changes you have not committed yet,
+and a note of what was done so far. On the desk it opens as a coding session
+on a branch of its own, with your uncommitted changes in place, and carries on
+by itself. Its result comes back into the same session on the laptop.
+
+**On the desk, once.** The same switch as for a chat: in **Settings ›
+Connections › Your other computers**, under the laptop, turn on **Hand me a
+whole chat**, then press **Check** on the laptop. It starts off.
+
+**On the laptop.** Open the session's **⋯** menu. Each paired computer that
+takes hand-overs has a row: **Send to desk** (not while a reply is running).
+Its card says what goes before anything is sent: **The branch main with 3
+commits, and 4 uncommitted changes.**, that a note of what was done goes with
+it, the size, whether the session is **Local only**, and that it travels
+unencrypted unless both computers are on Tailscale. Press **Send**. Your own
+folder, your branch and what you staged are not changed: the changes are read
+into a copy that is thrown away after the send.
+
+**On the desk.** The session is **From laptop: <title>**, in a new folder
+under **handed-over/laptop/**, on its own branch. Its first line says what
+arrived; the next line is the note of what was done. Iron Jarvis carries the
+work on there as a task from another computer: it may only edit files in that
+folder, it does not use the desk's memory, and it cannot run commands. When
+you write in that session yourself, it is your own coding session again.
+
+**What is refused, in words, before anything leaves.** A session whose folder
+is not in a git repository, a repository with no commit yet, a session that is
+working on a reply, a Local only session to a computer off your own network,
+and more than one hand-over carries (20 files, 25 MB each, 100 MB in all; the
+branch and the changes count as two files).
+
+**An outside coding tool.** A session that used Claude Code, Codex or another
+coding tool carries on in Chat › Code on the desk, with Iron Jarvis itself,
+and its first line says so: a task from another computer may only use what
+Iron Jarvis lets it use, which another tool's own commands cannot be held to.
+
+**Not yet.** Sending a Build › Code session (your own Claude Code or Codex
+session) comes in a later version. A question the desk would ask while it
+works on a coding session is not sent back: it decides by itself and says so.
+
 ## A workflow can wait until something happens (v1.695.0)
 
 A workflow step can now be a **Wait until**: the run stops at that step and
