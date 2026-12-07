@@ -329,6 +329,19 @@ export function progressWords(d: Download): string {
   return `${done} of ${total}${d.percent !== null ? ` · ${d.percent}%` : ""}`;
 }
 
+/** 43-d: why "Try it" is not on a server's installed models (its models are
+ *  not in the model menu, so no chat can be asked with them), and the one
+ *  step that puts them there when the daemon named one. "" when it is in the
+ *  menu (Try it is there). */
+export function notInMenuWords(server: Pick<LibraryServer, "label" | "in_menu" | "menu_step">): string {
+  if (server.in_menu) return "";
+  const step = server.menu_step.trim();
+  return `${server.label} is not in the model menu yet, so Try it is not offered for its models.${step ? ` ${step}` : ""}`;
+}
+
+/** The step names the Connections page: the line opens it too. */
+export const STEP_ON_CONNECTIONS = /\bon Connections\b/;
+
 /** The mark's tone for the calm badge. */
 export function fitTone(mark: FitMark): "green" | "amber" | "red" | "slate" {
   return mark === "fits" ? "green" : mark === "tight" ? "amber" : mark === "too_big" ? "red" : "slate";

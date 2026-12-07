@@ -13,12 +13,13 @@
  * "Picked for this chat"; anywhere else, a link to the chat's address).
  *
  * Read once when shown, then again on each of its own events (one per
- * answer and one at the end); nothing is polled. A try that is no longer
+ * answer and one at the end), and once when the events socket comes back
+ * after a drop while it still asks; nothing is polled. A try that is no longer
  * kept (the daemon restarted, or it fell out of the newest it keeps) says
  * so, and nothing more: no spinner, no Stop, never "Asking".
  */
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { FlaskConical, Loader2 } from "lucide-react";
 import { ApiError } from "@/lib/api";
@@ -99,7 +100,7 @@ export function ModelTryCard({
     void read();
   }, [read]);
 
-  const { events } = useEvents(20, { types: TRY_EVENT_TYPES });
+  const { events, connected } = useEvents(20, { types: TRY_EVENT_TYPES });
   const latest = events.find((e) => (e.payload as { id?: unknown } | undefined)?.id === start.id);
   const latestKey = latest ? `${latest.id ?? ""}|${(latest.payload as { done?: unknown }).done ?? ""}|${latest.type}` : "";
   useEffect(() => {
@@ -126,6 +127,23 @@ export function ModelTryCard({
   // still on its way (no failure yet). Gone or unreadable: not asking.
   const asking = !gone && (t ? t.state === "asking" : !err);
   const shown = gone ? null : t;
+
+  // The events socket came back after a drop (the daemon restarted, or the
+  // line did) while the card still says it asks: no event for this try may
+  // ever come again, so it is read once (a try the daemon no longer keeps
+  // turns to its "no longer kept" words). Never on the first connection
+  // (the mount's read covers that), and only on a change of the socket.
+  const lastUp = useRef<boolean | null>(null);
+  const everUp = useRef(false);
+  useEffect(() => {
+    const prev = lastUp.current;
+    if (prev === connected) return;
+    lastUp.current = connected;
+    if (!connected) return;
+    const back = everUp.current && prev === false;
+    everUp.current = true;
+    if (back && asking) void read();
+  }, [connected, asking, read]);
   const answered = (shown?.items ?? []).some((it) => it.new && !it.new.error);
 
   return (

@@ -31,7 +31,8 @@ export type TryState = "asking" | "done" | "stopped" | "failed";
 
 export interface TryAnswer {
   text: string;
-  /** Seconds it took; null = not known (never zero). */
+  /** Seconds it took; null = not known. 0 is a measured time under 0.05 s
+   *  ("under 0.1 s"). */
   seconds: number | null;
   /** Tokens it wrote; null = not known (never zero). */
   tokens: number | null;
@@ -77,13 +78,17 @@ export interface ChatChoice {
 const str = (v: unknown, max = 20_000): string => (typeof v === "string" ? v.slice(0, max) : "");
 const num = (v: unknown): number | null =>
   typeof v === "number" && Number.isFinite(v) && v > 0 ? v : null;
+/** A time: the daemon sends null when it is not known, and a measured time
+ *  rounded to tenths, so 0 is a time that WAS measured (under 0.05 s). */
+const secs = (v: unknown): number | null =>
+  typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : null;
 
 function decodeAnswer(raw: unknown, side: "old" | "new"): TryAnswer | null {
   if (!raw || typeof raw !== "object") return null;
   const r = raw as Record<string, unknown>;
   return {
     text: str(r.text),
-    seconds: num(r.seconds),
+    seconds: secs(r.seconds),
     tokens: num(r.tokens),
     ...(side === "old" ? { by: str(r.by, 120) } : { error: str(r.error, 400) }),
   };
@@ -120,9 +125,11 @@ export function decodeTry(raw: unknown): ModelTry | null {
   };
 }
 
-/** "2.5 s", "1 min 4 s"; "time not known" when it is not. */
+/** "2.5 s", "1 min 4 s", "under 0.1 s" for a measured time too short to
+ *  show in tenths; "time not known" when it is not known. */
 export function secondsWords(s: number | null): string {
   if (s === null) return "time not known";
+  if (s < 0.05) return "under 0.1 s";
   if (s < 60) return `${s.toFixed(1).replace(/\.0$/, "")} s`;
   const m = Math.floor(s / 60);
   return `${m} min ${Math.round(s - m * 60)} s`;

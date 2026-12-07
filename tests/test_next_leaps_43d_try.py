@@ -518,6 +518,35 @@ async def test_every_way_out_of_a_try_leaves_it_ended(wired, monkeypatch):
     assert [p["state"] for k, p in seen if k == EventType.MODEL_TRY_ENDED] == [T.FAILED]
 
 
+async def test_the_newest_twenty_tries_are_kept_and_an_older_one_says_it_is_no_longer_kept(wired):
+    """Review (43-d, note): the Handbook's "Iron Jarvis keeps the newest 20
+    tries". Twenty-one tries, each finished, through the real routes: the
+    oldest is let go (its card reads 404 in ``NOT_KEPT_WORDS``, and Stop on
+    it too) and the newest twenty still read back."""
+    app, platform, d, tried, own, seen, routed = wired
+    assert T.KEEP_RUNS == 20
+    # One answered question, so each try asks once.
+    tid = _save_chat(platform, [
+        {"role": "user", "content": _q(1)},
+        {"role": "assistant", "content": OLD[1], "route": {"provider": OWN_PROVIDER, "model": OWN_MODEL}},
+    ])
+    ids: list[str] = []
+    async with _client(app) as c:
+        for _ in range(21):
+            r = await c.post(f"/chat/threads/{tid}/try-model", json={"provider": "ollama", "model": QWEN})
+            assert r.status_code == 200, r.text
+            ids.append(r.json()["try"]["id"])
+            run = await _finish(d, ids[-1])
+            assert run.state == T.DONE, run.words
+        gone = await c.get(f"/chat/try-model/{ids[0]}")
+        stop_gone = await c.post(f"/chat/try-model/{ids[0]}/stop")
+        kept = [(await c.get(f"/chat/try-model/{i}")).status_code for i in ids[1:]]
+    assert gone.status_code == 404 and gone.json()["detail"] == T.NOT_KEPT_WORDS.format(n=20)
+    assert stop_gone.status_code == 404
+    assert kept == [200] * 20
+    assert len(tried.calls) == 21 and own.calls == []
+
+
 # --------------------------------------------------------------------------- #
 # 3. the prompt: the identity spine, as in any chat; the window planned
 # --------------------------------------------------------------------------- #
@@ -598,6 +627,10 @@ async def test_try_qwen_on_my_last_five_questions_from_chat(wired, server, monke
     assert LT.library_tools_for("try qwen on my last five questions") == ["model_library", "model_try"]
     assert LT.library_tools_for("can you test llama3.2 on these questions?") == ["model_library", "model_try"]
     assert "model_try" not in LT.library_tools_for("which models fit my PC?")
+    # A try/test/compare word next to "messages" or "answers" arms nothing
+    # unless a model is named (review note: these two arm no library tool).
+    assert LT.library_tools_for("send a test message to my phone") == []
+    assert LT.library_tools_for("compare these answers") == []
     assert default_permissions()["model_try"] == "allow"
 
     here = L.Target("ollama", "Ollama on this PC", "ollama", server.url, True, in_menu=True)

@@ -10,7 +10,11 @@
  *    on the chat page an event the page picks the model from ("Picked" ONLY
  *    when the page took it), elsewhere (Chat beside too) a link to that chat
  *    with the model picked.
- *  - It reads the try again on ITS events only.
+ *  - It reads the try again on ITS events only, and once when the events
+ *    socket comes back after a drop while it asks (a restarted daemon: gone).
+ *  - A time measured under 0.05 s says "under 0.1 s", never "not known".
+ *  - A server not in the model menu says why Try it is not there, with the
+ *    daemon's one step and, when that step is on Connections, its door.
  *  - A try no longer kept (404) says so and nothing more: no spinner, no
  *    Stop, never "Asking"; an unreadable first read claims no state either.
  *  - A question that had files attached says they were not sent.
@@ -44,6 +48,8 @@ const hooks = vi.hoisted(() => ({
   library: {} as Record<string, unknown>,
   threads: [] as { id: string; title: string }[],
   events: [] as Ev[],
+  /** The events socket's state, as the real hook reports it. */
+  connected: true,
 }));
 
 vi.mock("@/lib/api", () => ({
@@ -89,7 +95,7 @@ vi.mock("@/lib/api", () => ({
 vi.mock("@/lib/useEvents", () => ({
   useEvents: (_limit?: number, opts?: { types?: readonly string[] }) => ({
     events: opts?.types ? hooks.events.filter((e) => opts.types!.includes(e.type)) : hooks.events,
-    connected: true,
+    connected: hooks.connected,
   }),
 }));
 vi.mock("next/link", () => ({
@@ -180,6 +186,7 @@ function libraryWith(server: Record<string, unknown>) {
 
 beforeEach(() => {
   hooks.readFails = 0;
+  hooks.connected = true;
   hooks.gets.length = 0;
   hooks.posts.length = 0;
   hooks.events = [];
@@ -363,6 +370,53 @@ describe("the try's card", () => {
     );
     expect(screen.queryByTestId("model-try-card-attached-0")).toBeNull();
   });
+
+  it("a time measured under 0.05 s says under 0.1 s, never time not known", async () => {
+    const quick = tryOf("done", 5);
+    quick.items[0].new = { text: "New answer 1", seconds: 0, tokens: 30 };
+    quick.items[0].old = { ...quick.items[0].old, seconds: 0 };
+    hooks.tries.try1 = quick;
+    render(<ModelTryCard start={START} />);
+    expect((await screen.findByTestId("model-try-card-new-0")).textContent).toContain("under 0.1 s · 30 tokens");
+    expect(screen.getByTestId("model-try-card-old-0").textContent).toContain("under 0.1 s · 43 tokens");
+    // Not known stays not known.
+    expect(screen.getByTestId("model-try-card-old-4").textContent).toContain("time not known");
+  });
+
+  it("when the events socket comes back while it asks, reads the try once (a restarted daemon: gone)", async () => {
+    hooks.tries.try1 = tryOf("asking", 2);
+    hooks.connected = false;
+    const { rerender } = render(<ModelTryCard start={START} />);
+    await screen.findByTestId("model-try-card-stop");
+    expect(tryReads()).toBe(1);
+    // The first connection: the mount's read covers it, no second read.
+    hooks.connected = true;
+    rerender(<ModelTryCard start={START} />);
+    expect(tryReads()).toBe(1);
+    // The daemon restarts mid-try: the socket drops, then comes back, and no
+    // event for this try will ever come.
+    hooks.connected = false;
+    rerender(<ModelTryCard start={START} />);
+    hooks.readFails = 404;
+    hooks.connected = true;
+    rerender(<ModelTryCard start={START} />);
+    await waitFor(() => expect(screen.getByTestId("model-try-card-progress").textContent).toContain("no longer kept"));
+    expect(tryReads()).toBe(2);
+    expect(screen.queryByTestId("model-try-card-stop")).toBeNull();
+    expect(screen.getByTestId("model-try-card").querySelector(".animate-spin")).toBeNull();
+  });
+
+  it("a socket that comes back after the try ended reads nothing more", async () => {
+    const { rerender } = render(<ModelTryCard start={START} />);
+    await screen.findByTestId("model-try-card-use");
+    expect(tryReads()).toBe(1);
+    hooks.connected = false;
+    rerender(<ModelTryCard start={START} />);
+    hooks.connected = true;
+    rerender(<ModelTryCard start={START} />);
+    expect(screen.getByTestId("model-try-card-use")).toBeTruthy();
+    expect(tryReads()).toBe(1);
+  });
 });
 
 describe("a try card under a reply", () => {
@@ -414,6 +468,29 @@ describe("Model servers › Models › Installed › Try it", () => {
     hooks.library = libraryWith(SERVER);
     render(<ModelLibrary />);
     expect(await screen.findByTestId("installed-try-qwen3:8b")).toBeTruthy();
+    // In the menu: no line about it.
+    expect(screen.queryByTestId("installed-not-in-menu")).toBeNull();
+  });
+
+  it("on a server not in the model menu, says why Try it is not there, with the one step and its page", async () => {
+    // Ollama on this PC, not connected yet: the daemon's own step.
+    const step = "Connect Ollama on Connections to have it in the model menu.";
+    hooks.library = libraryWith({ ...SERVER, id: "ollama", in_menu: false, menu_step: step });
+    render(<ModelLibrary />);
+    const line = await screen.findByTestId("installed-not-in-menu");
+    expect(screen.queryByTestId("installed-try-qwen3:8b")).toBeNull();
+    expect(line.textContent).toBe(
+      `Ollama on this PC is not in the model menu yet, so Try it is not offered for its models. ${step} Open Connections`,
+    );
+    expect(within(line).getByTestId("installed-not-in-menu-door").getAttribute("href")).toBe("/connections");
+    cleanup();
+    // A saved server that is not in the menu, with no step named: the reason
+    // still, and no door to a page that would not do it.
+    hooks.library = libraryWith({ ...SERVER, label: "Ollama box", in_menu: false, menu_step: "" });
+    render(<ModelLibrary />);
+    const bare = await screen.findByTestId("installed-not-in-menu");
+    expect(bare.textContent).toBe("Ollama box is not in the model menu yet, so Try it is not offered for its models.");
+    expect(within(bare).queryByTestId("installed-not-in-menu-door")).toBeNull();
   });
 
   it("asks which chat, then tries the model on that chat's questions and shows the card", async () => {

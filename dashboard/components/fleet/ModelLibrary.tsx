@@ -28,13 +28,16 @@
  *   pick a chat (the newest first) and its last five questions are asked of
  *   that model; the card below the row shows each answer beside the one the
  *   chat got. Nothing is changed; "Use this model" opens that chat with it
- *   picked.
+ *   picked. A server that is not in the model menu says so on the Installed
+ *   card, with the one step that puts it there (and Open Connections when
+ *   that step is on Connections), instead of hiding Try it with no reason.
  *
  * At 390 px every row stacks: its words first, then its marks, then its
  * press; nothing sits side by side that cannot wrap (G11).
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import Link from "next/link";
 import { Boxes, Download as DownloadIcon, HardDrive, Loader2, Search } from "lucide-react";
 import { Badge, Card, Empty, ErrorNote, SkeletonRows } from "@/components/ui";
 import { DownloadProgress } from "@/components/fleet/DownloadProgress";
@@ -44,9 +47,11 @@ import { useEvents } from "@/lib/useEvents";
 import {
   CHANGE_EVENT_TYPES,
   DOWNLOAD_EVENT_TYPES,
+  STEP_ON_CONNECTIONS,
   fitTone,
   foldDownload,
   loadModel,
+  notInMenuWords,
   readDownloads,
   readLibrary,
   readRemoveCard,
@@ -62,6 +67,9 @@ import {
   type LibraryView,
   type RemoveCard,
 } from "@/lib/modelLibrary";
+
+/** Where the Ollama row (and the other model connections) live. */
+const CONNECTIONS_HREF = "/connections";
 
 /** The events the tab listens to: downloads, and a model loaded, unloaded or removed. */
 const LIBRARY_EVENT_TYPES = [...DOWNLOAD_EVENT_TYPES, ...CHANGE_EVENT_TYPES];
@@ -592,6 +600,25 @@ export function ModelLibrary() {
             {server.actions.why && (
               <p data-testid="installed-why" className="break-words text-xs leading-relaxed text-zinc-500">
                 {server.actions.why}
+              </p>
+            )}
+            {/* 43-d: Try it is not on these rows: say why, and the one step
+                that puts this server in the model menu (with its page). */}
+            {!server.in_menu && view.installed.length > 0 && (
+              <p data-testid="installed-not-in-menu" className="break-words text-xs leading-relaxed text-zinc-500">
+                {notInMenuWords(server)}
+                {STEP_ON_CONNECTIONS.test(server.menu_step) && (
+                  <>
+                    {" "}
+                    <Link
+                      data-testid="installed-not-in-menu-door"
+                      href={CONNECTIONS_HREF}
+                      className="text-zinc-300 underline decoration-white/20 underline-offset-2 hover:text-zinc-100"
+                    >
+                      Open Connections
+                    </Link>
+                  </>
+                )}
               </p>
             )}
             {removed && (

@@ -225,7 +225,8 @@ def _was_a_try(m: dict[str, Any]) -> bool:
 def _old_facts(m: dict[str, Any]) -> dict[str, Any]:
     """The answer the chat got, READ from it: its text byte for byte, which
     model gave it, how long it took and the tokens it wrote (``None`` = not
-    known, never zero)."""
+    known; tokens are never zero, and a time measured under 0.05 s is 0.0,
+    which the card says as "under 0.1 s")."""
     route = m.get("route") if isinstance(m.get("route"), dict) else {}
     by = str(route.get("label") or route.get("model") or route.get("provider") or "")
     timing = m.get("timing") if isinstance(m.get("timing"), dict) else {}
