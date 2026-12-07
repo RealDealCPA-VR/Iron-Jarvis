@@ -22,6 +22,9 @@ Pinned:
 * Keep and Start wait while the session's tool works; Keep also waits while
   anything else writes in the folder (its tool by itself, its check, a
   helper, another session's reply, a terminal), each said in its own words;
+  Start and Keep held off by anything else (a rewind, a move, the council's
+  own Start or Keep) say THAT reason, and while the council holds the
+  session every other door says what the council is doing (review 3);
   Keep from the hidden host's own Chat › Code route is refused, and so is
   asking the council there or starting its card there;
 * a session on its OWN branch (22-b) gets the kept attempt merged into its
@@ -95,6 +98,7 @@ class StandInHost(StandInTools):
     REAL claim (``HostedService._claim``: refused while a reply runs)."""
 
     _claim = HostedService._claim
+    _same_tool = staticmethod(HostedService._same_tool)
 
     def __init__(self, app, scripts, **kw) -> None:
         super().__init__(app, scripts, **kw)
@@ -270,9 +274,10 @@ async def test_a_council_from_a_codex_session_ends_with_one_card_there_and_keep_
     live.turn = None
 
     # Keep while the session is held for something else (archiving, a merge):
-    # refused by the session's own claim, nothing changed.
+    # refused in THAT holder's words (review 3 of 23-c), nothing changed.
     live.claim = "being archived"
-    await keep_refused(H.KEEP_WHILE_RUNNING.format(tool=H.tool_label(row)))
+    await keep_refused(H.HELD.format(what="being archived", nothing=H.NOTHING_CHANGED_TAIL))
+    assert live.claim == "being archived", "another holder's claim is never let go by Keep"
     live.claim = ""
 
     # Keep while anything else writes in the folder (review 2 of 23-c; read
@@ -298,6 +303,34 @@ async def test_a_council_from_a_codex_session_ends_with_one_card_there_and_keep_
     svc._in_a_terminal = lambda _row: True  # the session is open in a terminal
     await keep_refused(BR.IN_TERMINAL.format(label=lab))
     del svc._in_a_terminal
+    assert live.claim == ""
+    # The folder rule cannot be read (review 3): said as such, never a reply.
+    real_words = BR.files_busy_words
+
+    def unreadable(*_a: Any, **_k: Any) -> str:
+        raise RuntimeError("the folder rule could not be read")
+
+    BR.files_busy_words = unreadable
+    try:
+        await keep_refused(H.FOLDER_UNSURE)
+    finally:
+        BR.files_busy_words = real_words
+    # While Keep holds the session (inside its locks), every other door says
+    # "This session is keeping one of the council's attempts …" (review 3).
+    seen: list[tuple[str, str, str]] = []
+    real_busy = H.folder_busy
+
+    def probe(svc_: Any, rec: Any) -> str:
+        seen.append(other_doors(svc, rec))
+        return "The probe says the folder is busy."
+
+    H.folder_busy = probe
+    try:
+        await keep_refused("The probe says the folder is busy.")
+    finally:
+        H.folder_busy = real_busy
+    said = "This session is keeping one of the council's attempts — try again in a moment."
+    assert seen == [(H.CLAIM_KEEP, said, said)]
     assert live.claim == ""
 
     # KEEP the second: only Codex's files, in the folder, NOT committed.
@@ -395,6 +428,133 @@ async def test_start_waits_while_the_sessions_tool_works_and_the_card_stays_good
     assert card["plan_id"] in C._PLANS
     host = H._find(app.state.platform.engine, row.id)
     assert not host or not S._messages(host[0])
+
+
+def other_doors(svc: StandInHost, rec: Any) -> tuple[str, str, str]:
+    """``(claim, a claim's refusal, a message's refusal)`` of the Build ›
+    Code session ``rec`` NOW, through the service's REAL ``_claim`` (the
+    door of Archive, Delete, Rewind, Branch, Open in terminal, the move to
+    another account, the switch of tool) and its REAL ``_start_turn_in``
+    (a message). Runs in a worker thread (``folder_busy``'s), so the message
+    door gets a loop of its own; it refuses before anything is awaited."""
+    live = svc.live[rec.id]
+    try:
+        svc._claim(live, "being archived")
+        door = "it was claimed"
+        live.claim = ""
+    except Refused as exc:
+        door = exc.sentence
+    try:
+        asyncio.run(HostedService._start_turn_in(svc, rec, rec.id, "t-probe", "hello", []))
+        message = "it was sent"
+    except Refused as exc:
+        message = exc.sentence
+    return live.claim, door, message
+
+
+async def test_start_and_keep_held_by_anything_but_its_reply_say_that_holders_reason(app, fake, repo, monkeypatch):
+    """Review 3 of 23-c: with NO reply running, a Build › Code session held
+    by something else is refused by Start and by Keep in THAT holder's words
+    (``council_hosts.held_words``), never "once Codex's reply has ended"; the
+    card stays good, the holder's claim stays, nothing is written. While the
+    council's own Start holds the session, every other door reads "This
+    session is starting the council — try again in a moment.", and a
+    folder rule that cannot be read is said as such."""
+    from iron_jarvis.hosted import ci_fix_app as CF
+    from iron_jarvis.hosted import tool_switch as TS
+    from iron_jarvis.hosted import words as W
+
+    await enable(app)
+    wire_models(app, monkeypatch, World({"ollama": failing_script()}))
+    svc = host_tools(app, SCRIPTS)
+    row = codex_session(app, svc, repo)
+    sid = row.id
+    seats = [{"provider": "ollama", "model": "glm-local"}]
+    status, card = await asgi(app, "POST", f"/build/app/sessions/{sid}/council/plan", {"task": TASK, "seats": seats})
+    assert status == 200, card
+    host = H._find(app.state.platform.engine, sid)[0]
+    live = svc.live[sid]
+    label = H.tool_label(row)
+    assert live.turn is None and not live.starting and not live.opening, "no reply runs"
+
+    async def both(start_words: str, keep_words: str) -> None:
+        held = live.claim
+        status, body = await asgi(app, "POST", f"/build/app/sessions/{sid}/council/start",
+                                  {"plan_id": card["plan_id"]})
+        assert (status, body.get("detail")) == (409, start_words), body
+        status, body = await asgi(app, "POST", f"/build/app/sessions/{sid}/council/keep",
+                                  {"thread": host.id, "turn_id": "bt_earlier", "attempt": "try1"})
+        assert (status, body.get("detail")) == (409, keep_words), body
+        assert card["plan_id"] in C._PLANS, "the card stays good"
+        assert live.claim == held, "a refused Start or Keep never lets another holder's claim go"
+        assert council_lines(svc, sid) == [] and git("status", "--porcelain", cwd=repo) == ""
+        assert not S._messages(S.get_row(app.state.platform.engine, host.id))
+
+    # Every holder of the session's claim there is: its own words, the tail.
+    holders = ("being archived", "being deleted", "being branched", "being rewound", "moving to another account",
+               W.CLAIM_TERMINAL, TS.CLAIM, CF.CLAIM)
+    for holder in holders:
+        live.claim = holder
+        await both(H.HELD.format(what=holder, nothing=H.NOTHING_STARTED_TAIL),
+                   H.HELD.format(what=holder, nothing=H.NOTHING_CHANGED_TAIL))
+    assert H.HELD.format(what="being rewound", nothing=H.NOTHING_STARTED_TAIL) == (
+        "This session is being rewound right now. Try again in a moment; nothing started.")
+    # The council's own Start or Keep holds it (another window, a second press).
+    live.claim = H.CLAIM_START
+    await both(H.COUNCIL_STARTING.format(nothing=H.NOTHING_STARTED_TAIL),
+               H.COUNCIL_STARTING.format(nothing=H.NOTHING_CHANGED_TAIL))
+    live.claim = H.CLAIM_KEEP
+    await both(H.COUNCIL_ACTING.format(nothing=H.NOTHING_STARTED_TAIL),
+               H.COUNCIL_ACTING.format(nothing=H.NOTHING_CHANGED_TAIL))
+    live.claim = ""
+    # The control: a reply of its tool starting (no turn yet) is its reply.
+    for flag in ("starting", "opening"):
+        setattr(live, flag, True)
+        await both(H.RUNNING.format(tool=label), H.KEEP_WHILE_RUNNING.format(tool=label))
+        setattr(live, flag, False)
+
+    # While the council's Start holds the session, the other doors say so.
+    seen: list[tuple[str, str, str]] = []
+    real = H.folder_busy
+
+    def probe(svc_: Any, rec: Any) -> str:
+        seen.append(other_doors(svc, rec))
+        return "The probe says the folder is busy."
+
+    monkeypatch.setattr(H, "folder_busy", probe)
+    status, body = await asgi(app, "POST", f"/build/app/sessions/{sid}/council/start", {"plan_id": card["plan_id"]})
+    assert (status, body.get("detail")) == (409, f"The probe says the folder is busy. {H.NOTHING_STARTED}"), body
+    said = "This session is starting the council — try again in a moment."
+    assert seen == [(H.CLAIM_START, said, said)]
+    assert live.claim == "" and card["plan_id"] in C._PLANS
+
+    # The folder rule cannot be read: said as such, never as a reply.
+    monkeypatch.setattr(H, "folder_busy", real)
+
+    def unreadable(*_a: Any, **_k: Any) -> str:
+        raise RuntimeError("the folder rule could not be read")
+
+    monkeypatch.setattr(BR, "files_busy_words", unreadable)
+    status, body = await asgi(app, "POST", f"/build/app/sessions/{sid}/council/start", {"plan_id": card["plan_id"]})
+    assert (status, body.get("detail")) == (409, f"{H.FOLDER_UNSURE} {H.NOTHING_STARTED}"), body
+    assert live.claim == "" and card["plan_id"] in C._PLANS and council_lines(svc, sid) == []
+
+
+def test_the_councils_claims_read_as_a_sentence_in_every_other_door():
+    """``hosted/words.CLAIMED`` is how Archive, Delete, Rewind, Branch, Open
+    in terminal, the moves and a message refuse a held session."""
+    from iron_jarvis.hosted import words as W
+
+    assert W.CLAIMED.format(what=H.CLAIM_START) == "This session is starting the council — try again in a moment."
+    assert W.CLAIMED.format(what=H.CLAIM_KEEP) == (
+        "This session is keeping one of the council's attempts — try again in a moment.")
+    # held_words, pure: the claim first (``_claim``'s own order), then the reply.
+    running = SimpleNamespace(claim="", turn=RunningTurn(), starting=False, opening=False)
+    assert H.held_words(running, "Codex", keep=False) == H.RUNNING.format(tool="Codex")
+    assert H.held_words(running, "Codex", keep=True) == H.KEEP_WHILE_RUNNING.format(tool="Codex")
+    both = SimpleNamespace(claim="being rewound", turn=RunningTurn(), starting=False, opening=False)
+    assert H.held_words(both, "Codex", keep=True) == H.HELD.format(what="being rewound",
+                                                                    nothing=H.NOTHING_CHANGED_TAIL)
 
 
 async def test_a_second_council_while_one_works_is_refused_in_the_councils_words(app, fake, repo, monkeypatch):

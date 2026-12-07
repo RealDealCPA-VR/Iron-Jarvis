@@ -14,7 +14,9 @@ Code's own routes use (``council.prepare``, ``build_attempts.maybe_start``,
   what that card showed (the plan id proves it was seen, a seat that changed
   since is refused), with the session HELD (``service._claim``: no message
   starts while the attempts' copies are made from its folder), never while
-  its tool works. The tools are handed a summary of THIS session so far. The
+  its tool works; a session held by anything else is refused in that
+  holder's words (``council_hosts.held_words``, Keep too). The tools are
+  handed a summary of THIS session so far. The
   session's log gets one ``council`` line ({thread, turn, task}); answers
   ``{thread, turn}``.
 * ``GET /build/app/sessions/{sid}/council?thread=&turn=`` — the card: the
@@ -49,8 +51,12 @@ from ...harness import sessions as S
 
 log = logging.getLogger(__name__)
 
-#: What holds the Build › Code session while the council starts or Keep lands.
-CLAIM = "the council"
+#: What holds the Build › Code session while the council starts (the copies
+#: are made from its folder) or Keep lands there (review 3 of 23-c: each
+#: reads in every other door's ``hosted/words.CLAIMED``, "This session is
+#: starting the council — try again in a moment.").
+CLAIM_START = H.CLAIM_START
+CLAIM_KEEP = H.CLAIM_KEEP
 
 
 class PlanBody(BaseModel):
@@ -202,9 +208,12 @@ def register(app: FastAPI, d: Any) -> None:
         live = service._live(row)  # noqa: SLF001
         label = H.tool_label(row)
         try:
-            service._claim(live, CLAIM)  # noqa: SLF001 — no message starts while the copies are made
+            service._claim(live, CLAIM_START)  # noqa: SLF001 — no message starts while the copies are made
         except SV.Refused:
-            return _no(H.RUNNING.format(tool=label))
+            # Review 3 of 23-c: the one true reason (its reply, the council's
+            # own Start or Keep, or whatever else holds it), never a reply
+            # that does not run.
+            return _no(H.held_words(live, label, keep=False))
         try:
             # Anything still writing in its folder (its tool by itself, its
             # helpers, its check, a terminal, another session's reply there):
@@ -264,7 +273,7 @@ def register(app: FastAPI, d: Any) -> None:
             log.warning("a council from Build › Code could not start", exc_info=True)
             return _no(plain_failure("The council could not start.", exc), 500)
         finally:
-            if live.claim == CLAIM:
+            if live.claim == CLAIM_START:
                 live.claim = ""
 
     @app.get("/build/app/sessions/{sid}/council")
@@ -306,9 +315,9 @@ def register(app: FastAPI, d: Any) -> None:
             return refused
         live = service._live(row)  # noqa: SLF001
         try:
-            service._claim(live, CLAIM)  # noqa: SLF001
+            service._claim(live, CLAIM_KEEP)  # noqa: SLF001
         except SV.Refused:
-            return _no(H.KEEP_WHILE_RUNNING.format(tool=H.tool_label(row)))
+            return _no(H.held_words(live, H.tool_label(row), keep=True))
         _STARTING.add(host.id)
         _GIT_ACTING.add(host.id)
         try:
@@ -335,7 +344,7 @@ def register(app: FastAPI, d: Any) -> None:
         finally:
             _GIT_ACTING.discard(host.id)
             _STARTING.discard(host.id)
-            if live.claim == CLAIM:
+            if live.claim == CLAIM_KEEP:
                 live.claim = ""
 
     @app.post("/build/app/sessions/{sid}/council/discard")
@@ -365,4 +374,4 @@ def register(app: FastAPI, d: Any) -> None:
             _STARTING.discard(host.id)
 
 
-__all__ = ["CLAIM", "DiscardBody", "KeepBody", "PlanBody", "StartBody", "card_view", "live_attempts", "register"]
+__all__ = ["CLAIM_KEEP", "CLAIM_START", "DiscardBody", "KeepBody", "PlanBody", "StartBody", "card_view", "live_attempts", "register"]

@@ -19,7 +19,9 @@ nothing itself:
   work not committed). A session in its folder directly: Keep lands the kept
   result in the folder as changes NOT COMMITTED (``attempts.land``), never a
   move onto the attempt's branch (:func:`lands_in_folder`). Keep waits while
-  the Build › Code session's tool works (:func:`keep_refusal`). The tools
+  the Build › Code session's tool works (:func:`keep_refusal`); Start and
+  Keep held off by anything else say that holder's reason
+  (:func:`held_words`). The tools
   are handed a summary of the Build › Code session so far (Release C's
   written hand-off from its own log, :func:`hosted_handoff`).
 * **Chat** (``settings/records_build.CouncilStartTool``): "ask the council to
@@ -81,6 +83,26 @@ COUNCIL_ACTING = (
 COUNCIL_HOST_BUSY = "The council in this session is busy right now. Try again in a moment; {nothing}."
 NOTHING_STARTED_TAIL = "nothing started"
 NOTHING_CHANGED_TAIL = "nothing was changed"
+#: Review 3 of 23-c: what holds a Build › Code session (``service._claim``)
+#: while its council's Start makes the copies from its folder, and while Keep
+#: lands there. Every other door of the session says it through
+#: ``hosted/words.CLAIMED`` ("This session is starting the council — try
+#: again in a moment."), so each reads as the end of "This session is …".
+CLAIM_START = "starting the council"
+CLAIM_KEEP = "keeping one of the council's attempts"
+#: Start or Keep pressed while the council's own Start holds the session
+#: (another window, a second press).
+COUNCIL_STARTING = "The council is starting in this session right now. Try again in a moment; {nothing}."
+#: Start or Keep pressed while something else holds the session (a rewind, a
+#: branch, a move to another account, a switch of coding tool, a terminal
+#: being opened, archiving): THAT holder's own words (``live.claim``).
+HELD = "This session is {what} right now. Try again in a moment; {nothing}."
+#: The folder's busy rule could not be read (unsure is busy): said as such,
+#: never as a reply that may not be running.
+FOLDER_UNSURE = (
+    "Iron Jarvis could not tell whether anything is still working in this session's folder, so it waits. "
+    "Try again in a moment."
+)
 #: Discard all pressed while ITS council still works.
 DISCARD_RUNNING = "Discard all waits until every attempt has ended. Stop them, or wait for them to finish."
 NOT_HOSTED = "That council is not one of this session's."
@@ -415,7 +437,35 @@ def folder_busy(svc: Any, rec: Any) -> str:
         return BR.files_busy_words(svc, rec, live)
     except Exception:  # noqa: BLE001 — unsure is busy
         log.warning("could not tell whether a Build › Code session's folder is free", exc_info=True)
-        return KEEP_WHILE_RUNNING.format(tool=tool_label(rec))
+        return FOLDER_UNSURE
+
+
+def held_words(live: Any, tool: str, *, keep: bool) -> str:
+    """WHY THE BUILD › CODE SESSION COULD NOT BE HELD for its council's Start
+    (``keep=False``) or Keep (``keep=True``), in the council's words — read
+    right after ``service._claim`` refused, in the order that function
+    refuses (review 3 of 23-c: the one true reason, never "its reply" when
+    no reply runs):
+
+    * a claim (``live.claim``): the council's own Start (:data:`CLAIM_START`,
+      :data:`COUNCIL_STARTING`) or Keep (:data:`CLAIM_KEEP`,
+      :data:`COUNCIL_ACTING`) in another window, else THAT holder's own words
+      (:data:`HELD`: "This session is being rewound right now. …");
+    * else its tool's reply runs or is starting (``live.turn`` /
+      ``live.starting`` / ``live.opening``): :data:`RUNNING` (Start) or
+      :data:`KEEP_WHILE_RUNNING` (Keep).
+
+    Every ``_claim`` refusal of ``routes/build_app_council`` is said by this
+    one function. Pure."""
+    nothing = NOTHING_CHANGED_TAIL if keep else NOTHING_STARTED_TAIL
+    claim = str(getattr(live, "claim", "") or "")
+    if claim == CLAIM_START:
+        return COUNCIL_STARTING.format(nothing=nothing)
+    if claim == CLAIM_KEEP:
+        return COUNCIL_ACTING.format(nothing=nothing)
+    if claim:
+        return HELD.format(what=claim, nothing=nothing)
+    return (KEEP_WHILE_RUNNING if keep else RUNNING).format(tool=tool)
 
 
 def keep_refusal(platform: Any, row: Any, *, held: bool = False) -> str:
@@ -525,11 +575,13 @@ def card_words(card: dict[str, Any]) -> str:
 
 
 __all__ = [
-    "ARCHIVED", "ASK_FROM_ITS_SESSION", "COUNCIL_ACTING", "COUNCIL_HOST_BUSY", "COUNCIL_WORKING", "DISCARD_RUNNING",
-    "EVENT", "HOST_KEY", "HostRefused", "KEEP_WHILE_RUNNING", "KIND_BUILD_CODE",
+    "ARCHIVED", "ASK_FROM_ITS_SESSION", "CLAIM_KEEP", "CLAIM_START", "COUNCIL_ACTING", "COUNCIL_HOST_BUSY",
+    "COUNCIL_STARTING", "COUNCIL_WORKING", "DISCARD_RUNNING",
+    "EVENT", "FOLDER_UNSURE", "HELD", "HOST_KEY", "HostRefused", "KEEP_WHILE_RUNNING", "KIND_BUILD_CODE",
     "MESSAGE_ON_HOST", "NOTHING_CHANGED_TAIL", "NOTHING_STARTED", "NOTHING_STARTED_TAIL", "NOT_HOSTED", "NO_FOLDER",
     "PLANNING", "RUNNING", "account_title", "address_of", "addresses", "card_words",
     "clean_host", "host_for", "host_of", "hosted_handoff", "hosted_row_of", "is_hidden", "keep_refusal",
-    "folder_busy", "lands_in_folder", "last_question", "level_for", "level_now", "notice_fields", "read_events",
+    "folder_busy", "held_words", "lands_in_folder", "last_question", "level_for", "level_now", "notice_fields",
+    "read_events",
     "session_caller", "session_parent", "session_pin", "tool_label", "write_event",
 ]
