@@ -58,6 +58,7 @@ import { UnattendedAskNote } from "@/components/UnattendedAskNote";
 import { ReportsTo } from "@/components/ReportsTo";
 // Leap 08-b: a goal's list, kept from one try to the next.
 import { GoalListLine } from "@/components/GoalListLine";
+import { GoalWakeLine } from "@/components/GoalWakeLine";
 // v1.446.0 (review item 23): the app-wide Emergency stop store — this page
 // feeds it from its own read and its button's answer.
 import { noteEmergencyStop } from "@/components/EmergencyStopStrip";
@@ -1439,6 +1440,8 @@ function GoalsSection() {
                       {checkerCost(g) ? <div data-testid={`goal-checker-cost-${g.id}`}>{checkerCost(g)}</div> : null}
                       {/* Leap 08-b: its list, kept from one try to the next. */}
                       <GoalListLine goal={g} />
+                      {/* Leap 08-c: what wakes it, and when it tells you. */}
+                      <GoalWakeLine goalId={g.id} wake={g.wake} reports={!!g.reports_to} onChanged={goals.reload} />
                     </dl>
                     {budgetPause(g) ? (
                       <GoalBudgetAdd goal={g} onChanged={goals.reload} />

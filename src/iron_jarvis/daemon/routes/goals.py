@@ -65,7 +65,7 @@ from ...core.failures import plain_failure
 from ...core.logging import get_logger
 from ...goals.models import GOAL_STATES, GoalContractRecord, grants_violation
 from ...goals.store import goal_view
-from ..schemas import GoalBudgetPatch, GoalContractCreate, GoalGrantsPatch
+from ..schemas import GoalBudgetPatch, GoalContractCreate, GoalGrantsPatch, GoalTellPatch
 
 log = get_logger("daemon.goals")
 
@@ -404,6 +404,11 @@ def register(app: FastAPI, d) -> None:
         # counts ride every serialized goal (the card's line), its items only
         # the detail route (the card's "Show the list" reads it lazily).
         view["worklist"] = _engine().list_view(record.id, items=list_items)
+        # Leap 08-c: a watched page whose last reading failed says so.
+        if any(e.get("kind") == "page_changed" for e in (view.get("wake") or {}).get("on") or []):
+            from ...goals.wake import page_problem_words
+
+            view["wake"]["page_problem"] = page_problem_words(d.platform.engine, record)
         return view
 
     @app.get("/goals")
@@ -610,6 +615,18 @@ def register(app: FastAPI, d) -> None:
                     default_verifier, d.platform, str(done_when), agent_name=str(fields.get("agent_name") or "")
                 )
                 fields["verifier"] = verifier
+        if fields.get("wake_on"):
+            # Leap 08-c: a start nothing on this computer hears is refused in
+            # words that say what sets it up (the reads are off the loop),
+            # before the understanding step spends a model call.
+            from ...goals.wake import wakes_problem
+
+            problem = await asyncio.to_thread(
+                lambda: wakes_problem(fields.get("wake_on"), platform=d.platform,
+                                      local_only=fields.get("local_only") is True)
+            )
+        else:
+            problem = None
         # Intent-first release 5: the understanding step, ONCE, on the words
         # the user typed (or kept from the card's template over their own
         # message), on the model its tries will use (its agent's pair, else
@@ -627,6 +644,8 @@ def register(app: FastAPI, d) -> None:
         if _kept is not None:
             fields["understood_json"] = json.dumps(_kept, ensure_ascii=True, sort_keys=True)
         try:
+            if problem:
+                raise ValueError(problem)
             record = await _engine().create_goal(**fields, origin="api")
         except ValueError as exc:
             # The store's refusal sentence VERBATIM — it already says why and
@@ -634,6 +653,40 @@ def register(app: FastAPI, d) -> None:
             raise HTTPException(status_code=400, detail=plain_failure("That goal could not be saved.", exc))
         # Review: the payload reads SQLite (asks, the chat's title): off the loop.
         return {"goal": await asyncio.to_thread(_payload, record)}
+
+    @app.post("/goals/{goal_id}/tell")
+    def tell_goal_contract(goal_id: str, body: GoalTellPatch) -> dict[str, Any]:
+        """Leap 08-c: "Tell me less" (``less``: only its finish and what
+        needs you) or "Tell me when something changes" (``on_change``).
+        Recorded with its Undo (the setting back as it was); answers the
+        setting it had as ``previous``."""
+        _record_or_404(goal_id)
+        from ...goals.wake import norm_tell
+        from ...settings import page_records as _pr
+        from ...settings.records_history import WAKE_CHANGE_MARK
+
+        try:
+            prior = _pr.snapshot(d.platform, "goal_contract", goal_id)
+        except Exception:  # noqa: BLE001 — no snapshot: nothing to record
+            prior = None
+        tell = norm_tell(body.tell)
+        try:
+            record, before = _engine().store.set_tell(goal_id, tell)
+        except ValueError as exc:
+            raise HTTPException(status_code=404, detail=plain_failure("That goal was not changed.", exc))
+        action_id = ""
+        if isinstance(prior, dict) and norm_tell(before) != tell:
+            words = "Tell me less" if tell == "less" else "Tell me when something changes"
+            action_id = _pr.journal_removal(
+                d.platform, tool="goal_update", record="goal_contract", name=goal_id,
+                prior={**prior, WAKE_CHANGE_MARK: True},
+                summary=f"{words}: the goal '{prior.get('name') or goal_id}'.",
+            )
+        return {
+            "goal": _payload(record),
+            "previous": norm_tell(before),
+            **({"action_id": action_id} if action_id else {}),
+        }
 
     @app.patch("/goals/{goal_id}")
     def patch_goal_contract(goal_id: str, body: GoalBudgetPatch) -> dict[str, Any]:

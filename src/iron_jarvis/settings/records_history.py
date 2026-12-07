@@ -573,6 +573,11 @@ def restore_goal_contract(platform: Any, goal_id: str, prior: dict[str, Any] | N
             if prior.get(BUDGET_CHANGE_MARK) and prior.get("budget_json"):
                 # Leap 08-a: the Undo of Add budget puts the budget back.
                 row.budget_json = str(prior.get("budget_json"))
+            if prior.get(WAKE_CHANGE_MARK):
+                # Leap 08-c: the Undo of a change to what wakes it, or of Tell
+                # me less, puts both back (never its wake's books).
+                row.wake_json = str(prior.get("wake_json") or "")
+                row.tell = str(prior.get("tell") or "")
             if row.state != "tripped":
                 # Leap 08-a: a goal put back PAUSED AT ITS BUDGET is marked so
                 # again (merged into today's breaker: its failures are the
@@ -675,6 +680,10 @@ REPORT_CHANGE_MARK = "_report_change"
 #: its Undo puts the budget back (and the budget pause with it); an Undo of a
 #: pause alone never touches the budget.
 BUDGET_CHANGE_MARK = "_budget_change"
+#: Leap 08-c: the snapshot marker of a change to what wakes a goal, or to
+#: when it tells you (Tell me less), so its Undo puts them back; an Undo of a
+#: pause alone never touches them.
+WAKE_CHANGE_MARK = "_wake_change"
 
 
 def _contract_name(before: dict[str, Any], goal_id: str) -> str:
@@ -728,6 +737,13 @@ async def update_goal_contract(
     raw_budget = args.get("budget")
     if others:
         return ToolResult(ok=False, error=CONTRACT_FIELDS_REFUSAL)
+    if any(args.get(k) is not None for k in ("tell", "watch_page", "wake_on")):
+        # Leap 08-c: what wakes it, and when it tells you: their own call.
+        if status or isinstance(report_here, bool) or raw_budget is not None:
+            return ToolResult(
+                ok=False, error="Change what wakes it, or when it tells you, on its own; change the rest in another step."
+            )
+        return await _change_contract_wake(tool, eng, goal_id, before, args)
     if raw_budget is not None:
         # Leap 08-a: Add budget — its own call (it may resume the goal), the
         # same door as the Autonomy page's Add budget (``GoalEngine.add_budget``).
@@ -834,6 +850,58 @@ async def update_goal_contract(
         data={
             "record_change": tool._card(
                 "Goal changed", label, _describe_contract(before), _describe_contract(after), f"goal.{goal_id}"
+            )
+        },
+    )
+
+
+async def _change_contract_wake(
+    tool: Any, eng: Any, goal_id: str, before: dict[str, Any], args: dict[str, Any]
+) -> ToolResult:
+    """Leap 08-c: change what wakes a goal from chat (``watch_page`` /
+    ``wake_on``; ``wake_on: []`` with no page = nothing wakes it) and when
+    it tells you (``tell``: ``less`` = Tell me less, ``on_change`` = Tell
+    me when something changes). Checked first (a public page, none for Local
+    only work, a start this computer hears); Undo puts both back."""
+    from ..goals import wake as W
+    from ..goals.tools import wakes_of
+
+    platform = tool.platform
+    name = _contract_name(before, goal_id)
+    said: list[str] = []
+    try:
+        if args.get("watch_page") is not None or args.get("wake_on") is not None:
+            wakes = wakes_of(args)
+            problem = await asyncio.to_thread(
+                lambda: W.wakes_problem(wakes, platform=platform, local_only=bool(before.get("local_only")))
+            )
+            if problem:
+                return ToolResult(ok=False, error=f"The goal from chat '{name}' was not changed: {problem.rstrip('.')}.")
+            record, _was = await asyncio.to_thread(eng.store.set_wake, goal_id, wakes)
+            said.append(W.wake_words(record.decoded_wake()) or "Nothing wakes it now.")
+        if args.get("tell") is not None:
+            record, _was = await asyncio.to_thread(eng.store.set_tell, goal_id, str(args.get("tell") or ""))
+            said.append(W.TELL_WORDS[W.norm_tell(record.tell)])
+    except ValueError as exc:
+        return ToolResult(ok=False, error=f"The goal from chat '{name}' was not changed: {exc}.")
+    after = await asyncio.to_thread(snap_goal_contract, platform, goal_id)
+
+    def _words(snap: "dict[str, Any] | None") -> str:
+        if not snap:
+            return ""
+        try:
+            wake = json.loads(snap.get("wake_json") or "{}")
+        except (TypeError, ValueError):
+            wake = {}
+        woke = W.wake_words(wake if isinstance(wake, dict) else {}) or "Nothing wakes it."
+        return f"{woke} {W.TELL_WORDS[W.norm_tell(snap.get('tell'))]}"
+
+    return ToolResult(
+        ok=True,
+        output=f"Changed the goal from chat '{name}': {' '.join(said)} Undo puts it back as it was.",
+        data={
+            "record_change": tool._card(
+                "Goal changed", f"Goal from chat “{name}”", _words(before), _words(after), f"goal.{goal_id}"
             )
         },
     )

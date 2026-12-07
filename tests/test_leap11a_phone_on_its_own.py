@@ -327,8 +327,9 @@ async def test_every_start_kind_fired_inside_a_pc_request_runs_without_the_mark(
         PC_STARTED.reset(mark)
         FROM_PHONE.reset(phone)
     # Every kind reaches the rules except a schedule (it starts at a time,
-    # through the scheduler's own thread); every kind reaches the waiters.
-    assert len(seen) == len(START_KINDS) - 1
+    # through the scheduler's own thread) and a watched web page (leap 08-c:
+    # only the goals that watch it hear it); every kind reaches the waiters.
+    assert len(seen) == len(START_KINDS) - 2
     assert set(seen) == {("", False, "")}, seen
     assert len(waited) == len(START_KINDS)
     assert set(waited) == {("", False, "")}, waited

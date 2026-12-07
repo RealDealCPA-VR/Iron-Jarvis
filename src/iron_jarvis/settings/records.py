@@ -481,6 +481,12 @@ _CREATE_SENTINEL = re.compile(
 _CREATE_GOAL = re.compile(_CREATE_VERB + r"goals?\b" + _NOT_A_GOAL_RECORD, re.IGNORECASE)
 #: Leap 08-a: Add budget to a goal ("add more budget", "raise its budget to
 #: $10", "give it more budget"). Read only beside a goal word.
+#: Leap 08-c: when a goal tells you ("tell me less about the quotes goal",
+#: "only tell me when it changes something").
+_GOAL_TELL = re.compile(
+    r"\btell\s+me\s+less\b|\b(?:only|just)\s+tell\s+me\s+when\b|\bstop\s+telling\s+me\s+(?:about\s+)?every\b",
+    re.IGNORECASE,
+)
 _GOAL_BUDGET = re.compile(
     r"\b(?:add|give|raise|increase|top\s+up|bump|extend)\b[^.?!\n]{0,40}?\bbudget\b|\bmore\s+budget\b",
     re.IGNORECASE,
@@ -921,6 +927,13 @@ def _record_tools_named(t: str, *, workflow_names: "list[str] | tuple[str, ...]"
     if _KEEP_AT_IT.search(t):
         # Leap 08-a: "keep at it until it is done" is a goal that works.
         out += ["goal_list", "goal_start"]
+    if W.page_changes(t):
+        # Leap 08-c: "watch this page and tell me when it changes" is a goal
+        # that wakes on a watcher on a web page.
+        out += ["goal_list", "goal_start"]
+    if _GOAL_WORDS.search(t) and _GOAL_TELL.search(t):
+        # Leap 08-c: "tell me less about the quotes goal" (goal_update tell).
+        out += ["goal_list", "goal_update"]
     # v1.442.0 (Wave 7): "a workflow that drafts a reply to EVERY NEW EMAIL
     # from a client" — a standing request about every new arrival is a rule's
     # trigger (a workflow alone never starts by itself).
@@ -4620,7 +4633,10 @@ class GoalUpdateTool(_GoalTool):
         "the user can finish it (goal_list says so), `report_here`: true "
         "makes each try report in THIS chat, false stops its reports (Stop reporting), and "
         "`budget`: Add budget, its budget in dollars, checked before each try (more than it has "
-        "used; a goal that paused at its budget carries on). " + KEEP_WITHOUT_ARG_WORDS
+        "used; a goal that paused at its budget carries on). A goal from chat can also change what "
+        "WAKES it for one try (`watch_page`: a public web page; `wake_on`: [] for nothing, or "
+        "starts such as an email) and `tell` (less = Tell me less: only when it finishes or needs "
+        "you; on_change = when a try changes something). " + KEEP_WITHOUT_ARG_WORDS
         + " The user approves on a card; the change has an Undo."
     )
     input_schema = {
@@ -4639,6 +4655,23 @@ class GoalUpdateTool(_GoalTool):
             "budget": {"type": "number", "exclusiveMinimum": 0},
             # Leap 06-c: Keep it without rehearsing (a goal from chat).
             "keep_without_rehearsing": {"type": "boolean"},
+            # Leap 08-c: what wakes a goal from chat, and when it tells you.
+            "watch_page": {"type": "string"},
+            "wake_on": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "kind": {
+                            "type": "string",
+                            "enum": ["email", "file", "download", "calendar", "webhook", "run_ended"],
+                        },
+                        "match": {"type": "string"},
+                    },
+                    "required": ["kind"],
+                },
+            },
+            "tell": {"type": "string", "enum": ["on_change", "less"]},
         },
         "required": ["goal"],
     }
@@ -4658,6 +4691,9 @@ class GoalUpdateTool(_GoalTool):
             marks.append(_hist().REPORT_CHANGE_MARK)
         if args.get("budget") is not None:
             marks.append(_hist().BUDGET_CHANGE_MARK)
+        if any(args.get(k) is not None for k in ("tell", "watch_page", "wake_on")):
+            # Leap 08-c: its Undo puts what wakes it and when it tells back.
+            marks.append(_hist().WAKE_CHANGE_MARK)
         if out is None or not marks:
             return out
         try:
@@ -4686,6 +4722,11 @@ class GoalUpdateTool(_GoalTool):
             return ToolResult(
                 ok=False,
                 error="budget (dollars) is for a goal from chat; a standing goal's budget is spend_budget (tokens).",
+            )
+        if any(args.get(k) is not None for k in ("tell", "watch_page", "wake_on")):
+            return ToolResult(
+                ok=False,
+                error="Only a goal from chat wakes when something happens; this goal is only kept in mind.",
             )
         if isinstance(args.get("report_here"), bool):
             return ToolResult(

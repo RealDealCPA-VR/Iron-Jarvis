@@ -34,6 +34,12 @@ LIST_INSTRUCTION = "Take the next items from the list. Add what you find. Report
 #: id and iteration, the ledger's files, the previous try's model-written
 #: report). Model-facing, like the list block: :func:`shown_task` cuts it.
 PROGRESS_TITLE = "## Progress so far (deterministic checkpoint)"
+#: Leap 08-c: the heading of the block a try a start WOKE carries (why it
+#: started, and what arrived, fenced: outside words). Model-facing, after the
+#: goal's own words: :func:`own_words` and :func:`shown_task` cut it, so the
+#: owner's views and the plan-in-steps check never read outside words as the
+#: goal's.
+WAKE_TITLE = "## Why this try started"
 #: How many items still to do the block names (the rest are counted).
 LIST_BLOCK_ITEMS = 20
 #: Longest an item's name is shown in the block (a key may be 500 long).
@@ -152,6 +158,10 @@ def own_words(task: Any) -> str:
         stripped = text.rstrip()
         if stripped.endswith(LIST_INSTRUCTION):
             text = stripped[: -len(LIST_INSTRUCTION)]
+    # Leap 08-c: what woke the try (outside words) is never the goal's own.
+    at = text.find("\n" + WAKE_TITLE)
+    if at >= 0:
+        text = text[:at]
     return text.rstrip()
 
 

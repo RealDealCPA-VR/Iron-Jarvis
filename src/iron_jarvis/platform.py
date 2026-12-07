@@ -370,6 +370,10 @@ class Platform:
     #: platform built without a daemon (the CLI): its parked waits are armed
     #: when the daemon next starts.
     wait_keeper: "Any" = None
+    #: Leap 08-c: the daemon's ``goals/wake.GoalWaker``, which wakes a goal
+    #: when what it waits for happens (and watches the web pages goals
+    #: watch). ``None`` on a platform built without a daemon.
+    goal_waker: "Any" = None
     #: MCP packs whose handshake was DEFERRED (v1.311.0): the server configs
     #: ``build_platform(defer_mcp=True)`` left for the daemon lifespan to load
     #: through :func:`load_deferred_mcp`. Empty on every platform built

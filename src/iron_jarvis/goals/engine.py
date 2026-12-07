@@ -730,9 +730,18 @@ class GoalEngine:
         return kw
 
     async def run_iteration(
-        self, goal_id: str, rehearsal: str = "", *, by_person: bool = False
+        self, goal_id: str, rehearsal: str = "", *, by_person: bool = False,
+        wake: "dict[str, Any] | None" = None,
     ) -> dict[str, Any]:
         """ONE iteration: gate → spawn → account → verify → checkpoint.
+
+        ``wake`` (leap 08-c): the start that WOKE the goal
+        (``goals/wake.wake_signal``; only ``goals/wake.GoalWaker`` passes
+        it). Every gate below still applies, QUIETLY (no event, no report: a
+        start nobody asked about never makes a notice); a start inside the
+        goal's gap, or while a try runs, is HELD and starts one try once the
+        gap has passed. A try that starts carries why in its task (fenced),
+        runs carefully when an outside start woke it, and counts on the card.
 
         ``by_person`` (leap 06-c): the person pressed Run now. A goal Jarvis
         made in chat that waits to be kept (``mode`` not ``live``) runs only
@@ -759,6 +768,15 @@ class GoalEngine:
             return {"ok": False, "goal_id": goal_id, "reason": f"unknown goal '{goal_id}'"}
         if str(rehearsal or "").strip():
             return await self._rehearse_try(goal, str(rehearsal).strip())
+        woke = isinstance(wake, dict) and bool(wake.get("kind"))
+
+        def quiet(reason: str, **extra: Any) -> dict[str, Any]:
+            # Leap 08-c: a woken try that does not start says nothing.
+            return {"ok": False, "refused": True, "quiet": True, "goal_id": goal.id,
+                    "state": goal.state, "reason": reason, **extra}
+
+        if woke and goal.state != "active":
+            return quiet(f"goal is {goal.state}")
 
         if goal.state != "active":
             reason = f"goal is {goal.state}"
@@ -815,6 +833,8 @@ class GoalEngine:
         grants = goal.decoded_grants()
         floor_problem = grants_violation(grants)
         if floor_problem:
+            if woke:
+                return quiet(f"allowed_grants are not runnable: {floor_problem}")
             return await self._refuse(
                 goal, f"allowed_grants are not runnable: {floor_problem}", report=True
             )
@@ -844,6 +864,11 @@ class GoalEngine:
             }
 
         if goal.id in self._iterating:
+            if woke:
+                # Leap 08-c: held (the newest start wins) and started once
+                # this try has ended and the gap has passed.
+                await asyncio.to_thread(self._take_wake, goal.id, wake, busy=True)
+                return quiet("an iteration is already running for this goal", held=True)
             return await self._refuse(
                 goal, "an iteration is already running for this goal"
             )
@@ -853,6 +878,8 @@ class GoalEngine:
         _stop = getattr(self.orch, "emergency_stop_reason", None)
         _why = _stop(_goal_origin(goal.id)) if callable(_stop) else ""
         if _why:
+            if woke:
+                return quiet(_why)
             return await self._refuse(goal, _why)
         # Leap 08-a: WHO works on it, resolved at THIS try (an edit to the
         # agent applies to later tries). An agent that cannot take it (paused,
@@ -864,22 +891,34 @@ class GoalEngine:
         # a second session against one budget row (review, 08-a round 3).
         self._iterating.add(goal.id)
         why_not = ""
+        held = False
         try:
             who, why_not = await self._who_or_refusal(goal)
-            if not why_not:
+            if not why_not and woke:
+                # Leap 08-c: at most one try every gap: claimed here, inside
+                # the overlap guard, so two starts at once start ONE try.
+                held = await asyncio.to_thread(self._take_wake, goal.id, wake, busy=False) != "run"
+            if not why_not and not held:
                 self._who[goal.id] = who
-                result = await self._iterate(goal, iteration=int(spent["iterations"]) + 1)
+                # ``wake`` only for a woken try: every other call is as before.
+                result = await self._iterate(
+                    goal, iteration=int(spent["iterations"]) + 1, **({"wake": wake} if woke else {})
+                )
         finally:
             self._iterating.discard(goal.id)
             self._who.pop(goal.id, None)
+        if held:
+            return quiet("it woke inside its gap between tries; the start is held", held=True)
         if why_not:
             # Said ONCE per reason (review, D-08.3), never at every fire.
             return await self._refuse_once(goal, why_not)
         # Leap 08-b: a goal deleted while this try ran keeps its list clear.
         await self._tidy_list_of_gone_goal(goal.id)
         # Idea 39 (39-a): a goal set up from a chat reports each try there,
-        # ONCE, after its checks (its run writes nothing itself).
-        await self._report_try(goal, result)
+        # ONCE, after its checks (its run writes nothing itself). Leap 08-c
+        # (D-08.3): a try nobody pressed Run now for reports only when it
+        # changed something, a few a day, and always its finish.
+        await self._report_try(goal, result, by_person=by_person, woke=woke)
         # Leap 08-a: the try that REACHED the budget pauses the goal right
         # away (a satisfied goal is done and is left alone), so no further
         # fire is even attempted; one notice.
@@ -1069,11 +1108,73 @@ class GoalEngine:
         return {"ok": completed, "goal_id": goal.id, "session_id": session.id,
                 "status": "completed" if completed else "failed"}
 
-    async def _report_try(self, goal: GoalContractRecord, result: dict[str, Any]) -> None:
+    def _take_wake(self, goal_id: str, wake: dict[str, Any], *, busy: bool) -> str:
+        """Leap 08-c: count a start that reached the goal and claim its try
+        (``run``) or hold it (``held``), compare-and-set under the wake lock
+        (``goals/wake.take``). A held start is told to the goal waker, so its
+        loop comes back for it. BLOCKING; never raises (unsure: held)."""
+        from . import wake as _wake
+        from .store import notify_changed
+
+        try:
+            _row, said = self.store.update_wake_state(
+                goal_id, lambda state, row: _wake.take(state, row, wake, _wake.now(), busy=busy)
+            )
+        except Exception:  # noqa: BLE001 — unsure: nothing starts twice
+            log.warning("goal %s: its wake could not be counted", goal_id, exc_info=True)
+            return "held"
+        if said != "run":
+            notify_changed(self.p.engine, goal_id)
+        return str(said or "held")
+
+    def _note_wake_ran(self, goal_id: str) -> None:
+        """Leap 08-c: a woken try started (the card's "ran"). BLOCKING;
+        never raises."""
+        def _ran(state: dict, _row: Any) -> None:
+            state["ran"] = int(state.get("ran") or 0) + 1
+
+        try:
+            self.store.update_wake_state(goal_id, _ran)
+        except Exception:  # noqa: BLE001 — the try runs all the same
+            log.warning("goal %s: its woken try could not be counted", goal_id, exc_info=True)
+
+    def _quiet_or_tell(self, goal: GoalContractRecord, result: dict[str, Any],
+                       receipt: "dict[str, Any] | None", *, woke: bool) -> tuple[bool, str]:
+        """Leap 08-c (D-08.3): does this try (not one a person started)
+        write its report? ``goals/wake.decide_report`` over the ledger's
+        receipt and the check's verdict, compare-and-set under the wake
+        lock. BLOCKING; never raises (unsure: it tells)."""
+        from . import wake as _wake
+
+        try:
+            view = self.list_view(goal.id) or {}
+            signature = _wake.check_signature(result, view.get("summary"))
+            changed = _wake.ledger_changed(receipt)
+            satisfied = bool(result.get("satisfied"))
+            _row, said = self.store.update_wake_state(
+                goal.id,
+                lambda state, row: _wake.decide_report(
+                    state, row, at=_wake.now(), signature=signature, changed=changed,
+                    satisfied=satisfied, woke=woke,
+                ),
+            )
+            return said if isinstance(said, tuple) else (True, "")
+        except Exception:  # noqa: BLE001 — unsure: it tells (never hidden)
+            log.warning("goal %s: whether to tell could not be read", goal.id, exc_info=True)
+            return True, ""
+
+    async def _report_try(
+        self, goal: GoalContractRecord, result: dict[str, Any], *,
+        by_person: bool = True, woke: bool = False,
+    ) -> None:
         """Write ONE report of a try into the chat the goal was set up from:
         the verdict from the checks (satisfied, not yet with what is unmet,
         failed), then the try's own summary. A try the user stopped writes
-        nothing. Never raises."""
+        nothing. Leap 08-c (D-08.3): a try nobody pressed Run now for writes
+        it only when it changed something by the ledger or its check says
+        something new, at most a few a day, or "Tell me less" says only its
+        finish; a quiet try leaves one line on the goal's page instead.
+        Never raises."""
         from ..agents import chat_delivery as _cd
 
         if not isinstance(result, dict) or result.get("status") == "cancelled" or result.get("refused"):
@@ -1083,9 +1184,18 @@ class GoalEngine:
         # Review: read where the goal reports NOW (Stop reporting pressed
         # while the try ran holds this report), not the row loaded before it.
         chat = await asyncio.to_thread(_cd.report_target_of, self.p.engine, "goal", goal.id)
-        if not chat:
+        if not chat and not woke:
             return
         sid = str(result.get("session_id") or "")
+        receipt = await self._try_receipt(sid) if sid else None
+        if not by_person:
+            # Leap 08-c: decided for a woken try even with no chat, so a goal
+            # that keeps waking to nothing new widens its gap all the same.
+            tell, _why = await asyncio.to_thread(self._quiet_or_tell, goal, result, receipt, woke=woke)
+            if not tell:
+                return
+        if not chat:
+            return
         try:
             row = await asyncio.to_thread(self._session_row, sid) if sid else None
             summary = str(getattr(row, "summary", "") or "").strip()
@@ -1115,8 +1225,8 @@ class GoalEngine:
             # Review (39-a, round 3): the try's receipt, as a schedule's run
             # report carries its run's, so a try that read flagged content
             # (its session at low trust) keeps the chat out of the recap
-            # pass (``workmap.recap._low_trust``).
-            receipt = await self._try_receipt(sid) if sid else None
+            # pass (``workmap.recap._low_trust``). Read above (08-c: the
+            # quiet decision reads it too).
             if receipt is not None:
                 report["receipt"] = _cd.receipt_kept_home(receipt) if home else receipt
             await asyncio.to_thread(_cd.report_to_chat, self.p, chat, report)
@@ -1143,7 +1253,9 @@ class GoalEngine:
 
     # -- the iteration body ----------------------------------------------------
 
-    async def _iterate(self, goal: GoalContractRecord, iteration: int) -> dict[str, Any]:
+    async def _iterate(
+        self, goal: GoalContractRecord, iteration: int, *, wake: "dict[str, Any] | None" = None
+    ) -> dict[str, Any]:
         started = time.monotonic()
         # Leap 08-b: nothing is done twice. Items a try that stopped was
         # still holding go back on the list at the START of this one (a run
@@ -1152,7 +1264,9 @@ class GoalEngine:
         # list read NOW (both off the loop). The list block rides the task,
         # so it is in before any history planner.
         released = await asyncio.to_thread(self._release_list, goal.id)
-        task_text = await asyncio.to_thread(self._compose_task, goal, released)
+        # Leap 08-c: a woken try's task says why it started (fenced: outside
+        # words), composed before any planner, like the list block.
+        task_text = await asyncio.to_thread(self._compose_task, goal, released, wake)
         # Idea 39 (39-a): a goal set up from a chat — its try's asks show in
         # that chat, the GOAL writes the report (``by: source``), and a Local
         # only chat keeps the try Local only. Passed only then, so every
@@ -1160,6 +1274,16 @@ class GoalEngine:
         # H-1 / leap 08-a: a goal made inside Local only work runs Local only
         # on every try (``_try_options``).
         report_kw = await asyncio.to_thread(self._try_options, goal)
+        wake_kw: dict[str, Any] = {}
+        if wake:
+            from . import wake as _wake
+
+            # Leap 08-c: a try an outside start woke runs carefully (the
+            # rules' reading of an outside signal); the end of a Local only
+            # task keeps the try it woke Local only.
+            wake_kw = _wake.trust_for(wake, goal.name, getattr(self.p, "config", None))
+            if wake.get("local_only"):
+                report_kw = {"options": {**dict(report_kw.get("options") or {}), "local_only": True}}
         # Leap 08-a: the agent resolved at this try's gate (``run_iteration``);
         # a bare ``_iterate`` caller resolves here (refusals were said there).
         who = self._who.get(goal.id)
@@ -1177,6 +1301,7 @@ class GoalEngine:
                 # roster name, so its own OKs apply beside the goal's. Passed
                 # only when set: a builtin goal's call is as before.
                 **self._who_kwargs(who),
+                **wake_kw,
             )
         except LocalOnlyRefused as exc:
             # H-1 / leap 08-a: a Local only goal whose model would leave this
@@ -1187,12 +1312,17 @@ class GoalEngine:
         self._who_by_session[session.id] = who
         # A try RUNS: the last refusal is forgotten, so a later one is said.
         await asyncio.to_thread(self.store.clear_refusal, goal.id)
+        if wake:
+            # Leap 08-c: "woke N times, ran M": counted once a try exists.
+            await asyncio.to_thread(self._note_wake_ran, goal.id)
         await self.p.event_bus.publish(
             GOAL_ITERATION_STARTED,
             {
                 "goal_id": goal.id,
                 "iteration": iteration,
                 "agent": (getattr(who, "agent_name", None) or goal.agent_type),
+                # Leap 08-c: why it started, composed by code (no outside words).
+                **({"woke": str(wake.get("words") or "")[:300]} if wake else {}),
             },
             session_id=session.id,
         )
@@ -1570,13 +1700,15 @@ class GoalEngine:
 
     # -- prompt + checkpoint composition (deterministic, bounded) ---------------
 
-    def _compose_task(self, goal: GoalContractRecord, released: int = 0) -> str:
+    def _compose_task(
+        self, goal: GoalContractRecord, released: int = 0, wake: "dict[str, Any] | None" = None
+    ) -> str:
         """A try's task, composed BY CODE: the contract, "Done when", the
-        deterministic checkpoint, the goal's list (leap 08-b: its counts and
-        the first items still to do, bounded and fenced as data;
-        ``released`` = items a stopped try held, handed back at this try's
-        start) and the standing instruction. BLOCKING (it reads the list):
-        an async caller hops it off the loop."""
+        deterministic checkpoint, (leap 08-c) why a woken try started, the
+        goal's list (leap 08-b: its counts and the first items still to do,
+        bounded and fenced as data; ``released`` = items a stopped try held,
+        handed back at this try's start) and the standing instruction.
+        BLOCKING (it reads the list): an async caller hops it off the loop."""
         parts = [goal.contract_text.strip()]
         done_when = " ".join(str(getattr(goal, "done_when", "") or "").split())
         if done_when:
@@ -1599,6 +1731,13 @@ class GoalEngine:
             if remaining:
                 lines.append("- previous report: " + remaining)
             parts.append("\n".join(lines))
+        if wake:
+            # Leap 08-c: why this try started (code's words) and what arrived
+            # (fenced as data). After the goal's own words, so
+            # ``goal_list.shown_task`` never shows it as the owner's.
+            from .wake import wake_block
+
+            parts.append(wake_block(wake))
         block = self._list_block(goal.id, released)
         if block:
             parts.append(block)

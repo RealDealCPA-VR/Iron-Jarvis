@@ -5,7 +5,9 @@
  * (a quiet chip: "Schedule · Friday prices"), how it went (the ledger's word,
  * never the model's), how many it holds today when a record reports more than
  * once a day (the daemon folds those into one line a day), "Open" (the
- * record's page) and **Stop reporting**, with Undo right after it.
+ * record's page) and **Stop reporting**, with Undo right after it. A goal's
+ * report also offers **Tell me less** (leap 08-c: it then tells you only when
+ * it finishes or needs you), with Undo right after it.
  *
  * Calm: one small muted line that wraps at 390 px; the main action of the
  * chat (the composer) stays the main action.
@@ -22,6 +24,7 @@ import {
   reportKindLabel,
   setReportTarget,
 } from "@/lib/reports";
+import { TELL_ME_LESS, TOLD_LESS, setGoalTell, undoGoalTell } from "@/lib/goalWake";
 
 /** `chatId`: the chat this report is in. Stop reporting then stops the
  *  record only while it still reports HERE (review: it may report to another
@@ -32,6 +35,37 @@ export function ReportLine({ from, count, chatId }: { from: ReportFrom; count?: 
   const [error, setError] = useState("");
   const kind = from.kind;
   const canStop = STOPPABLE_KINDS.has(kind) && !!from.id;
+  // Leap 08-c: a goal's report can be made rarer without stopping it.
+  const [less, setLess] = useState<{ actionId: string | null } | null>(null);
+  const canTellLess = kind === "goal" && !!from.id;
+
+  async function tellLess() {
+    if (!from.id) return;
+    setBusy(true);
+    setError("");
+    try {
+      const out = await setGoalTell(from.id, "less");
+      setLess({ actionId: out.actionId });
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "That could not be changed.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function undoLess() {
+    if (!less?.actionId) return;
+    setBusy(true);
+    setError("");
+    try {
+      await undoGoalTell(less.actionId);
+      setLess(null);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "That could not be changed.");
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function stop() {
     if (!from.id) return;
@@ -92,6 +126,33 @@ export function ReportLine({ from, count, chatId }: { from: ReportFrom; count?: 
         >
           {STOP_REPORTING}
         </button>
+      ) : null}
+      {canTellLess && !stopped && !less ? (
+        <button
+          type="button"
+          data-testid="report-tell-less"
+          disabled={busy}
+          onClick={tellLess}
+          className="text-zinc-500 underline-offset-2 transition-colors hover:text-zinc-200 hover:underline disabled:opacity-50"
+        >
+          {TELL_ME_LESS}
+        </button>
+      ) : null}
+      {less ? (
+        <span data-testid="report-told-less" className="inline-flex items-center gap-1.5">
+          {TOLD_LESS}
+          {less.actionId ? (
+            <button
+              type="button"
+              data-testid="report-tell-less-undo"
+              disabled={busy}
+              onClick={undoLess}
+              className="text-accent-soft transition-colors hover:text-accent disabled:opacity-50"
+            >
+              Undo
+            </button>
+          ) : null}
+        </span>
       ) : null}
       {stopped ? (
         <span data-testid="report-stopped" className="inline-flex items-center gap-1.5">

@@ -300,7 +300,20 @@ def set_mode(engine: Any, kind: str, subject_id: str, mode: str) -> "str | None"
             _write_mode(row, kind, mode)
             db.add(row)
             db.commit()
-        return before
+    if kind == "goal" and before != mode:
+        _goal_changed(engine, subject_id)
+    return before
+
+
+def _goal_changed(engine: Any, goal_id: Any) -> None:
+    """Leap 08-c: a goal that goes live (or back to waiting) is told to the
+    goal waker, so what wakes it is heard from now on. Never raises."""
+    try:
+        from ..goals.store import notify_changed
+
+        notify_changed(engine, str(goal_id or ""))
+    except Exception:  # noqa: BLE001 — the mode stands
+        log.warning("goal %s: its mode change was not told", goal_id, exc_info=True)
 
 
 # --------------------------------------------------------------------------- #
@@ -545,7 +558,9 @@ def keep_subject(engine: Any, rec: Any, when: datetime, *, also: str = "") -> di
             _write_mode(row, kind, LIVE)
         db.add(row)
         db.commit()
-        return {"status": "ok", "previous": previous}
+    if kind == "goal" and previous != LIVE:
+        _goal_changed(engine, rec.subject_id)
+    return {"status": "ok", "previous": previous}
 
 
 async def _first_try(platform: Any, goal_id: str) -> str:

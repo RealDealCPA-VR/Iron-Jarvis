@@ -222,6 +222,20 @@ class GoalContractRecord(SQLModel, table=True):
     #: (a goal made before release 5: its tries arm on the word rules).
     #: Additive column.
     understood_json: str = ""
+    #: Leap 08-c: what wakes it (``goals/wake``): JSON ``{"on": [{kind,
+    #: match?, url?}], "gap_s": 900}``; a hub start that matches starts ONE
+    #: try, at most one every ``gap_s``. "" = nothing wakes it (its schedule
+    #: and Run now still do). This record IS the waiter (the hub's waiter is
+    #: armed from it): a restart loses none. Additive column.
+    wake_json: str = ""
+    #: Leap 08-c (D-08.3): when its tries report: "" or "on_change" (only a
+    #: try that changed something, a few a day, plus its finish), or "less"
+    #: (Tell me less: only when it finishes or needs you). Additive column.
+    tell: str = ""
+    #: Leap 08-c: the wake's own books (``goals/wake``): ``{heard, ran,
+    #: last_woke_at, held, quiet, streak, gap_s, reports, last_seen}``.
+    #: Written by code only, under a compare-and-set. Additive column.
+    wake_state_json: str = ""
 
     # -- never-raising decoded views ---------------------------------------
     # (the store's loads must not die on a hand-edited or half-written row)
@@ -274,6 +288,52 @@ class GoalContractRecord(SQLModel, table=True):
     def decoded_checkpoint(self) -> dict[str, Any]:
         val = _loads(self.checkpoint_json, {})
         return val if isinstance(val, dict) else {}
+
+    def decoded_wake(self) -> dict[str, Any]:
+        """Leap 08-c: ``{"on": [...], "gap_s": int}`` (``on`` empty = nothing
+        wakes it). Never raises."""
+        val = _loads(getattr(self, "wake_json", "") or "", {})
+        if not isinstance(val, dict):
+            val = {}
+        on = val.get("on")
+        try:
+            gap = int(val.get("gap_s") or 0)
+        except (TypeError, ValueError):
+            gap = 0
+        return {
+            "on": [dict(w) for w in on if isinstance(w, dict) and w.get("kind")] if isinstance(on, list) else [],
+            "gap_s": gap,
+        }
+
+    def decoded_wake_state(self) -> dict[str, Any]:
+        """Leap 08-c: the wake's books (``{}`` for none). Never raises."""
+        val = _loads(getattr(self, "wake_state_json", "") or "", {})
+        return val if isinstance(val, dict) else {}
+
+
+class PageWatchRecord(SQLModel, table=True):
+    """Leap 08-c: one public web page a goal watches ("a watcher on a web
+    page"), shared by every goal that watches the same address. The goal
+    waker (``goals/wake.GoalWaker``) reads it at most every ``interval_s``
+    (never under 15 minutes, D-08.2) and ONLY while an active goal watches
+    it; a change of its readable text sends one ``page_changed`` start.
+    Holds no page text: only a fingerprint of it."""
+
+    __tablename__ = "pagewatch"  # type: ignore[assignment]
+
+    id: str = Field(default_factory=lambda: new_id("page"), primary_key=True)
+    url: str = Field(default="", index=True)
+    interval_s: int = 900
+    #: sha256 of the page's readable text, whitespace folded ("" = no
+    #: reading yet: the first one is the baseline and wakes nothing).
+    last_hash: str = ""
+    last_checked_at: datetime | None = None
+    #: Why the last reading failed, in words ("" = it was read).
+    last_error: str = ""
+    last_changed_at: datetime | None = None
+    #: The page's title at the last reading (outside words: fenced in a task).
+    title: str = ""
+    created_at: datetime = Field(default_factory=utcnow)
 
 
 def _loads(raw: str, default):

@@ -84,6 +84,34 @@ def _raw_spent(record: GoalContractRecord) -> dict[str, Any]:
         return {}
     return raw if isinstance(raw, dict) else {}
 
+#: Leap 08-c: who must hear that a goal's wake, state or mode changed (the
+#: daemon's goal waker): ``fn(db_engine, goal_id)``, called AFTER the write,
+#: from any thread. Never raises into a door.
+_LISTENERS: "list[Any]" = []
+
+
+def add_listener(fn: Any) -> Any:
+    """Hear every goal change (see :data:`_LISTENERS`). Returns the remover."""
+    _LISTENERS.append(fn)
+
+    def _remove() -> None:
+        try:
+            _LISTENERS.remove(fn)
+        except ValueError:
+            pass
+
+    return _remove
+
+
+def notify_changed(db_engine: Any, goal_id: str) -> None:
+    """Tell every listener ``goal_id`` changed. Never raises."""
+    for fn in list(_LISTENERS):
+        try:
+            fn(db_engine, goal_id)
+        except Exception:  # noqa: BLE001 — a listener never breaks a door
+            log.warning("a goal listener failed for %s", goal_id, exc_info=True)
+
+
 #: Engines whose table has been ensured (idempotent DDL — this only skips the
 #: re-run). A WeakSet of the ENGINES, not ``id(engine)``: ids are recycled after
 #: a GC, which is routine in a test run building a platform per test (the
@@ -107,6 +135,10 @@ def _ensure_table(engine) -> None:
         pass
     try:
         GoalContractRecord.__table__.create(engine, checkfirst=True)
+        # Leap 08-c: the pages goals watch.
+        from .models import PageWatchRecord
+
+        PageWatchRecord.__table__.create(engine, checkfirst=True)
     except Exception:  # noqa: BLE001 — a DDL hiccup must never break a request
         log.exception("could not ensure the goal table")
     try:
@@ -235,6 +267,8 @@ class GoalStore:
         local_only: bool = False,
         mode: str = "live",
         understood_json: str = "",
+        wake_on: "list[dict[str, Any]] | None" = None,
+        tell: str = "",
     ) -> GoalContractRecord:
         """Validate + persist one goal (raises ``ValueError`` with the reason).
         ``chat_thread_id`` (idea 39, 39-a): the chat it was set up from, where
@@ -253,6 +287,14 @@ class GoalStore:
         if problem:
             raise ValueError(problem)
         problem = verifier_violation(verifier)
+        if problem:
+            raise ValueError(problem)
+        # Leap 08-c: what wakes it (the doors checked what listens; the rules
+        # that need no reading are checked again here: a public page only,
+        # and none for a goal kept on this computer).
+        from . import wake as _wake
+
+        problem = _wake.wakes_problem(wake_on, local_only=local_only is True)
         if problem:
             raise ValueError(problem)
         record = GoalContractRecord(
@@ -279,11 +321,15 @@ class GoalStore:
             mode="rehearse_first" if str(mode or "live") == "rehearse_first" else "live",
             # Intent-first release 5: the understanding step's kept list.
             understood_json=str(understood_json or "") if isinstance(understood_json, str) else "",
+            wake_json=_wake.wake_record(wake_on),
+            tell=_wake.norm_tell(tell) if str(tell or "").strip() else "",
         )
         with session_scope(self.engine) as db:
             db.add(record)
             db.commit()
             db.refresh(record)
+        if record.wake_json:
+            notify_changed(self.engine, record.id)
         # D2 — the schedule is a PROMISE, so keep it or refuse it here, never
         # sell it. A non-empty cron creates the real scheduler row; a cron the
         # scheduler rejects (or a build with no scheduler at all) UNDOES the
@@ -350,6 +396,7 @@ class GoalStore:
                 return False
             db.delete(row)
             db.commit()
+        notify_changed(self.engine, goal_id)  # leap 08-c: its wake goes with it
         # The schedule row dies with the goal (D2) — unconditionally, so a
         # hand-edited record whose ``schedule`` was blanked still can't leave
         # an orphan row firing iterations for a deleted goal.
@@ -369,6 +416,9 @@ class GoalStore:
         missing row for an active goal (an older build may have removed it on
         stop). Best-effort — a scheduler hiccup must never fail a state change
         that is already committed."""
+        # Leap 08-c: every state door passes here, so the goal waker hears a
+        # pause, a stop or a resume of a goal that wakes on something.
+        notify_changed(self.engine, goal_id)
         scheduler = self._resolve_scheduler()
         if not schedule or scheduler is None:
             return
@@ -742,6 +792,85 @@ class GoalStore:
             db.refresh(row)
             return row
 
+    # -- leap 08-c: what wakes it, and when it tells you ----------------------
+
+    def set_wake(self, goal_id: str, wake_on: Any) -> tuple[GoalContractRecord, str]:
+        """Replace what wakes the goal (``[]`` = nothing does). The rules
+        that need no reading are checked here (a public page, none for a goal
+        kept on this computer); the door checked what listens. Returns
+        ``(record, the wake_json it had)`` for Undo. Raises ``ValueError``."""
+        from . import wake as _wake
+
+        with _wake.WAKE_LOCK, session_scope(self.engine) as db:
+            row = db.get(GoalContractRecord, goal_id)
+            if row is None:
+                raise ValueError(f"no such goal: {goal_id}")
+            problem = _wake.wakes_problem(wake_on, local_only=bool(getattr(row, "local_only", False)))
+            if problem:
+                raise ValueError(problem)
+            before = str(row.wake_json or "")
+            gap = row.decoded_wake().get("gap_s")
+            row.wake_json = _wake.wake_record(wake_on, gap)
+            row.updated_at = utcnow()
+            db.add(row)
+            db.commit()
+            db.refresh(row)
+        notify_changed(self.engine, goal_id)
+        return row, before
+
+    def put_wake_json(self, goal_id: str, wake_json: str) -> "GoalContractRecord | None":
+        """Undo: put a wake_json back exactly (it was checked when it was
+        set). None when the goal is gone."""
+        from . import wake as _wake
+
+        with _wake.WAKE_LOCK, session_scope(self.engine) as db:
+            row = db.get(GoalContractRecord, goal_id)
+            if row is None:
+                return None
+            row.wake_json = str(wake_json or "")
+            row.updated_at = utcnow()
+            db.add(row)
+            db.commit()
+            db.refresh(row)
+        notify_changed(self.engine, goal_id)
+        return row
+
+    def set_tell(self, goal_id: str, tell: str) -> tuple[GoalContractRecord, str]:
+        """"Tell me less" (``less``) or "Tell me when something changes"
+        (``on_change``). Returns ``(record, the tell it had)`` for Undo (""
+        reads as ``on_change``). Raises ``ValueError`` for a missing goal."""
+        from . import wake as _wake
+
+        with _wake.WAKE_LOCK, session_scope(self.engine) as db:
+            row = db.get(GoalContractRecord, goal_id)
+            if row is None:
+                raise ValueError(f"no such goal: {goal_id}")
+            before = str(row.tell or "")
+            row.tell = _wake.norm_tell(tell) if str(tell or "").strip() else ""
+            row.updated_at = utcnow()
+            db.add(row)
+            db.commit()
+            db.refresh(row)
+        return row, before
+
+    def update_wake_state(self, goal_id: str, fn: Any) -> tuple["GoalContractRecord | None", Any]:
+        """Read-modify-write the wake's books under ONE lock and ONE
+        transaction: ``fn(state, row) -> result`` mutates ``state``.
+        ``(record after, result)``; ``(None, None)`` for a missing goal."""
+        from . import wake as _wake
+
+        with _wake.WAKE_LOCK, session_scope(self.engine) as db:
+            row = db.get(GoalContractRecord, goal_id)
+            if row is None:
+                return None, None
+            state = row.decoded_wake_state()
+            result = fn(state, row)
+            row.wake_state_json = json.dumps(state, default=str)
+            db.add(row)
+            db.commit()
+            db.refresh(row)
+            return row, result
+
 
 def goal_view(record: GoalContractRecord) -> dict[str, Any]:
     """One goal contract, FLAT, for the route/dashboard — decoded, never raw JSON.
@@ -821,11 +950,29 @@ def goal_view(record: GoalContractRecord) -> dict[str, Any]:
             "tripped_at": breaker.get("tripped_at"),
         },
         "checkpoint": record.decoded_checkpoint(),
+        # Leap 08-c: what wakes it, how often it woke and ran, a quiet try's
+        # line, a widened gap, and when it tells you, all in words.
+        "wake": _wake_view(record),
         "origin": record.origin,
         "created_at": record.created_at.isoformat() if record.created_at else None,
         "updated_at": record.updated_at.isoformat() if record.updated_at else None,
         "last_run_at": record.last_run_at.isoformat() if record.last_run_at else None,
     }
+
+
+def _wake_view(record: GoalContractRecord) -> dict[str, Any]:
+    """Leap 08-c: the wake's lines for a goal's card (``goals/wake.
+    state_words``) plus what wakes it. Never raises."""
+    try:
+        from .wake import state_words
+
+        out = state_words(record)
+        out["on"] = record.decoded_wake()["on"]
+        return out
+    except Exception:  # noqa: BLE001 — the goal still shows
+        log.warning("goal %s: its wake could not be read", getattr(record, "id", "?"), exc_info=True)
+        return {"words": "", "on": [], "tell": "on_change", "tell_words": "", "counts_words": "",
+                "quiet_words": "", "widened_words": "", "quiet_at": ""}
 
 
 def _parse_iso(value: str):

@@ -2431,6 +2431,21 @@ class GoalContractCreate(BaseModel):
     #: default checker (D-08.1, ``goals/checker.default_verifier``). None (a
     #: page, an older card) = the verifier as sent, as before.
     done_when: str | None = None
+    #: Leap 08-c: what wakes it (``goals/wake``): ``[{kind, match?, url?}]``,
+    #: kind one of page_changed, file, download, email, calendar, webhook,
+    #: run_ended. None/[] = nothing wakes it (its schedule and Run now still
+    #: do). Checked at the door: a public page, a start this computer hears.
+    wake_on: list[dict[str, Any]] | None = None
+    #: Leap 08-c: "on_change" (default) or "less" (Tell me less).
+    tell: str = ""
+
+
+class GoalTellPatch(BaseModel):
+    """Leap 08-c: ``POST /goals/{id}/tell``: "less" (Tell me less: only its
+    finish and what needs you) or "on_change" (Tell me when something
+    changes). Recorded with its Undo."""
+
+    tell: str
 
 
 class GoalBudgetPatch(BaseModel):

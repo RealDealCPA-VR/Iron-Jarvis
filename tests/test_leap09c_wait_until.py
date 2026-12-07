@@ -1088,7 +1088,9 @@ def test_the_save_check_refuses_a_wait_that_would_run_wrongly():
 
 
 def test_a_wait_waits_for_every_start_kind_but_a_schedule():
-    assert set(waits.WAIT_START_KINDS) == set(START_KINDS) - {"schedule"}
+    # Leap 08-c: a watcher on a web page (``page_changed``) is a goal's start
+    # only: no wait waits for it.
+    assert set(waits.WAIT_START_KINDS) == set(START_KINDS) - {"schedule", "page_changed"}
     assert waits.MAX_WAIT_MINUTES == 30 * 24 * 60, "D-09.2: 30 days"
     assert waits.CHECK_EVERY_MIN == 15, "the row's calm note"
 

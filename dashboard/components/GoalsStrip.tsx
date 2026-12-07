@@ -20,6 +20,7 @@
  * two surfaces can never drift on what "$0.41 of $2.00" means.
  */
 
+import type { GoalWake } from "@/lib/goalWake";
 import { useEffect, useRef } from "react";
 import type { GrantOffer, StandingGrant } from "@/lib/types";
 import Link from "next/link";
@@ -135,6 +136,9 @@ export interface GoalRecord {
    *  every goal (GET /goals); the items by kind ride the detail only
    *  (GET /goals/{id}), read when the card's list is opened. */
   worklist?: GoalList | null;
+  /** Leap 08-c: what wakes it, how often it woke and ran, a quiet try's
+   *  line, and when it tells you, all in the daemon's words. */
+  wake?: GoalWake | null;
 }
 
 /** Leap 08-b: one item of a goal's list (the daemon's `item_view`). */

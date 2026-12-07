@@ -304,6 +304,26 @@ def download_finishes(text: str) -> bool:
     )
 
 
+#: Leap 08-c: a WEB PAGE watched for a change, as a standing request ("watch
+#: example.org/prices and tell me when it changes", "when the pricing page
+#: changes, update my sheet", "keep an eye on that site"): a goal that wakes
+#: on a watcher on a web page (``goal_start``'s ``watch_page``). Never one
+#: look now ("what does the page say?"). Linear: every gap bounded, never
+#: across a sentence end.
+PAGE_CHANGES = re.compile(
+    r"\b(?:watch|monitor|keep\s+an\s+eye\s+on|keep\s+watching)\s+" + _GAP
+    + r"\b(?:web\s?page|page|site|website|https?://)"
+    r"|\b(?:when(?:ever)?|if|once)\s+(?:the\s+|that\s+|this\s+|a\s+|my\s+)?" + _GAP
+    + r"\b(?:web\s?page|page|site|website)\s+(?:changes?|is\s+updated|updates|gets\s+updated)\b",
+    re.IGNORECASE,
+)
+
+
+def page_changes(text: str) -> bool:
+    """A web page watched for a change, said as a standing request."""
+    return any(PAGE_CHANGES.search(s) is not None for s in _SENTENCE_KEEPING_SITES.findall(str(text or "")))
+
+
 #: Leap 05-b: ANOTHER TASK falling short, said as a standing request — "If the
 #: nightly report fails, tell me why and try once more", "When my Month end
 #: workflow fails, text me", "Whenever a schedule needs me, ping me". A
@@ -792,5 +812,5 @@ ALL_PATTERNS: tuple[re.Pattern[str], ...] = (
     _ACTS_ON_ARRIVALS, _BUILTIN_AGENT, _LIMIT, _LIMIT_VERB, VOICE, INTERNET_CALLS_IN, _OUTBOUND,
     USE_VENDOR, USE_PLAN, SET_UP_VENDOR, FILES_ARRIVE_IN_FOLDER, MAIL_FROM_RULE, _VENDOR_WORD,
     _NOW, _BACKUP_NOW_BARE, _ASKING_ABOUT, _USERS_THINGS, _RESTORE, _UPDATE, _PAIR, _KEY, _KEY_NOT,
-    _FORGET_FOLDER, _DELETE_PROJECT, _TEMPLATE, _CHAT_THING,
+    _FORGET_FOLDER, _DELETE_PROJECT, _TEMPLATE, _CHAT_THING, PAGE_CHANGES,
 )

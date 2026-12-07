@@ -86,6 +86,42 @@ def goal_cost_words(budget: float, *, checker: bool, first_try_now: bool = True)
     return words + "."
 
 
+def wakes_of(args: dict[str, Any]) -> list[dict[str, Any]]:
+    """Leap 08-c: the starts a ``goal_start`` / ``goal_update`` call names
+    (``watch_page`` first, then ``wake_on``), unchecked. Pure."""
+    out: list[dict[str, Any]] = []
+    page = _clean(args.get("watch_page"), 2000)
+    if page:
+        out.append({"kind": "page_changed", "url": page})
+    raw = args.get("wake_on")
+    if isinstance(raw, dict):
+        raw = [raw]
+    for item in raw if isinstance(raw, list) else []:
+        if isinstance(item, dict) and item.get("kind"):
+            out.append({k: item[k] for k in ("kind", "match", "url") if item.get(k)})
+    return out
+
+
+def wake_card_words(args: dict[str, Any]) -> str:
+    """Leap 08-c: the card's line on what wakes the goal ("" for none).
+    Pure."""
+    from .wake import clean_wakes, wake_words
+
+    try:
+        on = clean_wakes(wakes_of(args))
+    except ValueError:
+        return ""
+    words = wake_words({"on": on})
+    if not words:
+        return ""
+    reads = any(e.get("kind") == "page_changed" for e in on)
+    return (
+        words.rstrip(".") + ", at most one try every 15 minutes"
+        + ("; the page is read at most every 15 minutes, only while the goal runs" if reads else "")
+        + "."
+    )
+
+
 def goal_cost_note(budget: float) -> str:
     """The short form the ledger row and the bell carry (``SpendCheck.
     cost_note``), with the same promise as :func:`goal_cost_words`. Pure."""
@@ -151,6 +187,10 @@ class GoalStartTool(Tool):
         "default 2; checked before each try, so the try that reaches it may go past it) is reached. "
         "It starts as 'Ready to rehearse' (no try runs for real until the user rehearses it or "
         "keeps it) unless the user said to start it for real now (rehearse_first false). "
+        "It can also WAKE when something relevant happens: `watch_page` (a public web page whose "
+        "change starts a try, read at most every 15 minutes) or `wake_on` (an email, a file in a "
+        "watched folder, a download, a calendar event, a webhook call, another task ending short), "
+        "at most one try every 15 minutes; a try that changes nothing says nothing (`tell`). "
         "Asks first; Undo removes the goal. For an intent Jarvis should only "
         "keep in mind (never work on), use goal_add."
     )
@@ -176,6 +216,36 @@ class GoalStartTool(Tool):
                     "Default true: the goal waits as 'Ready to rehearse' and no try runs for real until the "
                     "user rehearses it or keeps it. false ONLY when the user said to start it for real now "
                     "without a rehearsal."
+                ),
+            },
+            "watch_page": {
+                "type": "string",
+                "description": (
+                    "A public web page (https://…) to watch: when its text changes, the goal wakes for one "
+                    "try. Read at most every 15 minutes, only while the goal runs."
+                ),
+            },
+            "wake_on": {
+                "type": "array",
+                "description": "Other things that wake it for one try (at most 5).",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "kind": {
+                            "type": "string",
+                            "enum": ["email", "file", "download", "calendar", "webhook", "run_ended"],
+                        },
+                        "match": {"type": "string", "description": "Words it must mention; empty = any."},
+                    },
+                    "required": ["kind"],
+                },
+            },
+            "tell": {
+                "type": "string",
+                "enum": ["on_change", "less"],
+                "description": (
+                    "When its tries report in this chat: on_change (default: only a try that changed "
+                    "something, a few a day, and its finish) or less (only when it finishes or needs you)."
                 ),
             },
         },
@@ -211,6 +281,10 @@ class GoalStartTool(Tool):
 
         now = RF.asks_to_skip("goal", None, args)
         words = goal_cost_words(budget, checker=checker, first_try_now=now)
+        # Leap 08-c: the card says what wakes it, and how often at most.
+        woken = wake_card_words(args)
+        if woken:
+            words = f"{words} {woken}"
         return SpendCheck(
             ask=True,
             words=f"{words} {RF.KEEP_LIVE_NEW_WORDS}." if now else words,
@@ -251,12 +325,21 @@ class GoalStartTool(Tool):
         from ..tools import rehearse_first as RF
 
         mode = RF.create_mode("goal", None, args.get("rehearse_first"))
+        wake_on = wakes_of(args)
 
         def _plan() -> tuple[dict[str, Any], str, str]:
             if local_only:
                 problem = local_only_refusal(self.platform, agent)
                 if problem:
                     return {}, "", problem
+            if wake_on:
+                # Leap 08-c: a public page only, none for Local only work, and
+                # a start this computer hears (said with what sets it up).
+                from .wake import wakes_problem
+
+                problem = wakes_problem(wake_on, platform=self.platform, local_only=local_only)
+                if problem:
+                    return {}, "", f"Nothing was made: {problem.rstrip('.')}."
             verifier, words = C.default_verifier(self.platform, done_when, agent_name=agent)
             return verifier, words, ""
 
@@ -291,6 +374,8 @@ class GoalStartTool(Tool):
                 done_when=done_when,
                 local_only=local_only,
                 mode=mode,
+                wake_on=wake_on,
+                tell=str(args.get("tell") or ""),
             )
         except ValueError as exc:
             return ToolResult(ok=False, error=str(exc))
@@ -306,6 +391,13 @@ class GoalStartTool(Tool):
             checker_words,
             f"Budget: ${budget:.2f}, checked before every try; it pauses when it is reached",
         ]
+        from .wake import TELL_WORDS, norm_tell, wake_words
+
+        woke = wake_words(record.decoded_wake())
+        if woke:
+            # Leap 08-c: what wakes it, and when it tells you.
+            lines.append(woke.rstrip(".") + ", at most one try every 15 minutes")
+            lines.append(TELL_WORDS[norm_tell(record.tell)].rstrip("."))
         card_new = "; ".join(lines[:2] + [f"budget ${budget:.2f}"])
         data: dict[str, Any] = {
             "goal_id": record.id,

@@ -51,9 +51,13 @@ log = get_logger("triggers.starts")
 #: ``comm`` (its wire value, :data:`WIRE_SOURCE`). ``schedule`` starts come
 #: from the scheduler's clock (the hub carries them for waiters and the one
 #: list of starts); ``run_ended`` from another task that ended short (05-b:
-#: :func:`run_ended_handler` and :func:`schedule_ended_signal`).
+#: :func:`run_ended_handler` and :func:`schedule_ended_signal`). Leap 08-c:
+#: ``page_changed`` from a watcher on a web page a goal watches
+#: (``goals/wake.GoalWaker``); like a schedule, no rule hears it (the goals
+#: that watch the page are its waiters).
 START_KINDS: tuple[str, ...] = (
     "schedule", "webhook", "email", "calendar", "phone", "slack", "file", "download", "run_ended",
+    "page_changed",
 )
 
 #: A start kind's value on a rule's ``source`` column, where they differ.
@@ -159,6 +163,8 @@ class StartHub:
             return await r.on_run_ended(dict(context or {}))
         if kind == "schedule":
             return []  # a schedule starts at a time, through the scheduler: no rule hears it
+        if kind == "page_changed":
+            return []  # leap 08-c: only the goals that watch the page hear it
         return await r.on_signal(wire_source(kind), dict(context or {}))
 
     @staticmethod

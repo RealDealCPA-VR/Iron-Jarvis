@@ -2697,6 +2697,22 @@ def create_app(project_root: str | None = None) -> FastAPI:
             _wait_keeper.start(_live_rearm["loop"])
         except Exception:  # noqa: BLE001 — a boot never fails on this
             log.exception("the Wait until keeper did not start")
+        # Leap 08-c: a goal wakes when what it waits for happens. The waker
+        # arms the hub from the goals' own records (a restart loses none);
+        # its loop runs only while an active goal watches a web page or
+        # holds a start. Tries go through the managed runner.
+        try:
+            from ..goals.wake import GoalWaker
+
+            _goal_waker = GoalWaker(
+                platform,
+                spawn=lambda name, coro: orchestrator.spawn_managed(name, coro),
+                on_tick=lambda ok, exc: _tick("goal_wake", ok, exc),
+            )
+            platform.goal_waker = _goal_waker
+            _goal_waker.start(_live_rearm["loop"])
+        except Exception:  # noqa: BLE001 — a boot never fails on this
+            log.exception("the goal waker did not start")
         # Comm thread appends can happen from sync route threads — hand the
         # store this loop so chat.thread_updated still publishes from there.
         comm_thread_store.set_loop(_live_rearm["loop"])
@@ -2968,6 +2984,13 @@ def create_app(project_root: str | None = None) -> FastAPI:
             if _keeper is not None:
                 try:
                     await asyncio.wait_for(_keeper.stop(), timeout=5.0)
+                except Exception:  # noqa: BLE001 — shutdown never raises
+                    pass
+            # Leap 08-c: no goal wakes while the daemon goes down.
+            _waker = getattr(platform, "goal_waker", None)
+            if _waker is not None:
+                try:
+                    await asyncio.wait_for(_waker.stop(), timeout=5.0)
                 except Exception:  # noqa: BLE001 — shutdown never raises
                     pass
             # Next leaps 11-a: the phone's door closes first (its sockets

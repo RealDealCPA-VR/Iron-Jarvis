@@ -680,6 +680,47 @@ class WebFetchTool(Tool):
         )
 
 
+class PageNotRead(Exception):
+    """Leap 08-c: a watched page could not be read; ``words`` say why."""
+
+    def __init__(self, words: str) -> None:
+        super().__init__(words)
+        self.words = words
+
+
+def read_public_page(url: str, http_get: HttpGet | None = None) -> tuple[str, str, str]:
+    """Leap 08-c: read ONE public page the way ``web_fetch`` does (the same
+    SSRF check before any I/O and after the redirects, the same DNS-vetted,
+    pinned production fetch, at most 5 redirects, the same refusals of an
+    HTTP failure and of a page that is not text) and return ``(final_url,
+    title, readable_text)``. No model reads this text here: the goal waker
+    only fingerprints it. BLOCKING (call off the loop). Raises
+    :class:`PageNotRead` with plain words."""
+    url = str(url or "").strip()
+    why = _refusal_reason(url)
+    if why:
+        raise PageNotRead(f"only a public web page can be read ({why})")
+    getter = http_get or WebFetchTool()._http_get
+    try:
+        resp = getter(url)
+    except FetchRefused as exc:
+        raise PageNotRead(f"only a public web page can be read ({exc.reason})") from exc
+    except Exception as exc:  # noqa: BLE001 — said in words
+        raise PageNotRead(f"the page did not answer ({type(exc).__name__})") from exc
+    final_url = str(getattr(resp, "url", "") or "") or url
+    why = _refusal_reason(final_url)
+    if why:
+        raise PageNotRead(f"only a public web page can be read ({why})")
+    status = getattr(resp, "status_code", None)
+    if isinstance(status, int) and status >= 400:
+        raise PageNotRead(f"the site answered HTTP {status}")
+    ctype = _content_type(resp)
+    if ctype and not (ctype.startswith("text/") or ctype == "application/xhtml+xml"):
+        raise PageNotRead(f"the page is not text ({ctype})")
+    title, text = _extract_page_text(getattr(resp, "text", "") or "")
+    return final_url, title, text
+
+
 def web_fetch_tools(http_get: HttpGet | None = None) -> list[Tool]:
     """Build the web-fetch tool.
 
