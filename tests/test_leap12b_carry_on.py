@@ -455,6 +455,49 @@ def test_not_now_starts_nothing(work):
         assert db.get(PendingPromptRecord, rec.id).status == "answered"
 
 
+def test_carry_on_by_button_says_carrying_on_on_the_button_and_queues_one(work):
+    app, poll, fake, *_rest = work
+    platform = app.state.platform
+    rec = _card(platform, poll, fake)
+    fake.updates = [press(next(_IDS), button_data(rec.id, 1), sender=ME)]
+    res = run(poll)[0]
+    assert res["status"] == "code_started" and res["pressed"] is True, res
+    assert fake.edits() == ["Carrying on"]
+    # The changed button IS the reply: no second message about it.
+    assert not any("→ Carrying on" in t for t in fake.texts), fake.texts
+    assert len(tasks(platform)) == 2
+
+
+def test_one_card_to_answer_a_carry_on_card_and_a_start_card_close_each_other(work):
+    app, poll, fake, repo, *_rest = work
+    platform = app.state.platform
+    S.create(platform.engine, str(repo), "A session", {})  # projA is a folder the user has used
+    assert _sync_say(poll, fake, "/code projA: fix the footer")["status"] == "code_card"
+    [start] = prompts(platform, P.CODE_START_KIND)
+    carry = _card(platform, poll, fake)
+    assert [p.status for p in prompts(platform, P.CODE_START_KIND)] != ["open"], start.id
+    assert _sync_say(poll, fake, "/code projA: fix the header")["status"] == "code_card"
+    with session_scope(platform.engine) as db:
+        assert db.get(PendingPromptRecord, carry.id).status != "open"
+    assert [p.status for p in prompts(platform, P.CODE_START_KIND)].count("open") == 1
+
+
+def test_start_from_a_local_only_chat_keeps_its_task_local_only(desk, tmp_path):
+    from tests._fakes.phone_back import set_local_only
+
+    app, poll, fake = desk
+    platform = app.state.platform
+    repo = make_repo(tmp_path / "work" / "projA")
+    S.create(platform.engine, str(repo), "A session", {})
+    platform.config.default_provider, platform.config.default_model = "mock", "mock"  # runs in this process
+    set_local_only(platform, poll.thread_store.resolve("tg", str(ME), "").id)
+    assert _sync_say(poll, fake, "/code projA: fix the footer")["status"] == "code_card"
+    assert _sync_say(poll, fake, "1")["status"] == "code_started"
+    [task] = tasks(platform)
+    # Its carry-on is Local only too (the work is), and its turn runs so.
+    assert task["local_only"] is True
+
+
 def test_carry_on_checks_again_and_a_refusal_starts_nothing(work):
     app, poll, fake, *_rest = work
     platform = app.state.platform
@@ -603,8 +646,16 @@ def test_the_carry_on_is_armed_only_in_the_phones_own_turn_for_work_of_that_send
         finally:
             PC.reset_asking(token)
 
+    # A proven sender but not the phone's own turn (a reply typed on the PC).
+    token = PC.set_asking(PC.Asking(channel="tg", sender_id=str(ME), store=PendingPromptStore(platform.engine)))
+    try:
+        assert "code_carry_on" not in CT.post_record_tools(d, more, [])
+    finally:
+        PC.reset_asking(token)
+
     assert armed(str(ME), more) == ["code_list", "code_carry_on"]
     assert armed(str(ME), ask) == ["code_list"]  # a question never arms the carry-on
+    assert armed(str(ME), "did it also add a test?") == ["code_list"]
     assert armed(str(ME), "thanks, that's great") == []
     assert armed("555", more) == []  # a sender with no work of their own
 

@@ -3725,11 +3725,11 @@ def _phone_code_request(text: str) -> bool:
         return False
 
 
-#: 12-b: asking after coding work ("how is it going?", "is it done?", "stop
-#: it") arms the list; linear word alternations.
+#: 12-b: asking after coding work ("how is it going?", "is it done?", "did
+#: it add the test?", "stop it") arms the list; linear word alternations.
 _CODE_FOLLOW = re.compile(
-    r"\b(?:how(?:['’]s|\s+is|\s+are|\s+did|\s+far)|status|progress|going|done|finish\w{0,3}|running|ended"
-    r"|started|stop\w{0,3}|cancel\w{0,3}|list)\b",
+    r"\b(?:how(?:['’]s|\s+is|\s+are|\s+did|\s+far)|(?:did|has)\s+it|status|progress|going|done|finish\w{0,3}"
+    r"|running|ended|started|stop\w{0,3}|cancel\w{0,3}|list)\b",
     re.IGNORECASE,
 )
 #: 12-b: words that carry work on ("also add a test for it", "carry on and …").
