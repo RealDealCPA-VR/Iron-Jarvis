@@ -364,8 +364,9 @@ _TOOL_EVENT_TYPES = ("tool.executed", "tool.denied")
 _METRIC_EVENT_TYPES = ("interrupt.asked", "interrupt.answered", "autonomy.nudged")
 #: Next leaps 43-a: a model download's progress (up to about 100 a
 #: download) is for the live bar only; its one Activity row is
-#: ``model.download.ended``.
-_PROGRESS_EVENT_TYPES = ("model.download.progress",)
+#: ``model.download.ended``. Next leaps 43-d: a model try's progress (one per
+#: answer) is for its card only; its one row is ``model.try.ended``.
+_PROGRESS_EVENT_TYPES = ("model.download.progress", "model.try.progress")
 _TOKEN_EVENT_TYPES = ("llm.completed",)
 _LIFECYCLE_EVENT_TYPES = (
     "session.created",

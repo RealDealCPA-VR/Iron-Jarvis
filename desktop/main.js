@@ -5648,6 +5648,7 @@ const TOOL_WORDS_BUILTIN = {
   model_server_add: "add a model server",
   model_server_default: "set the default model to one of a model server's",
   model_server_remove: "remove a model server",
+  model_try: "start a model try on your last questions",
   model_unload: "unload a model",
   multi_edit: "change a file",
   night_issues_set: "turn queuing a folder's GitHub issues labelled jarvis for tonight on or off, or set one aside",

@@ -1,0 +1,526 @@
+"""Next leaps 43-d (R4.16): try a model of your own on a chat's last five
+questions.
+
+Everything runs through the REAL daemon app (``create_app`` in a temp home),
+its real routes, its real model router and the real chat tool; only the two
+models are stand-ins registered with the provider manager: the model being
+tried (``ollama`` / qwen3:8b, its address a stand-in server on this PC that
+answers ``/api/tags`` and records every request) and the chat's OWN model
+(``claude-cli``), a spy that must never be asked. No test reaches the
+owner's Ollama, a registry or a paid account. Time is an injected clock;
+waits are awaits on the try's own task, never a sleep.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Any
+from urllib.parse import urlsplit
+
+import httpx
+import pytest
+from sqlmodel import select
+
+from iron_jarvis.core.db import session_scope
+from iron_jarvis.core.events import EventType
+from iron_jarvis.core.models import ChatThreadRecord
+from iron_jarvis.fleet import library as L
+from iron_jarvis.fleet import try_model as T
+from iron_jarvis.providers import egress
+from iron_jarvis.providers.adapters.base import LLMAdapter, LLMResponse
+
+QWEN = "qwen3:8b"
+#: The chat's own model: a plan on someone else's servers. Never asked here.
+OWN_PROVIDER, OWN_MODEL = "claude-cli", "claude-sonnet-4-6"
+PERSONA = "You are Juniper, a calm helper who answers in short, plain sentences."
+PROFILE_MARK = "Writes small tools for a cycling club and likes short answers."
+
+#: The answers the chat got, with bytes a careless copy would change:
+#: trailing spaces, a Windows line end, a fenced block, non-ASCII text.
+OLD = {
+    1: "Use sorted(names).",
+    2: "A tuple cannot change; a list can.  ",
+    3: "Open it with open(path, encoding='utf-8').\r\nThen read() it.",
+    4: "```python\nprint(len(rows))\n```\n",
+    5: "naïve café — 10 µs per call ✓",
+    6: "Use a dict: counts[word] = counts.get(word, 0) + 1",
+    7: "f-strings: f\"{x:.2f}\"",
+}
+
+
+def _q(i: int) -> str:
+    return f"Question {i}: how would you do step {i} in Python?"
+
+
+def _chat_messages() -> list[dict[str, Any]]:
+    """Seven answered questions, with a panel line, a steer, an answer with
+    no usage or timing, and the newest question not answered yet."""
+    out: list[dict[str, Any]] = []
+    for i in range(1, 8):
+        out.append({"role": "user", "content": _q(i)})
+        if i == 6:
+            # A line typed while the reply ran: part of question 6.
+            out.append({"role": "user", "content": "and keep it short", "steer": True})
+        ans: dict[str, Any] = {"role": "assistant", "content": OLD[i],
+                               "route": {"provider": OWN_PROVIDER, "model": OWN_MODEL, "label": "Claude Sonnet"}}
+        if i != 7:
+            ans["usage"] = {"input_tokens": 1000 + i, "output_tokens": 40 + i}
+            ans["timing"] = {"startedAt": 1_000_000 + i * 10_000, "endedAt": 1_000_000 + i * 10_000 + 3_500}
+        out.append(ans)
+        if i == 5:
+            # Another computer's answer, stored in this chat: outside words.
+            out.append({"role": "assistant", "content": "I am the laptop's agent.", "panelWho": "Laptop"})
+    out.append({"role": "user", "content": "try qwen on my last five questions"})
+    return out
+
+
+class Server:
+    """A stand-in Ollama on this PC (an ephemeral port): what it has
+    installed, and every request it got."""
+
+    def __init__(self) -> None:
+        self.requests: list[str] = []
+        outer = self
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.0"
+
+            def log_message(self, *a: Any) -> None:
+                pass
+
+            def _send(self, code: int, obj: Any) -> None:
+                data = json.dumps(obj).encode()
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def do_GET(self) -> None:  # noqa: N802
+                path = urlsplit(self.path).path
+                outer.requests.append(f"GET {path}")
+                if path == "/api/tags":
+                    return self._send(200, {"models": [{"name": QWEN, "size": 5_200_000_000},
+                                                       {"name": "llama3.2:latest", "size": 2_019_000_000}]})
+                return self._send(404, {})
+
+            def do_POST(self) -> None:  # noqa: N802
+                outer.requests.append(f"POST {urlsplit(self.path).path}")
+                return self._send(404, {})
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.server.daemon_threads = True
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def close(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+
+
+class Model(LLMAdapter):
+    """A model stand-in: records what it was asked (and under which Local only
+    scope); answers "new answer N", or fails, or waits for ``gate``."""
+
+    def __init__(self, provider: str, model: str, endpoint: str) -> None:
+        self.provider, self.model = provider, model
+        self._endpoint = endpoint
+        self.calls: list[dict[str, Any]] = []
+        self.fail = False
+        self.gate: "asyncio.Event | None" = None
+        self.entered: "asyncio.Event | None" = None
+
+    def capabilities(self):
+        return {"tool_use": True, "vision": False}
+
+    async def complete(self, *, system, messages, tools, **kw):
+        self.calls.append({
+            "system": system,
+            "messages": [(m.role, m.content) for m in messages],
+            "tools": list(tools or []),
+            "local_only": egress.current_scope().on,
+        })
+        if self.entered is not None:
+            self.entered.set()
+        if self.gate is not None:
+            await self.gate.wait()
+        if self.fail:
+            raise ConnectionError("connection refused")
+        n = len(self.calls)
+        return LLMResponse(text=f"new answer {n}", tool_calls=[], usage={"input_tokens": 900 + n, "output_tokens": 10 * n})
+
+    async def stream(self, *, system, messages, tools, **kw):
+        resp = await self.complete(system=system, messages=messages, tools=tools)
+        yield {"type": "final", "response": resp}
+
+
+class Clock:
+    """The try's clock: each read moves 2.5 seconds on."""
+
+    def __init__(self) -> None:
+        self.now = 100.0
+
+    def __call__(self) -> float:
+        self.now += 2.5
+        return self.now
+
+
+@pytest.fixture()
+def server():
+    s = Server()
+    yield s
+    s.close()
+
+
+@pytest.fixture()
+def wired(tmp_path, monkeypatch, server):
+    from iron_jarvis.daemon.app import create_app
+    from iron_jarvis.skills import framework
+
+    monkeypatch.setattr(framework, "external_skill_roots", lambda: [])
+    monkeypatch.setattr(framework, "marketplace_catalog_dirs", lambda home=None: [])
+    app = create_app(str(tmp_path))
+    platform, d = app.state.platform, app.state.d
+    tried = Model("ollama", QWEN, f"{server.url}/v1")
+    own = Model(OWN_PROVIDER, OWN_MODEL, "")
+    platform.providers.register("ollama", lambda model=None: tried)
+    platform.providers.register(OWN_PROVIDER, lambda model=None: own)
+    real = platform.providers.available
+    monkeypatch.setattr(platform.providers, "available", lambda n: n in ("ollama", OWN_PROVIDER) or real(n))
+    monkeypatch.setattr(platform.config, "ollama_base_url", f"{server.url}/v1")
+    monkeypatch.setattr(platform.config, "model_context_windows", {f"ollama::{QWEN}": 32768})
+    monkeypatch.setattr(T, "_clock", Clock())
+    seen: list[tuple[str, dict[str, Any]]] = []
+    bus_publish = platform.event_bus.publish
+
+    async def spy(etype, payload=None, session_id=None, **kw):
+        seen.append((str(etype), dict(payload or {})))
+        return await bus_publish(etype, payload, session_id=session_id, **kw)
+
+    platform.event_bus.publish = spy  # type: ignore[method-assign]
+    routed: list[dict[str, Any]] = []
+    route = platform.router.complete
+
+    async def router_spy(**kw):
+        routed.append({k: kw.get(k) for k in ("provider", "model", "pin", "tools")})
+        return await route(**kw)
+
+    platform.router.complete = router_spy  # type: ignore[method-assign]
+    return app, platform, d, tried, own, seen, routed
+
+
+def _save_chat(platform, messages=None, *, setup: "dict | None" = None, persona: str = PERSONA) -> str:
+    row = ChatThreadRecord(
+        title="Python questions",
+        persona=persona,
+        messages_json=json.dumps(_chat_messages() if messages is None else messages),
+        setup_json=json.dumps({"provider": OWN_PROVIDER, "model": OWN_MODEL} if setup is None else setup),
+    )
+    with session_scope(platform.engine) as db:
+        db.add(row)
+        db.commit()
+        return row.id
+
+
+def _row(platform, tid: str) -> dict[str, Any]:
+    with session_scope(platform.engine) as db:
+        r = db.get(ChatThreadRecord, tid)
+        return {"messages_json": r.messages_json, "setup_json": r.setup_json, "updated_at": r.updated_at,
+                "persona": r.persona, "title": r.title}
+
+
+def _client(app) -> httpx.AsyncClient:
+    return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver")
+
+
+async def _finish(d, try_id: str) -> T.TryRun:
+    run = T.manager_for(d).get(try_id)
+    assert run is not None and run.task is not None
+    await asyncio.wait_for(run.task, timeout=30)
+    return run
+
+
+# --------------------------------------------------------------------------- #
+# 1. five questions, five new answers, the old ones exactly as the chat has them
+# --------------------------------------------------------------------------- #
+async def test_five_questions_get_five_new_answers_beside_the_answers_the_chat_got(wired):
+    app, platform, d, tried, own, seen, routed = wired
+    tid = _save_chat(platform)
+    before = _row(platform, tid)
+    async with _client(app) as c:
+        r = await c.post(f"/chat/threads/{tid}/try-model", json={"provider": "ollama", "model": QWEN})
+        assert r.status_code == 200, r.text
+        started = r.json()["try"]
+        assert started["state"] == T.ASKING and started["total"] == 5 and started["choice"] == f"ollama::{QWEN}"
+        await _finish(d, started["id"])
+        view = (await c.get(f"/chat/try-model/{started['id']}")).json()["try"]
+
+    assert view["state"] == T.DONE and view["done"] == 5, view["words"]
+    # The newest five ANSWERED questions, oldest first: the one being
+    # answered now ("try qwen …") has no answer, so it is not one of them.
+    assert [it["question"] for it in view["items"]] == [_q(i) for i in range(3, 8)]
+    # The answers the chat got: byte for byte, read from the chat.
+    for it, i in zip(view["items"], range(3, 8)):
+        assert it["old"]["text"] == OLD[i] and it["old"]["text"].encode() == OLD[i].encode()
+        assert it["old"]["by"] == "Claude Sonnet"
+    assert [it["old"]["tokens"] for it in view["items"]] == [43, 44, 45, 46, None]
+    assert [it["old"]["seconds"] for it in view["items"]] == [3.5, 3.5, 3.5, 3.5, None]
+    # The other computer's line is never an answer the chat got.
+    assert all("laptop" not in it["old"]["text"] for it in view["items"])
+    # Five new answers, each with its time (the injected clock) and tokens.
+    assert [it["new"]["text"] for it in view["items"]] == [f"new answer {n}" for n in range(1, 6)]
+    assert [it["new"]["tokens"] for it in view["items"]] == [10, 20, 30, 40, 50]
+    assert [it["new"]["seconds"] for it in view["items"]] == [2.5] * 5
+
+    # Asked one at a time, each with the conversation up to it (the steer and
+    # the panel line handled as chat handles them), held to the model, no tools.
+    assert len(tried.calls) == 5 and own.calls == []
+    assert [r["provider"] for r in routed] == ["ollama"] * 5
+    assert all(r["pin"] is True and r["tools"] == [] and r["model"] == QWEN for r in routed)
+    for call, i in zip(tried.calls, range(3, 8)):
+        assert call["messages"][-1] == ("user", _q(i))
+        asked = [m for role, m in call["messages"] if role == "user" and m.startswith("Question ")]
+        assert asked == [_q(k) for k in range(1, i + 1)], "the conversation up to the question was not sent"
+        assert all("laptop" not in m for _role, m in call["messages"])
+        assert call["tools"] == [] and call["local_only"] is False
+    q7 = tried.calls[-1]["messages"]
+    assert ("user", "and keep it short") in q7 and ("assistant", OLD[6]) in q7
+    assert ("assistant", OLD[7]) not in q7, "the answer the chat got for the question asked was sent"
+
+    # Nothing was changed: the chat, its model, its title.
+    assert _row(platform, tid) == before
+    # Progress once per answer and one end, never a question or an answer.
+    kinds = [k for k, _p in seen if k.startswith("model.try")]
+    assert kinds == [EventType.MODEL_TRY_PROGRESS] * 5 + [EventType.MODEL_TRY_ENDED], kinds
+    for _k, p in seen:
+        assert not any(_q(i) in json.dumps(p) or OLD[i] in json.dumps(p) for i in range(1, 8))
+
+
+async def test_the_chats_own_model_is_never_asked_even_when_the_tried_one_fails(wired):
+    app, platform, d, tried, own, seen, routed = wired
+    tried.fail = True
+    tid = _save_chat(platform)
+    async with _client(app) as c:
+        r = await c.post(f"/chat/threads/{tid}/try-model", json={"provider": "ollama", "model": QWEN})
+        run = await _finish(d, r.json()["try"]["id"])
+    view = run.view()
+    # The first question failed: the try ends there, the model named; no other
+    # model answered in its place and the rest were not asked.
+    assert view["state"] == T.FAILED and view["words"] == T.DID_NOT_ANSWER.format(name=view["name"])
+    assert "Qwen3 8B" in view["words"]
+    # One question asked through the router (it may retry the SAME model on a
+    # refused connection), never another model.
+    assert [x["provider"] for x in routed] == ["ollama"] and routed[0]["pin"] is True
+    assert tried.calls and all(call["messages"][-1] == ("user", _q(3)) for call in tried.calls)
+    assert own.calls == []
+    assert view["items"][0]["new"]["text"] == "" and view["items"][0]["new"]["error"]
+    assert [it["new"] for it in view["items"][1:]] == [None] * 4
+
+
+# --------------------------------------------------------------------------- #
+# 2. only a model of your own
+# --------------------------------------------------------------------------- #
+async def test_a_cloud_model_is_refused_before_anything_is_asked(wired, monkeypatch):
+    app, platform, d, tried, own, seen, routed = wired
+    away = Model("custom", "big-model", "https://models.example.com/v1")
+    platform.providers.register("custom", lambda model=None: away)
+    real = platform.providers.available
+    monkeypatch.setattr(platform.providers, "available", lambda n: n == "custom" or real(n))
+    tid = _save_chat(platform, setup={"provider": "ollama", "model": "llama3.2:latest"})
+    local_tid = _save_chat(platform, setup={"provider": "ollama", "model": "llama3.2:latest", "local_only": True})
+    async with _client(app) as c:
+        cases = [
+            # A plan on someone else's servers (the chat's own kind here).
+            (tid, {"provider": OWN_PROVIDER, "model": OWN_MODEL}, "is not a model of your own"),
+            # An Ollama cloud model: served through Ollama, run on its servers.
+            (tid, {"provider": "ollama", "model": "gpt-oss:120b-cloud"}, "is an Ollama cloud model"),
+            # A model server slot pointed at an address on the internet.
+            (tid, {"provider": "custom", "model": "big-model"}, "is not on this PC or your network"),
+            (local_tid, {"provider": "custom", "model": "big-model"}, "This chat is Local only"),
+        ]
+        for chat, body, words in cases:
+            r = await c.post(f"/chat/threads/{chat}/try-model", json=body)
+            assert r.status_code == 409 and words in r.json()["detail"], (body, r.text)
+    assert tried.calls == [] and own.calls == [] and away.calls == [] and routed == []
+    assert T.manager_for(d).running() is None and not [k for k, _ in seen if k.startswith("model.try")]
+
+
+async def test_a_local_only_chat_tries_a_model_on_this_pc_under_the_local_only_scope(wired):
+    app, platform, d, tried, own, seen, routed = wired
+    tid = _save_chat(platform, setup={"provider": OWN_PROVIDER, "model": OWN_MODEL, "local_only": True})
+    async with _client(app) as c:
+        r = await c.post(f"/chat/threads/{tid}/try-model", json={"provider": "ollama", "model": QWEN})
+        assert r.status_code == 200, r.text
+        run = await _finish(d, r.json()["try"]["id"])
+    assert run.state == T.DONE and len(tried.calls) == 5
+    assert all(call["local_only"] is True for call in tried.calls)
+
+
+async def test_the_chats_own_model_a_second_try_and_a_chat_with_no_answers_are_refused(wired):
+    app, platform, d, tried, own, seen, routed = wired
+    same = _save_chat(platform, setup={"provider": "ollama", "model": "qwen3:8b"})
+    empty = _save_chat(platform, [{"role": "user", "content": "hello?"}])
+    tid = _save_chat(platform)
+    tried.gate, tried.entered = asyncio.Event(), asyncio.Event()
+    async with _client(app) as c:
+        r = await c.post(f"/chat/threads/{same}/try-model", json={"provider": "ollama", "model": "qwen3:8b"})
+        assert r.status_code == 409 and "already answers with Qwen3 8B" in r.json()["detail"]
+        r = await c.post(f"/chat/threads/{empty}/try-model", json={"provider": "ollama", "model": QWEN})
+        assert r.status_code == 409 and r.json()["detail"] == T.NO_QUESTIONS_WORDS
+        r = await c.post("/chat/threads/chat_nothing/try-model", json={"provider": "ollama", "model": QWEN})
+        assert r.status_code == 404
+        first = (await c.post(f"/chat/threads/{tid}/try-model", json={"provider": "ollama", "model": QWEN})).json()["try"]
+        await asyncio.wait_for(tried.entered.wait(), timeout=10)
+        r = await c.post(f"/chat/threads/{tid}/try-model", json={"node": "ollama", "model": QWEN})
+        assert r.status_code == 409 and "A try is running already" in r.json()["detail"]
+        # Stop: the questions not asked yet are not asked.
+        stopped = (await c.post(f"/chat/try-model/{first['id']}/stop")).json()["try"]
+        assert stopped["id"] == first["id"]
+        run = await _finish(d, first["id"])
+        assert (await c.get("/chat/try-model/try_gone")).status_code == 404
+    assert run.state == T.STOPPED and len(tried.calls) == 1 and own.calls == []
+    assert run.words == "Stopped. 0 of 5 were asked."
+
+
+# --------------------------------------------------------------------------- #
+# 3. the prompt: the identity spine, as in any chat; the window planned
+# --------------------------------------------------------------------------- #
+async def test_the_prompt_carries_the_spine(wired):
+    from iron_jarvis.daemon.chat_turn import TEXT_ONLY_LINES
+
+    app, platform, d, tried, own, seen, routed = wired
+    tid = _save_chat(platform)
+    async with _client(app) as c:
+        assert (await c.put("/profile", json={"values": {"about": PROFILE_MARK}})).status_code == 200
+        r = await c.post(f"/chat/threads/{tid}/try-model", json={"provider": "ollama", "model": QWEN})
+        await _finish(d, r.json()["try"]["id"])
+    for call in tried.calls:
+        system = call["system"]
+        assert system.startswith(PERSONA), "the chat's persona does not lead the prompt"
+        assert "# Environment" in system and "The model answering (you)" in system
+        assert TEXT_ONLY_LINES in system, "the model was not told it has no tools"
+        assert PROFILE_MARK in system, "the profile did not reach the prompt"
+        assert call["tools"] == []
+
+
+async def test_the_default_persona_speaks_when_the_chat_has_none(wired, monkeypatch):
+    from iron_jarvis.personas.builtins import BUILTIN_PERSONAS
+
+    app, platform, d, tried, own, seen, routed = wired
+    slug = "developer"
+    monkeypatch.setattr(platform.config, "default_persona", slug)
+    tid = _save_chat(platform, persona="")
+    async with _client(app) as c:
+        r = await c.post(f"/chat/threads/{tid}/try-model", json={"provider": "ollama", "model": QWEN})
+        await _finish(d, r.json()["try"]["id"])
+    want = str(BUILTIN_PERSONAS[slug].get("prompt") or "").strip()
+    assert want and all(call["system"].startswith(want[:60]) for call in tried.calls)
+
+
+async def test_each_questions_history_is_planned_for_the_tried_models_window(wired, monkeypatch):
+    import iron_jarvis.context as ctx_pkg
+
+    app, platform, d, tried, own, seen, routed = wired
+    monkeypatch.setattr(platform.config, "model_context_windows", {f"ollama::{QWEN}": 4096})
+    windows: list[Any] = []
+    real = ctx_pkg.plan_history
+
+    def spy(items, **kw):
+        windows.append(kw.get("window"))
+        return real(items, **kw)
+
+    monkeypatch.setattr(ctx_pkg, "plan_history", spy)
+    long = "word " * 3000  # about 15,000 characters an answer: four do not fit 4k tokens
+    msgs = []
+    for i in range(1, 7):
+        msgs += [{"role": "user", "content": _q(i)}, {"role": "assistant", "content": f"{i} {long}"}]
+    tid = _save_chat(platform, msgs)
+    async with _client(app) as c:
+        r = await c.post(f"/chat/threads/{tid}/try-model", json={"provider": "ollama", "model": QWEN})
+        run = await _finish(d, r.json()["try"]["id"])
+    assert run.state == T.DONE and windows == [4096] * 5
+    last = tried.calls[-1]
+    assert last["messages"][-1] == ("user", _q(6))
+    sent = sum(len(m) for _r, m in last["messages"])
+    assert sent < 4096 * 4, "the history was not planned for the tried model's window"
+    assert len(last["messages"]) < 11, "nothing was left out"
+    # What was left out is recapped in the system prompt, as chat does.
+    assert "# Earlier in this conversation" in last["system"]
+
+
+# --------------------------------------------------------------------------- #
+# 4. from chat: the words arm model_try; it starts the try in THIS chat
+# --------------------------------------------------------------------------- #
+async def test_try_qwen_on_my_last_five_questions_from_chat(wired, server, monkeypatch):
+    from iron_jarvis.core.config import default_permissions
+    from iron_jarvis.daemon.chat_turn import config_cards_from_result
+    from iron_jarvis.settings import records_library as LT
+    from iron_jarvis.tools.base import ToolContext
+    from iron_jarvis.tools.permissions import PermissionEngine
+
+    app, platform, d, tried, own, seen, routed = wired
+    assert LT.library_tools_for("try qwen on my last five questions") == ["model_library", "model_try"]
+    assert LT.library_tools_for("can you test llama3.2 on these questions?") == ["model_library", "model_try"]
+    assert "model_try" not in LT.library_tools_for("which models fit my PC?")
+    assert default_permissions()["model_try"] == "allow"
+
+    here = L.Target("ollama", "Ollama on this PC", "ollama", server.url, True, in_menu=True)
+    monkeypatch.setattr(LT, "_acting_server", lambda dd, ref: here)
+    tid = _save_chat(platform)
+    perms = PermissionEngine(default_permissions())
+
+    def ctx(thread_id: str) -> ToolContext:
+        return ToolContext(workspace=platform.config.home, session_id="chat", agent_run_id="",
+                           config=platform.config, event_bus=platform.event_bus, engine=platform.engine,
+                           thread_id=thread_id)
+
+    no_chat = await platform.registry.invoke("model_try", {"model": "qwen"}, ctx(""), perms)
+    assert not no_chat.ok and no_chat.error == LT.TRY_NEEDS_A_CHAT
+    res = await platform.registry.invoke("model_try", {"model": "qwen"}, ctx(tid), perms)
+    assert res.ok, res.error
+    card = res.data["model_try"]
+    assert card["thread_id"] == tid and card["model"] == QWEN and card["total"] == 5
+    assert "items" not in card, "the questions and answers were copied into the reply's record"
+    assert "not finished" in res.output and T.NOTHING_CHANGED_WORDS in res.output
+    (shown,) = [x for x in config_cards_from_result("model_try", res) if x.get("kind") == "try"]
+    assert shown["id"] == card["id"] and shown["choice"] == f"ollama::{QWEN}"
+    run = await _finish(d, card["id"])
+    assert run.state == T.DONE and len(tried.calls) == 5 and own.calls == []
+    assert "GET /api/tags" in server.requests and not [x for x in server.requests if x.startswith("POST")]
+
+    # A server the model menu does not list yet: refused with the step.
+    away = L.Target("ollama", "Ollama on this PC", "ollama", server.url, True, in_menu=False,
+                    menu_step=L.CONNECT_OLLAMA_STEP)
+    monkeypatch.setattr(LT, "_acting_server", lambda dd, ref: away)
+    res = await platform.registry.invoke("model_try", {"model": "qwen"}, ctx(tid), perms)
+    assert not res.ok and "is not in the model menu yet" in res.error and L.CONNECT_OLLAMA_STEP in res.error
+
+
+async def test_a_try_is_counted_once_on_the_chats_usage_and_its_progress_stays_off_activity(wired):
+    from iron_jarvis.core.models import AgentRun, EventRecord
+    from iron_jarvis.eval import call_ledger
+    from iron_jarvis.eval.observability import AuditTimeline
+
+    app, platform, d, tried, own, seen, routed = wired
+    tid = _save_chat(platform)
+    async with _client(app) as c:
+        r = await c.post(f"/chat/threads/{tid}/try-model", json={"provider": "ollama", "model": QWEN})
+        await _finish(d, r.json()["try"]["id"])
+    assert call_ledger.drain(10)
+    # One usage row in THIS chat for all five answers, as the tried model's.
+    with session_scope(platform.engine) as db:
+        rows = [x for x in db.exec(select(AgentRun)) if x.result == call_ledger.TOOL_WORDS["model_try"]]
+    assert len(rows) == 1, rows
+    assert rows[0].session_id == "chat" and rows[0].steps == 5
+    assert rows[0].output_tokens == 150 and rows[0].input_tokens == sum(900 + n for n in range(1, 6))
+    # Every event is stored; Activity shows the try once, as its end.
+    with session_scope(platform.engine) as db:
+        stored = [x.type for x in db.exec(select(EventRecord))]
+    assert stored.count("model.try.progress") == 5 and stored.count("model.try.ended") == 1, stored
+    timeline = AuditTimeline(platform.engine)
+    assert timeline.query(type="model.try.progress")["entries"] == []
+    shown = [e["type"] for e in timeline.query()["entries"] if e["type"].startswith("model.try")]
+    assert shown == ["model.try.ended"], shown

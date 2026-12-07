@@ -471,6 +471,10 @@ _OFF_ROSTER_BY_DESIGN = {
     # words (Remove asks on its own once-only card, every time). Pinned by
     # tests/test_next_leaps_43b_load.py.
     "model_load", "model_unload", "model_remove",
+    # Next leaps 43-d: try a model on THIS chat's last questions; chat arms it
+    # by the same words (it needs the chat it was asked in). Pinned by
+    # tests/test_next_leaps_43d_try.py.
+    "model_try",
     # The intelligence plan, release 9: what the owner's own models are good
     # at, and measuring one, asked in chat where the owner is present; chat
     # arms them (settings.records_models.model_tools_for). An agent run has

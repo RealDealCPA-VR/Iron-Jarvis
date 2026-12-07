@@ -78,6 +78,9 @@ TOOL_WORDS: dict[str, str] = {
     # The intelligence plan, 5b (``checks/second``): the second model's one
     # request over finished work, on the account the owner said yes to.
     "double_check": "Finished work was double-checked by a second model",
+    # Next leaps 43-d (``fleet/try_model``): a model of your own asked your
+    # last questions again, for the side-by-side card.
+    "model_try": "A model of your own was tried on your last questions",
 }
 #: Every other tool's row.
 TOOL_WORDS_DEFAULT = "Model calls made by a step"

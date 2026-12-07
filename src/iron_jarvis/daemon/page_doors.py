@@ -880,7 +880,9 @@ STEPS: tuple[PageStep, ...] = (
         "llama.cpp or vLLM: those download models in their own app. Ollama's installed models can also be "
         "loaded, unloaded or removed there or from chat (model_load, model_unload, model_remove; Remove asks "
         "on a card every time, it cannot be undone). Only Ollama can do this for now; other servers' lists say "
-        "why. A downloaded model is then picked in the "
+        "why. An installed model can be tried on a chat's last five questions (\"Try it\" there, or model_try "
+        "from that chat): each answer is shown beside the one the chat got, and nothing is changed. A "
+        "downloaded model is then picked in the "
         f"model menu above the message box, or made the default in {CONNECTIONS_PLACE}. The small starter "
         f"model ({STARTER_MODEL_NAME}) is also offered by a new chat's \"{CONNECT_DOORS_WORDS}\" choices while "
         "no model is set up. Say so plainly and point there.",

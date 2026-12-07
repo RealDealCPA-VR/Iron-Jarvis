@@ -8934,6 +8934,14 @@ def config_cards_from_result(name: str, result: Any) -> list[dict[str, Any]]:
             out.append({"kind": "download", **{k: dl.get(k) for k in (
                 "id", "node_id", "model", "name", "server", "source", "size_words", "free_after_words", "bytes_total",
             )}})
+        # Next leaps 43-d: a model try started from chat; the card reads the
+        # questions and both answers from ``GET /chat/try-model/{id}`` (never
+        # copied into the reply) and fills in as each answer comes.
+        mt = data.get("model_try") if name == "model_try" else None
+        if isinstance(mt, dict) and mt.get("id") and mt.get("thread_id"):
+            out.append({"kind": "try", **{k: mt.get(k) for k in (
+                "id", "thread_id", "model", "name", "server", "choice", "total",
+            )}})
         reqs = data.get("secret_requests") if name in RECORD_CARD_TOOLS else None
         for r in reqs if isinstance(reqs, list) else []:
             if isinstance(r, dict) and r.get("name") and r.get("request_id"):

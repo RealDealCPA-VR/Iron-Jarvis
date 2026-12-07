@@ -162,6 +162,8 @@ export const EVENT_WORDS: Record<string, string> = {
   "model.loaded": "A model was loaded",
   "model.unloaded": "A model was unloaded",
   "model.removed": "A model was removed",
+  "model.try.progress": "A model you are trying answered one of your questions",
+  "model.try.ended": "A model was tried on your last questions",
   "browser.connected": "The browser add-on connected",
   "browser.disconnected": "The browser add-on disconnected",
   "browser.tab_activated": "You switched browser tabs",

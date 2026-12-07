@@ -2706,6 +2706,16 @@ PHRASINGS: dict[str, tuple[str, ...]] = {
         'remove a downloaded model',
         'clear out a model I do not need',
     ),
+    'model_try': (
+        'try qwen on my last five questions',
+        'how would my own model answer these questions',
+        'compare a local model on this chat',
+        'test a different model on my last questions',
+        'see how llama answers what I asked',
+        'try my Ollama model on this conversation',
+        'is my own model good enough for these questions',
+        'ask my last questions again with another model',
+    ),
     'model_provider': (
         'How do I connect an AI model?',
         'Hook up a model so you can answer',

@@ -14,6 +14,10 @@
   reaches the model server (D-43.2). Kept from a low-trust run
   (``core/trust.LOW_TRUST_DENY``). It returns at once with the download's
   card; progress and Cancel ride that card and the Models tab.
+* ``model_try`` (allow, 43-d): this chat's last five questions asked of an
+  installed model of the user's own, in the background
+  (``fleet/try_model``); its card shows each answer beside the one the chat
+  got. Changes nothing.
 
 Armed by the message's own words (:func:`library_tools_for`, read by
 ``daemon.chat_turn.settings_ask_tools`` for both lanes; the POST lane keeps
@@ -430,6 +434,75 @@ class ModelRemoveTool(Tool):
         return ToolResult(ok=True, output=str(out.get("words") or ""), data={"door": HREF, "model": out.get("model")})
 
 
+# --------------------------------------------------------------------------- #
+# 43-d: try a model on your last questions
+# --------------------------------------------------------------------------- #
+TRIER = "model_try"
+#: The words when the tool is not called from a chat.
+TRY_NEEDS_A_CHAT = "A model can only be tried on a chat's questions, from that chat."
+
+
+class ModelTryTool(Tool):
+    name = TRIER
+    description = (
+        "Try an installed model of the user's own on THIS chat's last five questions (\"try qwen on my last "
+        "five questions\"): each is asked of that model with the conversation up to it, without tools, and a card "
+        "under the reply shows each question with the answer this chat got then beside the new answer, each with "
+        "its time and tokens. Nothing is changed: not this chat, not its model, not the settings; the card has "
+        "\"Use this model\" for the user. It runs in the background and is never finished when this returns, so "
+        "never say what the new answers are or which is better. Only a model on a model server the user runs, on "
+        "this PC or their network, can be tried (never a cloud model). `model` is an installed model's name; "
+        "`model_server` a model server's NAME (default: Ollama on this PC)."
+    )
+    input_schema = {"type": "object", "properties": _ACT_PROPS, "required": ["model"]}
+    # Nothing to undo (it changes nothing); a rehearsal holds it, as it asks
+    # a model for real.
+    reversibility = Reversibility.IRREVERSIBLE
+    risk_class = RiskClass.PAGE_ACTION
+
+    def __init__(self, platform: Any) -> None:
+        self.platform = platform
+
+    async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+        from ..fleet import try_model as T
+
+        d = _d(self.platform)
+        if d is None:
+            return ToolResult(ok=False, error=NEEDS_THE_APP)
+        thread_id = str(getattr(ctx, "thread_id", "") or "").strip()
+        if not thread_id:
+            return ToolResult(ok=False, error=TRY_NEEDS_A_CHAT, data={"door": HREF})
+
+        def _pick() -> tuple[str, str]:
+            target = _acting_server(d, (args or {}).get("model_server"))
+            if not target.in_menu:
+                raise T.TryRefused(
+                    T.NOT_IN_MENU_WORDS.format(server=target.label, step=target.menu_step or "").strip()
+                )
+            return T.provider_for_node(target.id), T.installed_pick(d, target, str((args or {}).get("model") or ""))
+
+        try:
+            provider, model = await asyncio.to_thread(_pick)
+            run = await T.manager_for(d).start(d, thread_id, provider, model, by="chat")
+        except L.LibraryProblem as exc:
+            return ToolResult(ok=False, error=exc.words, data={"door": HREF})
+        except T.TryRefused as exc:
+            return ToolResult(ok=False, error=exc.words, data={"door": HREF})
+        except Exception:  # noqa: BLE001 — said in words, never a traceback
+            return ToolResult(ok=False, error="The try could not start just now.", data={"door": HREF})
+        view = run.view()
+        words = (
+            f"Started asking {view['name']} on {view['server']} this chat's last {view['total']} question"
+            f"{'s' if view['total'] != 1 else ''}, one at a time, without tools. It is asking now, not finished: "
+            "the card below fills in each new answer beside the one this chat got, with time and tokens, and has "
+            f"\"Use this model\". {T.NOTHING_CHANGED_WORDS}"
+        )
+        # The card's keys only: the questions and answers are read by the card
+        # from the try itself, never copied into the reply's record.
+        card = {k: view[k] for k in ("id", "thread_id", "model", "name", "server", "choice", "total")}
+        return ToolResult(ok=True, output=words, data={"model_try": card, "door": HREF})
+
+
 def library_tools(platform: Any) -> list[Tool]:
     return [
         ModelLibraryTool(platform),
@@ -437,6 +510,7 @@ def library_tools(platform: Any) -> list[Tool]:
         ModelLoadTool(platform),
         ModelUnloadTool(platform),
         ModelRemoveTool(platform),
+        ModelTryTool(platform),
     ]
 
 
@@ -466,6 +540,10 @@ _REMOVE_VERB = re.compile(
 )
 #: "a model server" is the server, not a model (``model_server_remove``).
 _MODEL_SERVER = re.compile(r"\bmodel\s+servers?\b", re.IGNORECASE)
+#: 43-d: "try qwen on my last five questions", "compare llama3.2 on these
+#: prompts", "test a different model on my questions".
+_TRY_VERB = re.compile(r"\b(?:try|tries|trying|test(?:s|ing)?|compar(?:e|es|ing)|side\s+by\s+side)\b", re.IGNORECASE)
+_ASKED = re.compile(r"\b(?:questions?|prompts?|messages?|answers?)\b", re.IGNORECASE)
 
 
 def _asks(t: str) -> bool:
@@ -489,10 +567,11 @@ def library_tools_for(text: str) -> list[str]:
     unloading = _UNLOAD_VERB.search(t) is not None
     loading = _LOAD_VERB.search(_UNLOAD_VERB.sub(" ", t)) is not None
     removing = _REMOVE_VERB.search(t) is not None
-    if not (getting or loading or unloading or removing or _FIT_WORDS.search(t)):
+    trying = _TRY_VERB.search(t) is not None and _ASKED.search(t) is not None
+    if not (getting or loading or unloading or removing or trying or _FIT_WORDS.search(t)):
         return []
     out = [READER]
-    if (getting or loading or unloading or removing) and _asks(t):
+    if (getting or loading or unloading or removing or trying) and _asks(t):
         if getting:
             out.append(WRITER)
         if loading:
@@ -501,4 +580,6 @@ def library_tools_for(text: str) -> list[str]:
             out.append(UNLOADER)
         if removing:
             out.append(REMOVER)
+        if trying:
+            out.append(TRIER)
     return out

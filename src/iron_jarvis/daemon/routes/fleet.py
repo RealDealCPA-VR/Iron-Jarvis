@@ -151,6 +151,16 @@ class ModelRemoveBody(BaseModel):
     confirm: StrictBool = False
 
 
+class ModelTryBody(BaseModel):
+    """Next leaps 43-d: the model to try on a chat's last questions: the
+    model menu's ``provider`` and ``model``, or the library's server
+    (``node``) and ``model``."""
+
+    provider: str = ""
+    node: str = ""
+    model: str = ""
+
+
 #: Next leaps 43-a: the library's sentence when it could not be read.
 LIBRARY_READ_FAILED = "The model library could not be read just now. Press Refresh to try again."
 
@@ -1663,3 +1673,45 @@ def register(app: FastAPI, d) -> None:
         from ...fleet import library as _lib
 
         return await _library_act(_lib.REMOVE, node_id, body.model, confirmed=body.confirm is True)
+
+    # --- try a model on your last questions (next leaps 43-d) --------------
+    # The chat's last five questions asked of a model of your own, in the
+    # background; nothing in the chat or the settings changes. One try at a
+    # time; the card reads it back by id.
+
+    @app.post("/chat/threads/{thread_id}/try-model")
+    async def chat_try_model(thread_id: str, body: ModelTryBody) -> dict[str, Any]:
+        """Start a try: refused in words (404 no such chat; 409 not a model of
+        your own, the chat's own model, no questions, a try running) before
+        anything is asked. ``{try: <the card's view>}``."""
+        from ...fleet import try_model as _try
+
+        provider = (body.provider or "").strip()
+        if not provider and (body.node or "").strip():
+            provider = _try.provider_for_node(body.node.strip())
+        mgr = _try.manager_for(d)
+        try:
+            run = await mgr.start(d, thread_id, provider, body.model, by="page")
+        except _try.TryRefused as exc:
+            raise HTTPException(status_code=exc.status, detail=exc.words) from None
+        return {"try": run.view()}
+
+    @app.get("/chat/try-model/{try_id}")
+    async def chat_try_model_get(try_id: str) -> dict[str, Any]:
+        """One try, as its card shows it (404 once it is no longer kept)."""
+        from ...fleet import try_model as _try
+
+        run = _try.manager_for(d).get(try_id)
+        if run is None:
+            raise HTTPException(status_code=404, detail=_try.NOT_KEPT_WORDS.format(n=_try.KEEP_RUNS))
+        return {"try": run.view()}
+
+    @app.post("/chat/try-model/{try_id}/stop")
+    async def chat_try_model_stop(try_id: str) -> dict[str, Any]:
+        """Stop a running try: the questions not yet asked are not asked."""
+        from ...fleet import try_model as _try
+
+        run = _try.manager_for(d).stop(try_id)
+        if run is None:
+            raise HTTPException(status_code=404, detail=_try.NOT_KEPT_WORDS.format(n=_try.KEEP_RUNS))
+        return {"try": run.view()}

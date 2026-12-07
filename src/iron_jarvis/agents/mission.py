@@ -783,6 +783,8 @@ _RUN_TOOL_WORDS: dict[str, tuple[str, str]] = {
     "model_load": ("loaded a model", "model load"),
     "model_unload": ("unloaded a model", "model unload"),
     "model_remove": ("removed a model", "model removal"),
+    # Next leaps 43-d. Twin: lib/runWords.ts AGENT_TOOLS.
+    "model_try": ("started a model try on your last questions", "model try"),
     # The intelligence plan, release 9. Twin: lib/runWords.ts AGENT_TOOLS.
     "model_report": ("looked at what your own models are good at", "model check"),
     "model_measure": ("started measuring one of your own models", "model measure"),

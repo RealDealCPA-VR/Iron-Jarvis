@@ -327,6 +327,8 @@ const AGENT_TOOLS: Readonly<Record<string, AgentToolWords>> = {
   model_load: { did: "Loaded a model", noun: "model load" },
   model_unload: { did: "Unloaded a model", noun: "model unload" },
   model_remove: { did: "Removed a model", noun: "model removal" },
+  // Next leaps 43-d: try a model on your last questions.
+  model_try: { did: "Started a model try on your last questions", noun: "model try" },
   // The intelligence plan, release 9. Twin: agents/mission.py.
   model_report: { did: "Looked at what your own models are good at", noun: "model check" },
   model_measure: { did: "Started measuring one of your own models", noun: "model measure" },

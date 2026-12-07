@@ -139,6 +139,8 @@ OWN_PLACE = frozenset({
     "model_library", "model_download",
     # Next leaps 43-b: Load, Unload, Remove (the same words arm them).
     "model_load", "model_unload", "model_remove",
+    # Next leaps 43-d: try a model on this chat's last questions.
+    "model_try",
     # The intelligence plan, release 9: your own models (settings/records_models),
     # armed by their words through chat_turn.settings_ask_tools.
     "model_report", "model_measure",
@@ -849,6 +851,9 @@ READER_FOR = {
     "model_load": "model_library",
     "model_unload": "model_library",
     "model_remove": "model_library",
+    # Next leaps 43-d: a model is tried BY a name the library lists as
+    # installed.
+    "model_try": "model_library",
 }
 
 #: v1.489.0: a tool that changes or lists a kind of record brings that

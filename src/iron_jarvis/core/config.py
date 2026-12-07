@@ -578,6 +578,10 @@ def default_permissions() -> dict[str, str]:
         "model_load": "allow",
         "model_unload": "allow",
         "model_remove": "ask",
+        # Next leaps 43-d: trying a model of your own on this chat's last
+        # questions changes nothing (no message, no setting, not the chat's
+        # model) and costs nothing (only a model on this PC or your network).
+        "model_try": "allow",
         # The intelligence plan, release 9 (settings/records_models): what
         # your own model is good at reads only; measuring it presses the
         # Measure button (made-up text, your own model server, nothing paid).

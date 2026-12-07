@@ -430,6 +430,13 @@ class EventType:
     MODEL_LOADED = "model.loaded"
     MODEL_UNLOADED = "model.unloaded"
     MODEL_REMOVED = "model.removed"
+    # Next leaps 43-d (fleet/try_model): a model of your own was tried on a
+    # chat's last questions. {id, thread_id, model, name, server, done, total,
+    # state ("asking" | "done" | "stopped" | "failed"), by ("page" | "chat")}.
+    # PROGRESS once per answer, for the card only (Activity leaves it out);
+    # ENDED is the try's one Activity row. Never a question or an answer.
+    MODEL_TRY_PROGRESS = "model.try.progress"
+    MODEL_TRY_ENDED = "model.try.ended"
     # YOUR BROWSER (v1.235.0) — the user's own Chrome/Edge over /browser/ws.
     # Ambient facts about a browser, so they carry NO session_id: nothing here
     # belongs to one conversation. No payload ever carries the pairing token;
