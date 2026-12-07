@@ -10,7 +10,8 @@ waker's injected clock. Pinned:
 * the first reading is the baseline and wakes nothing; the same text (even
   re-spaced) wakes nothing, and writes no report and no notice; a changed
   text sends ONE ``page_changed`` start and the goal tries once; reading
-  that changed text again wakes nothing more;
+  that changed text again wakes nothing more; a restart keeps the reading,
+  so a change made while closed is seen at the next reading;
 * a page is read at most every 15 minutes, and only while an active goal
   watches it: a paused goal's page is not read; the waker's loop exists only
   while an active goal watches a page;
@@ -161,6 +162,21 @@ async def test_a_changed_page_wakes_the_goal_once_and_an_unchanged_one_does_noth
     assert _events_refused(p, goal.id) == []
     view = TestClient(app).get(f"/goals/{goal.id}").json()["goal"]["wake"]
     assert view["counts_words"] == "Woke 1 time, ran 1."
+
+    # A restart keeps the page's reading: a change made while Iron Jarvis was
+    # closed is seen at the next reading by the new waker (never a new
+    # baseline), and wakes the goal once.
+    await waker.stop()
+    pages.text[PAGE] = ("Prices", "Widget $12\nGadget $12")
+    again = W.GoalWaker(p, reader=pages)
+    try:
+        await again.refresh()
+        clock[0] = T0 + timedelta(seconds=5 * W.PAGE_INTERVAL_S)
+        out = await again.tick()
+        await again.settle()
+        assert out["changed"] == [PAGE] and len(_tries(p, goal.id)) == 2
+    finally:
+        await again.stop()
 
 
 def _events_refused(p, goal_id):

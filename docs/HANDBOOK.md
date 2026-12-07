@@ -181,8 +181,9 @@ that matters to it happens, and it tells you only when there is something new.
   “quote”." and how often it woke and ran ("Woke 40 times, ran 6.").
 - **Stop.** Pause or stop the goal: nothing wakes it, and its pages are not
   read. **Emergency stop** starts no try and reads no page while it is on.
-  Something that happens while Iron Jarvis is closed or the computer is
-  asleep is missed.
+  An email, a file or another start that comes while Iron Jarvis is closed
+  or the computer is asleep may be missed; a page that changed meanwhile is
+  seen at its next reading.
 
 There is no new page and no new setting: what wakes a goal is part of the
 goal.
