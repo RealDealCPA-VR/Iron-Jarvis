@@ -702,7 +702,7 @@ controls, the way Windows lets screen readers use them, never with your mouse.
   "Save as type", types into another box such as Search, and presses keys
   that move (Tab, Esc, the arrows, Home, End, Page Up, Page Down). Nothing
   else: it does not pick a file in the dialog's list, by a press or by
-  Enter; in that list and the folder tree beside it it presses only keys
+  Enter; in that list and the folder tree beside it, it presses only keys
   that move; it does not make a new folder; and it does not answer a
   question the dialog asks, like "Replace the file?": you answer it. When
   Jarvis could not read the whole dialog, so it cannot tell whether it is a
