@@ -155,7 +155,10 @@ until you say so.
   an answer quicker than that). The answer you got
   is shown exactly as it was. While it asks, the card counts the answers in
   ("Asking Qwen3 8B: 2 of 5 answered.") and has **Stop**, which ends the try
-  even before its first question is asked.
+  even before its first question is asked. After a Stop the card says how
+  many were answered ("Stopped. 2 of 5 were answered."), and a question that
+  was with the model when you pressed Stop says "Asked, then stopped before
+  it answered."
 - **Answers only.** The model is asked without tools, and the card says so:
   where an answer you got used a tool (read a file, looked something up),
   the new one could not. Files attached to a question are not sent either:
@@ -165,7 +168,8 @@ until you say so.
   the Chat page itself; from Model servers, or from a chat open beside
   another page, it opens that chat on the Chat page with the model picked),
   and the chat saves it as if you had picked it from the model menu. The card
-  says **Picked for this chat** once the Chat page has picked it.
+  says **Picked for this chat** once the Chat page has picked it, and from
+  then on it no longer says nothing was changed.
 - **Only your own models.** A model on a model server you run, on this PC or
   your network, can be tried. A cloud model (Claude, an Ollama cloud model,
   or a server that is not on this PC or your network) is refused, and says

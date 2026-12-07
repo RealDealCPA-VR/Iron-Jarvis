@@ -47,6 +47,9 @@ export interface TryItem {
   /** Files were attached to the question in the chat; the tried model got
    *  its words only. */
   attached: boolean;
+  /** Sent to the tried model. Asked with no answer: a Stop came while the
+   *  question was with the model. */
+  asked: boolean;
   old: TryAnswer;
   /** null until the tried model has answered it. */
   new: TryAnswer | null;
@@ -105,7 +108,9 @@ export function decodeTry(raw: unknown): ModelTry | null {
     const r = it as Record<string, unknown>;
     const old = decodeAnswer(r.old, "old");
     if (!str(r.question) || !old) continue;
-    items.push({ question: str(r.question), attached: r.attached === true, old, new: decodeAnswer(r.new, "new") });
+    const neu = decodeAnswer(r.new, "new");
+    // An answer means it was asked, whatever an older daemon sent.
+    items.push({ question: str(r.question), attached: r.attached === true, asked: r.asked === true || neu !== null, old, new: neu });
   }
   return {
     id: str(t.id, 80),

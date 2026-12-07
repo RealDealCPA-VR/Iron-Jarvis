@@ -15,8 +15,10 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -135,6 +137,9 @@ class Model(LLMAdapter):
         self.fail = False
         self.gate: "asyncio.Event | None" = None
         self.entered: "asyncio.Event | None" = None
+        #: The calls up to this many answer at once; the later ones wait for
+        #: ``gate`` (and set ``entered``).
+        self.hold_after = 0
 
     def capabilities(self):
         return {"tool_use": True, "vision": False}
@@ -146,9 +151,10 @@ class Model(LLMAdapter):
             "tools": list(tools or []),
             "local_only": egress.current_scope().on,
         })
-        if self.entered is not None:
+        held = len(self.calls) > self.hold_after
+        if self.entered is not None and held:
             self.entered.set()
-        if self.gate is not None:
+        if self.gate is not None and held:
             await self.gate.wait()
         if self.fail:
             raise ConnectionError("connection refused")
@@ -271,6 +277,12 @@ async def test_five_questions_get_five_new_answers_beside_the_answers_the_chat_g
         view = (await c.get(f"/chat/try-model/{started['id']}")).json()["try"]
 
     assert view["state"] == T.DONE and view["done"] == 5, view["words"]
+    # Review (43-d, should): the end words count, and only the card's own
+    # line says nothing was changed (once picked, that line goes; words that
+    # carried it too would still say so over the pick).
+    assert view["words"] == "Asked 5 of your questions.", view["words"]
+    assert view["nothing_changed_words"] == T.NOTHING_CHANGED_WORDS
+    assert [it["asked"] for it in view["items"]] == [True] * 5
     # The newest five ANSWERED questions, oldest first: the one being
     # answered now ("try qwen …") has no answer, so it is not one of them.
     assert [it["question"] for it in view["items"]] == [_q(i) for i in range(3, 8)]
@@ -440,8 +452,13 @@ async def test_the_chats_own_model_a_second_try_and_a_chat_with_no_answers_are_r
         assert stopped["id"] == first["id"]
         run = await _finish(d, first["id"])
         assert (await c.get("/chat/try-model/try_gone")).status_code == 404
+        view = (await c.get(f"/chat/try-model/{first['id']}")).json()["try"]
     assert run.state == T.STOPPED and len(tried.calls) == 1 and own.calls == []
-    assert run.words == "Stopped. 0 of 5 were asked."
+    # Review (43-d, should): the first question WAS sent (the one call the
+    # model got) and Stop came before its answer. The words count answers,
+    # and the card is told which question was asked and got none.
+    assert run.words == "Stopped. 0 of 5 were answered.", run.words
+    assert [(it["asked"], it["new"]) for it in view["items"]] == [(True, None)] + [(False, None)] * 4
 
 
 async def test_a_stop_while_the_prompt_is_built_ends_the_try_and_the_next_one_starts(wired, monkeypatch):
@@ -467,7 +484,8 @@ async def test_a_stop_while_the_prompt_is_built_ends_the_try_and_the_next_one_st
             r = await c.post(f"/chat/try-model/{first['try']['id']}/stop")
             assert r.status_code == 200, r.text
             run = await _finish(d, first["try"]["id"])
-            assert run.state == T.STOPPED and run.words == "Stopped. 0 of 5 were asked.", (run.state, run.words)
+            assert run.state == T.STOPPED and run.words == "Stopped. 0 of 5 were answered.", (run.state, run.words)
+            assert [it["asked"] for it in run.view()["items"]] == [False] * 5 and tried.calls == []
             assert T.manager_for(d).running() is None
             ended = [p for k, p in seen if k == EventType.MODEL_TRY_ENDED]
             assert [(p["id"], p["state"]) for p in ended] == [(run.id, T.STOPPED)], ended
@@ -491,13 +509,58 @@ async def test_a_try_stopped_before_its_job_begins_is_ended_and_the_next_one_sta
     assert mgr.stop(run.id) is run  # no await between: the job has not begun
     await asyncio.wait([run.job], timeout=10)
     assert run.job.cancelled(), "the job began before the stop (the case is not reached)"
-    assert run.state == T.STOPPED and run.words == "Stopped. 0 of 5 were asked.", (run.state, run.words)
+    assert run.state == T.STOPPED and run.words == "Stopped. 0 of 5 were answered.", (run.state, run.words)
+    assert [it["asked"] for it in run.view()["items"]] == [False] * 5
     assert mgr.running() is None and tried.calls == []
     second = await mgr.start(d, tid, "ollama", QWEN, by="page")
     await asyncio.wait_for(second.job, timeout=30)
     assert second.state == T.DONE and len(tried.calls) == 5 and own.calls == []
     ended = [(p["id"], p["state"]) for k, p in seen if k == EventType.MODEL_TRY_ENDED]
     assert ended == [(run.id, T.STOPPED), (second.id, T.DONE)], ended
+
+
+#: THE CONTRACT with the card's tests (``dashboard/__tests__/model-try.test.tsx``):
+#: two tries as ``GET /chat/try-model/{id}`` returns them, written FROM THE
+#: REAL DAEMON (ids made fixed). Regenerate after an intended change with
+#: ``IJ_REGEN_MODEL_TRY_43D=1``.
+GOLDEN = Path(__file__).parents[1] / "dashboard" / "__tests__" / "fixtures" / "model-try-43d.json"
+
+
+async def test_the_cards_words_are_the_daemons_own(wired):
+    """Review (43-d, should): the card's tests read the words the daemon
+    really sends: a try that asked all five, and a Stop pressed while the
+    third question was with the model (two answered, the third asked and
+    never answered, two not asked)."""
+    app, platform, d, tried, own, seen, routed = wired
+    tid = _save_chat(platform)
+    got: dict[str, Any] = {}
+    async with _client(app) as c:
+        r = await c.post(f"/chat/threads/{tid}/try-model", json={"provider": "ollama", "model": QWEN})
+        await _finish(d, r.json()["try"]["id"])
+        got["done"] = (await c.get(f"/chat/try-model/{r.json()['try']['id']}")).json()["try"]
+        tried.calls.clear()
+        tried.hold_after, tried.gate, tried.entered = 2, asyncio.Event(), asyncio.Event()
+        r = await c.post(f"/chat/threads/{tid}/try-model", json={"provider": "ollama", "model": QWEN})
+        await asyncio.wait_for(tried.entered.wait(), timeout=10)
+        assert (await c.post(f"/chat/try-model/{r.json()['try']['id']}/stop")).status_code == 200
+        await _finish(d, r.json()["try"]["id"])
+        got["stopped_while_asking"] = (await c.get(f"/chat/try-model/{r.json()['try']['id']}")).json()["try"]
+    assert len(tried.calls) == 3 and own.calls == []
+    for view in got.values():
+        view["id"], view["thread_id"] = "try1", "t1"
+    stopped = got["stopped_while_asking"]
+    assert stopped["words"] == "Stopped. 2 of 5 were answered.", stopped["words"]
+    assert [(it["asked"], it["new"] is not None) for it in stopped["items"]] == [
+        (True, True), (True, True), (True, False), (False, False), (False, False)]
+    # No end words say nothing was changed: the card's own line does, and
+    # that line goes once the chat picks the model.
+    assert all("Nothing was changed" not in v["words"] for v in got.values())
+    text = json.dumps(got, indent=2, ensure_ascii=False, sort_keys=True) + "\n"
+    if os.environ.get("IJ_REGEN_MODEL_TRY_43D"):
+        GOLDEN.write_text(text, encoding="utf-8", newline="\n")
+    # CI's Windows runners check out with CRLF: compare the parsed JSON.
+    assert json.loads(GOLDEN.read_text(encoding="utf-8")) == json.loads(text), (
+        "the card's fixture is not what the daemon sends: regenerate with IJ_REGEN_MODEL_TRY_43D=1")
 
 
 async def test_every_way_out_of_a_try_leaves_it_ended(wired, monkeypatch):

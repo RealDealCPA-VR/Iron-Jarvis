@@ -1,0 +1,197 @@
+{
+  "done": {
+    "by": "page",
+    "chat_title": "Python questions",
+    "choice": "ollama::qwen3:8b",
+    "done": 5,
+    "id": "try1",
+    "items": [
+      {
+        "asked": true,
+        "attached": false,
+        "new": {
+          "error": "",
+          "seconds": 2.5,
+          "text": "new answer 1",
+          "tokens": 10
+        },
+        "old": {
+          "by": "Claude Sonnet",
+          "seconds": 3.5,
+          "text": "Open it with open(path, encoding='utf-8').\r\nThen read() it.",
+          "tokens": 43
+        },
+        "question": "Question 3: how would you do step 3 in Python?"
+      },
+      {
+        "asked": true,
+        "attached": true,
+        "new": {
+          "error": "",
+          "seconds": 2.5,
+          "text": "new answer 2",
+          "tokens": 20
+        },
+        "old": {
+          "by": "Claude Sonnet",
+          "seconds": 3.5,
+          "text": "```python\nprint(len(rows))\n```\n",
+          "tokens": 44
+        },
+        "question": "Question 4: how would you do step 4 in Python?"
+      },
+      {
+        "asked": true,
+        "attached": false,
+        "new": {
+          "error": "",
+          "seconds": 2.5,
+          "text": "new answer 3",
+          "tokens": 30
+        },
+        "old": {
+          "by": "Claude Sonnet",
+          "seconds": 3.5,
+          "text": "naïve café — 10 µs per call ✓",
+          "tokens": 45
+        },
+        "question": "Question 5: how would you do step 5 in Python?"
+      },
+      {
+        "asked": true,
+        "attached": false,
+        "new": {
+          "error": "",
+          "seconds": 2.5,
+          "text": "new answer 4",
+          "tokens": 40
+        },
+        "old": {
+          "by": "Claude Sonnet",
+          "seconds": 3.5,
+          "text": "Use a dict: counts[word] = counts.get(word, 0) + 1",
+          "tokens": 46
+        },
+        "question": "Question 6: how would you do step 6 in Python?"
+      },
+      {
+        "asked": true,
+        "attached": false,
+        "new": {
+          "error": "",
+          "seconds": 2.5,
+          "text": "new answer 5",
+          "tokens": 50
+        },
+        "old": {
+          "by": "Claude Sonnet",
+          "seconds": null,
+          "text": "f-strings: f\"{x:.2f}\"",
+          "tokens": null
+        },
+        "question": "Question 7: how would you do step 7 in Python?"
+      }
+    ],
+    "local_only": false,
+    "model": "qwen3:8b",
+    "name": "Qwen3 8B",
+    "nothing_changed_words": "Nothing was changed: this chat, its model and your settings are as they were.",
+    "provider": "ollama",
+    "server": "Ollama",
+    "state": "done",
+    "thread_id": "t1",
+    "tools_off_words": "Answers only: Qwen3 8B was asked without tools, so where an answer you got used a tool, this one could not.",
+    "total": 5,
+    "words": "Asked 5 of your questions."
+  },
+  "stopped_while_asking": {
+    "by": "page",
+    "chat_title": "Python questions",
+    "choice": "ollama::qwen3:8b",
+    "done": 2,
+    "id": "try1",
+    "items": [
+      {
+        "asked": true,
+        "attached": false,
+        "new": {
+          "error": "",
+          "seconds": 2.5,
+          "text": "new answer 1",
+          "tokens": 10
+        },
+        "old": {
+          "by": "Claude Sonnet",
+          "seconds": 3.5,
+          "text": "Open it with open(path, encoding='utf-8').\r\nThen read() it.",
+          "tokens": 43
+        },
+        "question": "Question 3: how would you do step 3 in Python?"
+      },
+      {
+        "asked": true,
+        "attached": true,
+        "new": {
+          "error": "",
+          "seconds": 2.5,
+          "text": "new answer 2",
+          "tokens": 20
+        },
+        "old": {
+          "by": "Claude Sonnet",
+          "seconds": 3.5,
+          "text": "```python\nprint(len(rows))\n```\n",
+          "tokens": 44
+        },
+        "question": "Question 4: how would you do step 4 in Python?"
+      },
+      {
+        "asked": true,
+        "attached": false,
+        "new": null,
+        "old": {
+          "by": "Claude Sonnet",
+          "seconds": 3.5,
+          "text": "naïve café — 10 µs per call ✓",
+          "tokens": 45
+        },
+        "question": "Question 5: how would you do step 5 in Python?"
+      },
+      {
+        "asked": false,
+        "attached": false,
+        "new": null,
+        "old": {
+          "by": "Claude Sonnet",
+          "seconds": 3.5,
+          "text": "Use a dict: counts[word] = counts.get(word, 0) + 1",
+          "tokens": 46
+        },
+        "question": "Question 6: how would you do step 6 in Python?"
+      },
+      {
+        "asked": false,
+        "attached": false,
+        "new": null,
+        "old": {
+          "by": "Claude Sonnet",
+          "seconds": null,
+          "text": "f-strings: f\"{x:.2f}\"",
+          "tokens": null
+        },
+        "question": "Question 7: how would you do step 7 in Python?"
+      }
+    ],
+    "local_only": false,
+    "model": "qwen3:8b",
+    "name": "Qwen3 8B",
+    "nothing_changed_words": "Nothing was changed: this chat, its model and your settings are as they were.",
+    "provider": "ollama",
+    "server": "Ollama",
+    "state": "stopped",
+    "thread_id": "t1",
+    "tools_off_words": "Answers only: Qwen3 8B was asked without tools, so where an answer you got used a tool, this one could not.",
+    "total": 5,
+    "words": "Stopped. 2 of 5 were answered."
+  }
+}

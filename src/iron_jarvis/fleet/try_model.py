@@ -505,6 +505,9 @@ class TryRun:
                 {
                     "question": it["question"],
                     "attached": bool(it.get("attached")),
+                    # Sent to the model (an answer may not have come: a Stop
+                    # while it was with the model).
+                    "asked": bool(it.get("asked")),
                     "old": dict(it["old"]),
                     "new": dict(it["new"]) if it.get("new") else None,
                 }
@@ -603,7 +606,7 @@ class TryManager:
             if run.state != ASKING:
                 return
             run.state = STOPPED
-            run.words = f"Stopped. {self._count(run)} of {len(run.items)} were asked."
+            run.words = self._stopped_words(run)
             run.ended_at = time.time()
         try:
             tail = asyncio.get_running_loop().create_task(self._publish(d.platform, run, ended=True))
@@ -633,7 +636,7 @@ class TryManager:
         try:
             ended = await self._ask_all(d, run, chat)
         except asyncio.CancelledError:
-            ended = (STOPPED, f"Stopped. {self._count(run)} of {len(run.items)} were asked.")
+            ended = (STOPPED, self._stopped_words(run))
         except Exception as exc:  # noqa: BLE001 — a try that breaks says so
             log.warning("a model try failed", exc_info=True)
             ended = (FAILED, plain_failure("The try could not finish.", exc))
@@ -655,6 +658,9 @@ class TryManager:
                 history = history_up_to(chat["messages"], it["_at"])
                 msgs, sys_text = await asyncio.to_thread(plan_for, d, run.provider, run.model, system, history)
                 began = _clock()
+                # From here the question is with the model: a Stop now leaves
+                # it asked and not answered, and the card says so.
+                it["asked"] = True
                 try:
                     route = await asyncio.wait_for(
                         platform.router.complete(
@@ -679,11 +685,20 @@ class TryManager:
                     "error": "",
                 }
                 await self._publish(platform, run, ended=False)
-        return DONE, f"Asked {len(run.items)} of your questions. {NOTHING_CHANGED_WORDS}"
+        # The count only: the card's own line says nothing was changed, and
+        # that line goes once the chat picks this model.
+        return DONE, f"Asked {len(run.items)} of your questions."
 
     @staticmethod
     def _count(run: TryRun) -> int:
         return sum(1 for it in run.items if it.get("new") is not None)
+
+    @classmethod
+    def _stopped_words(cls, run: TryRun) -> str:
+        """A Stop's words, the same from either way a stop ends a try: they
+        count ANSWERS (a question with the model when Stop came was asked,
+        and the card says so beside it)."""
+        return f"Stopped. {cls._count(run)} of {len(run.items)} were answered."
 
     def _end(self, run: TryRun, state: str, words: str) -> None:
         with self._lock:

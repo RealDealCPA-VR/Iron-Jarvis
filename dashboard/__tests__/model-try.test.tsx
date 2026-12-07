@@ -27,6 +27,8 @@
  */
 
 import type { ReactNode } from "react";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 
@@ -77,7 +79,8 @@ vi.mock("@/lib/api", () => ({
     const stop = /^\/chat\/try-model\/([^/]+)\/stop$/.exec(path);
     if (stop) {
       const t = hooks.tries[stop[1]] as Record<string, unknown>;
-      return Promise.resolve({ try: { ...t, state: "stopped", words: "Stopped. 2 of 5 were asked." } });
+      // The daemon's words for a Stop with two answered (its third asked).
+      return Promise.resolve({ try: { ...t, state: "stopped", words: REAL.stopped_while_asking.words } });
     }
     const start = /^\/chat\/threads\/([^/]+)\/try-model$/.exec(path);
     if (start) {
@@ -114,6 +117,15 @@ import { USE_MODEL_EVENT, takeModelPick } from "@/lib/modelTry";
 
 const QUESTIONS = ["What is 2 + 2?", "Name a blue fruit.", "<b>bold?</b>", "Say hi.", "Count to three."];
 
+/** Two tries as the REAL daemon sends them (written by
+ *  tests/test_next_leaps_43d_try.py::test_the_cards_words_are_the_daemons_own):
+ *  one that asked all five, and one stopped while its third question was with
+ *  the model. The words below are the daemon's, never the test's own. */
+type Real = { words: string; nothing_changed_words: string; tools_off_words: string } & Record<string, unknown>;
+const REAL = JSON.parse(
+  readFileSync(join(process.cwd(), "__tests__", "fixtures", "model-try-43d.json"), "utf-8"),
+) as { done: Real; stopped_while_asking: Real };
+
 /** A try as GET /chat/try-model/{id} returns it: `done` answered so far. */
 function tryOf(state: "asking" | "done" | "stopped" | "failed", done: number) {
   return {
@@ -129,12 +141,14 @@ function tryOf(state: "asking" | "done" | "stopped" | "failed", done: number) {
     state,
     done,
     total: 5,
-    words: state === "done" ? "Asked 5 of your questions. Nothing was changed." : "",
-    tools_off_words: "Answers only: Qwen3 8B was asked without tools, so it could not read files or look things up.",
-    nothing_changed_words: "Nothing was changed: this chat still answers with the model it had.",
+    words: state === "done" ? REAL.done.words : "",
+    tools_off_words: REAL.done.tools_off_words,
+    nothing_changed_words: REAL.done.nothing_changed_words,
     items: QUESTIONS.map((q, i) => ({
       question: q,
       attached: i === 1,
+      // While it asks, the question after the answered ones is with the model.
+      asked: state === "asking" ? i <= done : i < done,
       old: { text: `Old answer ${i + 1}`, seconds: i === 4 ? null : 3.5, tokens: i === 4 ? null : 43 + i, by: "Sonnet 4.6" },
       new: i < done ? { text: `New answer ${i + 1}`, seconds: 2.5, tokens: 30 + i } : null,
     })),
@@ -227,7 +241,7 @@ describe("the try's card", () => {
     expect(screen.getByTestId("model-try-card-item-2").querySelector("b")).toBeNull();
     expect(screen.getByTestId("model-try-card-tools-off").textContent).toMatch(/^Answers only: Qwen3 8B was asked without tools/);
     expect(screen.getByTestId("model-try-card").textContent).toContain("Nothing was changed");
-    expect(screen.getByTestId("model-try-card-progress").textContent).toBe("Asked 5 of your questions. Nothing was changed.");
+    expect(screen.getByTestId("model-try-card-progress").textContent).toBe("Asked 5 of your questions.");
     expect(screen.queryByTestId("model-try-card-stop")).toBeNull();
   });
 
@@ -264,6 +278,43 @@ describe("the try's card", () => {
     }
   });
 
+  it("with the daemon's own words: 'Nothing was changed' is said once, and nowhere on the card once the chat picked the model", async () => {
+    const on = (e: Event) => void takeModelPick(e);
+    window.addEventListener(USE_MODEL_EVENT, on);
+    try {
+      for (const real of [REAL.done, REAL.stopped_while_asking]) {
+        hooks.tries.try1 = real;
+        render(<ModelTryCard start={START} inChat />);
+        const use = await screen.findByTestId("model-try-card-use");
+        const card = screen.getByTestId("model-try-card");
+        expect(screen.getByTestId("model-try-card-progress").textContent).toBe(real.words);
+        expect(card.textContent!.split("Nothing was changed").length - 1).toBe(1);
+        fireEvent.click(use);
+        expect(use.textContent).toBe("Picked for this chat");
+        // The chat's model changed by that press: no line on the card says otherwise.
+        expect(card.textContent).not.toContain("Nothing was changed");
+        expect(card.textContent).not.toContain(REAL.done.nothing_changed_words);
+        cleanup();
+      }
+    } finally {
+      window.removeEventListener(USE_MODEL_EVENT, on);
+    }
+  });
+
+  it("a Stop while a question was with the model: the words count answers, and that question says it was asked", async () => {
+    hooks.tries.try1 = REAL.stopped_while_asking;
+    render(<ModelTryCard start={START} />);
+    const progress = screen.getByTestId("model-try-card-progress");
+    await waitFor(() => expect(progress.textContent).toBe("Stopped. 2 of 5 were answered."));
+    expect(screen.getByTestId("model-try-card-new-0").textContent).toContain("new answer 1");
+    expect(screen.getByTestId("model-try-card-new-1").textContent).toContain("new answer 2");
+    // The third WAS sent: never "Not asked".
+    const third = screen.getByTestId("model-try-card-new-2").textContent;
+    expect(third).toContain("Asked, then stopped before it answered.");
+    expect(third).not.toContain("Not asked");
+    for (const i of [3, 4]) expect(screen.getByTestId(`model-try-card-new-${i}`).textContent).toContain("Not asked.");
+  });
+
   it("while it asks: its progress and Stop, and no Use this model yet", async () => {
     hooks.tries.try1 = tryOf("asking", 2);
     render(<ModelTryCard start={START} />);
@@ -275,7 +326,10 @@ describe("the try's card", () => {
     fireEvent.click(screen.getByTestId("model-try-card-stop"));
     await waitFor(() => expect(screen.queryByTestId("model-try-card-stop")).toBeNull());
     expect(hooks.posts).toEqual([{ path: "/chat/try-model/try1/stop", body: {} }]);
-    expect(screen.getByTestId("model-try-card-progress").textContent).toBe("Stopped. 2 of 5 were asked.");
+    expect(screen.getByTestId("model-try-card-progress").textContent).toBe("Stopped. 2 of 5 were answered.");
+    // The third was with the model when Stop came: asked, never "Not asked".
+    expect(screen.getByTestId("model-try-card-new-2").textContent).toBe(`Qwen3 8BAsked, then stopped before it answered.`);
+    expect(screen.getByTestId("model-try-card-new-3").textContent).toContain("Not asked.");
     // Two were answered before Stop: those can still be used.
     expect(screen.getByTestId("model-try-card-use")).toBeTruthy();
   });

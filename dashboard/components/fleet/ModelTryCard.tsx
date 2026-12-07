@@ -7,7 +7,10 @@
  * side by side, each with its time and tokens ("not known" when they are
  * not, never a guess). At 390 px the two answers stack, the chat's first.
  * One line says the model was asked without tools; one says nothing was
- * changed. While it asks: Stop. Once it has answered: "Use this model",
+ * changed (that line alone: the daemon's end words only count, so once the
+ * model is picked nothing on the card says so). A question that was with the
+ * model when Stop came says it was asked. While it asks: Stop. Once it has
+ * answered: "Use this model",
  * which makes it that chat's model through the chat page's own model pick
  * (on the chat page an event the page marks as taken, and only then
  * "Picked for this chat"; anywhere else, a link to the chat's address).
@@ -45,6 +48,14 @@ export interface TryCardStart {
   server: string;
   choice: string;
   total: number;
+}
+
+/** A question the tried model has not answered: still waiting, asked and
+ *  stopped before its answer (it WAS sent), or never asked. */
+function noAnswerWords(asking: boolean, asked: boolean, state: ModelTry["state"]): string {
+  if (asking) return "Waiting for its answer…";
+  if (!asked) return "Not asked.";
+  return state === "stopped" ? "Asked, then stopped before it answered." : "Asked; no answer came.";
 }
 
 function Facts({ a }: { a: TryAnswer }) {
@@ -193,7 +204,7 @@ export function ModelTryCard({
                 <div data-testid={`${testId}-new-${i}`} className="min-w-0 space-y-1 rounded-lg bg-white/[0.02] p-2">
                   <p className="text-[11px] font-medium text-zinc-500">{name}</p>
                   {it.new === null ? (
-                    <p className="text-zinc-500">{asking ? "Waiting for its answer…" : "Not asked."}</p>
+                    <p className="text-zinc-500">{noAnswerWords(asking, it.asked, shown!.state)}</p>
                   ) : it.new.error ? (
                     <p role="alert" className="break-words text-tone-danger">
                       {it.new.error}
