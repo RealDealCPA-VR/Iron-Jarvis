@@ -313,7 +313,7 @@ class Package:
             "code": ({"branch": self.code.get("branch", ""), "commits": self.code.get("commits", 0),
                       "changes": self.code.get("changes", 0), "handoff": bool(self.code.get("handoff")),
                       "tool_note": _code_tool_note(self.code),
-                      # Files git keeps through a filter: only stand-ins travel.
+                      # Files git keeps through a filter: which stay behind, which travel.
                       "filter_note": _code_filter_note(self.code)}
                      if self.code else None),
         }
@@ -322,8 +322,11 @@ class Package:
 def _code_filter_note(code: dict[str, Any]) -> str:
     from .hand_over_code import filter_words
 
-    n = code.get("filtered")
-    return filter_words(n if isinstance(n, int) and not isinstance(n, bool) else 0)
+    def count(key: str) -> int:
+        n = code.get(key)
+        return n if isinstance(n, int) and not isinstance(n, bool) else 0
+
+    return filter_words(count("filtered"), count("stand_ins"))
 
 
 def _code_tool_note(code: dict[str, Any]) -> str:

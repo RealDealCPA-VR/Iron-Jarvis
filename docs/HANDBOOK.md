@@ -180,11 +180,14 @@ itself. The card says so before you press Send, and the session on the desk
 says so in its first line: a task from another computer may only use what
 Iron Jarvis lets it use, which another tool's own commands cannot be held to.
 
-**Large files kept outside git.** A file git keeps through a filter (large
-file storage, for one) travels as git keeps it: a small stand-in, not its
-contents. The card counts those files before you press Send, and the
-session's first line on the desk says how many came as stand-ins. The desk
-never fetches their contents, with its own sign-in or otherwise.
+**Files that go through a git filter.** A file git keeps through a filter
+travels as git stores it. For a file kept outside git by large file storage,
+that is a small stand-in, not the file: the card says so only when every
+version of it that travels is a stand-in. Any other filtered file (one whose
+filter strips or tidies its text, for example) can travel whole, and the card
+says that too. The card counts both kinds before you press Send, and the
+session's first line on the desk counts them again. The desk never fetches
+the contents of a stand-in, with its own sign-in or otherwise.
 
 A question the desk would ask while it works on a coding session is not sent
 back: it decides by itself and says so.

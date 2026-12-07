@@ -52,6 +52,7 @@ import json
 import re
 import secrets as _secrets
 import shutil
+import stat
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -142,20 +143,37 @@ def tool_words(tool: str, caller: str) -> str:
     )
 
 
-def filter_words(count: int) -> str:
-    """The card's line for files git keeps through a filter (large file
-    storage, for one): only their stand-ins travel. "" for none."""
-    if count <= 0:
-        return ""
-    if count == 1:
-        return ("1 file in this session's folder is kept outside git by a filter (large file storage, for one). "
-                "Only git's stand-in for it travels, not its contents.")
-    return (f"{count} files in this session's folder are kept outside git by a filter (large file storage, "
-            "for one). Only git's stand-ins for them travel, not their contents.")
+def _n_files(n: int) -> str:
+    return f"{n} file{'s' if n != 1 else ''}"
+
+
+def filter_words(filtered: int, stand_ins: int = 0) -> str:
+    """The card's line for files git keeps through a filter. Only a file
+    every version of which that travels is large file storage's stand-in
+    (its pointer, :func:`_is_stand_in`) is said to stay behind; any other
+    filtered file travels as git stores it, which can be the whole file (a
+    filter that strips or tidies text passes the text through), and the
+    card says so. "" for none."""
+    stand_ins = max(0, min(stand_ins, filtered))
+    rest = max(0, filtered - stand_ins)
+    said: list[str] = []
+    if stand_ins:
+        said.append(
+            f"{_n_files(stand_ins)} in this session's folder {'is' if stand_ins == 1 else 'are'} kept outside git "
+            + ("by large file storage. Only git's small stand-in for it travels, not the file." if stand_ins == 1
+               else "by large file storage. Only git's small stand-ins for them travel, not the files.")
+        )
+    if rest:
+        said.append(
+            f"{_n_files(rest)} in this session's folder {'goes' if rest == 1 else 'go'} through a git filter. "
+            f"{'It travels' if rest == 1 else 'They travel'} as git stores "
+            f"{'it, which can be the whole file' if rest == 1 else 'them, which can be the whole files'}."
+        )
+    return " ".join(said)
 
 
 def arrived_words(caller: str, branch: str, commits: int, changes: int, folder: str, tool_note: str,
-                  filtered: int = 0) -> str:
+                  filtered: int = 0, stand_ins: int = 0) -> str:
     on = f"the branch {branch}" if branch else "its branch"
     what = f"{on} with its {commits} commit{'s' if commits != 1 else ''}"
     if changes:
@@ -165,12 +183,18 @@ def arrived_words(caller: str, branch: str, commits: int, changes: int, folder: 
         f"It carries on here by itself, and the result goes back to the session on {caller}. You can also "
         "write here and keep working on it yourself."
     )
-    if filtered > 0:
+    stand_ins = max(0, min(stand_ins, filtered))
+    rest = max(0, filtered - stand_ins)
+    if stand_ins:
         said += (
-            f" {filtered} file{'s' if filtered != 1 else ''} here {'are' if filtered != 1 else 'is'} kept "
-            f"outside git by a filter (large file storage, for one): {'they' if filtered != 1 else 'it'} came "
-            f"as git's stand-in{'s' if filtered != 1 else ''}, not {'their' if filtered != 1 else 'its'} "
-            "contents."
+            f" {_n_files(stand_ins)} here {'is' if stand_ins == 1 else 'are'} kept outside git by large file "
+            f"storage: {'it' if stand_ins == 1 else 'they'} came as git's small stand-in"
+            f"{'' if stand_ins == 1 else 's'}, not the file{'' if stand_ins == 1 else 's'}."
+        )
+    if rest:
+        said += (
+            f" {_n_files(rest)} here {'goes' if rest == 1 else 'go'} through a git filter: "
+            f"{'it' if rest == 1 else 'they'} came as git stores {'it' if rest == 1 else 'them'}."
         )
     return f"{said} {tool_note}" if tool_note else said
 
@@ -218,14 +242,16 @@ def _git_ok(args: list[str], cwd: Any, **kw: Any) -> Any:
 _FILTER_NAME_RX = re.compile(r"^[A-Za-z0-9_.\-]{1,100}$")
 
 
-def _filters(cwd: Any, spec: str = ".", *, env_extra: "dict[str, str] | None" = None,
-             cached: bool = False) -> list[str]:
-    """The filter name of each file under ``spec`` (run in ``cwd``) that git
-    keeps through a filter (``filter=<name>`` in its attributes: large file
-    storage's ``filter=lfs``, for one), one entry per file. ``cached``: the
-    attributes as the index holds them (a copy not checked out yet).
-    BLOCKING; raises :class:`_GitFailed`."""
-    listed = _git_ok(["ls-files", "-z", "--", spec], cwd, env_extra=env_extra).out
+def _filtered_paths(cwd: Any, spec: str = ".", *, env_extra: "dict[str, str] | None" = None,
+                    cached: bool = False, others: bool = False) -> list[tuple[str, str]]:
+    """``(path, filter name)`` of each file under ``spec`` (run in ``cwd``;
+    the path as ``ls-files`` gives it there) that git keeps through a filter
+    (``filter=<name>`` in its attributes: large file storage's
+    ``filter=lfs``, for one). ``cached``: the attributes as the index holds
+    them (a copy not checked out yet). ``others``: untracked files too (not
+    ignored ones). BLOCKING; raises :class:`_GitFailed`."""
+    which = ["--cached", "--others", "--exclude-standard"] if others else []
+    listed = _git_ok(["ls-files", "-z", *which, "--", spec], cwd, env_extra=env_extra).out
     paths = [p for p in listed.split("\0") if p]
     if not paths:
         return []
@@ -233,18 +259,131 @@ def _filters(cwd: Any, spec: str = ".", *, env_extra: "dict[str, str] | None" = 
     out = _git_ok(args, cwd, env_extra=env_extra, input=("\0".join(paths) + "\0").encode("utf-8")).out
     fields = out.split("\0")
     # ``<path> NUL filter NUL <value> NUL`` per file.
-    return [fields[i + 2] for i in range(0, len(fields) - 2, 3)
+    return [(fields[i], fields[i + 2]) for i in range(0, len(fields) - 2, 3)
             if fields[i + 2] not in ("unspecified", "unset", "set", "")]
+
+
+def _filters(cwd: Any, spec: str = ".", *, env_extra: "dict[str, str] | None" = None,
+             cached: bool = False) -> list[str]:
+    """The filter name of each filtered file (:func:`_filtered_paths`)."""
+    return [name for _path, name in _filtered_paths(cwd, spec, env_extra=env_extra, cached=cached)]
+
+
+#: How large file storage's stand-in (its pointer file) begins, and the
+#: most it can be: a file that is not this, as git stores it, is NOT said to
+#: stay behind (a filter that strips or tidies text commits the text).
+STAND_IN_START = b"version https://git-lfs.github.com/spec/"
+STAND_IN_MAX = 1024
+
+
+def _is_stand_in(head: bytes) -> bool:
+    return len(head) <= STAND_IN_MAX and head.startswith(STAND_IN_START)
+
+
+#: Recorded for a path whose entry is not a file's contents; never read.
+NOT_A_BLOB = "-"
+
+
+def _stand_ins_committed(root: Any, spec: str, paths: "set[str]") -> int:
+    """How many of ``paths`` (from the repository's top, under ``spec``)
+    git stores as large file storage's stand-in in EVERY commit the bundle
+    carries (HEAD and its history: a file committed whole once, before it
+    went to large file storage, travels whole in that commit). Only blobs no
+    larger than a stand-in are read. BLOCKING; raises :class:`_GitFailed`."""
+    if not paths:
+        return 0
+    blobs: dict[str, set[str]] = {p: set() for p in paths}
+    tree = _git_ok(["ls-tree", "-r", "-z", "HEAD"], root).out
+    for entry in tree.split("\0"):
+        # ``<mode> <type> <object>\t<path>``
+        meta, _, path = entry.partition("\t")
+        parts = meta.split()
+        if path in blobs and len(parts) == 3:
+            # Not a blob (a link to another repository): never a stand-in.
+            blobs[path].add(parts[2] if parts[1] == "blob" else NOT_A_BLOB)
+    # Every version each path had: ``:<mode> <mode> <before> <after> <how>``
+    # then the path, NUL apart, for every commit HEAD reaches.
+    raw = _git_ok(["log", "--format=", "--raw", "-z", "--no-abbrev", "--no-renames", "HEAD", "--", spec],
+                  root).out.split("\0")
+    i = 0
+    while i < len(raw) - 1:
+        meta = raw[i].lstrip("\n")
+        if not meta.startswith(":"):
+            i += 1
+            continue
+        path, parts = raw[i + 1], meta.split()
+        if path in blobs and len(parts) >= 4:
+            blobs[path].update(o for o in parts[2:4] if o.strip("0"))
+        i += 2
+    return _count_stand_ins(root, blobs)
+
+
+def _count_stand_ins(root: Any, blobs: "dict[str, set[str]]") -> int:
+    every = sorted({o for found in blobs.values() for o in found if o.isalnum()})
+    sizes: dict[str, int] = {}
+    if every:
+        checked = _git_ok(["cat-file", "--batch-check"], root,
+                          input=("\n".join(every) + "\n").encode("ascii")).out
+        for line in checked.splitlines():
+            parts = line.split()
+            if len(parts) == 3 and parts[1] == "blob" and parts[2].isdigit():
+                sizes[parts[0]] = int(parts[2])
+    small = [o for o in every if sizes.get(o, STAND_IN_MAX + 1) <= STAND_IN_MAX]
+    stand_in: set[str] = set()
+    if small:
+        got = _git_ok(["cat-file", "--batch"], root, keep_bytes=True,
+                      input=("\n".join(small) + "\n").encode("ascii")).stdout or b""
+        at = 0
+        for oid in small:
+            nl = got.find(b"\n", at)
+            if nl < 0:
+                break
+            head = got[at:nl].split()
+            size = int(head[2]) if len(head) == 3 and head[2].isdigit() else -1
+            if size < 0:  # "<oid> missing"
+                at = nl + 1
+                continue
+            if _is_stand_in(got[nl + 1:nl + 1 + size]):
+                stand_in.add(oid)
+            at = nl + 1 + size + 1
+    # A path with any version that is not a stand-in (or that cannot be
+    # read) is not one: it is said to travel as git stores it.
+    return sum(1 for found in blobs.values() if found and all(o in stand_in for o in found))
+
+
+def _stand_in_on_disk(path: Path) -> bool:
+    try:
+        st = path.lstat()
+        if not stat.S_ISREG(st.st_mode) or st.st_size > STAND_IN_MAX:
+            return False
+        with path.open("rb") as fh:
+            return _is_stand_in(fh.read(STAND_IN_MAX + 1))
+    except OSError:
+        return False
+
+
+def filter_counts(folder: str) -> "tuple[int, int]":
+    """``(filtered, stand_ins)`` in ``folder`` (and below) on the desk: the
+    files git keeps through a filter, and those of them that sit here as
+    large file storage's stand-in (the copy's filters are off, so a file
+    here is as it travelled). BLOCKING; never raises ((0, 0) when it
+    cannot tell)."""
+    try:
+        top = _git_ok(["rev-parse", "--show-toplevel"], folder).out.strip()
+        prefix = _git_ok(["rev-parse", "--show-prefix"], folder).out.strip()
+        # The new files the patch made too (left untracked, as it left them).
+        found = _filtered_paths(folder, others=True)
+        here = {prefix + path for path, _name in found if _stand_in_on_disk(Path(folder) / path)}
+        return len(found), _stand_ins_committed(top, _only(prefix.rstrip("/")), here)
+    except Exception:  # noqa: BLE001 — cannot tell: none said
+        log.warning("hand-over: could not tell which files a git filter keeps", exc_info=True)
+        return 0, 0
 
 
 def filtered_count(folder: str) -> int:
     """How many files in ``folder`` (and below) git keeps through a filter.
     BLOCKING; never raises (0 when it cannot tell)."""
-    try:
-        return len(_filters(folder))
-    except Exception:  # noqa: BLE001 — cannot tell: none said
-        log.warning("hand-over: could not tell which files a git filter keeps", exc_info=True)
-        return 0
+    return filter_counts(folder)[0]
 
 
 def _stand_ins_here(target: Path, head: str) -> None:
@@ -292,13 +431,16 @@ class Packed:
     subdir: str
     commits: int
     changes: int
-    #: Files in the session's folder git keeps through a filter (they travel
-    #: as their stand-ins, never their contents: :func:`filter_words`).
+    #: Files in the session's folder git keeps through a filter, and those of
+    #: them whose version that travels is large file storage's stand-in
+    #: (only those are said to stay behind: :func:`filter_words`).
     filtered: int = 0
+    stand_ins: int = 0
 
     def facts(self) -> dict[str, Any]:
         return {"head": self.head, "branch": self.branch, "subdir": self.subdir,
-                "commits": self.commits, "changes": self.changes, "filtered": self.filtered}
+                "commits": self.commits, "changes": self.changes, "filtered": self.filtered,
+                "stand_ins": self.stand_ins}
 
 
 def _only(subdir: str) -> str:
@@ -350,12 +492,19 @@ def pack(folder: str, scratch: Path) -> "Packed | str":
         _git_ok(["add", "-A", "--intent-to-add", "--", spec], root, env_extra=index)
         diff = _git_ok(["diff", "--binary", "--no-color", "--no-ext-diff", "HEAD", "--", spec], root,
                        env_extra=index, keep_bytes=True)
-        names = _git_ok(["diff", "--name-only", "--no-ext-diff", "HEAD", "--", spec], root,
+        names = _git_ok(["diff", "--name-only", "-z", "--no-ext-diff", "HEAD", "--", spec], root,
                         env_extra=index)
         patch = scratch / PATCH_NAME
         patch.write_bytes(diff.stdout or b"")
-        changes = len([n for n in names.out.splitlines() if n.strip()])
-        filtered = len(_filters(root, spec, env_extra=index))
+        changed = {n for n in names.out.split("\0") if n}
+        changes = len(changed)
+        found = _filtered_paths(root, spec, env_extra=index)
+        filtered = len(found)
+        # A stand-in only when every version of it that travels is one:
+        # unchanged since HEAD (a changed file travels in the patch as the
+        # sender's git cleans it, never said to stay behind) and stored as a
+        # stand-in in every commit the bundle carries.
+        stand_ins = _stand_ins_committed(root, spec, {path for path, _name in found if path not in changed})
         (scratch / "index").unlink(missing_ok=True)
     except _GitFailed as exc:
         log.warning("hand-over: git %s failed while packing a coding session (%s)", exc.what,
@@ -365,7 +514,7 @@ def pack(folder: str, scratch: Path) -> "Packed | str":
         log.warning("hand-over: a coding session could not be packed", exc_info=True)
         return NOT_PACKED
     return Packed(bundle=str(bundle), patch=str(patch), head=sha, branch=branch, subdir=subdir,
-                  commits=commits, changes=changes, filtered=filtered)
+                  commits=commits, changes=changes, filtered=filtered, stand_ins=stand_ins)
 
 
 def scratch_for(home: Any) -> Path:
@@ -1029,9 +1178,10 @@ async def start_code_here(platform: Any, inc: Any, d: Any = None) -> dict[str, A
     tool = str(code.get("tool") or TOOL_JARVIS)
     tool_note = tool_words(tool, caller) if tool != TOOL_JARVIS else ""
     # Counted HERE, in the session's own copy (never the sender's number).
-    filtered = await asyncio.to_thread(filtered_count, str(work))
+    filtered, stand_ins = await asyncio.to_thread(filter_counts, str(work))
     arrival = arrived_words(caller, str(git.get("branch") or ""), int(code.get("commits") or 0),
-                            int(code.get("changes") or 0), str(work), tool_note, filtered=filtered)
+                            int(code.get("changes") or 0), str(work), tool_note, filtered=filtered,
+                            stand_ins=stand_ins)
     from ..computeruse.safety import wrap_untrusted
 
     handoff = str(code.get("handoff") or "").strip()
@@ -1118,5 +1268,5 @@ async def start_code_here(platform: Any, inc: Any, d: Any = None) -> dict[str, A
 
 __all__ = [
     "BUNDLE_NAME", "CODE_KIND", "FILE_NAMES", "NOT_A_REPO", "PATCH_NAME", "Packed", "TOOL_JARVIS",
-    "apply_changes", "fill", "filter_words", "filtered_count", "pack", "start_code_here", "tool_words", "unpack", "validate_code",
+    "apply_changes", "fill", "filter_counts", "filter_words", "filtered_count", "pack", "start_code_here", "tool_words", "unpack", "validate_code",
 ]

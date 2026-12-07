@@ -874,9 +874,10 @@ def test_only_the_sessions_own_folder_travels_as_uncommitted_changes(tmp_path):
 # a file git keeps through a filter (large file storage, for one)
 # --------------------------------------------------------------------------- #
 
-#: A stand-in as git keeps it (what large file storage commits in place of
-#: the file); never shaped like a credential.
-STAND_IN = "version stand-in\nsize 12\n"
+#: A stand-in as git keeps it (the pointer large file storage commits in
+#: place of the file); its object name is all zeros, never shaped like a
+#: credential.
+STAND_IN = "version https://git-lfs.github.com/spec/v1\noid sha256:" + "0" * 64 + "\nsize 12\n"
 
 
 def _filtered_repo(tmp_path: Path) -> Path:
@@ -928,7 +929,7 @@ def test_a_desk_whose_git_needs_a_files_real_contents_still_opens_the_session_wi
     repo = _filtered_repo(tmp_path)
     got = HC.pack(str(repo), tmp_path / "scratch")
     assert isinstance(got, HC.Packed), got
-    assert got.changes == 1 and got.filtered == 2
+    assert got.changes == 1 and got.filtered == 2 and got.stand_ins == 2
     staged = tmp_path / "arrived"
     staged.mkdir()
     shutil.copy(got.bundle, staged / "0.part")
@@ -943,19 +944,108 @@ def test_a_desk_whose_git_needs_a_files_real_contents_still_opens_the_session_wi
     # The session's own branch (a worktree sharing the copy's config) too.
     _g(repo2, "worktree", "add", "-q", "-b", "ij/pictures", str(tmp_path / "wt"))
     assert (tmp_path / "wt" / "data.bin").read_text(encoding="utf-8") == STAND_IN
+    assert HC.filter_counts(str(repo2)) == (2, 2)
+    assert HC.filter_counts(str(repo2 / "art")) == (1, 1)
     assert HC.filtered_count(str(repo2)) == 2
-    assert HC.filtered_count(str(repo2 / "art")) == 1
     assert not mark.exists(), "the desk's checkout step for those files never ran"
 
 
 def test_the_card_and_the_arrival_say_which_files_came_as_stand_ins():
-    one, two = HC.filter_words(1), HC.filter_words(2)
-    assert HC.filter_words(0) == ""
-    assert one.startswith("1 file in this session's folder is kept outside git") and "Only git's stand-in" in one
-    assert two.startswith("2 files in this session's folder are kept outside git")
+    assert HC.filter_words(0) == "" and HC.filter_words(0, 0) == ""
+    one, two = HC.filter_words(1, 1), HC.filter_words(2, 2)
+    assert one == ("1 file in this session's folder is kept outside git by large file storage. Only git's "
+                   "small stand-in for it travels, not the file.")
+    assert two.startswith("2 files in this session's folder are kept outside git by large file storage")
+    # A filtered file that is not a stand-in is never said to stay behind.
+    other = HC.filter_words(1)
+    assert other == ("1 file in this session's folder goes through a git filter. It travels as git stores it, "
+                     "which can be the whole file.")
+    both = HC.filter_words(3, 1)
+    assert both.startswith("1 file in this session's folder is kept outside git by large file storage")
+    assert "2 files in this session's folder go through a git filter. They travel as git stores them" in both
+    said = HC.arrived_words("laptop", "main", 1, 0, "C:/x", "", filtered=2, stand_ins=2)
+    assert "2 files here are kept outside git by large file storage: they came as git's small stand-ins" in said
     said = HC.arrived_words("laptop", "main", 1, 0, "C:/x", "", filtered=2)
-    assert "2 files here are kept outside git" in said and "stand-ins" in said
-    assert "kept outside git" not in HC.arrived_words("laptop", "main", 1, 0, "C:/x", "")
+    assert "2 files here go through a git filter: they came as git stores them." in said
+    assert "stand-in" not in said and "kept outside git" not in said
+    assert "filter" not in HC.arrived_words("laptop", "main", 1, 0, "C:/x", "")
+
+
+#: What a filter that keeps the contents commits: the text itself (a filter
+#: that strips a notebook's outputs, or tidies whitespace, passes it through).
+CELL_TEXT = "PRIVATE-CELL-TEXT"
+EDIT_TEXT = "PRIVATE-EDIT-TEXT"
+
+
+def test_a_filter_that_keeps_the_contents_is_never_said_to_leave_them_behind(tmp_path):
+    """A file whose filter commits its text (a notebook through an output
+    stripper) travels whole, in the bundle and in the patch: the card and the
+    desk's first line say it travels as git stores it, never that only a
+    stand-in goes (the sentence that understated what leaves the PC)."""
+    repo = tmp_path / "work" / "notes"
+    repo.mkdir(parents=True)
+    _g(repo, "init", "-q", "-b", "main")
+    (repo / ".gitattributes").write_text("*.ipynb filter=strip-output\n", encoding="utf-8", newline="\n")
+    (repo / "book.ipynb").write_text(CELL_TEXT + "\n", encoding="utf-8", newline="\n")
+    _g(repo, "add", "-A")
+    _g(repo, "commit", "-q", "-m", "first")
+    (repo / "book.ipynb").write_text(CELL_TEXT + "\n" + EDIT_TEXT + "\n", encoding="utf-8", newline="\n")
+    got = HC.pack(str(repo), tmp_path / "scratch")
+    assert isinstance(got, HC.Packed), got
+    assert (got.filtered, got.stand_ins) == (1, 0)
+    assert EDIT_TEXT.encode() in Path(got.patch).read_bytes()
+    card = HO._code_filter_note(got.facts())
+    assert card == HC.filter_words(1, 0) and "which can be the whole file" in card, card
+    assert "stand-in" not in card and "not the file" not in card
+    staged = tmp_path / "arrived"
+    staged.mkdir()
+    shutil.copy(got.bundle, staged / "0.part")
+    shutil.copy(got.patch, staged / "1.part")
+    repo2 = HC.unpack(tmp_path / "desk-home", "laptop", "notes", staged,
+                      {"head": got.head, "branch": "main", "subdir": ""}).repo
+    HC.apply_changes(str(repo2), staged / "1.part")
+    assert (repo2 / "book.ipynb").read_text(encoding="utf-8") == CELL_TEXT + "\n" + EDIT_TEXT + "\n"
+    assert HC.filter_counts(str(repo2)) == (1, 0)
+    first = HC.arrived_words("laptop", "main", 1, 1, str(repo2), "", filtered=1, stand_ins=0)
+    assert "1 file here goes through a git filter: it came as git stores it." in first
+    assert "stand-in" not in first
+
+
+def test_a_stand_in_with_a_whole_version_in_its_history_or_an_edit_is_not_said_to_stay_behind(tmp_path):
+    """Only a file that is a stand-in in EVERY version that travels is said
+    to stay behind: one committed whole before it went to large file storage
+    travels whole in that commit of the bundle, and one edited since its
+    last commit travels in the patch as the sender's git cleans it."""
+    repo = tmp_path / "work" / "media"
+    repo.mkdir(parents=True)
+    _g(repo, "init", "-q", "-b", "main")
+    (repo / ".gitattributes").write_text("*.bin filter=bigfiles\n", encoding="utf-8", newline="\n")
+    (repo / "old.bin").write_text(CELL_TEXT + "\n", encoding="utf-8", newline="\n")
+    (repo / "kept.bin").write_text(STAND_IN, encoding="utf-8", newline="\n")
+    (repo / "edited.bin").write_text(STAND_IN, encoding="utf-8", newline="\n")
+    (repo / "grown.bin").write_text(STAND_IN, encoding="utf-8", newline="\n")
+    _g(repo, "add", "-A")
+    _g(repo, "commit", "-q", "-m", "first")
+    (repo / "old.bin").write_text(STAND_IN, encoding="utf-8", newline="\n")
+    _g(repo, "commit", "-q", "-am", "moved to large file storage")
+    (repo / "edited.bin").write_text(STAND_IN.replace("size 12", "size 13"), encoding="utf-8", newline="\n")
+    # Edited whole where large file storage does not run: the patch carries it.
+    (repo / "grown.bin").write_text(EDIT_TEXT + "\n", encoding="utf-8", newline="\n")
+    got = HC.pack(str(repo), tmp_path / "scratch")
+    assert isinstance(got, HC.Packed), got
+    assert (got.filtered, got.stand_ins, got.changes) == (4, 1, 2)
+    assert EDIT_TEXT.encode() in Path(got.patch).read_bytes()
+    staged = tmp_path / "arrived"
+    staged.mkdir()
+    shutil.copy(got.bundle, staged / "0.part")
+    shutil.copy(got.patch, staged / "1.part")
+    repo2 = HC.unpack(tmp_path / "desk-home", "laptop", "media", staged,
+                      {"head": got.head, "branch": "main", "subdir": ""}).repo
+    HC.apply_changes(str(repo2), staged / "1.part")
+    # On the desk the edit sits as a stand-in (it was one when it left); the
+    # file committed whole once and the one that arrived whole are not ones.
+    assert (repo2 / "grown.bin").read_text(encoding="utf-8") == EDIT_TEXT + "\n"
+    assert HC.filter_counts(str(repo2)) == (4, 2)
 
 
 async def test_a_session_with_filtered_files_is_sent_and_opens_on_a_desk_whose_git_requires_the_filter(
@@ -964,11 +1054,16 @@ async def test_a_session_with_filtered_files_is_sent_and_opens_on_a_desk_whose_g
     """Through the card, Send and the desk's door: the card says the files
     travel as stand-ins, the desk (whose git requires the filter's checkout
     step, as Git for Windows does for large file storage) opens the session
-    with them as stand-ins, and its first line says so from its own count."""
+    with them as stand-ins, and its first line says so from its own count.
+    A filtered file that is NOT a stand-in is said to travel as git stores
+    it, on the card and on the desk."""
     a, b = _two(tmp_path)
     lan({A_HOST: a, B_HOST: b})
     b.state.platform.router.stream = _DeskModel().stream
     repo = _filtered_repo(tmp_path)
+    (repo / "notes.bin").write_text(CELL_TEXT + "\n", encoding="utf-8", newline="\n")
+    _g(repo, "add", "notes.bin")
+    _g(repo, "commit", "-q", "-m", "notes")
     tid = _session(a, repo)
     # One process plays both computers: the filter passes files through when
     # git stores them (the laptop's side) and fails when it checks them out.
@@ -977,7 +1072,7 @@ async def test_a_session_with_filtered_files_is_sent_and_opens_on_a_desk_whose_g
         await _pair(ca, cb)
         view = (await ca.get("/peers/desk/hand-over", params={"thread_id": tid})).json()
         assert view["refusal"] == "", view
-        assert view["code"]["filter_note"] == HC.filter_words(2)
+        assert view["code"]["filter_note"] == HC.filter_words(3, 2)
         r = await ca.post("/peers/desk/hand-over", json={"thread_id": tid})
         assert r.status_code == 200, r.text
         row = await _settled(b)
@@ -987,7 +1082,9 @@ async def test_a_session_with_filtered_files_is_sent_and_opens_on_a_desk_whose_g
     assert (work / "data.bin").read_text(encoding="utf-8") == STAND_IN
     assert (work / "page.txt").read_text(encoding="utf-8") == "two\n"
     first = json.loads(dsess.messages_json)[0]["content"]
-    assert "2 files here are kept outside git by a filter" in first, first
+    assert "2 files here are kept outside git by large file storage" in first, first
+    assert "1 file here goes through a git filter: it came as git stores it." in first, first
+    assert (work / "notes.bin").read_text(encoding="utf-8") == CELL_TEXT + "\n"
     assert not mark.exists(), "the desk's checkout step for those files never ran"
 
 
@@ -995,7 +1092,7 @@ def test_the_chat_card_says_which_files_travel_as_stand_ins():
     from iron_jarvis.peers.hand_over_tool import card_words
 
     view = {"total_bytes": 2048, "code": {"branch": "main", "commits": 1, "changes": 0, "handoff": False,
-                                         "tool_note": "", "filter_note": HC.filter_words(1)}}
+                                         "tool_note": "", "filter_note": HC.filter_words(1, 1)}}
     assert card_words("desk", view).endswith(
-        "1 file in this session's folder is kept outside git by a filter (large file storage, for one). Only "
-        "git's stand-in for it travels, not its contents")
+        "1 file in this session's folder is kept outside git by large file storage. Only git's small stand-in "
+        "for it travels, not the file")

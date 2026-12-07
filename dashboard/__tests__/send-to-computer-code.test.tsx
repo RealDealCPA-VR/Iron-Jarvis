@@ -159,9 +159,9 @@ describe("the card for a coding session", () => {
     expect(screen.queryByTestId("send-to-code-filter")).toBeNull();
   });
 
-  it("files git keeps through a filter are named as stand-ins, before Send", async () => {
+  it("files git keeps through a filter are named, before Send", async () => {
     const note =
-      "2 files in this session's folder are kept outside git by a filter (large file storage, for one). Only git's stand-ins for them travel, not their contents.";
+      "2 files in this session's folder are kept outside git by large file storage. Only git's small stand-ins for them travel, not the files. 1 file in this session's folder goes through a git filter. It travels as git stores it, which can be the whole file.";
     getMock.mockResolvedValueOnce(
       view({ code: { branch: "main", commits: 1, changes: 1, handoff: false, tool_note: "", filter_note: note } }),
     );
