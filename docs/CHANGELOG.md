@@ -24,7 +24,7 @@
 
 ## v1.699.0
 
-**A reply on your own model, or on your plan, works until it is done.** A chat reply used to get a fixed number of steps: 6 for a plain reply, 12 for work on documents and 24 in the browser, with one more helping for the last two.
+**Try a new model on your last five questions.** A model you downloaded can now be tried on the last five questions of one of your chats, with its answers shown beside the ones you got. **A reply on your own model, or on your plan, works until it is done.** A chat reply used to get a fixed number of steps: 6 for a plain reply, 12 for work on documents and 24 in the browser, with one more helping for the last two.
 
 ## v1.698.0
 

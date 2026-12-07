@@ -232,6 +232,14 @@ def _row(platform, tid: str) -> dict[str, Any]:
                 "persona": r.persona, "title": r.title}
 
 
+def _settings(platform) -> tuple[Any, list[tuple[str, bytes]]]:
+    """The running settings and every config.toml under this test's root."""
+    from pathlib import Path
+
+    files = sorted((str(p), p.read_bytes()) for p in Path(platform.config.home).rglob("config.toml"))
+    return platform.config.model_dump(mode="json"), files
+
+
 def _client(app) -> httpx.AsyncClient:
     return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver")
 
@@ -250,6 +258,7 @@ async def test_five_questions_get_five_new_answers_beside_the_answers_the_chat_g
     app, platform, d, tried, own, seen, routed = wired
     tid = _save_chat(platform)
     before = _row(platform, tid)
+    settings_before = _settings(platform)
     async with _client(app) as c:
         r = await c.post(f"/chat/threads/{tid}/try-model", json={"provider": "ollama", "model": QWEN})
         assert r.status_code == 200, r.text
@@ -290,8 +299,10 @@ async def test_five_questions_get_five_new_answers_beside_the_answers_the_chat_g
     assert ("user", "and keep it short") in q7 and ("assistant", OLD[6]) in q7
     assert ("assistant", OLD[7]) not in q7, "the answer the chat got for the question asked was sent"
 
-    # Nothing was changed: the chat, its model, its title.
+    # Nothing was changed: the chat, its model, its title, and the settings
+    # (the running ones and every config.toml under this root).
     assert _row(platform, tid) == before
+    assert _settings(platform) == settings_before
     # Progress once per answer and one end, never a question or an answer.
     kinds = [k for k, _p in seen if k.startswith("model.try")]
     assert kinds == [EventType.MODEL_TRY_PROGRESS] * 5 + [EventType.MODEL_TRY_ENDED], kinds
@@ -533,7 +544,7 @@ async def test_a_try_is_counted_once_on_the_chats_usage_and_its_progress_stays_o
     with session_scope(platform.engine) as db:
         rows = [x for x in db.exec(select(AgentRun)) if x.result == call_ledger.TOOL_WORDS["model_try"]]
     assert len(rows) == 1, rows
-    assert rows[0].session_id == "chat" and rows[0].steps == 5
+    assert rows[0].session_id == "chat" and rows[0].thread_id == tid and rows[0].steps == 5
     assert rows[0].output_tokens == 150 and rows[0].input_tokens == sum(900 + n for n in range(1, 6))
     # Every event is stored; Activity shows the try once, as its end.
     with session_scope(platform.engine) as db:

@@ -129,6 +129,52 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## Try a new model on your last five questions (v1.699.0)
+
+A model you downloaded can now be tried on the last five questions of one of
+your chats, with its answers shown beside the ones you got. Nothing changes
+until you say so.
+
+- **Where.** Everything › Model servers, then **Models**, then **Installed**:
+  press **Try it** beside a model, pick a chat (your eight newest are
+  listed), and press **Try it** again. **Not now** closes it and sends
+  nothing. Or say it in a chat: "try qwen on my last five questions".
+- **What happens.** That chat's five newest answered questions are asked
+  of the model, one after another, in the background. Each is asked with the
+  conversation up to it, fitted to the room that model has, with the chat's
+  persona and your profile, as in any chat.
+- **The card.** Each question, then the answer you got and the new answer
+  side by side (one above the other on a phone, the answer you got first),
+  each with how long it took and how many tokens it wrote ("time not known"
+  or "tokens not known" when the chat did not record it). The answer you got
+  is shown exactly as it was. While it asks, the card counts the answers in
+  ("Asking Qwen3 8B: 2 of 5 answered.") and has **Stop**.
+- **Answers only.** The model is asked without tools, and the card says so:
+  where an answer you got used a tool (read a file, looked something up),
+  the new one could not.
+- **Nothing is changed.** Not the chat, not its model, not your settings.
+  **Use this model** on the card makes the tried model that chat's model (in
+  the chat itself; from Model servers it opens the chat with the model
+  picked), and the chat saves it as if you had picked it from the model menu.
+- **Only your own models.** A model on a model server you run, on this PC or
+  your network, can be tried. A cloud model (Claude, an Ollama cloud model,
+  or a server that is not on this PC or your network) is refused, and says
+  why. A Local only chat is tried Local only. **Try it** shows only for a
+  model server that is in the model menu.
+- **The model you picked, and no other.** If the tried model does not
+  answer, the card says so by name and the rest are not asked; another model
+  never answers in its place, and the chat's own model is never asked.
+- **What is left out.** The question being answered right now, and an
+  earlier "try qwen" request, are not tried. A chat with no answered
+  questions, or one that already answers with that model, is refused.
+- **One at a time.** While a try is running, another is refused with which
+  try is running; stop it or wait. Iron Jarvis keeps the newest tries for
+  their cards until it restarts.
+- **Afterward.** Activity has one line when a try ends (not one per answer),
+  and Usage counts the try once, on that chat.
+
+---
+
 ## An agent run on your own model, or on your plan, works until it is done (v1.704.0)
 
 v1.699.0 took the fixed number of steps off chat replies on a model of your
@@ -1683,7 +1729,9 @@ server has, whether it is **Loaded** now, and the presses **Load**,
   to load. Iron Jarvis then reads back how much room the server gave it, says
   it ("Holds about 39 pages at once (32k)"), and writes that size into your
   settings, so chat plans for exactly the room the model has. You did not
-  have to set anything; Undo on the settings change puts it back. When the
+  have to set anything. **Undo** on that settings change puts the room
+  setting back as it was (none, or the size you had typed) and leaves the
+  model loaded: press **Unload** to free its memory. When the
   loaded model uses more memory than this PC had free, Load says so and names
   the largest room that would fit, and the one setting that changes it:
   Ollama's own **Context length**, which applies to every program that uses
@@ -1700,8 +1748,10 @@ server has, whether it is **Loaded** now, and the presses **Load**,
 - **Unload.** Frees the memory. It says "Unloaded" only once the server no
   longer lists the model as loaded (it looks again for a few seconds, since
   Ollama finishes an unload just after it answers); otherwise it says the
-  server still lists it, and Activity has no "unloaded" line for it.
-- **Remove.** Deletes one model from that server's drive. It first shows a
+  server still lists it, and Activity has no "unloaded" line for it. Unload
+  has no Undo; it says the way back: press **Load** to load it again.
+- **Remove.** Deletes one model from that server's drive, and no Undo brings
+  it back (download it again). It first shows a
   card: "This cannot be undone. You can download it again (5.2 GB).", and
   what Iron Jarvis uses that model for, if anything (the default model for
   chat, or search by meaning). Only the card's own **Remove** removes it. A
