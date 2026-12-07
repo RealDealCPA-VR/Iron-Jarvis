@@ -61,6 +61,9 @@ def _chat_messages() -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     for i in range(1, 8):
         out.append({"role": "user", "content": _q(i)})
+        if i == 4:
+            # A file attached to the question: the tried model gets the words.
+            out[-1].update({"attachmentNames": ["rows.csv"], "attachmentPaths": ["uploads/rows.csv"]})
         if i == 6:
             # A line typed while the reply ran: part of question 6.
             out.append({"role": "user", "content": "and keep it short", "steer": True})
@@ -279,6 +282,8 @@ async def test_five_questions_get_five_new_answers_beside_the_answers_the_chat_g
     assert [it["old"]["seconds"] for it in view["items"]] == [3.5, 3.5, 3.5, 3.5, None]
     # The other computer's line is never an answer the chat got.
     assert all("laptop" not in it["old"]["text"] for it in view["items"])
+    # The card says which question had files attached (they are not sent).
+    assert [it["attached"] for it in view["items"]] == [False, True, False, False, False]
     # Five new answers, each with its time (the injected clock) and tokens.
     assert [it["new"]["text"] for it in view["items"]] == [f"new answer {n}" for n in range(1, 6)]
     assert [it["new"]["tokens"] for it in view["items"]] == [10, 20, 30, 40, 50]

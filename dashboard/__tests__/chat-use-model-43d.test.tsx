@@ -8,7 +8,8 @@
  *    model is picked, the chat's setup is saved with it, and the address
  *    loses the param (a reload does not pick it again);
  *  - in the chat, the card's press is an `ij:use-model` event: the open chat
- *    picks it; a malformed one (no "provider::model") picks nothing.
+ *    picks it and marks it TAKEN (the card's "Picked" waits for that); a
+ *    malformed one (no "provider::model") picks nothing and is not taken.
  *
  * The real chat page; only the transport is mocked (the chat-account-extras
  * harness).
@@ -181,18 +182,34 @@ describe("Use this model, from a try's card", () => {
     window.history.replaceState({}, "", "/chat?thread=ts");
     render(<ChatPage />);
     await screen.findByText("It is four.");
-    await new Promise((r) => setTimeout(r, 50));
-    expect(setupSaves()).toEqual([]);
+    // The later signal: a pick made after the chat opened is saved. The
+    // opening saved nothing before it (the saves go out in order).
+    let taken = false;
+    act(() => {
+      taken = announceModelPick("ts", "ollama::qwen3:8b");
+    });
+    expect(taken).toBe(true);
+    await waitFor(() => expect(setupSaves().length).toBeGreaterThan(0));
+    expect(setupSaves()).toHaveLength(1);
+    expect(setupSaves()[0]).toMatchObject({ provider: "ollama", model: "qwen3:8b" });
   });
 
-  it("in the chat: the card's press picks the model for the open chat and saves it", async () => {
+  it("in the chat: the card's press picks the model for the open chat, saves it, and is taken", async () => {
     window.history.replaceState({}, "", "/chat?thread=ts");
     render(<ChatPage />);
     await screen.findByText("It is four.");
-    act(() => announceModelPick("ts", "qwen3:8b")); // malformed: no provider
-    await new Promise((r) => setTimeout(r, 50));
-    expect(setupSaves()).toEqual([]);
-    act(() => announceModelPick("ts", "ollama::qwen3:8b"));
-    await waitFor(() => expect(setupSaves().at(-1)).toMatchObject({ provider: "ollama", model: "qwen3:8b" }));
+    let taken = true;
+    act(() => {
+      taken = announceModelPick("ts", "qwen3:8b"); // malformed: no provider
+    });
+    expect(taken).toBe(false);
+    act(() => {
+      taken = announceModelPick("ts", "ollama::qwen3:8b");
+    });
+    expect(taken).toBe(true);
+    await waitFor(() => expect(setupSaves().length).toBeGreaterThan(0));
+    // One save, the good pick's: the malformed one saved nothing.
+    expect(setupSaves()).toHaveLength(1);
+    expect(setupSaves()[0]).toMatchObject({ provider: "ollama", model: "qwen3:8b" });
   });
 });

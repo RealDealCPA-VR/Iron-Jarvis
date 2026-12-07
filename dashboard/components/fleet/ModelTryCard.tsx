@@ -9,15 +9,19 @@
  * One line says the model was asked without tools; one says nothing was
  * changed. While it asks: Stop. Once it has answered: "Use this model",
  * which makes it that chat's model through the chat page's own model pick
- * (in the chat itself an event; from another page, the chat's address).
+ * (on the chat page an event the page marks as taken, and only then
+ * "Picked for this chat"; anywhere else, a link to the chat's address).
  *
  * Read once when shown, then again on each of its own events (one per
- * answer and one at the end); nothing is polled.
+ * answer and one at the end); nothing is polled. A try that is no longer
+ * kept (the daemon restarted, or it fell out of the newest it keeps) says
+ * so, and nothing more: no spinner, no Stop, never "Asking".
  */
 
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { FlaskConical, Loader2 } from "lucide-react";
+import { ApiError } from "@/lib/api";
 import { useEvents } from "@/lib/useEvents";
 import {
   TRY_EVENT_TYPES,
@@ -56,8 +60,9 @@ export function ModelTryCard({
   testId = "model-try-card",
 }: {
   start: TryCardStart;
-  /** Shown in the chat whose questions were asked: "Use this model" picks
-   *  it there; elsewhere it opens that chat with the model picked. */
+  /** Shown on the chat page: "Use this model" asks the page to pick it (and
+   *  says "Picked" only when the page took it); elsewhere it opens that chat
+   *  with the model picked. */
   inChat?: boolean;
   testId?: string;
 }) {
@@ -65,6 +70,20 @@ export function ModelTryCard({
   const [err, setErr] = useState("");
   const [stopping, setStopping] = useState(false);
   const [picked, setPicked] = useState(false);
+  // The chat page did not take the pick (nothing there listens): the press
+  // becomes the link to that chat, and nothing says "Picked".
+  const [notTaken, setNotTaken] = useState(false);
+  // The daemon no longer keeps this try (404): its words, and nothing more.
+  const [gone, setGone] = useState("");
+
+  const failed = useCallback((e: unknown) => {
+    if (e instanceof ApiError && e.status === 404) {
+      setGone(e.message || "That try is no longer kept. Try it again.");
+      setErr("");
+      return;
+    }
+    setErr(e instanceof Error ? e.message : String(e));
+  }, []);
 
   const read = useCallback(async () => {
     try {
@@ -72,9 +91,9 @@ export function ModelTryCard({
       if (got) setT(got);
       setErr("");
     } catch (e) {
-      setErr(e instanceof Error ? e.message : String(e));
+      failed(e);
     }
-  }, [start.id]);
+  }, [start.id, failed]);
 
   useEffect(() => {
     void read();
@@ -93,7 +112,7 @@ export function ModelTryCard({
       const got = await stopTry(start.id);
       if (got) setT(got);
     } catch (e) {
-      setErr(e instanceof Error ? e.message : String(e));
+      failed(e);
     } finally {
       setStopping(false);
     }
@@ -103,8 +122,11 @@ export function ModelTryCard({
   const choice = t?.choice || start.choice;
   const threadId = t?.thread_id || start.thread_id;
   const total = t?.total ?? start.total;
-  const state = t?.state ?? "asking";
-  const answered = (t?.items ?? []).some((it) => it.new && !it.new.error);
+  // Never "asking" from a guess: only what the try said, or the first read
+  // still on its way (no failure yet). Gone or unreadable: not asking.
+  const asking = !gone && (t ? t.state === "asking" : !err);
+  const shown = gone ? null : t;
+  const answered = (shown?.items ?? []).some((it) => it.new && !it.new.error);
 
   return (
     <div
@@ -121,21 +143,26 @@ export function ModelTryCard({
           </span>
         </p>
         <p data-testid={`${testId}-progress`} role="status" className="break-words text-zinc-400">
-          {state === "asking" && <Loader2 size={11} className="mr-1 inline animate-spin align-[-1px]" aria-hidden />}
-          {t ? tryProgressWords(t) : `Asking ${name}…`}
+          {asking && <Loader2 size={11} className="mr-1 inline animate-spin align-[-1px]" aria-hidden />}
+          {gone || (shown ? tryProgressWords(shown) : asking ? `Asking ${name}…` : "")}
         </p>
-        {t?.tools_off_words && (
+        {shown?.tools_off_words && (
           <p data-testid={`${testId}-tools-off`} className="break-words text-[11px] text-zinc-500">
-            {t.tools_off_words}
+            {shown.tools_off_words}
           </p>
         )}
       </div>
 
-      {(t?.items ?? []).length > 0 && (
+      {(shown?.items ?? []).length > 0 && (
         <ol className="space-y-3">
-          {t!.items.map((it, i) => (
+          {shown!.items.map((it, i) => (
             <li key={i} data-testid={`${testId}-item-${i}`} className="space-y-2 border-t hairline pt-3 first:border-t-0 first:pt-0">
               <p className="whitespace-pre-wrap break-words text-[13px] text-zinc-100">{it.question}</p>
+              {it.attached && (
+                <p data-testid={`${testId}-attached-${i}`} className="break-words text-[11px] text-zinc-500">
+                  Files attached to this question were not sent to {name}: it got the words only.
+                </p>
+              )}
               {/* Side by side from md up; stacked (the chat's answer first) at 390 px. */}
               <div data-testid={`${testId}-pair-${i}`} className="grid grid-cols-1 gap-2 md:grid-cols-2">
                 <div data-testid={`${testId}-old-${i}`} className="min-w-0 space-y-1 rounded-lg bg-white/[0.02] p-2">
@@ -148,7 +175,7 @@ export function ModelTryCard({
                 <div data-testid={`${testId}-new-${i}`} className="min-w-0 space-y-1 rounded-lg bg-white/[0.02] p-2">
                   <p className="text-[11px] font-medium text-zinc-500">{name}</p>
                   {it.new === null ? (
-                    <p className="text-zinc-500">{state === "asking" ? "Waiting for its answer…" : "Not asked."}</p>
+                    <p className="text-zinc-500">{asking ? "Waiting for its answer…" : "Not asked."}</p>
                   ) : it.new.error ? (
                     <p role="alert" className="break-words text-tone-danger">
                       {it.new.error}
@@ -173,7 +200,7 @@ export function ModelTryCard({
       )}
 
       <div className="flex flex-wrap items-center gap-2">
-        {state === "asking" && (
+        {asking && (
           <button
             type="button"
             data-testid={`${testId}-stop`}
@@ -185,14 +212,15 @@ export function ModelTryCard({
             Stop
           </button>
         )}
-        {state !== "asking" && answered && choice.includes("::") && (
-          inChat ? (
+        {!asking && answered && choice.includes("::") && (
+          inChat && !notTaken ? (
             <button
               type="button"
               data-testid={`${testId}-use`}
               onClick={() => {
-                announceModelPick(threadId, choice);
-                setPicked(true);
+                // "Picked" only when the chat page took the pick.
+                if (announceModelPick(threadId, choice)) setPicked(true);
+                else setNotTaken(true);
               }}
               disabled={picked}
               className="btn-accent btn-sm"
@@ -206,8 +234,8 @@ export function ModelTryCard({
           )
         )}
       </div>
-      {t?.nothing_changed_words && state !== "asking" && (
-        <p className="break-words text-[11px] text-zinc-500">{t.nothing_changed_words}</p>
+      {shown?.nothing_changed_words && !asking && (
+        <p className="break-words text-[11px] text-zinc-500">{shown.nothing_changed_words}</p>
       )}
     </div>
   );

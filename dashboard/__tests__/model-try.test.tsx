@@ -7,9 +7,13 @@
  *    known" when they are not.
  *  - It says the model was asked without tools, and that nothing was changed.
  *  - While it asks: its progress and Stop. Once answered: "Use this model",
- *    in the chat an event the chat page picks the model from, elsewhere a
- *    link to that chat with the model picked.
+ *    on the chat page an event the page picks the model from ("Picked" ONLY
+ *    when the page took it), elsewhere (Chat beside too) a link to that chat
+ *    with the model picked.
  *  - It reads the try again on ITS events only.
+ *  - A try no longer kept (404) says so and nothing more: no spinner, no
+ *    Stop, never "Asking"; an unreadable first read claims no state either.
+ *  - A question that had files attached says they were not sent.
  *  - Model servers › Models › Installed: "Try it" only on a server that is in
  *    the model menu; its picker asks which chat, and its Try it starts the
  *    try on that chat with {node, model}. Not now sends nothing.
@@ -25,6 +29,15 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 type Ev = { id: string; type: string; payload: Record<string, unknown>; session_id: null; ts: string };
 
 const hooks = vi.hoisted(() => ({
+  ApiError: class extends Error {
+    status: number;
+    constructor(message: string, status = 500) {
+      super(message);
+      this.status = status;
+    }
+  },
+  /** A read of the try that fails with this status (0: it does not). */
+  readFails: 0,
   gets: [] as string[],
   posts: [] as { path: string; body: unknown }[],
   tries: {} as Record<string, unknown>,
@@ -34,7 +47,7 @@ const hooks = vi.hoisted(() => ({
 }));
 
 vi.mock("@/lib/api", () => ({
-  ApiError: class extends Error {},
+  ApiError: hooks.ApiError,
   API_BASE: "http://127.0.0.1:8787",
   ijToken: () => null,
   sseUrl: (p: string) => p,
@@ -44,6 +57,9 @@ vi.mock("@/lib/api", () => ({
   get: vi.fn((path: string) => {
     hooks.gets.push(path);
     const m = /^\/chat\/try-model\/([^/]+)$/.exec(path);
+    if (m && hooks.readFails === 404)
+      return Promise.reject(new hooks.ApiError("That try is no longer kept (Iron Jarvis keeps the newest 20, until it restarts). Try it again.", 404));
+    if (m && hooks.readFails) return Promise.reject(new hooks.ApiError("Iron Jarvis is not answering.", hooks.readFails));
     if (m) return Promise.resolve({ try: hooks.tries[decodeURIComponent(m[1])] });
     if (path.startsWith("/chat/threads?")) return Promise.resolve({ threads: hooks.threads });
     if (path.startsWith("/fleet/library")) return Promise.resolve(hooks.library);
@@ -86,8 +102,9 @@ vi.mock("next/link", () => ({
 
 import { ModelTryCard } from "@/components/fleet/ModelTryCard";
 import { ModelLibrary } from "@/components/fleet/ModelLibrary";
-import { decodeConfigCards } from "@/lib/configCards";
-import { USE_MODEL_EVENT } from "@/lib/modelTry";
+import { ConfigCards } from "@/components/chat/ConfigCards";
+import { decodeConfigCards, type ConfigCard } from "@/lib/configCards";
+import { USE_MODEL_EVENT, takeModelPick } from "@/lib/modelTry";
 
 const QUESTIONS = ["What is 2 + 2?", "Name a blue fruit.", "<b>bold?</b>", "Say hi.", "Count to three."];
 
@@ -111,6 +128,7 @@ function tryOf(state: "asking" | "done" | "stopped" | "failed", done: number) {
     nothing_changed_words: "Nothing was changed: this chat still answers with the model it had.",
     items: QUESTIONS.map((q, i) => ({
       question: q,
+      attached: i === 1,
       old: { text: `Old answer ${i + 1}`, seconds: i === 4 ? null : 3.5, tokens: i === 4 ? null : 43 + i, by: "Sonnet 4.6" },
       new: i < done ? { text: `New answer ${i + 1}`, seconds: 2.5, tokens: 30 + i } : null,
     })),
@@ -161,6 +179,7 @@ function libraryWith(server: Record<string, unknown>) {
 }
 
 beforeEach(() => {
+  hooks.readFails = 0;
   hooks.gets.length = 0;
   hooks.posts.length = 0;
   hooks.events = [];
@@ -213,9 +232,10 @@ describe("the try's card", () => {
     expect(use.textContent).toBe("Use this model");
   });
 
-  it("in the chat, Use this model asks the chat page to pick it, once", async () => {
+  it("in the chat, Use this model asks the chat page to pick it, once, and says Picked when the page took it", async () => {
     const heard: unknown[] = [];
-    const on = (e: Event) => heard.push((e as CustomEvent).detail);
+    // The chat page's side: it takes the pick (marks the event handled).
+    const on = (e: Event) => heard.push(takeModelPick(e));
     window.addEventListener(USE_MODEL_EVENT, on);
     try {
       render(<ModelTryCard start={START} inChat />);
@@ -269,18 +289,115 @@ describe("the try's card", () => {
       { id: "e1", type: "model.try.progress", payload: { id: "other", done: 1 }, session_id: null, ts: "2026-12-07T10:00:00Z" },
     ];
     rerender(<ModelTryCard start={START} />);
-    await new Promise((r) => setTimeout(r, 20));
-    expect(tryReads()).toBe(1);
     hooks.tries.try1 = tryOf("asking", 2);
     hooks.events = [
       { id: "e2", type: "model.try.progress", payload: { id: "try1", done: 2 }, session_id: null, ts: "2026-12-07T10:00:01Z" },
       ...hooks.events,
     ];
     rerender(<ModelTryCard start={START} />);
-    await waitFor(() => expect(tryReads()).toBe(2));
+    // Waits for the read its OWN event brought (it alone says 2 of 5), then
+    // counts: a read on the other try's event would make three.
     await waitFor(() =>
       expect(screen.getByTestId("model-try-card-progress").textContent).toBe("Asking Qwen3 8B: 2 of 5 answered."),
     );
+    expect(tryReads()).toBe(2);
+  });
+
+  it("in the chat with nothing that takes the pick, never says Picked: the press becomes the link to that chat", async () => {
+    render(<ModelTryCard start={START} inChat />);
+    fireEvent.click(await screen.findByTestId("model-try-card-use"));
+    expect(screen.queryByText("Picked for this chat")).toBeNull();
+    const use = await screen.findByTestId("model-try-card-use");
+    expect(use.tagName).toBe("A");
+    expect(use.getAttribute("href")).toBe("/chat?thread=t1&use_model=ollama%3A%3Aqwen3%3A8b");
+    expect(hooks.posts).toEqual([]);
+  });
+
+  it("a try no longer kept says so, and nothing more: no spinner, no Stop, never Asking", async () => {
+    hooks.readFails = 404;
+    render(<ModelTryCard start={START} />);
+    const progress = screen.getByTestId("model-try-card-progress");
+    await waitFor(() =>
+      expect(progress.textContent).toBe(
+        "That try is no longer kept (Iron Jarvis keeps the newest 20, until it restarts). Try it again.",
+      ),
+    );
+    expect(screen.getByTestId("model-try-card").querySelector(".animate-spin")).toBeNull();
+    expect(screen.queryByTestId("model-try-card-stop")).toBeNull();
+    expect(screen.getByTestId("model-try-card").textContent).not.toContain("Asking");
+    expect(screen.queryByTestId("model-try-card-use")).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("a try that answered, then is no longer kept, drops what it showed instead of claiming it still asks", async () => {
+    hooks.tries.try1 = tryOf("asking", 2);
+    const { rerender } = render(<ModelTryCard start={START} />);
+    await screen.findByTestId("model-try-card-stop");
+    hooks.readFails = 404;
+    hooks.events = [
+      { id: "e3", type: "model.try.progress", payload: { id: "try1", done: 3 }, session_id: null, ts: "2026-12-07T10:00:02Z" },
+    ];
+    rerender(<ModelTryCard start={START} />);
+    await waitFor(() => expect(screen.getByTestId("model-try-card-progress").textContent).toContain("no longer kept"));
+    expect(screen.queryByTestId("model-try-card-stop")).toBeNull();
+    expect(screen.queryByTestId("model-try-card-item-0")).toBeNull();
+    expect(screen.getByTestId("model-try-card").querySelector(".animate-spin")).toBeNull();
+  });
+
+  it("a first read that fails claims no state: the error, no spinner, no Stop", async () => {
+    hooks.readFails = 503;
+    render(<ModelTryCard start={START} />);
+    expect((await screen.findByRole("alert")).textContent).toBe("Iron Jarvis is not answering.");
+    expect(screen.getByTestId("model-try-card").querySelector(".animate-spin")).toBeNull();
+    expect(screen.queryByTestId("model-try-card-stop")).toBeNull();
+    expect(screen.getByTestId("model-try-card-progress").textContent).toBe("");
+  });
+
+  it("says beside a question that the files attached to it were not sent", async () => {
+    render(<ModelTryCard start={START} />);
+    expect((await screen.findByTestId("model-try-card-attached-1")).textContent).toBe(
+      "Files attached to this question were not sent to Qwen3 8B: it got the words only.",
+    );
+    expect(screen.queryByTestId("model-try-card-attached-0")).toBeNull();
+  });
+});
+
+describe("a try card under a reply", () => {
+  const CARD = { kind: "try", ...START, model: "qwen3:8b" } as ConfigCard;
+
+  it("outside the chat page (Chat beside) links to the chat and never says Picked", async () => {
+    // A listener that would take the pick, as on the chat page: never reached.
+    const heard: unknown[] = [];
+    const on = (e: Event) => heard.push(takeModelPick(e));
+    window.addEventListener(USE_MODEL_EVENT, on);
+    try {
+      render(<ConfigCards cards={[CARD]} onSettle={() => {}} />);
+      const use = await screen.findByTestId("model-try-card-use");
+      expect(use.tagName).toBe("A");
+      expect(use.getAttribute("href")).toBe("/chat?thread=t1&use_model=ollama%3A%3Aqwen3%3A8b");
+      use.addEventListener("click", (e) => e.preventDefault()); // jsdom cannot follow a link
+      fireEvent.click(use);
+      expect(heard).toEqual([]);
+      expect(screen.queryByText("Picked for this chat")).toBeNull();
+    } finally {
+      window.removeEventListener(USE_MODEL_EVENT, on);
+    }
+  });
+
+  it("on the chat page, the press is the page's pick, and Picked once the page took it", async () => {
+    const heard: unknown[] = [];
+    const on = (e: Event) => heard.push(takeModelPick(e));
+    window.addEventListener(USE_MODEL_EVENT, on);
+    try {
+      render(<ConfigCards cards={[CARD]} onSettle={() => {}} pickModelHere />);
+      const use = await screen.findByTestId("model-try-card-use");
+      expect(use.tagName).toBe("BUTTON");
+      fireEvent.click(use);
+      expect(heard).toEqual([{ thread: "t1", choice: "ollama::qwen3:8b" }]);
+      expect(use.textContent).toBe("Picked for this chat");
+    } finally {
+      window.removeEventListener(USE_MODEL_EVENT, on);
+    }
   });
 });
 

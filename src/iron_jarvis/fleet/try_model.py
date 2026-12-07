@@ -204,6 +204,17 @@ def _num(v: Any) -> "float | None":
     return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
 
 
+#: What a saved question carries when files were attached to it (the chat
+#: page's ``attachmentNames`` / ``attachmentPaths``, an "@" resource, a
+#: picture). The tried model gets the question's words only, so the card
+#: says so beside that question.
+_ATTACHED_KEYS = ("attachmentNames", "attachmentPaths", "appResources", "images")
+
+
+def _had_files(m: dict[str, Any]) -> bool:
+    return any(isinstance(m.get(k), list) and bool(m.get(k)) for k in _ATTACHED_KEYS)
+
+
 def _was_a_try(m: dict[str, Any]) -> bool:
     """An answer that started a try (its card is a "try" card): the question
     before it asked for a try, so it is not one to try a model on."""
@@ -228,8 +239,10 @@ def _old_facts(m: dict[str, Any]) -> dict[str, Any]:
 
 def questions_of(messages: list[dict[str, Any]], last: int = ASK_LAST) -> list[dict[str, Any]]:
     """The chat's newest *last* ANSWERED questions, oldest first: each
-    ``{at, text, old}`` where ``at`` is the question's place in *messages*
-    and ``old`` the answer the chat got right after it (:func:`_old_facts`).
+    ``{at, text, attached, old}`` where ``at`` is the question's place in
+    *messages*, ``attached`` whether files were attached to it (they are not
+    sent) and ``old`` the answer the chat got right after it
+    (:func:`_old_facts`).
     A question with no answer yet (the one being answered now, a reply that
     failed) is not one of them: there is nothing to set beside the new
     answer; nor one that asked for a try. Pure."""
@@ -250,7 +263,7 @@ def questions_of(messages: list[dict[str, Any]], last: int = ASK_LAST) -> list[d
                 break
         if answer is None or not _text(answer).strip() or _was_a_try(answer):
             continue
-        found.append({"at": i, "text": _text(m), "old": _old_facts(answer)})
+        found.append({"at": i, "text": _text(m), "attached": _had_files(m), "old": _old_facts(answer)})
     found.reverse()
     return found
 
@@ -488,7 +501,12 @@ class TryRun:
             "tools_off_words": TOOLS_OFF_WORDS.format(name=self.name),
             "nothing_changed_words": NOTHING_CHANGED_WORDS,
             "items": [
-                {"question": it["question"], "old": dict(it["old"]), "new": dict(it["new"]) if it.get("new") else None}
+                {
+                    "question": it["question"],
+                    "attached": bool(it.get("attached")),
+                    "old": dict(it["old"]),
+                    "new": dict(it["new"]) if it.get("new") else None,
+                }
                 for it in self.items
             ],
         }
@@ -546,7 +564,10 @@ class TryManager:
             server=server_words(platform, provider),
             by=by,
             local_only=local_only,
-            items=[{"question": q["text"], "old": q["old"], "new": None, "_at": q["at"]} for q in asked],
+            items=[
+                {"question": q["text"], "attached": q["attached"], "old": q["old"], "new": None, "_at": q["at"]}
+                for q in asked
+            ],
             started_at=time.time(),
         )
         # One check and one write, under one lock: a second try never starts

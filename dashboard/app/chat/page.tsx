@@ -563,7 +563,7 @@ import {
 } from "@/lib/composerStore";
 import { clearDraft, readDraft, writeDraft } from "@/lib/chatDrafts";
 import { CHAT_THREAD_EVENT, atOfEvent, threadOfEvent } from "@/lib/chatThreadLink";
-import { USE_MODEL_EVENT, USE_MODEL_PARAM, modelPickOfEvent } from "@/lib/modelTry";
+import { USE_MODEL_EVENT, USE_MODEL_PARAM, takeModelPick } from "@/lib/modelTry";
 import { CONTINUE_PROMPT, mergeContinuation } from "@/lib/continueReply";
 import { canRetryWithDefault, providerTrouble } from "@/lib/providerFallback";
 import {
@@ -4226,6 +4226,9 @@ const MessageRow = memo(function MessageRow({
       {!readOnly && (
         <ConfigCards
           cards={configCards}
+          // Next leaps 43-d: a model try's "Use this model" picks it on THIS
+          // page (its listener below); every other place links here.
+          pickModelHere
           onSettle={(ci, next) => h.settleConfigCard(i, ci, next)}
           // v1.351.0 (G15): Continue only on the newest reply and between
           // turns — an older card's task has already moved on.
@@ -6261,10 +6264,11 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
   // Next leaps 43-d: "Use this model" on a model try's card under a reply:
   // the tried model becomes that chat's model through the model menu's own
   // pick (the page owns the chat's setup and saves it). Another chat than
-  // the one open is opened first.
+  // the one open is opened first. The pick is marked as taken, so the card
+  // says "Picked for this chat" only when this page made it.
   useEffect(() => {
     const onPick = (e: Event) => {
-      const want = modelPickOfEvent(e);
+      const want = takeModelPick(e);
       if (!want) return;
       if (saveTargetRef.current.id === want.thread) pickModelRef.current(want.choice);
       else void openThreadRef.current(want.thread).then(() => pickModelRef.current(want.choice));

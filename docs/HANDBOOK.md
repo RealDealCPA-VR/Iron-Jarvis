@@ -148,19 +148,25 @@ until you say so.
   each with how long it took and how many tokens it wrote ("time not known"
   or "tokens not known" when the chat did not record it). The answer you got
   is shown exactly as it was. While it asks, the card counts the answers in
-  ("Asking Qwen3 8B: 2 of 5 answered.") and has **Stop**.
+  ("Asking Qwen3 8B: 2 of 5 answered.") and has **Stop**, which ends the try
+  even before its first question is asked.
 - **Answers only.** The model is asked without tools, and the card says so:
   where an answer you got used a tool (read a file, looked something up),
-  the new one could not.
+  the new one could not. Files attached to a question are not sent either:
+  the model gets the question's words, and the card says so beside it.
 - **Nothing is changed.** Not the chat, not its model, not your settings.
-  **Use this model** on the card makes the tried model that chat's model (in
-  the chat itself; from Model servers it opens the chat with the model
-  picked), and the chat saves it as if you had picked it from the model menu.
+  **Use this model** on the card makes the tried model that chat's model (on
+  the Chat page itself; from Model servers, or from a chat open beside
+  another page, it opens that chat on the Chat page with the model picked),
+  and the chat saves it as if you had picked it from the model menu. The card
+  says **Picked for this chat** once the Chat page has picked it.
 - **Only your own models.** A model on a model server you run, on this PC or
   your network, can be tried. A cloud model (Claude, an Ollama cloud model,
   or a server that is not on this PC or your network) is refused, and says
-  why. A Local only chat is tried Local only. **Try it** shows only for a
-  model server that is in the model menu.
+  why. A model one of your other computers stopped sharing is refused by
+  that computer's name ("desk no longer shares its models with this
+  computer."). A Local only chat is tried Local only. **Try it** shows only
+  for a model server that is in the model menu.
 - **The model you picked, and no other.** If the tried model does not
   answer, the card says so by name and the rest are not asked; another model
   never answers in its place, and the chat's own model is never asked.
@@ -168,8 +174,9 @@ until you say so.
   earlier "try qwen" request, are not tried. A chat with no answered
   questions, or one that already answers with that model, is refused.
 - **One at a time.** While a try is running, another is refused with which
-  try is running; stop it or wait. Iron Jarvis keeps the newest tries for
-  their cards until it restarts.
+  try is running; stop it or wait. Iron Jarvis keeps the newest 20 tries
+  for their cards until it restarts. After that, a try's card says it is no
+  longer kept and shows nothing else: try the model again.
 - **Afterward.** Activity has one line when a try ends (not one per answer),
   and Usage counts the try once, on that chat.
 

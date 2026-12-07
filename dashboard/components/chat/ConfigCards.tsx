@@ -571,6 +571,7 @@ export function ConfigCards({
   onContinue,
   stackScope,
   reply,
+  pickModelHere = false,
 }: {
   cards: ConfigCard[];
   /** Store a card's new state on the message (Undo pressed, secret saved). */
@@ -584,6 +585,10 @@ export function ConfigCards({
   /** Next leaps 40-b: the reply these cards are under (its turn and chat),
    *  sent with a secure card's save so the key is that reply's change. */
   reply?: CardReply | null;
+  /** Next leaps 43-d: set ONLY by the chat page, which picks a tried model
+   *  for its chat on "Use this model". Anywhere else (Chat beside) the card
+   *  links to that chat with the model picked there. */
+  pickModelHere?: boolean;
 }) {
   if (!cards.length) return null;
   return (
@@ -593,8 +598,9 @@ export function ConfigCards({
           <ModelDownloadCardView key={`download:${c.id}`} card={c} />
         ) : c.kind === "try" ? (
           // Next leaps 43-d: a model tried on this chat's last questions; the
-          // card reads the try itself and "Use this model" picks it here.
-          <ModelTryCard key={`try:${c.id}`} start={c} inChat />
+          // card reads the try itself. "Use this model" picks it here on the
+          // chat page, and links to the chat everywhere else.
+          <ModelTryCard key={`try:${c.id}`} start={c} inChat={pickModelHere} />
         ) : c.kind === "rehearsal" ? (
           // Leap 06-a: "rehearse it" — the report reads itself until it ends.
           <RehearsalReport key={`rehearsal-${c.rehearsal_id}`} id={c.rehearsal_id} />

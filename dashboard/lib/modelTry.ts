@@ -43,6 +43,9 @@ export interface TryAnswer {
 
 export interface TryItem {
   question: string;
+  /** Files were attached to the question in the chat; the tried model got
+   *  its words only. */
+  attached: boolean;
   old: TryAnswer;
   /** null until the tried model has answered it. */
   new: TryAnswer | null;
@@ -97,7 +100,7 @@ export function decodeTry(raw: unknown): ModelTry | null {
     const r = it as Record<string, unknown>;
     const old = decodeAnswer(r.old, "old");
     if (!str(r.question) || !old) continue;
-    items.push({ question: str(r.question), old, new: decodeAnswer(r.new, "new") });
+    items.push({ question: str(r.question), attached: r.attached === true, old, new: decodeAnswer(r.new, "new") });
   }
   return {
     id: str(t.id, 80),
@@ -168,9 +171,22 @@ export function pickModelHref(threadId: string, choice: string): string {
   return `/chat?thread=${encodeURIComponent(threadId)}&${USE_MODEL_PARAM}=${encodeURIComponent(choice)}`;
 }
 
-/** "Use this model" on a card in the chat page: the page picks it. */
-export function announceModelPick(threadId: string, choice: string): void {
-  window.dispatchEvent(new CustomEvent(USE_MODEL_EVENT, { detail: { thread: threadId, choice } }));
+/** "Use this model" on a card in the chat page: the page picks it. True
+ *  only when the chat page TOOK the pick (its listener marks the event
+ *  handled, `takeModelPick`); false when nothing here listens (Chat beside,
+ *  any other page), so a card never says "Picked" over a pick nobody made. */
+export function announceModelPick(threadId: string, choice: string): boolean {
+  const ev = new CustomEvent(USE_MODEL_EVENT, { detail: { thread: threadId, choice }, cancelable: true });
+  return !window.dispatchEvent(ev);
+}
+
+/** The chat page's side: the pick an event carries, marked as taken (the
+ *  card then says "Picked for this chat"); null, and NOT taken, when it is
+ *  not well formed. */
+export function takeModelPick(e: Event): { thread: string; choice: string } | null {
+  const want = modelPickOfEvent(e);
+  if (want) e.preventDefault();
+  return want;
 }
 
 /** What a USE_MODEL_EVENT carries; null when it is not well formed. */
