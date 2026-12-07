@@ -1038,6 +1038,23 @@ LOCAL_ONLY_SESSION = (
     "That work runs Local only, so it carries on only on a model on this PC or your own network, and {model} "
     "is not one. Carry it on from the PC instead."
 )
+#: A Local only phone chat, and a session whose own model is not local (the
+#: carry-on runs on the SESSION's model, never the default).
+LOCAL_ONLY_CHAT_CARRY = (
+    "This chat is Local only, so coding work carried on from it runs only on a model on this PC or your own "
+    "network, and that session's model ({model}) is not one. Carry it on from the PC instead."
+)
+#: Another door (the board's drop on Queued, the Tonight list) has work on
+#: that session waiting or running: the phone's list does not show it.
+SESSION_ON_LIST = (
+    "The coding session of the work in {name} already has other work waiting or running in Coding sessions › "
+    "Tonight, so it cannot carry on now. Try again once that ends."
+)
+#: The session is answering on the PC (or summarizing, or being deleted).
+SESSION_BUSY = (
+    "The coding session of the work in {name} is busy on the PC right now, so it cannot carry on yet. "
+    "Try again once it is done."
+)
 ALREADY_GOING = "That work already has a next step queued or running, so nothing more was started."
 
 #: A piece of work's state, as a list row says it (``lib/nightShift`` words).
@@ -1305,17 +1322,35 @@ def pick_work(engine: Any, who: Asking, number: "int | None" = None) -> "tuple[W
     return max(works, key=lambda w: str(w.latest.get("created_at") or "")), ""
 
 
+def _session_busy(platform: Any, thread: str) -> bool:
+    """Is the session held on the PC right now — a turn answering or
+    starting in it, Compact or Delete holding it? Exactly what
+    ``routes/build.start_build_turn`` refuses a turn for (``SessionBusy``,
+    ``COMPACTING_SENTENCE``, ``DELETING_SENTENCE``), so a carry-on's start
+    would fail on it. Thread-safe reads (``TurnLogs.running`` snapshots).
+    False when the daemon is not reachable (the start says it then)."""
+    d = _d(platform)
+    if d is None:
+        return False
+    from ..daemon.routes import build as BR
+
+    return (thread in BR._STARTING or thread in BR._COMPACTING  # noqa: SLF001 — the start's own holds
+            or thread in BR._DELETING or bool(BR._running_turn(d, thread)))  # noqa: SLF001
+
+
 def _carry_facts(platform: Any, who: Asking, work: Work) -> tuple[str, dict[str, Any]]:
-    """The checks a carry-on's start runs (``routes/night._start_continued``)
-    on the session that work ran in, BEFORE anything is asked: it is still
-    there, not archived, on its own branch, its folder usable, sealed where
-    the folder's night tasks are, its model reachable, Local only kept, the
-    pay-per-use limit. ``("", facts)`` when it may carry on, else ``(why,
-    {})``. BLOCKING."""
+    """The checks a carry-on's start runs (``routes/night._start_continued``,
+    ``routes/build.start_build_turn``) on the session that work ran in,
+    BEFORE anything is asked: it is still there, not archived, held by no
+    other work (another door's task on Tonight's list, a turn on the PC), on
+    its own branch, its folder usable, sealed where the folder's night tasks
+    are, its model reachable, Local only kept, the pay-per-use limit. ``("",
+    facts)`` when it may carry on, else ``(why, {})``. BLOCKING."""
     from ..daemon.routes import night as NR
     from ..providers import egress
     from ..sandbox import room as R
     from . import branches as B
+    from . import night as N
     from . import night_room as NRoom
     from . import sessions as S
 
@@ -1324,6 +1359,13 @@ def _carry_facts(platform: Any, who: Asking, work: Work) -> tuple[str, dict[str,
         return CARRY_GONE, {}
     if getattr(row, "archived_at", None) is not None:
         return CARRY_ARCHIVED, {}
+    # 12-b review: work on this session from ANOTHER door (the board's drop on
+    # Queued) is not on the sender's list, and ``add_task`` would refuse the
+    # press; a turn on the PC would fail its start.
+    if N.session_on_list(platform.engine, work.thread_id):
+        return SESSION_ON_LIST.format(name=work.name), {}
+    if _session_busy(platform, work.thread_id):
+        return SESSION_BUSY.format(name=work.name), {}
     setup = S._setup(row)  # noqa: SLF001 — the session's stored setup
     git = B.facts_of(setup)
     if not git or git.get("removed_at"):
@@ -1354,7 +1396,9 @@ def _carry_facts(platform: Any, who: Asking, work: Work) -> tuple[str, dict[str,
             stays = False
         if not stays:
             said = f"{provider} · {model}" if model else (provider or "the default model")
-            return (LOCAL_ONLY_WORDS if who.local_only else LOCAL_ONLY_SESSION).format(model=said), {}
+            # 12-b review: a carry-on runs on the SESSION's model, so the
+            # chat's refusal never says to pick a default model.
+            return (LOCAL_ONLY_CHAT_CARRY if who.local_only is True else LOCAL_ONLY_SESSION).format(model=said), {}
     why = NR.pay_problem(platform, provider, model)
     if why:
         return why, {}
@@ -1514,6 +1558,22 @@ def parse_carry(rest: str) -> "tuple[int, str] | None":
     return (int(m.group("n")), words) if words else None
 
 
+def means_carry(engine: Any, who: Asking, rest: str) -> bool:
+    """Does ``/code 404: fix it`` mean row 404 of a list, or the used folder
+    named "404"? A row of the sender's FRESH list wins; otherwise a used
+    folder of that name is the folder (12-a's start); otherwise it is a
+    carry-on (which says to send /code first, or that the number is not on
+    the list). BLOCKING."""
+    carry = parse_carry(rest)
+    if carry is None:
+        return False
+    ids = listed(who)
+    if ids is not None and 1 <= carry[0] <= len(ids):
+        return True
+    parsed = parse_code(rest)
+    return not (parsed is not None and find_folder(engine, parsed[0]))
+
+
 def parse_code(rest: str) -> "tuple[str, str, str] | None":
     """``(folder, words, when)`` from what follows ``/code``, or None."""
     m = _CODE.match(str(rest or "").strip())
@@ -1543,6 +1603,6 @@ __all__ = [
     # 12-b
     "ANSWER_KINDS", "CARRY_ON", "CARRY_ON_OPTIONS", "CODE_CARRY_ON_KIND", "LIST_TTL_S", "Work",
     "carry_on", "carry_on_from_card", "carry_problem", "has_list", "list_mine", "list_words", "listed",
-    "listing", "my_works", "parse_carry", "parse_stop", "pick_work", "remember", "stop_listed", "work_line",
-    "work_of",
+    "listing", "means_carry", "my_works", "parse_carry", "parse_stop", "pick_work", "remember", "stop_listed",
+    "work_line", "work_of",
 ]

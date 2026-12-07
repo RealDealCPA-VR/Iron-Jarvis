@@ -467,12 +467,7 @@ def add_task(engine: Any, *, folder: str, words: str, provider: str = "", model:
                 .where(NightTaskRecord.state.in_(open_states))  # type: ignore[attr-defined]
             ).first() is not None:
                 raise NightRefused(CARD_ON_LIST, 409)
-            if continue_thread and db.exec(
-                select(NightTaskRecord.id).where(
-                    (NightTaskRecord.continue_thread == str(continue_thread))
-                    | (NightTaskRecord.thread_id == str(continue_thread)))
-                .where(NightTaskRecord.state.in_(open_states))  # type: ignore[attr-defined]
-            ).first() is not None:
+            if continue_thread and _open_on_session(db, continue_thread):
                 raise NightRefused(CARD_ON_LIST, 409)
             return _insert_task(
                 db, folder=folder, words=text, provider=provider, model=model, team=team, try_on=try_on,
@@ -488,6 +483,30 @@ def add_task(engine: Any, *, folder: str, words: str, provider: str = "", model:
             source=source, source_ref=source_ref, source_url=source_url, outside_json=outside_json,
             local_only=local_only,
         )
+
+
+def _open_on_session(db: Any, thread: str) -> bool:
+    """Has the coding session ``thread`` a task queued or running: one that
+    carries it on (``continue_thread``) or that it is the session of
+    (``thread_id``), from ANY door (the board's drop, the phone's carry-on,
+    the task that made it)? ONE query for :func:`add_task`'s refusal under
+    the record lock and :func:`session_on_list`'s read."""
+    return db.exec(
+        select(NightTaskRecord.id).where(
+            (NightTaskRecord.continue_thread == str(thread)) | (NightTaskRecord.thread_id == str(thread)))
+        .where(NightTaskRecord.state.in_((QUEUED, RUNNING)))  # type: ignore[attr-defined]
+    ).first() is not None
+
+
+def session_on_list(engine: Any, thread: str) -> bool:
+    """Next leaps 12-b: the read a carry-on's card makes BEFORE it is offered
+    (``harness/phone_code._carry_facts``): is the session already on
+    Tonight's list (:func:`_open_on_session`)? :func:`add_task` checks again
+    under the record lock. BLOCKING."""
+    if not str(thread or ""):
+        return False
+    with session_scope(engine) as db:
+        return _open_on_session(db, str(thread))
 
 
 def _insert_task(db: Any, *, folder: str, words: str, provider: str = "", model: str = "",

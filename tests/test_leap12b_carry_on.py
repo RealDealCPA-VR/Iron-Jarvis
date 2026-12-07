@@ -12,11 +12,15 @@ night posture FOR THAT TURN ONLY (the session keeps its own "Always ask"),
 its question waits are a night task's (``NightTurn``), and a card that
 always asks (the agent's own ``git commit``) is never sent to the phone.
 
-Every check its start would run runs BEFORE the card: still going, never
-started, archived, deleted, no branch, Emergency stop, a Local only session
-with a cloud model, a sealed folder: no card, nothing kept. Not now starts
-nothing; Carry on checks again. A carry-on that changes nothing never claims
-the earlier task's commit as its own.
+Every check its start would run runs BEFORE the card (``REFUSALS``: too long,
+still going, never started, archived, deleted, work on the session from
+another door, the session busy on the PC, no branch, its folder gone,
+Emergency stop, Local only of the session, the work or the chat with a cloud
+model, a sealed folder, the pay-per-use limit): no card, nothing kept. Not
+now starts nothing; Carry on checks again, and the record lock refuses work
+that lands between. The card reads the account the session is pinned to. A
+carry-on that changes nothing never claims the earlier task's commit as its
+own.
 """
 
 from __future__ import annotations
@@ -524,14 +528,70 @@ def test_carry_on_checks_again_and_a_refusal_starts_nothing(work):
     assert len(tasks(platform)) == 1
 
 
-@pytest.mark.parametrize("case", ["running", "never_started", "archived", "deleted", "no_branch", "emergency",
-                                  "local_only", "sealed"])
+#: Every check ``carry_problem`` runs before the card, each refused on its own
+#: (the rules entry's "EVERY check" names these).
+REFUSALS = ["too_long", "running", "never_started", "archived", "deleted", "other_door", "pc_turn", "pc_starting",
+            "compacting", "being_deleted", "no_branch", "folder", "emergency", "local_only", "local_only_work",
+            "local_only_chat", "sealed", "pay"]
+
+
+@pytest.mark.parametrize("case", REFUSALS)
 def test_a_refused_check_shows_no_card_and_keeps_nothing(work, monkeypatch, case):
+    from tests._fakes.phone_back import set_local_only
+
     app, poll, fake, repo, sid, branch, first = work
     platform = app.state.platform
     engine = platform.engine
     expect = ""
-    if case in ("running", "never_started"):
+    words = "/code 1: add a test for it"
+    kept = [first["id"]]
+    if case == "too_long":
+        words = "/code 1: " + "x" * (PC.MAX_PHONE_WORDS + 1)
+        expect = PC.TOO_LONG
+    elif case == "other_door":
+        # The board's drop on Queued carries the same session on: not on the
+        # phone's list, and add_task would refuse the press.
+        board = N.add_task(engine, folder=str(repo), words="from the board", from_card=f"code:{sid}",
+                           continue_thread=sid)
+        kept.append(board["id"])
+        expect = PC.SESSION_ON_LIST.format(name="projA")
+    elif case in ("pc_turn", "pc_starting", "compacting", "being_deleted"):
+        # What routes/build.start_build_turn refuses a turn for.
+        if case == "pc_turn":
+            monkeypatch.setattr(build_routes, "_running_turn", lambda d, thread: "bt_pc" if thread == sid else "")
+        else:
+            name = {"pc_starting": "_STARTING", "compacting": "_COMPACTING", "being_deleted": "_DELETING"}[case]
+            monkeypatch.setattr(build_routes, name, {sid})
+        expect = PC.SESSION_BUSY.format(name="projA")
+    elif case == "folder":
+        # The session's own copy of the folder (its worktree) was removed.
+        import os
+        import shutil
+        import stat
+
+        tree = S.folder_of(S.get_row(engine, sid))
+        assert tree and Path(tree).is_dir() and Path(tree) != repo, tree
+        shutil.rmtree(tree, onexc=lambda f, p, _e: (os.chmod(p, stat.S_IWRITE), f(p)))
+        expect = "This folder cannot be used:"
+    elif case == "local_only_work":
+        # The work is Local only (its first task), the session's switch is not.
+        with session_scope(engine) as db:
+            row = db.get(NightTaskRecord, first["id"])
+            row.local_only = True
+            db.add(row)
+            db.commit()
+        S.update(engine, sid, setup={"provider": "anthropic", "model": "claude-sonnet-4-5"})
+        expect = PC.LOCAL_ONLY_SESSION.format(model="anthropic · claude-sonnet-4-5")
+    elif case == "local_only_chat":
+        # Neither the work nor the session is Local only; the phone chat is.
+        S.update(engine, sid, setup={"provider": "anthropic", "model": "claude-sonnet-4-5"})
+        set_local_only(platform, poll.thread_store.resolve("tg", str(ME), "").id)
+        expect = PC.LOCAL_ONLY_CHAT_CARRY.format(model="anthropic · claude-sonnet-4-5")
+    elif case == "pay":
+        S.update(engine, sid, setup={"provider": "openai", "model": "gpt-5"})
+        platform.config.team_paid_cap_usd = 0.0
+        expect = "openai · gpt-5 is billed per use"
+    elif case in ("running", "never_started"):
         with session_scope(engine) as db:
             row = db.get(NightTaskRecord, first["id"])
             row.state = N.RUNNING if case == "running" else N.STOPPED
@@ -563,13 +623,102 @@ def test_a_refused_check_shows_no_card_and_keeps_nothing(work, monkeypatch, case
         monkeypatch.setattr(NRoom, "decide", lambda config, engine_, task: (object(), ""))
         expect = PC.CARRY_SEALED
     assert _sync_say(poll, fake, "/code")["status"] == "code_list"
-    res = _sync_say(poll, fake, "/code 1: add a test for it")
+    res = _sync_say(poll, fake, words)
     assert res["status"] == "code_refused", res
     assert expect in fake.texts[-1], fake.texts[-1]
     assert "Carry on in the same session" not in fake.texts[-1]
+    if case == "local_only_chat":
+        # A carry-on runs on the session's model: never "pick a default model".
+        assert "Settings" not in fake.texts[-1], fake.texts[-1]
     assert not any(p.get("reply_markup") for p in fake.sent)
     assert prompts(platform, PC.CODE_CARRY_ON_KIND) == []
-    assert [t["id"] for t in tasks(platform)] == [first["id"]]
+    assert sorted(t["id"] for t in tasks(platform)) == sorted(kept)
+
+
+def _board_drop(engine, repo: Path, sid: str) -> dict:
+    """The board's Coding view: the session's card dropped on Queued
+    (``board_act.plan_from_card``: ``continue_thread`` = the session)."""
+    return N.add_task(engine, folder=str(repo), words="from the board", from_card=f"code:{sid}",
+                      continue_thread=sid)
+
+
+def test_work_queued_on_the_session_from_another_door_after_the_card_is_refused_at_carry_on(work):
+    app, poll, fake, repo, sid, branch, first = work
+    platform = app.state.platform
+    rec = _card(platform, poll, fake)
+    board = _board_drop(platform.engine, repo, sid)
+    fake.updates = [press(next(_IDS), button_data(rec.id, 1), sender=ME)]
+    res = run(poll)[0]
+    assert res["status"] == "code_refused" and res["pressed"] is True, res
+    assert fake.edits() == ["Not started"]
+    assert fake.texts[-1] == f"Iron Jarvis: Nothing was started: {PC.SESSION_ON_LIST.format(name='projA')}"
+    assert sorted(t["id"] for t in tasks(platform)) == sorted([first["id"], board["id"]])
+
+
+def test_work_queued_between_carry_ons_checks_and_its_write_is_refused_under_the_record_lock(work, monkeypatch):
+    """The race the press's own re-check cannot see: the board's drop lands
+    after ``carry_problem`` and before ``add_task``; the record lock refuses
+    the second task and the phone hears ``ALREADY_GOING``."""
+    app, poll, fake, repo, sid, branch, first = work
+    platform = app.state.platform
+    rec = _card(platform, poll, fake)
+    real_wait = PC._wait_words  # noqa: SLF001 — read between the checks and the write
+    board: dict = {}
+
+    def board_drops_now(platform_, folder):
+        board.update(_board_drop(platform_.engine, repo, sid))
+        return real_wait(platform_, folder)
+
+    monkeypatch.setattr(PC, "_wait_words", board_drops_now)
+    fake.updates = [press(next(_IDS), button_data(rec.id, 1), sender=ME)]
+    res = run(poll)[0]
+    assert res["status"] == "code_refused" and res["pressed"] is True, res
+    assert fake.texts[-1] == f"Iron Jarvis: {PC.ALREADY_GOING}"
+    assert sorted(t["id"] for t in tasks(platform)) == sorted([first["id"], board["id"]])
+
+
+def test_the_card_reads_the_account_the_session_is_pinned_to(work, monkeypatch):
+    """A carry-on runs on the account its session is pinned to (its setup's
+    ``account``), never the vendor's Default a NEW session would get."""
+    from iron_jarvis.agents import model_team as MT
+    from tests.test_leap12a_code_start_card import _RESET, _accounts, _at_limit, _used
+
+    app, poll, fake, repo, sid, branch, first = work
+    platform = app.state.platform
+    # The Default (Work Max) has room; the session is pinned to Home Pro, at its limit.
+    S.update(platform.engine, sid, setup={"provider": "claude-cli", "model": None, "account": "c-home"})
+    _accounts(platform, monkeypatch, {"c-work": _used(42), "c-home": _at_limit()})
+    _card(platform, poll, fake)
+    when = MT._reset_words(_RESET)  # noqa: SLF001 — the app's own clock words
+    assert when
+    said = fake.texts[-1]
+    assert f"Uses your Claude plan (at its usage limit until {when}; it waits for the reset)." in said, said
+    assert "42%" not in said, said
+
+
+def test_a_used_folder_named_with_digits_is_still_started_by_name(desk, tmp_path):
+    """``/code 404: fix it`` is row 404 only of a FRESH list that has it;
+    otherwise a used folder named "404" is started by name, and a number with
+    neither says to send /code first."""
+    app, poll, fake = desk
+    platform = app.state.platform
+    repo = make_repo(tmp_path / "work" / "404")
+    S.create(platform.engine, str(repo), "A session", {})
+    res = _sync_say(poll, fake, "/code 404: fix the footer")
+    assert res["status"] == "code_card" and res["kind"] == PC.CODE_START_KIND, (res, fake.texts[-1])
+    assert fake.texts[-1].startswith("Iron Jarvis: Start coding work in 404 "), fake.texts[-1]
+    res = _sync_say(poll, fake, "/code 7: add a test")
+    assert res["status"] == "code_refused" and fake.texts[-1] == f"Iron Jarvis: {PC.LIST_FIRST}", fake.texts[-1]
+    # With a fresh list of one row, 404 is still the folder, and 1 is the row
+    # (even with a used folder named "1": its session is gone, so it says so).
+    one = make_repo(tmp_path / "work" / "1")
+    S.create(platform.engine, str(one), "Another session", {})
+    _phone_task(platform.engine, str(repo), "add hello.py", state=N.DONE, thread="t-a", branch="ij/add-hello-py")
+    assert _sync_say(poll, fake, "/code")["status"] == "code_list"
+    res = _sync_say(poll, fake, "/code 404: fix the header")
+    assert res["status"] == "code_card" and res["kind"] == PC.CODE_START_KIND, (res, fake.texts[-1])
+    res = _sync_say(poll, fake, "/code 1: add a test")
+    assert res["status"] == "code_refused" and fake.texts[-1] == f"Iron Jarvis: {PC.CARRY_GONE}", fake.texts[-1]
 
 
 @pytest.mark.parametrize("local_only", [False, True])

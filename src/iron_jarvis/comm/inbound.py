@@ -3409,6 +3409,9 @@ class InboundPoller:
         if number is not None:
             return await self._handle_code_stop(name, ch, msg, text, display, chat_on, number)
         carry = PC.parse_carry(rest)
+        if carry is not None and not await asyncio.to_thread(
+                PC.means_carry, self.platform.engine, PC.Asking(channel=name, sender_id=str(msg.sender_id)), rest):
+            carry = None  # 12-b review: a used folder named "404" is still started by name
         if carry is not None:
             who = await self._asking_for(name, msg, display, chat_on)
             card = await PC.carry_on(self.platform, who, carry[1], carry[0])
