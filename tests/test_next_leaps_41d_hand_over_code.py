@@ -654,6 +654,52 @@ def test_only_a_hand_overs_own_room_and_run_write_into_a_coding_session(tmp_path
         HC.home_label("desk") + "\nan answer", "the run's answer"]
 
 
+async def test_a_long_answer_that_comes_home_to_a_build_code_session_keeps_its_end_and_its_files(tmp_path):
+    """A Build › Code session's answer from the other computer is written as
+    notices of at most ``NOTE_CHARS`` each, never cut: the answer's last
+    sentence and the "Files from desk" list (appended AFTER the answer by
+    ``routes/agents``) both reach the session's record."""
+    from iron_jarvis.daemon.app import create_app
+    from iron_jarvis.peers.models import HandOverRecord
+
+    app = create_app(str(tmp_path / "laptop"))
+    folder = tmp_path / "f"
+    folder.mkdir()
+    sid = _hosted(app, folder)
+    with session_scope(app.state.platform.engine) as db:
+        db.add(HandOverRecord(direction=HO.OUT, chat_id=sid, room_id="athr_mine", state=HO.WORKING,
+                              peer_name="desk"))
+        db.commit()
+    last = "The last step was to rename the signup button."
+    body = " ".join(["The page now lists the date and the place of the seed swap."] * 30) + " " + last
+    files = [str(tmp_path / "remote-inbox" / "desk" / "notes-one.md"),
+             str(tmp_path / "remote-inbox" / "desk" / "notes-two.md")]
+    text = body + "\n\nFiles from desk:\n" + "\n".join(f"- {p}" for p in files)
+    assert len(HC.home_label("desk") + "\n" + body) > HC.NOTE_CHARS
+    assert await HC.answer_home_any(app.state.platform, "athr_mine", sid,
+                                    {"role": "assistant", "content": text, "documents": files}) is True
+    lines = _hosted_lines(app, sid)
+    starts = [i for i, ln in enumerate(lines) if ln.startswith(HC.home_label("desk"))]
+    assert len(starts) == 1, [ln[:80] for ln in lines]
+    came = lines[starts[0]:]
+    assert len(came) >= 2 and all(len(ln) <= HC.NOTE_CHARS for ln in came), [len(ln) for ln in came]
+    whole = "\n".join(came)
+    assert last in whole and "…" not in whole
+    # The list of files that came back is whole, in one notice of its own.
+    (listed,) = [ln for ln in came if "Files from desk:" in ln]
+    assert listed.startswith("Files from desk:") and all(f"- {p}" in listed for p in files), listed
+
+
+def test_note_parts_keep_every_character_and_split_at_blank_lines_then_line_ends():
+    assert HC.note_parts("") == []
+    assert HC.note_parts("short") == ["short"]
+    assert HC.note_parts("x\ny", cap=10) == ["x\ny"]
+    assert HC.note_parts("x\n\ny", cap=10) == ["x\n\ny"]
+    parts = HC.note_parts("a" * 25 + "\n" + "b" * 5 + "\n" + "c" * 8, cap=10)
+    assert parts == ["a" * 10, "a" * 10, "a" * 5, "b" * 5, "c" * 8]
+    assert HC.note_parts("a" * 3 + "\n" + "a" * 4 + "\n\nF:\n-x\n-y", cap=10) == ["aaa\naaaa", "F:\n-x\n-y"]
+
+
 def test_an_answer_that_came_home_says_it_is_the_other_computers_and_is_read_as_data(tmp_path):
     """The desk's answer lands in the laptop's session labelled as the desk's
     (its changes are there, not in this folder), and the next turn reads it

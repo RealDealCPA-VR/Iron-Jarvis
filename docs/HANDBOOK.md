@@ -137,7 +137,9 @@ not committed yet in the session's folder, and a note of what was done so
 far. On the desk it opens as a coding session on a branch of its own, with
 your uncommitted changes in place, and carries on by itself. Its result comes
 back into the same session on the laptop, under a line that says it came from
-the desk and that its changes were made there, not in your folder.
+the desk and that its changes were made there, not in your folder. In Build ›
+Code a long result comes as several lines in a row, none of it cut, and the
+files the desk sent back are listed together in a line of their own.
 
 **On the desk, once.** The same switch as for a chat: in **Settings ›
 Connections › Your other computers**, under the laptop, turn on **Hand me a

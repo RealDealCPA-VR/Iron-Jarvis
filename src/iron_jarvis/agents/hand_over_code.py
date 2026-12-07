@@ -455,14 +455,59 @@ def fill_hosted(pkg: Any, engine: Any, home: Any, *, busy: bool = False) -> bool
     return True
 
 
-#: A line a hand-over writes into a Build › Code session, at most (the
-#: page draws a notice up to 2,000 characters).
+#: One ``notice`` a hand-over writes into a Build › Code session, at most
+#: (the page draws a notice up to 2,000 characters). A longer text is
+#: written as several notices in a row, never cut (:func:`note_parts`).
 NOTE_CHARS = 1_900
 
 
+def _greedy(pieces: list[str], sep: str, cap: int) -> list[str]:
+    """``pieces`` (each at most ``cap``) joined by ``sep`` into as few parts
+    of at most ``cap`` characters as they fit, in order."""
+    parts: list[str] = []
+    cur: "str | None" = None
+    for piece in pieces:
+        if cur is not None and len(cur) + len(sep) + len(piece) <= cap:
+            cur = cur + sep + piece
+            continue
+        if cur:
+            parts.append(cur)
+        cur = piece
+    if cur:
+        parts.append(cur)
+    return parts
+
+
+def note_parts(text: str, cap: int = NOTE_CHARS) -> list[str]:
+    """``text`` MASKED first (a key across a split is still found), then
+    split into consecutive parts of at most ``cap`` characters: at a blank
+    line where it can (the "Files from <computer>" list stays in one notice),
+    else at a line end (a file's path stays whole), inside a line only when
+    that line alone is longer than ``cap``. Nothing is dropped: every
+    character of the masked text but the line ends split at is in exactly one
+    part, in order."""
+    from ..hosted.events import mask
+
+    cap = max(1, int(cap))
+    pieces: list[str] = []
+    for para in mask(str(text if text is not None else "")).split("\n\n"):
+        if len(para) <= cap:
+            pieces.append(para)
+            continue
+        lines: list[str] = []
+        for line in para.split("\n"):
+            while len(line) > cap:
+                lines.append(line[:cap])
+                line = line[cap:]
+            lines.append(line)
+        pieces.extend(_greedy(lines, "\n", cap))
+    return _greedy(pieces, "\n\n", cap)
+
+
 async def hosted_note(platform: Any, sid: str, text: str) -> bool:
-    """Write ``text`` into the Build › Code session ``sid`` as one of Iron
-    Jarvis's own lines (a ``notice``: masked, cut), through the session's own
+    """Write ``text`` into the Build › Code session ``sid`` as Iron Jarvis's
+    own lines (``notice`` events: masked, then as many in a row as the text
+    needs, so nothing is cut: :func:`note_parts`), through the session's own
     log writer. On the event loop; never raises."""
     from ..hosted import events as E
     from ..hosted import store as HS
@@ -473,7 +518,9 @@ async def hosted_note(platform: Any, sid: str, text: str) -> bool:
         if row is None:
             return False
         svc = service_for(platform)
-        svc._emit(svc._live(row), E.make("notice", text=E.clip(text, NOTE_CHARS)))
+        live = svc._live(row)
+        for part in note_parts(text):
+            svc._emit(live, E.make("notice", text=part))
         return True
     except Exception:  # noqa: BLE001
         log.warning("hand-over: a line could not be written into a Build › Code session", exc_info=True)
