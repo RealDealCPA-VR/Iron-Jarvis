@@ -20,7 +20,7 @@
  */
 import React from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 
 const H = vi.hoisted(() => ({
   gets: {} as Record<string, unknown>,
@@ -346,32 +346,48 @@ describe("the council's card in a Build › Code conversation", () => {
   });
 
   it("is read again only while the council works: a card that has ended, or a council cut off, is read once (review 2)", async () => {
-    const ended = { thread: "chat_host1", turn: "bt_1", running: false, card: CARD, archived: false, attempts: [], reviewing: null };
-    const cutOff = { ...ended, card: null };
-    for (const [answer, shows] of [[ended, "attempts-card"], [cutOff, "code-council-working"]] as const) {
+    // Review 3: the read interval runs on a FAKE clock (only setInterval and
+    // clearInterval: the screen's own waits keep their real timers), so
+    // "fifteen intervals later" is fifteen intervals, never a sleep.
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      const ended = { thread: "chat_host1", turn: "bt_1", running: false, card: CARD, archived: false, attempts: [], reviewing: null };
+      const cutOff = { ...ended, card: null };
+      for (const [answer, shows] of [[ended, "attempts-card"], [cutOff, "code-council-working"]] as const) {
+        let reads = 0;
+        H.gets[COUNCIL_Q("chat_host1", "bt_1")] = () => {
+          reads += 1;
+          return answer;
+        };
+        const out = render(<CodeCouncilCard sessionId="a1" thread="chat_host1" turn="bt_1" task="t" readEveryMs={20} />);
+        await screen.findByTestId(shows);
+        if (answer.card === null) {
+          await waitFor(() => expect(screen.getByTestId("code-council-working")).toHaveTextContent("Nothing was kept."));
+        }
+        expect(reads).toBe(1);
+        // Fifteen read intervals later: still the one first read.
+        await act(async () => {
+          vi.advanceTimersByTime(15 * 20);
+        });
+        expect(reads).toBe(1);
+        out.unmount();
+      }
+      // The control: a council that still works is read at every interval.
       let reads = 0;
       H.gets[COUNCIL_Q("chat_host1", "bt_1")] = () => {
         reads += 1;
-        return answer;
+        return { ...ended, running: true, card: null, attempts: [{ id: "try1", label: "Codex", state: "running" }] };
       };
-      const out = render(<CodeCouncilCard sessionId="a1" thread="chat_host1" turn="bt_1" task="t" readEveryMs={20} />);
-      await screen.findByTestId(shows);
-      if (answer.card === null) {
-        await waitFor(() => expect(screen.getByTestId("code-council-working")).toHaveTextContent("Nothing was kept."));
-      }
-      // Fifteen read intervals later: still the one first read.
-      await new Promise((r) => setTimeout(r, 300));
+      render(<CodeCouncilCard sessionId="a1" thread="chat_host1" turn="bt_1" task="t" readEveryMs={20} />);
+      await screen.findByTestId("attempt-row");
       expect(reads).toBe(1);
-      out.unmount();
+      await act(async () => {
+        vi.advanceTimersByTime(15 * 20);
+      });
+      expect(reads).toBe(16);
+    } finally {
+      vi.useRealTimers();
     }
-    // The control: a council that still works is read again and again.
-    let reads = 0;
-    H.gets[COUNCIL_Q("chat_host1", "bt_1")] = () => {
-      reads += 1;
-      return { ...ended, running: true, card: null, attempts: [{ id: "try1", label: "Codex", state: "running" }] };
-    };
-    render(<CodeCouncilCard sessionId="a1" thread="chat_host1" turn="bt_1" task="t" readEveryMs={20} />);
-    await waitFor(() => expect(reads).toBeGreaterThanOrEqual(4));
   });
 
   it("a council cut off before its card was written says so, and nothing was kept", async () => {

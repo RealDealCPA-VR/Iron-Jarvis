@@ -198,7 +198,12 @@ own branch when the session works on one (merged there), otherwise as
 changes not committed yet, for you to look over. Start and Keep wait while
 anything is still working in the folder (the session's own tool or its
 helpers, its tests being checked, the session open in a terminal, or another
-session's reply there), and say which.
+session's reply there), and say which. While the session is busy with
+something else (being rewound, moved to another account, or the council
+starting or keeping an attempt in another window), they say that instead. A
+message sent while the council starts is told "This session is starting the
+council — try again in a moment.", and one sent while Keep lands is told the
+session is keeping one of the council's attempts.
 
 The council's accounts follow the session's own: a seat of the same coding
 tool keeps the session's account, another tool gets an account of the same
