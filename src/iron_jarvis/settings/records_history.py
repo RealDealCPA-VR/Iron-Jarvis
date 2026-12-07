@@ -544,6 +544,21 @@ def restore_goal_contract(platform: Any, goal_id: str, prior: dict[str, Any] | N
         if eng is None or eng.delete_goal(goal_id) is None:
             return "undo: the goal from chat was already gone"
         return f"undo: removed the goal from chat '{goal_id}'"
+    from ..tools.rehearse_first import MODE_CHANGE_MARK as _MODE_MARK
+
+    if prior.get(WAKE_CHANGE_MARK) and not any(
+        prior.get(m) for m in (REPORT_CHANGE_MARK, BUDGET_CHANGE_MARK, _MODE_MARK)
+    ):
+        # Leap 08-c (review): a change to what wakes a goal, or to when it
+        # tells you, is always made on its own and changes nothing else, so
+        # its Undo puts back THOSE two and nothing else: never the state the
+        # snapshot had (Tell me less, then Stop, then Undo must leave the
+        # goal stopped), never its breaker or its schedule.
+        back = store.put_wake_back(goal_id, str(prior.get("wake_json") or ""), str(prior.get("tell") or ""))
+        name = prior.get("name") or goal_id
+        if back is None:
+            return f"undo: the goal from chat '{name}' was already gone"
+        return f"undo: put back what wakes the goal from chat '{name}' and when it tells you"
     fields = set(GoalContractRecord.model_fields)
     with session_scope(platform.engine) as db:
         row = db.get(GoalContractRecord, goal_id)

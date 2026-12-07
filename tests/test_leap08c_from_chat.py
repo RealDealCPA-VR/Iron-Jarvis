@@ -141,6 +141,53 @@ async def test_chat_changes_when_a_goal_tells_you_and_what_wakes_it_with_an_undo
 
 
 @pytest.mark.asyncio
+async def test_the_undo_of_a_wake_change_from_chat_never_moves_the_goals_state(tmp_path):
+    """Review: the Undo put back the snapshot's state too. From chat, a goal
+    changed after the change (stopped, paused) is not undone at all: the
+    Undo says it is no longer as the change left it (409). Changed in
+    nothing else, the Undo puts back only what wakes it and when it tells
+    you, never the state (a goal paused BEFORE the change stays paused)."""
+    app = create_app(str(tmp_path))
+    p = app.state.platform
+    p.config.default_provider, p.config.default_model = "mock", ""
+    store = p.goal_engine.store
+    for args, said, then, state in (
+        ({"tell": "less"}, "tell me less about my quotes goal", "stopped", "stopped"),
+        ({"watch_page": PAGE}, f"change my quotes goal to watch {PAGE}", "paused", "paused"),
+    ):
+        goal = await p.goal_engine.create_goal(
+            name=f"quotes {then}", contract_text="Get every supplier quote in.", budget={"max_dollars": 5},
+            origin="chat",
+        )
+        p.router.stream = _calls_stream([("goal_update", {"goal": goal.id, **args})])
+        frames = await _drive_stream(app, _body(said), await _approve_all(app, []))
+        card = _card(frames, "Goal changed")
+        if then == "stopped":
+            await p.goal_engine.stop_goal(goal.id)
+        else:
+            store.transition(goal.id, "paused")
+        client = TestClient(app)
+        action = client.get(f"/config/changes/{card['change_id']}").json()["action_id"]
+        r = client.post(f"/undo/{action}")
+        assert r.status_code == 409 and "no longer as this change left it" in r.json()["detail"], r.text
+        assert store.get(goal.id).state == state, args
+
+    # A goal paused BEFORE the change: its Undo puts back what wakes it and
+    # when it tells, and the goal stays paused (the snapshot's state is
+    # paused too, so this pins the Undo's own words and fields).
+    goal = await p.goal_engine.create_goal(
+        name="quotes paused first", contract_text="Get every supplier quote in.", budget={"max_dollars": 5},
+        origin="chat",
+    )
+    store.transition(goal.id, "paused")
+    p.router.stream = _calls_stream([("goal_update", {"goal": goal.id, "tell": "less"})])
+    frames = await _drive_stream(app, _body("tell me less about my quotes goal"), await _approve_all(app, []))
+    await _undo_card(app, _card(frames, "Goal changed"))
+    row = store.get(goal.id)
+    assert row.state == "paused" and row.tell == "" and row.decoded_wake()["on"] == []
+
+
+@pytest.mark.asyncio
 async def test_a_goal_from_chat_that_would_wake_on_what_nothing_here_hears_is_not_made(tmp_path):
     app = create_app(str(tmp_path))
     p = app.state.platform

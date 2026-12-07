@@ -17,10 +17,12 @@ Three parts, all built BY CODE:
   (the newest one) and starts one try once the gap has passed.
 * **A watcher on a web page** (``page_changed``, D-08.2): only a PUBLIC page
   (the vetted fetcher of ``web_fetch``), at most every 15 minutes, and only
-  while an unpaused goal watches it. Its readable text is fingerprinted;
-  the first reading is the baseline, the same text wakes nothing, a changed
-  text sends ONE ``page_changed`` start through the hub. A goal made inside
-  Local only work never watches a page (reading one leaves this computer).
+  while an unpaused goal watches it. Its readable text is fingerprinted and
+  compared, for each goal that watches it, with the fingerprint THAT goal
+  last saw (its wake books): a goal's first reading is its baseline, the
+  same text wakes nothing, a changed text sends ONE ``page_changed`` start
+  through the hub, naming the goals it is new to. A goal made inside Local
+  only work never watches a page (reading one leaves this computer).
 * **Quiet tries** (D-08.3): a try that changed nothing by the ledger, whose
   check says what the last one said, writes no report: one line on the
   goal's page says so. A try that changed something reports, at most
@@ -75,6 +77,10 @@ _FIELD_CHARS = 1500
 _PAGE_TEXT_CAP = 400_000
 #: The longest the waker's loop sleeps before it looks again.
 _MAX_SLEEP_S = 600.0
+#: The shortest time between two looks of the waker's loop, whatever woke it
+#: (its clock or a goal that changed): a look that could not act on what was
+#: due never makes the loop spin (G7).
+_MIN_PASS_S = 30.0
 
 _KIND_WORDS = {
     "file": "a file arrives in a watched folder",
@@ -216,11 +222,11 @@ def wakes_problem(raw: Any, *, platform: Any = None, local_only: bool = False) -
                 return "say which web page to watch (its address, starting with https://)"
             if local_only:
                 return LOCAL_ONLY_PAGE_WORDS
-            from ..tools.webfetch import _refusal_reason
+            from ..tools.webfetch import _refusal_reason, plain_refusal_words
 
             why = _refusal_reason(url)
             if why:
-                return f"only a public web page can be watched ({why})"
+                return f"only a public web page can be watched: {plain_refusal_words(why)}"
             continue
         if platform is not None:
             try:
@@ -538,7 +544,9 @@ def decide_report(
     new_check = first or state.get("seen") != signature
     state["seen"] = signature
     tell = norm_tell(getattr(goal, "tell", "") or "")
-    day = at.date().isoformat()
+    # The computer's own day (review): a UTC date started a new day in the
+    # evening for an owner west of Greenwich.
+    day = at.astimezone().date().isoformat()
     reports = state.get("reports") if isinstance(state.get("reports"), dict) else {}
     n = _int(reports.get("n")) if reports.get("day") == day else 0
     if satisfied:
@@ -712,6 +720,70 @@ def _note_reading(db_engine: Any, url: str, at: datetime, *, fingerprint: str = 
         return out
 
 
+#: Where a goal's wake books keep the fingerprint of each page as THAT goal
+#: last saw it (``{page: sha256}``): its own baseline.
+PAGE_SEEN_KEY = "page_seen"
+
+
+def keep_seen_pages(state: dict, wake_json: str) -> None:
+    """Forget the fingerprints of pages the goal no longer watches, so a page
+    it watches again starts from a new first reading. Mutates ``state``.
+    Pure."""
+    import json
+
+    seen = state.get(PAGE_SEEN_KEY)
+    if not isinstance(seen, dict):
+        state.pop(PAGE_SEEN_KEY, None)
+        return
+    try:
+        raw = json.loads(wake_json or "{}")
+    except (TypeError, ValueError):
+        raw = {}
+    on = raw.get("on") if isinstance(raw, dict) else None
+    watched = {
+        page_key(e.get("url")) for e in (on if isinstance(on, list) else [])
+        if isinstance(e, dict) and e.get("kind") == "page_changed"
+    }
+    kept = {u: h for u, h in seen.items() if u in watched}
+    if kept:
+        state[PAGE_SEEN_KEY] = kept
+    else:
+        state.pop(PAGE_SEEN_KEY, None)
+
+
+def _note_seen(db_engine: Any, url: str, fingerprint: str, goal_ids: list[str]) -> list[str]:
+    """Hand one reading of ``url`` to each goal that watches it, against
+    THAT goal's own last fingerprint (its wake books): a goal's first
+    reading is its baseline, so a change made before it watched the page
+    never wakes it (review: the page's row is shared, and outlives the goals
+    that watched it). Returns the ids the change is new to. One lock, one
+    transaction. BLOCKING."""
+    import json
+
+    from ..core.db import session_scope
+    from .models import GoalContractRecord
+
+    changed: list[str] = []
+    with WAKE_LOCK, session_scope(db_engine) as db:
+        for gid in dict.fromkeys(goal_ids):
+            row = db.get(GoalContractRecord, gid)
+            if row is None or row.state != "active":
+                continue
+            st = row.decoded_wake_state()
+            seen = st.get(PAGE_SEEN_KEY) if isinstance(st.get(PAGE_SEEN_KEY), dict) else {}
+            was = str(seen.get(url) or "")
+            if was == fingerprint:
+                continue
+            seen[url] = fingerprint
+            st[PAGE_SEEN_KEY] = seen
+            row.wake_state_json = json.dumps(st, default=str)
+            db.add(row)
+            if was:
+                changed.append(gid)
+        db.commit()
+    return changed
+
+
 def page_problem_words(db_engine: Any, goal: Any) -> str:
     """"The watcher could not read example.org/prices: …" for a page this
     goal watches whose last reading failed ("" otherwise). BLOCKING; never
@@ -750,21 +822,28 @@ class GoalWaker:
     (``platform.goal_waker``). Holds one hub waiter per start kind some goal
     wakes on (none when none does). Its loop exists only while an active
     goal watches a page or holds a start, and sleeps until the next thing is
-    due (never more than :data:`_MAX_SLEEP_S`). ``spawn(name, coro)`` runs a
+    due (never more than :data:`_MAX_SLEEP_S`, never less than
+    :data:`_MIN_PASS_S` between two looks). ``spawn(name, coro)`` runs a
     try (the daemon's managed launcher); tests leave it out and await
     :meth:`settle`. ``reader(url) -> (title, text)`` reads a page (tests
-    inject one)."""
+    inject one). ``sleeper(seconds, kicks)`` (tests) stands in for the
+    loop's waits, so a test reads what the loop waited for without a
+    clock."""
 
     def __init__(
         self, platform: Any, *,
         spawn: "Callable[[str, Any], Any] | None" = None,
         reader: "Callable[[str], tuple[str, str]] | None" = None,
         on_tick: "Callable[[bool, Any], None] | None" = None,
+        sleeper: "Callable[[float, bool], Any] | None" = None,
+        min_pass_s: float = _MIN_PASS_S,
     ) -> None:
         self.platform = platform
         self._spawn = spawn
         self._reader = reader or default_reader
         self._on_tick = on_tick
+        self._sleeper = sleeper
+        self._min_pass_s = max(0.0, float(min_pass_s))
         self._loop: "asyncio.AbstractEventLoop | None" = None
         self._task: "asyncio.Task | None" = None
         self._wake: "asyncio.Event | None" = None
@@ -877,9 +956,14 @@ class GoalWaker:
         if kind == "run_ended" and await asyncio.to_thread(self._a_goals_own_try, ctx):
             return []  # a goal's own try never wakes a goal
         goals = await asyncio.to_thread(_waking_goals, self.platform.engine)
+        # A page's change is new only to the goals the reading named (each
+        # against its own last fingerprint: ``_note_seen``).
+        to = ctx.get("goals") if kind == "page_changed" else None
         woke: list[str] = []
         for g in goals:
             if g.state != "active":
+                continue
+            if kind == "page_changed" and (not isinstance(to, list) or g.id not in to):
                 continue
             for entry in g.decoded_wake()["on"]:
                 if matches(entry, kind, ctx):
@@ -942,32 +1026,77 @@ class GoalWaker:
         return self._task is not None and not self._task.done()
 
     async def _run(self) -> None:
+        last: "datetime | None" = None
+        try:
+            while not self._stopped and self._work:
+                if self._wake is not None:
+                    # Cleared BEFORE the look at what is due, so a kick that
+                    # lands during that look still ends the wait below.
+                    self._wake.clear()
+                due = await asyncio.to_thread(self._next_due)
+                delay = _MAX_SLEEP_S if due is None else (due - now()).total_seconds()
+                delay = max(0.0, min(delay, _MAX_SLEEP_S))
+                if not await self._sleep(delay, kicks=True):
+                    break
+                if last is not None and self._min_pass_s > 0:
+                    # Review (G7): at least _MIN_PASS_S between two looks,
+                    # whatever woke this one. A look that could not act on
+                    # what was due (an unforeseen case) waits, never spins.
+                    rest = min(self._min_pass_s, self._min_pass_s - (now() - last).total_seconds())
+                    if rest > 0 and not await self._sleep(rest, kicks=False):
+                        break
+                last = now()
+                ok, exc = True, None
+                try:
+                    await self.tick()
+                except Exception as e:  # noqa: BLE001 — a watcher never takes the daemon down
+                    ok, exc = False, e
+                    log.warning("the goal waker's look failed", exc_info=True)
+                if self._on_tick is not None:
+                    try:
+                        self._on_tick(ok, exc)
+                    except Exception:  # noqa: BLE001
+                        pass
+        finally:
+            if self._task is asyncio.current_task():
+                self._task = None
+
+    async def _sleep(self, seconds: float, *, kicks: bool) -> bool:
+        """Wait ``seconds``. True: look now; False: the loop ends (stopped,
+        or nothing left to watch). ``kicks``: a goal that changed ends the
+        wait early; in the floor between two looks only the loop's end does
+        (the look that follows reads everything afresh)."""
+        if self._sleeper is not None:
+            out = self._sleeper(seconds, kicks)
+            if asyncio.iscoroutine(out):
+                await out
+            return not self._stopped and self._work
+        loop = asyncio.get_running_loop()
+        until = loop.time() + max(0.0, seconds)
         while not self._stopped and self._work:
-            due = await asyncio.to_thread(self._next_due)
-            delay = _MAX_SLEEP_S if due is None else (due - now()).total_seconds()
-            delay = max(0.0, min(delay, _MAX_SLEEP_S))
-            if self._wake is not None:
-                self._wake.clear()
-                try:
-                    await asyncio.wait_for(self._wake.wait(), timeout=delay)
-                except asyncio.TimeoutError:
-                    pass
-            if self._stopped or not self._work:
-                break
-            ok, exc = True, None
+            left = until - loop.time()
+            if left <= 0:
+                return True
+            if self._wake is None:
+                self._wake = asyncio.Event()
             try:
-                await self.tick()
-            except Exception as e:  # noqa: BLE001 — a watcher never takes the daemon down
-                ok, exc = False, e
-                log.warning("the goal waker's look failed", exc_info=True)
-            if self._on_tick is not None:
-                try:
-                    self._on_tick(ok, exc)
-                except Exception:  # noqa: BLE001
-                    pass
-        self._task = None
+                await asyncio.wait_for(self._wake.wait(), timeout=left)
+            except asyncio.TimeoutError:
+                return not self._stopped and self._work
+            if kicks:
+                break
+            self._wake.clear()
+        return not self._stopped and self._work
 
     def _next_due(self) -> "datetime | None":
+        """When the next look is due: a watched page's next reading, or a
+        held start's gap passing. None (sleep the longest) under Emergency
+        stop, which reads and starts nothing; a held start of a goal whose
+        try is still running is not due (that try's end looks again)."""
+        from ..agents.orchestrator import emergency_stop_on
+
+        if emergency_stop_on(getattr(self.platform, "config", None)):
+            return None
         due: list[datetime] = []
         pages = watched_pages(self.platform.engine)
         if pages:
@@ -980,8 +1109,9 @@ class GoalWaker:
                 last = _aware(getattr(row, "last_checked_at", None))
                 interval = max(PAGE_INTERVAL_S, _int(getattr(row, "interval_s", 0)))
                 due.append(now() if last is None else last + timedelta(seconds=interval))
+        running = getattr(getattr(self.platform, "goal_engine", None), "_iterating", None) or ()
         for g in _waking_goals(self.platform.engine):
-            if g.state == "active":
+            if g.state == "active" and g.id not in running:
                 at = held_at(g)
                 if at is not None:
                     due.append(at)
@@ -1012,14 +1142,23 @@ class GoalWaker:
                 title, text = await asyncio.to_thread(self._reader, url)
             except Exception as exc:  # noqa: BLE001 — said on the goal's card
                 error = str(getattr(exc, "words", "") or "") or "it could not be read"
+            fingerprint = page_fingerprint(text) if not error else ""
             said = await asyncio.to_thread(
                 _note_reading, self.platform.engine, url, t,
-                fingerprint=page_fingerprint(text) if not error else "", title=title, error=error,
+                fingerprint=fingerprint, title=title, error=error,
             )
             out["read"].append(url)
-            if said == "changed" and hub is not None:
+            if said == "failed":
+                continue
+            # Each goal against its OWN last reading (review): a goal that
+            # starts watching a page another goal watched before starts from
+            # its own first reading.
+            new_to = await asyncio.to_thread(_note_seen, self.platform.engine, url, fingerprint, pages[url])
+            if new_to and hub is not None:
                 out["changed"].append(url)
-                await hub.signal("page_changed", {"url": url, "site": site_words(url), "title": title})
+                await hub.signal(
+                    "page_changed", {"url": url, "site": site_words(url), "title": title, "goals": new_to}
+                )
         engine = getattr(self.platform, "goal_engine", None)
         for g in await asyncio.to_thread(_waking_goals, self.platform.engine):
             if g.state != "active" or engine is None or g.id in getattr(engine, "_iterating", ()):

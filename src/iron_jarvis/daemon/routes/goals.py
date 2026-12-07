@@ -625,8 +625,11 @@ def register(app: FastAPI, d) -> None:
                 lambda: wakes_problem(fields.get("wake_on"), platform=d.platform,
                                       local_only=fields.get("local_only") is True)
             )
-        else:
-            problem = None
+            if problem:
+                # Refused HERE (review): a goal the door refuses spends no
+                # model call on the understanding step below. Its words are
+                # the check's own sentence.
+                raise HTTPException(status_code=400, detail=problem)
         # Intent-first release 5: the understanding step, ONCE, on the words
         # the user typed (or kept from the card's template over their own
         # message), on the model its tries will use (its agent's pair, else
@@ -644,8 +647,6 @@ def register(app: FastAPI, d) -> None:
         if _kept is not None:
             fields["understood_json"] = json.dumps(_kept, ensure_ascii=True, sort_keys=True)
         try:
-            if problem:
-                raise ValueError(problem)
             record = await _engine().create_goal(**fields, origin="api")
         except ValueError as exc:
             # The store's refusal sentence VERBATIM — it already says why and

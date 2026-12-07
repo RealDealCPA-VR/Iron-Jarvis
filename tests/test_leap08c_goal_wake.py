@@ -23,6 +23,7 @@ waker's injected clock. Pinned:
 
 from __future__ import annotations
 
+import asyncio
 import json
 from datetime import datetime, timedelta, timezone
 
@@ -276,10 +277,168 @@ async def test_a_goals_own_try_ending_wakes_no_goal(desk, monkeypatch):
         await waker.stop()
 
 
+async def test_a_start_held_while_a_try_runs_is_not_due_until_that_try_ends(desk, monkeypatch):
+    """Review (G7): a start held while a try runs past the gap was due at
+    every look, and the waker's loop spun. It is not due while that try runs
+    (even one Run now started, which the waker did not), and that try's end
+    tells the waker to look again."""
+    from iron_jarvis.goals.store import add_listener
+
+    app, p, clock = desk
+    gate = asyncio.Event()
+    done = _completing_run(p)
+
+    async def run_session(session_id, **kw):
+        await gate.wait()
+        return await done(session_id, **kw)
+
+    monkeypatch.setattr(p.orchestrator, "run_session", run_session)
+    goal = await _goal(p, [{"kind": "email", "match": "invoice"}])
+    waker = W.GoalWaker(p)
+    await waker.refresh()
+    running = asyncio.ensure_future(p.goal_engine.run_iteration(goal.id, by_person=True))
+    for _ in range(500):
+        if goal.id in p.goal_engine._iterating:
+            break
+        await asyncio.sleep(0.01)
+    assert goal.id in p.goal_engine._iterating
+    await _email(p, "Invoice 2")
+    await waker.settle()  # the woken try that held it (never the Run now try)
+    st = p.goal_engine.store.get(goal.id).decoded_wake_state()
+    assert st["held"]["fields"]["subject"] == "Invoice 2", "a start while a try runs is held"
+    clock[0] = T0 + timedelta(seconds=W.MIN_GAP_S + 1)
+    assert await asyncio.to_thread(waker._next_due) is None, "not due while its goal's try still runs"
+    heard: list[str] = []
+    off = add_listener(lambda _eng, gid: heard.append(gid))
+    try:
+        gate.set()
+        await asyncio.wait_for(running, 30)
+        await waker.settle()
+    finally:
+        off()
+    assert goal.id in heard, "the try's end tells the waker to look again"
+    due = await asyncio.to_thread(waker._next_due)
+    assert due is not None and due <= W.now()
+    out = await waker.tick()
+    await waker.settle()
+    assert out["held"] == [goal.id] and len(_tries(p, goal.id)) == 2
+
+
+def _refuse_by_agent(p, goal, monkeypatch):
+    async def refuse(_goal):
+        return None, "its agent is paused"
+
+    monkeypatch.setattr(p.goal_engine, "_who_or_refusal", refuse)
+
+
+def _refuse_as_not_kept(p, goal, monkeypatch):
+    from iron_jarvis.tools import rehearse_first as RF
+
+    RF.set_mode(p.engine, "goal", goal.id, RF.FIRST)
+
+
+def _refuse_by_emergency_stop(p, goal, monkeypatch):
+    # The engine's own reading of the switch for a goal's run (the waker's
+    # tick reads the global switch first, so this is the gate behind it).
+    monkeypatch.setattr(p.orchestrator, "emergency_stop_reason", lambda origin: "Emergency stop is on.")
+
+
+def _refuse_by_the_floor(p, goal, monkeypatch):
+    from iron_jarvis.goals.models import GoalContractRecord
+
+    with session_scope(p.engine) as db:
+        row = db.get(GoalContractRecord, goal.id)
+        row.allowed_grants_json = json.dumps(["shell"])
+        db.add(row)
+        db.commit()
+
+
+def _refuse_at_the_budget(p, goal, monkeypatch):
+    from iron_jarvis.goals.models import GoalContractRecord
+
+    with session_scope(p.engine) as db:
+        row = db.get(GoalContractRecord, goal.id)
+        row.spent_json = json.dumps({**row.decoded_spent(), "dollars": 99.0})
+        db.add(row)
+        db.commit()
+
+
+@pytest.mark.parametrize("refuse", [
+    _refuse_by_agent, _refuse_as_not_kept, _refuse_by_emergency_stop, _refuse_by_the_floor, _refuse_at_the_budget,
+])
+async def test_a_held_start_a_gate_refuses_is_dropped_never_started_again(desk, monkeypatch, refuse):
+    """Review (G7): a held start refused before its claim stayed held, so it
+    was due again at every look and started again, refused again, without
+    end. Refused, it is dropped, as a fresh start that gate refused is."""
+    app, p, clock = desk
+    monkeypatch.setattr(p.orchestrator, "run_session", _completing_run(p))
+    goal = await _goal(p, [{"kind": "email", "match": "invoice"}])
+    waker = W.GoalWaker(p)
+    await waker.refresh()
+    try:
+        await _email(p, "Invoice 1")
+        await waker.settle()
+        clock[0] = T0 + timedelta(seconds=60)
+        await _email(p, "Invoice 2")
+        await waker.settle()
+        assert p.goal_engine.store.get(goal.id).decoded_wake_state()["held"], "inside the gap: held"
+        refuse(p, goal, monkeypatch)
+        calls: list[str] = []
+        real = p.goal_engine.run_iteration
+
+        async def counting(goal_id, *a, **kw):
+            calls.append(goal_id)
+            return await real(goal_id, *a, **kw)
+
+        monkeypatch.setattr(p.goal_engine, "run_iteration", counting)
+        for n in range(3):
+            clock[0] = T0 + timedelta(seconds=W.MIN_GAP_S + 1 + n)
+            await waker.tick()
+            await waker.settle()
+        assert calls == [goal.id], "tried once, then dropped"
+        assert not p.goal_engine.store.get(goal.id).decoded_wake_state().get("held")
+        assert len(_tries(p, goal.id)) == 1
+        assert await asyncio.to_thread(waker._next_due) is None
+    finally:
+        await waker.stop()
+
+
+async def test_the_post_door_refuses_a_wake_before_the_understanding_step(desk, monkeypatch):
+    """Review: a goal the door refuses spends no model call."""
+    from iron_jarvis.capability_search import task_step
+
+    app, p, clock = desk
+    calls: list = []
+
+    async def understand(*a, **kw):
+        calls.append(a)
+        return None, None
+
+    monkeypatch.setattr(task_step, "understand", understand)
+    client = TestClient(app)
+    for wake_on, words in (
+        ([{"kind": "page_changed", "url": "http://127.0.0.1/admin"}], "only a public web page can be watched"),
+        ([{"kind": "email", "match": "invoice"}], "listens for an email"),
+    ):
+        r = client.post("/goals", json={
+            "contract_text": "Keep my price sheet current.", "budget": {"max_dollars": 1}, "wake_on": wake_on,
+        })
+        assert r.status_code == 400, r.text
+        assert words in r.json()["detail"]
+    assert calls == [], "refused before the understanding step"
+
+
 async def test_what_may_wake_a_goal_is_checked_when_it_is_set(desk):
     app, p, clock = desk
-    with pytest.raises(ValueError, match="public web page"):
+    with pytest.raises(ValueError, match="public web page") as got:
         await _goal(p, [{"kind": "page_changed", "url": "http://127.0.0.1/admin"}])
+    # In a person's words (review, G8): no address class, no address.
+    assert str(got.value) == (
+        "only a public web page can be watched: its address is on this computer or a private network, "
+        "not on the public web"
+    )
+    with pytest.raises(ValueError, match="must start with https://"):
+        await _goal(p, [{"kind": "page_changed", "url": "file:///C:/notes.txt"}])
     with pytest.raises(ValueError, match="Local only"):
         await _goal(p, [{"kind": "page_changed", "url": "https://example.org/prices"}], local_only=True)
     with pytest.raises(ValueError, match="cannot wake on"):

@@ -762,7 +762,29 @@ class GoalEngine:
         marker cleared, wallclock/iteration accounted, and the honest failure
         dict returned — nothing re-raised, because a provider outage that
         records nothing could never trip the breaker it exists to trip.
+
+        A HELD start (``wake["held"]``, the goal waker's tick) that is not
+        held again is gone once this returns: it either started its try (the
+        claim cleared it) or a gate refused it, and a refused one is dropped,
+        as a fresh start that gate refused would be (review: kept, it was
+        due again at every look and the waker's loop spun).
         """
+        held = isinstance(wake, dict) and bool(wake.get("kind")) and bool(wake.get("held"))
+        if not held:
+            return await self._run_iteration(goal_id, rehearsal, by_person=by_person, wake=wake)
+        result: Any = None
+        try:
+            result = await self._run_iteration(goal_id, rehearsal, by_person=by_person, wake=wake)
+            return result
+        finally:
+            if not (isinstance(result, dict) and result.get("held")):
+                await asyncio.to_thread(self._drop_held, goal_id, wake)
+
+    async def _run_iteration(
+        self, goal_id: str, rehearsal: str = "", *, by_person: bool = False,
+        wake: "dict[str, Any] | None" = None,
+    ) -> dict[str, Any]:
+        """:meth:`run_iteration`'s body (see there)."""
         goal = self.store.get(goal_id)
         if goal is None:
             return {"ok": False, "goal_id": goal_id, "reason": f"unknown goal '{goal_id}'"}
@@ -907,6 +929,13 @@ class GoalEngine:
         finally:
             self._iterating.discard(goal.id)
             self._who.pop(goal.id, None)
+            if str(getattr(goal, "wake_json", "") or ""):
+                # Leap 08-c (review): a start held while this try ran is due
+                # once it ends; the goal waker looks again (a try its
+                # schedule or Run now started, too).
+                from .store import notify_changed
+
+                notify_changed(self.p.engine, goal.id)
         if held:
             return quiet("it woke inside its gap between tries; the start is held", held=True)
         if why_not:
@@ -1126,6 +1155,24 @@ class GoalEngine:
         if said != "run":
             notify_changed(self.p.engine, goal_id)
         return str(said or "held")
+
+    def _drop_held(self, goal_id: str, wake: dict[str, Any]) -> None:
+        """Leap 08-c (review): forget a held start that was tried and not
+        held again, compare-and-set under the wake lock: only when the start
+        held now is still that one (a newer start held meanwhile stays).
+        BLOCKING; never raises."""
+        tried = {k: v for k, v in wake.items() if k != "held"}
+
+        def _drop(state: dict, _row: Any) -> bool:
+            if state.get("held") == tried:
+                state["held"] = None
+                return True
+            return False
+
+        try:
+            self.store.update_wake_state(goal_id, _drop)
+        except Exception:  # noqa: BLE001 — the waker's floor keeps its loop calm
+            log.warning("goal %s: its held start could not be dropped", goal_id, exc_info=True)
 
     def _note_wake_ran(self, goal_id: str) -> None:
         """Leap 08-c: a woken try started (the card's "ran"). BLOCKING;

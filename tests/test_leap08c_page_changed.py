@@ -271,7 +271,199 @@ def test_read_public_page_is_web_fetchs_reading():
         read_public_page(PAGE, http_get=lambda u: _Resp("http://10.0.0.5/"))  # a redirect inward
     with pytest.raises(PageNotRead, match="HTTP 500"):
         read_public_page(PAGE, http_get=lambda u: _Resp(u, status=500))
-    with pytest.raises(PageNotRead, match="not text"):
+    with pytest.raises(PageNotRead, match="not a page of text"):
         read_public_page(PAGE, http_get=lambda u: _Resp(u, ctype="application/pdf"))
     final, title, text = read_public_page(PAGE, http_get=lambda u: _Resp(u))
     assert (final, title) == (PAGE, "T") and "Hello" in text
+
+
+def _raises(exc):
+    def get(url):
+        raise exc
+
+    return get
+
+
+def test_a_page_that_did_not_answer_is_said_in_plain_words():
+    """Review (G8): the card's line never shows an exception's class name, an
+    address class or an address."""
+    import httpx
+
+    from iron_jarvis.tools.webfetch import FetchRefused
+
+    for exc, words in (
+        (OSError("could not resolve host 'example.org': [Errno 11001] getaddrinfo failed"),
+         "its address could not be found (is this computer online?)"),
+        (httpx.ConnectTimeout("timed out"), "the site did not answer in time"),
+        (httpx.ReadTimeout("timed out"), "the site did not answer in time"),
+        (TimeoutError("timed out"), "the site did not answer in time"),
+        (httpx.ConnectError("[WinError 10061]"), "the site could not be reached (is this computer online?)"),
+        (ConnectionRefusedError(10061, "refused"), "the site refused the connection"),
+        (httpx.TooManyRedirects("more than 5 redirects"), "the page sent it on to other pages too many times"),
+        (httpx.RemoteProtocolError("peer closed"), "the site broke off its answer"),
+        (RuntimeError("boom"), "the page could not be read"),
+        (FetchRefused("host 'example.org' resolves to 10.0.0.5, which is private/loopback/link-local "
+                      "(not publicly routable)", PAGE, 0),
+         "only a public web page can be read: its address is on this computer or a private network, "
+         "not on the public web"),
+    ):
+        with pytest.raises(PageNotRead) as got:
+            read_public_page(PAGE, http_get=_raises(exc))
+        assert got.value.words == words, (type(exc).__name__, got.value.words)
+    with pytest.raises(PageNotRead) as got:
+        read_public_page("file:///C:/notes.txt")
+    assert got.value.words == "only a public web page can be read: its address must start with https:// or http://"
+
+
+@pytest.mark.parametrize("exc, words", [
+    (OSError("could not resolve host 'example.org': [Errno 11001] getaddrinfo failed"),
+     "its address could not be found (is this computer online?)"),
+    ("timeout", "the site did not answer in time"),
+])
+async def test_the_cards_line_for_a_page_that_did_not_answer_is_plain(desk, monkeypatch, exc, words):
+    """Review (G8): read through ``read_public_page`` as the daemon reads a
+    page (an offline computer, a site that times out), the goal's card says
+    why in a person's words."""
+    import httpx
+
+    app, p, clock = desk
+    if exc == "timeout":
+        exc = httpx.ConnectTimeout("timed out")
+    goal = await _goal(p)
+    waker = W.GoalWaker(p, reader=lambda url: read_public_page(url, http_get=_raises(exc))[1:])
+    await waker.refresh()
+    out = await waker.tick()
+    assert out["read"] == [PAGE] and out["changed"] == []
+    line = TestClient(app).get(f"/goals/{goal.id}").json()["goal"]["wake"]["page_problem"]
+    assert line == f"The watcher could not read example.org/prices last time: {words}."
+    assert type(exc).__name__ not in line
+    await waker.stop()
+
+
+async def test_a_goal_that_starts_watching_a_page_starts_from_its_own_first_reading(desk, monkeypatch):
+    """Review: the page's row is shared and outlives the goals that watched
+    it, so a goal made later woke at once on a change from before it
+    existed. Each goal now starts from its own first reading."""
+    app, p, clock = desk
+    monkeypatch.setattr(p.orchestrator, "run_session", _completing_run(p))
+    pages = _Pages()
+    a = await _goal(p)
+    waker = W.GoalWaker(p, reader=pages)
+    await waker.refresh()
+    await waker.tick()  # a's baseline
+    await waker.settle()
+
+    async def another(name):
+        return await p.goal_engine.create_goal(
+            name=name, contract_text="Tell me when the gadget is cheaper.", budget={"max_dollars": 5},
+            chat_thread_id=CHAT, origin="chat", wake_on=[{"kind": "page_changed", "url": PAGE}],
+        )
+
+    # The page changes; b starts watching it while a still does: the change
+    # wakes a, never b (b's first reading is where b starts).
+    pages.text[PAGE] = ("Prices", "Widget $11\nGadget $12")
+    b = await another("gadget")
+    await waker.refresh()
+    clock[0] = T0 + timedelta(seconds=W.PAGE_INTERVAL_S + 1)
+    out = await waker.tick()
+    await waker.settle()
+    assert out["changed"] == [PAGE]
+    assert len(_tries(p, a.id)) == 1 and _tries(p, b.id) == []
+
+    # a and b stop; the page changes; a month later c starts watching it:
+    # its first reading wakes nothing.
+    await p.goal_engine.stop_goal(a.id)
+    await p.goal_engine.stop_goal(b.id)
+    pages.text[PAGE] = ("Prices", "Widget $9\nGadget $12")
+    clock[0] = T0 + timedelta(days=30)
+    c = await another("widget")
+    await waker.refresh()
+    out = await waker.tick()
+    await waker.settle()
+    assert out["read"] == [PAGE] and out["changed"] == [] and _tries(p, c.id) == []
+    # A later change wakes c, once.
+    pages.text[PAGE] = ("Prices", "Widget $8\nGadget $12")
+    clock[0] += timedelta(seconds=W.PAGE_INTERVAL_S + 1)
+    out = await waker.tick()
+    await waker.settle()
+    assert out["changed"] == [PAGE] and len(_tries(p, c.id)) == 1
+    assert len(_tries(p, a.id)) == 1 and _tries(p, b.id) == []
+
+    # c stops watching the page and watches it again later: a new first
+    # reading, so a change made between wakes nothing.
+    p.goal_engine.store.set_wake(c.id, [])
+    pages.text[PAGE] = ("Prices", "Widget $7\nGadget $12")
+    p.goal_engine.store.set_wake(c.id, [{"kind": "page_changed", "url": PAGE}])
+    await waker.refresh()
+    clock[0] += timedelta(seconds=W.PAGE_INTERVAL_S + 1)
+    out = await waker.tick()
+    await waker.settle()
+    assert out["changed"] == [] and len(_tries(p, c.id)) == 1
+    await waker.stop()
+
+
+async def _loop_waits(p, waker, *, passes):
+    """Run the waker's real loop with a stand-in for its waits: every wait it
+    asks for is recorded (no clock, no sleep), and the loop ends after
+    ``passes`` waits."""
+    waits: list[tuple[float, bool]] = []
+
+    def sleeper(seconds, kicks):
+        waits.append((round(seconds, 3), kicks))
+        if len(waits) >= passes:
+            waker._stopped = True
+
+    waker._sleeper = sleeper
+    waker.start(asyncio.get_running_loop())
+    await waker.settle()
+    task = waker._task
+    if task is not None:
+        await asyncio.wait_for(asyncio.gather(task, return_exceptions=True), timeout=30)
+    return waits
+
+
+async def test_under_emergency_stop_the_loop_sleeps_its_longest_and_reads_nothing(desk, monkeypatch):
+    """Review (G7): under Emergency stop the look read nothing but left the
+    page due, so the loop looked again at once, hundreds of times a second."""
+    app, p, clock = desk
+    pages = _Pages()
+    await _goal(p)
+    first = W.GoalWaker(p, reader=pages)
+    await first.refresh()
+    await first.tick()  # the baseline
+    await first.stop()
+    assert pages.reads == [PAGE]
+    p.config.autonomy_kill_switch = True
+    clock[0] = T0 + timedelta(seconds=W.PAGE_INTERVAL_S + 1)  # the page is due
+    looks: list[bool] = []
+    waker = W.GoalWaker(p, reader=pages, on_tick=lambda ok, exc: looks.append(ok))
+    try:
+        waits = await _loop_waits(p, waker, passes=6)
+    finally:
+        p.config.autonomy_kill_switch = False
+        await waker.stop()
+    assert pages.reads == [PAGE], "nothing is read under Emergency stop"
+    assert [s for s, kicks in waits if kicks] and all(s == W._MAX_SLEEP_S for s, kicks in waits if kicks), waits
+
+
+async def test_the_loop_waits_at_least_its_floor_between_two_looks(desk, monkeypatch):
+    """Review (G7): whatever is left due by a look that could not act on it
+    (a case nobody foresaw), the loop waits ``_MIN_PASS_S`` before the next."""
+    app, p, clock = desk
+    await _goal(p)
+    looks: list[bool] = []
+    waker = W.GoalWaker(p, reader=_Pages(), on_tick=lambda ok, exc: looks.append(ok))
+
+    async def nothing_done():
+        return {"read": [], "changed": [], "held": []}
+
+    monkeypatch.setattr(waker, "_next_due", lambda: W.now())  # always due
+    monkeypatch.setattr(waker, "tick", nothing_done)
+    try:
+        waits = await _loop_waits(p, waker, passes=9)
+    finally:
+        await waker.stop()
+    floors = [s for s, kicks in waits if not kicks]
+    assert len(looks) >= 3, waits
+    assert len(floors) >= len(looks) - 1, waits
+    assert all(s == W._MIN_PASS_S for s in floors), waits

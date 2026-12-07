@@ -233,7 +233,7 @@ class GoalContractRecord(SQLModel, table=True):
     #: (Tell me less: only when it finishes or needs you). Additive column.
     tell: str = ""
     #: Leap 08-c: the wake's own books (``goals/wake``): ``{heard, ran,
-    #: last_woke_at, held, quiet, streak, gap_s, reports, last_seen}``.
+    #: last_woke_at, held, seen, quiet, streak, gap_s, reports, page_seen}``.
     #: Written by code only, under a compare-and-set. Additive column.
     wake_state_json: str = ""
 
@@ -316,16 +316,18 @@ class PageWatchRecord(SQLModel, table=True):
     page"), shared by every goal that watches the same address. The goal
     waker (``goals/wake.GoalWaker``) reads it at most every ``interval_s``
     (never under 15 minutes, D-08.2) and ONLY while an active goal watches
-    it; a change of its readable text sends one ``page_changed`` start.
-    Holds no page text: only a fingerprint of it."""
+    it. Whether a reading WAKES a goal is decided against the fingerprint
+    that goal last saw (its own wake books, ``wake.PAGE_SEEN_KEY``), never
+    this shared row's, which outlives the goals that watched it. Holds no
+    page text: only a fingerprint of it."""
 
     __tablename__ = "pagewatch"  # type: ignore[assignment]
 
     id: str = Field(default_factory=lambda: new_id("page"), primary_key=True)
     url: str = Field(default="", index=True)
     interval_s: int = 900
-    #: sha256 of the page's readable text, whitespace folded ("" = no
-    #: reading yet: the first one is the baseline and wakes nothing).
+    #: sha256 of the page's readable text at its last reading, whitespace
+    #: folded ("" = no reading yet).
     last_hash: str = ""
     last_checked_at: datetime | None = None
     #: Why the last reading failed, in words ("" = it was read).

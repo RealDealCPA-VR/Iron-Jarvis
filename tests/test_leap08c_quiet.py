@@ -171,6 +171,38 @@ async def test_tell_me_less_keeps_only_its_finish_and_has_an_undo(desk):
     assert len(told) == 2, "Undo: it tells when something changes again"
 
 
+async def _stopped(p, goal_id):
+    await p.goal_engine.stop_goal(goal_id)
+
+
+async def _paused(p, goal_id):
+    p.goal_engine.store.transition(goal_id, "paused")
+
+
+async def _done(p, goal_id):
+    p.goal_engine.store.transition(goal_id, "satisfied")
+
+
+@pytest.mark.parametrize("then, state", [(_stopped, "stopped"), (_paused, "paused"), (_done, "satisfied")])
+async def test_the_undo_of_tell_me_less_puts_back_only_when_it_tells(desk, then, state):
+    """Review: the Undo of Tell me less put back the goal's STATE from its
+    snapshot, so Tell me less, then Stop, then Undo made a stopped goal
+    active again (its schedule back on). It puts back only when it tells."""
+    app, p, clock, told, _state = desk
+    goal = await _goal(p, schedule="0 9 * * *", wake_on=[{"kind": "email"}])
+    client = TestClient(app)
+    r = client.post(f"/goals/{goal.id}/tell", json={"tell": "less"})
+    assert r.status_code == 200, r.text
+    await then(p, goal.id)
+    u = client.post(f"/undo/{r.json()['action_id']}", json={})
+    assert u.status_code == 200, u.text
+    row = p.goal_engine.store.get(goal.id)
+    assert row.state == state, "the Undo of Tell me less never moves the goal's state"
+    assert row.tell == "" and row.decoded_wake()["on"] == [{"kind": "email"}]
+    sched = p.scheduler.get(p.goal_engine.store.schedule_name(goal.id))
+    assert sched is not None and sched.enabled is False, "its schedule stays off"
+
+
 async def test_a_goal_that_keeps_waking_to_nothing_new_widens_its_gap_and_says_so(desk):
     app, p, clock, told, state = desk
     goal = await _goal(p, wake_on=[{"kind": "email"}])
