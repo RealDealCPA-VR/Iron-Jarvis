@@ -61,8 +61,11 @@ def code_card_words(name: str, view: dict[str, Any], code: dict[str, Any]) -> st
     if view.get("local_only"):
         words += ". It is Local only"
     words += ". It carries on there by itself on a branch of its own, and the result comes back here"
-    note = str(code.get("tool_note") or "").strip()
-    return f"{words}. {note.rstrip('.')}" if note else words
+    for key in ("filter_note", "tool_note"):
+        note = str(code.get(key) or "").strip()
+        if note:
+            words = f"{words}. {note.rstrip('.')}"
+    return words
 
 
 class SendToComputerTool(Tool):

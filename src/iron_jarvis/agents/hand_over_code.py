@@ -142,7 +142,20 @@ def tool_words(tool: str, caller: str) -> str:
     )
 
 
-def arrived_words(caller: str, branch: str, commits: int, changes: int, folder: str, tool_note: str) -> str:
+def filter_words(count: int) -> str:
+    """The card's line for files git keeps through a filter (large file
+    storage, for one): only their stand-ins travel. "" for none."""
+    if count <= 0:
+        return ""
+    if count == 1:
+        return ("1 file in this session's folder is kept outside git by a filter (large file storage, for one). "
+                "Only git's stand-in for it travels, not its contents.")
+    return (f"{count} files in this session's folder are kept outside git by a filter (large file storage, "
+            "for one). Only git's stand-ins for them travel, not their contents.")
+
+
+def arrived_words(caller: str, branch: str, commits: int, changes: int, folder: str, tool_note: str,
+                  filtered: int = 0) -> str:
     on = f"the branch {branch}" if branch else "its branch"
     what = f"{on} with its {commits} commit{'s' if commits != 1 else ''}"
     if changes:
@@ -152,6 +165,13 @@ def arrived_words(caller: str, branch: str, commits: int, changes: int, folder: 
         f"It carries on here by itself, and the result goes back to the session on {caller}. You can also "
         "write here and keep working on it yourself."
     )
+    if filtered > 0:
+        said += (
+            f" {filtered} file{'s' if filtered != 1 else ''} here {'are' if filtered != 1 else 'is'} kept "
+            f"outside git by a filter (large file storage, for one): {'they' if filtered != 1 else 'it'} came "
+            f"as git's stand-in{'s' if filtered != 1 else ''}, not {'their' if filtered != 1 else 'its'} "
+            "contents."
+        )
     return f"{said} {tool_note}" if tool_note else said
 
 
@@ -175,13 +195,14 @@ def handoff_line(text: str) -> str:
 
 
 def _git(args: list[str], cwd: Any, *, env_extra: "dict[str, str] | None" = None,
-         keep_bytes: bool = False) -> Any:
+         keep_bytes: bool = False, input: "bytes | None" = None) -> Any:
     """One bounded git call (``core/procs`` through ``run_git``), with no
     terminal prompt and no variable pointing it at another repository."""
     from ..git.integration import git_env, run_git
 
     return run_git(["-c", "core.quotepath=off", *args], Path(cwd), timeout=GIT_S,
-                   env=git_env(env_extra), identity=False, encoding="utf-8", keep_bytes=keep_bytes)
+                   env=git_env(env_extra), identity=False, encoding="utf-8", keep_bytes=keep_bytes,
+                   input=input)
 
 
 def _git_ok(args: list[str], cwd: Any, **kw: Any) -> Any:
@@ -189,6 +210,67 @@ def _git_ok(args: list[str], cwd: Any, **kw: Any) -> Any:
     if not res.ok:
         raise _GitFailed(args[0], res)
     return res
+
+
+#: A filter driver's name as this file acts on it (git's attribute values
+#: allow more; a name outside this is left alone, and a checkout it fails
+#: is refused in words like any other).
+_FILTER_NAME_RX = re.compile(r"^[A-Za-z0-9_.\-]{1,100}$")
+
+
+def _filters(cwd: Any, spec: str = ".", *, env_extra: "dict[str, str] | None" = None,
+             cached: bool = False) -> list[str]:
+    """The filter name of each file under ``spec`` (run in ``cwd``) that git
+    keeps through a filter (``filter=<name>`` in its attributes: large file
+    storage's ``filter=lfs``, for one), one entry per file. ``cached``: the
+    attributes as the index holds them (a copy not checked out yet).
+    BLOCKING; raises :class:`_GitFailed`."""
+    listed = _git_ok(["ls-files", "-z", "--", spec], cwd, env_extra=env_extra).out
+    paths = [p for p in listed.split("\0") if p]
+    if not paths:
+        return []
+    args = ["check-attr", "-z", "--stdin", *(["--cached"] if cached else []), "filter"]
+    out = _git_ok(args, cwd, env_extra=env_extra, input=("\0".join(paths) + "\0").encode("utf-8")).out
+    fields = out.split("\0")
+    # ``<path> NUL filter NUL <value> NUL`` per file.
+    return [fields[i + 2] for i in range(0, len(fields) - 2, 3)
+            if fields[i + 2] not in ("unspecified", "unset", "set", "")]
+
+
+def filtered_count(folder: str) -> int:
+    """How many files in ``folder`` (and below) git keeps through a filter.
+    BLOCKING; never raises (0 when it cannot tell)."""
+    try:
+        return len(_filters(folder))
+    except Exception:  # noqa: BLE001 — cannot tell: none said
+        log.warning("hand-over: could not tell which files a git filter keeps", exc_info=True)
+        return 0
+
+
+def _stand_ins_here(target: Path, head: str) -> None:
+    """Before the copy is checked out: every filter its files name is turned
+    OFF in the COPY's own config (its worktrees share it), so its files stay
+    as git keeps them, stand-ins, both ways. The bundle carries what git
+    commits for such a file, never its contents: with the filter on, a desk
+    whose git requires it (Git for Windows does for large file storage)
+    fails the checkout, and large file storage would try to fetch the
+    contents with the desk's own sign-in from a server the repository
+    names. An EMPTY ``process`` turns the whole driver off (git uses
+    ``smudge`` and ``clean`` only when no ``process`` is set, and runs an
+    empty one never), and ``required=false`` lets the files through as
+    they are. Said on arrival (:func:`arrived_words`). BLOCKING; raises
+    :class:`_GitFailed`."""
+    index_file = target / ".git" / "ij-attributes-index"
+    try:
+        _git_ok(["read-tree", head], target, env_extra={"GIT_INDEX_FILE": str(index_file)})
+        names = set(_filters(target, ".", env_extra={"GIT_INDEX_FILE": str(index_file)}, cached=True))
+    finally:
+        index_file.unlink(missing_ok=True)
+    for name in sorted(names):
+        if not _FILTER_NAME_RX.match(name):
+            continue
+        for key, value in (("process", ""), ("required", "false")):
+            _git_ok(["config", f"filter.{name}.{key}", value], target)
 
 
 class _GitFailed(Exception):
@@ -210,10 +292,13 @@ class Packed:
     subdir: str
     commits: int
     changes: int
+    #: Files in the session's folder git keeps through a filter (they travel
+    #: as their stand-ins, never their contents: :func:`filter_words`).
+    filtered: int = 0
 
     def facts(self) -> dict[str, Any]:
         return {"head": self.head, "branch": self.branch, "subdir": self.subdir,
-                "commits": self.commits, "changes": self.changes}
+                "commits": self.commits, "changes": self.changes, "filtered": self.filtered}
 
 
 def _only(subdir: str) -> str:
@@ -270,6 +355,7 @@ def pack(folder: str, scratch: Path) -> "Packed | str":
         patch = scratch / PATCH_NAME
         patch.write_bytes(diff.stdout or b"")
         changes = len([n for n in names.out.splitlines() if n.strip()])
+        filtered = len(_filters(root, spec, env_extra=index))
         (scratch / "index").unlink(missing_ok=True)
     except _GitFailed as exc:
         log.warning("hand-over: git %s failed while packing a coding session (%s)", exc.what,
@@ -279,7 +365,7 @@ def pack(folder: str, scratch: Path) -> "Packed | str":
         log.warning("hand-over: a coding session could not be packed", exc_info=True)
         return NOT_PACKED
     return Packed(bundle=str(bundle), patch=str(patch), head=sha, branch=branch, subdir=subdir,
-                  commits=commits, changes=changes)
+                  commits=commits, changes=changes, filtered=filtered)
 
 
 def scratch_for(home: Any) -> Path:
@@ -832,6 +918,7 @@ def unpack(home: Any, caller: str, title: str, staged: Path, code: dict[str, Any
         # untouched. The folder exists (made empty, just now): git clones
         # into an empty folder.
         _git_ok(["clone", "-q", "--no-checkout", *_CLONE_CONFIG, str(staged / "0.part"), str(target)], base)
+        _stand_ins_here(target, str(code["head"]))
         branch = _branch_here(target, str(code.get("branch") or ""))
         _git_ok(["checkout", "-q", "-B", branch, str(code["head"])], target)
     except BaseException:
@@ -941,8 +1028,10 @@ async def start_code_here(platform: Any, inc: Any, d: Any = None) -> dict[str, A
     git = (S.git_of(row) or {})
     tool = str(code.get("tool") or TOOL_JARVIS)
     tool_note = tool_words(tool, caller) if tool != TOOL_JARVIS else ""
+    # Counted HERE, in the session's own copy (never the sender's number).
+    filtered = await asyncio.to_thread(filtered_count, str(work))
     arrival = arrived_words(caller, str(git.get("branch") or ""), int(code.get("commits") or 0),
-                            int(code.get("changes") or 0), str(work), tool_note)
+                            int(code.get("changes") or 0), str(work), tool_note, filtered=filtered)
     from ..computeruse.safety import wrap_untrusted
 
     handoff = str(code.get("handoff") or "").strip()
@@ -1029,5 +1118,5 @@ async def start_code_here(platform: Any, inc: Any, d: Any = None) -> dict[str, A
 
 __all__ = [
     "BUNDLE_NAME", "CODE_KIND", "FILE_NAMES", "NOT_A_REPO", "PATCH_NAME", "Packed", "TOOL_JARVIS",
-    "apply_changes", "fill", "pack", "start_code_here", "tool_words", "unpack", "validate_code",
+    "apply_changes", "fill", "filter_words", "filtered_count", "pack", "start_code_here", "tool_words", "unpack", "validate_code",
 ]

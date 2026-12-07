@@ -173,6 +173,7 @@ export function SendToComputer({ peer, threadId, onClose, onSent, kind = "chat" 
             {codeLine(code)}
           </p>
           {code.handoff && <p>{CODE_HANDOFF_LINE}</p>}
+          {code.filterNote && <p data-testid="send-to-code-filter">{code.filterNote}</p>}
           {code.toolNote && <p data-testid="send-to-code-tool">{code.toolNote}</p>}
           <p data-testid="send-to-code-size">{codeSizeLine(view.totalBytes)}</p>
           {view.localOnly && <p data-testid="send-to-local-only">{LOCAL_ONLY_LINE}</p>}

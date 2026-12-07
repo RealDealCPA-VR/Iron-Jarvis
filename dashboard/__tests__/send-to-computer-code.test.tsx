@@ -123,10 +123,10 @@ describe("the card for a coding session", () => {
   });
 
   it("the words follow the counts", () => {
-    expect(codeLine({ branch: "", commits: 1, changes: 0, handoff: false, toolNote: "" })).toBe(
+    expect(codeLine({ branch: "", commits: 1, changes: 0, handoff: false, toolNote: "", filterNote: "" })).toBe(
       "The branch with 1 commit, and no uncommitted changes.",
     );
-    expect(codeLine({ branch: "fix", commits: 2, changes: 1, handoff: false, toolNote: "" })).toBe(
+    expect(codeLine({ branch: "fix", commits: 2, changes: 1, handoff: false, toolNote: "", filterNote: "" })).toBe(
       "The branch fix with 2 commits, and 1 uncommitted change.",
     );
     expect(decodeView(view({ code: { branch: 7, commits: -1, changes: "x" } }), "desk")?.code).toEqual({
@@ -135,6 +135,7 @@ describe("the card for a coding session", () => {
       changes: 0,
       handoff: false,
       toolNote: "",
+      filterNote: "",
     });
     expect(decodeView(view({ code: undefined }), "desk")?.code).toBeNull();
   });
@@ -155,6 +156,18 @@ describe("the card for a coding session", () => {
     render(<SendToComputer kind="code" peer="desk" threadId="chat_s1" onClose={() => {}} />);
     await screen.findByTestId("send-to-code-branch");
     expect(screen.queryByTestId("send-to-code-tool")).toBeNull();
+    expect(screen.queryByTestId("send-to-code-filter")).toBeNull();
+  });
+
+  it("files git keeps through a filter are named as stand-ins, before Send", async () => {
+    const note =
+      "2 files in this session's folder are kept outside git by a filter (large file storage, for one). Only git's stand-ins for them travel, not their contents.";
+    getMock.mockResolvedValueOnce(
+      view({ code: { branch: "main", commits: 1, changes: 1, handoff: false, tool_note: "", filter_note: note } }),
+    );
+    render(<SendToComputer kind="code" peer="desk" threadId="chat_s1" onClose={() => {}} />);
+    await waitFor(() => expect(screen.getByTestId("send-to-code-filter").textContent).toBe(note));
+    expect(postMock).not.toHaveBeenCalled();
   });
 
   it("wraps at 390 px (no fixed width)", async () => {

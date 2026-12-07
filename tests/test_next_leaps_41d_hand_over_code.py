@@ -151,7 +151,8 @@ async def test_a_repository_with_a_commit_and_an_unsaved_edit_arrives_on_the_des
         view = (await ca.get("/peers/desk/hand-over", params={"thread_id": tid})).json()
         assert view["refusal"] == "", view
         assert [f["name"] for f in view["files"]] == [HC.BUNDLE_NAME, HC.PATCH_NAME]
-        assert view["code"] == {"branch": "main", "commits": 1, "changes": 4, "handoff": True, "tool_note": ""}
+        assert view["code"] == {"branch": "main", "commits": 1, "changes": 4, "handoff": True, "tool_note": "",
+                                "filter_note": ""}
         assert _hand_overs_sent(net) == [], "the card sends nothing"
         outgoing = Path(a.state.platform.config.home) / HO.HANDED_DIR / HC.OUTGOING_DIR
         assert not outgoing.exists() or list(outgoing.iterdir()) == [], "the card's look leaves nothing behind"
@@ -867,3 +868,134 @@ def test_only_the_sessions_own_folder_travels_as_uncommitted_changes(tmp_path):
     assert b"PRIVATE OUTSIDE" not in patch and b"EDITED OUTSIDE" not in patch
     assert b"NEW INSIDE" in patch and b"+two" in patch
     assert got.changes == 2
+
+
+# --------------------------------------------------------------------------- #
+# a file git keeps through a filter (large file storage, for one)
+# --------------------------------------------------------------------------- #
+
+#: A stand-in as git keeps it (what large file storage commits in place of
+#: the file); never shaped like a credential.
+STAND_IN = "version stand-in\nsize 12\n"
+
+
+def _filtered_repo(tmp_path: Path) -> Path:
+    """A repository whose ``*.bin`` files go through a filter named
+    ``bigfiles`` (as ``*.bin filter=lfs`` would), with one committed file of
+    that kind, one in a subfolder, and one uncommitted edit."""
+    repo = tmp_path / "work" / "pictures"
+    (repo / "art").mkdir(parents=True)
+    _g(repo, "init", "-q", "-b", "main")
+    (repo / ".gitattributes").write_text("*.bin filter=bigfiles\n", encoding="utf-8", newline="\n")
+    (repo / "data.bin").write_text(STAND_IN, encoding="utf-8", newline="\n")
+    (repo / "art" / "cover.bin").write_text(STAND_IN, encoding="utf-8", newline="\n")
+    (repo / "page.txt").write_text("one\n", encoding="utf-8", newline="\n")
+    _g(repo, "add", "-A")
+    _g(repo, "commit", "-q", "-m", "first")
+    (repo / "page.txt").write_text("two\n", encoding="utf-8", newline="\n")
+    return repo
+
+
+def _desk_filter(tmp_path: Path, monkeypatch, body: str) -> Path:
+    """The desk's own git config names that filter as REQUIRED, with a
+    checkout step (``STEP`` in ``body``) that fails without the file's real
+    contents (Git for Windows turns large file storage on this way in its
+    system config) and leaves a mark when git runs it (large file storage's
+    step would fetch the contents with the desk's own sign-in). The mark's
+    path."""
+    mark = tmp_path / "checkout-step-ran.txt"
+    step = f"echo ran >> '{mark.as_posix()}'; false"
+    desk_config = tmp_path / "desk-gitconfig"
+    desk_config.write_text('[filter "bigfiles"]\n' + body.replace("STEP", f'"{step}"')
+                           + "\trequired = true\n", encoding="utf-8")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(desk_config))
+    return mark
+
+
+@pytest.mark.parametrize("body", [
+    "\tsmudge = STEP\n",
+    "\tprocess = STEP\n",
+    "\tsmudge = STEP\n\tprocess = STEP\n",
+], ids=["smudge", "process", "both"])
+def test_a_desk_whose_git_needs_a_files_real_contents_still_opens_the_session_with_stand_ins(
+    tmp_path, monkeypatch, body
+):
+    """The bundle carries what git commits: for a filtered file, its stand-in.
+    A desk whose git requires that filter would fail the checkout (and, for
+    large file storage, try to fetch the contents with the desk's own sign-in
+    from a server the repository names); the copy turns that filter's
+    checkout step off in its own config, so the files arrive as stand-ins."""
+    repo = _filtered_repo(tmp_path)
+    got = HC.pack(str(repo), tmp_path / "scratch")
+    assert isinstance(got, HC.Packed), got
+    assert got.changes == 1 and got.filtered == 2
+    staged = tmp_path / "arrived"
+    staged.mkdir()
+    shutil.copy(got.bundle, staged / "0.part")
+    shutil.copy(got.patch, staged / "1.part")
+    mark = _desk_filter(tmp_path, monkeypatch, body)
+    repo2 = HC.unpack(tmp_path / "desk-home", "laptop", "pictures", staged,
+                      {"head": got.head, "branch": "main", "subdir": ""}).repo
+    assert (repo2 / "data.bin").read_text(encoding="utf-8") == STAND_IN
+    assert (repo2 / "art" / "cover.bin").read_text(encoding="utf-8") == STAND_IN
+    HC.apply_changes(str(repo2), staged / "1.part")
+    assert (repo2 / "page.txt").read_text(encoding="utf-8") == "two\n"
+    # The session's own branch (a worktree sharing the copy's config) too.
+    _g(repo2, "worktree", "add", "-q", "-b", "ij/pictures", str(tmp_path / "wt"))
+    assert (tmp_path / "wt" / "data.bin").read_text(encoding="utf-8") == STAND_IN
+    assert HC.filtered_count(str(repo2)) == 2
+    assert HC.filtered_count(str(repo2 / "art")) == 1
+    assert not mark.exists(), "the desk's checkout step for those files never ran"
+
+
+def test_the_card_and_the_arrival_say_which_files_came_as_stand_ins():
+    one, two = HC.filter_words(1), HC.filter_words(2)
+    assert HC.filter_words(0) == ""
+    assert one.startswith("1 file in this session's folder is kept outside git") and "Only git's stand-in" in one
+    assert two.startswith("2 files in this session's folder are kept outside git")
+    said = HC.arrived_words("laptop", "main", 1, 0, "C:/x", "", filtered=2)
+    assert "2 files here are kept outside git" in said and "stand-ins" in said
+    assert "kept outside git" not in HC.arrived_words("laptop", "main", 1, 0, "C:/x", "")
+
+
+async def test_a_session_with_filtered_files_is_sent_and_opens_on_a_desk_whose_git_requires_the_filter(
+    tmp_path, lan, monkeypatch
+):
+    """Through the card, Send and the desk's door: the card says the files
+    travel as stand-ins, the desk (whose git requires the filter's checkout
+    step, as Git for Windows does for large file storage) opens the session
+    with them as stand-ins, and its first line says so from its own count."""
+    a, b = _two(tmp_path)
+    lan({A_HOST: a, B_HOST: b})
+    b.state.platform.router.stream = _DeskModel().stream
+    repo = _filtered_repo(tmp_path)
+    tid = _session(a, repo)
+    # One process plays both computers: the filter passes files through when
+    # git stores them (the laptop's side) and fails when it checks them out.
+    mark = _desk_filter(tmp_path, monkeypatch, "\tclean = cat\n\tsmudge = STEP\n")
+    async with _client(A_HOST) as ca, _client(B_HOST) as cb:
+        await _pair(ca, cb)
+        view = (await ca.get("/peers/desk/hand-over", params={"thread_id": tid})).json()
+        assert view["refusal"] == "", view
+        assert view["code"]["filter_note"] == HC.filter_words(2)
+        r = await ca.post("/peers/desk/hand-over", json={"thread_id": tid})
+        assert r.status_code == 200, r.text
+        row = await _settled(b)
+        assert row.status is SessionStatus.COMPLETED
+    (dsess,) = _build_threads(b)
+    work = Path(S.folder_of(dsess))
+    assert (work / "data.bin").read_text(encoding="utf-8") == STAND_IN
+    assert (work / "page.txt").read_text(encoding="utf-8") == "two\n"
+    first = json.loads(dsess.messages_json)[0]["content"]
+    assert "2 files here are kept outside git by a filter" in first, first
+    assert not mark.exists(), "the desk's checkout step for those files never ran"
+
+
+def test_the_chat_card_says_which_files_travel_as_stand_ins():
+    from iron_jarvis.peers.hand_over_tool import card_words
+
+    view = {"total_bytes": 2048, "code": {"branch": "main", "commits": 1, "changes": 0, "handoff": False,
+                                         "tool_note": "", "filter_note": HC.filter_words(1)}}
+    assert card_words("desk", view).endswith(
+        "1 file in this session's folder is kept outside git by a filter (large file storage, for one). Only "
+        "git's stand-in for it travels, not its contents")

@@ -73,6 +73,9 @@ export interface HandOverCode {
   /** A session of an outside coding tool (Build › Code): where it carries
    *  on there, and why (the daemon's words; "" for Iron Jarvis's own). */
   toolNote: string;
+  /** Files git keeps through a filter (large file storage, for one): only
+   *  their stand-ins travel (the daemon's words; "" for none). */
+  filterNote: string;
 }
 
 // --------------------------------------------------------------------------- //
@@ -286,6 +289,7 @@ function decodeCode(raw: unknown): HandOverCode | null {
     changes: num(r.changes),
     handoff: r.handoff === true,
     toolNote: str(r.tool_note),
+    filterNote: str(r.filter_note),
   };
 }
 
