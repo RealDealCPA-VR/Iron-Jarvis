@@ -299,6 +299,25 @@ async def test_five_questions_get_five_new_answers_beside_the_answers_the_chat_g
         assert not any(_q(i) in json.dumps(p) or OLD[i] in json.dumps(p) for i in range(1, 8))
 
 
+async def test_the_question_being_answered_now_and_an_earlier_try_request_are_not_tried(wired):
+    """The chat saved while a reply runs: the newest question has an empty
+    answer so far. An earlier "try …" request, answered with a try card, is
+    not a question to try a model on either."""
+    app, platform, d, tried, own, seen, routed = wired
+    msgs = _chat_messages()[:-1]
+    msgs += [
+        {"role": "user", "content": "try llama on my last questions"},
+        {"role": "assistant", "content": "Started asking Llama 3.2 …", "configCards": [{"kind": "try", "id": "try_1"}]},
+        {"role": "user", "content": "Question 8: and the last step?"},
+        {"role": "assistant", "content": ""},
+    ]
+    tid = _save_chat(platform, msgs)
+    async with _client(app) as c:
+        r = await c.post(f"/chat/threads/{tid}/try-model", json={"provider": "ollama", "model": QWEN})
+        run = await _finish(d, r.json()["try"]["id"])
+    assert [it["question"] for it in run.view()["items"]] == [_q(i) for i in range(3, 8)]
+
+
 async def test_the_chats_own_model_is_never_asked_even_when_the_tried_one_fails(wired):
     app, platform, d, tried, own, seen, routed = wired
     tried.fail = True
