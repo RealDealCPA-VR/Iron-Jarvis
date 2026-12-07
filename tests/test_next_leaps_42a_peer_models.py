@@ -2799,6 +2799,44 @@ async def test_a_night_pick_on_a_model_the_desk_stopped_sharing_is_not_started_a
         next(accounts_home, None)
 
 
+async def test_a_try_on_a_model_the_desk_stopped_sharing_is_refused_by_its_name_and_nothing_is_asked(tmp_path, lan):
+    """Next leaps 43-d (the kind, its one door): "Try it" and "try qwen on my
+    last five questions" both start through ``try_model.TryManager.start``,
+    which asks ``model_problem``. While the desk shares, its model is a model
+    of your own on your network: no refusal (the gone check is ONLY for a
+    model that went). Once it stops, a try on it, Local only off and on, says
+    what really happened, by the computer's name, never "not on this PC or
+    your network"; nothing is asked and no try starts."""
+    from iron_jarvis.core.models import ChatThreadRecord
+    from iron_jarvis.fleet import try_model as T
+
+    a, b, gpu, net, ca, cb = await _setup(tmp_path, lan)
+    try:
+        prov = _peer_provider(a)
+        platform = a.state.platform
+        talk = [{"role": "user", "content": "Say hi"}, {"role": "assistant", "content": "Hi."}]
+        with session_scope(platform.engine) as db:
+            for tid, setup in (("chat_plain", {}), ("chat_home", {"local_only": True})):
+                db.add(ChatThreadRecord(id=tid, title="hi", setup_json=json.dumps(setup),
+                                        messages_json=json.dumps(talk)))
+            db.commit()
+        for lo in (False, True):
+            assert T.model_problem(platform, prov, LOCAL_MODEL, local_only=lo) == "", lo
+        await cb.patch("/peers/laptop/allows", json={"may_use_models": False})
+        await R.drain_tells()
+        await MR.drain_syncs()
+        assert egress.peer_gone_name(prov, platform.providers) == "desk"
+        for tid in ("chat_plain", "chat_home"):
+            r = await ca.post(f"/chat/threads/{tid}/try-model", json={"provider": prov, "model": LOCAL_MODEL})
+            assert r.status_code == 409, r.text
+            assert r.json()["detail"] == f"{_GONE_WORDS} Nothing was asked. Pick another model to try.", r.text
+            _never_old_words(f"model try in {tid}", r.json()["detail"])
+        assert T.manager_for(a.state.d).running() is None
+        assert gpu.calls == []
+    finally:
+        await _close(ca, cb)
+
+
 def test_every_reading_of_cost_or_place_asks_the_gone_check_or_says_why_it_need_not():
     """THE guard (review round 7): every function in src that calls one of
     the shared cost and place readers (``billing_kind``, ``cost_type``,
@@ -2844,6 +2882,10 @@ def test_every_reading_of_cost_or_place_asks_the_gone_check_or_says_why_it_need_
         # tests/test_next_leaps_41c_hand_over.py
         # ::test_a_local_only_chat_whose_desk_model_is_no_longer_shared_is_not_refused_as_off_the_network).
         ("peers/hand_over_door.py", "register.hand_over_in"),
+        # Next leaps 43-d: a model tried on a chat's last questions, refused
+        # before anything is asked (its behaviour test:
+        # ::test_a_try_on_a_model_the_desk_stopped_sharing_is_refused_by_its_name_and_nothing_is_asked).
+        ("fleet/try_model.py", "model_problem"),
         ("scheduling/checks.py", "local_only_problem"), ("scheduling/checks.py", "check_payload"),
         ("scheduling/offers.py", "check"), ("settings/records_build.py", "_local_only_night_problem"),
         ("workmap/recap.py", "_next_chat_job"), ("workmap/recap.py", "_next_run_job"),

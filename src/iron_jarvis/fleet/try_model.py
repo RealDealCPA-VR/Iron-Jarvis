@@ -86,6 +86,10 @@ CLOUD_NAME_WORDS = (
     "questions."
 )
 PROXY_CLOUD_WORDS = "{server} sends {model} on to a cloud service, so it cannot be tried on your questions."
+#: 42-a's one rule: a model a paired computer no longer shares, said as that
+#: (``failure_words.peer_gone_words``: "desk no longer shares its models
+#: with this computer."), never "not on this PC or your network".
+PEER_GONE_TRY_WORDS = "{gone} Nothing was asked. Pick another model to try."
 OFF_NETWORK_WORDS = (
     "{server} is not on this PC or your network, so {model} cannot be tried on your questions: only a model "
     "that runs here or on your own network can."
@@ -335,18 +339,26 @@ def _own_kind(provider: str) -> bool:
 def model_problem(platform: Any, provider: str, model: str, *, local_only: bool) -> str:
     """Why *model* on *provider* cannot be tried, in words, or ``""``. Pure
     reads (the provider manager's cached tables), never a request."""
-    from ..providers.egress import proxy_routes_to_cloud, stays_on_this_network
+    from ..providers.egress import peer_gone_name, proxy_routes_to_cloud, stays_on_this_network
+    from ..providers.failure_words import peer_gone_words
     from .library import is_cloud_name
 
     p = (provider or "").strip().lower()
     name = model_words(model)
     if not str(model or "").strip():
         return NO_MODEL_WORDS
+    manager = getattr(platform, "providers", None)
+    # 42-a's one rule, asked FIRST (tests/test_next_leaps_42a_peer_models.py
+    # lists this place): a model a paired computer no longer shares reads
+    # "not on this PC or your network" to the readers below, which is
+    # untrue. What really happened, by the computer's name; nothing is asked.
+    gone = peer_gone_name((provider or "").strip(), manager)
+    if gone:
+        return PEER_GONE_TRY_WORDS.format(gone=peer_gone_words(gone))
     if not _own_kind(p):
         return NOT_YOURS_WORDS.format(who=f"{name} ({server_words(platform, p) or p})")
     if is_cloud_name(model):
         return CLOUD_NAME_WORDS.format(model=name)
-    manager = getattr(platform, "providers", None)
     if proxy_routes_to_cloud(p, model, manager):
         return PROXY_CLOUD_WORDS.format(server=server_words(platform, p), model=name)
     # A model of your own runs on this PC or your network: the one predicate
@@ -452,7 +464,9 @@ class TryRun:
     words: str = ""
     started_at: float = 0.0
     ended_at: "float | None" = None
-    task: "asyncio.Task[Any] | None" = None
+    #: The background job asking the questions (an asyncio task handle;
+    #: never shown, and never a run's task words).
+    job: "asyncio.Task[Any] | None" = None
 
     def view(self) -> dict[str, Any]:
         done = sum(1 for it in self.items if it.get("new") is not None)
@@ -550,17 +564,40 @@ class TryManager:
                 else:
                     self._order.insert(0, old)
                     break
-        run.task = asyncio.create_task(self._run(d, run, chat))
+        run.job = asyncio.create_task(self._run(d, run, chat))
         return run
 
     def stop(self, run_id: str) -> "TryRun | None":
-        run = self.get(run_id)
-        if run is not None and run.state == ASKING and run.task is not None:
-            run.task.cancel()
+        """Stop a running try (its state is read and the stop asked under the
+        one lock its end is written under)."""
+        with self._lock:
+            run = self._runs.get(str(run_id or ""))
+            if run is not None and run.state == ASKING and run.job is not None:
+                run.job.cancel()
         return run
 
     # -- the questions --------------------------------------------------------
     async def _run(self, d: Any, run: TryRun, chat: dict[str, Any]) -> None:
+        """Ask, then END the try, whichever way out: a Stop at any await (the
+        prompt being built included), a model that did not answer, a break.
+        A try is never left "asking" with nothing asking."""
+        from ..core.failures import plain_failure
+
+        platform = d.platform
+        ended: tuple[str, str] = (FAILED, "The try could not finish.")
+        try:
+            ended = await self._ask_all(d, run, chat)
+        except asyncio.CancelledError:
+            ended = (STOPPED, f"Stopped. {self._count(run)} of {len(run.items)} were asked.")
+        except Exception as exc:  # noqa: BLE001 — a try that breaks says so
+            log.warning("a model try failed", exc_info=True)
+            ended = (FAILED, plain_failure("The try could not finish.", exc))
+        finally:
+            self._end(run, *ended)
+        await self._publish(platform, run, ended=True)
+
+    async def _ask_all(self, d: Any, run: TryRun, chat: dict[str, Any]) -> tuple[str, str]:
+        """Ask each question in turn; ``(state, words)`` the try ends with."""
         from ..core.failures import plain_failure
         from ..eval.call_ledger import tool_scope
         from ..providers import egress
@@ -568,50 +605,36 @@ class TryManager:
         platform = d.platform
         system = await asyncio.to_thread(system_for, d, chat["persona"], run.provider, run.model)
         ctx = _UsageCtx(engine=platform.engine, thread_id=run.thread_id)
-        try:
-            with egress.local_only_scope(run.local_only), tool_scope(USAGE_TOOL, ctx):
-                for it in run.items:
-                    history = history_up_to(chat["messages"], it["_at"])
-                    msgs, sys_text = await asyncio.to_thread(plan_for, d, run.provider, run.model, system, history)
-                    began = _clock()
-                    try:
-                        route = await asyncio.wait_for(
-                            platform.router.complete(
-                                provider=run.provider, model=run.model, system=sys_text,
-                                messages=msgs, tools=[], pin=True,
-                            ),
-                            timeout=CALL_TIMEOUT_S,
-                        )
-                    except asyncio.CancelledError:
-                        raise
-                    except Exception as exc:  # noqa: BLE001 — said, by name, and the try ends
-                        lead = DID_NOT_ANSWER.format(name=run.name)
-                        it["new"] = {"text": "", "seconds": None, "tokens": None,
-                                     "error": plain_failure(f"{run.name} did not answer.", exc)}
-                        self._end(run, FAILED, lead)
-                        await self._publish(platform, run, ended=True)
-                        return
-                    resp = getattr(route, "response", None)
-                    usage = getattr(resp, "usage", None) or {}
-                    out = usage.get("output_tokens") if isinstance(usage, dict) else None
-                    it["new"] = {
-                        "text": str(getattr(resp, "text", "") or "")[:ANSWER_CHARS],
-                        "seconds": round(max(0.0, _clock() - began), 1),
-                        "tokens": int(out) if isinstance(out, int) and not isinstance(out, bool) and out > 0 else None,
-                        "error": "",
-                    }
-                    await self._publish(platform, run, ended=False)
-        except asyncio.CancelledError:
-            self._end(run, STOPPED, f"Stopped. {self._count(run)} of {len(run.items)} were asked.")
-            await self._publish(platform, run, ended=True)
-            return
-        except Exception as exc:  # noqa: BLE001 — a try that breaks says so
-            log.warning("a model try failed", exc_info=True)
-            self._end(run, FAILED, plain_failure("The try could not finish.", exc))
-            await self._publish(platform, run, ended=True)
-            return
-        self._end(run, DONE, f"Asked {len(run.items)} of your questions. {NOTHING_CHANGED_WORDS}")
-        await self._publish(platform, run, ended=True)
+        with egress.local_only_scope(run.local_only), tool_scope(USAGE_TOOL, ctx):
+            for it in run.items:
+                history = history_up_to(chat["messages"], it["_at"])
+                msgs, sys_text = await asyncio.to_thread(plan_for, d, run.provider, run.model, system, history)
+                began = _clock()
+                try:
+                    route = await asyncio.wait_for(
+                        platform.router.complete(
+                            provider=run.provider, model=run.model, system=sys_text,
+                            messages=msgs, tools=[], pin=True,
+                        ),
+                        timeout=CALL_TIMEOUT_S,
+                    )
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:  # noqa: BLE001 — said, by name, and the try ends
+                    it["new"] = {"text": "", "seconds": None, "tokens": None,
+                                 "error": plain_failure(f"{run.name} did not answer.", exc)}
+                    return FAILED, DID_NOT_ANSWER.format(name=run.name)
+                resp = getattr(route, "response", None)
+                usage = getattr(resp, "usage", None) or {}
+                out = usage.get("output_tokens") if isinstance(usage, dict) else None
+                it["new"] = {
+                    "text": str(getattr(resp, "text", "") or "")[:ANSWER_CHARS],
+                    "seconds": round(max(0.0, _clock() - began), 1),
+                    "tokens": int(out) if isinstance(out, int) and not isinstance(out, bool) and out > 0 else None,
+                    "error": "",
+                }
+                await self._publish(platform, run, ended=False)
+        return DONE, f"Asked {len(run.items)} of your questions. {NOTHING_CHANGED_WORDS}"
 
     @staticmethod
     def _count(run: TryRun) -> int:

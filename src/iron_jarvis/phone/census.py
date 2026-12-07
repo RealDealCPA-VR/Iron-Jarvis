@@ -280,8 +280,13 @@ ALLOWED: frozenset[tuple[str, str]] = frozenset({
     ('PUT', '/chat/threads/{thread_id}/queue'),
     ('POST', '/chat/threads/{thread_id}/remember'),
     ('POST', '/chat/threads/{thread_id}/share'),
+    # Next leaps 43-d: try a model of your own on a chat's last questions
+    # (it changes nothing and costs nothing), read the try, stop it.
+    ('POST', '/chat/threads/{thread_id}/try-model'),
     ('POST', '/chat/threads/{thread_id}/unarchive'),
     ('GET', '/chat/threads/{thread_id}/usage'),
+    ('GET', '/chat/try-model/{try_id}'),
+    ('POST', '/chat/try-model/{try_id}/stop'),
     ('GET', '/chat/turns'),
     ('GET', '/chat/turns/running'),
     ('GET', '/chat/turns/{turn_id}'),

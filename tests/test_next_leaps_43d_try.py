@@ -246,8 +246,8 @@ def _client(app) -> httpx.AsyncClient:
 
 async def _finish(d, try_id: str) -> T.TryRun:
     run = T.manager_for(d).get(try_id)
-    assert run is not None and run.task is not None
-    await asyncio.wait_for(run.task, timeout=30)
+    assert run is not None and run.job is not None
+    await asyncio.wait_for(run.job, timeout=30)
     return run
 
 
@@ -378,6 +378,30 @@ async def test_a_cloud_model_is_refused_before_anything_is_asked(wired, monkeypa
     assert T.manager_for(d).running() is None and not [k for k, _ in seen if k.startswith("model.try")]
 
 
+async def test_a_name_your_model_proxy_sends_to_the_cloud_is_refused_and_its_local_names_are_not(wired):
+    """The PROXY_CLOUD branch: a model server on this PC that is a model proxy
+    (its own routing table, read by the fleet sampler) sends one name on to a
+    cloud service: that name is refused by the proxy's own reading, before
+    anything is asked; a name it serves on your network is not refused."""
+    from iron_jarvis.fleet.upstreams import parse_model_info
+
+    app, platform, d, tried, own, seen, routed = wired
+    platform.fleet.set_routes("ollama", parse_model_info({"data": [
+        {"model_name": QWEN, "litellm_params": {"model": "ollama/qwen3:8b", "api_base": "http://192.168.1.20:11434"}},
+        {"model_name": "frontier", "litellm_params": {"model": "openrouter/openrouter/auto-beta"}},
+    ]}))
+    assert egress.proxy_routes_to_cloud("ollama", "frontier", platform.providers) is True
+    assert T.model_problem(platform, "ollama", QWEN, local_only=False) == ""
+    tid = _save_chat(platform)
+    async with _client(app) as c:
+        r = await c.post(f"/chat/threads/{tid}/try-model", json={"provider": "ollama", "model": "frontier"})
+    assert r.status_code == 409, r.text
+    want = T.PROXY_CLOUD_WORDS.format(server=T.server_words(platform, "ollama"), model=T.model_words("frontier"))
+    assert r.json()["detail"] == want and "on to a cloud service" in want, r.text
+    assert tried.calls == [] and own.calls == [] and routed == []
+    assert T.manager_for(d).running() is None
+
+
 async def test_a_local_only_chat_tries_a_model_on_this_pc_under_the_local_only_scope(wired):
     app, platform, d, tried, own, seen, routed = wired
     tid = _save_chat(platform, setup={"provider": OWN_PROVIDER, "model": OWN_MODEL, "local_only": True})
@@ -413,6 +437,60 @@ async def test_the_chats_own_model_a_second_try_and_a_chat_with_no_answers_are_r
         assert (await c.get("/chat/try-model/try_gone")).status_code == 404
     assert run.state == T.STOPPED and len(tried.calls) == 1 and own.calls == []
     assert run.words == "Stopped. 0 of 5 were asked."
+
+
+async def test_a_stop_while_the_prompt_is_built_ends_the_try_and_the_next_one_starts(wired, monkeypatch):
+    """Review (43-d, should): Stop pressed while the try still builds its
+    prompt (``system_for``, read off the event loop) ends it as stopped, says
+    so on its end event, and leaves room for the next try: never "asking"
+    forever with every later try refused as busy."""
+    app, platform, d, tried, own, seen, routed = wired
+    building, release = threading.Event(), threading.Event()
+    real = T.system_for
+
+    def held(*a, **kw):
+        building.set()
+        release.wait(30)
+        return real(*a, **kw)
+
+    monkeypatch.setattr(T, "system_for", held)
+    tid = _save_chat(platform)
+    try:
+        async with _client(app) as c:
+            first = (await c.post(f"/chat/threads/{tid}/try-model", json={"provider": "ollama", "model": QWEN})).json()
+            assert await asyncio.to_thread(building.wait, 10), "the prompt was never built"
+            r = await c.post(f"/chat/try-model/{first['try']['id']}/stop")
+            assert r.status_code == 200, r.text
+            run = await _finish(d, first["try"]["id"])
+            assert run.state == T.STOPPED and run.words == "Stopped. 0 of 5 were asked.", (run.state, run.words)
+            assert T.manager_for(d).running() is None
+            ended = [p for k, p in seen if k == EventType.MODEL_TRY_ENDED]
+            assert [(p["id"], p["state"]) for p in ended] == [(run.id, T.STOPPED)], ended
+            release.set()
+            r = await c.post(f"/chat/threads/{tid}/try-model", json={"provider": "ollama", "model": QWEN})
+            assert r.status_code == 200, r.text
+            second = await _finish(d, r.json()["try"]["id"])
+        assert second.state == T.DONE and len(tried.calls) == 5 and own.calls == []
+    finally:
+        release.set()
+
+
+async def test_every_way_out_of_a_try_leaves_it_ended(wired, monkeypatch):
+    """A break nobody planned for (here: the prompt cannot be built) ends the
+    try as failed, in words, with its end event: never left "asking"."""
+    app, platform, d, tried, own, seen, routed = wired
+
+    def broken(*a, **kw):
+        raise RuntimeError("the persona table could not be read")
+
+    monkeypatch.setattr(T, "system_for", broken)
+    tid = _save_chat(platform)
+    async with _client(app) as c:
+        r = await c.post(f"/chat/threads/{tid}/try-model", json={"provider": "ollama", "model": QWEN})
+        run = await _finish(d, r.json()["try"]["id"])
+    assert run.state == T.FAILED and run.words.startswith("The try could not finish."), run.words
+    assert T.manager_for(d).running() is None and tried.calls == [] and own.calls == []
+    assert [p["state"] for k, p in seen if k == EventType.MODEL_TRY_ENDED] == [T.FAILED]
 
 
 # --------------------------------------------------------------------------- #
