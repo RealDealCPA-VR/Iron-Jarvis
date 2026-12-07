@@ -376,3 +376,114 @@ async def test_a_lost_answer_is_an_unknown_outcome_never_retried(
     assert [p["state"] for p in acting_events] == ["start", "end"]
     assert acting_events[0]["words"] == "Pressing Export" and acting_events[0]["turn"]
     assert acting_events[1]["outcome"] == "unknown"
+
+
+# ------------------------------------------- 35-b review: each guard alone --
+
+
+async def test_a_program_added_to_the_never_list_after_the_look_is_refused_by_the_list_before_any_card(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The never list is read BEFORE the act answer: no card about acting is
+    # shown for a program the list names, and the refusal is the list's own.
+    act, store, _bus, look, tools = _setup(tmp_path, monkeypatch, access="read")
+    answers = H.Answers("allow")
+    turn = open_chat_turn(answers)
+    try:
+        c = H.ctx(tmp_path, turn)
+        assert (await look.execute({"program": "Notes"}, c)).ok is True
+        store.never_add("notes.exe")
+        res = await tools["desktop_press"].execute({"program": "Notes", "control": "Export"}, c)
+    finally:
+        close_chat_turn(turn)
+    assert res.ok is False and "a program you added to the list of programs Jarvis never touches" in res.error
+    assert answers.asked == [] and act.requests == []
+
+
+async def test_a_program_added_to_the_never_list_just_after_its_row_was_read_is_not_acted_in(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The never list is read again AFTER the act answer: an addition that
+    # lands after the row said "act" is honoured, and the child is never asked.
+    act, store, _bus, look, tools = _setup(tmp_path, monkeypatch)
+    turn = open_chat_turn(H.Answers())
+    try:
+        c = H.ctx(tmp_path, turn)
+        assert (await look.execute({"program": "Notes"}, c)).ok is True
+        real_get = store.get
+
+        def get_then_add(path: Any) -> Any:
+            row = real_get(path)
+            store.never_add("notes.exe")
+            return row
+
+        monkeypatch.setattr(store, "get", get_then_add)
+        res = await tools["desktop_press"].execute({"program": "Notes", "control": "Export"}, c)
+    finally:
+        close_chat_turn(turn)
+    assert res.ok is False and "a program you added to the list of programs Jarvis never touches" in res.error
+    assert act.requests == []
+
+
+def test_an_allow_is_never_written_for_a_program_the_fixed_never_list_names(tmp_path: Any) -> None:
+    from sqlmodel import Session
+
+    from iron_jarvis.desktop.programs import DesktopApp
+
+    store = H.store(tmp_path)
+    path = r"C:\Programs\Vault\vault.exe"
+    # A row an older release wrote, before its publisher was on the fixed list.
+    with Session(store._engine) as db:
+        db.add(DesktopApp(program_path=path.casefold(), name="Vault", publisher="Bitwarden Inc.", access="read"))
+        db.commit()
+    asked = store.get(path)
+    with pytest.raises(PermissionError):
+        store.answer_act(path, allow=True, expect=asked)
+    row = store.get(path)
+    assert row["access"] == "read" and row["act_asked"] is False
+    # A No switches nothing on, so it is kept.
+    assert store.answer_act(path, allow=False, expect=asked)["act_asked"] is True
+
+
+async def test_read_only_chosen_in_settings_is_an_answer_about_acting(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import httpx
+    from fastapi import FastAPI
+
+    from iron_jarvis.daemon.routes import desktop as routes
+
+    act, store, _bus, look, tools = _setup(tmp_path, monkeypatch, access="read")
+    app = FastAPI()
+    routes.register(app, SimpleNamespace(platform=SimpleNamespace(desktop_programs=store)))
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1:8787") as c:
+        r = await c.patch("/desktop/programs", json={"path": H.NOTES["path"], "access": "read"})
+    assert r.status_code == 200, r.text
+    answers = H.Answers("allow")
+    res = await _act(tmp_path, answers, look, tools["desktop_press"], {"program": "Notes", "control": "Export"})
+    assert res.ok is False and "You let Jarvis read Notes but not act in it" in res.error
+    assert answers.asked == [] and act.requests == []
+
+
+async def test_the_undo_of_switching_a_program_off_from_chat_gives_acting_back(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import json
+
+    from iron_jarvis.settings import records as RR
+    from iron_jarvis.settings import records_desktop as RD
+
+    act, store, _bus, look, tools = _setup(tmp_path, monkeypatch)  # Read and act
+    platform = SimpleNamespace(desktop_programs=store)
+    off = RD.DesktopProgramOffTool(platform)
+    desc = await off.capture_undo({"program": "Notes"}, H.ctx(tmp_path, "any"))
+    assert (await off.execute({"program": "Notes"}, H.ctx(tmp_path, "any"))).ok is True
+    assert store.get(H.NOTES["path"])["access"] == "off"
+    said = RR.restore(platform, {**json.loads(desc["pre_inline"]), "pressed": True})
+    assert said == "undo: Jarvis may read and act in Notes again"
+    row = store.get(H.NOTES["path"])
+    assert row["access"] == "act" and row["act_asked"] is True
+    answers = H.Answers()
+    res = await _act(tmp_path, answers, look, tools["desktop_press"], {"program": "Notes", "control": "Export"})
+    assert res.ok is True, res.error
+    assert answers.asked == [] and len(act.requests) == 1

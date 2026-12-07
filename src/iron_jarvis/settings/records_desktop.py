@@ -64,8 +64,9 @@ def snap(platform: Any, path: str) -> dict[str, Any] | None:
 
 
 def restore_kind(platform: Any, path: str, prior: dict[str, Any] | None, desc: dict[str, Any]) -> str:
-    """Undo of ``desktop_program_off``: put the earlier answer back, only on
-    a person's Undo press, only while the program is still off. BLOCKING."""
+    """Undo of ``desktop_program_off``: put the earlier answer back (Read
+    only, or Read and act), only on a person's Undo press, only while the
+    program is still off. BLOCKING."""
     if desc.get("pressed") is not True:
         raise R.RecordError(PRESS_TO_UNDO)
     store = _store(platform)
@@ -77,10 +78,10 @@ def restore_kind(platform: Any, path: str, prior: dict[str, Any] | None, desc: d
     if before not in ("read", "act"):
         return f"undo: nothing to put back for {name}"
     # Checked and written in ONE transaction: still off, and not on the never
-    # list. Acting is a later release's own answer, so an Undo gives back
-    # reading.
+    # list. The earlier answer comes back whole (35-b review): Read and act
+    # gives back acting too, never a "read only" the user did not choose.
     try:
-        store.switch(path, "read", expect="off")
+        store.switch(path, before, expect="off")
     except KeyError:
         raise R.RecordError(f"{name} is no longer in the list of programs, so nothing was put back.") from None
     except LookupError:
@@ -89,6 +90,8 @@ def restore_kind(platform: Any, path: str, prior: dict[str, Any] | None, desc: d
         raise R.RecordError(
             f"{name} is on the list of programs Jarvis never touches, so nothing was put back."
         ) from None
+    if before == "act":
+        return f"undo: Jarvis may read and act in {name} again"
     return f"undo: Jarvis may read {name} again"
 
 

@@ -17,11 +17,16 @@ dialog?: {checked}}``:
    look gave it, with the same name and role (else "changed": read again).
    A control drawn by another process on the never list is refused.
 2. A FILE DIALOG that writes (a Windows dialog box with a file name box whose
-   commit button does not read exactly "Open"): typing into its name box types
-   only the path the daemon checked (``dialog.checked``), and a press of its
-   commit button, or Enter, happens only while the box holds exactly that
-   path. Anything else answers ``check_path`` with what the box would hold,
-   and nothing is done.
+   commit button does not read exactly "Open"; the window itself or one
+   ANYWHERE in it, found again here on the window as it is: a program's Save
+   dialog is owned by its window and sits inside it; ``desktop/dialogs.py``
+   decides, the daemon's same rules): typing into its name box types only
+   the path the daemon checked (``dialog.checked``), and its commit (Save
+   pressed, Enter, Space on Save) happens only while the box holds exactly
+   that path, else ``check_path`` with what the box would hold and nothing
+   is done; anything but that, Cancel, a drop-down like Save as type, another
+   box and a key that moves is refused (``in_dialog``); and a key aimed
+   outside it while it is open is refused (``dialog_open``).
 3. The action: press = Invoke, else Toggle, else Select, else Expand or
    Collapse (never a click at a screen position); set_value = the Value
    pattern (never a private field); choose = the item by its exact name
@@ -45,6 +50,7 @@ import time
 from typing import Any
 
 from iron_jarvis import desktop_worker as W
+from iron_jarvis.desktop import dialogs as D
 
 #: How long the child waits for the program to take the action.
 ACT_WAIT_S = 3.0
@@ -62,9 +68,6 @@ VK: dict[str, int] = {
     "Right": 0x27, "Home": 0x24, "End": 0x23, "PageUp": 0x21, "PageDown": 0x22, "Space": 0x20,
 }
 VK_SHIFT = 0x10
-#: The ids Windows gives a file dialog's name box and its commit button.
-NAME_BOX_IDS = frozenset({"1001", "1148", "FileNameControlHost"})
-COMMIT_ID = "1"
 #: Roles an item is chosen as.
 ITEM_ROLES = frozenset({"list item", "menu item", "tab item", "tree item", "data item", "radio button"})
 
@@ -189,14 +192,15 @@ def _aid(el: Any) -> str:
         return ""
 
 
-def _walk(uia: Any, root: Any, limit: int = FIND_MAX) -> "list[Any]":
-    """The window's controls, depth first, at most ``limit``."""
+def _walk(uia: Any, root: Any, limit: int = FIND_MAX) -> "list[tuple[Any, int]]":
+    """The window's controls, depth first, each with its depth (the window
+    0), at most ``limit``."""
     walker = uia.ControlViewWalker
-    out: list[Any] = []
-    stack = [root]
+    out: list[tuple[Any, int]] = []
+    stack: list[tuple[Any, int]] = [(root, 0)]
     while stack and len(out) < limit:
-        el = stack.pop()
-        out.append(el)
+        el, depth = stack.pop()
+        out.append((el, depth))
         kids: list[Any] = []
         try:
             child = walker.GetFirstChildElement(el)
@@ -205,55 +209,60 @@ def _walk(uia: Any, root: Any, limit: int = FIND_MAX) -> "list[Any]":
                 child = walker.GetNextSiblingElement(child)
         except Exception:  # noqa: BLE001
             pass
-        stack.extend(reversed(kids))
+        stack.extend((k, depth + 1) for k in reversed(kids))
     return out
 
 
-def find(uia: Any, root: Any, want: dict[str, Any]) -> Any:
-    """The control the request names: the id the look gave it, with the same
-    name and role. None when it is not there any more."""
+def find(tree: "list[tuple[Any, int]]", want: dict[str, Any]) -> int:
+    """Where in ``tree`` (:func:`_walk`) the control the request names is:
+    the id the look gave it, with the same name and role. -1 when it is not
+    there any more."""
     want_id = str(want.get("id") or "")
     if not want_id:
-        return None
-    for el in _walk(uia, root):
+        return -1
+    for i, (el, _depth) in enumerate(tree):
         if W._runtime_id(el) != want_id:
             continue
         try:
             name = W._clip(el.CurrentName, W.NAME_CHARS)
             role = W.role_name(el.CurrentControlType)
         except Exception:  # noqa: BLE001
-            return None
+            return -1
         if name != str(want.get("name") or "") or role != str(want.get("role") or ""):
-            return None
-        return el
-    return None
+            return -1
+        return i
+    return -1
 
 
-def file_dialog(uia: Any, root: Any, facts: dict[str, Any]) -> "dict[str, Any] | None":
-    """``{"boxes": [...], "box": <the one holding the text>, "open": bool}``
-    for a file dialog, else None. The name box is the edit AND the drop-down
-    holding it (typing into either is a path). ``desktop/acting.file_dialog``
-    is the daemon's twin, on what was read."""
-    if str(facts.get("cls") or "") != "#32770":
-        return None
-    boxes: list[Any] = []
-    commit = ""
-    for el in _walk(uia, root):
-        aid = _aid(el)
+def _nodes(tree: "list[tuple[Any, int]]", root_cls: Any) -> "list[dict[str, Any]]":
+    """What ``desktop/dialogs`` needs of each control of the window as it is:
+    its depth and role, a window's class, and the name and program id of
+    each control inside a dialog box (read only there)."""
+    nodes: list[dict[str, Any]] = []
+    boxes: list[int] = []  # the depths of the dialog boxes around the walk
+    for i, (el, depth) in enumerate(tree):
+        while boxes and boxes[-1] >= depth:
+            boxes.pop()
         try:
             role = W.role_name(el.CurrentControlType)
-            name = str(el.CurrentName or "")
         except Exception:  # noqa: BLE001
-            continue
-        if role in ("edit", "combo box") and (aid in NAME_BOX_IDS or name.casefold().startswith("file name")):
-            boxes.append(el)
-        if not commit and role == "button" and aid == COMMIT_ID:
-            commit = name
-    if not boxes:
-        return None
-    edits = [b for b in boxes if W.role_name(getattr(b, "CurrentControlType", 0)) == "edit"]
-    return {"boxes": boxes, "box": (edits or boxes)[0],
-            "open": commit.strip().replace("&", "").casefold() == "open"}
+            role = ""
+        node: dict[str, Any] = {"depth": depth, "role": role}
+        if role == "window" and i > 0:
+            try:
+                node["cls"] = str(el.CurrentClassName or "")
+            except Exception:  # noqa: BLE001
+                node["cls"] = ""
+        if boxes:
+            node["aid"] = _aid(el)
+            try:
+                node["name"] = str(el.CurrentName or "")
+            except Exception:  # noqa: BLE001
+                node["name"] = ""
+        nodes.append(node)
+        if (i == 0 and str(root_cls or "") == D.DIALOG_CLASS) or node.get("cls") == D.DIALOG_CLASS:
+            boxes.append(depth)
+    return nodes
 
 
 def _norm(path: Any) -> str:
@@ -361,7 +370,7 @@ def _choose(uia: Any, el: Any, UIA: Any, option: str, act: Act) -> "dict[str, An
         except Exception:  # noqa: BLE001
             pass
     item = None
-    for cand in _walk(uia, el, 800)[1:]:
+    for cand, _depth in _walk(uia, el, 800)[1:]:
         try:
             role = W.role_name(cand.CurrentControlType)
             name = " ".join(str(cand.CurrentName or "").split()).casefold()
@@ -412,9 +421,11 @@ def _act(req: dict, facts: dict[str, Any], act: Act) -> dict[str, Any]:
 
     UIA, uia = W._automation()
     root = uia.ElementFromHandle(int(facts["hwnd"]))
-    el = find(uia, root, dict(req.get("element") or {}))
-    if el is None:
+    tree = _walk(uia, root)
+    idx = find(tree, dict(req.get("element") or {}))
+    if idx < 0:
         return W.refuse("changed", CHANGED)
+    el = tree[idx][0]
     try:
         ours = {int(facts["pid"]), W._window_pid(int(facts["hwnd"]))}
     except Exception:  # noqa: BLE001
@@ -433,20 +444,31 @@ def _act(req: dict, facts: dict[str, Any], act: Act) -> dict[str, Any]:
     action = str(req.get("action") or "")
     value = str(req.get("value") or "")
     key = str(req.get("key") or "")
-    # (2) a file dialog that writes: only the path the daemon checked.
-    dialog = file_dialog(uia, root, facts)
-    if dialog is not None and not dialog["open"]:
+    # (2) a file dialog that writes, the window itself or one anywhere in it
+    # (an owned Save dialog sits inside its program's window), found again
+    # here on the window as it is: only the path the daemon checked, its
+    # commit only while the box holds that path, nothing else; and no key
+    # aimed outside it while it is open (desktop/dialogs).
+    root_cls = facts.get("cls")
+    nodes = _nodes(tree, root_cls)
+    found = D.dialogs(nodes, root_cls)
+    gov = D.governing(nodes, idx, root_cls, found)
+    if gov is not None and not gov["open"]:
         checked = str((req.get("dialog") or {}).get("checked") or "")
-        box = dialog["box"]
-        on_box = W._runtime_id(el) in {W._runtime_id(b) for b in dialog["boxes"]}
-        if action == "set_value" and on_box:
+        rule = D.step(action, key=key, role=nodes[idx]["role"], aid=_aid(el), on_box=idx in gov["boxes"])
+        if rule == D.REFUSE:
+            return W.refuse("in_dialog", D.IN_DIALOG)
+        if rule == D.PATH:
             if not checked:
                 return W.refuse("check_path", CHECK_PATH, path=value)
             value = checked
-        elif (action == "press" and _aid(el) == COMMIT_ID) or (action == "key" and key == "Enter"):
-            current = _value(box, UIA)
+        elif rule == D.COMMIT:
+            edits = [i for i in gov["boxes"] if nodes[i]["role"] == "edit"]
+            current = _value(tree[(edits or gov["boxes"])[0]][0], UIA)
             if not checked or _norm(current) != _norm(checked):
                 return W.refuse("check_path", CHECK_PATH, path=current)
+    elif action == "key" and D.outside(found, idx):
+        return W.refuse("dialog_open", D.KEY_OUTSIDE)
     if action == "press":
         refused = _press(el, UIA, act)
     elif action == "set_value":

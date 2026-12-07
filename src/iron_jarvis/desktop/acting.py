@@ -29,20 +29,31 @@ path, never overridden):
    in windows of <program>?", the "program" safety reason, under the
    program's lock); a No keeps it to reading, kept.
 5. The never list again, read after the answer.
-6. A file dialog's path (Save, Export ...) is checked BY CODE against where
-   this chat may write (its folder: ``tools/base.safe_path``; a task's own
-   limits; Iron Jarvis's protected folders) before it is typed, and again by
-   the child before Save is pressed (it presses only when the box holds the
-   path that was checked).
+6. A file dialog that writes (Save, Export ...: ``desktop/dialogs.py``), the
+   window read or one ANYWHERE in it (a program's Save dialog is owned by its
+   window, so it is read inside the program's window): its path is checked
+   BY CODE against where this chat may write (its folder:
+   ``tools/base.safe_path``; a task's own limits; Iron Jarvis's protected
+   folders) before it is typed, and again by the child before it is
+   committed (Save, Enter, Space on Save: only while the box holds the path
+   that was checked); nothing else is done in it but Cancel, a drop-down like
+   Save as type, another box and a key that moves; and a key aimed outside
+   it while it is open is refused (it would land in the dialog).
 7. THE ONE RISK DOOR: ``browser/risk.browser_risk_decision`` in its desktop
    form (the control's name and role, the dialog's title), so a press that
    reads as deleting, sending, paying or confirming asks every time, and
    Enter in a field asks (what it submits is not known).
-8. The action, raced against Stop: ``desktop.acting`` (start) is published,
-   so the desktop app shows the border, the pointer with a word under it
-   ("Pressing Export") and the Stop button; Stop cancels the child at once
-   (its process tree killed). An answer that never came is an UNKNOWN
-   outcome, said so, and never retried.
+8. The action, raced against Stop, through ONE door to the child
+   (:meth:`_ActTool._go`, for the first ask and for the second after a Save
+   box's check): Emergency stop is read again, then the action is registered
+   only if its reply was not stopped (checked and written under one lock,
+   :func:`_begin`), so a Stop or Emergency stop that landed while a card was
+   open sends nothing and says so (outcome ``stopped``). Then
+   ``desktop.acting`` (start) is published, so the desktop app shows the
+   border, the pointer with a word under it ("Pressing Export") and the Stop
+   button; Stop cancels the child at once (its process tree killed). A step
+   cut off, or an answer that never came, is an UNKNOWN outcome, said so,
+   and never retried.
 9. The record: the registry writes the call's ledger row (typed text never
    kept, :meth:`DesktopTypeTool.redact_args`); a picture of the window after
    the action is saved through the artifact store; the turn's trace
@@ -65,6 +76,7 @@ from ..core import risk_door as _risk_door
 from ..core.ids import new_id
 from ..tools.base import Reversibility, RiskClass, Tool, ToolContext, ToolResult
 from . import client
+from . import dialogs as D
 from .programs import ACCESS_ACT, ACCESS_OFF, ACCESS_READ, DesktopPrograms
 from .tools import DOOR, ONCE_REASON, PLACE, _lock_for, program_name, same_program
 
@@ -168,6 +180,11 @@ STOPPED_MIDWAY = (
     "window (desktop_look) before doing it again."
 )
 LOOK_AGAIN = "The window may have changed: read it again (desktop_look) before the next step."
+#: Why the door to the child sent nothing, or cut the action off
+#: (:meth:`_ActTool._go`).
+_EMERGENCY = "emergency"
+_NOT_BEGUN = "not_begun"
+_CUT_OFF = "cut_off"
 
 
 # --------------------------------------------------------------------------- #
@@ -389,37 +406,20 @@ def dialog_title(seen: dict[str, Any], idx: int) -> str:
     return ""
 
 
-#: The ids Windows gives a file dialog's name box and its commit button.
-NAME_BOX_IDS = frozenset({"1001", "1148", "FileNameControlHost"})
-COMMIT_ID = "1"
-
-
-def file_dialog(seen: dict[str, Any]) -> dict[str, Any] | None:
-    """``{"fields": [<the name box's ids>], "open": <only opens>}`` when the
-    window as read is a file dialog (a Windows dialog box with a file name
-    box), else None. The name box is the edit AND the drop-down that holds
-    it: typing into either is a path. ``open`` is True only when its commit
-    button reads exactly "Open": every other file dialog (Save, Export, Save
-    as, one in another language) is checked as one that writes, the safe
-    side."""
-    window = seen["window"]
+def file_dialog(seen: dict[str, Any], idx: int) -> dict[str, Any] | None:
+    """``{"fields": [<the name box's ids>], "open": <only opens>}`` for the
+    file dialog whose rules the control ``seen["nodes"][idx]`` follows (the
+    nearest dialog box around it, the window read or one anywhere inside it:
+    ``desktop/dialogs.governing``), else None. The name box is the edit AND
+    the drop-down that holds it: typing into either is a path. ``open`` is
+    True only when its commit button reads exactly "Open": every other file
+    dialog (Save, Export, Save as, one in another language) is checked as
+    one that writes, the safe side."""
     nodes = seen["nodes"]
-    if str(window.get("cls") or "") != "#32770":
+    gov = D.governing(nodes, idx, seen["window"].get("cls"))
+    if gov is None:
         return None
-    fields: list[str] = []
-    commit = ""
-    for n in nodes:
-        aid = str(n.get("aid") or "")
-        name = str(n.get("name") or "")
-        if n.get("role") in ("edit", "combo box") and n.get("id") and (
-            aid in NAME_BOX_IDS or name.casefold().startswith("file name")
-        ):
-            fields.append(str(n["id"]))
-        if not commit and n.get("role") == "button" and aid == COMMIT_ID:
-            commit = name
-    if not fields:
-        return None
-    return {"fields": fields, "open": commit.strip().replace("&", "").casefold() == "open"}
+    return {"fields": [str(nodes[i]["id"]) for i in gov["boxes"] if nodes[i].get("id")], "open": gov["open"]}
 
 
 def check_save_path(ctx: Any, raw: str) -> tuple[str, str]:
@@ -547,13 +547,24 @@ class _ActTool(Tool):
         refusal = _never_refusal(target, name, extra, mine)
         if refusal is not None:
             return refusal
-        # (6) a file dialog's path, checked by code before it is typed.
-        dialog = file_dialog(seen)
+        # (6) a file dialog that writes, the window read or one anywhere in it
+        # (desktop/dialogs): only its checked path, its commit, and nothing
+        # else; and no key aimed outside it while it is open.
+        root_cls = target.get("cls")
+        found = D.dialogs(seen["nodes"], root_cls)
+        gov = D.governing(seen["nodes"], idx, root_cls, found)
         checked = ""
-        if dialog is not None and not dialog["open"]:
-            checked, why = await self._dialog_path(args, node, dialog, ctx)
-            if why:
-                return _refused(why + NOT_TYPED, program=name, code="outside")
+        if gov is not None and not gov["open"]:
+            rule = D.step(self.action, key=str(self._payload(args).get("key") or ""), role=node.get("role"),
+                          aid=node.get("aid"), on_box=idx in gov["boxes"])
+            if rule == D.REFUSE:
+                return _refused(D.IN_DIALOG, program=name, code="in_dialog")
+            if rule == D.PATH:
+                checked, why = await asyncio.to_thread(check_save_path, ctx, str(args.get("text") or ""))
+                if why:
+                    return _refused(why + NOT_TYPED, program=name, code="outside")
+        elif self.action == "key" and D.outside(found, idx):
+            return _refused(D.KEY_OUTSIDE, program=name, code="dialog_open")
         # (7) the one risk door, in its desktop form.
         from ..browser.risk import browser_risk_decision, risk_row  # noqa: PLC0415
 
@@ -585,9 +596,7 @@ class _ActTool(Tool):
                 end = tail or (_risk_door.NO_RESOLVER_TAIL if resolver is None else _risk_door.NOT_ALLOWED_TAIL)
                 text = f"approval required: {decision.reason}. Nothing was done in {name}. {end}"
                 return _refused(text, program=name, risk=row, status="denied")
-        # (8) the action, raced against Stop.
-        if self._emergency():
-            return _refused(EMERGENCY)
+        # (8) the action, raced against Stop, through the one door to the child.
         request = {
             "op": "act", "action": self.action, "window": target.get("id"), "pid": target.get("pid"),
             "path": target.get("path"), "never": extra, "own_pids": sorted(mine),
@@ -595,11 +604,11 @@ class _ActTool(Tool):
                         "role": str(node.get("role") or "")},
             **self._payload(args),
         }
-        if dialog is not None:
-            request["dialog"] = {"open": bool(dialog["open"]), "checked": checked}
-        out, was_stopped = await self._run(request, turn, target, node, name, doing)
+        if gov is not None:
+            request["dialog"] = {"open": bool(gov["open"]), "checked": checked}
+        out, how = await self._go(request, turn, target, node, name, doing)
         if (
-            not was_stopped and out is not None and out.get("code") == "check_path"
+            not how and out is not None and out.get("code") == "check_path"
             and not (request.get("dialog") or {}).get("checked")
         ):
             # (6b) The child found a file dialog that writes and answered with
@@ -612,11 +621,15 @@ class _ActTool(Tool):
                 return _refused(why + tail, program=name, code="outside", risk=row)
             request["dialog"] = {**(request.get("dialog") or {}),
                                  "checked": full if self.action == "set_value" else raw}
-            if stopped(turn) or self._emergency():
-                return _refused(STOPPED if stopped(turn) else EMERGENCY, program=name)
-            out, was_stopped = await self._run(request, turn, target, node, name, doing)
+            out, how = await self._go(request, turn, target, node, name, doing)
+        if how == _EMERGENCY:
+            return _refused(EMERGENCY, program=name, outcome="not_done", risk=row)
+        if how == _NOT_BEGUN:
+            # Stopped before it began (a Stop pressed while a card was open,
+            # or while the child answered about a Save box): nothing was sent.
+            return _refused(STOPPED, program=name, outcome="stopped", risk=row)
         # (9) the record.
-        if was_stopped:
+        if how == _CUT_OFF:
             text = STOPPED_MIDWAY.format(doing_lc=doing[:1].lower() + doing[1:], name=name)
             if recorder is not None:
                 recorder.record_error(text, where=self.name)
@@ -718,15 +731,23 @@ class _ActTool(Tool):
                 return _refused(DECLINED.format(name=name), program=name, door=DOOR)
             return None
 
-    async def _dialog_path(
-        self, args: dict[str, Any], node: dict[str, Any], dialog: dict[str, Any], ctx: ToolContext
-    ) -> tuple[str, str]:
-        """``(checked path, "")``, or ``("", refusal)``. Only typing into the
-        file name box carries a path here; a press or a key that commits the
-        dialog is checked by the child against the box's own contents."""
-        if self.name != "desktop_type" or str(node.get("id") or "") not in dialog["fields"]:
-            return "", ""
-        return await asyncio.to_thread(check_save_path, ctx, str(args.get("text") or ""))
+    async def _go(
+        self,
+        request: dict[str, Any],
+        turn: str,
+        target: dict[str, Any],
+        node: dict[str, Any],
+        name: str,
+        doing: str,
+    ) -> tuple[dict[str, Any] | None, str]:
+        """THE ONE DOOR TO THE CHILD (both asks of an action go through it):
+        Emergency stop read again just before, then the run raced against
+        Stop. ``(answer, "")``, or ``(None, why)``: :data:`_EMERGENCY` or
+        :data:`_NOT_BEGUN` (nothing was sent), :data:`_CUT_OFF` (Stop landed
+        while the child acted)."""
+        if self._emergency():
+            return None, _EMERGENCY
+        return await self._run(request, turn, target, node, name, doing)
 
     async def _publish(self, payload: dict[str, Any]) -> None:
         bus = self.event_bus
@@ -745,13 +766,15 @@ class _ActTool(Tool):
         node: dict[str, Any],
         name: str,
         doing: str,
-    ) -> tuple[dict[str, Any] | None, bool]:
-        """``(answer, stopped)``: the child's answer, or ``(None, True)`` when
-        Stop landed first (the child is then killed, tree and all)."""
+    ) -> tuple[dict[str, Any] | None, str]:
+        """``(answer, "")``: the child's answer; ``(None, _NOT_BEGUN)`` when
+        the reply was stopped before the action was registered (nothing was
+        sent); ``(None, _CUT_OFF)`` when Stop landed while the child acted
+        (it is then killed, tree and all)."""
         call_id = new_id("dact")
         live = _Live(turn, asyncio.Event(), asyncio.get_running_loop())
         if not _begin(call_id, live):
-            return None, True
+            return None, _NOT_BEGUN
         rect = node.get("rect")
         point = None
         if isinstance(rect, (list, tuple)) and len(rect) == 4:
@@ -767,12 +790,12 @@ class _ActTool(Tool):
             if child in done:
                 out = child.result()
                 outcome = "done" if out.get("ok") else ("unknown" if out.get("lost") else "not_done")
-                return out, False
+                return out, ""
             outcome = "stopped"
             child.cancel()
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await child
-            return None, True
+            return None, _CUT_OFF
         except BaseException:
             outcome = "stopped"
             child.cancel()

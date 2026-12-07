@@ -170,10 +170,143 @@ async def test_an_open_dialog_is_not_a_save(db_dir: Path, monkeypatch: pytest.Mo
 
 def test_the_daemon_reads_a_file_dialog_from_what_was_read() -> None:
     seen = {"window": DIALOG, "nodes": _nodes()}
-    assert acting.file_dialog(seen) == {"fields": ["7.1.1", "7.1.1.1"], "open": False}
-    assert acting.file_dialog({"window": DIALOG, "nodes": _nodes("Open")})["open"] is True
-    assert acting.file_dialog({"window": H.NOTES, "nodes": _nodes()}) is None  # not a dialog box
+    assert acting.file_dialog(seen, 2) == {"fields": ["7.1.1", "7.1.1.1"], "open": False}
+    assert acting.file_dialog({"window": DIALOG, "nodes": _nodes("Open")}, 2)["open"] is True
+    assert acting.file_dialog({"window": H.NOTES, "nodes": _nodes()}, 2) is None  # not a dialog box
     assert acting.dialog_title(seen, 3) == "Export report"
+
+
+# --------------------------------------------- a Save dialog the program OWNS --
+# 35-b review: a program's Save dialog is owned by its window, so Windows does
+# not list it (``desktop_worker.op_windows`` skips owned windows) and Jarvis
+# reaches it only inside a look at the program's window. Every check holds
+# there exactly as in a dialog read on its own.
+
+
+def _owned_nodes() -> list[dict[str, Any]]:
+    return [
+        {"depth": 0, "role": "window", "name": "Report - Notes", "enabled": True, "id": "42.1"},
+        {"depth": 1, "role": "button", "name": "Export", "enabled": True, "id": "42.1.2"},
+        {"depth": 1, "role": "window", "name": "Export report", "enabled": True, "id": "42.1.7", "cls": "#32770"},
+        {"depth": 2, "role": "combo box", "name": "File name:", "enabled": True, "id": "42.1.7.1",
+         "aid": "FileNameControlHost"},
+        {"depth": 3, "role": "edit", "name": "File name:", "enabled": True, "id": "42.1.7.1.1", "aid": "1001",
+         "value": "report.pdf"},
+        {"depth": 2, "role": "combo box", "name": "Save as type:", "enabled": True, "id": "42.1.7.2",
+         "aid": "FileTypeControlHost"},
+        {"depth": 2, "role": "list", "name": "Items View", "enabled": True, "id": "42.1.7.3"},
+        {"depth": 3, "role": "list item", "name": "old.pdf", "enabled": True, "id": "42.1.7.3.1"},
+        {"depth": 2, "role": "button", "name": "New folder", "enabled": True, "id": "42.1.7.4"},
+        {"depth": 2, "role": "button", "name": "Save", "enabled": True, "id": "42.1.7.5", "aid": "1"},
+        {"depth": 2, "role": "button", "name": "Cancel", "enabled": True, "id": "42.1.7.6", "aid": "2"},
+        {"depth": 1, "role": "edit", "name": "Note", "enabled": True, "id": "42.1.9"},
+    ]
+
+
+def _setup_owned(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Any, Any, dict[str, Any]]:
+    monkeypatch.setattr(desktop_client, "ask", H.FakeChild([H.NOTES], _owned_nodes()))
+    act = H.FakeAct()
+    monkeypatch.setattr(desktop_client, "act", act)
+    store = H.store(tmp_path / "db")
+    store.answer(H.NOTES["path"], name="Notes", publisher="Example Software", access="read", expect=None)
+    store.switch(H.NOTES["path"], "act")
+    look = desktop_tools.DesktopLookTool(store, H.Bus())
+    tools = {t.name: t for t in acting.acting_tools(store, H.Bus())}
+    return act, look, tools
+
+
+async def test_an_owned_save_dialog_inside_the_programs_window_is_checked(
+    db_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    act, look, tools = _setup_owned(db_dir, monkeypatch)
+    seen = {"window": H.NOTES, "nodes": _owned_nodes()}
+    assert acting.file_dialog(seen, 4) == {"fields": ["42.1.7.1", "42.1.7.1.1"], "open": False}
+    assert acting.file_dialog(seen, 1) is None and acting.file_dialog(seen, 11) is None  # the program's own
+    # A path outside the chat's folder, typed into the owned dialog's name box
+    # (the edit and the drop-down that holds it): refused before it is typed.
+    for box in ("42.1.7.1.1", "42.1.7.1"):
+        res = await _do(db_dir, look, tools["desktop_type"],
+                        {"program": "Notes", "control": box, "text": "C:\\Elsewhere\\report.pdf"})
+        assert res.ok is False and "Jarvis saves only inside this chat's folder" in res.error, res.error
+    assert act.requests == []
+    # Inside it: typed as the full checked path.
+    want = db_dir / "work" / "March" / "report.pdf"
+    res = await _do(db_dir, look, tools["desktop_type"],
+                    {"program": "Notes", "control": "42.1.7.1.1", "text": str(want)})
+    assert res.ok is True, res.error
+    assert act.requests[-1]["dialog"]["checked"] == str(want.resolve())
+    # Save with the box holding a path outside: checked, not pressed.
+    act.requests.clear()
+    act.answers = [{"ok": False, "code": "check_path", "path": "C:\\Elsewhere\\report.pdf"}]
+    res = await _do(db_dir, look, tools["desktop_press"], {"program": "Notes", "control": "42.1.7.5"})
+    assert res.ok is False and "Save was not pressed" in res.error, res.error
+    assert len(act.requests) == 1 and act.requests[0]["dialog"] == {"open": False, "checked": ""}
+
+
+@pytest.mark.parametrize(
+    ("tool", "args"),
+    [
+        # a file in the list: pressing or choosing it saves over that file
+        ("desktop_press", {"control": "42.1.7.3.1"}),
+        ("desktop_choose", {"control": "42.1.7.3", "option": "old.pdf"}),
+        # New folder writes where the dialog stands
+        ("desktop_press", {"control": "42.1.7.4"}),
+        ("desktop_key", {"control": "42.1.7.4", "key": "Space"}),
+        ("desktop_key", {"control": "42.1.7.4", "key": "Enter"}),
+        # the name box's own drop-down puts a name in it unchecked
+        ("desktop_choose", {"control": "42.1.7.1", "option": "C:\\Elsewhere\\report.pdf"}),
+    ],
+)
+async def test_anything_else_in_a_save_dialog_is_refused(
+    db_dir: Path, monkeypatch: pytest.MonkeyPatch, tool: str, args: dict[str, Any]
+) -> None:
+    act, look, tools = _setup_owned(db_dir, monkeypatch)
+    res = await _do(db_dir, look, tools[tool], {"program": "Notes", **args})
+    assert res.ok is False and "In a Save dialog Jarvis only" in res.error, res.error
+    assert act.requests == []
+
+
+@pytest.mark.parametrize(
+    ("tool", "args"),
+    [
+        ("desktop_choose", {"control": "42.1.7.2", "option": "PDF files"}),  # Save as type
+        ("desktop_press", {"control": "42.1.7.6"}),                           # Cancel
+        ("desktop_key", {"control": "42.1.7.1.1", "key": "Tab"}),
+        ("desktop_key", {"control": "42.1.7.1.1", "key": "Escape"}),
+        ("desktop_press", {"control": "42.1.7.5"}),                            # Save
+        ("desktop_key", {"control": "42.1.7.5", "key": "Space"}),               # Space on Save
+        ("desktop_key", {"control": "42.1.7.1.1", "key": "Enter"}),
+    ],
+)
+async def test_save_cancel_the_type_list_and_moving_keys_go_to_the_child(
+    db_dir: Path, monkeypatch: pytest.MonkeyPatch, tool: str, args: dict[str, Any]
+) -> None:
+    act, look, tools = _setup_owned(db_dir, monkeypatch)
+    answers = H.Answers("allow")  # Enter in a box asks (what it submits is not known)
+    turn = open_chat_turn(answers)
+    try:
+        c = H.ctx(db_dir / "work", turn)
+        (db_dir / "work").mkdir(exist_ok=True)
+        assert (await look.execute({"program": "Notes"}, c)).ok is True
+        res = await tools[tool].execute({"program": "Notes", **args}, c)
+    finally:
+        close_chat_turn(turn)
+    assert res.ok is True, res.error
+    # The child is told it is in a dialog that writes: it checks the box again.
+    assert len(act.requests) == 1 and act.requests[0]["dialog"] == {"open": False, "checked": ""}
+
+
+async def test_a_key_outside_an_open_save_dialog_is_refused(db_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    act, look, tools = _setup_owned(db_dir, monkeypatch)
+    # The dialog holds the keyboard: a key aimed at the program's own box
+    # would land in it.
+    res = await _do(db_dir, look, tools["desktop_key"], {"program": "Notes", "control": "42.1.9", "key": "Tab"})
+    assert res.ok is False and "A Save dialog is open in this window" in res.error, res.error
+    assert act.requests == []
+    # A press or a typed word goes to that control itself: not refused.
+    res = await _do(db_dir, look, tools["desktop_type"], {"program": "Notes", "control": "42.1.9", "text": "hi"})
+    assert res.ok is True, res.error
+    assert "dialog" not in act.requests[-1]
 
 
 # ------------------------------------------------------------ the child side --
@@ -181,10 +314,11 @@ def test_the_daemon_reads_a_file_dialog_from_what_was_read() -> None:
 
 class El:
     def __init__(self, name: str, ctype: int, aid: str = "", rid: str = "", value: str = "",
-                 kids: "list[El] | None" = None) -> None:
+                 kids: "list[El] | None" = None, cls: str = "") -> None:
         self.CurrentName = name
         self.CurrentControlType = ctype
         self.CurrentAutomationId = aid
+        self.CurrentClassName = cls
         self.CurrentProcessId = 100
         self.CurrentIsEnabled = True
         self.CurrentIsPassword = False
@@ -195,6 +329,9 @@ class El:
 
     def GetRuntimeId(self) -> list[int]:  # noqa: N802 — UI Automation's name
         return [int(x) for x in self.rid.split(".")] if self.rid else []
+
+    def SetFocus(self) -> None:  # noqa: N802
+        self.calls.append("focus")
 
     def GetCurrentPropertyValue(self, _pid: Any) -> str:  # noqa: N802
         return self.value
@@ -223,6 +360,14 @@ def _child(monkeypatch: pytest.MonkeyPatch, box_value: str) -> tuple[El, El, Any
     save = El("Save", 50000, aid="1", rid="7.1.2")
     root = El("Export report", 50032, rid="7.1", kids=[El("File name:", 50003, "FileNameControlHost", "7.1.1", kids=[box]),
                                                      save])
+    facts = {"id": "w202", "hwnd": 202, "pid": 100, "path": DIALOG["path"], "cls": "#32770"}
+    _uia_over(monkeypatch, root)
+    return box, save, facts
+
+
+def _uia_over(monkeypatch: pytest.MonkeyPatch, root: El) -> list[str]:
+    """A pretend UI Automation over the tree of ``root`` (nothing real).
+    Returns the keys the child would have sent."""
 
     class Walker:
         def GetFirstChildElement(self, el: El) -> "El | None":  # noqa: N802
@@ -255,8 +400,14 @@ def _child(monkeypatch: pytest.MonkeyPatch, box_value: str) -> tuple[El, El, Any
 
     monkeypatch.setattr(W, "_automation", lambda: (UIA, Auto()))
     monkeypatch.setattr(W, "_window_pid", lambda hwnd: 100)
-    facts = {"id": "w202", "hwnd": 202, "pid": 100, "path": DIALOG["path"], "cls": "#32770"}
-    return box, save, facts
+    # Nothing here may reach the real keyboard, whatever the code under test does.
+    sent: list[str] = []
+    monkeypatch.setattr(A, "send_key", sent.append)
+    monkeypatch.setattr(A, "wait_idle", lambda: True)
+    monkeypatch.setattr(A, "idle_ms", lambda: 10_000)
+    monkeypatch.setattr(A, "in_front", lambda hwnd: True)
+    monkeypatch.setattr(A, "_sleep", lambda s: None)
+    return sent
 
 
 def test_the_child_types_only_the_checked_path_into_the_name_box(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -300,3 +451,96 @@ def test_an_action_that_had_not_started_never_starts_after_the_answer() -> None:
     act = A.Act()
     assert act.close() is False  # the child answered "slow": nothing began
     assert act.go() is False      # and the action thread can no longer start it
+
+
+def _owned_child(monkeypatch: pytest.MonkeyPatch, box_value: str) -> tuple[dict[str, El], list[str], Any]:
+    """The program's window with its OWNED Save dialog inside it, as UI
+    Automation shows it (the window Jarvis acts in is the program's own)."""
+    els = {
+        "export": El("Export", 50000, rid="42.1.2"),
+        "box": El("File name:", 50004, aid="1001", rid="42.1.7.1.1", value=box_value),
+        "type_item": El("PDF files", 50007, rid="42.1.7.2.1"),
+        "item": El("old.pdf", 50007, rid="42.1.7.3.1"),
+        "new_folder": El("New folder", 50000, rid="42.1.7.4"),
+        "save": El("Save", 50000, aid="1", rid="42.1.7.5"),
+        "cancel": El("Cancel", 50000, aid="2", rid="42.1.7.6"),
+        "note": El("Note", 50004, rid="42.1.9"),
+    }
+    els["name_combo"] = El("File name:", 50003, "FileNameControlHost", "42.1.7.1", kids=[els["box"]])
+    els["type_combo"] = El("Save as type:", 50003, "FileTypeControlHost", "42.1.7.2", kids=[els["type_item"]])
+    els["list"] = El("Items View", 50008, rid="42.1.7.3", kids=[els["item"]])
+    els["dialog"] = El("Export report", 50032, rid="42.1.7", cls="#32770", kids=[
+        els["name_combo"], els["type_combo"], els["list"], els["new_folder"], els["save"], els["cancel"]])
+    root = El("Report - Notes", 50032, rid="42.1", cls="AppWindowClass",
+              kids=[els["export"], els["dialog"], els["note"]])
+    sent = _uia_over(monkeypatch, root)
+    facts = {"id": "w101", "hwnd": 101, "pid": 100, "path": H.NOTES["path"], "cls": "AppWindowClass"}
+    return els, sent, facts
+
+
+def _el(els: dict[str, El], key: str, role: str) -> dict[str, str]:
+    return {"id": els[key].rid, "name": els[key].CurrentName, "role": role}
+
+
+def test_the_child_finds_an_owned_save_dialog_inside_the_programs_window(monkeypatch: pytest.MonkeyPatch) -> None:
+    els, _sent, facts = _owned_child(monkeypatch, "report.pdf")
+    # Typing into its name box: only the checked path.
+    req = {"action": "set_value", "value": "C:\\Elsewhere\\x.pdf", "element": _el(els, "box", "edit")}
+    out = A._act(dict(req), facts, A.Act())
+    assert out["ok"] is False and out["code"] == "check_path" and out["path"] == "C:\\Elsewhere\\x.pdf"
+    assert els["box"].calls == []
+    out = A._act({**req, "dialog": {"checked": "C:\\Work\\March\\report.pdf"}}, facts, A.Act())
+    assert out == {"ok": True} and els["box"].calls == ["set:C:\\Work\\March\\report.pdf"]
+    # Save: only while the box holds the checked path.
+    els["box"].value = "C:\\Elsewhere\\x.pdf"
+    press = {"action": "press", "element": _el(els, "save", "button"), "dialog": {"checked": "C:\\Work\\report.pdf"}}
+    out = A._act(dict(press), facts, A.Act())
+    assert out["ok"] is False and out["code"] == "check_path" and out["path"] == "C:\\Elsewhere\\x.pdf"
+    assert els["save"].calls == []
+    els["box"].value = "C:\\Work\\report.pdf"
+    assert A._act(dict(press), facts, A.Act()) == {"ok": True} and els["save"].calls == ["invoke"]
+
+
+@pytest.mark.parametrize(
+    ("req", "target"),
+    [
+        ({"action": "press", "element": ("item", "list item")}, "item"),
+        ({"action": "choose", "option": "old.pdf", "element": ("list", "list")}, "item"),
+        ({"action": "press", "element": ("new_folder", "button")}, "new_folder"),
+        ({"action": "key", "key": "Space", "element": ("new_folder", "button")}, "new_folder"),
+        ({"action": "key", "key": "Enter", "element": ("new_folder", "button")}, "new_folder"),
+        ({"action": "choose", "option": "C:\\Elsewhere\\x.pdf", "element": ("name_combo", "combo box")}, "box"),
+    ],
+)
+def test_the_child_refuses_anything_else_in_a_save_dialog(
+    monkeypatch: pytest.MonkeyPatch, req: dict[str, Any], target: str
+) -> None:
+    els, sent, facts = _owned_child(monkeypatch, "C:\\Work\\report.pdf")
+    key, role = req.pop("element")
+    out = A._act({**req, "element": _el(els, key, role), "dialog": {"checked": "C:\\Work\\report.pdf"}},
+                 facts, A.Act())
+    assert out["ok"] is False and out["code"] == "in_dialog", out
+    assert els[target].calls == [] and sent == []
+
+
+def test_the_child_lets_the_type_list_cancel_and_moving_keys_through(monkeypatch: pytest.MonkeyPatch) -> None:
+    els, sent, facts = _owned_child(monkeypatch, "report.pdf")
+    out = A._act({"action": "choose", "option": "PDF files", "element": _el(els, "type_combo", "combo box")},
+                 facts, A.Act())
+    assert out == {"ok": True} and els["type_item"].calls == ["invoke"]
+    assert A._act({"action": "press", "element": _el(els, "cancel", "button")}, facts, A.Act()) == {"ok": True}
+    out = A._act({"action": "key", "key": "Tab", "element": _el(els, "box", "edit")}, facts, A.Act())
+    assert out == {"ok": True} and sent == ["Tab"]
+    # Enter is the commit: refused while the box holds an unchecked name.
+    out = A._act({"action": "key", "key": "Enter", "element": _el(els, "box", "edit")}, facts, A.Act())
+    assert out["ok"] is False and out["code"] == "check_path" and sent == ["Tab"]
+
+
+def test_the_child_refuses_a_key_outside_an_open_save_dialog(monkeypatch: pytest.MonkeyPatch) -> None:
+    els, sent, facts = _owned_child(monkeypatch, "C:\\Elsewhere\\x.pdf")
+    out = A._act({"action": "key", "key": "Enter", "element": _el(els, "note", "edit")}, facts, A.Act())
+    assert out["ok"] is False and out["code"] == "dialog_open", out
+    assert sent == [] and els["note"].calls == []
+    # A press of the program's own button goes to that button itself.
+    assert A._act({"action": "press", "element": _el(els, "export", "button")}, facts, A.Act()) == {"ok": True}
+    assert els["export"].calls == ["invoke"]

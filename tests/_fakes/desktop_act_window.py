@@ -10,6 +10,15 @@ keeps typing where they were), with:
 * a button "Export" that opens the Windows Save dialog and writes the Name
   box's text into the file chosen there, then prints ``saved <path>``.
 
+With ``dialog`` as its second argument it also opens, at once and without
+taking the front, a dialog box of its own ("Export report", window class
+``#32770``) OWNED by its window, the way a program's Save dialog is: a file
+name box (control id 1001) holding :data:`DIALOG_NAME`, "Save" (id 1: it
+writes the Name box's text into the file the name box names), "Cancel" (id 2)
+and "New folder" (id 3: it leaves :data:`NEW_FOLDER_MARK` in its working
+folder). Windows does not list an owned window as a program's window, so
+Jarvis reaches it only inside a look at the program's window (35-b review).
+
 It prints ``ready`` and waits until it is closed or killed. Made-up words
 only; it reads nothing of the PC's.
 """
@@ -20,8 +29,16 @@ import ctypes
 import sys
 
 BEFORE = "before 35b"
+DIALOG_TITLE = "Export report"
+DIALOG_NAME = "report.txt"
+NEW_FOLDER_MARK = "new-folder-pressed.txt"
 
 WS_OVERLAPPEDWINDOW = 0x00CF0000
+WS_POPUP = 0x80000000
+WS_CAPTION = 0x00C00000
+WS_SYSMENU = 0x00080000
+GWLP_WNDPROC = -4
+ID_SAVE, ID_CANCEL, ID_NEW_FOLDER, ID_NAME_BOX = 1, 2, 3, 1001
 WS_CHILD = 0x40000000
 WS_VISIBLE = 0x10000000
 WS_BORDER = 0x00800000
@@ -54,6 +71,11 @@ if sys.platform == "win32":  # importable anywhere; it runs only on Windows
     ]
     user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
     user32.SetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPCWSTR]
+    user32.SetWindowLongPtrW.restype = ctypes.c_void_p
+    user32.SetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_void_p]
+    user32.CallWindowProcW.restype = LRESULT
+    user32.CallWindowProcW.argtypes = [ctypes.c_void_p, wintypes.HWND, wintypes.UINT, wintypes.WPARAM,
+                                       wintypes.LPARAM]
 
     class WNDCLASSW(ctypes.Structure):
         _fields_ = [
@@ -101,6 +123,48 @@ if sys.platform == "win32":  # importable anywhere; it runs only on Windows
         else:
             print("cancelled", flush=True)
 
+    KEEP: dict[str, object] = {}
+
+    def _dialog_proc(hwnd: int, msg: int, wparam: int, lparam: int) -> int:
+        if msg == WM_COMMAND:
+            which = wparam & 0xFFFF
+            if which == ID_SAVE:
+                path = _text(BOXES["file"])
+                try:
+                    with open(path, "w", encoding="utf-8") as fh:
+                        fh.write(_text(BOXES["name"]))
+                    print(f"saved {path}", flush=True)
+                except OSError:
+                    print("not saved", flush=True)
+                return 0
+            if which == ID_NEW_FOLDER:
+                with open(NEW_FOLDER_MARK, "w", encoding="utf-8") as fh:
+                    fh.write("pressed")
+                return 0
+            if which == ID_CANCEL:
+                return 0
+        return user32.CallWindowProcW(KEEP["old"], hwnd, msg, wparam, lparam)
+
+    def _owned_dialog(owner: int, hinst: int) -> int:
+        """A dialog box OWNED by ``owner``, shown without taking the front."""
+        dlg = user32.CreateWindowExW(WS_EX_NOACTIVATE, "#32770", DIALOG_TITLE, WS_POPUP | WS_CAPTION | WS_SYSMENU,
+                                     200, 200, 460, 200, owner, None, hinst, None)
+        if not dlg:
+            return 0
+        user32.CreateWindowExW(0, "STATIC", "File name:", WS_CHILD | WS_VISIBLE, 16, 20, 90, 24, dlg, None,
+                               hinst, None)
+        BOXES["file"] = user32.CreateWindowExW(0, "EDIT", DIALOG_NAME, WS_CHILD | WS_VISIBLE | WS_BORDER
+                                               | ES_AUTOHSCROLL | WS_TABSTOP, 110, 20, 320, 26, dlg,
+                                               ID_NAME_BOX, hinst, None)
+        for text, cid, x in (("Save", ID_SAVE, 110), ("Cancel", ID_CANCEL, 220), ("New folder", ID_NEW_FOLDER, 330)):
+            user32.CreateWindowExW(0, "BUTTON", text, WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON | WS_TABSTOP,
+                                   x, 70, 100, 28, dlg, cid, hinst, None)
+        proc = WNDPROC(_dialog_proc)
+        KEEP["proc"] = proc
+        KEEP["old"] = user32.SetWindowLongPtrW(dlg, GWLP_WNDPROC, ctypes.cast(proc, ctypes.c_void_p))
+        user32.ShowWindow(dlg, SW_SHOWNOACTIVATE)
+        return int(dlg)
+
     def _proc(hwnd: int, msg: int, wparam: int, lparam: int) -> int:
         if msg == WM_COMMAND:
             which = wparam & 0xFFFF
@@ -142,6 +206,9 @@ def main() -> int:
         print("failed", flush=True)
         return 1
     user32.ShowWindow(top, SW_SHOWNOACTIVATE)
+    if len(sys.argv) > 2 and sys.argv[2] == "dialog" and not _owned_dialog(top, hinst):
+        print("failed", flush=True)
+        return 1
     print("ready", flush=True)
     msg = wintypes.MSG()
     while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
