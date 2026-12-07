@@ -835,6 +835,13 @@ def ending_words(task: dict[str, Any], report: dict[str, str]) -> str:
     if state in ("needs_you", "stopped") or (state == "failed" and row.get("tests") == "failed"):
         bits.extend(str(n).rstrip(".") for n in (row.get("needs") or [])[:1])
     files = int(row.get("files") or 0)
+    if task.get("continue_thread"):
+        # 12-b: a carry-on's branch holds the earlier work too; its ending
+        # says what THIS step changed (its own commit), never the branch's
+        # total as if it were its own.
+        morning = task.get("morning") if isinstance(task.get("morning"), dict) else {}
+        own = morning.get("commit") if isinstance(morning.get("commit"), dict) else {}
+        files = int(own.get("files") or 0)
     if files:
         bits.append(f"{files} file{'s' if files != 1 else ''} changed")
     if row.get("tests") == "passed":

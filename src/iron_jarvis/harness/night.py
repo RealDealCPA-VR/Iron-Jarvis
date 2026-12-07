@@ -793,6 +793,25 @@ def set_morning(engine: Any, task_id: str, facts: dict[str, Any], *, commit_sha:
         log.warning("a night task's morning facts could not be kept", exc_info=True)
 
 
+def commit_kept_by_another(engine: Any, sha: str, task_id: str) -> bool:
+    """Next leaps 12-b: is ``sha`` already ANOTHER task's own commit? A task
+    that carries on a session (``continue_thread`` — the phone's carry-on,
+    the board's drop) and changes nothing finds the branch's newest night
+    commit is the EARLIER task's; the settle's crash recovery must never
+    take it as this task's ("never claims a change it did not make").
+    BLOCKING; an unreadable table answers True (claim nothing)."""
+    sha = str(sha or "").strip()[:12]
+    if not sha:
+        return False
+    try:
+        with session_scope(engine) as db:
+            rows = db.exec(select(NightTaskRecord.id).where(NightTaskRecord.commit_sha == sha)).all()
+        return any(str(r) != str(task_id or "") for r in rows)
+    except Exception:  # noqa: BLE001
+        log.warning("a night task's commit could not be checked against the others", exc_info=True)
+        return True
+
+
 def main_before(engine: Any, task_id: str) -> str:
     with session_scope(engine) as db:
         row = db.get(NightTaskRecord, str(task_id or ""))

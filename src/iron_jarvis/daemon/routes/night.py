@@ -428,10 +428,13 @@ async def _settle_morning(d: Any, task: dict[str, Any], thread: str, git: "dict[
                     prior = (task.get("morning") or {}).get("commit")
                     commit = dict(prior) if isinstance(prior, dict) and prior.get("sha") else {
                         "sha": str(task["commit_sha"]), "subject": "", "files": 0}
-                elif done.get("nothing") and isinstance(done.get("recovered"), dict):
+                elif done.get("nothing") and isinstance(done.get("recovered"), dict) and not (
+                        await asyncio.to_thread(N.commit_kept_by_another, engine,
+                                                str(done["recovered"].get("sha") or ""), tid)):
                     # v1.399.0 review: the same, when the stop came before even
                     # the RECORD of the commit was written — the branch's own
-                    # newest commit carries the night trailer.
+                    # newest commit carries the night trailer. 12-b: never an
+                    # EARLIER task's commit (a carry-on that changed nothing).
                     commit = dict(done["recovered"])
                     notes.append(("commit", M.commit_note_words(branch, commit["sha"])))
                 elif done.get("nothing"):
@@ -449,7 +452,10 @@ async def _settle_morning(d: Any, task: dict[str, Any], thread: str, git: "dict[
         # v1.513.0 (second review T7): only on the branch's own word that it
         # holds nothing (unreadable numbers decide nothing).
         empty_branch = bool(numbers) and not int(numbers.get("files") or 0) and not int(numbers.get("ahead") or 0)
-        if nothing_changed and empty_branch and N.ended_doing_nothing(
+        # 12-b: a task that CARRIES ON a session finds the earlier work on its
+        # branch; that work is not this task's, so its own "nothing changed"
+        # is the whole answer.
+        if nothing_changed and (empty_branch or task.get("continue_thread")) and N.ended_doing_nothing(
                 state, fin, changed=False, try_on=bool(task.get("try_on"))):
             state = N.NEEDS_YOU
             notes.append(("did_nothing", N.DID_NOTHING_WORDS))
