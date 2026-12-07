@@ -120,6 +120,7 @@ async def test_a_path_inside_the_chats_folder_is_typed_as_the_full_checked_path(
 ) -> None:
     act, look, tools = _setup(db_dir, monkeypatch)
     want = db_dir / "work" / "March" / "report.pdf"
+    want.parent.mkdir(parents=True, exist_ok=True)  # a dialog saves only into a folder that exists
     res = await _do(db_dir, look, tools["desktop_type"],
                     {"program": "Notes", "control": "7.1.1.1", "text": str(want)})
     assert res.ok is True, res.error
@@ -140,6 +141,7 @@ async def test_a_tasks_own_limits_refuse_too(db_dir: Path, monkeypatch: pytest.M
 
     monkeypatch.setattr(scope_mod, "refusal_for", refusal_for)
     want = db_dir / "work" / "March" / "report.pdf"
+    want.parent.mkdir(parents=True, exist_ok=True)  # a dialog saves only into a folder that exists
     res = await _do(db_dir, look, tools["desktop_type"],
                     {"program": "Notes", "control": "7.1.1.1", "text": str(want)}, task_scope=object())
     assert res.ok is False and "read-only for this task" in res.error
@@ -305,6 +307,7 @@ async def test_a_path_jarvis_typed_is_what_the_save_is_checked_on(
     # again as it is.
     act, look, tools = _setup(db_dir, monkeypatch)
     want = db_dir / "work" / "March" / "report.pdf"
+    want.parent.mkdir(parents=True, exist_ok=True)  # a dialog saves only into a folder that exists
     turn = open_chat_turn(H.Answers("allow"))
     try:
         c = H.ctx(db_dir / "work", turn)
@@ -429,6 +432,7 @@ async def test_an_owned_save_dialog_inside_the_programs_window_is_checked(
     assert act.requests == []
     # Inside it: typed as the full checked path.
     want = db_dir / "work" / "March" / "report.pdf"
+    want.parent.mkdir(parents=True, exist_ok=True)  # a dialog saves only into a folder that exists
     res = await _do(db_dir, look, tools["desktop_type"],
                     {"program": "Notes", "control": "42.1.7.1.1", "text": str(want)})
     assert res.ok is True, res.error
@@ -627,6 +631,7 @@ async def test_only_a_checked_path_is_typed_into_a_dialog_the_program_draws(
     assert res.ok is False and "only inside this chat's folder" in res.error, res.error
     assert "Nothing was typed." in res.error and act.requests == []
     want = db_dir / "work" / "March" / "report.pdf"
+    want.parent.mkdir(parents=True, exist_ok=True)  # a dialog saves only into a folder that exists
     res = await _do(db_dir, look, tools["desktop_type"], {"program": "Notes", "control": box, "text": str(want)})
     assert res.ok is True, res.error
     assert act.requests[-1]["dialog"] == {"checked": str(want.resolve())}
@@ -1509,8 +1514,11 @@ async def test_a_dialog_box_the_look_could_not_read_to_its_name_box_refuses_ever
             ("desktop_press", {"control": "42.1.7.1"}, UNSURE_WORDS, "in_dialog"),      # Save
             ("desktop_press", {"control": "42.1.7.2"}, UNSURE_WORDS, "in_dialog"),      # Cancel
             ("desktop_key", {"control": "42.1.7.1", "key": "Space"}, UNSURE_WORDS, "in_dialog"),
-            # the program's own button, read before the dialog: the key would land in it
-            ("desktop_key", {"control": "42.1.2", "key": "Tab"}, "A Save or Open dialog is open", "dialog_open"),
+            # the program's own button, read before the dialog: the key would
+            # land in it. Not known to be a Save dialog: the words say Jarvis
+            # could not read it (review round 8).
+            ("desktop_key", {"control": "42.1.2", "key": "Tab"}, "could not read part of this window",
+             "dialog_open"),
         ]:
             res = await tools[tool].execute({"program": "Notes", **args}, c)
             assert res.ok is False and words in res.error, (tool, args, res.error)

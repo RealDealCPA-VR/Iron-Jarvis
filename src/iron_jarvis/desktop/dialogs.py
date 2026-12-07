@@ -199,6 +199,15 @@ KEY_OUTSIDE = (
     "A Save or Open dialog is open in this window, and a key would land in it. Finish it first (type the "
     "full path into its file name box, then press Save or Open) or press Cancel. Nothing was pressed."
 )
+#: The same refusal when no file dialog is known to be open, only a part of
+#: the window Jarvis could not read that may be one (``unsure``: a window
+#: whose class or a control whose role could not be read, a dialog box read
+#: only in part; 35-b review round 8).
+KEY_UNREAD = (
+    "Jarvis could not read part of this window (it may be a Save or Open dialog), so it does not press a key "
+    "that could land there. Read the window again (desktop_look); if that part is still not read, do this "
+    "step yourself. Nothing was pressed."
+)
 
 
 def _depth(node: dict[str, Any]) -> int:
@@ -385,6 +394,31 @@ def outside(found: list[dict[str, Any]], idx: int) -> bool:
     return any(not f["at"] <= idx < f["end"] for f in found)
 
 
+def outside_words(found: list[dict[str, Any]], idx: int) -> str:
+    """The words for a key refused by :func:`outside`: :data:`KEY_OUTSIDE`
+    when a file dialog found whole is open with ``nodes[idx]`` outside it;
+    :data:`KEY_UNREAD` when every one it is outside of is only ``unsure`` (a
+    part Jarvis could not read, which may or may not be a dialog: never
+    said to be one); "" when it is outside none. Pure."""
+    around = [f for f in found if not f["at"] <= idx < f["end"]]
+    if not around:
+        return ""
+    return KEY_UNREAD if all(f.get("unsure") for f in around) else KEY_OUTSIDE
+
+
+def unquote(text: Any) -> str:
+    """What a file name box's text names, as the path check and the acting
+    child read it: without the white space at its two ends and ONE pair of
+    double quotes around it (a dialog reads ``"C:\\x.pdf"`` as that one
+    file). Nothing inside is changed: any other double quote stays, and
+    ``acting.check_save_path`` refuses it (a dialog reads quotes inside as a
+    list of several files). Pure."""
+    s = str(text or "").strip()
+    if len(s) >= 2 and s[0] == s[-1] == '"':
+        s = s[1:-1]
+    return s
+
+
 def step(
     action: str, *, key: str = "", role: Any = "", aid: Any = "", on_box: bool = False, native: bool = True,
     view: bool = False,
@@ -513,8 +547,8 @@ def refusal(gov: dict[str, Any]) -> str:
 __all__ = [
     "ACTING_KEYS", "BOX_HOLDERS", "BOX_UP", "CANCEL_ID", "COMMIT", "COMMIT_ID", "DIALOG_CHANGED", "DIALOG_CLASS",
     "FOCUS_UP", "FREE", "IN_DIALOG", "IN_OWN_DIALOG",
-    "KEY_OUTSIDE", "NAME_BOX_KEYS", "NAME_BOX_ROLES", "NAME_EDIT_ID", "NAME_HOST_IDS", "NAME_HOST_WORDS", "PATH",
-    "PROMPT", "REFUSE",
+    "KEY_OUTSIDE", "KEY_UNREAD", "NAME_BOX_KEYS", "NAME_BOX_ROLES", "NAME_EDIT_ID", "NAME_HOST_IDS",
+    "NAME_HOST_WORDS", "PATH", "PROMPT", "REFUSE",
     "ROW_ROLES", "UNSURE", "VIEW_ROLES", "dialogs", "governing", "in_view", "is_name_box", "judge", "lands", "outside",
-    "refusal", "step", "verdict",
+    "outside_words", "refusal", "step", "unquote", "verdict",
 ]

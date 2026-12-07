@@ -420,7 +420,10 @@ def _nodes(
 
 
 def _norm(path: Any) -> str:
-    text = " ".join(str(path or "").split()).strip().strip('"')
+    """A path as the commit check compares it: read as the daemon's check
+    reads it (``dialogs.unquote``: nothing inside changed, so two spaces are
+    not one, 35-b review round 8)."""
+    text = D.unquote(path)
     return os.path.normpath(text).casefold() if text else ""
 
 
@@ -662,7 +665,8 @@ def _act(req: dict, facts: dict[str, Any], act: Act) -> dict[str, Any]:
             if refused is not None:
                 return refused
     elif action == "key" and D.outside(found, idx):
-        return W.refuse("dialog_open", D.KEY_OUTSIDE)
+        # Known to be a file dialog, or only a part this walk could not read.
+        return W.refuse("dialog_open", D.outside_words(found, idx))
     if action == "press":
         refused = _press(el, UIA, act)
     elif action == "set_value":

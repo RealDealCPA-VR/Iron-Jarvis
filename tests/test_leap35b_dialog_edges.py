@@ -217,6 +217,7 @@ async def test_a_dialog_cut_by_the_depth_asked_is_read_whole_at_the_default_dept
     turn = open_chat_turn(answers)
     (db_dir / "work").mkdir()
     want = db_dir / "work" / "March" / "report.pdf"
+    want.parent.mkdir(parents=True, exist_ok=True)  # a dialog saves only into a folder that exists
     try:
         c = H.ctx(db_dir / "work", turn)
         # Read with a small depth: the file name box is past it, so the dialog

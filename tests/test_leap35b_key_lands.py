@@ -574,7 +574,8 @@ async def test_the_daemon_refuses_in_a_window_whose_class_its_look_could_not_rea
         res = await tools["desktop_press"].execute({"program": "Notes", "control": "42.1.7.5"}, c)
         assert res.ok is False and UNSURE_WORDS in res.error and res.data["code"] == "in_dialog", res.error
         res = await tools["desktop_key"].execute({"program": "Notes", "control": "42.1.9", "key": "Tab"}, c)
-        assert res.ok is False and res.data["code"] == "dialog_open", res.error
+        # Only SUSPECTED to be a dialog: the words say what is known (round 8).
+        assert res.ok is False and res.data["code"] == "dialog_open" and res.error == D.KEY_UNREAD, res.error
     finally:
         close_chat_turn(turn)
     assert answers.asked == [] and act.requests == [] and els["save"].calls == [] and sent == []
@@ -588,8 +589,64 @@ def test_the_child_refuses_in_a_window_whose_class_or_role_it_could_not_read(
     out = A._act({"action": "press", "element": _el(els, "save", "button")}, facts, A.Act())
     assert out["ok"] is False and out["code"] == "in_dialog" and UNSURE_WORDS in out["error"], out
     out = A._act({"action": "key", "key": "Tab", "element": _el(els, "note", "edit")}, facts, A.Act())
-    assert out["ok"] is False and out["code"] == "dialog_open", out
+    assert out["ok"] is False and out["code"] == "dialog_open" and out["error"] == D.KEY_UNREAD, out
     assert els["save"].calls == [] and sent == []
+
+
+# ===== a key near a part Jarvis could not read is refused in true words (round 8) ==
+
+
+def test_a_key_outside_only_a_suspected_dialog_says_jarvis_could_not_read_it() -> None:
+    assert "could not read part of this window" in D.KEY_UNREAD and "Nothing was pressed" in D.KEY_UNREAD
+    assert "is open" not in D.KEY_UNREAD
+    known = {"at": 1, "end": 3, "boxes": [2], "native": True}
+    suspected = {"at": 4, "end": 6, "boxes": [], "native": True, "unsure": True}
+    assert D.outside_words([suspected], 0) == D.KEY_UNREAD
+    assert D.outside_words([known], 0) == D.KEY_OUTSIDE                # a file dialog read whole
+    assert D.outside_words([known, suspected], 0) == D.KEY_OUTSIDE     # one known is enough to say so
+    assert D.outside_words([suspected], 5) == ""                       # inside it: not this refusal
+
+
+def _no_dialog_window(monkeypatch: pytest.MonkeyPatch) -> tuple[dict[str, El], list[str], Any]:
+    """A program's window with NO dialog: a list whose second row went away
+    while it was read (its role cannot be read), and a box."""
+    els = {
+        "row1": El("first.txt", 50007, rid="42.1.3.1"),
+        "row2": _NoRole("second.txt", 50007, rid="42.1.3.2"),
+        "note": El("Note", 50004, rid="42.1.9"),
+    }
+    els["list"] = El("Files", 50008, rid="42.1.3", kids=[els["row1"], els["row2"]])
+    root = El("Report - Notes", 50032, rid="42.1", cls="AppWindowClass", kids=[els["list"], els["note"]])
+    sent = _uia_over(monkeypatch, root)
+    facts = {"id": "w101", "hwnd": 101, "pid": 100, "path": H.NOTES["path"], "cls": "AppWindowClass"}
+    return els, sent, facts
+
+
+def test_the_child_never_says_a_dialog_is_open_when_it_only_could_not_read_a_row(
+    monkeypatch: pytest.MonkeyPatch
+) -> None:
+    els, sent, facts = _no_dialog_window(monkeypatch)
+    out = A._act({"action": "key", "key": "Tab", "element": _el(els, "note", "edit")}, facts, A.Act())
+    assert out["ok"] is False and out["code"] == "dialog_open" and out["error"] == D.KEY_UNREAD, out
+    assert "A Save or Open dialog is open" not in out["error"] and sent == []
+
+
+async def test_the_daemon_never_says_a_dialog_is_open_when_its_look_could_not_read_a_window(
+    db_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The look: no file dialog, one window inside whose class could not be
+    # read (the reader marks it may_be_dialog).
+    nodes = [
+        {"depth": 0, "role": "window", "name": "Report - Notes", "enabled": True, "id": "42.1"},
+        {"depth": 1, "role": "window", "name": "", "enabled": True, "id": "42.1.4", "cls": "", "may_be_dialog": True},
+        {"depth": 1, "role": "edit", "name": "Note", "enabled": True, "id": "42.1.9"},
+    ]
+    res, act = await _key(db_dir, monkeypatch, nodes, "42.1.9", "Tab")
+    assert res.ok is False and res.data["code"] == "dialog_open" and res.error == D.KEY_UNREAD, res.error
+    assert act.requests == []
+    # The control: a file dialog read whole is said to be open.
+    res, act = await _key(db_dir, monkeypatch, _owned_nodes(CHECKED), "42.1.9", "Tab")
+    assert res.ok is False and res.error == D.KEY_OUTSIDE and act.requests == [], res.error
 
 
 def test_the_older_dialog_read_whole_is_checked_by_its_ids(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -641,20 +698,25 @@ async def test_a_shortcut_is_refused_before_anything_is_typed(db_dir: Path, monk
 
 def test_a_folder_shortcut_is_refused(ws: Path) -> None:
     # A folder Windows shows as a link to another (its desktop.ini and
-    # target.lnk): the dialog saves into the folder it points to.
+    # target.lnk): the dialog saves into the folder it points to. Since
+    # review round 8 ANY desktop.ini refuses (test_leap35b_path_is_the_file).
     (ws / "sub" / "desktop.ini").write_text("[.ShellClassInfo]\n", encoding="utf-8")
     (ws / "sub" / "target.lnk").write_bytes(b"L")
     path, why = acting.check_save_path(_ctx(ws), str(ws / "sub" / "x.pdf"))
-    assert path == "" and "goes through a shortcut (sub)" in why, why
-    (ws / "sub" / "target.lnk").unlink()  # only one of the two: an ordinary folder
+    assert path == "" and "goes through the folder sub, which holds a desktop.ini file" in why, why
+    (ws / "sub" / "target.lnk").unlink()
+    assert acting.check_save_path(_ctx(ws), str(ws / "sub" / "x.pdf"))[0] == ""
+    (ws / "sub" / "desktop.ini").unlink()  # neither: an ordinary folder
     assert acting.check_save_path(_ctx(ws), str(ws / "sub" / "x.pdf")) == (str((ws / "sub" / "x.pdf").resolve()), "")
 
 
 def test_a_name_between_percent_signs_is_refused(ws: Path) -> None:
     path, why = acting.check_save_path(_ctx(ws), str(ws / "%TEMP%" / "x.pdf"))
-    assert path == "" and "between percent signs" in why, why
-    # One percent sign is a name like any other.
-    assert acting.check_save_path(_ctx(ws), str(ws / "50% off.pdf"))[1] == ""
+    assert path == "" and "has a percent sign (%)" in why, why
+    # Since review round 8 one percent sign is refused too: a dialog can read
+    # it as the start of such a name.
+    path, why = acting.check_save_path(_ctx(ws), str(ws / "50% off.pdf"))
+    assert path == "" and "has a percent sign (%)" in why, why
 
 
 def test_a_hard_link_is_refused(ws: Path) -> None:
@@ -706,14 +768,17 @@ def test_a_stream_of_a_file_is_refused_in_its_own_words(ws: Path) -> None:
 
 
 @WINDOWS
-@pytest.mark.parametrize("name", ["report.pdf.", "new./x.pdf", "NUL", "nul"])
+@pytest.mark.parametrize("name", ["report.pdf.", "NUL", "nul"])
 def test_a_path_windows_reads_as_another_file_is_refused(ws: Path, name: str) -> None:
     # A dot or a space at the end of a name Windows drops: kept by Python's
-    # resolve() while no file by the shorter name exists ("new." here); one
-    # that exists is resolved to it, and that is what is typed. NUL is a
-    # device in a full path on every Windows.
+    # resolve() while no file by the shorter name exists; one that exists is
+    # resolved to it, and that is what is typed. NUL is a device in a full
+    # path on every Windows. A FOLDER named so ("new.") that is not there is
+    # refused as a folder that is not on this PC (review round 8, clause a).
     path, why = acting.check_save_path(_ctx(ws), str(ws.joinpath(*name.split("/"))))
     assert path == "" and "Windows reads" in why and "which is not the file the path names" in why, why
+    path, why = acting.check_save_path(_ctx(ws), str(ws / "new." / "x.pdf"))
+    assert path == "" and "not a folder:" in why, why
 
 
 @WINDOWS

@@ -84,6 +84,8 @@ import asyncio
 import contextlib
 import logging
 import os
+import re
+import stat
 import threading
 import time
 from pathlib import Path
@@ -184,15 +186,32 @@ OUTSIDE = (
 )
 PROTECTED = "{path} is in one of Iron Jarvis's own protected folders, so Jarvis does not save there."
 #: A path whose text a Save or Open dialog reads as ANOTHER file than it
-#: names (35-b review round 7; :func:`_not_as_named`).
-#: A shortcut: the dialog follows it to what it points to (Windows' own
-#: dialog does, unless the program asked it not to).
-SHORTCUT_ENDINGS = (".lnk", ".url", ".pif")
+#: names (35-b review rounds 7 and 8; :func:`_not_as_named`, by what Windows
+#: and the dialog do, not by a list of endings).
+#: The floor of file types Windows treats as a pointer to another place, on
+#: every PC (on Windows the registry is read too: :func:`_shell_kind`).
+SHORTCUT_ENDINGS = (".lnk", ".url", ".pif", ".website", ".appref-ms")
 SHORTCUT = (
     "{path} goes through a shortcut ({part}): a Save or Open dialog follows a shortcut to the file or folder "
     "it points to, which can be outside this chat's folder, so Jarvis does not use it. Name the file itself, "
     "through real folders."
 )
+#: File types whose registry read may fail without a refusal (plainly
+#: ordinary documents, pictures and sounds; every other type is refused when
+#: its read fails).
+PLAIN_TYPES = frozenset({
+    ".txt", ".csv", ".md", ".json", ".xml", ".html", ".htm", ".pdf", ".rtf", ".doc", ".docx", ".xls", ".xlsx",
+    ".ppt", ".pptx", ".odt", ".ods", ".odp", ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".tif", ".tiff", ".svg",
+    ".mp3", ".wav", ".mp4",
+})
+#: Reparse points that keep the file where it is (a cloud file such as
+#: OneDrive's, a deduplicated or compressed file): every other one, on the
+#: file or on a file a dialog may add an ending to, is refused.
+SAME_FILE_TAGS = frozenset({0x80000013, 0x80000017})  # deduplicated, compressed (WOF)
+CLOUD_TAG, CLOUD_MASK = 0x9000001A, 0xFFFF0FFF  # IO_REPARSE_TAG_CLOUD and CLOUD_1 ... CLOUD_F
+#: The most entries of one folder read to find the files a dialog may add an
+#: ending to (:func:`_last_part`); a bigger folder is refused, the safe side.
+SCAN_MAX = 50_000
 STREAM = (
     "{path} has a colon (:) after the drive, which Windows reads as a hidden part of a file, not a file of "
     "its own, so Jarvis does not use it. Name the file without one."
@@ -203,8 +222,59 @@ NOT_AS_WRITTEN = (
     "device (like NUL)."
 )
 SETTING_NAME = (
-    "{path} has a name between percent signs (like %TEMP%), which a Save or Open dialog can replace with a "
-    "folder of this PC, so it may not be the file the path names. Name the file without one."
+    "{path} has a percent sign (%), which a Save or Open dialog can read as the start of a name it replaces "
+    "with a folder of this PC (like %TEMP%), so it may not be the file the path names. Name the file without "
+    "one."
+)
+CHARACTER = (
+    "{path} has {char}, which no Windows file name holds: a Save or Open dialog reads a double quote as the "
+    "start of a list of several files, and * or ? as a filter, so Jarvis does not use it. Name the file "
+    "without it."
+)
+OLDER_PROGRAMS = (
+    "{path} has the character {char}, which older programs on this PC read as \"{other}\", so a Save or Open "
+    "dialog can hand the program another path than the one named, and Jarvis does not use it. Name the file "
+    "without it."
+)
+JUNCTION = (
+    "{path} has a name ending in a dot and braces ({part}), which Windows reads as a special place, not a "
+    "folder or file of its own, so Jarvis does not use it. Name the file through ordinary folders."
+)
+NOT_A_FOLDER = (
+    "{path} goes through {part}, which is {what}, not a folder: a Save or Open dialog can read a file there "
+    "(like a .zip file or a library) as a folder somewhere else, so Jarvis does not use it. Name the file "
+    "through folders that exist (make the folder first if it is new)."
+)
+LEAVES = (
+    "{path} passes through {part}, which is outside this chat's folder ({folder}): a link that leads out of "
+    "it, or a .. above it. A Save or Open dialog would go through that place, so Jarvis does not use it. Name "
+    "the file by its full path through folders inside the chat's folder."
+)
+CUSTOMISED = (
+    "{path} goes through the folder {part}, which holds a desktop.ini file: Windows can show a folder "
+    "customised that way as another place, so a Save or Open dialog may not use the folder the path names, "
+    "and Jarvis does not use it. Name a file in a folder without one, or pick the file in the dialog yourself."
+)
+FILE_FOLDER = (
+    "{path} names a kind of file ({part}) Windows opens as a folder, like a .zip file or a library, so a Save "
+    "or Open dialog would go into it instead of using it as a file, and Jarvis does not use it. Pick it in "
+    "the dialog yourself."
+)
+TYPE_UNREAD = (
+    "Iron Jarvis could not read what Windows does with {ext} files, so it cannot tell whether a Save or Open "
+    "dialog uses {path} as a file, and it does not use it. Pick it in the dialog yourself."
+)
+NOT_A_FILE = (
+    "{path} is already there on this PC as {what}, not an ordinary file, so a Save or Open dialog would not "
+    "use it as the file it names, and Jarvis does not use it. Name another file."
+)
+MAY_ADD = (
+    "A Save or Open dialog may add an ending (like .txt) to the name in {path}, and {other} is already there "
+    "as {what}, so Jarvis does not use it. Name the file with its ending, or another file."
+)
+FOLDER_UNREAD = (
+    "Iron Jarvis could not read the folder {folder} whole{why}, so it cannot tell whether a Save or Open "
+    "dialog would use another file there, and it does not use it. Pick the file in the dialog yourself."
 )
 HARD_LINK = (
     "{path} is also a file somewhere else on this PC (a hard link), so saving over it would change that file "
@@ -496,68 +566,368 @@ def _note_typed(seen: dict[str, Any], indexes: list[int], value: str) -> None:
                 nodes[i] = {**nodes[i], "value": value}
 
 
-def _not_as_named(target: Path, root: Path) -> str:
-    """Why a Save or Open dialog, given ``str(target)`` (the full path Jarvis
-    types: ``safe_path`` resolved it, so ``..``, a junction or a symbolic
-    link and a short 8.3 name are already the folders they lead to, checked
-    inside the chat's folder), would use ANOTHER file than that text names;
-    "" when it would not (35-b review round 7). A shortcut (``.lnk``,
-    ``.url``, ``.pif``, read as Windows keeps the name, without dots or
-    spaces at its end), as the file or a folder on the way, and a folder
-    shortcut (a folder holding ``desktop.ini`` and ``target.lnk``) from the
-    chat's folder down: the dialog follows it. A name between percent signs:
-    the dialog can put a folder there. Windows' own reading of the text
+#: A name Windows reads as a special place (a shell junction such as
+#: ``docs.{450D8FBA-AD25-11D0-98A8-0800361B1103}``, shown as Documents): it
+#: ends in a dot and braces, whatever is between them, in any case.
+_BRACES_END = re.compile(r"\.\{[^{}\\/]*\}$")
+#: Characters no Windows file name holds (a dialog reads a double quote as a
+#: list of files, ``*`` and ``?`` as a filter), with the words for each.
+_NOT_IN_NAMES = {
+    '"': 'a double quote (")', "*": "an asterisk (*)", "?": "a question mark (?)", "<": 'a "<"', ">": 'a ">"',
+    "|": 'a "|"',
+}
+
+
+def _shown(text: str) -> str:
+    """``text`` with its control characters written out (``\\x09``), for words."""
+    return "".join(c if 31 < ord(c) != 127 else f"\\x{ord(c):02x}" for c in text)
+
+
+def _ansi_reads(ch: str) -> str:
+    """What an older program on this PC (one that takes file names in the
+    system's ANSI code page: a Save or Open dialog hands it the path in that
+    code page) reads for ``ch``, when that is ANOTHER character: Windows'
+    "best fit" reads U+FF3C, a full-width backslash, as ``\\`` and U+0101 as
+    ``a``. "" when ``ch`` is read as itself or as no character at all (``?``:
+    a name no file has). Off Windows "". The seam the tests control."""
+    if os.name != "nt":
+        return ""
+    try:
+        ch.encode("mbcs", "strict")
+        return ""
+    except UnicodeEncodeError:
+        pass
+    except LookupError:  # pragma: no cover - no such code page here
+        return ""
+    try:
+        got = ch.encode("mbcs", "replace").decode("mbcs", "replace")
+    except (UnicodeError, LookupError):  # pragma: no cover - cannot tell: the safe side
+        return "another character"
+    return "" if set(got) <= {"?"} else got
+
+
+def _odd_character(text: str) -> str:
+    """Why ``text`` (a path without its outer quotes) is not one file's
+    name by its characters, or "": a character no Windows file name holds
+    (``" * ? < > |``) or a control character; a percent sign (a dialog
+    can read ``%NAME%`` as a folder of this PC); a character older programs
+    on this PC read as another (:func:`_ansi_reads`)."""
+    for ch in text:
+        if ch in _NOT_IN_NAMES:
+            return CHARACTER.format(path=text, char=_NOT_IN_NAMES[ch])
+        if ord(ch) < 32 or ord(ch) == 127:
+            return CHARACTER.format(path=_shown(text), char="a control character (like a tab or a new line)")
+    if "%" in text:
+        return SETTING_NAME.format(path=text)
+    for ch in dict.fromkeys(c for c in text if ord(c) > 127):
+        other = _ansi_reads(ch)
+        if other:
+            return OLDER_PROGRAMS.format(path=text, char=ch, other=other)
+    return ""
+
+
+def _shell_kind(ext: str) -> str:
+    """What THIS PC's registry says a file ending in ``ext`` is to Windows,
+    read NOW: ``"folder"`` (its class is a shell folder: a ``ShellFolder``
+    key under the class or under the class's CLSID, as for ``.zip``, ``.cab``
+    and ``.library-ms``), ``"pointer"`` (the extension's key or its class
+    carries ``IsShortcut`` or ``NeverShowExt``, as ``.lnk``, ``.url``,
+    ``.website``, ``.appref-ms`` and ``.scf`` do), ``""`` (an ordinary file,
+    or a type with no class) or ``"unread"`` (a read failed). Its class is
+    the extension's default one and the user's own choice (``UserChoice``),
+    both. Off Windows "". A plain ``winreg`` read, BOUNDED (at most ten keys
+    opened, no listing); callers run it off the event loop. The seam the
+    tests control."""
+    if os.name != "nt" or not ext:
+        return ""
+    import winreg  # noqa: PLC0415
+
+    root = winreg.HKEY_CLASSES_ROOT
+
+    def value(key: Any, name: str) -> str:
+        try:
+            return str(winreg.QueryValueEx(key, name)[0] or "")[:200]
+        except FileNotFoundError:
+            return ""
+
+    def flagged(key: Any) -> bool:
+        for name in ("IsShortcut", "NeverShowExt"):
+            try:
+                winreg.QueryValueEx(key, name)
+                return True
+            except FileNotFoundError:
+                continue
+        return False
+
+    def has(key: Any, sub: str) -> bool:
+        try:
+            winreg.CloseKey(winreg.OpenKey(key, sub))
+            return True
+        except FileNotFoundError:
+            return False
+
+    try:
+        pointer = False
+        classes: list[str] = []
+        try:
+            with winreg.OpenKey(root, ext) as key:
+                pointer = flagged(key)
+                classes.append(value(key, ""))
+        except FileNotFoundError:
+            pass
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer"
+                                f"\\FileExts\\{ext}\\UserChoice") as key:
+                classes.append(value(key, "ProgId"))
+        except FileNotFoundError:
+            pass
+        for name in dict.fromkeys(c for c in classes if c):
+            try:
+                with winreg.OpenKey(root, name) as key:
+                    if has(key, "ShellFolder"):
+                        return "folder"
+                    pointer = pointer or flagged(key)
+                    try:
+                        with winreg.OpenKey(key, "CLSID") as sub:
+                            clsid = value(sub, "")
+                    except FileNotFoundError:
+                        clsid = ""
+            except FileNotFoundError:
+                continue
+            if clsid and has(root, f"CLSID\\{clsid}\\ShellFolder"):
+                return "folder"
+        return "pointer" if pointer else ""
+    except OSError:
+        return "unread"
+
+
+def _kind_of(name: str) -> str:
+    """What a file named ``name`` is to Windows, as :func:`_shell_kind` says
+    (read as Windows keeps the name, without dots or spaces at its end):
+    ``"pointer"`` also for every ending in :data:`SHORTCUT_ENDINGS`, on
+    every PC; ``"unread"`` only for a type not in :data:`PLAIN_TYPES` (the
+    safe side). BLOCKING (the registry)."""
+    bare = name.rstrip(" .")
+    if bare.casefold().endswith(SHORTCUT_ENDINGS):
+        return "pointer"
+    ext = os.path.splitext(bare)[1].casefold()
+    if not ext:
+        return ""
+    kind = _shell_kind(ext)
+    return "" if kind == "unread" and ext in PLAIN_TYPES else kind
+
+
+def _type_refusal(text: str, name: str) -> str:
+    kind = _kind_of(name)
+    if kind == "pointer":
+        return SHORTCUT.format(path=text, part=name)
+    if kind == "folder":
+        return FILE_FOLDER.format(path=text, part=name)
+    if kind == "unread":
+        return TYPE_UNREAD.format(path=text, ext=os.path.splitext(name.rstrip(" ."))[1])
+    return ""
+
+
+def _within(path: Path, base: Path) -> bool:
+    return path == base or path.is_relative_to(base)
+
+
+def _resolved(path: Path) -> "Path | None":
+    try:
+        return path.resolve()
+    except (OSError, RuntimeError, ValueError):
+        return None  # a link that loops, or one Windows cannot follow
+
+
+def _folder_refusal(text: str, target: Path, base: Path) -> str:
+    """(a) and (c): every folder on the way, as written in ``text`` and as
+    it leads (``target``, resolved by ``safe_path``), from the drive down,
+    is a folder that exists: never a file a dialog reads as a folder (a
+    library, a saved search, a .zip or .cab file) and never missing. Once
+    the way as written is inside ``base`` (the chat's folder, or a task's
+    scratch folder), no folder after it leads out of it (a link out and a
+    link back in, or a ``..`` above it: ``safe_path`` sees only where the
+    whole path ends). From ``base`` down, no folder holds a ``desktop.ini``
+    (a customised folder, which Windows can show as another place); the
+    folders above ``base`` are the user's choice of folder, and Windows
+    customises some itself (``C:\\Users``). BLOCKING."""
+    raw = Path(text)
+    entered = False
+    for q in reversed(raw.parents):
+        if not os.path.isdir(q):
+            what = "a file" if os.path.lexists(q) else "not on this PC"
+            return NOT_A_FOLDER.format(path=text, part=q.name or str(q), what=what)
+        if q.name not in ("..", "."):
+            where = _resolved(q)
+            if where is None:
+                return NOT_A_FOLDER.format(path=text, part=q.name or str(q), what="a link that cannot be followed")
+            inside = _within(where, base)
+            if entered and not inside:
+                return LEAVES.format(path=text, part=q.name or str(q), folder=str(base))
+            entered = entered or inside
+        if entered and os.path.lexists(q / "desktop.ini"):
+            return CUSTOMISED.format(path=text, part=q.name or str(q))
+    for q in reversed(target.parents):
+        if not os.path.isdir(q):
+            what = "a file" if os.path.lexists(q) else "not on this PC"
+            return NOT_A_FOLDER.format(path=text, part=q.name or str(q), what=what)
+        if _within(q, base) and os.path.lexists(q / "desktop.ini"):
+            return CUSTOMISED.format(path=text, part=q.name or str(q))
+    return ""
+
+
+def _same_file_tag(tag: int) -> bool:
+    return tag in SAME_FILE_TAGS or (tag & CLOUD_MASK) == CLOUD_TAG
+
+
+def _entry_refusal(entry: Any, text: str, own: bool) -> str:
+    """(f) for ``entry``, the file the path names (``own``) or a file a
+    dialog may add an ending to it to reach: an ordinary file (not a
+    folder, not a link or another reparse point but a cloud, deduplicated or
+    compressed file's, not a device), on one name only (no hard link), and,
+    for the latter, not a pointer or a file Windows opens as a folder."""
+    try:
+        st = entry.stat(follow_symlinks=False)
+    except OSError:
+        st = None
+    if st is None:
+        what = "a file Iron Jarvis could not read"
+    else:
+        attrs = int(getattr(st, "st_file_attributes", 0) or 0)
+        tag = int(getattr(st, "st_reparse_tag", 0) or 0)
+        junction = bool(getattr(entry, "is_junction", lambda: False)())
+        if entry.is_symlink() or junction or (attrs & 0x400 and not _same_file_tag(tag)):
+            what = "a link to another place"
+        elif stat.S_ISDIR(st.st_mode):
+            what = "a folder"
+        elif not stat.S_ISREG(st.st_mode):
+            what = "something that is not a file (like a device)"
+        else:
+            kind = "" if own else _kind_of(entry.name)
+            what = {"pointer": "a shortcut", "folder": "a kind of file Windows opens as a folder",
+                    "unread": "a kind of file Iron Jarvis could not check"}.get(kind, "")
+            if not what:
+                try:
+                    links = os.stat(entry.path).st_nlink
+                except OSError:
+                    links = 2  # cannot tell: the safe side
+                if links > 1:
+                    if own:
+                        return HARD_LINK.format(path=text)
+                    what = "a file that is also somewhere else on this PC (a hard link)"
+    if not what:
+        return ""
+    if own:
+        return NOT_A_FILE.format(path=text, what=what)
+    return MAY_ADD.format(path=text, other=entry.path, what=what)
+
+
+def _last_part(text: str, target: Path) -> str:
+    """(d) and (f), and the files a dialog may reach by adding an ending: the
+    file's type, by its name as written and as resolved (a short 8.3 name is
+    the long one's type), is not a pointer or a file Windows opens as a
+    folder (:func:`_kind_of`); in its folder, the file itself, if it is
+    there, and every file named like it with one more ending (``report`` and
+    ``report.txt``: a dialog adds the program's ending to a name without
+    one, or with one Windows does not know) are ordinary files
+    (:func:`_entry_refusal`). BLOCKING (reads the folder, at most
+    :data:`SCAN_MAX` entries)."""
+    names = list(dict.fromkeys(n for n in (target.name, Path(text).name) if n))
+    for name in names:
+        why = _type_refusal(text, name)
+        if why:
+            return why
+    keys = {n.casefold() for n in names}
+    try:
+        with os.scandir(target.parent) as entries:
+            for k, entry in enumerate(entries):
+                if k >= SCAN_MAX:
+                    return FOLDER_UNREAD.format(folder=str(target.parent),
+                                                why=f" (it holds more than {SCAN_MAX:,} files and folders)")
+                low = entry.name.casefold()
+                own = low in keys
+                if not own and not any(low.startswith(key + ".") for key in keys):
+                    continue
+                why = _entry_refusal(entry, text, own)
+                if why:
+                    return why
+    except OSError:
+        return FOLDER_UNREAD.format(folder=str(target.parent), why="")
+    return ""
+
+
+def _part_refusal(text: str, parts: "list[str]") -> str:
+    """(b) and the floor of (d) on each of ``parts`` (read as Windows keeps
+    a name, without dots or spaces at its end): a name ending in a dot and
+    braces (a shell junction), a name ending like a shortcut. Pure."""
+    for part in parts:
+        bare = part.rstrip(" .")
+        if _BRACES_END.search(bare):
+            return JUNCTION.format(path=text, part=part)
+        if bare.casefold().endswith(SHORTCUT_ENDINGS):
+            return SHORTCUT.format(path=text, part=part)
+    return ""
+
+
+def _not_as_named(target: Path, root: Path, text: str = "", base: "Path | None" = None) -> str:
+    """Why a Save or Open dialog given ``text`` (the path as written; the
+    resolved ``target`` is what Jarvis types, and ``safe_path`` already
+    resolved ``..``, a junction, a symbolic link and a short 8.3 name and
+    kept the end inside the chat's folder ``root``, or a task's scratch
+    folder ``base``) would use ANOTHER place than the file it names; ""
+    when it would not (35-b review rounds 7 and 8). By what Windows and the
+    dialog do, as written and as resolved: (b) a name ending in a dot and
+    braces, anywhere on the way (a shell junction), and a name ending like
+    a shortcut (:data:`SHORTCUT_ENDINGS`); (a) and (c), the folders on the
+    way (:func:`_folder_refusal`); Windows' own reading of the text
     (``os.path.abspath`` is ``GetFullPathNameW`` on Windows) when it differs:
     a dot or a space dropped at the end of a name, a name this Windows keeps
     for a device (``NUL``; ``CON`` and ``COM1`` too on older versions), a
-    long-path prefix. A hard link: the same file under another name.
-    BLOCKING (reads the folders on the way)."""
-    import re  # noqa: PLC0415
-    import stat  # noqa: PLC0415
-
-    text = str(target)
-    for part in target.parts[1:]:
-        if part.rstrip(" .").casefold().endswith(SHORTCUT_ENDINGS):
-            return SHORTCUT.format(path=text, part=part)
-    try:
-        inner = target.relative_to(root).parts[:-1]
-        folders = [root, *(root.joinpath(*inner[: k + 1]) for k in range(len(inner)))]
-    except ValueError:
-        folders = [target.parent]  # a task's scratch folder (safe_path)
-    for folder in folders:
-        if (folder / "desktop.ini").is_file() and (folder / "target.lnk").is_file():
-            return SHORTCUT.format(path=text, part=folder.name or str(folder))
-    if re.search(r"%[^%\\/]+%", text):
-        return SETTING_NAME.format(path=text)
+    long-path prefix; (d) and (f), the file itself and the files a dialog
+    may add an ending to it to reach (:func:`_last_part`). The characters,
+    (e), are :func:`_odd_character`'s, before ``safe_path``. BLOCKING."""
+    typed = str(target)
+    text = text or typed
+    base = base or root
+    why = _part_refusal(text, [*Path(text).parts[1:], *target.parts[1:]])
+    if why:
+        return why
+    why = _folder_refusal(text, target, base)
+    if why:
+        return why
     if os.name == "nt":
-        other = os.path.abspath(text)
-        if text.startswith(("\\\\", "//")) or os.path.normcase(other) != os.path.normcase(text):
-            return NOT_AS_WRITTEN.format(path=text, other=other)
-    try:
-        st = os.stat(text)
-    except OSError:
-        return ""  # a new file
-    if stat.S_ISREG(st.st_mode) and st.st_nlink > 1:
-        return HARD_LINK.format(path=text)
-    return ""
+        other = os.path.abspath(typed)
+        if typed.startswith(("\\\\", "//")) or os.path.normcase(other) != os.path.normcase(typed):
+            return NOT_AS_WRITTEN.format(path=typed, other=other)
+    return _last_part(text, target)
 
 
 def check_save_path(ctx: Any, raw: str) -> tuple[str, str]:
     """``(full path, "")`` when ``raw`` is a full path this chat may write
     (its folder; a task's own limits; never Iron Jarvis's protected
-    folders) and a file dialog given it uses the file it names
-    (:func:`_not_as_named`; never a stream of a file, :data:`STREAM`), else
-    ``("", refusal)``. BLOCKING (resolves the path)."""
+    folders) and a file dialog given it uses the file it names (its
+    characters, :func:`_odd_character`; never a stream of a file,
+    :data:`STREAM`; :func:`_not_as_named`), else ``("", refusal)``. Read
+    without the white space at its ends and one pair of quotes around it
+    (``dialogs.unquote``, as the acting child reads the box). Called for a
+    path before it is typed and for the box's text before a commit, so
+    every check is made on the files as they are THEN. BLOCKING (resolves
+    the path, reads the folders on the way and the registry)."""
     from ..core.fs_policy import is_protected_path  # noqa: PLC0415
     from ..tools.base import safe_path  # noqa: PLC0415
 
     workspace = Path(getattr(ctx, "workspace", None) or ".")
     folder = str(workspace)
-    text = " ".join(str(raw or "").split()).strip().strip('"')
+    text = D.unquote(raw)
     # Another computer, a device, a long-path prefix (``\\host``, ``//host``,
     # ``\\?\``, ``\\.\``, ``\??\``): never a plain full path.
     if not text or not os.path.isabs(text) or text.replace("/", "\\").startswith(("\\\\", "\\??\\")):
         return "", FULL_PATH.format(folder=folder)
+    # The text alone first, before anything is opened: its characters, and
+    # its names (a junction name, a shortcut ending).
+    why = _odd_character(text) or _part_refusal(text, list(Path(text).parts[1:]))
+    if why:
+        return "", why
     if os.name == "nt" and ":" in os.path.splitdrive(text)[1]:
         # A stream of a file (``x.pdf:hidden``); safe_path refuses it too,
         # in its own words (35-b review round 7).
@@ -566,9 +936,14 @@ def check_save_path(ctx: Any, raw: str) -> tuple[str, str]:
         target = safe_path(workspace, text)
     except PermissionError:
         return "", OUTSIDE.format(folder=folder, path=text)
-    if target == workspace.resolve():
+    root = workspace.resolve()
+    if target == root:
         return "", FULL_PATH.format(folder=folder)
-    why = _not_as_named(target, workspace.resolve())
+    base = root
+    if not _within(target, root):
+        scratch = getattr(getattr(ctx, "task_scope", None), "scratch", None)
+        base = Path(scratch).resolve() if scratch and _within(target, Path(scratch).resolve()) else target.parent
+    why = _not_as_named(target, root, text, base)
     if why:
         return "", why
     if is_protected_path(target):
@@ -708,7 +1083,9 @@ class _ActTool(Tool):
                 if why:
                     return _refused(why + NOT_SAVED, program=name, code="outside")
         elif self.action == "key" and D.outside(found, idx):
-            return _refused(D.KEY_OUTSIDE, program=name, code="dialog_open")
+            # The words say whether a file dialog is known to be open, or a
+            # part of the window Jarvis could not read only may be one.
+            return _refused(D.outside_words(found, idx), program=name, code="dialog_open")
         # (7) the one risk door, in its desktop form.
         from ..browser.risk import browser_risk_decision, risk_row  # noqa: PLC0415
 
