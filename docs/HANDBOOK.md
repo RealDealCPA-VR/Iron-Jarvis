@@ -155,9 +155,12 @@ that matters to it happens, and it tells you only when there is something new.
   more 15 minutes later (for the newest), never ten.
 - **A watcher on a web page** reads the page at most every 15 minutes, and
   only while a goal that is not paused, stopped or waiting to be kept watches
-  it. The first reading is where it starts; only a later change in the page's
-  words wakes the goal (a change in spacing does not). When the page could
-  not be read, the goal's card says so and nothing wakes.
+  it. A goal's own first reading is where it starts, so a change made before
+  it watched the page never wakes it, even when another goal watched that
+  page before; only a later change in the page's words wakes the goal (a
+  change in spacing does not). When the page could not be read, the goal's
+  card says why in plain words ("its address could not be found (is this
+  computer online?)") and nothing wakes.
 - **Why this try started.** The try is told what woke it (the email's
   subject, the page's title), as words to read, never as instructions. A try
   an email, a webhook, a calendar event, a download, a web page or a file in
@@ -173,14 +176,18 @@ that matters to it happens, and it tells you only when there is something new.
   puts it back.
 - **Tell me less.** On the goal's card (**Autonomy**) and under a goal's
   report in the chat: after it, the goal tells you only when it finishes or
-  needs you. **Undo** puts it back; on the card, **Tell me when something
-  changes** turns it back on later. You can also say "tell me less about my
-  quotes goal" in chat, or "change my quotes goal to watch
-  https://example.org/prices"; each asks first and has an Undo.
+  needs you. **Undo** puts back when it tells you and nothing else: a goal
+  you paused or stopped since stays paused or stopped. On the card, **Tell
+  me when something changes** turns it back on later. You can also say
+  "tell me less about my quotes goal" in chat, or "change my quotes goal to
+  watch https://example.org/prices"; each asks first and has an Undo.
 - **What the card says.** "Wakes when an email arrives that mentions
   “quote”." and how often it woke and ran ("Woke 40 times, ran 6.").
 - **Stop.** Pause or stop the goal: nothing wakes it, and its pages are not
-  read. **Emergency stop** starts no try and reads no page while it is on.
+  read. **Emergency stop** starts no try and reads no page while it is on. A
+  start that was kept for later is dropped if, when its time comes, a check
+  refuses it (its agent is not available, the goal waits to be kept, its
+  budget is used up), as a new start would be.
   An email, a file or another start that comes while Iron Jarvis is closed
   or the computer is asleep may be missed; a page that changed meanwhile is
   seen at its next reading.
