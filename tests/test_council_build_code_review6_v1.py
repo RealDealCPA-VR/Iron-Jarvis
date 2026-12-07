@@ -39,6 +39,7 @@ from typing import Any
 
 import pytest
 
+from iron_jarvis.core import db as DB
 from iron_jarvis.daemon.routes import build as RB
 from iron_jarvis.daemon.routes import build_git as BG
 from iron_jarvis.harness import attempts as A
@@ -351,6 +352,12 @@ async def test_a_host_whose_session_is_gone_is_tidied_and_one_that_knows_a_folde
     store.delete(engine, row.id)
     store.delete(engine, plain.id)
 
+    # Nothing while the database is set aside (its rows may come back).
+    home = Path(platform.config.home)
+    DB.write_set_aside_marker(home, home / "ironjarvis.db.corrupt-x", "test")
+    assert await asyncio.to_thread(H.sweep_orphans, platform) == 0
+    assert S.get_row(engine, plain_host) is not None
+    assert DB.answer_set_aside_marker(home, "kept_fresh")
     assert await asyncio.to_thread(H.sweep_orphans, platform) == 1
     assert S.get_row(engine, plain_host) is None
     # Its card still knows the attempt's folder: kept (only a delete moves it).

@@ -231,8 +231,21 @@ says to wait for the council's card or press **Stop** on it, or to try again
 in a moment. If an attempt's folder cannot be moved (a program still has a
 file open there), the session is not deleted and the message names that
 folder; another attempt's folder that already moved stays in the trash.
-Archiving a session keeps its councils as they are: bring it back and the
-card is there again.
+Before the folders move, the sessions the council's coding tools worked in
+are archived, as **Discard all** does. Archiving a session keeps its
+councils as they are: bring it back and the card is there again.
+
+The council's card stays in the conversation while its attempts are still in
+their folders. **Rewind to here** on a message from before the council was
+asked does not happen while the council is working, keeping or discarding:
+the message says to wait for its card or press **Stop** on it, or to try
+again in a moment. Once it has ended, the rewind waits until you keep one of
+its attempts or press **Discard all** on its card, and says so; nothing
+changes meanwhile. **Branch from here** does not take the council's card
+along: where it was, the branch says the council stays with the session it
+was branched from, so you keep or discard its attempts there. When a very
+long conversation lets its oldest steps go, the council's line stays, and a
+card older than the steps on screen is there after **Load earlier**.
 
 **In any chat.** Say it in your own words: "ask the council to add a rate
 limit in my shop folder". When the folder is only named, not given with its
