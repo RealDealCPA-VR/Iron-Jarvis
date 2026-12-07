@@ -170,6 +170,24 @@ describe("the card for a coding session", () => {
     expect(postMock).not.toHaveBeenCalled();
   });
 
+  it("a session in a subfolder says the whole repository goes, before Send", async () => {
+    const note =
+      "The whole of the repository shop goes with it, every file committed in it in every folder and their history, not only this session's folder site. Only the uncommitted changes are limited to site.";
+    getMock.mockResolvedValueOnce(
+      view({ code: { branch: "main", commits: 2, changes: 1, handoff: false, tool_note: "", filter_note: "", repo_note: note } }),
+    );
+    render(<SendToComputer kind="code" peer="desk" threadId="chat_s1" onClose={() => {}} />);
+    await waitFor(() => expect(screen.getByTestId("send-to-code-repo").textContent).toBe(note));
+    expect(postMock).not.toHaveBeenCalled();
+  });
+
+  it("a session at the repository's top has no whole-repository line", async () => {
+    getMock.mockResolvedValueOnce(view());
+    render(<SendToComputer kind="code" peer="desk" threadId="chat_s1" onClose={() => {}} />);
+    await screen.findByTestId("send-to-code-branch");
+    expect(screen.queryByTestId("send-to-code-repo")).toBeNull();
+  });
+
   it("wraps at 390 px (no fixed width)", async () => {
     getMock.mockResolvedValueOnce(view());
     render(<SendToComputer kind="code" peer="desk" threadId="chat_s1" onClose={() => {}} />);

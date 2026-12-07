@@ -76,6 +76,10 @@ export interface HandOverCode {
   /** Files git keeps through a filter: which travel as large file storage's
    *  stand-ins, which as git stores them (the daemon's words; "" for none). */
   filterNote: string;
+  /** A session in a subfolder of a bigger repository: the whole repository's
+   *  committed files go, not only that folder (the daemon's words; "" when
+   *  the session works at the repository's top). */
+  repoNote: string;
 }
 
 // --------------------------------------------------------------------------- //
@@ -290,6 +294,7 @@ function decodeCode(raw: unknown): HandOverCode | null {
     handoff: r.handoff === true,
     toolNote: str(r.tool_note),
     filterNote: str(r.filter_note),
+    repoNote: str(r.repo_note),
   };
 }
 

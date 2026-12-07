@@ -152,7 +152,7 @@ async def test_a_repository_with_a_commit_and_an_unsaved_edit_arrives_on_the_des
         assert view["refusal"] == "", view
         assert [f["name"] for f in view["files"]] == [HC.BUNDLE_NAME, HC.PATCH_NAME]
         assert view["code"] == {"branch": "main", "commits": 1, "changes": 4, "handoff": True, "tool_note": "",
-                                "filter_note": ""}
+                                "repo_note": "", "filter_note": ""}
         assert _hand_overs_sent(net) == [], "the card sends nothing"
         outgoing = Path(a.state.platform.config.home) / HO.HANDED_DIR / HC.OUTGOING_DIR
         assert not outgoing.exists() or list(outgoing.iterdir()) == [], "the card's look leaves nothing behind"
@@ -1096,3 +1096,245 @@ def test_the_chat_card_says_which_files_travel_as_stand_ins():
     assert card_words("desk", view).endswith(
         "1 file in this session's folder is kept outside git by large file storage. Only git's small stand-in "
         "for it travels, not the file")
+
+
+# --------------------------------------------------------------------------- #
+# C7 — what the card says goes, Local only on the desk, and the guards behind
+#      the Handbook's "never", "only" and "is not" (review 5)
+# --------------------------------------------------------------------------- #
+
+
+def test_a_session_in_a_subfolder_says_the_whole_repository_goes_before_send(tmp_path):
+    """``git bundle create HEAD`` carries every file committed in the whole
+    repository, in every folder, with its history; only the uncommitted
+    changes are limited to the session's folder. The card says so, in the
+    daemon's words, for the page and for the chat's ask card."""
+    from iron_jarvis.daemon.app import create_app
+    from iron_jarvis.peers.hand_over_tool import card_words
+
+    a = create_app(str(tmp_path / "laptop"))
+    engine, home = a.state.platform.engine, a.state.platform.config.home
+    repo = _repo(tmp_path, "shop")
+    sub = repo / "site"
+    sub.mkdir()
+    (sub / "page.txt").write_text("x\n", encoding="utf-8", newline="\n")
+    _g(repo, "add", "site/page.txt")
+    _g(repo, "commit", "-q", "-m", "site")
+    pkg = HO.build_package(engine, _session(a, sub), home)
+    try:
+        assert pkg.refusal == "", pkg.refusal
+        view = pkg.view()
+        said = HC.repo_words("shop", "site")
+        assert said.startswith("The whole of the repository shop goes with it, every file committed in it")
+        assert "not only this session's folder site" in said
+        assert view["code"]["repo_note"] == said
+        assert said.rstrip(".") in card_words("desk", view)
+        # The words are true: a file committed OUTSIDE the session's folder
+        # arrives on the desk.
+        staged = tmp_path / "arrived"
+        staged.mkdir()
+        bundle = next(f.path for f in pkg.files if f.name == HC.BUNDLE_NAME)
+        shutil.copy(bundle, staged / "0.part")
+        got = HC.unpack(tmp_path / "desk-home", "laptop", TITLE, staged,
+                        {"head": pkg.code["head"], "branch": "main", "subdir": "site"})
+        assert got.folder == (got.repo / "site").resolve()
+        assert (got.repo / "index.html").read_text(encoding="utf-8") == COMMITTED
+    finally:
+        HO._drop_scratch(pkg)
+    # A session at the repository's top: its folder IS the repository.
+    top = HO.build_package(engine, _session(a, repo), home)
+    try:
+        assert top.refusal == "" and top.view()["code"]["repo_note"] == ""
+        assert "The whole of" not in card_words("desk", top.view())
+    finally:
+        HO._drop_scratch(top)
+
+
+async def test_a_local_only_session_stays_local_only_on_the_desk_and_its_run_never_asks_back(tmp_path, lan):
+    """A Local only Chat › Code session sent to a desk on the user's own
+    network: the desk's session is Local only (the owner's own later turns
+    there stay local) and so is the run there. The laptop lets the desk ask
+    questions back, yet a coding session's hand-over never carries
+    ``ask_back`` (it draws no question card), so the run decides by itself."""
+    from iron_jarvis.peers import allows as A
+
+    a, b = _two(tmp_path)
+    net = lan({A_HOST: a, B_HOST: b})
+    b.state.platform.router.stream = _DeskModel().stream
+    tid = _session(a, _repo(tmp_path))
+    S.update(a.state.platform.engine, tid, setup={"local_only": True})
+    async with _client(A_HOST) as ca, _client(B_HOST) as cb:
+        await _pair(ca, cb)
+        on = await ca.patch("/peers/desk/allows", json={A.ASK_BACK: True})
+        assert on.status_code == 200 and on.json()["after"][A.ASK_BACK] is True, on.text
+        r = await ca.post("/peers/desk/hand-over", json={"thread_id": tid})
+        assert r.status_code == 200, r.text
+        (sent,) = _hand_overs_sent(net)
+        assert sent["local_only"] is True and sent.get("reply_token"), "the answer key went"
+        assert "ask_back" not in sent, "a coding session's hand-over never lets the desk ask back"
+        row = await _settled(b)
+        opts = json.loads(row.options_json)
+        assert opts["local_only"] is True, "the run on the desk is Local only"
+        assert td.ASK_BACK_OPTION not in opts, "the run on the desk decides by itself"
+        (dsess,) = _build_threads(b)
+        assert json.loads(dsess.setup_json or "{}").get("local_only") is True, "the desk's session is Local only"
+
+
+async def test_a_local_only_session_the_desk_would_answer_off_its_network_is_refused_at_its_door(tmp_path, lan):
+    """The desk's model runs off its network: the door refuses before either
+    file travels, and nothing is made on the desk."""
+    from tests.test_next_leaps_41c_hand_over import _nothing_arrived
+
+    a, b = _two(tmp_path)
+    net = lan({A_HOST: a, B_HOST: b})
+    tid = _session(a, _repo(tmp_path))
+    S.update(a.state.platform.engine, tid, setup={"local_only": True})
+    async with _client(A_HOST) as ca, _client(B_HOST) as cb:
+        await _pair(ca, cb)
+        b.state.platform.config.default_provider = "anthropic"
+        r = await ca.post("/peers/desk/hand-over", json={"thread_id": tid})
+        assert r.status_code == 409, r.text
+        assert r.json()["detail"] == HO._their_words(409, HO.local_only_here_words(), "desk")
+        (sent,) = _hand_overs_sent(net)
+        assert sent["code"]["kind"] == HC.CODE_KIND and sent["local_only"] is True
+        _nothing_arrived(net, b)
+        assert _build_threads(b) == []
+        (rec,) = _records(a)
+        assert rec.state == HO.FAILED and rec.outcome == HO.NOT_SENT
+    outgoing = Path(a.state.platform.config.home) / HO.HANDED_DIR / HC.OUTGOING_DIR
+    assert list(outgoing.iterdir()) == [], "the work packed for it is gone"
+
+
+async def test_a_local_only_session_whose_desk_model_left_its_network_while_it_arrived_is_taken_back(
+    tmp_path, lan, monkeypatch
+):
+    """The desk's door let it in, then its model changed to one off its
+    network before the session started: the run there is refused as Local
+    only, and the session, the copy and the record are taken back."""
+    real = HC.start_code_here
+
+    async def _later(platform, inc, d=None):
+        platform.config.default_provider = "anthropic"
+        return await real(platform, inc, d)
+
+    monkeypatch.setattr(HC, "start_code_here", _later)
+    a, b = _two(tmp_path)
+    lan({A_HOST: a, B_HOST: b})
+    tid = _session(a, _repo(tmp_path))
+    S.update(a.state.platform.engine, tid, setup={"local_only": True})
+    async with _client(A_HOST) as ca, _client(B_HOST) as cb:
+        await _pair(ca, cb)
+        r = await ca.post("/peers/desk/hand-over", json={"thread_id": tid})
+        assert r.status_code == 409, r.text
+        assert r.json()["detail"] == HO._their_words(409, HO.local_only_here_words(), "desk")
+    assert _build_threads(b) == []
+    handed = Path(b.state.platform.config.home) / HO.HANDED_DIR
+    assert list((handed / "laptop").iterdir()) == [], "the copy and its branches' folder go"
+    (rec,) = [x for x in _records(b) if x.direction == HO.IN]
+    assert rec.state == HO.FAILED and rec.outcome == HO.NOT_STARTED
+
+
+async def test_a_fault_after_the_desks_session_opened_leaves_nothing_half_made(tmp_path, lan, monkeypatch):
+    """Something unexpected fails once the desk's session is open (not git,
+    not Emergency stop, not Local only): the session, the copy and its
+    branches' folder are taken back, and the laptop is told it was not
+    started."""
+
+    def _broken(*_a, **_k):
+        raise RuntimeError("an unexpected fault")
+
+    monkeypatch.setattr(HO, "run_task_text", _broken)
+    a, b = _two(tmp_path)
+    lan({A_HOST: a, B_HOST: b})
+    tid = _session(a, _repo(tmp_path))
+    async with _client(A_HOST) as ca, _client(B_HOST) as cb:
+        await _pair(ca, cb)
+        r = await ca.post("/peers/desk/hand-over", json={"thread_id": tid})
+        assert r.status_code == 409, r.text
+        assert r.json()["detail"] == HO._their_words(409, HC.NOT_OPENED, "desk")
+    assert _build_threads(b) == []
+    handed = Path(b.state.platform.config.home) / HO.HANDED_DIR
+    assert list((handed / "laptop").iterdir()) == [], "the copy and its branches' folder go"
+
+
+def test_the_door_never_lets_a_coding_sessions_run_ask_back():
+    """Whatever the body says, a coding session's run on the desk never asks
+    back (the sender never sets it; the door drops it too). A chat's may."""
+    clean, words = HD.validate({**_body(), "ask_back": True})
+    assert words == "" and clean is not None and clean["ask_back"] is False
+    chat = {k: v for k, v in _body(files=["notes.txt"]).items() if k != "code"}
+    clean, words = HD.validate({**chat, "ask_back": True})
+    assert words == "" and clean is not None and clean["ask_back"] is True
+
+
+def _link_dir(target: Path, link: Path) -> None:
+    """A folder link at ``link`` to ``target``: a symbolic link, or on
+    Windows without the right to make one, a junction."""
+    import os
+
+    try:
+        os.symlink(target, link, target_is_directory=True)
+    except OSError:
+        if os.name != "nt":
+            pytest.skip("this computer cannot make a folder link")
+        import _winapi
+
+        _winapi.CreateJunction(str(target), str(link))
+
+
+def test_a_subfolder_that_leads_out_of_the_copy_is_never_the_sessions_folder(tmp_path, monkeypatch):
+    """The committed subfolder is a link out of the copy (git checks a
+    committed link out as one where it can, as on a Linux desk): the low
+    trust run's folder stays the copy itself, never the place it leads."""
+    repo = _repo(tmp_path)
+    sub = repo / "site"
+    sub.mkdir()
+    (sub / "page.txt").write_text("x\n", encoding="utf-8", newline="\n")
+    _g(repo, "add", "site/page.txt")
+    _g(repo, "commit", "-q", "-m", "site")
+    staged, got = _arrived(tmp_path, sub)
+    assert got.subdir == "site"
+    outside = tmp_path / "desk-owner-files"
+    outside.mkdir()
+    real = HC._git_ok
+
+    def _then_link(args, cwd, **kw):
+        res = real(args, cwd, **kw)
+        if args[:1] == ["checkout"]:
+            shutil.rmtree(Path(cwd) / "site")
+            _link_dir(outside, Path(cwd) / "site")
+        return res
+
+    monkeypatch.setattr(HC, "_git_ok", _then_link)
+    where = HC.unpack(tmp_path / "desk-home", "laptop", TITLE, staged,
+                      {"head": got.head, "branch": "main", "subdir": "site"})
+    assert (where.repo / "site").resolve() == outside.resolve(), "the link leads out of the copy"
+    assert where.folder == where.repo, "the session's folder is the copy itself"
+
+
+def test_a_file_over_1024_bytes_that_begins_like_a_stand_in_is_never_called_one(tmp_path):
+    """Large file storage's stand-in is at most 1,024 bytes. A bigger file
+    that begins the same way travels whole: neither the card (the blob's
+    size, before it is read) nor the desk (the file's size on disk) calls it
+    a stand-in."""
+    big = STAND_IN + "x" * 2_000 + "\n"
+    repo = tmp_path / "work" / "media"
+    repo.mkdir(parents=True)
+    _g(repo, "init", "-q", "-b", "main")
+    (repo / ".gitattributes").write_text("*.bin filter=bigfiles\n", encoding="utf-8", newline="\n")
+    (repo / "big.bin").write_text(big, encoding="utf-8", newline="\n")
+    (repo / "kept.bin").write_text(STAND_IN, encoding="utf-8", newline="\n")
+    _g(repo, "add", "-A")
+    _g(repo, "commit", "-q", "-m", "first")
+    got = HC.pack(str(repo), tmp_path / "scratch")
+    assert isinstance(got, HC.Packed), got
+    assert (got.filtered, got.stand_ins) == (2, 1), "only the small one is a stand-in"
+    staged = tmp_path / "arrived"
+    staged.mkdir()
+    shutil.copy(got.bundle, staged / "0.part")
+    repo2 = HC.unpack(tmp_path / "desk-home", "laptop", "media", staged,
+                      {"head": got.head, "branch": "main", "subdir": ""}).repo
+    assert HC.filter_counts(str(repo2)) == (2, 1)
+    # On the desk the stand-in is now a big file that begins the same way.
+    (repo2 / "kept.bin").write_text(STAND_IN + "y" * 2_000 + "\n", encoding="utf-8", newline="\n")
+    assert HC.filter_counts(str(repo2)) == (2, 0)

@@ -143,6 +143,21 @@ def tool_words(tool: str, caller: str) -> str:
     )
 
 
+def repo_words(repo: str, subdir: str) -> str:
+    """The card's line for a session in a subfolder of a bigger repository:
+    the branch that travels is the WHOLE repository's (every file committed
+    in it, in every folder, with its history), not only the session's
+    folder; only the uncommitted changes are limited to that folder. "" for
+    a session at the repository's top (its folder IS the repository)."""
+    if not subdir:
+        return ""
+    name = f"the repository {repo}" if repo else "the repository"
+    return (
+        f"The whole of {name} goes with it, every file committed in it in every folder and their history, "
+        f"not only this session's folder {subdir}. Only the uncommitted changes are limited to {subdir}."
+    )
+
+
 def _n_files(n: int) -> str:
     return f"{n} file{'s' if n != 1 else ''}"
 
@@ -277,7 +292,12 @@ STAND_IN_MAX = 1024
 
 
 def _is_stand_in(head: bytes) -> bool:
-    return len(head) <= STAND_IN_MAX and head.startswith(STAND_IN_START)
+    """How a stand-in begins. The size bound (:data:`STAND_IN_MAX`) is kept
+    where each version is read, once: the blob's size before it is read
+    (:func:`_count_stand_ins`) and the file's size on the desk
+    (:func:`_stand_in_on_disk`), each pinned by
+    ``test_a_file_over_1024_bytes_that_begins_like_a_stand_in_is_never_called_one``."""
+    return head.startswith(STAND_IN_START)
 
 
 #: Recorded for a path whose entry is not a file's contents; never read.
@@ -436,11 +456,14 @@ class Packed:
     #: (only those are said to stay behind: :func:`filter_words`).
     filtered: int = 0
     stand_ins: int = 0
+    #: The repository's top folder's name: the card says the whole of it
+    #: travels when the session works in a subfolder (:func:`repo_words`).
+    repo: str = ""
 
     def facts(self) -> dict[str, Any]:
         return {"head": self.head, "branch": self.branch, "subdir": self.subdir,
                 "commits": self.commits, "changes": self.changes, "filtered": self.filtered,
-                "stand_ins": self.stand_ins}
+                "stand_ins": self.stand_ins, "repo": self.repo}
 
 
 def _only(subdir: str) -> str:
@@ -483,9 +506,11 @@ def pack(folder: str, scratch: Path) -> "Packed | str":
         commits = int(count) if count.isdigit() else 0
         # The changes not committed yet, against a THROWAWAY index: the
         # user's own index (what they staged) is never read or written.
-        # Only the session's OWN folder: a change or a new file elsewhere in
-        # the repository (notes, documents one level up) is not its work and
-        # never travels (41-c: a file outside the chat's folder is never sent).
+        # Only the session's OWN folder: an uncommitted change or a new file
+        # elsewhere in the repository (notes, documents one level up) is not
+        # its work and never travels (41-c: a file outside the chat's folder
+        # is never sent). What is COMMITTED goes whole with the bundle above,
+        # in every folder: the card says so (:func:`repo_words`).
         index = {"GIT_INDEX_FILE": str(scratch / "index")}
         spec = _only(subdir)
         _git_ok(["read-tree", "HEAD"], root, env_extra=index)
@@ -514,7 +539,7 @@ def pack(folder: str, scratch: Path) -> "Packed | str":
         log.warning("hand-over: a coding session could not be packed", exc_info=True)
         return NOT_PACKED
     return Packed(bundle=str(bundle), patch=str(patch), head=sha, branch=branch, subdir=subdir,
-                  commits=commits, changes=changes, filtered=filtered, stand_ins=stand_ins)
+                  commits=commits, changes=changes, filtered=filtered, stand_ins=stand_ins, repo=root.name)
 
 
 def scratch_for(home: Any) -> Path:
@@ -1167,91 +1192,97 @@ async def start_code_here(platform: Any, inc: Any, d: Any = None) -> dict[str, A
                     str(getattr(exc, "details", "") or "")[:600])
         return await _undo(NOT_OPENED)
     tid = row.id
-    row = await asyncio.to_thread(S.update, platform.engine, tid, title=HO.from_title(caller, title)[:120]) or row
-    work = S.folder_of(row)
+    rec_id = ""
     try:
-        await asyncio.to_thread(apply_changes, work, staged / "1.part")
-    except _GitFailed as exc:
-        log.warning("hand-over: the uncommitted changes did not apply (%s)", exc.detail[:300])
-        return await _undo("its uncommitted changes could not be put in place there, so nothing was started.")
-    git = (S.git_of(row) or {})
-    tool = str(code.get("tool") or TOOL_JARVIS)
-    tool_note = tool_words(tool, caller) if tool != TOOL_JARVIS else ""
-    # Counted HERE, in the session's own copy (never the sender's number).
-    filtered, stand_ins = await asyncio.to_thread(filter_counts, str(work))
-    arrival = arrived_words(caller, str(git.get("branch") or ""), int(code.get("commits") or 0),
-                            int(code.get("changes") or 0), str(work), tool_note, filtered=filtered,
-                            stand_ins=stand_ins)
-    from ..computeruse.safety import wrap_untrusted
+        row = await asyncio.to_thread(S.update, platform.engine, tid, title=HO.from_title(caller, title)[:120]) or row
+        work = S.folder_of(row)
+        try:
+            await asyncio.to_thread(apply_changes, work, staged / "1.part")
+        except _GitFailed as exc:
+            log.warning("hand-over: the uncommitted changes did not apply (%s)", exc.detail[:300])
+            return await _undo("its uncommitted changes could not be put in place there, so nothing was started.")
+        git = (S.git_of(row) or {})
+        tool = str(code.get("tool") or TOOL_JARVIS)
+        tool_note = tool_words(tool, caller) if tool != TOOL_JARVIS else ""
+        # Counted HERE, in the session's own copy (never the sender's number).
+        filtered, stand_ins = await asyncio.to_thread(filter_counts, str(work))
+        arrival = arrived_words(caller, str(git.get("branch") or ""), int(code.get("commits") or 0),
+                                int(code.get("changes") or 0), str(work), tool_note, filtered=filtered,
+                                stand_ins=stand_ins)
+        from ..computeruse.safety import wrap_untrusted
 
-    handoff = str(code.get("handoff") or "").strip()
-    lines: list[dict[str, Any]] = [{"role": "assistant", "content": arrival}]
-    if handoff:
-        # Fenced again HERE: the note's own fence was made on the other
-        # computer, and what arrives from it is data.
-        lines.append({"role": "assistant", "content": handoff_line(wrap_untrusted(handoff))})
-    await asyncio.to_thread(_write_lines, platform.engine, tid, lines)
+        handoff = str(code.get("handoff") or "").strip()
+        lines: list[dict[str, Any]] = [{"role": "assistant", "content": arrival}]
+        if handoff:
+            # Fenced again HERE: the note's own fence was made on the other
+            # computer, and what arrives from it is data.
+            lines.append({"role": "assistant", "content": handoff_line(wrap_untrusted(handoff))})
+        await asyncio.to_thread(_write_lines, platform.engine, tid, lines)
 
-    window = ratio = None
-    try:
-        from types import SimpleNamespace
+        window = ratio = None
+        try:
+            from types import SimpleNamespace
 
-        from ..daemon.chat_turn import _context_window, _history_ratio
+            from ..daemon.chat_turn import _context_window, _history_ratio
 
-        ns = SimpleNamespace(platform=platform)
-        window = _context_window(ns, "", "")
-        ratio = _history_ratio(ns, "", "")
-    except Exception:  # noqa: BLE001 — the planner's own default window then
-        pass
-    task_text = await asyncio.to_thread(
-        HO.run_task_text, caller, title, [], rows, left_out, window=window, ratio=ratio,
-        intro=code_intro(caller),
-    )
-    if handoff:
-        task_text += "\n\nThe hand-off note:\n" + wrap_untrusted(handoff)
-    if tool_note:
-        task_text += "\n\n" + tool_note
+            ns = SimpleNamespace(platform=platform)
+            window = _context_window(ns, "", "")
+            ratio = _history_ratio(ns, "", "")
+        except Exception:  # noqa: BLE001 — the planner's own default window then
+            pass
+        task_text = await asyncio.to_thread(
+            HO.run_task_text, caller, title, [], rows, left_out, window=window, ratio=ratio,
+            intro=code_intro(caller),
+        )
+        if handoff:
+            task_text += "\n\nThe hand-off note:\n" + wrap_untrusted(handoff)
+        if tool_note:
+            task_text += "\n\n" + tool_note
 
-    def _record() -> str:
-        from ..core.db import session_scope
-        from ..peers.models import HandOverRecord
+        def _record() -> str:
+            from ..core.db import session_scope
+            from ..peers.models import HandOverRecord
 
-        with HO._LOCK, session_scope(platform.engine) as db:
-            rec = HandOverRecord(
-                direction=HO.IN, peer_id=str(inc.peer_id), peer_name=caller, chat_id=tid, title=title,
-                folder=str(work), state=HO.WORKING, local_only=local_only, sent_at=HO._now(),
-                files_json="[]",  # its git work, never files of the folder
+            with HO._LOCK, session_scope(platform.engine) as db:
+                rec = HandOverRecord(
+                    direction=HO.IN, peer_id=str(inc.peer_id), peer_name=caller, chat_id=tid, title=title,
+                    folder=str(work), state=HO.WORKING, local_only=local_only, sent_at=HO._now(),
+                    files_json="[]",  # its git work, never files of the folder
+                )
+                db.add(rec)
+                db.commit()
+                return rec.id
+
+        rec_id = await asyncio.to_thread(_record)
+        options: dict[str, Any] = {"skip_memory": True, td.REMOTE_PEER_OPTION: inc.peer_id,
+                                   HO.HAND_OVER_OPTION: rec_id}
+        reply_to = str(body.get("reply_to") or "")
+        reply_token = str(body.get("reply_token") or "")
+        if reply_to:
+            options[td.REPLY_OPTION] = td.reply_spec(
+                reply_to=reply_to, conversation_id=str(body.get("conversation_id") or ""),
+                caller=caller, peer_id=inc.peer_id, address=inc.address, came_from=inc.source,
             )
-            db.add(rec)
-            db.commit()
-            return rec.id
-
-    rec_id = await asyncio.to_thread(_record)
-    options: dict[str, Any] = {"skip_memory": True, td.REMOTE_PEER_OPTION: inc.peer_id,
-                               HO.HAND_OVER_OPTION: rec_id}
-    reply_to = str(body.get("reply_to") or "")
-    reply_token = str(body.get("reply_token") or "")
-    if reply_to:
-        options[td.REPLY_OPTION] = td.reply_spec(
-            reply_to=reply_to, conversation_id=str(body.get("conversation_id") or ""),
-            caller=caller, peer_id=inc.peer_id, address=inc.address, came_from=inc.source,
-        )
-        if reply_token and body.get("ask_back") is True:
-            options[td.ASK_BACK_OPTION] = True
-    if local_only:
-        options["local_only"] = True
-    orchestrator = getattr(d, "orchestrator", None) if d is not None else None
-    orchestrator = orchestrator or getattr(platform, "orchestrator", None)
-    try:
-        session = await orchestrator.create_session(
-            task_text, AgentType.SUPERVISOR, origin=td.remote_origin(caller), trust="low",
-            trust_reason=f"a coding session handed over by {caller}, another computer running Iron Jarvis",
-            options=options, workspace_root=str(work), chat_thread_id=tid,
-        )
-    except EmergencyStopOn as exc:
-        return await _undo(str(exc), rec_id)
-    except _egress.LocalOnlyRefused:
-        return await _undo(HO.local_only_here_words(), rec_id)
+        # Never ``ask_back``: a coding session draws no question card on the
+        # computer that sent it, so this run decides by itself (the door
+        # drops it too, ``hand_over_door.validate``).
+        if local_only:
+            options["local_only"] = True
+        orchestrator = getattr(d, "orchestrator", None) if d is not None else None
+        orchestrator = orchestrator or getattr(platform, "orchestrator", None)
+        try:
+            session = await orchestrator.create_session(
+                task_text, AgentType.SUPERVISOR, origin=td.remote_origin(caller), trust="low",
+                trust_reason=f"a coding session handed over by {caller}, another computer running Iron Jarvis",
+                options=options, workspace_root=str(work), chat_thread_id=tid,
+            )
+        except EmergencyStopOn as exc:
+            return await _undo(str(exc), rec_id)
+        except _egress.LocalOnlyRefused:
+            return await _undo(HO.local_only_here_words(), rec_id)
+    except Exception:  # noqa: BLE001 — anything else after the session opened: take it all back
+        log.warning("hand-over: a coding session that opened here could not be started", exc_info=True)
+        return await _undo(NOT_OPENED, rec_id)
     if reply_to and reply_token:
         try:
             await asyncio.to_thread(td.store_reply_token, platform.secrets, session.id, reply_token, caller)

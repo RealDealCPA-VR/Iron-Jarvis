@@ -61,7 +61,7 @@ def code_card_words(name: str, view: dict[str, Any], code: dict[str, Any]) -> st
     if view.get("local_only"):
         words += ". It is Local only"
     words += ". It carries on there by itself on a branch of its own, and the result comes back here"
-    for key in ("filter_note", "tool_note"):
+    for key in ("repo_note", "filter_note", "tool_note"):
         note = str(code.get(key) or "").strip()
         if note:
             words = f"{words}. {note.rstrip('.')}"

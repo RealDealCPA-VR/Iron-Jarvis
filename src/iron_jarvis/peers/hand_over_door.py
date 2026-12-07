@@ -184,6 +184,10 @@ def validate(body: Any) -> tuple[dict[str, Any] | None, str]:
         if code is None:
             return None, BAD_BODY
         clean["code"] = code
+        # A coding session draws no question card on the computer that sent
+        # it, so its run here never asks back, whatever the body says (the
+        # sender never sets it for one: ``hand_over._send_claimed``).
+        clean["ask_back"] = False
     return clean, ""
 
 
