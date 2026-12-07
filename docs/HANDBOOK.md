@@ -691,18 +691,24 @@ controls, the way Windows lets screen readers use them, never with your mouse.
   box, and that path is checked first: it must be inside the chat's folder
   and a place Jarvis may write to. A path anywhere else is refused before a
   single letter is typed, and Save is pressed only while the box still holds
-  the path that was checked. When the box, as Jarvis last saw it, holds
-  anything else, Save is refused before you are asked anything. In that
-  dialog Jarvis does nothing else but press Cancel or choose in a list like
-  "Save as type": it does not pick a file in the dialog's list or make a new
-  folder there.
+  the path that was checked (for Enter or Space, checked again just before
+  the key). When the box, as Jarvis last saw it, holds anything else, Save
+  is refused before you are asked anything. In that dialog Jarvis does
+  nothing else but press Cancel or choose in a list like "Save as type": it
+  does not pick a file in the dialog's list, by a press or by Enter, does
+  nothing in that list or the folder tree beside it but press a key that
+  only moves, and does not make a new folder there. Enter saves only from a
+  box.
+  Another program's box or dialog that is not a Save dialog, like "Go to
+  line", is not taken for one.
 - **A Save dialog a program draws itself.** Some programs show their own
   Save dialog instead of Windows' one. When its box is named "File name",
   Jarvis types only a full path checked the same way into it, and leaves
   Save, Cancel and everything else in that dialog to you (an Open dialog
   drawn like that is treated the same). In a program's own dialog whose box
   has another name, Jarvis cannot tell it is a Save dialog and does not check
-  the path: look at where it saves.
+  the path: look at where it saves. A box named "File name" in a program's
+  own window makes Jarvis treat that window the same way, the safe side.
 - **You see it.** While Jarvis acts, an orange border shows on the window,
   with a ring where it acts and the words of what it does ("Pressing Export
   in Notes"). Neither takes your mouse or your keyboard.
