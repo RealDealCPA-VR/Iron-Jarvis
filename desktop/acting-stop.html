@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'" />
+<title>Stop Jarvis</title>
+<style>
+  html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; }
+  body { display: flex; align-items: center; justify-content: flex-end; }
+  .box {
+    display: flex; align-items: center; gap: 8px; padding: 6px 6px 6px 12px; border-radius: 999px;
+    font: 12px "Segoe UI", system-ui, sans-serif; color: #fff7ed; background: rgba(67, 20, 7, 0.94);
+  }
+  button {
+    font: 600 12px "Segoe UI", system-ui, sans-serif; color: #fff; background: #dc2626; border: 0;
+    border-radius: 999px; padding: 6px 14px; cursor: pointer;
+  }
+  button:disabled { background: #57534e; cursor: default; }
+  .key { opacity: 0.8; }
+</style>
+</head>
+<body>
+<!-- Next leaps 35-b: the Stop button beside a program's window while Jarvis
+     acts in it (main.js openActingStop). It never takes the focus; a press
+     tells the desktop app, which calls the daemon's POST /desktop/stop. -->
+<div class="box">
+  <span class="key" id="key"></span>
+  <button id="stop" type="button">Stop Jarvis</button>
+</div>
+<script>
+  (function () {
+    var button = document.getElementById("stop");
+    try {
+      var key = (new URLSearchParams(location.search).get("key") || "").slice(0, 40);
+      if (key) document.getElementById("key").textContent = "or " + key;
+    } catch (e) { /* no key shown */ }
+    var bridge = window.jarvisActing;
+    if (bridge && typeof bridge.onResult === "function") {
+      bridge.onResult(function (ok) {
+        button.textContent = ok ? "Stopped" : "Not heard. Press again";
+        // A Stop the daemon did not hear can be pressed again.
+        if (!ok) button.disabled = false;
+      });
+    }
+    button.addEventListener("click", function () {
+      if (button.disabled) return;
+      button.disabled = true;
+      button.textContent = "Stopping";
+      if (bridge && typeof bridge.stop === "function") bridge.stop();
+    });
+  })();
+</script>
+</body>
+</html>

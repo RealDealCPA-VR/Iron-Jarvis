@@ -1,17 +1,20 @@
 "use client";
 
 /**
- * Settings › Permissions & ledger › Programs (next leaps 35-a).
+ * Settings › Permissions & ledger › Programs (next leaps 35-a, 35-b).
  *
  * The programs on this PC whose windows Jarvis asked to read, each with the
- * user's answer and a switch, and the list Jarvis never touches.
+ * user's answer and a three-way switch, and the list Jarvis never touches.
  *
  *  - Jarvis asks once per program, by name, the first time it needs to read
- *    one (D-35.2): Allow keeps "May read", No keeps "Switched off". A program
- *    that was never asked about is not listed (there is nothing to switch).
- *  - The switch turns a program off or back on (PATCH /desktop/programs). A
- *    program on the never list cannot be switched on: the daemon refuses and
- *    its words are shown.
+ *    one (D-35.2): Allow keeps "May read", No keeps "Switched off". Acting is
+ *    a separate answer, asked once the first time Jarvis needs to act in it:
+ *    Allow keeps "May read and act". A program that was never asked about is
+ *    not listed (there is nothing to switch).
+ *  - The switch is No / Read only / Read and act (PATCH /desktop/programs
+ *    with off, read or act). Choosing here is an answer: Read only means
+ *    Jarvis does not ask about acting again. A program on the never list
+ *    cannot be switched on: the daemon refuses and its words are shown.
  *  - Never touched (D-35.1): the fixed classes, in words, and the programs the
  *    user added. Adding is two presses, because there is no way to take one
  *    off again (no route, no tool, no button).
@@ -46,9 +49,17 @@ export interface DesktopProgramsState {
 
 /** A program's answer in the section's words. */
 export function accessWords(access: string): string {
-  if (access === "read" || access === "act") return "May read";
+  if (access === "act") return "May read and act";
+  if (access === "read") return "May read";
   return "Switched off";
 }
+
+/** The three answers of a program's switch, in order. */
+export const ACCESS_CHOICES: readonly { access: "off" | "read" | "act"; label: string }[] = [
+  { access: "off", label: "No" },
+  { access: "read", label: "Read only" },
+  { access: "act", label: "Read and act" },
+];
 
 /** The file name of a program's path ("notes.exe"). */
 export function fileOf(path: string): string {
@@ -56,9 +67,9 @@ export function fileOf(path: string): string {
   return parts[parts.length - 1] || path;
 }
 
-// The section reads again when Jarvis has just read a program (a card's answer
-// lands as a row) — only these frames reach it.
-const PROGRAM_EVENTS = { types: ["desktop.reading"] };
+// The section reads again when Jarvis has just read or acted in a program (a
+// card's answer lands as a row) — only these frames reach it.
+const PROGRAM_EVENTS = { types: ["desktop.reading", "desktop.acting"] };
 
 export function DesktopPrograms() {
   const state = useApi<DesktopProgramsState>("/desktop/programs");
@@ -84,8 +95,8 @@ export function DesktopPrograms() {
   const rows = (data?.programs ?? []).filter((r) => r && typeof r.program_path === "string");
   const yours = (data?.never_yours ?? []).filter((n) => typeof n === "string");
 
-  async function flip(row: DesktopProgramRow) {
-    const next = row.access === "off" ? "read" : "off";
+  async function choose(row: DesktopProgramRow, next: "off" | "read" | "act") {
+    if (row.access === next) return;
     setBusy(row.program_path);
     setError(null);
     try {
@@ -119,8 +130,10 @@ export function DesktopPrograms() {
       <div data-testid="desktop-programs" className="space-y-4">
         <p className="text-[11.5px] leading-relaxed text-zinc-500">
           Jarvis can read the windows of other programs on this PC, only from a chat here. It asks once for
-          each program and keeps your answer. A thin border shows on the window while it reads. It never
-          presses or types anything in them. You can also say “stop reading Notes” in chat.
+          each program and keeps your answer. A thin border shows on the window while it reads. With Read and
+          act, it may also press, type and choose in that program&apos;s own controls, never with the mouse: it
+          asks first about acting, asks every time before anything like Delete, Pay, Send or Confirm, and an
+          orange border with a Stop button shows while it acts. You can also say “stop reading Notes” in chat.
         </p>
         {data && !data.available && (
           <p data-testid="desktop-programs-not-here" className="text-sm text-zinc-400">
@@ -137,11 +150,12 @@ export function DesktopPrograms() {
           <ul className="space-y-1.5">
             {rows.map((r) => {
               const on = r.access === "read" || r.access === "act";
+              const label = r.name || fileOf(r.program_path);
               return (
                 <li
                   key={r.program_path}
                   data-testid={`desktop-program-${fileOf(r.program_path)}`}
-                  data-access={on ? "read" : "off"}
+                  data-access={r.access === "act" ? "act" : on ? "read" : "off"}
                   className="flex flex-wrap items-center gap-2 rounded-lg border border-white/[0.05] bg-white/[0.015] px-3 py-2 text-xs"
                 >
                   <span className="min-w-0 flex-1">
@@ -154,17 +168,30 @@ export function DesktopPrograms() {
                   <span className={`shrink-0 text-[11px] ${on ? "text-tone-success" : "text-zinc-400"}`}>
                     {accessWords(r.access)}
                   </span>
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={on}
-                    aria-label={`Jarvis may read ${r.name || fileOf(r.program_path)}`}
-                    disabled={busy === r.program_path}
-                    onClick={() => void flip(r)}
-                    className="btn-ghost btn-sm shrink-0"
+                  <span
+                    role="radiogroup"
+                    aria-label={`What Jarvis may do in ${label}`}
+                    className="inline-flex shrink-0 overflow-hidden rounded-md border border-white/[0.08]"
                   >
-                    {on ? "Switch off" : "Switch on"}
-                  </button>
+                    {ACCESS_CHOICES.map((c) => {
+                      const picked = (r.access === "act" ? "act" : on ? "read" : "off") === c.access;
+                      return (
+                        <button
+                          key={c.access}
+                          type="button"
+                          role="radio"
+                          aria-checked={picked}
+                          disabled={busy === r.program_path}
+                          onClick={() => void choose(r, c.access)}
+                          className={`px-2 py-1 text-[11.5px] ${
+                            picked ? "bg-white/[0.08] text-zinc-100" : "text-zinc-400 hover:text-zinc-200"
+                          }`}
+                        >
+                          {c.label}
+                        </button>
+                      );
+                    })}
+                  </span>
                 </li>
               );
             })}

@@ -3796,17 +3796,38 @@ _DESKTOP_ACT_RX = re.compile(
 )
 
 
+#: A control named in an acting request (beside the 35-a window words).
+_DESKTOP_CONTROL_RX = re.compile(
+    r"(?i)\b(?:window|screen|dialog(?:\s+box)?|pop-?up|message\s+box|panel|button|field|menu|box|list"
+    r"|drop-?down|check\s*box|tick\s*box|option)s?\b"
+)
+#: "In the Notes window", "of the Paint dialog": a program's window named the
+#: way most people name it, with no word "program".
+_DESKTOP_IN_WINDOW_RX = re.compile(
+    r"(?i)\b(?:in|on|of|from)\s+(?:the\s+|my\s+|that\s+|this\s+)?(?:[\w.'-]+\s+){1,2}" + _DESKTOP_SHOWN
+    + _DESKTOP_NOT_PART
+)
+#: Asking for a program to be WRITTEN is code, not a window to act in.
+_DESKTOP_MAKE_RX = re.compile(
+    r"(?i)\b(?:write|build|make|create|code)\s+(?:me\s+)?(?:a|an|the|my)\s+(?:\w+\s+)?(?:program|app|application|script)s?\b"
+)
+
+
 def wants_desktop_act(text: str, names: "list[str] | tuple[str, ...]" = ()) -> bool:
     """True when the message asks Jarvis to ACT in another program's window
-    on this PC (next leaps 35-b): an acting word beside a window, a control
-    and a program, or beside the name of a program Jarvis already asked
-    about ("export last month's report in Notes"). A website, a tab, Office
-    files, code and the phone are other tools' work. Pure, linear in the
-    text times the names."""
+    on this PC (next leaps 35-b): an acting word beside a program's window
+    ("press Export in the Notes window"), a control and a program ("type 42
+    in the amount box of the Calculator program"), or the name of a program
+    Jarvis already asked about ("export last month's report in Notes"). A
+    website, a tab, Office files, code, the phone and a request to write a
+    program are other tools' work. Pure, linear in the text times the
+    names."""
     msg = (text or "")[:4000]
-    if _DESKTOP_NOT_RX.search(msg) or not _DESKTOP_ACT_RX.search(msg):
+    if _DESKTOP_NOT_RX.search(msg) or _DESKTOP_MAKE_RX.search(msg) or not _DESKTOP_ACT_RX.search(msg):
         return False
-    if _DESKTOP_THING_RX.search(msg) and _DESKTOP_PROGRAM_RX.search(msg):
+    if _DESKTOP_IN_WINDOW_RX.search(msg):
+        return True
+    if _DESKTOP_CONTROL_RX.search(msg) and _DESKTOP_PROGRAM_RX.search(msg):
         return True
     low = msg.casefold()
     for n in names:

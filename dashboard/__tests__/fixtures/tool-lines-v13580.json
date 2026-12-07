@@ -372,9 +372,21 @@
       "ok": "handed work to another computer",
       "failed": "tried a hand-off to another computer and it failed"
     },
+    "desktop_choose": {
+      "ok": "chose an item in a program's window",
+      "failed": "tried a program window choice and it failed"
+    },
+    "desktop_key": {
+      "ok": "pressed a key in a program's window",
+      "failed": "tried a program window key and it failed"
+    },
     "desktop_look": {
       "ok": "read a program's window",
       "failed": "tried a program window read and it failed"
+    },
+    "desktop_press": {
+      "ok": "pressed a control in a program's window",
+      "failed": "tried a program window press and it failed"
     },
     "desktop_program_off": {
       "ok": "stopped Jarvis reading a program",
@@ -383,6 +395,10 @@
     "desktop_programs": {
       "ok": "listed which programs Jarvis may read",
       "failed": "tried a programs list and it failed"
+    },
+    "desktop_type": {
+      "ok": "typed in a program's window",
+      "failed": "tried a program window typing and it failed"
     },
     "desktop_windows": {
       "ok": "listed the programs with a window open",

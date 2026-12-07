@@ -264,6 +264,20 @@ export function isBuiltinBrowserTool(tool: string): boolean {
   return typeof tool === "string" && BROWSER_TOOLS.has(tool);
 }
 
+/** Next leaps 35-b: the four tools that act in another program's window
+ *  (src/iron_jarvis/desktop/acting.py), by exact name. Their once-per-program
+ *  card asks about ACTING, separately from reading (D-35.2). */
+const DESKTOP_ACTING_TOOLS: ReadonlySet<string> = new Set([
+  "desktop_press",
+  "desktop_type",
+  "desktop_choose",
+  "desktop_key",
+]);
+
+export function isDesktopActingTool(tool: string): boolean {
+  return typeof tool === "string" && DESKTOP_ACTING_TOOLS.has(tool);
+}
+
 /** v1.350.0: the daemon's own plan approval (agents/runtime.py
  *  PLAN_APPROVAL_TOOL): approved or declined, nothing wider, and a name no
  *  custom tool may take. The one definition the card, the chat page and the

@@ -3502,6 +3502,252 @@ function openDesktopOverlay(payload) {
   return true;
 }
 
+// Next leaps 35-b: while Jarvis ACTS in another program's window
+// (desktop_press / desktop_type / desktop_choose / desktop_key), the dashboard
+// hears the daemon's `desktop.acting` event (start / end, one id per action)
+// and asks for a border like the reading one, with a pointer where Jarvis
+// acts and the words of what it does (acting-border.html: it ignores the
+// mouse and never takes the focus). Beside the window sits a small Stop
+// button (acting-stop.html, never takes the focus either), and a global Stop
+// key is registered. Both call the daemon's POST /desktop/stop, which cancels
+// the calls under way at once and refuses the next ones in those replies.
+// The button and key stay DESKTOP_ACTING_LINGER_MS after the last action
+// ended (a run between two steps can still be stopped), then go away, and the
+// key is registered only while they are up. Electron (42) has no accelerator
+// for the Break key, so the key ladder is Ctrl+Alt+Esc, then Ctrl+Alt+F12.
+const DESKTOP_ACTING_STOP_LADDER = ["Control+Alt+Escape", "Control+Alt+F12"];
+const DESKTOP_ACTING_LINGER_MS = 15 * 1000;
+const DESKTOP_ACTING_STOPPED_MS = 3 * 1000; // "Stopped" stays this long, then the button goes
+const DESKTOP_ACTING_STOP_W = 260;
+const DESKTOP_ACTING_STOP_H = 48;
+const desktopActing = new Map(); // action id -> { win, timer }
+const actingStop = { win: null, accel: null, linger: null, near: null };
+
+/** The pointer's place (`[x, y]` in the screen's own pixels) inside the
+ *  border's rectangle, in the window system's units; null when it is not two
+ *  finite numbers inside the window. */
+function desktopActingPoint(point, bounds) {
+  if (!Array.isArray(point) || point.length !== 2) return null;
+  const [x, y] = point.map(Number);
+  if (![x, y].every(Number.isFinite)) return null;
+  let p = { x: Math.round(x), y: Math.round(y) };
+  try {
+    if (process.platform === "win32" && typeof screen.screenToDipPoint === "function") {
+      p = screen.screenToDipPoint(p);
+    }
+  } catch {
+    /* keep the pixels */
+  }
+  const rx = Math.round(p.x - bounds.x);
+  const ry = Math.round(p.y - bounds.y);
+  if (rx < 0 || ry < 0 || rx > bounds.width || ry > bounds.height) return null;
+  return { x: rx, y: ry };
+}
+
+/** The Stop button's place: just above the acting window's top right corner,
+ *  or inside it when there is no room above, kept on the window's screen. */
+function desktopActingStopBounds(near) {
+  let area = null;
+  try {
+    area = (near ? screen.getDisplayMatching(near) : screen.getPrimaryDisplay()).workArea;
+  } catch {
+    area = { x: 0, y: 0, width: 1280, height: 720 };
+  }
+  const w = DESKTOP_ACTING_STOP_W;
+  const h = DESKTOP_ACTING_STOP_H;
+  let x = near ? near.x + near.width - w : area.x + area.width - w - 16;
+  let y = near ? near.y - h - 4 : area.y + 16;
+  if (near && y < area.y) y = near.y + 8;
+  x = Math.min(Math.max(x, area.x), area.x + area.width - w);
+  y = Math.min(Math.max(y, area.y), area.y + area.height - h);
+  return { x: Math.round(x), y: Math.round(y), width: w, height: h };
+}
+
+function closeActingStop() {
+  if (actingStop.linger) clearTimeout(actingStop.linger);
+  actingStop.linger = null;
+  if (actingStop.accel) {
+    try {
+      globalShortcut.unregister(actingStop.accel);
+    } catch {
+      /* already gone */
+    }
+    actingStop.accel = null;
+  }
+  const win = actingStop.win;
+  actingStop.win = null;
+  actingStop.near = null;
+  try {
+    if (win && !win.isDestroyed()) win.destroy();
+  } catch {
+    /* already gone */
+  }
+}
+
+/** Keep the Stop button and key up while an action runs; once none runs, they
+ *  stay DESKTOP_ACTING_LINGER_MS more, then go. */
+function lingerActingStop(ms = DESKTOP_ACTING_LINGER_MS) {
+  if (desktopActing.size > 0) return;
+  if (actingStop.linger) clearTimeout(actingStop.linger);
+  actingStop.linger = setTimeout(() => {
+    actingStop.linger = null;
+    if (desktopActing.size === 0) closeActingStop();
+  }, ms);
+  if (typeof actingStop.linger.unref === "function") actingStop.linger.unref();
+}
+
+function openActingStop(near) {
+  if (actingStop.linger) clearTimeout(actingStop.linger);
+  actingStop.linger = null;
+  if (!actingStop.accel) {
+    actingStop.accel = registerLadder(DESKTOP_ACTING_STOP_LADDER, () => stopDesktopActing("key"));
+  }
+  if (actingStop.win && !actingStop.win.isDestroyed()) {
+    if (near && (!actingStop.near || near.x !== actingStop.near.x || near.y !== actingStop.near.y)) {
+      actingStop.near = near;
+      try {
+        actingStop.win.setBounds(desktopActingStopBounds(near));
+      } catch {
+        /* it stays where it was */
+      }
+    }
+    return;
+  }
+  actingStop.near = near || null;
+  const win = new BrowserWindow({
+    ...desktopActingStopBounds(near),
+    frame: false,
+    transparent: true,
+    resizable: false,
+    movable: false,
+    minimizable: false,
+    maximizable: false,
+    fullscreenable: false,
+    focusable: false,
+    skipTaskbar: true,
+    alwaysOnTop: true,
+    hasShadow: false,
+    show: false,
+    backgroundColor: "#00000000",
+    webPreferences: {
+      preload: path.join(__dirname, "acting-stop-preload.js"),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+  win.setAlwaysOnTop(true, "screen-saver");
+  win.webContents.on("will-navigate", (event) => event.preventDefault());
+  win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  const key = actingStop.accel ? String(actingStop.accel).replace("Control", "Ctrl").replace("Escape", "Esc") : "";
+  win.loadFile(path.join(__dirname, "acting-stop.html"), { query: { key } }).catch(() => {});
+  win.once("ready-to-show", () => {
+    if (!win.isDestroyed()) win.showInactive();
+  });
+  win.on("closed", () => {
+    if (actingStop.win === win) actingStop.win = null;
+  });
+  actingStop.win = win;
+}
+
+/** The Stop button or key: tell the daemon to stop every reply acting now or
+ *  a moment ago (POST /desktop/stop naming no reply), take the borders away,
+ *  and say on the button whether it was heard. */
+function stopDesktopActing(how) {
+  desktopLog("info", `[desktop] Stop (${how}) while Jarvis acts in a program's window`);
+  for (const id of [...desktopActing.keys()]) closeDesktopActing(id);
+  const win = actingStop.win;
+  const tell = (ok) => {
+    try {
+      if (win && !win.isDestroyed()) win.webContents.send("desktopActing:result", ok);
+    } catch {
+      /* the button is gone */
+    }
+  };
+  daemonRequest("POST", "/desktop/stop", {})
+    .then(() => {
+      tell(true);
+      lingerActingStop(DESKTOP_ACTING_STOPPED_MS);
+    })
+    .catch((err) => {
+      desktopLog("warn", "[desktop] Stop was not heard:", err && err.message);
+      tell(false);
+    });
+  lingerActingStop();
+  return true;
+}
+
+function closeDesktopActing(id) {
+  const key = String(id || "");
+  const entry = desktopActing.get(key);
+  if (!entry) return false;
+  desktopActing.delete(key);
+  clearTimeout(entry.timer);
+  try {
+    if (!entry.win.isDestroyed()) entry.win.destroy();
+  } catch {
+    /* already gone */
+  }
+  lingerActingStop();
+  return true;
+}
+
+function openDesktopActing(payload) {
+  const p = payload && typeof payload === "object" ? payload : {};
+  const id = String(p.id || "").slice(0, 64);
+  if (!id) return false;
+  if (desktopActing.has(id)) return true; // two dashboard windows heard the same action
+  const bounds = desktopOverlayBounds(p.rect);
+  if (!bounds) return false;
+  if (desktopActing.size >= DESKTOP_OVERLAY_MAX) {
+    closeDesktopActing(desktopActing.keys().next().value);
+  }
+  const win = new BrowserWindow({
+    ...bounds,
+    frame: false,
+    transparent: true,
+    resizable: false,
+    movable: false,
+    minimizable: false,
+    maximizable: false,
+    fullscreenable: false,
+    focusable: false,
+    skipTaskbar: true,
+    alwaysOnTop: true,
+    hasShadow: false,
+    show: false,
+    backgroundColor: "#00000000",
+    webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true },
+  });
+  win.setIgnoreMouseEvents(true);
+  win.setAlwaysOnTop(true, "screen-saver");
+  win.webContents.on("will-navigate", (event) => event.preventDefault());
+  win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  const query = {
+    program: String(p.program || "").slice(0, 80),
+    words: String(p.words || "").slice(0, 120),
+  };
+  const at = desktopActingPoint(p.point, bounds);
+  if (at) Object.assign(query, { px: String(at.x), py: String(at.y) });
+  win.loadFile(path.join(__dirname, "acting-border.html"), { query }).catch(() => {});
+  win.once("ready-to-show", () => {
+    if (!win.isDestroyed()) win.showInactive();
+  });
+  const timer = setTimeout(() => closeDesktopActing(id), DESKTOP_OVERLAY_MAX_MS);
+  if (typeof timer.unref === "function") timer.unref();
+  win.on("closed", () => {
+    const entry = desktopActing.get(id);
+    if (entry && entry.win === win) {
+      clearTimeout(entry.timer);
+      desktopActing.delete(id);
+      lingerActingStop();
+    }
+  });
+  desktopActing.set(id, { win, timer });
+  openActingStop(bounds);
+  return true;
+}
+
 function toggleSpotlight() {
   // 36-a: while Quick Ask's answer window is on screen the hotkey goes back
   // to it (one at a time), with the cursor in its box.
@@ -4933,6 +5179,22 @@ function installSpotlightIpc() {
     if (!isTrustedDashboardSender(event)) return null;
     return closeDesktopOverlay(id);
   });
+  // Next leaps 35-b: the acting border, pointer and Stop button
+  // (openDesktopActing). Sender-checked: only the dashboard may draw them.
+  ipcMain.handle("desktopActing:show", (event, payload) => {
+    if (!isTrustedDashboardSender(event)) return null;
+    return openDesktopActing(payload);
+  });
+  ipcMain.handle("desktopActing:hide", (event, id) => {
+    if (!isTrustedDashboardSender(event)) return null;
+    return closeDesktopActing(id);
+  });
+  // The Stop button's own page is the only sender heard here.
+  ipcMain.on("desktopActing:stop", (event) => {
+    const win = actingStop.win;
+    if (!win || win.isDestroyed() || event.sender !== win.webContents) return;
+    stopDesktopActing("button");
+  });
   ipcMain.handle("textSize:set", (event, pct) => {
     if (!isTrustedDashboardSender(event)) return null;
     return setTextSize(pct);
@@ -5573,9 +5835,13 @@ const TOOL_WORDS_BUILTIN = {
   create_agent: "create a new agent",
   delegate: "hand part of the work to a helper agent",
   delegate_remote: "hand work to another computer",
+  desktop_choose: "choose an item in a program's window",
+  desktop_key: "press a key in a program's window",
   desktop_look: "read a program's window",
+  desktop_press: "press a control in a program's window",
   desktop_program_off: "stop Jarvis reading a program",
   desktop_programs: "list which programs Jarvis may read",
+  desktop_type: "type in a program's window",
   desktop_windows: "list the programs with a window open",
   document_versions: "list a document's earlier versions",
   docx_edit: "change a file",

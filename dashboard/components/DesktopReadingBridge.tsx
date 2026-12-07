@@ -11,6 +11,10 @@
 // A start is drawn only once, only while fresh (an old frame replayed after a
 // reconnect is never drawn) and never when its end is already in hand; the
 // desktop app also closes a border by itself after two minutes.
+//
+// Next leaps 35-b: the same for `desktop.acting` (Jarvis acting in a program's
+// window): the desktop app's `desktopActing` draws the border with a pointer
+// where Jarvis acts and the words of what it does, and shows the Stop button.
 
 import { useEffect, useRef } from "react";
 
@@ -22,9 +26,25 @@ interface OverlayBridge {
     show: (p: { id: string; rect: number[] | null; program: string }) => Promise<unknown>;
     hide: (id: string) => Promise<unknown>;
   };
+  desktopActing?: {
+    show: (p: ActingStep) => Promise<unknown>;
+    hide: (id: string) => Promise<unknown>;
+  };
+}
+
+/** One action to draw: where the window is, where Jarvis acts in it (screen
+ *  pixels) and the words of what it does ("Pressing Export"). */
+export interface ActingStep {
+  id: string;
+  rect: number[] | null;
+  point: number[] | null;
+  program: string;
+  words: string;
 }
 
 export const DESKTOP_READING_EVENT_TYPES: readonly string[] = ["desktop.reading"];
+export const DESKTOP_ACTING_EVENT_TYPES: readonly string[] = ["desktop.acting"];
+const BRIDGE_EVENT_TYPES: readonly string[] = [...DESKTOP_READING_EVENT_TYPES, ...DESKTOP_ACTING_EVENT_TYPES];
 /** A start older than this is history, never drawn. */
 export const READING_FRESH_MS = 60_000;
 
@@ -61,17 +81,73 @@ export function readingSteps(
   return { show, hide };
 }
 
+/** The same for Jarvis acting in a program's window (`desktop.acting`): each
+ *  fresh start drawn once, never one whose end is in hand, every end taken
+ *  away. Pure. */
+export function actingSteps(
+  events: IJEvent[],
+  seen: Set<string>,
+  now: number,
+): { show: ActingStep[]; hide: string[] } {
+  const ended = new Set<string>();
+  for (const ev of events) {
+    const p = (ev.payload ?? {}) as { state?: string; id?: string };
+    if (ev.type === "desktop.acting" && p.state === "end" && typeof p.id === "string") ended.add(p.id);
+  }
+  const show: ActingStep[] = [];
+  const hide: string[] = [];
+  for (const ev of [...events].reverse()) {
+    if (ev.type !== "desktop.acting" || !ev.id || seen.has(ev.id)) continue;
+    seen.add(ev.id);
+    const p = (ev.payload ?? {}) as {
+      state?: string;
+      id?: string;
+      rect?: unknown;
+      point?: unknown;
+      program?: unknown;
+      words?: unknown;
+    };
+    const id = typeof p.id === "string" ? p.id : "";
+    if (!id) continue;
+    if (p.state === "end") {
+      hide.push(id);
+      continue;
+    }
+    if (p.state !== "start" || ended.has(id)) continue;
+    const at = Date.parse(ev.ts);
+    if (!Number.isFinite(at) || now - at > READING_FRESH_MS) continue;
+    show.push({
+      id,
+      rect: Array.isArray(p.rect) ? p.rect.slice(0, 4).map(Number) : null,
+      point: Array.isArray(p.point) ? p.point.slice(0, 2).map(Number) : null,
+      program: typeof p.program === "string" ? p.program : "",
+      words: typeof p.words === "string" ? p.words : "",
+    });
+  }
+  return { show, hide };
+}
+
 export function DesktopReadingBridge() {
-  const { events } = useEvents(20, { types: DESKTOP_READING_EVENT_TYPES });
+  const { events } = useEvents(20, { types: BRIDGE_EVENT_TYPES });
   const seenRef = useRef<Set<string>>(new Set());
+  const actingSeenRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
-    const bridge = (window as unknown as { ironjarvis?: OverlayBridge }).ironjarvis?.desktopOverlay;
-    if (!bridge) return;
-    const { show, hide } = readingSteps(events, seenRef.current, Date.now());
-    for (const s of show) void bridge.show(s).catch(() => {});
-    for (const id of hide) void bridge.hide(id).catch(() => {});
-    if (seenRef.current.size > 400) seenRef.current = new Set([...seenRef.current].slice(-100));
+    const app = (window as unknown as { ironjarvis?: OverlayBridge }).ironjarvis;
+    const bridge = app?.desktopOverlay;
+    if (bridge) {
+      const { show, hide } = readingSteps(events, seenRef.current, Date.now());
+      for (const s of show) void bridge.show(s).catch(() => {});
+      for (const id of hide) void bridge.hide(id).catch(() => {});
+      if (seenRef.current.size > 400) seenRef.current = new Set([...seenRef.current].slice(-100));
+    }
+    const acting = app?.desktopActing;
+    if (acting) {
+      const { show, hide } = actingSteps(events, actingSeenRef.current, Date.now());
+      for (const s of show) void acting.show(s).catch(() => {});
+      for (const id of hide) void acting.hide(id).catch(() => {});
+      if (actingSeenRef.current.size > 400) actingSeenRef.current = new Set([...actingSeenRef.current].slice(-100));
+    }
   }, [events]);
 
   return null;

@@ -657,6 +657,60 @@ Settings › Voice. The question is an ordinary Quick Ask chat, answered by the
 model you chose and saved like any chat. The talk key belongs to the desktop
 app: a browser tab has none.
 
+---
+
+## Jarvis can act in a program's window you allowed, and you can stop it at any time (v1.697.0)
+
+In a chat in Iron Jarvis on Windows, Jarvis can now do things in another
+program's window, not only read it: press a button, type in a box, choose an
+item in a list, or press a key. "Press Export in the Notes window and save it
+as March.txt in my reports folder." It works through the program's own
+controls, the way Windows lets screen readers use them, never with your mouse.
+
+- **It asks once per program, about acting.** Reading and acting are separate
+  answers. The first time Jarvis needs to act in a program it may read, a card
+  asks "Let Jarvis act in windows of Notes?". **Allow** keeps it; **No** keeps
+  the program to reading, and Jarvis does not ask about acting there again.
+- **Some things ask every time.** A press, a choice or a key on something that
+  reads as deleting, sending, paying or confirming asks you every time, even
+  in a program you allowed, and so does a dialog whose title reads that way.
+  Enter in a box asks too, because it can send what the box holds.
+- **Only what it just read.** Jarvis acts only on a control it read in that
+  window in the same reply, and not on one the program has greyed out. It
+  never types into a password field or another private field, and what it
+  typed is not kept in the record.
+- **Keys** come from a short list (Enter, Esc, Tab, Shift+Tab, the arrows,
+  Home, End, Page Up, Page Down, Space). A key is sent only after two seconds
+  without your own typing or mouse, and only with that program in front; if
+  you keep working, it is not sent.
+- **Saving a file.** When Jarvis types a file name into a program's Save box,
+  the full path is checked first: it must be inside the chat's folder and a
+  place Jarvis may write to. Anything else is refused before a single letter
+  is typed, and Save is pressed only while the box still holds the path that
+  was checked.
+- **You see it.** While Jarvis acts, an orange border shows on the window,
+  with a ring where it acts and the words of what it does ("Pressing Export
+  in Notes"). Neither takes your mouse or your keyboard.
+- **You can stop it at any time.** A **Stop Jarvis** button sits beside the
+  window, and the key **Ctrl+Alt+Esc** works anywhere (**Ctrl+Alt+F12** when
+  another app holds it); the chat's own Stop works too. Stop cuts the step
+  under way off at once, and nothing more is done in any window in that
+  reply. The button and the key stay about 15 seconds after the last step, so
+  you can stop a run between two steps.
+- **A step that was cut off may already have happened.** Jarvis says so, and
+  never tries it again by itself. The same goes for a program that did not
+  answer in time.
+- **Recorded.** Each action is a row in the ledger, with a picture of the
+  window after it.
+- **Settings › Permissions & ledger › Programs**: each program's switch is now
+  **No**, **Read only** or **Read and act**. Choosing there is your answer too.
+- **Emergency stop** refuses every action in a program's window. Acting works
+  only from a chat in Iron Jarvis on this PC: not from a coding tool connected
+  to Iron Jarvis, another computer's task, a schedule or an agent run, and not
+  in a reply that read words like instructions to the AI.
+
+---
+
 ## Send a coding session to your other computer (v1.696.0)
 
 A coding session in **Chat › Code** or **Build › Code** can now go to your

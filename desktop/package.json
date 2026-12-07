@@ -42,6 +42,9 @@
       "loading.html",
       "spotlight.html",
       "reading-border.html",
+      "acting-border.html",
+      "acting-stop.html",
+      "acting-stop-preload.js",
       "assets/**"
     ],
     "afterPack": "./afterPack.js",

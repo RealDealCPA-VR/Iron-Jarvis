@@ -26,6 +26,7 @@ import type { CloudAsk } from "@/lib/localOnly";
 import type { AskUserAsk } from "@/lib/buildSessions";
 import { isSafetyOnceReason } from "@/lib/onceReason";
 import { ALLOW_PROGRAM, DENY_PROGRAM } from "@/lib/approvalWords";
+import { isDesktopActingTool } from "@/lib/toolWords";
 
 export type DockAskItem =
   | { kind: "approval"; id: string; approval: PendingApproval }
@@ -121,16 +122,25 @@ export const CLICK_TO_ALLOW_HINT = "Click Allow once to run it · Esc to decline
  *  card does not have). Built from the button words so they cannot drift. */
 export const PROGRAM_ENTER_BLOCKED_NOTE = `Click ${ALLOW_PROGRAM} to let Jarvis read it`;
 export const PROGRAM_CLICK_TO_ALLOW_HINT = `${PROGRAM_ENTER_BLOCKED_NOTE} · Esc for ${DENY_PROGRAM}`;
+/** Next leaps 35-b: the same card when it asks about ACTING in the program. */
+export const PROGRAM_ACT_ENTER_BLOCKED_NOTE = `Click ${ALLOW_PROGRAM} to let Jarvis act in it`;
+export const PROGRAM_ACT_CLICK_TO_ALLOW_HINT = `${PROGRAM_ACT_ENTER_BLOCKED_NOTE} · Esc for ${DENY_PROGRAM}`;
 
 /** Whether this is the once-per-program card (ApprovalCard `programAsk`). */
 function programAsk(item: DockAskItem | null | undefined): boolean {
   return item?.kind === "approval" && item.approval.onceOnly === true && item.approval.onceReason === "program";
 }
 
+/** Whether that card asks about acting in the program (35-b), not reading. */
+function programActAsk(item: DockAskItem | null | undefined): boolean {
+  return programAsk(item) && item?.kind === "approval" && isDesktopActingTool(item.approval.tool);
+}
+
 /** The note an Enter refused on this card shows (DockAsk, PaneAsk): every
  *  surface that says it reads it HERE, so the words match the card's own
  *  buttons. */
 export function enterBlockedNote(item: DockAskItem | null | undefined): string {
+  if (programActAsk(item)) return PROGRAM_ACT_ENTER_BLOCKED_NOTE;
   return programAsk(item) ? PROGRAM_ENTER_BLOCKED_NOTE : ENTER_BLOCKED_NOTE;
 }
 
@@ -164,6 +174,7 @@ export function dockAskKeyHint(
 ): string {
   const line = (enter: string, esc: string) => (escAnswers ? [enter, esc] : [enter]).filter(Boolean).join(" · ");
   if (item && !enterAllows(item)) {
+    if (programActAsk(item)) return escAnswers ? PROGRAM_ACT_CLICK_TO_ALLOW_HINT : PROGRAM_ACT_ENTER_BLOCKED_NOTE;
     if (programAsk(item)) return escAnswers ? PROGRAM_CLICK_TO_ALLOW_HINT : PROGRAM_ENTER_BLOCKED_NOTE;
     return escAnswers ? CLICK_TO_ALLOW_HINT : ENTER_BLOCKED_NOTE;
   }

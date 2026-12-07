@@ -55,7 +55,7 @@ PACKAGE_AREAS: dict[str, list[str]] = {
                "improvement", "templates.py", "worklist"],
     "automations": ["goals", "motivation", "reflex", "scheduling", "sentinels", "triggers",
                     "webhooks", "workflows"],
-    "browser": ["browser", "computeruse", "desktop", "desktop_worker.py"],
+    "browser": ["browser", "computeruse", "desktop", "desktop_act_worker.py", "desktop_worker.py"],
     "build": ["codehost.py", "fsbrowser", "git", "harness", "harness_bench", "hosted",
               "terminals"],
     "chat": ["capability_search", "checks", "deliverables", "search", "tts_worker.py", "voice.py",

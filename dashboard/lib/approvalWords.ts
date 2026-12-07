@@ -48,6 +48,11 @@ export const ALLOW_PROGRAM = "Allow";
 export const DENY_PROGRAM = "No";
 export const PROGRAM_SENTENCE =
   "The turn is paused until you answer. “Allow” lets Jarvis read this program’s windows from now on, without asking again; “No” switches it off. Either answer is kept for this program.";
+/** Next leaps 35-b: "Let Jarvis act in windows of <program>?" is the same
+ *  kept answer, asked separately from reading (D-35.2): Allow lets Jarvis
+ *  act from now on; No keeps it to reading. Same buttons, same values. */
+export const PROGRAM_ACT_SENTENCE =
+  "The turn is paused until you answer. “Allow” lets Jarvis press, type and choose in this program’s windows from now on, without asking again; “No” keeps it to reading. Either answer is kept for this program.";
 
 /** A browser page action, for its tab (the chat card only). */
 export const ALLOW_TAB = "Allow for this tab";

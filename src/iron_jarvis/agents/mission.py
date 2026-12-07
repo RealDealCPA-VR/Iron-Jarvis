@@ -1074,6 +1074,9 @@ _PRESENT: dict[str, str] = {
     "cleared": "clear",
     # Leap 06-a.
     "rehearsed": "rehearse",
+    # Next leaps 35-b: acting in a program's window.
+    "pressed": "press",
+    "chose": "choose",
 }
 
 
@@ -1182,6 +1185,8 @@ _ING: dict[str, str] = {
     "disconnected": "disconnecting", "forgot": "forgetting", "cancelled": "cancelling",
     "cleared": "clearing",
     "rehearsed": "rehearsing",
+    # Next leaps 35-b.
+    "pressed": "pressing", "chose": "choosing",
 }
 
 

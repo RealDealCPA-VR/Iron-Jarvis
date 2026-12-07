@@ -119,6 +119,7 @@ import {
   DENY,
   DENY_PROGRAM,
   PLAN_RUN_SENTENCE,
+  PROGRAM_ACT_SENTENCE,
   PROGRAM_SENTENCE,
   QUARANTINED_LINE,
   REDIRECT_FIELD_LABEL,
@@ -129,7 +130,7 @@ import {
   undoLine,
   type ApprovalScope,
 } from "@/lib/approvalWords";
-import { EXIT_PLAN_TOOL, isBuiltinBrowserTool, PLAN_TOOL, toolWords } from "@/lib/toolWords";
+import { EXIT_PLAN_TOOL, isBuiltinBrowserTool, isDesktopActingTool, PLAN_TOOL, toolWords } from "@/lib/toolWords";
 import type { PendingApproval } from "@/lib/useChatStream";
 import { ShieldQuestion } from "lucide-react";
 
@@ -275,6 +276,9 @@ export function ApprovalCard({
   // Next leaps 35-a (review round 1): the once-per-program card's answer is
   // KEPT for the program, so its buttons and sentence never say "once".
   const programAsk = onceOnly && !planAsk && !buildPlanAsk && approval.onceReason === "program";
+  // Next leaps 35-b: the same card asking about ACTING in the program
+  // (desktop/acting.py), asked separately from reading (D-35.2).
+  const programActAsk = programAsk && isDesktopActingTool(approval.tool);
   // Next leaps 07-a (review): never for the Jarvis browser — the daemon keeps
   // no tab grant there (each change in it asks every time), so "Allow for this
   // tab" would promise what it never records.
@@ -562,7 +566,7 @@ export function ApprovalCard({
             plan; Deny ends the run before any step runs.
           </>
         ) : programAsk ? (
-          <span data-testid="approval-program-answer">{PROGRAM_SENTENCE}</span>
+          <span data-testid="approval-program-answer">{programActAsk ? PROGRAM_ACT_SENTENCE : PROGRAM_SENTENCE}</span>
         ) : onceOnly || priced ? (
           // v1.417.0 (C1.7): a priced card is answered once too, so it says
           // what its two buttons do (no wider button to name).
@@ -596,6 +600,13 @@ export function ApprovalCard({
           A push, a change on GitHub, a git setting, work taken from the stash or git that throws
           work away or rewrites history asks you every time, and so does a commit on this
           session&apos;s own branch.
+        </p>
+      ) : onceOnly && !planAsk && !buildPlanAsk && approval.onceReason === "page" && isDesktopActingTool(approval.tool) ? (
+        // Next leaps 35-b: the risk door in its desktop form
+        // (browser/risk.py DESKTOP_RISK; desktop/acting.py).
+        <p data-testid="approval-desktop-once" className="text-[11px] leading-relaxed text-zinc-400">
+          In another program&apos;s window, anything that reads as deleting, sending, paying or
+          confirming asks you every time, and so does Enter in a box.
         </p>
       ) : onceOnly && !planAsk && !buildPlanAsk && approval.onceReason === "page" ? (
         <p data-testid="approval-page-once" className="text-[11px] leading-relaxed text-zinc-400">
@@ -659,8 +670,9 @@ export function ApprovalCard({
         // (src/iron_jarvis/desktop/tools.py). The answer is KEPT for the
         // program: Allow lets Jarvis read it, Deny switches it off.
         <p data-testid="approval-program-once" className="text-[11px] leading-relaxed text-zinc-400">
-          Jarvis asks once for each program before it reads its windows, and keeps your answer. You
-          can change it under Settings › Permissions &amp; ledger › Programs.
+          {programActAsk
+            ? "Jarvis asks once for each program before it acts in its windows, and keeps your answer. Anything that reads as deleting, sending, paying or confirming still asks every time. You can change it under Settings › Permissions & ledger › Programs."
+            : "Jarvis asks once for each program before it reads its windows, and keeps your answer. You can change it under Settings › Permissions & ledger › Programs."}
         </p>
       ) : onceOnly && !planAsk && !buildPlanAsk && approval.onceReason !== undefined && approval.onceReason !== "local_only" ? (
         // Fourth review PG-A: a card that asks every time for a reason of

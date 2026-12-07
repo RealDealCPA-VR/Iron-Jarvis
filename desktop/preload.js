@@ -299,6 +299,23 @@ contextBridge.exposeInMainWorld("ironjarvis", {
     },
     hide: (id) => ipcRenderer.invoke("desktopOverlay:hide", String(id ?? "")),
   },
+  // Next leaps 35-b: the border, pointer, words and Stop button while Jarvis
+  // acts in a program's window (main.js openDesktopActing). `show({id, rect,
+  // point, program, words})` on a `desktop.acting` start, `hide(id)` on its
+  // end. Null when refused.
+  desktopActing: {
+    show: (payload) => {
+      const p = payload && typeof payload === "object" ? payload : {};
+      return ipcRenderer.invoke("desktopActing:show", {
+        id: String(p.id ?? ""),
+        rect: Array.isArray(p.rect) ? p.rect.slice(0, 4).map(Number) : null,
+        point: Array.isArray(p.point) ? p.point.slice(0, 2).map(Number) : null,
+        program: String(p.program ?? ""),
+        words: String(p.words ?? ""),
+      });
+    },
+    hide: (id) => ipcRenderer.invoke("desktopActing:hide", String(id ?? "")),
+  },
   // v1.456.0: the Text size setting (90-150 %), applied as the window's zoom.
   // `onChanged` hears a size the View menu's keys or Ctrl + wheel chose, so
   // the page saves it as the setting. Calls resolve null when refused.

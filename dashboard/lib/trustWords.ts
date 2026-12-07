@@ -241,9 +241,18 @@ export const LOW_TRUST_FAMILIES: ReadonlyArray<{ words: string; tools: readonly 
   },
   // Next leaps 35-a: other programs' windows on this PC — flagged content
   // must not look into them, nor change which programs Jarvis may read.
+  // 35-b: nor press, type, choose or press keys in them.
   {
     words: "other programs' windows",
-    tools: ["desktop_windows", "desktop_look", "desktop_program_off"],
+    tools: [
+      "desktop_windows",
+      "desktop_look",
+      "desktop_program_off",
+      "desktop_press",
+      "desktop_type",
+      "desktop_choose",
+      "desktop_key",
+    ],
   },
   {
     words: "spending",

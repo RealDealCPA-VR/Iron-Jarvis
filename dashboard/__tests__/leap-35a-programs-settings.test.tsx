@@ -117,6 +117,8 @@ afterEach(() => {
 
 describe("Programs", () => {
   it("lists each program with its answer and a switch that sends the other answer", async () => {
+    // 35-b: the switch is No / Read only / Read and act; the 35-a answers
+    // (off and read) are two of its three.
     api.responses["/desktop/programs"] = state();
     render(<DesktopPrograms />);
     const notes = await screen.findByTestId("desktop-program-notes.exe");
@@ -125,13 +127,13 @@ describe("Programs", () => {
     const mail = screen.getByTestId("desktop-program-mail.exe");
     expect(within(mail).getByText("Switched off")).toBeTruthy();
 
-    fireEvent.click(within(notes).getByRole("switch"));
+    fireEvent.click(within(notes).getByRole("radio", { name: "No" }));
     await waitFor(() => expect(api.patches).toHaveLength(1));
     expect(api.patches[0]).toEqual({
       path: "/desktop/programs",
       body: { path: "c:\\programs\\notes\\notes.exe", access: "off" },
     });
-    fireEvent.click(within(mail).getByRole("switch"));
+    fireEvent.click(within(mail).getByRole("radio", { name: "Read only" }));
     await waitFor(() => expect(api.patches).toHaveLength(2));
     expect(api.patches[1].body).toEqual({ path: "c:\\programs\\mail\\mail.exe", access: "read" });
   });
@@ -144,7 +146,7 @@ describe("Programs", () => {
     };
     render(<DesktopPrograms />);
     const mail = await screen.findByTestId("desktop-program-mail.exe");
-    fireEvent.click(within(mail).getByRole("switch"));
+    fireEvent.click(within(mail).getByRole("radio", { name: "Read only" }));
     expect(await screen.findByText(/never touches, so it cannot be switched on/)).toBeTruthy();
   });
 

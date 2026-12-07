@@ -9,7 +9,7 @@ for every change are in the root `CLAUDE.md`.
 |---|---|
 | `agents/`, `artifacts/`, `assignments/`, `blackboard/`, `coach/`, `codelab/`, `improvement/`, `templates.py`, `worklist/` | `docs/rules/agents.md` |
 | `goals/`, `motivation/`, `reflex/`, `scheduling/`, `sentinels/`, `triggers/`, `webhooks/`, `workflows/` | `docs/rules/automations.md` |
-| `browser/`, `computeruse/`, `desktop/`, `desktop_worker.py` | `docs/rules/browser.md` |
+| `browser/`, `computeruse/`, `desktop/`, `desktop_act_worker.py`, `desktop_worker.py` | `docs/rules/browser.md` |
 | `codehost.py`, `fsbrowser/`, `git/`, `harness/`, `harness_bench/`, `hosted/`, `terminals/` | `docs/rules/build.md` |
 | `capability_search/`, `checks/`, `deliverables/`, `search/`, `tts_worker.py`, `voice.py`, `voice_g2p.py`, `voice_model.py`, `voice_speak.py` | `docs/rules/chat.md` |
 | `changelog.py` | `docs/rules/ci.md` |

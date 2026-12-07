@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'" />
+<title>Jarvis is acting in this window</title>
+<style>
+  html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; }
+  .border { position: fixed; inset: 0; border: 3px solid rgba(251, 146, 60, 0.95); border-radius: 6px; box-sizing: border-box; }
+  .tag {
+    position: fixed; top: 6px; right: 8px; max-width: 70%; padding: 3px 8px; border-radius: 999px;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    font: 12px "Segoe UI", system-ui, sans-serif; color: #fff7ed; background: rgba(67, 20, 7, 0.9);
+  }
+  .pointer {
+    position: fixed; width: 22px; height: 22px; margin: -11px 0 0 -11px; border-radius: 50%;
+    border: 3px solid rgba(251, 146, 60, 0.95); box-sizing: border-box; display: none;
+    animation: pulse 1.2s ease-in-out infinite;
+  }
+  @keyframes pulse { 50% { transform: scale(1.35); opacity: 0.6; } }
+</style>
+</head>
+<body>
+<!-- Next leaps 35-b: drawn over another program's window while Jarvis acts in
+     it (main.js openDesktopActing): the border, a pointer on the control it
+     acts on, and the words of what it does. It ignores the mouse and takes no
+     focus; the Stop button is its own window (acting-stop.html). -->
+<div class="border"></div>
+<div class="pointer" id="pointer"></div>
+<div class="tag" id="tag">Jarvis is acting in this window</div>
+<script>
+  try {
+    var q = new URLSearchParams(location.search);
+    var words = (q.get("words") || "").slice(0, 120);
+    var program = (q.get("program") || "").slice(0, 80);
+    if (words) document.getElementById("tag").textContent = words + (program ? " in " + program : "");
+    var x = Number(q.get("px")), y = Number(q.get("py"));
+    if (q.get("px") !== null && q.get("py") !== null && isFinite(x) && isFinite(y)) {
+      var dot = document.getElementById("pointer");
+      dot.style.left = x + "px";
+      dot.style.top = y + "px";
+      dot.style.display = "block";
+    }
+  } catch (e) { /* the plain words stay */ }
+</script>
+</body>
+</html>

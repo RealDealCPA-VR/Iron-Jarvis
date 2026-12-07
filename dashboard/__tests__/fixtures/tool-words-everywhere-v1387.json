@@ -100,9 +100,13 @@
     "create_agent",
     "delegate",
     "delegate_remote",
+    "desktop_choose",
+    "desktop_key",
     "desktop_look",
+    "desktop_press",
     "desktop_program_off",
     "desktop_programs",
+    "desktop_type",
     "desktop_windows",
     "document_versions",
     "docx_edit",
@@ -408,9 +412,13 @@
     "create_agent": "create a new agent",
     "delegate": "hand part of the work to a helper agent",
     "delegate_remote": "hand work to another computer",
+    "desktop_choose": "choose an item in a program's window",
+    "desktop_key": "press a key in a program's window",
     "desktop_look": "read a program's window",
+    "desktop_press": "press a control in a program's window",
     "desktop_program_off": "stop Jarvis reading a program",
     "desktop_programs": "list which programs Jarvis may read",
+    "desktop_type": "type in a program's window",
     "desktop_windows": "list the programs with a window open",
     "document_versions": "list a document's earlier versions",
     "docx_edit": "change a file",
@@ -949,9 +957,21 @@
       "Handed work to another computer",
       "Handing work to another computer"
     ],
+    "desktop_choose": [
+      "Chose an item in a program's window",
+      "Choosing an item in a program's window"
+    ],
+    "desktop_key": [
+      "Pressed a key in a program's window",
+      "Pressing a key in a program's window"
+    ],
     "desktop_look": [
       "Read a program's window",
       "Reading a program's window"
+    ],
+    "desktop_press": [
+      "Pressed a control in a program's window",
+      "Pressing a control in a program's window"
     ],
     "desktop_program_off": [
       "Stopped Jarvis reading a program",
@@ -960,6 +980,10 @@
     "desktop_programs": [
       "Listed which programs Jarvis may read",
       "Listing which programs Jarvis may read"
+    ],
+    "desktop_type": [
+      "Typed in a program's window",
+      "Typing in a program's window"
     ],
     "desktop_windows": [
       "Listed the programs with a window open",
@@ -1722,9 +1746,13 @@
     "create_agent": "",
     "delegate": "",
     "delegate_remote": "",
+    "desktop_choose": "",
+    "desktop_key": "",
     "desktop_look": "",
+    "desktop_press": "",
     "desktop_program_off": "",
     "desktop_programs": "",
+    "desktop_type": "",
     "desktop_windows": "",
     "document_versions": "",
     "docx_edit": "change",

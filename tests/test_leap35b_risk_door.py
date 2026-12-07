@@ -57,6 +57,9 @@ NODES = [
     {"depth": 1, "role": "window", "name": "Delete 3 files?", "enabled": True, "id": "42.1.7"},
     {"depth": 2, "role": "button", "name": "Yes", "enabled": True, "id": "42.1.7.1"},
     {"depth": 1, "role": "button", "name": "Archive", "enabled": False, "id": "42.1.8"},
+    # A private field whose name says nothing: kept unread by its flag alone.
+    {"depth": 1, "role": "edit", "name": "Field 2", "enabled": True, "id": "42.1.9", "value": "(not read)",
+     "password": True},
 ]
 
 
@@ -309,11 +312,35 @@ async def test_only_from_a_chat_on_this_pc_and_never_under_emergency_stop(
     res = await tools["desktop_press"].execute({"program": "Notes", "control": "Export"},
                                               H.ctx(tmp_path, "turn-nobody-registered"))
     assert res.ok is False and "only from a chat in Iron Jarvis on this PC" in res.error
+    # A coding tool connected to Iron Jarvis, and another computer's task, even
+    # inside a chat-page turn: refused the same way.
+    res = await _act(tmp_path, H.Answers(), look, tools["desktop_press"], {"program": "Notes", "control": "Export"},
+                     read=False, session_id="mcp:code-tool")
+    assert res.ok is False and "only from a chat in Iron Jarvis on this PC" in res.error
+    turn = open_chat_turn(H.Answers())
+    try:
+        remote = H.ctx(tmp_path, turn)
+        remote.origin = "remote:desk"  # how a task from another computer is marked (browser/tools._from_outside)
+        res = await tools["desktop_press"].execute({"program": "Notes", "control": "Export"}, remote)
+    finally:
+        close_chat_turn(turn)
+    assert res.ok is False and "only from a chat in Iron Jarvis on this PC" in res.error
     # Emergency stop on.
     stopped = acting.DesktopPressTool(store, bus, config=SimpleNamespace(autonomy_kill_switch=True))
     res = await _act(tmp_path, H.Answers(), look, stopped, {"program": "Notes", "control": "Export"})
     assert res.ok is False and "Emergency stop is on" in res.error
     assert act.requests == []
+    # ... refused BEFORE anything is asked: a program not yet answered about
+    # acting gets no card, and a press that would ask gets none either.
+    (tmp_path / "unasked").mkdir()
+    act2, store2, bus2, look2, _tools2 = _setup(tmp_path / "unasked", monkeypatch, access="read")
+    assert store2.get(H.NOTES["path"])["act_asked"] is False
+    stopped2 = acting.DesktopPressTool(store2, bus2, config=SimpleNamespace(autonomy_kill_switch=True))
+    asked = H.Answers("allow", "allow")
+    res = await _act(tmp_path, asked, look2, stopped2, {"program": "Notes", "control": "Delete invoice"})
+    assert res.ok is False and "Emergency stop is on" in res.error
+    assert asked.asked == [] and act2.requests == []
+    assert store2.get(H.NOTES["path"])["access"] == "read"
 
 
 async def test_private_fields_are_never_typed_into_and_typed_text_is_never_kept(
@@ -322,6 +349,9 @@ async def test_private_fields_are_never_typed_into_and_typed_text_is_never_kept(
     act, _store, _bus, look, tools = _setup(tmp_path, monkeypatch)
     tool = tools["desktop_type"]
     res = await _act(tmp_path, H.Answers(), look, tool, {"program": "Notes", "control": "42.1.5", "text": "x"})
+    assert res.ok is False and "never types into password fields" in res.error and act.requests == []
+    # By its flag alone, whatever its name says.
+    res = await _act(tmp_path, H.Answers(), look, tool, {"program": "Notes", "control": "42.1.9", "text": "x"})
     assert res.ok is False and "never types into password fields" in res.error and act.requests == []
     res = await _act(tmp_path, H.Answers(), look, tool, {"program": "Notes", "control": "Export", "text": "x"})
     assert res.ok is False and "is not a box text can be put in" in res.error
