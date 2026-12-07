@@ -87,6 +87,12 @@ describe("GoalWakeLine", () => {
     render(<GoalWakeLine goalId="g4" wake={wake} reports={false} />);
     expect(screen.getAllByTestId("goal-wake-line-g4").map((n) => n.textContent)).toEqual([wake.counts_words]);
     expect(screen.queryByTestId("goal-tell-g4")).toBeNull();
+    cleanup();
+    // Once nothing wakes it, how often it woke is not shown.
+    const { container: after } = render(
+      <GoalWakeLine goalId="g5" wake={{ ...wake, words: "" }} reports={false} />,
+    );
+    expect(after.textContent).toBe("");
   });
 
   it("sits on the Autonomy goal card, in its lines", () => {

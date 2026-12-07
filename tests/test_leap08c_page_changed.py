@@ -167,6 +167,17 @@ def _events_refused(p, goal_id):
     return [e for e in p.event_bus.history if e.type == GOAL_ITERATION_REFUSED and e.payload.get("goal_id") == goal_id]
 
 
+async def _until_asleep(waker):
+    """Until the waker's loop waits on its event (the event has a waiter).
+    Polls a condition, bounded; never measures time."""
+    for _ in range(2000):
+        event = waker._wake
+        if event is not None and getattr(event, "_waiters", None) and waker.loop_running():
+            return
+        await asyncio.sleep(0.01)
+    raise AssertionError("the waker's loop never went to sleep")
+
+
 async def test_a_paused_goals_page_is_not_read_and_the_loop_runs_only_while_one_watches(desk, monkeypatch):
     app, p, clock = desk
     monkeypatch.setattr(p.orchestrator, "run_session", _completing_run(p))
@@ -180,6 +191,11 @@ async def test_a_paused_goals_page_is_not_read_and_the_loop_runs_only_while_one_
         await waker.settle()
         assert waker.loop_running(), "an active goal watches a page: the loop runs"
         task = waker._task
+        # Its first look reads the baseline, then the loop goes to sleep until
+        # the next look is due (15 minutes on the injected clock: its longest
+        # sleep, 600 s). The pause must wake it, never leave it asleep.
+        await _until_asleep(waker)
+        assert pages.reads == [PAGE]
         p.goal_engine.store.transition(goal.id, "paused")
         await waker.settle()
         # The loop is woken and ends (never left asleep for its next look).

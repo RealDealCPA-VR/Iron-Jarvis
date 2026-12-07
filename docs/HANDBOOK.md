@@ -129,6 +129,66 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## A goal wakes when something relevant happens, and stays quiet otherwise (v1.699.0)
+
+A goal you set in chat ("keep at it until every supplier quote is in") no
+longer works only on its timetable. It can also **wake** the moment something
+that matters to it happens, and it tells you only when there is something new.
+
+- **What can wake it.** An email arrives, a file arrives in a watched folder,
+  a download finishes, a calendar event comes up, a webhook is called,
+  another task ends short (each with words it must mention, if you like), or
+  **a watcher on a web page** sees a public page change. Say it in chat:
+  "Keep at it until every quote is in, and look again whenever an email about
+  quotes arrives", or "watch the page https://example.org/prices and tell me
+  when the blue chair costs under $100". It asks first, on a card that says
+  what wakes the goal. At most five things per goal.
+- **Only what this computer can hear.** A goal is not set to wake on
+  something nothing here listens for (a mailbox that listens, folder watching
+  with a rule, a webhook, the browser for a download): it says what to set up
+  and on which page, as a Wait until does. A page must be a public web page
+  (no address on your own network), and a goal kept on this computer (Local
+  only) cannot watch one, because reading it leaves this computer.
+- **One try at a time, at least 15 minutes apart.** A start inside that time,
+  or while a try is running, is kept (the newest one) and starts one try once
+  the time has passed. Ten emails in a minute start one try at once and one
+  more 15 minutes later (for the newest), never ten.
+- **A watcher on a web page** reads the page at most every 15 minutes, and
+  only while a goal that is not paused, stopped or waiting to be kept watches
+  it. The first reading is where it starts; only a later change in the page's
+  words wakes the goal (a change in spacing does not). When the page could
+  not be read, the goal's card says so and nothing wakes.
+- **Why this try started.** The try is told what woke it (the email's
+  subject, the page's title), as words to read, never as instructions. A try
+  an email, a webhook, a calendar event, a download, a web page or a file in
+  your Downloads folder woke runs at low trust, as a rule's run does, unless
+  **Runs started from inbound messages** is set to **Full trust**.
+- **Quiet unless something is new.** A try that changed nothing and whose
+  check says what the last one said writes no report in the chat; the goal's
+  card says "Its last try found nothing new, so it did not tell you." At most
+  three reports a day per goal ("It already told you 3 times today …"). Its
+  finish always tells you, and so does a try you start with **Run now**. A
+  goal that wakes three times in a row to nothing new waits twice as long
+  between tries (up to a day) and its card says so; a try with something new
+  puts it back.
+- **Tell me less.** On the goal's card (**Autonomy**) and under a goal's
+  report in the chat: after it, the goal tells you only when it finishes or
+  needs you. **Undo** puts it back; on the card, **Tell me when something
+  changes** turns it back on later. You can also say "tell me less about my
+  quotes goal" in chat, or "change my quotes goal to watch
+  https://example.org/prices"; each asks first and has an Undo.
+- **What the card says.** "Wakes when an email arrives that mentions
+  “quote”." and how often it woke and ran ("Woke 40 times, ran 6.").
+- **Stop.** Pause or stop the goal: nothing wakes it, and its pages are not
+  read. **Emergency stop** starts no try and reads no page while it is on.
+  Something that happens while Iron Jarvis is closed or the computer is
+  asleep is missed.
+
+There is no new page and no new setting: what wakes a goal is part of the
+goal.
+
+---
+
 ## Ask the council from Build › Code, or in any chat (v1.701.0)
 
 The council (*The council: one task, several coding tools* below) is no

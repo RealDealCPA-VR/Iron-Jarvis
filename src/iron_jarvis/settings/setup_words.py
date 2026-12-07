@@ -309,12 +309,22 @@ def download_finishes(text: str) -> bool:
 #: changes, update my sheet", "keep an eye on that site"): a goal that wakes
 #: on a watcher on a web page (``goal_start``'s ``watch_page``). Never one
 #: look now ("what does the page say?"). Linear: every gap bounded, never
-#: across a sentence end.
+#: across a sentence end. A web address may stand for the page ("watch
+#: example.org/prices", "whenever https://example.org/news changes"), and
+#: may follow the word ("whenever the site https://example.org changes").
+_WEB_ADDRESS = (
+    r"(?:https?://\S{1,200}|www\.\S{1,200}"
+    r"|[a-z0-9-]{1,63}(?:\.[a-z0-9-]{1,63}){0,6}\.(?:com|org|net|io|dev|app|co|gov|edu|info|biz|us|uk|de|fr|ca|au|nl|eu)"
+    r"(?:/\S{0,200})?)"
+)
+_PAGE_CHANGED = r"(?:changes?|is\s+updated|updates|gets\s+updated)\b"
 PAGE_CHANGES = re.compile(
     r"\b(?:watch|monitor|keep\s+an\s+eye\s+on|keep\s+watching)\s+" + _GAP
     + r"\b(?:web\s?page|page|site|website|https?://)"
-    r"|\b(?:when(?:ever)?|if|once)\s+(?:the\s+|that\s+|this\s+|a\s+|my\s+)?" + _GAP
-    + r"\b(?:web\s?page|page|site|website)\s+(?:changes?|is\s+updated|updates|gets\s+updated)\b",
+    r"|\b(?:watch|monitor|keep\s+an\s+eye\s+on|keep\s+watching)\s+(?:the\s+|this\s+|that\s+|my\s+)?" + _WEB_ADDRESS
+    + r"|\b(?:when(?:ever)?|if|once)\s+(?:the\s+|that\s+|this\s+|a\s+|my\s+)?" + _GAP
+    + r"\b(?:web\s?page|page|site|website)(?:\s+" + _WEB_ADDRESS + r")?\s+" + _PAGE_CHANGED
+    + r"|\b(?:when(?:ever)?|if|once)\s+" + _WEB_ADDRESS + r"\s+" + _PAGE_CHANGED,
     re.IGNORECASE,
 )
 

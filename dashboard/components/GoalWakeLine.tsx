@@ -46,10 +46,11 @@ export function GoalWakeLine({
   const [error, setError] = useState<string | null>(null);
   const w = wake ?? {};
   const words = (w.words ?? "").trim();
-  const lines = [w.counts_words, w.widened_words, w.page_problem, reports ? w.quiet_words : ""]
+  // How often it woke shows only while something wakes it; the quiet line
+  // only for a goal that reports to a chat (nothing was held back otherwise).
+  const lines = [words ? w.counts_words : "", w.widened_words, w.page_problem, reports ? w.quiet_words : ""]
     .map((s) => (s ?? "").trim())
     .filter(Boolean);
-  if (!words && !reports) return null;
 
   async function press() {
     if (busy) return;
