@@ -15,7 +15,9 @@ Code's own routes use (``council.prepare``, ``build_attempts.maybe_start``,
   since is refused), with the session HELD (``service._claim``: no message
   starts while the attempts' copies are made from its folder), never while
   its tool works; a session held by anything else is refused in that
-  holder's words (``council_hosts.held_words``, Keep too). The tools are
+  holder's words (``council_hosts.held_words``, Keep too). The copies are
+  made under the folder's lock, the folder's busy rule read again inside it
+  (``council_hosts.copy_locked``). The tools are
   handed a summary of THIS session so far. The
   session's log gets one ``council`` line ({thread, turn, task}); answers
   ``{thread, turn}``.
@@ -141,7 +143,7 @@ def register(app: FastAPI, d: Any) -> None:
     from ...harness import council as _C
     from ...hosted import checkpoints as CK
     from ...hosted import service as SV
-    from .build import _COMPACTING, _STARTING, SessionBusy, _running_turn
+    from .build import _COMPACTING, _DELETING, _STARTING, SessionBusy, _running_turn
     from .build_attempts import _archiver, maybe_start
     from .build_git import _GIT_ACTING, _locked
     from .chat import _turn_logs
@@ -157,6 +159,9 @@ def register(app: FastAPI, d: Any) -> None:
         works keeps the attempts' own sentence. Every refusal of a busy
         host in these routes is said by this one function."""
         nothing = H.NOTHING_STARTED_TAIL if start else H.NOTHING_CHANGED_TAIL
+        if thread in _DELETING:
+            # Review 5: the Build › Code session's delete holds its hosts.
+            return H.HELD.format(what="being deleted", nothing=nothing)
         if thread in _GIT_ACTING:
             return H.COUNCIL_ACTING.format(nothing=nothing)
         if thread in _COMPACTING:
@@ -253,9 +258,16 @@ def register(app: FastAPI, d: Any) -> None:
                 _C.put_back(shown)
                 return _no(busy)
             try:
+                # Review 5 of 23-c: the copies are made under the folder's
+                # lock, its busy rule read again inside it (``copy_locked``).
                 lg = await maybe_start(d, host.id, shown.task, turn_id,
                                        SimpleNamespace(device_id=body.device_id or ""), council=now,
-                                       hosted=True)
+                                       hosted=True, copy_lock=lambda make: H.copy_locked(service, row, make))
+            except H.CopyRefused as exc:
+                # The folder became busy, or its lock stayed held: nothing was
+                # copied, and the card stays good.
+                _C.put_back(shown)
+                return _no(str(exc))
             except SessionBusy:
                 # (It became busy since the read above.)
                 _C.put_back(shown)

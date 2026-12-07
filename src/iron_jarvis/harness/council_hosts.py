@@ -281,8 +281,10 @@ def _same_place(row: Any, folder: str, facts: "dict[str, str] | None") -> bool:
     return S.git_of(row) is None and S.folder_of(row) == folder
 
 
-def _find(engine: Any, sid: str) -> list[Any]:
-    """Every unarchived host of this Build › Code session (newest first)."""
+def _find(engine: Any, sid: str, *, archived: bool = False) -> list[Any]:
+    """Every unarchived host of this Build › Code session (newest first);
+    ``archived=True``: every host of it, archived ones too (the delete's
+    reading, :func:`hold_for_delete`)."""
     from sqlmodel import col, select
 
     from ..core.db import session_scope
@@ -290,8 +292,10 @@ def _find(engine: Any, sid: str) -> list[Any]:
 
     T = ChatThreadRecord
     with session_scope(engine) as db:
-        stmt = select(T).where(T.surface == BUILD_SURFACE, T.archived_at.is_(None),  # type: ignore[union-attr]
+        stmt = select(T).where(T.surface == BUILD_SURFACE,
                                col(T.setup_json).contains(HOST_KEY)).order_by(T.updated_at.desc())  # type: ignore[attr-defined]
+        if not archived:
+            stmt = stmt.where(T.archived_at.is_(None))  # type: ignore[union-attr]
         rows = list(db.exec(stmt))
         for r in rows:
             db.expunge(r)
@@ -317,6 +321,14 @@ def host_for(engine: Any, rec: Any) -> Any:
         raise HostRefused(NO_FOLDER)
     level = level_for(rec)
     with _LOCK:
+        # Review 5 of 23-c: read again under the lock the delete drops the
+        # hosts under (:func:`drop_hosts`), so a card read while the session
+        # is deleted either made its host before (dropped with it) or finds
+        # the session gone, and no host is ever left with no session.
+        from ..hosted import store
+
+        if store.get(engine, rec.id) is None:
+            raise HostRefused(GONE, 404)
         for row in _find(engine, rec.id):
             if _same_place(row, folder, facts):
                 if (S._setup(row).get("approval_mode") or "") != level:  # noqa: SLF001
@@ -440,11 +452,15 @@ def chat_code_busy_words(svc: Any, rec: Any) -> str:
     ``routes/build._running_turn`` reads it): ``branching.OTHER_SESSION``;
     or held for something that may change its files
     (``routes/build._STARTING``, its Compact left out — that writes no
-    file): :data:`OTHER_SESSION_BUSY`. A council HOST is never counted: its
-    attempts work in copies, and ``build_app_council.host_busy`` answers for
-    it (Keep holds its own host in ``_STARTING``). "" = none. BLOCKING (one
-    read of the rows). Raises when it cannot read (:func:`folder_busy` says
-    that as :data:`FOLDER_UNSURE`)."""
+    file): :data:`OTHER_SESSION_BUSY`. A council HOST (review 5): THIS
+    session's own is never counted (``build_app_council.host_busy`` answers
+    for it; Start and Keep hold it in ``_STARTING`` themselves); ANOTHER
+    Build › Code session's counts while it is held (its council's Keep
+    landing, its Start making copies, Discard all, a delete) and says
+    :data:`OTHER_SESSION_BUSY`, never while its council only runs (its
+    attempts work in copies). "" = none. BLOCKING (one read of the rows).
+    Raises when it cannot read (:func:`folder_busy` says that as
+    :data:`FOLDER_UNSURE`)."""
     from sqlmodel import select
 
     from ..core.db import session_scope
@@ -470,12 +486,13 @@ def chat_code_busy_words(svc: Any, rec: Any) -> str:
             db.expunge(r)
     found = ""
     for r in sorted(rows, key=lambda r: str(r.id)):
-        if is_hidden(r):
+        host = host_of(r)
+        if host is not None and (host["of"] == str(rec.id) or r.id not in held):
             continue
         theirs = S.folder_of(r)
         if not theirs or not _overlaps(mine, theirs):
             continue
-        if r.id in running:
+        if host is None and r.id in running:
             return BR.OTHER_SESSION
         found = OTHER_SESSION_BUSY
     return found
@@ -490,8 +507,9 @@ def folder_busy(svc: Any, rec: Any) -> str:
     reply in the same folder (``hosted/branching.files_busy_words``, the
     Changes pane's one rule), and a Chat › Code session working there
     (:func:`chat_code_busy_words`, review 4). The council's start (with the
-    session held) and Keep (inside its locks) both refuse by it. BLOCKING.
-    Never raises (unsure is busy)."""
+    session held, and again inside the folder's lock, :func:`copy_locked`)
+    and Keep (inside its locks) both refuse by it. BLOCKING. Never raises
+    (unsure is busy)."""
     from ..hosted import branching as BR
     from ..hosted import proof as PROOF
     from ..hosted import session_git as SG
@@ -506,6 +524,161 @@ def folder_busy(svc: Any, rec: Any) -> str:
     except Exception:  # noqa: BLE001 — unsure is busy
         log.warning("could not tell whether a Build › Code session's folder is free", exc_info=True)
         return FOLDER_UNSURE
+
+
+class CopyRefused(Exception):
+    """The council's copies were not made (:func:`copy_locked`): said in
+    words; nothing was copied."""
+
+
+def copy_locked(svc: Any, rec: Any, make: Any) -> Any:
+    """REVIEW 5 OF 23-c: ``make()`` (the council's ``attempts.start_point``
+    and ``make_worktrees``) under the lock of the Build › Code session
+    ``rec``'s FOLDER (``hosted/checkpoints.folder_locked``), the lock every
+    writer of a Build › Code session's folder holds while it writes:
+    another session's rewind (``build_app_branch``), its Changes-pane
+    revert (``build_app_panes``), its git actions (``build_app_git``), its
+    council's Keep (``build_app_council``), its pull request's fix
+    (``hosted/ci_fix_app``) and its delete moving its copy
+    (``service._move_own_copy``). The copies wait while one of them writes,
+    and are made from the folder as it left it. The folder's busy rule
+    (:func:`folder_busy`) is read AGAIN inside the lock, so the look and the
+    copies are one step. :class:`CopyRefused` in words (nothing copied):
+    the folder busy, or its lock still held after its whole wait. BLOCKING
+    (the start's worker thread)."""
+    from ..daemon.routes.build_app_branch import FOLDER_BUSY
+    from ..daemon.routes.build_git import GIT_BUSY
+    from ..hosted import checkpoints as CK
+    from . import branches as B
+
+    folder = str(getattr(rec, "folder", "") or "")
+
+    def inside() -> Any:
+        busy = folder_busy(svc, rec)
+        if busy:
+            raise CopyRefused(f"{busy} {NOTHING_STARTED}")
+        return make()
+
+    try:
+        return CK.folder_locked(folder, inside)
+    except B.GitRefused as exc:
+        # The lock's own words are about a branch; here it is the folder.
+        words = FOLDER_BUSY if str(exc) == GIT_BUSY else str(exc)
+        raise CopyRefused(f"{words} {NOTHING_STARTED}") from None
+
+
+# --- Review 5 of 23-c: a Build › Code session deleted with its council
+
+#: Said by the Build › Code delete (``hosted/service.HostedService.delete``)
+#: while the session's council works or lands; and after a folder that
+#: could not move.
+NOT_DELETED_TAIL = "the session was not deleted"
+NOT_DELETED = "The session was not deleted."
+
+
+class DeleteHold:
+    """The council hosts a Build › Code delete holds (in
+    ``routes/build._STARTING``, the guard every start on them reads, and
+    ``_DELETING`` for the words) from :func:`hold_for_delete` until
+    :meth:`release` (the delete's ``finally``, on the loop)."""
+
+    def __init__(self, ids: list[str]) -> None:
+        self.ids = list(ids)
+
+    def release(self) -> None:
+        from ..daemon.routes import build as RB
+
+        for t in self.ids:
+            RB._DELETING.discard(t)  # noqa: SLF001
+            RB._STARTING.discard(t)  # noqa: SLF001
+        self.ids = []
+
+
+async def hold_for_delete(platform: Any, sid: str) -> DeleteHold:
+    """ON THE LOOP, with the Build › Code session ``sid`` claimed for its
+    delete: every host of it (archived ones too) is read, then — in ONE
+    step on the loop, nothing awaited between the look and the hold — the
+    delete is refused while any host's council works (its turn running or
+    starting: :data:`COUNCIL_WORKING`) or keeps or discards
+    (``build_git._GIT_ACTING``: :data:`COUNCIL_ACTING`), as Chat › Code's
+    delete is while it answers; else every host is held. :class:`HostRefused`
+    in words (nothing held)."""
+    import asyncio
+    from types import SimpleNamespace
+
+    from ..daemon.routes import build as RB
+    from ..daemon.routes.build_git import _GIT_ACTING
+
+    ids = [str(r.id) for r in await asyncio.to_thread(_find, platform.engine, sid, archived=True)]
+    d = SimpleNamespace(platform=platform)
+    for t in ids:
+        if t in _GIT_ACTING:
+            raise HostRefused(COUNCIL_ACTING.format(nothing=NOT_DELETED_TAIL))
+        if t in RB._STARTING or RB._running_turn(d, t):  # noqa: SLF001
+            raise HostRefused(COUNCIL_WORKING.format(nothing=NOT_DELETED_TAIL))
+    for t in ids:
+        RB._STARTING.add(t)  # noqa: SLF001
+        RB._DELETING.add(t)  # noqa: SLF001
+    return DeleteHold(ids)
+
+
+def clear_for_delete(platform: Any, hold: DeleteHold) -> str:
+    """Every held host's attempt folders go to the trash, their branches
+    kept (``attempts.discard_for_delete``, Chat › Code's delete's own), each
+    under its host's git lock. "" when every one moved (or there were none);
+    else the words of what stayed, and the delete is refused with the
+    session and its hosts kept (what moved is said on the card). BLOCKING."""
+    from ..daemon.routes.build_git import _locked
+    from . import attempts as A
+    from . import branches as B
+    from . import sessions as S
+
+    left: list[str] = []
+    for t in hold.ids:
+        def one(t: str = t) -> str:
+            row = S.get_row(platform.engine, t)
+            return A.discard_for_delete(platform, row) if row is not None else ""
+
+        try:
+            words = _locked(t, one)
+        except B.GitRefused as exc:
+            return str(exc)
+        if words:
+            left.append(words)
+    return " ".join(left)
+
+
+def drop_hosts(platform: Any, sid: str) -> None:
+    """After the Build › Code session ``sid`` is gone: every host of it goes
+    (its programs stopped, its thread deleted, its failed replies' kept
+    rounds, page pictures and before and after pictures moved out, as Chat ›
+    Code's delete does), under :data:`_LOCK`, the lock :func:`host_for`
+    makes a host under. BLOCKING. Never raises (a host that could not go is
+    logged)."""
+    from ..daemon.routes.chat import delete_thread
+    from . import sessions as S
+    from .evidence import trash_session_evidence
+    from .page_shot import trash_session_shots
+    from .reply_record import drop_failed
+
+    home = getattr(getattr(platform, "config", None), "home", None)
+    with _LOCK:
+        try:
+            rows = _find(platform.engine, sid, archived=True)
+        except Exception:  # noqa: BLE001
+            log.warning("could not read the council sessions of a deleted Build › Code session", exc_info=True)
+            return
+        for r in rows:
+            try:
+                S.end_session_programs(r.id)
+                delete_thread(platform.engine, r.id)
+                drop_failed(platform.engine, S.session_id_for(r.id))
+                if home is not None:
+                    trash_session_shots(home, r.id)
+                    trash_session_evidence(home, r.id)
+            except Exception:  # noqa: BLE001 — the session itself is gone; said in the log
+                log.warning("a council session of a deleted Build › Code session could not be removed",
+                            exc_info=True)
 
 
 def held_words(live: Any, tool: str, *, keep: bool) -> str:
@@ -644,7 +817,8 @@ def card_words(card: dict[str, Any]) -> str:
 
 __all__ = [
     "ARCHIVED", "ASK_FROM_ITS_SESSION", "CLAIM_KEEP", "CLAIM_START", "COUNCIL_ACTING", "COUNCIL_HOST_BUSY",
-    "COUNCIL_STARTING", "COUNCIL_WORKING", "DISCARD_RUNNING",
+    "COUNCIL_STARTING", "COUNCIL_WORKING", "CopyRefused", "DISCARD_RUNNING", "DeleteHold", "NOT_DELETED",
+    "NOT_DELETED_TAIL", "clear_for_delete", "copy_locked", "drop_hosts", "hold_for_delete",
     "EVENT", "FOLDER_UNSURE", "HELD", "HOST_KEY", "HostRefused", "KEEP_WHILE_RUNNING", "KIND_BUILD_CODE",
     "MESSAGE_ON_HOST", "NOTHING_CHANGED_TAIL", "NOTHING_STARTED", "NOTHING_STARTED_TAIL", "NOT_HOSTED", "NO_FOLDER",
     "OTHER_SESSION_BUSY", "PLANNING", "RUNNING", "account_title", "address_of", "addresses", "card_words",

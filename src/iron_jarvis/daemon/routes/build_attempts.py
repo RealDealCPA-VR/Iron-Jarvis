@@ -121,7 +121,8 @@ def _undo(made: list[dict[str, str]], sha: str) -> None:
 
 
 async def maybe_start(d: Any, thread_id: str, text: str, turn_id: str, body: Any, *,
-                      started_by: str = "person", council: Any = None, hosted: bool = False) -> Any:
+                      started_by: str = "person", council: Any = None, hosted: bool = False,
+                      copy_lock: Any = None) -> Any:
     """Start the attempts turn and return its ``TurnLog`` — or None when the
     message asks for no attempts. Raises ``routes/build.SessionBusy`` (a
     turn runs), ``HTTPException`` in words (every refusal, before anything
@@ -142,7 +143,12 @@ async def maybe_start(d: Any, thread_id: str, text: str, turn_id: str, body: Any
     own start route (``routes/build_app_council``, which holds that session)
     passes it. Every other start on a council HOST (a typed "try this with …",
     Chat › Code's own council routes) is refused in words before anything is
-    written (``council_hosts.ASK_FROM_ITS_SESSION``)."""
+    written (``council_hosts.ASK_FROM_ITS_SESSION``).
+
+    Next leaps 23-c (review 5): ``copy_lock`` — a BLOCKING ``copy_lock(make)``
+    the start point and the copies are made through (``make()`` returns
+    both); the hosted start passes ``council_hosts.copy_locked`` (the
+    folder's lock, its busy rule read again inside it)."""
     from ...agents import model_team as MT
     from ...harness import night as _night
 
@@ -308,9 +314,16 @@ async def maybe_start(d: Any, thread_id: str, text: str, turn_id: str, body: Any
                         if got_room is not None:
                             room = got_room
                             break
-            start = await asyncio.to_thread(A.start_point, row)
             made_for = [t for n, t in enumerate(targets) if n not in refused]
-            made = await asyncio.to_thread(A.make_worktrees, start, made_for)
+            if copy_lock is None:
+                start = await asyncio.to_thread(A.start_point, row)
+                made = await asyncio.to_thread(A.make_worktrees, start, made_for)
+            else:
+                def make() -> "tuple[A.StartPoint, list[dict[str, str]]]":
+                    at = A.start_point(row)
+                    return at, A.make_worktrees(at, made_for)
+
+                start, made = await asyncio.to_thread(copy_lock, make)
         except A.AttemptsRefused as exc:
             raise HTTPException(status_code=exc.status, detail=str(exc)) from None
 

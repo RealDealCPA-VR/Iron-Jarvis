@@ -2856,9 +2856,23 @@ class HostedService:
         row = await self._row(sid)
         live = self._live(row)
         self._claim(live, "being deleted")
-        HO.stop_helpers_soon(self, sid)  # v1.474.0: its helpers stop with it
+        from ..harness import council_hosts as CH
+
+        councils: "CH.DeleteHold | None" = None
         own_copy: dict[str, Any] | None = None
         try:
+            # Next leaps 23-c (review 5): its council's hidden sessions —
+            # refused while one works or lands; else their attempts' folders
+            # go to the trash first (their branches kept), and one that
+            # cannot move refuses the delete with nothing deleted.
+            try:
+                councils = await CH.hold_for_delete(self.platform, sid)
+            except CH.HostRefused as exc:
+                raise Refused(str(exc), exc.status) from None
+            left = await asyncio.to_thread(CH.clear_for_delete, self.platform, councils)
+            if left:
+                raise Refused(f"{left} {CH.NOT_DELETED}", 409)
+            HO.stop_helpers_soon(self, sid)  # v1.474.0: its helpers stop with it
             async with live.lock:
                 # v1.512.0 (second review H2): under the session's lock — a
                 # start that holds it has settled first (and ``_claim`` refused
@@ -2889,6 +2903,8 @@ class HostedService:
                 if marked:
                     await asyncio.to_thread(CK.unmark_own_store, self.home, sid)
                 raise
+            # Next leaps 23-c (review 5): and its council's hidden sessions.
+            await asyncio.to_thread(CH.drop_hosts, self.platform, sid)
             # 22-c: its pull request's watch goes with it.
             from . import ci_fix_app as CIA
 
@@ -2910,6 +2926,8 @@ class HostedService:
             await asyncio.to_thread(PN.forget_kept_index, self.home, sid)
         finally:
             live.claim = ""
+            if councils is not None:
+                councils.release()
         out: dict[str, Any] = {"ok": True, "deleted": sid, "events_moved_to": moved}
         if own_copy is not None:
             out["worktree"] = own_copy  # Chat › Code's delete answers the same key
