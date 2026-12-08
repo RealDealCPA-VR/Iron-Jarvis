@@ -237,6 +237,7 @@ PC_ONLY_ROUTES: dict[tuple[str, str], str] = {
     ('GET', '/peer/v1/models'): 'computers',
     ('POST', '/peer/v1/models/{server_id}/v1/chat/completions'): 'computers',
     ('GET', '/peers'): 'computers',
+    ('GET', '/peers/asks/{ask_id}/names'): 'computers',
     ('POST', '/peers/check'): 'computers',
     ('POST', '/peers/code'): 'computers',
     ('POST', '/peers/code/cancel'): 'computers',

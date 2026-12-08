@@ -279,7 +279,7 @@ describe("the card for a coding session", () => {
 
 describe("H-11: the card names the uncommitted changes", () => {
   const files = [
-    { path: "index.html", how: "" },
+    { path: "home.html", how: "" },
     { path: "NOTES.md", how: "new" },
     { path: "old.txt", how: "deleted" },
     ...Array.from({ length: 7 }, (_, i) => ({ path: `src/part${i}.ts`, how: "" })),
@@ -297,7 +297,7 @@ describe("H-11: the card names the uncommitted changes", () => {
     const list = await screen.findByTestId("send-to-code-files");
     const rows = () => Array.from(screen.getByTestId("send-to-code-files").querySelectorAll("li")).map((li) => li.textContent);
     expect(rows()).toEqual([
-      "index.html",
+      "home.html",
       "NOTES.mdnew",
       "old.txtdeleted",
       "src/part0.ts",
@@ -368,7 +368,7 @@ describe("H-11: the card names the uncommitted changes", () => {
     const names = await screen.findByTestId("approval-code-names");
     expect(getMock).toHaveBeenCalledWith(askNamesPath("ap_1"));
     expect(askNamesPath("ap_1")).toBe("/peers/asks/ap_1/names");
-    expect(Array.from(names.querySelectorAll("li")).map((li) => li.textContent)).toEqual(["index.html", "NOTES.mdnew"]);
+    expect(Array.from(names.querySelectorAll("li")).map((li) => li.textContent)).toEqual(["home.html", "NOTES.mdnew"]);
     cleanup();
     // The phone's door refuses the path: the card shows no names and no error.
     const refused = Promise.reject(new Error("refused"));
