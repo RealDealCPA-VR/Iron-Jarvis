@@ -130,6 +130,7 @@ class SendToComputerTool(Tool):
         """Every call asks ("Allow once" only), naming what goes; nobody
         there to answer is refused in words."""
         from ..agents.hand_over import preview
+        from ..agents.hand_over_code import UNNAMED
         from ..webhooks.tools import ADDRESS_REASON
 
         name = " ".join(str(args.get("computer") or "").split())[:80]
@@ -139,19 +140,22 @@ class SendToComputerTool(Tool):
         key = (tid, name.lower())
         self._seen.pop(key, None)
         if name and tid:
+            # H-11 review round 4: a card that says nothing of what goes (its
+            # look refused or unreadable) keeps UNNAMED, so its Send never
+            # takes a coding session no card named (``NOT_NAMED``).
+            seen = UNNAMED
             try:
                 # own_turn: in a coding session, THIS reply is the one running.
                 view = await preview(self.platform, tid, name, own_turn=True)
                 if not view.get("refusal"):
                     words = card_words(str(view.get("peer") or name), view)
                     detail = card_detail(view)
-                    seen = str((view.get("code") or {}).get("seen") or "")
-                    if seen:
-                        self._seen[key] = seen
-                        while len(self._seen) > SEEN_KEPT:
-                            self._seen.pop(next(iter(self._seen)))
+                    seen = str((view.get("code") or {}).get("seen") or "") or UNNAMED
             except Exception:  # noqa: BLE001 — the plain words then
                 pass
+            self._seen[key] = seen
+            while len(self._seen) > SEEN_KEPT:
+                self._seen.pop(next(iter(self._seen)))
         return SpendCheck(
             ask=True, words=words, once_only=True, reason=ADDRESS_REASON,
             dont_ask_skips=True, attended_only=True, pc_detail=detail,
@@ -159,6 +163,7 @@ class SendToComputerTool(Tool):
 
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         from ..agents.hand_over import send_chat
+        from ..agents.hand_over_code import words_off_pc
 
         name = " ".join(str(args.get("computer") or "").split())[:80]
         if not name:
@@ -171,7 +176,11 @@ class SendToComputerTool(Tool):
         seen = self._seen.pop((tid, name.lower()), "")
         out = await send_chat(self.platform, tid, name, own_turn=True, seen=seen)
         if not out.get("ok"):
-            return ToolResult(ok=False, error=str(out.get("words") or ""))
+            # H-11 review round 4: this answer leaves this PC's screen (the
+            # model reads it, the ledger keeps it, a frame of the turn shows
+            # it, and a paired phone can follow the turn), so a refusal that
+            # names files counts them here and says where they are named.
+            return ToolResult(ok=False, error=words_off_pc(out.get("words")))
         return ToolResult(ok=True, output=str(out.get("words") or ""), data={"id": out.get("id")})
 
 

@@ -960,7 +960,9 @@ async def send_chat(platform: Any, thread_id: str, peer_name: str, *, own_turn: 
     nothing at all. H-11: ``seen`` is the mark of the coding-session card the
     user answered (``view()["code"]["seen"]``); when the session packed now
     differs from it (another branch, a commit, a file more or less), nothing
-    goes and the card is to be read again (:data:`hand_over_code.CHANGED_SINCE`)."""
+    goes and the card is to be read again (:data:`hand_over_code.CHANGED_SINCE`);
+    ``seen`` :data:`hand_over_code.UNNAMED` (the chat's card said nothing
+    of what would go) refuses a coding session too (``NOT_NAMED``)."""
     from ..peers.store import store_for
 
     try:
@@ -971,10 +973,10 @@ async def send_chat(platform: Any, thread_id: str, peer_name: str, *, own_turn: 
     pkg = await _package(platform, thread_id, own_turn)
     try:
         if seen and pkg.code and not pkg.refusal and pkg.code_seen != seen:
-            from .hand_over_code import CHANGED_SINCE
+            from .hand_over_code import CHANGED_SINCE, NOT_NAMED, UNNAMED
 
-            log.info("hand-over: the coding session changed after its card was read; nothing sent")
-            return {"ok": False, "status": 409, "words": CHANGED_SINCE}
+            log.info("hand-over: the coding session is not what its card named; nothing sent")
+            return {"ok": False, "status": 409, "words": NOT_NAMED if seen == UNNAMED else CHANGED_SINCE}
         return await _send_package(platform, store, peer, pkg)
     finally:
         # 41-d: the bundle and the patch made for this send go, sent or not.

@@ -846,6 +846,11 @@ list.
 When you ask in words in Chat › Code, the card's words count the changes and
 say **The uncommitted changes are named on this card on your PC**: the names
 show on this PC's screen only, never in the words that can reach your phone.
+That holds when a Send is refused because of some of its files too (a git
+filter that fails, or changes the desk could not put in place, below): the
+answer in the chat counts them, and the card that **Send** opens from the
+session's **⋯** menu on the PC names them. A card that could not say what
+would go sends nothing when you allow it; ask again, and the new card says it.
 Your own folder, your branch and what you staged are not changed: the changes
 are read into a copy that is thrown away after the send.
 

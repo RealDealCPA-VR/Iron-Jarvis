@@ -23,7 +23,9 @@ two-computer harness where a desk is needed):
   N5 Send refuses a session that changed after its card was read;
   N6 the chat's card names no file in its words; its names are on this
      PC's screen only;
-  N7 the chat card's "no uncommitted changes"; a worktree session's index.
+  N7 the chat card's "no uncommitted changes"; a worktree session's index;
+  N8 a Send refused in chat counts its files (the page's card names them),
+     and a chat card that named nothing never sends (review round 4).
 """
 
 from __future__ import annotations
@@ -694,3 +696,148 @@ def test_a_worktree_sessions_own_index_is_read_never_the_main_checkouts(tmp_path
     assert isinstance(got, HC.Packed), got
     assert got.files == [("README.md", "new")], got.files
     assert got.branch == "ij/session"
+
+
+# --------------------------------------------------------------------------- #
+# N8 — a Send refused in chat (H-11 review round 4)
+# --------------------------------------------------------------------------- #
+
+#: Where a refused Send's files are named, said in the words that can leave
+#: this PC (the literal words: the vocabulary rule applies).
+_NAMED_ON_PC_ONE = "The file is named on your PC: open the session's ⋯ menu there and choose Send."
+_NAMED_ON_PC_MANY = "The files are named on your PC: open the session's ⋯ menu there and choose Send."
+
+
+def test_a_refusal_that_names_files_counts_them_in_the_words_that_leave_this_pc():
+    filt = HC.filter_failed_words(["a.vault", "b.vault"])
+    assert filt.startswith("The git filter of a.vault, b.vault could not"), filt
+    assert HC.words_off_pc(filt) == (
+        "The git filter of 2 files could not turn them into what git stores, so nothing was sent: they would have "
+        f"gone as they are in your folder. {_NAMED_ON_PC_MANY} Check that filter, then send it again.")
+    assert HC.words_off_pc(HC.filter_failed_words(["a.vault"])) == (
+        "The git filter of 1 file could not turn it into what git stores, so nothing was sent: it would have gone "
+        f"as it is in your folder. {_NAMED_ON_PC_ONE} Check that filter, then send it again.")
+    wont = HC.wont_apply_words(["a.txt", "b.txt", "c.txt", "d.txt"])
+    assert wont.startswith("The uncommitted changes to a.txt, b.txt, c.txt and 1 more would not"), wont
+    assert HC.words_off_pc(wont) == (
+        "The uncommitted changes to 4 files would not go into place on the other computer as git stores them, so "
+        f"nothing was sent. {_NAMED_ON_PC_MANY} Commit them, then send it again.")
+    # Words that name no file are the same everywhere.
+    for words in (HC.wont_apply_words([]), HC.CHANGED_SINCE, HC.NOT_PACKED, ""):
+        assert HC.words_off_pc(words) == words
+
+
+@pytest.mark.parametrize("kind", ["filter", "wont_apply"])
+async def test_a_send_refused_in_chat_counts_its_files_and_only_this_pcs_card_names_them(
+    tmp_path, lan, monkeypatch, kind
+):
+    """The chat tool's answer is read by the model, kept in the ledger and
+    shown in a frame of the turn, which a paired phone can follow: a refusal
+    that names files (a filter that fails; H-10's changes the other computer
+    could not put in place) COUNTS them there and says where they are named.
+    The page's card (``/peers``, which the phone's door refuses) names them."""
+    from iron_jarvis.peers.hand_over_tool import SendToComputerTool
+    from tests.test_next_leaps_41d_hand_over_code import _vault_repo
+
+    a, b = _two(tmp_path)
+    net = lan({A_HOST: a, B_HOST: b})
+    if kind == "filter":
+        repo, names = _failing_filter_repo(tmp_path), ["keys.vault"]
+        named = HC.filter_failed_words(names)
+        said = ("The git filter of 1 file could not turn it into what git stores, so nothing was sent: it would have "
+                f"gone as it is in your folder. {_NAMED_ON_PC_ONE} Check that filter, then send it again.")
+    else:
+        # The patch's form before H-10 (a textconv driver's plain text): the
+        # other computer could not put it in place.
+        monkeypatch.setattr(HC, "_PATCH_FORM", tuple(f for f in HC._PATCH_FORM if f != "--no-textconv"))
+        repo, names = _vault_repo(tmp_path, "text"), ["notes/garden.vault"]
+        named = HC.wont_apply_words(names)
+        said = ("The uncommitted changes to 1 file would not go into place on the other computer as git stores "
+                f"them, so nothing was sent. {_NAMED_ON_PC_ONE} Commit them, then send it again.")
+    tid = _session(a, repo)
+    tool = SendToComputerTool(a.state.platform)
+    ctx = SimpleNamespace(thread_id=tid)
+    async with _client(A_HOST) as ca, _client(B_HOST) as cb:
+        await _pair(ca, cb)
+        card = await tool.spend_check({"computer": "desk"}, ctx)
+        out = await tool.execute({"computer": "desk"}, ctx)
+        view = (await ca.get("/peers/desk/hand-over", params={"thread_id": tid})).json()
+    # This PC's own card names them.
+    assert view["refusal"] == named and names[0] in named, view
+    # The chat's answer counts them and says where they are named.
+    assert out.ok is False and out.error == said, out
+    for name in names:
+        assert name not in out.error and name not in card.words and name not in json.dumps(card.pc_detail)
+    assert _hand_overs_sent(net) == []
+
+
+def test_a_send_refused_in_chat_names_no_file_in_any_frame_of_the_stream_lane(tmp_path, monkeypatch):
+    """Through the stream lane, with the REAL tool and a real refusal (a
+    filter that fails): no frame of the turn names the file; the step's
+    output counts it."""
+    import iron_jarvis.daemon.routes.chat as chat_routes
+    from iron_jarvis.daemon.app import create_app
+    from iron_jarvis.providers.adapters.base import ToolCall
+    from tests.test_generate_media_tool_v1346 import _body, _cards, _finished, _script, _stream
+
+    app = create_app(str(tmp_path / "laptop"))
+    monkeypatch.setattr(chat_routes, "_ASK_POLL_S", 0.05)
+    tid = _session(app, _failing_filter_repo(tmp_path))
+    _script(app, [ToolCall(id="s1", name="send_to_computer", arguments={"computer": "desk"})])
+    frames = _stream(app, _body("send this session to my desk", thread_id=tid), answer="once")
+    (card,) = _cards(frames)
+    assert card["tool"] == "send_to_computer"
+    (step,) = _finished(frames, "send_to_computer")
+    assert step["ok"] is False and step["output"].startswith("The git filter of 1 file could not"), step
+    assert _NAMED_ON_PC_ONE in step["output"], step
+    assert "keys.vault" not in json.dumps(frames, ensure_ascii=False), "no frame names the file"
+
+
+async def test_a_chat_card_that_named_nothing_never_sends_what_it_did_not_name(tmp_path, lan, monkeypatch):
+    """H-11 review round 4 (a reviewer's note): a card whose look was refused
+    (a filter that fails) or could not be read names nothing. Were the
+    session to clear while it waits (the filter mended), its Send went with
+    changes no card named. It is refused in words, nothing is sent, and the
+    next card names them and its Send sends."""
+    from iron_jarvis.peers.hand_over_tool import SendToComputerTool
+
+    a, b = _two(tmp_path)
+    net = lan({A_HOST: a, B_HOST: b})
+    b.state.platform.router.stream = _DeskModel().stream
+    repo = _failing_filter_repo(tmp_path)
+    tid = _session(a, repo)
+    tool = SendToComputerTool(a.state.platform)
+    ctx = SimpleNamespace(thread_id=tid)
+    not_named = ("This coding session's card did not say what would go, so nothing was sent. Look at the card "
+                 "again, then send it.")
+    assert HC.NOT_NAMED == not_named
+    async with _client(A_HOST) as ca, _client(B_HOST) as cb:
+        await _pair(ca, cb)
+        card = await tool.spend_check({"computer": "desk"}, ctx)
+        assert card.pc_detail is None and "uncommitted" not in card.words, card
+        # The filter is mended while the card waits.
+        (tmp_path / "clean_fails.py").write_text(
+            "import sys\nsys.stdout.buffer.write(sys.stdin.buffer.read())\n", encoding="utf-8")
+        out = await tool.execute({"computer": "desk"}, ctx)
+        assert out.ok is False and out.error == not_named, out
+        assert _hand_overs_sent(net) == [] and not any(c["method"] == "PUT" for c in net.calls)
+        # A card whose look could not be read names nothing either.
+        real = HO.preview
+
+        async def unreadable(*args: Any, **kw: Any) -> Any:
+            raise RuntimeError("the card could not be read")
+
+        monkeypatch.setattr(HO, "preview", unreadable)
+        card = await tool.spend_check({"computer": "desk"}, ctx)
+        assert card.words == "Send this chat to desk" and card.pc_detail is None, card
+        monkeypatch.setattr(HO, "preview", real)
+        out = await tool.execute({"computer": "desk"}, ctx)
+        assert out.ok is False and out.error == not_named, out
+        assert _hand_overs_sent(net) == []
+        # Read again, the card names the file, and its Send sends.
+        again = await tool.spend_check({"computer": "desk"}, ctx)
+        assert {"path": "keys.vault", "how": "new"} in again.pc_detail["files"], again.pc_detail
+        out = await tool.execute({"computer": "desk"}, ctx)
+        assert out.ok is True and out.output == HC.sent_line("desk"), out
+        await _settled(b)
+    assert len(_hand_overs_sent(net)) == 1

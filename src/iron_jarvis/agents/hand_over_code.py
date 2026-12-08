@@ -226,17 +226,56 @@ def submodule_words(paths: "list[str]") -> str:
             "their changes stay on this computer.")
 
 
+class NamedRefusal(str):
+    """H-11 review round 4: a refusal that names files of the session. Its
+    own words (the string) are shown on this PC's own screens only (the
+    page's card, read through ``/peers``, which the phone's door refuses);
+    :attr:`off_pc` is the same refusal with the files COUNTED, for words that
+    can leave this PC: the chat tool's answer, which the model reads, the
+    ledger keeps and a frame of the turn shows (a paired phone can follow
+    one). :func:`words_off_pc` picks it."""
+
+    off_pc: str
+
+    def __new__(cls, words: str, off_pc: str) -> "NamedRefusal":
+        made = super().__new__(cls, words)
+        made.off_pc = off_pc
+        return made
+
+
+def words_off_pc(words: Any) -> str:
+    """``words`` for a place that can leave this PC: a :class:`NamedRefusal`'s
+    counted form; any other words as they are. Pure."""
+    return str(getattr(words, "off_pc", "") or words or "")
+
+
+def named_on_pc_words(n: int) -> str:
+    """Where a refused Send's files are named, said in the words that leave
+    this PC (:func:`words_off_pc`): the session's Send card, on the PC."""
+    return (f"The file{'s are' if n != 1 else ' is'} named on your PC: open the session's ⋯ menu there and "
+            "choose Send.")
+
+
 def filter_failed_words(names: "list[str]") -> str:
     """The refusal when a file's git filter could not turn it into what git
     stores (its clean step failed): it would have gone as it is in the
-    folder. The files, named, before anything is sent."""
+    folder. The files, named, before anything is sent; counted in its
+    :attr:`NamedRefusal.off_pc` form."""
     shown = ", ".join(short_path(n) for n in names[:3]) if names else "a file"
     if len(names) > 3:
         shown += f" and {len(names) - 3} more"
-    return (
+    named = (
         f"The git filter of {shown} could not turn it into what git stores, so nothing was sent: it would have "
         "gone as it is in your folder. Check that filter, then send it again."
     )
+    if not names:
+        return named
+    one = len(names) == 1
+    return NamedRefusal(named, (
+        f"The git filter of {_n_files(len(names))} could not turn {'it' if one else 'them'} into what git stores, "
+        f"so nothing was sent: {'it' if one else 'they'} would have gone as {'it is' if one else 'they are'} in "
+        f"your folder. {named_on_pc_words(len(names))} Check that filter, then send it again."
+    ))
 
 
 #: The send found the session's branch or its list of uncommitted changes
@@ -244,6 +283,15 @@ def filter_failed_words(names: "list[str]") -> str:
 CHANGED_SINCE = (
     "This coding session's branch or its list of uncommitted changes changed after the card was read, so "
     "nothing was sent. Look at the card again, then send it."
+)
+#: H-11 review round 4: the mark the chat's card keeps when it said nothing
+#: of what would go (its look was refused or could not be read). A coding
+#: session sent with it is refused with :data:`NOT_NAMED`: no card named
+#: its changes. Never a mark :meth:`Packed.seen` makes (32 hex characters).
+UNNAMED = "unnamed"
+NOT_NAMED = (
+    "This coding session's card did not say what would go, so nothing was sent. Look at the card again, then "
+    "send it."
 )
 
 
@@ -684,15 +732,22 @@ _PATCH_FORM = ("--no-textconv", "--no-ext-diff", "--no-color", "--src-prefix=a/"
 
 def wont_apply_words(names: list[str]) -> str:
     """The refusal when the patch would not apply on the other computer to
-    the branch as git stores it: the files, named, before anything is sent."""
+    the branch as git stores it: the files, named, before anything is sent;
+    counted in its :attr:`NamedRefusal.off_pc` form."""
     shown = ", ".join(names[:3]) if names else ""
     if len(names) > 3:
         shown += f" and {len(names) - 3} more"
     what = f"The uncommitted changes to {shown}" if shown else "This coding session's uncommitted changes"
-    return (
+    named = (
         f"{what} would not go into place on the other computer as git stores them, so nothing was sent. "
         "Commit them, then send it again."
     )
+    if not names:
+        return named
+    return NamedRefusal(named, (
+        f"The uncommitted changes to {_n_files(len(names))} would not go into place on the other computer as git "
+        f"stores them, so nothing was sent. {named_on_pc_words(len(names))} Commit them, then send it again."
+    ))
 
 
 #: At most this many of a patch's files are checked one by one, to name the
