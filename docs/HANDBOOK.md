@@ -569,7 +569,7 @@ controls, the way Windows lets screen readers use them, never with your mouse.
 
 ---
 
-## Send a file to your phone, from chat, a schedule or a rule (v1.706.0)
+## Send a file to your phone, from chat, a schedule or a rule (v1.707.0)
 
 Say "send the March report to my phone" and it arrives on Telegram, Slack or
 email. A schedule or a rule can send the files each of its runs makes, too.
