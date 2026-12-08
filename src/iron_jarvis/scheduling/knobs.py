@@ -109,7 +109,7 @@ SEND_FILES_SILENT = (
 )
 
 
-def send_files_problem(payload: Any) -> str:
+def silent_files_problem(payload: Any) -> str:
     """"" or :data:`SEND_FILES_SILENT`: "Send its files to my phone" on
     (``send_files`` True) in a payload set to "Don't notify" (``notify``
     False)."""
@@ -192,7 +192,7 @@ def decode_knobs(payload: Any) -> dict[str, Any]:
         "replay": _str_or_empty(p.get("replay")),
         # 10-c: True only when ticked (never coerced). Review 3: and only
         # when its run really sends them (never beside "Don't notify").
-        "send_files": p.get("send_files") is True and not send_files_problem(p),
+        "send_files": p.get("send_files") is True and not silent_files_problem(p),
     }
 
 
@@ -306,7 +306,7 @@ def validate_knobs(
         raise KnobError("skip_memory must be true or false")
     if "send_files" in payload and not isinstance(payload.get("send_files"), bool):
         raise KnobError("send_files must be true or false")
-    silent = send_files_problem(payload)
+    silent = silent_files_problem(payload)
     if silent:
         raise KnobError(silent)
     if "browser" in payload or "replay" in payload:
@@ -554,7 +554,7 @@ __all__ = [
     "has_knobs",
     "merge_payload",
     "run_pre_run_script",
-    "send_files_problem",
+    "silent_files_problem",
     "session_options",
     "set_session_task",
     "validate_knobs",

@@ -532,7 +532,7 @@ def _resolve_targets(notifier: Any, destination: Any) -> list[str]:
     return [name] if name else []
 
 
-def _ask_phone_first(platform: Any, names: list[str], files: list[str], of: str) -> list[str]:
+def _ask_phone_first(platform: Any, names: list[str], files: list[str], of: str) -> tuple[list[str], str]:
     """D-10.3 for Local only WORK (a schedule's or a rule's files): nothing
     goes until a person says Send. On each destination with two-way chat,
     each allowed sender who has talked to Jarvis there (the identity walk
