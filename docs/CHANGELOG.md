@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.707.0
+
+**Jarvis can act in a program's window you allowed, and you can stop it at any time.** In a chat in Iron Jarvis on Windows, Jarvis can now do things in another program's window, not only read it: press a button, type in a box, choose an item in a list, or press a key.
+
 ## v1.706.0
 
 **Ask your phone about one folder.** Text "in the website folder, what is left to do?" from your phone (Telegram, Slack or email, whichever you set up) and Jarvis answers knowing what was done in that folder before, newest first, the way a chat in that folder is told.
@@ -40,7 +44,7 @@
 
 ## v1.697.0
 
-**Talk to Iron Jarvis from any program with the talk key.** With your hands in another program, press the talk key, say what you want and pause. **Jarvis can act in a program's window you allowed, and you can stop it at any time.** In a chat in Iron Jarvis on Windows, Jarvis can now do things in another program's window, not only read it: press a button, type in a box, choose an item in a list, or press a key.
+**Talk to Iron Jarvis from any program with the talk key.** With your hands in another program, press the talk key, say what you want and pause.
 
 ## v1.696.0
 
@@ -77,7 +81,3 @@
 ## v1.688.0
 
 **Watch and steer coding work from your phone.** On a **paired phone**, Chat › Code opens as it does on your PC: your coding sessions, last night's tasks, a session's changes and its branch, laid out for a phone's width (the changes show one under the other, never side by side).
-
-## v1.687.0
-
-**Noticed the third time, and a skill for one client.** When you finish the same kind of task in chat for the third time, on three different days within five weeks, the reply that finished it carries one quiet line that says so and offers a skill for it from tonight's review, with **Not for this** and **Stop noticing repeats**.

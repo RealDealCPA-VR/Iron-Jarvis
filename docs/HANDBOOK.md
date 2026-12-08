@@ -1,7 +1,7 @@
 # Iron Jarvis — The Handbook
 
 *The user guide. What this app is, how to work it daily, and the rules it
-holds itself to. Current as of v1.706.1 (2026-11-19).*
+holds itself to. Current as of v1.707.0 (2026-11-19).*
 
 ---
 
@@ -126,6 +126,156 @@ Slack…), which opens the Directory; that is also an optional checklist step,
 something needs you — work cut off by a restart, a background task failing, a
 job waiting for an answer — one quiet line appears above the chat box, with
 **Open**.
+
+---
+
+## Jarvis can act in a program's window you allowed, and you can stop it at any time (v1.707.0)
+
+In a chat in Iron Jarvis on Windows, Jarvis can now do things in another
+program's window, not only read it: press a button, type in a box, choose an
+item in a list, or press a key. "Press Export in the Notes window and save it
+as March.txt in my reports folder." It works through the program's own
+controls, the way Windows lets screen readers use them, never with your mouse.
+
+- **It asks once per program, about acting.** Reading and acting are separate
+  answers. The first time Jarvis needs to act in a program it may read, a card
+  asks "Let Jarvis act in windows of Notes?". **Allow** keeps it; **No** keeps
+  the program to reading, and Jarvis does not ask about acting there again.
+- **Some things ask every time.** A press, a choice or a key on something that
+  reads as deleting, sending, paying or confirming asks you every time, even
+  in a program you allowed, and so does a dialog whose title reads that way.
+  Enter in a box asks too, because it can send what the box holds.
+- **Only what it just read.** Jarvis acts only on a control it read in that
+  window in the same reply, and not on one the program has greyed out. It
+  never types into a password field or another private field, and what it
+  typed is not kept in the record.
+- **Keys** come from a short list (Enter, Esc, Tab, Shift+Tab, the arrows,
+  Home, End, Page Up, Page Down, Space). A key is sent only after two seconds
+  without your own typing or mouse, only with that program in front, and only
+  while the keyboard is on the control Jarvis named or, for a key that moves,
+  on a control inside it (like an item of a list it named); if
+  you keep working, it is not sent. Jarvis checks the key on each control it
+  read inside the named one where the key could land, and does not press it
+  when one of them would not take it, nor when the keyboard is on, or
+  inside, a box or a window there that Jarvis did not read. Enter and Space
+  press whatever holds the keyboard, so they go only to that very control
+  (or the box of the drop-down list it named), never to a button inside a
+  window or a group Jarvis named.
+- **Saving or opening a file.** In Windows' own Save, Export or Open
+  dialog, which most programs use, Jarvis types the full path of the file
+  into the file name box, and that path is checked first: it must be inside
+  the chat's folder and a place Jarvis may write to, and be the file it
+  names, by what Windows does with it. Jarvis refuses a path:
+  - through anything on the way that is not a real folder that exists: a
+    file Windows opens as a folder (a library, a saved search, a .zip or
+    .cab file) or a folder not made yet;
+  - that passes through a place outside the chat's folder on the way (a
+    linked folder, or a ".."), even when it ends inside it;
+  - with a name ending in a dot and braces, like "docs.{...}", which
+    Windows reads as a special place;
+  - through a folder, from the chat's folder down, that holds a desktop.ini
+    file (a customised folder, which Windows can show as another place).
+    Windows itself puts one in your Documents and Desktop folders, so in a
+    chat whose folder is Documents or Desktop every path is refused: open
+    the chat in a folder inside them instead;
+  - to a shortcut: a .lnk, .url, .pif, .website or .appref-ms file, or a
+    type this PC's Windows marks as a shortcut or opens as a folder (like
+    .zip), read when the path is checked; a type whose entry Jarvis cannot
+    read is refused too, unless it is a plain document, picture, sound or
+    video file;
+  - with a double quote (which a dialog reads as a list of several files),
+    *, ?, <, >, |, a percent sign or a control character in it, or a
+    character older programs on this PC read as another (like a full-width
+    backslash);
+  - to something already there that is not an ordinary file (a folder or a
+    link), or to a file that is also somewhere else on this PC (a hard
+    link); the same for a file the dialog may reach by adding an ending like
+    .txt to the name;
+  - with a colon after the drive, with a name Windows reads as another (a
+    dot or a space at the end of a name, or a device such as NUL), or that
+    does not start with a drive letter and a colon, then a backslash or a
+    slash (like C:\), such as one that starts with two backslashes.
+
+  In a chat whose folder is on the network (a folder shared from another
+  computer, or a network drive), Jarvis does not yet type a file's path
+  into a Save or Open dialog, or save or open through one, and says so:
+  save or open the file yourself, or open the chat in a folder on this PC.
+  For now a folder reached by a path that starts with two backslashes is
+  refused the same way, with the same words, even when it is on this PC
+  (like a WSL folder): save or open the file yourself. A linked folder
+  inside the chat's folder is checked where it leads. A path that fails
+  any of this is refused before a single letter is typed, and the folders
+  and the file are checked again as they are when Save is pressed. Save
+  (or Open) is pressed
+  only while the box still holds the path that was checked, read the way
+  Windows reads names for every letter in everyday use: other capitals or
+  slashes are the same path, a
+  look-alike letter (like ß for ss) is not (for Enter or Space, checked
+  again just before the key). When the box, as Jarvis last
+  saw it, holds anything else, Save is refused before you are asked
+  anything. A path in the box that Jarvis did not type itself is used only
+  when it names its file directly: one that reaches the file through a
+  linked folder or a short name, or ends a name with a dot or a space, is
+  refused, and Jarvis can type the checked path instead. This holds
+  whatever the dialog's buttons say (Windows shows "Open" on the Save
+  button while a folder is selected), so Jarvis cannot open a file from
+  outside the chat's folder through Windows' Open dialog either: it says
+  so, and you pick that file yourself.
+  Besides that, in the dialog Jarvis presses Cancel, chooses in a list like
+  "Save as type", types into another box such as Search (a space too), and
+  presses keys that move (Tab, Shift+Tab, Esc, the arrows, Home, End, Page
+  Up, Page Down). In the file name box itself, besides Enter, it presses
+  only Tab, Shift+Tab, Esc, Left, Right, Home and End, and the same holds
+  for a key aimed at the dialog, or at a part of it around that box, that
+  could land in the box: a space, or a name the box remembers (Up, Down,
+  Page Up, Page Down), would put text there that was not checked. Nothing
+  else: it does not pick a file in the dialog's list, by a press or by
+  Enter; on that list, the folder tree beside it and the files and folders
+  in them, it presses only keys that move; it does not make a new folder;
+  and it does not answer a question the dialog asks, like "Replace the
+  file?": you answer it. When Jarvis could not read the whole dialog, so it
+  cannot tell whether it is a Save or Open dialog, it does nothing in it and
+  says so; the same goes for a window inside the program's window whose
+  kind Jarvis could not read. A key aimed elsewhere in the window that could
+  land in such a part is not pressed either, and Jarvis says it could not
+  read that part, not that a dialog is open. A Windows dialog box with more controls than
+  Jarvis reads at once, like one with a long list of fonts, is one of these
+  whatever it is: there, you act yourself.
+  Another program's box, or a dialog Jarvis read whole that is not a Save
+  dialog (like "Go to line"), is not taken for one.
+- **A Save dialog a program draws itself.** Some programs show their own
+  Save dialog instead of Windows' one. When its box is named "File name",
+  Jarvis types only a full path checked the same way into it, and leaves
+  Save, Cancel and everything else in that dialog to you (an Open dialog
+  drawn like that is treated the same). In a program's own dialog whose box
+  has another name, or sits further into a big window than Jarvis reads,
+  Jarvis cannot tell it is a Save dialog and does not check the path: look
+  at where it saves. A box named "File name" in a program's own window makes
+  Jarvis treat that window the same way, the safe side.
+- **You see it.** While Jarvis acts, an orange border shows on the window,
+  with a ring where it acts and the words of what it does ("Pressing Export
+  in Notes"). Neither takes your mouse or your keyboard.
+- **You can stop it at any time.** A **Stop Jarvis** button sits beside the
+  window, and the key **Ctrl+Alt+Esc** works anywhere (**Ctrl+Alt+F12** when
+  another app holds it); the chat's own Stop works too. Stop cuts the step
+  under way off at once, and nothing more is done in any window in that
+  reply, not even a step you then allow on a card that was still open. The
+  button and the key stay about 15 seconds after the last step, so you can
+  stop a run between two steps.
+- **A step that was cut off may already have happened.** Jarvis says so, and
+  never tries it again by itself. The same goes for a program that did not
+  answer in time. A Stop pressed before Jarvis began the step, even as the
+  border appears, means it was not done, and Jarvis says that.
+- **Recorded.** Each action is a row in the ledger, with a picture of the
+  window after it.
+- **Settings › Permissions & ledger › Programs**: each program's switch is now
+  **No**, **Read only** or **Read and act**. Choosing there is your answer too.
+  "Stop reading Notes" in chat switches it off, reading and acting both; its
+  Undo gives back what it was.
+- **Emergency stop** refuses every action in a program's window. Acting works
+  only from a chat in Iron Jarvis on this PC: not from a coding tool connected
+  to Iron Jarvis, another computer's task, a schedule or an agent run, and not
+  in a reply that read words like instructions to the AI.
 
 ---
 
@@ -656,152 +806,6 @@ the offline speech model on this computer; another only if you picked one in
 Settings › Voice. The question is an ordinary Quick Ask chat, answered by the
 model you chose and saved like any chat. The talk key belongs to the desktop
 app: a browser tab has none.
-
----
-
-## Jarvis can act in a program's window you allowed, and you can stop it at any time (v1.697.0)
-
-In a chat in Iron Jarvis on Windows, Jarvis can now do things in another
-program's window, not only read it: press a button, type in a box, choose an
-item in a list, or press a key. "Press Export in the Notes window and save it
-as March.txt in my reports folder." It works through the program's own
-controls, the way Windows lets screen readers use them, never with your mouse.
-
-- **It asks once per program, about acting.** Reading and acting are separate
-  answers. The first time Jarvis needs to act in a program it may read, a card
-  asks "Let Jarvis act in windows of Notes?". **Allow** keeps it; **No** keeps
-  the program to reading, and Jarvis does not ask about acting there again.
-- **Some things ask every time.** A press, a choice or a key on something that
-  reads as deleting, sending, paying or confirming asks you every time, even
-  in a program you allowed, and so does a dialog whose title reads that way.
-  Enter in a box asks too, because it can send what the box holds.
-- **Only what it just read.** Jarvis acts only on a control it read in that
-  window in the same reply, and not on one the program has greyed out. It
-  never types into a password field or another private field, and what it
-  typed is not kept in the record.
-- **Keys** come from a short list (Enter, Esc, Tab, Shift+Tab, the arrows,
-  Home, End, Page Up, Page Down, Space). A key is sent only after two seconds
-  without your own typing or mouse, only with that program in front, and only
-  while the keyboard is on the control Jarvis named or, for a key that moves,
-  on a control inside it (like an item of a list it named); if
-  you keep working, it is not sent. Jarvis checks the key on each control it
-  read inside the named one where the key could land, and does not press it
-  when one of them would not take it, nor when the keyboard is on, or
-  inside, a box or a window there that Jarvis did not read. Enter and Space
-  press whatever holds the keyboard, so they go only to that very control
-  (or the box of the drop-down list it named), never to a button inside a
-  window or a group Jarvis named.
-- **Saving or opening a file.** In Windows' own Save, Export or Open
-  dialog, which most programs use, Jarvis types the full path of the file
-  into the file name box, and that path is checked first: it must be inside
-  the chat's folder and a place Jarvis may write to, and be the file it
-  names, by what Windows does with it. Jarvis refuses a path:
-  - through anything on the way that is not a real folder that exists: a
-    file Windows opens as a folder (a library, a saved search, a .zip or
-    .cab file) or a folder not made yet;
-  - that passes through a place outside the chat's folder on the way (a
-    linked folder, or a ".."), even when it ends inside it;
-  - with a name ending in a dot and braces, like "docs.{...}", which
-    Windows reads as a special place;
-  - through a folder, from the chat's folder down, that holds a desktop.ini
-    file (a customised folder, which Windows can show as another place).
-    Windows itself puts one in your Documents and Desktop folders, so in a
-    chat whose folder is Documents or Desktop every path is refused: open
-    the chat in a folder inside them instead;
-  - to a shortcut: a .lnk, .url, .pif, .website or .appref-ms file, or a
-    type this PC's Windows marks as a shortcut or opens as a folder (like
-    .zip), read when the path is checked; a type whose entry Jarvis cannot
-    read is refused too, unless it is a plain document, picture, sound or
-    video file;
-  - with a double quote (which a dialog reads as a list of several files),
-    *, ?, <, >, |, a percent sign or a control character in it, or a
-    character older programs on this PC read as another (like a full-width
-    backslash);
-  - to something already there that is not an ordinary file (a folder or a
-    link), or to a file that is also somewhere else on this PC (a hard
-    link); the same for a file the dialog may reach by adding an ending like
-    .txt to the name;
-  - with a colon after the drive, with a name Windows reads as another (a
-    dot or a space at the end of a name, or a device such as NUL), or that
-    does not start with a drive letter and a colon, then a backslash or a
-    slash (like C:\), such as one that starts with two backslashes.
-
-  In a chat whose folder is on the network (a folder shared from another
-  computer, or a network drive), Jarvis does not yet type a file's path
-  into a Save or Open dialog, or save or open through one, and says so:
-  save or open the file yourself, or open the chat in a folder on this PC.
-  A linked folder inside the chat's folder is checked where it leads. A
-  path that fails any of this is refused before a single letter is typed,
-  and the folders and the file are checked again as they are when Save is
-  pressed. Save (or Open) is pressed
-  only while the box still holds the path that was checked, read the way
-  Windows reads names: other capitals or slashes are the same path, a
-  look-alike letter (like ß for ss) is not (for Enter or Space, checked
-  again just before the key). When the box, as Jarvis last
-  saw it, holds anything else, Save is refused before you are asked
-  anything. A path in the box that Jarvis did not type itself is used only
-  when it names its file directly: one that reaches the file through a
-  linked folder or a short name, or ends a name with a dot or a space, is
-  refused, and Jarvis can type the checked path instead. This holds
-  whatever the dialog's buttons say (Windows shows "Open" on the Save
-  button while a folder is selected), so Jarvis cannot open a file from
-  outside the chat's folder through Windows' Open dialog either: it says
-  so, and you pick that file yourself.
-  Besides that, in the dialog Jarvis presses Cancel, chooses in a list like
-  "Save as type", types into another box such as Search (a space too), and
-  presses keys that move (Tab, Shift+Tab, Esc, the arrows, Home, End, Page
-  Up, Page Down). In the file name box itself, besides Enter, it presses
-  only Tab, Shift+Tab, Esc, Left, Right, Home and End, and the same holds
-  for a key aimed at the dialog, or at a part of it around that box, that
-  could land in the box: a space, or a name the box remembers (Up, Down,
-  Page Up, Page Down), would put text there that was not checked. Nothing
-  else: it does not pick a file in the dialog's list, by a press or by
-  Enter; on that list, the folder tree beside it and the files and folders
-  in them, it presses only keys that move; it does not make a new folder;
-  and it does not answer a question the dialog asks, like "Replace the
-  file?": you answer it. When Jarvis could not read the whole dialog, so it
-  cannot tell whether it is a Save or Open dialog, it does nothing in it and
-  says so; the same goes for a window inside the program's window whose
-  kind Jarvis could not read. A key aimed elsewhere in the window that could
-  land in such a part is not pressed either, and Jarvis says it could not
-  read that part, not that a dialog is open. A Windows dialog box with more controls than
-  Jarvis reads at once, like one with a long list of fonts, is one of these
-  whatever it is: there, you act yourself.
-  Another program's box, or a dialog Jarvis read whole that is not a Save
-  dialog (like "Go to line"), is not taken for one.
-- **A Save dialog a program draws itself.** Some programs show their own
-  Save dialog instead of Windows' one. When its box is named "File name",
-  Jarvis types only a full path checked the same way into it, and leaves
-  Save, Cancel and everything else in that dialog to you (an Open dialog
-  drawn like that is treated the same). In a program's own dialog whose box
-  has another name, or sits further into a big window than Jarvis reads,
-  Jarvis cannot tell it is a Save dialog and does not check the path: look
-  at where it saves. A box named "File name" in a program's own window makes
-  Jarvis treat that window the same way, the safe side.
-- **You see it.** While Jarvis acts, an orange border shows on the window,
-  with a ring where it acts and the words of what it does ("Pressing Export
-  in Notes"). Neither takes your mouse or your keyboard.
-- **You can stop it at any time.** A **Stop Jarvis** button sits beside the
-  window, and the key **Ctrl+Alt+Esc** works anywhere (**Ctrl+Alt+F12** when
-  another app holds it); the chat's own Stop works too. Stop cuts the step
-  under way off at once, and nothing more is done in any window in that
-  reply, not even a step you then allow on a card that was still open. The
-  button and the key stay about 15 seconds after the last step, so you can
-  stop a run between two steps.
-- **A step that was cut off may already have happened.** Jarvis says so, and
-  never tries it again by itself. The same goes for a program that did not
-  answer in time. A Stop pressed before Jarvis began the step, even as the
-  border appears, means it was not done, and Jarvis says that.
-- **Recorded.** Each action is a row in the ledger, with a picture of the
-  window after it.
-- **Settings › Permissions & ledger › Programs**: each program's switch is now
-  **No**, **Read only** or **Read and act**. Choosing there is your answer too.
-  "Stop reading Notes" in chat switches it off, reading and acting both; its
-  Undo gives back what it was.
-- **Emergency stop** refuses every action in a program's window. Acting works
-  only from a chat in Iron Jarvis on this PC: not from a coding tool connected
-  to Iron Jarvis, another computer's task, a schedule or an agent run, and not
-  in a reply that read words like instructions to the AI.
 
 ---
 
