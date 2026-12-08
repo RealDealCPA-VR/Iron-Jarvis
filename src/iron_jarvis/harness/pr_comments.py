@@ -271,6 +271,10 @@ class PrCommentRecord(SQLModel, table=True):
     reply_sent: str = ""
     #: 26-b: why the last Push and reply could not post it ("" = none).
     reply_error: str = ""
+    #: 26-d: when a turn of an overnight run started on it (None = never).
+    #: A comment tried overnight once is never tried overnight again: it
+    #: waits for the user's own Answer these (``pr_comments_night.ready``).
+    night_tried_at: datetime | None = None
     github_created_at: str = ""
     seen_at: datetime = Field(default_factory=utcnow)
 
@@ -308,7 +312,7 @@ def _view(row: PrCommentRecord) -> dict[str, Any]:
         files = []
     out["answer_files"] = [str(f) for f in files if isinstance(f, str)][:20] if isinstance(files, list) else []
     out.pop("answer_files_json", None)
-    for k in ("seen_at", "reply_posted_at"):
+    for k in ("seen_at", "reply_posted_at", "night_tried_at"):
         v = out.get(k)
         out[k] = v.isoformat() if isinstance(v, datetime) else None
     out["ticked"] = out.get("author_kind") in TICKED
@@ -362,16 +366,20 @@ def set_state(engine: Any, thread_id: str, ids: list[str], state: str, *, turn_i
     return moved
 
 
-def claim(engine: Any, thread_id: str, ids: list[str], turn_id: str) -> bool:
+def claim(engine: Any, thread_id: str, ids: list[str], turn_id: str, *, untried: bool = False) -> bool:
     """ALL the named comments become ANSWERING for ``turn_id``, or none does
     (one of them is not this session's, or is not NEW: being answered
     already, answered, or set aside — a press from a window whose card is
     older than that): a compare-and-set, so two presses never answer one
     comment twice, and a comment set aside is answered only once it is
-    brought back. BLOCKING."""
+    brought back. 26-d: ``untried`` (an overnight run) — and none was tried
+    overnight before (``night_tried_at``), in the same compare-and-set.
+    BLOCKING."""
     with _LOCK, session_scope(engine) as db:
         rows = [db.get(PrCommentRecord, str(cid)) for cid in ids]
         if any(r is None or r.thread_id != str(thread_id) or r.state != NEW for r in rows):
+            return False
+        if untried and any(r.night_tried_at is not None for r in rows):  # type: ignore[union-attr]
             return False
         for r in rows:
             r.state = ANSWERING
@@ -389,6 +397,19 @@ def set_turn(engine: Any, thread_id: str, comment_id: str, turn_id: str) -> bool
         if row is None or row.thread_id != str(thread_id) or row.state != ANSWERING:
             return False
         row.turn_id = turn_id
+        db.add(row)
+        db.commit()
+    return True
+
+
+def mark_tried(engine: Any, thread_id: str, comment_id: str, at: "datetime | None" = None) -> bool:
+    """26-d: a turn of an overnight run started on this comment (it is
+    ``answering`` for that run): it is never tried overnight again. BLOCKING."""
+    with _LOCK, session_scope(engine) as db:
+        row = db.get(PrCommentRecord, str(comment_id))
+        if row is None or row.thread_id != str(thread_id) or row.state != ANSWERING:
+            return False
+        row.night_tried_at = at or now()
         db.add(row)
         db.commit()
     return True
@@ -516,6 +537,14 @@ def forget_session(engine: Any, thread_id: str) -> int:
         CI.forget(engine, thread_id)
     except Exception:  # noqa: BLE001 — the delete has happened
         log.warning("dropping the pull-request watch of %s failed", thread_id, exc_info=True)
+    try:
+        # 26-d: and its overnight runs' records (a night's summary keeps its
+        # own snapshot of them, as it does of a night task whose record went).
+        from . import pr_comments_night as PN
+
+        PN.forget(engine, thread_id)
+    except Exception:  # noqa: BLE001 — the delete has happened
+        log.warning("dropping the overnight answers of %s failed", thread_id, exc_info=True)
     return n
 
 
@@ -1140,7 +1169,8 @@ def answering_turns(engine: Any, thread_id: str) -> list[str]:
 
 
 __all__ = [
-    "CHANGED_WORDS", "NO_CHANGE_WORDS", "commit_message", "give_back", "mark_send_failed", "mark_sent", "next_text",
+    "CHANGED_WORDS", "NO_CHANGE_WORDS", "commit_message", "give_back", "mark_send_failed", "mark_sent", "mark_tried",
+    "next_text",
     "ready_to_send", "reason_from", "record_answer", "release_waiting", "reply_draft", "reply_path", "set_turn",
     "ANSWERED", "ANSWERING", "AUTHOR_KINDS", "KINDS", "MAX_ANSWER", "MAX_KEPT", "NEW", "PrCommentRecord", "PrRef",
     "QUIET_WORDS", "READ_FIRST_S", "READ_FOR_DAYS", "READ_MAX_S", "RULES", "SET_ASIDE", "STATES", "TICKED",

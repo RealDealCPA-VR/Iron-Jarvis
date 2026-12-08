@@ -4053,7 +4053,8 @@ async def start_build_turn(d: Any, thread_id: str, text: str, turn_id: str, *,
         # the same way) and no command grant.
         # 25-b: settling a clash reads the base's commit messages (anyone's
         # words) — the same guarded posture as a check fix.
-        ci_guard = started_by in (_night.BY_CI, _night.BY_SETTLE) and night_task is None
+        # 26-d: a review comment answered overnight (a reviewer's words) too.
+        ci_guard = started_by in (_night.BY_CI, _night.BY_SETTLE, _night.BY_COMMENTS) and night_task is None
         if ci_guard:
             own_mode = str(setup.get("approval_mode") or "")
             own_granted = list(setup.get("granted_tools") or [])

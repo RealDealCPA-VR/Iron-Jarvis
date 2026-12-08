@@ -902,11 +902,21 @@ def restore_session_sealed(platform: Any, thread_id: str, prior: Any, desc: dict
 OFFER_NAME = "offer:"
 
 
+#: 26-d: the Undo record's name for a folder's "Answer review comments
+#: overnight" switch, ``comments:<folder>``.
+COMMENTS_NAME = "comments:"
+
+
 def snap_night_issues(platform: Any, folder: str) -> "dict[str, Any] | None":
     """26-c: the folder's "Queue issues labelled jarvis" switch (None = never
-    switched) — or, for ``offer:<id>``, that offered issue's state."""
+    switched) — or, for ``offer:<id>``, that offered issue's state; 26-d: for
+    ``comments:<folder>``, the folder's "Answer review comments overnight"."""
     from ..harness import github_issues as GI
 
+    if folder.startswith(COMMENTS_NAME):
+        from ..harness import pr_comments_night as PN
+
+        return {"comments": PN.get_switch(_engine(platform), folder[len(COMMENTS_NAME):])}
     if folder.startswith(OFFER_NAME):
         rec = GI.get_issue_record(_engine(platform), folder[len(OFFER_NAME):])
         return None if rec is None else {"offer": str(rec.get("state") or "")}
@@ -931,6 +941,8 @@ def restore_night_issues(platform: Any, folder: str, prior: Any, desc: dict[str,
     current = snap_night_issues(platform, folder)
     if folder.startswith(OFFER_NAME):
         return _restore_offer(platform, folder[len(OFFER_NAME):], prior, after, current)
+    if folder.startswith(COMMENTS_NAME):
+        return _restore_comments(platform, folder[len(COMMENTS_NAME):], prior, after, current)
     was_on = bool(prior and prior.get("on"))
     if bool(current and current.get("on")) == was_on:
         return f"undo: GitHub issues for Tonight in {folder} were already back as they were"
@@ -940,6 +952,31 @@ def restore_night_issues(platform: Any, folder: str, prior: Any, desc: dict[str,
         )
     GI.set_watch(_engine(platform), folder, was_on)
     return f"undo: put back the GitHub issues switch for {folder} ({issues_switch_words(prior)})"
+
+
+def comments_switch_words(kept: Any) -> str:
+    on = bool(kept.get("comments")) if isinstance(kept, dict) else False
+    return ("on: in the night window, review comments from people with write access are answered, one commit "
+            "each, nothing pushed" if on else "off: review comments wait for you")
+
+
+def _restore_comments(platform: Any, folder: str, prior: Any, after: Any, current: Any) -> str:
+    """26-d: the Undo of a folder's "Answer review comments overnight"
+    changed from chat, only while it is still what that change left.
+    Blocking."""
+    from ..harness import pr_comments_night as PN
+
+    was_on = bool(prior and prior.get("comments"))
+    if bool(current and current.get("comments")) == was_on:
+        return f"undo: answering review comments overnight in {folder} was already back as it was"
+    if current != after:
+        raise R.RecordError(
+            f"Answering review comments overnight in {folder} was changed again after this change, so Undo "
+            "leaves it."
+        )
+    PN.set_switch(_engine(platform), folder, was_on)
+    return (f"undo: put back answering review comments overnight in {folder} "
+            f"({comments_switch_words(prior)})")
 
 
 def _restore_offer(platform: Any, issue_id: str, prior: Any, after: Any, current: Any) -> str:
@@ -1374,7 +1411,8 @@ def _issue_lines(platform: Any) -> list[str]:
         from ..harness import github_issues as GI
 
         engine = _engine(platform)
-        on = [w for w in GI.watches(engine) if w.get("on")]
+        watches = GI.watches(engine)
+        on = [w for w in watches if w.get("on")]
         waiting = GI.offers(engine)
     except Exception:  # noqa: BLE001 — the list stands without it
         return []
@@ -1382,6 +1420,11 @@ def _issue_lines(platform: Any) -> list[str]:
     if on:
         lines.append(f"Issues labelled {GI.LABEL} are queued from: " + "; ".join(
             f"{w['folder']}" + (f" ({w['problem']})" if w.get("problem") else "") for w in on))
+    # 26-d: the folders whose review comments are answered overnight.
+    answered = [w for w in watches if w.get("comments")]
+    if answered:
+        lines.append("Review comments from people with write access are answered overnight (one commit each, "
+                     "nothing pushed) in: " + "; ".join(str(w["folder"]) for w in answered))
     for o in waiting:
         lines.append(f"- Issue #{o['number']} in {o.get('folder')}, labelled by "
                      f"{o.get('labelled_by')}: waits for the user's Queue it on the Tonight list (or chat can "
@@ -2388,11 +2431,17 @@ class NightIssuesSetTool(_FolderTool):
         "(leave it out for the folder of the project this chat is in — if there is none, ASK which folder, never "
         "guess). To queue ONE issue now, use night_task_add with `issue`. Undo puts back what the folder had. "
         "`set_aside` (an issue's number, INSTEAD of `on`): the Tonight list's Not now for an issue labelled by "
-        "someone else that waits there — it is never offered again; Undo puts it back."
+        "someone else that waits there — it is never offered again; Undo puts it back. `comments` (true or "
+        "false, INSTEAD of `on`): the folder's OTHER switch, \"Answer review comments overnight\" — in the night "
+        "window, new review comments from people with write access on a coding session's pull request in this "
+        "folder are answered by the session's own model, one turn and one commit each, nothing pushed or posted "
+        "(the user's Push and reply does that in the morning); comments from anyone else wait for the user's "
+        "tick. Undo puts back what the folder had."
     )
     input_schema = {
         "type": "object",
-        "properties": {"folder": {"type": "string"}, "on": {"type": "boolean"}, "set_aside": {"type": "integer"}},
+        "properties": {"folder": {"type": "string"}, "on": {"type": "boolean"}, "set_aside": {"type": "integer"},
+                       "comments": {"type": "boolean"}},
     }
 
     def missing_details(self, args: dict[str, Any], ctx: Any = None) -> dict[str, dict[str, Any]]:
@@ -2402,6 +2451,18 @@ class NightIssuesSetTool(_FolderTool):
         return super().missing_details(args, ctx)
 
     async def capture_undo(self, args: dict[str, Any], ctx: ToolContext) -> dict[str, Any] | None:
+        if isinstance(args.get("comments"), bool) and args.get("set_aside") in (None, "", 0):
+            # 26-d: the folder's "Answer review comments overnight".
+            await self._begin()
+            try:
+                folder, problem = await asyncio.to_thread(_existing_folder, self.platform, ctx, args.get("folder"))
+                if problem:
+                    return None
+                name = COMMENTS_NAME + folder
+                prior = await asyncio.to_thread(snap_night_issues, self.platform, name)
+            except Exception:  # noqa: BLE001 — no snapshot, no undo row
+                return None
+            return _capture(self.RECORD, name, prior)
         if args.get("set_aside") in (None, "", 0):
             return await super().capture_undo(args, ctx)
         await self._begin()
@@ -2419,15 +2480,30 @@ class NightIssuesSetTool(_FolderTool):
     async def spend_check(self, args: dict[str, Any], ctx: ToolContext) -> SpendCheck | None:
         """Turning it ON lets GitHub issues start night work unasked: the
         card says so, in every posture but "Don't ask"; an unattended run
-        refuses."""
+        refuses. 26-d: so does turning "Answer review comments overnight"
+        ON (it spends the session's own model, unattended)."""
         try:
-            if args.get("on") is not True:
+            comments = args.get("comments") is True
+            if args.get("on") is not True and not comments:
                 return None
             folder, problem = await asyncio.to_thread(_existing_folder, self.platform, ctx, args.get("folder"))
             if problem:
                 return None  # execute refuses in words
         except Exception:  # noqa: BLE001 — no opinion: the ordinary card
             return None
+        if comments:
+            from ..harness import pr_comments as PC
+
+            return SpendCheck(
+                ask=True,
+                words=(f"Answer review comments overnight in {folder}: in the night window, new review comments "
+                       "from people with write access on a coding session's pull request are answered by that "
+                       f"session's own model, one turn and one commit each (at most {PC.MAX_ANSWER} a night per "
+                       "session; each turn uses the model's account as a reply would). Nothing is pushed or "
+                       "posted until you press Push and reply. Comments from anyone else wait for your tick."),
+                dont_ask_skips=True,
+                attended_only=True,
+            )
         return SpendCheck(
             ask=True,
             words=(f"Read the GitHub issues labelled jarvis in {folder}'s repository with your GitHub CLI, every "
@@ -2443,9 +2519,15 @@ class NightIssuesSetTool(_FolderTool):
         from ..harness import night as N
 
         if args.get("set_aside") not in (None, "", 0):
-            if isinstance(args.get("on"), bool):
+            if isinstance(args.get("on"), bool) or isinstance(args.get("comments"), bool):
                 return ToolResult(ok=False, error="Either turn the switch on or off, or set one issue aside, not both.")
             return await self._set_aside(args, ctx)
+        if isinstance(args.get("comments"), bool):
+            if isinstance(args.get("on"), bool):
+                return ToolResult(ok=False, error=(
+                    "Change one switch at a time: queuing GitHub issues (on) or answering review comments "
+                    "overnight (comments)."))
+            return await self._comments(args, ctx)
         if not isinstance(args.get("on"), bool):
             return ToolResult(ok=False, error="Say whether to turn queuing GitHub issues on or off for the folder.")
         d = _d(self.platform)
@@ -2473,6 +2555,42 @@ class NightIssuesSetTool(_FolderTool):
             data={"record_change": self._card(
                 GI.SWITCH_WORDS, f"GitHub issues for Tonight in {folder}",
                 issues_switch_words(before), issues_switch_words(after), f"night_issues.{folder}")},
+        )
+
+    async def _comments(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+        """26-d: the folder's "Answer review comments overnight", through the
+        Tonight switch's own checks (``routes/night_comments.set_switch``)."""
+        from ..daemon.routes.night_comments import set_switch
+        from ..harness import github_issues as GI
+        from ..harness import night as N
+        from ..harness import pr_comments_night as PN
+
+        d = _d(self.platform)
+        if d is None:
+            return ToolResult(ok=False, error=NEEDS_THE_APP)
+        folder, problem = await asyncio.to_thread(_existing_folder, self.platform, ctx, args.get("folder"))
+        if problem:
+            return ToolResult(ok=False, error=problem)
+        name = COMMENTS_NAME + folder
+        before = await asyncio.to_thread(snap_night_issues, self.platform, name)
+        try:
+            view = await set_switch(d, folder, bool(args["comments"]))
+        except (GI.IssueRefused, N.NightRefused) as exc:
+            return ToolResult(ok=False, error=_refusal_words(exc))
+        after = {"comments": bool(view.get("comments"))}
+        _note(after=after)
+        if after["comments"]:
+            out = (f"Review comments in {folder} are now answered overnight: in the night window, each new comment "
+                   "from someone with write access on a coding session's pull request is answered by that session, "
+                   "one commit each, and nothing is pushed or posted until the user presses Push and reply. "
+                   "Comments from anyone else wait for the user's tick. Last night says what was answered.")
+        else:
+            out = f"Review comments in {folder} are no longer answered overnight; they wait for the user."
+        return ToolResult(
+            ok=True, output=out,
+            data={"record_change": self._card(
+                PN.SWITCH_WORDS, f"Review comments overnight in {folder}",
+                comments_switch_words(before), comments_switch_words(after), f"night_issues.{name}")},
         )
 
     async def _set_aside(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
@@ -4033,6 +4151,16 @@ _ISSUE_SWITCH = re.compile(
     r"|\bissue\s{0,3}#?\d{1,7}\b[^\n]{0,40}?\b(?:set\s{1,3}(?:it\s{1,3})?aside|not\s{1,3}now)\b",
     re.IGNORECASE,
 )
+#: 26-d (R4.34): a folder's "Answer review comments overnight" — review
+#: comments named with the night ("answer review comments overnight in
+#: D:\code\shop", "stop answering PR comments while I sleep").
+_COMMENTS_NIGHT = re.compile(
+    r"\b(?:review|pr|pull\s{1,3}request)\s{1,3}comments\b[^\n]{0,60}?"
+    r"\b(?:overnight|at\s{1,3}night|tonight|while\s{1,3}i\s{1,3}sleep|in\s{1,3}the\s{1,3}night|night\s{1,3}window)\b"
+    r"|\b(?:overnight|at\s{1,3}night|while\s{1,3}i\s{1,3}sleep)\b[^\n]{0,60}?"
+    r"\b(?:review|pr|pull\s{1,3}request)\s{1,3}comments\b",
+    re.IGNORECASE,
+)
 
 
 def room_tools_for(text: str) -> list[str]:
@@ -4106,7 +4234,9 @@ def build_tools_for(text: str) -> list[str]:
         out += room_tools_for(t)
         # 26-c (R3.11): GitHub issues labelled for Tonight — an order arms the
         # folder's switch, a question the Tonight list (which says it).
-        if _ISSUE_SWITCH.search(t) is not None:
+        # 26-d (R4.34): review comments answered overnight (the same tool's
+        # other switch), armed the same way.
+        if _ISSUE_SWITCH.search(t) is not None or _COMMENTS_NIGHT.search(t) is not None:
             if R.is_question(t):
                 out.append("night_task_list")
             else:

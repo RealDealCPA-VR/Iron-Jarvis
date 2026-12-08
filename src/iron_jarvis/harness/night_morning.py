@@ -433,16 +433,23 @@ def _count_words(counts: dict[str, int]) -> list[str]:
     return [f"{counts[s]} {words[s]}" for s in STATE_ORDER if counts.get(s)]
 
 
-def notice_words(rows: list[dict[str, Any]]) -> dict[str, str]:
+def notice_words(rows: list[dict[str, Any]], answers: "list[dict[str, Any]] | None" = None) -> dict[str, str]:
     """The ONE notice's title and body (the bell's row, the desktop app's
     tray notice and the phone message's first line say exactly these):
     "Last night: 1 failed, 1 needs you, 1 done" and the tasks in that order.
-    Pure."""
+    26-d: ``answers`` — the night's review comments answered overnight
+    ("4 review comments answered"), after the tasks. Pure."""
+    from . import pr_comments_night as PN
+
     ordered = sort_rows(rows)
     counts = counts_of(ordered)
     parts = _count_words(counts)
+    if answers and (said := PN.count_words(answers)):
+        parts.append(said)
     title = "Last night: " + (", ".join(parts) if parts else "no tasks ran")
     bits = [f"{STATE_WORDS.get(str(r.get('state')), 'Ended')}: {r.get('title') or 'Night task'}" for r in ordered]
+    bits += [PN.entry_words(e).rstrip(".") if not e.get("local_only") else
+             f"Review comments in {PN.LOCAL_ONLY_TITLE.lower()}" for e in answers or []]
     body = " · ".join(bits)
     if len(body) > BODY_CHARS:
         body = body[: BODY_CHARS - 1] + "…"
@@ -523,16 +530,28 @@ def phone_message(payload: dict[str, Any]) -> str:
     return "\n".join([title, *lines, tail])
 
 
-def notice_payload(key: str, rows: list[dict[str, Any]]) -> dict[str, Any]:
+def notice_payload(key: str, rows: list[dict[str, Any]],
+                   answers: "list[dict[str, Any]] | None" = None) -> dict[str, Any]:
     """``build.night_summary``'s payload: the night, its label, the words the
     bell / the tray / the phone say, the counts and the phone's task lines.
     Titles and branch names only — never a path, a command or an id.
     v1.399.0 review: every word masked, and a Local only task named only as
     one (:func:`shared_row`) — this payload reaches the phone, webhooks, the
-    event record and the daemon log."""
+    event record and the daemon log. 26-d: ``answers`` — the night's review
+    comments answered overnight, in the same one notice (a Local only
+    session's named only as one: ``pr_comments_night.shared_entry``)."""
+    from . import pr_comments_night as PN
+
     shared = [shared_row(r) for r in rows]
-    words = notice_words(shared)
+    said = [PN.shared_entry(e) for e in answers or []]
+    words = notice_words(shared, said)
     counts = counts_of(shared)
+    lines = phone_lines(shared)
+    room = max(0, PHONE_LINES - len(lines))
+    lines += [PN.phone_line(e) for e in said[:room]]
+    if len(said) > room:
+        lines.append(f"…and {len(said) - room} more coding session{'s' if len(said) - room != 1 else ''} with "
+                     "review comments.")
     return {
         "night": key,
         "label": night_label(key),
@@ -540,7 +559,9 @@ def notice_payload(key: str, rows: list[dict[str, Any]]) -> dict[str, Any]:
         "body": masked(words["body"]),
         "counts": counts,
         "total": len(shared),
-        "lines": [masked(x) for x in phone_lines(shared)],
+        # 26-d: how many review comments were answered overnight.
+        "answered": PN.answered_count(said),
+        "lines": [masked(x) for x in lines],
     }
 
 

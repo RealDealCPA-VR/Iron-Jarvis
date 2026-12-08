@@ -1228,10 +1228,18 @@ def awake_needed(engine: Any, config: Any, now: "datetime | None" = None) -> boo
                     NightTaskRecord.state == QUEUED, NightTaskRecord.start_now == True,  # noqa: E712
                 )
             ).first()
-        if queued is None:
-            return False
         from ..agents.orchestrator import emergency_stop_on
 
+        if queued is None:
+            # 26-d: review comments answered overnight — a run going, or
+            # comments waiting in a folder whose switch is on (held like a
+            # queued task: from AWAKE_BEFORE_S before the window opens).
+            from . import pr_comments_night as PN
+
+            if PN.running_ids(engine):
+                return True
+            if emergency_stop_on(config) or not PN.waiting(engine):
+                return False
         if emergency_stop_on(config):
             return False
         if now_task is not None or window_open(config, now):
@@ -1543,6 +1551,11 @@ BY_SETTLE = "settle"
 #: Next leaps 12-a: the first turn of a task the phone's Start made
 #: (``harness/phone_code``) — a night task's own first turn, by another door.
 BY_PHONE = "phone"
+#: 26-d (R4.34): a review comment answered in the night window by itself
+#: (``daemon/routes/night_comments``, the folder's "Answer review comments
+#: overnight" switch) — Iron Jarvis's own turn, under the same guarded posture
+#: as a check fix, for that turn only; Emergency stop covers it like the rest.
+BY_COMMENTS = "comments"
 #: Who starts a task's OWN first turn (never a carry-on of it).
 TASK_STARTERS = (BY_NIGHT, BY_PHONE)
 
@@ -1923,7 +1936,7 @@ def last_reply_line(messages: list[dict[str, Any]], turn_ids: "set[str] | None" 
 
 
 __all__ = [
-    "BY_CI", "BY_NIGHT", "BY_PERSON", "BY_PHONE", "BY_RESTART", "BY_SETTLE", "BY_WAIT", "COMMAND_TOOLS", "DONE", "ENDED",
+    "BY_CI", "BY_COMMENTS", "BY_NIGHT", "BY_PERSON", "BY_PHONE", "BY_RESTART", "BY_SETTLE", "BY_WAIT", "COMMAND_TOOLS", "DONE", "ENDED",
     "FAILED", "TASK_STARTERS", "WAIT_PAST_LIMIT", "may_run_now", "wait_over",
     "NEEDS_YOU", "NIGHT_TURN", "NightRefused", "NightTaskRecord", "NightTurn", "POSTURE", "QUEUED",
     "RUNNING", "RUNS_UNASKED", "STATES", "asks_at_night", "STOPPED", "add_note", "add_task", "ask_timeout", "call_words", "cancel_queued",

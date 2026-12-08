@@ -3,6 +3,8 @@
  * switch "Queue issues labelled jarvis", the issues labelled by someone else
  * that wait for the user's Queue it, and a night task's "From issue #12".
  * The daemon's harness/github_issues.py and routes/night_issues.py.
+ * 26-d (R4.34): the folder's other switch, "Answer review comments
+ * overnight" (harness/pr_comments_night.py, routes/night_comments.py).
  *
  * D-26.2: only a label the user put on queues a task by itself; anyone
  * else's is an offer. The issue's own words never reach this screen except
@@ -21,6 +23,13 @@ export const ISSUE_SWITCH_WORDS = `Queue issues labelled ${ISSUE_LABEL}`;
 export const ISSUE_SWITCH_HINT =
   "Label an issue jarvis on GitHub and it joins tonight's list. Iron Jarvis reads with your GitHub CLI, every 10 minutes or less often while nothing changes, and writes nothing to GitHub.";
 
+/** 26-d (R4.34): the folder's other switch (VOCABULARY.md). */
+export const COMMENTS_SWITCH_WORDS = "Answer review comments overnight";
+
+/** What it does, said once under it. */
+export const COMMENTS_SWITCH_HINT =
+  "In the night window, new review comments from people with write access are answered in their coding session, one commit each. Nothing is pushed or posted until you press Push and reply; comments from anyone else wait for your tick.";
+
 export interface IssueFolder {
   folder: string;
   on: boolean;
@@ -30,6 +39,8 @@ export interface IssueFolder {
   lastReadAt: string | null;
   /** Why the last read failed, in words ("" = it worked). */
   problem: string;
+  /** 26-d: "Answer review comments overnight" is on for this folder. */
+  comments: boolean;
 }
 
 export interface IssueOffer {
@@ -72,6 +83,7 @@ function decodeFolder(raw: unknown): IssueFolder | null {
     repo: str(r?.repo, 210),
     lastReadAt: typeof r?.last_read_at === "string" ? r.last_read_at : null,
     problem: str(r?.problem, 400),
+    comments: r?.comments === true,
   };
 }
 
@@ -127,7 +139,7 @@ export function switchFolders(part: IssuesPart, folders: readonly string[]): Iss
   for (const folder of folders) {
     if (!folder || seen.has(key(folder))) continue;
     seen.add(key(folder));
-    out.push({ folder, on: false, label: part.label, repo: "", lastReadAt: null, problem: "" });
+    out.push({ folder, on: false, label: part.label, repo: "", lastReadAt: null, problem: "", comments: false });
   }
   return out;
 }
@@ -136,6 +148,11 @@ export function switchFolders(part: IssuesPart, folders: readonly string[]): Iss
 
 export async function setIssueSwitch(folder: string, on: boolean): Promise<IssuesPart> {
   return decodeIssuesPart(await post<unknown>("/build/night/issues", { folder, on }));
+}
+
+/** 26-d: a folder's "Answer review comments overnight". */
+export async function setCommentsSwitch(folder: string, on: boolean): Promise<IssuesPart> {
+  return decodeIssuesPart(await post<unknown>("/build/night/comments", { folder, on }));
 }
 
 export async function answerIssueOffer(id: string, queue: boolean): Promise<IssuesPart> {

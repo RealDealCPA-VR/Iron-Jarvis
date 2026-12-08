@@ -1723,6 +1723,13 @@ class AnswerRun:
     task: "asyncio.Task[Any] | None" = None
     #: The session is held by the run between a turn's end and its commit.
     holding: bool = False
+    #: 26-d: who started it — the person's press (``night.BY_PERSON``), or
+    #: the night window by itself (``night.BY_COMMENTS``: every turn under
+    #: the night's guarded posture, listed for Emergency stop).
+    by: str = "person"
+    #: 26-d: called once with how the run ended (``{done, commits, rest,
+    #: stop, n}``), before the run leaves the list. Never raises into the run.
+    on_end: Any = None
 
     def alive(self) -> bool:
         return self.task is None or not self.task.done()
@@ -1757,6 +1764,12 @@ ANSWER_WAITING = "Review comment {i} is waiting on you (a plan to approve, or a 
 ANSWER_PLAN_WORDS = (
     "You approved a plan while review comment {i} was being answered, so Iron Jarvis did not commit that answer "
     "and stopped. The plan goes ahead unless something holds it."
+)
+#: 26-d: an overnight run's own stops.
+ANSWER_WINDOW_WORDS = "The night window closed, so Iron Jarvis stopped answering review comments."
+ANSWER_DECLINED_WORDS = (
+    "A step of the answer to review comment {i} needed your OK and was not done ({steps}), so Iron Jarvis did "
+    "not commit it and stopped. Its change is in the session's folder: look at it, then finish it yourself."
 )
 
 #: Sessions whose closing line of an Answer these run is not written yet (it
@@ -1846,22 +1859,25 @@ async def _say_when_free(d: Any, thread_id: str, line: dict[str, Any]) -> None:
         log.warning("writing the review-answers line on %s failed", thread_id, exc_info=True)
 
 
-def _answered_words(n: int, done: int, commits: int, branch: str, stop: str, left: str, rest: int = 0) -> str:
+def _answered_words(n: int, done: int, commits: int, branch: str, stop: str, left: str, rest: int = 0,
+                    *, night: bool = False) -> str:
     """The run's closing line, in Iron Jarvis's own words (no GitHub word).
     ``rest``: the comments that are really new again on the card (a comment
-    set aside meanwhile is not counted)."""
+    set aside meanwhile is not counted). 26-d: ``night`` — a run the night
+    window started by itself says so."""
     c = f"{commits} commit{'s' if commits != 1 else ''}"
+    when = " overnight" if night else ""
     if stop:
-        out = (f"{stop} Iron Jarvis answered {done} of {n} review comment{'s' if n != 1 else ''} ({c} on {branch}, "
-               "not pushed)")
+        out = (f"{stop} Iron Jarvis answered {done} of {n} review comment{'s' if n != 1 else ''}{when} ({c} on "
+               f"{branch}, not pushed)")
         out += (f"; {rest} {'is' if rest == 1 else 'are'} new again on the card, to answer again."
                 if rest else ".")
     elif commits:
-        out = (f"Answered {n} review comment{'s' if n != 1 else ''}: {c} on {branch}, not pushed. Nothing leaves "
-               "this PC until you press Push and reply.")
+        out = (f"Answered {n} review comment{'s' if n != 1 else ''}{when}: {c} on {branch}, not pushed. Nothing "
+               "leaves this PC until you press Push and reply.")
     else:
-        out = (f"Answered {n} review comment{'s' if n != 1 else ''} with no change, so nothing was committed. "
-               "Nothing leaves this PC until you press Push and reply.")
+        out = (f"Answered {n} review comment{'s' if n != 1 else ''}{when} with no change, so nothing was "
+               "committed. Nothing leaves this PC until you press Push and reply.")
     return f"{out} {left}".strip()
 
 
@@ -1919,6 +1935,13 @@ async def answer_each(d: Any, thread_id: str, facts: dict[str, str], rows: "list
 
     engine = d.platform.engine
     bus = getattr(d.platform, "event_bus", None)
+    config = getattr(d.platform, "config", None)
+    #: 26-d: the night window started this run by itself (``by``): each turn
+    #: is Iron Jarvis's own (the night's guarded posture, Emergency stop's
+    #: list), none starts once the window has closed, a comment is marked
+    #: tried as its turn starts, and an answer with a step nobody let run is
+    #: never committed.
+    night = run.by != N.BY_PERSON
     n = len(rows)
     branch = str(facts.get("branch") or "")
     root = str(facts.get("worktree") or "")
@@ -1940,6 +1963,9 @@ async def answer_each(d: Any, thread_id: str, facts: dict[str, str], rows: "list
                 if _emergency(d):
                     stop = ANSWER_EMERGENCY_WORDS
                     break
+                if night and not N.window_open(config):
+                    stop = ANSWER_WINDOW_WORDS
+                    break
                 if _session_busy(d, thread_id):
                     stop = ANSWER_BUSY_WORDS
                     break
@@ -1951,7 +1977,9 @@ async def answer_each(d: Any, thread_id: str, facts: dict[str, str], rows: "list
                 _ANSWER_STARTING.add(turn_id)
                 try:
                     lg = await start_build_turn(d, thread_id, PC.next_text(i, n), turn_id, continuation=True,
-                                                model_note=note, low_trust=PC.FLAGGED_TRUST if flagged else "")
+                                                started_by=run.by, model_note=note,
+                                                low_trust=PC.FLAGGED_TRUST if flagged else "",
+                                                on_night_note=_note_for(turn_id) if night else None)
                 except SessionBusy:
                     await asyncio.to_thread(PC.set_state, engine, thread_id, [cid], PC.ANSWERING, turn_id="",
                                             expect=(PC.ANSWERING,))
@@ -1966,7 +1994,10 @@ async def answer_each(d: Any, thread_id: str, facts: dict[str, str], rows: "list
                 finally:
                     _ANSWER_STARTING.discard(turn_id)
                 pending = cid
+                if night:
+                    await asyncio.to_thread(PC.mark_tried, engine, thread_id, cid)
             await _wait_turn(d, lg)
+            declined = _DECLINED.pop(turn_id, []) if night else []
             # A plan the user approved during this turn: its act turn is
             # starting now (``build.run_approved_plan``, called back at the
             # turn's end, before this run wakes). The run must not take the
@@ -1988,7 +2019,11 @@ async def answer_each(d: Any, thread_id: str, facts: dict[str, str], rows: "list
                 ended = line is not None and not line.get("interrupted") and not line.get("error")
                 await asyncio.to_thread(PC.judge, engine, thread_id, turn_id, root, ended=ended)
                 if not ended:
-                    stop = ANSWER_STOPPED_WORDS.format(i=i)
+                    # 26-d: a turn Emergency stop stopped says so (its line
+                    # names who stopped it), never "stopped before it finished".
+                    by_emergency = line is not None and N._stopped_by_other(line) == "emergency"  # noqa: SLF001
+                    stop = (ANSWER_EMERGENCY_WORDS if by_emergency or _emergency(d)
+                            else ANSWER_STOPPED_WORDS.format(i=i))
                     break
                 if not run.holding:
                     stop = ANSWER_WAITING.format(i=i)
@@ -2002,10 +2037,18 @@ async def answer_each(d: Any, thread_id: str, facts: dict[str, str], rows: "list
                 if N.finish_needs_you(line.get("finish")):
                     stop = ANSWER_NOT_DONE_WORDS.format(i=i)
                     break
+                if night:
+                    # 26-d: a step the night's guarded posture carded and
+                    # nobody let run — the answer is not what was asked for.
+                    denied = [str(t) for t in (line.get("deniedTools") or []) if str(t).strip()]
+                    if declined or denied:
+                        steps = "; ".join(dict.fromkeys(declined)) or ", ".join(dict.fromkeys(denied))
+                        stop = ANSWER_DECLINED_WORDS.format(i=i, steps=steps[:300])
+                        break
                 if _emergency(d):
                     stop = ANSWER_EMERGENCY_WORDS
                     break
-                fresh = (await asyncio.to_thread(PC.get_rows, engine, thread_id, [cid]) or [row])[0]
+                fresh =(await asyncio.to_thread(PC.get_rows, engine, thread_id, [cid]) or [row])[0]
                 message = PC.commit_message(fresh)
                 these: list[dict[str, str]] = []
                 kill = CI.Kill()
@@ -2043,13 +2086,23 @@ async def answer_each(d: Any, thread_id: str, facts: dict[str, str], rows: "list
         with contextlib.suppress(Exception):
             now_rows = await asyncio.shield(asyncio.to_thread(PC.get_rows, engine, thread_id, list(run.ids)))
             rest = sum(1 for r in now_rows if r.get("state") == PC.NEW)
+        if night:
+            _DECLINED.pop(turn_id, None)
+        if run.on_end is not None:
+            # 26-d: the night's record of this run (and its slot), BEFORE the
+            # run leaves the list: the morning never reads it as still running
+            # once nothing runs.
+            with contextlib.suppress(BaseException):
+                await asyncio.shield(run.on_end({"n": n, "done": done, "commits": commits, "rest": rest,
+                                                 "stop": stop}))
         # The card keeps reading until the closing line is written (counted
         # BEFORE the run leaves the list, so no read falls in between).
         _SAYING[thread_id] = _SAYING.get(thread_id, 0) + 1
         if _ANSWER_RUNS.get(thread_id) is run:
             _ANSWER_RUNS.pop(thread_id, None)
         said = _answered_words(n, done, commits, branch, stop,
-                               NC.left_out_words(left, where="the session's folder") if left else "", rest=rest)
+                               NC.left_out_words(left, where="the session's folder") if left else "", rest=rest,
+                               night=night)
         line_out = {"role": "assistant", "content": said,
                     "prComments": {"ids": [str(r["id"]) for r in rows][: PC.MAX_ANSWER], "n": n, "authors": [],
                                    "answered": True}}
@@ -2064,6 +2117,98 @@ async def answer_each(d: Any, thread_id: str, facts: dict[str, str], rows: "list
         # before it ran included).
         task.add_done_callback(lambda _t: _said(thread_id))
         wake_ci_loop()
+
+
+async def start_answers(d: Any, thread_id: str, facts: dict[str, str], rows: "list[dict[str, Any]]", *,
+                        by: str = "person", on_end: Any = None) -> tuple[str, bool]:
+    """Start an ANSWER THESE run over ``rows`` (this session's comments, in
+    order): the comments are claimed all or none, the first one's turn starts
+    and :func:`answer_each` carries on with the rest. Returns ``(turn_id,
+    flagged)``. Raises ``HTTPException`` in words (another run, a folder with
+    changes, comments no longer new), ``SessionBusy`` (a reply runs) or
+    ``GitRefused`` (git could not say).
+
+    ``by``: the person's press (``night.BY_PERSON``: their posture), or 26-d's
+    night window (``night.BY_COMMENTS``): each turn Iron Jarvis's own, under
+    the night's guarded posture for that turn only, refused under Emergency
+    stop and on its list while it runs; only comments never tried overnight
+    are claimed, and each is marked tried as its turn starts. ``on_end``: see
+    :class:`AnswerRun`."""
+    from ...harness import night as N
+    from .build import start_build_turn
+
+    night = by != N.BY_PERSON
+    ids = [str(r["id"]) for r in rows]
+    if not ids:
+        raise HTTPException(status_code=400, detail=PC.NOTHING_TO_ANSWER)
+    engine = d.platform.engine
+    if answer_running(thread_id):
+        raise HTTPException(status_code=409, detail=PC.STILL_ANSWERING)
+    # 26-b: each answer is a commit of its own, so nothing already waiting
+    # in the folder may ride in one.
+    if facts.get("worktree"):
+        clean = await asyncio.to_thread(_git_locked, thread_id, lambda: _worktree_clean(facts))
+        if not clean:
+            raise HTTPException(status_code=409, detail=PC.NOT_CLEAN)
+    if answer_running(thread_id):
+        raise HTTPException(status_code=409, detail=PC.STILL_ANSWERING)
+    turn_id = "bt_" + secrets.token_hex(8)
+    run = AnswerRun(ids=list(ids), by=by, on_end=on_end)
+    # Listed BEFORE the claim: a watcher pass never gives back a comment
+    # the run is still to reach (``_settle_answers``).
+    _ANSWER_RUNS[thread_id] = run
+
+    async def give_back() -> None:
+        await asyncio.to_thread(PC.set_state, engine, thread_id, ids, PC.NEW, turn_id="", expect=(PC.ANSWERING,))
+
+    # Listed as STARTING from before the claim until the turn is listed as
+    # running (or refused): a watcher pass in between finds no reply of
+    # it yet, and must not give its comments back (``_settle_answer``).
+    _ANSWER_STARTING.add(turn_id)
+    started = False
+    try:
+        # All or none, compare-and-set: a second press (another window)
+        # never answers a comment that is being answered, nor one that
+        # was answered or set aside after that window's card was drawn.
+        # 26-b: claimed with no turn yet; each gets its own turn in order.
+        if not await asyncio.to_thread(PC.claim, engine, thread_id, ids, "", untried=night):
+            now_rows = await asyncio.to_thread(PC.get_rows, engine, thread_id, ids)
+            busy = any(r.get("state") == PC.ANSWERING for r in now_rows)
+            raise HTTPException(status_code=409, detail=PC.ALREADY_ANSWERING if busy else PC.NOT_NEW)
+        bus = getattr(d.platform, "event_bus", None)
+        try:
+            await asyncio.to_thread(PC.set_turn, engine, thread_id, ids[0], turn_id)
+            note, flagged = await asyncio.to_thread(PC.block, rows[:1], event_bus=bus,
+                                                    session_id=S.session_id_for(thread_id))
+        except Exception:
+            await give_back()
+            raise
+        try:
+            if night:
+                # 26-d: Iron Jarvis's own turn (the question is its own "carry
+                # on" sentence for the first comment of n).
+                lg = await start_build_turn(d, thread_id, PC.next_text(1, len(ids)), turn_id, continuation=True,
+                                            started_by=by, model_note=note,
+                                            low_trust=PC.FLAGGED_TRUST if flagged else "",
+                                            on_night_note=_note_for(turn_id))
+            else:
+                lg = await start_build_turn(d, thread_id, PC.answer_text(len(ids)), turn_id, model_note=note,
+                                            low_trust=PC.FLAGGED_TRUST if flagged else "")
+        except Exception:
+            await give_back()
+            raise
+        if night:
+            with contextlib.suppress(Exception):  # the turn runs all the same; a restart settles it
+                await asyncio.to_thread(PC.mark_tried, engine, thread_id, ids[0])
+        # 26-b: the comments one turn and one commit each, on the daemon's
+        # loop; the page follows each turn as it starts.
+        run.task = asyncio.ensure_future(answer_each(d, thread_id, facts, rows, run, (turn_id, lg)))
+        started = True
+    finally:
+        _ANSWER_STARTING.discard(turn_id)
+        if not started and _ANSWER_RUNS.get(thread_id) is run:
+            _ANSWER_RUNS.pop(thread_id, None)
+    return turn_id, bool(flagged)
 
 
 def _comment_view(row: dict[str, Any], root: str) -> dict[str, Any]:
@@ -2169,7 +2314,7 @@ def _register_comments(app: FastAPI, d: Any) -> None:
         the comments only inside the fence (``pr_comments.block``). A comment
         the scan flagged starts it at LOW trust. Answers ``{turn_id}``; the
         screen follows the turn as it follows any."""
-        from .build import RUNNING_SENTENCE, SessionBusy, _running_turn, start_build_turn
+        from .build import RUNNING_SENTENCE, SessionBusy, _running_turn
 
         ids = list(dict.fromkeys(str(i).strip() for i in body.ids if str(i or "").strip()))
         if not ids:
@@ -2181,68 +2326,13 @@ def _register_comments(app: FastAPI, d: Any) -> None:
         rows = await asyncio.to_thread(PC.get_rows, engine, thread_id, ids)
         if len(rows) != len(ids) or any(r.get("pr_url") != facts.get("pr_url") for r in rows):
             raise HTTPException(status_code=404, detail=PC.NOT_HERE)
-        if answer_running(thread_id):
-            raise HTTPException(status_code=409, detail=PC.STILL_ANSWERING)
-        # 26-b: each answer is a commit of its own, so nothing already waiting
-        # in the folder may ride in one.
-        if facts.get("worktree"):
-            try:
-                clean = await asyncio.to_thread(_git_locked, thread_id, lambda: _worktree_clean(facts))
-            except B.GitRefused as exc:
-                return JSONResponse(status_code=exc.status, content={"detail": str(exc)})
-            if not clean:
-                raise HTTPException(status_code=409, detail=PC.NOT_CLEAN)
-        if answer_running(thread_id):
-            raise HTTPException(status_code=409, detail=PC.STILL_ANSWERING)
-        turn_id = "bt_" + secrets.token_hex(8)
-        run = AnswerRun(ids=list(ids))
-        # Listed BEFORE the claim: a watcher pass never gives back a comment
-        # the run is still to reach (``_settle_answers``).
-        _ANSWER_RUNS[thread_id] = run
-
-        async def give_back() -> None:
-            await asyncio.to_thread(PC.set_state, engine, thread_id, ids, PC.NEW, turn_id="", expect=(PC.ANSWERING,))
-
-        # Listed as STARTING from before the claim until the turn is listed as
-        # running (or refused): a watcher pass in between finds no reply of
-        # it yet, and must not give its comments back (``_settle_answer``).
-        _ANSWER_STARTING.add(turn_id)
-        started = False
         try:
-            # All or none, compare-and-set: a second press (another window)
-            # never answers a comment that is being answered, nor one that
-            # was answered or set aside after that window's card was drawn.
-            # 26-b: claimed with no turn yet; each gets its own turn in order.
-            if not await asyncio.to_thread(PC.claim, engine, thread_id, ids, ""):
-                now_rows = await asyncio.to_thread(PC.get_rows, engine, thread_id, ids)
-                busy = any(r.get("state") == PC.ANSWERING for r in now_rows)
-                raise HTTPException(status_code=409, detail=PC.ALREADY_ANSWERING if busy else PC.NOT_NEW)
-            bus = getattr(d.platform, "event_bus", None)
-            try:
-                await asyncio.to_thread(PC.set_turn, engine, thread_id, ids[0], turn_id)
-                note, flagged = await asyncio.to_thread(PC.block, rows[:1], event_bus=bus,
-                                                        session_id=S.session_id_for(thread_id))
-            except Exception:
-                await give_back()
-                raise
-            try:
-                lg = await start_build_turn(d, thread_id, PC.answer_text(len(ids)), turn_id, model_note=note,
-                                            low_trust=PC.FLAGGED_TRUST if flagged else "")
-            except SessionBusy:
-                await give_back()
-                return JSONResponse(status_code=409,
-                                    content={"detail": RUNNING_SENTENCE, "turn_id": _running_turn(d, thread_id)})
-            except Exception:
-                await give_back()
-                raise
-            # 26-b: the comments one turn and one commit each, on the daemon's
-            # loop; the page follows each turn as it starts.
-            run.task = asyncio.ensure_future(answer_each(d, thread_id, facts, rows, run, (turn_id, lg)))
-            started = True
-        finally:
-            _ANSWER_STARTING.discard(turn_id)
-            if not started and _ANSWER_RUNS.get(thread_id) is run:
-                _ANSWER_RUNS.pop(thread_id, None)
+            turn_id, flagged = await start_answers(d, thread_id, facts, rows)
+        except B.GitRefused as exc:
+            return JSONResponse(status_code=exc.status, content={"detail": str(exc)})
+        except SessionBusy:
+            return JSONResponse(status_code=409,
+                                content={"detail": RUNNING_SENTENCE, "turn_id": _running_turn(d, thread_id)})
         return {"turn_id": turn_id, "answering": ids, "low_trust": bool(flagged)}
 
     @app.post("/build/sessions/{thread_id}/pr-comments/{comment_id}/set-aside")

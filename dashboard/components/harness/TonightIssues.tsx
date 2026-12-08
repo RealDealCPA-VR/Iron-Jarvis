@@ -9,9 +9,11 @@
  *   user (D-26.2): "Labelled by sam: queue it?" with the issue's number and
  *   title (plain text), one main press (Queue it) and a quiet Not now. Only
  *   shown while there are some.
- * - THE SWITCHES — folded under "GitHub issues": one switch per folder,
- *   "Queue issues labelled jarvis", off until the user turns it on; a folder
- *   that is on says which repository and, when a read failed, why.
+ * - THE SWITCHES — folded under "GitHub": per folder, "Queue issues labelled
+ *   jarvis" and (26-d, R4.34) "Answer review comments overnight", each off
+ *   until the user turns it on; a folder whose issues switch is on says which
+ *   repository and, when a read failed, why. A refusal is said under its
+ *   folder.
  *
  * At 390 px each row wraps; nothing pans sideways.
  */
@@ -19,10 +21,13 @@
 import { useState } from "react";
 import { CircleDot, ExternalLink } from "lucide-react";
 import {
+  COMMENTS_SWITCH_HINT,
+  COMMENTS_SWITCH_WORDS,
   ISSUE_SWITCH_HINT,
   ISSUE_SWITCH_WORDS,
   answerIssueOffer,
   offerWords,
+  setCommentsSwitch,
   setIssueSwitch,
   switchFolders,
   type IssueOffer,
@@ -104,6 +109,42 @@ function OfferRow({ offer, onAnswered }: { offer: IssueOffer; onAnswered: () => 
   );
 }
 
+/** One folder's switch: a press posts the opposite of what it shows. */
+function Switch({
+  on,
+  label,
+  testId,
+  disabled,
+  onPress,
+}: {
+  on: boolean;
+  label: string;
+  testId: string;
+  disabled: boolean;
+  onPress: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={on}
+      aria-label={label}
+      data-testid={testId}
+      disabled={disabled}
+      onClick={onPress}
+      className={`relative mt-0.5 h-[18px] w-8 shrink-0 rounded-full border transition-colors disabled:opacity-60 ${
+        on ? "border-accent/40 bg-accent/30" : "border-white/10 bg-white/[0.05]"
+      }`}
+    >
+      <span
+        className={`absolute top-1/2 h-3 w-3 -translate-y-1/2 rounded-full transition-all ${
+          on ? "left-[0.95rem] bg-accent" : "left-[3px] bg-zinc-400"
+        }`}
+      />
+    </button>
+  );
+}
+
 export function TonightIssues({
   part,
   folders,
@@ -117,13 +158,14 @@ export function TonightIssues({
   const [busy, setBusy] = useState("");
   const [error, setError] = useState<{ folder: string; words: string } | null>(null);
   const rows = switchFolders(part, folders);
-  const anyOn = rows.some((r) => r.on);
+  const anyOn = rows.some((r) => r.on || r.comments);
 
-  async function press(folder: string, on: boolean) {
+  async function press(folder: string, on: boolean, which: "issues" | "comments" = "issues") {
     setBusy(folder);
     setError(null);
     try {
-      await setIssueSwitch(folder, on);
+      if (which === "comments") await setCommentsSwitch(folder, on);
+      else await setIssueSwitch(folder, on);
       onChanged();
     } catch (e) {
       setError({ folder, words: errorWords(e) });
@@ -144,46 +186,50 @@ export function TonightIssues({
       {rows.length ? (
         <details className="px-2 text-[12px] text-zinc-400" data-testid="tonight-issue-switches" open={anyOn || undefined}>
           <summary className="flex cursor-pointer select-none items-center gap-1.5 text-zinc-500 hover:text-zinc-300">
-            <CircleDot size={12} aria-hidden /> GitHub issues
+            <CircleDot size={12} aria-hidden /> GitHub
           </summary>
           <p className="mt-1 break-words text-zinc-500">{ISSUE_SWITCH_HINT}</p>
+          <p className="mt-1 break-words text-zinc-500">{COMMENTS_SWITCH_HINT}</p>
           <ul className="mt-2 space-y-2">
             {rows.map((r) => (
-              <li key={r.folder} className="flex items-start gap-3" data-testid="tonight-issue-folder" data-folder={r.folder}>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={r.on}
-                  aria-label={`${ISSUE_SWITCH_WORDS} in ${folderLabel(r.folder)}`}
-                  data-testid={`tonight-issue-switch-${folderLabel(r.folder)}`}
-                  disabled={busy === r.folder}
-                  onClick={() => void press(r.folder, !r.on)}
-                  className={`relative mt-0.5 h-[18px] w-8 shrink-0 rounded-full border transition-colors disabled:opacity-60 ${
-                    r.on ? "border-accent/40 bg-accent/30" : "border-white/10 bg-white/[0.05]"
-                  }`}
-                >
-                  <span
-                    className={`absolute top-1/2 h-3 w-3 -translate-y-1/2 rounded-full transition-all ${
-                      r.on ? "left-[0.95rem] bg-accent" : "left-[3px] bg-zinc-400"
-                    }`}
+              <li key={r.folder} className="space-y-1.5" data-testid="tonight-issue-folder" data-folder={r.folder}>
+                <div className="flex items-start gap-3">
+                  <Switch
+                    on={r.on}
+                    label={`${ISSUE_SWITCH_WORDS} in ${folderLabel(r.folder)}`}
+                    testId={`tonight-issue-switch-${folderLabel(r.folder)}`}
+                    disabled={busy === r.folder}
+                    onPress={() => void press(r.folder, !r.on)}
                   />
-                </button>
-                <span className="min-w-0">
-                  <span className="block break-words text-[13px] text-zinc-200">
-                    {ISSUE_SWITCH_WORDS} · {folderLabel(r.folder)}
+                  <span className="min-w-0">
+                    <span className="block break-words text-[13px] text-zinc-200">
+                      {ISSUE_SWITCH_WORDS} · {folderLabel(r.folder)}
+                    </span>
+                    {r.on && r.repo ? <span className="block break-words text-zinc-500">{r.repo}</span> : null}
+                    {r.on && r.problem ? (
+                      <span role="status" className="block break-words text-tone-warn">
+                        {r.problem}
+                      </span>
+                    ) : null}
                   </span>
-                  {r.on && r.repo ? <span className="block break-words text-zinc-500">{r.repo}</span> : null}
-                  {r.on && r.problem ? (
-                    <span role="status" className="block break-words text-tone-warn">
-                      {r.problem}
-                    </span>
-                  ) : null}
-                  {error?.folder === r.folder ? (
-                    <span role="alert" className="block break-words text-tone-danger">
-                      {error.words}
-                    </span>
-                  ) : null}
-                </span>
+                </div>
+                <div className="flex items-start gap-3">
+                  <Switch
+                    on={r.comments}
+                    label={`${COMMENTS_SWITCH_WORDS} in ${folderLabel(r.folder)}`}
+                    testId={`tonight-comments-switch-${folderLabel(r.folder)}`}
+                    disabled={busy === r.folder}
+                    onPress={() => void press(r.folder, !r.comments, "comments")}
+                  />
+                  <span className="block min-w-0 break-words text-[13px] text-zinc-200">
+                    {COMMENTS_SWITCH_WORDS} · {folderLabel(r.folder)}
+                  </span>
+                </div>
+                {error?.folder === r.folder ? (
+                  <p role="alert" className="break-words pl-11 text-tone-danger">
+                    {error.words}
+                  </p>
+                ) : null}
               </li>
             ))}
           </ul>

@@ -148,7 +148,11 @@ describe("Tonight's GitHub issues", () => {
   it("each folder has one switch, off until pressed; pressing posts the folder", async () => {
     api.list = listOf([task("t1")]);
     render(<TonightList folders={["C:\\work\\shop", "c:/work/shop/", "D:\\code\\api"]} onOpenSession={vi.fn()} />);
-    const switches = await screen.findAllByRole("switch");
+    // 26-d: each folder also has "Answer review comments overnight" (its own
+    // test file); the issues switch is one per folder.
+    const switches = (await screen.findAllByRole("switch")).filter((s) =>
+      (s.getAttribute("data-testid") ?? "").startsWith("tonight-issue-switch-"),
+    );
     expect(switches).toHaveLength(2);
     expect(switches.every((s) => s.getAttribute("aria-checked") === "false")).toBe(true);
     expect(screen.getByTestId("tonight-issue-switches").textContent).toContain(`${ISSUE_SWITCH_WORDS} · shop`);

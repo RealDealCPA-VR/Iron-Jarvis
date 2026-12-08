@@ -444,6 +444,48 @@ export interface NightSummary {
   /** 25-a: Merge all that passed — the head line's numbers and the night's
    *  merges (lib/nightLand). null from a daemon without it. */
   land: NightLand | null;
+  /** 26-d (R4.34): the review comments answered overnight, one entry per
+   *  coding session ([] from a daemon without it). */
+  answers: NightAnswer[];
+}
+
+/** 26-d: one coding session's review comments answered overnight, read off
+ *  Iron Jarvis's own record (the daemon wrote `words`). */
+export interface NightAnswer {
+  id: string;
+  threadId: string;
+  title: string;
+  branch: string;
+  state: "running" | "done" | "stopped" | "skipped";
+  n: number;
+  done: number;
+  commits: number;
+  /** "4 review comments answered on ij/fix (4 commits), not pushed." */
+  words: string;
+  session: NightRowSession;
+}
+
+const ANSWER_STATES = ["running", "done", "stopped", "skipped"] as const;
+
+export function decodeAnswer(raw: unknown): NightAnswer | null {
+  const r = rec(raw);
+  const id = str(r?.id, 120);
+  if (!r || !id) return null;
+  const state = (ANSWER_STATES as readonly string[]).includes(str(r.state, 20))
+    ? (r.state as NightAnswer["state"])
+    : "stopped";
+  return {
+    id,
+    threadId: str(r.thread_id, 120),
+    title: str(r.title, 300) || "Coding session",
+    branch: str(r.branch, 300),
+    state,
+    n: int(r.n),
+    done: int(r.done),
+    commits: int(r.commits),
+    words: str(r.words, 800),
+    session: decodeRowSession(r.session),
+  };
 }
 
 function int(v: unknown): number {
@@ -535,6 +577,9 @@ export function decodeSummary(raw: unknown): NightSummary | null {
     title: str(w?.title, 300),
     body: str(w?.body, 300),
     land: decodeNightLand(r.land),
+    answers: (Array.isArray(r.answers) ? (r.answers as unknown[]) : [])
+      .map(decodeAnswer)
+      .filter((x): x is NightAnswer => x !== null),
   };
 }
 
@@ -619,4 +664,21 @@ export function countsWords(counts: Record<NightState, number>): string {
   ];
   const parts = order.filter(([s]) => counts[s] > 0).map(([s, w]) => `${counts[s]} ${w}`);
   return parts.join(", ") || "no tasks";
+}
+
+/** 26-d: "4 review comments answered" across a night's entries ("" = none ran). */
+export function answersWords(answers: readonly Pick<NightAnswer, "done">[]): string {
+  if (!answers.length) return "";
+  const done = answers.reduce((sum, a) => sum + a.done, 0);
+  return done ? `${done} review comment${done === 1 ? "" : "s"} answered` : "no review comment answered";
+}
+
+/** A night's head line: "2 tasks: 1 done, 1 failed." and, 26-d, the review
+ *  comments answered overnight ("2 review comments answered, not pushed."). */
+export function nightLine(s: Pick<NightSummary, "rows" | "counts" | "answers">): string {
+  const tasks = `${s.rows.length} task${s.rows.length === 1 ? "" : "s"}: ${countsWords(s.counts)}.`;
+  const said = answersWords(s.answers);
+  if (!said) return tasks;
+  const answered = `${said[0].toUpperCase()}${said.slice(1)}, not pushed.`;
+  return s.rows.length ? `${tasks} ${answered}` : answered;
 }

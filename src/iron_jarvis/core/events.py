@@ -330,8 +330,9 @@ class EventType:
     BUILD_TURN_STALLED = "build.turn_stalled"
     # Night shift N2 (v1.399.0, "the morning"): ONE night's Last night summary
     # is ready — its last task ended, or the night window closed:
-    # {night, label, title, body, counts, total, lines} (titles and branch
-    # names only, never a path, a command or an id). ONE per night: the bell
+    # {night, label, title, body, counts, total, answered, lines} (titles and
+    # branch names only, never a path, a command or an id; 26-d: ``answered``
+    # = the review comments answered overnight). ONE per night: the bell
     # says it (and the desktop app from the tray), the phone gets ONE message
     # with a line per task; "This PC" stays quiet for it
     # (comm/notifier.bell_pings). No session id.

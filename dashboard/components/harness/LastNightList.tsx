@@ -22,6 +22,11 @@
  * kept without it, even when only one finished (picking one stays the
  * user's).
  *
+ * 26-d (R4.34): review comments answered overnight are listed under the
+ * night's tasks, one line per coding session ("4 review comments answered on
+ * ij/fix (4 commits), not pushed."), each with Open: the session's Push and
+ * reply card waits there for the user's one press. Nothing here pushes.
+ *
  * No new card styles: Tonight's row look, the calm Badge and ConfirmButton.
  */
 
@@ -45,10 +50,10 @@ import { runsItselfWords, sealedWords } from "@/lib/sealedRoom";
 import { useVisibleInterval } from "@/lib/useVisibleInterval";
 import {
   NIGHT_POLL_MS,
-  countsWords,
   filesWords,
   listSummaries,
   nightHeading,
+  nightLine,
   nightStateWords,
   openNightPullRequest,
   pushNightBranch,
@@ -56,6 +61,7 @@ import {
   testsWords,
   throwAwayNightFolder,
   usageLine,
+  type NightAnswer,
   type NightRow,
   type NightSummary,
 } from "@/lib/nightShift";
@@ -396,6 +402,37 @@ function NightTaskRow({
   );
 }
 
+/** 26-d: one coding session's review comments answered overnight. */
+function NightAnswerRow({
+  entry,
+  onOpenSession,
+}: {
+  entry: NightAnswer;
+  onOpenSession: (threadId: string, opts?: { changes?: boolean }) => void;
+}) {
+  return (
+    <li data-testid={`last-night-answer-${entry.id}`} data-state={entry.state} className="space-y-1 rounded-[10px] px-2 py-2">
+      <p className="break-words text-[13px] text-zinc-200">{entry.title}</p>
+      <p className="break-words text-[12px] text-zinc-400">{entry.words}</p>
+      {entry.session.exists && entry.threadId ? (
+        <div className="flex flex-wrap items-center gap-1">
+          <button
+            type="button"
+            data-testid={`last-night-answer-open-${entry.id}`}
+            onClick={() => onOpenSession(entry.threadId)}
+            className={QUIET_BUTTON}
+          >
+            Open
+          </button>
+          {entry.done > 0 && !entry.session.pushed ? (
+            <span className="text-[12px] text-zinc-500">Push and reply waits in the session.</span>
+          ) : null}
+        </div>
+      ) : null}
+    </li>
+  );
+}
+
 function NightBlock({
   summary,
   newest,
@@ -432,10 +469,20 @@ function NightBlock({
             onOpenSession={onOpenSession}
           />
         ))}
-        {!summary.rows.length ? (
+        {!summary.rows.length && !summary.answers.length ? (
           <li className="px-2 py-2 text-[12px] text-zinc-500">{newest ? "No task ran that night." : "No tasks."}</li>
         ) : null}
       </ol>
+      {summary.answers.length ? (
+        <div className="space-y-1">
+          <h3 className="px-2 text-[12px] font-medium text-zinc-400">Review comments answered overnight</h3>
+          <ul data-testid={`last-night-answers-${summary.night}`} className="divide-y divide-white/[0.05]">
+            {summary.answers.map((a) => (
+              <NightAnswerRow key={a.id} entry={a} onOpenSession={onOpenSession} />
+            ))}
+          </ul>
+        </div>
+      ) : null}
     </>
   );
 }
@@ -482,7 +529,7 @@ export function LastNightList({
         </h2>
         {newest ? (
           <p data-testid="last-night-counts" className="text-[13px] text-zinc-300">
-            {newest.rows.length} task{newest.rows.length === 1 ? "" : "s"}: {countsWords(newest.counts)}.
+            {nightLine(newest)}
           </p>
         ) : null}
         <p data-testid="last-night-rule" className="text-[12px] text-zinc-500">
@@ -527,7 +574,7 @@ export function LastNightList({
                   className="rounded-[10px] px-2 py-1"
                 >
                   <summary className="cursor-pointer select-none text-[13px] text-zinc-300 hover:text-zinc-100">
-                    {nightHeading(n, false)} · {n.rows.length} task{n.rows.length === 1 ? "" : "s"}: {countsWords(n.counts)}
+                    {nightHeading(n, false)} · {nightLine(n).replace(/\.$/, "")}
                   </summary>
                   <NightBlock
                     summary={n}

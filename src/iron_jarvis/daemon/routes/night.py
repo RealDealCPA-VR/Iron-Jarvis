@@ -501,7 +501,8 @@ def _recent(key: str, now: Any) -> bool:
         return False
 
 
-async def _announce_night(platform: Any, key: str, rows: list[dict[str, Any]]) -> bool:
+async def _announce_night(platform: Any, key: str, rows: list[dict[str, Any]],
+                          answers: "list[dict[str, Any]] | None" = None) -> bool:
     """``build.night_summary`` — the night's ONE notice (the bell, the tray,
     the phone's one message). True when it was published. Never raises."""
     from ...core.events import EventType
@@ -511,7 +512,7 @@ async def _announce_night(platform: Any, key: str, rows: list[dict[str, Any]]) -
         bus = getattr(platform, "event_bus", None)
         if bus is None:
             return False
-        await bus.publish(EventType.BUILD_NIGHT_SUMMARY, M.notice_payload(key, rows), session_id=None)
+        await bus.publish(EventType.BUILD_NIGHT_SUMMARY, M.notice_payload(key, rows, answers), session_id=None)
         return True
     except Exception:  # noqa: BLE001 — the night's record stands without its notice
         log.warning("announcing night %s's summary failed", key, exc_info=True)
@@ -537,6 +538,19 @@ def _mark_local_only(engine: Any, rows: list[dict[str, Any]]) -> list[dict[str, 
     return out
 
 
+def _answers_of(engine: Any, key: str) -> list[dict[str, Any]]:
+    """26-d: night ``key``'s overnight review-comment runs, each marked Local
+    only when its session is Local only NOW (as a task's row is). BLOCKING;
+    never raises."""
+    from ...harness import pr_comments_night as PN
+
+    try:
+        return _mark_local_only(engine, PN.entries_for(engine, key))
+    except Exception:  # noqa: BLE001 — the notice goes without them
+        log.warning("night %s's review-comment runs could not be read", key, exc_info=True)
+        return []
+
+
 async def _announce_once(platform: Any, key: str) -> bool:
     """Announce night ``key``'s made summary ONCE, if it was not yet
     (v1.399.0 review). The claim is written FIRST (``claim_notice``: a phone
@@ -555,7 +569,9 @@ async def _announce_once(platform: Any, key: str) -> bool:
     if not await asyncio.to_thread(M.claim_notice, engine, key):
         return False
     rows = await asyncio.to_thread(_mark_local_only, engine, list(summary.get("rows") or []))
-    if await _announce_night(platform, key, rows):
+    # 26-d: the night's review comments answered overnight, in the same notice.
+    answers = await asyncio.to_thread(_answers_of, engine, key)
+    if await _announce_night(platform, key, rows, answers):
         return True
     await asyncio.to_thread(M.release_notice, engine, key)
     return False
@@ -595,9 +611,14 @@ async def morning_pass(d: Any, settled: "list[str] | None" = None) -> list[str]:
         key = M.task_night(t, start, end)
         if key:
             by_night.setdefault(key, []).append(t)
+    # 26-d: a night whose only work was review comments answered overnight
+    # gets its summary too; a night is not ready while one of them runs.
+    from ...harness import pr_comments_night as PN
+
+    answers = await asyncio.to_thread(PN.entries_by_night, engine)
     made: list[str] = []
-    for key in sorted(by_night):
-        group = by_night[key]
+    for key in sorted(set(by_night) | set(answers)):
+        group = by_night.get(key, [])
         rows = M.rows_for_night(group, key, start, end)
         if await asyncio.to_thread(M.has_summary, engine, key):
             # v1.399.0 review: a row is brought up to date when its task ENDED
@@ -609,7 +630,11 @@ async def morning_pass(d: Any, settled: "list[str] | None" = None) -> list[str]:
                     M.rows_differ, engine, key, rows):
                 await asyncio.to_thread(M.refresh_summary, engine, key, rows)
         else:
+            if any(e.get("state") == PN.RUNNING for e in answers.get(key, [])):
+                continue  # 26-d: review comments are still being answered
             if key == current:
+                if not group:
+                    continue  # 26-d: comments may still come tonight; the morning tells them
                 if any(t["state"] == N.RUNNING for t in group):
                     continue  # the night's work goes on
                 if queued and not emergency:
@@ -625,6 +650,7 @@ async def morning_pass(d: Any, settled: "list[str] | None" = None) -> list[str]:
                 log.warning("night %s's notice could not be sent yet", key, exc_info=True)
     if made:
         await asyncio.to_thread(M.prune, engine)
+        await asyncio.to_thread(PN.prune, engine)
     return made
 
 
@@ -684,7 +710,21 @@ def summaries_view(d: Any) -> dict[str, Any]:
     live = _session_facts(engine, ids)
     gone = {"exists": False, "archived": False, "has_branch": False, "removed": False, "pushed": False,
             "pr_url": "", "merged": False, "merged_into": "", "merge_reversed": False, "pressed": []}
+    # 26-d: each night's review comments answered overnight, read off their
+    # records, each with its session as it is now (Open, and whether the
+    # branch was pushed since).
+    from ...harness import pr_comments_night as PN
+
+    answers = PN.entries_by_night(engine)
+    live.update(_session_facts(engine, [str(e.get("thread_id") or "") for n in nights
+                                        for e in answers.get(n["night"], [])
+                                        if str(e.get("thread_id") or "") not in live]))
     for n in nights:
+        n["answers"] = [{**e, "words": PN.entry_words(e),
+                         "session": live.get(str(e.get("thread_id") or ""), gone)}
+                        for e in answers.get(n["night"], [])]
+        if n["answers"]:
+            n["words"] = M.notice_words(n["rows"], n["answers"])
         for r in n["rows"]:
             r["session"] = live.get(str(r.get("thread_id") or ""), gone)
             r["usage_words"] = [M.usage_words(u) for u in r.get("usage") or []]
@@ -1474,9 +1514,12 @@ async def night_pass(d: Any) -> dict[str, list[str]]:
 
 
 async def _night_pass(d: Any) -> dict[str, list[str]]:
-    from ...harness import night_forecast as NF
+    from .night_comments import answers_pass, settle_answer_orphans
 
-    out: dict[str, list[str]] = {"settled": [], "started": [], "summaries": []}
+    out: dict[str, list[str]] = {"settled": [], "started": [], "summaries": [], "answers": []}
+    # 26-d: an overnight answer run a restart cut off is stopped, in words,
+    # before the morning reads the night's runs.
+    await settle_answer_orphans(d)
     out["settled"] = await settle_running(d)
     # v1.399.0 (N2): a night whose last task just ended, or whose window has
     # closed, gets its ONE summary now — inside the window or not, Emergency
@@ -1485,17 +1528,32 @@ async def _night_pass(d: Any) -> dict[str, list[str]]:
         out["summaries"] = await morning_pass(d, out["settled"])
     except Exception:  # noqa: BLE001 — the morning never stops the night
         log.warning("night summary pass failed", exc_info=True)
-    platform = d.platform
-    config = platform.config
     if _emergency(d):
         return out
+    await _start_queued(d, out)
+    # 26-d (R4.34): review comments answered overnight, in the room the
+    # night's tasks left ("Runs at once" counts them too).
+    try:
+        out["answers"] = await answers_pass(d)
+    except Exception:  # noqa: BLE001 — the comments never stop the night
+        log.warning("the overnight review-comments pass failed", exc_info=True)
+    return out
+
+
+async def _start_queued(d: Any, out: dict[str, list[str]]) -> None:
+    """Start the queued tasks the window (or the phone) lets run, in order,
+    while there is room. Adds each started task to ``out["started"]``."""
+    from ...harness import night_forecast as NF
+
+    platform = d.platform
+    config = platform.config
     engine = platform.engine
     queued = await asyncio.to_thread(N.rows_in, engine, N.QUEUED)
     # Next leaps 12-a (D-12.1): a task the phone started with Start runs NOW,
     # inside every other limit below; the rest wait for the night window.
     queued = [t for t in queued if N.may_run_now(t, config)]
     if not queued:
-        return out
+        return
     running = await asyncio.to_thread(N.rows_in, engine, N.RUNNING)
     # Third plan NA7 (decision G12): "Night tasks at once" counts REPLIES — a
     # task tried on several models runs up to that many of its attempts at a
@@ -1503,7 +1561,7 @@ async def _night_pass(d: Any) -> dict[str, list[str]]:
     room = N.max_at_once(config) - sum(N.task_weight(t, config) for t in running)
     busy = {S.folder_key(t["folder"]) for t in running}
     if room <= 0:
-        return out
+        return
     for task in queued:
         weight = N.task_weight(task, config)
         if room <= 0:
@@ -1546,7 +1604,6 @@ async def _night_pass(d: Any) -> dict[str, list[str]]:
             out["started"].append(task["id"])
         else:
             _release(d, task["id"])
-    return out
 
 
 async def night_loop(d: Any, on_tick: Any) -> None:
@@ -1907,6 +1964,10 @@ def register(app: FastAPI, d: Any) -> None:
     from . import night_issues
 
     night_issues.register(app, d)
+    # 26-d: a folder's "Answer review comments overnight" switch.
+    from . import night_comments
+
+    night_comments.register(app, d)
 
     def _refused(exc: N.NightRefused) -> HTTPException:
         return HTTPException(status_code=exc.status, detail=str(exc))

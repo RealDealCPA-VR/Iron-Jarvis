@@ -159,6 +159,10 @@ class GithubWatchRecord(SQLModel, table=True):
     read_fails: int = 0
     #: Why the last read failed, in words ("" = it worked).
     problem: str = ""
+    #: 26-d (R4.34): the folder's OTHER switch, "Answer review comments
+    #: overnight" (off until the user turns it on; written only by
+    #: ``pr_comments_night.set_switch``). It reads nothing from GitHub itself.
+    answer_comments: bool = False
     updated_at: datetime = Field(default_factory=utcnow)
 
 
@@ -429,6 +433,8 @@ def watch_view(row: Any) -> dict[str, Any]:
         "repo": f"{row.owner}/{row.repo}" if row.owner and row.repo else "",
         "last_read_at": _iso(row.last_read_at),
         "problem": problem,
+        # 26-d: "Answer review comments overnight" for this folder.
+        "comments": bool(getattr(row, "answer_comments", False)),
     }
 
 
