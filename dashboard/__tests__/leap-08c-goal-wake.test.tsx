@@ -39,6 +39,9 @@ import { TELL_ME_CHANGES, TELL_ME_LESS, TOLD_LESS, tellPressLabel } from "@/lib/
 const DASH = join(__dirname, "..");
 const read = (p: string) => readFileSync(join(DASH, p), "utf-8").replace(/\r\n/g, "\n");
 
+/** H-12: the daemon's line for a try Tell me less kept to itself (`goals/wake.ASKED_LESS_WORDS`). */
+const ASKED_LESS = "You asked it to tell you less, so it did not tell you about its last try.";
+
 const wake = {
   words: "Wakes when a watcher on a web page sees example.org/prices change.",
   counts_words: "Woke 40 times, ran 6.",
@@ -72,6 +75,23 @@ describe("GoalWakeLine", () => {
     await waitFor(() => expect(H.posts[1]).toEqual({ path: "/undo/act_1", body: {} }));
     await waitFor(() => expect(screen.getByTestId("goal-tell-press-g1").textContent).toContain(TELL_ME_LESS));
     expect(changed).toHaveBeenCalledTimes(2);
+  });
+
+  it("a try Tell me less kept to itself says so in its own words, never as a try that found nothing new (H-12)", () => {
+    const told = {
+      ...wake,
+      tell: "less",
+      tell_words: "Tells you only when it finishes or needs you.",
+      quiet_words: ASKED_LESS,
+    };
+    render(<GoalWakeLine goalId="g6" wake={told} reports />);
+    const lines = screen.getAllByTestId("goal-wake-line-g6").map((n) => n.textContent);
+    expect(lines).toEqual([wake.counts_words, ASKED_LESS]);
+    expect(lines).not.toContain(wake.quiet_words);
+    cleanup();
+    // No chat: nothing was held back from one.
+    render(<GoalWakeLine goalId="g7" wake={told} reports={false} />);
+    expect(screen.getAllByTestId("goal-wake-line-g7").map((n) => n.textContent)).toEqual([wake.counts_words]);
   });
 
   it("a goal set to tell less offers the way back", () => {
@@ -122,7 +142,7 @@ describe("ReportLine for a goal", () => {
 describe("the words", () => {
   it("are in the canon", () => {
     const vocab = read("../VOCABULARY.md");
-    for (const w of ["a watcher on a web page", "Wakes when", TELL_ME_LESS, TELL_ME_CHANGES]) {
+    for (const w of ["a watcher on a web page", "Wakes when", TELL_ME_LESS, TELL_ME_CHANGES, ASKED_LESS]) {
       expect(vocab).toContain(w);
     }
   });

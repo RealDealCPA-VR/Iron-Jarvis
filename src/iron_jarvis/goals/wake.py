@@ -27,9 +27,12 @@ Three parts, all built BY CODE:
   check says what the last one said, writes no report: one line on the
   goal's page says so. A try that changed something reports, at most
   :data:`REPORTS_PER_DAY` a day; its finish always does. "Tell me less"
-  (``tell = "less"``) keeps only the finish (and the existing "needs you"
-  notices). A goal that wakes :data:`QUIET_STREAK_WIDENS` times in a row
-  with nothing new doubles its gap (up to a day) and its card says so.
+  (``tell = "less"``) keeps only the finish and what needs you (H-12: a
+  question left unanswered, a stop after failed tries, a budget used up);
+  a try it keeps quiet has its own reason (``asked_less``), never "nothing
+  new". A goal that wakes :data:`QUIET_STREAK_WIDENS` times in a row
+  with nothing new doubles its gap (up to a day) and its card says so; a
+  try with something new puts the gap back, told or not.
 
 The wake's words are OUTSIDE words: they reach the try's task fenced as data
 (``reflex/router._fenced``), after the goal's own words, so the owner's
@@ -122,6 +125,17 @@ TELL_WORDS = {
 }
 QUIET_WORDS = "Its last try found nothing new, so it did not tell you."
 CAPPED_WORDS = f"It already told you {REPORTS_PER_DAY} times today, so it did not tell you about its last try."
+#: H-12: the card's line for a try Tell me less kept quiet (it changed
+#: something, or its check said something new, and did not need you).
+ASKED_LESS_WORDS = "You asked it to tell you less, so it did not tell you about its last try."
+#: H-12: the quiet reasons :func:`decide_report` writes, and the card's line
+#: for each. A reason not here (a newer build's, a hand edit) has NO line:
+#: never the nothing-new words.
+QUIET_LINES: dict[str, str] = {
+    "nothing_new": QUIET_WORDS,
+    "capped": CAPPED_WORDS,
+    "asked_less": ASKED_LESS_WORDS,
+}
 LOCAL_ONLY_PAGE_WORDS = (
     "a goal kept on this computer (Local only) cannot watch a web page: reading one leaves this computer"
 )
@@ -368,7 +382,8 @@ def state_words(goal: Any) -> dict[str, str]:
     quiet_words = ""
     has_chat = bool(str(getattr(goal, "chat_thread_id", "") or "").strip())
     if quiet and has_chat and str(quiet.get("at") or "") >= str(st.get("told_at") or ""):
-        quiet_words = CAPPED_WORDS if quiet.get("why") == "capped" else QUIET_WORDS
+        # H-12: each reason its own line; an unknown one none (never "nothing new").
+        quiet_words = QUIET_LINES.get(str(quiet.get("why") or ""), "")
     base = max(MIN_GAP_S, _int(wake.get("gap_s")) or MIN_GAP_S)
     gap = _int(st.get("gap_s"))
     widened = ""
@@ -553,16 +568,27 @@ def held_at(goal: Any) -> "datetime | None":
 
 def decide_report(
     state: dict, goal: Any, *, at: datetime, signature: str, changed: bool,
-    satisfied: bool, woke: bool,
+    satisfied: bool, woke: bool, needs_you: bool = False, stopped: bool = False,
 ) -> tuple[bool, str]:
     """Leap 08-c (D-08.3): does this try (not one a person started) write a
-    report? ``(tell, why)``; ``why`` is ``""`` (told), ``nothing_new`` or
-    ``capped``. Its finish always does. Otherwise a try tells only when it
-    changed something by the ledger, or its check says something new (the
-    first try always), at most :data:`REPORTS_PER_DAY` a day; "Tell me less"
-    tells only its finish. A woken try that tells nothing adds to a streak:
-    :data:`QUIET_STREAK_WIDENS` in a row doubles the goal's gap (up to a
-    day); a try that tells resets it. Mutates ``state``. Pure."""
+    report? ``(tell, why)``; ``why`` is ``""`` (told), ``nothing_new``,
+    ``asked_less`` or ``capped`` (:data:`QUIET_LINES`). Its finish
+    (``satisfied``) always tells, and so does a try after which the goal
+    STOPPED because its tries kept failing (``stopped``: the breaker), at
+    most once per stop. Otherwise a try tells only when it changed something
+    by the ledger, or its check says something new (the first try always),
+    or it ``needs_you`` (:func:`ledger_needs_you`), at most
+    :data:`REPORTS_PER_DAY` a day. "Tell me less" keeps quiet a try that
+    does not need you (H-12: ``asked_less``, its own reason, never
+    ``nothing_new``).
+
+    The streak counts ONLY a woken try that really had nothing new (nothing
+    changed, the check said the same, nothing needs you), told or not, on
+    either setting: :data:`QUIET_STREAK_WIDENS` in a row doubles the goal's
+    gap (up to a day). A try with something new resets the streak and the
+    widened gap, told or not (H-12: Tell me less, or past the day's three,
+    never slows a goal that is getting work done). Mutates ``state``.
+    Pure."""
     first = "seen" not in state
     new_check = first or state.get("seen") != signature
     state["seen"] = signature
@@ -572,12 +598,13 @@ def decide_report(
     day = at.astimezone().date().isoformat()
     reports = state.get("reports") if isinstance(state.get("reports"), dict) else {}
     n = _int(reports.get("n")) if reports.get("day") == day else 0
-    if satisfied:
+    something_new = bool(changed or new_check or needs_you)
+    if satisfied or stopped:
         why = ""
-    elif tell == TELL_LESS:
+    elif not something_new:
         why = "nothing_new"
-    elif not (changed or new_check):
-        why = "nothing_new"
+    elif tell == TELL_LESS and not needs_you:
+        why = "asked_less"
     elif n >= REPORTS_PER_DAY:
         why = "capped"
     else:
@@ -590,7 +617,10 @@ def decide_report(
         state.pop("gap_s", None)
         return True, ""
     state["quiet"] = {"at": _iso(at), "why": why}
-    if woke and why == "nothing_new":
+    if something_new:
+        state["streak"] = 0
+        state.pop("gap_s", None)
+    elif woke:
         streak = _int(state.get("streak")) + 1
         if streak >= QUIET_STREAK_WIDENS:
             state["gap_s"] = min(current_gap(goal, state) * 2, MAX_GAP_S)
@@ -624,6 +654,19 @@ def ledger_changed(receipt: "dict[str, Any] | None") -> bool:
         receipt.get("files_created") or receipt.get("files_changed") or _int(receipt.get("revertable"))
         or _int(receipt.get("unanswered_asks")) or receipt.get("errors") or receipt.get("tools_failed")
     )
+
+
+def ledger_needs_you(receipt: "dict[str, Any] | None") -> bool:
+    """H-12: did the try leave something only the person can answer, by the
+    ledger: a question nobody answered (``unanswered_asks``, answered by the
+    clock) or the ledger's own verdict "needs you" (``outcome``)? A receipt
+    that could not be read is unsure, so it counts (told under Tell me less,
+    never hidden). Pure."""
+    if not isinstance(receipt, dict) or receipt.get("found") is False:
+        return True
+    from ..agents.outcome import OUTCOME_NEEDS_YOU
+
+    return _int(receipt.get("unanswered_asks")) > 0 or str(receipt.get("outcome") or "") == OUTCOME_NEEDS_YOU
 
 
 # --------------------------------------------------------------------------- #

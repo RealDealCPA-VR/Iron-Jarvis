@@ -344,25 +344,36 @@ that matters to it happens, and it tells you only when there is something new.
   an email, a webhook, a calendar event, a download, a web page or a file in
   your Downloads folder woke runs at low trust, as a rule's run does, unless
   **Runs started from inbound messages** is set to **Full trust**.
-- **Quiet unless something is new.** A try that changed nothing and whose
-  check says what the last one said writes no report in the chat; the goal's
-  card says "Its last try found nothing new, so it did not tell you." At most
-  three reports a day per goal ("It already told you 3 times today …"). Its
-  finish always tells you, and so does a try you start with **Run now**. A
-  goal that wakes three times in a row to nothing new waits twice as long
-  between tries (up to a day) and its card says so; a try with something new
-  puts it back. A try the goal woke for by itself sends nothing to your phone
+- **Quiet unless something is new.** A try that changed nothing, whose
+  check says what the last one said and that left you no question writes no
+  report in the chat; the goal's card says "Its last try found nothing new,
+  so it did not tell you." At most three reports a day per goal ("It already
+  told you 3 times today …"). Its finish always tells you, and so does a try
+  you start with **Run now**; when its tries kept failing and it stopped, that
+  is told too, even past the day's three. A goal that wakes three times in a
+  row to nothing new waits twice as long between tries (up to a day) and its
+  card says so; a try with something new puts it back, whether it told you or
+  not. A try the goal woke for by itself sends nothing to your phone
   or to this PC's notifications and adds nothing to the bell, finished or
   not: its report in the chat is the notice. The goal's finish, a pause
   because its tries kept failing, and a question a try asks you still reach
   you as before. A goal you pressed **Stop reporting** on has no chat to
   report to, so it says nothing about a try it woke for, even one that
   changed something; its card on **Autonomy** counts it ("Woke 3 times, ran
-  3.").
+  3."). A goal whose chat you deleted is the same: a try it woke for says
+  nothing and rings nothing, and its card counts it.
 - **Tell me less.** On the goal's card (**Autonomy**) and under a goal's
   report in the chat: after it, the goal tells you only when it finishes or
-  needs you. **Undo** puts back when it tells you and nothing else: a goal
-  you paused or stopped since stays paused or stopped. If what wakes the
+  needs you. It needs you when a try left a question nobody answered, or the
+  try's record says it needs you (told at most three times a day, like any
+  report); when its tries kept failing and it stopped; and when its budget is
+  used up (told once, in its own report). A failed try it goes on from is not
+  told. A try that changed something is not told either: its card says "You
+  asked it to tell you less, so it did not tell you about its last try.", and
+  such a try does not make the goal wait longer between tries. A try you
+  start with **Run now** still tells you. **Undo** puts back when it tells
+  you and nothing else: a goal you paused or stopped since stays paused or
+  stopped. If what wakes the
   goal, or when it tells you, was changed again since, Undo leaves it as it
   is and says so (undo the newer change first). On the card, **Tell
   me when something changes** turns it back on later. You can also say

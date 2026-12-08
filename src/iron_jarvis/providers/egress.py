@@ -1142,6 +1142,28 @@ def thread_local_only(engine: Any, thread_id: Any) -> bool:
         return False
 
 
+def thread_local_only_read(engine: Any, thread_id: Any) -> "bool | None":
+    """:func:`thread_local_only` for a caller that must FAIL CLOSED: a read
+    that fails is None, never False (H-12: a goal's try is not started on a
+    guess that its chat is not Local only). A missing id or a missing row is
+    False (no chat: nothing to keep home). Blocking (one row read): call it
+    off the loop."""
+    tid = str(thread_id or "").strip()[:80]
+    if not tid or engine is None:
+        return False
+    try:
+        from sqlmodel import select
+
+        from ..core.db import session_scope
+        from ..core.models import ChatThreadRecord as T
+
+        with session_scope(engine) as db:
+            row = db.exec(select(T.setup_json).where(T.id == tid)).first()
+        return setup_says_local_only(row)
+    except Exception:  # noqa: BLE001 — unsure: the caller refuses
+        return None
+
+
 def may_recall_local_only_chats() -> bool:
     """True only for work that itself stays on this network: the scope is on
     and the user has NOT allowed a model off it for this message (v1.332.0).

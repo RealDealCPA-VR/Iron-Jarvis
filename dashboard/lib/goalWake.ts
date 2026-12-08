@@ -16,7 +16,9 @@ export interface GoalWake {
   on?: { kind: string; match?: string; url?: string }[];
   /** "Woke 40 times, ran 6." ("" until it first woke). */
   counts_words?: string;
-  /** Its last try found nothing new, so it did not tell you ("" otherwise). */
+  /** Why its last try did not tell you, in words: it found nothing new, it
+   *  already told you 3 times today, or (H-12) you asked it to tell you
+   *  less ("" when it told you, or reports to no chat). */
   quiet_words?: string;
   quiet_at?: string;
   /** Its gap between tries grew after tries that found nothing new. */

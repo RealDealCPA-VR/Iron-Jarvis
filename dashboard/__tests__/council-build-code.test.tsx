@@ -220,6 +220,8 @@ describe("Ask the council… from a Build › Code session", () => {
       "glm-local (Ollama)this PCfree",
     ]);
     expect(within(card).getByTestId("council-handoff")).toHaveTextContent("given a summary of this session so far");
+    // H-12: this door's card says the usage, in the daemon's words.
+    expect(within(card).getByTestId("council-usage").textContent).toBe("About twice the usage of one reply.");
     // Nothing started until Start; Start sends only the card's plan id.
     fireEvent.click(within(card).getByTestId("council-start"));
     await waitFor(() => expect(H.posts.map((p) => p.path)).toContain(`${SESSIONS}/a1/council/start`));

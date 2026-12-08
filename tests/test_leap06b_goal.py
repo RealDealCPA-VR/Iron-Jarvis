@@ -219,7 +219,8 @@ async def test_a_goal_that_reports_to_a_local_only_chat_rehearses_local_only_and
         db.commit()
     monkeypatch.setattr(CD, "clean_chat_thread_id", lambda v: str(v or ""))
     monkeypatch.setattr(CD, "report_target_of", lambda engine, kind, ident: "thread_example")
-    monkeypatch.setattr(egress, "thread_local_only", lambda engine, chat: True)
+    # H-12: a try reads the switch through the fail-closed reader.
+    monkeypatch.setattr(egress, "thread_local_only_read", lambda engine, chat: True)
     reported: list = []
     monkeypatch.setattr(CD, "report_to_chat", lambda *a, **k: reported.append(a))
     created: list[dict] = []

@@ -150,6 +150,15 @@ REFUSED_TOOLS_WORDS = (
     "It did not try: it is set to use a tool it may not run on its own. "
     "The Autonomy page shows which."
 )
+#: H-12: a try whose chat's Local only switch could not be read is NOT run
+#: (it used to read as "not Local only" and run, on a cloud model if that was
+#: the default). Said once per reason, like a Local only refusal.
+LOCAL_ONLY_UNREAD_WORDS = "whether its chat is Local only could not be read, so nothing was sent"
+
+
+class LocalOnlyUnread(Exception):
+    """H-12: the chat's Local only switch could not be read for a try; the
+    try is refused (fail closed) in :data:`LOCAL_ONLY_UNREAD_WORDS`."""
 
 
 def refused_try_words(reason: str) -> str:
@@ -690,7 +699,12 @@ class GoalEngine:
 
     def _report_options(self, goal: GoalContractRecord) -> dict[str, Any]:
         """``{"options": {...}}`` for a goal that reports to a chat, else
-        ``{}``. BLOCKING (the chat's Local only read); never raises."""
+        ``{}``. BLOCKING (the chat's Local only switch, read for EACH try).
+
+        H-12: the read FAILS CLOSED. A read that fails raises
+        :class:`LocalOnlyUnread` (the caller refuses the try in its words)
+        unless the goal itself was made inside Local only work, which runs
+        Local only whatever its chat says."""
         from ..agents import chat_delivery as _cd
 
         chat = _cd.clean_chat_thread_id(getattr(goal, "chat_thread_id", "") or "")
@@ -702,12 +716,18 @@ class GoalEngine:
                                 "href": "/autonomy", "by": _cd.REPORT_BY_SOURCE},
         }
         try:
-            from ..providers.egress import thread_local_only
+            from ..providers.egress import thread_local_only_read
 
-            if thread_local_only(self.p.engine, chat):
-                options["local_only"] = True
-        except Exception:  # noqa: BLE001
+            local = thread_local_only_read(self.p.engine, chat)
+        except Exception:  # noqa: BLE001 — unsure: decided just below
             log.warning("could not read whether goal %s's chat is Local only", goal.id, exc_info=True)
+            local = None
+        if local is None:
+            if getattr(goal, "local_only", False) is not True:
+                raise LocalOnlyUnread(LOCAL_ONLY_UNREAD_WORDS)
+            local = True
+        if local:
+            options["local_only"] = True
         return {"options": options}
 
     def _try_options(self, goal: GoalContractRecord) -> dict[str, Any]:
@@ -716,7 +736,8 @@ class GoalEngine:
         work (H-1, leap 08-a: ``GoalContractRecord.local_only``), Local only
         on EVERY try whatever its chat says now (refused by name at
         ``create_session`` when its model leaves this network). Only ever
-        turns Local only on. BLOCKING; never raises."""
+        turns Local only on. BLOCKING; raises only :class:`LocalOnlyUnread`
+        (H-12: the chat's switch could not be read; the try is refused)."""
         kw = self._report_options(goal)
         if getattr(goal, "local_only", False) is True:
             options = dict(kw.get("options") or {})
@@ -1096,7 +1117,10 @@ class GoalEngine:
             return refused(why_not)
         from ..agents import chat_delivery as _cd
 
-        report_kw = await asyncio.to_thread(self._try_options, goal)
+        try:
+            report_kw = await asyncio.to_thread(self._try_options, goal)
+        except LocalOnlyUnread as exc:  # H-12: fail closed, like a real try
+            return refused(str(exc))
         options: dict[str, Any] = {_rehearsal.REHEARSAL_OPTION: rehearsal}
         if (report_kw.get("options") or {}).get("local_only"):
             options["local_only"] = True  # Local only stays local
@@ -1214,11 +1238,16 @@ class GoalEngine:
             signature = _wake.check_signature(result, view.get("summary"))
             changed = _wake.ledger_changed(receipt)
             satisfied = bool(result.get("satisfied"))
+            # H-12: "tells you only when it finishes or needs you": a question
+            # left unanswered (by the ledger), and a stop after its tries kept
+            # failing (the breaker tripped on THIS try), are told.
+            needs_you = _wake.ledger_needs_you(receipt)
+            stopped = str(result.get("state") or "") == "tripped"
             _row, said = self.store.update_wake_state(
                 goal.id,
                 lambda state, row: _wake.decide_report(
                     state, row, at=_wake.now(), signature=signature, changed=changed,
-                    satisfied=satisfied, woke=woke,
+                    satisfied=satisfied, woke=woke, needs_you=needs_you, stopped=stopped,
                 ),
             )
             return said if isinstance(said, tuple) else (True, "")
@@ -1249,6 +1278,13 @@ class GoalEngine:
         chat = await asyncio.to_thread(_cd.report_target_of, self.p.engine, "goal", goal.id)
         if not chat and not woke:
             return
+        if chat and woke and await asyncio.to_thread(self._chat_gone, chat):
+            # H-12: a goal whose chat was deleted is as one with no chat (Stop
+            # reporting) for a try it woke for: no report, so no bell either
+            # (``report.chat_gone``, a woken try's only way to ring it). Its
+            # card counts the try; Run now and a schedule's try still find
+            # the chat gone, clear the link and say so once.
+            chat = ""
         sid = str(result.get("session_id") or "")
         receipt = await self._try_receipt(sid) if sid else None
         if not by_person:
@@ -1296,6 +1332,21 @@ class GoalEngine:
         except Exception:  # noqa: BLE001 — the goal's own record stands
             log.warning("goal %s could not report its try", goal.id, exc_info=True)
 
+    def _chat_gone(self, chat: str) -> bool:
+        """H-12: is the saved chat ``chat`` GONE (its row read, and not
+        there)? A read that fails is not gone: the report is written and its
+        writer finds out (``chat_delivery._write_report``). BLOCKING; never
+        raises."""
+        try:
+            from ..core.db import session_scope
+            from ..core.models import ChatThreadRecord
+
+            with session_scope(self.p.engine) as db:
+                return db.get(ChatThreadRecord, str(chat)) is None
+        except Exception:  # noqa: BLE001 — unsure: not gone (never hidden)
+            log.warning("could not read whether goal chat %s is still there", chat, exc_info=True)
+            return False
+
     async def _try_receipt(self, session_id: str) -> "dict[str, Any] | None":
         """The ledger's receipt of one try (``chat_delivery.delivery_result``,
         what a schedule's run report carries), read off the loop; None when
@@ -1335,8 +1386,12 @@ class GoalEngine:
         # only chat keeps the try Local only. Passed only then, so every
         # other goal's call is as before.
         # H-1 / leap 08-a: a goal made inside Local only work runs Local only
-        # on every try (``_try_options``).
-        report_kw = await asyncio.to_thread(self._try_options, goal)
+        # on every try (``_try_options``). H-12: a switch that cannot be read
+        # refuses the try (fail closed), said once like a Local only refusal.
+        try:
+            report_kw = await asyncio.to_thread(self._try_options, goal)
+        except LocalOnlyUnread as exc:
+            return await self._refuse_once(goal, str(exc))
         wake_kw: dict[str, Any] = {}
         if wake:
             from . import wake as _wake

@@ -540,14 +540,17 @@ class CopyRefused(Exception):
 def copy_locked(svc: Any, rec: Any, make: Any) -> Any:
     """REVIEW 5 OF 23-c: ``make()`` (the council's ``attempts.start_point``
     and ``make_worktrees``) under the lock of the Build › Code session
-    ``rec``'s FOLDER (``hosted/checkpoints.folder_locked``), the lock every
-    writer of a Build › Code session's folder holds while it writes:
-    another session's rewind (``build_app_branch``), its Changes-pane
-    revert (``build_app_panes``), its git actions (``build_app_git``), its
+    ``rec``'s FOLDER (``hosted/checkpoints.folder_locked``), the lock these
+    doors of a Build › Code session hold while they write (H-12: exactly
+    these, ``tests/test_h12_folder_lock_writers.py``): another session's
+    rewind (``build_app_branch``), its Changes-pane revert
+    (``build_app_panes``), its git actions (``build_app_git``), its
     council's Keep (``build_app_council``), its pull request's fix
     (``hosted/ci_fix_app``) and its delete moving its copy
     (``service._move_own_copy``). The copies wait while one of them writes,
-    and are made from the folder as it left it. The folder's busy rule
+    and are made from the folder as it left it. A reply, a terminal and
+    Chat › Code's own doors take no folder lock: :func:`folder_busy` sees
+    them by one look. The folder's busy rule
     (:func:`folder_busy`) is read AGAIN inside the lock, so the look and the
     copies are one step. :class:`CopyRefused` in words (nothing copied):
     the folder busy, or its lock still held after its whole wait. BLOCKING
