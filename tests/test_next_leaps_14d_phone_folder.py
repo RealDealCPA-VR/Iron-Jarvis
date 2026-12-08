@@ -24,6 +24,10 @@ The kinds this closes, each with its own cases below:
   turn;
 * WHAT IS TOLD (D-13.2): no recap line, no folder path, no Local only work,
   a client's work only when the message named that client;
+* WHOSE WORDS: the owner's own only. A file's name (sent with no words, as
+  a caption, as an e-mail's subject or body line, taken or not), a message
+  forwarded into Telegram, the earlier e-mail a reply quotes or a forward
+  carries, and a reply's or forward's subject name no folder;
 * the whole door: a Telegram message through the real daemon's phone poller
   and the real chat turn, the model a script.
 
@@ -468,8 +472,11 @@ def test_a_file_sent_with_no_words_names_no_folder_even_when_its_name_says_one(t
     seen, _fake = _run_door(d, monkeypatch, [], updates=[
         document(10, "D1", name="website folder notes.txt", mime="text/plain"),
         document(11, "D2", name="notes.txt", mime="text/plain", caption="in the website folder, what is left?"),
-    ], files={"D1": b"plain notes", "D2": b"more notes"})
-    assert seen["named"] == ["", str(site)]
+        # A caption that is only the file's name is not the owner's words either.
+        document(12, "D3", name="website folder notes.txt", mime="text/plain",
+                 caption="website folder notes"),
+    ], files={"D1": b"plain notes", "D2": b"more notes", "D3": b"plain notes"})
+    assert seen["named"] == ["", str(site), ""]
 
 
 # An e-mail through the real e-mail channel: only IMAP and SMTP are fakes.
