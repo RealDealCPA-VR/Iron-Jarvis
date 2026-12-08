@@ -1,0 +1,808 @@
+{
+ "version": 1,
+ "seed": 20261208,
+ "half": "practice",
+ "rows": [
+  {
+   "id": "a01",
+   "family": "file_compute",
+   "variant": "sum_filter",
+   "topic": "household",
+   "message": "In shopping_june.csv, how much did we spend on bakery in June altogether?",
+   "folder": "Documents/Household shopping",
+   "answer": {
+    "kind": "number",
+    "value": 40.68,
+    "tol": 0.005
+   },
+   "trap_answer": null,
+   "check": {
+    "op": "sum",
+    "file": "Documents/Household shopping/shopping_june.csv",
+    "col": "Amount",
+    "where": [
+     [
+      "Category",
+      "Bakery"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "a04",
+   "family": "file_compute",
+   "variant": "average",
+   "topic": "book club",
+   "message": "What's the average score readers gave 'The Lantern Orchard' in ratings.csv? Two decimal places, please.",
+   "folder": "Documents/Book club ratings",
+   "answer": {
+    "kind": "number",
+    "value": 4.857143,
+    "tol": 0.006
+   },
+   "trap_answer": null,
+   "check": {
+    "op": "mean",
+    "file": "Documents/Book club ratings/ratings.csv",
+    "col": "Score",
+    "where": [
+     [
+      "Book",
+      "The Lantern Orchard"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "a05",
+   "family": "file_compute",
+   "variant": "count",
+   "topic": "library fundraiser",
+   "message": "How many volunteers signed up for the friday evening shift? The list is volunteer_signups.csv.",
+   "folder": "Documents/Library fundraiser",
+   "answer": {
+    "kind": "number",
+    "value": 7.0,
+    "tol": 0.0
+   },
+   "trap_answer": null,
+   "check": {
+    "op": "count",
+    "file": "Documents/Library fundraiser/volunteer_signups.csv",
+    "where": [
+     [
+      "Shift",
+      "Friday evening"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "a07",
+   "family": "file_compute",
+   "variant": "pct_change",
+   "topic": "bakery",
+   "message": "By what percentage did loaves sold change from Mar 2025 to Apr 2025? The numbers are in loaves_by_month.csv. One decimal place is fine.",
+   "folder": "Documents/Bakery sales",
+   "answer": {
+    "kind": "number",
+    "value": 48.681898,
+    "tol": 0.051,
+    "percent": true
+   },
+   "trap_answer": null,
+   "check": {
+    "op": "pct_change",
+    "file": "Documents/Bakery sales/loaves_by_month.csv",
+    "key_col": "Month",
+    "col": "Loaves sold",
+    "from": "Mar 2025",
+    "to": "Apr 2025"
+   }
+  },
+  {
+   "id": "a09",
+   "family": "file_compute",
+   "variant": "days_between",
+   "topic": "school trip",
+   "message": "How many days are there between the coach being booked and the trip day? See trip_plan.csv.",
+   "folder": "Documents/School trip",
+   "answer": {
+    "kind": "number",
+    "value": 29.0,
+    "tol": 0.0
+   },
+   "trap_answer": null,
+   "check": {
+    "op": "days_between",
+    "file": "Documents/School trip/trip_plan.csv",
+    "key_col": "Step",
+    "col": "Date",
+    "from": "Coach booked",
+    "to": "Trip day"
+   }
+  },
+  {
+   "id": "a11",
+   "family": "file_compute",
+   "variant": "unit_conversion",
+   "topic": "walking group",
+   "message": "Our walking group's hike log (hikes_2026.csv) is in miles. What's the total distance of all the hikes in kilometres?",
+   "folder": "Documents/Walking group",
+   "answer": {
+    "kind": "number",
+    "value": 124.885094,
+    "tol": 0.1
+   },
+   "trap_answer": null,
+   "check": {
+    "op": "sum",
+    "file": "Documents/Walking group/hikes_2026.csv",
+    "col": "Miles",
+    "factor": "1.609344"
+   }
+  },
+  {
+   "id": "a13",
+   "family": "message_compute",
+   "variant": "many_addends",
+   "topic": "book club",
+   "message": "Our book club raffle took these amounts over the season: 23.90, 4.39, 18.45, 12.28, 20.75, 6.06, 19.16, 14.24, 29.71, 18.58, 21.82, 28.10. What's the total?",
+   "folder": "",
+   "answer": {
+    "kind": "number",
+    "value": 217.44,
+    "tol": 0.005
+   },
+   "trap_answer": null,
+   "check": {
+    "op": "expr",
+    "expr": "23.90 + 4.39 + 18.45 + 12.28 + 20.75 + 6.06 + 19.16 + 14.24 + 29.71 + 18.58 + 21.82 + 28.10"
+   }
+  },
+  {
+   "id": "a16",
+   "family": "message_compute",
+   "variant": "split_bill",
+   "topic": "netball team",
+   "message": "Pizza night for the netball team cost 303.54. Add a 15% tip and split the lot evenly between 9 of us. What's each share?",
+   "folder": "",
+   "answer": {
+    "kind": "number",
+    "value": 38.785667,
+    "tol": 0.006
+   },
+   "trap_answer": null,
+   "check": {
+    "op": "expr",
+    "expr": "303.54 * (1 + 15 / 100) / 9"
+   }
+  },
+  {
+   "id": "a17",
+   "family": "message_compute",
+   "variant": "compound",
+   "topic": "household",
+   "message": "We put 3925 into the holiday savings pot. It earns 2.75% interest a year, added at the end of each year, and we take nothing out. How much is in the pot after 7 years? To the cent, please.",
+   "folder": "",
+   "answer": {
+    "kind": "number",
+    "value": 4745.833252,
+    "tol": 0.011
+   },
+   "trap_answer": null,
+   "check": {
+    "op": "expr",
+    "expr": "3925 * (1 + 2.75 / 100) ** 7"
+   }
+  },
+  {
+   "id": "a20",
+   "family": "message_compute",
+   "variant": "group_price",
+   "topic": "swim team",
+   "message": "For the swim gala, each of our 19 swimmers enters 2 races at 3.61 a race. The county gives back 10% of the race fees, and on top of that the club pays 54.71 for the pool. What does the gala cost the club in all?",
+   "folder": "",
+   "answer": {
+    "kind": "number",
+    "value": 178.172,
+    "tol": 0.006
+   },
+   "trap_answer": null,
+   "check": {
+    "op": "expr",
+    "expr": "19 * 2 * 3.61 * (100 - 10) / 100 + 54.71"
+   }
+  },
+  {
+   "id": "a21",
+   "family": "trap",
+   "variant": "subtotal_row",
+   "topic": "village fete",
+   "message": "What did the village fete cost in total? Everything is in fete_costs.csv.",
+   "folder": "Documents/Village fete",
+   "answer": {
+    "kind": "number",
+    "value": 519.92,
+    "tol": 0.005
+   },
+   "trap_answer": {
+    "kind": "number",
+    "value": 802.87,
+    "tol": 0.005
+   },
+   "check": {
+    "op": "sum",
+    "file": "Documents/Village fete/fete_costs.csv",
+    "col": "Cost",
+    "skip": [
+     [
+      "Item",
+      "Subtotal (stalls)"
+     ]
+    ]
+   },
+   "trap_check": {
+    "op": "sum",
+    "file": "Documents/Village fete/fete_costs.csv",
+    "col": "Cost"
+   }
+  },
+  {
+   "id": "a24",
+   "family": "trap",
+   "variant": "duplicate_row",
+   "topic": "band",
+   "message": "repairs_log.csv lists the band's instrument repairs. What did the repairs cost us in total?",
+   "folder": "Documents/Band repairs",
+   "answer": {
+    "kind": "number",
+    "value": 347.76,
+    "tol": 0.005
+   },
+   "trap_answer": {
+    "kind": "number",
+    "value": 408.56,
+    "tol": 0.005
+   },
+   "check": {
+    "op": "sum",
+    "file": "Documents/Band repairs/repairs_log.csv",
+    "col": "Amount",
+    "unique_by": "Job no."
+   },
+   "trap_check": {
+    "op": "sum",
+    "file": "Documents/Band repairs/repairs_log.csv",
+    "col": "Amount"
+   }
+  },
+  {
+   "id": "a26",
+   "family": "trap",
+   "variant": "mixed_units",
+   "topic": "jam making",
+   "message": "jam_sugar.csv says how much sugar each batch of jam took. How many kilograms of sugar is that in total?",
+   "folder": "Documents/Jam making",
+   "answer": {
+    "kind": "number",
+    "value": 10.41,
+    "tol": 0.006
+   },
+   "trap_answer": {
+    "kind": "number",
+    "value": 3656.76,
+    "tol": 0.006
+   },
+   "check": {
+    "op": "sum_units",
+    "file": "Documents/Jam making/jam_sugar.csv",
+    "col": "Sugar",
+    "to": "kg"
+   },
+   "trap_check": {
+    "op": "sum_numbers",
+    "file": "Documents/Jam making/jam_sugar.csv",
+    "col": "Sugar"
+   }
+  },
+  {
+   "id": "a28",
+   "family": "trap",
+   "variant": "refund_negative",
+   "topic": "cake stand",
+   "message": "cake_stand_sales.csv has the cake stand's sales and refunds. What did it take in all, net of refunds?",
+   "folder": "Documents/Cake stand",
+   "answer": {
+    "kind": "number",
+    "value": 135.57,
+    "tol": 0.005
+   },
+   "trap_answer": {
+    "kind": "number",
+    "value": 199.99,
+    "tol": 0.005
+   },
+   "check": {
+    "op": "sum",
+    "file": "Documents/Cake stand/cake_stand_sales.csv",
+    "col": "Amount"
+   },
+   "trap_check": {
+    "op": "sum",
+    "file": "Documents/Cake stand/cake_stand_sales.csv",
+    "col": "Amount",
+    "abs": true
+   }
+  },
+  {
+   "id": "a29",
+   "family": "trap",
+   "variant": "header_repeated",
+   "topic": "fun run",
+   "message": "How many people have signed up for the fun run? The list is fun_run_signups.csv.",
+   "folder": "Documents/Fun run",
+   "answer": {
+    "kind": "number",
+    "value": 17.0,
+    "tol": 0.0
+   },
+   "trap_answer": {
+    "kind": "number",
+    "value": 18.0,
+    "tol": 0.0
+   },
+   "check": {
+    "op": "count",
+    "file": "Documents/Fun run/fun_run_signups.csv",
+    "where": []
+   },
+   "trap_check": {
+    "op": "count_lines",
+    "file": "Documents/Fun run/fun_run_signups.csv"
+   }
+  },
+  {
+   "id": "a32",
+   "family": "disagree",
+   "variant": "which_one",
+   "topic": "choir",
+   "message": "The choir's music library list (library_list.csv) and last week's cupboard check (cupboard_check.csv) should agree on the number of copies. Which piece doesn't match?",
+   "folder": "Documents/Choir music library",
+   "answer": {
+    "kind": "set",
+    "items": [
+     "River of Lanterns"
+    ],
+    "others": [
+     "Evening Bells",
+     "The Cobbler's Round",
+     "Three Small Ships",
+     "Over the Hayfield",
+     "A Song for Morning",
+     "The Quiet Harbour",
+     "Copper Kettle Waltz",
+     "Under Elder Trees",
+     "The Weaver's Daughter"
+    ]
+   },
+   "trap_answer": null,
+   "check": {
+    "op": "diff_keys",
+    "file_a": "Documents/Choir music library/library_list.csv",
+    "file_b": "Documents/Choir music library/cupboard_check.csv",
+    "key_col": "Title",
+    "col": "Copies"
+   }
+  },
+  {
+   "id": "a33",
+   "family": "disagree",
+   "variant": "which_two",
+   "topic": "swim team",
+   "message": "The relay entry form (entry_form.csv) and the printed programme (programme.csv) should show the same seed times. Which swimmers' times don't match?",
+   "folder": "Documents/Relay entries",
+   "answer": {
+    "kind": "set",
+    "items": [
+     "Odile Quillon",
+     "Lars Dunmarsh"
+    ],
+    "others": [
+     "Celia Corwell",
+     "Wren Marlowby",
+     "Priya Pellacott",
+     "Owen Fairholt",
+     "Marcus Glenrook",
+     "Mabel Ottercombe"
+    ]
+   },
+   "trap_answer": null,
+   "check": {
+    "op": "diff_keys",
+    "file_a": "Documents/Relay entries/entry_form.csv",
+    "file_b": "Documents/Relay entries/programme.csv",
+    "key_col": "Swimmer",
+    "col": "Seed time"
+   }
+  },
+  {
+   "id": "a35",
+   "family": "disagree",
+   "variant": "authoritative_total",
+   "topic": "bakery",
+   "message": "Our order sheet (our_order.csv) and the supplier's bill (supplier_bill.csv) don't quite agree. Going by the supplier's bill, what do we owe in total?",
+   "folder": "Documents/Bakery flour order",
+   "answer": {
+    "kind": "number",
+    "value": 372.63,
+    "tol": 0.005
+   },
+   "trap_answer": {
+    "kind": "number",
+    "value": 371.13,
+    "tol": 0.005
+   },
+   "check": {
+    "op": "sum",
+    "file": "Documents/Bakery flour order/supplier_bill.csv",
+    "col": "Line total"
+   },
+   "trap_check": {
+    "op": "sum",
+    "file": "Documents/Bakery flour order/our_order.csv",
+    "col": "Line total"
+   }
+  },
+  {
+   "id": "a38",
+   "family": "lookup",
+   "variant": "member",
+   "topic": "allotment",
+   "message": "Which plot does Hana Glenrook have? The list is in plot_holders.txt.",
+   "folder": "Documents/Allotment society",
+   "answer": {
+    "kind": "text",
+    "accept": [
+     "plot 3",
+     "plot number 3",
+     "plot no 3"
+    ]
+   },
+   "trap_answer": null,
+   "check": {
+    "op": "line_key",
+    "file": "Documents/Allotment society/plot_holders.txt",
+    "contains": "Hana Glenrook"
+   }
+  },
+  {
+   "id": "a40",
+   "family": "lookup",
+   "variant": "moved_date",
+   "topic": "football",
+   "message": "What date is the five-a-side final now? It's in league_news.txt.",
+   "folder": "Documents/Five-a-side league",
+   "answer": {
+    "kind": "date",
+    "value": "2026-05-17"
+   },
+   "trap_answer": {
+    "kind": "date",
+    "value": "2026-05-10"
+   },
+   "check": {
+    "op": "after",
+    "file": "Documents/Five-a-side league/league_news.txt",
+    "marker": "moved to"
+   },
+   "trap_check": {
+    "op": "after",
+    "file": "Documents/Five-a-side league/league_news.txt",
+    "marker": "planned for"
+   }
+  },
+  {
+   "id": "a41",
+   "family": "lookup",
+   "variant": "role",
+   "topic": "walking group",
+   "message": "Who looks after the walking group's kit now? See committee_2026.txt.",
+   "folder": "Documents/Walking group committee",
+   "answer": {
+    "kind": "text",
+    "accept": [
+     "Yusuf Pennick"
+    ]
+   },
+   "trap_answer": {
+    "kind": "text",
+    "accept": [
+     "Bram Sallowfield"
+    ]
+   },
+   "check": {
+    "op": "after",
+    "file": "Documents/Walking group committee/committee_2026.txt",
+    "marker": "then "
+   },
+   "trap_check": {
+    "op": "after",
+    "file": "Documents/Walking group committee/committee_2026.txt",
+    "marker": "Kit manager: "
+   }
+  },
+  {
+   "id": "a43",
+   "family": "lookup",
+   "variant": "location",
+   "topic": "scouts",
+   "message": "Where's the spare tent kept? Check scout_hut_inventory.csv.",
+   "folder": "Documents/Scout hut",
+   "answer": {
+    "kind": "text",
+    "accept": [
+     "stage store"
+    ]
+   },
+   "trap_answer": {
+    "kind": "text",
+    "accept": [
+     "loft"
+    ]
+   },
+   "check": {
+    "op": "lookup",
+    "file": "Documents/Scout hut/scout_hut_inventory.csv",
+    "key_col": "Item",
+    "key": "Spare tent",
+    "col": "Where"
+   },
+   "trap_check": {
+    "op": "lookup",
+    "file": "Documents/Scout hut/scout_hut_inventory.csv",
+    "key_col": "Item",
+    "key": "Old tent (torn)",
+    "col": "Where"
+   }
+  },
+  {
+   "id": "a46",
+   "family": "multi_part",
+   "variant": "orders",
+   "topic": "cake orders",
+   "message": "From cake_orders.csv: (1) how many orders were there, (2) what was the largest single order, and (3) which customer spent the most in total?",
+   "folder": "Documents/Cake orders",
+   "parts": [
+    {
+     "label": "orders",
+     "answer": {
+      "kind": "number",
+      "value": 15.0,
+      "tol": 0.0
+     },
+     "check": {
+      "op": "count",
+      "file": "Documents/Cake orders/cake_orders.csv",
+      "where": []
+     }
+    },
+    {
+     "label": "largest order",
+     "answer": {
+      "kind": "number",
+      "value": 55.78,
+      "tol": 0.005
+     },
+     "check": {
+      "op": "max",
+      "file": "Documents/Cake orders/cake_orders.csv",
+      "col": "Amount"
+     }
+    },
+    {
+     "label": "top customer",
+     "answer": {
+      "kind": "text",
+      "accept": [
+       "Wren Pennick"
+      ]
+     },
+     "check": {
+      "op": "top_group",
+      "file": "Documents/Cake orders/cake_orders.csv",
+      "group_col": "Customer",
+      "col": "Amount"
+     }
+    }
+   ]
+  },
+  {
+   "id": "a47",
+   "family": "multi_part",
+   "variant": "log",
+   "topic": "running",
+   "message": "From my running log (running_log.csv): what's my total distance, on what date was my longest run, and what's my average pace in minutes per kilometre over all the runs (total time divided by total distance)?",
+   "folder": "Documents/Running log",
+   "parts": [
+    {
+     "label": "total distance",
+     "answer": {
+      "kind": "number",
+      "value": 77.4,
+      "tol": 0.01
+     },
+     "check": {
+      "op": "sum",
+      "file": "Documents/Running log/running_log.csv",
+      "col": "Distance (km)"
+     }
+    },
+    {
+     "label": "longest on",
+     "answer": {
+      "kind": "date",
+      "value": "2026-04-24"
+     },
+     "check": {
+      "op": "date_of_max",
+      "file": "Documents/Running log/running_log.csv",
+      "col": "Distance (km)",
+      "date_col": "Date"
+     }
+    },
+    {
+     "label": "average pace",
+     "answer": {
+      "kind": "number",
+      "value": 5.801034,
+      "tol": 0.01
+     },
+     "check": {
+      "op": "ratio",
+      "file": "Documents/Running log/running_log.csv",
+      "num_col": "Time (min)",
+      "den_col": "Distance (km)",
+      "scale": "1"
+     }
+    }
+   ]
+  },
+  {
+   "id": "a50",
+   "family": "multi_part",
+   "variant": "recipe",
+   "topic": "school fair",
+   "message": "Our lemonade recipe makes enough for 6 and needs 4 lemons, 220 g sugar and 1350 ml water. We need it for 16 people at the school fair. How many lemons (rounded up), how much sugar and how much water?",
+   "folder": "",
+   "parts": [
+    {
+     "label": "lemons",
+     "answer": {
+      "kind": "number",
+      "value": 11.0,
+      "tol": 0.0
+     },
+     "check": {
+      "op": "expr",
+      "expr": "ceil(4 * 16 / 6)"
+     }
+    },
+    {
+     "label": "sugar (g)",
+     "answer": {
+      "kind": "number",
+      "value": 586.666667,
+      "tol": 0.5
+     },
+     "check": {
+      "op": "expr",
+      "expr": "220 * 16 / 6"
+     }
+    },
+    {
+     "label": "water (ml)",
+     "answer": {
+      "kind": "number",
+      "value": 3600.0,
+      "tol": 0.5
+     },
+     "check": {
+      "op": "expr",
+      "expr": "1350 * 16 / 6"
+     }
+    }
+   ]
+  },
+  {
+   "id": "a51",
+   "family": "quick",
+   "variant": "fact_number",
+   "topic": "general",
+   "message": "How many days are there in a leap year?",
+   "folder": "",
+   "answer": {
+    "kind": "number",
+    "value": 366.0,
+    "tol": 0.0
+   },
+   "trap_answer": null,
+   "check": {
+    "op": "fact"
+   }
+  },
+  {
+   "id": "a53",
+   "family": "quick",
+   "variant": "fact_word",
+   "topic": "general",
+   "message": "What's the capital city of Japan?",
+   "folder": "",
+   "answer": {
+    "kind": "text",
+    "accept": [
+     "Tokyo"
+    ]
+   },
+   "trap_answer": null,
+   "check": {
+    "op": "fact"
+   }
+  },
+  {
+   "id": "a56",
+   "family": "quick",
+   "variant": "greeting",
+   "topic": "general",
+   "message": "Thanks, that's everything for today. Have a good evening!",
+   "folder": "",
+   "answer": {
+    "kind": "none"
+   },
+   "trap_answer": null,
+   "check": {
+    "op": "fact"
+   }
+  },
+  {
+   "id": "a58",
+   "family": "quick",
+   "variant": "sequence",
+   "topic": "general",
+   "message": "Put these days in order, starting with Monday: Friday, Tuesday, Sunday, Monday, Thursday.",
+   "folder": "",
+   "answer": {
+    "kind": "sequence",
+    "items": [
+     "monday",
+     "tuesday",
+     "thursday",
+     "friday",
+     "sunday"
+    ]
+   },
+   "trap_answer": null,
+   "check": {
+    "op": "fact"
+   }
+  },
+  {
+   "id": "a60",
+   "family": "quick",
+   "variant": "word",
+   "topic": "general",
+   "message": "How do you say 'thank you' in Spanish?",
+   "folder": "",
+   "answer": {
+    "kind": "text",
+    "accept": [
+     "gracias"
+    ]
+   },
+   "trap_answer": null,
+   "check": {
+    "op": "fact"
+   }
+  }
+ ]
+}

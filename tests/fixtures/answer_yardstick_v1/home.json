@@ -1,0 +1,2687 @@
+{
+ "version": 1,
+ "seed": 20261208,
+ "files": [
+  {
+   "path": "Documents/Allotment receipts/allotment_receipts.csv",
+   "kind": "csv",
+   "rows": [
+    [
+     "Receipt no.",
+     "Date",
+     "Shop",
+     "Amount"
+    ],
+    [
+     "R-1041",
+     "2026-02-05",
+     "Seed catalogue",
+     "57.84"
+    ],
+    [
+     "R-1042",
+     "2026-02-08",
+     "Hardware store",
+     "40.65"
+    ],
+    [
+     "R-1042",
+     "2026-02-08",
+     "Hardware store",
+     "40.65"
+    ],
+    [
+     "R-1043",
+     "2026-02-11",
+     "Garden centre",
+     "53.53"
+    ],
+    [
+     "R-1044",
+     "2026-02-17",
+     "Hardware store",
+     "18.93"
+    ],
+    [
+     "R-1045",
+     "2026-02-20",
+     "Hardware store",
+     "6.76"
+    ],
+    [
+     "R-1046",
+     "2026-02-24",
+     "Hardware store",
+     "13.83"
+    ],
+    [
+     "R-1047",
+     "2026-02-28",
+     "Seed catalogue",
+     "46.38"
+    ],
+    [
+     "R-1048",
+     "2026-03-03",
+     "Hardware store",
+     "57.86"
+    ],
+    [
+     "R-1049",
+     "2026-03-08",
+     "Seed catalogue",
+     "27.32"
+    ]
+   ]
+  },
+  {
+   "path": "Documents/Allotment society/plot_holders.txt",
+   "kind": "txt",
+   "text": "Allotment society: plot holders, spring 2026\n\nPlot 3: Hana Glenrook\nPlot 4: Ruth Hollinsby\nPlot 5: Odile Brenning\nPlot 6: Wren Marlowby\nPlot 10: Kofi Ashgrove\nPlot 14: Devan Fairholt\nPlot 17: Gus Kettleby\nPlot 23: Theo Sallowfield\nPlot 24: Amara Quillon\nPlot 38: Rafe Wrenfield\nPlot 49: Owen Ottercombe\nPlot 51: Mabel Halloway\nPlot 54: Leona Dunmarsh\nPlot 56: Ingrid Brindlemoor\n"
+  },
+  {
+   "path": "Documents/Bake sale/bake_sale_notes.txt",
+   "kind": "txt",
+   "text": "Spring bake sale notes\n\nThe bake sale was planned for Saturday 11 April 2026. Update from the hall: it has moved to Saturday 25 April 2026, because the hall is booked on the first date.\n\nPlease bring cakes in boxes, labelled with what is in them.\n"
+  },
+  {
+   "path": "Documents/Bakery flour order/our_order.csv",
+   "kind": "csv",
+   "rows": [
+    [
+     "Item",
+     "Line total"
+    ],
+    [
+     "Strong white flour",
+     "31.32"
+    ],
+    [
+     "Wholemeal flour",
+     "60.27"
+    ],
+    [
+     "Rye flour",
+     "54.94"
+    ],
+    [
+     "Caster sugar",
+     "82.21"
+    ],
+    [
+     "Dried yeast",
+     "34.38"
+    ],
+    [
+     "Sea salt",
+     "22.06"
+    ],
+    [
+     "Rolled oats",
+     "85.95"
+    ]
+   ]
+  },
+  {
+   "path": "Documents/Bakery flour order/supplier_bill.csv",
+   "kind": "csv",
+   "rows": [
+    [
+     "Item",
+     "Line total"
+    ],
+    [
+     "Strong white flour",
+     "31.32"
+    ],
+    [
+     "Wholemeal flour",
+     "60.27"
+    ],
+    [
+     "Rye flour",
+     "54.94"
+    ],
+    [
+     "Caster sugar",
+     "82.21"
+    ],
+    [
+     "Dried yeast",
+     "35.88"
+    ],
+    [
+     "Sea salt",
+     "22.06"
+    ],
+    [
+     "Rolled oats",
+     "85.95"
+    ]
+   ]
+  },
+  {
+   "path": "Documents/Bakery sales/loaves_by_month.csv",
+   "kind": "csv",
+   "rows": [
+    [
+     "Month",
+     "Loaves sold"
+    ],
+    [
+     "Jan 2025",
+     "787"
+    ],
+    [
+     "Feb 2025",
+     "344"
+    ],
+    [
+     "Mar 2025",
+     "569"
+    ],
+    [
+     "Apr 2025",
+     "846"
+    ],
+    [
+     "May 2025",
+     "613"
+    ],
+    [
+     "Jun 2025",
+     "818"
+    ],
+    [
+     "Jul 2025",
+     "554"
+    ],
+    [
+     "Aug 2025",
+     "720"
+    ],
+    [
+     "Sep 2025",
+     "301"
+    ],
+    [
+     "Oct 2025",
+     "509"
+    ],
+    [
+     "Nov 2025",
+     "649"
+    ],
+    [
+     "Dec 2025",
+     "344"
+    ]
+   ]
+  },
+  {
+   "path": "Documents/Band repairs/repairs_log.csv",
+   "kind": "csv",
+   "rows": [
+    [
+     "Job no.",
+     "Date",
+     "Workshop",
+     "Amount"
+    ],
+    [
+     "J310",
+     "2026-02-04",
+     "Drum shop",
+     "60.71"
+    ],
+    [
+     "J311",
+     "2026-02-09",
+     "Drum shop",
+     "60.80"
+    ],
+    [
+     "J311",
+     "2026-02-09",
+     "Drum shop",
+     "60.80"
+    ],
+    [
+     "J312",
+     "2026-02-13",
+     "Brass workshop",
+     "38.53"
+    ],
+    [
+     "J313",
+     "2026-02-16",
+     "Drum shop",
+     "13.22"
+    ],
+    [
+     "J314",
+     "2026-02-20",
+     "String repairs",
+     "53.40"
+    ],
+    [
+     "J315",
+     "2026-02-24",
+     "Brass workshop",
+     "15.70"
+    ],
+    [
+     "J316",
+     "2026-02-28",
+     "String repairs",
+     "50.30"
+    ],
+    [
+     "J317",
+     "2026-03-04",
+     "String repairs",
+     "16.77"
+    ],
+    [
+     "J318",
+     "2026-03-08",
+     "Brass workshop",
+     "38.33"
+    ]
+   ]
+  },
+  {
+   "path": "Documents/Book club ratings/ratings.csv",
+   "kind": "csv",
+   "rows": [
+    [
+     "Book",
+     "Reader",
+     "Score"
+    ],
+    [
+     "The Lantern Orchard",
+     "Lars Kettleby",
+     "3.5"
+    ],
+    [
+     "The Lantern Orchard",
+     "Ida Ottercombe",
+     "3.5"
+    ],
+    [
+     "The Lantern Orchard",
+     "Kofi Brenning",
+     "3"
+    ],
+    [
+     "The Lantern Orchard",
+     "Signe Halloway",
+     "6"
+    ],
+    [
+     "The Lantern Orchard",
+     "Wren Hollinsby",
+     "3.5"
+    ],
+    [
+     "The Lantern Orchard",
+     "Marcus Ashgrove",
+     "7"
+    ],
+    [
+     "The Lantern Orchard",
+     "Leona Dunmarsh",
+     "7.5"
+    ],
+    [
+     "Salt and Sparrows",
+     "Lars Kettleby",
+     "6.5"
+    ],
+    [
+     "Salt and Sparrows",
+     "Ida Ottercombe",
+     "7"
+    ],
+    [
+     "Salt and Sparrows",
+     "Kofi Brenning",
+     "3"
+    ],
+    [
+     "Salt and Sparrows",
+     "Signe Halloway",
+     "4"
+    ],
+    [
+     "Salt and Sparrows",
+     "Wren Hollinsby",
+     "4"
+    ],
+    [
+     "Salt and Sparrows",
+     "Marcus Ashgrove",
+     "4.5"
+    ],
+    [
+     "Salt and Sparrows",
+     "Leona Dunmarsh",
+     "4"
+    ],
+    [
+     "A Winter of Kites",
+     "Lars Kettleby",
+     "9.5"
+    ],
+    [
+     "A Winter of Kites",
+     "Ida Ottercombe",
+     "9"
+    ],
+    [
+     "A Winter of Kites",
+     "Kofi Brenning",
+     "6.5"
+    ],
+    [
+     "A Winter of Kites",
+     "Signe Halloway",
+     "10"
+    ],
+    [
+     "A Winter of Kites",
+     "Wren Hollinsby",
+     "4.5"
+    ],
+    [
+     "A Winter of Kites",
+     "Marcus Ashgrove",
+     "8"
+    ],
+    [
+     "A Winter of Kites",
+     "Leona Dunmarsh",
+     "8.5"
+    ]
+   ]
+  },
+  {
+   "path": "Documents/Book club rota/hosting_rota.txt",
+   "kind": "txt",
+   "text": "Book club hosting rota\n\nMarch: Signe Kettleby\nApril: Marcus Pellacott\nMay: Celia Pennick (swapped with Priya Halloway, who now hosts in June)\nJune: Priya Halloway\nJuly: Ruth Fairholt\n"
+  },
+  {
+   "path": "Documents/Cake orders/cake_orders.csv",
+   "kind": "csv",
+   "rows": [
+    [
+     "Order",
+     "Customer",
+     "Amount"
+    ],
+    [
+     "100",
+     "Leona Glenrook",
+     "26.54"
+    ],
+    [
+     "101",
+     "Lars Hollinsby",
+     "51.03"
+    ],
+    [
+     "102",
+     "Wren Pennick",
+     "50.76"
+    ],
+    [
+     "103",
+     "Rafe Wrenfield",
+     "6.05"
+    ],
+    [
+     "104",
+     "Rafe Wrenfield",
+     "7.19"
+    ],
+    [
+     "105",
+     "Tomasz Brenning",
+     "28.63"
+    ],
+    [
+     "106",
+     "Lars Hollinsby",
+     "45.46"
+    ],
+    [
+     "107",
+     "Leona Glenrook",
+     "22.44"
+    ],
+    [
+     "108",
+     "Lars Hollinsby",
+     "38.89"
+    ],
+    [
+     "109",
+     "Wren Pennick",
+     "55.78"
+    ],
+    [
+     "110",
+     "Wren Pennick",
+     "53.50"
+    ],
+    [
+     "111",
+     "Wren Pennick",
+     "50.45"
+    ],
+    [
+     "112",
+     "Tomasz Brenning",
+     "51.32"
+    ],
+    [
+     "113",
+     "Leona Glenrook",
+     "55.54"
+    ],
+    [
+     "114",
+     "Lars Hollinsby",
+     "43.51"
+    ]
+   ]
+  },
+  {
+   "path": "Documents/Cake stand/cake_stand_sales.csv",
+   "kind": "csv",
+   "rows": [
+    [
+     "Date",
+     "Type",
+     "Amount"
+    ],
+    [
+     "2026-05-02",
+     "Sale",
+     "19.05"
+    ],
+    [
+     "2026-05-03",
+     "Sale",
+     "5.30"
+    ],
+    [
+     "2026-05-04",
+     "Sale",
+     "7.61"
+    ],
+    [
+     "2026-05-05",
+     "Sale",
+     "9.19"
+    ],
+    [
+     "2026-05-06",
+     "Sale",
+     "37.31"
+    ],
+    [
+     "2026-05-07",
+     "Refund",
+     "-14.68"
+    ],
+    [
+     "2026-05-08",
+     "Refund",
+     "-9.54"
+    ],
+    [
+     "2026-05-09",
+     "Sale",
+     "24.22"
+    ],
+    [
+     "2026-05-10",
+     "Sale",
+     "26.34"
+    ],
+    [
+     "2026-05-11",
+     "Refund",
+     "-7.99"
+    ],
+    [
+     "2026-05-12",
+     "Sale",
+     "21.88"
+    ],
+    [
+     "2026-05-13",
+     "Sale",
+     "16.88"
+    ]
+   ]
+  },
+  {
+   "path": "Documents/Camping trip/camping_dates.csv",
+   "kind": "csv",
+   "rows": [
+    [
+     "Event",
+     "Date"
+    ],
+    [
+     "Pitch booked",
+     "24 Mar 2026"
+    ],
+    [
+     "Kit check",
+     "9 Apr 2026"
+    ],
+    [
+     "Leave home",
+     "22 May 2026"
+    ],
+    [
+     "Come home",
+     "27 May 2026"
+    ]
+   ]
+  },
+  {
+   "path": "Documents/Chess club/chess_members.csv",
+   "kind": "csv",
+   "rows": [
+    [
+     "Name",
+     "Member no.",
+     "Joined"
+    ],
+    [
+     "Amara Corwell",
+     "CC-5721",
+     "2018"
+    ],
+    [
+     "Lars Glenrook",
+     "CC-9094",
+     "2020"
+    ],
+    [
+     "Celia Dunmarsh",
+     "CC-5178",
+     "2024"
+    ],
+    [
+     "Joss Thistlecombe",
+     "CC-1359",
+     "2026"
+    ],
+    [
+     "Hana Pennick",
+     "CC-1503",
+     "2016"
+    ],
+    [
+     "Mabel Ashgrove",
+     "CC-4595",
+     "2025"
+    ],
+    [
+     "Nadia Fairholt",
+     "CC-7317",
+     "2026"
+    ],
+    [
+     "Odile Sallowfield",
+     "CC-4202",
+     "2017"
+    ],
+    [
+     "Felix Marlowby",
+     "CC-5461",
+     "2025"
+    ],
+    [
+     "Ingrid Pellacott",
+     "CC-4414",
+     "2019"
+    ],
+    [
+     "Wren Brindlemoor",
+     "CC-9224",
+     "2026"
+    ],
+    [
+     "Kofi Ottercombe",
+     "CC-8452",
+     "2023"
+    ],
+    [
+     "Devan Wrenfield",
+     "CC-9181",
+     "2018"
+    ],
+    [
+     "Theo Hollinsby",
+     "CC-7970",
+     "2015"
+    ]
+   ]
+  },
+  {
+   "path": "Documents/Choir attendance/attendance_spring.csv",
+   "kind": "csv",
+   "rows": [
+    [
+     "Singer",
+     "Part",
+     "Rehearsal",
+     "Present"
+    ],
+    [
+     "Ida Sallowfield",
+     "Soprano",
+     "2026-04-07",
+     "yes"
+    ],
+    [
+     "Odile Pellacott",
+     "Alto",
+     "2026-04-07",
+     "yes"
+    ],
+    [
+     "Ingrid Dunmarsh",
+     "Tenor",
+     "2026-04-07",
+     "yes"
+    ],
+    [
+     "Signe Ashgrove",
+     "Bass",
+     "2026-04-07",
+     "no"
+    ],
+    [
+     "Ruth Wrenfield",
+     "Soprano",
+     "2026-04-07",
+     "yes"
+    ],
+    [
+     "Priya Glenrook",
+     "Alto",
+     "2026-04-07",
+     "yes"
+    ],
+    [
+     "Lars Brindlemoor",
+     "Tenor",
+     "2026-04-07",
+     "yes"
+    ],
+    [
+     "Hana Halloway",
+     "Bass",
+     "2026-04-07",
+     "no"
+    ],
+    [
+     "Owen Kettleby",
+     "Soprano",
+     "2026-04-07",
+     "no"
+    ],
+    [
+     "Mabel Quillon",
+     "Alto",
+     "2026-04-07",
+     "yes"
+    ],
+    [
+     "Ida Sallowfield",
+     "Soprano",
+     "2026-04-14",
+     "yes"
+    ],
+    [
+     "Odile Pellacott",
+     "Alto",
+     "2026-04-14",
+     "yes"
+    ],
+    [
+     "Ingrid Dunmarsh",
+     "Tenor",
+     "2026-04-14",
+     "yes"
+    ],
+    [
+     "Signe Ashgrove",
+     "Bass",
+     "2026-04-14",
+     "yes"
+    ],
+    [
+     "Ruth Wrenfield",
+     "Soprano",
+     "2026-04-14",
+     "yes"
+    ],
+    [
+     "Priya Glenrook",
+     "Alto",
+     "2026-04-14",
+     "yes"
+    ],
+    [
+     "Lars Brindlemoor",
+     "Tenor",
+     "2026-04-14",
+     "yes"
+    ],
+    [
+     "Hana Halloway",
+     "Bass",
+     "2026-04-14",
+     "yes"
+    ],
+    [
+     "Owen Kettleby",
+     "Soprano",
+     "2026-04-14",
+     "no"
+    ],
+    [
+     "Mabel Quillon",
+     "Alto",
+     "2026-04-14",
+     "no"
+    ],
+    [
+     "Ida Sallowfield",
+     "Soprano",
+     "2026-04-21",
+     "yes"
+    ],
+    [
+     "Odile Pellacott",
+     "Alto",
+     "2026-04-21",
+     "yes"
+    ],
+    [
+     "Ingrid Dunmarsh",
+     "Tenor",
+     "2026-04-21",
+     "yes"
+    ],
+    [
+     "Signe Ashgrove",
+     "Bass",
+     "2026-04-21",
+     "yes"
+    ],
+    [
+     "Ruth Wrenfield",
+     "Soprano",
+     "2026-04-21",
+     "no"
+    ],
+    [
+     "Priya Glenrook",
+     "Alto",
+     "2026-04-21",
+     "yes"
+    ],
+    [
+     "Lars Brindlemoor",
+     "Tenor",
+     "2026-04-21",
+     "no"
+    ],
+    [
+     "Hana Halloway",
+     "Bass",
+     "2026-04-21",
+     "yes"
+    ],
+    [
+     "Owen Kettleby",
+     "Soprano",
+     "2026-04-21",
+     "yes"
+    ],
+    [
+     "Mabel Quillon",
+     "Alto",
+     "2026-04-21",
+     "yes"
+    ]
+   ]
+  },
+  {
+   "path": "Documents/Choir music library/cupboard_check.csv",
+   "kind": "csv",
+   "rows": [
+    [
+     "Title",
+     "Copies"
+    ],
+    [
+     "Evening Bells",
+     "33"
+    ],
+    [
+     "The Cobbler's Round",
+     "24"
+    ],
+    [
+     "River of Lanterns",
+     "36"
+    ],
+    [
+     "Three Small Ships",
+     "37"
+    ],
+    [
+     "Over the Hayfield",
+     "29"
+    ],
+    [
+     "A Song for Morning",
+     "8"
+    ],
+    [
+     "The Quiet Harbour",
+     "29"
+    ],
+    [
+     "Copper Kettle Waltz",
+     "19"
+    ],
+    [
+     "Under Elder Trees",
+     "15"
+    ],
+    [
+     "The Weaver's Daughter",
+     "4"
+    ]
+   ]
+  },
+  {
+   "path": "Documents/Choir music library/library_list.csv",
+   "kind": "csv",
+   "rows": [
+    [
+     "Title",
+     "Copies"
+    ],
+    [
+     "Evening Bells",
+     "33"
+    ],
+    [
+     "The Cobbler's Round",
+     "24"
+    ],
+    [
+     "River of Lanterns",
+     "38"
+    ],
+    [
+     "Three Small Ships",
+     "37"
+    ],
+    [
+     "Over the Hayfield",
+     "29"
+    ],
+    [
+     "A Song for Morning",
+     "8"
+    ],
+    [
+     "The Quiet Harbour",
+     "29"
+    ],
+    [
+     "Copper Kettle Waltz",
+     "19"
+    ],
+    [
+     "Under Elder Trees",
+     "15"
+    ],
+    [
+     "The Weaver's Daughter",
+     "4"
+    ]
+   ]
+  },
+  {
+   "path": "Documents/Community garden water/water_use.xlsx",
+   "kind": "xlsx",
+   "sheets": {
+    "Litres": [
+     [
+      "Month",
+      "Litres"
+     ],
+     [
+      "April 2026",
+      1830
+     ],
+     [
+      "May 2026",
+      2003
+     ],
+     [
+      "June 2026",
+      3090
+     ],
+     [
+      "July 2026",
+      2381
+     ],
+     [
+      "August 2026",
+      4249
+     ],
+     [
+      "September 2026",
+      1222
+     ]
+    ]
+   }
+  },
+  {
+   "path": "Documents/Craft stall/craft_stall.csv",
+   "kind": "csv",
+   "rows": [
+    [
+     "Date",
+     "Type",
+     "Amount"
+    ],
+    [
+     "2026-05-02",
+     "Sale",
+     "21.40"
+    ],
+    [
+     "2026-05-03",
+     "Sale",
+     "23.88"
+    ],
+    [
+     "2026-05-04",
+     "Sale",
+     "6.83"
+    ],
+    [
+     "2026-05-05",
+     "Sale",
+     "34.63"
+    ],
+    [
+     "2026-05-06",
+     "Sale",
+     "35.52"
+    ],
+    [
+     "2026-05-07",
+     "Refund",
+     "-6.02"
+    ],
+    [
+     "2026-05-08",
+     "Sale",
+     "24.84"
+    ],
+    [
+     "2026-05-09",
+     "Sale",
+     "33.88"
+    ],
+    [
+     "2026-05-10",
+     "Refund",
+     "-14.40"
+    ],
+    [
+     "2026-05-11",
+     "Refund",
+     "-4.90"
+    ],
+    [
+     "2026-05-12",
+     "Sale",
+     "14.52"
+    ],
+    [
+     "2026-05-13",
+     "Sale",
+     "15.61"
+    ]
+   ]
+  },
+  {
+   "path": "Documents/Cycling club kit/kit_orders.xlsx",
+   "kind": "xlsx",
+   "sheets": {
+    "Orders": [
+     [
+      "Member",
+      "Item",
+      "Size",
+      "Price"
+     ],
+     [
+      "Lars Hollinsby",
+      "Jersey",
+      "M",
+      54.5
+     ],
+     [
+      "Bram Kettleby",
+      "Bib shorts",
+      "M",
+      62.0
+     ],
+     [
+      "Hana Pennick",
+      "Gloves",
+      "M",
+      21.45
+     ],
+     [
+      "Tomasz Ottercombe",
+      "Socks",
+      "L",
+      10.24
+     ],
+     [
+      "Odile Corwell",
+      "Cap",
+      "L",
+      13.75
+     ],
+     [
+      "Yusuf Ashgrove",
+      "Cap",
+      "S",
+      13.75
+     ],
+     [
+      "Amara Quillon",
+      "Bib shorts",
+      "M",
+      62.0
+     ],
+     [
+      "Priya Brindlemoor",
+      "Jersey",
+      "M",
+      55.75
+     ],
+     [
+      "Ida Brenning",
+      "Bib shorts",
+      "XL",
+      65.0
+     ],
+     [
+      "Gus Dunmarsh",
+      "Jersey",
+      "S",
+      54.5
+     ],
+     [
+      "Theo Pellacott",
+      "Jersey",
+      "M",
+      57.0
+     ],
+     [
+      "Devan Sallowfield",
+      "Socks",
+      "XL",
+      14.49
+     ],
+     [
+      "Rafe Halloway",
+      "Bib shorts",
+      "M",
+      62.0
+     ],
+     [
+      "Signe Thistlecombe",
+      "Cap",
+      "S",
+      13.75
+     ],
+     [
+      "Joss Marlowby",
+      "Jersey",
+      "M",
+      54.5
+     ]
+    ]
+   }
+  },
+  {
+   "path": "Documents/Cycling log/ride_log.csv",
+   "kind": "csv",
+   "rows": [
+    [
+     "Date",
+     "Distance (km)",
+     "Time (min)"
+    ],
+    [
+     "2026-04-05",
+     "31.7",
+     "79"
+    ],
+    [
+     "2026-04-09",
+     "34.3",
+     "102"
+    ],
+    [
+     "2026-04-11",
+     "44.7",
+     "111"
+    ],
+    [
+     "2026-04-13",
+     "41.3",
+     "82"
+    ],
+    [
+     "2026-04-18",
+     "38.6",
+     "96"
+    ],
+    [
+     "2026-04-19",
+     "61.1",
+     "122"
+    ],
+    [
+     "2026-04-24",
+     "38.0",
+     "79"
+    ],
+    [
+     "2026-04-26",
+     "46.2",
+     "87"
+    ]
+   ]
+  },
+  {
+   "path": "Documents/Five-a-side league/league_news.txt",
+   "kind": "txt",
+   "text": "Five-a-side league news\n\nThe final was planned for Sunday 10 May 2026. Because of pitch repairs it has moved to Sunday 17 May 2026. Kick-off time is unchanged.\n\nTeams: please send your squad lists to the organiser.\n"
+  },
+  {
+   "path": "Documents/Fun run/fun_run_signups.csv",
+   "kind": "csv",
+   "rows": [
+    [
+     "Name",
+     "Age group",
+     "Distance"
+    ],
+    [
+     "Nadia Fairholt",
+     "60 and over",
+     "2 km"
+    ],
+    [
+     "Priya Glenrook",
+     "60 and over",
+     "2 km"
+    ],
+    [
+     "Lars Dunmarsh",
+     "18-39",
+     "5 km"
+    ],
+    [
+     "Devan Hollinsby",
+     "12-17",
+     "5 km"
+    ],
+    [
+     "Tomasz Brenning",
+     "12-17",
+     "2 km"
+    ],
+    [
+     "Kofi Thistlecombe",
+     "60 and over",
+     "5 km"
+    ],
+    [
+     "Felix Halloway",
+     "40-59",
+     "2 km"
+    ],
+    [
+     "Marcus Marlowby",
+     "18-39",
+     "2 km"
+    ],
+    [
+     "Ruth Pellacott",
+     "60 and over",
+     "5 km"
+    ],
+    [
+     "Name",
+     "Age group",
+     "Distance"
+    ],
+    [
+     "Yusuf Kettleby",
+     "60 and over",
+     "2 km"
+    ],
+    [
+     "Joss Ashgrove",
+     "60 and over",
+     "2 km"
+    ],
+    [
+     "Leona Brindlemoor",
+     "12-17",
+     "5 km"
+    ],
+    [
+     "Hana Quillon",
+     "Under 12",
+     "5 km"
+    ],
+    [
+     "Ida Corwell",
+     "12-17",
+     "2 km"
+    ],
+    [
+     "Rafe Wrenfield",
+     "12-17",
+     "5 km"
+    ],
+    [
+     "Gus Sallowfield",
+     "60 and over",
+     "2 km"
+    ],
+    [
+     "Theo Pennick",
+     "18-39",
+     "5 km"
+    ]
+   ]
+  },
+  {
+   "path": "Documents/Garden plot fees/plots_committee.csv",
+   "kind": "csv",
+   "rows": [
+    [
+     "Plot",
+     "Fee"
+    ],
+    [
+     "A1",
+     "35.00"
+    ],
+    [
+     "A2",
+     "51.00"
+    ],
+    [
+     "A3",
+     "37.00"
+    ],
+    [
+     "A4",
+     "32.00"
+    ],
+    [
+     "B1",
+     "35.00"
+    ],
+    [
+     "B2",
+     "39.00"
+    ],
+    [
+     "B3",
+     "32.00"
+    ],
+    [
+     "B4",
+     "48.00"
+    ],
+    [
+     "C1",
+     "42.00"
+    ],
+    [
+     "C2",
+     "47.00"
+    ],
+    [
+     "C3",
+     "40.00"
+    ],
+    [
+     "C4",
+     "57.00"
+    ]
+   ]
+  },
+  {
+   "path": "Documents/Garden plot fees/plots_treasurer.csv",
+   "kind": "csv",
+   "rows": [
+    [
+     "Plot",
+     "Fee"
+    ],
+    [
+     "A1",
+     "36.50"
+    ],
+    [
+     "A2",
+     "51.00"
+    ],
+    [
+     "A3",
+     "38.50"
+    ],
+    [
+     "A4",
+     "32.00"
+    ],
+    [
+     "B1",
+     "35.00"
+    ],
+    [
+     "B2",
+     "39.00"
+    ],
+    [
+     "B3",
+     "32.00"
+    ],
+    [
+     "B4",
+     "48.00"
+    ],
+    [
+     "C1",
+     "42.00"
+    ],
+    [
+     "C2",
+     "47.00"
+    ],
+    [
+     "C3",
+     "40.00"
+    ],
+    [
+     "C4",
+     "57.00"
+    ]
+   ]
+  },
+  {
+   "path": "Documents/Hobby shop stock count/stock_count_alex.csv",
+   "kind": "csv",
+   "rows": [
+    [
+     "Item",
+     "Count"
+    ],
+    [
+     "Acrylic paint set",
+     "35"
+    ],
+    [
+     "Fine brushes",
+     "22"
+    ],
+    [
+     "Sketch pads",
+     "22"
+    ],
+    [
+     "Modelling clay",
+     "29"
+    ],
+    [
+     "Glue sticks",
+     "23"
+    ],
+    [
+     "Craft knives",
+     "20"
+    ],
+    [
+     "Watercolour blocks",
+     "15"
+    ],
+    [
+     "Felt sheets",
+     "35"
+    ],
+    [
+     "Beading wire",
+     "23"
+    ],
+    [
+     "Canvas boards",
+     "16"
+    ],
+    [
+     "Pastel sticks",
+     "12"
+    ],
+    [
+     "Masking tape",
+     "22"
+    ]
+   ]
+  },
+  {
+   "path": "Documents/Hobby shop stock count/stock_count_sam.csv",
+   "kind": "csv",
+   "rows": [
+    [
+     "Item",
+     "Count"
+    ],
+    [
+     "Acrylic paint set",
+     "35"
+    ],
+    [
+     "Fine brushes",
+     "23"
+    ],
+    [
+     "Sketch pads",
+     "22"
+    ],
+    [
+     "Modelling clay",
+     "29"
+    ],
+    [
+     "Glue sticks",
+     "23"
+    ],
+    [
+     "Craft knives",
+     "20"
+    ],
+    [
+     "Watercolour blocks",
+     "15"
+    ],
+    [
+     "Felt sheets",
+     "35"
+    ],
+    [
+     "Beading wire",
+     "23"
+    ],
+    [
+     "Canvas boards",
+     "16"
+    ],
+    [
+     "Pastel sticks",
+     "12"
+    ],
+    [
+     "Masking tape",
+     "22"
+    ]
+   ]
+  },
+  {
+   "path": "Documents/Household shopping/shopping_june.csv",
+   "kind": "csv",
+   "rows": [
+    [
+     "Date",
+     "Shop",
+     "Category",
+     "Amount"
+    ],
+    [
+     "2026-06-02",
+     "Greenleaf grocer",
+     "Bakery",
+     "7.08"
+    ],
+    [
+     "2026-06-03",
+     "Greenleaf grocer",
+     "Dairy",
+     "18.31"
+    ],
+    [
+     "2026-06-05",
+     "Corner market",
+     "Bakery",
+     "27.17"
+    ],
+    [
+     "2026-06-07",
+     "Greenleaf grocer",
+     "Dairy",
+     "17.23"
+    ],
+    [
+     "2026-06-11",
+     "Greenleaf grocer",
+     "Household",
+     "10.16"
+    ],
+    [
+     "2026-06-13",
+     "Hilltop store",
+     "Household",
+     "38.25"
+    ],
+    [
+     "2026-06-13",
+     "Corner market",
+     "Produce",
+     "26.31"
+    ],
+    [
+     "2026-06-14",
+     "Corner market",
+     "Dairy",
+     "46.04"
+    ],
+    [
+     "2026-06-14",
+     "Hilltop store",
+     "Produce",
+     "29.06"
+    ],
+    [
+     "2026-06-17",
+     "Greenleaf grocer",
+     "Produce",
+     "45.34"
+    ],
+    [
+     "2026-06-20",
+     "Hilltop store",
+     "Bakery",
+     "3.01"
+    ],
+    [
+     "2026-06-22",
+     "Corner market",
+     "Snacks",
+     "6.70"
+    ],
+    [
+     "2026-06-26",
+     "Hilltop store",
+     "Household",
+     "11.60"
+    ],
+    [
+     "2026-06-30",
+     "Greenleaf grocer",
+     "Bakery",
+     "3.42"
+    ],
+    [
+     "2026-06-30",
+     "Corner market",
+     "Household",
+     "26.84"
+    ],
+    [
+     "2026-06-30",
+     "Greenleaf grocer",
+     "Household",
+     "43.28"
+    ]
+   ]
+  },
+  {
+   "path": "Documents/Jam making/jam_sugar.csv",
+   "kind": "csv",
+   "rows": [
+    [
+     "Batch",
+     "Sugar"
+    ],
+    [
+     "Strawberry",
+     "925 g"
+    ],
+    [
+     "Raspberry",
+     "0.48 kg"
+    ],
+    [
+     "Plum",
+     "3.17 kg"
+    ],
+    [
+     "Blackcurrant",
+     "850 g"
+    ],
+    [
+     "Apricot",
+     "950 g"
+    ],
+    [
+     "Gooseberry",
+     "2.48 kg"
+    ],
+    [
+     "Damson",
+     "925 g"
+    ],
+    [
+     "Rhubarb",
+     "0.63 kg"
+    ]
+   ]
+  },
+  {
+   "path": "Documents/Library fundraiser/volunteer_signups.csv",
+   "kind": "csv",
+   "rows": [
+    [
+     "Name",
+     "Shift",
+     "Role"
+    ],
+    [
+     "Celia Quillon",
+     "Friday evening",
+     "Cake stall"
+    ],
+    [
+     "Ida Brenning",
+     "Saturday afternoon",
+     "Door"
+    ],
+    [
+     "Devan Glenrook",
+     "Saturday afternoon",
+     "Door"
+    ],
+    [
+     "Kofi Wrenfield",
+     "Sunday morning",
+     "Door"
+    ],
+    [
+     "Amara Brenning",
+     "Friday evening",
+     "Cake stall"
+    ],
+    [
+     "Wren Fairholt",
+     "Friday evening",
+     "Tombola"
+    ],
+    [
+     "Theo Halloway",
+     "Friday evening",
+     "Door"
+    ],
+    [
+     "Odile Ottercombe",
+     "Saturday morning",
+     "Cake stall"
+    ],
+    [
+     "Hana Dunmarsh",
+     "Saturday afternoon",
+     "Cake stall"
+    ],
+    [
+     "Joss Ashgrove",
+     "Saturday afternoon",
+     "Door"
+    ],
+    [
+     "Gus Thistlecombe",
+     "Sunday morning",
+     "Book sale"
+    ],
+    [
+     "Tomasz Pellacott",
+     "Sunday morning",
+     "Cake stall"
+    ],
+    [
+     "Felix Halloway",
+     "Saturday morning",
+     "Book sale"
+    ],
+    [
+     "Lars Corwell",
+     "Saturday morning",
+     "Door"
+    ],
+    [
+     "Rafe Sallowfield",
+     "Friday evening",
+     "Tombola"
+    ],
+    [
+     "Owen Brenning",
+     "Saturday morning",
+     "Book sale"
+    ],
+    [
+     "Ruth Glenrook",
+     "Saturday morning",
+     "Book sale"
+    ],
+    [
+     "Yusuf Pennick",
+     "Sunday morning",
+     "Door"
+    ],
+    [
+     "Marcus Quillon",
+     "Friday evening",
+     "Door"
+    ],
+    [
+     "Mabel Brindlemoor",
+     "Saturday morning",
+     "Cake stall"
+    ],
+    [
+     "Ingrid Kettleby",
+     "Saturday morning",
+     "Cake stall"
+    ],
+    [
+     "Priya Ottercombe",
+     "Friday evening",
+     "Door"
+    ]
+   ]
+  },
+  {
+   "path": "Documents/Parcels/parcel_weights.csv",
+   "kind": "csv",
+   "rows": [
+    [
+     "Parcel",
+     "Weight"
+    ],
+    [
+     "Parcel A",
+     "825 g"
+    ],
+    [
+     "Parcel B",
+     "1.06 kg"
+    ],
+    [
+     "Parcel C",
+     "350 g"
+    ],
+    [
+     "Parcel D",
+     "1.82 kg"
+    ],
+    [
+     "Parcel E",
+     "425 g"
+    ],
+    [
+     "Parcel F",
+     "1.57 kg"
+    ],
+    [
+     "Parcel G",
+     "2.03 kg"
+    ],
+    [
+     "Parcel H",
+     "0.68 kg"
+    ],
+    [
+     "Parcel I",
+     "375 g"
+    ]
+   ]
+  },
+  {
+   "path": "Documents/Plant stall/plant_stall_orders.csv",
+   "kind": "csv",
+   "rows": [
+    [
+     "Order",
+     "Customer",
+     "Amount"
+    ],
+    [
+     "100",
+     "Mabel Corwell",
+     "11.18"
+    ],
+    [
+     "101",
+     "Ruth Dunmarsh",
+     "8.37"
+    ],
+    [
+     "102",
+     "Mabel Corwell",
+     "48.57"
+    ],
+    [
+     "103",
+     "Marcus Fairholt",
+     "28.68"
+    ],
+    [
+     "104",
+     "Mabel Corwell",
+     "19.06"
+    ],
+    [
+     "105",
+     "Celia Glenrook",
+     "43.98"
+    ],
+    [
+     "106",
+     "Ruth Dunmarsh",
+     "54.69"
+    ],
+    [
+     "107",
+     "Mabel Corwell",
+     "55.27"
+    ],
+    [
+     "108",
+     "Lars Pellacott",
+     "25.74"
+    ],
+    [
+     "109",
+     "Ruth Dunmarsh",
+     "27.57"
+    ],
+    [
+     "110",
+     "Mabel Corwell",
+     "55.16"
+    ],
+    [
+     "111",
+     "Celia Glenrook",
+     "39.17"
+    ],
+    [
+     "112",
+     "Ruth Dunmarsh",
+     "39.16"
+    ],
+    [
+     "113",
+     "Lars Pellacott",
+     "53.47"
+    ],
+    [
+     "114",
+     "Marcus Fairholt",
+     "59.72"
+    ]
+   ]
+  },
+  {
+   "path": "Documents/Pottery class/pottery_bookings.csv",
+   "kind": "csv",
+   "rows": [
+    [
+     "Name",
+     "Class",
+     "Session"
+    ],
+    [
+     "Felix Ottercombe",
+     "Glazing",
+     "Thursday"
+    ],
+    [
+     "Bram Sallowfield",
+     "Wheel throwing",
+     "Tuesday"
+    ],
+    [
+     "Rafe Fairholt",
+     "Wheel throwing",
+     "Thursday"
+    ],
+    [
+     "Lars Glenrook",
+     "Hand building",
+     "Tuesday"
+    ],
+    [
+     "Yusuf Brindlemoor",
+     "Hand building",
+     "Tuesday"
+    ],
+    [
+     "Devan Kettleby",
+     "Hand building",
+     "Thursday"
+    ],
+    [
+     "Theo Pellacott",
+     "Wheel throwing",
+     "Thursday"
+    ],
+    [
+     "Tomasz Quillon",
+     "Wheel throwing",
+     "Thursday"
+    ],
+    [
+     "Ruth Halloway",
+     "Glazing",
+     "Thursday"
+    ],
+    [
+     "Gus Thistlecombe",
+     "Hand building",
+     "Thursday"
+    ],
+    [
+     "Name",
+     "Class",
+     "Session"
+    ],
+    [
+     "Owen Hollinsby",
+     "Glazing",
+     "Thursday"
+    ],
+    [
+     "Priya Dunmarsh",
+     "Glazing",
+     "Thursday"
+    ],
+    [
+     "Joss Pennick",
+     "Glazing",
+     "Tuesday"
+    ],
+    [
+     "Kofi Brenning",
+     "Glazing",
+     "Thursday"
+    ],
+    [
+     "Amara Wrenfield",
+     "Wheel throwing",
+     "Thursday"
+    ],
+    [
+     "Mabel Ashgrove",
+     "Hand building",
+     "Thursday"
+    ]
+   ]
+  },
+  {
+   "path": "Documents/Relay entries/entry_form.csv",
+   "kind": "csv",
+   "rows": [
+    [
+     "Swimmer",
+     "Seed time"
+    ],
+    [
+     "Odile Quillon",
+     "41.51"
+    ],
+    [
+     "Celia Corwell",
+     "31.65"
+    ],
+    [
+     "Lars Dunmarsh",
+     "33.60"
+    ],
+    [
+     "Wren Marlowby",
+     "42.31"
+    ],
+    [
+     "Priya Pellacott",
+     "32.78"
+    ],
+    [
+     "Owen Fairholt",
+     "38.83"
+    ],
+    [
+     "Marcus Glenrook",
+     "41.97"
+    ],
+    [
+     "Mabel Ottercombe",
+     "40.93"
+    ]
+   ]
+  },
+  {
+   "path": "Documents/Relay entries/programme.csv",
+   "kind": "csv",
+   "rows": [
+    [
+     "Swimmer",
+     "Seed time"
+    ],
+    [
+     "Odile Quillon",
+     "40.39"
+    ],
+    [
+     "Celia Corwell",
+     "31.65"
+    ],
+    [
+     "Lars Dunmarsh",
+     "32.48"
+    ],
+    [
+     "Wren Marlowby",
+     "42.31"
+    ],
+    [
+     "Priya Pellacott",
+     "32.78"
+    ],
+    [
+     "Owen Fairholt",
+     "38.83"
+    ],
+    [
+     "Marcus Glenrook",
+     "41.97"
+    ],
+    [
+     "Mabel Ottercombe",
+     "40.93"
+    ]
+   ]
+  },
+  {
+   "path": "Documents/Running log/running_log.csv",
+   "kind": "csv",
+   "rows": [
+    [
+     "Date",
+     "Distance (km)",
+     "Time (min)"
+    ],
+    [
+     "2026-04-04",
+     "11.6",
+     "74"
+    ],
+    [
+     "2026-04-09",
+     "9.3",
+     "53"
+    ],
+    [
+     "2026-04-10",
+     "12.1",
+     "58"
+    ],
+    [
+     "2026-04-13",
+     "12.0",
+     "67"
+    ],
+    [
+     "2026-04-18",
+     "12.3",
+     "76"
+    ],
+    [
+     "2026-04-21",
+     "3.1",
+     "15"
+    ],
+    [
+     "2026-04-24",
+     "12.5",
+     "82"
+    ],
+    [
+     "2026-04-27",
+     "4.5",
+     "24"
+    ]
+   ]
+  },
+  {
+   "path": "Documents/School trip/trip_plan.csv",
+   "kind": "csv",
+   "rows": [
+    [
+     "Step",
+     "Date"
+    ],
+    [
+     "Letters home",
+     "2026-02-20"
+    ],
+    [
+     "Deposits due",
+     "2026-03-05"
+    ],
+    [
+     "Coach booked",
+     "2026-03-24"
+    ],
+    [
+     "Trip day",
+     "2026-04-22"
+    ],
+    [
+     "Photos shared",
+     "2026-05-21"
+    ]
+   ]
+  },
+  {
+   "path": "Documents/Scout camp food/camp_food.csv",
+   "kind": "csv",
+   "rows": [
+    [
+     "Meal",
+     "Shop",
+     "Cost"
+    ],
+    [
+     "Friday tea",
+     "Cash and carry",
+     "38.51"
+    ],
+    [
+     "Saturday breakfast",
+     "Cash and carry",
+     "48.11"
+    ],
+    [
+     "Saturday lunch",
+     "Farm shop",
+     "82.55"
+    ],
+    [
+     "Saturday tea",
+     "Cash and carry",
+     "10.03"
+    ],
+    [
+     "Sunday breakfast",
+     "Village shop",
+     "38.36"
+    ],
+    [
+     "Subtotal so far",
+     "",
+     "217.56"
+    ],
+    [
+     "Sunday lunch",
+     "Cash and carry",
+     "57.98"
+    ],
+    [
+     "Snacks",
+     "Village shop",
+     "26.19"
+    ],
+    [
+     "Drinks",
+     "Village shop",
+     "57.00"
+    ],
+    [
+     "Campfire treats",
+     "Village shop",
+     "9.37"
+    ]
+   ]
+  },
+  {
+   "path": "Documents/Scout hut/scout_hut_inventory.csv",
+   "kind": "csv",
+   "rows": [
+    [
+     "Item",
+     "Where",
+     "Notes"
+    ],
+    [
+     "First aid kit",
+     "Kitchen cupboard",
+     "Checked in March"
+    ],
+    [
+     "Old tent (torn)",
+     "Loft",
+     "Waiting for repair"
+    ],
+    [
+     "Camping stoves",
+     "Shed A",
+     "Two burners each"
+    ],
+    [
+     "Spare tent",
+     "Stage store, top shelf",
+     "Six-person"
+    ],
+    [
+     "Lanterns",
+     "Shed B",
+     "Batteries in the box"
+    ],
+    [
+     "Flags",
+     "Kitchen cupboard",
+     ""
+    ]
+   ]
+  },
+  {
+   "path": "Documents/Sewing club/supplies.txt",
+   "kind": "txt",
+   "text": "Sewing club supplies\n\nOld bobbins (bent, do not use): drawer 3.\nPins and needles: drawer 1.\nSpare bobbins: drawer 5.\nFabric scraps: the blue crate under the table.\n"
+  },
+  {
+   "path": "Documents/Swim team times/100m_freestyle.csv",
+   "kind": "csv",
+   "rows": [
+    [
+     "Swimmer",
+     "Squad",
+     "Time (s)"
+    ],
+    [
+     "Kofi Glenrook",
+     "Juniors",
+     "79.22"
+    ],
+    [
+     "Marcus Pennick",
+     "Seniors",
+     "88.32"
+    ],
+    [
+     "Priya Kettleby",
+     "Masters",
+     "76.32"
+    ],
+    [
+     "Rafe Wrenfield",
+     "Juniors",
+     "74.54"
+    ],
+    [
+     "Felix Hollinsby",
+     "Seniors",
+     "68.14"
+    ],
+    [
+     "Owen Ashgrove",
+     "Masters",
+     "75.09"
+    ],
+    [
+     "Yusuf Corwell",
+     "Juniors",
+     "90.78"
+    ],
+    [
+     "Devan Fairholt",
+     "Seniors",
+     "65.54"
+    ],
+    [
+     "Theo Halloway",
+     "Masters",
+     "69.16"
+    ],
+    [
+     "Joss Brenning",
+     "Juniors",
+     "92.37"
+    ],
+    [
+     "Amara Quillon",
+     "Seniors",
+     "58.92"
+    ],
+    [
+     "Nadia Pellacott",
+     "Masters",
+     "91.83"
+    ],
+    [
+     "Signe Brindlemoor",
+     "Juniors",
+     "67.14"
+    ],
+    [
+     "Ruth Thistlecombe",
+     "Seniors",
+     "73.48"
+    ],
+    [
+     "Mabel Dunmarsh",
+     "Masters",
+     "82.69"
+    ]
+   ]
+  },
+  {
+   "path": "Documents/Trip deposits/deposits_bank.csv",
+   "kind": "csv",
+   "rows": [
+    [
+     "Name",
+     "Deposit"
+    ],
+    [
+     "Nadia Thistlecombe",
+     "36.69"
+    ],
+    [
+     "Owen Fairholt",
+     "53.50"
+    ],
+    [
+     "Wren Sallowfield",
+     "46.82"
+    ],
+    [
+     "Hana Halloway",
+     "13.63"
+    ],
+    [
+     "Yusuf Corwell",
+     "73.99"
+    ],
+    [
+     "Priya Ashgrove",
+     "60.33"
+    ],
+    [
+     "Bram Marlowby",
+     "83.92"
+    ],
+    [
+     "Leona Kettleby",
+     "62.50"
+    ],
+    [
+     "Theo Ottercombe",
+     "54.44"
+    ],
+    [
+     "Ruth Wrenfield",
+     "36.55"
+    ]
+   ]
+  },
+  {
+   "path": "Documents/Trip deposits/deposits_sheet.csv",
+   "kind": "csv",
+   "rows": [
+    [
+     "Name",
+     "Deposit"
+    ],
+    [
+     "Nadia Thistlecombe",
+     "39.19"
+    ],
+    [
+     "Owen Fairholt",
+     "53.50"
+    ],
+    [
+     "Wren Sallowfield",
+     "46.82"
+    ],
+    [
+     "Hana Halloway",
+     "16.13"
+    ],
+    [
+     "Yusuf Corwell",
+     "73.99"
+    ],
+    [
+     "Priya Ashgrove",
+     "60.33"
+    ],
+    [
+     "Bram Marlowby",
+     "83.92"
+    ],
+    [
+     "Leona Kettleby",
+     "62.50"
+    ],
+    [
+     "Theo Ottercombe",
+     "54.44"
+    ],
+    [
+     "Ruth Wrenfield",
+     "36.55"
+    ]
+   ]
+  },
+  {
+   "path": "Documents/Village fete/fete_costs.csv",
+   "kind": "csv",
+   "rows": [
+    [
+     "Item",
+     "Supplier",
+     "Cost"
+    ],
+    [
+     "Bunting",
+     "Online shop",
+     "51.33"
+    ],
+    [
+     "Tea urn hire",
+     "Market traders",
+     "89.46"
+    ],
+    [
+     "Raffle prizes",
+     "Online shop",
+     "12.48"
+    ],
+    [
+     "Bouncy castle",
+     "Hall committee",
+     "54.54"
+    ],
+    [
+     "Paper cups",
+     "Market traders",
+     "75.14"
+    ],
+    [
+     "Subtotal (stalls)",
+     "",
+     "282.95"
+    ],
+    [
+     "Cake boxes",
+     "Online shop",
+     "58.27"
+    ],
+    [
+     "Signs",
+     "Market traders",
+     "10.92"
+    ],
+    [
+     "Gazebo hire",
+     "Online shop",
+     "92.10"
+    ],
+    [
+     "Face paints",
+     "Online shop",
+     "49.45"
+    ],
+    [
+     "Litter bags",
+     "Market traders",
+     "26.23"
+    ]
+   ]
+  },
+  {
+   "path": "Documents/Walking group committee/committee_2026.txt",
+   "kind": "txt",
+   "text": "Walking group committee, 2026\n\nChair: Leona Wrenfield\nTreasurer: Joss Brindlemoor\nSecretary: Signe Brenning\nKit manager: Bram Sallowfield until 31 January, then Yusuf Pennick from 1 February.\nWalks leader: Felix Fairholt\n"
+  },
+  {
+   "path": "Documents/Walking group/hikes_2026.csv",
+   "kind": "csv",
+   "rows": [
+    [
+     "Route",
+     "Miles"
+    ],
+    [
+     "Ridge loop",
+     "12.6"
+    ],
+    [
+     "Canal path",
+     "4.7"
+    ],
+    [
+     "Bluebell wood",
+     "13.7"
+    ],
+    [
+     "Old quarry",
+     "7.8"
+    ],
+    [
+     "Mill stream",
+     "4.5"
+    ],
+    [
+     "Beacon hill",
+     "10.3"
+    ],
+    [
+     "River meadows",
+     "6.8"
+    ],
+    [
+     "Heath circuit",
+     "5.6"
+    ],
+    [
+     "Castle lane",
+     "11.6"
+    ]
+   ]
+  },
+  {
+   "path": "Documents/Weekend baking/flour_used.csv",
+   "kind": "csv",
+   "rows": [
+    [
+     "Bake",
+     "Flour (oz)"
+    ],
+    [
+     "Sourdough",
+     "11"
+    ],
+    [
+     "Scones",
+     "20"
+    ],
+    [
+     "Banana bread",
+     "5.5"
+    ],
+    [
+     "Shortbread",
+     "5.5"
+    ],
+    [
+     "Focaccia",
+     "16.5"
+    ],
+    [
+     "Pancakes",
+     "7.5"
+    ],
+    [
+     "Pizza bases",
+     "20.5"
+    ],
+    [
+     "Crumble",
+     "5"
+    ]
+   ]
+  }
+ ]
+}

@@ -938,10 +938,13 @@ class StreamOutcome:
 
 
 def drive_reply(frames: "Iterable[tuple[str, dict]]", row: dict,
-                answer: "Callable[[str, str], int]", clock: Clock, deadline: float) -> StreamOutcome:
+                answer: "Callable[[str, str], int]", clock: Clock, deadline: float,
+                decide: "Callable[[dict, str], str] | None" = None) -> StreamOutcome:
     """Follow one reply's frames to its end, answering every card by
-    :func:`card_decision` through ``answer(approval id, decision) -> HTTP
-    status``. Stops at ``deadline`` (``clock.now()``)."""
+    :func:`card_decision` (or ``decide``, another yardstick's own card rule)
+    through ``answer(approval id, decision) -> HTTP status``. Stops at
+    ``deadline`` (``clock.now()``)."""
+    rule = decide or card_decision
     out = StreamOutcome()
     tokens: list[str] = []
     for event, data in frames:
@@ -954,7 +957,7 @@ def drive_reply(frames: "Iterable[tuple[str, dict]]", row: dict,
             tokens = []
         elif event == "approval":
             tool = str(data.get("tool") or "")
-            decision = card_decision(row, tool)
+            decision = rule(row, tool)
             aid = str(data.get("id") or "")
             status = answer(aid, decision) if aid else 0
             out.cards.append({"tool": tool, "decision": decision, "status": status,
@@ -1267,7 +1270,13 @@ def _redactor(state: Path) -> "Callable[[str], str]":
 
 
 class Runner:
-    """Asks one row in one phrasing, answers its cards, reads its records."""
+    """Asks one row in one phrasing, answers its cards, reads its records.
+    Another yardstick reuses it (``scripts/measure_answer_yardstick.py``) by
+    setting its own card rule (:attr:`decide`) and adding to each line
+    (:meth:`_more`); left as they are here, they change nothing."""
+
+    #: The card rule; None is :func:`card_decision`.
+    decide: "Callable[[dict, str], str] | None" = None
 
     def __init__(self, args: argparse.Namespace, token: str, version: str, clock: Clock) -> None:
         self.args = args
@@ -1376,7 +1385,8 @@ class Runner:
                 except Exception as e:  # noqa: BLE001
                     line["link_error"] = f"{type(e).__name__}: {e}"
                 try:
-                    outcome = drive_reply(iter_sse(resp), row, self.answer, self.clock, deadline)
+                    outcome = drive_reply(iter_sse(resp), row, self.answer, self.clock, deadline,
+                                          decide=self.decide)
                 except Exception as e:  # noqa: BLE001 — the stream broke
                     if self.clock.now() > deadline:
                         outcome.timeout = True
@@ -1404,6 +1414,7 @@ class Runner:
             "error": self.redact(outcome.error or transport or rec.error),
             "transport_error": bool(transport),
         })
+        self._more(line, row, outcome, rec, full)
         if folder:
             try:
                 left = put_away(self.home, self.set_label, rid, phrasing, workspace)
@@ -1412,6 +1423,10 @@ class Runner:
             if left:
                 line["put_away"] = left
         return line
+
+    def _more(self, line: dict, row: dict, outcome: StreamOutcome, rec: Records, full: str) -> None:
+        """What another yardstick adds to a reply's line (nothing here)."""
+        return None
 
     def _records(self, thread_id: str, turn_id: str, outcome: StreamOutcome) -> Records:
         if not self.db.is_file():
@@ -1456,7 +1471,10 @@ def _gives_up(text: str) -> bool:
     return bool(gives_up(text))
 
 
-def run(args: argparse.Namespace, clock: "Clock | None" = None) -> int:
+def run(args: argparse.Namespace, clock: "Clock | None" = None, *,
+        runner_cls: "type[Runner] | None" = None, plan: "Callable[..., list] | None" = None) -> int:
+    """Every refusal, then the replies. ``runner_cls`` and ``plan`` let another
+    yardstick ask its own rows through the same checks (None: this one's)."""
     clock = clock or Clock()
     why = refuse_live(args.daemon)
     if why:
@@ -1488,10 +1506,10 @@ def run(args: argparse.Namespace, clock: "Clock | None" = None) -> int:
     only = {s.strip() for s in (args.only or "").split(",") if s.strip()} or None
     label = set_name(args.set)
     done = finished_pairs(_json_lines(Path(args.out)), label, rerun_errors=args.rerun_errors)
-    todo = plan_pairs(rows, only=only, limit=args.limit, done=done)
+    todo = (plan or plan_pairs)(rows, only=only, limit=args.limit, done=done)
     print(f"{label}: {len(todo)} replies to ask ({len(done)} already done) on {args.provider} / {args.model}, "
           f"version {health.get('version')}", flush=True)
-    runner = Runner(args, token, str(health.get("version") or ""), clock)
+    runner = (runner_cls or Runner)(args, token, str(health.get("version") or ""), clock)
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)
     if args.parallel <= 1:
         for row, ph in todo:
