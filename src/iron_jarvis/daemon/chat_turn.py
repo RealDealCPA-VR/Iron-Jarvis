@@ -8969,7 +8969,7 @@ def config_cards_from_result(name: str, result: Any) -> list[dict[str, Any]]:
         if isinstance(dl, dict) and dl.get("id") and dl.get("node_id"):
             out.append({"kind": "download", **{k: dl.get(k) for k in (
                 "id", "node_id", "model", "name", "server", "source", "size_words", "free_after_words", "bytes_total",
-            )}})
+            )}, **({"pairing": str(dl["pairing"])[:80]} if dl.get("pairing") else {})})
         # Next leaps 43-d: a model try started from chat; the card reads the
         # questions and both answers from ``GET /chat/try-model/{id}`` (never
         # copied into the reply) and fills in as each answer comes.

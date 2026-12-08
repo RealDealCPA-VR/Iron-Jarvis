@@ -1616,12 +1616,13 @@ def register(app: FastAPI, d) -> None:
         those on a paired computer that lets this one manage its models too
         (``remote``, read from it). ``read`` (third review): what asking each
         such computer came to, by its servers' ids, so chat's card for a
-        download missing from the list says why."""
+        download missing from the list says why; ``paired`` (fourth review):
+        the same by every pairing's id (null when the pairings could not be
+        read; a pairing not in it is gone)."""
         from ...peers import library_door as _door
 
-        read: dict[str, str] = {}
-        rows = await _door.downloads(d, read=read)
-        return {"downloads": rows, "read": read}
+        rows, read, paired = await _door.downloads_read(d)
+        return {"downloads": rows, "read": read, "paired": paired}
 
     @app.post("/fleet/downloads/{download_id}/cancel")
     async def fleet_download_cancel(download_id: str) -> dict[str, Any]:

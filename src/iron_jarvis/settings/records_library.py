@@ -307,6 +307,11 @@ class ModelDownloadTool(Tool):
             "free_after_words": pv.get("free_after_words"),
             "bytes_total": row.get("bytes_total"),
         }
+        if target.computer:
+            # 43-c (fourth review): the pairing it runs through, so the card
+            # can say what this computer knows of that computer whatever has
+            # happened since (it said no, the pairing went, a restart).
+            card["pairing"] = target.peer_id
         return ToolResult(ok=True, output=" ".join(lines), data={"model_download": card, "door": HREF})
 
 

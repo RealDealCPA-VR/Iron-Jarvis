@@ -49,6 +49,7 @@ import logging
 import math
 import re
 import threading
+import time
 from collections.abc import Iterator
 from typing import Any
 from urllib.parse import urlencode
@@ -371,11 +372,79 @@ def _libs(d: Any) -> dict[str, Any]:
 
 
 def forget(d: Any, peer_id: str) -> None:
-    """What a paired computer said about its library is dropped (it said no,
-    or the pairing is gone): its servers leave the menu."""
+    """The pairing is gone: what its computer said about its library is
+    dropped, and its servers leave the menu."""
     with _LOCK:
         _libs(d).pop(str(peer_id), None)
         _kept(d).pop(str(peer_id), None)
+        _marks(d).pop(str(peer_id), None)
+
+
+def _marks(d: Any) -> dict[str, Any]:
+    """43-c (fourth review): what the last ask of each paired computer's
+    library (:func:`refresh`) came to, ``{pairing id: (READ_*, when)}``:
+    ``refused`` (it said no for good), ``unpaired`` (this computer lost its
+    token for it), ``unanswered``, ``unsent``, or ``""`` (it could not be
+    asked from here). Read only while this computer does not hold that
+    computer's library (:func:`downloads_read`). Under :data:`_LOCK`."""
+    marks = getattr(d, "peer_library_marks", None)
+    if not isinstance(marks, dict):
+        marks = {}
+        try:
+            d.peer_library_marks = marks
+        except Exception:  # noqa: BLE001 — a double without attributes
+            pass
+    return marks
+
+
+#: 43-c (fourth review): the clock the marks are stamped by (tests set it).
+_now = time.monotonic
+
+#: 43-c (fourth review): a paired computer whose library this computer does
+#: not hold (the last ask did not reach it, or none since this computer
+#: started) and that did not say no is asked for it again by a downloads
+#: read, at most this often. Below chat's card pace (``NOT_READ_POLL_MS``,
+#: 30 s), so each of the card's reads finds it asked since the last one.
+RETRY_S = 25.0
+
+
+def _mark(d: Any, peer_id: str, how: str) -> None:
+    with _LOCK:
+        _marks(d)[str(peer_id)] = (how, _now())
+
+
+def _said_no(d: Any, peer_id: str, how: str) -> None:
+    """It said no for good (or cannot be asked: *how*): its library and kept
+    rows go, and the mark says why, in one step under :data:`_LOCK`."""
+    with _LOCK:
+        _libs(d).pop(str(peer_id), None)
+        _kept(d).pop(str(peer_id), None)
+        _marks(d)[str(peer_id)] = (how, _now())
+
+
+def _claim_retry(d: Any, peer_id: str) -> bool:
+    """43-c (fourth review): may a downloads read ask *peer_id* for its
+    library now? Only while this computer does not hold it, it did not say no
+    (``refused``) and its token is not lost here (``unpaired``), and nothing
+    asked it in the last :data:`RETRY_S`. Checked and stamped under one lock,
+    so reads at the same time ask it once."""
+    pid = str(peer_id)
+    now = _now()
+    with _LOCK:
+        if pid in _libs(d):
+            return False
+        how, at = _marks(d).get(pid, ("", None))
+        if how in (READ_REFUSED, READ_UNPAIRED):
+            return False
+        if at is not None and now - at < RETRY_S:
+            return False
+        _marks(d)[pid] = (how, now)
+        return True
+
+
+def _mark_of(d: Any, peer_id: str) -> str:
+    with _LOCK:
+        return str(_marks(d).get(str(peer_id), ("", None))[0])
 
 
 #: 43-c (review): a paired computer that misses a read of its downloads keeps
@@ -452,18 +521,22 @@ def _missed(d: Any, peer_id: str, words: str) -> list[dict[str, Any]]:
 #: card whose download is missing from the list says why: it sent its
 #: downloads, nothing answered, it answered without them, it said no for good.
 READ_ANSWERED, READ_UNANSWERED, READ_UNSENT, READ_REFUSED = "answered", "unanswered", "unsent", "refused"
+#: 43-c (fourth review): it cannot be asked from here: the pairing is gone,
+#: or this computer lost its token for it (the pairing has to be made again).
+READ_UNPAIRED = "unpaired"
 
 
 def _why_not_read(said: "int | None") -> str:
     """43-c (third review): why a paired computer's downloads could not be
     read, by what it answered (*said*, :class:`PeerProblem`): nothing
     answered (0), it said no for good (:data:`REFUSED`), anything else it
-    answered (busy, failed, unreadable); "" when the request never left this
-    computer (no pairing or no token here: *said* is None)."""
+    answered (busy, failed, unreadable). Fourth review: the request never
+    left this computer (no pairing or no token here: *said* is None):
+    :data:`READ_UNPAIRED`."""
     if said == 0:
         return READ_UNANSWERED
     if said is None:
-        return ""
+        return READ_UNPAIRED
     return READ_REFUSED if said in REFUSED else READ_UNSENT
 
 
@@ -488,6 +561,7 @@ def _not_listed(d: Any, peer_id: str, computer: str, said: "int | None") -> list
 def _keep(d: Any, peer_id: str, entry: dict[str, Any]) -> None:
     with _LOCK:
         _libs(d)[str(peer_id)] = entry
+        _marks(d).pop(str(peer_id), None)
 
 
 def _txt(value: Any, limit: int = 200) -> str:
@@ -583,10 +657,12 @@ def _note(store: Any, peer: Any, on: bool) -> None:
     _note_word(store, peer, on, A.MANAGE_MODELS)
 
 
-async def refresh(d: Any, peer: Any) -> str:
+async def refresh(d: Any, peer: Any, *, seconds: float = HARDWARE_TIMEOUT_S) -> str:
     """Ask one paired computer which of its servers this one may see and
     manage. ``shared`` / ``refused`` / ``unreached`` / ``off``. One bounded
-    request; never raises."""
+    request; never raises. Fourth review: what it came to is marked
+    (:func:`_marks`), so a downloads read says it of that computer while
+    this one does not hold its library."""
     from . import link as LK
     from .store import store_for
 
@@ -595,24 +671,27 @@ async def refresh(d: Any, peer: Any) -> str:
         store = await asyncio.to_thread(store_for, d.platform)
         token = await asyncio.to_thread(store.out_token, peer)
     except Exception:  # noqa: BLE001
+        _mark(d, pid, "")
         return "unreached"
     if not token:
-        forget(d, pid)
+        _said_no(d, pid, READ_UNPAIRED)
         return "off"
     address = str(peer.address).rstrip("/")
     try:
         status, text = await LK._request(  # noqa: SLF001 — the pairing's one bounded request
-            "GET", address + HARDWARE_PATH, address=address, token=token, seconds=HARDWARE_TIMEOUT_S,
+            "GET", address + HARDWARE_PATH, address=address, token=token, seconds=seconds,
             max_bytes=MAX_ANSWER_BYTES,
         )
     except LK.LinkFailed:
+        _mark(d, pid, READ_UNANSWERED)
         return "unreached"  # its last answer stays; showing a server says it did not answer
-    if status in (401, 403, 404):
-        forget(d, pid)
+    if status in REFUSED:
+        _said_no(d, pid, READ_REFUSED)
         if status == 403:
             await asyncio.to_thread(_note, store, peer, False)
         return "refused"
     if status != 200:
+        _mark(d, pid, READ_UNSENT)
         return "unreached"
     try:
         raw = json.loads(text)
@@ -856,57 +935,131 @@ async def remove_card(d: Any, node_id: str, model: str) -> dict[str, Any]:
     return _mapped(out, t)
 
 
-async def downloads(d: Any, read: "dict[str, str] | None" = None) -> list[dict[str, Any]]:
+def _asking(d: Any, peer_id: str) -> "tuple[L.Target, list[L.Target]] | None":
+    """43-c (fourth review): when this computer holds *peer_id*'s library,
+    the server to name when asking it (its first this one may manage, or one
+    standing for the computer when it lists none) and every server of it
+    listed here; None when it does not. BLOCKING."""
+    pid = str(peer_id)
+    with _LOCK:
+        lib = _libs(d).get(pid)
+    if not isinstance(lib, dict) or not lib.get("manage"):
+        return None
+    theirs = [t for t in L.targets(d, paired=True) if t.computer and t.peer_id == pid]
+    first = next((t for t in theirs if t.manage is True), None)
+    if first is None:
+        name = str(lib.get("name") or "")
+        first = L.remote_target("", name, True, {"id": "", "label": name}, peer_id=pid)
+    return first, theirs
+
+
+async def downloads_read(d: Any) -> "tuple[list[dict[str, Any]], dict[str, str], dict[str, str] | None]":
     """This computer's downloads, and those on each paired computer that
-    lets this one manage its models and has a server that downloads (one
-    bounded request each, all at once, so one that sleeps holds up none of
-    the others; one that does not answer adds none). *read* (third review),
-    when given, is filled with what asking each such computer came to, by
-    each of its servers' ids (``READ_*``); a server not in it was not asked."""
+    lets this one manage its models (one bounded request each, all at once,
+    so one that sleeps holds up none of the others; one that does not answer
+    adds none). With them, what asking each paired computer came to
+    (``READ_*``, third and fourth review): ``read`` by each of its servers'
+    ids, and ``paired`` by EVERY pairing this computer has (None when the
+    pairings could not be read), so chat's card says why its download is
+    missing whatever state that computer is in.
+
+    Fourth review: a paired computer whose library this computer does not
+    hold (it said no, or none of its answers reached this one since it
+    started) is named by the mark its last ask left (:func:`_marks`); one
+    that did not say no is asked for its library again here, at most every
+    :data:`RETRY_S` (:func:`_claim_retry`), and its downloads at once when
+    it answers, so a download still running there is listed again without a
+    Check."""
     from ..fleet import pulls as P
     from .model_relay import peer_node_id
+    from .store import store_for
 
     mgr = await asyncio.to_thread(P.manager_for, d)
     rows = await asyncio.to_thread(mgr.list)
-    all_targets = await asyncio.to_thread(lambda: L.targets(d, paired=True))
-    by_id = {t.id: t for t in all_targets}
-    asked: dict[str, L.Target] = {}
-    for t in all_targets:
-        if t.computer and t.manage is True and t.downloads:
-            asked.setdefault(t.peer_id, t)
+    with _LOCK:
+        known = [p for p, lib in _libs(d).items() if isinstance(lib, dict) and lib.get("manage")]
+    try:
+        peers: "list[Any] | None" = await asyncio.to_thread(lambda: list(store_for(d.platform).list()))
+    except Exception:  # noqa: BLE001 — the pairings could not be read: those held are still asked
+        peers = None
+    read: dict[str, str] = {}
+    said: dict[str, str] = {}
 
-    def _came_to(peer_id: str, how: str) -> None:
-        if read is None or not how:
-            return
-        for each in all_targets:
-            if each.computer and each.peer_id == peer_id:
+    def _came_to(peer_id: str, how: str, theirs: list[L.Target]) -> None:
+        said[peer_id] = how
+        if how:
+            for each in theirs:
                 read[each.id] = how
 
-    async def _theirs(peer_id: str, t: L.Target) -> list[dict[str, Any]]:
+    def _server(raw: dict[str, Any], t: L.Target, by_id: dict[str, L.Target]) -> L.Target:
+        node = _txt(raw.get("node_id"), 64)
+        nid = peer_node_id(t.peer_id, str(raw.get("node_id") or ""))
+        # A server of it this computer's copy of its library does not list
+        # (added there since): named by its own id there, never as another.
+        return by_id.get(nid) or L.remote_target(nid, t.computer, True, {"id": node, "label": f"{t.computer} · {node}"},
+                                                 peer_id=t.peer_id)
+
+    async def _theirs(peer_id: str, t: L.Target, theirs: list[L.Target]) -> list[dict[str, Any]]:
         try:
             got = await _ask(d, t, "GET", DOWNLOADS_PATH, seconds=DOWNLOADS_TIMEOUT_S)
         except L.LibraryProblem as exc:
             # 43-c (review): one miss keeps its last rows (bounded), so a
             # running download stays listed and is read again; a computer
             # that says no keeps none (second review: _not_listed).
-            said = getattr(exc, "said", None)
-            _came_to(peer_id, _why_not_read(said))
-            return _not_listed(d, peer_id, t.computer, said)
+            got_said = getattr(exc, "said", None)
+            _came_to(peer_id, _why_not_read(got_said), theirs)
+            return _not_listed(d, peer_id, t.computer, got_said)
+        by_id = {x.id: x for x in theirs}
         out: list[dict[str, Any]] = []
         for raw in list(got.get("downloads") or [])[: P.LIST_LIMIT]:
             if not isinstance(raw, dict):
                 continue
-            nid = peer_node_id(peer_id, str(raw.get("node_id") or ""))
-            row = _remote_row(raw, by_id.get(nid) or t)
+            row = _remote_row(raw, _server(raw, t, by_id))
             if row is not None:
                 out.append(row)
         _keep_rows(d, peer_id, out)
-        _came_to(peer_id, READ_ANSWERED)
+        _came_to(peer_id, READ_ANSWERED, theirs)
         return out
 
-    for theirs in await asyncio.gather(*(_theirs(p, t) for p, t in asked.items())):
+    async def _held(peer_id: str) -> list[dict[str, Any]]:
+        got = await asyncio.to_thread(_asking, d, peer_id)
+        if got is None:  # dropped meanwhile (it said no, or the pairing went)
+            _came_to(peer_id, await asyncio.to_thread(_mark_of, d, peer_id) or READ_UNPAIRED, [])
+            return []
+        return await _theirs(peer_id, *got)
+
+    async def _not_held(peer: Any) -> list[dict[str, Any]]:
+        pid = str(peer.id)
+        if await asyncio.to_thread(_claim_retry, d, pid):
+            try:
+                await refresh(d, peer, seconds=DOWNLOADS_TIMEOUT_S)
+            except Exception:  # noqa: BLE001 — never raises; marked as not asked
+                log.warning("model library: a paired computer's library could not be asked", exc_info=True)
+        got = await asyncio.to_thread(_asking, d, pid)
+        if got is not None:
+            return await _theirs(pid, *got)
+        theirs = await asyncio.to_thread(
+            lambda: [t for t in L.targets(d, paired=True) if t.computer and t.peer_id == pid])
+        _came_to(pid, await asyncio.to_thread(_mark_of, d, pid), theirs)
+        return []
+
+    jobs = [_held(p) for p in known]
+    if peers is not None:
+        jobs += [_not_held(p) for p in peers if str(p.id) not in known]
+    for theirs in await asyncio.gather(*jobs):
         rows.extend(theirs)
     rows.sort(key=lambda r: str(r.get("started_at") or ""), reverse=True)
+    paired = None if peers is None else {str(p.id): said.get(str(p.id), "") for p in peers}
+    return rows, read, paired
+
+
+async def downloads(d: Any, read: "dict[str, str] | None" = None) -> list[dict[str, Any]]:
+    """:func:`downloads_read`'s rows; *read* (third review), when given, is
+    filled with what asking each paired computer came to, by each of its
+    servers' ids (``READ_*``)."""
+    rows, said, _paired = await downloads_read(d)
+    if read is not None:
+        read.update(said)
     return rows
 
 
@@ -931,5 +1084,5 @@ async def cancel(d: Any, download_id: str) -> dict[str, Any]:
 __all__ = [
     "HARDWARE_PATH", "LIBRARY_PATH", "DOWNLOADS_PATH", "PRESSES", "REMOTE_SEP",
     "register", "refresh", "forget", "stop_downloads_of",
-    "view", "preview", "download", "act", "remove_card", "downloads", "cancel",
+    "view", "preview", "download", "act", "remove_card", "downloads", "downloads_read", "cancel",
 ]

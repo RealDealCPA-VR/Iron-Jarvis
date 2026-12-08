@@ -1330,13 +1330,13 @@ async def test_a_computer_that_answered_is_never_said_not_to_have_answered(tmp_p
 
 
 def test_what_a_downloads_read_came_to_is_told_by_what_the_computer_answered():
-    """Third review: a request that never left this computer tells the page
-    nothing (its card then says this computer cannot see that computer's
-    downloads just now)."""
+    """Fourth review: a request that never left this computer (the pairing
+    is gone, or its token is lost here) tells the page so: its card says the
+    computer is no longer paired, never that it cannot see it "just now"."""
     from iron_jarvis.peers import library_door as LD
 
     assert [LD._why_not_read(s) for s in (0, None, 401, 403, 404, 500, 429)] == [
-        "unanswered", "", "refused", "refused", "refused", "unsent", "unsent"]
+        "unanswered", "unpaired", "refused", "refused", "refused", "unsent", "unsent"]
 
 
 @pytest.mark.parametrize(
@@ -1425,3 +1425,147 @@ async def test_with_no_server_named_chat_never_picks_a_paired_computers_server(t
         assert refused not in said, door
     assert {s.split(" → ")[1] for s in sent} == {"desk"}
     assert any(s.endswith("/load → desk") for s in sent) and any(s.endswith("/remove → desk") for s in sent)
+
+
+# --------------------------------------------------------------------------- #
+# C18 (fourth review) the downloads list names EVERY pairing with what is
+#     known of it, so chat's card never says "asked again" of a computer
+#     nothing asks: one that said no (named so, never asked again by a
+#     read), a pairing that went (not named: the card says no longer
+#     paired), one not heard from since this computer started (asked again
+#     by the next read, at most every RETRY_S, and its downloads at once).
+# --------------------------------------------------------------------------- #
+@pytest.mark.parametrize("how", ["switch-off", "desk-removes", "laptop-removes"])
+async def test_a_desk_that_said_no_is_named_so_and_never_asked_by_a_read(
+    tmp_path, lan, boxes, monkeypatch, how  # noqa: F811
+):
+    _desk_numbers(monkeypatch)
+    box = boxes("ollama")
+    box.mode = "hold"
+    a, b, ca, cb = await _pair_up(tmp_path, lan, box, manage=True)
+    pid = _peer_id(a)
+    nid = MR.peer_node_id(pid, "box")
+    r = await ca.post(f"/fleet/nodes/{nid}/models/download", json={"model": QWEN})
+    assert r.status_code == 200, r.text
+    assert await asyncio.to_thread(box.pull_started.wait, 10)
+    listed = (await ca.get("/fleet/downloads")).json()
+    assert listed["paired"] == {pid: "answered"} and listed["read"] == {nid: "answered"}
+    await _withdraw(how, ca, cb)
+    await R.drain_tells()
+    await MR.drain_syncs()
+    net = a.state.test_net
+    for _ in range(3):
+        before = len(net.calls)
+        listed = (await ca.get("/fleet/downloads")).json()
+        # It said no: named so. The pairing went: not named (gone).
+        assert listed["paired"] == ({pid: "refused"} if how == "switch-off" else {})
+        assert listed["read"] == {} and listed["downloads"] == []
+        assert [c["url"] for c in net.calls[before:] if B_HOST in c["url"]] == []
+
+
+async def test_a_desk_not_heard_from_since_this_computer_started_is_asked_again_by_a_read(
+    tmp_path, lan, boxes, monkeypatch  # noqa: F811
+):
+    from iron_jarvis.peers import library_door as LD
+
+    _desk_numbers(monkeypatch)
+    box = boxes("ollama")
+    box.mode = "hold"
+    a, b, ca, cb = await _pair_up(tmp_path, lan, box, manage=True)
+    pid = _peer_id(a)
+    nid = MR.peer_node_id(pid, "box")
+    r = await ca.post(f"/fleet/nodes/{nid}/models/download", json={"model": QWEN})
+    assert r.status_code == 200, r.text
+    assert await asyncio.to_thread(box.pull_started.wait, 10)
+    # As after a restart whose start-up ask missed the desk (Wi-Fi still
+    # coming back): this computer holds nothing of its library (memory only).
+    d = a.state.d
+    d.peer_libraries, d.peer_download_rows, d.peer_library_marks = {}, {}, {}
+    clock = [1000.0]
+    monkeypatch.setattr(LD, "_now", lambda: clock[0])
+    net = a.state.test_net
+    net.down.add(B_HOST)
+
+    def asked(since: int, path: str) -> int:
+        return len([c for c in net.calls[since:] if urlsplit(c["url"]).path == path])
+
+    before = len(net.calls)
+    listed = (await ca.get("/fleet/downloads")).json()
+    assert listed["paired"] == {pid: "unanswered"} and listed["downloads"] == []
+    assert asked(before, LD.HARDWARE_PATH) == 1
+    # Read again sooner (the Models tab and a card, say): asked once in that time.
+    clock[0] += LD.RETRY_S - 1
+    before = len(net.calls)
+    assert (await ca.get("/fleet/downloads")).json()["paired"] == {pid: "unanswered"}
+    assert asked(before, LD.HARDWARE_PATH) == 0
+    # The desk answers again: the next read asks it, then its downloads, and
+    # the download still running there is listed again. No Check pressed.
+    net.down.discard(B_HOST)
+    clock[0] += 1
+    before = len(net.calls)
+    listed = (await ca.get("/fleet/downloads")).json()
+    assert asked(before, LD.HARDWARE_PATH) == 1 and asked(before, LD.DOWNLOADS_PATH) == 1
+    assert listed["paired"] == {pid: "answered"} and listed["read"] == {nid: "answered"}
+    (row,) = [x for x in listed["downloads"] if x["node_id"] == nid]
+    assert row["state"] == "downloading" and row["asked_by"] == "laptop" and row["can_cancel"] is True
+    assert (await ca.post(f"/fleet/downloads/{row['id']}/cancel")).status_code == 200
+
+
+@pytest.mark.parametrize(
+    ("answer", "came"),
+    [
+        ("none", "unanswered"),
+        ((403, json.dumps({"detail": "“See and manage my models” is off for laptop."})), "refused"),
+        ((401, json.dumps({"detail": "That pairing is not known here."})), "refused"),
+        ((404, "{}"), "refused"),
+        ((500, "{}"), "unsent"),
+        ("no-token", "unpaired"),
+    ],
+    ids=["no-answer", "403-switch-off", "401-pairing-gone-there", "404", "500", "token-lost-here"],
+)
+async def test_a_desk_whose_library_is_not_held_is_named_by_its_last_ask(tmp_path, monkeypatch, answer, came):
+    """Through the real ``refresh`` and ``_ask``: a desk this computer holds
+    no library of is named by what its last ask came to; one that said no, or
+    that this computer cannot ask, is never asked again by a read."""
+    d, LD, asked = _desk_answers(tmp_path, monkeypatch, [answer] * 3)
+    if answer == "no-token":
+        monkeypatch.setattr(_OnePeerStore, "out_token", lambda self, peer: "")
+    d.peer_libraries = {}
+    clock = [50.0]
+    monkeypatch.setattr(LD, "_now", lambda: clock[0])
+    for n in range(3):
+        rows, read, paired = await LD.downloads_read(d)
+        assert (rows, read, paired) == ([], {}, {"p1": came})
+        clock[0] += LD.RETRY_S
+    once = [f"GET {LD.HARDWARE_PATH}"] if answer != "no-token" else []
+    assert asked == (once if came in ("refused", "unpaired") else once * 3)
+
+
+def test_a_paired_computer_is_asked_again_sooner_than_chats_card_reads():
+    """The card's 'asked again every 30 seconds' is true only while a read
+    every NOT_READ_POLL_MS finds the computer asked since the last one."""
+    import re
+    from pathlib import Path
+
+    from iron_jarvis.peers import library_door as LD
+
+    src = (Path(__file__).resolve().parents[1] / "dashboard" / "lib" / "modelLibrary.ts").read_text(encoding="utf-8")
+    (ms,) = re.findall(r"export const NOT_READ_POLL_MS = ([\d_]+);", src.replace("\r\n", "\n"))
+    assert 0 < LD.RETRY_S < int(ms.replace("_", "")) / 1000
+
+
+async def test_chats_download_card_names_the_pairing_it_runs_through(tmp_path, monkeypatch):
+    """Whatever happens later (the desk says no, the pairing goes, this
+    computer restarts), the card knows which pairing to look up."""
+    import types as _types
+
+    from iron_jarvis.daemon.chat_turn import config_cards_from_result
+
+    d, sent = _laptop_with_no_server(tmp_path, monkeypatch)
+    monkeypatch.setattr(LT, "_d", lambda platform: d)
+    res = await LT.ModelDownloadTool(None).execute({"model": QWEN, "model_server": "desk"},
+                                                   _types.SimpleNamespace(thread_id="t1"))
+    assert res.ok, res.error
+    assert res.data["model_download"]["pairing"] == "p1"
+    (card,) = config_cards_from_result("model_download", res)
+    assert card["pairing"] == "p1" and card["id"] == f"{MR.peer_node_id('p1', 'box')}~dl_1"

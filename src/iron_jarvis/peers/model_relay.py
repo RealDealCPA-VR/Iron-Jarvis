@@ -1745,7 +1745,8 @@ async def sync(d: Any, peer_name: "str | None" = None) -> dict[str, str]:
 
     for stale in {n.peer_id for n in fleet.peer_nodes()} - live:
         await asyncio.to_thread(forget, d, stale)
-    for stale in set(getattr(d, "peer_libraries", None) or {}) - {str(i) for i in live}:
+    held = set(getattr(d, "peer_libraries", None) or {}) | set(getattr(d, "peer_library_marks", None) or {})
+    for stale in held - {str(i) for i in live}:
         LD.forget(d, stale)
     for peer in peers:
         if peer_name and peer.name != peer_name:
