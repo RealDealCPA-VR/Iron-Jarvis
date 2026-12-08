@@ -3456,13 +3456,15 @@ class InboundPoller:
         where = files_back.destination_words(ch, name)
         sent: list[str] = []
         line = ""
+        # 10-c review 5: what was left out when it was asked rides the reply
+        # too, Local only included (by count there, never a name).
         if files:
             # The line for what did not go rides this answer's reply (below).
             sent, line = await self._send_files_now(
-                name, ch, msg, files, ([] if local_only else left) + picked.left,
+                name, ch, msg, files, left + picked.left,
                 tid="", display=display, local_only=local_only, say=False)
         else:
-            line = files_back.not_sent_line(picked.left, [], where, local_only=local_only)
+            line = files_back.not_sent_line(left + picked.left, [], where, local_only=local_only)
         # Named from the files that WENT, never from what was picked.
         what = await asyncio.to_thread(files_back.what_words, sent) if sent else ""
         head = f"→ Sent {what} to {where}." if sent else ""

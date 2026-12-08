@@ -439,6 +439,37 @@ def test_a_recorded_tasks_proof_picture_arrives_as_a_picture(jarvis):
     assert pictures[0]["data"], "the picture's bytes went"
 
 
+def test_a_recorded_tasks_proof_picture_arrives_after_a_failed_run_too(jarvis):
+    """Review 5 (the Handbook's failed-run sentence): a run that failed sends
+    none of the files it made, but a recorded task's proof picture still
+    arrives, whatever the outcome."""
+    from tests._fakes.jarvis_replay import SCHEDULE, fire_schedule, setup
+
+    setup(jarvis, proof=[{"kind": "text_present", "value": "Report sent"}])
+    task = jarvis.scheduler.get(SCHEDULE)
+    jarvis.scheduler.update_task(SCHEDULE, payload={**task.decoded_payload(), "send_files": True})
+    fake = _telegram(jarvis)
+
+    done = fire_schedule(jarvis)
+
+    assert done.last_status == "error", done.last_detail
+    assert [u["method"] for u in fake.uploads] == ["sendPhoto"]
+    assert fake.uploads[0]["data"], "the picture's bytes went"
+
+
+def test_a_schedules_rehearsal_sends_no_file(platform, tmp_path, monkeypatch):
+    """Review 5: a rehearsal runs through the schedule's own door, never
+    through its fire, so "Send its files to my phone" sends nothing."""
+    fake = _telegram(platform)
+    orch = _schedule(platform, tmp_path, monkeypatch, send_files=True)
+
+    got = asyncio.run(platform.rehearse_scheduled(platform.scheduler.get("march-sheet"), "reh_10c"))
+
+    assert got.get("ok") is True and orch.sid, got
+    assert (orch.ws / "march.xlsx").is_file(), "the rehearsed run made its file"
+    assert fake.uploads == []
+
+
 # --------------------------------------------------------------------------- #
 # a rule's result
 # --------------------------------------------------------------------------- #
@@ -513,13 +544,13 @@ def test_the_store_keeps_the_switch_only_on_a_rule_that_runs_an_agent(platform):
     from iron_jarvis.reflex.models import SEND_FILES_AGENT_ONLY, SendFilesRefused
 
     store = platform.reflex
-    for action, target in (("workflow", "monthly-close"), ("remote_agent", "desk")):
+    for action, target in (("workflow", "weekly-report"), ("remote_agent", "desk")):
         with pytest.raises(SendFilesRefused) as refused:
             store.add(name=f"x-{action}", source="webhook", match="m", action=action, target=target,
                       send_files=True)
         assert str(refused.value) == SEND_FILES_AGENT_ONLY
     assert store.list() == []
-    wf = store.add(name="wf-rule", source="webhook", match="invoice", action="workflow", target="monthly-close")
+    wf = store.add(name="wf-rule", source="webhook", match="order", action="workflow", target="weekly-report")
     with pytest.raises(SendFilesRefused):
         store.set_send_files(wf.id, True)
     with pytest.raises(SendFilesRefused):
@@ -528,22 +559,22 @@ def test_the_store_keeps_the_switch_only_on_a_rule_that_runs_an_agent(platform):
     ag = store.add(name="ag", source="webhook", match="sheet", action="session", task_template="t",
                    send_files=True)
     with pytest.raises(SendFilesRefused):
-        store.update(ag.id, action="workflow", target="monthly-close")
+        store.update(ag.id, action="workflow", target="weekly-report")
     assert (store.get(ag.id).action, store.get(ag.id).send_files) == ("session", True)
-    store.update(ag.id, action="workflow", target="monthly-close", send_files=False)
+    store.update(ag.id, action="workflow", target="weekly-report", send_files=False)
     assert (store.get(ag.id).action, store.get(ag.id).send_files) == ("workflow", False)
 
 
 #: (door, a workflow rule there before, the call, the words that arm it)
 _REFUSED = [
     ("reflex_create", False,
-     {"name": "wf-files", "source": "webhook", "match": "invoice", "action": "workflow",
-      "target": "monthly-close", "send_files": True},
-     "make a rule: when a webhook says invoice, run the monthly-close workflow and send its files to my phone"),
+     {"name": "wf-files", "source": "webhook", "match": "order", "action": "workflow",
+      "target": "weekly-report", "send_files": True},
+     "make a rule: when a webhook says order, run the weekly-report workflow and send its files to my phone"),
     ("reflex_create", False,
-     {"name": "wf-files", "source": "webhook", "match": "invoice", "action": "remote_agent",
+     {"name": "wf-files", "source": "webhook", "match": "order", "action": "remote_agent",
       "target": "desk", "send_files": True},
-     "make a rule: when a webhook says invoice, hand it to my desk agent and send its files to my phone"),
+     "make a rule: when a webhook says order, hand it to my desk agent and send its files to my phone"),
     ("reflex_update", True,
      {"rule": "wf-files", "send_files": True, "enabled": False},
      "change my wf-files rule so it sends its files to my phone"),
@@ -565,7 +596,7 @@ async def test_a_rule_that_does_not_run_an_agent_is_refused_the_switch_in_words_
     app = create_app(str(tmp_path / "home"))
     p = app.state.platform
     if before:
-        p.reflex.add(name="wf-files", source="webhook", match="invoice", action="workflow", target="monthly-close")
+        p.reflex.add(name="wf-files", source="webhook", match="order", action="workflow", target="weekly-report")
     stream = _calls_stream([(door, dict(args))])
     p.router.stream = stream
     cards: list[dict] = []
@@ -603,8 +634,8 @@ def test_the_rule_routes_refuse_the_switch_on_a_rule_that_does_not_run_an_agent(
     app = create_app(str(tmp_path / "root"))
     client = TestClient(app)
     p = app.state.platform
-    wf_body = {"name": "wf", "source": "webhook", "match": "invoice", "action": "workflow",
-               "target": "monthly-close"}
+    wf_body = {"name": "wf", "source": "webhook", "match": "order", "action": "workflow",
+               "target": "weekly-report"}
 
     made = client.post("/reflex/rules", json={**wf_body, "send_files": True})
     assert (made.status_code, made.json().get("detail")) == (400, SEND_FILES_AGENT_ONLY)
@@ -616,12 +647,12 @@ def test_the_rule_routes_refuse_the_switch_on_a_rule_that_does_not_run_an_agent(
 
     ag = client.post("/reflex/rules", json={"name": "ag", "source": "comm", "match": "sheet",
                                             "action": "session", "send_files": True}).json()["id"]
-    moved = client.patch(f"/reflex/rules/{ag}", json={"action": "workflow", "target": "monthly-close",
+    moved = client.patch(f"/reflex/rules/{ag}", json={"action": "workflow", "target": "weekly-report",
                                                       "enabled": False})
     assert (moved.status_code, moved.json().get("detail")) == (400, SEND_FILES_AGENT_ONLY)
     got = p.reflex.get(ag)
     assert (got.action, got.send_files, got.enabled) == ("session", True, True)
-    off = client.patch(f"/reflex/rules/{ag}", json={"action": "workflow", "target": "monthly-close",
+    off = client.patch(f"/reflex/rules/{ag}", json={"action": "workflow", "target": "weekly-report",
                                                     "send_files": False})
     assert off.status_code == 200, off.text
     assert (off.json()["action"], off.json()["send_files"]) == ("workflow", False)

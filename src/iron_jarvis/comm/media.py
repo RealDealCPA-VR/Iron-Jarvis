@@ -430,7 +430,8 @@ def stayed_line(out: "PhoneSend | None") -> str:
     a rule's "Send its files to my phone" adds where its outcome is said (the
     row) when the files did not reach the phone AND the phone could not be
     told: no destination that takes files ("refused"), Local only work with
-    nobody asked ("kept", with why), or (review 2) what did not go when no
+    nobody asked ("kept", with why, and by count the files that could not
+    go at all, review 5), or (review 2) what did not go when no
     destination took the line that said so, or the send stopped on a fault
     (``untold``; headed "Its files were not sent." when none went). "" when
     they went, the phone was asked, the phone was told what did not go, or
@@ -532,7 +533,10 @@ def _resolve_targets(notifier: Any, destination: Any) -> list[str]:
     return [name] if name else []
 
 
-def _ask_phone_first(platform: Any, names: list[str], files: list[str], of: str) -> tuple[list[str], str]:
+def _ask_phone_first(
+    platform: Any, names: list[str], files: list[str], of: str,
+    left: "list[tuple[str, str]] | None" = None, say_left: bool = False,
+) -> tuple[list[str], str]:
     """D-10.3 for Local only WORK (a schedule's or a rule's files): nothing
     goes until a person says Send. On each destination with two-way chat,
     each allowed sender who has talked to Jarvis there (the identity walk
@@ -541,7 +545,10 @@ def _ask_phone_first(platform: Any, names: list[str], files: list[str], of: str)
     Local only (it names how many files, their kind and size, never a name),
     with Send and Keep it on the PC under it; an older unanswered one's files
     join it. Their Send (``comm/inbound``) sends to the chat that answered.
-    Returns ``(the destinations asked, why nobody was)``: a destination
+    10-c review 5: ``left`` (the files that cannot go at all) is kept with
+    the question, so the reply to its Send counts them, and (``say_left``)
+    the question itself counts them, never a name (``files_back.
+    others_line``). Returns ``(the destinations asked, why nobody was)``: a destination
     counts as asked only when its question reached the phone (10-c review
     2); why is a key of :data:`_NOBODY_ASKED` ("off": no destination with
     two-way chat on; "nobody": nobody on its Allowed senders list has written
@@ -552,6 +559,8 @@ def _ask_phone_first(platform: Any, names: list[str], files: list[str], of: str)
 
     asked: list[str] = []
     chat_on = due = False
+    left = list(left or [])
+    others = len(left) if say_left else 0
     engine = getattr(platform, "engine", None)
     notifier = getattr(platform, "notifier", None)
     if engine is None or notifier is None:
@@ -587,10 +596,10 @@ def _ask_phone_first(platform: Any, names: list[str], files: list[str], of: str)
                 # An older unanswered question's files join this one, closed
                 # and kept in ONE step (10-c review: one lock).
                 got = files_back.ask_merged(
-                    store, name, sender, tid, list(files), [], local_only=True, once=True,
+                    store, name, sender, tid, list(files), left, local_only=True, once=True,
                     words=lambda fs, _lo, _on: files_back.local_only_question(
                         files_back.what_words(fs[:PHONE_CAPS.count]), where,
-                        len(fs[:PHONE_CAPS.count]), of=of))
+                        len(fs[:PHONE_CAPS.count]), of=of, others=others))
                 if got is None:
                     continue
                 rec, question, going = got.rec, got.question, got.files[:PHONE_CAPS.count]
@@ -655,7 +664,10 @@ async def send_to_phone(
       ``files_back.work_is_local_only``) sends nothing until a person says
       Send: the phone is asked first, naming how many files, their kind and
       size, never a name (:func:`_ask_phone_first`). ``said_yes``: the person
-      already said so on this PC (the desk card), so it goes.
+      already said so on this PC (the desk card), so it goes. 10-c review 5:
+      the files that cannot go at all are counted in that question, in the
+      reply to its Send, and in the words the row says when nobody could be
+      asked ("kept"); never named.
     * Each file that went is one ``comm.file_sent {channel, kind, bytes}``
       (never a name); a failure is said in words, never the upload's own
       text (a Telegram address holds the bot token). ``say_missing``: a
@@ -727,13 +739,19 @@ async def send_to_phone(
             return out
         if lo and not said_yes:
             of = _LOCAL_ONLY_OF.get(origin, "work")
-            asked, why = await asyncio.to_thread(_ask_phone_first, platform, names, files, of)
+            # 10-c review 5: the files that cannot go at all are said too, by
+            # count: in the question (``say_missing``), and in the words the
+            # row says when nobody could be asked.
+            asked, why = await asyncio.to_thread(
+                _ask_phone_first, platform, names, files, of, left, say_missing)
             what = await asyncio.to_thread(files_back.what_words, files)
+            others = files_back.others_line(len(left), where_all)
+            also = f" {others}" if others else ""
             if asked:
-                return PhoneSend("asked", f"This {of} is Local only, so {what} waits for a Send on the phone.",
+                return PhoneSend("asked", f"This {of} is Local only, so {what} waits for a Send on the phone.{also}",
                                  left=left, asked=asked)
             return PhoneSend("kept", f"This {of} is Local only, so {what} stayed on this PC: "
-                                     f"{_NOBODY_ASKED.get(why, _NOBODY_ASKED['failed'])}", left=left)
+                                     f"{_NOBODY_ASKED.get(why, _NOBODY_ASKED['failed'])}{also}", left=left)
         results = await asyncio.to_thread(notifier.notify_file, files, names, caption=caption, chat_id=chat_id)
         out = PhoneSend("nothing", left=left)
         lines: list[str] = []

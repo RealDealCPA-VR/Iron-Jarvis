@@ -493,6 +493,215 @@ def test_a_send_that_stops_on_a_fault_is_said_on_the_row(platform, tmp_path, mon
         platform, str(work / "a.xlsx"), origin=media.ORIGIN_RULE, folders=[work], say_missing=True))
     assert after.status == "sent" and [u["name"] for u in fake.uploads] == ["a.xlsx"]
     assert media.stayed_line(after) == media.SEND_STOPPED
+    # Review 5: never the fault's own words, on the row or the phone.
+    assert "a fault" not in media.stayed_line(before) + media.stayed_line(after) + "\n".join(fake.texts)
+
+
+# --------------------------------------------------------------------------- #
+# 2b. review 5: every exit of the door keeps the door's promises (the table in
+#     the messaging rules entry names the test for each cell)
+# --------------------------------------------------------------------------- #
+#: One file that may go, one over the phone's 20 MB, one outside the run's folder.
+MAY_GO, TOO_BIG, OUTSIDE = "notes-sheet.xlsx", "big-film.mp4", "elsewhere-list.xlsx"
+
+
+def _three(tmp_path) -> tuple[Path, list[str]]:
+    work = tmp_path / "work"
+    work.mkdir()
+    (work / MAY_GO).write_bytes(SHEET)
+    with (work / TOO_BIG).open("wb") as f:
+        f.truncate(21 * 1024 * 1024)
+    outside = tmp_path / "elsewhere" / OUTSIDE
+    outside.parent.mkdir()
+    outside.write_bytes(SHEET)
+    return work, [str(work / MAY_GO), str(work / TOO_BIG), str(outside)]
+
+
+def _said_on_the_phone(fake) -> str:
+    """Every word that crossed as a line or a button (an upload's name aside)."""
+    words = list(fake.texts)
+    for kb in fake.keyboards:
+        words.extend(b["text"] for b in kb)
+    return "\n".join(words)
+
+
+def _no_name_no_token(*said: str) -> None:
+    text = "\n".join(said)
+    for name in (MAY_GO, TOO_BIG, OUTSIDE):
+        assert name not in text, f"{name} was named: {text}"
+    assert BOT_TOKEN not in text
+
+
+def test_nothing_to_send_says_nothing(platform):
+    fake = FakeTelegramBack([])
+    _wire(platform, fake)
+
+    for lo in (False, True):
+        out = asyncio.run(media.send_to_phone(
+            platform, [], origin=media.ORIGIN_SCHEDULE, folders=[], local_only=lo, say_missing=True))
+        assert out.status == "nothing" and media.stayed_line(out) == ""
+    assert fake.sent == [] and fake.uploads == []
+
+
+def test_every_file_left_out_is_said_on_the_phone_by_name_or_by_count(platform, tmp_path):
+    """Nothing may go (one over 20 MB, one outside the run's folder): the
+    phone hears what stayed, by name and why, or by count in Local only work."""
+    fake = FakeTelegramBack([])
+    _wire(platform, fake)
+    work, paths = _three(tmp_path)
+
+    out = asyncio.run(media.send_to_phone(
+        platform, paths[1:], origin=media.ORIGIN_SCHEDULE, folders=[work], say_missing=True))
+
+    assert out.status == "nothing" and fake.uploads == [] and media.stayed_line(out) == ""
+    said = _said_on_the_phone(fake)
+    assert f"{TOO_BIG} (it is 21 MB, and the most sent is 20 MB)" in said
+    assert f"{OUTSIDE} (it is not in the folder this work was done in)" in said
+    assert BOT_TOKEN not in said
+
+    lo_fake = FakeTelegramBack([])
+    _wire(platform, lo_fake, name="tg-lo")
+    lo = asyncio.run(media.send_to_phone(
+        platform, paths[1:], origin=media.ORIGIN_SCHEDULE, destination="tg-lo", folders=[work],
+        local_only=True, say_missing=True))
+
+    assert lo.status == "nothing" and lo_fake.uploads == [] and media.stayed_line(lo) == ""
+    assert lo_fake.texts == ["2 files could not be sent to Telegram; they are on this PC."]
+    _no_name_no_token(_said_on_the_phone(lo_fake), lo.untold)
+
+
+def test_a_local_only_run_counts_the_files_left_out_when_another_can_go(platform, tmp_path):
+    """Review 5 (the reviewer's probe): a Local only run with one file that
+    may go, one over 20 MB and one outside its folder. The question counts
+    the two that cannot go and names no file; Send sends only the one, and
+    its reply counts the two again."""
+    fake = FakeTelegramBack([])
+    ch = _wire(platform, fake)
+    CommThreadStore(platform.engine).resolve("tg", str(ME), "Val")
+    work, paths = _three(tmp_path)
+
+    out = asyncio.run(media.send_to_phone(
+        platform, paths, origin=media.ORIGIN_SCHEDULE, folders=[work], local_only=True, say_missing=True))
+
+    assert out.status == "asked" and fake.uploads == []
+    assert fake.sent[-1]["text"] == (
+        "Iron Jarvis: This schedule is Local only, so the 1 spreadsheet (2 KB) it made was not sent. "
+        "2 other files it made could not be sent to Telegram; they are on this PC. "
+        "Send it through Telegram? Reply 1 to send or 2 to keep it on the PC.")
+    # The phone was told, in the question: the row adds nothing.
+    assert media.stayed_line(out) == ""
+    _no_name_no_token(_said_on_the_phone(fake), out.words)
+
+    (rec,) = _open_prompts(platform)
+    poll = poller(platform, ch)
+    fake.updates = [press(1, f"ij:p:{rec.id}:1", sender=ME)]
+    run(poll)
+
+    assert [u["name"] for u in fake.uploads] == [MAY_GO]
+    reply = fake.texts[-1]
+    assert "Sent 1 spreadsheet (2 KB) to Telegram." in reply, reply
+    assert "2 files could not be sent to Telegram; they are on this PC." in reply, reply
+    _no_name_no_token(_said_on_the_phone(fake))
+
+
+def test_a_send_after_the_asked_file_grew_too_big_still_counts_the_files_left_out(platform, tmp_path):
+    """Review 5: the reply to a Send counts what was left out when it was
+    asked even when the file it asked about can no longer go by then."""
+    fake = FakeTelegramBack([])
+    ch = _wire(platform, fake)
+    CommThreadStore(platform.engine).resolve("tg", str(ME), "Val")
+    work, paths = _three(tmp_path)
+    asyncio.run(media.send_to_phone(
+        platform, paths[:2], origin=media.ORIGIN_SCHEDULE, folders=[work], local_only=True, say_missing=True))
+    (rec,) = _open_prompts(platform)
+    with Path(paths[0]).open("r+b") as f:
+        f.truncate(21 * 1024 * 1024)
+
+    fake.updates = [press(1, f"ij:p:{rec.id}:1", sender=ME)]
+    run(poller(platform, ch))
+
+    assert fake.uploads == []
+    assert "2 files could not be sent to Telegram" in fake.texts[-1], fake.texts
+    _no_name_no_token(_said_on_the_phone(fake))
+
+
+def test_a_local_only_run_with_nobody_to_ask_counts_the_files_left_out_on_its_row(platform, tmp_path):
+    fake = FakeTelegramBack([])
+    _wire(platform, fake, chat_enabled=False)
+    work, paths = _three(tmp_path)
+
+    out = asyncio.run(media.send_to_phone(
+        platform, paths, origin=media.ORIGIN_RULE, folders=[work], local_only=True, say_missing=True))
+
+    assert out.status == "kept" and fake.uploads == [] and fake.sent == []
+    line = media.stayed_line(out)
+    assert line == (
+        "This rule is Local only, so 1 spreadsheet (2 KB) stayed on this PC: two-way chat is off, so "
+        "nobody could be asked on the phone. 2 other files it made could not be sent to Telegram; "
+        "they are on this PC.")
+    _no_name_no_token(line)
+
+
+def test_files_sent_in_part_say_what_stayed(platform, tmp_path):
+    """Only the file within the caps and inside the run's folder goes; the
+    phone hears the rest by name and why. With the phone down for lines,
+    the row says it by count."""
+    fake = FakeTelegramBack([])
+    _wire(platform, fake)
+    work, paths = _three(tmp_path)
+
+    out = asyncio.run(media.send_to_phone(
+        platform, paths, origin=media.ORIGIN_SCHEDULE, folders=[work], say_missing=True))
+
+    assert out.status == "sent" and [u["name"] for u in fake.uploads] == [MAY_GO]
+    said = _said_on_the_phone(fake)
+    assert f"{TOO_BIG} (it is 21 MB, and the most sent is 20 MB)" in said
+    assert f"{OUTSIDE} (it is not in the folder this work was done in)" in said
+    assert media.stayed_line(out) == "" and BOT_TOKEN not in said
+
+    down = _DownTelegram([])
+    _wire(platform, down, name="tg-down")
+    part = asyncio.run(media.send_to_phone(
+        platform, paths, origin=media.ORIGIN_SCHEDULE, destination="tg-down", folders=[work],
+        say_missing=True))
+
+    assert part.status == "sent" and [u["name"] for u in down.uploads] == [MAY_GO]
+    assert media.stayed_line(part) == (
+        "2 files could not be sent to Telegram; they are on this PC. The phone could not be told.")
+    _no_name_no_token(media.stayed_line(part))
+
+
+def test_a_failed_upload_is_said_on_the_phone_by_name_or_by_count_never_its_own_words(platform, tmp_path):
+    fake = FakeTelegramBack([])
+    fake.upload_error = RuntimeError(f"https://api.telegram.org/bot{BOT_TOKEN}/sendDocument refused")
+    _wire(platform, fake)
+    work, paths = _three(tmp_path)
+
+    out = asyncio.run(media.send_to_phone(
+        platform, paths[0], origin=media.ORIGIN_SCHEDULE, folders=[work], say_missing=True))
+
+    assert out.status == "nothing" and out.sent == {} and media.stayed_line(out) == ""
+    said = _said_on_the_phone(fake)
+    assert f"I couldn't send {MAY_GO} to Telegram:" in said, said
+    assert BOT_TOKEN not in said and "refused" not in said
+
+    # Local only: after the Send on the phone, the upload fails; the reply counts it.
+    lo_fake = FakeTelegramBack([])
+    ch = _wire(platform, lo_fake, name="tg-lo")
+    CommThreadStore(platform.engine).resolve("tg-lo", str(ME), "Val")
+    asked = asyncio.run(media.send_to_phone(
+        platform, paths[0], origin=media.ORIGIN_SCHEDULE, destination="tg-lo", folders=[work],
+        local_only=True, say_missing=True))
+    assert asked.status == "asked"
+    (rec,) = [r for r in _open_prompts(platform) if r.channel == "tg-lo"]
+    lo_fake.upload_error = RuntimeError(f"https://api.telegram.org/bot{BOT_TOKEN}/sendDocument refused")
+    lo_fake.updates = [press(1, f"ij:p:{rec.id}:1", sender=ME)]
+    run(poller(platform, ch, name="tg-lo"))
+
+    assert lo_fake.uploads == []
+    assert "1 file could not be sent to Telegram; it is on this PC." in lo_fake.texts[-1], lo_fake.texts
+    _no_name_no_token(_said_on_the_phone(lo_fake))
+    assert "refused" not in _said_on_the_phone(lo_fake)
 
 
 # --------------------------------------------------------------------------- #

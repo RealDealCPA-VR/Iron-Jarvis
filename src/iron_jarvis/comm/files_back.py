@@ -178,13 +178,27 @@ def first_time_question(what: str, where: str, n: int) -> str:
             f"for {where} ({SETTING_WHERE} changes it).")
 
 
-def local_only_question(what: str, where: str, n: int, *, of: str = "chat") -> str:
+def others_line(n: int, where: str) -> str:
+    """10-c review 5: the files a Local only run made that cannot go at all
+    (past the caps, outside its folder), BY COUNT, never a name, said beside
+    the files that may. "" for none."""
+    if n <= 0:
+        return ""
+    return (f"{'1 other file' if n == 1 else f'{n} other files'} it made could not be sent to {where}; "
+            f"{'it is' if n == 1 else 'they are'} on this PC.")
+
+
+def local_only_question(what: str, where: str, n: int, *, of: str = "chat", others: int = 0) -> str:
     """D-10.3: a Local only chat's files are not sent until the user says so;
     the question names how many, their kind and size, never a name. ``of``
-    (10-c): what is Local only, "chat", "schedule" or "rule"."""
+    (10-c): what is Local only, "chat", "schedule" or "rule". ``others``
+    (10-c review 5): how many other files it made cannot go at all, said
+    by count (:func:`others_line`) before the question."""
     verb = "it made was" if n == 1 else "it made were"
     pronoun = "it" if n == 1 else "them"
-    return f"This {of} is Local only, so the {what} {verb} not sent. Send {pronoun} through {where}?"
+    also = others_line(others, where)
+    return (f"This {of} is Local only, so the {what} {verb} not sent. {also + ' ' if also else ''}"
+            f"Send {pronoun} through {where}?")
 
 
 def once_question(what: str, where: str) -> str:
@@ -227,15 +241,17 @@ def answer_hint(n: int) -> str:
 
 def ref_for(paths: list[str], *, local_only: bool, left: list[tuple[str, str]] | None = None,
             once: bool = False) -> str:
-    """The prompt's ``ref_id``: the files' absolute paths, whether the chat
-    is Local only, and (never for Local only) what was left out and why.
-    ``once`` (10-c): a question asked for these files only (``phone_send``
-    in the phone's chat, a Local only run's files): its answer keeps no
-    choice for the destination. Written only when set."""
+    """The prompt's ``ref_id`` (kept on this PC only): the files' absolute
+    paths, whether the chat is Local only, and what was left out and why.
+    10-c review 5: Local only too, so the reply to its Send says the files
+    left out (by count: :func:`not_sent_line`); the paths it waits on name
+    the files already. ``once`` (10-c): a question asked for these files
+    only (``phone_send`` in the phone's chat, a Local only run's files): its
+    answer keeps no choice for the destination. Written only when set."""
     data: dict[str, Any] = {
         "paths": [str(p) for p in paths][:MAX_WAITING],
         "local_only": bool(local_only),
-        "left": [] if local_only else [[str(a), str(b)] for a, b in (left or [])][:MAX_WAITING],
+        "left": [[str(a), str(b)] for a, b in (left or [])][:MAX_WAITING],
     }
     if once:
         data["once"] = True
