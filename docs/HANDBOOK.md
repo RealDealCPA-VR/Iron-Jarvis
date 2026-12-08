@@ -1,7 +1,7 @@
 # Iron Jarvis — The Handbook
 
 *The user guide. What this app is, how to work it daily, and the rules it
-holds itself to. Current as of v1.705.0 (2026-11-19).*
+holds itself to. Current as of v1.706.0 (2026-11-19).*
 
 ---
 
@@ -129,7 +129,7 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
-## Ask your phone about one folder (v1.704.0)
+## Ask your phone about one folder (v1.706.0)
 
 Text "in the website folder, what is left to do?" from your phone (Telegram,
 Slack or email, whichever you set up) and Jarvis answers knowing what was

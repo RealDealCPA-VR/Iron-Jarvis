@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.706.0
+
+**Ask your phone about one folder.** Text "in the website folder, what is left to do?" from your phone (Telegram, Slack or email, whichever you set up) and Jarvis answers knowing what was done in that folder before, newest first, the way a chat in that folder is told.
+
 ## v1.705.0
 
 **Try a new model on your last five questions.** A model you downloaded can now be tried on the last five questions of one of your chats, with its answers shown beside the ones you got.
@@ -77,7 +81,3 @@
 ## v1.687.0
 
 **Noticed the third time, and a skill for one client.** When you finish the same kind of task in chat for the third time, on three different days within five weeks, the reply that finished it carries one quiet line that says so and offers a skill for it from tonight's review, with **Not for this** and **Stop noticing repeats**.
-
-## v1.686.0
-
-**Settle it: a night branch that would clash, settled on its own branch.** On **Coding sessions › Last night**, a task whose branch would clash with your main branch (*Merging would clash in a.py*) now offers a quiet press under that line: **Settle it**.
