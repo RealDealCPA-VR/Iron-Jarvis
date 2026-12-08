@@ -45,8 +45,10 @@ import {
   DOWNLOAD_EVENT_TYPES,
   LIBRARY_HREF,
   NOT_READ_POLL_MS,
+  READ_ENDS,
   REMOTE_POLL_MS,
   UNLISTED_AFTER_READS,
+  cardRead,
   foldDownload,
   isRemoteDownload,
   notReadWords,
@@ -54,6 +56,7 @@ import {
   unlistedWords,
   useRemoteDownloadsPoll,
   type Download,
+  type DownloadsPaired,
   type DownloadsRead,
 } from "@/lib/modelLibrary";
 import { useEvents } from "@/lib/useEvents";
@@ -84,10 +87,15 @@ import {
  * 43-c (third review): only a computer that ANSWERED with its downloads, and
  * without this one, is said to no longer list it. When its computer's
  * downloads could not be read (the list's `read`: it did not answer, it
- * answered without them, or this computer did not ask it), the card says
- * that, and asks again every NOT_READ_POLL_MS while the window shows, so a
- * download still running there is shown again; one that says no for good
- * ends the reading.
+ * answered without them), the card says that, and asks again every
+ * NOT_READ_POLL_MS while the window shows, so a download still running there
+ * is shown again; one that says no for good ends the reading.
+ *
+ * 43-c (fourth review): the list's `paired` names every pairing, and the card
+ * the pairing its download runs through (cardRead), so a computer that said
+ * no before this card read, one no longer paired (READ_ENDS: the reading
+ * ends) and one not heard from since this computer started (asked again by
+ * the daemon at each read) are each said as they are.
  */
 function ModelDownloadCardView({ card }: { card: ModelDownloadCard }) {
   const [rows, setRows] = useState<Download[]>([]);
@@ -100,8 +108,9 @@ function ModelDownloadCardView({ card }: { card: ModelDownloadCard }) {
   // No read again before the first one has answered (one read at a time).
   const [readOnce, setReadOnce] = useState(false);
   const misses = useRef(0);
+  const pairing = card.pairing ?? "";
   const take = useCallback(
-    (list: Download[], read: Record<string, DownloadsRead>) => {
+    (list: Download[], read: Record<string, DownloadsRead>, paired: DownloadsPaired) => {
       const mine = list.filter((d) => d.id === card.id);
       if (mine.length) {
         misses.current = 0;
@@ -113,7 +122,7 @@ function ModelDownloadCardView({ card }: { card: ModelDownloadCard }) {
         setUnlisted(true);
         return;
       }
-      const how = read[serverId] ?? "";
+      const how = cardRead(serverId, pairing, read, paired);
       if (how !== "answered") {
         // Nothing was said about it: not a read that misses it.
         misses.current = 0;
@@ -127,7 +136,7 @@ function ModelDownloadCardView({ card }: { card: ModelDownloadCard }) {
         setUnlisted(true);
       }
     },
-    [card.id, remoteId, serverId],
+    [card.id, remoteId, serverId, pairing],
   );
   useEffect(() => {
     let live = true;
@@ -137,7 +146,7 @@ function ModelDownloadCardView({ card }: { card: ModelDownloadCard }) {
     setReadOnce(false);
     readDownloadList()
       .then((got) => {
-        if (live) take(got.downloads, got.read);
+        if (live) take(got.downloads, got.read, got.paired);
       })
       .catch(() => undefined)
       .finally(() => {
@@ -175,7 +184,7 @@ function ModelDownloadCardView({ card }: { card: ModelDownloadCard }) {
     can_cancel: true,
   };
   useRemoteDownloadsPoll(
-    remote && readOnce && !unlisted && notRead !== "refused" && row.state === "downloading",
+    remote && readOnce && !unlisted && !READ_ENDS.has(notRead ?? "") && row.state === "downloading",
     take,
     notRead === null ? REMOTE_POLL_MS : NOT_READ_POLL_MS,
   );

@@ -99,11 +99,31 @@ export const UNLISTED_AFTER_READS = 2;
 export const NOT_READ_POLL_MS = 30_000;
 
 /** 43-c (third review): what asking another computer for its downloads came
- *  to, by its server's id (GET /fleet/downloads `read`): it sent them, it did
- *  not answer, it answered without them, or it said no for good. A server the
- *  answer does not name was not asked. */
-export type DownloadsRead = "answered" | "unanswered" | "unsent" | "refused";
-const DOWNLOADS_READS: ReadonlySet<string> = new Set(["answered", "unanswered", "unsent", "refused"]);
+ *  to, by its server's id (GET /fleet/downloads `read`), and (fourth review)
+ *  by its pairing's id (`paired`): it sent them, it did not answer, it
+ *  answered without them, it said no for good, or this computer can no
+ *  longer ask it (the pairing is gone, or has to be made again). */
+export type DownloadsRead = "answered" | "unanswered" | "unsent" | "refused" | "unpaired";
+const DOWNLOADS_READS: ReadonlySet<string> = new Set(["answered", "unanswered", "unsent", "refused", "unpaired"]);
+/** 43-c (fourth review): a card told one of these reads nothing again. */
+export const READ_ENDS: ReadonlySet<string> = new Set(["refused", "unpaired"]);
+
+/** 43-c (fourth review): what the list says of the computer a chat card's
+ *  download runs on: by its server (`read`), else by the pairing the card
+ *  names (`paired` names every pairing this computer has, so one it does
+ *  not name is gone); "" when nothing places it (the card names no pairing,
+ *  or the daemon could not read its pairings: `paired` null). */
+export function cardRead(
+  serverId: string,
+  pairing: string,
+  read: Record<string, DownloadsRead>,
+  paired: Record<string, DownloadsRead | ""> | null,
+): DownloadsRead | "" {
+  const named = read[serverId];
+  if (named) return named;
+  if (!pairing || paired === null) return "";
+  return Object.prototype.hasOwnProperty.call(paired, pairing) ? paired[pairing] : "unpaired";
+}
 
 /** 43-c (second review): a chat card whose download the list no longer
  *  holds: this PC's own list, or another computer that answered with its
@@ -117,9 +137,11 @@ export function unlistedWords(server: string, remote: boolean): string {
 
 /** 43-c (third review): chat's card for a download on another computer that
  *  is missing from the list because that computer's downloads could not be
- *  read (`how`; "" = this computer did not ask it: the pairing is gone, its
- *  switch is off as far as this computer knows, or it has not answered since
- *  this computer started). Says what happened, and never that it stopped. */
+ *  read (`how`, cardRead). Says what happened, and never that it stopped.
+ *  Fourth review: "asked again every 30 seconds" only where the daemon does
+ *  ask it at each read (it did not answer, or answered without them); a
+ *  computer that said no, or is no longer paired, is not read again; "" (the
+ *  card cannot be placed) names the Check that asks it. */
 export function notReadWords(server: string, how: DownloadsRead | ""): string {
   const where = server || "that computer";
   const unknown = "so how far this download got is not known here.";
@@ -127,7 +149,8 @@ export function notReadWords(server: string, how: DownloadsRead | ""): string {
   if (how === "unanswered") return `${server || "That computer"} did not answer just now, ${unknown} ${again}`;
   if (how === "unsent") return `${server || "That computer"} answered without its downloads just now, ${unknown} ${again}`;
   if (how === "refused") return `${server || "That computer"} no longer lets this computer see its downloads, ${unknown}`;
-  return `This computer cannot see the downloads on ${where} just now, ${unknown} ${again}`;
+  if (how === "unpaired") return `${server || "That computer"} is on a computer this one is no longer paired with, ${unknown}`;
+  return `This computer cannot see the downloads on ${where} just now, ${unknown} Check on Your other computers asks that computer again.`;
 }
 
 /** 43-b: one model a server has installed. `loaded` null = not known. */
@@ -370,7 +393,7 @@ export function remoteRunning(list: Download[]): boolean {
  *  to (`read`). The Models tab and the chat card under a reply both use it. */
 export function useRemoteDownloadsPoll(
   active: boolean,
-  onList: (list: Download[], read: Record<string, DownloadsRead>) => void,
+  onList: (list: Download[], read: Record<string, DownloadsRead>, paired: DownloadsPaired) => void,
   every: number = REMOTE_POLL_MS,
 ): void {
   const latest = useRef(onList);
@@ -385,7 +408,7 @@ export function useRemoteDownloadsPoll(
       reading = true;
       readDownloadList()
         .then((got) => {
-          if (live) latest.current(got.downloads, got.read);
+          if (live) latest.current(got.downloads, got.read, got.paired);
         })
         .catch(() => undefined)
         .finally(() => {
@@ -501,10 +524,20 @@ export async function startDownload(node: string, model: string): Promise<Downlo
   return decodeDownload(res?.download);
 }
 
+/** 43-c (fourth review): what asking each paired computer came to, by EVERY
+ *  pairing's id ("" = it could not be asked from here just now); null when
+ *  the daemon did not say (it could not read its pairings). */
+export type DownloadsPaired = Record<string, DownloadsRead | ""> | null;
+
 /** The newest downloads, and (43-c, third review) what asking each other
- *  computer for its downloads came to, by its server's id. */
-export async function readDownloadList(): Promise<{ downloads: Download[]; read: Record<string, DownloadsRead> }> {
-  const res = await get<{ downloads?: unknown; read?: unknown }>("/fleet/downloads");
+ *  computer for its downloads came to, by its server's id, and (fourth
+ *  review) by its pairing's id. */
+export async function readDownloadList(): Promise<{
+  downloads: Download[];
+  read: Record<string, DownloadsRead>;
+  paired: DownloadsPaired;
+}> {
+  const res = await get<{ downloads?: unknown; read?: unknown; paired?: unknown }>("/fleet/downloads");
   const downloads = Array.isArray(res?.downloads)
     ? res.downloads.map(decodeDownload).filter((d): d is Download => !!d)
     : [];
@@ -515,7 +548,16 @@ export async function readDownloadList(): Promise<{ downloads: Download[]; read:
       if (typeof how === "string" && DOWNLOADS_READS.has(how)) read[id.slice(0, 80)] = how as DownloadsRead;
     }
   }
-  return { downloads, read };
+  let paired: DownloadsPaired = null;
+  const said = res?.paired;
+  if (said && typeof said === "object" && !Array.isArray(said)) {
+    paired = {};
+    for (const [id, how] of Object.entries(said as Record<string, unknown>).slice(0, 200)) {
+      if (typeof how !== "string") continue;
+      paired[id.slice(0, 80)] = DOWNLOADS_READS.has(how) ? (how as DownloadsRead) : "";
+    }
+  }
+  return { downloads, read, paired };
 }
 
 export async function readDownloads(): Promise<Download[]> {

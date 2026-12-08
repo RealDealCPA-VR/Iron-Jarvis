@@ -25,6 +25,12 @@
  *    asks again every 30 s, so a download still running there shows again; a
  *    computer that says no for good ends the reading. The card never reads
  *    again before its first read has answered.
+ *  - Fourth review: the list's `paired` names every pairing, and the card
+ *    the pairing it runs through. A desk that said no before the card read,
+ *    and a computer no longer paired, are said so and not read again; a desk
+ *    not heard from since this computer started is said not to answer, asked
+ *    every 30 s, and shown again when it answers. "Asked again" is never said
+ *    of a card nothing places: it names Check instead.
  *
  * The REAL ModelLibrary; only the transport is mocked.
  */
@@ -32,8 +38,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render, screen, within } from "@testing-library/react";
 
-/** One answer of GET /fleet/downloads: its rows, or its rows and `read`. */
-type ListAnswer = Record<string, unknown>[] | { downloads: Record<string, unknown>[]; read: Record<string, string> };
+/** One answer of GET /fleet/downloads: its rows, or its rows and `read`
+ *  (and `paired`). */
+type ListAnswer =
+  | Record<string, unknown>[]
+  | { downloads: Record<string, unknown>[]; read: Record<string, string>; paired?: Record<string, string> | null };
 
 const hooks = vi.hoisted(() => ({
   gets: [] as string[],
@@ -86,6 +95,7 @@ import {
   NOT_READ_POLL_MS,
   REMOTE_POLL_MS,
   UNLISTED_AFTER_READS,
+  cardRead,
   decodeDownload,
   notReadWords,
   progressWords,
@@ -288,10 +298,11 @@ describe("Model servers › Models: a server on another computer", () => {
 });
 
 describe("chat's download card: a download on another computer", () => {
-  function card(id: string, server: string) {
+  function card(id: string, server: string, pairing = "") {
     return decodeConfigCards([
       { kind: "download", id, node_id: id.split("~")[0], model: "qwen3:8b", name: "Qwen3 8B", server,
-        source: "Ollama's library", size_words: "5.2 GB", free_after_words: "", bytes_total: 5_200_000_000 },
+        source: "Ollama's library", size_words: "5.2 GB", free_after_words: "", bytes_total: 5_200_000_000,
+        ...(pairing ? { pairing } : {}) },
     ]);
   }
   const words = () => screen.getByTestId("download-card-row-words").textContent ?? "";
@@ -471,13 +482,15 @@ describe("chat's download card: a download on another computer", () => {
     expect(downloadReads()).toBe(10);
   });
 
-  it("a desk this computer did not ask (not heard from since it started): says so, asks every 30 s", async () => {
+  it("a card nothing places (it names no pairing): never says it is asked again, names Check, reads every 30 s", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: false });
     hooks.downloads = [[], [remoteRow("downloading", { percent: 60, bytes_done: 3_120_000_000 })]];
     render(<ConfigCards cards={card("peer-0123456789~dl_1", "desk · Ollama")} onSettle={() => {}} />);
     await flush();
     expect(notRead()).toBe(notReadWords("desk · Ollama", ""));
     expect(notRead()).toMatch(/^This computer cannot see the downloads on desk · Ollama just now/);
+    expect(notRead()).toContain("Check on Your other computers asks that computer again.");
+    expect(notRead()).not.toContain("asked again every 30 seconds");
     expect(unlisted()).toBe("");
     await act(async () => {
       await vi.advanceTimersByTimeAsync(NOT_READ_POLL_MS - 10);
@@ -488,6 +501,101 @@ describe("chat's download card: a download on another computer", () => {
     });
     expect(downloadReads()).toBe(2);
     expect(words()).toContain("60%");
+  });
+
+  // 43-c (fourth review): a desk that said no (its switch went off) was
+  // forgotten, so its servers left `read` and the card said "asked again
+  // every 30 seconds" forever while nothing asked it. `paired` names every
+  // pairing, and the card the pairing its download runs through.
+  const PAIRING = "peer_0a1b2c3d4e5f";
+  const byPairing = (how: string | null, rows: Record<string, unknown>[] = [], read: Record<string, string> = {}): ListAnswer => {
+    const paired: Record<string, string> | null =
+      how === null ? null : how === "gone" ? { peer_other: "answered" } : { [PAIRING]: how };
+    return { downloads: rows, read, paired };
+  };
+
+  it("a desk that said no before the card read: says so at once, and nothing is read again", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: false });
+    hooks.downloads = [byPairing("refused")];
+    render(<ConfigCards cards={card("peer-0123456789~dl_1", "desk · Ollama", PAIRING)} onSettle={() => {}} />);
+    await flush();
+    expect(notRead()).toBe(notReadWords("desk · Ollama", "refused"));
+    expect(notRead()).toMatch(/^desk · Ollama no longer lets this computer see its downloads/);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(NOT_READ_POLL_MS * 3);
+    });
+    expect(downloadReads()).toBe(1);
+  });
+
+  it("a computer no longer paired (the list does not name its pairing): says so, and nothing is read again", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: false });
+    hooks.downloads = [[remoteRow("downloading")], byPairing("gone")];
+    render(<ConfigCards cards={card("peer-0123456789~dl_1", "desk · Ollama", PAIRING)} onSettle={() => {}} />);
+    await flush();
+    expect(words()).toContain("50%");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(REMOTE_POLL_MS);
+    });
+    expect(downloadReads()).toBe(2);
+    expect(notRead()).toBe(notReadWords("desk · Ollama", "unpaired"));
+    expect(notRead()).toMatch(/^desk · Ollama is on a computer this one is no longer paired with/);
+    expect(unlisted()).toBe("");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(NOT_READ_POLL_MS * 3);
+    });
+    expect(downloadReads()).toBe(2);
+  });
+
+  it("a desk not heard from since this computer started: did not answer, asked every 30 s, shown when it answers", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: false });
+    hooks.downloads = [
+      byPairing("unanswered"),
+      byPairing("unanswered"),
+      byPairing("answered", [remoteRow("downloading", { percent: 60, bytes_done: 3_120_000_000 })],
+        { "peer-0123456789": "answered" }),
+    ];
+    render(<ConfigCards cards={card("peer-0123456789~dl_1", "desk · Ollama", PAIRING)} onSettle={() => {}} />);
+    await flush();
+    expect(notRead()).toBe(notReadWords("desk · Ollama", "unanswered"));
+    expect(notRead()).toContain("It is asked again every 30 seconds while this window is open.");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(NOT_READ_POLL_MS);
+    });
+    expect(downloadReads()).toBe(2);
+    expect(notRead()).toMatch(/did not answer just now/);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(NOT_READ_POLL_MS);
+    });
+    expect(downloadReads()).toBe(3);
+    expect(words()).toContain("60%");
+    expect(notRead()).toBe("");
+  });
+
+  it("pairings the daemon could not read (paired null): never said to be no longer paired", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: false });
+    hooks.downloads = [byPairing(null)];
+    render(<ConfigCards cards={card("peer-0123456789~dl_1", "desk · Ollama", PAIRING)} onSettle={() => {}} />);
+    await flush();
+    expect(notRead()).toBe(notReadWords("desk · Ollama", ""));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(NOT_READ_POLL_MS);
+    });
+    expect(downloadReads()).toBe(2);
+  });
+
+  it("is placed by its server first, then by its pairing; a pairing the list does not name is gone", () => {
+    const read = { "peer-0123456789": "unsent" } as const;
+    expect(cardRead("peer-0123456789", PAIRING, read, { [PAIRING]: "refused" })).toBe("unsent");
+    expect(cardRead("peer-9999999999", PAIRING, read, { [PAIRING]: "refused" })).toBe("refused");
+    expect(cardRead("peer-9999999999", PAIRING, {}, { [PAIRING]: "" })).toBe("");
+    expect(cardRead("peer-9999999999", PAIRING, {}, {})).toBe("unpaired");
+    expect(cardRead("peer-9999999999", PAIRING, {}, null)).toBe("");
+    expect(cardRead("peer-9999999999", "", {}, {})).toBe("");
+    // The card keeps the pairing it was given; junk is dropped.
+    const [kept] = card("peer-0123456789~dl_1", "desk · Ollama", PAIRING);
+    expect(kept).toMatchObject({ pairing: PAIRING });
+    const [junk] = decodeConfigCards([{ kind: "download", id: "x~dl_1", node_id: "x", pairing: "<b>no</b>" }]);
+    expect("pairing" in junk).toBe(false);
   });
 
   it("a desk that answered without its downloads says that, never that it no longer lists it", async () => {

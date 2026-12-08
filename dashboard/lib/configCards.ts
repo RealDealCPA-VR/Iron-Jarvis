@@ -126,6 +126,10 @@ export interface ModelDownloadCard {
   size_words: string;
   free_after_words: string;
   bytes_total: number | null;
+  /** 43-c (fourth review): the pairing a download on another computer runs
+   *  through (absent for this computer's own), so the card can say what
+   *  this computer knows of that computer whatever happened since. */
+  pairing?: string;
 }
 
 /** Next leaps 43-d: a model try chat started (`model_try`). The card reads
@@ -203,6 +207,7 @@ export function decodeConfigCards(raw: unknown): ConfigCard[] {
         size_words: str(r.size_words).slice(0, 60),
         free_after_words: str(r.free_after_words).slice(0, 120),
         bytes_total: typeof r.bytes_total === "number" && Number.isFinite(r.bytes_total) ? r.bytes_total : null,
+        ...(/^[A-Za-z0-9_-]{1,80}$/.test(str(r.pairing)) ? { pairing: str(r.pairing) } : {}),
       });
     } else if (
       r.kind === "try" &&
