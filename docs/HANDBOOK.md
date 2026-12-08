@@ -182,7 +182,10 @@ that matters to it happens, and it tells you only when there is something new.
   or to this PC's notifications and adds nothing to the bell, finished or
   not: its report in the chat is the notice. The goal's finish, a pause
   because its tries kept failing, and a question a try asks you still reach
-  you as before.
+  you as before. A goal you pressed **Stop reporting** on has no chat to
+  report to, so it says nothing about a try it woke for, even one that
+  changed something; its card on **Autonomy** counts it ("Woke 3 times, ran
+  3.").
 - **Tell me less.** On the goal's card (**Autonomy**) and under a goal's
   report in the chat: after it, the goal tells you only when it finishes or
   needs you. **Undo** puts back when it tells you and nothing else: a goal

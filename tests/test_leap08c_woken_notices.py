@@ -18,6 +18,8 @@ its sink counted). Pinned:
   the one notice (its first try, in the chat);
 * a woken try that FAILED rings nothing either (the bell's and the tray's
   rule read the same ``woken`` mark); the goal's report says it in the chat;
+* a goal with no chat (Stop reporting) says nothing of a woken try, even
+  one that changed something; its card counts it;
 * the control: a try a person started (Run now) still sends its line;
 * a helper run a woken try hands work to (``delegate`` / ``spawn_agent``)
   carries the mark, and a person's follow-up (Continue) never does.
@@ -157,6 +159,34 @@ async def test_a_woken_try_that_failed_rings_nothing_and_the_goal_says_it_in_its
     assert bell_pings(ev) is False and tray_says(ev) is False, ev
     assert desk.phone.sent[before:] == [] and desk.this_pc == []
     assert len(desk.told) == 2, "its check says something new: the goal reports it in the chat"
+
+
+async def test_a_goal_with_no_chat_says_nothing_of_a_woken_try_and_its_card_counts_it(desk, monkeypatch):
+    """Review 4: a goal that reports to no chat (Stop reporting sets its
+    chat to "") says nothing of a try it woke for, even one that changed
+    something: no chat report, no phone line, no This PC line. Its card on
+    Autonomy counts the try. The Handbook says so."""
+
+    async def changed(session_id):
+        return {**NOTHING, "files_created": ["prices.csv"], "revertable": 1, "session_id": session_id}
+
+    monkeypatch.setattr(desk.p.goal_engine, "_try_receipt", changed)
+    goal = await desk.p.goal_engine.create_goal(
+        name="prices", contract_text="Keep the price list in step with the supplier's page.",
+        budget={"max_dollars": 50}, chat_thread_id="", origin="chat", wake_on=[{"kind": "webhook"}],
+    )
+    before = len(desk.phone.sent)
+    ran = []
+    for _ in range(3):
+        desk.clock[0] += timedelta(minutes=16)
+        out = await desk.p.goal_engine.run_iteration(goal.id, wake=_wake())
+        if out.get("session_id"):
+            ran.append(out["session_id"])
+    assert len(ran) == 3, ran
+    assert desk.told == [], "no chat: no report"
+    assert desk.phone.sent[before:] == [] and desk.this_pc == [], "a woken try sends no line"
+    row = desk.p.goal_engine.store.get(goal.id)
+    assert W.state_words(row)["counts_words"] == "Woke 3 times, ran 3."
 
 
 async def test_the_control_a_try_a_person_started_still_sends_its_line(desk):
