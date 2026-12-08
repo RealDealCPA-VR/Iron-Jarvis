@@ -1541,6 +1541,35 @@ async def test_a_desk_whose_library_is_not_held_is_named_by_its_last_ask(tmp_pat
     assert asked == (once if came in ("refused", "unpaired") else once * 3)
 
 
+async def test_every_held_library_is_asked_and_a_row_keeps_its_own_servers_id(tmp_path, monkeypatch):
+    """A desk whose servers here do not download (LM Studio only), or whose
+    library lists none, is still asked for its downloads (a card's download
+    may be on a server it no longer lists); a row on a server this copy of
+    its library does not list keeps that server's own id, never another's."""
+    from iron_jarvis.peers import library_door as LD
+
+    d, _, _ = _wire(tmp_path, [], monkeypatch=monkeypatch)
+    d.peer_libraries = {"p1": {"name": "desk", "manage": True,
+                               "servers": [{"id": "lms", "label": "desk · LM Studio", "kind": "lmstudio"}]}}
+    asked: list[tuple[str, str]] = []
+
+    async def fake_ask(_d, t, method, path, **_kw):
+        asked.append((t.computer, path))
+        return {"downloads": [{"id": "dl_9", "node_id": "box2", "model": QWEN, "state": "downloading"}]}
+
+    monkeypatch.setattr(LD, "_ask", fake_ask)
+    nid = MR.peer_node_id("p1", "box2")
+    for servers, named in (([{"id": "lms", "label": "desk · LM Studio", "kind": "lmstudio"}],
+                            {MR.peer_node_id("p1", "lms"): "answered"}), ([], {})):
+        d.peer_libraries["p1"]["servers"] = servers
+        asked.clear()
+        read: dict[str, str] = {}
+        (row,) = await LD.downloads(d, read=read)
+        assert asked == [("desk", LD.DOWNLOADS_PATH)]
+        assert (row["id"], row["node_id"], row["server"]) == (f"{nid}~dl_9", nid, "desk · box2")
+        assert read == named
+
+
 def test_a_paired_computer_is_asked_again_sooner_than_chats_card_reads():
     """The card's 'asked again every 30 seconds' is true only while a read
     every NOT_READ_POLL_MS finds the computer asked since the last one."""

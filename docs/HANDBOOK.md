@@ -166,12 +166,13 @@ remove, from this computer.
   (its switch is off, or it no longer knows the laptop), the row goes. A
   card in chat whose download the desk's answer no longer holds (it is
   older than the newest 20, or the desk lost it) says so in place of the
-  row, and is not read again. If the desk does not answer, answers without
-  its downloads, or cannot be asked just now, the card says that instead
-  (never that the desk stopped listing it) and asks again every 30 seconds
-  while the window is open, so a download still running there shows again
-  when the desk answers. If the desk says no, the card says so and is not
-  read again.
+  row, and is not read again. If the desk does not answer, or answers
+  without its downloads, the card says that instead (never that the desk
+  stopped listing it) and the desk is asked again every 30 seconds while
+  the window is open, after the laptop restarts too, so a download still
+  running there shows again when the desk answers, with nothing to press.
+  If the desk says no, even before the card is shown, or the two computers
+  are no longer paired, the card says so and is not read again.
 - **On the desk.** The desk does each download, load and removal itself,
   and records it as asked by the laptop: the download's row says "Asked by
   laptop.", and Activity's line for a load, an unload or a removal says
@@ -196,7 +197,9 @@ remove, from this computer.
   with an older version, whenever you saved it, is asked again once when
   Iron Jarvis starts (if it is not running then, at a later start), while
   **Check model servers in the background** is on, as it is unless you
-  turned it off; nothing to press. Load and Unload work for both. Neither lets another app remove a model: remove it in LM
+  turned it off; nothing to press. The custom endpoint address you typed
+  in Settings is left as it is: that address can later point at another
+  server. Load and Unload work for both. Neither lets another app remove a model: remove it in LM
   Studio's own app, or delete its file. LM Studio loads with its own room
   setting, and the room it gave is read back and used by chat. Iron Jarvis
   does not download into LM Studio yet.
