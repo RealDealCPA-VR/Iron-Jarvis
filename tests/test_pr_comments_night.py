@@ -745,3 +745,18 @@ async def test_a_step_the_night_posture_declined_is_never_committed(app, tmp_pat
     # Its change waits in the session's folder for the user, as the words say.
     assert (w["wt"] / "app.py").read_text(encoding="utf-8") == "x = 3\n"
     _nothing_left_the_pc(w)
+
+
+def test_the_phones_start_card_counts_an_answer_run_under_night_tasks_at_once(app, tmp_path):
+    """The phone's Start card says when a task waits for room (its words
+    only): an overnight answer run takes one of "Night tasks at once" too."""
+    from iron_jarvis.harness.phone_code import _wait_words
+
+    platform = app.state.platform
+    platform.config.night_max_at_once = 1
+    folder = tmp_path / "work"
+    folder.mkdir()
+    assert _wait_words(platform, str(folder)) == ""
+    assert PN.begin(platform.engine, night="2026-11-20", thread_id="t-other", folder="", branch="ij/x", title="t",
+                    local_only=False, n=1)
+    assert _wait_words(platform, str(folder)) == " It waits until one of the 1 running now ends."

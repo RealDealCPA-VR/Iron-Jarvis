@@ -146,19 +146,31 @@ branch and your replies.
 - **Inside the night window only.** Nothing starts outside it, nothing starts
   under Emergency stop, and a run stops before its next comment once the
   window closes. A session whose run stopped gets no second run that night.
-  A run takes the room of one task under **Runs at once**.
+  Each session's run counts as one of **Night tasks at once**, the same as a
+  night task, so the two together never pass that number.
+- **Open pull requests only.** A pull request merged or closed on GitHub, or
+  one with no new comment for 30 days, is passed over. The PC is not kept
+  awake for it, nor for a session set to plan first, a folder with changes
+  not committed yet, or a session whose run already stopped tonight.
 - **Careful, like a check fix.** Each comment gets one turn on the session's
   own model, under the night shift's careful settings for that turn only. A
   step that needs your OK is not done, and that answer is not committed. A
-  comment whose answer stopped is never tried again by itself: it waits for
+  comment whose answer stopped is not tried again by itself: it waits for
   your **Answer these**. Emergency stop stops the run at once.
+- **Your pay-per-use limit holds.** On a model billed per use, each answer
+  may spend only what is left of your pay-per-use limit (Settings › Models ›
+  Model team), as a night task's turn may. With nothing left, or the limit at
+  $0, no comment is answered, and Last night says why.
 - **Nothing leaves this PC.** Each answer is one commit on the session's
-  branch, never pushed, and no reply is posted. In the morning, **Last
-  night** lists each session: *2 review comments answered on ij/fix
-  (2 commits), not pushed.* Press **Open**, read the answers, then **Push and
-  reply** on the card.
+  branch, not pushed, and no reply is posted. In the morning, **Last night**
+  lists each session: *2 review comments answered on ij/fix (2 commits), not
+  pushed.* and *Push and reply waits in the session.* Press **Open**, read the
+  answers, then **Push and reply** on the card. Afterwards the line says
+  *pushed since*.
 - **One notice.** The night's one notice counts them (*Last night: 2 review
-  comments answered*). A Local only session is named only as one.
+  comments answered*). While a folder's switch is on, that notice waits for
+  the night window to close, so a comment answered late in the night is in
+  it. A Local only session is named only as one.
 
 ---
 
