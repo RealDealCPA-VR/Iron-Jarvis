@@ -365,7 +365,8 @@ you type into a phone conversation in the app.
   wrote:" or "From: …" in those seven languages. An earlier email marked
   any other way reads as your words. A line of yours that looks like one
   of those ("From: " and a space at its start, or a whole line like "On
-  Monday Sam wrote:") ends what is read for a folder's name.
+  Monday Sam wrote:") ends what is read for a folder's name, and so can a
+  line of yours right above such a line with no empty line between.
 
 Good to know: the reply is written by the chat's model from these lines, so
 its wording can differ. What Iron Jarvis finds in your memory can still
@@ -2431,9 +2432,11 @@ Nothing to turn on: the words of your message are enough, as in the app.
   open. What is open stays in the app.
 - **At most eight pieces** in one answer. It says how many more there are,
   so you can ask for a shorter range or with a few more words.
-- **No folders, files or links.** A title that holds a full path is sent
-  with the path cut to its last part ("Tidy old images"). The folders, the
-  files, the decisions and the rows you press are in the app.
+- **Titles, not folders, files or links.** A title that holds a full path
+  is sent with the path cut to its last part ("Tidy old images"); a shorter
+  "Sites/shop", a file's name or a link typed into a title goes as typed.
+  The folders, the files, the decisions and the rows you press are in the
+  app.
 - **A client's name only when you sent it.** A piece of work is sent only
   when every client it belongs to, and every client its title names
   (written in any case), is one your own message named. "What did we finish
@@ -9406,7 +9409,8 @@ takes files now.
   yourself does count, and so does what your mail app adds that Jarvis
   doesn't know (some phone companies add their own line, and a reply can
   introduce the earlier email in another language or with Outlook's "From: …
-  Sent: …" lines): the recording is then a file to work on, not heard, so
+  Sent: …" lines, or come as formatted text only, with no plain copy): the
+  recording is then a file to work on, not heard, so
   delete that before you send, or send the voice memo as a new email. When a
   recording can't be heard, a subject that is only its name
   waits with it; any other subject is answered at once. A Local only chat

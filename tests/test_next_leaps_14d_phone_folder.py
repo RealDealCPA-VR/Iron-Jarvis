@@ -529,6 +529,9 @@ MAIL_CFG = {"host": "smtp.example.com", "imap_host": "imap.example.com", "userna
 #: last answer quoted under it: it names the Website folder.
 ON_WROTE = "On Mon, Dec 7, 2026 at 9:00 AM Iron Jarvis <jarvis@example.com> wrote:"
 QUOTED = "> In the Website folder, the newest piece is Contact form fix."
+#: H-13's last review: words the owner types BELOW an earlier e-mail; they
+#: name another folder than the earlier e-mail does.
+BELOW = "what is left in the shop site folder?"
 
 
 class _IMAP:
@@ -640,8 +643,9 @@ def test_an_email_names_a_folder_only_in_what_the_owner_typed_into_it(tmp_path, 
         _mail("Re: Iron Jarvis", f"thanks!\n\n{ON_WROTE}\n{QUOTED}\n"),
         # A reply that names another folder: that one, not two.
         _mail("Re: Iron Jarvis", f"and what is left in the shop site folder?\n\n{ON_WROTE}\n{QUOTED}\n"),
-        # Typed below the quote.
-        _mail("Re: Iron Jarvis", f"{ON_WROTE}\n{QUOTED}\n\nthanks!\n"),
+        # Typed below the quote (H-13's last review: words that name another
+        # folder, so a break that reads them binds it).
+        _mail("Re: Iron Jarvis", f"{ON_WROTE}\n{QUOTED}\n\n{BELOW}\n"),
         # Outlook's reply: the earlier e-mail under a line, with no ">".
         _mail("RE: Iron Jarvis", "ok, thanks\n\n________________________________\n"
               "From: Iron Jarvis <jarvis@example.com>\nSent: Monday, December 7, 2026 9:00 AM\n"
@@ -1457,6 +1461,23 @@ def test_the_line_that_introduces_a_quote_is_not_the_owners_words_in_any_of_the_
     assert typed_in_email("A question", body) == "A question\nthanks"
 
 
+@pytest.mark.parametrize("earlier", [
+    f"{ON_WROTE}\n{QUOTED}",
+    f"{ON_WROTE}\n\n{EARLIER}",
+    f"From: Iron Jarvis <jarvis@example.com>\nSent: Monday, December 7, 2026 9:00 AM\n\n{EARLIER}",
+    f"Von: Iron Jarvis <jarvis@example.com>\nGesendet: Montag, 7. Dezember 2026 09:00\n\n{EARLIER}",
+    f"---------- Forwarded message ---------\nFrom: Bob <bob@example.com>\n\n{EARLIER}",
+], ids=["a quote with '>'", "an introduction, no '>'", "Outlook's headers", "Outlook's headers in German",
+        "a forward"])
+@pytest.mark.parametrize("gap", ["\n\n", "\n"], ids=["a blank line above", "no blank line above"])
+def test_words_typed_below_an_earlier_email_are_not_read(earlier, gap):
+    """H-13's last review: the Handbook says the earlier e-mail, "and
+    anything you type below it", name no folder. Words typed under it that
+    name another folder are not read, however the earlier e-mail is marked."""
+    body = f"thanks\n\n{earlier}{gap}{BELOW}\n"
+    assert typed_in_email("A question", body) == "A question\nthanks"
+
+
 @pytest.mark.parametrize("subject", ["I: Website folder", "RES: Website folder", "ENC: Website folder",
                                      "Doorst: Website folder", "AW: Website folder",
                                      "Antwort: Website folder", "Rif: Website folder"])
@@ -1583,6 +1604,31 @@ def test_an_email_sent_as_html_only_or_with_no_quote_marks_names_no_folder_in_th
     assert f"wrote:{EARLIER}" in seen["system"][0]
 
 
+@pytest.mark.usefixtures("no_network")
+def test_words_typed_below_an_html_quote_name_no_folder(tmp_path, monkeypatch):
+    """H-13's last review: an e-mail sent as HTML only with words typed
+    after its <blockquote> (Gmail's, and Apple Mail's, its introduction inside
+    the quote) that name another folder: they are not read, as a plain
+    reply's are not. The control: the same words typed above the quote bind."""
+    d, app = _door(tmp_path, monkeypatch)
+    site, shop = tmp_path / "Website", tmp_path / "Shop site"
+    site.mkdir()
+    shop.mkdir()
+    s = SimpleNamespace(engine=d.platform.engine)
+    _chat(s, "Contact form fix", str(site), hours_ago=2)
+    _chat(s, "Logo ideas", str(shop), hours_ago=1)
+    below = f'<div dir="ltr">{BELOW}</div>'
+    mails = [
+        _mail("Re: Iron Jarvis", GMAIL_HTML + below, html=True),
+        _mail("Re: Iron Jarvis", APPLE_HTML.replace("</body>", f"{below}</body>"), html=True),
+        _mail("Re: Iron Jarvis", GMAIL_HTML.replace('<div dir="ltr">thanks</div>', below), html=True),
+    ]
+    seen, _fake = _run_door(d, monkeypatch, [], channel=_mailbox(monkeypatch, mails))
+    assert seen["named"] == ["", "", str(shop)]
+    # The turn still reads the whole e-mail, the words below included.
+    assert BELOW in seen["system"][0]
+
+
 def test_an_html_only_replys_quote_is_not_its_own_words_as_a_plain_replys_is(monkeypatch):
     """What the e-mail channel hands on as the sender's own words, what a
     folder is read from: an HTML-only reply's quote and the English line
@@ -1616,6 +1662,9 @@ def test_an_html_only_emails_own_words_keep_its_lines_and_mark_its_quote():
     em = message_from_bytes(_mail("Re: Iron Jarvis", GMAIL_HTML, html=True).as_bytes())
     assert _email_body(em, lines=True) == f"thanks\n{ON_WROTE}\n> {EARLIER}"
     assert _email_body(em) == f"thanks{ON_WROTE}{EARLIER}"
+    # Words typed after the <blockquote> are a line of their own, unmarked.
+    em = message_from_bytes(_mail("Re: Iron Jarvis", GMAIL_HTML + f"<div>{BELOW}</div>", html=True).as_bytes())
+    assert _email_body(em, lines=True) == f"thanks\n{ON_WROTE}\n> {EARLIER}\n{BELOW}"
     em = message_from_bytes(_mail("RE: Website folder", OUTLOOK_HTML, html=True).as_bytes())
     assert _email_body(em, lines=True).splitlines()[:2] == [
         "ok, thanks", "From: Iron Jarvis <jarvis@example.com>"]
