@@ -1287,9 +1287,10 @@ class GoalEngine:
             return
         if chat and woke and await asyncio.to_thread(self._chat_gone, chat):
             # H-12: a goal whose chat was deleted is as one with no chat (Stop
-            # reporting) for a try it woke for: no report, so no bell either
-            # (``report.chat_gone``, a woken try's only way to ring it). Its
-            # card counts the try; Run now and a schedule's try still find
+            # reporting) for a try it woke for: no report, so no
+            # ``report.chat_gone`` row in the bell either. (A told try into an
+            # ARCHIVED chat still adds ``report.arrived``: an 08-c gap, not
+            # changed here.) Its card counts the try; Run now and a schedule's try still find
             # the chat gone, clear the link and say so once.
             chat = ""
         sid = str(result.get("session_id") or "")
