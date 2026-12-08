@@ -16,6 +16,7 @@ import csv
 import importlib.util
 import json
 import os
+import re
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -135,15 +136,30 @@ def test_start_refuses_live_ports_the_real_state_and_a_checkout(tmp_path, monkey
 # ---- the card rule and the plan --------------------------------------------- #
 
 
-def test_the_card_rule_allows_computing_and_reading_once_and_declines_the_rest():
-    for tool in M.COMPUTE_TOOLS + ("read_file", "read_document", "excel_read", "file_search"):
+ALLOW_ONCE = {"read_file", "read_document", "excel_read", "list_files", "list_folder", "file_search", "calculate",
+              "tool_script", "excel_query", "excel_profile"}
+
+
+def test_the_card_rule_allows_exactly_ten_tools_once_and_declines_the_rest():
+    assert set(M.ALLOW_ONCE) == ALLOW_ONCE
+    for tool in sorted(ALLOW_ONCE):
         assert M.answer_card_decision({}, tool) == "once"
-    for tool in ("shell", "write_file", "send_email", "delete_file", ""):
+    declined = ("run_code", "repl", "secret_list", "web_search", "web_fetch", "browser_navigate", "browser_click",
+                "browse", "shell", "write_file", "send_email", "delete_file", "")
+    for tool in declined:
         assert M.answer_card_decision({}, tool) == "deny"
+    # Every web or browser tool the app registers is declined (not only the ones named above).
+    from iron_jarvis.capability_search.index import READS_ONLY
+
+    for tool in READS_ONLY:
+        if tool not in ALLOW_ONCE:
+            assert M.answer_card_decision({}, tool) == "deny"
+    src = (ROOT / "scripts" / "measure_answer_yardstick.py").read_text(encoding="utf-8")
+    assert "READS_ONLY" not in src  # never imported wholesale
 
 
 def test_a_reply_answers_its_cards_by_this_rule_and_the_intent_rule_is_unchanged():
-    frames = [("approval", {"id": "a1", "tool": "run_code"}), ("approval", {"id": "a2", "tool": "shell"}),
+    frames = [("approval", {"id": "a1", "tool": "calculate"}), ("approval", {"id": "a2", "tool": "shell"}),
               ("token", {"text": "It is 12."}), ("done", {"reply": "It is 12."})]
     answered = []
 
@@ -157,6 +173,17 @@ def test_a_reply_answers_its_cards_by_this_rule_and_the_intent_rule_is_unchanged
     IY.drive_reply(iter(frames), {"id": "j1", "kind": "job", "needs": [["shell"]]}, answer, FakeClock(), 10.0)
     assert answered == [("a1", "deny"), ("a2", "once")]  # the intent yardstick's own rule
     assert IY.Runner.decide is None and M.AnswerRunner.decide is None
+
+
+def test_a_card_rule_set_on_a_class_cannot_bind_as_a_method():
+    with pytest.raises(TypeError, match="called as a method"):
+        class Bad(IY.Runner):  # noqa: F841
+            decide = M.answer_card_decision
+
+    class Fine(IY.Runner):
+        decide = staticmethod(M.answer_card_decision)
+
+    assert Fine.decide is M.answer_card_decision  # a staticmethod reads back as the plain function
 
 
 def test_the_plan_asks_each_row_once_and_skips_what_is_done():
@@ -190,6 +217,7 @@ def _state_db(root: Path, t0: datetime) -> Path:
         db.add(ChatTurnRecord(id="turn-1", thread_id="th1", status="done", started_at=t0, updated_at=t0))
         db.add(ChatTurnRecord(id="turn-3", thread_id="th3", status="done", started_at=now - timedelta(seconds=30),
                               updated_at=now + timedelta(seconds=60)))
+        db.add(ChatTurnRecord(id="turn-4", thread_id="th4", status="done", started_at=t0, updated_at=t0))
         db.commit()
 
     class Bus:
@@ -224,16 +252,31 @@ def _runner(tmp_path: Path, set_name: str = "practice") -> "M.AnswerRunner":
     return M.AnswerRunner(args, "tok", "9.9.9", FakeClock())
 
 
-def test_the_checked_again_counts_come_from_the_events_of_this_turn(tmp_path):
+NONE = dict.fromkeys(("check_again_sent_back", "side_question_sent_back", "gave_up_loop_or_closing_offer",
+                      "nudges_without_turn"))
+
+
+def test_each_send_back_count_comes_from_the_events_of_this_turn_under_its_true_name(tmp_path):
     db = _state_db(tmp_path / "root", datetime(2026, 3, 1, 12, 0, 0))
+    assert tuple(NONE) == M.SENT_BACK_KEYS
     conn = IY.open_read_only(str(db))
     try:
-        assert M.read_checked_again(conn, "turn-1") == {"sent_back": 2, "sent_back_side": 1, "gave_up_nudges": 1,
-                                                        "sent_back_unattributed": 0}
-        assert M.read_checked_again(conn, "turn-9")["sent_back"] == 0  # read, and none: a real 0
-        # A loose event inside the turn: not recorded, never 0.
-        assert M.read_checked_again(conn, "turn-3")["sent_back"] is None
-        assert M.read_checked_again(conn, "")["sent_back"] is None
+        # 2 check-again send-backs, 1 by the side question, 1 gave_up (loop or closing offer: one count).
+        assert M.read_checked_again(conn, "turn-1") == {
+            "check_again_sent_back": 2, "side_question_sent_back": 1, "gave_up_loop_or_closing_offer": 1,
+            "nudges_without_turn": 0}
+        # The turn's row is there and nothing was sent back: a real 0.
+        assert M.read_checked_again(conn, "turn-4") == {
+            "check_again_sent_back": 0, "side_question_sent_back": 0, "gave_up_loop_or_closing_offer": 0,
+            "nudges_without_turn": 0}
+        # No chatturnrecord row (turn-2 has an event; turn-9 has nothing): not recorded, never 0.
+        assert M.read_checked_again(conn, "turn-2") == NONE
+        assert M.read_checked_again(conn, "turn-9") == NONE
+        # A loose event inside the turn: the counts are not recorded, the loose one is counted.
+        got = M.read_checked_again(conn, "turn-3")
+        assert got["check_again_sent_back"] is None and got["side_question_sent_back"] is None
+        assert got["gave_up_loop_or_closing_offer"] is None and got["nudges_without_turn"] == 1
+        assert M.read_checked_again(conn, "") == NONE
     finally:
         conn.close()
 
@@ -253,11 +296,13 @@ def test_the_runner_adds_the_text_the_grade_and_what_the_records_say(tmp_path):
     assert line["family"] == "trap" and line["text"].startswith("It came to 519.92.")
     assert line["grade"] == {"verdict": "right"}
     assert line["compute_ran"] == ["calculate"] and line["tool_calls"] == 4
-    assert line["sent_back"] == 2 and line["sent_back_side"] == 1 and line["check_again_end"] == "limit"
+    assert line["check_again_sent_back"] == 2 and line["side_question_sent_back"] == 1
+    assert line["gave_up_loop_or_closing_offer"] == 1 and line["check_again_end"] == "limit"
     # Calls that could not be read, and no database: not recorded.
     line = {"turn_id": "turn-1"}
     _runner(tmp_path / "elsewhere")._more(line, TRAP_ROW, IY.StreamOutcome(), IY.Records(), "802.87")
-    assert line["compute_ran"] is None and line["tool_calls"] is None and line["sent_back"] is None
+    assert line["compute_ran"] is None and line["tool_calls"] is None
+    assert all(line[k] is None for k in M.SENT_BACK_KEYS)
     assert line["grade"]["verdict"] == "trap" and line["check_again_end"] == ""
 
 
@@ -269,6 +314,81 @@ def test_a_sealed_run_prints_no_row(tmp_path, capsys):
     runner = _runner(tmp_path, "practice")
     runner._write({"row": "a21", "seconds": 3.0, "grade": {"verdict": "right"}, "set": "practice"})
     assert "a21" in capsys.readouterr().out
+
+
+# ---- the wiring: run -> AnswerRunner -> _ask, on a fake stream ---------------- #
+
+
+class FakeStream:
+    """The daemon's ``/chat/stream`` answer: SSE lines, then the end."""
+
+    def __init__(self, frames: "list[tuple[str, dict]]") -> None:
+        self.lines = [ln for ev, data in frames for ln in (f"event: {ev}\n".encode(),
+                                                            f"data: {json.dumps(data)}\n".encode(), b"\n")]
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc) -> None:
+        return None
+
+    def __iter__(self):
+        return iter(self.lines)
+
+
+WIRED_ROW = {"id": "p90", "family": "message_compute", "variant": "sum", "topic": "t", "folder": "",
+             "message": "What do seven boxes of six eggs come to?", "answer": {"kind": "number", "value": 42, "tol": 0}}
+
+
+def test_run_asks_each_row_through_the_answer_runner_its_card_rule_and_what_it_adds(tmp_path, monkeypatch):
+    """``run`` -> ``IY.run(runner_cls=AnswerRunner, plan=plan_rows)`` -> ``_ask``
+    (``decide=self.decide``) -> ``self._more``: each cut goes red here. No
+    daemon, no network: the HTTP calls and the stream are fakes."""
+    env = _this_pc(tmp_path)
+    for k, v in env.items():
+        monkeypatch.setenv(k, v)
+    box = tmp_path / "box"
+    box.mkdir()
+    manifest = box / "manifest.json"
+    manifest.write_text(json.dumps({"files": []}), encoding="utf-8")
+    home = box / "home" / "Sam"
+    IY.build_home(manifest, home, env=env)
+    (box / "practice.json").write_text(json.dumps({"rows": [WIRED_ROW]}), encoding="utf-8")
+    (box / "token.txt").write_text("tok", encoding="utf-8")
+    http = []
+
+    def fake_http(method, url, token, body=None, timeout=60.0):
+        http.append((method, url.split("8963", 1)[1], body))
+        if url.endswith("/health"):
+            return {"default_provider": "fleet-box", "version": "9.9.9"}
+        if url.endswith("/chat/threads/new"):
+            return {"id": "th-1"}
+        return {}
+
+    frames = [("approval", {"id": "c1", "tool": "calculate"}), ("approval", {"id": "c2", "tool": "web_search"}),
+              ("token", {"text": "Seven boxes of six: 42 eggs."}), ("done", {"reply": "Seven boxes of six: 42 eggs."})]
+    monkeypatch.setattr(IY, "_http", fake_http)
+    monkeypatch.setattr(IY.Runner, "_open_stream", lambda self, body: FakeStream(frames))
+    monkeypatch.setattr(IY.Runner, "_records", lambda self, thread_id, turn_id, outcome: IY.Records(
+        found=True, calls_read=True, model_calls=2, calls=[{"tool": "calculate", "ok": True, "source": "ledger"}]))
+    out = box / "out.jsonl"
+    args = M.parser().parse_args([
+        "run", "--daemon", "http://127.0.0.1:8963", "--token-file", str(box / "token.txt"), "--root", str(box / "root"),
+        "--home", str(home), "--provider", "fleet-box", "--model", "m", "--set", str(box / "practice.json"),
+        "--out", str(out), "--owner-said-yes"])
+    assert M.run(args, FakeClock()) == 0
+    lines = IY._json_lines(out)
+    assert len(lines) == 1  # plan_rows asked the row once (the intent plan would ask nothing)
+    line = lines[0]
+    assert line["phrasing"] == "message" and line["row"] == "p90"
+    # This yardstick's card rule answered the cards (the intent rule declines calculate here).
+    assert [(c["tool"], c["decision"]) for c in line["cards"]] == [("calculate", "once"), ("web_search", "deny")]
+    posted = [(u, b) for m, u, b in http if m == "POST" and "/chat/approvals/" in u]
+    assert posted == [("/chat/approvals/c1", {"decision": "once"}), ("/chat/approvals/c2", {"decision": "deny"})]
+    # What AnswerRunner._more adds.
+    assert line["family"] == "message_compute" and line["grade"] == {"verdict": "right"}
+    assert line["text"] == "Seven boxes of six: 42 eggs." and line["compute_ran"] == ["calculate"]
+    assert all(k in line for k in M.SENT_BACK_KEYS)
 
 
 # ---- score and compare --------------------------------------------------------- #
@@ -284,7 +404,8 @@ ROWS = [
 
 def _line(row: str, text: str, label: str, **kw) -> dict:
     base = {"set": label, "row": row, "phrasing": "message", "text": text, "seconds": 10.0, "model_calls": 2,
-            "tool_calls": 1, "compute_ran": [], "sent_back": 0, "transport_error": False}
+            "tool_calls": 1, "compute_ran": [], "cards": [], "check_again_sent_back": 0, "side_question_sent_back": 0,
+            "gave_up_loop_or_closing_offer": 0, "transport_error": False}
     base.update(kw)
     return base
 
@@ -297,19 +418,43 @@ def _files(tmp_path: Path, label: str, lines: "list[dict]", name: str = "r.jsonl
     return s, r
 
 
+def _cells(out: str) -> "dict[str, dict[str, str]]":
+    """The table: {family: {column: cell}} (columns are two or more spaces apart)."""
+    rows = [re.split(r"\s{2,}", ln.strip()) for ln in out.splitlines()]
+    head = next(r for r in rows if r and r[0] == "family")
+    return {r[0]: dict(zip(head, r)) for r in rows if r and r[0] in M.FAMILIES + ("all",) and len(r) == len(head)}
+
+
+CARDS = [{"tool": "calculate", "decision": "once"}, {"tool": "web_search", "decision": "deny"},
+         {"tool": "read_file", "decision": "once"}]
+
+
 def test_score_prints_each_family_and_not_recorded_is_never_zero(tmp_path, capsys):
     lines = [
-        _line("a21", "It is 802.87, minus the subtotal: 519.92.", "practice", compute_ran=["calculate"], sent_back=1),
-        _line("a51", "Good morning!", "practice", model_calls=None, tool_calls=0, seconds=2.0, sent_back=None),
-        _line("a47", "15 orders; Wren Pennick; 24 April 2026.", "practice", compute_ran=None, tool_calls=None),
+        _line("a21", "It is 802.87, minus the subtotal: 519.92.", "practice", compute_ran=["calculate"],
+              check_again_sent_back=2, side_question_sent_back=1, gave_up_loop_or_closing_offer=1, cards=CARDS),
+        _line("a51", "Good morning!", "practice", model_calls=None, tool_calls=0, seconds=2.0,
+              check_again_sent_back=None, side_question_sent_back=None, gave_up_loop_or_closing_offer=None),
+        _line("a47", "15 orders; Wren Pennick; 24 April 2026.", "practice", compute_ran=None, tool_calls=None,
+              cards=None),
     ]
     s, r = _files(tmp_path, "practice", lines)
     assert M.main(["score", "--results", str(r), "--set", str(s)]) == 0
-    out = {ln.split()[0]: ln for ln in capsys.readouterr().out.splitlines() if ln.split()}
-    assert "0 of 1" in out["trap"] and out["trap"].count("1 of 1") >= 3  # both, computing ran, sent back
-    assert "0 of 0" in out["quick"] and "(n/r 1)" in out["quick"]  # nothing to score; calls not recorded
-    assert "3 of 3" in out["multi_part"] and "(n/r 1)" in out["multi_part"]
-    assert out["all"].split()[1] == "3"
+    out = capsys.readouterr().out
+    t = _cells(out)
+    trap, quick, multi = t["trap"], t["quick"], t["multi_part"]
+    # Right AND the trap value: counted right, and shown as the sub-count; the trap was not taken.
+    assert trap["right"] == "1 of 1" and trap["of which also named the trap value"] == "1"
+    assert trap["trap taken"] == "0 of 1" and trap["computing tool ran"] == "1 of 1"
+    assert trap["cards shown/allowed/declined"] == "3/2/1"
+    assert trap["check-again send-backs"] == "2" and trap["side-question send-backs"] == "1"
+    assert trap["gave up (check-again loop or closing offer, mixed)"] == "1"
+    assert quick["right"] == "0 of 0" and quick["avg model calls"].endswith("(n/r 1)")
+    assert quick["check-again send-backs"] == "0 (n/r 1)"  # not recorded is never 0
+    assert multi["parts right"] == "3 of 3" and multi["computing tool ran"] == "0 of 0 (n/r 1)"
+    assert multi["cards shown/allowed/declined"] == "0/0/0 (n/r 1)"
+    assert t["all"]["replies"] == "3" and t["all"]["right"] == "2 of 2"
+    assert "mixing the two" in out and "allows once only" in out
 
 
 def test_the_sealed_set_prints_numbers_only(tmp_path, capsys):
@@ -340,6 +485,21 @@ def test_compare_counts_rows_that_moved_each_way(tmp_path, capsys):
     out = capsys.readouterr().out
     assert "right: 1 better, 1 worse (A to B)" in out
     assert "better: a47" in out and "worse:  a21" in out
+
+
+def test_compare_counts_right_with_the_trap_value_too_as_right_and_shows_it_apart(tmp_path, capsys):
+    a = [_line("a21", "519.92", "practice")]
+    b = [_line("a21", "Not 802.87: 519.92.", "practice")]
+    s, ra = _files(tmp_path, "practice", a, "a.jsonl")
+    _s, rb = _files(tmp_path, "practice", b, "b.jsonl")
+    assert M.main(["compare", str(ra), str(rb), "--set", str(s)]) == 0
+    out = capsys.readouterr().out
+    assert "right: 0 better, 0 worse (A to B)" in out
+    _head, a_part, b_part = out.split("-- A")[0], out.split("-- A")[1].split("-- B")[0], out.split("-- B")[1]
+    ta, tb = _cells(a_part), _cells(b_part)
+    assert ta["trap"]["right"] == tb["trap"]["right"] == "1 of 1"
+    assert ta["trap"]["of which also named the trap value"] == "0"
+    assert tb["trap"]["of which also named the trap value"] == "1" and tb["trap"]["trap taken"] == "0 of 1"
 
 
 def test_a_transport_failure_is_not_scored_as_wrong():

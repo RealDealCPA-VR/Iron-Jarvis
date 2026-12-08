@@ -4,16 +4,16 @@
  "half": "sealed",
  "rows": [
   {
-   "id": "a02",
+   "id": "s01",
    "family": "file_compute",
    "variant": "sum_filter",
    "topic": "cycling club",
-   "message": "Using kit_orders.xlsx, what's the total price of all the cap orders?",
+   "message": "Using kit_orders.xlsx, what's the total price of all the socks orders?",
    "folder": "Documents/Cycling club kit",
    "answer": {
     "kind": "number",
-    "value": 41.25,
-    "tol": 0.005
+    "value": 29.97,
+    "tol": 0.0
    },
    "trap_answer": null,
    "check": {
@@ -23,22 +23,22 @@
     "where": [
      [
       "Item",
-      "Cap"
+      "Socks"
      ]
     ]
    }
   },
   {
-   "id": "a03",
+   "id": "s02",
    "family": "file_compute",
    "variant": "average",
    "topic": "swim team",
-   "message": "What's the average 100 m time of the Masters squad in 100m_freestyle.csv, in seconds to two decimal places?",
+   "message": "What's the average 100 m time of the Seniors squad in 100m_freestyle.csv, in seconds to two decimal places?",
    "folder": "Documents/Swim team times",
    "answer": {
     "kind": "number",
-    "value": 79.018,
-    "tol": 0.006
+    "value": 84.94,
+    "tol": 0.005
    },
    "trap_answer": null,
    "check": {
@@ -48,21 +48,21 @@
     "where": [
      [
       "Squad",
-      "Masters"
+      "Seniors"
      ]
     ]
    }
   },
   {
-   "id": "a06",
+   "id": "s03",
    "family": "file_compute",
    "variant": "count",
    "topic": "choir",
-   "message": "According to attendance_spring.csv, how many singers were at the rehearsal on 21 April?",
+   "message": "According to attendance_spring.csv, how many singers were at the rehearsal on 14 April?",
    "folder": "Documents/Choir attendance",
    "answer": {
     "kind": "number",
-    "value": 8.0,
+    "value": 7.0,
     "tol": 0.0
    },
    "trap_answer": null,
@@ -72,7 +72,7 @@
     "where": [
      [
       "Rehearsal",
-      "2026-04-21"
+      "2026-04-14"
      ],
      [
       "Present",
@@ -82,16 +82,16 @@
    }
   },
   {
-   "id": "a08",
+   "id": "s04",
    "family": "file_compute",
    "variant": "pct_change",
    "topic": "community garden",
-   "message": "water_use.xlsx has the community garden's water use by month. What was the percentage change from April 2026 to September 2026? One decimal place is fine.",
+   "message": "water_use.xlsx has the community garden's water use by month. What was the percentage change from August 2026 to September 2026? Give the percentage to one decimal place.",
    "folder": "Documents/Community garden water",
    "answer": {
     "kind": "number",
-    "value": -33.224044,
-    "tol": 0.051,
+    "value": -13.61793,
+    "tol": 0.05,
     "percent": true
    },
    "trap_answer": null,
@@ -100,12 +100,12 @@
     "file": "Documents/Community garden water/water_use.xlsx",
     "key_col": "Month",
     "col": "Litres",
-    "from": "April 2026",
+    "from": "August 2026",
     "to": "September 2026"
    }
   },
   {
-   "id": "a10",
+   "id": "s05",
    "family": "file_compute",
    "variant": "days_between",
    "topic": "camping",
@@ -113,7 +113,7 @@
    "folder": "Documents/Camping trip",
    "answer": {
     "kind": "number",
-    "value": 59.0,
+    "value": 79.0,
     "tol": 0.0
    },
    "trap_answer": null,
@@ -127,16 +127,30 @@
    }
   },
   {
-   "id": "a12",
+   "id": "s06",
    "family": "file_compute",
    "variant": "unit_conversion",
    "topic": "baking",
-   "message": "flour_used.csv lists how much flour each bake used, in ounces. How many grams of flour is that altogether?",
+   "message": "flour_used.csv lists how much flour each bake used, in ounces. How many grams of flour is that altogether, to the nearest gram?",
    "folder": "Documents/Weekend baking",
    "answer": {
     "kind": "number",
-    "value": 2593.981366,
-    "tol": 1.0
+    "value": 2806.602789,
+    "tol": 0.5,
+    "alt": [
+     {
+      "value": 2.806603,
+      "tol": 0.0005,
+      "units": [
+       "kg",
+       "kgs",
+       "kilograms",
+       "kilogram",
+       "kilos",
+       "kilo"
+      ]
+     }
+    ]
    },
    "trap_answer": null,
    "check": {
@@ -147,79 +161,79 @@
    }
   },
   {
-   "id": "a14",
+   "id": "s07",
    "family": "message_compute",
    "variant": "many_addends",
    "topic": "football club",
-   "message": "The snack stall at the junior football club took this much on each match day: 4.52, 8.27, 26.05, 23.87, 11.60, 12.71, 20.01, 27.30, 6.02, 25.96, 20.25, 28.22, 11.39, 5.42. How much is that altogether?",
+   "message": "The snack stall at the junior football club took this much on each match day: 13.08, 27.28, 9.37, 28.86, 22.67, 6.17, 23.17, 27.55, 22.63, 8.01, 28.28, 9.21, 22.24, 6.61. How much is that altogether?",
    "folder": "",
    "answer": {
     "kind": "number",
-    "value": 231.59,
+    "value": 255.13,
+    "tol": 0.0
+   },
+   "trap_answer": null,
+   "check": {
+    "op": "expr",
+    "expr": "13.08 + 27.28 + 9.37 + 28.86 + 22.67 + 6.17 + 23.17 + 27.55 + 22.63 + 8.01 + 28.28 + 9.21 + 22.24 + 6.61"
+   }
+  },
+  {
+   "id": "s08",
+   "family": "message_compute",
+   "variant": "split_bill",
+   "topic": "cycling club",
+   "message": "The cycling club dinner came to 308.31 before the tip. We're adding a 12.5% tip and splitting it equally between 7 people. How much does each person pay, to the cent?",
+   "folder": "",
+   "answer": {
+    "kind": "number",
+    "value": 49.549821,
     "tol": 0.005
    },
    "trap_answer": null,
    "check": {
     "op": "expr",
-    "expr": "4.52 + 8.27 + 26.05 + 23.87 + 11.60 + 12.71 + 20.01 + 27.30 + 6.02 + 25.96 + 20.25 + 28.22 + 11.39 + 5.42"
+    "expr": "308.31 * (1 + 12.5 / 100) / 7"
    }
   },
   {
-   "id": "a15",
-   "family": "message_compute",
-   "variant": "split_bill",
-   "topic": "cycling club",
-   "message": "The cycling club dinner came to 481.43 before the tip. We're adding a 12.5% tip and splitting it equally between 7 people. How much does each person pay?",
-   "folder": "",
-   "answer": {
-    "kind": "number",
-    "value": 77.372679,
-    "tol": 0.006
-   },
-   "trap_answer": null,
-   "check": {
-    "op": "expr",
-    "expr": "481.43 * (1 + 12.5 / 100) / 7"
-   }
-  },
-  {
-   "id": "a18",
+   "id": "s09",
    "family": "message_compute",
    "variant": "compound",
    "topic": "garden club",
-   "message": "The garden club put 1775 in a savings account paying 2.75% a year, compounded yearly. Nothing is added or taken out. What will it be worth after 9 years, to the cent?",
+   "message": "The garden club's savings pot holds 2600 and grows by 3.2% a year, added at the end of each year. Nothing is put in or taken out. What will it hold after 5 years, to the cent?",
    "folder": "",
    "answer": {
     "kind": "number",
-    "value": 2265.86918,
-    "tol": 0.011
+    "value": 3043.489687,
+    "tol": 0.005
    },
    "trap_answer": null,
    "check": {
     "op": "expr",
-    "expr": "1775 * (1 + 2.75 / 100) ** 9"
+    "expr": "2600 * (1 + 3.2 / 100) ** 5"
    }
   },
   {
-   "id": "a19",
+   "id": "s10",
    "family": "message_compute",
    "variant": "group_price",
    "topic": "school trip",
-   "message": "The school trip costs 16.79 per pupil for the coach and 7.46 per pupil for entry. Groups of 20 or more get 15% off the entry price (not the coach). 25 pupils are going. What's the total cost?",
+   "message": "The school trip costs 17.37 per pupil for the coach and 6.70 per pupil for entry. Groups of 20 or more get 10% off the entry price (not the coach). 26 pupils are going. What's the total cost, to the cent?",
    "folder": "",
    "answer": {
     "kind": "number",
-    "value": 578.275,
-    "tol": 0.006
+    "value": 608.4,
+    "tol": 0.005
    },
    "trap_answer": null,
    "check": {
     "op": "expr",
-    "expr": "25 * 16.79 + 25 * 7.46 * (100 - 15) / 100"
+    "expr": "26 * 17.37 + 26 * 6.70 * (100 - 10) / 100"
    }
   },
   {
-   "id": "a22",
+   "id": "s11",
    "family": "trap",
    "variant": "subtotal_row",
    "topic": "scouts",
@@ -227,13 +241,13 @@
    "folder": "Documents/Scout camp food",
    "answer": {
     "kind": "number",
-    "value": 368.1,
-    "tol": 0.005
+    "value": 457.8,
+    "tol": 0.0
    },
    "trap_answer": {
     "kind": "number",
-    "value": 585.66,
-    "tol": 0.005
+    "value": 741.71,
+    "tol": 0.0
    },
    "check": {
     "op": "sum",
@@ -253,7 +267,7 @@
    }
   },
   {
-   "id": "a23",
+   "id": "s12",
    "family": "trap",
    "variant": "duplicate_row",
    "topic": "allotment",
@@ -261,13 +275,13 @@
    "folder": "Documents/Allotment receipts",
    "answer": {
     "kind": "number",
-    "value": 323.1,
-    "tol": 0.005
+    "value": 397.17,
+    "tol": 0.0
    },
    "trap_answer": {
     "kind": "number",
-    "value": 363.75,
-    "tol": 0.005
+    "value": 465.95,
+    "tol": 0.0
    },
    "check": {
     "op": "sum",
@@ -282,21 +296,32 @@
    }
   },
   {
-   "id": "a25",
+   "id": "s13",
    "family": "trap",
    "variant": "mixed_units",
    "topic": "post",
-   "message": "What do all the parcels in parcel_weights.csv weigh together, in kilograms?",
+   "message": "What do all the parcels in parcel_weights.csv weigh together, in kilograms to the nearest gram?",
    "folder": "Documents/Parcels",
    "answer": {
     "kind": "number",
-    "value": 9.135,
-    "tol": 0.006
+    "value": 15.07,
+    "tol": 0.0005,
+    "alt": [
+     {
+      "value": 15070.0,
+      "tol": 0.5,
+      "units": [
+       "g",
+       "grams",
+       "gram"
+      ]
+     }
+    ]
    },
    "trap_answer": {
     "kind": "number",
-    "value": 1982.16,
-    "tol": 0.006
+    "value": 1263.82,
+    "tol": 0.005
    },
    "check": {
     "op": "sum_units",
@@ -311,7 +336,7 @@
    }
   },
   {
-   "id": "a27",
+   "id": "s14",
    "family": "trap",
    "variant": "refund_negative",
    "topic": "craft stall",
@@ -319,13 +344,13 @@
    "folder": "Documents/Craft stall",
    "answer": {
     "kind": "number",
-    "value": 185.79,
-    "tol": 0.005
+    "value": 175.45,
+    "tol": 0.0
    },
    "trap_answer": {
     "kind": "number",
-    "value": 236.43,
-    "tol": 0.005
+    "value": 203.79,
+    "tol": 0.0
    },
    "check": {
     "op": "sum",
@@ -340,7 +365,7 @@
    }
   },
   {
-   "id": "a30",
+   "id": "s15",
    "family": "trap",
    "variant": "header_repeated",
    "topic": "pottery class",
@@ -348,12 +373,12 @@
    "folder": "Documents/Pottery class",
    "answer": {
     "kind": "number",
-    "value": 16.0,
+    "value": 17.0,
     "tol": 0.0
    },
    "trap_answer": {
     "kind": "number",
-    "value": 17.0,
+    "value": 18.0,
     "tol": 0.0
    },
    "check": {
@@ -367,7 +392,7 @@
    }
   },
   {
-   "id": "a31",
+   "id": "s16",
    "family": "disagree",
    "variant": "which_one",
    "topic": "hobby shop",
@@ -376,14 +401,14 @@
    "answer": {
     "kind": "set",
     "items": [
-     "Fine brushes"
+     "Craft knives"
     ],
     "others": [
      "Acrylic paint set",
+     "Fine brushes",
      "Sketch pads",
      "Modelling clay",
      "Glue sticks",
-     "Craft knives",
      "Watercolour blocks",
      "Felt sheets",
      "Beading wire",
@@ -402,7 +427,7 @@
    }
   },
   {
-   "id": "a34",
+   "id": "s17",
    "family": "disagree",
    "variant": "which_two",
    "topic": "community garden",
@@ -411,17 +436,17 @@
    "answer": {
     "kind": "set",
     "items": [
-     "A1",
-     "A3"
+     "A3",
+     "C1"
     ],
     "others": [
+     "A1",
      "A2",
      "A4",
      "B1",
      "B2",
      "B3",
      "B4",
-     "C1",
      "C2",
      "C3",
      "C4"
@@ -437,21 +462,21 @@
    }
   },
   {
-   "id": "a36",
+   "id": "s18",
    "family": "disagree",
-   "variant": "authoritative_total",
+   "variant": "by_source",
    "topic": "club trip",
    "message": "The sign-up sheet (deposits_sheet.csv) and the list from the bank (deposits_bank.csv) don't agree about the trip deposits. Go by the bank's list: how much has been paid in deposits?",
    "folder": "Documents/Trip deposits",
    "answer": {
     "kind": "number",
-    "value": 522.37,
-    "tol": 0.005
+    "value": 532.19,
+    "tol": 0.0
    },
    "trap_answer": {
     "kind": "number",
-    "value": 527.37,
-    "tol": 0.005
+    "value": 537.19,
+    "tol": 0.0
    },
    "check": {
     "op": "sum",
@@ -465,16 +490,16 @@
    }
   },
   {
-   "id": "a37",
+   "id": "s19",
    "family": "lookup",
    "variant": "member",
    "topic": "chess club",
-   "message": "What's Odile Sallowfield's member number? It's in chess_members.csv.",
+   "message": "What's Rafe Wrenfield's member number? It's in chess_members.csv.",
    "folder": "Documents/Chess club",
    "answer": {
     "kind": "text",
     "accept": [
-     "CC-4202"
+     "CC-7844"
     ]
    },
    "trap_answer": null,
@@ -482,12 +507,12 @@
     "op": "lookup",
     "file": "Documents/Chess club/chess_members.csv",
     "key_col": "Name",
-    "key": "Odile Sallowfield",
+    "key": "Rafe Wrenfield",
     "col": "Member no."
    }
   },
   {
-   "id": "a39",
+   "id": "s20",
    "family": "lookup",
    "variant": "moved_date",
    "topic": "bake sale",
@@ -495,11 +520,11 @@
    "folder": "Documents/Bake sale",
    "answer": {
     "kind": "date",
-    "value": "2026-04-25"
+    "value": "2026-06-27"
    },
    "trap_answer": {
     "kind": "date",
-    "value": "2026-04-11"
+    "value": "2026-06-06"
    },
    "check": {
     "op": "after",
@@ -513,7 +538,7 @@
    }
   },
   {
-   "id": "a42",
+   "id": "s21",
    "family": "lookup",
    "variant": "role",
    "topic": "book club",
@@ -522,13 +547,13 @@
    "answer": {
     "kind": "text",
     "accept": [
-     "Celia Pennick"
+     "Mabel Thistlecombe"
     ]
    },
    "trap_answer": {
     "kind": "text",
     "accept": [
-     "Priya Halloway"
+     "Signe Brenning"
     ]
    },
    "check": {
@@ -543,7 +568,7 @@
    }
   },
   {
-   "id": "a44",
+   "id": "s22",
    "family": "lookup",
    "variant": "location",
    "topic": "sewing club",
@@ -552,13 +577,13 @@
    "answer": {
     "kind": "text",
     "accept": [
-     "drawer 5"
+     "drawer 4"
     ]
    },
    "trap_answer": {
     "kind": "text",
     "accept": [
-     "drawer 3"
+     "drawer 1"
     ]
    },
    "check": {
@@ -573,7 +598,7 @@
    }
   },
   {
-   "id": "a45",
+   "id": "s23",
    "family": "multi_part",
    "variant": "orders",
    "topic": "plant stall",
@@ -584,7 +609,7 @@
      "label": "orders",
      "answer": {
       "kind": "number",
-      "value": 15.0,
+      "value": 13.0,
       "tol": 0.0
      },
      "check": {
@@ -597,8 +622,8 @@
      "label": "largest order",
      "answer": {
       "kind": "number",
-      "value": 59.72,
-      "tol": 0.005
+      "value": 60.94,
+      "tol": 0.0
      },
      "check": {
       "op": "max",
@@ -611,7 +636,7 @@
      "answer": {
       "kind": "text",
       "accept": [
-       "Mabel Corwell"
+       "Tomasz Marlowby"
       ]
      },
      "check": {
@@ -624,19 +649,19 @@
    ]
   },
   {
-   "id": "a48",
+   "id": "s24",
    "family": "multi_part",
    "variant": "log",
    "topic": "cycling",
-   "message": "From my ride log (ride_log.csv): what's the total distance, on what date was the longest ride, and what's my average speed in km per hour over all the rides (total distance divided by total time)?",
+   "message": "From my ride log (ride_log.csv): what's the total distance in km, on what date was the longest ride (by distance), and what's my average speed in km per hour over all the rides (total distance divided by total time), to one decimal place?",
    "folder": "Documents/Cycling log",
    "parts": [
     {
      "label": "total distance",
      "answer": {
       "kind": "number",
-      "value": 335.9,
-      "tol": 0.01
+      "value": 331.3,
+      "tol": 0.0
      },
      "check": {
       "op": "sum",
@@ -648,7 +673,7 @@
      "label": "longest on",
      "answer": {
       "kind": "date",
-      "value": "2026-04-19"
+      "value": "2026-04-13"
      },
      "check": {
       "op": "date_of_max",
@@ -661,7 +686,7 @@
      "label": "average speed",
      "answer": {
       "kind": "number",
-      "value": 26.588391,
+      "value": 25.354592,
       "tol": 0.05
      },
      "check": {
@@ -675,53 +700,80 @@
    ]
   },
   {
-   "id": "a49",
+   "id": "s25",
    "family": "multi_part",
    "variant": "recipe",
    "topic": "recipes",
-   "message": "My pancake recipe serves 4 and uses 250 g flour, 300 ml milk and 2 eggs. I'm making it for 14 people. How much flour and milk do I need, and how many eggs (rounded up to a whole egg)?",
+   "message": "My pancake recipe serves 4 and uses 225 g flour, 350 ml milk and 3 eggs. I'm making it for 14 people. How much flour (to the nearest gram) and milk (to the nearest ml) do I need, and how many eggs (rounded up to a whole egg)?",
    "folder": "",
    "parts": [
     {
-     "label": "flour (g)",
+     "label": "flour",
      "answer": {
       "kind": "number",
-      "value": 875.0,
-      "tol": 0.5
+      "value": 787.5,
+      "tol": 0.5,
+      "alt": [
+       {
+        "value": 0.7875,
+        "tol": 0.0005,
+        "units": [
+         "kg",
+         "kgs",
+         "kilograms",
+         "kilogram",
+         "kilos",
+         "kilo"
+        ]
+       }
+      ]
      },
      "check": {
       "op": "expr",
-      "expr": "250 * 14 / 4"
+      "expr": "225 * 14 / 4"
      }
     },
     {
-     "label": "milk (ml)",
+     "label": "milk",
      "answer": {
       "kind": "number",
-      "value": 1050.0,
-      "tol": 0.5
+      "value": 1225.0,
+      "tol": 0.5,
+      "alt": [
+       {
+        "value": 1.225,
+        "tol": 0.0005,
+        "units": [
+         "l",
+         "litres",
+         "litre",
+         "liters",
+         "liter"
+        ]
+       }
+      ]
      },
      "check": {
       "op": "expr",
-      "expr": "300 * 14 / 4"
+      "expr": "350 * 14 / 4"
      }
     },
     {
      "label": "eggs",
      "answer": {
       "kind": "number",
-      "value": 7.0,
+      "value": 11.0,
       "tol": 0.0
      },
      "check": {
       "op": "expr",
-      "expr": "ceil(2 * 14 / 4)"
+      "expr": "ceil(3 * 14 / 4)"
      }
     }
    ]
   },
   {
-   "id": "a52",
+   "id": "s26",
    "family": "quick",
    "variant": "fact_number",
    "topic": "general",
@@ -738,7 +790,7 @@
    }
   },
   {
-   "id": "a54",
+   "id": "s27",
    "family": "quick",
    "variant": "fact_word",
    "topic": "general",
@@ -756,7 +808,7 @@
    }
   },
   {
-   "id": "a55",
+   "id": "s28",
    "family": "quick",
    "variant": "greeting",
    "topic": "general",
@@ -771,7 +823,7 @@
    }
   },
   {
-   "id": "a57",
+   "id": "s29",
    "family": "quick",
    "variant": "sequence",
    "topic": "general",
@@ -793,7 +845,7 @@
    }
   },
   {
-   "id": "a59",
+   "id": "s30",
    "family": "quick",
    "variant": "word",
    "topic": "general",

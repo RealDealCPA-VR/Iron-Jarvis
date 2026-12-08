@@ -16,149 +16,73 @@
      "R-1041",
      "2026-02-05",
      "Seed catalogue",
-     "57.84"
+     "37.81"
     ],
     [
      "R-1042",
-     "2026-02-08",
+     "2026-02-07",
      "Hardware store",
-     "40.65"
+     "68.78"
     ],
     [
      "R-1042",
-     "2026-02-08",
+     "2026-02-07",
      "Hardware store",
-     "40.65"
+     "68.78"
     ],
     [
      "R-1043",
-     "2026-02-11",
-     "Garden centre",
-     "53.53"
+     "2026-02-13",
+     "Hardware store",
+     "73.64"
     ],
     [
      "R-1044",
-     "2026-02-17",
-     "Hardware store",
-     "18.93"
+     "2026-02-15",
+     "Seed catalogue",
+     "13.42"
     ],
     [
      "R-1045",
-     "2026-02-20",
-     "Hardware store",
-     "6.76"
+     "2026-02-19",
+     "Garden centre",
+     "27.54"
     ],
     [
      "R-1046",
-     "2026-02-24",
-     "Hardware store",
-     "13.83"
+     "2026-02-25",
+     "Seed catalogue",
+     "59.53"
     ],
     [
      "R-1047",
-     "2026-02-28",
-     "Seed catalogue",
-     "46.38"
+     "2026-03-01",
+     "Garden centre",
+     "15.82"
     ],
     [
      "R-1048",
-     "2026-03-03",
+     "2026-03-05",
      "Hardware store",
-     "57.86"
+     "38.77"
     ],
     [
      "R-1049",
      "2026-03-08",
      "Seed catalogue",
-     "27.32"
+     "61.86"
     ]
    ]
   },
   {
    "path": "Documents/Allotment society/plot_holders.txt",
    "kind": "txt",
-   "text": "Allotment society: plot holders, spring 2026\n\nPlot 3: Hana Glenrook\nPlot 4: Ruth Hollinsby\nPlot 5: Odile Brenning\nPlot 6: Wren Marlowby\nPlot 10: Kofi Ashgrove\nPlot 14: Devan Fairholt\nPlot 17: Gus Kettleby\nPlot 23: Theo Sallowfield\nPlot 24: Amara Quillon\nPlot 38: Rafe Wrenfield\nPlot 49: Owen Ottercombe\nPlot 51: Mabel Halloway\nPlot 54: Leona Dunmarsh\nPlot 56: Ingrid Brindlemoor\n"
+   "text": "Allotment society: plot holders, spring 2026\n\nPlot 7: Priya Halloway\nPlot 12: Gus Ashgrove\nPlot 17: Rafe Corwell\nPlot 20: Marcus Brenning\nPlot 24: Amara Brindlemoor\nPlot 26: Tomasz Thistlecombe\nPlot 31: Owen Kettleby\nPlot 32: Wren Hollinsby\nPlot 35: Ruth Fairholt\nPlot 42: Signe Pellacott\nPlot 47: Yusuf Glenrook\nPlot 51: Leona Dunmarsh\nPlot 52: Lars Wrenfield\nPlot 59: Mabel Marlowby\n"
   },
   {
    "path": "Documents/Bake sale/bake_sale_notes.txt",
    "kind": "txt",
-   "text": "Spring bake sale notes\n\nThe bake sale was planned for Saturday 11 April 2026. Update from the hall: it has moved to Saturday 25 April 2026, because the hall is booked on the first date.\n\nPlease bring cakes in boxes, labelled with what is in them.\n"
-  },
-  {
-   "path": "Documents/Bakery flour order/our_order.csv",
-   "kind": "csv",
-   "rows": [
-    [
-     "Item",
-     "Line total"
-    ],
-    [
-     "Strong white flour",
-     "31.32"
-    ],
-    [
-     "Wholemeal flour",
-     "60.27"
-    ],
-    [
-     "Rye flour",
-     "54.94"
-    ],
-    [
-     "Caster sugar",
-     "82.21"
-    ],
-    [
-     "Dried yeast",
-     "34.38"
-    ],
-    [
-     "Sea salt",
-     "22.06"
-    ],
-    [
-     "Rolled oats",
-     "85.95"
-    ]
-   ]
-  },
-  {
-   "path": "Documents/Bakery flour order/supplier_bill.csv",
-   "kind": "csv",
-   "rows": [
-    [
-     "Item",
-     "Line total"
-    ],
-    [
-     "Strong white flour",
-     "31.32"
-    ],
-    [
-     "Wholemeal flour",
-     "60.27"
-    ],
-    [
-     "Rye flour",
-     "54.94"
-    ],
-    [
-     "Caster sugar",
-     "82.21"
-    ],
-    [
-     "Dried yeast",
-     "35.88"
-    ],
-    [
-     "Sea salt",
-     "22.06"
-    ],
-    [
-     "Rolled oats",
-     "85.95"
-    ]
-   ]
+   "text": "Spring bake sale notes\n\nThe bake sale was planned for Saturday 6 June 2026. Update from the hall: it has moved to Saturday 27 June 2026, because the hall is booked on the first date.\n\nPlease bring cakes in boxes, labelled with what is in them.\n"
   },
   {
    "path": "Documents/Bakery sales/loaves_by_month.csv",
@@ -170,51 +94,51 @@
     ],
     [
      "Jan 2025",
-     "787"
+     "313"
     ],
     [
      "Feb 2025",
-     "344"
+     "714"
     ],
     [
      "Mar 2025",
-     "569"
+     "500"
     ],
     [
      "Apr 2025",
-     "846"
+     "480"
     ],
     [
      "May 2025",
-     "613"
+     "518"
     ],
     [
      "Jun 2025",
-     "818"
+     "900"
     ],
     [
      "Jul 2025",
-     "554"
+     "560"
     ],
     [
      "Aug 2025",
-     "720"
+     "420"
     ],
     [
      "Sep 2025",
-     "301"
+     "861"
     ],
     [
      "Oct 2025",
-     "509"
+     "820"
     ],
     [
      "Nov 2025",
-     "649"
+     "332"
     ],
     [
      "Dec 2025",
-     "344"
+     "824"
     ]
    ]
   },
@@ -230,63 +154,63 @@
     ],
     [
      "J310",
-     "2026-02-04",
-     "Drum shop",
-     "60.71"
+     "2026-02-03",
+     "Brass workshop",
+     "28.78"
     ],
     [
      "J311",
-     "2026-02-09",
-     "Drum shop",
-     "60.80"
-    ],
-    [
-     "J311",
-     "2026-02-09",
-     "Drum shop",
-     "60.80"
+     "2026-02-08",
+     "Brass workshop",
+     "66.82"
     ],
     [
      "J312",
-     "2026-02-13",
-     "Brass workshop",
-     "38.53"
+     "2026-02-11",
+     "String repairs",
+     "66.22"
     ],
     [
      "J313",
-     "2026-02-16",
+     "2026-02-17",
      "Drum shop",
-     "13.22"
+     "18.96"
     ],
     [
      "J314",
      "2026-02-20",
      "String repairs",
-     "53.40"
+     "17.80"
+    ],
+    [
+     "J314",
+     "2026-02-20",
+     "String repairs",
+     "17.80"
     ],
     [
      "J315",
-     "2026-02-24",
-     "Brass workshop",
-     "15.70"
+     "2026-02-25",
+     "Drum shop",
+     "35.71"
     ],
     [
      "J316",
-     "2026-02-28",
-     "String repairs",
-     "50.30"
+     "2026-02-27",
+     "Drum shop",
+     "36.49"
     ],
     [
      "J317",
      "2026-03-04",
-     "String repairs",
-     "16.77"
+     "Brass workshop",
+     "49.67"
     ],
     [
      "J318",
-     "2026-03-08",
-     "Brass workshop",
-     "38.33"
+     "2026-03-07",
+     "Drum shop",
+     "54.85"
     ]
    ]
   },
@@ -301,115 +225,115 @@
     ],
     [
      "The Lantern Orchard",
-     "Lars Kettleby",
-     "3.5"
+     "Amara Glenrook",
+     "4"
     ],
     [
      "The Lantern Orchard",
-     "Ida Ottercombe",
-     "3.5"
-    ],
-    [
-     "The Lantern Orchard",
-     "Kofi Brenning",
-     "3"
-    ],
-    [
-     "The Lantern Orchard",
-     "Signe Halloway",
-     "6"
-    ],
-    [
-     "The Lantern Orchard",
-     "Wren Hollinsby",
-     "3.5"
-    ],
-    [
-     "The Lantern Orchard",
-     "Marcus Ashgrove",
+     "Theo Ottercombe",
      "7"
     ],
     [
      "The Lantern Orchard",
-     "Leona Dunmarsh",
-     "7.5"
-    ],
-    [
-     "Salt and Sparrows",
-     "Lars Kettleby",
-     "6.5"
-    ],
-    [
-     "Salt and Sparrows",
-     "Ida Ottercombe",
-     "7"
-    ],
-    [
-     "Salt and Sparrows",
-     "Kofi Brenning",
-     "3"
-    ],
-    [
-     "Salt and Sparrows",
-     "Signe Halloway",
-     "4"
-    ],
-    [
-     "Salt and Sparrows",
-     "Wren Hollinsby",
-     "4"
-    ],
-    [
-     "Salt and Sparrows",
-     "Marcus Ashgrove",
-     "4.5"
-    ],
-    [
-     "Salt and Sparrows",
-     "Leona Dunmarsh",
-     "4"
-    ],
-    [
-     "A Winter of Kites",
-     "Lars Kettleby",
+     "Priya Pellacott",
      "9.5"
     ],
     [
-     "A Winter of Kites",
-     "Ida Ottercombe",
-     "9"
+     "The Lantern Orchard",
+     "Ida Marlowby",
+     "8"
     ],
     [
-     "A Winter of Kites",
-     "Kofi Brenning",
+     "The Lantern Orchard",
+     "Lars Wrenfield",
+     "9.5"
+    ],
+    [
+     "The Lantern Orchard",
+     "Mabel Thistlecombe",
+     "3.5"
+    ],
+    [
+     "The Lantern Orchard",
+     "Rafe Sallowfield",
+     "5.5"
+    ],
+    [
+     "Salt and Sparrows",
+     "Amara Glenrook",
+     "6.5"
+    ],
+    [
+     "Salt and Sparrows",
+     "Theo Ottercombe",
+     "9.5"
+    ],
+    [
+     "Salt and Sparrows",
+     "Priya Pellacott",
+     "8"
+    ],
+    [
+     "Salt and Sparrows",
+     "Ida Marlowby",
+     "3.5"
+    ],
+    [
+     "Salt and Sparrows",
+     "Lars Wrenfield",
+     "8"
+    ],
+    [
+     "Salt and Sparrows",
+     "Mabel Thistlecombe",
+     "8"
+    ],
+    [
+     "Salt and Sparrows",
+     "Rafe Sallowfield",
      "6.5"
     ],
     [
      "A Winter of Kites",
-     "Signe Halloway",
-     "10"
+     "Amara Glenrook",
+     "6"
     ],
     [
      "A Winter of Kites",
-     "Wren Hollinsby",
+     "Theo Ottercombe",
      "4.5"
     ],
     [
      "A Winter of Kites",
-     "Marcus Ashgrove",
-     "8"
+     "Priya Pellacott",
+     "8.5"
     ],
     [
      "A Winter of Kites",
-     "Leona Dunmarsh",
-     "8.5"
+     "Ida Marlowby",
+     "4.5"
+    ],
+    [
+     "A Winter of Kites",
+     "Lars Wrenfield",
+     "4.5"
+    ],
+    [
+     "A Winter of Kites",
+     "Mabel Thistlecombe",
+     "3"
+    ],
+    [
+     "A Winter of Kites",
+     "Rafe Sallowfield",
+     "4.5"
     ]
    ]
   },
   {
    "path": "Documents/Book club rota/hosting_rota.txt",
    "kind": "txt",
-   "text": "Book club hosting rota\n\nMarch: Signe Kettleby\nApril: Marcus Pellacott\nMay: Celia Pennick (swapped with Priya Halloway, who now hosts in June)\nJune: Priya Halloway\nJuly: Ruth Fairholt\n"
+   "text": "Book club hosting rota\n\nMarch: Theo Fairholt\nApril: Felix Sallowfield\nMay: Mabel Thistlecombe (swapped with Signe Brenning, who now hosts in June)\nJune: Signe Brenning\nJuly: Odile Kettleby\n"
   },
   {
    "path": "Documents/Cake orders/cake_orders.csv",
@@ -422,78 +346,58 @@
     ],
     [
      "100",
-     "Leona Glenrook",
-     "26.54"
+     "Hana Ashgrove",
+     "60.39"
     ],
     [
      "101",
-     "Lars Hollinsby",
-     "51.03"
+     "Kofi Ottercombe",
+     "39.12"
     ],
     [
      "102",
-     "Wren Pennick",
-     "50.76"
+     "Kofi Ottercombe",
+     "15.34"
     ],
     [
      "103",
-     "Rafe Wrenfield",
-     "6.05"
+     "Ingrid Dunmarsh",
+     "47.68"
     ],
     [
      "104",
-     "Rafe Wrenfield",
-     "7.19"
+     "Ingrid Dunmarsh",
+     "10.88"
     ],
     [
      "105",
-     "Tomasz Brenning",
-     "28.63"
+     "Ruth Kettleby",
+     "22.98"
     ],
     [
      "106",
-     "Lars Hollinsby",
-     "45.46"
+     "Yusuf Wrenfield",
+     "41.61"
     ],
     [
      "107",
-     "Leona Glenrook",
-     "22.44"
+     "Yusuf Wrenfield",
+     "56.02"
     ],
     [
      "108",
-     "Lars Hollinsby",
-     "38.89"
+     "Kofi Ottercombe",
+     "48.42"
     ],
     [
      "109",
-     "Wren Pennick",
-     "55.78"
+     "Ingrid Dunmarsh",
+     "22.45"
     ],
     [
      "110",
-     "Wren Pennick",
-     "53.50"
-    ],
-    [
-     "111",
-     "Wren Pennick",
-     "50.45"
-    ],
-    [
-     "112",
-     "Tomasz Brenning",
-     "51.32"
-    ],
-    [
-     "113",
-     "Leona Glenrook",
-     "55.54"
-    ],
-    [
-     "114",
-     "Lars Hollinsby",
-     "43.51"
+     "Hana Ashgrove",
+     "8.45"
     ]
    ]
   },
@@ -509,62 +413,62 @@
     [
      "2026-05-02",
      "Sale",
-     "19.05"
+     "14.60"
     ],
     [
      "2026-05-03",
      "Sale",
-     "5.30"
+     "29.58"
     ],
     [
      "2026-05-04",
      "Sale",
-     "7.61"
+     "4.66"
     ],
     [
      "2026-05-05",
-     "Sale",
-     "9.19"
+     "Refund",
+     "-9.90"
     ],
     [
      "2026-05-06",
      "Sale",
-     "37.31"
+     "26.61"
     ],
     [
      "2026-05-07",
-     "Refund",
-     "-14.68"
+     "Sale",
+     "28.93"
     ],
     [
      "2026-05-08",
-     "Refund",
-     "-9.54"
+     "Sale",
+     "23.64"
     ],
     [
      "2026-05-09",
      "Sale",
-     "24.22"
+     "22.08"
     ],
     [
      "2026-05-10",
      "Sale",
-     "26.34"
+     "14.80"
     ],
     [
      "2026-05-11",
-     "Refund",
-     "-7.99"
+     "Sale",
+     "18.84"
     ],
     [
      "2026-05-12",
      "Sale",
-     "21.88"
+     "26.43"
     ],
     [
      "2026-05-13",
-     "Sale",
-     "16.88"
+     "Refund",
+     "-9.82"
     ]
    ]
   },
@@ -578,19 +482,19 @@
     ],
     [
      "Pitch booked",
-     "24 Mar 2026"
+     "30 Mar 2026"
     ],
     [
      "Kit check",
-     "9 Apr 2026"
+     "3 May 2026"
     ],
     [
      "Leave home",
-     "22 May 2026"
+     "17 Jun 2026"
     ],
     [
      "Come home",
-     "27 May 2026"
+     "22 Jun 2026"
     ]
    ]
   },
@@ -604,74 +508,74 @@
      "Joined"
     ],
     [
-     "Amara Corwell",
-     "CC-5721",
-     "2018"
-    ],
-    [
-     "Lars Glenrook",
-     "CC-9094",
-     "2020"
-    ],
-    [
-     "Celia Dunmarsh",
-     "CC-5178",
-     "2024"
-    ],
-    [
-     "Joss Thistlecombe",
-     "CC-1359",
-     "2026"
-    ],
-    [
-     "Hana Pennick",
-     "CC-1503",
-     "2016"
-    ],
-    [
-     "Mabel Ashgrove",
-     "CC-4595",
-     "2025"
-    ],
-    [
-     "Nadia Fairholt",
-     "CC-7317",
-     "2026"
-    ],
-    [
-     "Odile Sallowfield",
-     "CC-4202",
-     "2017"
-    ],
-    [
-     "Felix Marlowby",
-     "CC-5461",
-     "2025"
-    ],
-    [
-     "Ingrid Pellacott",
-     "CC-4414",
-     "2019"
-    ],
-    [
-     "Wren Brindlemoor",
-     "CC-9224",
-     "2026"
-    ],
-    [
-     "Kofi Ottercombe",
-     "CC-8452",
+     "Priya Pennick",
+     "CC-8471",
      "2023"
     ],
     [
-     "Devan Wrenfield",
-     "CC-9181",
+     "Mabel Dunmarsh",
+     "CC-8287",
+     "2015"
+    ],
+    [
+     "Hana Fairholt",
+     "CC-8760",
+     "2020"
+    ],
+    [
+     "Bram Pellacott",
+     "CC-1799",
+     "2025"
+    ],
+    [
+     "Joss Corwell",
+     "CC-3632",
+     "2020"
+    ],
+    [
+     "Lars Glenrook",
+     "CC-5791",
+     "2021"
+    ],
+    [
+     "Celia Kettleby",
+     "CC-6603",
+     "2022"
+    ],
+    [
+     "Odile Hollinsby",
+     "CC-7028",
+     "2021"
+    ],
+    [
+     "Marcus Ashgrove",
+     "CC-7625",
+     "2026"
+    ],
+    [
+     "Owen Brindlemoor",
+     "CC-1344",
+     "2017"
+    ],
+    [
+     "Rafe Wrenfield",
+     "CC-7844",
+     "2015"
+    ],
+    [
+     "Ingrid Thistlecombe",
+     "CC-7718",
      "2018"
     ],
     [
-     "Theo Hollinsby",
-     "CC-7970",
-     "2015"
+     "Theo Brenning",
+     "CC-8160",
+     "2021"
+    ],
+    [
+     "Kofi Sallowfield",
+     "CC-7122",
+     "2020"
     ]
    ]
   },
@@ -686,181 +590,181 @@
      "Present"
     ],
     [
-     "Ida Sallowfield",
+     "Kofi Marlowby",
      "Soprano",
      "2026-04-07",
      "yes"
     ],
     [
-     "Odile Pellacott",
+     "Yusuf Ashgrove",
      "Alto",
      "2026-04-07",
      "yes"
     ],
     [
-     "Ingrid Dunmarsh",
+     "Amara Kettleby",
      "Tenor",
      "2026-04-07",
      "yes"
     ],
     [
-     "Signe Ashgrove",
+     "Hana Ottercombe",
      "Bass",
      "2026-04-07",
      "no"
     ],
     [
-     "Ruth Wrenfield",
+     "Devan Halloway",
      "Soprano",
      "2026-04-07",
      "yes"
     ],
     [
-     "Priya Glenrook",
+     "Nadia Pellacott",
      "Alto",
      "2026-04-07",
      "yes"
     ],
     [
-     "Lars Brindlemoor",
+     "Gus Wrenfield",
      "Tenor",
      "2026-04-07",
      "yes"
     ],
     [
-     "Hana Halloway",
+     "Rafe Brindlemoor",
      "Bass",
      "2026-04-07",
-     "no"
+     "yes"
     ],
     [
-     "Owen Kettleby",
+     "Marcus Corwell",
      "Soprano",
-     "2026-04-07",
-     "no"
-    ],
-    [
-     "Mabel Quillon",
-     "Alto",
      "2026-04-07",
      "yes"
     ],
     [
-     "Ida Sallowfield",
+     "Theo Thistlecombe",
+     "Alto",
+     "2026-04-07",
+     "yes"
+    ],
+    [
+     "Kofi Marlowby",
      "Soprano",
      "2026-04-14",
      "yes"
     ],
     [
-     "Odile Pellacott",
+     "Yusuf Ashgrove",
      "Alto",
      "2026-04-14",
      "yes"
     ],
     [
-     "Ingrid Dunmarsh",
+     "Amara Kettleby",
      "Tenor",
      "2026-04-14",
      "yes"
     ],
     [
-     "Signe Ashgrove",
+     "Hana Ottercombe",
      "Bass",
      "2026-04-14",
-     "yes"
+     "no"
     ],
     [
-     "Ruth Wrenfield",
+     "Devan Halloway",
      "Soprano",
      "2026-04-14",
      "yes"
     ],
     [
-     "Priya Glenrook",
+     "Nadia Pellacott",
      "Alto",
      "2026-04-14",
-     "yes"
+     "no"
     ],
     [
-     "Lars Brindlemoor",
+     "Gus Wrenfield",
      "Tenor",
      "2026-04-14",
      "yes"
     ],
     [
-     "Hana Halloway",
+     "Rafe Brindlemoor",
      "Bass",
      "2026-04-14",
      "yes"
     ],
     [
-     "Owen Kettleby",
+     "Marcus Corwell",
      "Soprano",
      "2026-04-14",
-     "no"
+     "yes"
     ],
     [
-     "Mabel Quillon",
+     "Theo Thistlecombe",
      "Alto",
      "2026-04-14",
      "no"
     ],
     [
-     "Ida Sallowfield",
+     "Kofi Marlowby",
      "Soprano",
      "2026-04-21",
      "yes"
     ],
     [
-     "Odile Pellacott",
+     "Yusuf Ashgrove",
      "Alto",
      "2026-04-21",
      "yes"
     ],
     [
-     "Ingrid Dunmarsh",
+     "Amara Kettleby",
      "Tenor",
      "2026-04-21",
      "yes"
     ],
     [
-     "Signe Ashgrove",
+     "Hana Ottercombe",
      "Bass",
      "2026-04-21",
      "yes"
     ],
     [
-     "Ruth Wrenfield",
+     "Devan Halloway",
      "Soprano",
      "2026-04-21",
      "no"
     ],
     [
-     "Priya Glenrook",
+     "Nadia Pellacott",
      "Alto",
      "2026-04-21",
      "yes"
     ],
     [
-     "Lars Brindlemoor",
+     "Gus Wrenfield",
      "Tenor",
      "2026-04-21",
      "no"
     ],
     [
-     "Hana Halloway",
+     "Rafe Brindlemoor",
      "Bass",
      "2026-04-21",
      "yes"
     ],
     [
-     "Owen Kettleby",
+     "Marcus Corwell",
      "Soprano",
      "2026-04-21",
      "yes"
     ],
     [
-     "Mabel Quillon",
+     "Theo Thistlecombe",
      "Alto",
      "2026-04-21",
      "yes"
@@ -877,43 +781,43 @@
     ],
     [
      "Evening Bells",
-     "33"
-    ],
-    [
-     "The Cobbler's Round",
-     "24"
-    ],
-    [
-     "River of Lanterns",
-     "36"
-    ],
-    [
-     "Three Small Ships",
-     "37"
-    ],
-    [
-     "Over the Hayfield",
-     "29"
-    ],
-    [
-     "A Song for Morning",
      "8"
     ],
     [
+     "The Cobbler's Round",
+     "21"
+    ],
+    [
+     "River of Lanterns",
+     "27"
+    ],
+    [
+     "Three Small Ships",
+     "34"
+    ],
+    [
+     "Over the Hayfield",
+     "40"
+    ],
+    [
+     "A Song for Morning",
+     "34"
+    ],
+    [
      "The Quiet Harbour",
-     "29"
+     "11"
     ],
     [
      "Copper Kettle Waltz",
-     "19"
+     "16"
     ],
     [
      "Under Elder Trees",
-     "15"
+     "38"
     ],
     [
      "The Weaver's Daughter",
-     "4"
+     "38"
     ]
    ]
   },
@@ -927,43 +831,43 @@
     ],
     [
      "Evening Bells",
-     "33"
-    ],
-    [
-     "The Cobbler's Round",
-     "24"
-    ],
-    [
-     "River of Lanterns",
-     "38"
-    ],
-    [
-     "Three Small Ships",
-     "37"
-    ],
-    [
-     "Over the Hayfield",
-     "29"
-    ],
-    [
-     "A Song for Morning",
      "8"
     ],
     [
+     "The Cobbler's Round",
+     "21"
+    ],
+    [
+     "River of Lanterns",
+     "30"
+    ],
+    [
+     "Three Small Ships",
+     "34"
+    ],
+    [
+     "Over the Hayfield",
+     "40"
+    ],
+    [
+     "A Song for Morning",
+     "34"
+    ],
+    [
      "The Quiet Harbour",
-     "29"
+     "11"
     ],
     [
      "Copper Kettle Waltz",
-     "19"
+     "16"
     ],
     [
      "Under Elder Trees",
-     "15"
+     "38"
     ],
     [
      "The Weaver's Daughter",
-     "4"
+     "38"
     ]
    ]
   },
@@ -978,27 +882,27 @@
      ],
      [
       "April 2026",
-      1830
+      3609
      ],
      [
       "May 2026",
-      2003
+      5106
      ],
      [
       "June 2026",
-      3090
+      3712
      ],
      [
       "July 2026",
-      2381
+      3905
      ],
      [
       "August 2026",
-      4249
+      4685
      ],
      [
       "September 2026",
-      1222
+      4047
      ]
     ]
    }
@@ -1015,62 +919,62 @@
     [
      "2026-05-02",
      "Sale",
-     "21.40"
+     "26.75"
     ],
     [
      "2026-05-03",
      "Sale",
-     "23.88"
+     "15.40"
     ],
     [
      "2026-05-04",
      "Sale",
-     "6.83"
+     "5.90"
     ],
     [
      "2026-05-05",
      "Sale",
-     "34.63"
+     "19.57"
     ],
     [
      "2026-05-06",
-     "Sale",
-     "35.52"
+     "Refund",
+     "-2.95"
     ],
     [
      "2026-05-07",
-     "Refund",
-     "-6.02"
+     "Sale",
+     "35.09"
     ],
     [
      "2026-05-08",
      "Sale",
-     "24.84"
+     "3.76"
     ],
     [
      "2026-05-09",
      "Sale",
-     "33.88"
+     "6.62"
     ],
     [
      "2026-05-10",
-     "Refund",
-     "-14.40"
+     "Sale",
+     "28.83"
     ],
     [
      "2026-05-11",
      "Refund",
-     "-4.90"
+     "-11.22"
     ],
     [
      "2026-05-12",
      "Sale",
-     "14.52"
+     "31.69"
     ],
     [
      "2026-05-13",
      "Sale",
-     "15.61"
+     "16.01"
     ]
    ]
   },
@@ -1086,94 +990,94 @@
       "Price"
      ],
      [
-      "Lars Hollinsby",
+      "Devan Pennick",
       "Jersey",
-      "M",
-      54.5
-     ],
-     [
-      "Bram Kettleby",
-      "Bib shorts",
-      "M",
-      62.0
-     ],
-     [
-      "Hana Pennick",
-      "Gloves",
-      "M",
-      21.45
-     ],
-     [
-      "Tomasz Ottercombe",
-      "Socks",
-      "L",
-      10.24
-     ],
-     [
-      "Odile Corwell",
-      "Cap",
-      "L",
-      13.75
-     ],
-     [
-      "Yusuf Ashgrove",
-      "Cap",
       "S",
-      13.75
-     ],
-     [
-      "Amara Quillon",
-      "Bib shorts",
-      "M",
-      62.0
-     ],
-     [
-      "Priya Brindlemoor",
-      "Jersey",
-      "M",
       55.75
      ],
      [
-      "Ida Brenning",
+      "Bram Marlowby",
       "Bib shorts",
       "XL",
       65.0
      ],
      [
-      "Gus Dunmarsh",
+      "Signe Brenning",
+      "Gloves",
+      "XL",
+      23.2
+     ],
+     [
+      "Ruth Thistlecombe",
+      "Socks",
+      "XL",
+      11.99
+     ],
+     [
+      "Leona Wrenfield",
+      "Cap",
+      "M",
+      15.0
+     ],
+     [
+      "Owen Dunmarsh",
+      "Socks",
+      "L",
+      8.99
+     ],
+     [
+      "Ingrid Brindlemoor",
+      "Jersey",
+      "XL",
+      60.0
+     ],
+     [
+      "Hana Hollinsby",
       "Jersey",
       "S",
       54.5
      ],
      [
-      "Theo Pellacott",
-      "Jersey",
-      "M",
-      57.0
-     ],
-     [
-      "Devan Sallowfield",
+      "Wren Glenrook",
       "Socks",
-      "XL",
-      14.49
+      "M",
+      8.99
      ],
      [
-      "Rafe Halloway",
+      "Amara Halloway",
       "Bib shorts",
       "M",
       62.0
      ],
      [
-      "Signe Thistlecombe",
-      "Cap",
-      "S",
-      13.75
+      "Nadia Quillon",
+      "Bib shorts",
+      "XL",
+      66.25
      ],
      [
-      "Joss Marlowby",
+      "Theo Ottercombe",
+      "Gloves",
+      "XL",
+      24.45
+     ],
+     [
+      "Ida Kettleby",
+      "Gloves",
+      "S",
+      18.95
+     ],
+     [
+      "Gus Pellacott",
       "Jersey",
       "M",
       54.5
+     ],
+     [
+      "Felix Fairholt",
+      "Jersey",
+      "XL",
+      58.75
      ]
     ]
    }
@@ -1189,50 +1093,50 @@
     ],
     [
      "2026-04-05",
-     "31.7",
-     "79"
+     "15.2",
+     "36"
     ],
     [
      "2026-04-09",
-     "34.3",
-     "102"
+     "42.5",
+     "119"
     ],
     [
      "2026-04-11",
-     "44.7",
-     "111"
+     "30.5",
+     "67"
     ],
     [
      "2026-04-13",
-     "41.3",
-     "82"
+     "59.4",
+     "106"
     ],
     [
      "2026-04-18",
-     "38.6",
-     "96"
+     "46.9",
+     "117"
     ],
     [
-     "2026-04-19",
-     "61.1",
-     "122"
+     "2026-04-21",
+     "45.6",
+     "91"
     ],
     [
-     "2026-04-24",
-     "38.0",
-     "79"
+     "2026-04-22",
+     "41.8",
+     "100"
     ],
     [
      "2026-04-26",
-     "46.2",
-     "87"
+     "49.4",
+     "148"
     ]
    ]
   },
   {
    "path": "Documents/Five-a-side league/league_news.txt",
    "kind": "txt",
-   "text": "Five-a-side league news\n\nThe final was planned for Sunday 10 May 2026. Because of pitch repairs it has moved to Sunday 17 May 2026. Kick-off time is unchanged.\n\nTeams: please send your squad lists to the organiser.\n"
+   "text": "Five-a-side league news\n\nThe final was planned for Sunday 26 April 2026. Because of pitch repairs it has moved to Sunday 3 May 2026. Kick-off time is unchanged.\n\nTeams: please send your squad lists to the organiser.\n"
   },
   {
    "path": "Documents/Fun run/fun_run_signups.csv",
@@ -1244,48 +1148,43 @@
      "Distance"
     ],
     [
-     "Nadia Fairholt",
-     "60 and over",
-     "2 km"
-    ],
-    [
-     "Priya Glenrook",
-     "60 and over",
-     "2 km"
-    ],
-    [
-     "Lars Dunmarsh",
+     "Signe Wrenfield",
      "18-39",
      "5 km"
     ],
     [
-     "Devan Hollinsby",
+     "Rafe Ottercombe",
+     "18-39",
+     "5 km"
+    ],
+    [
+     "Marcus Dunmarsh",
+     "Under 12",
+     "2 km"
+    ],
+    [
+     "Odile Corwell",
+     "Under 12",
+     "2 km"
+    ],
+    [
+     "Yusuf Ashgrove",
      "12-17",
      "5 km"
     ],
     [
-     "Tomasz Brenning",
+     "Owen Pellacott",
      "12-17",
      "2 km"
     ],
     [
-     "Kofi Thistlecombe",
-     "60 and over",
-     "5 km"
+     "Priya Thistlecombe",
+     "Under 12",
+     "2 km"
     ],
     [
-     "Felix Halloway",
+     "Gus Brenning",
      "40-59",
-     "2 km"
-    ],
-    [
-     "Marcus Marlowby",
-     "18-39",
-     "2 km"
-    ],
-    [
-     "Ruth Pellacott",
-     "60 and over",
      "5 km"
     ],
     [
@@ -1294,43 +1193,48 @@
      "Distance"
     ],
     [
-     "Yusuf Kettleby",
+     "Lars Halloway",
      "60 and over",
-     "2 km"
+     "5 km"
     ],
     [
-     "Joss Ashgrove",
-     "60 and over",
-     "2 km"
-    ],
-    [
-     "Leona Brindlemoor",
+     "Theo Glenrook",
      "12-17",
      "5 km"
     ],
     [
-     "Hana Quillon",
+     "Ida Brindlemoor",
      "Under 12",
      "5 km"
     ],
     [
-     "Ida Corwell",
-     "12-17",
-     "2 km"
-    ],
-    [
-     "Rafe Wrenfield",
-     "12-17",
+     "Wren Hollinsby",
+     "18-39",
      "5 km"
     ],
     [
-     "Gus Sallowfield",
+     "Felix Sallowfield",
+     "18-39",
+     "2 km"
+    ],
+    [
+     "Joss Marlowby",
      "60 and over",
      "2 km"
     ],
     [
-     "Theo Pennick",
+     "Hana Pennick",
      "18-39",
+     "5 km"
+    ],
+    [
+     "Leona Kettleby",
+     "18-39",
+     "5 km"
+    ],
+    [
+     "Nadia Fairholt",
+     "60 and over",
      "5 km"
     ]
    ]
@@ -1345,51 +1249,51 @@
     ],
     [
      "A1",
-     "35.00"
+     "54.00"
     ],
     [
      "A2",
-     "51.00"
+     "36.00"
     ],
     [
      "A3",
-     "37.00"
+     "38.00"
     ],
     [
      "A4",
-     "32.00"
+     "31.00"
     ],
     [
      "B1",
-     "35.00"
+     "54.00"
     ],
     [
      "B2",
-     "39.00"
+     "36.00"
     ],
     [
      "B3",
-     "32.00"
+     "27.00"
     ],
     [
      "B4",
-     "48.00"
+     "57.00"
     ],
     [
      "C1",
-     "42.00"
+     "59.00"
     ],
     [
      "C2",
-     "47.00"
+     "50.00"
     ],
     [
      "C3",
-     "40.00"
+     "50.00"
     ],
     [
      "C4",
-     "57.00"
+     "32.00"
     ]
    ]
   },
@@ -1403,51 +1307,51 @@
     ],
     [
      "A1",
-     "36.50"
+     "54.00"
     ],
     [
      "A2",
-     "51.00"
+     "36.00"
     ],
     [
      "A3",
-     "38.50"
+     "35.50"
     ],
     [
      "A4",
-     "32.00"
+     "31.00"
     ],
     [
      "B1",
-     "35.00"
+     "54.00"
     ],
     [
      "B2",
-     "39.00"
+     "36.00"
     ],
     [
      "B3",
-     "32.00"
+     "27.00"
     ],
     [
      "B4",
-     "48.00"
+     "57.00"
     ],
     [
      "C1",
-     "42.00"
+     "54.00"
     ],
     [
      "C2",
-     "47.00"
+     "50.00"
     ],
     [
      "C3",
-     "40.00"
+     "50.00"
     ],
     [
      "C4",
-     "57.00"
+     "32.00"
     ]
    ]
   },
@@ -1461,51 +1365,51 @@
     ],
     [
      "Acrylic paint set",
-     "35"
+     "6"
     ],
     [
      "Fine brushes",
-     "22"
+     "7"
     ],
     [
      "Sketch pads",
-     "22"
+     "38"
     ],
     [
      "Modelling clay",
-     "29"
+     "13"
     ],
     [
      "Glue sticks",
-     "23"
+     "33"
     ],
     [
      "Craft knives",
-     "20"
-    ],
-    [
-     "Watercolour blocks",
-     "15"
-    ],
-    [
-     "Felt sheets",
-     "35"
-    ],
-    [
-     "Beading wire",
-     "23"
-    ],
-    [
-     "Canvas boards",
      "16"
     ],
     [
+     "Watercolour blocks",
+     "32"
+    ],
+    [
+     "Felt sheets",
+     "16"
+    ],
+    [
+     "Beading wire",
+     "26"
+    ],
+    [
+     "Canvas boards",
+     "34"
+    ],
+    [
      "Pastel sticks",
-     "12"
+     "23"
     ],
     [
      "Masking tape",
-     "22"
+     "8"
     ]
    ]
   },
@@ -1519,51 +1423,51 @@
     ],
     [
      "Acrylic paint set",
-     "35"
+     "6"
     ],
     [
      "Fine brushes",
-     "23"
+     "7"
     ],
     [
      "Sketch pads",
-     "22"
+     "38"
     ],
     [
      "Modelling clay",
-     "29"
+     "13"
     ],
     [
      "Glue sticks",
-     "23"
+     "33"
     ],
     [
      "Craft knives",
-     "20"
+     "18"
     ],
     [
      "Watercolour blocks",
-     "15"
+     "32"
     ],
     [
      "Felt sheets",
-     "35"
-    ],
-    [
-     "Beading wire",
-     "23"
-    ],
-    [
-     "Canvas boards",
      "16"
     ],
     [
+     "Beading wire",
+     "26"
+    ],
+    [
+     "Canvas boards",
+     "34"
+    ],
+    [
      "Pastel sticks",
-     "12"
+     "23"
     ],
     [
      "Masking tape",
-     "22"
+     "8"
     ]
    ]
   },
@@ -1578,100 +1482,100 @@
      "Amount"
     ],
     [
-     "2026-06-02",
-     "Greenleaf grocer",
-     "Bakery",
-     "7.08"
+     "2026-06-03",
+     "Corner market",
+     "Produce",
+     "47.48"
     ],
     [
-     "2026-06-03",
-     "Greenleaf grocer",
-     "Dairy",
-     "18.31"
+     "2026-06-04",
+     "Corner market",
+     "Bakery",
+     "20.27"
     ],
     [
      "2026-06-05",
+     "Hilltop store",
+     "Dairy",
+     "32.52"
+    ],
+    [
+     "2026-06-06",
      "Corner market",
+     "Dairy",
+     "7.99"
+    ],
+    [
+     "2026-06-07",
+     "Hilltop store",
      "Bakery",
-     "27.17"
+     "11.57"
     ],
     [
      "2026-06-07",
      "Greenleaf grocer",
      "Dairy",
-     "17.23"
+     "25.32"
     ],
     [
-     "2026-06-11",
+     "2026-06-10",
+     "Hilltop store",
+     "Snacks",
+     "43.52"
+    ],
+    [
+     "2026-06-16",
+     "Corner market",
+     "Bakery",
+     "12.42"
+    ],
+    [
+     "2026-06-16",
      "Greenleaf grocer",
-     "Household",
-     "10.16"
-    ],
-    [
-     "2026-06-13",
-     "Hilltop store",
-     "Household",
-     "38.25"
-    ],
-    [
-     "2026-06-13",
-     "Corner market",
-     "Produce",
-     "26.31"
-    ],
-    [
-     "2026-06-14",
-     "Corner market",
      "Dairy",
-     "46.04"
-    ],
-    [
-     "2026-06-14",
-     "Hilltop store",
-     "Produce",
-     "29.06"
+     "6.09"
     ],
     [
      "2026-06-17",
-     "Greenleaf grocer",
-     "Produce",
-     "45.34"
+     "Corner market",
+     "Snacks",
+     "19.02"
+    ],
+    [
+     "2026-06-18",
+     "Hilltop store",
+     "Bakery",
+     "26.87"
+    ],
+    [
+     "2026-06-19",
+     "Hilltop store",
+     "Household",
+     "8.80"
     ],
     [
      "2026-06-20",
      "Hilltop store",
+     "Produce",
+     "25.51"
+    ],
+    [
+     "2026-06-23",
+     "Greenleaf grocer",
      "Bakery",
-     "3.01"
+     "11.20"
     ],
     [
-     "2026-06-22",
+     "2026-06-27",
      "Corner market",
-     "Snacks",
-     "6.70"
+     "Dairy",
+     "42.22"
     ],
     [
-     "2026-06-26",
+     "2026-06-29",
      "Hilltop store",
-     "Household",
-     "11.60"
-    ],
-    [
-     "2026-06-30",
-     "Greenleaf grocer",
-     "Bakery",
-     "3.42"
-    ],
-    [
-     "2026-06-30",
-     "Corner market",
-     "Household",
-     "26.84"
-    ],
-    [
-     "2026-06-30",
-     "Greenleaf grocer",
-     "Household",
-     "43.28"
+     "Snacks",
+     "13.57"
     ]
    ]
   },
@@ -1685,35 +1589,35 @@
     ],
     [
      "Strawberry",
-     "925 g"
+     "350 g"
     ],
     [
      "Raspberry",
-     "0.48 kg"
+     "700 g"
     ],
     [
      "Plum",
-     "3.17 kg"
+     "3.36 kg"
     ],
     [
      "Blackcurrant",
-     "850 g"
+     "375 g"
     ],
     [
      "Apricot",
-     "950 g"
+     "875 g"
     ],
     [
      "Gooseberry",
-     "2.48 kg"
+     "2.46 kg"
     ],
     [
      "Damson",
-     "925 g"
+     "1.55 kg"
     ],
     [
      "Rhubarb",
-     "0.63 kg"
+     "1.40 kg"
     ]
    ]
   },
@@ -1727,114 +1631,114 @@
      "Role"
     ],
     [
-     "Celia Quillon",
+     "Theo Pellacott",
+     "Saturday morning",
+     "Book sale"
+    ],
+    [
+     "Joss Thistlecombe",
      "Friday evening",
      "Cake stall"
     ],
     [
-     "Ida Brenning",
-     "Saturday afternoon",
-     "Door"
+     "Lars Marlowby",
+     "Saturday morning",
+     "Cake stall"
     ],
     [
-     "Devan Glenrook",
-     "Saturday afternoon",
-     "Door"
-    ],
-    [
-     "Kofi Wrenfield",
+     "Signe Brenning",
      "Sunday morning",
-     "Door"
+     "Book sale"
     ],
     [
-     "Amara Brenning",
+     "Kofi Pellacott",
+     "Sunday morning",
+     "Cake stall"
+    ],
+    [
+     "Owen Marlowby",
      "Friday evening",
      "Cake stall"
     ],
     [
-     "Wren Fairholt",
+     "Odile Marlowby",
      "Friday evening",
      "Tombola"
     ],
     [
-     "Theo Halloway",
+     "Gus Marlowby",
+     "Sunday morning",
+     "Tombola"
+    ],
+    [
+     "Marcus Marlowby",
+     "Saturday morning",
+     "Tombola"
+    ],
+    [
+     "Leona Marlowby",
+     "Saturday morning",
+     "Door"
+    ],
+    [
+     "Ida Fairholt",
+     "Sunday morning",
+     "Door"
+    ],
+    [
+     "Mabel Sallowfield",
+     "Saturday afternoon",
+     "Door"
+    ],
+    [
+     "Amara Fairholt",
+     "Sunday morning",
+     "Book sale"
+    ],
+    [
+     "Celia Pellacott",
+     "Sunday morning",
+     "Book sale"
+    ],
+    [
+     "Ruth Brenning",
+     "Sunday morning",
+     "Book sale"
+    ],
+    [
+     "Wren Glenrook",
      "Friday evening",
-     "Door"
+     "Book sale"
     ],
     [
-     "Odile Ottercombe",
-     "Saturday morning",
-     "Cake stall"
-    ],
-    [
-     "Hana Dunmarsh",
-     "Saturday afternoon",
-     "Cake stall"
-    ],
-    [
-     "Joss Ashgrove",
-     "Saturday afternoon",
-     "Door"
-    ],
-    [
-     "Gus Thistlecombe",
+     "Priya Pellacott",
      "Sunday morning",
      "Book sale"
     ],
     [
-     "Tomasz Pellacott",
-     "Sunday morning",
-     "Cake stall"
-    ],
-    [
-     "Felix Halloway",
-     "Saturday morning",
-     "Book sale"
-    ],
-    [
-     "Lars Corwell",
-     "Saturday morning",
-     "Door"
-    ],
-    [
-     "Rafe Sallowfield",
+     "Yusuf Thistlecombe",
      "Friday evening",
      "Tombola"
     ],
     [
-     "Owen Brenning",
-     "Saturday morning",
-     "Book sale"
+     "Bram Brenning",
+     "Saturday afternoon",
+     "Door"
     ],
     [
-     "Ruth Glenrook",
-     "Saturday morning",
-     "Book sale"
-    ],
-    [
-     "Yusuf Pennick",
+     "Felix Corwell",
      "Sunday morning",
      "Door"
     ],
     [
-     "Marcus Quillon",
+     "Ingrid Hollinsby",
      "Friday evening",
      "Door"
     ],
     [
-     "Mabel Brindlemoor",
-     "Saturday morning",
-     "Cake stall"
-    ],
-    [
-     "Ingrid Kettleby",
-     "Saturday morning",
-     "Cake stall"
-    ],
-    [
-     "Priya Ottercombe",
-     "Friday evening",
-     "Door"
+     "Devan Halloway",
+     "Sunday morning",
+     "Book sale"
     ]
    ]
   },
@@ -1848,39 +1752,39 @@
     ],
     [
      "Parcel A",
-     "825 g"
+     "550 g"
     ],
     [
      "Parcel B",
-     "1.06 kg"
+     "1.40 kg"
     ],
     [
      "Parcel C",
-     "350 g"
+     "375 g"
     ],
     [
      "Parcel D",
-     "1.82 kg"
-    ],
-    [
-     "Parcel E",
-     "425 g"
-    ],
-    [
-     "Parcel F",
-     "1.57 kg"
-    ],
-    [
-     "Parcel G",
      "2.03 kg"
     ],
     [
+     "Parcel E",
+     "325 g"
+    ],
+    [
+     "Parcel F",
+     "2.65 kg"
+    ],
+    [
+     "Parcel G",
+     "3.15 kg"
+    ],
+    [
      "Parcel H",
-     "0.68 kg"
+     "2.78 kg"
     ],
     [
      "Parcel I",
-     "375 g"
+     "1.81 kg"
     ]
    ]
   },
@@ -1895,78 +1799,68 @@
     ],
     [
      "100",
-     "Mabel Corwell",
-     "11.18"
+     "Owen Fairholt",
+     "16.48"
     ],
     [
      "101",
-     "Ruth Dunmarsh",
-     "8.37"
+     "Tomasz Marlowby",
+     "24.08"
     ],
     [
      "102",
-     "Mabel Corwell",
-     "48.57"
+     "Yusuf Brindlemoor",
+     "6.19"
     ],
     [
      "103",
-     "Marcus Fairholt",
-     "28.68"
+     "Yusuf Brindlemoor",
+     "8.50"
     ],
     [
      "104",
-     "Mabel Corwell",
-     "19.06"
+     "Leona Ashgrove",
+     "60.94"
     ],
     [
      "105",
-     "Celia Glenrook",
-     "43.98"
+     "Leona Ashgrove",
+     "18.28"
     ],
     [
      "106",
-     "Ruth Dunmarsh",
-     "54.69"
+     "Leona Ashgrove",
+     "25.16"
     ],
     [
      "107",
-     "Mabel Corwell",
-     "55.27"
+     "Owen Fairholt",
+     "46.26"
     ],
     [
      "108",
-     "Lars Pellacott",
-     "25.74"
+     "Yusuf Brindlemoor",
+     "22.62"
     ],
     [
      "109",
-     "Ruth Dunmarsh",
-     "27.57"
+     "Tomasz Marlowby",
+     "49.08"
     ],
     [
      "110",
-     "Mabel Corwell",
-     "55.16"
+     "Owen Fairholt",
+     "37.17"
     ],
     [
      "111",
-     "Celia Glenrook",
-     "39.17"
+     "Yusuf Brindlemoor",
+     "52.85"
     ],
     [
      "112",
-     "Ruth Dunmarsh",
-     "39.16"
-    ],
-    [
-     "113",
-     "Lars Pellacott",
-     "53.47"
-    ],
-    [
-     "114",
-     "Marcus Fairholt",
-     "59.72"
+     "Tomasz Marlowby",
+     "42.11"
     ]
    ]
   },
@@ -1980,52 +1874,37 @@
      "Session"
     ],
     [
-     "Felix Ottercombe",
+     "Bram Quillon",
+     "Wheel throwing",
+     "Tuesday"
+    ],
+    [
+     "Celia Thistlecombe",
      "Glazing",
      "Thursday"
     ],
     [
-     "Bram Sallowfield",
-     "Wheel throwing",
-     "Tuesday"
-    ],
-    [
-     "Rafe Fairholt",
-     "Wheel throwing",
-     "Thursday"
-    ],
-    [
-     "Lars Glenrook",
-     "Hand building",
-     "Tuesday"
-    ],
-    [
-     "Yusuf Brindlemoor",
-     "Hand building",
-     "Tuesday"
-    ],
-    [
-     "Devan Kettleby",
+     "Leona Ashgrove",
      "Hand building",
      "Thursday"
     ],
     [
-     "Theo Pellacott",
-     "Wheel throwing",
-     "Thursday"
-    ],
-    [
-     "Tomasz Quillon",
-     "Wheel throwing",
-     "Thursday"
-    ],
-    [
-     "Ruth Halloway",
+     "Rafe Pellacott",
      "Glazing",
+     "Tuesday"
+    ],
+    [
+     "Odile Hollinsby",
+     "Glazing",
+     "Tuesday"
+    ],
+    [
+     "Joss Halloway",
+     "Wheel throwing",
      "Thursday"
     ],
     [
-     "Gus Thistlecombe",
+     "Wren Fairholt",
      "Hand building",
      "Thursday"
     ],
@@ -2035,32 +1914,52 @@
      "Session"
     ],
     [
-     "Owen Hollinsby",
-     "Glazing",
-     "Thursday"
-    ],
-    [
-     "Priya Dunmarsh",
-     "Glazing",
-     "Thursday"
-    ],
-    [
-     "Joss Pennick",
+     "Gus Dunmarsh",
      "Glazing",
      "Tuesday"
     ],
     [
-     "Kofi Brenning",
+     "Nadia Pennick",
      "Glazing",
-     "Thursday"
+     "Tuesday"
     ],
     [
-     "Amara Wrenfield",
+     "Marcus Glenrook",
      "Wheel throwing",
      "Thursday"
     ],
     [
-     "Mabel Ashgrove",
+     "Felix Brindlemoor",
+     "Hand building",
+     "Thursday"
+    ],
+    [
+     "Tomasz Kettleby",
+     "Glazing",
+     "Tuesday"
+    ],
+    [
+     "Theo Corwell",
+     "Wheel throwing",
+     "Thursday"
+    ],
+    [
+     "Kofi Sallowfield",
+     "Hand building",
+     "Thursday"
+    ],
+    [
+     "Ida Brenning",
+     "Wheel throwing",
+     "Tuesday"
+    ],
+    [
+     "Ingrid Wrenfield",
+     "Hand building",
+     "Tuesday"
+    ],
+    [
+     "Mabel Marlowby",
      "Hand building",
      "Thursday"
     ]
@@ -2075,36 +1974,36 @@
      "Seed time"
     ],
     [
-     "Odile Quillon",
-     "41.51"
+     "Nadia Halloway",
+     "33.93"
     ],
     [
-     "Celia Corwell",
-     "31.65"
+     "Wren Ottercombe",
+     "38.47"
     ],
     [
-     "Lars Dunmarsh",
-     "33.60"
+     "Lars Brindlemoor",
+     "31.84"
     ],
     [
-     "Wren Marlowby",
-     "42.31"
+     "Ida Kettleby",
+     "37.41"
     ],
     [
-     "Priya Pellacott",
-     "32.78"
+     "Bram Pennick",
+     "32.60"
     ],
     [
-     "Owen Fairholt",
-     "38.83"
+     "Gus Brenning",
+     "40.61"
     ],
     [
-     "Marcus Glenrook",
-     "41.97"
+     "Theo Thistlecombe",
+     "43.06"
     ],
     [
-     "Mabel Ottercombe",
-     "40.93"
+     "Signe Quillon",
+     "32.36"
     ]
    ]
   },
@@ -2117,36 +2016,36 @@
      "Seed time"
     ],
     [
-     "Odile Quillon",
-     "40.39"
+     "Nadia Halloway",
+     "33.93"
     ],
     [
-     "Celia Corwell",
-     "31.65"
+     "Wren Ottercombe",
+     "38.47"
     ],
     [
-     "Lars Dunmarsh",
-     "32.48"
+     "Lars Brindlemoor",
+     "33.34"
     ],
     [
-     "Wren Marlowby",
-     "42.31"
+     "Ida Kettleby",
+     "37.41"
     ],
     [
-     "Priya Pellacott",
-     "32.78"
+     "Bram Pennick",
+     "32.60"
     ],
     [
-     "Owen Fairholt",
-     "38.83"
+     "Gus Brenning",
+     "40.61"
     ],
     [
-     "Marcus Glenrook",
-     "41.97"
+     "Theo Thistlecombe",
+     "43.06"
     ],
     [
-     "Mabel Ottercombe",
-     "40.93"
+     "Signe Quillon",
+     "33.27"
     ]
    ]
   },
@@ -2160,44 +2059,44 @@
      "Time (min)"
     ],
     [
-     "2026-04-04",
-     "11.6",
-     "74"
+     "2026-04-06",
+     "6.4",
+     "34"
     ],
     [
-     "2026-04-09",
-     "9.3",
-     "53"
+     "2026-04-08",
+     "9.4",
+     "45"
     ],
     [
      "2026-04-10",
-     "12.1",
-     "58"
+     "8.6",
+     "43"
     ],
     [
      "2026-04-13",
-     "12.0",
-     "67"
+     "6.1",
+     "39"
     ],
     [
-     "2026-04-18",
-     "12.3",
-     "76"
+     "2026-04-16",
+     "4.8",
+     "25"
     ],
     [
-     "2026-04-21",
-     "3.1",
-     "15"
+     "2026-04-20",
+     "8.1",
+     "51"
     ],
     [
-     "2026-04-24",
-     "12.5",
-     "82"
+     "2026-04-22",
+     "6.0",
+     "36"
     ],
     [
      "2026-04-27",
-     "4.5",
-     "24"
+     "3.8",
+     "19"
     ]
    ]
   },
@@ -2211,23 +2110,23 @@
     ],
     [
      "Letters home",
-     "2026-02-20"
+     "2026-02-03"
     ],
     [
      "Deposits due",
-     "2026-03-05"
+     "2026-02-19"
     ],
     [
      "Coach booked",
-     "2026-03-24"
+     "2026-03-29"
     ],
     [
      "Trip day",
-     "2026-04-22"
+     "2026-05-09"
     ],
     [
      "Photos shared",
-     "2026-05-21"
+     "2026-06-19"
     ]
    ]
   },
@@ -2242,53 +2141,53 @@
     ],
     [
      "Friday tea",
-     "Cash and carry",
-     "38.51"
+     "Farm shop",
+     "81.09"
     ],
     [
      "Saturday breakfast",
      "Cash and carry",
-     "48.11"
+     "38.50"
     ],
     [
      "Saturday lunch",
-     "Farm shop",
-     "82.55"
+     "Cash and carry",
+     "36.90"
     ],
     [
      "Saturday tea",
-     "Cash and carry",
-     "10.03"
+     "Village shop",
+     "82.56"
     ],
     [
      "Sunday breakfast",
-     "Village shop",
-     "38.36"
+     "Farm shop",
+     "44.86"
     ],
     [
      "Subtotal so far",
      "",
-     "217.56"
+     "283.91"
     ],
     [
      "Sunday lunch",
-     "Cash and carry",
-     "57.98"
+     "Village shop",
+     "62.26"
     ],
     [
      "Snacks",
-     "Village shop",
-     "26.19"
+     "Farm shop",
+     "35.42"
     ],
     [
      "Drinks",
-     "Village shop",
-     "57.00"
+     "Farm shop",
+     "25.23"
     ],
     [
      "Campfire treats",
-     "Village shop",
-     "9.37"
+     "Farm shop",
+     "50.98"
     ]
    ]
   },
@@ -2318,25 +2217,109 @@
     ],
     [
      "Spare tent",
-     "Stage store, top shelf",
+     "Shed B, top shelf",
      "Six-person"
     ],
     [
      "Lanterns",
-     "Shed B",
+     "Kitchen cupboard",
      "Batteries in the box"
     ],
     [
      "Flags",
-     "Kitchen cupboard",
+     "Stage store",
      ""
+    ]
+   ]
+  },
+  {
+   "path": "Documents/Seed swap/seed_swap_arrived.csv",
+   "kind": "csv",
+   "rows": [
+    [
+     "Variety",
+     "Packets"
+    ],
+    [
+     "Runner beans",
+     "10"
+    ],
+    [
+     "Sweet peas",
+     "5"
+    ],
+    [
+     "Cherry tomatoes",
+     "15"
+    ],
+    [
+     "Rainbow chard",
+     "11"
+    ],
+    [
+     "Nasturtiums",
+     "9"
+    ],
+    [
+     "Courgettes",
+     "4"
+    ],
+    [
+     "Sunflowers",
+     "15"
+    ],
+    [
+     "Radishes",
+     "13"
+    ]
+   ]
+  },
+  {
+   "path": "Documents/Seed swap/seed_swap_list.csv",
+   "kind": "csv",
+   "rows": [
+    [
+     "Variety",
+     "Packets"
+    ],
+    [
+     "Runner beans",
+     "10"
+    ],
+    [
+     "Sweet peas",
+     "5"
+    ],
+    [
+     "Cherry tomatoes",
+     "14"
+    ],
+    [
+     "Rainbow chard",
+     "11"
+    ],
+    [
+     "Nasturtiums",
+     "9"
+    ],
+    [
+     "Courgettes",
+     "4"
+    ],
+    [
+     "Sunflowers",
+     "15"
+    ],
+    [
+     "Radishes",
+     "13"
     ]
    ]
   },
   {
    "path": "Documents/Sewing club/supplies.txt",
    "kind": "txt",
-   "text": "Sewing club supplies\n\nOld bobbins (bent, do not use): drawer 3.\nPins and needles: drawer 1.\nSpare bobbins: drawer 5.\nFabric scraps: the blue crate under the table.\n"
+   "text": "Sewing club supplies\n\nOld bobbins (bent, do not use): drawer 1.\nPins and needles: drawer 6.\nSpare bobbins: drawer 4.\nFabric scraps: the blue crate under the table.\n"
   },
   {
    "path": "Documents/Swim team times/100m_freestyle.csv",
@@ -2348,79 +2331,79 @@
      "Time (s)"
     ],
     [
-     "Kofi Glenrook",
+     "Marcus Wrenfield",
      "Juniors",
-     "79.22"
+     "65.51"
     ],
     [
-     "Marcus Pennick",
+     "Lars Thistlecombe",
      "Seniors",
-     "88.32"
+     "88.99"
     ],
     [
-     "Priya Kettleby",
+     "Wren Marlowby",
      "Masters",
-     "76.32"
+     "70.73"
     ],
     [
-     "Rafe Wrenfield",
+     "Ruth Pennick",
      "Juniors",
-     "74.54"
+     "75.38"
     ],
     [
-     "Felix Hollinsby",
+     "Yusuf Glenrook",
      "Seniors",
-     "68.14"
+     "95.11"
     ],
     [
-     "Owen Ashgrove",
+     "Amara Brenning",
      "Masters",
-     "75.09"
+     "65.98"
     ],
     [
-     "Yusuf Corwell",
+     "Bram Ashgrove",
      "Juniors",
-     "90.78"
+     "77.27"
     ],
     [
-     "Devan Fairholt",
+     "Nadia Dunmarsh",
      "Seniors",
-     "65.54"
+     "68.49"
     ],
     [
-     "Theo Halloway",
+     "Priya Quillon",
      "Masters",
-     "69.16"
+     "72.83"
     ],
     [
-     "Joss Brenning",
+     "Rafe Pellacott",
      "Juniors",
-     "92.37"
+     "83.16"
     ],
     [
-     "Amara Quillon",
+     "Ingrid Corwell",
      "Seniors",
-     "58.92"
+     "77.00"
     ],
     [
-     "Nadia Pellacott",
+     "Hana Hollinsby",
      "Masters",
-     "91.83"
+     "66.04"
     ],
     [
-     "Signe Brindlemoor",
+     "Leona Kettleby",
      "Juniors",
-     "67.14"
+     "89.51"
     ],
     [
-     "Ruth Thistlecombe",
+     "Celia Fairholt",
      "Seniors",
-     "73.48"
+     "95.11"
     ],
     [
-     "Mabel Dunmarsh",
+     "Devan Sallowfield",
      "Masters",
-     "82.69"
+     "84.39"
     ]
    ]
   },
@@ -2433,44 +2416,44 @@
      "Deposit"
     ],
     [
-     "Nadia Thistlecombe",
-     "36.69"
+     "Joss Kettleby",
+     "80.22"
     ],
     [
-     "Owen Fairholt",
-     "53.50"
+     "Yusuf Glenrook",
+     "48.56"
     ],
     [
-     "Wren Sallowfield",
-     "46.82"
+     "Kofi Marlowby",
+     "63.80"
     ],
     [
-     "Hana Halloway",
-     "13.63"
+     "Hana Fairholt",
+     "24.02"
     ],
     [
-     "Yusuf Corwell",
-     "73.99"
+     "Marcus Wrenfield",
+     "42.21"
     ],
     [
-     "Priya Ashgrove",
-     "60.33"
+     "Celia Dunmarsh",
+     "74.84"
     ],
     [
-     "Bram Marlowby",
-     "83.92"
+     "Gus Ashgrove",
+     "64.97"
     ],
     [
-     "Leona Kettleby",
-     "62.50"
+     "Amara Brindlemoor",
+     "42.98"
     ],
     [
-     "Theo Ottercombe",
-     "54.44"
+     "Odile Sallowfield",
+     "23.89"
     ],
     [
-     "Ruth Wrenfield",
-     "36.55"
+     "Leona Halloway",
+     "66.70"
     ]
    ]
   },
@@ -2483,44 +2466,44 @@
      "Deposit"
     ],
     [
-     "Nadia Thistlecombe",
-     "39.19"
+     "Joss Kettleby",
+     "80.22"
     ],
     [
-     "Owen Fairholt",
-     "53.50"
+     "Yusuf Glenrook",
+     "53.56"
     ],
     [
-     "Wren Sallowfield",
-     "46.82"
+     "Kofi Marlowby",
+     "63.80"
     ],
     [
-     "Hana Halloway",
-     "16.13"
+     "Hana Fairholt",
+     "24.02"
     ],
     [
-     "Yusuf Corwell",
-     "73.99"
+     "Marcus Wrenfield",
+     "42.21"
     ],
     [
-     "Priya Ashgrove",
-     "60.33"
+     "Celia Dunmarsh",
+     "74.84"
     ],
     [
-     "Bram Marlowby",
-     "83.92"
+     "Gus Ashgrove",
+     "64.97"
     ],
     [
-     "Leona Kettleby",
-     "62.50"
+     "Amara Brindlemoor",
+     "42.98"
     ],
     [
-     "Theo Ottercombe",
-     "54.44"
+     "Odile Sallowfield",
+     "23.89"
     ],
     [
-     "Ruth Wrenfield",
-     "36.55"
+     "Leona Halloway",
+     "66.70"
     ]
    ]
   },
@@ -2535,65 +2518,65 @@
     ],
     [
      "Bunting",
-     "Online shop",
-     "51.33"
+     "Hall committee",
+     "80.74"
     ],
     [
      "Tea urn hire",
-     "Market traders",
-     "89.46"
+     "Online shop",
+     "41.76"
     ],
     [
      "Raffle prizes",
      "Online shop",
-     "12.48"
+     "37.81"
     ],
     [
      "Bouncy castle",
      "Hall committee",
-     "54.54"
+     "20.69"
     ],
     [
      "Paper cups",
      "Market traders",
-     "75.14"
+     "32.95"
     ],
     [
      "Subtotal (stalls)",
      "",
-     "282.95"
+     "213.95"
     ],
     [
      "Cake boxes",
      "Online shop",
-     "58.27"
+     "11.81"
     ],
     [
      "Signs",
-     "Market traders",
-     "10.92"
+     "Online shop",
+     "20.64"
     ],
     [
      "Gazebo hire",
      "Online shop",
-     "92.10"
+     "64.54"
     ],
     [
      "Face paints",
      "Online shop",
-     "49.45"
+     "49.94"
     ],
     [
      "Litter bags",
      "Market traders",
-     "26.23"
+     "87.37"
     ]
    ]
   },
   {
    "path": "Documents/Walking group committee/committee_2026.txt",
    "kind": "txt",
-   "text": "Walking group committee, 2026\n\nChair: Leona Wrenfield\nTreasurer: Joss Brindlemoor\nSecretary: Signe Brenning\nKit manager: Bram Sallowfield until 31 January, then Yusuf Pennick from 1 February.\nWalks leader: Felix Fairholt\n"
+   "text": "Walking group committee, 2026\n\nChair: Mabel Fairholt\nTreasurer: Odile Pennick\nSecretary: Theo Kettleby\nKit manager: Tomasz Dunmarsh until 31 January, then Devan Sallowfield from 1 February.\nWalks leader: Amara Thistlecombe\n"
   },
   {
    "path": "Documents/Walking group/hikes_2026.csv",
@@ -2605,39 +2588,39 @@
     ],
     [
      "Ridge loop",
-     "12.6"
+     "8.2"
     ],
     [
      "Canal path",
-     "4.7"
+     "4.9"
     ],
     [
      "Bluebell wood",
-     "13.7"
+     "13.0"
     ],
     [
      "Old quarry",
-     "7.8"
+     "13.4"
     ],
     [
      "Mill stream",
-     "4.5"
+     "10.9"
     ],
     [
      "Beacon hill",
-     "10.3"
+     "3.9"
     ],
     [
      "River meadows",
-     "6.8"
+     "13.1"
     ],
     [
      "Heath circuit",
-     "5.6"
+     "5.9"
     ],
     [
      "Castle lane",
-     "11.6"
+     "8.0"
     ]
    ]
   },
@@ -2651,35 +2634,35 @@
     ],
     [
      "Sourdough",
-     "11"
+     "4"
     ],
     [
      "Scones",
-     "20"
+     "9"
     ],
     [
      "Banana bread",
-     "5.5"
+     "12"
     ],
     [
      "Shortbread",
-     "5.5"
+     "15"
     ],
     [
      "Focaccia",
-     "16.5"
+     "15.5"
     ],
     [
      "Pancakes",
-     "7.5"
+     "22.5"
     ],
     [
      "Pizza bases",
-     "20.5"
+     "16.5"
     ],
     [
      "Crumble",
-     "5"
+     "4.5"
     ]
    ]
   }

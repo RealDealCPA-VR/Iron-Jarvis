@@ -1275,8 +1275,17 @@ class Runner:
     setting its own card rule (:attr:`decide`) and adding to each line
     (:meth:`_more`); left as they are here, they change nothing."""
 
-    #: The card rule; None is :func:`card_decision`.
+    #: The card rule; None is :func:`card_decision`. Set it on the instance
+    #: (or as a staticmethod): a plain function set on a class would be
+    #: called as a method, with the runner as its row.
     decide: "Callable[[dict, str], str] | None" = None
+
+    def __init_subclass__(cls, **kw: Any) -> None:
+        super().__init_subclass__(**kw)
+        rule = cls.__dict__.get("decide")
+        if rule is not None and not isinstance(rule, staticmethod):
+            raise TypeError(f"{cls.__name__}.decide is set on the class as a plain function: it would be called "
+                            "as a method; set it on the instance in __init__, or wrap it in staticmethod")
 
     def __init__(self, args: argparse.Namespace, token: str, version: str, clock: Clock) -> None:
         self.args = args

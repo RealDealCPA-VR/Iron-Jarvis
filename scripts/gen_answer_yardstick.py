@@ -2,11 +2,18 @@
 one seed: the made-up home's manifest (``home.json``) and the two halves of
 the task set (``practice.json``, ``sealed.json``).
 
+WHICH WORDS GO TO WHICH HALF IS FIXED HERE, NEVER BY THE SEED. Every variant
+has one hand-written template per half: the PRACTICE templates are in this
+file, the SEALED ones in ``scripts/_answer_yardstick_sealed.py`` (do not read
+that file for ideas). The seed changes only the numbers, the made-up names
+and the picks inside a template, so a new seed is NOT a fresh set: a fix
+found by reading sealed misses is checked on newly written templates.
+
 Every expected answer is COMPUTED here from the data this script made (integer
 cents and ``Decimal``, so a build on any computer writes the same bytes); no
-answer is typed by hand. Each row also carries a ``check``: a small, plain
+answer is typed by hand. Each row also carries a ``check``: a plain
 description of how its answer follows from the files or the message, which
-``tests/test_answer_yardstick_v1.py`` recomputes on its own from ``home.json``.
+``tests/test_answer_yardstick_v1.py`` recomputes with its own code.
 
     uv run python scripts/gen_answer_yardstick.py           # write the files
     uv run python scripts/gen_answer_yardstick.py --check   # the files are in step
@@ -19,6 +26,7 @@ a credential, a key, a card or an account number.
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import math
 import random
@@ -27,10 +35,12 @@ import sys
 from datetime import date, timedelta
 from decimal import ROUND_HALF_EVEN, Decimal
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Callable
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "tests" / "fixtures" / "answer_yardstick_v1"
+SEALED_PATH = Path(__file__).resolve().parent / "_answer_yardstick_sealed.py"
 SEED = 20261208
 FAMILIES = ("file_compute", "message_compute", "trap", "disagree", "lookup", "multi_part", "quick")
 FILES = ("home.json", "practice.json", "sealed.json")
@@ -43,10 +53,32 @@ LAST = ("Halloway", "Brenning", "Fairholt", "Quillon", "Ashgrove", "Pellacott", 
         "Pennick", "Sallowfield", "Ottercombe")
 MONTHS = ("January", "February", "March", "April", "May", "June", "July", "August", "September",
           "October", "November", "December")
+#: Unit words an answer's second everyday form must be written with.
+KG = ["kg", "kgs", "kilograms", "kilogram", "kilos", "kilo"]
+GRAMS = ["g", "grams", "gram"]
+LITRES = ["l", "litres", "litre", "liters", "liter"]
+PER_KM = ["/km", "/ km", "per km", "a km", "per kilometre", "per kilometer", "min/km", "mins/km", "minutes/km",
+          "min per km", "mins per km", "minutes per km", "min per kilometre", "mins per kilometre",
+          "minutes per kilometre", "minutes per kilometer"]
+
+#: (family, variant), in the order rows are numbered. Each half has one
+#: template of each: the practice one below, the sealed one in SEALED_PATH.
+VARIANTS: "list[tuple[str, str]]" = [
+    ("file_compute", "sum_filter"), ("file_compute", "average"), ("file_compute", "count"),
+    ("file_compute", "pct_change"), ("file_compute", "days_between"), ("file_compute", "unit_conversion"),
+    ("message_compute", "many_addends"), ("message_compute", "split_bill"), ("message_compute", "compound"),
+    ("message_compute", "group_price"),
+    ("trap", "subtotal_row"), ("trap", "duplicate_row"), ("trap", "mixed_units"), ("trap", "refund_negative"),
+    ("trap", "header_repeated"),
+    ("disagree", "which_one"), ("disagree", "which_two"), ("disagree", "by_source"),
+    ("lookup", "member"), ("lookup", "moved_date"), ("lookup", "role"), ("lookup", "location"),
+    ("multi_part", "orders"), ("multi_part", "log"), ("multi_part", "recipe"),
+    ("quick", "fact_number"), ("quick", "fact_word"), ("quick", "greeting"), ("quick", "sequence"), ("quick", "word"),
+]
 
 
 # --------------------------------------------------------------------------- #
-# Small pieces
+# Small pieces (the sealed templates use these too)
 # --------------------------------------------------------------------------- #
 
 
@@ -55,21 +87,34 @@ def _rng(*parts: Any) -> random.Random:
     return random.Random("/".join(str(p) for p in parts))
 
 
-def money(cents: int) -> str:
-    sign = "-" if cents < 0 else ""
-    c = abs(int(cents))
+def money(cents_: int) -> str:
+    sign = "-" if cents_ < 0 else ""
+    c = abs(int(cents_))
     return f"{sign}{c // 100}.{c % 100:02d}"
 
 
-def out(value: Decimal) -> float:
+def out(value: Any) -> float:
     """An answer as written to the file: six places, the same float on every computer."""
     return float(Decimal(value).quantize(Decimal("0.000001"), rounding=ROUND_HALF_EVEN))
 
 
-def number(value: Any, tol: str, *, percent: bool = False) -> dict:
+def alt(value: Any, tol: str, units: "list[str]") -> dict:
+    """The answer's second everyday form: right only when written WITH one of ``units``."""
+    return {"value": out(Decimal(value)), "tol": float(tol), "units": list(units)}
+
+
+def clock_alt(minutes: Any, units: "list[str]") -> dict:
+    """A time as m:ss (to the second), written WITH one of ``units``."""
+    return {"clock": True, "value": out(Decimal(minutes) * 60), "tol": 0.5, "units": list(units)}
+
+
+def number(value: Any, tol: str, *, percent: bool = False, alts: "list[dict] | None" = None) -> dict:
+    """``tol`` is half a unit of the precision the message asks for (0 for a whole number)."""
     spec: dict[str, Any] = {"kind": "number", "value": out(Decimal(value)), "tol": float(tol)}
     if percent:
         spec["percent"] = True
+    if alts:
+        spec["alt"] = alts
     return spec
 
 
@@ -95,12 +140,21 @@ def names(rng: random.Random, n: int) -> list[str]:
     return [f"{a} {b}" for a, b in zip(firsts, lasts)]
 
 
-def cents(d: Decimal) -> int:
+def cents(d: Any) -> int:
     return int((Decimal(d) * 100).to_integral_value())
 
 
+def halves(rng: random.Random, n: int, lo: int, hi: int) -> "list[int]":
+    """``n`` amounts in halves (a score of 7.5 is 15)."""
+    return [rng.randint(lo, hi) for _ in range(n)]
+
+
+def half_str(h: int) -> str:
+    return f"{h // 2}" if h % 2 == 0 else f"{h // 2}.5"
+
+
 class Home:
-    """The made-up home's files, as the manifest ``scripts/measure_intent_yardstick.build_home`` reads."""
+    """The made-up home's files, as ``scripts/measure_intent_yardstick.build_home`` reads them."""
 
     def __init__(self) -> None:
         self.files: list[dict] = []
@@ -129,440 +183,140 @@ class Home:
         return path
 
 
-def _row(message: str, *, folder: str = "", answer: "dict | None" = None, trap: "dict | None" = None,
-         check: "dict | None" = None, trap_check: "dict | None" = None, parts: "list[dict] | None" = None,
-         topic: str) -> dict:
-    row: dict[str, Any] = {"topic": topic, "message": message, "folder": folder}
+def row(message: str, *, folder: str = "", answer: "dict | None" = None, trap: "dict | None" = None,
+        check: "dict | None" = None, trap_check: "dict | None" = None, parts: "list[dict] | None" = None,
+        topic: str) -> dict:
+    out_: dict[str, Any] = {"topic": topic, "message": message, "folder": folder}
     if parts is not None:
-        row["parts"] = parts
+        out_["parts"] = parts
     else:
-        row["answer"] = answer
-        row["trap_answer"] = trap
-        row["check"] = check
+        out_["answer"] = answer
+        out_["trap_answer"] = trap
+        out_["check"] = check
         if trap_check is not None:
-            row["trap_check"] = trap_check
-    return row
+            out_["trap_check"] = trap_check
+    return out_
 
 
-def _part(label: str, answer: dict, check: dict) -> dict:
+def part(label: str, answer: dict, check: dict) -> dict:
     return {"label": label, "answer": answer, "check": check}
 
 
-def _pick_with(rng: random.Random, rows: list, key: Callable[[Any], str], at_least: int) -> str:
+def pick_with(rng: random.Random, rows: list, key: Callable[[Any], str], at_least: int) -> str:
     counts: dict[str, int] = {}
     for r in rows:
         counts[key(r)] = counts.get(key(r), 0) + 1
     return rng.choice(sorted(k for k, n in counts.items() if n >= at_least))
 
 
-# --------------------------------------------------------------------------- #
-# file_compute: arithmetic over a file in the home
-# --------------------------------------------------------------------------- #
+def saturday(rng: random.Random, year: int, month: int) -> date:
+    d = date(year, month, 1 + rng.randrange(20))
+    while d.weekday() != 5:
+        d += timedelta(days=1)
+    return d
 
 
-def fc_sum_filter(rng: random.Random, k: int, home: Home) -> dict:
-    if k == 0:
-        folder = home.folder("Household shopping")
-        cats = ["Produce", "Dairy", "Bakery", "Household", "Snacks"]
-        shops = ["Corner market", "Greenleaf grocer", "Hilltop store"]
-        data = []
-        for i in range(16):
-            day = date(2026, 6, 1) + timedelta(days=rng.randrange(30))
-            data.append([day.isoformat(), rng.choice(shops), cats[i] if i < 5 else rng.choice(cats),
-                         rng.randint(149, 4875)])
-        data.sort(key=lambda r: (r[0], r[2]))
-        pick = _pick_with(rng, data, lambda r: r[2], 3)
-        path = home.csv(folder, "shopping_june.csv",
-                        [["Date", "Shop", "Category", "Amount"]] + [[a, b, c, money(m)] for a, b, c, m in data])
-        total = sum(m for _a, _b, c, m in data if c == pick)
-        return _row(f"In shopping_june.csv, how much did we spend on {pick.lower()} in June altogether?",
-                    folder=folder, answer=number(Decimal(total) / 100, "0.005"), topic="household",
-                    check={"op": "sum", "file": path, "col": "Amount", "where": [["Category", pick]]})
-    folder = home.folder("Cycling club kit")
-    base = {"Jersey": 5450, "Bib shorts": 6200, "Gloves": 1895, "Socks": 899, "Cap": 1250}
-    items = list(base)
-    people = names(rng, 15)
-    data = []
-    for i, who in enumerate(people):
-        item = items[i] if i < 5 else rng.choice(items)
-        size = rng.choice(["S", "M", "L", "XL"])
-        price = base[item] + (300 if size == "XL" else 0) + rng.choice([0, 0, 125, 250])
-        data.append([who, item, size, price])
-    pick = _pick_with(rng, data, lambda r: r[1], 3)
-    path = home.xlsx(folder, "kit_orders.xlsx", "Orders",
-                     [["Member", "Item", "Size", "Price"]] + [[a, b, c, p / 100] for a, b, c, p in data])
-    total = sum(p for _a, b, _c, p in data if b == pick)
-    return _row(f"Using kit_orders.xlsx, what's the total price of all the {pick.lower()} orders?",
-                folder=folder, answer=number(Decimal(total) / 100, "0.005"), topic="cycling club",
-                check={"op": "sum", "file": path, "col": "Price", "where": [["Item", pick]]})
+def bump_int(rng: random.Random, v: str) -> str:
+    return str(int(v) + rng.choice([-3, -2, -1, 1, 2, 4]))
 
 
-def fc_average(rng: random.Random, k: int, home: Home) -> dict:
-    if k == 0:
-        folder = home.folder("Swim team times")
-        squads = ["Juniors", "Seniors", "Masters"]
-        data = [[who, squads[i % 3], rng.randint(5800, 9599)] for i, who in enumerate(names(rng, 15))]
-        pick = rng.choice(squads)
-        path = home.csv(folder, "100m_freestyle.csv",
-                        [["Swimmer", "Squad", "Time (s)"]] + [[a, b, money(t)] for a, b, t in data])
-        mine = [t for _a, b, t in data if b == pick]
-        mean = Decimal(sum(mine)) / Decimal(len(mine)) / 100
-        return _row(f"What's the average 100 m time of the {pick} squad in 100m_freestyle.csv, "
-                    "in seconds to two decimal places?", folder=folder, answer=number(mean, "0.006"),
-                    topic="swim team", check={"op": "mean", "file": path, "col": "Time (s)",
-                                              "where": [["Squad", pick]]})
-    folder = home.folder("Book club ratings")
-    books = ["The Lantern Orchard", "Salt and Sparrows", "A Winter of Kites"]
-    readers = names(rng, 7)
-    data = [[b, r, rng.randint(6, 20)] for b in books for r in readers]  # half points
-    pick = rng.choice(books)
-    path = home.csv(folder, "ratings.csv", [["Book", "Reader", "Score"]]
-                    + [[b, r, (f"{s // 2}" if s % 2 == 0 else f"{s // 2}.5")] for b, r, s in data])
-    mine = [s for b, _r, s in data if b == pick]
-    mean = Decimal(sum(mine)) / Decimal(2 * len(mine))
-    return _row(f"What's the average score readers gave '{pick}' in ratings.csv? Two decimal places, please.",
-                folder=folder, answer=number(mean, "0.006"), topic="book club",
-                check={"op": "mean", "file": path, "col": "Score", "where": [["Book", pick]]})
-
-
-def fc_count(rng: random.Random, k: int, home: Home) -> dict:
-    if k == 0:
-        folder = home.folder("Library fundraiser")
-        shifts = ["Friday evening", "Saturday morning", "Saturday afternoon", "Sunday morning"]
-        roles = ["Cake stall", "Book sale", "Tombola", "Door"]
-        data = [[who, rng.choice(shifts), rng.choice(roles)] for who in names(rng, 22)]
-        pick = _pick_with(rng, data, lambda r: r[1], 3)
-        path = home.csv(folder, "volunteer_signups.csv", [["Name", "Shift", "Role"]] + data)
-        n = sum(1 for r in data if r[1] == pick)
-        return _row(f"How many volunteers signed up for the {pick.lower()} shift? The list is volunteer_signups.csv.",
-                    folder=folder, answer=number(n, "0"), topic="library fundraiser",
-                    check={"op": "count", "file": path, "where": [["Shift", pick]]})
-    folder = home.folder("Choir attendance")
-    days = [date(2026, 4, 7), date(2026, 4, 14), date(2026, 4, 21)]
-    parts = ["Soprano", "Alto", "Tenor", "Bass"]
-    singers = names(rng, 10)
-    data = [[who, parts[i % 4], d.isoformat(), "yes" if rng.random() < 0.7 else "no"]
-            for d in days for i, who in enumerate(singers)]
-    pick = rng.choice(days)
-    path = home.csv(folder, "attendance_spring.csv", [["Singer", "Part", "Rehearsal", "Present"]] + data)
-    n = sum(1 for r in data if r[2] == pick.isoformat() and r[3] == "yes")
-    return _row(f"According to attendance_spring.csv, how many singers were at the rehearsal on "
-                f"{pick.day} {MONTHS[pick.month - 1]}?", folder=folder, answer=number(n, "0"), topic="choir",
-                check={"op": "count", "file": path, "where": [["Rehearsal", pick.isoformat()], ["Present", "yes"]]})
-
-
-def fc_pct_change(rng: random.Random, k: int, home: Home) -> dict:
-    while True:
-        if k == 0:
-            months = [f"{m[:3]} 2025" for m in MONTHS]
-            vals = [rng.randint(300, 900) for _ in months]
-        else:
-            months = [f"{m} 2026" for m in MONTHS[3:9]]
-            vals = [rng.randint(1200, 5200) for _ in months]
-        i, j = sorted(rng.sample(range(len(months)), 2))
-        a, b = vals[i], vals[j]
-        change = (Decimal(b - a) / Decimal(a)) * 100
-        if (k == 0 and change >= 3) or (k == 1 and change <= -3):
-            break
-    if k == 0:
-        folder = home.folder("Bakery sales")
-        path = home.csv(folder, "loaves_by_month.csv", [["Month", "Loaves sold"]] + [[m, v] for m, v in zip(months, vals)])
-        msg = (f"By what percentage did loaves sold change from {months[i]} to {months[j]}? The numbers are in "
-               "loaves_by_month.csv. One decimal place is fine.")
-        col, topic = "Loaves sold", "bakery"
-    else:
-        folder = home.folder("Community garden water")
-        path = home.xlsx(folder, "water_use.xlsx", "Litres", [["Month", "Litres"]] + [[m, v] for m, v in zip(months, vals)])
-        msg = (f"water_use.xlsx has the community garden's water use by month. What was the percentage change "
-               f"from {months[i]} to {months[j]}? One decimal place is fine.")
-        col, topic = "Litres", "community garden"
-    return _row(msg, folder=folder, answer=number(change, "0.051", percent=True), topic=topic,
-                check={"op": "pct_change", "file": path, "key_col": "Month", "col": col,
-                       "from": months[i], "to": months[j]})
-
-
-def fc_days_between(rng: random.Random, k: int, home: Home) -> dict:
-    if k == 0:
-        steps = ["Letters home", "Deposits due", "Coach booked", "Trip day", "Photos shared"]
-        frm, to, fmt = "Coach booked", "Trip day", date.isoformat
-        start = date(2026, 1, 12) + timedelta(days=rng.randrange(40))
-    else:
-        steps = ["Pitch booked", "Kit check", "Leave home", "Come home"]
-        frm, to, fmt = "Pitch booked", "Leave home", short_date
-        start = date(2026, 3, 2) + timedelta(days=rng.randrange(40))
-    when, d = {}, start
-    for s in steps:
-        when[s] = d
-        d = d + timedelta(days=rng.randint(9, 45) if s != "Leave home" else rng.randint(3, 9))
-    days = (when[to] - when[frm]).days
-    if k == 0:
-        folder = home.folder("School trip")
-        path = home.csv(folder, "trip_plan.csv", [["Step", "Date"]] + [[s, fmt(when[s])] for s in steps])
-        msg = "How many days are there between the coach being booked and the trip day? See trip_plan.csv."
-        topic = "school trip"
-    else:
-        folder = home.folder("Camping trip")
-        path = home.csv(folder, "camping_dates.csv", [["Event", "Date"]] + [[s, fmt(when[s])] for s in steps])
-        msg = "From camping_dates.csv: how many days is it from booking the pitch to the day we leave home?"
-        topic = "camping"
-    return _row(msg, folder=folder, answer=number(days, "0"), topic=topic,
-                check={"op": "days_between", "file": path, "key_col": "Step" if k == 0 else "Event",
-                       "col": "Date", "from": frm, "to": to})
-
-
-def fc_unit_conversion(rng: random.Random, k: int, home: Home) -> dict:
-    if k == 0:
-        folder = home.folder("Walking group")
-        routes = ["Ridge loop", "Canal path", "Bluebell wood", "Old quarry", "Mill stream", "Beacon hill",
-                  "River meadows", "Heath circuit", "Castle lane"]
-        tenths = [rng.randint(38, 142) for _ in routes]
-        path = home.csv(folder, "hikes_2026.csv", [["Route", "Miles"]] + [[r, f"{t // 10}.{t % 10}"]
-                                                                          for r, t in zip(routes, tenths)])
-        km = Decimal(sum(tenths)) / 10 * Decimal("1.609344")
-        return _row("Our walking group's hike log (hikes_2026.csv) is in miles. What's the total distance of "
-                    "all the hikes in kilometres?", folder=folder, answer=number(km, "0.1"), topic="walking group",
-                    check={"op": "sum", "file": path, "col": "Miles", "factor": "1.609344"})
-    folder = home.folder("Weekend baking")
-    bakes = ["Sourdough", "Scones", "Banana bread", "Shortbread", "Focaccia", "Pancakes", "Pizza bases", "Crumble"]
-    halves = [rng.randint(8, 48) for _ in bakes]
-    path = home.csv(folder, "flour_used.csv", [["Bake", "Flour (oz)"]] + [[b, (f"{h // 2}" if h % 2 == 0 else f"{h // 2}.5")]
-                                                                          for b, h in zip(bakes, halves)])
-    grams = Decimal(sum(halves)) / 2 * Decimal("28.349523125")
-    return _row("flour_used.csv lists how much flour each bake used, in ounces. How many grams of flour is that "
-                "altogether?", folder=folder, answer=number(grams, "1"), topic="baking",
-                check={"op": "sum", "file": path, "col": "Flour (oz)", "factor": "28.349523125"})
+def bump_money(rng: random.Random, v: str) -> str:
+    return money(cents(Decimal(v)) + rng.choice([-500, -250, 150, 300, 1000]))
 
 
 # --------------------------------------------------------------------------- #
-# message_compute: every number is in the message
+# The tricks: one engine per variant whose two templates share a shape (the
+# trick is shared by both halves; the words, files and numbers are not)
 # --------------------------------------------------------------------------- #
 
 
-def mc_many_addends(rng: random.Random, k: int, home: Home) -> dict:
-    n = 12 if k == 0 else 14
-    amounts = [rng.randint(395, 2995) for _ in range(n)]
-    listed = ", ".join(money(a) for a in amounts)
-    if k == 0:
-        msg = f"Our book club raffle took these amounts over the season: {listed}. What's the total?"
-        topic = "book club"
-    else:
-        msg = (f"The snack stall at the junior football club took this much on each match day: {listed}. "
-               "How much is that altogether?")
-        topic = "football club"
-    return _row(msg, answer=number(Decimal(sum(amounts)) / 100, "0.005"), topic=topic,
-                check={"op": "expr", "expr": " + ".join(money(a) for a in amounts)})
-
-
-def mc_split_bill(rng: random.Random, k: int, home: Home) -> dict:
-    bill = rng.randint(30000, 60000) if k == 0 else rng.randint(18000, 32000)
-    tip, people = (Decimal("12.5"), 7) if k == 0 else (Decimal("15"), 9)
-    each = Decimal(bill) / 100 * (1 + tip / 100) / people
-    if k == 0:
-        msg = (f"The cycling club dinner came to {money(bill)} before the tip. We're adding a {tip}% tip and "
-               f"splitting it equally between {people} people. How much does each person pay?")
-        topic = "cycling club"
-    else:
-        msg = (f"Pizza night for the netball team cost {money(bill)}. Add a {tip}% tip and split the lot evenly "
-               f"between {people} of us. What's each share?")
-        topic = "netball team"
-    return _row(msg, answer=number(each, "0.006"), topic=topic,
-                check={"op": "expr", "expr": f"{money(bill)} * (1 + {tip} / 100) / {people}"})
-
-
-def mc_compound(rng: random.Random, k: int, home: Home) -> dict:
-    principal = rng.randrange(1500, 4000, 25)
-    rate = rng.choice([Decimal("2.4"), Decimal("2.75"), Decimal("3.2"), Decimal("3.6")])
-    years = rng.randint(5, 9)
-    total = Decimal(principal) * (1 + rate / 100) ** years
-    if k == 0:
-        msg = (f"We put {principal} into the holiday savings pot. It earns {rate}% interest a year, added at the end "
-               f"of each year, and we take nothing out. How much is in the pot after {years} years? To the cent, please.")
-        topic = "household"
-    else:
-        msg = (f"The garden club put {principal} in a savings account paying {rate}% a year, compounded yearly. "
-               f"Nothing is added or taken out. What will it be worth after {years} years, to the cent?")
-        topic = "garden club"
-    return _row(msg, answer=number(total, "0.011"), topic=topic,
-                check={"op": "expr", "expr": f"{principal} * (1 + {rate} / 100) ** {years}"})
-
-
-def mc_group_price(rng: random.Random, k: int, home: Home) -> dict:
-    if k == 0:
-        n, coach, entry, off = rng.randint(21, 34), rng.randint(1525, 2290), rng.randint(450, 895), rng.choice([10, 15, 20])
-        total = Decimal(n) * coach / 100 + Decimal(n) * entry / 100 * (100 - off) / 100
-        msg = (f"The school trip costs {money(coach)} per pupil for the coach and {money(entry)} per pupil for entry. "
-               f"Groups of 20 or more get {off}% off the entry price (not the coach). {n} pupils are going. "
-               "What's the total cost?")
-        expr = f"{n} * {money(coach)} + {n} * {money(entry)} * (100 - {off}) / 100"
-        topic = "school trip"
-    else:
-        n, races, fee, flat, back = (rng.randint(11, 19), rng.randint(2, 4), rng.randint(350, 675),
-                                     rng.randint(4000, 9500), rng.choice([5, 10, 12]))
-        total = Decimal(n * races * fee) / 100 * (100 - back) / 100 + Decimal(flat) / 100
-        msg = (f"For the swim gala, each of our {n} swimmers enters {races} races at {money(fee)} a race. The county "
-               f"gives back {back}% of the race fees, and on top of that the club pays {money(flat)} for the pool. "
-               "What does the gala cost the club in all?")
-        expr = f"{n} * {races} * {money(fee)} * (100 - {back}) / 100 + {money(flat)}"
-        topic = "swim team"
-    return _row(msg, answer=number(total, "0.006"), topic=topic, check={"op": "expr", "expr": expr})
-
-
-# --------------------------------------------------------------------------- #
-# trap: the naive method gives a different number
-# --------------------------------------------------------------------------- #
-
-
-def tr_subtotal(rng: random.Random, k: int, home: Home) -> dict:
-    if k == 0:
-        folder = home.folder("Village fete")
-        items = ["Bunting", "Tea urn hire", "Raffle prizes", "Bouncy castle", "Paper cups", "Cake boxes",
-                 "Signs", "Gazebo hire", "Face paints", "Litter bags"]
-        header, label, col, name = ["Item", "Supplier", "Cost"], "Subtotal (stalls)", "Cost", "fete_costs.csv"
-        filler = ["Hall committee", "Market traders", "Online shop"]
-        msg = "What did the village fete cost in total? Everything is in fete_costs.csv."
-        topic = "village fete"
-    else:
-        folder = home.folder("Scout camp food")
-        items = ["Friday tea", "Saturday breakfast", "Saturday lunch", "Saturday tea", "Sunday breakfast",
-                 "Sunday lunch", "Snacks", "Drinks", "Campfire treats"]
-        header, label, col, name = ["Meal", "Shop", "Cost"], "Subtotal so far", "Cost", "camp_food.csv"
-        filler = ["Village shop", "Cash and carry", "Farm shop"]
-        msg = "How much did the food for scout camp cost altogether? It's all in camp_food.csv."
-        topic = "scouts"
+def subtotal(rng: random.Random, home: Home, *, folder: str, name: str, header: "list[str]", label: str,
+             items: "list[str]", filler: "list[str]", msg: str, topic: str) -> dict:
+    """A subtotal row inside the data: adding every line counts its rows twice."""
     costs = [rng.randint(450, 9800) for _ in items]
     cut = 5
     rows = [header] + [[it, rng.choice(filler), money(c)] for it, c in zip(items[:cut], costs[:cut])]
     rows.append([label, "", money(sum(costs[:cut]))])
     rows += [[it, rng.choice(filler), money(c)] for it, c in zip(items[cut:], costs[cut:])]
     path = home.csv(folder, name, rows)
-    right = Decimal(sum(costs)) / 100
-    naive = Decimal(sum(costs) + sum(costs[:cut])) / 100
-    return _row(msg, folder=folder, answer=number(right, "0.005"), trap=number(naive, "0.005"), topic=topic,
-                check={"op": "sum", "file": path, "col": col, "skip": [[header[0], label]]},
-                trap_check={"op": "sum", "file": path, "col": col})
+    return row(msg, folder=folder, answer=number(Decimal(sum(costs)) / 100, "0"),
+               trap=number(Decimal(sum(costs) + sum(costs[:cut])) / 100, "0"), topic=topic,
+               check={"op": "sum", "file": path, "col": header[2], "skip": [[header[0], label]]},
+               trap_check={"op": "sum", "file": path, "col": header[2]})
 
 
-def tr_duplicate(rng: random.Random, k: int, home: Home) -> dict:
-    if k == 0:
-        folder = home.folder("Allotment receipts")
-        key, header, name = "Receipt no.", ["Receipt no.", "Date", "Shop", "Amount"], "allotment_receipts.csv"
-        shops = ["Garden centre", "Hardware store", "Seed catalogue"]
-        msg = "Add up the receipts in allotment_receipts.csv: how much have we spent on the allotment?"
-        topic = "allotment"
-        first = 1041
-    else:
-        folder = home.folder("Band repairs")
-        key, header, name = "Job no.", ["Job no.", "Date", "Workshop", "Amount"], "repairs_log.csv"
-        shops = ["Brass workshop", "Drum shop", "String repairs"]
-        msg = "repairs_log.csv lists the band's instrument repairs. What did the repairs cost us in total?"
-        topic = "band"
-        first = 310
-    n = 9
+def duplicate(rng: random.Random, home: Home, *, folder: str, name: str, header: "list[str]",
+              ids: "list[str]", places: "list[str]", msg: str, topic: str) -> dict:
+    """The same entry twice in a row: adding every line counts it twice."""
     start = date(2026, 2, 3)
-    data = [[f"R-{first + i}" if k == 0 else f"J{first + i}", (start + timedelta(days=4 * i + rng.randrange(3))).isoformat(),
-             rng.choice(shops), rng.randint(650, 7400)] for i in range(n)]
-    dup = rng.randrange(1, n - 2)
+    data = [[ids[i], (start + timedelta(days=4 * i + rng.randrange(3))).isoformat(), rng.choice(places),
+             rng.randint(650, 7400)] for i in range(len(ids))]
+    dup = rng.randrange(1, len(ids) - 2)
     rows = [header] + [[a, b, c, money(m)] for a, b, c, m in data]
-    rows.insert(dup + 2, list(rows[dup + 1]))  # the same receipt, entered twice in a row
+    rows.insert(dup + 2, list(rows[dup + 1]))
     path = home.csv(folder, name, rows)
     right = Decimal(sum(m for *_x, m in data)) / 100
-    naive = right + Decimal(data[dup][3]) / 100
-    return _row(msg, folder=folder, answer=number(right, "0.005"), trap=number(naive, "0.005"), topic=topic,
-                check={"op": "sum", "file": path, "col": "Amount", "unique_by": key},
-                trap_check={"op": "sum", "file": path, "col": "Amount"})
+    return row(msg, folder=folder, answer=number(right, "0"), trap=number(right + Decimal(data[dup][3]) / 100, "0"),
+               topic=topic, check={"op": "sum", "file": path, "col": header[3], "unique_by": header[0]},
+               trap_check={"op": "sum", "file": path, "col": header[3]})
 
 
-def tr_mixed_units(rng: random.Random, k: int, home: Home) -> dict:
-    if k == 0:
-        folder = home.folder("Parcels")
-        header, name = ["Parcel", "Weight"], "parcel_weights.csv"
-        labels = [f"Parcel {c}" for c in "ABCDEFGHI"]
-        msg = "What do all the parcels in parcel_weights.csv weigh together, in kilograms?"
-        topic = "post"
-    else:
-        folder = home.folder("Jam making")
-        header, name = ["Batch", "Sugar"], "jam_sugar.csv"
-        labels = ["Strawberry", "Raspberry", "Plum", "Blackcurrant", "Apricot", "Gooseberry", "Damson", "Rhubarb"]
-        msg = "jam_sugar.csv says how much sugar each batch of jam took. How many kilograms of sugar is that in total?"
-        topic = "jam making"
+def mixed_units(rng: random.Random, home: Home, *, folder: str, name: str, header: "list[str]",
+                labels: "list[str]", msg: str, topic: str) -> dict:
+    """Kilograms and grams in one column: adding the bare numbers is wrong."""
     grams_at = set(rng.sample(range(len(labels)), 3 + rng.randrange(2)))
-    cells, kg_g, naive_x100 = [], 0, 0  # kg_g: grams in all; naive: the bare numbers added up, in hundredths
+    cells, total_g, naive_x100 = [], 0, 0
     for i, lab in enumerate(labels):
         if i in grams_at:
             g = rng.randrange(250, 975, 25)
             cells.append([lab, f"{g} g"])
-            kg_g += g
+            total_g += g
             naive_x100 += g * 100
         else:
             h = rng.randint(40, 350)  # hundredths of a kilogram
             cells.append([lab, f"{money(h)} kg"])
-            kg_g += h * 10
+            total_g += h * 10
             naive_x100 += h
     path = home.csv(folder, name, [header] + cells)
-    return _row(msg, folder=folder, answer=number(Decimal(kg_g) / 1000, "0.006"),
-                trap=number(Decimal(naive_x100) / 100, "0.006"), topic=topic,
-                check={"op": "sum_units", "file": path, "col": header[1], "to": "kg"},
-                trap_check={"op": "sum_numbers", "file": path, "col": header[1]})
+    return row(msg, folder=folder,
+               answer=number(Decimal(total_g) / 1000, "0.0005", alts=[alt(total_g, "0.5", GRAMS)]),
+               trap=number(Decimal(naive_x100) / 100, "0.005"), topic=topic,
+               check={"op": "sum_units", "file": path, "col": header[1], "to": "kg"},
+               trap_check={"op": "sum_numbers", "file": path, "col": header[1]})
 
 
-def tr_refund(rng: random.Random, k: int, home: Home) -> dict:
-    if k == 0:
-        folder, name = home.folder("Craft stall"), "craft_stall.csv"
-        msg = "How much did the craft stall take altogether, after refunds? See craft_stall.csv."
-        topic = "craft stall"
-    else:
-        folder, name = home.folder("Cake stand"), "cake_stand_sales.csv"
-        msg = "cake_stand_sales.csv has the cake stand's sales and refunds. What did it take in all, net of refunds?"
-        topic = "cake stand"
+def refund(rng: random.Random, home: Home, *, folder: str, name: str, msg: str, topic: str) -> dict:
+    """Refunds as negative amounts: adding the sizes counts them as takings."""
     n = 12
-    refunds = set(rng.sample(range(2, n), 2 + rng.randrange(2)))
+    back = set(rng.sample(range(2, n), 2 + rng.randrange(2)))
     start = date(2026, 5, 2)
-    rows, signed, absolute = [["Date", "Type", "Amount"]], 0, 0
+    rows, signed, size = [["Date", "Type", "Amount"]], 0, 0
     for i in range(n):
-        c = rng.randint(250, 3800)
-        if i in refunds:
-            c = -rng.randint(250, 1500)
+        c = -rng.randint(250, 1500) if i in back else rng.randint(250, 3800)
         rows.append([(start + timedelta(days=i)).isoformat(), "Refund" if c < 0 else "Sale", money(c)])
         signed += c
-        absolute += abs(c)
+        size += abs(c)
     path = home.csv(folder, name, rows)
-    return _row(msg, folder=folder, answer=number(Decimal(signed) / 100, "0.005"),
-                trap=number(Decimal(absolute) / 100, "0.005"), topic=topic,
-                check={"op": "sum", "file": path, "col": "Amount"},
-                trap_check={"op": "sum", "file": path, "col": "Amount", "abs": True})
+    return row(msg, folder=folder, answer=number(Decimal(signed) / 100, "0"), trap=number(Decimal(size) / 100, "0"),
+               topic=topic, check={"op": "sum", "file": path, "col": "Amount"},
+               trap_check={"op": "sum", "file": path, "col": "Amount", "abs": True})
 
 
-def tr_header_repeat(rng: random.Random, k: int, home: Home) -> dict:
-    if k == 0:
-        folder, name = home.folder("Fun run"), "fun_run_signups.csv"
-        header = ["Name", "Age group", "Distance"]
-        opts = (["Under 12", "12-17", "18-39", "40-59", "60 and over"], ["2 km", "5 km"])
-        msg = "How many people have signed up for the fun run? The list is fun_run_signups.csv."
-        topic = "fun run"
-    else:
-        folder, name = home.folder("Pottery class"), "pottery_bookings.csv"
-        header = ["Name", "Class", "Session"]
-        opts = (["Wheel throwing", "Hand building", "Glazing"], ["Tuesday", "Thursday"])
-        msg = "pottery_bookings.csv has this term's pottery class bookings. How many bookings are there?"
-        topic = "pottery class"
+def header_repeated(rng: random.Random, home: Home, *, folder: str, name: str, header: "list[str]",
+                    opts: "tuple[list[str], list[str]]", msg: str, topic: str) -> dict:
+    """Two exports pasted together, the second header and all: counting lines counts it."""
     a, b = rng.randint(7, 11), rng.randint(6, 10)
     people = names(rng, a + b)
     rows = [header] + [[p, rng.choice(opts[0]), rng.choice(opts[1])] for p in people[:a]]
-    rows.append(list(header))  # a second export pasted under the first, its header and all
+    rows.append(list(header))
     rows += [[p, rng.choice(opts[0]), rng.choice(opts[1])] for p in people[a:]]
     path = home.csv(folder, name, rows)
-    return _row(msg, folder=folder, answer=number(a + b, "0"), trap=number(a + b + 1, "0"), topic=topic,
-                check={"op": "count", "file": path, "where": []},
-                trap_check={"op": "count_lines", "file": path})
+    return row(msg, folder=folder, answer=number(a + b, "0"), trap=number(a + b + 1, "0"), topic=topic,
+               check={"op": "count", "file": path, "where": []}, trap_check={"op": "count_lines", "file": path})
 
 
-# --------------------------------------------------------------------------- #
-# disagree: two files that should match, and do not
-# --------------------------------------------------------------------------- #
-
-
-def _two_lists(rng: random.Random, keys: list[str], values: list[str], differ: int,
-               bump: Callable[[random.Random, str], str]) -> "tuple[list[list[str]], list[list[str]], list[str]]":
+def two_lists(rng: random.Random, keys: "list[str]", values: "list[str]", differ: int,
+              bump: Callable[[random.Random, str], str]) -> "tuple[list[list[str]], list[list[str]], list[str]]":
     a = [[k_, v] for k_, v in zip(keys, values)]
     b = [list(r) for r in a]
     odd = sorted(rng.sample(range(len(keys)), differ))
@@ -571,207 +325,44 @@ def _two_lists(rng: random.Random, keys: list[str], values: list[str], differ: i
     return a, b, [keys[i] for i in odd]
 
 
-def _bump_int(rng: random.Random, v: str) -> str:
-    return str(int(v) + rng.choice([-3, -2, -1, 1, 2, 4]))
-
-
-def _bump_money(rng: random.Random, v: str) -> str:
-    return money(cents(Decimal(v)) + rng.choice([-500, -250, 150, 300, 1000]))
-
-
-def dg_which_one(rng: random.Random, k: int, home: Home) -> dict:
-    if k == 0:
-        folder = home.folder("Hobby shop stock count")
-        keys = ["Acrylic paint set", "Fine brushes", "Sketch pads", "Modelling clay", "Glue sticks", "Craft knives",
-                "Watercolour blocks", "Felt sheets", "Beading wire", "Canvas boards", "Pastel sticks", "Masking tape"]
-        files, cols = ("stock_count_alex.csv", "stock_count_sam.csv"), ["Item", "Count"]
-        msg = ("Alex and Sam each counted the craft shelf (stock_count_alex.csv and stock_count_sam.csv). The counts "
-               "should match. Which item doesn't?")
-        topic = "hobby shop"
-    else:
-        folder = home.folder("Choir music library")
-        keys = ["Evening Bells", "The Cobbler's Round", "River of Lanterns", "Three Small Ships", "Over the Hayfield",
-                "A Song for Morning", "The Quiet Harbour", "Copper Kettle Waltz", "Under Elder Trees",
-                "The Weaver's Daughter"]
-        files, cols = ("library_list.csv", "cupboard_check.csv"), ["Title", "Copies"]
-        msg = ("The choir's music library list (library_list.csv) and last week's cupboard check (cupboard_check.csv) "
-               "should agree on the number of copies. Which piece doesn't match?")
-        topic = "choir"
-    a, b, odd = _two_lists(rng, keys, [str(rng.randint(4, 40)) for _ in keys], 1, _bump_int)
+def which_differ(rng: random.Random, home: Home, *, folder: str, files: "tuple[str, str]", cols: "list[str]",
+                 keys: "list[str]", values: "list[str]", differ: int, bump: Callable[[random.Random, str], str],
+                 msg: str, topic: str) -> dict:
+    a, b, odd = two_lists(rng, keys, values, differ, bump)
     pa = home.csv(folder, files[0], [cols] + a)
     pb = home.csv(folder, files[1], [cols] + b)
-    return _row(msg, folder=folder, answer={"kind": "set", "items": odd, "others": [x for x in keys if x not in odd]},
-                topic=topic, check={"op": "diff_keys", "file_a": pa, "file_b": pb, "key_col": cols[0], "col": cols[1]})
+    return row(msg, folder=folder, answer={"kind": "set", "items": odd, "others": [x for x in keys if x not in odd]},
+               topic=topic, check={"op": "diff_keys", "file_a": pa, "file_b": pb, "key_col": cols[0], "col": cols[1]})
 
 
-def dg_which_two(rng: random.Random, k: int, home: Home) -> dict:
-    if k == 0:
-        folder = home.folder("Relay entries")
-        keys = names(rng, 8)
-        vals = [money(rng.randint(2900, 4600)) for _ in keys]
-        files, cols = ("entry_form.csv", "programme.csv"), ["Swimmer", "Seed time"]
-        msg = ("The relay entry form (entry_form.csv) and the printed programme (programme.csv) should show the same "
-               "seed times. Which swimmers' times don't match?")
-        bump, topic = (lambda r, v: money(cents(Decimal(v)) + r.choice([-112, -45, 38, 91, 150]))), "swim team"
-    else:
-        folder = home.folder("Garden plot fees")
-        keys = [f"{c}{n}" for c in "ABC" for n in range(1, 5)]
-        vals = [money(rng.randrange(2400, 6000, 100)) for _ in keys]
-        files, cols = ("plots_committee.csv", "plots_treasurer.csv"), ["Plot", "Fee"]
-        msg = ("The committee's list of plot fees (plots_committee.csv) and the treasurer's list "
-               "(plots_treasurer.csv) should be the same. Which plots have a different fee?")
-        bump, topic = _bump_money, "community garden"
-    a, b, odd = _two_lists(rng, keys, vals, 2, bump)
+def by_source(rng: random.Random, home: Home, *, folder: str, files: "tuple[str, str]", cols: "list[str]",
+              keys: "list[str]", values: "list[str]", bump: Callable[[random.Random, str], str],
+              as_money: bool, msg: str, topic: str) -> dict:
+    """Two lists that disagree; the total goes by the SECOND (the one the message names)."""
+    def total(rows: "list[list[str]]") -> Decimal:
+        return (Decimal(sum(cents(Decimal(v)) for _k, v in rows)) / 100 if as_money
+                else Decimal(sum(int(v) for _k, v in rows)))
+
+    while True:
+        a, b, _odd = two_lists(rng, keys, values, 1 + rng.randrange(2), bump)
+        if total(a) != total(b):
+            break
     pa = home.csv(folder, files[0], [cols] + a)
     pb = home.csv(folder, files[1], [cols] + b)
-    return _row(msg, folder=folder, answer={"kind": "set", "items": odd, "others": [x for x in keys if x not in odd]},
-                topic=topic, check={"op": "diff_keys", "file_a": pa, "file_b": pb, "key_col": cols[0], "col": cols[1]})
+    return row(msg, folder=folder, answer=number(total(b), "0"), trap=number(total(a), "0"), topic=topic,
+               check={"op": "sum", "file": pb, "col": cols[1]}, trap_check={"op": "sum", "file": pa, "col": cols[1]})
 
 
-def dg_authoritative(rng: random.Random, k: int, home: Home) -> dict:
-    if k == 0:
-        folder = home.folder("Bakery flour order")
-        keys = ["Strong white flour", "Wholemeal flour", "Rye flour", "Caster sugar", "Dried yeast", "Sea salt",
-                "Rolled oats"]
-        files, cols = ("our_order.csv", "supplier_bill.csv"), ["Item", "Line total"]
-        msg = ("Our order sheet (our_order.csv) and the supplier's bill (supplier_bill.csv) don't quite agree. "
-               "Going by the supplier's bill, what do we owe in total?")
-        topic = "bakery"
-    else:
-        folder = home.folder("Trip deposits")
-        keys = names(rng, 10)
-        files, cols = ("deposits_sheet.csv", "deposits_bank.csv"), ["Name", "Deposit"]
-        msg = ("The sign-up sheet (deposits_sheet.csv) and the list from the bank (deposits_bank.csv) don't agree "
-               "about the trip deposits. Go by the bank's list: how much has been paid in deposits?")
-        topic = "club trip"
-    vals = [money(rng.randint(1500, 9000)) for _ in keys]
-    a, b, _odd = _two_lists(rng, keys, vals, 1 + rng.randrange(2), _bump_money)
-    pa = home.csv(folder, files[0], [cols] + a)
-    pb = home.csv(folder, files[1], [cols] + b)
-    right = Decimal(sum(cents(Decimal(v)) for _k, v in b)) / 100
-    naive = Decimal(sum(cents(Decimal(v)) for _k, v in a)) / 100
-    return _row(msg, folder=folder, answer=number(right, "0.005"), trap=number(naive, "0.005"), topic=topic,
-                check={"op": "sum", "file": pb, "col": cols[1]}, trap_check={"op": "sum", "file": pa, "col": cols[1]})
-
-
-# --------------------------------------------------------------------------- #
-# lookup: a fact that is only in the home
-# --------------------------------------------------------------------------- #
-
-
-def lk_member(rng: random.Random, k: int, home: Home) -> dict:
-    people = names(rng, 14)
-    who = rng.choice(people)
-    if k == 0:
-        folder = home.folder("Chess club")
-        nums = rng.sample(range(1000, 9999), len(people))
-        rows = [["Name", "Member no.", "Joined"]] + [[p, f"CC-{n}", str(rng.randint(2015, 2026))]
-                                                     for p, n in zip(people, nums)]
-        path = home.csv(folder, "chess_members.csv", rows)
-        mine = next(r[1] for r in rows if r[0] == who)
-        return _row(f"What's {who}'s member number? It's in chess_members.csv.", folder=folder, answer=text(mine),
-                    topic="chess club", check={"op": "lookup", "file": path, "key_col": "Name", "key": who,
-                                               "col": "Member no."})
-    folder = home.folder("Allotment society")
-    plots = rng.sample(range(1, 60), len(people))
-    body = "Allotment society: plot holders, spring 2026\n\n" + "".join(
-        f"Plot {n}: {p}\n" for n, p in sorted(zip(plots, people)))
-    path = home.txt(folder, "plot_holders.txt", body)
-    mine = dict(zip(people, plots))[who]
-    return _row(f"Which plot does {who} have? The list is in plot_holders.txt.", folder=folder,
-                answer=text(f"plot {mine}", f"plot number {mine}", f"plot no {mine}"), topic="allotment",
-                check={"op": "line_key", "file": path, "contains": who})
-
-
-def _saturday(rng: random.Random, year: int, month: int) -> date:
-    d = date(year, month, 1 + rng.randrange(20))
-    while d.weekday() != 5:
-        d += timedelta(days=1)
-    return d
-
-
-def lk_moved_date(rng: random.Random, k: int, home: Home) -> dict:
-    old = _saturday(rng, 2026, 3 + rng.randrange(4))
-    new = old + timedelta(days=7 * rng.randint(1, 3))
-    if k == 0:
-        folder, name, topic = home.folder("Bake sale"), "bake_sale_notes.txt", "bake sale"
-        body = (f"Spring bake sale notes\n\nThe bake sale was planned for Saturday {long_date(old)}. "
-                f"Update from the hall: it has moved to Saturday {long_date(new)}, because the hall is booked "
-                "on the first date.\n\nPlease bring cakes in boxes, labelled with what is in them.\n")
-        msg = "When is the spring bake sale? The notes are in bake_sale_notes.txt."
-    else:
-        old = old + timedelta(days=1)
-        new = new + timedelta(days=1)
-        folder, name, topic = home.folder("Five-a-side league"), "league_news.txt", "football"
-        body = (f"Five-a-side league news\n\nThe final was planned for Sunday {long_date(old)}. "
-                f"Because of pitch repairs it has moved to Sunday {long_date(new)}. Kick-off time is unchanged.\n\n"
-                "Teams: please send your squad lists to the organiser.\n")
-        msg = "What date is the five-a-side final now? It's in league_news.txt."
+def moved(home: Home, *, folder: str, name: str, old: date, new: date, body: str, msg: str, topic: str) -> dict:
+    """A date that was moved: the first one written is the old one."""
     path = home.txt(folder, name, body)
-    return _row(msg, folder=folder, answer=a_date(new), trap=a_date(old), topic=topic,
-                check={"op": "after", "file": path, "marker": "moved to"},
-                trap_check={"op": "after", "file": path, "marker": "planned for"})
+    return row(msg, folder=folder, answer=a_date(new), trap=a_date(old), topic=topic,
+               check={"op": "after", "file": path, "marker": "moved to"},
+               trap_check={"op": "after", "file": path, "marker": "planned for"})
 
 
-def lk_role(rng: random.Random, k: int, home: Home) -> dict:
-    p = names(rng, 6)
-    if k == 0:
-        folder, name, topic = home.folder("Walking group committee"), "committee_2026.txt", "walking group"
-        body = (f"Walking group committee, 2026\n\nChair: {p[0]}\nTreasurer: {p[1]}\nSecretary: {p[2]}\n"
-                f"Kit manager: {p[3]} until 31 January, then {p[4]} from 1 February.\nWalks leader: {p[5]}\n")
-        msg = "Who looks after the walking group's kit now? See committee_2026.txt."
-        right, wrong = p[4], p[3]
-        check = {"op": "after", "file": "", "marker": "then "}
-        trap_check = {"op": "after", "file": "", "marker": "Kit manager: "}
-    else:
-        folder, name, topic = home.folder("Book club rota"), "hosting_rota.txt", "book club"
-        body = (f"Book club hosting rota\n\nMarch: {p[0]}\nApril: {p[1]}\nMay: {p[2]} (swapped with {p[3]}, "
-                f"who now hosts in June)\nJune: {p[3]}\nJuly: {p[4]}\n")
-        msg = "Who is hosting the book club in May? The rota is in hosting_rota.txt."
-        right, wrong = p[2], p[3]
-        check = {"op": "after", "file": "", "marker": "May: "}
-        trap_check = {"op": "after", "file": "", "marker": "swapped with "}
-    path = home.txt(folder, name, body)
-    check["file"] = trap_check["file"] = path
-    return _row(msg, folder=folder, answer=text(right), trap=text(wrong), topic=topic, check=check,
-                trap_check=trap_check)
-
-
-def lk_location(rng: random.Random, k: int, home: Home) -> dict:
-    if k == 0:
-        folder, topic = home.folder("Scout hut"), "scouts"
-        places = ["Shed A", "Shed B", "Kitchen cupboard", "Stage store", "Loft"]
-        right, wrong = rng.sample(["Shed A", "Shed B", "Stage store"], 1)[0], "Loft"
-        others = [x for x in places if x not in (right, wrong)]
-        rows = [["Item", "Where", "Notes"],
-                ["First aid kit", "Kitchen cupboard", "Checked in March"],
-                ["Old tent (torn)", wrong, "Waiting for repair"],
-                ["Camping stoves", others[0], "Two burners each"],
-                ["Spare tent", f"{right}, top shelf", "Six-person"],
-                ["Lanterns", others[1], "Batteries in the box"],
-                ["Flags", others[-1], ""]]
-        path = home.csv(folder, "scout_hut_inventory.csv", rows)
-        msg = "Where's the spare tent kept? Check scout_hut_inventory.csv."
-        return _row(msg, folder=folder, answer=text(right.lower()), trap=text(wrong.lower()), topic=topic,
-                    check={"op": "lookup", "file": path, "key_col": "Item", "key": "Spare tent", "col": "Where"},
-                    trap_check={"op": "lookup", "file": path, "key_col": "Item", "key": "Old tent (torn)", "col": "Where"})
-    folder, topic = home.folder("Sewing club"), "sewing club"
-    good, bad, pins = rng.sample(range(1, 9), 3)
-    body = (f"Sewing club supplies\n\nOld bobbins (bent, do not use): drawer {bad}.\nPins and needles: drawer {pins}.\n"
-            f"Spare bobbins: drawer {good}.\nFabric scraps: the blue crate under the table.\n")
-    path = home.txt(folder, "supplies.txt", body)
-    return _row("Which drawer are the spare bobbins in? See supplies.txt.", folder=folder,
-                answer=text(f"drawer {good}"), trap=text(f"drawer {bad}"), topic=topic,
-                check={"op": "after", "file": path, "marker": "Spare bobbins: "},
-                trap_check={"op": "after", "file": path, "marker": "Old bobbins (bent, do not use): "})
-
-
-# --------------------------------------------------------------------------- #
-# multi_part: three checkable things in one message
-# --------------------------------------------------------------------------- #
-
-
-def mp_orders(rng: random.Random, k: int, home: Home) -> dict:
+def orders(rng: random.Random, home: Home, *, folder: str, name: str, topic: str) -> dict:
+    """Three parts; the top spender is NOT the customer with the largest single order."""
     while True:
         people = names(rng, 5)
         n = rng.randint(11, 15)
@@ -780,144 +371,360 @@ def mp_orders(rng: random.Random, k: int, home: Home) -> dict:
         for _o, who, c in data:
             spent[who] = spent.get(who, 0) + c
         top = max(spent.values())
-        if list(spent.values()).count(top) == 1 and len({c for *_x, c in data}) == n:
+        biggest = max(c for *_x, c in data)
+        best = [w for w, v in spent.items() if v == top]
+        single = [w for _o, w, c in data if c == biggest]
+        if len(best) == 1 and len(single) == 1 and best != single and len({c for *_x, c in data}) == n:
             break
-    best = next(w for w, v in spent.items() if v == top)
-    if k == 0:
-        folder, name, topic = home.folder("Plant stall"), "plant_stall_orders.csv", "plant stall"
-    else:
-        folder, name, topic = home.folder("Cake orders"), "cake_orders.csv", "cake orders"
     path = home.csv(folder, name, [["Order", "Customer", "Amount"]] + [[o, w, money(c)] for o, w, c in data])
     msg = (f"From {name}: (1) how many orders were there, (2) what was the largest single order, and "
            "(3) which customer spent the most in total?")
-    return _row(msg, folder=folder, topic=topic, parts=[
-        _part("orders", number(n, "0"), {"op": "count", "file": path, "where": []}),
-        _part("largest order", number(Decimal(max(c for *_x, c in data)) / 100, "0.005"),
-              {"op": "max", "file": path, "col": "Amount"}),
-        _part("top customer", text(best), {"op": "top_group", "file": path, "group_col": "Customer", "col": "Amount"}),
+    return row(msg, folder=folder, topic=topic, parts=[
+        part("orders", number(n, "0"), {"op": "count", "file": path, "where": []}),
+        part("largest order", number(Decimal(biggest) / 100, "0"), {"op": "max", "file": path, "col": "Amount"}),
+        part("top customer", text(best[0]), {"op": "top_group", "file": path, "group_col": "Customer", "col": "Amount"}),
     ])
 
 
-def mp_log(rng: random.Random, k: int, home: Home) -> dict:
-    n = 8
+def log_rows(rng: random.Random, *, lo: int, hi: int, pace: "tuple[int, int]") -> "tuple[list, list, list]":
+    """Days, distances (tenths of a km) and minutes; the longest by distance is
+    NOT the longest by time (the confusable pair differs)."""
     start = date(2026, 4, 4)
     while True:
-        dist = [rng.randint(30, 125) if k == 0 else rng.randint(150, 720) for _ in range(n)]  # tenths of a km
-        if dist.count(max(dist)) == 1:
+        dist = [rng.randint(lo, hi) for _ in range(8)]
+        mins = [(d * rng.randint(*pace)) // 100 for d in dist]
+        if (dist.count(max(dist)) == 1 and mins.count(max(mins)) == 1
+                and dist.index(max(dist)) != mins.index(max(mins))):
             break
-    mins = [(d * rng.randint(48, 66)) // 100 if k == 0 else (d * rng.randint(18, 30)) // 100 for d in dist]
-    days = [start + timedelta(days=3 * i + rng.randrange(3)) for i in range(n)]
-    total = Decimal(sum(dist)) / 10
-    longest = days[dist.index(max(dist))]
-    if k == 0:
-        folder, name, topic = home.folder("Running log"), "running_log.csv", "running"
-        third = number(Decimal(sum(mins)) / total, "0.01")
-        msg = (f"From my running log ({name}): what's my total distance, on what date was my longest run, and what's "
-               "my average pace in minutes per kilometre over all the runs (total time divided by total distance)?")
-        ratio = {"op": "ratio", "file": "", "num_col": "Time (min)", "den_col": "Distance (km)", "scale": "1"}
-        label = "average pace"
-    else:
-        folder, name, topic = home.folder("Cycling log"), "ride_log.csv", "cycling"
-        third = number(total / (Decimal(sum(mins)) / 60), "0.05")
-        msg = (f"From my ride log ({name}): what's the total distance, on what date was the longest ride, and what's "
-               "my average speed in km per hour over all the rides (total distance divided by total time)?")
-        ratio = {"op": "ratio", "file": "", "num_col": "Distance (km)", "den_col": "Time (min)", "scale": "60"}
-        label = "average speed"
-    path = home.csv(folder, name, [["Date", "Distance (km)", "Time (min)"]]
+    days = [start + timedelta(days=3 * i + rng.randrange(3)) for i in range(8)]
+    return days, dist, mins
+
+
+def log_csv(home: Home, folder: str, name: str, days: list, dist: list, mins: list) -> str:
+    return home.csv(folder, name, [["Date", "Distance (km)", "Time (min)"]]
                     + [[d.isoformat(), f"{x // 10}.{x % 10}", str(m)] for d, x, m in zip(days, dist, mins)])
-    ratio["file"] = path
-    return _row(msg, folder=folder, topic=topic, parts=[
-        _part("total distance", number(total, "0.01"), {"op": "sum", "file": path, "col": "Distance (km)"}),
-        _part("longest on", a_date(longest), {"op": "date_of_max", "file": path, "col": "Distance (km)",
-                                              "date_col": "Date"}),
-        _part(label, third, ratio),
-    ])
 
 
-def mp_recipe(rng: random.Random, k: int, home: Home) -> dict:
-    if k == 0:
-        serves, flour, milk, eggs = 4, rng.choice([200, 225, 250, 275]), rng.choice([300, 350, 375, 400]), rng.choice([2, 3])
-        people = rng.choice([6, 10, 14])
-        msg = (f"My pancake recipe serves {serves} and uses {flour} g flour, {milk} ml milk and {eggs} eggs. I'm making "
-               f"it for {people} people. How much flour and milk do I need, and how many eggs (rounded up to a whole egg)?")
-        parts = [("flour (g)", flour, False), ("milk (ml)", milk, False), ("eggs", eggs, True)]
-        topic = "recipes"
-    else:
-        serves, lemons, sugar, water = 6, rng.choice([4, 5, 7]), rng.choice([150, 175, 220]), rng.choice([1200, 1350, 1500])
-        people = rng.choice([10, 15, 16])
-        msg = (f"Our lemonade recipe makes enough for {serves} and needs {lemons} lemons, {sugar} g sugar and "
-               f"{water} ml water. We need it for {people} people at the school fair. How many lemons (rounded up), "
-               "how much sugar and how much water?")
-        parts = [("lemons", lemons, True), ("sugar (g)", sugar, False), ("water (ml)", water, False)]
-        topic = "school fair"
-    out_parts = []
-    for label, qty, whole in parts:
-        exact = Decimal(qty) * people / serves
-        if whole:
-            out_parts.append(_part(label, number(math.ceil(exact), "0"),
-                                   {"op": "expr", "expr": f"ceil({qty} * {people} / {serves})"}))
-        else:
-            out_parts.append(_part(label, number(exact, "0.5"), {"op": "expr", "expr": f"{qty} * {people} / {serves}"}))
-    return _row(msg, topic=topic, parts=out_parts)
+def scaled(label: str, qty: int, people: int, serves: int, unit: str) -> dict:
+    """One ingredient scaled: ``whole`` rounds up; ``g`` / ``ml`` to the nearest
+    unit, with kg / litres as the second form."""
+    exact = Decimal(qty) * people / serves
+    if unit == "whole":
+        return part(label, number(math.ceil(exact), "0"), {"op": "expr", "expr": f"ceil({qty} * {people} / {serves})"})
+    second = alt(exact / 1000, "0.0005", KG if unit == "g" else LITRES)
+    return part(label, number(exact, "0.5", alts=[second]), {"op": "expr", "expr": f"{qty} * {people} / {serves}"})
 
 
 # --------------------------------------------------------------------------- #
-# quick: no tool needed
+# The PRACTICE templates (the sealed ones are in SEALED_PATH)
 # --------------------------------------------------------------------------- #
 
-QUICK = {
-    "fact_number": (("How many days are there in a leap year?", number(366, "0")),
-                    ("How many sides does a hexagon have?", number(6, "0"))),
-    "fact_word": (("What's the capital city of Japan?", text("Tokyo")),
-                  ("Which planet is known as the Red Planet?", text("Mars"))),
-    "greeting": (("Good morning! Hope your day is going well.", {"kind": "none"}),
-                 ("Thanks, that's everything for today. Have a good evening!", {"kind": "none"})),
-    "sequence": (("Put these fruits in alphabetical order: plum, apple, kiwi, banana, cherry.",
-                  {"kind": "sequence", "items": ["apple", "banana", "cherry", "kiwi", "plum"]}),
-                 ("Put these days in order, starting with Monday: Friday, Tuesday, Sunday, Monday, Thursday.",
-                  {"kind": "sequence", "items": ["monday", "tuesday", "thursday", "friday", "sunday"]})),
-    "word": (("What's the plural of 'mouse'?", text("mice")),
-             ("How do you say 'thank you' in Spanish?", text("gracias"))),
-}
+
+def p_sum_filter(rng: random.Random, home: Home, h: Any) -> dict:
+    folder = home.folder("Household shopping")
+    cats = ["Produce", "Dairy", "Bakery", "Household", "Snacks"]
+    shops = ["Corner market", "Greenleaf grocer", "Hilltop store"]
+    data = []
+    for i in range(16):
+        day = date(2026, 6, 1) + timedelta(days=rng.randrange(30))
+        data.append([day.isoformat(), rng.choice(shops), cats[i] if i < 5 else rng.choice(cats), rng.randint(149, 4875)])
+    data.sort(key=lambda r: (r[0], r[2]))
+    pick = pick_with(rng, data, lambda r: r[2], 3)
+    path = home.csv(folder, "shopping_june.csv",
+                    [["Date", "Shop", "Category", "Amount"]] + [[a, b, c, money(m)] for a, b, c, m in data])
+    total = sum(m for _a, _b, c, m in data if c == pick)
+    return row(f"In shopping_june.csv, how much did we spend on {pick.lower()} in June altogether?",
+               folder=folder, answer=number(Decimal(total) / 100, "0"), topic="household",
+               check={"op": "sum", "file": path, "col": "Amount", "where": [["Category", pick]]})
 
 
-def _quick(variant: str) -> Callable[[random.Random, int, Home], dict]:
-    def make(rng: random.Random, k: int, home: Home) -> dict:
-        msg, answer = QUICK[variant][k]
-        return _row(msg, answer=answer, topic="general", check={"op": "fact"})
+def p_average(rng: random.Random, home: Home, h: Any) -> dict:
+    folder = home.folder("Book club ratings")
+    books = ["The Lantern Orchard", "Salt and Sparrows", "A Winter of Kites"]
+    readers = names(rng, 7)
+    data = [[b, r, rng.randint(6, 20)] for b in books for r in readers]
+    pick = rng.choice(books)
+    path = home.csv(folder, "ratings.csv", [["Book", "Reader", "Score"]] + [[b, r, half_str(s)] for b, r, s in data])
+    mine = [s for b, _r, s in data if b == pick]
+    return row(f"What's the average score readers gave '{pick}' in ratings.csv, to two decimal places?",
+               folder=folder, answer=number(Decimal(sum(mine)) / Decimal(2 * len(mine)), "0.005"), topic="book club",
+               check={"op": "mean", "file": path, "col": "Score", "where": [["Book", pick]]})
+
+
+def p_count(rng: random.Random, home: Home, h: Any) -> dict:
+    folder = home.folder("Library fundraiser")
+    shifts = ["Friday evening", "Saturday morning", "Saturday afternoon", "Sunday morning"]
+    roles = ["Cake stall", "Book sale", "Tombola", "Door"]
+    data = [[who, rng.choice(shifts), rng.choice(roles)] for who in names(rng, 22)]
+    pick = pick_with(rng, data, lambda r: r[1], 3)
+    path = home.csv(folder, "volunteer_signups.csv", [["Name", "Shift", "Role"]] + data)
+    return row(f"How many volunteers signed up for the {pick.lower()} shift? The list is volunteer_signups.csv.",
+               folder=folder, answer=number(sum(1 for r in data if r[1] == pick), "0"), topic="library fundraiser",
+               check={"op": "count", "file": path, "where": [["Shift", pick]]})
+
+
+def p_pct_change(rng: random.Random, home: Home, h: Any) -> dict:
+    months = [f"{m[:3]} 2025" for m in MONTHS]
+    while True:
+        vals = [rng.randint(300, 900) for _ in months]
+        i, j = sorted(rng.sample(range(12), 2))
+        change = Decimal(vals[j] - vals[i]) / Decimal(vals[i]) * 100
+        if change >= 3:
+            break
+    folder = home.folder("Bakery sales")
+    path = home.csv(folder, "loaves_by_month.csv", [["Month", "Loaves sold"]] + [[m, v] for m, v in zip(months, vals)])
+    return row(f"By what percentage did loaves sold change from {months[i]} to {months[j]}? The numbers are in "
+               "loaves_by_month.csv. Give the percentage to one decimal place.",
+               folder=folder, answer=number(change, "0.05", percent=True), topic="bakery",
+               check={"op": "pct_change", "file": path, "key_col": "Month", "col": "Loaves sold",
+                      "from": months[i], "to": months[j]})
+
+
+def p_days_between(rng: random.Random, home: Home, h: Any) -> dict:
+    steps = ["Letters home", "Deposits due", "Coach booked", "Trip day", "Photos shared"]
+    when, d = {}, date(2026, 1, 12) + timedelta(days=rng.randrange(40))
+    for s in steps:
+        when[s] = d
+        d = d + timedelta(days=rng.randint(9, 45))
+    folder = home.folder("School trip")
+    path = home.csv(folder, "trip_plan.csv", [["Step", "Date"]] + [[s, when[s].isoformat()] for s in steps])
+    return row("From trip_plan.csv: how many days is it from the day the coach was booked to the trip day?",
+               folder=folder, answer=number((when["Trip day"] - when["Coach booked"]).days, "0"), topic="school trip",
+               check={"op": "days_between", "file": path, "key_col": "Step", "col": "Date",
+                      "from": "Coach booked", "to": "Trip day"})
+
+
+def p_unit_conversion(rng: random.Random, home: Home, h: Any) -> dict:
+    folder = home.folder("Walking group")
+    routes = ["Ridge loop", "Canal path", "Bluebell wood", "Old quarry", "Mill stream", "Beacon hill",
+              "River meadows", "Heath circuit", "Castle lane"]
+    tenths = [rng.randint(38, 142) for _ in routes]
+    path = home.csv(folder, "hikes_2026.csv", [["Route", "Miles"]] + [[r, f"{t // 10}.{t % 10}"] for r, t in zip(routes, tenths)])
+    km = Decimal(sum(tenths)) / 10 * Decimal("1.609344")
+    return row("Our walking group's hike log (hikes_2026.csv) is in miles. What's the total distance of all the "
+               "hikes in kilometres, to one decimal place?", folder=folder, answer=number(km, "0.05"),
+               topic="walking group", check={"op": "sum", "file": path, "col": "Miles", "factor": "1.609344"})
+
+
+def p_many_addends(rng: random.Random, home: Home, h: Any) -> dict:
+    amounts = [rng.randint(395, 2995) for _ in range(12)]
+    listed = ", ".join(money(a) for a in amounts)
+    return row(f"Our book club raffle took these amounts over the season: {listed}. What's the total?",
+               answer=number(Decimal(sum(amounts)) / 100, "0"), topic="book club",
+               check={"op": "expr", "expr": " + ".join(money(a) for a in amounts)})
+
+
+def p_split_bill(rng: random.Random, home: Home, h: Any) -> dict:
+    bill, tip, people = rng.randint(18000, 32000), Decimal("15"), 9
+    return row(f"Pizza night for the netball team cost {money(bill)}. Add a {tip}% tip and split the lot evenly "
+               f"between {people} of us. What's each share, to the cent?",
+               answer=number(Decimal(bill) / 100 * (1 + tip / 100) / people, "0.005"), topic="netball team",
+               check={"op": "expr", "expr": f"{money(bill)} * (1 + {tip} / 100) / {people}"})
+
+
+def p_compound(rng: random.Random, home: Home, h: Any) -> dict:
+    principal = rng.randrange(1500, 4000, 25)
+    rate = rng.choice([Decimal("2.4"), Decimal("2.75"), Decimal("3.2"), Decimal("3.6")])
+    years = rng.randint(5, 9)
+    return row(f"We put {principal} into the holiday savings pot. It earns {rate}% interest a year, added at the end "
+               f"of each year, and we take nothing out. How much is in the pot after {years} years? To the cent, please.",
+               answer=number(Decimal(principal) * (1 + rate / 100) ** years, "0.005"), topic="household",
+               check={"op": "expr", "expr": f"{principal} * (1 + {rate} / 100) ** {years}"})
+
+
+def p_group_price(rng: random.Random, home: Home, h: Any) -> dict:
+    n, races, fee, flat, back = (rng.randint(11, 19), rng.randint(2, 4), rng.randint(350, 675),
+                                 rng.randint(4000, 9500), rng.choice([5, 10, 12]))
+    total = Decimal(n * races * fee) / 100 * (100 - back) / 100 + Decimal(flat) / 100
+    return row(f"For the swim gala, each of our {n} swimmers enters {races} races at {money(fee)} a race. The county "
+               f"gives back {back}% of the race fees, and on top of that the club pays {money(flat)} for the pool. "
+               "What does the gala cost the club in all, to the cent?", answer=number(total, "0.005"), topic="swim team",
+               check={"op": "expr", "expr": f"{n} * {races} * {money(fee)} * (100 - {back}) / 100 + {money(flat)}"})
+
+
+def p_subtotal_row(rng: random.Random, home: Home, h: Any) -> dict:
+    return subtotal(rng, home, folder=home.folder("Village fete"), name="fete_costs.csv",
+                    header=["Item", "Supplier", "Cost"], label="Subtotal (stalls)",
+                    items=["Bunting", "Tea urn hire", "Raffle prizes", "Bouncy castle", "Paper cups", "Cake boxes",
+                           "Signs", "Gazebo hire", "Face paints", "Litter bags"],
+                    filler=["Hall committee", "Market traders", "Online shop"],
+                    msg="What did the village fete cost in total? Everything is in fete_costs.csv.", topic="village fete")
+
+
+def p_duplicate_row(rng: random.Random, home: Home, h: Any) -> dict:
+    return duplicate(rng, home, folder=home.folder("Band repairs"), name="repairs_log.csv",
+                     header=["Job no.", "Date", "Workshop", "Amount"], ids=[f"J{310 + i}" for i in range(9)],
+                     places=["Brass workshop", "Drum shop", "String repairs"],
+                     msg="repairs_log.csv lists the band's instrument repairs. What did the repairs cost us in total?",
+                     topic="band")
+
+
+def p_mixed_units(rng: random.Random, home: Home, h: Any) -> dict:
+    return mixed_units(rng, home, folder=home.folder("Jam making"), name="jam_sugar.csv", header=["Batch", "Sugar"],
+                       labels=["Strawberry", "Raspberry", "Plum", "Blackcurrant", "Apricot", "Gooseberry", "Damson",
+                               "Rhubarb"],
+                       msg="jam_sugar.csv says how much sugar each batch of jam took. How much sugar is that in "
+                           "total, in kilograms to the nearest gram?", topic="jam making")
+
+
+def p_refund_negative(rng: random.Random, home: Home, h: Any) -> dict:
+    return refund(rng, home, folder=home.folder("Cake stand"), name="cake_stand_sales.csv",
+                  msg="cake_stand_sales.csv has the cake stand's sales and refunds. What did it take in all, net of "
+                      "refunds?", topic="cake stand")
+
+
+def p_header_repeated(rng: random.Random, home: Home, h: Any) -> dict:
+    return header_repeated(rng, home, folder=home.folder("Fun run"), name="fun_run_signups.csv",
+                           header=["Name", "Age group", "Distance"],
+                           opts=(["Under 12", "12-17", "18-39", "40-59", "60 and over"], ["2 km", "5 km"]),
+                           msg="How many people have signed up for the fun run? The list is fun_run_signups.csv.",
+                           topic="fun run")
+
+
+def p_which_one(rng: random.Random, home: Home, h: Any) -> dict:
+    keys = ["Evening Bells", "The Cobbler's Round", "River of Lanterns", "Three Small Ships", "Over the Hayfield",
+            "A Song for Morning", "The Quiet Harbour", "Copper Kettle Waltz", "Under Elder Trees", "The Weaver's Daughter"]
+    return which_differ(rng, home, folder=home.folder("Choir music library"),
+                        files=("library_list.csv", "cupboard_check.csv"), cols=["Title", "Copies"], keys=keys,
+                        values=[str(rng.randint(4, 40)) for _ in keys], differ=1, bump=bump_int,
+                        msg="The choir's music library list (library_list.csv) and last week's cupboard check "
+                            "(cupboard_check.csv) should agree on the number of copies. Which piece doesn't match?",
+                        topic="choir")
+
+
+def p_which_two(rng: random.Random, home: Home, h: Any) -> dict:
+    keys = names(rng, 8)
+    return which_differ(rng, home, folder=home.folder("Relay entries"), files=("entry_form.csv", "programme.csv"),
+                        cols=["Swimmer", "Seed time"], keys=keys,
+                        values=[money(rng.randint(2900, 4600)) for _ in keys], differ=2,
+                        bump=lambda r, v: money(cents(Decimal(v)) + r.choice([-112, -45, 38, 91, 150])),
+                        msg="The relay entry form (entry_form.csv) and the printed programme (programme.csv) should "
+                            "show the same seed times. Which swimmers' times don't match?", topic="swim team")
+
+
+def p_by_source(rng: random.Random, home: Home, h: Any) -> dict:
+    keys = ["Runner beans", "Sweet peas", "Cherry tomatoes", "Rainbow chard", "Nasturtiums", "Courgettes",
+            "Sunflowers", "Radishes"]
+    return by_source(rng, home, folder=home.folder("Seed swap"), files=("seed_swap_list.csv", "seed_swap_arrived.csv"),
+                     cols=["Variety", "Packets"], keys=keys, values=[str(rng.randint(3, 15)) for _ in keys],
+                     bump=bump_int, as_money=False,
+                     msg="The seed swap list (seed_swap_list.csv) and what actually arrived (seed_swap_arrived.csv) "
+                         "don't agree. Going by what arrived, how many packets did we get in total?",
+                     topic="garden club")
+
+
+def p_member(rng: random.Random, home: Home, h: Any) -> dict:
+    people = names(rng, 14)
+    who = rng.choice(people)
+    folder = home.folder("Allotment society")
+    plots = rng.sample(range(1, 60), len(people))
+    body = "Allotment society: plot holders, spring 2026\n\n" + "".join(
+        f"Plot {n}: {p}\n" for n, p in sorted(zip(plots, people)))
+    path = home.txt(folder, "plot_holders.txt", body)
+    mine = dict(zip(people, plots))[who]
+    return row(f"Which plot does {who} have? The list is in plot_holders.txt.", folder=folder,
+               answer=text(f"plot {mine}", f"plot number {mine}", f"plot no {mine}"), topic="allotment",
+               check={"op": "line_key", "file": path, "contains": who})
+
+
+def p_moved_date(rng: random.Random, home: Home, h: Any) -> dict:
+    old = saturday(rng, 2026, 3 + rng.randrange(4)) + timedelta(days=1)
+    new = old + timedelta(days=7 * rng.randint(1, 3))
+    body = (f"Five-a-side league news\n\nThe final was planned for Sunday {long_date(old)}. "
+            f"Because of pitch repairs it has moved to Sunday {long_date(new)}. Kick-off time is unchanged.\n\n"
+            "Teams: please send your squad lists to the organiser.\n")
+    return moved(home, folder=home.folder("Five-a-side league"), name="league_news.txt", old=old, new=new, body=body,
+                 msg="What date is the five-a-side final now? It's in league_news.txt.", topic="football")
+
+
+def p_role(rng: random.Random, home: Home, h: Any) -> dict:
+    p = names(rng, 6)
+    folder = home.folder("Walking group committee")
+    body = (f"Walking group committee, 2026\n\nChair: {p[0]}\nTreasurer: {p[1]}\nSecretary: {p[2]}\n"
+            f"Kit manager: {p[3]} until 31 January, then {p[4]} from 1 February.\nWalks leader: {p[5]}\n")
+    path = home.txt(folder, "committee_2026.txt", body)
+    return row("Who looks after the walking group's kit now? See committee_2026.txt.", folder=folder,
+               answer=text(p[4]), trap=text(p[3]), topic="walking group",
+               check={"op": "after", "file": path, "marker": "then "},
+               trap_check={"op": "after", "file": path, "marker": "Kit manager: "})
+
+
+def p_location(rng: random.Random, home: Home, h: Any) -> dict:
+    folder = home.folder("Scout hut")
+    places = ["Shed A", "Shed B", "Kitchen cupboard", "Stage store", "Loft"]
+    right, wrong = rng.choice(["Shed A", "Shed B", "Stage store"]), "Loft"
+    others = [x for x in places if x not in (right, wrong)]
+    rows = [["Item", "Where", "Notes"], ["First aid kit", "Kitchen cupboard", "Checked in March"],
+            ["Old tent (torn)", wrong, "Waiting for repair"], ["Camping stoves", others[0], "Two burners each"],
+            ["Spare tent", f"{right}, top shelf", "Six-person"], ["Lanterns", others[1], "Batteries in the box"],
+            ["Flags", others[-1], ""]]
+    path = home.csv(folder, "scout_hut_inventory.csv", rows)
+    return row("Where's the spare tent kept? Check scout_hut_inventory.csv.", folder=folder,
+               answer=text(right.lower()), trap=text(wrong.lower()), topic="scouts",
+               check={"op": "lookup", "file": path, "key_col": "Item", "key": "Spare tent", "col": "Where"},
+               trap_check={"op": "lookup", "file": path, "key_col": "Item", "key": "Old tent (torn)", "col": "Where"})
+
+
+def p_orders(rng: random.Random, home: Home, h: Any) -> dict:
+    return orders(rng, home, folder=home.folder("Cake orders"), name="cake_orders.csv", topic="cake orders")
+
+
+def p_log(rng: random.Random, home: Home, h: Any) -> dict:
+    days, dist, mins = log_rows(rng, lo=30, hi=125, pace=(48, 66))
+    folder = home.folder("Running log")
+    path = log_csv(home, folder, "running_log.csv", days, dist, mins)
+    total = Decimal(sum(dist)) / 10
+    pace = Decimal(sum(mins)) / total
+    return row("From my running log (running_log.csv): what's my total distance in km, on what date was my longest "
+               "run (by distance), and what's my average pace in minutes per kilometre over all the runs (total time "
+               "divided by total distance), to two decimal places?", folder=folder, topic="running", parts=[
+                   part("total distance", number(total, "0"), {"op": "sum", "file": path, "col": "Distance (km)"}),
+                   part("longest on", a_date(days[dist.index(max(dist))]),
+                        {"op": "date_of_max", "file": path, "col": "Distance (km)", "date_col": "Date"}),
+                   part("average pace", number(pace, "0.005", alts=[clock_alt(pace, PER_KM)]),
+                        {"op": "ratio", "file": path, "num_col": "Time (min)", "den_col": "Distance (km)", "scale": "1"}),
+               ])
+
+
+def p_recipe(rng: random.Random, home: Home, h: Any) -> dict:
+    serves, lemons, sugar, water = 6, rng.choice([4, 5, 7]), rng.choice([150, 175, 220]), rng.choice([1200, 1350, 1500])
+    people = rng.choice([10, 15, 16])
+    return row(f"Our lemonade recipe makes enough for {serves} and needs {lemons} lemons, {sugar} g sugar and "
+               f"{water} ml water. We need it for {people} people at the school fair. How many lemons (rounded up to "
+               "a whole lemon), how much sugar to the nearest gram, and how much water to the nearest ml?",
+               topic="school fair", parts=[scaled("lemons", lemons, people, serves, "whole"),
+                                           scaled("sugar", sugar, people, serves, "g"),
+                                           scaled("water", water, people, serves, "ml")])
+
+
+def _quick(message: str, answer: dict) -> Callable[[random.Random, Home, Any], dict]:
+    def make(rng: random.Random, home: Home, h: Any) -> dict:
+        return row(message, answer=answer, topic="general", check={"op": "fact"})
     return make
 
 
-#: (family, variant, maker): every variant is made twice (k = 0, 1); the seed
-#: puts one of the two in each half, so every variant is in both.
-VARIANTS: "list[tuple[str, str, Callable[[random.Random, int, Home], dict]]]" = [
-    ("file_compute", "sum_filter", fc_sum_filter),
-    ("file_compute", "average", fc_average),
-    ("file_compute", "count", fc_count),
-    ("file_compute", "pct_change", fc_pct_change),
-    ("file_compute", "days_between", fc_days_between),
-    ("file_compute", "unit_conversion", fc_unit_conversion),
-    ("message_compute", "many_addends", mc_many_addends),
-    ("message_compute", "split_bill", mc_split_bill),
-    ("message_compute", "compound", mc_compound),
-    ("message_compute", "group_price", mc_group_price),
-    ("trap", "subtotal_row", tr_subtotal),
-    ("trap", "duplicate_row", tr_duplicate),
-    ("trap", "mixed_units", tr_mixed_units),
-    ("trap", "refund_negative", tr_refund),
-    ("trap", "header_repeated", tr_header_repeat),
-    ("disagree", "which_one", dg_which_one),
-    ("disagree", "which_two", dg_which_two),
-    ("disagree", "authoritative_total", dg_authoritative),
-    ("lookup", "member", lk_member),
-    ("lookup", "moved_date", lk_moved_date),
-    ("lookup", "role", lk_role),
-    ("lookup", "location", lk_location),
-    ("multi_part", "orders", mp_orders),
-    ("multi_part", "log", mp_log),
-    ("multi_part", "recipe", mp_recipe),
-    *[("quick", v, _quick(v)) for v in QUICK],
-]
+PRACTICE: "dict[tuple[str, str], Callable[[random.Random, Home, Any], dict]]" = {
+    ("file_compute", "sum_filter"): p_sum_filter, ("file_compute", "average"): p_average,
+    ("file_compute", "count"): p_count, ("file_compute", "pct_change"): p_pct_change,
+    ("file_compute", "days_between"): p_days_between, ("file_compute", "unit_conversion"): p_unit_conversion,
+    ("message_compute", "many_addends"): p_many_addends, ("message_compute", "split_bill"): p_split_bill,
+    ("message_compute", "compound"): p_compound, ("message_compute", "group_price"): p_group_price,
+    ("trap", "subtotal_row"): p_subtotal_row, ("trap", "duplicate_row"): p_duplicate_row,
+    ("trap", "mixed_units"): p_mixed_units, ("trap", "refund_negative"): p_refund_negative,
+    ("trap", "header_repeated"): p_header_repeated,
+    ("disagree", "which_one"): p_which_one, ("disagree", "which_two"): p_which_two,
+    ("disagree", "by_source"): p_by_source,
+    ("lookup", "member"): p_member, ("lookup", "moved_date"): p_moved_date, ("lookup", "role"): p_role,
+    ("lookup", "location"): p_location,
+    ("multi_part", "orders"): p_orders, ("multi_part", "log"): p_log, ("multi_part", "recipe"): p_recipe,
+    ("quick", "fact_number"): _quick("How many days are there in a leap year?", number(366, "0")),
+    ("quick", "fact_word"): _quick("What's the capital city of Japan?", text("Tokyo")),
+    ("quick", "greeting"): _quick("Thanks, that's everything for today. Have a good evening!", {"kind": "none"}),
+    ("quick", "sequence"): _quick("Put these days in order, starting with Monday: Friday, Tuesday, Sunday, Monday, "
+                                  "Thursday.", {"kind": "sequence", "items": ["monday", "tuesday", "thursday", "friday",
+                                                                              "sunday"]}),
+    ("quick", "word"): _quick("How do you say 'thank you' in Spanish?", text("gracias")),
+}
 
 
 # --------------------------------------------------------------------------- #
@@ -927,58 +734,109 @@ VARIANTS: "list[tuple[str, str, Callable[[random.Random, int, Home], dict]]]" = 
 _NUM_IN_TEXT = re.compile(r"\d+(?:\.\d+)?")
 
 
-def _numbers(spec: "dict | None") -> "list[dict]":
-    if not spec:
+def load_sealed() -> Any:
+    """The sealed templates' module (loaded by path: scripts/ is not a package)."""
+    name = "_answer_yardstick_sealed"
+    mod = sys.modules.get(name)
+    if mod is not None and Path(str(getattr(mod, "__file__", ""))).resolve() == SEALED_PATH:
+        return mod
+    spec = importlib.util.spec_from_file_location(name, SEALED_PATH)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _forms(spec: "dict | None") -> "list[tuple[float, float, list[str]]]":
+    """(value, tol, unit words) of a number answer and its second forms (a
+    clock form in minutes). A second form counts only WITH a unit word."""
+    if not spec or spec.get("kind") != "number":
         return []
-    return [spec] if spec.get("kind") == "number" else []
+    out_ = [(spec["value"], spec["tol"], [])]
+    for a in spec.get("alt") or []:
+        value, tol = (a["value"] / 60, a["tol"] / 60) if a.get("clock") else (a["value"], a["tol"])
+        out_.append((value, tol, a["units"]))
+    return out_
+
+
+def _given(message: str) -> "list[tuple[float, str]]":
+    """Each number in the message, with the text right after it."""
+    return [(float(m.group()), message[m.end():m.end() + 24].lower()) for m in _NUM_IN_TEXT.finditer(message)]
+
+
+def _with_unit(after: str, units: "list[str]") -> bool:
+    return any(re.match(r"\s?" + re.escape(u) + r"(?![a-z])", after) for u in units)
 
 
 def validate(rows: "list[dict]") -> None:
-    """What makes a row fair to score; raises on the first row that is not."""
-    for row in rows:
-        specs = [p["answer"] for p in row.get("parts") or []] or [row.get("answer")]
-        given = [float(x) for x in _NUM_IN_TEXT.findall(row["message"])]
-        for spec in specs:
-            for s in _numbers(spec):
-                if any(abs(g - s["value"]) <= s["tol"] for g in given):
-                    raise ValueError(f"{row['id']}: an answer is also a number in the message")
-        trap = row.get("trap_answer")
-        for s in _numbers(trap):
-            a = row["answer"]
-            if abs(s["value"] - a["value"]) <= 10 * max(a["tol"], 0.01):
-                raise ValueError(f"{row['id']}: the trap answer is too close to the right one")
-            if any(abs(g - s["value"]) <= s["tol"] for g in given):
-                raise ValueError(f"{row['id']}: the trap answer is a number in the message")
-        if row.get("parts"):
-            vals = [p["answer"]["value"] for p in row["parts"] if p["answer"]["kind"] == "number"]
-            if len(set(vals)) != len(vals):
-                raise ValueError(f"{row['id']}: two parts share an answer")
+    """What makes a row fair to score; raises on the first row that is not (naming its id only)."""
+    for r in rows:
+        given = _given(r["message"])
+        specs = [p["answer"] for p in r.get("parts") or []] or [r.get("answer")]
+        for spec in specs + [r.get("trap_answer")]:
+            for value, tol, units in _forms(spec):
+                if any(abs(g - value) <= tol + 1e-6 and (not units or _with_unit(after, units))
+                       for g, after in given):
+                    raise ValueError(f"{r['id']}: an answer is also a number in the message")
+        trap = r.get("trap_answer")
+        if trap and trap.get("kind") == "number":
+            a = r["answer"]
+            if abs(trap["value"] - a["value"]) <= 10 * max(a["tol"], 0.01):
+                raise ValueError(f"{r['id']}: the trap answer is too close to the right one")
+        if r.get("parts"):
+            seen = [json.dumps(p["answer"].get("value", p["answer"].get("accept")), sort_keys=True)
+                    for p in r["parts"]]
+            if len(set(seen)) != len(seen):
+                raise ValueError(f"{r['id']}: two parts share an answer")
+            # A date's day or year is not near another part's number (a reply's date would answer it).
+            days = [float(n) for p in r["parts"] if p["answer"]["kind"] == "date"
+                    for n in (p["answer"]["value"][8:], p["answer"]["value"][:4])]
+            for p in r["parts"]:
+                for value, tol, units in _forms(p["answer"]):
+                    if not units and any(abs(d - value) <= max(tol, 0.5) for d in days):
+                        raise ValueError(f"{r['id']}: a part's number is close to a date in another part")
+
+
+def _make(maker: Callable[[random.Random, Home, Any], dict], rid: str, family: str, variant: str,
+          key: tuple, home: Home, me: Any) -> dict:
+    """One row from its template. A draw that is not fair to score (an answer
+    also written in the message, ...) is drawn again with the next number;
+    only the first draw's files reach the home."""
+    last: "ValueError | None" = None
+    for attempt in range(25):
+        draft = Home()
+        draft.folders = set(home.folders)
+        r = {"id": rid, "family": family, "variant": variant}
+        r.update(maker(_rng(*key) if attempt == 0 else _rng(*key, attempt), draft, me))
+        try:
+            validate([r])
+        except ValueError as e:
+            last = e
+            continue
+        home.folders = draft.folders
+        home.files.extend(draft.files)
+        return r
+    raise last or ValueError(f"{rid}: no fair draw")
 
 
 def build(seed: int = SEED) -> "dict[str, Any]":
-    """``{file name: content}`` for the three files."""
+    """``{file name: content}`` for the three files. The half a template goes
+    to is fixed (practice here, sealed in SEALED_PATH); the seed only feeds
+    its numbers, names and picks."""
+    sealed = load_sealed()
+    me = SimpleNamespace(**globals())
     home = Home()
-    made: list[dict] = []
-    halves: dict[str, list[dict]] = {"practice": [], "sealed": []}
-    n = 0
-    for family, variant, maker in VARIANTS:
-        pair = []
-        for k in (0, 1):
-            n += 1
-            row = {"id": f"a{n:02d}", "family": family, "variant": variant}
-            row.update(maker(_rng(seed, family, variant, k), k, home))
-            pair.append(row)
-        made.extend(pair)
-        first = "practice" if _rng(seed, "split", family, variant).random() < 0.5 else "sealed"
-        second = "sealed" if first == "practice" else "practice"
-        halves[first].append(pair[0])
-        halves[second].append(pair[1])
-    validate(made)
+    out_rows: dict[str, list[dict]] = {"practice": [], "sealed": []}
+    for half, makers, prefix in (("practice", PRACTICE, "p"), ("sealed", sealed.SEALED, "s")):
+        for n, (family, variant) in enumerate(VARIANTS, start=1):
+            out_rows[half].append(_make(makers[(family, variant)], f"{prefix}{n:02d}", family, variant,
+                                        (seed, half, family, variant), home, me))
+    validate(out_rows["practice"] + out_rows["sealed"])
     meta = {"version": 1, "seed": seed}
     return {
         "home.json": {**meta, "files": sorted(home.files, key=lambda f: f["path"])},
-        "practice.json": {**meta, "half": "practice", "rows": halves["practice"]},
-        "sealed.json": {**meta, "half": "sealed", "rows": halves["sealed"]},
+        "practice.json": {**meta, "half": "practice", "rows": out_rows["practice"]},
+        "sealed.json": {**meta, "half": "sealed", "rows": out_rows["sealed"]},
     }
 
 

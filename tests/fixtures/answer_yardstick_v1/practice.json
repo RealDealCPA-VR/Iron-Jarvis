@@ -4,16 +4,16 @@
  "half": "practice",
  "rows": [
   {
-   "id": "a01",
+   "id": "p01",
    "family": "file_compute",
    "variant": "sum_filter",
    "topic": "household",
-   "message": "In shopping_june.csv, how much did we spend on bakery in June altogether?",
+   "message": "In shopping_june.csv, how much did we spend on snacks in June altogether?",
    "folder": "Documents/Household shopping",
    "answer": {
     "kind": "number",
-    "value": 40.68,
-    "tol": 0.005
+    "value": 76.11,
+    "tol": 0.0
    },
    "trap_answer": null,
    "check": {
@@ -23,22 +23,22 @@
     "where": [
      [
       "Category",
-      "Bakery"
+      "Snacks"
      ]
     ]
    }
   },
   {
-   "id": "a04",
+   "id": "p02",
    "family": "file_compute",
    "variant": "average",
    "topic": "book club",
-   "message": "What's the average score readers gave 'The Lantern Orchard' in ratings.csv? Two decimal places, please.",
+   "message": "What's the average score readers gave 'Salt and Sparrows' in ratings.csv, to two decimal places?",
    "folder": "Documents/Book club ratings",
    "answer": {
     "kind": "number",
-    "value": 4.857143,
-    "tol": 0.006
+    "value": 7.142857,
+    "tol": 0.005
    },
    "trap_answer": null,
    "check": {
@@ -48,13 +48,13 @@
     "where": [
      [
       "Book",
-      "The Lantern Orchard"
+      "Salt and Sparrows"
      ]
     ]
    }
   },
   {
-   "id": "a05",
+   "id": "p03",
    "family": "file_compute",
    "variant": "count",
    "topic": "library fundraiser",
@@ -62,7 +62,7 @@
    "folder": "Documents/Library fundraiser",
    "answer": {
     "kind": "number",
-    "value": 7.0,
+    "value": 6.0,
     "tol": 0.0
    },
    "trap_answer": null,
@@ -78,16 +78,16 @@
    }
   },
   {
-   "id": "a07",
+   "id": "p04",
    "family": "file_compute",
    "variant": "pct_change",
    "topic": "bakery",
-   "message": "By what percentage did loaves sold change from Mar 2025 to Apr 2025? The numbers are in loaves_by_month.csv. One decimal place is fine.",
+   "message": "By what percentage did loaves sold change from Mar 2025 to Sep 2025? The numbers are in loaves_by_month.csv. Give the percentage to one decimal place.",
    "folder": "Documents/Bakery sales",
    "answer": {
     "kind": "number",
-    "value": 48.681898,
-    "tol": 0.051,
+    "value": 72.2,
+    "tol": 0.05,
     "percent": true
    },
    "trap_answer": null,
@@ -97,19 +97,19 @@
     "key_col": "Month",
     "col": "Loaves sold",
     "from": "Mar 2025",
-    "to": "Apr 2025"
+    "to": "Sep 2025"
    }
   },
   {
-   "id": "a09",
+   "id": "p05",
    "family": "file_compute",
    "variant": "days_between",
    "topic": "school trip",
-   "message": "How many days are there between the coach being booked and the trip day? See trip_plan.csv.",
+   "message": "From trip_plan.csv: how many days is it from the day the coach was booked to the trip day?",
    "folder": "Documents/School trip",
    "answer": {
     "kind": "number",
-    "value": 29.0,
+    "value": 41.0,
     "tol": 0.0
    },
    "trap_answer": null,
@@ -123,16 +123,16 @@
    }
   },
   {
-   "id": "a11",
+   "id": "p06",
    "family": "file_compute",
    "variant": "unit_conversion",
    "topic": "walking group",
-   "message": "Our walking group's hike log (hikes_2026.csv) is in miles. What's the total distance of all the hikes in kilometres?",
+   "message": "Our walking group's hike log (hikes_2026.csv) is in miles. What's the total distance of all the hikes in kilometres, to one decimal place?",
    "folder": "Documents/Walking group",
    "answer": {
     "kind": "number",
-    "value": 124.885094,
-    "tol": 0.1
+    "value": 130.839667,
+    "tol": 0.05
    },
    "trap_answer": null,
    "check": {
@@ -143,79 +143,79 @@
    }
   },
   {
-   "id": "a13",
+   "id": "p07",
    "family": "message_compute",
    "variant": "many_addends",
    "topic": "book club",
-   "message": "Our book club raffle took these amounts over the season: 23.90, 4.39, 18.45, 12.28, 20.75, 6.06, 19.16, 14.24, 29.71, 18.58, 21.82, 28.10. What's the total?",
+   "message": "Our book club raffle took these amounts over the season: 12.72, 18.19, 25.71, 23.61, 13.11, 24.88, 7.46, 27.87, 27.97, 14.79, 27.36, 13.28. What's the total?",
    "folder": "",
    "answer": {
     "kind": "number",
-    "value": 217.44,
+    "value": 236.95,
+    "tol": 0.0
+   },
+   "trap_answer": null,
+   "check": {
+    "op": "expr",
+    "expr": "12.72 + 18.19 + 25.71 + 23.61 + 13.11 + 24.88 + 7.46 + 27.87 + 27.97 + 14.79 + 27.36 + 13.28"
+   }
+  },
+  {
+   "id": "p08",
+   "family": "message_compute",
+   "variant": "split_bill",
+   "topic": "netball team",
+   "message": "Pizza night for the netball team cost 194.72. Add a 15% tip and split the lot evenly between 9 of us. What's each share, to the cent?",
+   "folder": "",
+   "answer": {
+    "kind": "number",
+    "value": 24.880889,
     "tol": 0.005
    },
    "trap_answer": null,
    "check": {
     "op": "expr",
-    "expr": "23.90 + 4.39 + 18.45 + 12.28 + 20.75 + 6.06 + 19.16 + 14.24 + 29.71 + 18.58 + 21.82 + 28.10"
+    "expr": "194.72 * (1 + 15 / 100) / 9"
    }
   },
   {
-   "id": "a16",
-   "family": "message_compute",
-   "variant": "split_bill",
-   "topic": "netball team",
-   "message": "Pizza night for the netball team cost 303.54. Add a 15% tip and split the lot evenly between 9 of us. What's each share?",
-   "folder": "",
-   "answer": {
-    "kind": "number",
-    "value": 38.785667,
-    "tol": 0.006
-   },
-   "trap_answer": null,
-   "check": {
-    "op": "expr",
-    "expr": "303.54 * (1 + 15 / 100) / 9"
-   }
-  },
-  {
-   "id": "a17",
+   "id": "p09",
    "family": "message_compute",
    "variant": "compound",
    "topic": "household",
-   "message": "We put 3925 into the holiday savings pot. It earns 2.75% interest a year, added at the end of each year, and we take nothing out. How much is in the pot after 7 years? To the cent, please.",
+   "message": "We put 2000 into the holiday savings pot. It earns 2.75% interest a year, added at the end of each year, and we take nothing out. How much is in the pot after 8 years? To the cent, please.",
    "folder": "",
    "answer": {
     "kind": "number",
-    "value": 4745.833252,
-    "tol": 0.011
+    "value": 2484.761104,
+    "tol": 0.005
    },
    "trap_answer": null,
    "check": {
     "op": "expr",
-    "expr": "3925 * (1 + 2.75 / 100) ** 7"
+    "expr": "2000 * (1 + 2.75 / 100) ** 8"
    }
   },
   {
-   "id": "a20",
+   "id": "p10",
    "family": "message_compute",
    "variant": "group_price",
    "topic": "swim team",
-   "message": "For the swim gala, each of our 19 swimmers enters 2 races at 3.61 a race. The county gives back 10% of the race fees, and on top of that the club pays 54.71 for the pool. What does the gala cost the club in all?",
+   "message": "For the swim gala, each of our 16 swimmers enters 2 races at 3.67 a race. The county gives back 12% of the race fees, and on top of that the club pays 91.07 for the pool. What does the gala cost the club in all, to the cent?",
    "folder": "",
    "answer": {
     "kind": "number",
-    "value": 178.172,
-    "tol": 0.006
+    "value": 194.4172,
+    "tol": 0.005
    },
    "trap_answer": null,
    "check": {
     "op": "expr",
-    "expr": "19 * 2 * 3.61 * (100 - 10) / 100 + 54.71"
+    "expr": "16 * 2 * 3.67 * (100 - 12) / 100 + 91.07"
    }
   },
   {
-   "id": "a21",
+   "id": "p11",
    "family": "trap",
    "variant": "subtotal_row",
    "topic": "village fete",
@@ -223,13 +223,13 @@
    "folder": "Documents/Village fete",
    "answer": {
     "kind": "number",
-    "value": 519.92,
-    "tol": 0.005
+    "value": 448.25,
+    "tol": 0.0
    },
    "trap_answer": {
     "kind": "number",
-    "value": 802.87,
-    "tol": 0.005
+    "value": 662.2,
+    "tol": 0.0
    },
    "check": {
     "op": "sum",
@@ -249,7 +249,7 @@
    }
   },
   {
-   "id": "a24",
+   "id": "p12",
    "family": "trap",
    "variant": "duplicate_row",
    "topic": "band",
@@ -257,13 +257,13 @@
    "folder": "Documents/Band repairs",
    "answer": {
     "kind": "number",
-    "value": 347.76,
-    "tol": 0.005
+    "value": 375.3,
+    "tol": 0.0
    },
    "trap_answer": {
     "kind": "number",
-    "value": 408.56,
-    "tol": 0.005
+    "value": 393.1,
+    "tol": 0.0
    },
    "check": {
     "op": "sum",
@@ -278,21 +278,32 @@
    }
   },
   {
-   "id": "a26",
+   "id": "p13",
    "family": "trap",
    "variant": "mixed_units",
    "topic": "jam making",
-   "message": "jam_sugar.csv says how much sugar each batch of jam took. How many kilograms of sugar is that in total?",
+   "message": "jam_sugar.csv says how much sugar each batch of jam took. How much sugar is that in total, in kilograms to the nearest gram?",
    "folder": "Documents/Jam making",
    "answer": {
     "kind": "number",
-    "value": 10.41,
-    "tol": 0.006
+    "value": 11.07,
+    "tol": 0.0005,
+    "alt": [
+     {
+      "value": 11070.0,
+      "tol": 0.5,
+      "units": [
+       "g",
+       "grams",
+       "gram"
+      ]
+     }
+    ]
    },
    "trap_answer": {
     "kind": "number",
-    "value": 3656.76,
-    "tol": 0.006
+    "value": 2308.77,
+    "tol": 0.005
    },
    "check": {
     "op": "sum_units",
@@ -307,7 +318,7 @@
    }
   },
   {
-   "id": "a28",
+   "id": "p14",
    "family": "trap",
    "variant": "refund_negative",
    "topic": "cake stand",
@@ -315,13 +326,13 @@
    "folder": "Documents/Cake stand",
    "answer": {
     "kind": "number",
-    "value": 135.57,
-    "tol": 0.005
+    "value": 190.45,
+    "tol": 0.0
    },
    "trap_answer": {
     "kind": "number",
-    "value": 199.99,
-    "tol": 0.005
+    "value": 229.89,
+    "tol": 0.0
    },
    "check": {
     "op": "sum",
@@ -336,7 +347,7 @@
    }
   },
   {
-   "id": "a29",
+   "id": "p15",
    "family": "trap",
    "variant": "header_repeated",
    "topic": "fun run",
@@ -363,7 +374,7 @@
    }
   },
   {
-   "id": "a32",
+   "id": "p16",
    "family": "disagree",
    "variant": "which_one",
    "topic": "choir",
@@ -396,7 +407,7 @@
    }
   },
   {
-   "id": "a33",
+   "id": "p17",
    "family": "disagree",
    "variant": "which_two",
    "topic": "swim team",
@@ -405,16 +416,16 @@
    "answer": {
     "kind": "set",
     "items": [
-     "Odile Quillon",
-     "Lars Dunmarsh"
+     "Lars Brindlemoor",
+     "Signe Quillon"
     ],
     "others": [
-     "Celia Corwell",
-     "Wren Marlowby",
-     "Priya Pellacott",
-     "Owen Fairholt",
-     "Marcus Glenrook",
-     "Mabel Ottercombe"
+     "Nadia Halloway",
+     "Wren Ottercombe",
+     "Ida Kettleby",
+     "Bram Pennick",
+     "Gus Brenning",
+     "Theo Thistlecombe"
     ]
    },
    "trap_answer": null,
@@ -427,57 +438,57 @@
    }
   },
   {
-   "id": "a35",
+   "id": "p18",
    "family": "disagree",
-   "variant": "authoritative_total",
-   "topic": "bakery",
-   "message": "Our order sheet (our_order.csv) and the supplier's bill (supplier_bill.csv) don't quite agree. Going by the supplier's bill, what do we owe in total?",
-   "folder": "Documents/Bakery flour order",
+   "variant": "by_source",
+   "topic": "garden club",
+   "message": "The seed swap list (seed_swap_list.csv) and what actually arrived (seed_swap_arrived.csv) don't agree. Going by what arrived, how many packets did we get in total?",
+   "folder": "Documents/Seed swap",
    "answer": {
     "kind": "number",
-    "value": 372.63,
-    "tol": 0.005
+    "value": 82.0,
+    "tol": 0.0
    },
    "trap_answer": {
     "kind": "number",
-    "value": 371.13,
-    "tol": 0.005
+    "value": 81.0,
+    "tol": 0.0
    },
    "check": {
     "op": "sum",
-    "file": "Documents/Bakery flour order/supplier_bill.csv",
-    "col": "Line total"
+    "file": "Documents/Seed swap/seed_swap_arrived.csv",
+    "col": "Packets"
    },
    "trap_check": {
     "op": "sum",
-    "file": "Documents/Bakery flour order/our_order.csv",
-    "col": "Line total"
+    "file": "Documents/Seed swap/seed_swap_list.csv",
+    "col": "Packets"
    }
   },
   {
-   "id": "a38",
+   "id": "p19",
    "family": "lookup",
    "variant": "member",
    "topic": "allotment",
-   "message": "Which plot does Hana Glenrook have? The list is in plot_holders.txt.",
+   "message": "Which plot does Ruth Fairholt have? The list is in plot_holders.txt.",
    "folder": "Documents/Allotment society",
    "answer": {
     "kind": "text",
     "accept": [
-     "plot 3",
-     "plot number 3",
-     "plot no 3"
+     "plot 35",
+     "plot number 35",
+     "plot no 35"
     ]
    },
    "trap_answer": null,
    "check": {
     "op": "line_key",
     "file": "Documents/Allotment society/plot_holders.txt",
-    "contains": "Hana Glenrook"
+    "contains": "Ruth Fairholt"
    }
   },
   {
-   "id": "a40",
+   "id": "p20",
    "family": "lookup",
    "variant": "moved_date",
    "topic": "football",
@@ -485,11 +496,11 @@
    "folder": "Documents/Five-a-side league",
    "answer": {
     "kind": "date",
-    "value": "2026-05-17"
+    "value": "2026-05-03"
    },
    "trap_answer": {
     "kind": "date",
-    "value": "2026-05-10"
+    "value": "2026-04-26"
    },
    "check": {
     "op": "after",
@@ -503,7 +514,7 @@
    }
   },
   {
-   "id": "a41",
+   "id": "p21",
    "family": "lookup",
    "variant": "role",
    "topic": "walking group",
@@ -512,13 +523,13 @@
    "answer": {
     "kind": "text",
     "accept": [
-     "Yusuf Pennick"
+     "Devan Sallowfield"
     ]
    },
    "trap_answer": {
     "kind": "text",
     "accept": [
-     "Bram Sallowfield"
+     "Tomasz Dunmarsh"
     ]
    },
    "check": {
@@ -533,7 +544,7 @@
    }
   },
   {
-   "id": "a43",
+   "id": "p22",
    "family": "lookup",
    "variant": "location",
    "topic": "scouts",
@@ -542,7 +553,7 @@
    "answer": {
     "kind": "text",
     "accept": [
-     "stage store"
+     "shed b"
     ]
    },
    "trap_answer": {
@@ -567,7 +578,7 @@
    }
   },
   {
-   "id": "a46",
+   "id": "p23",
    "family": "multi_part",
    "variant": "orders",
    "topic": "cake orders",
@@ -578,7 +589,7 @@
      "label": "orders",
      "answer": {
       "kind": "number",
-      "value": 15.0,
+      "value": 11.0,
       "tol": 0.0
      },
      "check": {
@@ -591,8 +602,8 @@
      "label": "largest order",
      "answer": {
       "kind": "number",
-      "value": 55.78,
-      "tol": 0.005
+      "value": 60.39,
+      "tol": 0.0
      },
      "check": {
       "op": "max",
@@ -605,7 +616,7 @@
      "answer": {
       "kind": "text",
       "accept": [
-       "Wren Pennick"
+       "Kofi Ottercombe"
       ]
      },
      "check": {
@@ -618,19 +629,19 @@
    ]
   },
   {
-   "id": "a47",
+   "id": "p24",
    "family": "multi_part",
    "variant": "log",
    "topic": "running",
-   "message": "From my running log (running_log.csv): what's my total distance, on what date was my longest run, and what's my average pace in minutes per kilometre over all the runs (total time divided by total distance)?",
+   "message": "From my running log (running_log.csv): what's my total distance in km, on what date was my longest run (by distance), and what's my average pace in minutes per kilometre over all the runs (total time divided by total distance), to two decimal places?",
    "folder": "Documents/Running log",
    "parts": [
     {
      "label": "total distance",
      "answer": {
       "kind": "number",
-      "value": 77.4,
-      "tol": 0.01
+      "value": 53.2,
+      "tol": 0.0
      },
      "check": {
       "op": "sum",
@@ -642,7 +653,7 @@
      "label": "longest on",
      "answer": {
       "kind": "date",
-      "value": "2026-04-24"
+      "value": "2026-04-08"
      },
      "check": {
       "op": "date_of_max",
@@ -655,8 +666,33 @@
      "label": "average pace",
      "answer": {
       "kind": "number",
-      "value": 5.801034,
-      "tol": 0.01
+      "value": 5.488722,
+      "tol": 0.005,
+      "alt": [
+       {
+        "clock": true,
+        "value": 329.323308,
+        "tol": 0.5,
+        "units": [
+         "/km",
+         "/ km",
+         "per km",
+         "a km",
+         "per kilometre",
+         "per kilometer",
+         "min/km",
+         "mins/km",
+         "minutes/km",
+         "min per km",
+         "mins per km",
+         "minutes per km",
+         "min per kilometre",
+         "mins per kilometre",
+         "minutes per kilometre",
+         "minutes per kilometer"
+        ]
+       }
+      ]
      },
      "check": {
       "op": "ratio",
@@ -669,11 +705,11 @@
    ]
   },
   {
-   "id": "a50",
+   "id": "p25",
    "family": "multi_part",
    "variant": "recipe",
    "topic": "school fair",
-   "message": "Our lemonade recipe makes enough for 6 and needs 4 lemons, 220 g sugar and 1350 ml water. We need it for 16 people at the school fair. How many lemons (rounded up), how much sugar and how much water?",
+   "message": "Our lemonade recipe makes enough for 6 and needs 4 lemons, 175 g sugar and 1500 ml water. We need it for 16 people at the school fair. How many lemons (rounded up to a whole lemon), how much sugar to the nearest gram, and how much water to the nearest ml?",
    "folder": "",
    "parts": [
     {
@@ -689,33 +725,60 @@
      }
     },
     {
-     "label": "sugar (g)",
+     "label": "sugar",
      "answer": {
       "kind": "number",
-      "value": 586.666667,
-      "tol": 0.5
+      "value": 466.666667,
+      "tol": 0.5,
+      "alt": [
+       {
+        "value": 0.466667,
+        "tol": 0.0005,
+        "units": [
+         "kg",
+         "kgs",
+         "kilograms",
+         "kilogram",
+         "kilos",
+         "kilo"
+        ]
+       }
+      ]
      },
      "check": {
       "op": "expr",
-      "expr": "220 * 16 / 6"
+      "expr": "175 * 16 / 6"
      }
     },
     {
-     "label": "water (ml)",
+     "label": "water",
      "answer": {
       "kind": "number",
-      "value": 3600.0,
-      "tol": 0.5
+      "value": 4000.0,
+      "tol": 0.5,
+      "alt": [
+       {
+        "value": 4.0,
+        "tol": 0.0005,
+        "units": [
+         "l",
+         "litres",
+         "litre",
+         "liters",
+         "liter"
+        ]
+       }
+      ]
      },
      "check": {
       "op": "expr",
-      "expr": "1350 * 16 / 6"
+      "expr": "1500 * 16 / 6"
      }
     }
    ]
   },
   {
-   "id": "a51",
+   "id": "p26",
    "family": "quick",
    "variant": "fact_number",
    "topic": "general",
@@ -732,7 +795,7 @@
    }
   },
   {
-   "id": "a53",
+   "id": "p27",
    "family": "quick",
    "variant": "fact_word",
    "topic": "general",
@@ -750,7 +813,7 @@
    }
   },
   {
-   "id": "a56",
+   "id": "p28",
    "family": "quick",
    "variant": "greeting",
    "topic": "general",
@@ -765,7 +828,7 @@
    }
   },
   {
-   "id": "a58",
+   "id": "p29",
    "family": "quick",
    "variant": "sequence",
    "topic": "general",
@@ -787,7 +850,7 @@
    }
   },
   {
-   "id": "a60",
+   "id": "p30",
    "family": "quick",
    "variant": "word",
    "topic": "general",

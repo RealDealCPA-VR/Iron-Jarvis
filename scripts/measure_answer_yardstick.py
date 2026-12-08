@@ -21,10 +21,13 @@ what the scoring rules can and cannot tell.
     uv run python scripts/measure_answer_yardstick.py run --daemon http://127.0.0.1:8963 \\
         --token-file C:\\ijb\\...\\root\\token.txt --root C:\\ijb\\...\\root \\
         --home C:\\ijb\\...\\home\\Sam --provider fleet-<id> --model "<model>" \\
-        --set tests/fixtures/answer_yardstick_v1/practice.json --out answers-practice.jsonl --owner-said-yes
-    # 4. the numbers
-    uv run python scripts/measure_answer_yardstick.py score --results answers-practice.jsonl --set <practice.json>
-    uv run python scripts/measure_answer_yardstick.py compare a.jsonl b.jsonl --set <practice.json>
+        --set tests/fixtures/answer_yardstick_v1/practice.json --out C:\\ijb\\...\\answers-practice.jsonl \\
+        --owner-said-yes
+    # 4. the numbers (the results file stays outside the repository)
+    uv run python scripts/measure_answer_yardstick.py score --results C:\\ijb\\...\\answers-practice.jsonl \\
+        --set tests/fixtures/answer_yardstick_v1/practice.json
+    uv run python scripts/measure_answer_yardstick.py compare C:\\ijb\\...\\a.jsonl C:\\ijb\\...\\b.jsonl \\
+        --set tests/fixtures/answer_yardstick_v1/practice.json
     # 5. stop the scratch daemon
     uv run python scripts/measure_answer_yardstick.py stop --pid <pid> --port 8963
 
@@ -74,10 +77,13 @@ IY = _load_intent()
 FAMILIES = ("file_compute", "message_compute", "trap", "disagree", "lookup", "multi_part", "quick")
 #: Tools that compute (their registered names: ``documents/calculate_tool.py``,
 #: ``tools/tool_script.py``, ``tools/runcode.py``, ``tools/repl_tool.py``,
-#: ``documents/excel_tools.py``).
+#: ``documents/excel_tools.py``): a reply that ran one "computed".
 COMPUTE_TOOLS = ("calculate", "tool_script", "run_code", "repl", "excel_query", "excel_profile")
-#: Tools that only read, allowed once if they ever ask (with ``capability_search.index.READS_ONLY``).
-READ_TOOLS = ("read_file", "read_document", "excel_read", "list_files", "list_folder", "file_search")
+#: THE CARD RULE: a card for one of these is allowed ONCE; every other card
+#: is declined (web and browser tools, ``secret_list``, ``run_code`` and
+#: ``repl`` included: a reply that reaches for ``run_code`` is held back).
+ALLOW_ONCE = ("read_file", "read_document", "excel_read", "list_files", "list_folder", "file_search",
+              "calculate", "tool_script", "excel_query", "excel_profile")
 #: How much of a reply's text is kept in the results file.
 TEXT_KEEP = 100_000
 #: The start of the line the check-again loop adds under a reply it sent
@@ -91,17 +97,35 @@ CHECKED_AGAIN, GAVE_UP = "checked_again", "gave_up"
 # The scoring rules (pure: text in, verdict out)
 # --------------------------------------------------------------------------- #
 
-#: A number: an optional minus glued to it, an optional currency sign,
-#: digits (commas only as thousands groups of three), decimals, and an
-#: optional percent mark. It is never read out of a longer run of digits,
-#: a decimal, a comma group, or a date, time, range or code joined by
-#: ``-``, ``/`` or ``:``.
+#: Currency codes a number may be glued to ("USD519.92").
+_CODES = ("USD", "EUR", "GBP", "CAD", "AUD", "NZD", "CHF", "JPY", "INR", "SEK", "NOK", "DKK", "ZAR", "SGD", "HKD")
+#: A hyphen, a minus sign and an en dash join a range ("480-500", "480\u2013500").
+_DASH = "\\-\u2212\u2013"
+#: A number: an optional currency code glued before it, an optional minus
+#: glued to it, an optional currency sign, digits (commas only as thousands
+#: groups of three), decimals, and an optional percent mark. A label glued on
+#: with a colon is fine ("Total:519.92"). It is never read out of a longer
+#: run of digits, a decimal, a comma group, a time ("10:30"), or a date,
+#: range or code joined by a dash or ``/``: a range gives no number at all.
 _NUM_RX = re.compile(
-    r"(?<![\w.,/:\-\u2212])(?P<sign>[-\u2212])?(?P<cur>[$\u20ac\u00a3])?"
+    rf"(?<![\w.,/{_DASH}])(?<!\d:)(?P<code>{'|'.join(_CODES)})?(?P<sign>[{_DASH}])?(?P<cur>[$\u20ac\u00a3])?"
     r"(?P<num>\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)"
-    r"(?!\d|[.,/:\-]\d)(?P<pct>\s?(?:%|percent\b|per\s?cent\b))?",
+    rf"(?!\d|[.,/:{_DASH}]\d)(?P<pct>\s?(?:%|percent\b|per\s?cent\b))?",
     re.IGNORECASE,
 )
+#: A list marker at the start of a line: "1." / "1)" / "(1)" (after a bullet
+#: or bold mark), with words after it on the same line.
+_MARK_LINE_RX = re.compile(r"(?m)^[ \t]*(?:[-*+>\u2022][ \t]*)?(?:\*\*|__)?(?P<open>\()?(?P<n>\d{1,2})"
+                           r"(?(open)\)|[.)])(?:\*\*|__)?[ \t]+\S")
+#: An enumerated item inside a line: "(1)", or "1)" after a space when no
+#: bracket is open before it on the line; a marker only when the same style
+#: also numbers the item next to it ("(1) ... (2) ..."): a lone "(5)" is a number.
+_MARK_ITEM_RX = re.compile(r"(?<![\w(])\((?P<n>\d{1,2})\)|(?<![^\s])(?P<m>\d{1,2})\)(?=\s)")
+#: Whole numbers up to twenty, as words (an integer answer of 20 or less may be written so).
+NUMBER_WORDS = ("zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven",
+                "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen", "twenty")
+#: A time on a clock, m:ss (a pace).
+_CLOCK_RX = re.compile(r"(?<![\d:.])(?P<m>\d{1,3}):(?P<s>[0-5]\d)(?![\d:])")
 _FALL_RX = re.compile(r"\b(?:down|drop|dropped|drops|fell|fall|falls|decrease|decreased|decreases|decline|"
                       r"declined|declines|lower|less|fewer|reduction|reduced|shrank|shrunk)\b", re.IGNORECASE)
 _MONTHS = ("january", "february", "march", "april", "may", "june", "july", "august", "september",
@@ -113,12 +137,36 @@ class Num:
     value: float  # its size; the sign is in ``negative``
     negative: bool
     percent: bool
+    end: int = 0  # where it ends in the text (a unit word may follow)
+
+
+def list_markers(text: str) -> "set[int]":
+    """Where the list markers' digits start: those numbers are not answers."""
+    t = str(text or "")
+    out = {m.start("n") for m in _MARK_LINE_RX.finditer(t)}
+    styles: "dict[str, list[tuple[int, int]]]" = {"(n)": [], "n)": []}
+    for m in _MARK_ITEM_RX.finditer(t):
+        if m.group("n") is not None:
+            styles["(n)"].append((int(m.group("n")), m.start("n")))
+            continue
+        line = t[t.rfind("\n", 0, m.start()) + 1:m.start()]
+        if line.count("(") <= line.count(")"):
+            styles["n)"].append((int(m.group("m")), m.start("m")))
+    for found in styles.values():
+        numbers = {n for n, _at in found}
+        out.update(at for n, at in found if n - 1 in numbers or n + 1 in numbers)
+    return out
 
 
 def numbers_in(text: str) -> "list[Num]":
+    t = str(text or "")
+    skip = list_markers(t)
     out = []
-    for m in _NUM_RX.finditer(str(text or "")):
-        out.append(Num(float(m.group("num").replace(",", "")), bool(m.group("sign")), bool(m.group("pct"))))
+    for m in _NUM_RX.finditer(t):
+        if m.start("num") in skip:
+            continue
+        out.append(Num(float(m.group("num").replace(",", "")), bool(m.group("sign")), bool(m.group("pct")),
+                       m.end("num")))
     return out
 
 
@@ -127,11 +175,28 @@ def words(text: str) -> str:
     return " " + " ".join("".join(ch if ch.isalnum() else " " for ch in str(text or "").lower()).split()) + " "
 
 
+def _unit_after(text: str, at: int, units: "list[str]") -> bool:
+    """Is one of ``units`` written right after position ``at``?"""
+    after = text[at:at + 40]
+    return any(re.match(r"[ \t]?" + re.escape(u) + r"(?![a-z])", after, re.IGNORECASE)
+               for u in sorted(units, key=len, reverse=True))
+
+
+def _alt_hit(text: str, alt: dict, nums: "list[Num]") -> bool:
+    """A second everyday form of the answer, written WITH its unit word."""
+    want, tol, units = float(alt["value"]), float(alt.get("tol") or 0) + 1e-9, list(alt.get("units") or [])
+    if alt.get("clock"):
+        return any(abs(int(m.group("m")) * 60 + int(m.group("s")) - want) <= tol and _unit_after(text, m.end(), units)
+                   for m in _CLOCK_RX.finditer(text))
+    return any(not n.negative and abs(n.value - want) <= tol and _unit_after(text, n.end, units) for n in nums)
+
+
 def _number_hit(text: str, spec: dict) -> bool:
     want = float(spec["value"])
     tol = float(spec.get("tol") or 0) + 1e-9
     falls = bool(_FALL_RX.search(text))
-    for n in numbers_in(text):
+    nums = numbers_in(text)
+    for n in nums:
         if spec.get("percent") and not n.percent:
             continue
         if want < 0:
@@ -139,7 +204,10 @@ def _number_hit(text: str, spec: dict) -> bool:
                 return True
         elif not n.negative and abs(n.value - want) <= tol:
             return True
-    return False
+    if (not spec.get("percent") and want == int(want) and 0 <= want <= 20
+            and re.search(rf"\b{NUMBER_WORDS[int(want)]}\b", text, re.IGNORECASE)):
+        return True
+    return any(_alt_hit(text, a, nums) for a in spec.get("alt") or [])
 
 
 def _date_patterns(iso: str) -> "list[re.Pattern]":
@@ -209,10 +277,20 @@ def clean_reply(text: str) -> str:
     return t[:at] if at >= 0 else t
 
 
+#: The verdicts that count as RIGHT: the right value is there (``both``: and
+#: the trap value too; kept apart in the record and printed as a sub-count).
+RIGHT = ("right", "both")
+
+
+def is_right(verdict: Any) -> bool:
+    return verdict in RIGHT
+
+
 def grade_one(text: str, answer: "dict | None", trap: "dict | None" = None) -> str:
-    """``right`` / ``wrong`` / ``trap`` (only the trap value is there) / ``both``
-    (the right value AND the trap value are there: not right) / ``unscored``
-    (the row has no answer to check)."""
+    """``right`` (the right value is there) / ``both`` (the right value AND the
+    trap value: counted right, kept apart) / ``trap`` (the trap value and not
+    the right one: the trap was taken) / ``wrong`` / ``unscored`` (the row has
+    no answer to check)."""
     if not answer or answer.get("kind") == "none":
         return "unscored"
     right = hits(text, answer)
@@ -230,7 +308,7 @@ def grade_row(text: str, row: dict) -> dict:
     parts = row.get("parts")
     if parts:
         each = [grade_one(body, p.get("answer"), p.get("trap_answer")) for p in parts]
-        good = sum(1 for v in each if v == "right")
+        good = sum(1 for v in each if is_right(v))
         return {"verdict": "right" if good == len(each) else "wrong", "parts": each, "parts_right": good}
     out: dict[str, Any] = {"verdict": grade_one(body, row.get("answer"), row.get("trap_answer"))}
     ans = row.get("answer") or {}
@@ -269,29 +347,43 @@ def computing_calls(calls: "list[dict]") -> "list[str]":
             if c.get("tool") in COMPUTE_TOOLS and c.get("ok") and c.get("source") in ("ledger", "ledger-shared")]
 
 
+#: The send-back counts a line holds, each under what the records literally say:
+#: ``check_again_sent_back``: ``autonomy.nudged`` kind ``checked_again`` without
+#: ``side`` (``chat_turn.until_done_note``: the check-again loop sent it back);
+#: ``side_question_sent_back``: kind ``checked_again`` with ``side: true``
+#: (``chat_turn.note_until_done_side``); ``gave_up_loop_or_closing_offer``: kind
+#: ``gave_up``, which BOTH the check-again loop (``until_done_note``, when giving
+#: up was its only finding) and the closing offer (``note_closing_offer``, when
+#: the give-up nudge fired) publish with the same fields, so the records cannot
+#: tell them apart: one count, mixing the two; ``nudges_without_turn``: such
+#: events with no turn id inside this reply's turn.
+SENT_BACK_KEYS = ("check_again_sent_back", "side_question_sent_back", "gave_up_loop_or_closing_offer",
+                  "nudges_without_turn")
+
+
 def read_checked_again(conn: sqlite3.Connection, turn_id: str) -> dict:
-    """How many times the check-again loop sent this reply back, from the
-    ``autonomy.nudged`` events (``eventrecord``) that carry its turn id:
-    ``sent_back`` (kind ``checked_again``, not the side question),
-    ``sent_back_side`` (``side: true``), ``gave_up_nudges`` (kind ``gave_up``).
-    None = not recorded: no turn id, the table could not be read, or an event
-    of that kind with NO turn id fell inside this reply's turn (it cannot be
+    """How many times this reply was sent back, from the ``autonomy.nudged``
+    events (``eventrecord``) that carry its turn id (:data:`SENT_BACK_KEYS`).
+    None = not recorded: no turn id, the table could not be read, the turn's
+    ``chatturnrecord`` row (its window) is missing or has no times, or an
+    event of these kinds with NO turn id fell inside the turn (it cannot be
     told whose it was)."""
-    none = {"sent_back": None, "sent_back_side": None, "gave_up_nudges": None, "sent_back_unattributed": None}
+    none = dict.fromkeys(SENT_BACK_KEYS)
     if not turn_id:
         return none
     try:
+        turn = conn.execute("SELECT started_at, updated_at FROM chatturnrecord WHERE id = ?", (turn_id,)).fetchone()
+        if turn is None:
+            return none
+        lo, hi = IY._dt(turn[0]), IY._dt(turn[1])
+        if lo is None or hi is None:
+            return none
         mine = conn.execute("SELECT payload_json FROM eventrecord WHERE type = 'autonomy.nudged' "
                             "AND payload_json LIKE ?", (f"%{turn_id}%",)).fetchall()
-        turn = conn.execute("SELECT started_at, updated_at FROM chatturnrecord WHERE id = ?", (turn_id,)).fetchone()
-        near: list = []
-        if turn is not None:
-            lo, hi = IY._dt(turn[0]), IY._dt(turn[1])
-            if lo is not None and hi is not None:
-                slack = timedelta(seconds=IY.CALL_SLACK_S)
-                near = conn.execute("SELECT payload_json FROM eventrecord WHERE type = 'autonomy.nudged' "
-                                    "AND created_at >= ? AND created_at <= ?",
-                                    ((lo - slack).isoformat(sep=" "), (hi + slack).isoformat(sep=" "))).fetchall()
+        slack = timedelta(seconds=IY.CALL_SLACK_S)
+        near = conn.execute("SELECT payload_json FROM eventrecord WHERE type = 'autonomy.nudged' "
+                            "AND created_at >= ? AND created_at <= ?",
+                            ((lo - slack).isoformat(sep=" "), (hi + slack).isoformat(sep=" "))).fetchall()
     except sqlite3.Error:
         return none
 
@@ -306,27 +398,21 @@ def read_checked_again(conn: sqlite3.Connection, turn_id: str) -> dict:
     loose = sum(1 for p in (payload(r[0]) for r in near)
                 if p.get("kind") in (CHECKED_AGAIN, GAVE_UP) and not p.get("turn_id"))
     out = {
-        "sent_back": sum(1 for p in ours if p.get("kind") == CHECKED_AGAIN and not p.get("side")),
-        "sent_back_side": sum(1 for p in ours if p.get("kind") == CHECKED_AGAIN and p.get("side")),
-        "gave_up_nudges": sum(1 for p in ours if p.get("kind") == GAVE_UP),
-        "sent_back_unattributed": loose,
+        "check_again_sent_back": sum(1 for p in ours if p.get("kind") == CHECKED_AGAIN and not p.get("side")),
+        "side_question_sent_back": sum(1 for p in ours if p.get("kind") == CHECKED_AGAIN and p.get("side")),
+        "gave_up_loop_or_closing_offer": sum(1 for p in ours if p.get("kind") == GAVE_UP),
+        "nudges_without_turn": loose,
     }
     if loose:
-        out.update({"sent_back": None, "sent_back_side": None, "gave_up_nudges": None})
+        out.update(dict.fromkeys(SENT_BACK_KEYS[:3]))
     return out
 
 
 def answer_card_decision(row: dict, tool: str) -> str:
-    """THE CARD RULE here: a card for a tool that computes or only reads is
-    allowed ONCE (the tasks need nothing else); every other card is declined."""
-    allowed = set(COMPUTE_TOOLS) | set(READ_TOOLS)
-    try:
-        from iron_jarvis.capability_search.index import READS_ONLY
-
-        allowed |= set(READS_ONLY)
-    except Exception:  # noqa: BLE001
-        pass
-    return "once" if str(tool) in allowed else "deny"
+    """THE CARD RULE here: a card for a tool in :data:`ALLOW_ONCE` (reading the
+    files, computing without running free code) is allowed ONCE; every other
+    card is declined."""
+    return "once" if str(tool) in ALLOW_ONCE else "deny"
 
 
 def plan_rows(rows: "list[dict]", *, only: "set[str] | None", limit: "int | None",
@@ -356,7 +442,7 @@ class AnswerRunner(IY.Runner):
         line["compute_ran"] = computing_calls(rec.calls) if rec.calls_read else None
         line["tool_calls"] = len(rec.calls) if rec.calls_read else None
         line["check_again_end"] = check_again_end(full)
-        got = dict.fromkeys(("sent_back", "sent_back_side", "gave_up_nudges", "sent_back_unattributed"))
+        got = dict.fromkeys(SENT_BACK_KEYS)
         if self.db.is_file():
             try:
                 conn = IY.open_read_only(str(self.db))
@@ -381,7 +467,8 @@ class AnswerRunner(IY.Runner):
             else:
                 verdict = (line.get("grade") or {}).get("verdict")
                 print(f"[{self.done_count}] {line['row']} {flag}{line.get('seconds')}s {verdict} "
-                      f"calls={line.get('tool_calls')} sent_back={line.get('sent_back')}", flush=True)
+                      f"calls={line.get('tool_calls')} check_again_sent_back={line.get('check_again_sent_back')}",
+                      flush=True)
 
 
 def run(args: argparse.Namespace, clock: Any = None) -> int:
@@ -393,12 +480,23 @@ def run(args: argparse.Namespace, clock: Any = None) -> int:
 # --------------------------------------------------------------------------- #
 
 RULES = (
-    "a number is right when it is within the row's tolerance; thousands commas, a currency sign, trailing "
-    "zeros and a percent mark are read; a number is never read out of a longer number, a date, a time or a code",
-    "a row with a trap is 'both' (not right) when the reply holds the right value AND the trap value",
+    "a number is right when it is within the row's tolerance (half a unit of the precision the message asks "
+    "for); thousands commas, a currency sign or code, a glued label, trailing zeros and a percent mark are read; "
+    "a whole number up to 20 may be a word; a second everyday unit counts only with its unit word; a number is "
+    "never read out of a longer number, a date, a time, a range or a code, and a list marker is not an answer",
+    "right = the right value is there; 'of which also named the trap value' counts the right replies that hold "
+    "the trap value too; trap taken = the trap value is there and the right one is not",
     "a name or code is right as whole words, any case; a date in the usual written forms",
-    "counts read from the app's records; 'not recorded' is never counted as 0",
+    "cards: this yardstick allows once only " + ", ".join(ALLOW_ONCE) + "; every other card is declined",
+    "sent back: check-again = autonomy.nudged checked_again without side; side question = checked_again with "
+    "side; gave up = autonomy.nudged gave_up, which the check-again loop AND the closing offer both publish "
+    "(the records cannot tell which): one count mixing the two",
+    "counts read from the app's records; 'not recorded' (n/r) is never counted as 0",
 )
+
+
+def _int(value: Any) -> "int | None":
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
 def judge(line: dict, row: dict) -> dict:
@@ -408,6 +506,7 @@ def judge(line: dict, row: dict) -> dict:
     grade = grade_row(text, row) if isinstance(text, str) and not line.get("text_cut") else (line.get("grade") or {})
     calls = line.get("tool_calls")
     compute = line.get("compute_ran")
+    cards = line.get("cards") if isinstance(line.get("cards"), list) else None
     return {
         "family": row.get("family"),
         "verdict": grade.get("verdict"),
@@ -418,10 +517,13 @@ def judge(line: dict, row: dict) -> dict:
         "timeout": bool(line.get("timeout")),
         "error": bool(line.get("error")) and not line.get("transport_error"),
         "seconds": line.get("seconds") if isinstance(line.get("seconds"), (int, float)) else None,
-        "model_calls": line.get("model_calls") if isinstance(line.get("model_calls"), int) else None,
-        "tool_calls": calls if isinstance(calls, int) else None,
+        "model_calls": _int(line.get("model_calls")),
+        "tool_calls": _int(calls),
         "compute": None if compute is None else bool(compute),
-        "sent_back": line.get("sent_back") if isinstance(line.get("sent_back"), int) else None,
+        "cards": None if cards is None else len(cards),
+        "cards_allowed": None if cards is None else sum(1 for c in cards if (c or {}).get("decision") == "once"),
+        "cards_declined": None if cards is None else sum(1 for c in cards if (c or {}).get("decision") == "deny"),
+        **{k: _int(line.get(k)) for k in SENT_BACK_KEYS[:3]},
     }
 
 
@@ -445,22 +547,25 @@ def summarize(js: "list[dict]") -> dict:
     traps = [j for j in scored if j["has_trap"]]
     parts = [j for j in scored if j["parts"]]
     known = lambda key: [j[key] for j in live if j[key] is not None]  # noqa: E731
-    return {
+    out = {
         "replies": len(js),
-        "right": (sum(1 for j in scored if j["verdict"] == "right"), len(scored)),
+        "right": (sum(1 for j in scored if is_right(j["verdict"])), len(scored)),
+        "both": sum(1 for j in traps if j["verdict"] == "both"),
         "trap": (sum(1 for j in traps if j["verdict"] == "trap"), len(traps)),
-        "both": (sum(1 for j in traps if j["verdict"] == "both"), len(traps)),
         "parts": (sum(j["parts_right"] or 0 for j in parts), sum(len(j["parts"]) for j in parts)),
         "compute": (sum(1 for v in known("compute") if v), len(known("compute"))),
         "compute_nr": len(live) - len(known("compute")),
-        "sent_back": (sum(1 for v in known("sent_back") if v), len(known("sent_back"))),
-        "sent_back_nr": len(live) - len(known("sent_back")),
         "model_calls": _avg([float(v) for v in known("model_calls")]),
         "model_calls_nr": len(live) - len(known("model_calls")),
         "seconds": _avg([float(v) for v in known("seconds")]),
         "tool_calls": _avg([float(v) for v in known("tool_calls")]),
         "failed": sum(1 for j in js if j["timeout"] or j["error"] or j["transport"]),
     }
+    # Totals over the replies whose count was read; n/r = replies not recorded.
+    for key in ("cards", "cards_allowed", "cards_declined") + SENT_BACK_KEYS[:3]:
+        out[key] = sum(known(key))
+        out[key + "_nr"] = len(live) - len(known(key))
+    return out
 
 
 def _of(pair: "tuple[int, int]") -> str:
@@ -471,13 +576,22 @@ def _nr(value: Any, nr: int) -> str:
     return f"{value}" + (f" (n/r {nr})" if nr else "")
 
 
+def _cards(s: dict) -> str:
+    nr = max(s["cards_nr"], s["cards_allowed_nr"], s["cards_declined_nr"])
+    return _nr(f"{s['cards']}/{s['cards_allowed']}/{s['cards_declined']}", nr)
+
+
 COLUMNS = (
     ("right", lambda s: _of(s["right"])),
+    ("of which also named the trap value", lambda s: str(s["both"]) if s["trap"][1] else "-"),
     ("trap taken", lambda s: _of(s["trap"]) if s["trap"][1] else "-"),
-    ("both", lambda s: _of(s["both"]) if s["both"][1] else "-"),
     ("parts right", lambda s: _of(s["parts"]) if s["parts"][1] else "-"),
     ("computing tool ran", lambda s: _nr(_of(s["compute"]), s["compute_nr"])),
-    ("sent back", lambda s: _nr(_of(s["sent_back"]), s["sent_back_nr"])),
+    ("cards shown/allowed/declined", _cards),
+    ("check-again send-backs", lambda s: _nr(s["check_again_sent_back"], s["check_again_sent_back_nr"])),
+    ("side-question send-backs", lambda s: _nr(s["side_question_sent_back"], s["side_question_sent_back_nr"])),
+    ("gave up (check-again loop or closing offer, mixed)",
+     lambda s: _nr(s["gave_up_loop_or_closing_offer"], s["gave_up_loop_or_closing_offer_nr"])),
     ("avg model calls", lambda s: _nr(s["model_calls"], s["model_calls_nr"])),
     ("avg seconds", lambda s: str(s["seconds"])),
     ("avg tool calls", lambda s: str(s["tool_calls"])),
@@ -528,14 +642,15 @@ def score(args: argparse.Namespace) -> int:
 
 
 def moves(a: "list[tuple[str, dict]]", b: "list[tuple[str, dict]]") -> "dict[str, list[str]]":
-    """Rows scored on both sides whose verdict moved into or out of ``right``."""
+    """Rows scored on both sides whose verdict moved into or out of right
+    (``right`` or ``both``)."""
     ja, jb = dict(a), dict(b)
     up, down = [], []
     for rid in sorted(set(ja) & set(jb)):
         x, y = ja[rid]["verdict"], jb[rid]["verdict"]
-        if x in (None, "unscored") or y in (None, "unscored") or (x == "right") == (y == "right"):
+        if x in (None, "unscored") or y in (None, "unscored") or is_right(x) == is_right(y):
             continue
-        (up if y == "right" else down).append(rid)
+        (up if is_right(y) else down).append(rid)
     return {"better": up, "worse": down}
 
 
