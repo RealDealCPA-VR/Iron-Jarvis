@@ -64,6 +64,11 @@
  * "Fix in Tools" link beneath it (the Tools page, where the pack's own
  * failure, last output and Retry live — the bell's pack_failed door).
  *
+ * v1.700.0: on the chat page and in a Build terminal's chat the LIVE rows
+ * are behind one line that says what the turn is doing now
+ * (components/chat/LiveActivity); a press on it shows them. Coding sessions
+ * and agent runs still list them as they happen.
+ *
  * v1.405.0: inside a CODING SESSION only (lib/codeEditor's EditorContext), a
  * finished step that worked on one file (read_file, write_file, edit_file,
  * multi_edit, apply_patch, notebook_edit) has "Open in VS Code / Cursor" at
@@ -883,9 +888,14 @@ function LiveWorkLine({ steps, since }: { steps: ReceiptStep[]; since: number | 
 export const LiveToolRows = memo(function LiveToolRows({
   cards,
   since,
+  summary = true,
 }: {
   cards: readonly ToolCard[];
   since?: number | null;
+  /** v1.700.0: false where the line that opened these rows already carries
+   *  the clock and the count (components/chat/LiveActivity): one clock
+   *  ticking, never two. Everywhere else the summary line shows as before. */
+  summary?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const listId = useId();
@@ -895,7 +905,7 @@ export const LiveToolRows = memo(function LiveToolRows({
   const start = typeof since === "number" && Number.isFinite(since) ? since : firstStart(cards);
   return (
     <div data-testid="live-tool-rows" className="grid gap-1">
-      <LiveWorkLine steps={liveSteps(cards)} since={start} />
+      {summary ? <LiveWorkLine steps={liveSteps(cards)} since={start} /> : null}
       {earlier ? (
         <button
           type="button"

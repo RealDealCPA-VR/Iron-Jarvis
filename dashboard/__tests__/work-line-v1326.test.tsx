@@ -479,7 +479,9 @@ describe("on the chat page (calm chat W1-5)", () => {
     );
   });
 
-  it("while a turn runs, its thinking, tools and current step are grey rows above the answer", async () => {
+  // v1.700.0 (updated on purpose): the rows are behind ONE line now (it
+  // names the running step); a press on it shows them, as grey as before.
+  it("while a turn runs, its thinking and tools are grey rows behind one line above the answer", async () => {
     H.stream.hold = true;
     H.stream.live = {
       thinking: "Checking both sheets first.",
@@ -493,14 +495,17 @@ describe("on the chat page (calm chat W1-5)", () => {
     fireEvent.change(el, { target: { value: "compare them" } });
     fireEvent.keyDown(el, { key: "Enter" });
     const live = await screen.findByTestId("live-work");
-    await waitFor(() => expect(within(live).getAllByTestId("work-row")).toHaveLength(3));
+    await waitFor(() =>
+      expect(within(live).getByTestId("live-activity-words").textContent).toBe("Searching the web for pier 9 hours…"),
+    );
+    expect(within(live).queryAllByTestId("work-row")).toHaveLength(0);
+    fireEvent.click(within(live).getByTestId("live-activity-toggle"));
     const rows = within(live).getAllByTestId("work-row");
-    expect(rows.map((r) => r.getAttribute("data-state"))).toEqual(["done", "running", "running"]);
+    expect(rows.map((r) => r.getAttribute("data-state"))).toEqual(["done", "running"]);
     expect(within(rows[0]).getByText("harbor.xlsx")).toBeTruthy();
     // v1.329.0: the live row says what it searches for, like a saved step.
     expect(within(rows[1]).getByText("Searching the web for")).toBeTruthy();
     expect(within(rows[1]).getByText("pier 9 hours")).toBeTruthy();
-    expect(within(rows[2]).getByText("Thinking…")).toBeTruthy();
     expect(within(live).getByTestId("thinking-summary").textContent).toBe("Thinking…");
     for (const r of rows) expect(boxClasses(r)).toEqual([]);
   });

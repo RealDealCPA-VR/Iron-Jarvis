@@ -86,7 +86,8 @@ import { DoorsStrip } from "@/components/chat/DoorsStrip";
 // v1.329.0 (calm chat wave 5): the chat page's own work line, changes line
 // and permission chip, fed from the pane's messages by a small adapter
 // (paneWork.ts), never forked.
-import { LiveToolRows, WorkLine } from "@/components/chat/WorkLine";
+import { WorkLine } from "@/components/chat/WorkLine";
+import { LiveActivity } from "@/components/chat/LiveActivity";
 import { ReplyChanges } from "@/components/chat/ReplyChanges";
 import type { ChangeUndoState } from "@/components/chat/ChangedFiles";
 import { PermissionChip } from "@/components/chat/PermissionChip";
@@ -1367,24 +1368,18 @@ export function PaneChat({ paneId, cwd, onRunCommand, onStatus }: PaneChatProps)
         )}
         {stream.streaming ? (
           <div className="min-w-0" data-testid="pane-chat-live">
-            {/* v1.329.0: the chat page's live rows ("Reading harbor.xlsx",
-                "Running excel_query"), one grey line each. */}
-            {stream.tools.length > 0 ? (
-              <div className="mb-2">
-                <LiveToolRows cards={stream.tools} since={stream.startedAt ?? null} />
-              </div>
-            ) : null}
-            {stream.text ? (
-              <PaneMarkdown text={stream.text} live />
-            ) : (
-              <div className="flex items-center gap-2 text-xs text-zinc-500">
-                <Loader2 size={12} className="animate-spin" /> Thinking…
-                {/* v1.246.0: how long — same clock as the Chat page.
-                    v1.348.0: once steps are listed, their "Working for …"
-                    line carries the clock, so this one steps aside. */}
-                {stream.tools.length ? null : <TurnClock since={stream.startedAt ?? null} />}
-              </div>
-            )}
+            {/* v1.329.0: the chat page's live work, never forked. v1.700.0:
+                as the chat page's ONE line ("Thinking…", "Reading
+                harbor.xlsx…", with the turn's clock) that opens onto the
+                steps on a press (components/chat/LiveActivity). */}
+            <div className="mb-2 empty:hidden">
+              <LiveActivity
+                cards={stream.tools}
+                since={stream.startedAt ?? null}
+                waiting={stream.text ? null : "Thinking…"}
+              />
+            </div>
+            {stream.text ? <PaneMarkdown text={stream.text} live /> : null}
           </div>
         ) : null}
         {error ? <ErrorNote>{error}</ErrorNote> : null}

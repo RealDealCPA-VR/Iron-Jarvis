@@ -219,13 +219,17 @@ describe("the chat surfaces wire the status in (source pins)", () => {
     const src = readSrc("app/chat/page.tsx");
     expect(src).toContain('stream.phase === "preparing" && stream.withFiles');
     expect(src).toContain('"Reading your files…"');
-    expect(src).toContain("<TurnClock since={stream.startedAt ?? null} />");
+    // v1.700.0 (updated on purpose): the wait and its clock are the one live
+    // line's (components/chat/LiveActivity), handed the turn's start.
+    expect(src).toContain("since={stream.startedAt ?? null}");
+    expect(readSrc("components/chat/LiveActivity.tsx")).toContain("<TurnClock since={start} />");
     expect(src).toContain("<QuietNote since={stream.lastEventAt ?? null} />");
   });
 
   it("the Build pane chat shows the same clock", () => {
     const src = readSrc("components/terminal/PaneChat.tsx");
-    expect(src).toContain("<TurnClock since={stream.startedAt ?? null} />");
+    expect(src).toContain("<LiveActivity");
+    expect(src).toContain("since={stream.startedAt ?? null}");
   });
 
   it("the hook hands its watch to streamSSE", () => {

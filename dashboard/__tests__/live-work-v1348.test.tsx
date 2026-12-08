@@ -516,7 +516,11 @@ describe("the shimmer is one CSS class, from the theme's own inks", () => {
 /* --------------------------------------------------------------- the page */
 
 describe("on the chat page", () => {
-  it("a running turn shows the live line, the newest rows, the toggle, and shimmering labels", async () => {
+  // v1.700.0 (updated on purpose): the page no longer LISTS a running turn.
+  // It shows one line naming the step that runs, and a press on it shows the
+  // rows this test always checked (components/chat/LiveActivity; its own
+  // pins are live-activity-v1700.test.tsx).
+  it("a running turn shows ONE line; a press shows the newest rows, the toggle, and shimmering labels", async () => {
     // The calls started a moment ago, on the client clock (as upsertTool stamps).
     const shift = Date.now() - 2_000 - T0;
     const tools = SIX.map((c) => ({
@@ -530,23 +534,32 @@ describe("on the chat page", () => {
     fireEvent.change(el, { target: { value: "compare them" } });
     fireEvent.keyDown(el, { key: "Enter" });
     const live = await screen.findByTestId("live-work");
-    // Wait for the THING asserted: the toggle the live rows draw.
-    await waitFor(() => expect(within(live).getByTestId("live-earlier").textContent).toBe("3 earlier steps"));
-    expect(within(live).getByTestId("live-work-words").textContent).toMatch(
-      /^Working for \d+ s · read 3 files, searched the web, queried a workbook$/,
+    // Wait for the THING asserted: the one line, naming the running step.
+    await waitFor(() =>
+      expect(within(live).getByTestId("live-activity-words").textContent).toBe(
+        "Searching the web for harbor st hours…",
+      ),
     );
-    // The three newest calls, then the page's own "Thinking…" row.
+    expect(classes(within(live).getByTestId("live-activity-words"))).toContain("ij-shimmer");
+    // Closed: no step row, no thinking row, no second line.
+    expect(within(live).queryAllByTestId("work-row")).toHaveLength(0);
+    expect(within(live).queryByTestId("thinking-disclosure")).toBeNull();
+    expect(within(live).queryByTestId("live-work-summary")).toBeNull();
+    fireEvent.click(within(live).getByTestId("live-activity-toggle"));
+    expect(within(live).getByTestId("live-earlier").textContent).toBe("3 earlier steps");
+    // The three newest calls (the line above is the page's "now" row).
     const rows = within(live).getAllByTestId("work-row");
-    expect(rows).toHaveLength(4);
+    expect(rows).toHaveLength(3);
     expect(rows[2].textContent).toBe("Searching the web for harbor st hours");
-    expect(classes(within(rows[3]).getByText("Thinking…"))).toContain("ij-shimmer");
     expect(classes(within(live).getByTestId("thinking-summary"))).toContain("ij-shimmer");
     for (const r of rows) expect(boxClasses(r)).toEqual([]);
     fireEvent.click(within(live).getByTestId("live-earlier"));
-    expect(within(live).getAllByTestId("work-row")).toHaveLength(7);
+    expect(within(live).getAllByTestId("work-row")).toHaveLength(6);
   });
 
-  it("v1.348.0 integration: ONE clock — the live line counts the whole turn and the Thinking row's clock steps aside", async () => {
+  // v1.700.0 (updated on purpose): the one clock is now the one line's own,
+  // counted from the turn's start; opening the rows adds no second clock.
+  it("v1.348.0 integration: ONE clock — the one line counts the whole turn, open or closed", async () => {
     // The turn began 12 s ago; its first call only 2 s ago. Counting from the
     // first call (the line without the page's `since`) would read "2 s", a
     // different number from the Thinking row's clock and from "Worked for".
@@ -561,12 +574,12 @@ describe("on the chat page", () => {
     fireEvent.change(el, { target: { value: "read it" } });
     fireEvent.keyDown(el, { key: "Enter" });
     const live = await screen.findByTestId("live-work");
-    await waitFor(() =>
-      expect(within(live).getByTestId("live-work-words").textContent).toMatch(/^Working for 1[2-9] s · read 1 file$/),
-    );
-    // The page's "Thinking…" row is still there, but without a clock of its own.
-    expect(within(live).getByText("Thinking…")).toBeTruthy();
-    expect(within(live).queryByTestId("turn-clock")).toBeNull();
+    await waitFor(() => expect(within(live).getByTestId("turn-clock").textContent).toMatch(/^1[2-9] s$/));
+    expect(within(live).getByTestId("live-activity-words").textContent).toBe("Thinking…");
+    fireEvent.click(within(live).getByTestId("live-activity-toggle"));
+    expect(within(live).getAllByTestId("work-row")).toHaveLength(1);
+    expect(within(live).getAllByTestId("turn-clock")).toHaveLength(1);
+    expect(within(live).queryByTestId("live-work-summary")).toBeNull();
   });
 
   it("v1.348.0 integration: with no steps yet, the Thinking row keeps its clock (no live line)", async () => {

@@ -1,7 +1,7 @@
 # Iron Jarvis — The Handbook
 
 *The user guide. What this app is, how to work it daily, and the rules it
-holds itself to. Current as of v1.699.0 (2026-11-19).*
+holds itself to. Current as of v1.700.0 (2026-11-19).*
 
 ---
 
@@ -126,6 +126,29 @@ Slack…), which opens the Directory; that is also an optional checklist step,
 something needs you — work cut off by a restart, a background task failing, a
 job waiting for an answer — one quiet line appears above the chat box, with
 **Open**.
+
+---
+
+## A reply at work shows one line, not a list (v1.700.0)
+
+While Iron Jarvis works on a reply in chat, you now see one quiet line where
+there used to be a growing list of steps. Nothing to set up.
+
+- **The line says what it is doing right now.** "Thinking…", "Reading
+  harbor.xlsx…", "Searching the web for pier 9 hours…". It changes as the
+  work changes, and shows a clock once the reply has taken more than a few
+  seconds. A step that reports how far along it is shows that too ("40% ·
+  reading"). Every word on it comes from the work itself.
+- **Press the line to see the steps.** It opens onto everything it stands
+  for: the thinking and each step with its detail, exactly as they were
+  listed before. Press it again to fold them away.
+- **While the answer is being written** the line reads "Working for 24 s ·
+  read 2 files". When the answer is finished it becomes the "Worked for …"
+  line above the reply, which opens the same way.
+- **In a Build terminal's chat too.**
+- **Not changed.** A card that needs your answer still appears by itself.
+  Coding sessions (Chat › Code and Build › Code) and agent runs still list
+  their steps as they happen.
 
 ---
 

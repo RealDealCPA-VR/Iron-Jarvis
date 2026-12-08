@@ -360,6 +360,11 @@ describe("the live reply shows what an app asks and how far it is (v1.324.0)", (
     fireEvent.keyDown(el, { key: "Enter" });
     expect(await screen.findByText("files is asking")).toBeTruthy();
     expect(screen.getByText("Which year?")).toBeTruthy();
-    expect((await screen.findByTestId("tool-progress")).textContent).toBe("40% · reading");
+    // v1.700.0 (updated on purpose): a running reply is ONE line now, and the
+    // running step's progress is on it; the step's row (with the same report)
+    // is behind a press on that line.
+    expect((await screen.findByTestId("live-activity-progress")).textContent).toBe("· 40% · reading");
+    fireEvent.click(screen.getByTestId("live-activity-toggle"));
+    expect(screen.getByTestId("tool-progress").textContent).toBe("40% · reading");
   });
 });

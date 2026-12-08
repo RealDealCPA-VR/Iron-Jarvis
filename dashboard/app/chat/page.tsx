@@ -167,8 +167,8 @@ import {
   signInLabel,
 } from "@/lib/failureActions";
 import { codeParts, paneHref, useCliSignIn } from "@/lib/cliSignIn";
-import { ThinkingDisclosure } from "@/components/chat/ThinkingDisclosure";
-import { LiveToolRows, WorkLine, WorkRow } from "@/components/chat/WorkLine";
+import { WorkLine, WorkRow } from "@/components/chat/WorkLine";
+import { LiveActivity } from "@/components/chat/LiveActivity";
 import { ReplyChanges } from "@/components/chat/ReplyChanges";
 import { cardsRevision, replyTurnAsk, turnWindow } from "@/lib/turnChanges";
 import { FollowupChips } from "@/components/chat/FollowupChips";
@@ -4368,42 +4368,39 @@ function LiveReply({
   }, [text, onGrow]);
   return (
     <Bubble role="assistant">
-      {/* Calm chat W1-5 (v1.326.0): the work in progress is grey one-line
-          rows ABOVE the answer: the model's thinking, each tool call, and the
-          step the turn is on (spinning, softly pulsing; still under reduced
-          motion). When the answer lands they fold into the reply's "Worked
-          for …" line. Empty (no thinking, no tools, words flowing) = hidden. */}
+      {/* Calm chat W1-5 (v1.326.0): the work in progress sits ABOVE the
+          answer in quiet grey. v1.700.0: as ONE line that says what Jarvis is
+          doing right now ("Thinking…", "Reading harbor.xlsx…") and opens, on
+          a press, onto the rows that used to be listed as they happened: the
+          model's thinking and each tool call (components/chat/LiveActivity).
+          When the answer lands it folds into the reply's "Worked for …"
+          line. Empty (no thinking, no tools, words flowing) = hidden. */}
       <div data-testid="live-work" className="mb-2 grid gap-1 empty:hidden">
-        <ThinkingDisclosure text={thinking} live={!text} />
-        {/* v1.348.0: the live "Working for …" line counts from the TURN's
-            start, so it reads the same number the folded "Worked for …"
-            line will (and the Thinking row's clock below steps aside). */}
-        <LiveToolRows cards={stream.tools} since={stream.startedAt ?? null} />
-        {!text && (
-          <WorkRow
-            icon={Loader2}
-            running
-            // v1.246.0: WHAT it is waiting on, and for how long — a working
-            // turn and a stuck one used to show the same pulsing word.
-            // v1.312.0 (W4-3): a current daemon NAMES each preparation stage
-            // (a `phase` frame) — that wins. An older one sends nothing until
-            // it has prepared, so the v1.246.0 inference stays for it.
-            title={
-              // Next leaps 42-a: a paired computer's own work goes first,
-              // and the bubble says so in the daemon's words.
-              stream.waitWords
+        <LiveActivity
+          cards={stream.tools}
+          // v1.348.0: counted from the TURN's start, so the live line reads
+          // the same number the folded "Worked for …" line will.
+          since={stream.startedAt ?? null}
+          thinking={thinking}
+          // v1.246.0: WHAT it is waiting on, and for how long: a working
+          // turn and a stuck one used to show the same pulsing word.
+          // v1.312.0 (W4-3): a current daemon NAMES each preparation stage
+          // (a `phase` frame): that wins. An older one sends nothing until
+          // it has prepared, so the v1.246.0 inference stays for it.
+          waiting={
+            text
+              ? null
+              : // Next leaps 42-a: a paired computer's own work goes first,
+                // and the bubble says so in the daemon's words.
+                stream.waitWords
                 ? stream.waitWords
                 : stream.prepStep
-                ? PREP_WORDS[stream.prepStep]
-                : stream.phase === "preparing" && stream.withFiles
-                  ? "Reading your files…"
-                  : "Thinking…"
-            }
-            // v1.348.0: once steps are listed, their summary line carries the
-            // clock; one clock ticking, never two with different numbers.
-            meta={stream.tools.length ? null : <TurnClock since={stream.startedAt ?? null} />}
-          />
-        )}
+                  ? PREP_WORDS[stream.prepStep]
+                  : stream.phase === "preparing" && stream.withFiles
+                    ? "Reading your files…"
+                    : "Thinking…"
+          }
+        />
       </div>
       {text && <StreamingText content={text} />}
       {text && <QuietNote since={stream.lastEventAt ?? null} />}

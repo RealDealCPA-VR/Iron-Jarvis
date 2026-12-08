@@ -259,19 +259,25 @@ describe("the pane folds a reply's work into the chat page's line", () => {
     expect(within(lines[0]).getByTestId("work-summary").textContent).toBe("Read 1 file");
   });
 
-  it("a running turn draws the chat page's live rows, not pane-tool-card boxes", async () => {
+  // v1.700.0 (updated on purpose): the pane shows the chat page's ONE line
+  // for a running turn; a press on it shows the chat page's live rows.
+  it("a running turn draws the chat page's one line and, on a press, its live rows, not pane-tool-card boxes", async () => {
     S.stream.streaming = true;
     S.stream.tools = [
       { id: "c1", name: "read_file", status: "running", args: { path: "C:\\work\\demo\\harbor.xlsx" } },
     ];
     render(<PaneChat paneId="p1" cwd={CWD} />);
     const live = await screen.findByTestId("pane-chat-live");
+    expect(within(live).getByTestId("live-activity-words").textContent).toBe("Reading harbor.xlsx…");
+    expect(within(live).queryByTestId("live-tool-rows")).toBeNull();
+    fireEvent.click(within(live).getByTestId("live-activity-toggle"));
     const rows = within(live).getByTestId("live-tool-rows");
     expect(rows.textContent).toContain("Reading harbor.xlsx");
     expect(screen.queryByTestId("pane-tool-card")).toBeNull();
   });
 
-  it("v1.348.0 integration: ONE clock in the pane — the live line counts the turn, Thinking's clock steps aside", async () => {
+  // v1.700.0 (updated on purpose): the one clock is the one line's own.
+  it("v1.348.0 integration: ONE clock in the pane — the one line counts the turn, open or closed", async () => {
     const now = Date.now();
     S.stream.streaming = true;
     S.stream.startedAt = now - 12_000;
@@ -280,11 +286,12 @@ describe("the pane folds a reply's work into the chat page's line", () => {
     ];
     render(<PaneChat paneId="p1" cwd={CWD} />);
     const live = await screen.findByTestId("pane-chat-live");
-    await waitFor(() =>
-      expect(within(live).getByTestId("live-work-words").textContent).toMatch(/^Working for 1[2-9] s · read 1 file$/),
-    );
-    expect(within(live).getByText(/Thinking…/)).toBeTruthy();
-    expect(within(live).queryByTestId("turn-clock")).toBeNull();
+    await waitFor(() => expect(within(live).getByTestId("turn-clock").textContent).toMatch(/^1[2-9] s$/));
+    expect(within(live).getByTestId("live-activity-words").textContent).toBe("Thinking…");
+    fireEvent.click(within(live).getByTestId("live-activity-toggle"));
+    expect(within(live).getAllByTestId("work-row")).toHaveLength(1);
+    expect(within(live).getAllByTestId("turn-clock")).toHaveLength(1);
+    expect(within(live).queryByTestId("live-work-summary")).toBeNull();
   });
 
   it("v1.348.0 integration: no steps yet — the pane's Thinking keeps its clock", async () => {

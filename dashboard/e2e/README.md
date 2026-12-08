@@ -22,6 +22,16 @@ IJ harness view the same way:
 | 390 px | the IJ harness and Terminals views never pan sideways; (v1.373.0) the `/` and `@` lists open above the box, inside the window, and Escape closes them without sending |
 | `/` and `@` (v1.373.0) | on the demo model, a folder skill picked with `/` and a file picked with `@` ride a real turn, and the question the daemon saves names both |
 
+`e2e/chat-one-live-line.spec.ts` (v1.700.0) shows a running chat reply as
+ONE line. The demo model's reply is over in a moment, so the file serves the
+reply's stream itself from a loopback server (the daemon's own frames, one
+stage at a time; only the stream request is sent there): "Thinking…" with
+nothing to open, "Reading harbor.xlsx…" with no row listed, a press that
+shows both rows and the thinking and a second that folds them, "Working for
+N s · read 1 file, searched the web" while the answer flows, then the
+reply's own folded line. At 1280 and 390 px, no sideways pan.
+`IJ_LIVE_LINE_OUT=<folder>` writes a screenshot per stage.
+
 `e2e/chat-waiting-where-you-are.spec.ts` (readiness 12B, G05) parks a chat
 on its approval card (Permissions "Ask first" + the demo model's `write_file`)
 with `window.Notification` recorded: the daemon's preflight allows the

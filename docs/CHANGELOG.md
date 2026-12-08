@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.700.0
+
+**A reply at work shows one line, not a list.** While Iron Jarvis works on a reply in chat, you now see one quiet line where there used to be a growing list of steps.
+
 ## v1.699.0
 
 **A reply on your own model, or on your plan, works until it is done.** A chat reply used to get a fixed number of steps: 6 for a plain reply, 12 for work on documents and 24 in the browser, with one more helping for the last two.
@@ -77,7 +81,3 @@
 ## v1.682.0
 
 **Open Iron Jarvis on your phone.** A **paired phone** opens Iron Jarvis itself: the chat, its cards, the bell and replies as they are written.
-
-## v1.681.0
-
-**A task, schedule or goal described in plain words starts with what it needs.** A task you type, and a schedule or goal you describe in your own words, now starts with the tools the job needs even when your words do not name them.
