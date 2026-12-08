@@ -378,7 +378,12 @@ def recheck_candidates(fleet: Any) -> list[FleetNode]:
     """The saved servers :func:`recheck_kinds` asks: top level, switched on,
     speaking the OpenAI protocol, read as a plain OpenAI-compatible server or
     not read, and last asked under rules older than :data:`KIND_RULES`. Never
-    a paired computer's server or a proxy's model. Never raises."""
+    a paired computer's server or a proxy's model. Never raises.
+
+    Fourth review: never a Settings address either (``source == "config"``:
+    the custom and Ollama slots, renamed or not). Its address is Settings',
+    and may later point at another server while a kind written here stays,
+    so its kind is written only by the user's own Re-detect, as before."""
     try:
         nodes = list(fleet.nodes())
     except Exception:  # noqa: BLE001
@@ -387,7 +392,7 @@ def recheck_candidates(fleet: Any) -> list[FleetNode]:
     for n in nodes:
         if not isinstance(n, FleetNode):
             continue  # a double, or a row that is not a saved server
-        if n.parent_id or not n.enabled or n.source in ("peer", "topology"):
+        if n.parent_id or not n.enabled or n.source in ("peer", "topology", "config"):
             continue
         if (n.protocol or "openai") != "openai" or n.kind not in RECHECK_FROM:
             continue

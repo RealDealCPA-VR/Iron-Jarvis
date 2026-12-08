@@ -1153,6 +1153,31 @@ def test_a_kind_found_in_the_background_is_written_only_where_it_was_read(tmp_pa
         assert probes.recheck_candidates(fleet) == []
 
 
+@pytest.mark.parametrize("renamed", [False, True], ids=["as-set", "renamed"])
+def test_the_custom_address_in_settings_is_left_to_settings(tmp_path, boxes, renamed):
+    """Fourth review: the Settings custom address is not a server an older
+    version saved. Asked in the background, an LM Studio there was written
+    as LM Studio and saved into the list; pointed later at another server,
+    it kept that kind and was never asked again. It is never asked, never
+    written, never saved: its kind is the user's Re-detect's, as before."""
+    from iron_jarvis.core.config import Config
+    from iron_jarvis.fleet.registry import FleetRegistry
+
+    lms = boxes("lmstudio")
+    cfg = Config(home=tmp_path, project_root=tmp_path, custom_base_url=lms.url + "/v1")
+    fleet = FleetRegistry(cfg, persist=lambda *a, **k: None)
+    if renamed:  # a renamed slot is saved in the list, still as the slot's
+        fleet.update("custom", label="Desk LM Studio")
+    before = [(r.get("id"), r.get("kind"), r.get("source")) for r in list(cfg.fleet_nodes or [])]
+    assert [n.id for n in fleet.nodes() if n.source == "config"] == ["custom"]
+    assert probes.recheck_candidates(fleet) == []
+    assert probes.recheck_kinds(fleet) == []
+    assert lms.requests == []
+    assert [(r.get("id"), r.get("kind"), r.get("source")) for r in list(cfg.fleet_nodes or [])] == before
+    assert all(not r.get("kind_rules") for r in list(cfg.fleet_nodes or []))
+    assert fleet.get("custom").kind == "unknown"
+
+
 def test_the_daemon_asks_a_saved_server_again_when_it_starts(tmp_path, boxes, monkeypatch):
     """Nothing to press: the installed app, started after the update, asks."""
     from fastapi.testclient import TestClient
