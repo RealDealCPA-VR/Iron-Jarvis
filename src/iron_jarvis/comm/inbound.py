@@ -1161,6 +1161,30 @@ class InboundPoller:
             log.warning("inbound: the chat's files could not be read for %s", tid, exc_info=True)
         return out
 
+    async def _named_folder(self, text: str, *, project_id: str, own_folder: str) -> str:
+        """NEXT LEAPS 14-d: the folder on record the owner's message names,
+        for the phone chat turn's work record (``workmap/phone_folder.
+        folder_for_message``: exactly one, unowned or a client the message
+        names, not in a project's chat). Read off the loop and bounded by the
+        client hop's limit; "" on anything else. Never raises."""
+        if project_id or not str(text or "").strip() or getattr(self.platform, "engine", None) is None:
+            return ""
+        from ..workmap import phone_folder
+        from ..workmap.clients import CLIENT_HOP_MAX_S
+
+        try:
+            got = await asyncio.wait_for(
+                asyncio.to_thread(phone_folder.folder_for_message, self.platform, text,
+                                  own_folder=own_folder, project_id=project_id),
+                timeout=float(CLIENT_HOP_MAX_S),
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 — past the limit or a fault: no folder
+            log.info("inbound: the folder a phone message names was not read in time; none is used")
+            return ""
+        return got if isinstance(got, str) else ""
+
     async def _hear(self, name: str, msg: InboundMessage, voice: Any, *, tid: str,
                     kept_in: str) -> Any:
         """Turn a kept voice note into words (``comm/voice_note``). The chat's
@@ -1913,6 +1937,14 @@ class InboundPoller:
         )
         body = ChatBody(messages=history, auto_tools=True, project_id=project_id, thread_id=tid or "",
                         **files_here)
+        # NEXT LEAPS 14-d: the ONE folder on record THIS message names (the
+        # owner's own words, never the files note), for the turn's work
+        # record only (``workmap/phone_folder``): the body above keeps its
+        # own folder, so no file tool gains one. Off the loop, bounded; ""
+        # when nothing is named, two are, or it may not be.
+        named_folder = await self._named_folder(
+            text, project_id=project_id, own_folder=str(files_here.get("workspace_dir") or ""),
+        )
         # NEXT LEAPS 12-a: the sender THIS door proved, for the chat's
         # ``code_start`` (it asks only them, and only from here); the cards it
         # asked go out after the reply.
@@ -1927,8 +1959,9 @@ class InboundPoller:
             # refusal's way out here is "/new", never Edit or a new-chat
             # press the phone does not have).
             from ..providers.failure_words import phone_surface
+            from ..workmap import phone_folder
 
-            with phone_surface():
+            with phone_surface(), phone_folder.scope(named_folder):
                 result = await self.chat_turn(
                     self.platform, self.personas, body, **self._chat_turn_kwargs(name)
                 )

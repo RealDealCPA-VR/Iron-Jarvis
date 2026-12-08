@@ -50,6 +50,9 @@ THE PHONE (v1.547.0, decision D-13.2): a turn that answers the phone gets
 titles, ages and how each ended only (no folder, file names, run result or
 recap; ``PHONE_NOTE`` says so), never Local only work, and a row with an
 owner only when every owner is a client the owner's own message named.
+Next leaps 14-d: a phone message that names exactly one folder on record
+gets the block for THAT folder (``workmap/phone_folder``, ``named_folder``),
+the same phone rules, its lead naming the folder by its name only.
 
 CONTINUE (next leaps 04-a): the pick-up card's Continue sends one fixed
 sentence, :data:`CONTINUE_SENTENCE`. It points at THIS folder and at nothing
@@ -96,6 +99,9 @@ HEAD = (
     "request to act on now.)"
 )
 HERE_LEAD = "In this folder, newest first:"
+#: Next leaps 14-d: the lead of a PHONE turn whose message named its folder
+#: (``workmap/phone_folder``): the folder's own name only, never its path.
+NAMED_HERE_LEAD = 'In the folder this message names ("{name}"), newest first:'
 ELSEWHERE_LEAD = "In other folders, matching this message:"
 #: What the pick-up card's Continue sends, word for word (next leaps 04-a;
 #: written in the dashboard's code, ``lib/pickUp.ts`` ``CONTINUE_SENTENCE``,
@@ -553,7 +559,7 @@ def _client_rows(wm: Any, roots: Any, *, exclude_ref: str, limit: int) -> list[d
 def work_block(platform: Any, *, folder: str = "", query: str = "", exclude_ref: str = "",
                list_folder: bool = True, now: datetime | None = None, outside: bool = False,
                turn: Any = None, exclude_refs: "tuple[str, ...] | list[str]" = (),
-               chosen: str = "") -> str:
+               chosen: str = "", named_folder: bool = False) -> str:
     """The block for one turn, or "". ``folder`` is the folder the turn works
     in ("" = none); ``list_folder`` False leaves the "In this folder" part to
     another block (a project's own recent activity) while still keeping that
@@ -593,7 +599,12 @@ def work_block(platform: Any, *, folder: str = "", query: str = "", exclude_ref:
     of :data:`BLOCK_CHARS`, worked out first). ``chosen``: the open item the
     owner picked (the chat body's ``pick_up_item``), told and marked
     wherever it is. Never on the phone; the turn's own conversation's items
-    are never listed."""
+    are never listed.
+
+    ``named_folder`` (next leaps 14-d): ``folder`` is the one a PHONE
+    message named (``workmap/phone_folder``), not one the turn works in:
+    the "In this folder" part leads with :data:`NAMED_HERE_LEAD`, the
+    folder's own name only. Left out: byte for byte as before."""
     query = without_continue(query)
     try:
         phone = not outside and _answers_the_phone()
@@ -725,7 +736,7 @@ def work_block(platform: Any, *, folder: str = "", query: str = "", exclude_ref:
             shown = list(above.get("recap") or []) if with_recap else []
             told_rows[n] = ({**above, "recap": [*shown, *texts]}, True)
         if here:
-            lines.append(HERE_LEAD)
+            lines.append(_named_lead(folder) if named_folder else HERE_LEAD)
             lines += here
             older = n_groups - len(here)
             if older > 0:
@@ -779,6 +790,14 @@ def work_block(platform: Any, *, folder: str = "", query: str = "", exclude_ref:
         return ""
 
 
+def _named_lead(folder: str) -> str:
+    """:data:`NAMED_HERE_LEAD` with the folder's own name (its last part,
+    masked and scanned like every line); :data:`HERE_LEAD` when the name
+    cannot be told."""
+    name = _safe(_clip(keys.folder_name(keys.home_folder(folder)), TITLE_CHARS)).replace('"', "'")
+    return NAMED_HERE_LEAD.format(name=name) if name.strip() else HERE_LEAD
+
+
 def _note_rows(rows: "list[tuple[dict[str, Any], bool]]") -> None:
     """Next leaps 15-a: each piece of work the block told, as an item of
     the reply's ``used`` list (``memory.used``; nothing without a
@@ -824,7 +843,7 @@ def work_block_with_rows(platform: Any, **kw: Any) -> "tuple[str, list[dict[str,
 
 __all__ = [
     "BLOCK_CHARS", "CLIENT_OTHER_MAX", "CONTINUE_SENTENCE", "ELSEWHERE_LEAD", "ELSEWHERE_MAX", "HEAD",
-    "HERE_LEAD", "HERE_MAX", "NAMED_MAX", "PHONE_NOTE", "PICK_ITEM_SENTENCE", "RECAP_CHARS", "RECAP_NOTE",
+    "HERE_LEAD", "HERE_MAX", "NAMED_HERE_LEAD", "NAMED_MAX", "PHONE_NOTE", "PICK_ITEM_SENTENCE", "RECAP_CHARS", "RECAP_NOTE",
     "WALL_NOTE", "date_words", "entry_line", "here_part", "open_part", "recap_lines", "without_continue",
     "work_block", "work_block_with_rows",
 ]

@@ -14308,6 +14308,14 @@ async def _gather_grounding(
     # recent activity (never said twice). Reads SQLite, so off the loop like
     # every hop; never raises; "" when nothing is on record.
     _work_folder = turn_work_folder(body, resolved_proj)
+    # Next leaps 14-d: the ONE folder on record a PHONE message named (set
+    # by ``comm/inbound`` around the phone's turn, answered only while the
+    # turn answers the phone; "" everywhere else). It is the work block's
+    # folder, and nothing else's: the body's folder (file tools), the turn's
+    # wall and the client block keep the turn's own (``workmap/phone_folder``).
+    from ..workmap import phone_folder as _phone_folder
+
+    _named_folder = _phone_folder.current()
     # Next leaps 04-b: the open item the owner pressed Continue on (the body's
     # ``pick_up_item``), read HERE so both lanes get it from one place; the
     # block tells it, marked, when it is an open item of this very folder.
@@ -14316,6 +14324,12 @@ async def _gather_grounding(
     def _work() -> str:
         from ..workmap.block import work_block
 
+        if _named_folder:
+            return work_block(
+                platform, folder=_named_folder, query=recall_query,
+                exclude_ref=str(getattr(body, "thread_id", "") or ""),
+                list_folder=True, named_folder=True,
+            )
         return work_block(
             platform, folder=_work_folder, query=recall_query,
             exclude_ref=str(getattr(body, "thread_id", "") or ""),

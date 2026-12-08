@@ -408,6 +408,26 @@ def test_a_tool_or_account_changed_after_the_pick_sends_nothing(scene, change):
     assert got == {"state": "", "reason": R.WAIT_CHANGED} and not scene.calls and _recap(scene, sid) is None
 
 
+def test_several_accounts_turned_on_after_the_pick_sends_nothing(scene, monkeypatch):
+    """Found by the validator of v1.673.0, shipped with 14-d: a session on
+    this PC's own sign-in is picked while Several accounts is off, and
+    Several accounts is turned on before the recap is sent. A call that
+    names no account would then land on whichever account is free, so the
+    check right before sending (``_tool_still_ready``) stops it: nothing
+    goes out, and the next pass says why in words (``WHY_OWN_LOGIN``)."""
+    sid = _session(scene)
+    scene.wm.refresh(force=True)
+    job, _stats = R.next_job(scene.platform)
+    assert job is not None and job.ref == sid and job.setup["account"] == ""
+    monkeypatch.setattr(scene.platform, "iron_proxy", SimpleNamespace(enabled=True), raising=False)
+    got = asyncio.run(R.write_one(scene.platform, job))
+    assert got == {"state": "", "reason": R.WAIT_CHANGED} and not scene.calls and _recap(scene, sid) is None
+    _pass(scene)
+    assert not scene.calls, "nothing goes out on another account"
+    row = _recap(scene, sid)
+    assert row.state == RECAP_NONE and row.reason == R.WHY_OWN_LOGIN
+
+
 def test_the_switch_turned_off_after_the_pick_sends_nothing(scene, monkeypatch):
     sid = _session(scene)
     found = R.next_job

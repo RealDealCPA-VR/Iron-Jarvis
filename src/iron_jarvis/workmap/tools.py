@@ -609,6 +609,15 @@ class WorkHistoryTool(Tool):
                                            door.folder, "")
             withhold = True
             own.append(door.ref)
+        elif (not folder and not query and not client and after is None and before is None
+              and kinds is None and str(getattr(ctx, "session_id", "") or "") == "chat"):
+            # 14-d: a phone message that named ONE folder on record
+            # (``phone_folder``): with nothing else asked, the chat turn's
+            # call lists that folder, as it lists a chat's own folder. The
+            # wall and the phone's rules are the turn's, unchanged.
+            from .phone_folder import current as _named_folder
+
+            folder = _named_folder()
         found = await asyncio.to_thread(
             lookup, self.platform, turn=turn, folder=folder, query=query,
             exclude_refs=[x for x in own if x and x != "chat"], limit=limit, phone=phone,
