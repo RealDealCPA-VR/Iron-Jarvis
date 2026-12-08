@@ -164,9 +164,14 @@ remove, from this computer.
   for a few reads, saying the desk did not answer just now; if it answers
   without its downloads, the row says that instead. If the desk says no
   (its switch is off, or it no longer knows the laptop), the row goes. A
-  card in chat whose download is no longer listed (the desk stopped listing
-  it, or it is older than the newest 20) says so in place of the row, and
-  is not read again.
+  card in chat whose download the desk's answer no longer holds (it is
+  older than the newest 20, or the desk lost it) says so in place of the
+  row, and is not read again. If the desk does not answer, answers without
+  its downloads, or cannot be asked just now, the card says that instead
+  (never that the desk stopped listing it) and asks again every 30 seconds
+  while the window is open, so a download still running there shows again
+  when the desk answers. If the desk says no, the card says so and is not
+  read again.
 - **On the desk.** The desk does each download, load and removal itself,
   and records it as asked by the laptop: the download's row says "Asked by
   laptop.", and Activity's line for a load, an unload or a removal says
@@ -188,10 +193,10 @@ remove, from this computer.
 - **LM Studio and llama.cpp.** LM Studio (0.4 and newer), and llama.cpp
   started as a router, are now told apart from a plain OpenAI-compatible
   server, and their installed and loaded models are listed. One you saved
-  before is asked again once when Iron Jarvis starts (if it is not running
-  then, at a later start), while **Check model servers in the background**
-  is on, as it is unless you turned it off; nothing to press. Load and Unload
-  work for both. Neither lets another app remove a model: remove it in LM
+  with an older version, whenever you saved it, is asked again once when
+  Iron Jarvis starts (if it is not running then, at a later start), while
+  **Check model servers in the background** is on, as it is unless you
+  turned it off; nothing to press. Load and Unload work for both. Neither lets another app remove a model: remove it in LM
   Studio's own app, or delete its file. LM Studio loads with its own room
   setting, and the room it gave is read back and used by chat. Iron Jarvis
   does not download into LM Studio yet.
