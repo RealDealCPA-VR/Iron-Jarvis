@@ -53,6 +53,8 @@ import { branchLine, getBranchStatus, type BranchStatus } from "@/lib/buildGit";
 import { NextStepBox } from "@/components/chat/NextStepBox";
 import { codeNextStep, codeReplyFacts, gitFacts, type NextAction } from "@/lib/nextStep";
 import { ApiError, get, post, put } from "@/lib/api";
+import { terminalsHref } from "@/lib/ironProxy";
+import { openedPaneId } from "@/lib/paneAccounts";
 // Harness gaps (fix 2, fix 3): the chat's failure line and receipt facts.
 import { FailureDetails } from "@/components/harness/HarnessFailure";
 import { retryItemFor } from "@/lib/buildRetry";
@@ -292,6 +294,7 @@ import {
   decodeAccountLimit,
   decodeAccountWait,
   fetchAccounts,
+  limitCardWords,
   makeDefaultAccount,
   sessionAccount,
   setSessionAccount,
@@ -1055,6 +1058,8 @@ export function HarnessSession({
   const [waiting, setWaiting] = useState(false);
   const [choosing, setChoosing] = useState(false);
   const [limitError, setLimitError] = useState<string | null>(null);
+  // v1.703.0: the sign-in terminal the limit card's Sign in press opened.
+  const [signInPane, setSignInPane] = useState<{ account: string; pane: string } | null>(null);
   // v1.374.0: Compact — a press under way, what it said, and the summary card.
   const [compacting, setCompacting] = useState(false);
   const [compactNote, setCompactNote] = useState<string | null>(null);
@@ -2756,6 +2761,29 @@ export function HarnessSession({
     }
   }
 
+  /** v1.703.0 (a USER BUG): the sign-in card's own press. It opens the
+   *  account's sign-in (the same call as the Connections page's Sign in) and
+   *  arms the wait, so the reply carries on by itself once the account is
+   *  signed in. A sign-in that opened is said even when the wait could not
+   *  be armed: the card's own error line says why. */
+  async function signInAccount(accountId: string, thenWait: boolean) {
+    if (!accountId) return;
+    setLimitError(null);
+    setAccountBusy(true);
+    try {
+      const res = await post<unknown>(`/iron-proxy/accounts/${encodeURIComponent(accountId)}/signin`);
+      const paneId = openedPaneId(res);
+      if (!paneId) throw new Error("Iron Jarvis did not open the sign-in.");
+      setSignInPane({ account: accountId, pane: paneId });
+    } catch (e) {
+      setLimitError(e instanceof Error ? e.message : String(e));
+      setAccountBusy(false);
+      return;
+    }
+    setAccountBusy(false);
+    if (thenWait) await resumeWhenReady();
+  }
+
   async function cancelWait() {
     setLimitError(null);
     try {
@@ -4334,6 +4362,10 @@ export function HarnessSession({
                 setChoosing((v) => !v);
                 if (accounts === undefined) void refreshAccounts();
               }}
+              onSignIn={() => void signInAccount(limit.account, limitCardWords(limit).canResume)}
+              signInHref={
+                signInPane && signInPane.account === limit.account ? terminalsHref(signInPane.pane) : null
+              }
               chooser={
                 choosing ? (
                   accounts ? (

@@ -1,7 +1,7 @@
 # Iron Jarvis — The Handbook
 
 *The user guide. What this app is, how to work it daily, and the rules it
-holds itself to. Current as of v1.702.0 (2026-11-19).*
+holds itself to. Current as of v1.703.0 (2026-11-19).*
 
 ---
 
@@ -126,6 +126,37 @@ Slack…), which opens the Directory; that is also an optional checklist step,
 something needs you — work cut off by a restart, a background task failing, a
 job waiting for an answer — one quiet line appears above the chat box, with
 **Open**.
+
+---
+
+## Moving a coding session to Grok just works (v1.703.0)
+
+A coding session ran out of usage on one account and was moved to Grok. It
+said "This account needs to sign in again", although Grok was signed in.
+Signing in at a terminal changed nothing, the card sent you to find the
+Connections page, and after the sign-in there Grok "answered with an error".
+All four are fixed. Nothing to set up.
+
+- **Grok stays signed in.** Grok's sign-in has to be renewed every six
+  hours, and Grok does that by itself whenever it starts. Iron Jarvis only
+  read the sign-in, so six hours after you last opened Grok it looked signed
+  out. Now Iron Jarvis lets Grok renew it first (about a second) and then
+  sends the reply. You are asked to sign in only when Grok itself cannot
+  renew it.
+- **A sign-in you make anywhere is noticed.** Sign in at your own terminal
+  or on the Connections page, and the next try uses it. The same holds for
+  your Claude Code and Codex accounts.
+- **Sign in from the card.** The card that says an account needs to sign in
+  now has a **Sign in** press. It opens the sign-in in your browser, with
+  its terminal one press away, and the reply carries on by itself within
+  about 15 seconds of you finishing. **Resume when ready** and **Choose
+  account** are still there.
+- **Grok's current model.** A session moved to Grok asked for a model Grok
+  has retired. It now uses the one Grok itself marks as its default (today
+  Grok 4.7; the default you set in Grok's own settings wins). If you pick a
+  model Grok no longer offers, the reply says so and lists the ones it does.
+- **Not changed.** Which account a session uses is still your choice.
+  Nothing here moves work to another account or another company's model.
 
 ---
 

@@ -29,6 +29,7 @@
  */
 
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import Link from "next/link";
 import { Bot, Check, ChevronDown, CircleAlert, Loader2 } from "lucide-react";
 import { ProviderMark } from "@/components/BrandGlyph";
 import {
@@ -37,6 +38,9 @@ import {
   GROUP_TITLES,
   NEAR_LIMIT_PERCENT,
   RESUME_WHEN_READY,
+  SIGN_IN_ACCOUNT,
+  SIGN_IN_OPENED,
+  SIGN_IN_OPEN_TERMINAL,
   accountBlockedReason,
   accountStatusLine,
   accountUsageLine,
@@ -401,6 +405,8 @@ export function AccountLimitCard({
   onResume,
   onCancelWait,
   onChoose,
+  onSignIn,
+  signInHref,
   chooser,
 }: {
   limit: AccountLimit;
@@ -415,10 +421,20 @@ export function AccountLimitCard({
   onResume: () => void;
   onCancelWait: () => void;
   onChoose: () => void;
+  /** v1.703.0 (a USER BUG: the card said "sign it in on the Connections
+   *  page" and the user had to go and find it): the sign-in card's own
+   *  press. It opens the account's sign-in and waits for it, so the reply
+   *  carries on by itself. Offered only for an account that needs to sign
+   *  in and that the daemon named. */
+  onSignIn?: () => void;
+  /** The sign-in terminal the press opened (a link, for a sign-in that asks
+   *  for a code or whose browser window did not open). */
+  signInHref?: string | null;
   /** The account list, drawn under the card after "Choose account". */
   chooser?: ReactNode;
 }) {
   const words = limitCardWords(limit);
+  const canSignIn = limit.kind === "signin" && !!onSignIn && !!limit.account;
   // THE RESET TIME IS SAID ONCE (v1.369.0 review). v1.393.0: while the reply
   // waits it is said in the waiting sentence ("Waiting for Work's reset at
   // 4:12 PM; it carries on by itself" — the WAIT's own reset time, which the
@@ -440,6 +456,14 @@ export function AccountLimitCard({
           {line}
         </p>
       )}
+      {signInHref ? (
+        <p data-testid="account-limit-signin-open" className="text-[12px] text-zinc-300">
+          {SIGN_IN_OPENED}{" "}
+          <Link href={signInHref} className="text-accent underline-offset-2 hover:underline">
+            {SIGN_IN_OPEN_TERMINAL}
+          </Link>
+        </p>
+      ) : null}
       {waiting ? (
         <div className="space-y-2">
           <p data-testid="account-limit-waiting" className="flex items-start gap-1.5 text-[12px] text-zinc-300">
@@ -470,13 +494,24 @@ export function AccountLimitCard({
         </div>
       ) : (
         <div className="flex flex-wrap items-center gap-2">
+          {canSignIn ? (
+            <button
+              type="button"
+              data-testid="account-limit-signin"
+              onClick={onSignIn}
+              disabled={busy}
+              className="btn-accent text-xs"
+            >
+              {SIGN_IN_ACCOUNT}
+            </button>
+          ) : null}
           {words.canResume ? (
             <button
               type="button"
               data-testid="account-limit-resume"
               onClick={onResume}
               disabled={busy}
-              className="btn-accent text-xs"
+              className={canSignIn ? "btn-ghost text-xs" : "btn-accent text-xs"}
             >
               {RESUME_WHEN_READY}
             </button>
@@ -486,7 +521,7 @@ export function AccountLimitCard({
             data-testid="account-limit-choose"
             onClick={onChoose}
             disabled={busy}
-            className={words.canResume ? "btn-ghost text-xs" : "btn-accent text-xs"}
+            className={words.canResume || canSignIn ? "btn-ghost text-xs" : "btn-accent text-xs"}
           >
             {CHOOSE_ACCOUNT}
           </button>

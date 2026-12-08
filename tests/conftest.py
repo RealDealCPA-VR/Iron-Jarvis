@@ -376,6 +376,26 @@ def _isolate_cli_provider_home():
 
 
 @pytest.fixture(autouse=True, scope="session")
+def _never_run_the_real_grok_program():
+    """No test starts the REAL Grok program or reaches xAI (v1.703.0).
+
+    A Grok key that expired is renewed by one run of the Grok program in the
+    account's home (``providers/grok_renew``). On a dev box with Grok
+    installed, a test whose scratch home holds an expired key would start it
+    (and it would call xAI with the scratch renewal token). The runner is
+    taken away for the whole session, which is what CI sees (no Grok there);
+    a test of the renewal puts its own stand-in in ``grok_renew._RUNNER``."""
+    from iron_jarvis.providers import grok_renew
+
+    original = grok_renew._RUNNER
+    grok_renew._RUNNER = None
+    try:
+        yield
+    finally:
+        grok_renew._RUNNER = original
+
+
+@pytest.fixture(autouse=True, scope="session")
 def _isolate_local_ollama_probe():
     """No test asks the REAL Ollama on this machine's 127.0.0.1:11434 (v1.332.0).
 

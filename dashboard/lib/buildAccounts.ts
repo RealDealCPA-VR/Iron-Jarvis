@@ -468,6 +468,12 @@ export function sessionAccount(
 export const LIMIT_KEPT = "Your conversation and work are preserved.";
 export const RESUME_WHEN_READY = "Resume when ready";
 export const CHOOSE_ACCOUNT = "Choose account";
+/** v1.703.0: the sign-in card's own press (it used to send the user off to
+ *  find the Connections page). */
+export const SIGN_IN_ACCOUNT = "Sign in";
+/** Said on the card once the press opened the sign-in. */
+export const SIGN_IN_OPENED = "The sign-in is open. Finish it in the browser window it opened, or in its terminal.";
+export const SIGN_IN_OPEN_TERMINAL = "Open the sign-in terminal";
 
 /** The kinds a RESET ends (Resume when ready means something). */
 const RESET_KINDS: readonly LimitKind[] = ["usage", "rate", "busy", "other", "unknown"];
@@ -487,7 +493,7 @@ export function limitCardWords(limit: AccountLimit): {
   if (limit.kind === "signin") {
     return {
       title: "This account needs to sign in again.",
-      body: `Sign it in on the Connections page, or choose another account. ${LIMIT_KEPT}`,
+      body: `Sign it in, or choose another account. ${LIMIT_KEPT}`,
       showsReset: false,
       canResume,
     };
