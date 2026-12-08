@@ -85,7 +85,7 @@ import { scheduleRunWords, toneTextClass } from "@/lib/statusWords";
 import { UnattendedAskNote } from "@/components/UnattendedAskNote";
 import { DisabledNote } from "@/components/DisabledNote";
 import { whyDisabled } from "@/lib/whyDisabled";
-import { SEND_FILES_HELP, SEND_FILES_LABEL } from "@/lib/phoneFiles";
+import { SEND_FILES_HELP, SEND_FILES_LABEL, SENDS_FILES_WORDS } from "@/lib/phoneFiles";
 // v1.446.0 (review item 23): is Emergency stop on — the app-wide store the
 // strip in the layout keeps (no poll of its own here).
 import { useEmergencyStop } from "@/components/EmergencyStopStrip";
@@ -1200,6 +1200,16 @@ export default function SchedulesPage() {
                                     {nameOf(scheduleAgent(s))}
                                   </span>
                                 )}
+                                {/* 10-c review: a schedule that sends its files
+                                    off this PC says so on its row, as a rule does. */}
+                                {s.kind === "task" && knobsOf(s).send_files ? (
+                                  <span
+                                    className="mt-0.5 block text-[11px] text-zinc-500"
+                                    data-testid={`schedule-sends-files-${s.name}`}
+                                  >
+                                    {SENDS_FILES_WORDS}
+                                  </span>
+                                ) : null}
                                 {/* v1.505.0 (D10): what "Always for this
                                     schedule" let it do, each with Remove. */}
                                 <HeldOks

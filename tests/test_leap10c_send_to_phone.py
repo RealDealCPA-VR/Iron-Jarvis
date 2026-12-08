@@ -216,21 +216,92 @@ class _RaisingDestination:
         raise RuntimeError(f"https://api.telegram.org/bot{BOT_TOKEN}/sendDocument said no")
 
 
-def test_an_upload_that_raises_is_said_by_its_kind_never_its_words(platform, tmp_path, caplog):
+def test_an_upload_that_raises_is_said_in_plain_words_never_its_words_or_its_class(platform, tmp_path, caplog):
     n = Notifier()
     n.add_channel("tg", _RaisingDestination())
     sheet = tmp_path / "a.xlsx"
     sheet.write_bytes(SHEET)
 
-    out = n.notify_file([str(sheet)], ["tg"])
-    assert out == {"tg": [{"ok": False, "detail": "the upload failed (RuntimeError)"}]}
+    with caplog.at_level(logging.DEBUG):
+        out = n.notify_file([str(sheet)], ["tg"])
+    assert out == {"tg": [{"ok": False, "detail": "the upload did not go through"}]}
+    # 10-c review: the exception's class is logged, never shown.
+    assert "RuntimeError" in caplog.text
 
     platform.notifier.add_channel("raising", _RaisingDestination())
     with caplog.at_level(logging.DEBUG):
         sent = asyncio.run(media.send_to_phone(
             platform, str(sheet), origin=media.ORIGIN_CHAT, destination=["raising"], said_yes=True))
-    assert sent.status == "nothing" and sent.failed == [("Telegram", "a.xlsx", "the upload failed (RuntimeError)")]
+    assert sent.status == "nothing" and sent.failed == [("Telegram", "a.xlsx", "the upload did not go through")]
     assert BOT_TOKEN not in sent.words and BOT_TOKEN not in caplog.text
+    assert "RuntimeError" not in sent.words and "Error" not in str(sent.failed)
+
+
+def test_every_file_to_the_phone_goes_through_the_one_door():
+    """10-c review: the ONLY call of a destination's ``send_files`` outside
+    the destinations themselves is ``Notifier.notify_file``, and its ONLY
+    caller is ``comm/media.send_to_phone``: a phone reply's files and a Send
+    pressed on the phone (``comm/inbound._send_files_now``) go through it too."""
+    import re
+
+    src = Path(__file__).resolve().parents[1] / "src" / "iron_jarvis"
+    calls: list[tuple[str, str, str]] = []
+    for path in sorted(src.rglob("*.py")):
+        # CRLF on CI's Windows checkout: normalized at the reader.
+        text = path.read_bytes().decode("utf-8").replace("\r\n", "\n")
+        rel = path.relative_to(src).as_posix()
+        # A call, or a method handed to a worker (``to_thread(ch.send_files, ...)``);
+        # never the switch of the same name (``rule.send_files is True``).
+        for m in re.finditer(r"(\w+)\.(send_files?|notify_file)\s*[(,]", text):
+            calls.append((rel, m.group(1), m.group(2)))
+    sends = sorted({(rel, who) for rel, who, what in calls if what != "notify_file"})
+    # A destination's own loop (base: send_files calls send_file; email:
+    # send_file calls send_files) and the notifier's one fan-out.
+    assert sends == [("comm/base.py", "self"), ("comm/channels.py", "self"), ("comm/notifier.py", "channel")], sends
+    assert sum(1 for rel, _w, what in calls if rel == "comm/notifier.py" and what != "notify_file") == 1
+    assert sorted({rel for rel, _w, what in calls if what == "notify_file"}) == ["comm/media.py"]
+    # And the phone poller's own files go through the door.
+    inbound = (src / "comm" / "inbound.py").read_bytes().decode("utf-8").replace("\r\n", "\n")
+    assert "_media.send_to_phone(" in inbound and "origin=_media.ORIGIN_REPLY" in inbound
+
+
+def test_one_question_per_person_two_askers_at_once_leave_one(platform, tmp_path):
+    """10-c review: an older question is closed and the new one kept in ONE
+    step under one lock, so a schedule's thread and the phone poller asking
+    the same person at once never leave two open questions."""
+    import threading
+
+    from iron_jarvis.comm import prompts as P
+    from iron_jarvis.comm.prompts import PendingPromptStore
+
+    a, b = tmp_path / "a.xlsx", tmp_path / "b.xlsx"
+    a.write_bytes(SHEET)
+    b.write_bytes(SHEET)
+    first, second = PendingPromptStore(platform.engine), PendingPromptStore(platform.engine)
+    second_done: list = []
+
+    def ask(store, path):
+        return files_back.ask_merged(store, "tg", str(ME), "", [str(path)], [], local_only=True, once=True,
+                                     words=lambda fs, _lo, _on: f"Send {len(fs)}?")
+
+    def words_while_the_other_asks(fs, _lo, _on):
+        # The question is built under the lock that also closes and keeps.
+        assert P._REPLACE_LOCK.locked()
+        other = threading.Thread(target=lambda: second_done.append(ask(second, b)))
+        other.start()
+        other.join(timeout=0.5)
+        assert other.is_alive(), "the second asker was not held while the first kept its question"
+        words_while_the_other_asks.other = other
+        return f"Send {len(fs)}?"
+
+    got = files_back.ask_merged(first, "tg", str(ME), "", [str(a)], [], local_only=True, once=True,
+                                words=words_while_the_other_asks)
+    words_while_the_other_asks.other.join(timeout=30)
+
+    assert got is not None and second_done and second_done[0] is not None
+    (rec,) = _open_prompts(platform)
+    paths, _lo, _left = files_back.read_ref(rec.ref_id)
+    assert paths == [str(a), str(b)] and rec.question == "Send 2?"
 
 
 # --------------------------------------------------------------------------- #
@@ -321,7 +392,7 @@ async def test_the_card_is_the_real_registrys_and_asks_every_time(app_with_teleg
     assert fake.uploads == []
 
 
-async def test_a_local_only_chats_card_says_so_and_the_post_lane_never_arms_it(app_with_telegram, tmp_path):
+async def test_a_local_only_chats_card_says_so_and_both_lanes_read_one_list(app_with_telegram, tmp_path):
     from iron_jarvis.daemon.chat_turn import post_record_tools, settings_ask_tools
     from iron_jarvis.providers import egress
 
@@ -346,6 +417,42 @@ async def test_a_local_only_chats_card_says_so_and_the_post_lane_never_arms_it(a
     check = await p.registry.get("phone_send").spend_check({"path": str(report)}, _ctx(p, tmp_path, tid))
     assert check.ask is True and check.once_only is True
     assert check.words == "Send march.xlsx (2 KB) to Telegram. This chat is Local only"
+
+
+def test_the_post_lane_never_offers_it_in_a_local_only_chat(app_with_telegram):
+    """10-c review: driven through the REAL POST lane (``run_chat_turn``):
+    the same words offer ``phone_send`` in an ordinary chat and never in a
+    Local only one (it cannot show the card that turn would need)."""
+    from iron_jarvis.daemon.chat_turn import run_chat_turn
+    from iron_jarvis.daemon.schemas import ChatBody
+    from iron_jarvis.providers.adapters.base import LLMResponse
+    from iron_jarvis.providers.router import RouteResult
+
+    app, fake, _report = app_with_telegram
+    p = app.state.platform
+
+    class _Router:
+        default_provider = "mock"
+
+        def __init__(self):
+            self.tools: list[list[str]] = []
+
+        async def complete(self, **kw):
+            self.tools.append([t.get("name") for t in kw.get("tools") or []])
+            return RouteResult(LLMResponse(text="done", tool_calls=[], usage={}), "mock", "mock")
+
+    router = _Router()
+    p.router = router
+
+    def offered(local_only: bool) -> set[str]:
+        body = ChatBody(messages=[{"role": "user", "content": "Send the March report to my phone"}],
+                        auto_tools=True, local_only=local_only)
+        asyncio.run(run_chat_turn(p, {}, body))
+        return set(router.tools[-1])
+
+    assert "phone_send" not in offered(True)
+    assert "phone_send" in offered(False), "anti-vacuity: the words arm it in an ordinary chat"
+    assert fake.uploads == []
 
 
 @pytest.mark.parametrize("mode", ["approve_for_me", "yolo"])

@@ -359,12 +359,16 @@ ORIGIN_CHAT = "chat"
 ORIGIN_SCHEDULE = "schedule"
 ORIGIN_RULE = "rule"
 ORIGIN_REPLAY = "replay"
-#: A RUN's files (a schedule's, a rule's, a recorded task's picture): only a
-#: file inside the folders the run worked in goes (the folder rule).
-RUN_ORIGINS = frozenset({ORIGIN_SCHEDULE, ORIGIN_RULE, ORIGIN_REPLAY})
+#: 10-c review: a phone reply's own files (10-b), sent back into the chat
+#: that asked, on the answer or on a Send pressed there (``comm/inbound``).
+ORIGIN_REPLY = "reply"
+#: A RUN's files (a schedule's, a rule's, a recorded task's picture, a phone
+#: reply's work): only a file inside the folders the work was done in goes
+#: (the folder rule).
+RUN_ORIGINS = frozenset({ORIGIN_SCHEDULE, ORIGIN_RULE, ORIGIN_REPLAY, ORIGIN_REPLY})
 #: What a Local only run's question calls the work, by origin.
 _LOCAL_ONLY_OF = {ORIGIN_SCHEDULE: "schedule", ORIGIN_REPLAY: "schedule", ORIGIN_RULE: "rule",
-                  ORIGIN_CHAT: "chat"}
+                  ORIGIN_CHAT: "chat", ORIGIN_REPLY: "chat"}
 #: The words a person may name "wherever my phone is" by (never a destination).
 _ANY_PHONE = frozenset({"", "phone", "my phone", "the phone", "mobile", "my mobile", "cell", "my cell"})
 #: The prefix of every line the PC sends to a phone (the poller's own).
@@ -373,6 +377,15 @@ REPLY_PREFIX = "Iron Jarvis: "
 NO_FILE_DESTINATION = (
     "No destination that takes files is set up. Add Telegram, Slack or email in Settings › Connections."
 )
+#: 10-c review: a schedule whose result goes only to places that take no
+#: files (its "Send the result to" is This PC) while one that does is set up.
+NO_FILE_HERE = (
+    "None of the places it sends its result to takes files (This PC takes none). "
+    "Pick Telegram, Slack or email under Send the result to."
+)
+#: 10-c review: the head of the line a schedule's or a rule's row adds when
+#: its files did not reach the phone and the phone could not be told.
+FILES_NOT_SENT = "Its files were not sent."
 
 
 @dataclass
@@ -394,6 +407,23 @@ class PhoneSend:
     failed: list[tuple[str, str, str]] = field(default_factory=list)
     #: The destinations whose allowed senders were asked (Local only work).
     asked: list[str] = field(default_factory=list)
+
+
+def stayed_line(out: "PhoneSend | None") -> str:
+    """10-c review (north star 4: never silent): the ONE line a schedule's or
+    a rule's "Send its files to my phone" adds where its outcome is said (the
+    row) when the files did not reach the phone AND the phone could not be
+    told: no destination that takes files ("refused") or Local only work
+    with nobody to ask ("kept"). "" when they went, the phone was asked, the
+    phone was told what did not go, or there was nothing to send. Never a
+    file's name."""
+    if out is None:
+        return ""
+    if out.status == "refused":
+        return f"{FILES_NOT_SENT} {out.words}".strip()
+    if out.status == "kept":
+        return str(out.words or FILES_NOT_SENT)
+    return ""
 
 
 def file_destinations(notifier: Any) -> list[str]:
@@ -484,7 +514,7 @@ def _ask_phone_first(platform: Any, names: list[str], files: list[str], of: str)
     join it. Their Send (``comm/inbound``) sends to the chat that answered.
     Returns the destinations asked. BLOCKING. Never raises."""
     from . import files_back
-    from .prompts import FILE_SEND_KIND, FILE_SEND_OPTIONS, PendingPromptStore, _identities, prompt_buttons
+    from .prompts import FILE_SEND_OPTIONS, PendingPromptStore, _identities, prompt_buttons
 
     asked: list[str] = []
     engine = getattr(platform, "engine", None)
@@ -517,15 +547,16 @@ def _ask_phone_first(platform: Any, names: list[str], files: list[str], of: str)
                     tid = threads.resolve(name, sender, identity.display_name).id
                 except Exception:  # noqa: BLE001 — the question still registers
                     log.warning("send to phone: the phone chat could not be read on %r", name, exc_info=True)
-                waiting, _left, _lo, _once = files_back.merge_older(
-                    store, name, sender, list(files), [], local_only=True, once=True)
-                going = waiting[:PHONE_CAPS.count]
-                what = files_back.what_words(going)
-                question = files_back.local_only_question(what, where, len(going), of=of)
-                rec = store.register(FILE_SEND_KIND, files_back.ref_for(waiting, local_only=True, once=True),
-                                     question, FILE_SEND_OPTIONS, name, sender, tid)
-                if rec is None:
+                # An older unanswered question's files join this one, closed
+                # and kept in ONE step (10-c review: one lock).
+                got = files_back.ask_merged(
+                    store, name, sender, tid, list(files), [], local_only=True, once=True,
+                    words=lambda fs, _lo, _on: files_back.local_only_question(
+                        files_back.what_words(fs[:PHONE_CAPS.count]), where,
+                        len(fs[:PHONE_CAPS.count]), of=of))
+                if got is None:
                     continue
+                rec, question, going = got.rec, got.question, got.files[:PHONE_CAPS.count]
                 if tid:
                     try:
                         threads.append(tid, "assistant", question)
@@ -557,14 +588,24 @@ async def send_to_phone(
     local_only: bool | None = None,
     said_yes: bool = False,
     say_missing: bool = False,
+    chat_id: Any = None,
+    notifier: Any = None,
+    event_bus: Any = None,
 ) -> PhoneSend:
     """THE door every feature sends a file to the phone through (10-c, R4.35):
     the chat's ``phone_send`` after its card, a schedule's "Send its files to
-    my phone", a recorded task's proof picture and a rule's result.
+    my phone", a recorded task's proof picture, a rule's result, and (10-c
+    review) a phone reply's own files, on the answer or on a Send pressed on
+    the phone (``comm/inbound._send_files_now``, :data:`ORIGIN_REPLY`).
+    ``test_every_file_to_the_phone_goes_through_the_one_door`` reads the
+    source: nothing else calls a destination's ``send_files``.
 
     * WHERE: ``destination`` (a destination's name, a list of names, or ""
       for every one) narrowed to the destinations that take files (never
-      "This PC"); each gets the files at the address its own lines go to.
+      "This PC"); each gets the files at the address its own lines go to,
+      or at ``chat_id`` (the phone chat that asked: one destination only).
+      ``notifier`` and ``event_bus``: the phone poller's own (else the
+      platform's).
     * WHICH: ``path`` (one path or a list), each checked again here: a run's
       files (:data:`RUN_ORIGINS`) only inside ``folders`` (else the folders
       the run ``session_id`` worked in, ``reply_files.run_folders``); a
@@ -592,12 +633,18 @@ async def send_to_phone(
     try:
         raw = [str(path)] if isinstance(path, (str, Path)) else [str(p) for p in (path or [])]
         raw = [p for p in raw if p.strip()]
-        notifier = getattr(platform, "notifier", None)
+        if notifier is None:
+            notifier = getattr(platform, "notifier", None)
         if notifier is None:
             return PhoneSend("refused", NO_FILE_DESTINATION)
         names = await asyncio.to_thread(_resolve_targets, notifier, destination)
         if not names:
-            return PhoneSend("refused", NO_FILE_DESTINATION)
+            # 10-c review: a schedule whose outcome goes only to places that
+            # take no files (This PC) is told so, not "set one up".
+            narrowed = bool(destination) and bool(await asyncio.to_thread(file_destinations, notifier))
+            return PhoneSend("refused", NO_FILE_HERE if narrowed else NO_FILE_DESTINATION)
+        if chat_id is not None and len(names) != 1:
+            return PhoneSend("refused", "A file for one chat goes to one destination.")
         engine = getattr(platform, "engine", None)
         run = origin in RUN_ORIGINS
         left_out: list[tuple[str, str]] = []
@@ -642,10 +689,10 @@ async def send_to_phone(
                                  left=left, asked=asked)
             return PhoneSend("kept", f"This {of} is Local only, so {what} stayed on this PC: two-way chat is "
                                      "off, so nobody could be asked on the phone.", left=left)
-        results = await asyncio.to_thread(notifier.notify_file, files, names, caption=caption)
+        results = await asyncio.to_thread(notifier.notify_file, files, names, caption=caption, chat_id=chat_id)
         out = PhoneSend("nothing", left=left)
         lines: list[str] = []
-        bus = getattr(platform, "event_bus", None)
+        bus = event_bus if event_bus is not None else getattr(platform, "event_bus", None)
         for name in names:
             ch = notifier.get(name)
             where = files_back.destination_words(ch, name)

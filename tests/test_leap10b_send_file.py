@@ -111,7 +111,9 @@ def test_a_failed_upload_says_so_in_words_and_never_names_the_token(platform, ca
 
     assert fake.texts[0] == "Iron Jarvis: Here is your spreadsheet."
     said = fake.texts[1]
-    assert said == "Iron Jarvis: I couldn't send march.xlsx to Telegram: the upload failed (RuntimeError)."
+    assert said == "Iron Jarvis: I couldn't send march.xlsx to Telegram: the upload did not go through."
+    # 10-c review: the exception's class is logged, never shown.
+    assert "RuntimeError" not in said and "RuntimeError" in caplog.text
     assert BOT_TOKEN not in caplog.text and BOT_TOKEN not in said
 
 
@@ -525,7 +527,7 @@ def test_after_send_the_reply_names_only_the_files_that_went(platform):
     said = fake.texts[-1]
     assert said.startswith("Iron Jarvis: → Sent 1 spreadsheet (1 KB) to Telegram.")
     assert "2 spreadsheets" not in said
-    assert "I couldn't send b.xlsx to Telegram: the upload failed (RuntimeError)." in said
+    assert "I couldn't send b.xlsx to Telegram: the upload did not go through." in said
 
 
 def test_the_question_says_how_to_answer_by_typing_on_slack_too(platform):

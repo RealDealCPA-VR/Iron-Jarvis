@@ -65,7 +65,7 @@ vi.mock("@/components/PageHeader", () => ({
 }));
 
 import SchedulesPage from "@/app/schedules/page";
-import { SEND_FILES_LABEL } from "@/lib/phoneFiles";
+import { SEND_FILES_HELP, SEND_FILES_LABEL, SENDS_FILES_WORDS } from "@/lib/phoneFiles";
 import type { Schedule } from "@/lib/types";
 
 afterEach(() => {
@@ -133,6 +133,24 @@ describe("Send its files to my phone (10-c)", () => {
     // The form reset: the next schedule starts off again.
     await screen.findByText(/Schedule "march-sheet" added/);
     expect(screen.getByLabelText(SEND_FILES_LABEL)).not.toBeChecked();
+  });
+
+  it("a schedule that sends its files says so on its row, one that does not says nothing", async () => {
+    mountPage([
+      row(),
+      row({ name: "weekly", send_files: true }),
+      // Read off the payload too (an older row carries only payload_json).
+      row({
+        name: "monthly",
+        send_files: undefined as unknown as boolean,
+        payload_json: JSON.stringify({ task: "Make the sheet.", send_files: true }),
+      }),
+    ]);
+    expect(await screen.findByTestId("schedule-sends-files-weekly")).toHaveTextContent(SENDS_FILES_WORDS);
+    expect(screen.getByTestId("schedule-sends-files-monthly")).toHaveTextContent("Its files go to your phone.");
+    expect(screen.queryByTestId("schedule-sends-files-nightly")).toBeNull();
+    // The help says a destination that takes files is needed.
+    expect(SEND_FILES_HELP).toMatch(/through Telegram, Slack or email/);
   });
 
   it("ANTI-VACUITY: left alone, the body is exactly today's", async () => {

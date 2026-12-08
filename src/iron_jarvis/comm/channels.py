@@ -1302,7 +1302,9 @@ class EmailChannel(Channel):
         try:
             self._smtp_send(msg)
         except Exception as exc:  # noqa: BLE001 — every attached file failed together
-            why = f"the email could not be sent ({type(exc).__name__})"
+            # 10-c review: plain words; the exception class is logged, never shown.
+            _log.info("email: the files could not be sent (%s)", type(exc).__name__)
+            why = "the email could not be sent"
             return [self._fail(why) if r.get("ok") else r for r in out]
         return out
 

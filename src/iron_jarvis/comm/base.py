@@ -16,10 +16,13 @@ the platform stays testable **offline**:
 from __future__ import annotations
 
 import inspect
+import logging
 import re
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from typing import Any, Callable
+
+_log = logging.getLogger(__name__)
 
 #: ``(url, json_payload[, headers])`` -> response-ish. The third argument is
 #: OPTIONAL — a channel that needs request headers (Slack's
@@ -494,7 +497,7 @@ def httpx_get_bytes(url: str, headers: "dict[str, str] | None", max_bytes: int) 
     except FileNotTaken:
         raise
     except Exception as exc:  # noqa: BLE001 — never the message: it may name the URL
-        raise FileNotTaken(f"the download failed ({type(exc).__name__})") from None
+        raise FileNotTaken(download_failed_words(exc)) from None
 
 
 def _no_post_file(url: str, fields: Any, file: Any, headers: Any) -> Any:
@@ -529,12 +532,28 @@ def httpx_post_file(
     )
 
 
+#: 10-c review: a file that did not cross, said in plain words: never the
+#: transport's message (an address may hold a token) and never its exception
+#: class (an engine word on screen); the class is logged instead.
+UPLOAD_FAILED = "the upload did not go through"
+DOWNLOAD_FAILED = "the download did not go through"
+
+
 def upload_failed_words(exc: BaseException) -> str:
     """Why an upload did not go, in Iron Jarvis's own words (10-b): never the
-    transport's message, which may name an address that holds a token."""
+    transport's message, which may name an address that holds a token, nor
+    its exception class (10-c review: logged instead)."""
     if isinstance(exc, FileNotTaken):
         return exc.words
-    return f"the upload failed ({type(exc).__name__})"
+    _log.info("a file upload failed (%s)", type(exc).__name__)
+    return UPLOAD_FAILED
+
+
+def download_failed_words(exc: BaseException) -> str:
+    """The same for a file taken from the phone (10-a): plain words, the
+    exception class logged (10-c review)."""
+    _log.info("a file download failed (%s)", type(exc).__name__)
+    return DOWNLOAD_FAILED
 
 
 def _accepts_headers(transport: Any) -> bool:
@@ -807,7 +826,7 @@ class Channel(ABC):
         except FileNotTaken as exc:
             raise FileNotTaken(exc.words) from None
         except Exception as exc:  # noqa: BLE001 — never its message
-            raise FileNotTaken(f"the download failed ({type(exc).__name__})") from None
+            raise FileNotTaken(download_failed_words(exc)) from None
         if not isinstance(data, (bytes, bytearray)):
             raise FileNotTaken("the download did not return a file")
         if len(data) > max_bytes:

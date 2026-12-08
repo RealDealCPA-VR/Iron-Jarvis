@@ -3204,7 +3204,7 @@ class ScheduleUpdateTool(_RecordTool):
         if keep is not None:
             return keep
         # 10-c review: so is a payload that turns "Send its files to my
-        # phone" on (``scheduling/tools.send_files_check``). Fail-closed: the
+        # phone" on (``scheduling/tools.phone_files_check``). Fail-closed: the
         # card unless the schedule is read and already sends them, or is not
         # a task schedule (whose knob check refuses it).
         payload = args.get("payload") if isinstance(args, dict) else None
@@ -3219,9 +3219,9 @@ class ScheduleUpdateTool(_RecordTool):
             before.get("kind") != "task" or (before.get("payload") or {}).get("send_files") is True
         ):
             return None  # nothing turns on (a workflow's is refused by its knob check)
-        from ..scheduling.tools import send_files_check
+        from ..scheduling.tools import phone_files_check
 
-        return send_files_check(name)
+        return phone_files_check(name)
 
     def _until(self, args: dict[str, Any]) -> tuple[Any, str]:
         """Next leaps 38-a: ``(resume_at, why)``: the day a pause ends, as the
@@ -5035,7 +5035,7 @@ class ReflexCreateTool(_ReflexTool):
         (``rehearse_first.keep_live_check``: no Auto judge, refused where
         nobody can answer). ``None`` otherwise (the ordinary card).
         10-c review: so does a rule made with "Send its files to my phone"
-        (``scheduling/tools.send_files_check``: every level, Allow once)."""
+        (``scheduling/tools.phone_files_check``: every level, Allow once)."""
         from types import SimpleNamespace
 
         from ..tools import rehearse_first as RF
@@ -5043,9 +5043,9 @@ class ReflexCreateTool(_ReflexTool):
         row = SimpleNamespace(action=str(args.get("action") or "workflow"))
         skips = RF.asks_to_skip("rule", row, args)
         if args.get("send_files") is True:
-            from ..scheduling.tools import send_files_check
+            from ..scheduling.tools import phone_files_check
 
-            return send_files_check(str(args.get("name") or ""), what="rule",
+            return phone_files_check(str(args.get("name") or ""), what="rule",
                                     also=RF.keep_live_check().words if skips else "")
         return RF.keep_live_check() if skips else None
 
@@ -5301,7 +5301,7 @@ class ReflexUpdateTool(_ReflexTool):
         if keep is not None:
             return keep
         # 10-c review: so is "Send its files to my phone" turned on
-        # (``scheduling/tools.send_files_check``). Fail-closed: the card
+        # (``scheduling/tools.phone_files_check``). Fail-closed: the card
         # unless the rule is read and already sends them. Off asks nothing.
         if not isinstance(args, dict) or args.get("send_files") is not True:
             return None
@@ -5312,9 +5312,9 @@ class ReflexUpdateTool(_ReflexTool):
             before = None
         if before is not None and before.get("send_files") is True:
             return None
-        from ..scheduling.tools import send_files_check
+        from ..scheduling.tools import phone_files_check
 
-        return send_files_check(str((before or {}).get("name") or self._target(args)), what="rule")
+        return phone_files_check(str((before or {}).get("name") or self._target(args)), what="rule")
 
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         rid = await asyncio.to_thread(self._resolve, args)

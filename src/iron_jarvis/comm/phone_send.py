@@ -138,26 +138,28 @@ def phone_card(platform: Any, who: Any, path: Path) -> Any:
     store = getattr(who, "store", None)
     if store is None:
         return Card(ok=False, words=NOT_KEPT)
-    files, _left, local_only, _once = files_back.merge_older(
-        store, who.channel, str(who.sender_id), [str(picked.files[0])], [],
-        local_only=bool(getattr(who, "local_only", False)), once=True)
-    going = files[:PHONE_CAPS.count]
     notifier = getattr(platform, "notifier", None)
     ch = notifier.get(who.channel) if notifier is not None else None
     where = files_back.destination_words(ch, who.channel)
-    if local_only:
-        question = files_back.local_only_question(files_back.what_words(going), where, len(going))
-    elif len(going) == 1:
-        question = files_back.once_question(file_words(going[0]), where)
-    else:
-        question = files_back.once_question(files_back.what_words(going), where)
-    rec = store.register(FILE_SEND_KIND, files_back.ref_for(files, local_only=local_only, once=True),
-                         question, FILE_SEND_OPTIONS, who.channel, str(who.sender_id),
-                         str(getattr(who, "thread_id", "") or ""))
-    if rec is None:
+
+    def words(files: list[str], local_only: bool, _once: bool) -> str:
+        going = files[:PHONE_CAPS.count]
+        if local_only:
+            return files_back.local_only_question(files_back.what_words(going), where, len(going))
+        if len(going) == 1:
+            return files_back.once_question(file_words(going[0]), where)
+        return files_back.once_question(files_back.what_words(going), where)
+
+    # An older unanswered question's files join this one, closed and kept in
+    # ONE step (10-c review: one lock, ``files_back.ask_merged``).
+    got = files_back.ask_merged(
+        store, who.channel, str(who.sender_id), str(getattr(who, "thread_id", "") or ""),
+        [str(picked.files[0])], [], local_only=bool(getattr(who, "local_only", False)), once=True,
+        words=words)
+    if got is None:
         return Card(ok=False, words=NOT_KEPT)
-    return Card(ok=True, words=question, prompt_id=rec.id, kind=FILE_SEND_KIND,
-                options=list(FILE_SEND_OPTIONS), hint=files_back.answer_hint(len(going)))
+    return Card(ok=True, words=got.question, prompt_id=got.rec.id, kind=FILE_SEND_KIND,
+                options=list(FILE_SEND_OPTIONS), hint=files_back.answer_hint(len(got.files[:PHONE_CAPS.count])))
 
 
 class PhoneSendTool(Tool):

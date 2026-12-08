@@ -18,7 +18,7 @@ from ..tools.base import Reversibility, Tool, ToolContext, ToolResult
 SEND_FILES_CARD = "Make “{name}” send the files it makes to your phone after each run"
 
 
-def send_files_check(name: str, *, what: str = "schedule", also: str = "") -> Any:
+def phone_files_check(name: str, *, what: str = "schedule", also: str = "") -> Any:
     """10-c (G10): the card for EVERY chat door that turns "Send its files to
     my phone" on (``schedule_create``, ``schedule_update``, ``reflex_create``,
     ``reflex_update``): a schedule or a rule that sends its files off this PC
@@ -116,8 +116,8 @@ class ScheduleCreateTool(Tool):
         skips = RF.asks_to_skip("schedule", row, args)
         if payload.get("send_files") is True:
             # 10-c (G10): asked on a card (every level), refused in words
-            # where nobody can answer one (``send_files_check``).
-            return send_files_check(str(args.get("name") or ""),
+            # where nobody can answer one (``phone_files_check``).
+            return phone_files_check(str(args.get("name") or ""),
                                     also=RF.keep_live_check().words if skips else "")
         return RF.keep_live_check() if skips else None
 

@@ -48,7 +48,7 @@ import asyncio
 import json
 import threading
 from collections import OrderedDict
-from typing import Any
+from typing import Any, Callable
 
 from sqlalchemy import Engine, text
 from sqlmodel import select
@@ -408,6 +408,11 @@ def pending_reminder(question: str) -> str:
     )
 
 
+#: 10-c review: :meth:`PendingPromptStore.replace_kind`'s lock, shared by
+#: every store in this process (a schedule's thread may hold its own store).
+_REPLACE_LOCK = threading.Lock()
+
+
 class PendingPromptStore:
     """Durable pending prompts, one lock, never-raise reads (sibling of
     :class:`~.threads.CommThreadStore` — same engine, same discipline)."""
@@ -533,6 +538,61 @@ class PendingPromptStore:
         except Exception:  # noqa: BLE001 — a marker write must never break comm
             log.warning("expire_kind failed for %s", kind, exc_info=True)
             return []
+
+    def replace_kind(
+        self,
+        kind: str,
+        channel: str,
+        sender_id: str,
+        thread_id: str,
+        make: Callable[[list[str]], "tuple[str, str] | None"],
+        options: list[str] | None,
+    ) -> PendingPromptRecord | None:
+        """10-c review: close every OPEN prompt of ``kind`` for one identity
+        and register the one that replaces it, made by ``make(older refs,
+        oldest first) -> (ref_id, question)`` from what they waited on, under
+        ONE lock (:data:`_REPLACE_LOCK`, every store in this process, then
+        this store's own) and ONE transaction: two askers (the phone poller,
+        a schedule's thread, the phone's own turn) never leave two open
+        questions for one person. ``make`` may read files (BLOCKING: call
+        this off the loop). Returns the new prompt, or None with nothing
+        changed (``make`` said None, or a fault). Never raises."""
+        try:
+            with _REPLACE_LOCK, self._lock, session_scope(self.engine) as db:
+                rows = db.exec(
+                    select(PendingPromptRecord).where(
+                        PendingPromptRecord.kind == kind,
+                        PendingPromptRecord.channel == channel,
+                        PendingPromptRecord.sender_id == str(sender_id),
+                        PendingPromptRecord.status == "open",
+                    ).order_by(PendingPromptRecord.created_at)
+                ).all()
+                made = make([str(rec.ref_id or "") for rec in rows])
+                if made is None:
+                    return None
+                ref_id, question = made
+                now = utcnow()
+                for old in rows:
+                    old.status = "superseded"
+                    old.decided_at = now
+                    db.add(old)
+                rec = PendingPromptRecord(
+                    kind=kind,
+                    ref_id=str(ref_id),
+                    question=str(question or "")[:_QUESTION_CAP],
+                    options_json=json.dumps([str(o) for o in options or []]),
+                    channel=channel,
+                    sender_id=str(sender_id),
+                    thread_id=str(thread_id or ""),
+                    status="open",
+                )
+                db.add(rec)
+                db.commit()
+                db.refresh(rec)
+                return rec
+        except Exception:  # noqa: BLE001 — a marker write must never break comm
+            log.warning("replace_kind failed for %s", kind, exc_info=True)
+            return None
 
     def _decide(self, prompt_id: str, status: str) -> bool:
         try:

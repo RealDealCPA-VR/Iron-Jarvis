@@ -37,8 +37,9 @@ Everything that touches the disk or a row is BLOCKING: call it through
 from __future__ import annotations
 
 import json
+from dataclasses import dataclass
 from pathlib import Path, PurePath
-from typing import Any
+from typing import Any, Callable
 
 from ..core.ids import utcnow
 from ..core.logging import get_logger
@@ -251,26 +252,64 @@ def ref_once(ref: Any) -> bool:
         return True
 
 
-def merge_older(store: Any, channel: str, sender: str, files: list[str], left: list[tuple[str, str]],
-                *, local_only: bool, once: bool) -> tuple[list[str], list[tuple[str, str]], bool, bool]:
-    """10-c: ONE question to answer per sender. Closes this sender's older
-    unanswered ``file_send`` question on ``channel`` and carries its files
-    into the new one, oldest first, at most :data:`MAX_WAITING`: the new one
-    is Local only when any was (it then names no file) and asked once when
-    any was (its answer keeps no choice). BLOCKING. Never raises."""
-    from .prompts import FILE_SEND_KIND
-
-    try:
-        older = store.expire_kind(FILE_SEND_KIND, channel, sender)
-    except Exception:  # noqa: BLE001 — nothing merged
-        older = []
+def merge_refs(older: list[str], files: list[str], left: list[tuple[str, str]],
+               *, local_only: bool, once: bool) -> tuple[list[str], list[tuple[str, str]], bool, bool]:
+    """10-c: what the older unanswered questions (their ``ref_id``s, oldest
+    first) waited on, carried into the new one, at most :data:`MAX_WAITING`:
+    the new one is Local only when any was (it then names no file) and asked
+    once when any was (its answer keeps no choice). Pure."""
+    files, left = list(files), list(left)
     for ref in older:
         was, was_local, was_left = read_ref(ref)
-        files = [p for p in was if p not in files] + list(files)
-        left = was_left + list(left)
+        files = [p for p in was if p not in files] + files
+        left = was_left + left
         local_only = local_only or was_local
         once = once or ref_once(ref)
-    return list(files)[-MAX_WAITING:], left, local_only, once
+    return files[-MAX_WAITING:], left, local_only, once
+
+
+@dataclass
+class Asked:
+    """What :func:`ask_merged` registered: the prompt, the files it waits on
+    (an older question's joined) and how it was asked."""
+
+    rec: Any
+    files: list[str]
+    left: list[tuple[str, str]]
+    local_only: bool
+    once: bool
+    question: str
+
+
+def ask_merged(store: Any, channel: str, sender: str, thread_id: str, files: list[str],
+               left: list[tuple[str, str]], *, local_only: bool, once: bool,
+               words: Callable[[list[str], bool, bool], str]) -> "Asked | None":
+    """10-c: ONE question to answer per sender. This sender's older
+    unanswered ``file_send`` question on ``channel`` is closed, its files
+    join the new one (:func:`merge_refs`) and the new one is registered in
+    ONE step under one lock (``PendingPromptStore.replace_kind``, 10-c
+    review), so a phone reply, a Local only run's files and ``phone_send``
+    asking at once never leave two open questions. ``words(files,
+    local_only, once)`` is the question. BLOCKING. None when nothing was
+    asked. Never raises."""
+    from .prompts import FILE_SEND_KIND, FILE_SEND_OPTIONS
+
+    got: dict[str, Any] = {}
+
+    def make(older: list[str]) -> tuple[str, str]:
+        fs, lf, lo, on = merge_refs(older, files, left, local_only=local_only, once=once)
+        question = words(fs, lo, on)
+        got.update(files=fs, left=lf, local_only=lo, once=on, question=question)
+        return ref_for(fs, local_only=lo, left=lf, once=on), question
+
+    try:
+        rec = store.replace_kind(FILE_SEND_KIND, channel, sender, thread_id, make, FILE_SEND_OPTIONS)
+    except Exception:  # noqa: BLE001 — nothing asked
+        log.warning("files back: the question could not be kept on %r", channel, exc_info=True)
+        return None
+    if rec is None or not got:
+        return None
+    return Asked(rec=rec, **got)
 
 
 def read_ref(ref: Any) -> tuple[list[str], bool, list[tuple[str, str]]]:

@@ -1173,15 +1173,20 @@ class ReflexRouter:
         made through THE door (``comm/media.send_run_files``) to every
         destination that takes files: inside the folders it worked in, within
         the phone's caps; a Local only rule's asks on the phone first, naming
-        no file. A run that raised sends nothing. Never raises past the run."""
+        no file. A run that raised sends nothing. 10-c review: files that
+        could not reach the phone, with nobody there to tell, are said on the
+        rule's row (``media.stayed_line``). Never raises past the run."""
         result = await run
         try:
             from ..comm import media as _media
 
-            await _media.send_run_files(
+            out = await _media.send_run_files(
                 self.p, session_id, origin=_media.ORIGIN_RULE,
                 local_only=True if local_only else None,
             )
+            line = _media.stayed_line(out)
+            if line:
+                await _off_loop(functools.partial(self.store.amend_result, rule.id, "", line))
         except Exception:  # noqa: BLE001 — the run's own outcome stands
             log.warning("rule %r: its files could not be sent to the phone", rule.name, exc_info=True)
         return result

@@ -164,6 +164,68 @@ def test_a_local_only_schedule_asks_on_the_phone_first_naming_no_file(platform, 
     assert "march.xlsx" not in "\n".join(fake.texts)
 
 
+# --------------------------------------------------------------------------- #
+# never silent: files that could not reach the phone are said on the row
+# --------------------------------------------------------------------------- #
+def test_with_no_destination_that_takes_files_the_row_says_its_files_were_not_sent(
+    platform, tmp_path, monkeypatch
+):
+    from iron_jarvis.comm.media import NO_FILE_DESTINATION
+
+    _schedule(platform, tmp_path, monkeypatch, send_files=True)
+
+    task = _fire(platform)
+
+    assert task.last_status == "ok"
+    assert task.last_detail.endswith(f"Its files were not sent. {NO_FILE_DESTINATION}"), task.last_detail
+
+
+def test_a_schedule_whose_result_goes_only_to_this_pc_says_so_on_its_row(platform, tmp_path, monkeypatch):
+    from iron_jarvis.comm.channels import DesktopChannel
+    from iron_jarvis.comm.media import NO_FILE_HERE
+
+    fake = _telegram(platform)
+    platform.notifier.add_channel("this-pc", DesktopChannel({}))
+    _schedule(platform, tmp_path, monkeypatch, send_files=True, notify_channels=["this-pc"])
+
+    task = _fire(platform)
+
+    assert fake.uploads == [], "a file went where the schedule does not send its result"
+    assert task.last_detail.endswith(f"Its files were not sent. {NO_FILE_HERE}"), task.last_detail
+    assert "Telegram, Slack or email under Send the result to" in NO_FILE_HERE
+
+
+def test_a_local_only_schedule_with_nobody_to_ask_says_so_on_its_row_naming_no_file(
+    platform, tmp_path, monkeypatch
+):
+    fake = _telegram(platform, chat_enabled=False)
+    _schedule(platform, tmp_path, monkeypatch, send_files=True, local_only=True)
+
+    task = _fire(platform)
+
+    assert fake.uploads == [] and not [m for m in fake.sent if m.get("reply_markup")]
+    assert "stayed on this PC: two-way chat is off" in task.last_detail, task.last_detail
+    assert "march.xlsx" not in task.last_detail
+
+
+def test_files_that_went_add_nothing_to_the_row(platform, tmp_path, monkeypatch):
+    _telegram(platform)
+    _schedule(platform, tmp_path, monkeypatch, send_files=True)
+
+    task = _fire(platform)
+
+    assert "not sent" not in task.last_detail and "stayed" not in task.last_detail, task.last_detail
+
+
+async def test_a_rule_with_no_destination_that_takes_files_says_so_on_its_row(platform, tmp_path):
+    from iron_jarvis.comm.media import NO_FILE_DESTINATION
+
+    rule = await _fire_rule(platform, _RunThatWrites(platform, tmp_path / "rule-folder"), send_files=True)
+
+    said = str(platform.reflex.get(rule.id).last_result or "")
+    assert said.endswith(f"Its files were not sent. {NO_FILE_DESTINATION}"), said
+
+
 def test_the_knob_is_true_or_false_and_task_schedules_only(platform):
     def check(payload, kind="task"):
         knobs.validate_knobs(payload, name="x", kind=kind, scheduler=platform.scheduler, skills=None)

@@ -1382,16 +1382,20 @@ class Notifier:
         channels: list[str] | None = None,
         *,
         caption: str = "",
+        chat_id: Any = None,
     ) -> dict[str, list[dict[str, Any]]]:
         """10-c: send FILES to ``channels`` (or the default/all), each through
         the destination's own ``send_files`` (Telegram, Slack, email), to the
-        address its lines go to. ``{destination: [one result per path]}``.
+        address its lines go to, or to ``chat_id`` (the phone chat that asked,
+        10-b's answer and Send). ``{destination: [one result per path]}``.
         "This PC" and a destination that takes no files answer that in words
         for every path; nothing raises. A failure is never the exception's
-        own text (a file address can carry a bot token): only its kind.
-        BLOCKING (uploads): call it off the event loop. The one caller is
-        ``comm/media.send_to_phone``, which applies the caps, the folder rule
-        and the Local only ask first."""
+        own text (a file address can carry a bot token), nor its class:
+        ``base.upload_failed_words``. BLOCKING (uploads): call it off the
+        event loop. The one caller is ``comm/media.send_to_phone``, which
+        applies the caps, the folder rule and the Local only ask first."""
+        from .base import upload_failed_words
+
         files = [str(p) for p in paths or [] if str(p or "").strip()]
         results: dict[str, list[dict[str, Any]]] = {}
         for name in self._targets(channels):
@@ -1403,9 +1407,9 @@ class Notifier:
                 results[name] = [{"ok": False, "detail": "this destination can't take files"} for _ in files]
                 continue
             try:
-                got = list(channel.send_files(files, caption=caption) or [])
+                got = list(channel.send_files(files, chat_id=chat_id, caption=caption) or [])
             except Exception as exc:  # noqa: BLE001 — a channel never breaks the fan-out
-                got = [{"ok": False, "detail": f"the upload failed ({type(exc).__name__})"} for _ in files]
+                got = [{"ok": False, "detail": upload_failed_words(exc)} for _ in files]
             results[name] = (got + [{"ok": False, "detail": "it did not go"}] * len(files))[: len(files)]
         return results
 

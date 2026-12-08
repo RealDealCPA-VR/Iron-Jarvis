@@ -6,8 +6,10 @@
  */
 export const SEND_FILES_LABEL = "Send its files to my phone";
 
+/** 10-c review: the help says a destination that takes files is needed (with
+ *  none, the row says the files were not sent, and why). */
 export const SEND_FILES_HELP =
-  "After a run finishes, the files it made go to your phone: at most five, 20 MB each, only from the folder it worked in. Local only work asks on the phone first.";
+  "After a run finishes, the files it made go to your phone through Telegram, Slack or email: at most five, 20 MB each, only from the folder it worked in. Local only work asks on the phone first.";
 
-/** The words a row adds when the switch is on. */
+/** The words a row adds when the switch is on (a rule's row and a schedule's). */
 export const SENDS_FILES_WORDS = "Its files go to your phone.";

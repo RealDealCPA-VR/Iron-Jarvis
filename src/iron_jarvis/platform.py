@@ -2384,7 +2384,11 @@ def build_platform(
         and the files a run that finished made, only inside the folders it
         worked in and within the phone's caps. A Local only schedule sends
         nothing until a person says Send on the phone (asked naming no file).
-        A silenced schedule (``notify`` False) sends nothing. Never raises."""
+        A silenced schedule (``notify`` False) sends nothing. 10-c review:
+        files that could not reach the phone, with nobody there to tell (no
+        destination that takes files, Local only with nobody to ask), are
+        said on the row, after its outcome (``media.stayed_line``,
+        ``_note_on_row``). Never raises."""
         try:
             if not isinstance(payload, dict) or payload.get("send_files") is not True:
                 return
@@ -2397,24 +2401,46 @@ def build_platform(
             kept_home = payload.get("local_only") is True
             sid = str(fired.get("session_id") or "")
             picture = str((fired.get("replay") or {}).get("picture_path") or "")
+            said: list[str] = []
             if picture:
                 root = getattr(getattr(platform, "artifacts", None), "root", None)
-                await _media.send_to_phone(
+                said.append(_media.stayed_line(await _media.send_to_phone(
                     platform, picture, origin=_media.ORIGIN_REPLAY, destination=where,
                     folders=[Path(str(root))] if root else [], session_id=sid,
                     local_only=True if kept_home else None, say_missing=True,
-                )
+                )))
             if sid and status in (_run_outcome.STATUS_OK, _run_outcome.STATUS_PARTIAL):
                 from .agents.reply_files import run_documents
 
                 docs = await asyncio.to_thread(run_documents, platform.engine, sid)
                 if docs:
-                    await _media.send_to_phone(
+                    said.append(_media.stayed_line(await _media.send_to_phone(
                         platform, docs, origin=_media.ORIGIN_SCHEDULE, destination=where,
                         session_id=sid, local_only=True if kept_home else None, say_missing=True,
-                    )
+                    )))
+            line = " ".join(dict.fromkeys(x for x in said if x))
+            if line:
+                await asyncio.to_thread(_note_on_row, task.name, line)
         except Exception:  # noqa: BLE001 — the outcome line already went
             _log.warning("schedule %r: its files could not be sent to the phone", task.name, exc_info=True)
+
+    def _note_on_row(name: str, line: str) -> None:
+        """10-c review: ``line`` after the row's own detail (the outcome
+        ``_record_outcome`` just wrote), read and written in ONE transaction,
+        the line kept whole inside the row's 300 characters. BLOCKING."""
+        from sqlmodel import select
+
+        from .scheduling.models import ScheduledTaskRecord
+
+        line = " ".join(str(line or "").split())[:300]
+        with session_scope(engine) as db:
+            rec = db.exec(select(ScheduledTaskRecord).where(ScheduledTaskRecord.name == name)).first()
+            if rec is None or not line:
+                return
+            head = " ".join(str(rec.last_detail or "").split())[: max(0, 299 - len(line))].rstrip()
+            rec.last_detail = f"{head} {line}".strip()
+            db.add(rec)
+            db.commit()
 
     def _bell_says(fired: dict, status: str) -> bool:
         """v1.360.0 (lane 10A): does the bell (and, in the tray, the desktop

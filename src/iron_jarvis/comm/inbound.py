@@ -3308,28 +3308,30 @@ class InboundPoller:
         left: list[tuple[str, str]], *, tid: str = "", display: str = "", local_only: bool = False,
         say: bool = True,
     ) -> tuple[list[str], str]:
-        """Send ``files`` through the channel (off the loop), one
-        ``comm.file_sent {channel, kind, bytes}`` each (never a name), then
-        ONE line for what did not go (by name and why; by count in a Local
-        only chat), on the phone and the phone chat (``say``; an answer's
-        reply carries it instead). ``(the paths that went, line)``: what a
-        reply says was sent is read from these, never from what was picked."""
+        """Send ``files`` into the chat that asked, through THE door (10-c
+        review: ``media.send_to_phone`` with :data:`media.ORIGIN_REPLY`, this
+        poller's own destination and bus, each file checked again inside its
+        own folder and within the caps; the person's answer or Send is the
+        yes), one ``comm.file_sent {channel, kind, bytes}`` each (never a
+        name), then ONE line for what did not go (by name and why; by count
+        in a Local only chat), on the phone and the phone chat (``say``; an
+        answer's reply carries it instead). ``(the paths that went, line)``:
+        what a reply says was sent is read from these, never from what was
+        picked."""
         from . import files_back
+        from . import media as _media
 
-        results = await asyncio.to_thread(ch.send_files, files, chat_id=msg.reply_to)
-        sent: list[str] = []
-        failed: list[tuple[str, str]] = []
-        for path, res in zip(files, list(results or []) + [{}] * len(files)):
-            if (res or {}).get("ok"):
-                sent.append(path)
-                try:
-                    size = await asyncio.to_thread(lambda p=path: Path(p).stat().st_size)
-                except OSError:
-                    size = 0
-                await self._publish(EventType.COMM_FILE_SENT, {
-                    "channel": name, "kind": files_back.kind_word(path), "bytes": int(size)})
-            else:
-                failed.append((Path(path).name, str((res or {}).get("detail") or "it did not go")))
+        out = await _media.send_to_phone(
+            self.platform, files, origin=_media.ORIGIN_REPLY, destination=[name],
+            folders=[Path(p).parent for p in files], said_yes=True, chat_id=msg.reply_to,
+            notifier=self.notifier, event_bus=self.event_bus,
+        )
+        sent = [str(p) for p in (out.sent.get(name) or [])]
+        failed = [(n, why) for _where, n, why in out.failed]
+        left = list(left) + list(out.left)
+        if not sent and not failed and not out.left:
+            # The door itself could not send (it says why in its own words).
+            failed = [(Path(p).name, "it did not go") for p in files]
         line = files_back.not_sent_line(left, failed, files_back.destination_words(ch, name),
                                         local_only=local_only)
         if failed:
@@ -3355,30 +3357,30 @@ class InboundPoller:
         if self.prompt_store is None:
             return False
         sender = str(msg.sender_id)
-        # 10-c: an older question (this one's, or one ``phone_send`` or a
-        # Local only run asked once) is closed and its files join this one;
-        # asked once when any was, so its answer keeps no choice.
-        files, left, local_only, once = await asyncio.to_thread(
-            files_back.merge_older, self.prompt_store, name, sender, files, left,
-            local_only=local_only, once=False)
         # The question names what ONE answer can send: the first five, in the
         # order the Send reads them (it checks each again through the caps
         # and names the rest with why). A merged question waits on up to ten.
         from ..agents.reply_files import PHONE_CAPS
 
-        going = files[:PHONE_CAPS.count]
         where = files_back.destination_words(ch, name)
-        what = await asyncio.to_thread(files_back.what_words, going)
-        question = (files_back.local_only_question(what, where, len(going)) if local_only
+
+        def words(fs: list[str], lo: bool, once: bool) -> str:
+            going = fs[:PHONE_CAPS.count]
+            what = files_back.what_words(going)
+            return (files_back.local_only_question(what, where, len(going)) if lo
                     else files_back.once_question(what, where) if once
                     else files_back.first_time_question(what, where, len(going)))
-        rec = await asyncio.to_thread(
-            self.prompt_store.register, FILE_SEND_KIND,
-            files_back.ref_for(files, local_only=local_only, left=left, once=once),
-            question, FILE_SEND_OPTIONS, name, sender, tid,
-        )
-        if rec is None:
+
+        # 10-c: an older question (this one's, or one ``phone_send`` or a
+        # Local only run asked once) is closed and its files join this one,
+        # in the same step as this one is kept (10-c review: one lock);
+        # asked once when any was, so its answer keeps no choice.
+        got = await asyncio.to_thread(
+            files_back.ask_merged, self.prompt_store, name, sender, tid, files, left,
+            local_only=local_only, once=False, words=words)
+        if got is None:
             return False
+        rec, question, going = got.rec, got.question, got.files[:PHONE_CAPS.count]
         if tid:
             self._safe_append(tid, "assistant", question, channel=name, sender_id=msg.sender_id,
                               display=display)

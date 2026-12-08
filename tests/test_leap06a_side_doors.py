@@ -404,7 +404,7 @@ REVIEWED_DOORS: dict[tuple[str, str], tuple[int, str]] = {
             "or after the phone chat turn whose code_start asked it (_send_asked_cards; "
             "code_start asks only the sender the poller proved, never a rehearsal's run)"),
     ("comm/inbound.py", "direct_send"): (
-        30, "the same replies through the poller's own send_chunked (counted once more where it "
+        31, "the same replies through the poller's own send_chunked (counted once more where it "
             "calls ch.send): each answers a message the phone sent (a command, a new thread, "
             "the rate limit, a refusal, an escalation, a job's start, an answer to a question, a "
             "remote agent's answer to the person's line, the sentence that the files a message "
@@ -418,11 +418,13 @@ REVIEWED_DOORS: dict[tuple[str, str], tuple[int, str]] = {
             "for the phone's own /code, _resolve_code_prompt for the person's answer to a card, "
             "_send_asked_cards) and _send_asked_cards after each of the phone chat turn's five "
             "endings: every one answers a message the phone sent, and code_start asks only the "
-            "sender the poller proved (phone_code.set_asking), never a rehearsal's run"),
+            "sender the poller proved (phone_code.set_asking), never a rehearsal's run. 10-c "
+            "review: _send_files_now's files go through media.send_to_phone (ORIGIN_REPLY, the "
+            "poller's own destination and bus) instead of handing ch.send_files to a worker: the "
+            "files back listed above, only after the answer to the person's own phone message or "
+            "on their Send"),
     ("comm/inbound.py", "handed_off"): (
-        2, "10-b: _send_files_now hands ch.send_files to a worker: the files back listed above, "
-           "only after the answer to the person's own phone message or on their Send; 39-c: "
-           "_resolve_report_prompt hands report_phone.send_newest to a worker, only after the "
+        1, "39-c: _resolve_report_prompt hands report_phone.send_newest to a worker, only after the "
            "person's own 1 (Yes) to \"Send this schedule's reports to Telegram?\""),
     ("comm/report_phone.py", "direct_send"): (
         6, "39-c: a report into a phone conversation going out to its destination (_send: "
@@ -436,18 +438,18 @@ REVIEWED_DOORS: dict[tuple[str, str], tuple[int, str]] = {
            "to the phone channels it builds when the caller passed none; sends nothing itself"),
     ("comm/media.py", "channel_send"): (
         2, "10-c: _ask_phone_first's question to each allowed sender (with its buttons, then "
-           "without) for a Local only run's files: reached only through send_to_phone, whose callers are each listed: phone_send's execute (a tool that sends, held by registry.invoke in a rehearsal), platform._send_run_files (only from _fire) and reflex/router._then_send_files (never around a rehearsal)"),
+           "without) for a Local only run's files: reached only through send_to_phone, whose callers are each listed: phone_send's execute (a tool that sends, held by registry.invoke in a rehearsal), platform._send_run_files (only from _fire), reflex/router._then_send_files (never around a rehearsal) and comm/inbound._send_files_now (a phone reply's files or the person's Send on the phone; a rehearsal's run is never phone-started)"),
     ("comm/media.py", "direct_send"): (
         1, "10-c: send_run_files's call of send_to_phone, the rule's door: called only by "
            "reflex/router._then_send_files, which _run_session never wraps around a rehearsal "
            "(test_a_rule_without_the_switch_or_a_failed_run_or_a_rehearsal_sends_nothing)"),
     ("comm/media.py", "handed_off"): (
         2, "10-c: send_to_phone hands notifier.notify_file to a worker (reached only through "
-           "send_to_phone, whose callers are each listed: phone_send's execute (a tool that sends, held by registry.invoke in a rehearsal), platform._send_run_files (only from _fire) and reflex/router._then_send_files (never around a rehearsal)); the other is reply_files.run_folders, a read of the run's folders that "
+           "send_to_phone, whose callers are each listed: phone_send's execute (a tool that sends, held by registry.invoke in a rehearsal), platform._send_run_files (only from _fire), reflex/router._then_send_files (never around a rehearsal) and comm/inbound._send_files_now (a phone reply's files or the person's Send on the phone; a rehearsal's run is never phone-started)); the other is reply_files.run_folders, a read of the run's folders that "
            "sends nothing"),
     ("comm/media.py", "notify"): (
         2, "10-c: send_to_phone's one line for what did not go (say_missing, a run's door "
-           "only): reached only through send_to_phone, whose callers are each listed: phone_send's execute (a tool that sends, held by registry.invoke in a rehearsal), platform._send_run_files (only from _fire) and reflex/router._then_send_files (never around a rehearsal)"),
+           "only): reached only through send_to_phone, whose callers are each listed: phone_send's execute (a tool that sends, held by registry.invoke in a rehearsal), platform._send_run_files (only from _fire), reflex/router._then_send_files (never around a rehearsal) and comm/inbound._send_files_now (a phone reply's files or the person's Send on the phone; a rehearsal's run is never phone-started)"),
     ("comm/notifier.py", "channel_send"): (
         2, "Notifier.notify's own fan-out to each destination (its callers are listed), on one "
            "line: with an approval's Approve and Deny buttons (10-b) or without"),
