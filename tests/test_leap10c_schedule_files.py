@@ -132,12 +132,16 @@ def test_off_by_default_no_file_goes(platform, tmp_path, monkeypatch):
 
 
 def test_a_silenced_schedule_sends_no_file(platform, tmp_path, monkeypatch):
+    """No door makes one (review 3, below); one stored all the same (written
+    straight into the scheduler) sends nothing, and its row never says its
+    files go to the phone."""
     fake = _telegram(platform)
     _schedule(platform, tmp_path, monkeypatch, send_files=True, notify=False)
 
-    _fire(platform)
+    task = _fire(platform)
 
     assert fake.uploads == []
+    assert knobs.decode_knobs(task.decoded_payload())["send_files"] is False
 
 
 def test_a_run_that_failed_sends_no_file(platform, tmp_path, monkeypatch):
@@ -630,3 +634,121 @@ def test_the_rule_routes_refuse_the_switch_on_a_rule_that_does_not_run_an_agent(
     listed = {r["id"]: r for r in client.get("/reflex/rules").json()["rules"]}
     assert listed[rid]["send_files"] is False
     assert "phone" not in (R._describe_reflex(R.snap_reflex(p, rid)) or "")
+
+
+# --------------------------------------------------------------------------- #
+# review 3: a schedule set to "Don't notify" never has the switch on, at every
+# door (it tells no one, so its run sends no files either)
+# --------------------------------------------------------------------------- #
+def test_the_knob_check_refuses_files_beside_dont_notify_and_the_row_never_says_so(platform):
+    """The one guard (``knobs.validate_knobs``, which every schedule door runs)
+    and what the row reads (``knobs.decode_knobs``)."""
+    def check(payload):
+        knobs.validate_knobs(payload, name="x", kind="task", scheduler=platform.scheduler, skills=None)
+
+    with pytest.raises(knobs.KnobError) as refused:
+        check({"task": "t", "send_files": True, "notify": False})
+    assert (refused.value.detail, refused.value.status) == (knobs.SEND_FILES_SILENT, 422)
+    assert "Don't notify" in knobs.SEND_FILES_SILENT and "phone" in knobs.SEND_FILES_SILENT
+    check({"task": "t", "send_files": False, "notify": False})
+    check({"task": "t", "send_files": True, "notify": True})
+    check({"task": "t", "send_files": True, "notify_channels": ["tg"]})
+    assert knobs.decode_knobs({"task": "t", "send_files": True, "notify": False})["send_files"] is False
+    assert knobs.decode_knobs({"task": "t", "send_files": True, "notify": True})["send_files"] is True
+
+
+def test_the_schedule_routes_refuse_files_beside_dont_notify(tmp_path):
+    """POST and PATCH /schedules: refused in those words with nothing written,
+    whichever of the two is set first; both changed at once goes through; and
+    the row of one stored all the same says nothing about files."""
+    from fastapi.testclient import TestClient
+
+    from iron_jarvis.daemon.app import create_app
+
+    app = create_app(str(tmp_path / "root"))
+    client = TestClient(app)
+    p = app.state.platform
+
+    def stored(name: str) -> dict:
+        return p.scheduler.get(name).decoded_payload()
+
+    made = client.post("/schedules", json={"name": "quiet-sheet", "cron": "0 7 * * 1", "kind": "task",
+                                           "payload": {"task": "make the sheet", "notify": False,
+                                                       "send_files": True}})
+    assert (made.status_code, made.json().get("detail")) == (422, knobs.SEND_FILES_SILENT)
+    assert p.scheduler.get("quiet-sheet") is None
+
+    quiet = client.post("/schedules", json={"name": "quiet-sheet", "cron": "0 7 * * 1", "kind": "task",
+                                            "payload": {"task": "make the sheet", "notify": False}})
+    assert quiet.status_code == 200, quiet.text
+    on = client.patch("/schedules/quiet-sheet", json={"payload_set": {"send_files": True}})
+    assert (on.status_code, on.json().get("detail")) == (422, knobs.SEND_FILES_SILENT)
+    assert "send_files" not in stored("quiet-sheet")
+
+    sends = client.post("/schedules", json={"name": "sends-sheet", "cron": "0 7 * * 1", "kind": "task",
+                                            "payload": {"task": "make the sheet", "send_files": True}})
+    assert sends.status_code == 200, sends.text
+    hushed = client.patch("/schedules/sends-sheet", json={"payload_set": {"notify": False}})
+    assert (hushed.status_code, hushed.json().get("detail")) == (422, knobs.SEND_FILES_SILENT)
+    assert "notify" not in stored("sends-sheet") and stored("sends-sheet")["send_files"] is True
+    both = client.patch("/schedules/sends-sheet", json={"payload_set": {"notify": False},
+                                                        "payload_unset": ["send_files"]})
+    assert both.status_code == 200, both.text
+    assert (both.json()["send_files"], stored("sends-sheet").get("notify")) == (False, False)
+
+    # One stored all the same (never through a door): its row says nothing.
+    p.scheduler.add_task("old-sheet", "0 7 * * 1", kind="task",
+                         payload={"task": "make the sheet", "notify": False, "send_files": True})
+    rows = {r["name"]: r for r in client.get("/schedules").json()["schedules"]}
+    assert rows["old-sheet"]["send_files"] is False
+    assert rows["quiet-sheet"]["send_files"] is False
+
+
+#: (door, a schedule there before, the call, the words that arm it)
+_SILENT = [
+    ("schedule_create", None,
+     {"name": "march-sheet", "cron": "0 7 * * 1", "task": "make the March spreadsheet",
+      "payload": {"send_files": True, "notify": False}},
+     "make a schedule every Monday at 7 that makes the March spreadsheet and sends it to my phone"),
+    ("schedule_update", "schedule",
+     {"name": "march-sheet", "payload": {"task": "make the March spreadsheet", "send_files": True, "notify": False}},
+     "change my march-sheet schedule so it sends its files to my phone"),
+]
+
+
+@pytest.mark.parametrize("door, before, args, text", _SILENT, ids=[d[0] for d in _SILENT])
+async def test_a_schedule_set_to_dont_notify_is_refused_the_switch_in_words_with_no_phone_card(
+    tmp_path, door, before, args, text
+):
+    """The reviewer's case from chat, through the REAL stream lane in "Don't
+    ask": no card says its files will go to the phone, the call is refused in
+    the knob check's words, and nothing is made or changed."""
+    from iron_jarvis.daemon.app import create_app
+    from tests.test_chat_approvals_v1187 import _asgi_post, _drive_stream
+    from tests.test_settings_chat_tools_v1321 import _body, _calls_stream
+
+    app = create_app(str(tmp_path / "home"))
+    p = app.state.platform
+    _before(p, before)
+    stream = _calls_stream([(door, dict(args))])
+    p.router.stream = stream
+    cards: list[dict] = []
+
+    async def once(data):
+        cards.append(dict(data))
+        status, _ = await _asgi_post(app, f"/chat/approvals/{data['id']}", {"decision": "once"})
+        assert status == 200
+
+    frames = await _drive_stream(app, _body(text, "yolo"), once)
+
+    assert door in stream.tools[0], f"the words did not arm {door}"
+    assert not any("phone" in str(c.get("why") or "") for c in cards), cards
+    finished = [d for ev, d in frames if ev == "tool_call" and d.get("status") == "finished"]
+    assert finished and finished[-1].get("ok") is False, finished
+    assert knobs.SEND_FILES_SILENT in str(finished[-1].get("error") or finished[-1].get("output") or ""), finished
+    rec = p.scheduler.get("march-sheet")
+    if before:
+        kept = rec.decoded_payload()
+        assert "send_files" not in kept and "notify" not in kept, f"the refused call changed it: {kept}"
+    else:
+        assert rec is None

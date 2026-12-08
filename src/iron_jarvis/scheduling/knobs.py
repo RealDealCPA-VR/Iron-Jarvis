@@ -34,6 +34,7 @@ The five knobs, all optional:
   to, through the one door (``comm/media.send_to_phone``: the run's own
   folders, five files of 20 MB each; a Local only schedule asks on the phone
   first). A recorded task's run sends its proof picture. Off unless ticked.
+  Never beside ``notify`` False ("Don't notify"): :data:`SEND_FILES_SILENT`.
 
 Every validator raises :class:`KnobError` with ONE sentence and the status the
 route should answer with (422, or 400 for the folder, the spawn route's code).
@@ -97,6 +98,24 @@ SCRIPT_FROM_AGENT_REFUSAL = (
     "a pre-run 'script' can only be set by the user from the Schedules page — "
     "an agent-made schedule cannot carry one"
 )
+#: 10-c review 3: a schedule set to "Don't notify" (``notify`` False) tells
+#: no one, so its run sends no files either (``platform._send_run_files``).
+#: Every door refuses the two together in these words (:func:`validate_knobs`:
+#: POST and PATCH /schedules, ``schedule_create``, ``schedule_update``), and
+#: the row never says its files go to the phone (:func:`decode_knobs`).
+SEND_FILES_SILENT = (
+    "A schedule set to “Don't notify” cannot send its files to your phone: pick where "
+    "its result goes, or leave “Send its files to my phone” off."
+)
+
+
+def send_files_problem(payload: Any) -> str:
+    """"" or :data:`SEND_FILES_SILENT`: "Send its files to my phone" on
+    (``send_files`` True) in a payload set to "Don't notify" (``notify``
+    False)."""
+    if isinstance(payload, dict) and payload.get("send_files") is True and payload.get("notify") is False:
+        return SEND_FILES_SILENT
+    return ""
 
 
 class KnobError(ValueError):
@@ -171,8 +190,9 @@ def decode_knobs(payload: Any) -> dict[str, Any]:
         # 07-b: "jarvis" and the recorded task's name, or "" (never coerced).
         "browser": _str_or_empty(p.get("browser")),
         "replay": _str_or_empty(p.get("replay")),
-        # 10-c: True only when ticked (never coerced).
-        "send_files": p.get("send_files") is True,
+        # 10-c: True only when ticked (never coerced). Review 3: and only
+        # when its run really sends them (never beside "Don't notify").
+        "send_files": p.get("send_files") is True and not send_files_problem(p),
     }
 
 
@@ -286,6 +306,9 @@ def validate_knobs(
         raise KnobError("skip_memory must be true or false")
     if "send_files" in payload and not isinstance(payload.get("send_files"), bool):
         raise KnobError("send_files must be true or false")
+    silent = send_files_problem(payload)
+    if silent:
+        raise KnobError(silent)
     if "browser" in payload or "replay" in payload:
         # 07-b: a recorded task runs in the Jarvis browser, never in Your
         # browser; the rest (the browser on, a recording with a check) is
@@ -521,6 +544,7 @@ __all__ = [
     "SCRIPT_FROM_AGENT_REFUSAL",
     "SCRIPT_OUTPUT_CAP",
     "SCRIPT_TIMEOUT_MAX",
+    "SEND_FILES_SILENT",
     "Script",
     "WORKSPACE_ROOT_DETAIL",
     "decode_knobs",
@@ -530,6 +554,7 @@ __all__ = [
     "has_knobs",
     "merge_payload",
     "run_pre_run_script",
+    "send_files_problem",
     "session_options",
     "set_session_task",
     "validate_knobs",

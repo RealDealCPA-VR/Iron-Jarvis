@@ -114,7 +114,11 @@ class ScheduleCreateTool(Tool):
         payload = {**(payload or {}), **({"task": task} if task else {})}
         row = SimpleNamespace(kind="task", payload_json=_json.dumps(payload, default=str))
         skips = RF.asks_to_skip("schedule", row, args)
-        if payload.get("send_files") is True:
+        from .knobs import send_files_problem
+
+        # 10-c review 3: beside "Don't notify" it is refused by the knob
+        # check in words, so no card says its files will go to the phone.
+        if payload.get("send_files") is True and not send_files_problem(payload):
             # 10-c (G10): asked on a card (every level), refused in words
             # where nobody can answer one (``phone_files_check``).
             return phone_files_check(str(args.get("name") or ""),

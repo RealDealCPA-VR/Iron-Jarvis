@@ -3213,6 +3213,10 @@ class ScheduleUpdateTool(_RecordTool):
         payload = args.get("payload") if isinstance(args, dict) else None
         if not (isinstance(payload, dict) and payload.get("send_files") is True):
             return None
+        from ..scheduling.knobs import send_files_problem
+
+        if send_files_problem(payload):
+            return None  # review 3: beside "Don't notify", refused by the knob check in words
         name = self._target(args)
         try:
             before = await asyncio.to_thread(snap_schedule, self.platform, name)

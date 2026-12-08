@@ -13,3 +13,7 @@ export const SEND_FILES_HELP =
 
 /** The words a row adds when the switch is on (a rule's row and a schedule's). */
 export const SENDS_FILES_WORDS = "Its files go to your phone.";
+
+/** 10-c review 3: why the box is off on a schedule set to "Don't notify" (the
+ *  daemon refuses the two together: scheduling/knobs.SEND_FILES_SILENT). */
+export const SEND_FILES_SILENT_WORDS = "A schedule set to “Don't notify” sends no files to your phone.";

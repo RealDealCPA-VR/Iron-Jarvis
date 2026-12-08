@@ -65,7 +65,7 @@ vi.mock("@/components/PageHeader", () => ({
 }));
 
 import SchedulesPage from "@/app/schedules/page";
-import { SEND_FILES_HELP, SEND_FILES_LABEL, SENDS_FILES_WORDS } from "@/lib/phoneFiles";
+import { SEND_FILES_HELP, SEND_FILES_LABEL, SEND_FILES_SILENT_WORDS, SENDS_FILES_WORDS } from "@/lib/phoneFiles";
 import type { Schedule } from "@/lib/types";
 
 afterEach(() => {
@@ -193,5 +193,62 @@ describe("Send its files to my phone (10-c)", () => {
     fireEvent.click(within(editor).getByTestId("schedule-editor-save"));
     await waitFor(() => expect(screen.queryByTestId("schedule-editor")).toBeNull());
     expect(api.patches).toHaveLength(2);
+  });
+
+  // Review 3: a schedule set to "Don't notify" tells no one, so it sends no
+  // files either (the daemon refuses the two together: knobs.SEND_FILES_SILENT).
+  it("\"Don't notify\" clears the box, greys it out with the reason, and posts no send_files", async () => {
+    mountPage([row()]);
+    await screen.findByTestId("schedule-edit-nightly");
+    await fillBasics("quiet-sheet", "Make the March spreadsheet.");
+    const box = screen.getByLabelText(SEND_FILES_LABEL);
+    fireEvent.click(box);
+    expect(box).toBeChecked();
+    expect(screen.queryByTestId("schedule-send-files-off")).toBeNull();
+
+    fireEvent.change(screen.getByLabelText("Send the result to"), { target: { value: "none" } });
+    await waitFor(() => expect(screen.getByLabelText(SEND_FILES_LABEL)).toBeDisabled());
+    expect(screen.getByLabelText(SEND_FILES_LABEL)).not.toBeChecked();
+    expect(screen.getByTestId("schedule-send-files-off")).toHaveTextContent(SEND_FILES_SILENT_WORDS);
+    expect(SEND_FILES_SILENT_WORDS).toBe("A schedule set to “Don't notify” sends no files to your phone.");
+
+    // The tick was cleared, not hidden: back on a destination, it is off.
+    fireEvent.change(screen.getByLabelText("Send the result to"), { target: { value: "all" } });
+    await waitFor(() => expect(screen.getByLabelText(SEND_FILES_LABEL)).toBeEnabled());
+    expect(screen.getByLabelText(SEND_FILES_LABEL)).not.toBeChecked();
+    expect(screen.queryByTestId("schedule-send-files-off")).toBeNull();
+    fireEvent.click(screen.getByLabelText(SEND_FILES_LABEL));
+    fireEvent.change(screen.getByLabelText("Send the result to"), { target: { value: "none" } });
+    await waitFor(() => expect(screen.getByLabelText(SEND_FILES_LABEL)).toBeDisabled());
+
+    fireEvent.click(screen.getByRole("button", { name: /add schedule/i }));
+    await waitFor(() => expect(api.posts).toHaveLength(1));
+    expect(api.posts[0].body).toEqual({
+      name: "quiet-sheet",
+      kind: "task",
+      cron: "0 9 * * *",
+      payload: { task: "Make the March spreadsheet.", notify: false },
+    });
+  });
+
+  it("a schedule set to \"Don't notify\" never says its files go to your phone, and its Edit box is off", async () => {
+    mountPage([
+      // A row that carries the switch beside "Don't notify" (never made by a door).
+      row({
+        name: "quiet",
+        send_files: true,
+        payload_json: JSON.stringify({ task: "Make the sheet.", notify: false, send_files: true }),
+      }),
+      row({ name: "weekly", send_files: true }),
+    ]);
+    expect(await screen.findByTestId("schedule-sends-files-weekly")).toHaveTextContent(SENDS_FILES_WORDS);
+    expect(screen.queryByTestId("schedule-sends-files-quiet")).toBeNull();
+
+    fireEvent.click(screen.getByTestId("schedule-edit-quiet"));
+    const editor = await screen.findByTestId("schedule-editor");
+    const box = within(editor).getByLabelText(SEND_FILES_LABEL);
+    expect(box).toBeDisabled();
+    expect(box).not.toBeChecked();
+    expect(within(editor).getByTestId("schedule-send-files-off")).toHaveTextContent(SEND_FILES_SILENT_WORDS);
   });
 });

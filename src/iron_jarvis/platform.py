@@ -2384,7 +2384,8 @@ def build_platform(
         and the files a run that finished made, only inside the folders it
         worked in and within the phone's caps. A Local only schedule sends
         nothing until a person says Send on the phone (asked naming no file).
-        A silenced schedule (``notify`` False) sends nothing. 10-c review:
+        A silenced schedule (``notify`` False) sends nothing, and no door
+        lets the two be set together (``knobs.SEND_FILES_SILENT``). 10-c review:
         files that could not reach the phone, with nobody there to tell (no
         destination that takes files, Local only with nobody to ask), are
         said on the row, after its outcome (``media.stayed_line``,

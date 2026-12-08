@@ -591,12 +591,16 @@ email. A schedule or a rule can send the files each of its runs makes, too.
   finished, the files that run made go after its outcome line: a schedule's
   to the destinations its outcome line goes to, a rule's to every
   destination that takes files. A run that failed, was stopped or waits for
-  you sends no files, and neither does a schedule whose notices are off. A
-  recorded browser task's proof picture arrives as a picture. Its row says
-  "Its files go to your phone." while it is on. Only a rule that runs an
-  agent can send its files: asked for on a rule that runs a workflow or
-  another computer's agent, it says "Only a rule that runs an agent can
-  send its files to your phone." and turns nothing on.
+  you sends no files. A recorded browser task's proof picture arrives as a
+  picture. Its row says "Its files go to your phone." while it is on. Only a
+  rule that runs an agent can send its files: asked for on a rule that runs
+  a workflow or another computer's agent, it says "Only a rule that runs an
+  agent can send its files to your phone." and turns nothing on. A schedule
+  set to **Don't notify** tells no one, so it cannot send its files either:
+  picking Don't notify clears the box and greys it out, and the two asked
+  for together, from chat or any other way, get "A schedule set to “Don't
+  notify” cannot send its files to your phone: pick where its result goes,
+  or leave “Send its files to my phone” off." and change nothing.
 - **Turned on from chat, it asks first.** Asked for in chat ("make the March
   sheet every Monday and send it to my phone", "send my weekly rule's files
   to my phone"), a new or changed schedule or rule asks on a card first, in

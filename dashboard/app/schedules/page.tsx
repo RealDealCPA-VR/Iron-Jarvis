@@ -85,7 +85,7 @@ import { scheduleRunWords, toneTextClass } from "@/lib/statusWords";
 import { UnattendedAskNote } from "@/components/UnattendedAskNote";
 import { DisabledNote } from "@/components/DisabledNote";
 import { whyDisabled } from "@/lib/whyDisabled";
-import { SEND_FILES_HELP, SEND_FILES_LABEL, SENDS_FILES_WORDS } from "@/lib/phoneFiles";
+import { SEND_FILES_HELP, SEND_FILES_LABEL, SEND_FILES_SILENT_WORDS, SENDS_FILES_WORDS } from "@/lib/phoneFiles";
 // v1.446.0 (review item 23): is Emergency stop on — the app-wide store the
 // strip in the layout keeps (no poll of its own here).
 import { useEmergencyStop } from "@/components/EmergencyStopStrip";
@@ -297,6 +297,16 @@ function knobsOf(s: Schedule): ScheduleKnobs {
     skip_memory: pick("skip_memory", isBool) ?? false,
     send_files: pick("send_files", isBool) ?? false,
   };
+}
+
+/** 10-c review 3: is this schedule set to "Don't notify" (`payload.notify`
+ *  false)? Then it sends no files either, and its row never says it does. */
+function silenced(s: Schedule): boolean {
+  try {
+    return (JSON.parse(s.payload_json || "{}") as Record<string, unknown>).notify === false;
+  } catch {
+    return false;
+  }
 }
 
 /** The pre-run script object the payload carries — only the keys that are set. */
@@ -623,6 +633,7 @@ export default function SchedulesPage() {
         scriptTimeout,
         scriptCwd,
         skipMemory,
+        // 10-c review 3: "Don't notify" clears it (the select's onChange).
         sendFiles,
       });
     } else if (kind === "workflow") {
@@ -917,6 +928,7 @@ export default function SchedulesPage() {
                             setSkipMemory={setSkipMemory}
                             sendFiles={sendFiles}
                             setSendFiles={setSendFiles}
+                            sendFilesOff={dest === "none" ? SEND_FILES_SILENT_WORDS : null}
                           />
                         </div>
                       </details>
@@ -984,7 +996,11 @@ export default function SchedulesPage() {
                       id={`${fid}-dest`}
                       aria-label="Send the result to"
                       value={dest}
-                      onChange={(e) => setDest(e.target.value)}
+                      onChange={(e) => {
+                        setDest(e.target.value);
+                        // 10-c review 3: "Don't notify" sends no files either.
+                        if (e.target.value === "none") setSendFiles(false);
+                      }}
                       className="field"
                     >
                       <option value="all">All destinations</option>
@@ -1201,8 +1217,9 @@ export default function SchedulesPage() {
                                   </span>
                                 )}
                                 {/* 10-c review: a schedule that sends its files
-                                    off this PC says so on its row, as a rule does. */}
-                                {s.kind === "task" && knobsOf(s).send_files ? (
+                                    off this PC says so on its row, as a rule does
+                                    (review 3: never one set to "Don't notify"). */}
+                                {s.kind === "task" && knobsOf(s).send_files && !silenced(s) ? (
                                   <span
                                     className="mt-0.5 block text-[11px] text-zinc-500"
                                     data-testid={`schedule-sends-files-${s.name}`}
@@ -1528,6 +1545,7 @@ function KnobFields({
   setSkipMemory,
   sendFiles,
   setSendFiles,
+  sendFilesOff = null,
 }: {
   others: string[];
   self: string;
@@ -1545,6 +1563,9 @@ function KnobFields({
   setSkipMemory: (v: boolean) => void;
   sendFiles: boolean;
   setSendFiles: (v: boolean) => void;
+  /** 10-c review 3: why the box is off and cannot be ticked (a schedule set
+   *  to "Don't notify"), or null. */
+  sendFilesOff?: string | null;
 }) {
   // A schedule cannot chain to itself (the daemon 422s); a stored pick that
   // names a deleted schedule still renders so it can be cleared.
@@ -1662,18 +1683,31 @@ function KnobFields({
         />
         Skip memory — no lessons or memory are injected into this run
       </label>
-      {/* 10-c: off unless ticked; the daemon's one door holds the caps. */}
+      {/* 10-c: off unless ticked; the daemon's one door holds the caps.
+          Review 3: off, and saying why, on a schedule set to "Don't notify". */}
       <label className="flex items-start gap-2 text-xs text-zinc-300">
         <input
           type="checkbox"
-          checked={sendFiles}
+          checked={sendFiles && !sendFilesOff}
+          disabled={!!sendFilesOff}
           onChange={(e) => setSendFiles(e.target.checked)}
           aria-label={SEND_FILES_LABEL}
+          aria-describedby={sendFilesOff ? `${fid}-send-files-off` : undefined}
           className="mt-0.5 shrink-0 accent-current"
         />
         <span className="min-w-0 break-words">
           {SEND_FILES_LABEL}
-          <span className="block text-[11px] text-zinc-600">{SEND_FILES_HELP}</span>
+          {sendFilesOff ? (
+            <span
+              id={`${fid}-send-files-off`}
+              data-testid="schedule-send-files-off"
+              className="block text-[11px] text-zinc-500"
+            >
+              {sendFilesOff}
+            </span>
+          ) : (
+            <span className="block text-[11px] text-zinc-600">{SEND_FILES_HELP}</span>
+          )}
         </span>
       </label>
     </>
@@ -1739,6 +1773,8 @@ function ScheduleEditor({
   const [scriptCwd, setScriptCwd] = useState(was.script?.cwd ?? "");
   const [skipMemory, setSkipMemory] = useState(was.skip_memory);
   const [sendFiles, setSendFiles] = useState(was.send_files);
+  // 10-c review 3: a schedule set to "Don't notify" sends no files either.
+  const silent = silenced(schedule);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -1758,7 +1794,7 @@ function ScheduleEditor({
       scriptTimeout,
       scriptCwd,
       skipMemory,
-      sendFiles,
+      sendFiles: sendFiles && !silent,
     });
     if (Object.keys(body).length === 0) {
       onClose();
@@ -2059,6 +2095,7 @@ function ScheduleEditor({
               setSkipMemory={setSkipMemory}
               sendFiles={sendFiles}
               setSendFiles={setSendFiles}
+              sendFilesOff={silent ? SEND_FILES_SILENT_WORDS : null}
             />
           </>
         )}
