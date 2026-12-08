@@ -41,7 +41,9 @@ path, never overridden):
    Enter on Save) is checked on what the box held as Jarvis last read it, or
    typed it since, before any card, and again by the child as the box is (it
    commits only while the box holds the path that was checked, read again
-   after the keyboard is put on the control); nothing else is done in it but
+   after the keyboard is put on the control; the box's text must BE that
+   path, compared by ``dialogs.box_key`` on both sides, because the dialog
+   uses the text: :func:`check_save_path` ``as_is``); nothing else is done in it but
    Cancel, a drop-down like Save as type, another box and a key that moves
    (Enter on a file, the list or the tree, anything on or inside the list or
    the tree but a key that moves, and Space, Up, Down, Page Up or Page Down
@@ -176,8 +178,15 @@ CHANGED_MEANWHILE = (
     "What Jarvis may do in {name} was changed while the question was open, so nothing was done. Ask again."
 )
 FULL_PATH = (
-    "The file name box needs the FULL path of the file (in a folder inside {folder}), so Iron Jarvis can "
-    "check where it goes before anything is saved or opened."
+    "The file name box needs the FULL path of the file, starting with its drive letter (like C:\\), in a "
+    "folder inside {folder}, so Iron Jarvis can check where it goes before anything is saved or opened."
+)
+#: A commit of box text that is not, letter for letter (but for the folding
+#: in ``dialogs.box_key``), the path that was checked (35-b review round 9).
+NOT_THE_CHECKED_PATH = (
+    "The file name box holds {path}, which leads to {other} through a linked folder, a short name or a dot "
+    "or a space at the end of a name, so a Save or Open dialog given that text may use another place, and "
+    "Jarvis does not press it."
 )
 OUTSIDE = (
     "In a Save, Export or Open dialog Jarvis uses files only inside this chat's folder ({folder}), and "
@@ -633,12 +642,14 @@ def _shell_kind(ext: str, reg: Any = None) -> str:
     and ``.library-ms``), ``"pointer"`` (the extension's key or its class
     carries ``IsShortcut`` or ``NeverShowExt``, as ``.lnk``, ``.url``,
     ``.website``, ``.appref-ms`` and ``.scf`` do), ``""`` (an ordinary file,
-    or a type with no class) or ``"unread"`` (a read failed). Its class is
-    the extension's default one and the user's own choice (``UserChoice``),
-    both. ``reg``: the registry module (``winreg``; a test gives its own).
-    Off Windows, with none given, "". A plain read, BOUNDED (at most ten
-    keys opened, no listing); callers run it off the event loop. The seam
-    the tests control."""
+    or a type with no class) or ``"unread"`` (a read failed). Its classes
+    are the extension's default one and the user's own choice
+    (``UserChoice``, and ``UserChoiceLatest\\ProgId``, where Windows 11
+    24H2 and later keep it), all three. ``reg``: the registry module
+    (``winreg``; a test gives its own). Off Windows, with none given, "".
+    A plain read, never a write, BOUNDED (at most fifteen keys opened: three
+    for the extension, four for each class; no listing); callers run it off
+    the event loop. The seam the tests control."""
     if not ext:
         return ""
     if reg is None:
@@ -681,12 +692,16 @@ def _shell_kind(ext: str, reg: Any = None) -> str:
                 classes.append(value(key, ""))
         except FileNotFoundError:
             pass
-        try:
-            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer"
-                                f"\\FileExts\\{ext}\\UserChoice") as key:
-                classes.append(value(key, "ProgId"))
-        except FileNotFoundError:
-            pass
+        # The user's own choice: ``UserChoice``, and ``UserChoiceLatest``
+        # (Windows 11 24H2 and later keep the current one there, and the two
+        # can differ: 35-b review round 9).
+        for chosen in ("UserChoice", "UserChoiceLatest\\ProgId"):
+            try:
+                with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Software\\Microsoft\\Windows\\CurrentVersion"
+                                    f"\\Explorer\\FileExts\\{ext}\\{chosen}") as key:
+                    classes.append(value(key, "ProgId"))
+            except FileNotFoundError:
+                pass
         for name in dict.fromkeys(c for c in classes if c):
             try:
                 with winreg.OpenKey(root, name) as key:
@@ -908,7 +923,24 @@ def _not_as_named(target: Path, root: Path, text: str = "", base: "Path | None" 
     return _last_part(text, target)
 
 
-def check_save_path(ctx: Any, raw: str) -> tuple[str, str]:
+#: A full path from a drive letter (``C:\`` or ``C:/``), the only text a
+#: Windows file name box holds that names ONE place whoever reads it: with no
+#: drive (``\Users\x``) each reader uses its own current drive, ``C:x`` that
+#: drive's current folder, and ``\\host``, ``//host``, ``\\?\``, ``\\.\`` and
+#: ``\??\`` are another computer, a device or a long-path prefix.
+_FROM_A_DRIVE = re.compile(r"[A-Za-z]:[\\/]")
+
+
+def _from_a_drive(text: str) -> bool:
+    """Whether ``text`` starts as a full path from a drive letter (on
+    Windows; elsewhere, where only the tests run, from the root and not
+    ``//``). Pure."""
+    if os.name == "nt":
+        return bool(_FROM_A_DRIVE.match(text))
+    return text.startswith("/") and not text.startswith("//")
+
+
+def check_save_path(ctx: Any, raw: str, *, as_is: bool = False) -> tuple[str, str]:
     """``(full path, "")`` when ``raw`` is a full path this chat may write
     (its folder; a task's own limits; never Iron Jarvis's protected
     folders) and a file dialog given it uses the file it names (its
@@ -917,17 +949,30 @@ def check_save_path(ctx: Any, raw: str) -> tuple[str, str]:
     without the white space at its ends and one pair of quotes around it
     (``dialogs.unquote``, as the acting child reads the box). Called for a
     path before it is typed and for the box's text before a commit, so
-    every check is made on the files as they are THEN. BLOCKING (resolves
-    the path, reads the folders on the way and the registry)."""
+    every check is made on the files as they are THEN. The full path is
+    what the child is given as checked, always: typed into the box, or the
+    path the box must hold for a commit.
+
+    The text is the place (35-b review round 9): it must be a full path from
+    a drive letter (:func:`_from_a_drive`) and one the model's scratch folder
+    does not stand in for (``core.model_cwd.remap``, which ``safe_path``
+    applies: the text itself is what a dialog uses). ``as_is``: the dialog
+    uses the TEXT, a commit of what the box holds, so the text must be the
+    full path itself, compared as the child compares it
+    (``dialogs.box_key``); a text that reaches its file through a link, a
+    short name, or a dot or a space at a name's end is refused
+    (:data:`NOT_THE_CHECKED_PATH`). BLOCKING (resolves the path, reads the
+    folders on the way and the registry)."""
     from ..core.fs_policy import is_protected_path  # noqa: PLC0415
+    from ..core.model_cwd import remap  # noqa: PLC0415
     from ..tools.base import safe_path  # noqa: PLC0415
 
     workspace = Path(getattr(ctx, "workspace", None) or ".")
     folder = str(workspace)
     text = D.unquote(raw)
-    # Another computer, a device, a long-path prefix (``\\host``, ``//host``,
-    # ``\\?\``, ``\\.\``, ``\??\``): never a plain full path.
-    if not text or not os.path.isabs(text) or text.replace("/", "\\").startswith(("\\\\", "\\??\\")):
+    # No drive letter, a drive with no backslash, another computer, a
+    # device, a long-path prefix: never one place (:data:`_FROM_A_DRIVE`).
+    if not text or not _from_a_drive(text):
         return "", FULL_PATH.format(folder=folder)
     # The text alone first, before anything is opened: its characters, and
     # its names (a junction name, a shortcut ending).
@@ -938,6 +983,11 @@ def check_save_path(ctx: Any, raw: str) -> tuple[str, str]:
         # A stream of a file (``x.pdf:hidden``); safe_path refuses it too,
         # in its own words (35-b review round 7).
         return "", STREAM.format(path=text)
+    if remap(text, workspace) != text:
+        # The model's own scratch folder: safe_path would check the chat's
+        # folder in its place, while a dialog uses the scratch folder, which
+        # is outside the chat's folder (35-b review round 9).
+        return "", OUTSIDE.format(folder=folder, path=text)
     try:
         target = safe_path(workspace, text)
     except PermissionError:
@@ -961,7 +1011,12 @@ def check_save_path(ctx: Any, raw: str) -> tuple[str, str]:
         words = refusal_for(scope, "desktop_type", target)
         if words:
             return "", words
-    return str(target), ""
+    full = str(target)
+    if as_is and D.box_key(text) != D.box_key(full):
+        # A commit: the dialog uses the box's text, so the text must BE the
+        # path checked (35-b review round 9).
+        return "", NOT_THE_CHECKED_PATH.format(path=text, other=full)
+    return full, ""
 
 
 # --------------------------------------------------------------------------- #
@@ -1085,8 +1140,10 @@ class _ActTool(Tool):
                 # read there (or typed there since, :func:`_note_typed`) is
                 # checked NOW, so a Save to a path anywhere else is refused
                 # before any card asks about it; the child checks the box
-                # again as it is when it acts (6b).
-                _full, why = await asyncio.to_thread(check_save_path, ctx, _box_text(seen["nodes"], gov))
+                # again as it is when it acts (6b). The dialog uses the
+                # box's TEXT, so the text must be the checked path (as_is).
+                _full, why = await asyncio.to_thread(check_save_path, ctx, _box_text(seen["nodes"], gov),
+                                                     as_is=True)
                 if why:
                     return _refused(why + NOT_SAVED, program=name, code="outside")
         elif self.action == "key" and D.outside(found, idx):
@@ -1128,7 +1185,8 @@ class _ActTool(Tool):
                 # The card was open for a while: the box's path is checked
                 # again on the folders and files as they are now (35-b review
                 # round 8), before the child is asked.
-                _full, why = await asyncio.to_thread(check_save_path, ctx, _box_text(seen["nodes"], gov))
+                _full, why = await asyncio.to_thread(check_save_path, ctx, _box_text(seen["nodes"], gov),
+                                                     as_is=True)
                 if why:
                     return _refused(why + NOT_SAVED, program=name, code="outside", risk=row)
         # (8) the action, raced against Stop, through the one door to the child.
@@ -1149,13 +1207,16 @@ class _ActTool(Tool):
             # (6b) The child found a file dialog that writes and answered with
             # what its name box would hold: checked here by code, then asked
             # again with that path (it acts only while the box holds it).
+            # ``checked`` is ALWAYS the path checked: the one typed, or the
+            # one a commit's box text must be (as_is: the text IS that path,
+            # 35-b review round 9), never the raw text.
             raw = str(out.get("path") or "")
-            full, why = await asyncio.to_thread(check_save_path, ctx, raw)
+            typing = self.action == "set_value"
+            full, why = await asyncio.to_thread(check_save_path, ctx, raw, as_is=not typing)
             if why:
-                tail = NOT_TYPED if self.action == "set_value" else NOT_SAVED
+                tail = NOT_TYPED if typing else NOT_SAVED
                 return _refused(why + tail, program=name, code="outside", risk=row)
-            request["dialog"] = {**(request.get("dialog") or {}),
-                                 "checked": full if self.action == "set_value" else raw}
+            request["dialog"] = {**(request.get("dialog") or {}), "checked": full}
             out, how = await self._go(request, turn, target, node, name, doing)
         if how == _EMERGENCY:
             return _refused(EMERGENCY, program=name, outcome="not_done", risk=row)

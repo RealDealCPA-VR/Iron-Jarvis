@@ -420,11 +420,11 @@ def _nodes(
 
 
 def _norm(path: Any) -> str:
-    """A path as the commit check compares it: read as the daemon's check
-    reads it (``dialogs.unquote``: nothing inside changed, so two spaces are
-    not one, 35-b review round 8)."""
-    text = D.unquote(path)
-    return os.path.normpath(text).casefold() if text else ""
+    """A path as the commit check compares it: ``dialogs.box_key``, the
+    daemon's own comparison at a commit (``dialogs.unquote``: nothing inside
+    changed, so two spaces are not one, 35-b review round 8; one comparison
+    on both sides, round 9)."""
+    return D.box_key(path)
 
 
 def _value(el: Any, UIA: Any) -> str:

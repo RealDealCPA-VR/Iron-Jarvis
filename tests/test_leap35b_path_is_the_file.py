@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import os
 import sys
+import tempfile
 import zipfile
 from pathlib import Path
 from types import SimpleNamespace
@@ -66,6 +67,11 @@ MAY_ADD = "may add an ending"
 CHARACTER = "which no Windows file name holds"
 PERCENT = "has a percent sign (%)"
 OLDER = "which older programs on this PC read as"
+FULL_PATH = "needs the FULL path"
+OUTSIDE = "is not in it"
+NOT_CHECKED = "so a Save or Open dialog given that text may use another place"
+AS_WRITTEN = "which is not the file the path names"
+STREAM = "has a colon (:) after the drive"
 
 
 @pytest.fixture(autouse=True)
@@ -307,6 +313,9 @@ class _Registry:
 
 
 USER_CHOICE = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\{ext}\\UserChoice"
+#: Where Windows 11 24H2 and later keep the user's current choice (round 9).
+USER_CHOICE_LATEST = ("HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\{ext}"
+                      "\\UserChoiceLatest\\ProgId")
 
 
 @pytest.mark.parametrize(("ext", "keys", "kind"), [
@@ -318,16 +327,32 @@ USER_CHOICE = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Fil
             "HKCR\\CLSID\\{E}\\ShellFolder": {}}, "folder"),                      # a .zip, a library
     (".f", {USER_CHOICE.format(ext=".f"): {"ProgId": "F.Chosen"}, "HKCR\\F.Chosen": {"IsShortcut": ""}},
      "pointer"),                                                                  # the user's own choice
+    (".j", {USER_CHOICE_LATEST.format(ext=".j"): {"ProgId": "J.Chosen"}, "HKCR\\J.Chosen": {"IsShortcut": ""}},
+     "pointer"),                                                                  # where 24H2 keeps it
     (".g", {"HKCR\\.g": {"": "G.Class"}, "HKCR\\G.Class": {}, "HKCR\\G.Class\\CLSID": {"": "{G}"}}, ""),
     (".h", {}, ""),                                                               # no class at all
 ])
 def test_the_registry_reader_finds_each_kind(ext: str, keys: dict[str, dict[str, str]], kind: str) -> None:
     reg = _Registry(keys)
     assert acting._shell_kind(ext, reg) == kind
-    assert len(reg.opened) <= 10  # bounded: no listing, a few keys
+    assert len(reg.opened) <= 15  # bounded: no listing, three keys for the type and four per class
 
 
-@pytest.mark.parametrize("denied", ["HKCR\\.i", "HKCR\\I.Class", USER_CHOICE.format(ext=".i")])
+def test_the_registry_reader_opens_at_most_fifteen_keys() -> None:
+    # Three classes, each with a CLSID and none a folder or a pointer: every
+    # key the reader may open is opened, and that is the bound.
+    keys = {"HKCR\\.k": {"": "K.One"}, USER_CHOICE.format(ext=".k"): {"ProgId": "K.Two"},
+            USER_CHOICE_LATEST.format(ext=".k"): {"ProgId": "K.Three"}}
+    for name in ("K.One", "K.Two", "K.Three"):
+        keys[f"HKCR\\{name}"] = {}
+        keys[f"HKCR\\{name}\\CLSID"] = {"": "{" + name + "}"}
+    reg = _Registry(keys)
+    assert acting._shell_kind(".k", reg) == ""
+    assert len(reg.opened) == 15, reg.opened
+
+
+@pytest.mark.parametrize("denied", ["HKCR\\.i", "HKCR\\I.Class", USER_CHOICE.format(ext=".i"),
+                                    USER_CHOICE_LATEST.format(ext=".i")])
 def test_the_registry_reader_says_unread_when_a_read_fails(denied: str) -> None:
     reg = _Registry({"HKCR\\.i": {"": "I.Class"}, "HKCR\\I.Class": {}}, denied=(denied,))
     assert acting._shell_kind(".i", reg) == "unread"
@@ -567,8 +592,14 @@ async def test_a_quoted_second_path_is_refused_before_anything_is_typed(
     assert res.data["code"] == "outside" and answers.asked == [] and act.requests == []
 
 
-async def _press_save(db_dir: Path, monkeypatch: pytest.MonkeyPatch, box: str) -> tuple[Any, Any, Any]:
+async def _press_save(db_dir: Path, monkeypatch: pytest.MonkeyPatch, box: str,
+                      now: "str | None" = None) -> tuple[Any, Any, Any]:
+    """Save pressed (the commit button, through the real ``desktop_press``)
+    with the look reading ``box`` in the file name box; ``now``: what the
+    box holds when the child acts (its ``check_path`` answer), then done."""
     act, look, tools = _setup_owned(db_dir, monkeypatch, nodes=_owned_nodes(box))
+    if now is not None:
+        act.answers = [{"ok": False, "code": "check_path", "path": now}, {"ok": True}]
     answers = H.Answers("allow")
     turn = open_chat_turn(answers)
     try:
@@ -649,3 +680,368 @@ async def test_a_commit_is_checked_again_after_its_card(
     assert [a["name"] for a in answers.asked] == ["desktop_key"]  # the card was asked, and allowed
     assert res.ok is False and CUSTOMISED in res.error and "was not pressed" in res.error, res.error
     assert [r["action"] for r in act.requests] == ["set_value"]  # the key never reached the child
+
+
+# ============== (b) through a link: as written and as resolved (round 9) ==
+#
+# Jarvis types the RESOLVED path, and a commit hands the dialog the text AS
+# WRITTEN, so the names are read on both (``acting._not_as_named``): only the
+# resolved path holds the name when a link inside the chat's folder leads to
+# a folder named so (the model can make both); only the text holds it when
+# the link itself is named so.
+
+LINKED = [(f"docs.{{{GUID}}}", JUNCTION), ("docs.lnk", SHORTCUT)]
+
+
+@pytest.mark.parametrize(("name", "words"), LINKED)
+def test_a_link_to_a_folder_so_named_is_refused_by_the_names_as_resolved(
+    ws: Path, plain: None, name: str, words: str
+) -> None:
+    (ws / name).mkdir()
+    _link(ws / name, ws / "plain")
+    text = str(ws / "plain" / "secret.pdf")
+    assert acting._part_refusal(text, list(Path(text).parts[1:])) == ""  # nothing as written
+    for as_is in (False, True):
+        path, why = acting.check_save_path(_ctx(ws), text, as_is=as_is)
+        assert path == "" and words in why and f"({name})" in why, (as_is, why)
+
+
+@pytest.mark.parametrize(("name", "words"), LINKED)
+def test_a_link_so_named_to_an_ordinary_folder_is_refused_by_the_names_as_written(
+    ws: Path, plain: None, name: str, words: str
+) -> None:
+    (ws / "m").mkdir()
+    _link(ws / "m", ws / name)
+    text = str(ws / name / "secret.pdf")
+    assert acting._part_refusal(text, list(Path(text).resolve().parts[1:])) == ""  # nothing as resolved
+    for as_is in (False, True):
+        path, why = acting.check_save_path(_ctx(ws), text, as_is=as_is)
+        assert path == "" and words in why and f"({name})" in why, (as_is, why)
+
+
+@pytest.mark.parametrize(("name", "words"), LINKED)
+@pytest.mark.parametrize("where", ["typed", "saved", "saved_now"])
+async def test_a_link_to_a_folder_so_named_is_refused_before_typing_and_at_save(
+    db_dir: Path, monkeypatch: pytest.MonkeyPatch, plain: None, name: str, words: str, where: str
+) -> None:
+    work = db_dir / "work"
+    (work / name).mkdir()
+    _link(work / name, work / "plain")
+    text = str(work / "plain" / "secret.pdf")
+    if where == "typed":
+        res, act, answers = await _type(db_dir, monkeypatch, text)
+    elif where == "saved":
+        res, act, answers = await _press_save(db_dir, monkeypatch, text)
+    else:  # the look read an ordinary path; the box holds the link's when the child acts
+        res, act, answers = await _press_save(db_dir, monkeypatch, str(work / "x.pdf"), now=text)
+    tail = "Nothing was typed" if where == "typed" else "was not pressed"
+    assert res.ok is False and words in res.error and tail in res.error, res.error
+    # Nothing typed and nothing committed: the child never got a path.
+    assert [r["dialog"]["checked"] for r in act.requests] == ([""] if where == "saved_now" else [])
+
+
+# ================ (g) the text the dialog uses IS the path checked (round 9) ==
+#
+# A commit hands the dialog the box's TEXT, so no step between that text and
+# the path the check judges may change it: no scratch folder read as the
+# chat's folder (``core.model_cwd.remap``), no drive filled in, no link,
+# short name or dot Windows drops on the way (``check_save_path``: the drive
+# rule, the scratch folder rule, ``as_is``). Each member through the real
+# ``desktop_press``: the box read holding it (refused before the child is
+# asked), and the box holding it when the child acts (refused at the second
+# check). The child is given, as ``checked``, only ever the path checked.
+
+
+def _scratch_folder(db_dir: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """The model's own scratch folder (``core.model_cwd``), under a temp
+    folder of the test's own."""
+    temp = db_dir / "temp"
+    (temp / "ironjarvis-claude-cwd").mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(tempfile, "tempdir", str(temp))
+    return temp / "ironjarvis-claude-cwd"
+
+
+def _short(path: Path) -> str:
+    import ctypes
+
+    buf = ctypes.create_unicode_buffer(1024)
+    ctypes.windll.kernel32.GetShortPathNameW(str(path), buf, 1024)  # type: ignore[attr-defined]
+    return buf.value
+
+
+NOT_ONE_PLACE = [
+    "a scratch folder", "no drive letter", "a slash, no drive letter", "a drive, no backslash",
+    "another computer", "a long-path prefix", "a device prefix", "an object prefix", "a home folder",
+    "a linked folder", "a short name", "a dot Windows drops",
+]
+ON_WINDOWS_ONLY = {"a slash, no drive letter", "a drive, no backslash", "a short name", "a dot Windows drops"}
+
+
+def _not_one_place(kind: str, db_dir: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[str, str]:
+    """The box's text for member ``kind``, and the words it is refused with."""
+    work = db_dir / "work"
+    full = str(work / "x.pdf")
+    drive, rest = os.path.splitdrive(full)
+    if kind == "a scratch folder":   # remap: the chat's folder to the check, the scratch folder to a dialog
+        return str(_scratch_folder(db_dir, monkeypatch) / "x.pdf"), OUTSIDE
+    if kind == "no drive letter":    # Python calls it absolute; a dialog reads it on ITS current drive
+        return rest.replace("/", "\\"), FULL_PATH
+    if kind == "a slash, no drive letter":
+        return rest.replace("\\", "/"), FULL_PATH
+    if kind == "a drive, no backslash":  # that drive's current folder
+        return drive + "x.pdf", FULL_PATH
+    if kind == "another computer":   # refused by its text: nothing is opened
+        return "\\\\localhost\\" + full.replace(":", "$", 1).lstrip("/\\"), FULL_PATH
+    if kind == "a long-path prefix":
+        return "\\\\?\\" + full, FULL_PATH
+    if kind == "a device prefix":
+        return "\\\\.\\" + full, FULL_PATH
+    if kind == "an object prefix":
+        return "\\??\\" + full, FULL_PATH
+    if kind == "a home folder":      # nothing expands ~: a name alone
+        return "~\\x.pdf", FULL_PATH
+    if kind == "a linked folder":    # a link inside the chat's folder: the text is not the path checked
+        (work / "m").mkdir()
+        _link(work / "m", work / "inner")
+        return str(work / "inner" / "x.pdf"), NOT_CHECKED
+    if kind == "a short name":
+        near = work / "inside with a long name"
+        near.mkdir()
+        short = _short(near)
+        if short in ("", str(near)):
+            pytest.skip("this drive keeps no short names")
+        return short + "\\x.pdf", NOT_CHECKED
+    if kind == "a dot Windows drops":  # the file is there: resolved to it, the text keeps the dot
+        (work / "x.pdf").write_text("x", encoding="utf-8")
+        return full + ".", NOT_CHECKED
+    raise AssertionError(kind)
+
+
+@pytest.mark.parametrize("kind", NOT_ONE_PLACE)
+@pytest.mark.parametrize("when", ["read", "now"])
+async def test_a_commit_of_text_that_is_not_the_path_checked_is_refused(
+    db_dir: Path, monkeypatch: pytest.MonkeyPatch, plain: None, kind: str, when: str
+) -> None:
+    if kind in ON_WINDOWS_ONLY and sys.platform != "win32":
+        pytest.skip("what Windows itself does")
+    text, words = _not_one_place(kind, db_dir, monkeypatch)
+    if when == "read":  # the box read holding it: refused before the child is asked
+        res, act, _answers = await _press_save(db_dir, monkeypatch, text)
+    else:  # read holding an ordinary path; holding this when the child acts
+        res, act, _answers = await _press_save(db_dir, monkeypatch, str(db_dir / "work" / "x.pdf"), now=text)
+    assert res.ok is False and words in res.error and "was not pressed" in res.error, (text, res.error)
+    # The child was never given a path to commit on.
+    assert [r["dialog"]["checked"] for r in act.requests] == ([] if when == "read" else [""])
+
+
+ONE_PLACE = ["forward slashes", "another letter case", "a .. that stays inside", "outer quotes and spaces"]
+
+
+@pytest.mark.parametrize("kind", ONE_PLACE)
+async def test_a_commit_of_the_path_checked_spelled_another_way_is_done_on_the_path_checked(
+    db_dir: Path, monkeypatch: pytest.MonkeyPatch, plain: None, kind: str
+) -> None:
+    # What dialogs.box_key folds names no other place: the commit is done,
+    # and the child is given the path checked, never the text.
+    work = db_dir / "work"
+    full = str(work / "x.pdf")
+    if kind == "forward slashes":
+        text = full.replace("\\", "/")
+    elif kind == "another letter case":
+        if sys.platform != "win32":
+            pytest.skip("Windows' folders ignore the letter case")
+        text = str(work).upper() + "\\x.pdf"
+    elif kind == "a .. that stays inside":
+        (work / "sub").mkdir()
+        text = str(work / "sub" / ".." / "x.pdf")
+    else:
+        text = f'  "{full}" '
+    res, act, _answers = await _press_save(db_dir, monkeypatch, text, now=text)
+    assert res.ok is True, res.error
+    checked = [r["dialog"]["checked"] for r in act.requests]
+    assert checked[0] == "" and checked[1].casefold() == str((work / "x.pdf").resolve()).casefold(), checked
+    assert acting.D.box_key(text) == acting.D.box_key(checked[1])  # what the child compares, equal
+
+
+async def test_a_path_with_no_drive_letter_or_in_the_scratch_folder_is_refused_before_typing(
+    db_dir: Path, monkeypatch: pytest.MonkeyPatch, plain: None
+) -> None:
+    # Jarvis would type the path checked; the text names another place, so
+    # it is refused, not silently moved (round 9).
+    rest = os.path.splitdrive(str(db_dir / "work" / "x.pdf"))[1].replace("/", "\\")
+    res, act, _answers = await _type(db_dir, monkeypatch, rest)
+    assert res.ok is False and FULL_PATH in res.error and "Nothing was typed" in res.error, res.error
+    assert act.requests == []
+    scratch = str(_scratch_folder(db_dir, monkeypatch) / "x.pdf")
+    res, act, _answers = await _type(db_dir, monkeypatch, scratch)
+    assert res.ok is False and OUTSIDE in res.error and "Nothing was typed" in res.error, res.error
+    assert act.requests == []
+
+
+# ===================== every check, at a commit (round 9: each half named) ==
+#
+# Each clause of (a)-(f) runs before a path is typed (the tests above call
+# check_save_path as the typing step does) AND on the box's text at a commit:
+# one member per clause, through the real desktop_press, refused before the
+# child is asked.
+
+AT_A_COMMIT = [
+    "a: a file used as a folder", "a: a file used as a folder, then ..", "a: a folder not there",
+    "a: out and back in", "b: a name ending in a dot and braces", "b: a shortcut ending on the way",
+    "c: a customised folder", "c: a customised folder passed with ..", "d: a shortcut ending",
+    "d: a type the registry marks a pointer", "d: a type the registry opens as a folder",
+    "d: a type whose entry could not be read", "e: a character", "e: a control character",
+    "e: a percent sign", "h: a character older programs read as another", "f: a folder where the file is",
+    "f: a hard link", "f: an ending a dialog may add", "f: a folder too big to read", "a device name",
+    "a stream",
+]
+
+
+def _at_a_commit(clause: str, db_dir: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[str, str]:
+    work = db_dir / "work"
+    ini = "[.ShellClassInfo]\n"
+    if clause == "a: a file used as a folder":
+        with zipfile.ZipFile(work / "a.zip", "w") as z:
+            z.writestr("inside.txt", "x")
+        return str(work / "a.zip" / "x.pdf"), NOT_A_FOLDER
+    if clause == "a: a file used as a folder, then ..":  # the folders AS WRITTEN: .. folds it away
+        (work / "b.cab").write_bytes(b"MSCF")
+        return str(work / "b.cab" / ".." / "x.pdf"), NOT_A_FOLDER
+    if clause == "a: a folder not there":
+        return str(work / "new" / "x.pdf"), NOT_A_FOLDER
+    if clause == "a: out and back in":
+        (work / "m").mkdir()
+        _link(db_dir / "elsewhere", work / "j")
+        _link(work / "m", db_dir / "elsewhere" / "k")
+        return str(work / "j" / "k" / "x.pdf"), LEAVES
+    if clause == "b: a name ending in a dot and braces":
+        (work / f"docs.{{{GUID}}}").mkdir()
+        return str(work / f"docs.{{{GUID}}}" / "s.pdf"), JUNCTION
+    if clause == "b: a shortcut ending on the way":
+        (work / "x.appref-ms").mkdir()
+        return str(work / "x.appref-ms" / "y.pdf"), SHORTCUT
+    if clause == "c: a customised folder":
+        (work / "sub").mkdir()
+        (work / "sub" / "desktop.ini").write_text(ini, encoding="utf-8")
+        return str(work / "sub" / "x.pdf"), CUSTOMISED
+    if clause == "c: a customised folder passed with ..":  # the folders AS WRITTEN
+        (work / "sub").mkdir()
+        (work / "sub" / "desktop.ini").write_text(ini, encoding="utf-8")
+        return str(work / "sub" / ".." / "x.pdf"), CUSTOMISED
+    if clause == "d: a shortcut ending":
+        return str(work / "x.website"), SHORTCUT
+    if clause.startswith("d: a type"):
+        kinds = {"pointer": (".foo", SHORTCUT), "folder": (".bar", FILE_FOLDER), "read": (".baz", TYPE_UNREAD)}
+        kind = next(k for k in kinds if k in clause)
+        ext, words = kinds[kind]
+        said = "unread" if kind == "read" else kind
+        monkeypatch.setattr(acting, "_shell_kind", lambda e: said if e == ext else "")
+        return str(work / ("x" + ext)), words
+    if clause == "e: a character":
+        return str(work / "x*.pdf"), CHARACTER
+    if clause == "e: a control character":
+        return str(work / "a\tb.pdf"), CHARACTER
+    if clause == "e: a percent sign":
+        return str(work / "50% off.pdf"), PERCENT
+    if clause == "h: a character older programs read as another":
+        monkeypatch.setattr(acting, "_ansi_reads", lambda ch: "\\" if ch == "\uff3c" else "")
+        return str(work / "x\uff3cy.pdf"), OLDER
+    if clause == "f: a folder where the file is":
+        (work / "report.pdf").mkdir()
+        return str(work / "report.pdf"), NOT_A_FILE
+    if clause == "f: a hard link":
+        outside = db_dir / "elsewhere" / "kept.txt"
+        outside.write_text("kept", encoding="utf-8")
+        os.link(outside, work / "kept.txt")
+        return str(work / "kept.txt"), "(a hard link)"
+    if clause == "f: an ending a dialog may add":
+        (work / "report.txt").mkdir()
+        return str(work / "report"), MAY_ADD
+    if clause == "f: a folder too big to read":
+        for i in range(5):
+            (work / f"f{i}.txt").write_text("x", encoding="utf-8")
+        monkeypatch.setattr(acting, "SCAN_MAX", 3)
+        return str(work / "report.pdf"), "could not read the folder"
+    if clause == "a device name":
+        return str(work / "NUL"), AS_WRITTEN
+    if clause == "a stream":
+        return str(work / "x.pdf:hidden"), STREAM
+    raise AssertionError(clause)
+
+
+@pytest.mark.parametrize("clause", AT_A_COMMIT)
+async def test_every_check_holds_at_a_commit(
+    db_dir: Path, monkeypatch: pytest.MonkeyPatch, plain: None, clause: str
+) -> None:
+    if clause in ("a device name", "a stream") and sys.platform != "win32":
+        pytest.skip("what Windows itself does")
+    text, words = _at_a_commit(clause, db_dir, monkeypatch)
+    res, act, answers = await _press_save(db_dir, monkeypatch, text)
+    assert res.ok is False and words in res.error and "was not pressed" in res.error, (clause, res.error)
+    assert answers.asked == [] and act.requests == []
+
+
+def test_the_text_alone_is_refused_before_anything_is_opened(ws: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # The drive, the characters, the names as written, a stream and the
+    # scratch folder are read from the text: nothing is resolved or opened
+    # for them (safe_path is where opening begins).
+    from iron_jarvis.tools import base
+
+    def opened(*_a: Any, **_k: Any) -> Any:
+        raise AssertionError("opened")
+
+    monkeypatch.setattr(base, "safe_path", opened)
+    monkeypatch.setattr(acting, "_shell_kind", opened)
+    temp = ws.parent / "temp"
+    monkeypatch.setattr(tempfile, "tempdir", str(temp))
+    members = [
+        (os.path.splitdrive(str(ws / "x.pdf"))[1].replace("/", "\\"), FULL_PATH),
+        (str(ws / f"docs.{{{GUID}}}" / "x.pdf"), JUNCTION),
+        (str(ws / "x.lnk" / "y.pdf"), SHORTCUT),
+        (str(ws / "x?.pdf"), CHARACTER),
+        (str(ws / "50% off.pdf"), PERCENT),
+        (str(temp / "ironjarvis-claude-cwd" / "x.pdf"), OUTSIDE),
+    ]
+    if sys.platform == "win32":
+        members.append((str(ws / "x.pdf:hidden"), STREAM))
+    for text, words in members:
+        for as_is in (False, True):
+            path, why = acting.check_save_path(_ctx(ws), text, as_is=as_is)
+            assert path == "" and words in why, (text, why)
+
+
+# ========== a half that the other implies through check_save_path (round 9) ==
+#
+# On Windows each folder AS WRITTEN is read the way Windows reads it, and a
+# folder's resolution is a folder, so through check_save_path the written
+# halves of (a) and (c) imply the resolved ones. Those, and the two names of
+# (d) and (f), are pinned on the functions themselves, given a resolved path
+# that differs from the text, as safe_path can give one.
+
+
+def test_the_folders_as_resolved_are_read_too(ws: Path, plain: None) -> None:
+    text = str(ws / "sub" / "x.pdf")
+    base = ws.resolve()
+    (ws / "a.zip").write_bytes(b"PK")
+    why = acting._folder_refusal(text, (ws / "a.zip").resolve() / "x.pdf", base)
+    assert NOT_A_FOLDER in why, why
+    (ws / "custom").mkdir()
+    (ws / "custom" / "desktop.ini").write_text("[.ShellClassInfo]\n", encoding="utf-8")
+    why = acting._folder_refusal(text, (ws / "custom").resolve() / "x.pdf", base)
+    assert CUSTOMISED in why, why
+    assert acting._folder_refusal(text, (ws / "sub").resolve() / "x.pdf", base) == ""  # the control
+
+
+@pytest.mark.parametrize("half", ["as written", "as resolved"])
+def test_the_files_type_and_entry_are_read_by_both_names(ws: Path, monkeypatch: pytest.MonkeyPatch,
+                                                         half: str) -> None:
+    monkeypatch.setattr(acting, "_shell_kind", lambda ext: "pointer" if ext == ".foo" else "")
+    bad, good = ws / "x.foo", ws / "x.pdf"
+    text, target = (bad, good) if half == "as written" else (good, bad)
+    why = acting._last_part(str(text), target)
+    assert SHORTCUT in why and "(x.foo)" in why, why
+    (ws / "y.pdf").mkdir()  # (f): a folder under one of the two names
+    bad, good = ws / "y.pdf", ws / "z.pdf"
+    text, target = (bad, good) if half == "as written" else (good, bad)
+    why = acting._last_part(str(text), target)
+    assert NOT_A_FILE in why and "as a folder" in why, why

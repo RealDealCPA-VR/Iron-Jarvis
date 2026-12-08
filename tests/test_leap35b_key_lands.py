@@ -734,6 +734,7 @@ def test_a_hard_link_is_refused(ws: Path) -> None:
     "\\\\server\\share\\x.pdf", "//server/share/x.pdf",                           # another computer
     "\\\\.\\COM1", "\\\\.\\pipe\\x",                                             # a device
     "%TEMP%\\x.pdf", "~\\x.pdf", "~/x.pdf", "x.pdf", "C:x.pdf",                  # not a full path
+    "\\Work\\x.pdf",                                    # no drive letter: a reader's own current drive
     "shell:Documents\\x.pdf", "file:///C:/Work/x.pdf",                           # a shell place, a web address
 ])
 def test_a_path_that_is_not_a_plain_full_path_is_refused(ws: Path, raw: str) -> None:

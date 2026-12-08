@@ -107,6 +107,7 @@ a box (``desktop_act_worker.landed``).
 
 from __future__ import annotations
 
+import os
 from typing import Any
 
 #: The window class of a Windows dialog box.
@@ -419,6 +420,20 @@ def unquote(text: Any) -> str:
     return s
 
 
+def box_key(text: Any) -> str:
+    """A file name box's text as a commit compares it with the path that was
+    checked (35-b review round 9): the ONE comparison the daemon
+    (``acting.check_save_path`` at a commit) and the acting child (its
+    ``recheck`` before the commit) both make. :func:`unquote`, then the
+    folding that names no other place: a forward slash read as a backslash,
+    ``.`` and ``..`` folded as written (as Windows folds them before it opens
+    anything), the letter case. Nothing else: a dot or a space at a name's
+    end, a short 8.3 name and a link are NOT folded, so a box holding one is
+    not the checked path. "" for no text. Pure."""
+    s = unquote(text)
+    return os.path.normpath(s).casefold() if s else ""
+
+
 def step(
     action: str, *, key: str = "", role: Any = "", aid: Any = "", on_box: bool = False, native: bool = True,
     view: bool = False,
@@ -550,5 +565,5 @@ __all__ = [
     "KEY_OUTSIDE", "KEY_UNREAD", "NAME_BOX_KEYS", "NAME_BOX_ROLES", "NAME_EDIT_ID", "NAME_HOST_IDS",
     "NAME_HOST_WORDS", "PATH", "PROMPT", "REFUSE",
     "ROW_ROLES", "UNSURE", "VIEW_ROLES", "dialogs", "governing", "in_view", "is_name_box", "judge", "lands", "outside",
-    "outside_words", "refusal", "step", "unquote", "verdict",
+    "outside_words", "refusal", "step", "unquote", "verdict", "box_key",
 ]

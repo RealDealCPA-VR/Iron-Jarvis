@@ -263,7 +263,8 @@ async def test_save_is_pressed_only_with_a_checked_path_pinned(db_dir: Path, mon
     res = await _do(db_dir, look, tools["desktop_press"], {"program": "Notes", "control": "7.1.2"})
     assert res.ok is True, res.error
     assert len(act.requests) == 2
-    assert act.requests[1]["dialog"]["checked"] == inside  # the box's own text, as checked
+    # The path checked, which the box's text is (round 9: never the raw text).
+    assert act.requests[1]["dialog"]["checked"] == str(Path(inside).resolve())
 
 
 @pytest.mark.parametrize("held", ["report.pdf", "C:\\Elsewhere\\report.pdf", ""])
