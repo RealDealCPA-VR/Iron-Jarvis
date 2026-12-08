@@ -1271,20 +1271,26 @@ class InboundPoller:
         wait on this one (``ref_id``: their paths, oldest first, one a line,
         at most ``VN.MAX_WAITING``), so a yes hears every one. Returns how
         many recordings wait; 0 when no prompt store is wired or it failed
-        (the phone then hears the note was not heard)."""
+        (the phone then hears the note was not heard). 14-d: each recording
+        keeps whether it came in a forwarded message (``VN.waiting_ref``):
+        ``path``'s from ``msg``, or, asked again about a waiting one (the
+        service changed; ``msg`` is then the answer), from its own line."""
         from . import voice_note as VN
 
         if self.prompt_store is None:
             return 0
         try:
             older = self.prompt_store.expire_kind(VN.ASK_KIND, name, str(msg.sender_id))
-            paths = [p for ref in older for p in VN.waiting_paths(ref) if p != path]
-            paths = (paths + [path])[-VN.MAX_WAITING:]
+            lines = [w for ref in older for w in VN.waiting(ref)]
+            forwarded = bool(getattr(msg, "forwarded", False)) or any(
+                f for p, f in lines if p == path)
+            lines = [(p, f) for p, f in lines if p != path]
+            lines = (lines + [(path, forwarded)])[-VN.MAX_WAITING:]
             rec = self.prompt_store.register(
-                VN.ASK_KIND, "\n".join(paths), VN.ask_question(who), ["Yes", "No"],
+                VN.ASK_KIND, VN.waiting_ref(lines), VN.ask_question(who), ["Yes", "No"],
                 name, str(msg.sender_id), tid,
             )
-            return len(paths) if rec is not None else 0
+            return len(lines) if rec is not None else 0
         except Exception:  # noqa: BLE001
             log.warning("inbound: the voice question could not be registered on %r", name,
                         exc_info=True)
@@ -2863,8 +2869,10 @@ class InboundPoller:
                 "Reply 1 for yes or 2 for no.", "answer_usage",
             )
         # Every recording that waits on this answer, oldest first (a second
-        # voice note sent before the answer waits too).
-        paths = VN.waiting_paths(str(getattr(prompt, "ref_id", "") or ""))
+        # voice note sent before the answer waits too), and whether it came
+        # in a forwarded message (14-d).
+        recordings = VN.waiting(str(getattr(prompt, "ref_id", "") or ""))
+        paths = [p for p, _forwarded in recordings]
         path = paths[-1] if paths else ""
         tid = str(getattr(prompt, "thread_id", "") or "")
         cfg = getattr(self.platform, "config", None)
@@ -2937,9 +2945,13 @@ class InboundPoller:
         )
         # The words heard are the sender's own: handled as if typed, with the
         # same guards (this sender, this chat) the answer itself passed.
+        # 14-d: unless a recording whose words are here came in a forwarded
+        # message: those are someone else's, so the message names no folder
+        # (``folder_words``), as when it is heard on arrival.
+        forwarded = any(f for (_p, f), h in zip(recordings, heards) if h.text)
         words = InboundMessage(
             sender_id=msg.sender_id, text="\n\n".join(said), update_id=None, reply_to=msg.reply_to,
-            is_bot=False, raw=msg.raw, own_channel=msg.own_channel,
+            is_bot=False, raw=msg.raw, own_channel=msg.own_channel, forwarded=forwarded,
         )
         return await self._dispatch(name, ch, words)
 

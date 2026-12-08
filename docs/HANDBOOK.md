@@ -162,12 +162,12 @@ you type into a phone conversation in the app.
   letters folder"), and a folder waiting for your answer on the Clients page
   is never used.
 - **Only what you typed.** A file's name names no folder, even when it is
-  all a message or an email's subject says, and neither does a message you
-  forward into Telegram from someone else. In an email, the subject of a new
-  email counts, and so does what you wrote above an earlier email you reply
-  to or forward. That earlier email (Jarvis's last answer often names the
-  folder), a "Re:" or "Fwd:" subject, and anything you type below a quote
-  name no folder.
+  all a message or an email's subject says, and neither does a message or a
+  voice note you forward into Telegram from someone else. In an email, the
+  subject of a new email counts, and so does what you wrote above an earlier
+  email you reply to or forward. That earlier email (Jarvis's last answer
+  often names the folder), a "Re:" or "Fwd:" subject, and anything you type
+  below a quote name no folder.
 
 Good to know: the reply is written by the chat's model from these lines, so
 its wording can differ. What Iron Jarvis finds in your memory can still

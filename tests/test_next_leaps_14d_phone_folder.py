@@ -26,8 +26,10 @@ The kinds this closes, each with its own cases below:
   a client's work only when the message named that client;
 * WHOSE WORDS: the owner's own only. A file's name (sent with no words, as
   a caption, as an e-mail's subject or body line, taken or not), a message
-  forwarded into Telegram, the earlier e-mail a reply quotes or a forward
-  carries, and a reply's or forward's subject name no folder;
+  forwarded into Telegram (its voice note too, heard on arrival or after the
+  owner's yes for the speech service), the earlier e-mail a reply quotes or
+  a forward carries (its voice memo too), and a reply's or forward's subject
+  name no folder;
 * the whole door: a Telegram message through the real daemon's phone poller
   and the real chat turn, the model a script.
 
@@ -368,8 +370,36 @@ def _run_door(d, monkeypatch, texts, *, own_folder="", updates=None, files=None,
     newest message, where what was found for the question rides), the
     turn's own wall while the model was asked, and the chat body's folder.
     ``channel``: ``(name, channel)`` instead of the fake Telegram."""
-    from iron_jarvis.providers.router import RouteResult
     from tests._fakes.phone_files import FakeTelegram, message, telegram
+
+    if channel is None:
+        fake = FakeTelegram(updates if updates is not None else [message(10 + n, text=t) for n, t in enumerate(texts)],
+                            files=files)
+        name, ch = "tg", telegram(fake)
+    else:
+        fake, (name, ch) = None, channel
+    seen, poll = _watch_door(d, monkeypatch, name, ch, own_folder=own_folder, voice_deps=voice_deps)
+    results = _poll(poll)
+    rows = [r for r in results if r.get("channel") == name]
+    assert rows and all(r["status"] == "chat" for r in rows), rows
+    return seen, fake
+
+
+def _poll(poll) -> list:
+    """One look at the phone, and every chat turn it started run to its end."""
+
+    async def go():
+        res = await poll.poll_once()
+        await poll.drain()
+        return res
+
+    return asyncio.run(go())
+
+
+def _watch_door(d, monkeypatch, name, ch, *, own_folder="", voice_deps=None):
+    """The daemon's phone poller, reading ``ch`` as ``name``, with the model
+    a script and every chat turn watched (``_run_door``'s ``seen``)."""
+    from iron_jarvis.providers.router import RouteResult
 
     seen: dict = {"system": [], "wall": [], "workspace": [], "named": []}
 
@@ -389,12 +419,6 @@ def _run_door(d, monkeypatch, texts, *, own_folder="", updates=None, files=None,
                                        usage={"input_tokens": 3, "output_tokens": 1}), "mock", "mock")
 
     monkeypatch.setattr(d.platform.router, "complete", fake_complete)
-    if channel is None:
-        fake = FakeTelegram(updates if updates is not None else [message(10 + n, text=t) for n, t in enumerate(texts)],
-                            files=files)
-        name, ch = "tg", telegram(fake)
-    else:
-        fake, (name, ch) = None, channel
     poll = d.inbound_poller
     poll.notifier.add_channel(name, ch)
     if voice_deps is not None:
@@ -410,16 +434,7 @@ def _run_door(d, monkeypatch, texts, *, own_folder="", updates=None, files=None,
         return await real(platform, personas, body, **kw)
 
     poll.chat_turn = spy
-
-    async def go():
-        res = await poll.poll_once()
-        await poll.drain()
-        return res
-
-    results = asyncio.run(go())
-    rows = [r for r in results if r.get("channel") == name]
-    assert rows and all(r["status"] == "chat" for r in rows), rows
-    return seen, fake
+    return seen, poll
 
 
 @pytest.mark.usefixtures("no_network")
@@ -619,6 +634,29 @@ def test_an_email_names_a_folder_only_in_what_the_owner_typed_into_it(tmp_path, 
 
 
 @pytest.mark.usefixtures("no_network")
+def test_a_voice_memo_in_a_forwarded_email_names_no_folder(tmp_path, monkeypatch):
+    """An e-mail the owner forwards carries someone else's e-mail, and its
+    voice memo with it: the forward is words of the e-mail's own, so the memo
+    is not heard as the owner's message and names no folder."""
+    from iron_jarvis.comm import voice_note as VN
+
+    d, app = _door(tmp_path, monkeypatch)
+    site = tmp_path / "Website"
+    site.mkdir()
+    _chat(SimpleNamespace(engine=d.platform.engine), "Contact form fix", str(site), hours_ago=2)
+    monkeypatch.setattr(VN, "_ask_worker", lambda request, timeout: {"text": SPOKEN, "seconds": 2.0})
+    mails = [
+        _mail("Fwd: voice memo", "---------- Forwarded message ---------\n"
+              "From: Bob <bob@example.com>\nSubject: voice memo\n", memo=True),
+        # The control: the owner's own memo, e-mailed with nothing typed.
+        _mail("New Recording 3", "Sent from my iPhone", memo=True),
+    ]
+    seen, _fake = _run_door(d, monkeypatch, [], channel=_mailbox(monkeypatch, mails),
+                            voice_deps=_OfflineSpeech(d.platform))
+    assert seen["named"] == ["", str(site)]
+
+
+@pytest.mark.usefixtures("no_network")
 def test_a_reply_or_forward_subject_names_no_folder(tmp_path, monkeypatch):
     """A subject a mail app wrote for a reply or a forward repeats an
     earlier e-mail's ("Fwd: Website folder handover"): it is not the owner's
@@ -692,6 +730,120 @@ def test_a_message_forwarded_into_the_chat_names_no_folder(tmp_path, monkeypatch
     ])
     assert seen["named"] == ["", "", "", str(site)]
     assert words in seen["system"][0]
+
+
+#: The speech service chosen in Settings (asked about before a phone
+#: recording goes there), and what it hears in every recording.
+OPENAI = ("openai", "https://api.openai.com/v1/audio/transcriptions", "test-key")
+SPEECH = ("stt", "https://speech.example.com/v1/audio/transcriptions", None)
+SPOKEN = "what is left in the website folder"
+
+
+class _AskedSpeech:
+    """The daemon's voice deps: no speech model on this PC, and a speech
+    service chosen in Settings, so a phone recording waits for a yes."""
+
+    _VOICE_MAX_BYTES = 25 * 1024 * 1024
+
+    def __init__(self, platform):
+        self.platform = platform
+        self.backend = OPENAI
+
+    def _vosk_model_path(self):
+        return None
+
+    def _voice_backend(self):
+        return self.backend
+
+
+class _SpeechService:
+    """The speech service's HTTP client: it hears ``SPOKEN``."""
+
+    def __init__(self, **kw):
+        pass
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        return False
+
+    async def post(self, url, headers=None, data=None, files=None):
+        return SimpleNamespace(status_code=200, json=lambda: {"text": SPOKEN}, text="")
+
+
+def _forwarded(upd: dict) -> dict:
+    upd["message"]["forward_origin"] = {"type": "hidden_user", "sender_user_name": "Bob", "date": 1765000000}
+    return upd
+
+
+@pytest.mark.usefixtures("no_network")
+@pytest.mark.parametrize("case", [
+    "your own",
+    "forwarded",
+    "forwarded, and the service changed before the yes",
+    "forwarded, then one of your own while it waits",
+    "your own, then a forwarded one while it waits",
+])
+def test_a_forwarded_voice_note_heard_after_the_yes_names_no_folder(case, tmp_path, monkeypatch):
+    """A voice note forwarded into Telegram is someone else's words when it
+    is heard after the owner's yes too (no speech model on this PC; the
+    speech service chosen in Settings is asked about first): the recording
+    keeps its forward mark while it waits, through a second recording and
+    through a question asked again because the service changed. The turn
+    still reads the words."""
+    from iron_jarvis.core import http as core_http
+    from tests._fakes.phone_files import FakeTelegram, message, telegram, voice
+
+    d, app = _door(tmp_path, monkeypatch)
+    site = tmp_path / "Website"
+    site.mkdir()
+    _chat(SimpleNamespace(engine=d.platform.engine), "Contact form fix", str(site), hours_ago=2)
+    monkeypatch.setattr(core_http, "async_client", _SpeechService)
+    first, second = voice(10, "V1"), voice(11, "V2")
+    if case.startswith("forwarded"):
+        _forwarded(first)
+    elif case.startswith("your own, then"):
+        _forwarded(second)
+    fake = FakeTelegram([first], files={"V1": b"OggS\x00first", "V2": b"OggS\x00second"})
+    deps = _AskedSpeech(d.platform)
+    seen, poll = _watch_door(d, monkeypatch, "tg", telegram(fake), voice_deps=deps)
+
+    assert [r["status"] for r in _poll(poll)] == ["voice_asked"]
+    assert "Use OpenAI for phone voice notes too?" in fake.texts[-1], fake.texts
+    if "while it waits" in case:
+        fake.updates = [second]
+        assert [r["status"] for r in _poll(poll)] == ["voice_asked"]
+        assert "Your 2 voice notes wait on this one answer." in fake.texts[-1], fake.texts
+    if "service changed" in case:
+        deps.backend = SPEECH
+        fake.updates = [message(12, text="1")]
+        _poll(poll)
+        assert "changed since I asked" in fake.texts[-1], fake.texts
+    fake.updates = [message(13, text="1")]
+    assert [r["status"] for r in _poll(poll)] == ["chat"]
+
+    assert seen["named"] == ([str(site)] if case == "your own" else [""])
+    assert SPOKEN in seen["system"][-1]
+
+
+@pytest.mark.usefixtures("no_network")
+def test_a_forwarded_voice_note_heard_on_this_pc_names_no_folder(tmp_path, monkeypatch):
+    """The same voice note heard on arrival by the speech model on this PC:
+    the owner's own names the folder, a forwarded one names none."""
+    from iron_jarvis.comm import voice_note as VN
+    from tests._fakes.phone_files import voice
+
+    d, app = _door(tmp_path, monkeypatch)
+    site = tmp_path / "Website"
+    site.mkdir()
+    _chat(SimpleNamespace(engine=d.platform.engine), "Contact form fix", str(site), hours_ago=2)
+    monkeypatch.setattr(VN, "_ask_worker", lambda request, timeout: {"text": SPOKEN, "seconds": 2.0})
+    seen, _fake = _run_door(d, monkeypatch, [], updates=[voice(10, "V1"), _forwarded(voice(11, "V2"))],
+                            files={"V1": b"OggS\x00first", "V2": b"OggS\x00second"},
+                            voice_deps=_OfflineSpeech(d.platform))
+    assert seen["named"] == [str(site), ""]
+    assert all(SPOKEN in system for system in seen["system"])
 
 
 @pytest.mark.usefixtures("no_network")

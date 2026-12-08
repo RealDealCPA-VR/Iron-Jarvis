@@ -67,10 +67,38 @@ NO_WORDS = frozenset({"2", "no", "n", "keep it on this pc", "only on this pc"})
 MAX_WAITING = 5
 
 
+#: NEXT LEAPS 14-d: the start of a waiting recording's line (in the
+#: question's ``ref_id``) when it came in a message the sender forwarded from
+#: someone else (``InboundMessage.forwarded``): its words, heard after the
+#: yes, are not the sender's, so they name no folder. An absolute path never
+#: starts with it; a line without it (every question asked before 14-d) is
+#: the sender's own recording.
+FORWARDED_MARK = "forwarded\t"
+
+
+def waiting(ref: str) -> list[tuple[str, bool]]:
+    """The recordings a question waits on, from its ``ref_id``: ``(path,
+    forwarded)`` each, oldest first, one a line (:func:`waiting_ref`)."""
+    out: list[tuple[str, bool]] = []
+    for line in str(ref or "").split("\n"):
+        forwarded = line.startswith(FORWARDED_MARK)
+        path = line[len(FORWARDED_MARK):] if forwarded else line
+        if path.strip():
+            out.append((path, forwarded))
+    return out
+
+
+def waiting_ref(lines: list[tuple[str, bool]]) -> str:
+    """The ``ref_id`` for the recordings a question waits on (:func:`waiting`
+    reads it back): each path on its line, a forwarded one after
+    :data:`FORWARDED_MARK`."""
+    return "\n".join(f"{FORWARDED_MARK}{p}" if forwarded else p for p, forwarded in lines)
+
+
 def waiting_paths(ref: str) -> list[str]:
     """The recordings a question waits on, from its ``ref_id`` (their paths,
     oldest first, one a line)."""
-    return [p for p in str(ref or "").split("\n") if p.strip()]
+    return [p for p, _forwarded in waiting(ref)]
 
 
 @dataclass
