@@ -561,6 +561,9 @@ async def test_load_and_remove_on_the_desk_from_the_laptop_are_recorded_asked_by
     assert check.ask is True and check.irreversible is True
     res = await LT.ModelLibraryTool(platform).execute({"model_server": "desk"}, None)
     assert res.ok and "desk has 64 GB of memory" in res.output
+    # The Handbook's two examples arm the tool they ask for.
+    assert LT.WRITER in LT.library_tools_for("download qwen3 8b onto desk")
+    assert LT.LOADER in LT.library_tools_for("load qwen3 8b on desk")
 
 
 # --------------------------------------------------------------------------- #
@@ -625,14 +628,23 @@ def test_the_doors_are_exact_shapes_and_the_right_method(method, path, ok):
 def test_answering_a_paired_computer_the_library_is_this_computers_own_servers_only(tmp_path, monkeypatch):
     here = FleetNode(id="box", label="Ollama", base_url="http://127.0.0.1:11434", kind="ollama")
     lan_box = FleetNode(id="lan", label="Box on the network", base_url="http://10.0.0.50:11434", kind="ollama")
-    d, _, _ = _wire(tmp_path, [here, lan_box], monkeypatch=monkeypatch)
-    assert {t.id for t in L.targets(d)} == {"box", "lan"}
+    # 42-a: a server a third computer shares with this one, its pairing at an
+    # address on this PC: still that computer's, never offered as this one's.
+    shared = FleetNode(id="peer-0123456789", label="studio · Ollama", kind="openai-compat", source="peer",
+                       peer_id="p9", base_url="http://127.0.0.1:8790/peer/v1/models/box")
+    d, _, _ = _wire(tmp_path, [here, lan_box, shared], monkeypatch=monkeypatch)
+    # 43-c: that third computer lets this one manage its servers.
+    d.peer_libraries = {"p9": {"name": "studio", "manage": True,
+                               "servers": [{"id": "box", "label": "studio · Ollama", "kind": "ollama"}]}}
+    studio = MR.peer_node_id("p9", "box")
+    assert {t.id for t in L.targets(d)} == {"box", "lan", studio}
     token = L.ASKING.set(L.Asking(here="desk", caller="laptop", peer_id="p1"))
     try:
         (only,) = L.targets(d)
         assert (only.id, only.label, only.this_pc) == ("box", "desk · Ollama", True)
-        with pytest.raises(L.LibraryProblem):
-            L.target_for(d, "lan")
+        for other in ("lan", "peer-0123456789", studio):
+            with pytest.raises(L.LibraryProblem):
+                L.target_for(d, other)
         assert L.fit_words(L.FITS, DESK_HW) == "Fits desk (64 GB)"
     finally:
         L.ASKING.reset(token)
@@ -704,7 +716,33 @@ async def test_cancel_reaches_only_a_download_that_computer_asked_for(tmp_path, 
     await cb.post(f"/fleet/downloads/{own_id}/cancel")
 
 
-async def test_removing_the_pairing_stops_the_download_it_asked_for(tmp_path, lan, boxes, monkeypatch):  # noqa: F811
+async def test_the_laptop_cancels_the_download_it_asked_for_on_the_desk(
+    tmp_path, lan, boxes, monkeypatch  # noqa: F811
+):
+    _desk_numbers(monkeypatch)
+    box = boxes("ollama")
+    box.mode = "hold"
+    a, b, ca, cb = await _pair_up(tmp_path, lan, box, manage=True)
+    nid = MR.peer_node_id(_peer_id(a), "box")
+    r = await ca.post(f"/fleet/nodes/{nid}/models/download", json={"model": QWEN})
+    assert r.status_code == 200, r.text
+    started = r.json()["download"]
+    assert await asyncio.to_thread(box.pull_started.wait, 10)
+    (row,) = [x for x in (await ca.get("/fleet/downloads")).json()["downloads"] if x["id"] == started["id"]]
+    assert row["can_cancel"] is True and row["asked_by"] == "laptop"
+    r = await ca.post(f"/fleet/downloads/{started['id']}/cancel")
+    assert r.status_code == 200, r.text
+    with Session(b.state.platform.engine) as db:
+        (kept,) = db.exec(select(ModelDownload)).all()
+    assert kept.state == "stopped" and kept.error == P.CANCELLED_WORDS
+
+
+@pytest.mark.parametrize("remover", ["desk", "laptop"])
+async def test_removing_the_pairing_stops_the_download_it_asked_for(
+    tmp_path, lan, boxes, monkeypatch, remover  # noqa: F811
+):
+    """Removed on the desk (``remove_peer`` there) or on the laptop (which
+    tells the desk: ``unpair_here`` there): the desk stops it either way."""
     _desk_numbers(monkeypatch)
     box = boxes("ollama")
     box.mode = "hold"
@@ -712,8 +750,10 @@ async def test_removing_the_pairing_stops_the_download_it_asked_for(tmp_path, la
     nid = MR.peer_node_id(_peer_id(a), "box")
     assert (await ca.post(f"/fleet/nodes/{nid}/models/download", json={"model": QWEN})).status_code == 200
     assert await asyncio.to_thread(box.pull_started.wait, 10)
-    r = await cb.delete("/peers/laptop")
+    r = await (cb.delete("/peers/laptop") if remover == "desk" else ca.delete("/peers/desk"))
     assert r.status_code == 200, r.text
+    if remover == "laptop":
+        assert r.json()["told"] is True  # the desk heard it at its own door
     with Session(b.state.platform.engine) as db:
         (kept,) = db.exec(select(ModelDownload)).all()
     assert kept.state == "stopped" and "no longer paired" in kept.error

@@ -7,8 +7,8 @@
  *  - A paired computer's server is on the server menu by its name there
  *    ("desk · Ollama"); its line is that computer's own.
  *  - A download on another computer sends no event here: the list is read
- *    again every 3 s ONLY while one runs there, and not at all otherwise;
- *    when it ends, the library is read again.
+ *    again every 3 s ONLY while one runs there and the window shows, and
+ *    not at all otherwise; when it ends, the library is read again.
  *  - Cancel only on a download this computer asked for.
  *  - Activity says which computer asked for a model to be loaded.
  *
@@ -179,6 +179,29 @@ describe("Model servers › Models: a server on another computer", () => {
       await vi.advanceTimersByTimeAsync(REMOTE_POLL_MS * 5);
     });
     expect(downloadReads()).toBe(1);
+  });
+
+  it("reads nothing again while the window is hidden, and again once it shows", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: false });
+    let state = "hidden";
+    Object.defineProperty(document, "visibilityState", { configurable: true, get: () => state });
+    try {
+      hooks.downloads = [[remoteRow("downloading")]];
+      render(<ModelLibrary />);
+      await flush();
+      expect(downloadReads()).toBe(1);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(REMOTE_POLL_MS * 4);
+      });
+      expect(downloadReads()).toBe(1);
+      state = "visible";
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(REMOTE_POLL_MS);
+      });
+      expect(downloadReads()).toBe(2);
+    } finally {
+      delete (document as unknown as Record<string, unknown>).visibilityState;
+    }
   });
 
   it("offers Cancel only on a download this computer asked for", async () => {
