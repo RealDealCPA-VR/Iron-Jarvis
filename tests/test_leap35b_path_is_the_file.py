@@ -264,6 +264,75 @@ def test_the_registry_says_what_a_type_is(ws: Path, monkeypatch: pytest.MonkeyPa
     assert ext in asked  # read at check time, every time
 
 
+class _Key:
+    def __init__(self, path: str) -> None:
+        self.path = path
+
+    def __enter__(self) -> "_Key":
+        return self
+
+    def __exit__(self, *_a: Any) -> bool:
+        return False
+
+
+class _Registry:
+    """A registry the test writes, ``{key path: {value name: value}}``, read
+    as ``winreg`` reads one; a path in ``denied`` cannot be opened."""
+
+    HKEY_CLASSES_ROOT = "HKCR"
+    HKEY_CURRENT_USER = "HKCU"
+
+    def __init__(self, keys: dict[str, dict[str, str]], denied: tuple[str, ...] = ()) -> None:
+        self.keys = {k.casefold(): v for k, v in keys.items()}
+        self.denied = {d.casefold() for d in denied}
+        self.opened: list[str] = []
+
+    def OpenKey(self, key: Any, sub: str) -> _Key:  # noqa: N802 — winreg's name
+        path = (key if isinstance(key, str) else key.path) + "\\" + sub
+        self.opened.append(path)
+        if path.casefold() in self.denied:
+            raise PermissionError(path)
+        if path.casefold() not in self.keys:
+            raise FileNotFoundError(path)
+        return _Key(path)
+
+    def QueryValueEx(self, key: _Key, name: str) -> tuple[str, int]:  # noqa: N802
+        values = self.keys[key.path.casefold()]
+        if name not in values:
+            raise FileNotFoundError(name)
+        return values[name], 1
+
+    def CloseKey(self, _key: Any) -> None:  # noqa: N802
+        pass
+
+
+USER_CHOICE = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\{ext}\\UserChoice"
+
+
+@pytest.mark.parametrize(("ext", "keys", "kind"), [
+    (".a", {"HKCR\\.a": {"": "A.Class"}, "HKCR\\A.Class": {"IsShortcut": ""}}, "pointer"),
+    (".b", {"HKCR\\.b": {"": "B.Class"}, "HKCR\\B.Class": {"NeverShowExt": ""}}, "pointer"),
+    (".c", {"HKCR\\.c": {"IsShortcut": ""}}, "pointer"),                        # on the extension's own key
+    (".d", {"HKCR\\.d": {"": "D.Class"}, "HKCR\\D.Class": {}, "HKCR\\D.Class\\ShellFolder": {}}, "folder"),
+    (".e", {"HKCR\\.e": {"": "E.Class"}, "HKCR\\E.Class": {}, "HKCR\\E.Class\\CLSID": {"": "{E}"},
+            "HKCR\\CLSID\\{E}\\ShellFolder": {}}, "folder"),                      # a .zip, a library
+    (".f", {USER_CHOICE.format(ext=".f"): {"ProgId": "F.Chosen"}, "HKCR\\F.Chosen": {"IsShortcut": ""}},
+     "pointer"),                                                                  # the user's own choice
+    (".g", {"HKCR\\.g": {"": "G.Class"}, "HKCR\\G.Class": {}, "HKCR\\G.Class\\CLSID": {"": "{G}"}}, ""),
+    (".h", {}, ""),                                                               # no class at all
+])
+def test_the_registry_reader_finds_each_kind(ext: str, keys: dict[str, dict[str, str]], kind: str) -> None:
+    reg = _Registry(keys)
+    assert acting._shell_kind(ext, reg) == kind
+    assert len(reg.opened) <= 10  # bounded: no listing, a few keys
+
+
+@pytest.mark.parametrize("denied", ["HKCR\\.i", "HKCR\\I.Class", USER_CHOICE.format(ext=".i")])
+def test_the_registry_reader_says_unread_when_a_read_fails(denied: str) -> None:
+    reg = _Registry({"HKCR\\.i": {"": "I.Class"}, "HKCR\\I.Class": {}}, denied=(denied,))
+    assert acting._shell_kind(".i", reg) == "unread"
+
+
 @WINDOWS
 def test_the_real_registry_says_a_shortcut_is_a_pointer() -> None:
     assert acting._shell_kind(".lnk") == "pointer"
@@ -309,6 +378,9 @@ def test_only_one_pair_of_outer_quotes_is_taken_off(ws: Path, plain: None) -> No
     assert path == "" and CHARACTER in why, why
     path, why = acting.check_save_path(_ctx(ws), f'"{ws / "x.pdf"}')
     assert path == "" and "needs the FULL path" in why, why
+    # Two pairs: the inner pair is part of the text.
+    path, why = acting.check_save_path(_ctx(ws), f'""{ws / "x.pdf"}""')
+    assert path == "", why
 
 
 @pytest.mark.parametrize("name", ["50% off.pdf", "%TEMP%", "x%.pdf"])
@@ -539,3 +611,41 @@ async def test_save_is_checked_on_the_files_as_they_are_then(
         close_chat_turn(turn)
     assert res.ok is False and CUSTOMISED in res.error and "was not pressed" in res.error, res.error
     assert [r["action"] for r in act.requests] == ["set_value"]  # Save never reached the child
+
+
+class _WritesWhileOpen(H.Answers):
+    """A card for a key that, while it is open, has a desktop.ini written
+    into the folder the box's path goes through."""
+
+    def __init__(self, ini: Path, *answers: Any) -> None:
+        super().__init__(*answers)
+        self.ini = ini
+
+    async def __call__(self, req: Any, ctx: Any, *, name: str, args: dict) -> Any:
+        if name == "desktop_key":
+            self.ini.write_text("[.ShellClassInfo]\n", encoding="utf-8")
+        return await super().__call__(req, ctx, name=name, args=args)
+
+
+async def test_a_commit_is_checked_again_after_its_card(
+    db_dir: Path, monkeypatch: pytest.MonkeyPatch, plain: None
+) -> None:
+    # Enter in the file name box asks first; the folder changed while the
+    # card was open: the box's path is checked again after it.
+    (db_dir / "work" / "sub").mkdir()
+    want = db_dir / "work" / "sub" / "x.pdf"
+    act, look, tools = _setup_owned(db_dir, monkeypatch)
+    answers = _WritesWhileOpen(db_dir / "work" / "sub" / "desktop.ini", "allow", "allow")
+    turn = open_chat_turn(answers)
+    try:
+        c = H.ctx(db_dir / "work", turn)
+        assert (await look.execute({"program": "Notes"}, c)).ok is True
+        typed = await tools["desktop_type"].execute(
+            {"program": "Notes", "control": "42.1.7.1.1", "text": str(want)}, c)
+        assert typed.ok is True, typed.error
+        res = await tools["desktop_key"].execute({"program": "Notes", "control": "42.1.7.1.1", "key": "Enter"}, c)
+    finally:
+        close_chat_turn(turn)
+    assert [a["name"] for a in answers.asked] == ["desktop_key"]  # the card was asked, and allowed
+    assert res.ok is False and CUSTOMISED in res.error and "was not pressed" in res.error, res.error
+    assert [r["action"] for r in act.requests] == ["set_value"]  # the key never reached the child

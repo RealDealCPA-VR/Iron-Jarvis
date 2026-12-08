@@ -626,7 +626,7 @@ def _odd_character(text: str) -> str:
     return ""
 
 
-def _shell_kind(ext: str) -> str:
+def _shell_kind(ext: str, reg: Any = None) -> str:
     """What THIS PC's registry says a file ending in ``ext`` is to Windows,
     read NOW: ``"folder"`` (its class is a shell folder: a ``ShellFolder``
     key under the class or under the class's CLSID, as for ``.zip``, ``.cab``
@@ -635,13 +635,19 @@ def _shell_kind(ext: str) -> str:
     ``.website``, ``.appref-ms`` and ``.scf`` do), ``""`` (an ordinary file,
     or a type with no class) or ``"unread"`` (a read failed). Its class is
     the extension's default one and the user's own choice (``UserChoice``),
-    both. Off Windows "". A plain ``winreg`` read, BOUNDED (at most ten keys
-    opened, no listing); callers run it off the event loop. The seam the
-    tests control."""
-    if os.name != "nt" or not ext:
+    both. ``reg``: the registry module (``winreg``; a test gives its own).
+    Off Windows, with none given, "". A plain read, BOUNDED (at most ten
+    keys opened, no listing); callers run it off the event loop. The seam
+    the tests control."""
+    if not ext:
         return ""
-    import winreg  # noqa: PLC0415
+    if reg is None:
+        if os.name != "nt":
+            return ""
+        import winreg as _winreg  # noqa: PLC0415
 
+        reg = _winreg
+    winreg: Any = reg
     root = winreg.HKEY_CLASSES_ROOT
 
     def value(key: Any, name: str) -> str:
@@ -1062,6 +1068,7 @@ class _ActTool(Tool):
         found = D.dialogs(seen["nodes"], root_cls)
         gov = D.governing(seen["nodes"], idx, root_cls, found)
         checked = ""
+        rule = D.FREE
         if gov is not None:
             # A key is judged on every control it can land on (round 7).
             rule, where = D.verdict(seen["nodes"], idx, gov, self.action,
@@ -1117,6 +1124,13 @@ class _ActTool(Tool):
                 end = tail or (_risk_door.NO_RESOLVER_TAIL if resolver is None else _risk_door.NOT_ALLOWED_TAIL)
                 text = f"approval required: {decision.reason}. Nothing was done in {name}. {end}"
                 return _refused(text, program=name, risk=row, status="denied")
+            if rule == D.COMMIT and gov is not None:
+                # The card was open for a while: the box's path is checked
+                # again on the folders and files as they are now (35-b review
+                # round 8), before the child is asked.
+                _full, why = await asyncio.to_thread(check_save_path, ctx, _box_text(seen["nodes"], gov))
+                if why:
+                    return _refused(why + NOT_SAVED, program=name, code="outside", risk=row)
         # (8) the action, raced against Stop, through the one door to the child.
         request = {
             "op": "act", "action": self.action, "window": target.get("id"), "pid": target.get("pid"),

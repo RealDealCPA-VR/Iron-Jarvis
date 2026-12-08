@@ -695,14 +695,37 @@ controls, the way Windows lets screen readers use them, never with your mouse.
   dialog, which most programs use, Jarvis types the full path of the file
   into the file name box, and that path is checked first: it must be inside
   the chat's folder and a place Jarvis may write to, and be the file it
-  names: a path through a shortcut (a .lnk, .url or .pif file, or a folder
-  shown as a shortcut), to a file that is also somewhere else on this PC (a
-  hard link), with a name between percent signs (like %TEMP%), with a colon
-  after the drive, with a name Windows reads as another (a dot or a space at
-  the end of a name, or a device such as NUL), or that starts with two
-  backslashes is not, and a linked folder is checked where it leads. A path
-  that fails any of this is refused before a single letter is typed, and
-  Save (or Open) is pressed
+  names, by what Windows does with it. Jarvis refuses a path:
+  - through anything on the way that is not a real folder that exists: a
+    file Windows opens as a folder (a library, a saved search, a .zip or
+    .cab file) or a folder not made yet;
+  - that passes through a place outside the chat's folder on the way (a
+    linked folder, or a ".."), even when it ends inside it;
+  - with a name ending in a dot and braces, like "docs.{...}", which
+    Windows reads as a special place;
+  - through a folder, from the chat's folder down, that holds a desktop.ini
+    file (a customised folder, which Windows can show as another place);
+  - to a shortcut: a .lnk, .url, .pif, .website or .appref-ms file, or a
+    type this PC's Windows marks as a shortcut or opens as a folder (like
+    .zip), read when the path is checked; a type whose entry Jarvis cannot
+    read is refused too, unless it is a plain document, picture, sound or
+    video file;
+  - with a double quote (which a dialog reads as a list of several files),
+    *, ?, <, >, |, a percent sign or a control character in it, or a
+    character older programs on this PC read as another (like a full-width
+    backslash);
+  - to something already there that is not an ordinary file (a folder or a
+    link), or to a file that is also somewhere else on this PC (a hard
+    link); the same for a file the dialog may reach by adding an ending like
+    .txt to the name;
+  - with a colon after the drive, with a name Windows reads as another (a
+    dot or a space at the end of a name, or a device such as NUL), or that
+    starts with two backslashes.
+
+  A linked folder inside the chat's folder is checked where it leads. A
+  path that fails any of this is refused before a single letter is typed,
+  and the folders and the file are checked again as they are when Save is
+  pressed. Save (or Open) is pressed
   only while the box still holds the path that was checked (for Enter or
   Space, checked again just before the key). When the box, as Jarvis last
   saw it, holds anything else, Save is refused before you are asked
@@ -725,7 +748,9 @@ controls, the way Windows lets screen readers use them, never with your mouse.
   file?": you answer it. When Jarvis could not read the whole dialog, so it
   cannot tell whether it is a Save or Open dialog, it does nothing in it and
   says so; the same goes for a window inside the program's window whose
-  kind Jarvis could not read. A Windows dialog box with more controls than
+  kind Jarvis could not read. A key aimed elsewhere in the window that could
+  land in such a part is not pressed either, and Jarvis says it could not
+  read that part, not that a dialog is open. A Windows dialog box with more controls than
   Jarvis reads at once, like one with a long list of fonts, is one of these
   whatever it is: there, you act yourself.
   Another program's box, or a dialog Jarvis read whole that is not a Save
