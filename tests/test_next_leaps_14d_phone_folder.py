@@ -34,7 +34,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from datetime import timedelta
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -209,6 +209,8 @@ def test_a_clients_folder_binds_only_when_the_message_named_that_client(scene):
     _chat(scene, "Rent schedule", H_LANE, hours_ago=3)
     assert _bind(scene, "in the harbour lane folder, what is left?") == ""
     assert _bind(scene, "in the harbour lane folder for Hartleys, what is left?") == H_LANE
+    # A one-word name names the client only with a capital (the Handbook says so).
+    assert _bind(scene, "in the harbour lane folder for hartleys, what is left?") == ""
     # Another client named instead: still nothing.
     assert _bind(scene, "in the harbour lane folder for Smith, what is left?") == ""
 
@@ -307,12 +309,16 @@ def _titles(result) -> list[str]:
 async def test_work_history_asked_with_nothing_lists_the_named_folder(scene):
     _chat(scene, "Rent schedule", H_LANE, hours_ago=3)
     assert _titles(await _ask(scene)) == ["Contact form fix"]
-    # The controls: nothing named, words, a date, a kind, a client, a
-    # helper's call, off the phone: each reads as it did, not the folder.
+    # The controls: nothing named, words, a folder of its own, either date,
+    # a kind, a client, a helper's call, off the phone: each reads as it
+    # did, not the folder.
     assert "Logo ideas" in _titles(await _ask(scene, named=""))
     assert _titles(await _ask(scene, {"query": "logo"})) == ["Logo ideas"]
+    assert _titles(await _ask(scene, {"folder": SHOP})) == ["Logo ideas"]
     week = {"after": (utcnow() - timedelta(days=6)).date().isoformat()}
     assert "Logo ideas" in _titles(await _ask(scene, week))
+    tomorrow = {"before": (datetime.now() + timedelta(days=1)).date().isoformat()}
+    assert "Logo ideas" in _titles(await _ask(scene, tomorrow))
     assert "Logo ideas" in _titles(await _ask(scene, {"kinds": "chat"}))
     hartleys = await _ask(scene, {"client": "Hartleys"}, words="what is left for Hartleys?")
     assert _titles(hartleys) == ["Rent schedule"]
@@ -518,7 +524,7 @@ class _SMTP:
         pass
 
 
-def _mail(subject, body, *, memo=False):
+def _mail(subject, body, *, memo=False, files=()):
     from email.message import EmailMessage
 
     msg = EmailMessage()
@@ -530,6 +536,8 @@ def _mail(subject, body, *, memo=False):
     if memo:
         msg.add_attachment(b"\x00\x00\x00\x18ftypM4A memo", maintype="audio", subtype="mp4",
                            filename="New Recording 3.m4a")
+    for name in files:
+        msg.add_attachment(b"plain notes", maintype="text", subtype="plain", filename=name)
     return msg
 
 
@@ -622,6 +630,61 @@ def test_a_reply_or_forward_subject_names_no_folder(tmp_path, monkeypatch):
     ]
     seen, _fake = _run_door(d, monkeypatch, [], channel=_mailbox(monkeypatch, mails))
     assert seen["named"] == ["", "", "", "", str(site)]
+
+
+@pytest.mark.usefixtures("no_network")
+def test_a_file_emailed_with_its_name_for_a_subject_names_no_folder(tmp_path, monkeypatch):
+    """A share sheet fills a new e-mail's subject with the file's name, so a
+    file shared by e-mail with nothing typed names no folder, as a file sent
+    to Telegram with no words names none. A line that is only the names of
+    the message's files is not the owner's words, wherever it stands."""
+    d, app = _door(tmp_path, monkeypatch)
+    site = tmp_path / "Website"
+    site.mkdir()
+    _chat(SimpleNamespace(engine=d.platform.engine), "Contact form fix", str(site), hours_ago=2)
+    plan = "Website folder plan.txt"
+    mails = [
+        _mail(plan, "Sent from my iPhone", files=[plan]),
+        # Without its extension; two files' names; the name as the body's only line.
+        _mail("Website folder plan", "", files=[plan]),
+        _mail(f"{plan}, notes.txt", "", files=[plan, "notes.txt"]),
+        _mail("A file", plan, files=[plan]),
+        # A file that is not taken (not a kind taken from the phone): its name still names nothing.
+        _mail("Website folder setup.exe", "", files=["Website folder setup.exe"]),
+        # The controls: the owner's own words beside it name the folder, and
+        # so does a subject that is more than a file's name.
+        _mail(plan, "in the website folder, what is left?", files=[plan]),
+        _mail("Website folder: what is left?", "", files=["notes.txt"]),
+    ]
+    seen, _fake = _run_door(d, monkeypatch, [], channel=_mailbox(monkeypatch, mails))
+    assert seen["named"] == ["", "", "", "", "", str(site), str(site)]
+    # The turn still reads the whole e-mail: only the folder is read from less.
+    assert plan in seen["system"][0]
+
+
+@pytest.mark.usefixtures("no_network")
+def test_a_message_forwarded_into_the_chat_names_no_folder(tmp_path, monkeypatch):
+    """A message the owner forwards into the bot's chat is someone else's
+    words (Telegram marks it), so it names no folder, as an e-mail's
+    forwarded part names none. The turn still reads it."""
+    from tests._fakes.phone_files import message
+
+    d, app = _door(tmp_path, monkeypatch)
+    site = tmp_path / "Website"
+    site.mkdir()
+    _chat(SimpleNamespace(engine=d.platform.engine), "Contact form fix", str(site), hours_ago=2)
+    words = "the website folder is done, the form works"
+    bob = {"id": 555, "is_bot": False, "first_name": "Bob"}
+    seen, _fake = _run_door(d, monkeypatch, [], updates=[
+        message(10, text=words, forward_origin={"type": "user", "sender_user": bob, "date": 1765000000}),
+        # The older fields some clients still send.
+        message(11, text=words, forward_from=bob, forward_date=1765000000),
+        message(12, text=words, forward_sender_name="Bob", forward_date=1765000000),
+        # The control: the same words typed by the owner.
+        message(13, text=words),
+    ])
+    assert seen["named"] == ["", "", "", str(site)]
+    assert words in seen["system"][0]
 
 
 @pytest.mark.usefixtures("no_network")

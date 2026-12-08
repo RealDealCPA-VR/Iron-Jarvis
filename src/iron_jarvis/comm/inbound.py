@@ -154,23 +154,58 @@ def files_only_line(names: list[str]) -> str:
     return f"(Sent with no message: {', '.join(names)})"
 
 
+#: 14-d: what stands between several file names on one line
+#: ("plan.docx, notes.txt", "plan.docx and notes.txt").
+_NAME_LIST = re.compile(r"\s*(?:[,;&+]|\band\b)\s*", re.IGNORECASE)
+
+
+def _only_file_names(line: str, names: set[str]) -> bool:
+    """Is ``line`` nothing but the names of the message's files (``names``:
+    each as :func:`_bare`, with and without its extension), one or several?"""
+    whole = _bare(line)
+    if not whole:
+        return False
+    if whole in names:
+        return True
+    parts = [p for p in (_bare(x) for x in _NAME_LIST.split(line)) if p]
+    return bool(parts) and all(p in names for p in parts)
+
+
+def _without_file_names(words: str, file_names: list[str]) -> str:
+    """``words`` less every line that is only the names of the message's
+    files (14-d): a share sheet fills a new e-mail's subject with the file's
+    name, and a file's name is not the owner's words."""
+    names = {b for n in file_names for b in (_bare(n), _bare(Path(str(n or "")).stem)) if b}
+    if not names:
+        return words
+    return "\n".join(line for line in str(words or "").splitlines() if not _only_file_names(line, names))
+
+
 def folder_words(msg: InboundMessage, text: str, *, kept_names: list[str], heard: str = "") -> str:
     """NEXT LEAPS 14-d: the owner's OWN words of THIS message, the only
     words a folder is read from (``workmap/phone_folder``). ``text`` is what
     the turn reads. Files sent with no message: none (the turn's line names
-    the files, :func:`files_only_line`). An e-mail (its ``own_words`` set):
-    what the owner typed into it (``base.typed_in_email``: the subject
-    unless a reply's or a forward's, the body up to the earlier e-mail it
-    quotes or forwards), then the words heard in a voice memo it carried.
-    Any other message: all of ``text``."""
+    the files, :func:`files_only_line`). A forwarded message
+    (``msg.forwarded``): none (someone else's words). An e-mail (its
+    ``own_words`` set): what the owner typed into it
+    (``base.typed_in_email``: the subject unless a reply's or a forward's,
+    the body up to the earlier e-mail it quotes or forwards), then the words
+    heard in a voice memo it carried. Any other message: all of ``text``.
+    Either way, a line that is only the names of the message's files (kept
+    or not) is dropped (:func:`_without_file_names`)."""
     if kept_names and text == files_only_line(list(kept_names)):
+        return ""
+    if getattr(msg, "forwarded", False):
         return ""
     own = getattr(msg, "own_words", None)
     if own is None:
-        return text
-    raw = getattr(msg, "raw", None)
-    subject = raw.get("subject", "") if isinstance(raw, dict) else ""
-    return "\n\n".join(p for p in (typed_in_email(subject, own), str(heard or "").strip()) if p)
+        typed = text
+    else:
+        raw = getattr(msg, "raw", None)
+        subject = raw.get("subject", "") if isinstance(raw, dict) else ""
+        typed = "\n\n".join(p for p in (typed_in_email(subject, own), str(heard or "").strip()) if p)
+    sent = [str(getattr(f, "name", "") or "") for f in (getattr(msg, "files", None) or [])]
+    return _without_file_names(typed, [*kept_names, *sent])
 
 
 def _bare(words: str) -> str:

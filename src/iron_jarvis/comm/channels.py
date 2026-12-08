@@ -37,6 +37,11 @@ _log = get_logger("comm")
 SLACK_POST_MESSAGE_URL = "https://slack.com/api/chat.postMessage"
 SLACK_API = "https://slack.com/api/"
 TELEGRAM_API = "https://api.telegram.org"
+#: 14-d: the fields Telegram puts on a message the sender forwarded
+#: (``forward_origin`` since Bot API 7.0, the older ones before it).
+_TELEGRAM_FORWARD_KEYS = (
+    "forward_origin", "forward_from", "forward_from_chat", "forward_sender_name", "forward_date",
+)
 #: 10-b: the only address a file going to Slack is uploaded to (the address
 #: Slack hands back is checked against it before any bytes are sent).
 SLACK_UPLOAD_HOST = "https://files.slack.com/"
@@ -555,11 +560,14 @@ class TelegramChannel(Channel):
                 chat = msg.get("chat") or {}
                 group = msg.get("media_group_id")
                 key = (chat.get("id"), group)
+                # 14-d: a forward's words are someone else's (they name no folder).
+                forwarded = any(k in msg for k in _TELEGRAM_FORWARD_KEYS)
                 if group and key in albums:
                     held = albums[key]
                     held.files.extend(files)
                     if text and not held.text:
                         held.text = text
+                    held.forwarded = held.forwarded or forwarded
                     if isinstance(update_id, int):
                         held.update_id = max(int(held.update_id or 0), update_id)
                     continue
@@ -571,6 +579,7 @@ class TelegramChannel(Channel):
                     is_bot=bool(frm.get("is_bot", False)),
                     raw=upd,
                     files=files,
+                    forwarded=forwarded,
                 )
                 if group:
                     albums[key] = inbound

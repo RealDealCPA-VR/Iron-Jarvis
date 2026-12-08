@@ -153,6 +153,10 @@ class InboundMessage:
     #: (:func:`without_signoff`). 14-d: a folder is read from them (with the
     #: subject when it is not a reply's, :func:`typed_in_email`).
     own_words: str | None = None
+    #: 14-d: the sender forwarded this message from someone else (Telegram
+    #: marks a forward): its words are not theirs, so they name no folder
+    #: (``inbound.folder_words``). The turn still reads them.
+    forwarded: bool = False
     #: 10-b: a button press, not a message (``text`` is empty). Read only
     #: after the allowlist and the private-chat guard, like everything else:
     #: a stranger's press resolves nothing.
