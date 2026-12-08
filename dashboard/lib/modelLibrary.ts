@@ -92,12 +92,42 @@ export const REMOTE_POLL_MS = 3000;
  *  first one when it is shown counts), and says so. */
 export const UNLISTED_AFTER_READS = 2;
 
+/** 43-c (third review): chat's card for a download on another computer
+ *  that is missing from the list while that computer did not send its
+ *  downloads asks again this often instead (only while the window shows), so
+ *  a download still running there is shown again when it answers. */
+export const NOT_READ_POLL_MS = 30_000;
+
+/** 43-c (third review): what asking another computer for its downloads came
+ *  to, by its server's id (GET /fleet/downloads `read`): it sent them, it did
+ *  not answer, it answered without them, or it said no for good. A server the
+ *  answer does not name was not asked. */
+export type DownloadsRead = "answered" | "unanswered" | "unsent" | "refused";
+const DOWNLOADS_READS: ReadonlySet<string> = new Set(["answered", "unanswered", "unsent", "refused"]);
+
 /** 43-c (second review): a chat card whose download the list no longer
- *  holds (it is older than the newest 20, or the computer it ran on stopped
- *  listing it: its switch went off, the pairing went, it stopped answering). */
+ *  holds: this PC's own list, or another computer that answered with its
+ *  downloads and without this one (it is older than the newest 20, or that
+ *  computer lost it). Third review: never said of a computer that did not
+ *  send its downloads (notReadWords). */
 export function unlistedWords(server: string, remote: boolean): string {
   const where = remote ? server || "That computer" : "This computer";
   return `${where} no longer lists this download, so how far it got is not known here. Model servers › Models shows what is there now.`;
+}
+
+/** 43-c (third review): chat's card for a download on another computer that
+ *  is missing from the list because that computer's downloads could not be
+ *  read (`how`; "" = this computer did not ask it: the pairing is gone, its
+ *  switch is off as far as this computer knows, or it has not answered since
+ *  this computer started). Says what happened, and never that it stopped. */
+export function notReadWords(server: string, how: DownloadsRead | ""): string {
+  const where = server || "that computer";
+  const unknown = "so how far this download got is not known here.";
+  const again = "It is asked again every 30 seconds while this window is open.";
+  if (how === "unanswered") return `${server || "That computer"} did not answer just now, ${unknown} ${again}`;
+  if (how === "unsent") return `${server || "That computer"} answered without its downloads just now, ${unknown} ${again}`;
+  if (how === "refused") return `${server || "That computer"} no longer lets this computer see its downloads, ${unknown}`;
+  return `This computer cannot see the downloads on ${where} just now, ${unknown} ${again}`;
 }
 
 /** 43-b: one model a server has installed. `loaded` null = not known. */
@@ -334,10 +364,15 @@ export function remoteRunning(list: Download[]): boolean {
 
 /** 43-c: a download on another computer sends no event here. While `active`
  *  (one runs there, and only then), the downloads are read again every
- *  REMOTE_POLL_MS, one read at a time (a computer slow to answer never piles
- *  reads up), and not while the window is hidden; each list read goes to
- *  `onList`. The Models tab and the chat card under a reply both use it. */
-export function useRemoteDownloadsPoll(active: boolean, onList: (list: Download[]) => void): void {
+ *  `every` ms (REMOTE_POLL_MS unless said), one read at a time (a computer
+ *  slow to answer never piles reads up), and not while the window is hidden;
+ *  each list read goes to `onList` with what asking each other computer came
+ *  to (`read`). The Models tab and the chat card under a reply both use it. */
+export function useRemoteDownloadsPoll(
+  active: boolean,
+  onList: (list: Download[], read: Record<string, DownloadsRead>) => void,
+  every: number = REMOTE_POLL_MS,
+): void {
   const latest = useRef(onList);
   latest.current = onList;
   useEffect(() => {
@@ -348,20 +383,20 @@ export function useRemoteDownloadsPoll(active: boolean, onList: (list: Download[
       if (reading) return;
       if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
       reading = true;
-      readDownloads()
-        .then((list) => {
-          if (live) latest.current(list);
+      readDownloadList()
+        .then((got) => {
+          if (live) latest.current(got.downloads, got.read);
         })
         .catch(() => undefined)
         .finally(() => {
           reading = false;
         });
-    }, REMOTE_POLL_MS);
+    }, every);
     return () => {
       live = false;
       clearInterval(t);
     };
-  }, [active]);
+  }, [active, every]);
 }
 
 /** Fold one download event into a list (newest first), by id. */
@@ -466,9 +501,25 @@ export async function startDownload(node: string, model: string): Promise<Downlo
   return decodeDownload(res?.download);
 }
 
+/** The newest downloads, and (43-c, third review) what asking each other
+ *  computer for its downloads came to, by its server's id. */
+export async function readDownloadList(): Promise<{ downloads: Download[]; read: Record<string, DownloadsRead> }> {
+  const res = await get<{ downloads?: unknown; read?: unknown }>("/fleet/downloads");
+  const downloads = Array.isArray(res?.downloads)
+    ? res.downloads.map(decodeDownload).filter((d): d is Download => !!d)
+    : [];
+  const read: Record<string, DownloadsRead> = {};
+  const raw = res?.read;
+  if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+    for (const [id, how] of Object.entries(raw as Record<string, unknown>).slice(0, 200)) {
+      if (typeof how === "string" && DOWNLOADS_READS.has(how)) read[id.slice(0, 80)] = how as DownloadsRead;
+    }
+  }
+  return { downloads, read };
+}
+
 export async function readDownloads(): Promise<Download[]> {
-  const res = await get<{ downloads?: unknown }>("/fleet/downloads");
-  return Array.isArray(res?.downloads) ? res.downloads.map(decodeDownload).filter((d): d is Download => !!d) : [];
+  return (await readDownloadList()).downloads;
 }
 
 export async function cancelDownload(id: string): Promise<Download | null> {

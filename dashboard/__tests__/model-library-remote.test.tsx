@@ -19,6 +19,12 @@
  *    the newest 20, or a computer that stopped listing it) is never shown
  *    running and is not read forever: it says so after two reads (this PC's
  *    own, after one), and nothing is read again.
+ *  - Third review: only a computer that answered with its downloads is said
+ *    to no longer list one. When its downloads could not be read (it did not
+ *    answer, answered without them, or was not asked) the card says that and
+ *    asks again every 30 s, so a download still running there shows again; a
+ *    computer that says no for good ends the reading. The card never reads
+ *    again before its first read has answered.
  *
  * The REAL ModelLibrary; only the transport is mocked.
  */
@@ -26,10 +32,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render, screen, within } from "@testing-library/react";
 
+/** One answer of GET /fleet/downloads: its rows, or its rows and `read`. */
+type ListAnswer = Record<string, unknown>[] | { downloads: Record<string, unknown>[]; read: Record<string, string> };
+
 const hooks = vi.hoisted(() => ({
   gets: [] as string[],
   library: {} as Record<string, unknown>,
-  downloads: [] as Record<string, unknown>[][],
+  downloads: [] as ListAnswer[],
   /** A computer slow to answer: the downloads read waits for `release`. */
   slow: false,
   release: null as null | (() => void),
@@ -48,15 +57,16 @@ vi.mock("@/lib/api", () => ({
     if (path.startsWith("/fleet/library")) return Promise.resolve(hooks.library);
     if (path === "/fleet/downloads") {
       const next = hooks.downloads.length > 1 ? hooks.downloads.shift()! : hooks.downloads[0] ?? [];
+      const body = Array.isArray(next) ? { downloads: next } : next;
       if (hooks.slow) {
         return new Promise((resolve) => {
           hooks.release = () => {
             hooks.slow = false;
-            resolve({ downloads: next });
+            resolve(body);
           };
         });
       }
-      return Promise.resolve({ downloads: next });
+      return Promise.resolve(body);
     }
     return Promise.resolve({});
   }),
@@ -73,9 +83,11 @@ import { ModelLibrary } from "@/components/fleet/ModelLibrary";
 import { ConfigCards } from "@/components/chat/ConfigCards";
 import { decodeConfigCards } from "@/lib/configCards";
 import {
+  NOT_READ_POLL_MS,
   REMOTE_POLL_MS,
   UNLISTED_AFTER_READS,
   decodeDownload,
+  notReadWords,
   progressWords,
   unlistedWords,
 } from "@/lib/modelLibrary";
@@ -119,6 +131,11 @@ function remoteRow(state: string, over: Record<string, unknown> = {}) {
     server: "desk · Ollama", in_menu: false, menu_step: "", remote: true, asked_by: "", can_cancel: true,
     ...over,
   };
+}
+
+/** What asking the desk for its downloads came to (the list's `read`). */
+function said(how: string, rows: Record<string, unknown>[] = []): ListAnswer {
+  return { downloads: rows, read: { "peer-0123456789": how } };
 }
 
 const downloadReads = () => hooks.gets.filter((g) => g === "/fleet/downloads").length;
@@ -325,7 +342,7 @@ describe("chat's download card: a download on another computer", () => {
 
   it("a download the other computer does not list: two reads, then it says so and reads nothing again", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: false });
-    hooks.downloads = [[]];
+    hooks.downloads = [said("answered")];
     render(<ConfigCards cards={card("peer-0123456789~dl_1", "desk · Ollama")} onSettle={() => {}} />);
     await flush();
     expect(downloadReads()).toBe(1);
@@ -345,7 +362,7 @@ describe("chat's download card: a download on another computer", () => {
 
   it("a running download that drops off the list is not shown running: it says so after two reads", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: false });
-    hooks.downloads = [[remoteRow("downloading")], []];
+    hooks.downloads = [[remoteRow("downloading")], said("answered")];
     render(<ConfigCards cards={card("peer-0123456789~dl_1", "desk · Ollama")} onSettle={() => {}} />);
     await flush();
     expect(words()).toContain("50%");
@@ -368,7 +385,7 @@ describe("chat's download card: a download on another computer", () => {
 
   it("one read that misses it, then it is listed again: the row carries on", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: false });
-    hooks.downloads = [[remoteRow("downloading")], [], [remoteRow("downloading", { percent: 80, bytes_done: 4_160_000_000 })]];
+    hooks.downloads = [[remoteRow("downloading")], said("answered"), [remoteRow("downloading", { percent: 80, bytes_done: 4_160_000_000 })]];
     render(<ConfigCards cards={card("peer-0123456789~dl_1", "desk · Ollama")} onSettle={() => {}} />);
     await flush();
     await act(async () => {
@@ -395,6 +412,135 @@ describe("chat's download card: a download on another computer", () => {
       await vi.advanceTimersByTimeAsync(REMOTE_POLL_MS * 5);
     });
     expect(downloadReads()).toBe(1);
+  });
+
+  // 43-c (third review): the desk not answering read "no longer lists this
+  // download" and the card never read again, so a desk that answered again
+  // with the download still running was never shown.
+  const notRead = () => screen.queryByTestId("download-card-not-read")?.textContent ?? "";
+
+  it("a desk that stops answering: the card says it did not answer, asks every 30 s, and shows it again", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: false });
+    const quiet = remoteRow("downloading", { unanswered: "desk did not answer just now; this is what it said last." });
+    hooks.downloads = [
+      [remoteRow("downloading")],
+      said("unanswered", [quiet]), said("unanswered", [quiet]), said("unanswered", [quiet]),
+      said("unanswered", [quiet]), said("unanswered", [quiet]),
+      said("unanswered"), said("unanswered"),
+      [remoteRow("downloading", { percent: 90, bytes_done: 4_680_000_000 })],
+    ];
+    render(<ConfigCards cards={card("peer-0123456789~dl_1", "desk · Ollama")} onSettle={() => {}} />);
+    await flush();
+    expect(words()).toContain("50%");
+    for (let i = 0; i < 5; i++) {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(REMOTE_POLL_MS);
+      });
+    }
+    expect(downloadReads()).toBe(6);
+    expect(words()).toContain("desk did not answer just now");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(REMOTE_POLL_MS);
+    });
+    expect(downloadReads()).toBe(7);
+    expect(notRead()).toBe(notReadWords("desk · Ollama", "unanswered"));
+    expect(notRead()).toMatch(/^desk · Ollama did not answer just now, so how far this download got is not known here/);
+    expect(unlisted()).toBe("");
+    expect(screen.queryByTestId("download-card-row")).toBeNull();
+    // Asked again, every 30 s while it does not answer.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(REMOTE_POLL_MS);
+    });
+    expect(downloadReads()).toBe(7);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(NOT_READ_POLL_MS - REMOTE_POLL_MS);
+    });
+    expect(downloadReads()).toBe(8);
+    expect(notRead()).toMatch(/did not answer just now/);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(NOT_READ_POLL_MS);
+    });
+    expect(downloadReads()).toBe(9);
+    // It answers again with the download still running: shown, every 3 s again.
+    expect(words()).toContain("90%");
+    expect(notRead()).toBe("");
+    expect(unlisted()).toBe("");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(REMOTE_POLL_MS);
+    });
+    expect(downloadReads()).toBe(10);
+  });
+
+  it("a desk this computer did not ask (not heard from since it started): says so, asks every 30 s", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: false });
+    hooks.downloads = [[], [remoteRow("downloading", { percent: 60, bytes_done: 3_120_000_000 })]];
+    render(<ConfigCards cards={card("peer-0123456789~dl_1", "desk · Ollama")} onSettle={() => {}} />);
+    await flush();
+    expect(notRead()).toBe(notReadWords("desk · Ollama", ""));
+    expect(notRead()).toMatch(/^This computer cannot see the downloads on desk · Ollama just now/);
+    expect(unlisted()).toBe("");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(NOT_READ_POLL_MS - 10);
+    });
+    expect(downloadReads()).toBe(1);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(20);
+    });
+    expect(downloadReads()).toBe(2);
+    expect(words()).toContain("60%");
+  });
+
+  it("a desk that answered without its downloads says that, never that it no longer lists it", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: false });
+    hooks.downloads = [said("unsent")];
+    render(<ConfigCards cards={card("peer-0123456789~dl_1", "desk · Ollama")} onSettle={() => {}} />);
+    await flush();
+    expect(notRead()).toBe(notReadWords("desk · Ollama", "unsent"));
+    expect(notRead()).toMatch(/^desk · Ollama answered without its downloads just now/);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(NOT_READ_POLL_MS * 2);
+    });
+    expect(downloadReads()).toBe(3);
+    expect(unlisted()).toBe("");
+  });
+
+  it("a desk that says no for good: says so, and nothing is read again", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: false });
+    hooks.downloads = [[remoteRow("downloading")], said("refused")];
+    render(<ConfigCards cards={card("peer-0123456789~dl_1", "desk · Ollama")} onSettle={() => {}} />);
+    await flush();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(REMOTE_POLL_MS);
+    });
+    expect(downloadReads()).toBe(2);
+    expect(notRead()).toBe(notReadWords("desk · Ollama", "refused"));
+    expect(notRead()).toMatch(/^desk · Ollama no longer lets this computer see its downloads/);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(NOT_READ_POLL_MS * 3);
+    });
+    expect(downloadReads()).toBe(2);
+  });
+
+  it("never reads again before its first read has answered (one read at a time)", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: false });
+    hooks.downloads = [[remoteRow("downloading")]];
+    hooks.slow = true;
+    render(<ConfigCards cards={card("peer-0123456789~dl_1", "desk · Ollama")} onSettle={() => {}} />);
+    await flush();
+    expect(downloadReads()).toBe(1);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(REMOTE_POLL_MS * 3);
+    });
+    expect(downloadReads()).toBe(1);
+    await act(async () => {
+      hooks.release?.();
+      await Promise.resolve();
+    });
+    expect(words()).toContain("50%");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(REMOTE_POLL_MS);
+    });
+    expect(downloadReads()).toBe(2);
   });
 
   it("a row kept while its computer did not answer says so", () => {

@@ -18,7 +18,7 @@
  * quiet Continue carries the user's task on (lib/appConnect).
  */
 
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import Link from "next/link";
 import { ArrowRight, Check, Download as DownloadIcon, Eye, EyeOff, KeyRound, RotateCcw, Settings2 } from "lucide-react";
 import { get, post } from "@/lib/api";
@@ -44,13 +44,17 @@ import { ModelTryCard, type ChatModelNow } from "@/components/fleet/ModelTryCard
 import {
   DOWNLOAD_EVENT_TYPES,
   LIBRARY_HREF,
+  NOT_READ_POLL_MS,
+  REMOTE_POLL_MS,
   UNLISTED_AFTER_READS,
   foldDownload,
   isRemoteDownload,
-  readDownloads,
+  notReadWords,
+  readDownloadList,
   unlistedWords,
   useRemoteDownloadsPoll,
   type Download,
+  type DownloadsRead,
 } from "@/lib/modelLibrary";
 import { useEvents } from "@/lib/useEvents";
 import {
@@ -76,26 +80,64 @@ import {
  * running: the card says so in place of the row, and nothing is read again.
  * This PC's list is its own record, so one read decides; another computer's
  * after UNLISTED_AFTER_READS reads in a row (one it missed is not the end).
+ *
+ * 43-c (third review): only a computer that ANSWERED with its downloads, and
+ * without this one, is said to no longer list it. When its computer's
+ * downloads could not be read (the list's `read`: it did not answer, it
+ * answered without them, or this computer did not ask it), the card says
+ * that, and asks again every NOT_READ_POLL_MS while the window shows, so a
+ * download still running there is shown again; one that says no for good
+ * ends the reading.
  */
 function ModelDownloadCardView({ card }: { card: ModelDownloadCard }) {
   const [rows, setRows] = useState<Download[]>([]);
   const remoteId = isRemoteDownload(card.id);
+  // The server it runs on (`<server id>~<its id there>`).
+  const serverId = card.id.split("~")[0];
   const [unlisted, setUnlisted] = useState(false);
+  // Its computer's downloads could not be read this time, and why (null: read).
+  const [notRead, setNotRead] = useState<DownloadsRead | "" | null>(null);
   // No read again before the first one has answered (one read at a time).
   const [readOnce, setReadOnce] = useState(false);
   const misses = useRef(0);
+  const take = useCallback(
+    (list: Download[], read: Record<string, DownloadsRead>) => {
+      const mine = list.filter((d) => d.id === card.id);
+      if (mine.length) {
+        misses.current = 0;
+        setNotRead(null);
+        setRows(mine);
+        return;
+      }
+      if (!remoteId) {
+        setUnlisted(true);
+        return;
+      }
+      const how = read[serverId] ?? "";
+      if (how !== "answered") {
+        // Nothing was said about it: not a read that misses it.
+        misses.current = 0;
+        setNotRead(how);
+        return;
+      }
+      setNotRead(null);
+      misses.current += 1;
+      if (misses.current >= UNLISTED_AFTER_READS) {
+        setRows([]);
+        setUnlisted(true);
+      }
+    },
+    [card.id, remoteId, serverId],
+  );
   useEffect(() => {
     let live = true;
     misses.current = 0;
     setUnlisted(false);
+    setNotRead(null);
     setReadOnce(false);
-    readDownloads()
-      .then((list) => {
-        if (!live) return;
-        const mine = list.filter((d) => d.id === card.id);
-        if (mine.length) setRows(mine);
-        else if (!remoteId) setUnlisted(true);
-        else misses.current = 1;
+    readDownloadList()
+      .then((got) => {
+        if (live) take(got.downloads, got.read);
       })
       .catch(() => undefined)
       .finally(() => {
@@ -104,7 +146,7 @@ function ModelDownloadCardView({ card }: { card: ModelDownloadCard }) {
     return () => {
       live = false;
     };
-  }, [card.id, remoteId]);
+  }, [take]);
   const { events } = useEvents(20, { types: DOWNLOAD_EVENT_TYPES });
   useEffect(() => {
     const mine = events.filter((e) => e.payload?.id === card.id);
@@ -132,21 +174,14 @@ function ModelDownloadCardView({ card }: { card: ModelDownloadCard }) {
     // Chat started it from this computer, so its Cancel is this computer's.
     can_cancel: true,
   };
-  useRemoteDownloadsPoll(remote && readOnce && !unlisted && row.state === "downloading", (list) => {
-    const mine = list.filter((d) => d.id === card.id);
-    if (mine.length) {
-      misses.current = 0;
-      setRows(mine);
-      return;
-    }
-    misses.current += 1;
-    if (misses.current >= UNLISTED_AFTER_READS) {
-      setRows([]);
-      setUnlisted(true);
-    }
-  });
+  useRemoteDownloadsPoll(
+    remote && readOnce && !unlisted && notRead !== "refused" && row.state === "downloading",
+    take,
+    notRead === null ? REMOTE_POLL_MS : NOT_READ_POLL_MS,
+  );
   // An event for it (this PC's own) still shows its row.
   const gone = unlisted && rows.length === 0;
+  const unknown = !gone && remote && notRead !== null;
   return (
     <div
       data-testid="download-card"
@@ -162,6 +197,10 @@ function ModelDownloadCardView({ card }: { card: ModelDownloadCard }) {
       {gone ? (
         <p data-testid="download-card-unlisted" className="text-[12px] text-zinc-400">
           {unlistedWords(card.server, remote)}
+        </p>
+      ) : unknown ? (
+        <p data-testid="download-card-not-read" className="text-[12px] text-zinc-400">
+          {notReadWords(card.server, notRead ?? "")}
         </p>
       ) : (
         <DownloadProgress
