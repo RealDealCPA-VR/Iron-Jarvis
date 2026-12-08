@@ -1376,6 +1376,39 @@ class Notifier:
                 results[name] = {"ok": False, "detail": f"{type(exc).__name__}: {exc}"}
         return results
 
+    def notify_file(
+        self,
+        paths: list[str],
+        channels: list[str] | None = None,
+        *,
+        caption: str = "",
+    ) -> dict[str, list[dict[str, Any]]]:
+        """10-c: send FILES to ``channels`` (or the default/all), each through
+        the destination's own ``send_files`` (Telegram, Slack, email), to the
+        address its lines go to. ``{destination: [one result per path]}``.
+        "This PC" and a destination that takes no files answer that in words
+        for every path; nothing raises. A failure is never the exception's
+        own text (a file address can carry a bot token): only its kind.
+        BLOCKING (uploads): call it off the event loop. The one caller is
+        ``comm/media.send_to_phone``, which applies the caps, the folder rule
+        and the Local only ask first."""
+        files = [str(p) for p in paths or [] if str(p or "").strip()]
+        results: dict[str, list[dict[str, Any]]] = {}
+        for name in self._targets(channels):
+            channel = self._channels.get(name)
+            if channel is None:
+                results[name] = [{"ok": False, "detail": "that destination is not set up"} for _ in files]
+                continue
+            if is_desktop_channel(channel) or not getattr(channel, "supports_files", False):
+                results[name] = [{"ok": False, "detail": "this destination can't take files"} for _ in files]
+                continue
+            try:
+                got = list(channel.send_files(files, caption=caption) or [])
+            except Exception as exc:  # noqa: BLE001 — a channel never breaks the fan-out
+                got = [{"ok": False, "detail": f"the upload failed ({type(exc).__name__})"} for _ in files]
+            results[name] = (got + [{"ok": False, "detail": "it did not go"}] * len(files))[: len(files)]
+        return results
+
     def _approval_buttons(self, targets: list[str], payload: dict) -> dict[str, list[tuple[str, str]]]:
         """Approve and Deny under an approval's alert (10-b), on each
         destination that can take a press AND answer it: buttons, two-way

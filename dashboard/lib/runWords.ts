@@ -325,6 +325,8 @@ const AGENT_TOOLS: Readonly<Record<string, AgentToolWords>> = {
   // Next leaps 11-a: your paired phones (mission.py is the twin).
   phone_status: { did: "Looked at your paired phones", noun: "paired phones list" },
   phone_switch_off: { did: "Switched off a paired phone", noun: "paired phone switch" },
+  // 10-c: a file sent to the phone. Twin: mission._RUN_TOOL_WORDS.
+  phone_send: { did: "Sent a file to your phone", noun: "file sent to your phone" },
   // Next leaps 43-a: the model library.
   model_library: { did: "Looked at which models fit this PC", noun: "model library" },
   model_download: { did: "Started downloading a model", noun: "model download" },

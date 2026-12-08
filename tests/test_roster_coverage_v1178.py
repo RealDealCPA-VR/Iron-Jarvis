@@ -467,6 +467,12 @@ _OFF_ROSTER_BY_DESIGN = {
     # run has no business switching a phone off. Pinned by
     # tests/test_leap11a_phone_records.py.
     "phone_status", "phone_switch_off",
+    # Next leaps 10-c: one file sent to the phone, asked for in chat, where
+    # the owner is present (a card every time on the PC; on the phone only
+    # into the chat that asked); chat arms it by its words
+    # (comm.phone_send.tools_for). An agent run never sends a file out by
+    # itself. Pinned by tests/test_leap10c_send_to_phone.py.
+    "phone_send",
     # Next leaps 43-a: the model library from chat, where the owner is
     # present (a download asks on its own once-only card, every time); chat
     # arms them (settings.records_library.library_tools_for). Pinned by

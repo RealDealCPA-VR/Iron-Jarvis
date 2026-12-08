@@ -102,6 +102,11 @@ DESTINATION_TOOLS: dict[str, Destination] = _rows(
     # Next leaps 41-c: a paired computer, by name; its own check asks EVERY
     # time all the same (Allow once), naming what goes.
     ("send_to_computer", FIXED, "Sends this chat to a paired computer, by name; asks every time (Allow once)."),
+    # 10-c: a destination the user set up (Telegram, Slack, email), by name;
+    # its own check asks every time on the PC, and on the phone it goes only
+    # to the chat that asked, after the sender's Send.
+    ("phone_send", FIXED, "Sends one file to a destination the user set up, by name; asks every time "
+                          "(Allow once) on the PC, and on the phone only into the chat that asked."),
     ("mcp_read_resource", FIXED, "An app or server already connected."),
     ("mcp_list_resources", FIXED, "An app or server already connected."),
     ("model_server_remove", FIXED, "Removes a server already added; sends nothing."),

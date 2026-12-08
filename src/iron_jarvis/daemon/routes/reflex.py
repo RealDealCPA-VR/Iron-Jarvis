@@ -85,6 +85,8 @@ def register(app: FastAPI, d) -> None:
         from ...reflex import limits as _limits
 
         row = rule.model_dump()
+        # 10-c: NULL (an older row) reads as off.
+        row["send_files"] = getattr(rule, "send_files", False) is True
         row.update(_starts.describe_for(d.platform, rule))
         row["reports_to"] = _cd.reports_to_view(rule.chat_thread_id, titles)
         start = rule.decoded_start()
@@ -176,6 +178,8 @@ def register(app: FastAPI, d) -> None:
             agent_name=agent,
             workspace_root=root,
             max_fires_per_hour=body.max_fires_per_hour,
+            # 10-c: "Send its files to my phone" (off unless ticked).
+            send_files=body.send_files is True,
         )
         if rule.source == "file":
             problem = _records.sync_rule_watcher(d.platform, rule.id)
@@ -269,6 +273,9 @@ def register(app: FastAPI, d) -> None:
         # "" = clear the grounding, non-empty = re-ground in that project.
         if body.project_id is not None:
             rule = d.platform.reflex.set_project(rule_id, body.project_id) or rule
+        if body.send_files is not None:
+            # 10-c: "Send its files to my phone" (omitted = keep).
+            rule = d.platform.reflex.set_send_files(rule_id, body.send_files) or rule
         if rule.source == "file" or "start_json" in edits:
             _records.rearm_folder_watching(d.platform)
         return _one(rule_id)

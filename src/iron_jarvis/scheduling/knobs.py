@@ -29,6 +29,11 @@ The five knobs, all optional:
   the fabric grounding for that session (profile and voice still inject).
   Only the INJECTION is skipped: the run's memory TOOLS and its post-run
   learning/summary writes are untouched.
+- ``send_files: bool`` (10-c, "Send its files to my phone") — after the
+  outcome line, the files the run made go to the destinations that line goes
+  to, through the one door (``comm/media.send_to_phone``: the run's own
+  folders, five files of 20 MB each; a Local only schedule asks on the phone
+  first). A recorded task's run sends its proof picture. Off unless ticked.
 
 Every validator raises :class:`KnobError` with ONE sentence and the status the
 route should answer with (422, or 400 for the folder, the spawn route's code).
@@ -57,6 +62,8 @@ KNOB_KEYS: tuple[str, ...] = (
     # Next leaps 07-b: a recorded task run in the Jarvis browser.
     "browser",
     "replay",
+    # 10-c: "Send its files to my phone" (off unless ticked).
+    "send_files",
 )
 #: A pre-run script may run this long at most (seconds).
 SCRIPT_TIMEOUT_MAX = 120
@@ -164,6 +171,8 @@ def decode_knobs(payload: Any) -> dict[str, Any]:
         # 07-b: "jarvis" and the recorded task's name, or "" (never coerced).
         "browser": _str_or_empty(p.get("browser")),
         "replay": _str_or_empty(p.get("replay")),
+        # 10-c: True only when ticked (never coerced).
+        "send_files": p.get("send_files") is True,
     }
 
 
@@ -275,6 +284,8 @@ def validate_knobs(
                 raise KnobError("script cwd must be 'workspace' or 'home'")
     if "skip_memory" in payload and not isinstance(payload.get("skip_memory"), bool):
         raise KnobError("skip_memory must be true or false")
+    if "send_files" in payload and not isinstance(payload.get("send_files"), bool):
+        raise KnobError("send_files must be true or false")
     if "browser" in payload or "replay" in payload:
         # 07-b: a recorded task runs in the Jarvis browser, never in Your
         # browser; the rest (the browser on, a recording with a check) is

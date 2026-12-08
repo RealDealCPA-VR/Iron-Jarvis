@@ -2375,6 +2375,47 @@ def build_platform(
         except Exception:  # noqa: BLE001
             pass
 
+    async def _send_run_files(task, payload: dict, status: str, fired: dict) -> None:
+        """10-c (R4.35): "Send its files to my phone" (the ``send_files``
+        knob, off unless ticked). After the outcome line, through THE door
+        (``comm/media.send_to_phone``) to the destinations that line goes to
+        (``notify_channels``, else every one that takes files; never "This
+        PC"): a recorded task's proof picture (07-b) whatever the outcome,
+        and the files a run that finished made, only inside the folders it
+        worked in and within the phone's caps. A Local only schedule sends
+        nothing until a person says Send on the phone (asked naming no file).
+        A silenced schedule (``notify`` False) sends nothing. Never raises."""
+        try:
+            if not isinstance(payload, dict) or payload.get("send_files") is not True:
+                return
+            if payload.get("notify") is False:
+                return
+            from .comm import media as _media
+
+            narrowed = payload.get("notify_channels")
+            where = [str(n) for n in narrowed] if isinstance(narrowed, list) and narrowed else ""
+            kept_home = payload.get("local_only") is True
+            sid = str(fired.get("session_id") or "")
+            picture = str((fired.get("replay") or {}).get("picture_path") or "")
+            if picture:
+                root = getattr(getattr(platform, "artifacts", None), "root", None)
+                await _media.send_to_phone(
+                    platform, picture, origin=_media.ORIGIN_REPLAY, destination=where,
+                    folders=[Path(str(root))] if root else [], session_id=sid,
+                    local_only=True if kept_home else None, say_missing=True,
+                )
+            if sid and status in (_run_outcome.STATUS_OK, _run_outcome.STATUS_PARTIAL):
+                from .agents.reply_files import run_documents
+
+                docs = await asyncio.to_thread(run_documents, platform.engine, sid)
+                if docs:
+                    await _media.send_to_phone(
+                        platform, docs, origin=_media.ORIGIN_SCHEDULE, destination=where,
+                        session_id=sid, local_only=True if kept_home else None, say_missing=True,
+                    )
+        except Exception:  # noqa: BLE001 — the outcome line already went
+            _log.warning("schedule %r: its files could not be sent to the phone", task.name, exc_info=True)
+
     def _bell_says(fired: dict, status: str) -> bool:
         """v1.360.0 (lane 10A): does the bell (and, in the tray, the desktop
         app's watcher) already announce THIS fire's outcome? Only when the
@@ -3387,6 +3428,8 @@ def build_platform(
                     bell_says=_bell_says(fired, "error"),
                     picture=str((fired.get("replay") or {}).get("picture_path") or ""),
                 )
+                # 10-c: a recorded task's proof picture still goes (its files: no).
+                await _send_run_files(task, payload, "error", fired)
                 await _schedule_report(task, "error", detail, fired, fire_key)
                 return
             status = _run_outcome.fire_status(fired.get("outcome"))
@@ -3399,6 +3442,8 @@ def build_platform(
                     asked=str(fired.get("asked") or ""),
                     picture=str((fired.get("replay") or {}).get("picture_path") or ""),
                 )
+                # 10-c: "Send its files to my phone", after the outcome line.
+                await _send_run_files(task, payload, status, fired)
                 await _schedule_report(task, status, detail, fired, fire_key)
 
         return _fire()

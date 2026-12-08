@@ -1076,7 +1076,12 @@ class ReflexRouter:
             # Leap 06-c: never for a rehearsal a real signal started.
             **({"started_by_person": True} if rehearsal and by_person else {}),
         )
-        self._launch(self._run_as(who, session.id), session.id)
+        run = self._run_as(who, session.id)
+        if getattr(rule, "send_files", False) is True and not rehearsal:
+            # 10-c: "Send its files to my phone": after a run that
+            # finished, through the one door. A rehearsal sends nothing.
+            run = self._then_send_files(run, rule, session.id, local_only=options.get("local_only") is True)
+        self._launch(run, session.id)
         return {"ok": True, "kind": "session", "session_id": session.id}
 
     async def _once_more(self, rule: ReflexRule, context: dict[str, str]) -> str:
@@ -1162,6 +1167,24 @@ class ReflexRouter:
             return await _kept_local(scheduler.run_now(name), local_only)
         finally:
             _starts.once_more_done(token)
+
+    async def _then_send_files(self, run: Any, rule: ReflexRule, session_id: str, *, local_only: bool) -> Any:
+        """10-c (R4.35): the run, then (only when it finished) the files it
+        made through THE door (``comm/media.send_run_files``) to every
+        destination that takes files: inside the folders it worked in, within
+        the phone's caps; a Local only rule's asks on the phone first, naming
+        no file. A run that raised sends nothing. Never raises past the run."""
+        result = await run
+        try:
+            from ..comm import media as _media
+
+            await _media.send_run_files(
+                self.p, session_id, origin=_media.ORIGIN_RULE,
+                local_only=True if local_only else None,
+            )
+        except Exception:  # noqa: BLE001 — the run's own outcome stands
+            log.warning("rule %r: its files could not be sent to the phone", rule.name, exc_info=True)
+        return result
 
     def _run_as(self, who: Any, session_id: str) -> Any:
         """The run, the way the schedule's fire runs it: a model team member

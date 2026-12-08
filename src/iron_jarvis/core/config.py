@@ -567,6 +567,10 @@ def default_permissions() -> dict[str, str]:
         # press on this PC). Adding a phone is never a tool (the card's code).
         "phone_status": "allow",
         "phone_switch_off": "allow",
+        # 10-c (comm/phone_send): a file sent to the phone. Allow so the
+        # phone's own turn can offer it (it sends nothing there; only the
+        # sender's Send does); on the PC its own check cards EVERY call.
+        "phone_send": "allow",
         # Next leaps 43-a (settings/records_library): the model library. What fits
         # reads only; a download asks every time (its card is once-only and
         # names the size and the free space after).

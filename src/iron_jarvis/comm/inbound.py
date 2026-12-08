@@ -3355,13 +3355,12 @@ class InboundPoller:
         if self.prompt_store is None:
             return False
         sender = str(msg.sender_id)
-        older = await asyncio.to_thread(self.prompt_store.expire_kind, FILE_SEND_KIND, name, sender)
-        for ref in older:
-            was, was_local, was_left = files_back.read_ref(ref)
-            files = [p for p in was if p not in files] + files
-            left = was_left + left
-            local_only = local_only or was_local
-        files = files[-files_back.MAX_WAITING:]
+        # 10-c: an older question (this one's, or one ``phone_send`` or a
+        # Local only run asked once) is closed and its files join this one;
+        # asked once when any was, so its answer keeps no choice.
+        files, left, local_only, once = await asyncio.to_thread(
+            files_back.merge_older, self.prompt_store, name, sender, files, left,
+            local_only=local_only, once=False)
         # The question names what ONE answer can send: the first five, in the
         # order the Send reads them (it checks each again through the caps
         # and names the rest with why). A merged question waits on up to ten.
@@ -3371,10 +3370,11 @@ class InboundPoller:
         where = files_back.destination_words(ch, name)
         what = await asyncio.to_thread(files_back.what_words, going)
         question = (files_back.local_only_question(what, where, len(going)) if local_only
+                    else files_back.once_question(what, where) if once
                     else files_back.first_time_question(what, where, len(going)))
         rec = await asyncio.to_thread(
             self.prompt_store.register, FILE_SEND_KIND,
-            files_back.ref_for(files, local_only=local_only, left=left),
+            files_back.ref_for(files, local_only=local_only, left=left, once=once),
             question, FILE_SEND_OPTIONS, name, sender, tid,
         )
         if rec is None:
@@ -3424,6 +3424,9 @@ class InboundPoller:
 
         decision = files_back.decision_of(answer)
         paths, local_only, left = files_back.read_ref(getattr(prompt, "ref_id", ""))
+        # 10-c: a question asked for these files only (``phone_send`` on the
+        # phone, a Local only run's files) keeps no choice either way.
+        once = files_back.ref_once(getattr(prompt, "ref_id", ""))
         if not decision:
             return await self._answer_reply(
                 name, ch, msg, display, chat_on, original_text,
@@ -3434,15 +3437,15 @@ class InboundPoller:
                 name, ch, msg, display, chat_on, original_text, f"{PRESS_ANSWERED}.", "file_gone",
             )
         if decision == "keep":
-            if not local_only:
+            if not (local_only or once):
                 await asyncio.to_thread(files_back.keep_choice, self.platform, "keep", name)
             return await self._answer_reply(
                 name, ch, msg, display, chat_on, original_text,
-                files_back.kept_reply(local_only, len(paths), files_back.destination_words(ch, name),
+                files_back.kept_reply(local_only or once, len(paths), files_back.destination_words(ch, name),
                                       getattr(self.platform, "config", None)),
                 "file_kept",
             )
-        if not local_only:
+        if not (local_only or once):
             await asyncio.to_thread(files_back.keep_choice, self.platform, "send", name)
         # Each file again: still on this PC and within the caps (it was
         # checked inside the work's folder when the question was asked).

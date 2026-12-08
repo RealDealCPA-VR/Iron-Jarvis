@@ -452,6 +452,8 @@ PHONE_SAFE_RECORD_TOOLS: frozenset[str] = frozenset({
     "peer_allow_off",
     "persona_create", "persona_delete", "persona_update",
     "phone_switch_off",
+    # 10-c: a file sent to a destination already set up (its card names it).
+    "phone_send",
     "pr_comments_list", "pr_comments_quiet",
     "preference_edit", "preference_forget",
     "project_archive", "project_create", "project_focus", "project_update",

@@ -1222,6 +1222,10 @@ def create_app(project_root: str | None = None) -> FastAPI:
     from ..comm.prompts import PendingPromptStore, handle_workflow_waiting
 
     pending_prompt_store = PendingPromptStore(platform.engine)
+    # 10-c: the one door that sends a file to the phone asks a Local only
+    # run's question through the same store and phone chats as the poller.
+    platform.prompt_store = pending_prompt_store
+    platform.comm_thread_store = comm_thread_store
 
     inbound_poller = InboundPoller(
         platform.notifier,

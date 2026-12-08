@@ -1704,6 +1704,16 @@ PHRASINGS: dict[str, tuple[str, ...]] = {
         'phone connection port setting',
         'fix the phone port clash',
     ),
+    'phone_send': (
+        'send this file to my phone',
+        'text me the report',
+        'put the spreadsheet on my phone',
+        'share the file to telegram',
+        'send it to my mobile',
+        'forward the document to my slack',
+        'get that file onto my phone',
+        'email me the finished file',
+    ),
     'phone_status': (
         'is my phone connected',
         'can my phone reach my computer',

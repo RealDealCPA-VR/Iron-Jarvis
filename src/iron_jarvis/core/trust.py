@@ -329,6 +329,8 @@ REMOTE_RUN_DENY: frozenset[str] = frozenset(
         # Next leaps 46-a: what this computer's folders, clients and
         # automations cost (their names would leave with the answer).
         "usage_report",
+        # 10-c: a file of this computer sent to its owner's phone.
+        "phone_send",
         # Next leaps 28-a: this computer's folders and what became of their
         # coding work (their names would leave with the answer).
         "coding_record",

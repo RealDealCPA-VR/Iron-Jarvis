@@ -160,18 +160,26 @@ def run_folders(engine: Any, session_id: str) -> list[Path]:
     return out
 
 
-def files_made(engine: Any, session_id: str, caps: Caps) -> Picked:
-    """What the run ``session_id`` (and its workers) made, read off its own
-    ledger, inside the folders it worked in, within ``caps``. BLOCKING.
-    Never raises (a run that cannot be read picks nothing)."""
+def run_documents(engine: Any, session_id: str) -> list[str]:
+    """The files the run ``session_id`` (and its workers) created or changed,
+    read off its own ledger (``outcome.session_result(team=True)``), never
+    from its closing words; not yet checked against its folders or any cap.
+    BLOCKING. ``[]`` when the run cannot be read."""
     try:
         from .outcome import session_result
 
         result = session_result(engine, session_id, team=True)
-        docs = [str(p) for p in (result.get("documents") or []) if p] if isinstance(result, dict) else []
+        return [str(p) for p in (result.get("documents") or []) if p] if isinstance(result, dict) else []
     except Exception:  # noqa: BLE001
         log.warning("reply files: the run's record could not be read", exc_info=True)
-        return Picked()
+        return []
+
+
+def files_made(engine: Any, session_id: str, caps: Caps) -> Picked:
+    """What the run ``session_id`` (and its workers) made, read off its own
+    ledger, inside the folders it worked in, within ``caps``. BLOCKING.
+    Never raises (a run that cannot be read picks nothing)."""
+    docs = run_documents(engine, session_id)
     if not docs:
         return Picked()
     return pick(docs, run_folders(engine, session_id), caps)

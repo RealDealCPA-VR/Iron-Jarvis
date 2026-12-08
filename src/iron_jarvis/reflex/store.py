@@ -124,6 +124,7 @@ class ReflexStore:
         max_fires_per_hour: int | None = None,
         local_only: bool = False,
         mode: str = "live",
+        send_files: bool = False,
     ) -> ReflexRule:
         """Leap 05-a: ``start`` (a file rule's folder, a download rule's site),
         ``agent_name``, ``workspace_root``, ``chat_thread_id`` and
@@ -151,6 +152,7 @@ class ReflexStore:
             max_fires_per_hour=_limit(max_fires_per_hour),
             local_only=local_only is True,
             mode=_mode_norm(mode),
+            send_files=send_files is True,
         )
         with session_scope(self.engine) as db:
             db.add(rule)
@@ -269,6 +271,19 @@ class ReflexStore:
                     hook(rule_id, dropped)
                 except Exception:  # noqa: BLE001 — the Limits are gone either way
                     log.warning("could not revoke the kept OKs of the rule %s", rule_id, exc_info=True)
+        return row
+
+    def set_send_files(self, rule_id: str, on: bool) -> ReflexRule | None:
+        """10-c: "Send its files to my phone" on or off (one read and write
+        in one transaction). None when the rule is gone."""
+        with session_scope(self.engine) as db:
+            row = db.get(ReflexRule, rule_id)
+            if row is None:
+                return None
+            row.send_files = on is True
+            db.add(row)
+            db.commit()
+            db.refresh(row)
         return row
 
     def set_enabled(self, rule_id: str, enabled: bool) -> ReflexRule | None:

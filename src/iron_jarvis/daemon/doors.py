@@ -146,6 +146,8 @@ _CATALOG: dict[str, dict[str, str]] = {
     "peer_allows": {"href": "/settings?section=connections-computers", "label": "Open Your other computers"},
     "peer_allow_off": {"href": "/settings?section=connections-computers", "label": "Open Your other computers"},
     "send_to_computer": {"href": "/settings?section=connections-computers", "label": "Open Your other computers"},
+    # 10-c: where a file can go to the phone is a destination set up there.
+    "phone_send": {"href": "/settings?section=connections", "label": "Open Connections"},
     # Next leaps 44-a: which other apps may hand Jarvis tasks: the switch is
     # on the app's row under Other tools, at the foot of the chat list
     # (Claude Code and Codex: Chat › Code's; door_for picks by the app).

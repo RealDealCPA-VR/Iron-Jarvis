@@ -12,6 +12,10 @@ from typing import Any
 
 from ..tools.base import Reversibility, Tool, ToolContext, ToolResult
 
+#: 10-c: the card a schedule made from chat asks on when it turns "Send its
+#: files to my phone" on (the knob ``send_files``; scheduling/knobs.py).
+SEND_FILES_CARD = "Make “{name}” send the files it makes to your phone after each run"
+
 
 class ScheduleCreateTool(Tool):
     """Create a durable scheduled task (cron, one-time date, or interval)."""
@@ -35,6 +39,9 @@ class ScheduleCreateTool(Tool):
         "`report_when` (a task schedule made in a chat): \"changed\" when the user wants to hear "
         "only when something changed (a fire with nothing new writes nothing), \"changed_brief\" "
         "for one short line when nothing did; leave it out to report every time. "
+        "`payload.send_files` true (only when the user asked for the results on their phone) sends "
+        "the files each run makes, or a recorded task's picture, to their phone after its outcome "
+        "line; the user is asked first. "
         "Returns the created task name and its next run time."
     )
     permission_key = "schedule_create"
@@ -87,7 +94,20 @@ class ScheduleCreateTool(Tool):
             return None  # refused in words by execute
         payload = {**(payload or {}), **({"task": task} if task else {})}
         row = SimpleNamespace(kind="task", payload_json=_json.dumps(payload, default=str))
-        return RF.keep_live_check() if RF.asks_to_skip("schedule", row, args) else None
+        skips = RF.asks_to_skip("schedule", row, args)
+        if payload.get("send_files") is True:
+            # 10-c (G10): a schedule that sends its files off this PC is the
+            # person's yes, never the model's argument alone: asked on a card
+            # (every level), refused in words where nobody can answer one.
+            from ..tools.base import SpendCheck
+            from ..webhooks.tools import ADDRESS_REASON
+
+            words = SEND_FILES_CARD.format(name=str(args.get("name") or "").strip()[:80] or "this schedule")
+            if skips:
+                words = f"{RF.keep_live_check().words}. {words}"
+            return SpendCheck(ask=True, words=words, once_only=True, reason=ADDRESS_REASON,
+                              dont_ask_skips=False, attended_only=True)
+        return RF.keep_live_check() if skips else None
 
     async def capture_undo(self, args: dict[str, Any], ctx: ToolContext) -> dict[str, Any] | None:
         from ..settings.records import capture_create_undo

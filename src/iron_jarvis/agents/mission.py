@@ -422,6 +422,8 @@ ASK_WORDS: dict[str, str] = {
     "app_tasks_off": "stop an app handing Jarvis tasks",
     # Next leaps 11-a: a paired phone switched off from chat.
     "phone_switch_off": "switch off a paired phone",
+    # 10-c: a file sent to the phone (the card names the file and where).
+    "phone_send": "send a file to your phone",
     # Next leaps 43-a: a model downloaded into a model server.
     "model_download": "download a model into your model server",
     # Next leaps 43-b: a model removed from a model server.
@@ -764,6 +766,8 @@ _RUN_TOOL_WORDS: dict[str, tuple[str, str]] = {
     "peer_allows": ("listed what your paired computers may do", "paired computers list"),
     "peer_allow_off": ("switched off something a paired computer may do", "paired computer switch"),
     "send_to_computer": ("sent this chat to another computer", "chat sent to another computer"),
+    # 10-c: a file sent to the phone. Twin: lib/runWords.ts AGENT_TOOLS.
+    "phone_send": ("sent a file to your phone", "file sent to your phone"),
     # Next leaps 44-a: which other apps may hand Jarvis tasks. Twin:
     # lib/runWords.ts AGENT_TOOLS.
     "app_tasks": ("listed which other apps may hand Jarvis tasks", "other apps list"),

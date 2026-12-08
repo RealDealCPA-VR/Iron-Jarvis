@@ -1926,6 +1926,8 @@ class ReflexRuleBody(BaseModel):
     #: ... and whether it runs that schedule or workflow once more ("try
     #: once more").
     again: bool | None = None
+    #: 10-c: "Send its files to my phone" (a run it starts; off unless ticked).
+    send_files: bool = False
 
 
 class ReflexToggleBody(BaseModel):
@@ -1962,6 +1964,8 @@ class ReflexToggleBody(BaseModel):
     what_name: str | None = None
     outcome: str | None = None
     again: bool | None = None
+    #: 10-c: "Send its files to my phone" (omitted = keep).
+    send_files: bool | None = None
 
 
 class RehearsalBody(BaseModel):

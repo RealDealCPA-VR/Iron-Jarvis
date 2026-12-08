@@ -177,12 +177,20 @@ def first_time_question(what: str, where: str, n: int) -> str:
             f"for {where} ({SETTING_WHERE} changes it).")
 
 
-def local_only_question(what: str, where: str, n: int) -> str:
+def local_only_question(what: str, where: str, n: int, *, of: str = "chat") -> str:
     """D-10.3: a Local only chat's files are not sent until the user says so;
-    the question names how many, their kind and size, never a name."""
+    the question names how many, their kind and size, never a name. ``of``
+    (10-c): what is Local only, "chat", "schedule" or "rule"."""
     verb = "it made was" if n == 1 else "it made were"
     pronoun = "it" if n == 1 else "them"
-    return f"This chat is Local only, so the {what} {verb} not sent. Send {pronoun} through {where}?"
+    return f"This {of} is Local only, so the {what} {verb} not sent. Send {pronoun} through {where}?"
+
+
+def once_question(what: str, where: str) -> str:
+    """10-c: a file asked for ONCE (``phone_send`` in the phone's own chat):
+    the card names the file and its size, or how many and their size when
+    an older question's files joined it. Its answer is kept for nothing."""
+    return f"Send {what} to {where}?"
 
 
 def local_only_files_note(result: Any, *, finished: bool) -> str:
@@ -216,14 +224,53 @@ def answer_hint(n: int) -> str:
     return f"Reply 1 to send or 2 to keep {'it' if n == 1 else 'them'} on the PC."
 
 
-def ref_for(paths: list[str], *, local_only: bool, left: list[tuple[str, str]] | None = None) -> str:
+def ref_for(paths: list[str], *, local_only: bool, left: list[tuple[str, str]] | None = None,
+            once: bool = False) -> str:
     """The prompt's ``ref_id``: the files' absolute paths, whether the chat
-    is Local only, and (never for Local only) what was left out and why."""
-    return json.dumps({
+    is Local only, and (never for Local only) what was left out and why.
+    ``once`` (10-c): a question asked for these files only (``phone_send``
+    in the phone's chat, a Local only run's files): its answer keeps no
+    choice for the destination. Written only when set."""
+    data: dict[str, Any] = {
         "paths": [str(p) for p in paths][:MAX_WAITING],
         "local_only": bool(local_only),
         "left": [] if local_only else [[str(a), str(b)] for a, b in (left or [])][:MAX_WAITING],
-    })
+    }
+    if once:
+        data["once"] = True
+    return json.dumps(data)
+
+
+def ref_once(ref: Any) -> bool:
+    """Was the question asked for its files only (10-c)? A ref that cannot
+    be read is (its answer then keeps nothing). Never raises."""
+    try:
+        data = json.loads(str(ref or ""))
+        return not isinstance(data, dict) or data.get("once") is True
+    except Exception:  # noqa: BLE001
+        return True
+
+
+def merge_older(store: Any, channel: str, sender: str, files: list[str], left: list[tuple[str, str]],
+                *, local_only: bool, once: bool) -> tuple[list[str], list[tuple[str, str]], bool, bool]:
+    """10-c: ONE question to answer per sender. Closes this sender's older
+    unanswered ``file_send`` question on ``channel`` and carries its files
+    into the new one, oldest first, at most :data:`MAX_WAITING`: the new one
+    is Local only when any was (it then names no file) and asked once when
+    any was (its answer keeps no choice). BLOCKING. Never raises."""
+    from .prompts import FILE_SEND_KIND
+
+    try:
+        older = store.expire_kind(FILE_SEND_KIND, channel, sender)
+    except Exception:  # noqa: BLE001 — nothing merged
+        older = []
+    for ref in older:
+        was, was_local, was_left = read_ref(ref)
+        files = [p for p in was if p not in files] + list(files)
+        left = was_left + list(left)
+        local_only = local_only or was_local
+        once = once or ref_once(ref)
+    return list(files)[-MAX_WAITING:], left, local_only, once
 
 
 def read_ref(ref: Any) -> tuple[list[str], bool, list[tuple[str, str]]]:

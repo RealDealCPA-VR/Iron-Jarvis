@@ -142,6 +142,11 @@ class ReflexRule(SQLModel, table=True):
     #: after it is made only by ``rehearse_first.set_mode`` (Keep it, Keep it
     #: without rehearsing, their Undo). Additive; NULL reads as live.
     mode: str | None = Field(default="live")
+    #: 10-c (R4.35): "Send its files to my phone": after a run it starts
+    #: finishes, the files that run made go to the phone through the one
+    #: door (``comm/media.send_run_files``). Off unless ticked (G10).
+    #: Additive; NULL on an older table reads as off.
+    send_files: bool | None = Field(default=False)
 
     def decoded_start(self) -> dict:
         """``start_json`` as a dict (junk reads ``{}``)."""

@@ -5988,6 +5988,7 @@ const TOOL_WORDS_BUILTIN = {
   persona_create: "make a chat persona",
   persona_delete: "remove or reset a chat persona",
   persona_update: "change a chat persona",
+  phone_send: "send a file to your phone",
   phone_status: "look at your paired phones",
   phone_switch_off: "switch off a paired phone",
   pixio_generate: "make an image, video or sound",

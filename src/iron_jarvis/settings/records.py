@@ -210,6 +210,11 @@ RECORD_TOOL_TIERS: dict[str, str] = {
     # from chat. Allow: it only narrows who may reach this PC (like
     # peer_allow_off); its Undo is a person's press on this PC only.
     "phone_switch_off": "allow",
+    # 10-c (R4.35, comm/phone_send): a file sent to the phone. Allow so the
+    # phone's own turn (which shows no card) can offer it there; on the PC
+    # its own check cards EVERY call in every level, naming the file, its
+    # size and the destination, and on the phone only the sender's Send sends.
+    "phone_send": "allow",
     # Next leaps 15-b (settings/records_memory): That's wrong from chat — one
     # item the last reply was given from memory, fixed where it is kept. It
     # asks on the card (quoting the item and the owner's words) and has an Undo.
@@ -2107,6 +2112,8 @@ _REFLEX_FIELDS = (
     # Leap 05-a: a file rule's folder or a download rule's site, who does the
     # work, where, the chat it reports to, and its hourly limit.
     "start_json", "agent_name", "workspace_root", "chat_thread_id", "max_fires_per_hour",
+    # 10-c: "Send its files to my phone" (an Undo puts it back as it was).
+    "send_files",
 )
 
 
@@ -2285,6 +2292,9 @@ def _describe_reflex(r: dict[str, Any] | None) -> str | None:
         # Leap 05-a (review): a rule that paused itself says so on the card.
         base = _describe_reflex({**r, "paused_reason": None}) or ""
         return f"{base} (paused itself)"
+    if r.get("send_files") is True:
+        # 10-c: the card says where its files go.
+        return f"{_describe_reflex({**r, 'send_files': False}) or ''} · sends its files to your phone"
     if r.get("source") in ("file", "download", "run_ended"):
         # Leap 05-a: the card's own first line (its When, in words); 05-b
         # too: "When the schedule “Nightly report” fails".
@@ -4928,7 +4938,8 @@ class ReflexCreateTool(_ReflexTool):
         "phone rule is refused, with the page that sets it up, while nothing listens there yet. "
         "Optional: `agent` (a custom agent that does the "
         "work), `folder` (where the work runs), `max_fires_per_hour` (1-120, default 12: then the "
-        "rule pauses and says so). Made in a chat, each run reports in that chat. The user approves "
+        "rule pauses and says so), `send_files` true (\"send its files to my phone\": after a run "
+        "finishes, the files it made go to the phone). Made in a chat, each run reports in that chat. The user approves "
         "on a card that says When, Do, Where it works and Limits; Undo removes the rule and its "
         "watcher. A rule that starts a session or an agent is rehearsed on its NEXT real signal "
         "(nothing changes; the report comes to this chat) and runs for real only once the user "
@@ -4958,6 +4969,7 @@ class ReflexCreateTool(_ReflexTool):
             "agent": {"type": "string"},
             "folder": {"type": "string"},
             "max_fires_per_hour": {"type": "integer", "minimum": 1, "maximum": 120},
+            "send_files": {"type": "boolean"},
             "rehearse_first": {
                 "type": "boolean",
                 "description": (
@@ -5070,6 +5082,8 @@ class ReflexCreateTool(_ReflexTool):
                 workspace_root=root,
                 chat_thread_id=report_chat,
                 max_fires_per_hour=args.get("max_fires_per_hour"),
+                # 10-c: "Send its files to my phone" (only when asked for).
+                send_files=args.get("send_files") is True,
             )
         )
         bind_created(rule.id)
@@ -5226,7 +5240,8 @@ class ReflexUpdateTool(_ReflexTool):
         "often it may start (`max_fires_per_hour`, 1-120), a file rule's folder (`path`, `glob`), "
         "a download rule's site (`match_site`), or which task a \"when another task fails\" rule "
         "listens for (`what`, `what_name`, `outcome`) and whether it runs that task once more "
-        "(`again`). " + KEEP_WITHOUT_ARG_WORDS + " The user approves on a card; the change has an Undo."
+        "(`again`), or whether the files its runs make go to the user's phone (`send_files`). "
+        + KEEP_WITHOUT_ARG_WORDS + " The user approves on a card; the change has an Undo."
     )
     input_schema = {
         "type": "object",
@@ -5246,6 +5261,7 @@ class ReflexUpdateTool(_ReflexTool):
             "what_name": {"type": "string"},
             "outcome": {"type": "string", "enum": ["failed", "part_failed", "needs_you", "any"]},
             "again": {"type": "boolean"},
+            "send_files": {"type": "boolean"},
         },
         "required": ["rule"],
     }
@@ -5268,11 +5284,12 @@ class ReflexUpdateTool(_ReflexTool):
         edits, problem = await asyncio.to_thread(rule_edits_from_args, self.platform, before, args)
         if problem:
             return ToolResult(ok=False, error=problem)
-        if enabled is None and project is None and not edits:
+        send_files = args.get("send_files") if isinstance(args.get("send_files"), bool) else None
+        if enabled is None and project is None and send_files is None and not edits:
             return ToolResult(
                 ok=False,
                 error="Say what to change: enabled, project_id, task_template, agent, folder, "
-                "max_fires_per_hour, path, glob, match_site, what, what_name, outcome or again.",
+                "max_fires_per_hour, path, glob, match_site, what, what_name, outcome, again or send_files.",
             )
         # PATCH /reflex/rules/{id}'s three intents: omitted = unchanged,
         # "" = clear the grounding, a value = re-ground.
@@ -5297,6 +5314,9 @@ class ReflexUpdateTool(_ReflexTool):
             await asyncio.to_thread(self.platform.reflex.set_enabled, rid, enabled)
         if project is not None:
             await asyncio.to_thread(self.platform.reflex.set_project, rid, project)
+        if send_files is not None:
+            # 10-c: "Send its files to my phone" (this card is the yes; Undo puts it back).
+            await asyncio.to_thread(self.platform.reflex.set_send_files, rid, send_files)
         if before.get("source") == "file":
             await asyncio.to_thread(rearm_folder_watching, self.platform)
         after = await asyncio.to_thread(snap_reflex, self.platform, rid)
@@ -5661,6 +5681,8 @@ def record_tools(platform: Any) -> list[Tool]:
         # Next leaps 35-a: a program Jarvis may read, switched off from chat.
         *_desktop_record_tools(platform),
         *_phone_tools(platform),
+        # 10-c: a file sent to the phone (comm/phone_send; its card on the PC).
+        *_phone_send_tools(platform),
         # Next leaps 43-a: the model library (what fits; download one).
         *_library_tools(platform),
         # The intelligence plan, release 9: what your own model is good at;
@@ -5715,6 +5737,12 @@ def _phone_tools(platform: Any) -> list[Tool]:
     from .records_phone import phone_tools
 
     return phone_tools(platform)
+
+
+def _phone_send_tools(platform: Any) -> list[Tool]:
+    from ..comm.phone_send import phone_send_tools
+
+    return phone_send_tools(platform)
 
 
 def _app_task_tools(platform: Any) -> list[Tool]:

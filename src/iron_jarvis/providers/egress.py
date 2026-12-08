@@ -134,6 +134,15 @@ CALLS_YOUR_SERVICES_TOOLS: frozenset[str] = frozenset({
     "rest_call",
 })
 
+#: Tools that send a FILE of this PC through a destination the user set up
+#: (10-c, ``phone_send``: Telegram, Slack, email). Not in
+#: :data:`INTERNET_TOOLS`, for the reason media is not: the user asked for the
+#: file on their phone, so a local-only turn keeps the tool and CARDS every
+#: call ("Allow once"); the POST lane, which can ask nobody, does not arm it.
+SENDS_FILES_TOOLS: frozenset[str] = frozenset({
+    "phone_send",
+})
+
 #: Tools that open a page in a browser of their own (v1.371.0 review:
 #: ``page_screenshot``, the IJ harness's look at a dev server). Only a page on
 #: this PC or the user's network is OPENED, but the page then loads what it
@@ -799,6 +808,7 @@ def reaches_outside(tool: Any, registry: Any = None) -> bool:
             or name in CALLS_YOUR_SERVICES_TOOLS
             or name in READS_APP_RESOURCES_TOOLS
             or name in OPENS_PAGES_TOOLS
+            or name in SENDS_FILES_TOOLS
         ):
             return True
         if _browser_reaches_out(tool):

@@ -6759,6 +6759,11 @@ def settings_ask_tools(
         from ..settings.records_phone import tools_for as _phone_tools_for
 
         names += _phone_tools_for(text)
+        # 10-c: "send the March report to my phone". Pure words; on the PC
+        # its own check cards every call, on the phone only the Send sends.
+        from ..comm.phone_send import tools_for as _phone_send_for
+
+        names += _phone_send_for(text)
         # Next leaps 43-a: the model library ("which models fit my PC",
         # "download the newest coding model that fits"). Pure words; the
         # download asks on its own once-only card.
