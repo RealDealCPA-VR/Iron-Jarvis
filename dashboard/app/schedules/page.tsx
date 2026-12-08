@@ -85,6 +85,7 @@ import { scheduleRunWords, toneTextClass } from "@/lib/statusWords";
 import { UnattendedAskNote } from "@/components/UnattendedAskNote";
 import { DisabledNote } from "@/components/DisabledNote";
 import { whyDisabled } from "@/lib/whyDisabled";
+import { SEND_FILES_HELP, SEND_FILES_LABEL } from "@/lib/phoneFiles";
 // v1.446.0 (review item 23): is Emergency stop on — the app-wide store the
 // strip in the layout keeps (no poll of its own here).
 import { useEmergencyStop } from "@/components/EmergencyStopStrip";
@@ -246,7 +247,7 @@ function whatLabel(s: Schedule): string {
 /* ---- v1.299.0 knobs: skills, folder, chain, pre-run script, skip-memory --- */
 
 /** The knob keys the daemon surfaces on GET rows (and accepts in a payload). */
-const KNOB_KEYS = ["skills", "workspace_root", "context_from", "script", "skip_memory"] as const;
+const KNOB_KEYS = ["skills", "workspace_root", "context_from", "script", "skip_memory", "send_files"] as const;
 
 /** Does THIS daemon know the knobs? GET rows carry them (every one present,
  *  possibly empty) once it does. With no rows there is nothing to read, so the
@@ -265,6 +266,8 @@ interface ScheduleKnobs {
   context_from: string;
   script: ScheduleScript | null;
   skip_memory: boolean;
+  /** 10-c: "Send its files to my phone" (off unless ticked). */
+  send_files: boolean;
 }
 
 function knobsOf(s: Schedule): ScheduleKnobs {
@@ -292,6 +295,7 @@ function knobsOf(s: Schedule): ScheduleKnobs {
     context_from: pick("context_from", isStr) ?? "",
     script: pick("script", isScript) ?? null,
     skip_memory: pick("skip_memory", isBool) ?? false,
+    send_files: pick("send_files", isBool) ?? false,
   };
 }
 
@@ -318,6 +322,7 @@ function applyKnobs(
     scriptTimeout: string;
     scriptCwd: string;
     skipMemory: boolean;
+    sendFiles: boolean;
   },
 ) {
   if (k.skills.length > 0) payload.skills = k.skills;
@@ -326,6 +331,7 @@ function applyKnobs(
   const script = scriptOf(k.scriptCommand, k.scriptTimeout, k.scriptCwd);
   if (script) payload.script = script;
   if (k.skipMemory) payload.skip_memory = true;
+  if (k.sendFiles) payload.send_files = true;
 }
 
 /** The PATCH body for an edit (v1.299.0): `payload_set` carries every knob
@@ -346,6 +352,7 @@ function editBody(
     scriptTimeout: string;
     scriptCwd: string;
     skipMemory: boolean;
+    sendFiles: boolean;
     /** v1.449.0 (Wave D item 35): who runs it ("builder" = the default). */
     agent?: string;
   },
@@ -393,6 +400,9 @@ function editBody(
   if (after.skipMemory) {
     if (!was.skip_memory) set.skip_memory = true;
   } else if (was.skip_memory) unset.push("skip_memory");
+  if (after.sendFiles) {
+    if (!was.send_files) set.send_files = true;
+  } else if (was.send_files) unset.push("send_files");
   if (Object.keys(set).length > 0) body.payload_set = set;
   if (unset.length > 0) body.payload_unset = unset;
   return body;
@@ -479,6 +489,8 @@ export default function SchedulesPage() {
   const [scriptTimeout, setScriptTimeout] = useState("");
   const [scriptCwd, setScriptCwd] = useState("");
   const [skipMemory, setSkipMemory] = useState(false);
+  // 10-c: "Send its files to my phone" (off unless ticked).
+  const [sendFiles, setSendFiles] = useState(false);
   // The row being edited (v1.299.0) — PATCH /schedules/{name}.
   const [editing, setEditing] = useState<Schedule | null>(null);
   const knobs = knobsSupported(schedules);
@@ -611,6 +623,7 @@ export default function SchedulesPage() {
         scriptTimeout,
         scriptCwd,
         skipMemory,
+        sendFiles,
       });
     } else if (kind === "workflow") {
       payload = { workflow: workflowName };
@@ -653,6 +666,7 @@ export default function SchedulesPage() {
       setScriptTimeout("");
       setScriptCwd("");
       setSkipMemory(false);
+      setSendFiles(false);
       reload();
     } catch (err) {
       // The daemon's 400 detail is already specific (bad cron, duplicate name,
@@ -901,6 +915,8 @@ export default function SchedulesPage() {
                             setScriptCwd={setScriptCwd}
                             skipMemory={skipMemory}
                             setSkipMemory={setSkipMemory}
+                            sendFiles={sendFiles}
+                            setSendFiles={setSendFiles}
                           />
                         </div>
                       </details>
@@ -1500,6 +1516,8 @@ function KnobFields({
   setScriptCwd,
   skipMemory,
   setSkipMemory,
+  sendFiles,
+  setSendFiles,
 }: {
   others: string[];
   self: string;
@@ -1515,6 +1533,8 @@ function KnobFields({
   setScriptCwd: (v: string) => void;
   skipMemory: boolean;
   setSkipMemory: (v: boolean) => void;
+  sendFiles: boolean;
+  setSendFiles: (v: boolean) => void;
 }) {
   // A schedule cannot chain to itself (the daemon 422s); a stored pick that
   // names a deleted schedule still renders so it can be cleared.
@@ -1632,6 +1652,20 @@ function KnobFields({
         />
         Skip memory — no lessons or memory are injected into this run
       </label>
+      {/* 10-c: off unless ticked; the daemon's one door holds the caps. */}
+      <label className="flex items-start gap-2 text-xs text-zinc-300">
+        <input
+          type="checkbox"
+          checked={sendFiles}
+          onChange={(e) => setSendFiles(e.target.checked)}
+          aria-label={SEND_FILES_LABEL}
+          className="mt-0.5 shrink-0 accent-current"
+        />
+        <span className="min-w-0 break-words">
+          {SEND_FILES_LABEL}
+          <span className="block text-[11px] text-zinc-600">{SEND_FILES_HELP}</span>
+        </span>
+      </label>
     </>
   );
 }
@@ -1694,6 +1728,7 @@ function ScheduleEditor({
   );
   const [scriptCwd, setScriptCwd] = useState(was.script?.cwd ?? "");
   const [skipMemory, setSkipMemory] = useState(was.skip_memory);
+  const [sendFiles, setSendFiles] = useState(was.send_files);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -1713,6 +1748,7 @@ function ScheduleEditor({
       scriptTimeout,
       scriptCwd,
       skipMemory,
+      sendFiles,
     });
     if (Object.keys(body).length === 0) {
       onClose();
@@ -2011,6 +2047,8 @@ function ScheduleEditor({
               setScriptCwd={setScriptCwd}
               skipMemory={skipMemory}
               setSkipMemory={setSkipMemory}
+              sendFiles={sendFiles}
+              setSendFiles={setSendFiles}
             />
           </>
         )}

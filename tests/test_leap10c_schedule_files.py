@@ -1,0 +1,284 @@
+"""10-c (build-out plan R4.35): "Send its files to my phone" on a schedule and
+on a rule.
+
+* A schedule with the ``send_files`` knob on delivers the spreadsheet its run
+  made to a scripted Telegram chat, after the outcome line, through the one
+  door (inside the folder it worked in, within the caps). Off is the default:
+  an unticked schedule sends no file, nor does a silenced one, nor a run that
+  failed.
+* A Local only schedule asks on the phone first, naming no file.
+* The knob is a true/false, task schedules only; from chat, a schedule made
+  with it asks on a card first (it sends files off this PC).
+* A recorded browser task's proof picture (07-b) arrives as a picture.
+* A rule with the switch sends the files its finished run made; a rehearsal
+  sends none.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from iron_jarvis.comm.threads import CommThreadStore
+from iron_jarvis.core.db import session_scope
+from iron_jarvis.core.models import AgentRun, Session, SessionStatus, ToolInvocation, UndoJournal
+from iron_jarvis.scheduling import knobs
+from tests._fakes.phone_back import FakeTelegramBack, telegram_back
+from tests._fakes.phone_files import ME
+
+pytestmark = pytest.mark.usefixtures("no_network")
+
+ALERT_CHAT = "4242"
+SHEET = b"PK-sheet-from-a-run" + b"x" * 1024
+
+
+class _RunThatWrites:
+    """The orchestrator's create + run for one run that writes a spreadsheet
+    in its own folder and leaves the ledger rows a real write_file leaves."""
+
+    def __init__(self, platform, ws: Path, name: str = "march.xlsx",
+                 status: SessionStatus = SessionStatus.COMPLETED) -> None:
+        self.platform, self.ws, self.name, self.status = platform, ws, name, status
+        self.n = 0
+        self.sid = ""
+        self.options: dict = {}
+
+    async def create_session(self, task, agent_type, **kw):
+        self.n += 1
+        self.sid = f"session_10c_{self.ws.name}_{self.n}"
+        self.options = dict(kw.get("options") or {})
+        self.ws.mkdir(parents=True, exist_ok=True)
+        with session_scope(self.platform.engine) as db:
+            db.add(Session(id=self.sid, task=task, status=SessionStatus.ACTIVE, workspace_path=str(self.ws),
+                           origin=kw.get("origin"), options_json=json.dumps(self.options)))
+            db.commit()
+        return SimpleNamespace(id=self.sid, provider="")
+
+    async def run_session(self, sid, **kw):
+        path = self.ws / self.name
+        path.write_bytes(SHEET)
+        with session_scope(self.platform.engine) as db:
+            db.add(AgentRun(id=f"run_{sid}", session_id=sid))
+            db.add(ToolInvocation(id=f"tool_{sid}", session_id=sid, agent_run_id=f"run_{sid}",
+                                  tool="write_file", ok=True, reversibility="reversible"))
+            db.add(UndoJournal(action_id=f"tool_{sid}", session_id=sid, agent_run_id=f"run_{sid}",
+                               tool="write_file", kind="file_delete",
+                               pre_inline=json.dumps({"path": str(path)})))
+            row = db.get(Session, sid)
+            row.status = self.status
+            row.summary = "Made the March spreadsheet."
+            db.add(row)
+            db.commit()
+        return SimpleNamespace(summary="Made the March spreadsheet.", status=self.status)
+
+    def get_session(self, sid):
+        with session_scope(self.platform.engine) as db:
+            return db.get(Session, sid)
+
+
+def _telegram(platform, **over) -> FakeTelegramBack:
+    fake = FakeTelegramBack([])
+    platform.notifier.add_channel("tg", telegram_back(fake, chat_id=ALERT_CHAT, **over))
+    return fake
+
+
+def _schedule(platform, tmp_path, monkeypatch, *, status=SessionStatus.COMPLETED, **payload):
+    orch = _RunThatWrites(platform, tmp_path / "run-folder", status=status)
+    monkeypatch.setattr(platform, "orchestrator", orch)
+    platform.scheduler.add_task("march-sheet", "0 7 * * 1", kind="task",
+                                payload={"task": "make the March spreadsheet", **payload})
+    return orch
+
+
+def _fire(platform, name: str = "march-sheet"):
+    task = platform.scheduler.get(name)
+    asyncio.run(platform.scheduler.run_callback(task))
+    return platform.scheduler.get(name)
+
+
+# --------------------------------------------------------------------------- #
+# the knob
+# --------------------------------------------------------------------------- #
+def test_a_schedule_with_the_knob_on_delivers_its_spreadsheet_after_the_outcome_line(
+    platform, tmp_path, monkeypatch
+):
+    fake = _telegram(platform)
+    _schedule(platform, tmp_path, monkeypatch, send_files=True)
+
+    task = _fire(platform)
+
+    assert task.last_status == "ok", task.last_detail
+    assert [(u["method"], u["name"], str(u["fields"]["chat_id"])) for u in fake.uploads] == [
+        ("sendDocument", "march.xlsx", ALERT_CHAT)]
+    assert fake.uploads[0]["data"] == SHEET
+    # One notice for the outcome; the file rides after it.
+    lines = [t for t in fake.texts if "march-sheet" in t]
+    assert len(lines) == 1, fake.texts
+
+
+def test_off_by_default_no_file_goes(platform, tmp_path, monkeypatch):
+    fake = _telegram(platform)
+    _schedule(platform, tmp_path, monkeypatch)
+
+    task = _fire(platform)
+
+    assert task.last_status == "ok"
+    assert fake.uploads == []
+    assert any("march-sheet" in t for t in fake.texts), "the outcome line still goes"
+
+
+def test_a_silenced_schedule_sends_no_file(platform, tmp_path, monkeypatch):
+    fake = _telegram(platform)
+    _schedule(platform, tmp_path, monkeypatch, send_files=True, notify=False)
+
+    _fire(platform)
+
+    assert fake.uploads == []
+
+
+def test_a_run_that_failed_sends_no_file(platform, tmp_path, monkeypatch):
+    fake = _telegram(platform)
+    _schedule(platform, tmp_path, monkeypatch, status=SessionStatus.FAILED, send_files=True)
+
+    _fire(platform)
+
+    assert fake.uploads == []
+
+
+def test_a_local_only_schedule_asks_on_the_phone_first_naming_no_file(platform, tmp_path, monkeypatch):
+    fake = _telegram(platform)
+    CommThreadStore(platform.engine).resolve("tg", str(ME), "Val")
+    _schedule(platform, tmp_path, monkeypatch, send_files=True, local_only=True)
+
+    _fire(platform)
+
+    assert fake.uploads == []
+    asked = [m for m in fake.sent if m.get("reply_markup")]
+    assert len(asked) == 1 and str(asked[0]["chat_id"]) == str(ME)
+    assert asked[0]["text"].startswith(
+        "Iron Jarvis: This schedule is Local only, so the 1 spreadsheet (1 KB) it made was not sent.")
+    assert "march.xlsx" not in "\n".join(fake.texts)
+
+
+def test_the_knob_is_true_or_false_and_task_schedules_only(platform):
+    def check(payload, kind="task"):
+        knobs.validate_knobs(payload, name="x", kind=kind, scheduler=platform.scheduler, skills=None)
+
+    check({"task": "t", "send_files": True})
+    with pytest.raises(knobs.KnobError, match="send_files must be true or false"):
+        check({"task": "t", "send_files": "yes"})
+    with pytest.raises(knobs.KnobError, match="task schedules only"):
+        check({"workflow": "w", "send_files": True}, kind="workflow")
+    assert knobs.decode_knobs({"task": "t"})["send_files"] is False
+    assert knobs.decode_knobs({"task": "t", "send_files": True})["send_files"] is True
+    assert knobs.decode_knobs({"task": "t", "send_files": "yes"})["send_files"] is False
+
+
+async def test_a_schedule_made_from_chat_with_the_knob_asks_on_a_card(platform):
+    from iron_jarvis.scheduling.tools import ScheduleCreateTool
+
+    tool = platform.registry.get("schedule_create")
+    assert isinstance(tool, ScheduleCreateTool)
+    args = {"name": "Nightly sheet", "cron": "0 7 * * *", "task": "make it", "payload": {"send_files": True}}
+    spelled = {"name": "Nightly sheet", "cron": "0 7 * * *", "kind": "task",
+               "payload": {"task": "make it", "send_files": True}}
+    for a in (args, spelled):
+        check = await tool.spend_check(a, None)
+        assert check is not None and check.ask is True and check.once_only is True, a
+        assert check.dont_ask_skips is False and check.attended_only is True
+        assert check.words == "Make “Nightly sheet” send the files it makes to your phone after each run"
+    plain = await tool.spend_check({**args, "payload": {}}, None)
+    assert plain is None or "phone" not in (plain.words or "")
+
+
+# --------------------------------------------------------------------------- #
+# a recorded browser task's proof picture (07-b)
+# --------------------------------------------------------------------------- #
+@pytest.fixture
+def jarvis(platform):
+    yield platform
+    platform.jarvis_browser.backend.shutdown()
+
+
+def test_a_recorded_tasks_proof_picture_arrives_as_a_picture(jarvis):
+    from tests._fakes.jarvis_replay import SCHEDULE, fire_schedule, setup
+
+    setup(jarvis)
+    task = jarvis.scheduler.get(SCHEDULE)
+    jarvis.scheduler.update_task(SCHEDULE, payload={**task.decoded_payload(), "send_files": True})
+    fake = _telegram(jarvis)
+
+    done = fire_schedule(jarvis)
+
+    assert done.last_status == "ok", done.last_detail
+    pictures = [u for u in fake.uploads if u["method"] == "sendPhoto"]
+    assert len(pictures) == 1 and str(pictures[0]["fields"]["chat_id"]) == ALERT_CHAT
+    assert pictures[0]["data"], "the picture's bytes went"
+
+
+# --------------------------------------------------------------------------- #
+# a rule's result
+# --------------------------------------------------------------------------- #
+async def _fire_rule(platform, orch, *, send_files: bool, rehearsal: str = ""):
+    from iron_jarvis.reflex.router import ReflexRouter
+
+    launched: list = []
+    router = ReflexRouter(platform, orch, spawn_bg=lambda sid, coro: launched.append(coro))
+    rule = router.store.add(name="new-sheet", source="comm", match="sheet", action="session",
+                            task_template="make the sheet: {text}", send_files=send_files)
+    if rehearsal:
+        res = await router._run_session(rule, {"text": "x", "body": "", "slug": ""}, rehearsal=rehearsal)
+    else:
+        res = await router.execute(rule, {"text": "march", "body": "", "slug": ""})
+    assert res["ok"] is True, res
+    for coro in launched:
+        await coro
+    return rule
+
+
+async def test_a_rule_with_the_switch_sends_its_finished_runs_files(platform, tmp_path):
+    fake = _telegram(platform)
+    orch = _RunThatWrites(platform, tmp_path / "rule-folder")
+
+    rule = await _fire_rule(platform, orch, send_files=True)
+
+    assert platform.reflex.get(rule.id).send_files is True
+    assert [(u["name"], str(u["fields"]["chat_id"])) for u in fake.uploads] == [("march.xlsx", ALERT_CHAT)]
+
+
+async def test_a_rule_without_the_switch_or_a_failed_run_or_a_rehearsal_sends_nothing(platform, tmp_path):
+    fake = _telegram(platform)
+    await _fire_rule(platform, _RunThatWrites(platform, tmp_path / "a"), send_files=False)
+    await _fire_rule(platform, _RunThatWrites(platform, tmp_path / "b", status=SessionStatus.FAILED),
+                     send_files=True)
+    await _fire_rule(platform, _RunThatWrites(platform, tmp_path / "c"), send_files=True, rehearsal="reh_1")
+    assert fake.uploads == []
+
+
+def test_the_rule_switch_rides_the_page_and_its_undo(tmp_path):
+    from fastapi.testclient import TestClient
+
+    from iron_jarvis.daemon.app import create_app
+    from iron_jarvis.settings import records as R
+
+    app = create_app(str(tmp_path / "root"))
+    client = TestClient(app)
+    made = client.post("/reflex/rules", json={"name": "n", "source": "comm", "match": "sheet",
+                                              "action": "session", "send_files": True})
+    assert made.status_code == 200, made.text
+    rid = made.json()["id"]
+    assert made.json()["send_files"] is True
+    off = client.patch(f"/reflex/rules/{rid}", json={"send_files": False})
+    assert off.status_code == 200 and off.json()["send_files"] is False
+    kept = client.patch(f"/reflex/rules/{rid}", json={"enabled": True})
+    assert kept.json()["send_files"] is False, "an edit that does not name it keeps it"
+    p = app.state.platform
+    before = R.snap_reflex(p, rid)
+    p.reflex.set_send_files(rid, True)
+    R.restore_reflex(p, rid, before)
+    assert p.reflex.get(rid).send_files is False, "Undo puts the switch back"
+    assert "sends its files to your phone" in (R._describe_reflex({**before, "send_files": True}) or "")

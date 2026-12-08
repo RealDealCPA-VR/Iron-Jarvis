@@ -78,6 +78,7 @@ import {
   type ReflexSource,
   type TriggersStatus,
 } from "@/lib/reflexRules";
+import { SEND_FILES_HELP, SEND_FILES_LABEL, SENDS_FILES_WORDS } from "@/lib/phoneFiles";
 
 /* -------------------------------------------------------------------------- */
 /*  Types (mirror src/iron_jarvis/reflex/models.py::ReflexRule)                */
@@ -132,6 +133,8 @@ interface ReflexRule {
   does_words?: string;
   where_words?: string;
   limits_words?: string;
+  /** 10-c: "Send its files to my phone" (off unless ticked). */
+  send_files?: boolean;
   /** Idea 39: the chat its runs report to. */
   reports_to?: ReportsToRow | null;
   /** A file rule's watcher of its folder. */
@@ -463,6 +466,10 @@ export default function ReflexPage() {
   const [endedOutcome, setEndedOutcome] = useState<EndedOutcome>("failed");
   // Review: "try once more" (a schedule or a workflow only).
   const [endedAgain, setEndedAgain] = useState(false);
+  // 10-c: "Send its files to my phone" (a session rule's runs), and what the
+  // rule being edited had, so an untouched edit sends nothing new.
+  const [sendFiles, setSendFiles] = useState(false);
+  const [sendFilesWas, setSendFilesWas] = useState(false);
   const againShown = canRunOnceMore(endedWhat);
   // Leap 05-b: every start in one place — your schedules, listed under the
   // rules (one read when the page opens; Schedules is where they change).
@@ -580,6 +587,8 @@ export default function ReflexPage() {
     setEndedName("");
     setEndedOutcome("failed");
     setEndedAgain(false);
+    setSendFiles(false);
+    setSendFilesWas(false);
     setEveryday(true);
     setSource("comm");
     setAction(EVERYDAY_ACTION);
@@ -606,6 +615,8 @@ export default function ReflexPage() {
     setEndedName(r.start?.name ?? "");
     setEndedOutcome(r.start?.outcome ?? "failed");
     setEndedAgain(r.start?.again === true);
+    setSendFiles(r.send_files === true);
+    setSendFilesWas(r.send_files === true);
     setFormError(null);
     setFormOk(null);
     setOpen(true);
@@ -632,6 +643,7 @@ export default function ReflexPage() {
     setFormOk(null);
     try {
       const limit = parseInt(perHour, 10);
+      const wantFiles = action === "session" && sendFiles;
       const fields = {
         name: name.trim(),
         source,
@@ -648,6 +660,14 @@ export default function ReflexPage() {
           : {}),
         ...(action === "session" ? { workspace_root: worksIn.trim() } : {}),
         ...(Number.isFinite(limit) && limit > 0 ? { max_fires_per_hour: limit } : {}),
+        // 10-c: sent only when ticked (an add) or changed (an edit).
+        ...(editingId
+          ? wantFiles !== sendFilesWas
+            ? { send_files: wantFiles }
+            : {}
+          : wantFiles
+            ? { send_files: true }
+            : {}),
       };
       if (editingId) {
         // PARTIAL on the daemon, but the form holds every field, so all ride;
@@ -680,6 +700,7 @@ export default function ReflexPage() {
         setPerHour("");
         setEndedName("");
         setEndedAgain(false);
+        setSendFiles(false);
       }
       reload();
     } catch (err) {
@@ -786,7 +807,12 @@ export default function ReflexPage() {
     const paused = r.enabled ? pausedWords(r) : "";
     const meta = SOURCE_META[r.source] ?? SOURCE_META.comm;
     const lines = r.when_words
-      ? { when: r.when_words, does: r.does_words ?? "", where: r.where_words ?? "", limits: r.limits_words ?? "" }
+      ? {
+          when: r.when_words,
+          does: [r.does_words ?? "", r.send_files === true ? SENDS_FILES_WORDS : ""].filter(Boolean).join(" "),
+          where: r.where_words ?? "",
+          limits: r.limits_words ?? "",
+        }
       : null;
     return (
       <div
@@ -1483,6 +1509,21 @@ export default function ReflexPage() {
                       className="field w-24 font-mono"
                     />
                   </div>
+                  {/* 10-c: off unless ticked; the files go after a run finishes. */}
+                  <label className="flex cursor-pointer items-start gap-2 text-sm text-zinc-300 sm:col-span-2">
+                    <input
+                      type="checkbox"
+                      checked={sendFiles}
+                      onChange={(e) => setSendFiles(e.target.checked)}
+                      className="mt-0.5 h-4 w-4 shrink-0 rounded border-white/20 bg-transparent accent-cyan-500"
+                      aria-label={SEND_FILES_LABEL}
+                      data-testid="reflex-send-files"
+                    />
+                    <span className="min-w-0 break-words">
+                      {SEND_FILES_LABEL}
+                      <span className="block text-[11px] text-zinc-600">{SEND_FILES_HELP}</span>
+                    </span>
+                  </label>
                 </div>
               )}
 

@@ -776,6 +776,10 @@
       "ok": "changed a chat persona",
       "failed": "tried a persona change and it failed"
     },
+    "phone_send": {
+      "ok": "sent a file to your phone",
+      "failed": "tried a file sent to your phone and it failed"
+    },
     "phone_status": {
       "ok": "looked at your paired phones",
       "failed": "tried a paired phones list and it failed"

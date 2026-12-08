@@ -587,6 +587,8 @@ export interface Schedule {
   script?: ScheduleScript | null;
   /** Skip the lessons/memory/fabric injection for this fire. */
   skip_memory?: boolean;
+  /** 10-c: "Send its files to my phone" (off unless ticked). */
+  send_files?: boolean;
   /** Idea 39 (39-a): the record's id and the chat it reports to (null =
    *  none: made on this page, or Stop reporting). */
   id?: string;
