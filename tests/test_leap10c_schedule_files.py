@@ -296,10 +296,14 @@ def _before(p, kind: str | None, *, on: bool = False) -> None:
                      task_template="make the sheet", send_files=on)
 
 
+@pytest.mark.parametrize("mode", ["always_ask", "approve_for_me", "accept_edits", "auto", "yolo"])
 @pytest.mark.parametrize("door, before, args, text", _DOORS, ids=[d[0] for d in _DOORS])
-async def test_every_chat_door_that_turns_it_on_asks_on_a_card_in_dont_ask_too(tmp_path, door, before, args, text):
-    """Through the REAL stream lane and the REAL registry, in "Don't ask"
-    (``yolo``): the switch turns on only after the card's Allow once."""
+async def test_every_chat_door_that_turns_it_on_asks_on_a_card_in_dont_ask_too(
+    tmp_path, door, before, args, text, mode
+):
+    """Through the REAL stream lane and the REAL registry, in every approval
+    level, "Don't ask" (``yolo``) included: the switch turns on only after
+    the card's Allow once."""
     from iron_jarvis.daemon.app import create_app
     from tests.test_chat_approvals_v1187 import _asgi_post, _drive_stream
     from tests.test_settings_chat_tools_v1321 import _body, _calls_stream
@@ -317,10 +321,10 @@ async def test_every_chat_door_that_turns_it_on_asks_on_a_card_in_dont_ask_too(t
         status, _ = await _asgi_post(app, f"/chat/approvals/{data['id']}", {"decision": "once"})
         assert status == 200
 
-    await _drive_stream(app, _body(text, "yolo"), once)
+    await _drive_stream(app, _body(text, mode), once)
 
     assert door in stream.tools[0], f"the words did not arm {door}"
-    assert [c.get("tool") for c in cards] == [door], f"{door}: Don't ask skipped the card"
+    assert [c.get("tool") for c in cards] == [door], f"{door}: {mode} skipped the card"
     assert cards[0].get("once_only") is True
     assert "send the files it makes to your phone" in str(cards[0].get("why") or ""), cards[0]
     assert _sends_files(p, door), f"{door}: Allow once did not turn it on"
