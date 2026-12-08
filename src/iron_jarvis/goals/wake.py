@@ -569,6 +569,7 @@ def held_at(goal: Any) -> "datetime | None":
 def decide_report(
     state: dict, goal: Any, *, at: datetime, signature: str, changed: bool,
     satisfied: bool, woke: bool, needs_you: bool = False, stopped: bool = False,
+    reachable: bool = True,
 ) -> tuple[bool, str]:
     """Leap 08-c (D-08.3): does this try (not one a person started) write a
     report? ``(tell, why)``; ``why`` is ``""`` (told), ``nothing_new``,
@@ -588,6 +589,11 @@ def decide_report(
     gap (up to a day). A try with something new resets the streak and the
     widened gap, told or not (H-12: Tell me less, or past the day's three,
     never slows a goal that is getting work done). Mutates ``state``.
+
+    ``reachable`` False (H-12, review): the goal has no chat to write to
+    (Stop reporting, or its chat deleted). A try that would be told is
+    weighed as one (the streak and the gap reset) but told nobody, so it
+    never counts toward the day's three nor moves ``told_at``.
     Pure."""
     first = "seen" not in state
     new_check = first or state.get("seen") != signature
@@ -610,8 +616,9 @@ def decide_report(
     else:
         why = ""
     if not why:
-        state["reports"] = {"day": day, "n": n + 1}
-        state["told_at"] = _iso(at)
+        if reachable:
+            state["reports"] = {"day": day, "n": n + 1}
+            state["told_at"] = _iso(at)
         state["quiet"] = None
         state["streak"] = 0
         state.pop("gap_s", None)

@@ -356,21 +356,29 @@ that matters to it happens, and it tells you only when there is something new.
   not. A try the goal woke for by itself sends nothing to your phone
   or to this PC's notifications and adds nothing to the bell, finished or
   not: its report in the chat is the notice. The goal's finish, a pause
-  because its tries kept failing, and a question a try asks you still reach
-  you as before. A goal you pressed **Stop reporting** on has no chat to
-  report to, so it says nothing about a try it woke for, even one that
-  changed something; its card on **Autonomy** counts it ("Woke 3 times, ran
-  3."). A goal whose chat you deleted is the same: a try it woke for says
-  nothing and rings nothing, and its card counts it.
+  because its tries kept failing, a question a try asks you, and a try that
+  could not start still reach you as before. A goal you pressed **Stop
+  reporting** on has no chat to report to, so it says nothing about a try it
+  woke for, even one that changed something; its card on **Autonomy** counts
+  it ("Woke 3 times, ran 3."). A goal whose chat you deleted is the same: a
+  try it woke for and ran says nothing and rings nothing, and its card
+  counts it. Such a try uses up none of the day's three reports, so a goal
+  you point at a chat again tells you its next try.
 - **Tell me less.** On the goal's card (**Autonomy**) and under a goal's
   report in the chat: after it, the goal tells you only when it finishes or
   needs you. It needs you when a try left a question nobody answered, or the
   try's record says it needs you (told at most three times a day, like any
-  report); when its tries kept failing and it stopped; and when its budget is
-  used up (told once, in its own report). A failed try it goes on from is not
-  told. A try that changed something is not told either: its card says "You
-  asked it to tell you less, so it did not tell you about its last try.", and
-  such a try does not make the goal wait longer between tries. A try you
+  report); when its tries kept failing and it stopped; when its budget is
+  used up (told once, in its own report); and when a try could not start
+  because its agent cannot take it, because its chat is Local only and its
+  model would leave this PC or your own network, or because whether its chat
+  is Local only could not be read (then nothing is sent: "It did not try:
+  whether its chat is Local only could not be read, so nothing was sent.").
+  A try that could not start is told in its own report, at most once a day
+  for each reason. A failed try it goes on from is not told. A try that
+  changed something is not told either: its card says "You asked it to tell
+  you less, so it did not tell you about its last try.", and such a try does
+  not make the goal wait longer between tries. A try you
   start with **Run now** still tells you. **Undo** puts back when it tells
   you and nothing else: a goal you paused or stopped since stays paused or
   stopped. If what wakes the

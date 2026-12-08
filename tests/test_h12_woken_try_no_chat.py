@@ -83,6 +83,25 @@ async def test_after_stop_reporting_a_woken_try_says_nothing_even_when_it_change
     assert view["wake"]["quiet_words"] == "", "no chat: nothing was held back from one"
 
 
+async def test_a_goal_pointed_at_its_chat_again_tells_its_next_try_the_same_day(desk, monkeypatch):
+    """H-12 (review): the tries it woke for while it had no chat told
+    nobody, so they never use up the day's three: pointed at its chat again
+    (the real door), its next try that changed something is told, and its
+    card never says "It already told you 3 times today"."""
+    goal = await _goal_with_its_chat(desk.p)
+    client = TestClient(desk.app)
+    assert client.post("/reports/target", json={"kind": "goal", "id": goal.id, "thread_id": ""}).status_code == 200
+    ran = await _three_woken_tries_that_changed_something(desk, monkeypatch, goal.id)
+    assert len(ran) == 3 and desk.told == [], (ran, desk.told)
+    r = client.post("/reports/target", json={"kind": "goal", "id": goal.id, "thread_id": CHAT})
+    assert r.status_code == 200, r.text
+    desk.clock[0] += timedelta(minutes=16)
+    out = await desk.p.goal_engine.run_iteration(goal.id, wake=_wake())
+    assert out.get("session_id"), out
+    assert [t["run_id"] for t in desk.told] == [out["session_id"]], desk.told
+    assert _goal_payload(desk.app, goal.id)["wake"]["quiet_words"] == ""
+
+
 async def test_after_its_chat_is_deleted_a_woken_try_says_nothing_rings_nothing_and_is_counted(desk, monkeypatch):
     goal = await _goal_with_its_chat(desk.p)
     # The chat list's own delete: the real door.
@@ -100,6 +119,28 @@ async def test_after_its_chat_is_deleted_a_woken_try_says_nothing_rings_nothing_
     # A woken try with nothing new still counts toward a slower pace there.
     row = desk.p.goal_engine.store.get(goal.id)
     assert row.decoded_wake_state().get("seen"), "its tries were still weighed"
+
+
+async def test_a_woken_try_that_could_not_start_after_its_chat_is_deleted_says_once_that_the_chat_is_gone(desk, monkeypatch):
+    """H-12 (review): a try that could not start is its refusal's own report
+    (said once per reason), not a try it woke for and ran: toward a deleted
+    chat it finds the chat gone, clears the link and rings the bell once."""
+    from iron_jarvis.agents.resolve import UnattendedRefusal
+
+    goal = await _goal_with_its_chat(desk.p)
+    assert TestClient(desk.app).delete(f"/chat/threads/{CHAT}").status_code == 200
+
+    def paused(_goal):
+        raise UnattendedRefusal("Its agent is paused.")
+
+    monkeypatch.setattr(desk.p.goal_engine, "_resolve_who", paused)
+    for _ in range(2):
+        desk.clock[0] += timedelta(minutes=16)
+        out = await desk.p.goal_engine.run_iteration(goal.id, wake=_wake())
+        assert out.get("refused") is True and not out.get("session_id"), out
+    gone = _bell_rows(desk.p, EventType.REPORT_CHAT_GONE)
+    assert len(gone) == 1 and gone[0].payload["kind"] == "goal", [e.payload for e in gone]
+    assert desk.p.goal_engine.store.get(goal.id).chat_thread_id == ""
 
 
 async def test_the_control_run_now_on_a_goal_whose_chat_is_gone_says_so_once_on_the_bell(desk):

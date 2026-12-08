@@ -193,6 +193,33 @@ async def test_when_the_chats_switch_cannot_be_read_the_try_does_not_run_and_say
     assert desk.asked == []
 
 
+@pytest.mark.parametrize("saved, runs", [
+    ("{not json", False),
+    # The controls: an empty setup and an ordinary one are read (not Local only).
+    ("", True),
+    ('{"model": "mock"}', True),
+], ids=["a-setup-that-cannot-be-parsed", "an-empty-setup", "an-ordinary-setup"])
+async def test_a_chat_whose_saved_setup_cannot_be_parsed_is_a_switch_that_cannot_be_read(desk, saved, runs):
+    """H-12 (review): the row was read, but what it says could not be: the
+    try does not run (it used to read as "not Local only" and run)."""
+    goal = await _goal(desk.p)
+    desk.p.config.default_provider, desk.p.config.default_model = CLOUD if not runs else ("mock", "")
+    with session_scope(desk.p.engine) as db:
+        row = db.get(ChatThreadRecord, CHAT)
+        row.setup_json = saved
+        db.add(row)
+        db.commit()
+    assert egress.thread_local_only_read(desk.p.engine, CHAT) is (None if not runs else False)
+    out = await _woken(desk, goal.id)
+    if runs:
+        assert out.get("session_id"), out
+        assert desk.asked[-1].get("local_only") is not True
+        return
+    assert out.get("refused") is True and not out.get("session_id"), out
+    assert desk.asked == [] and _runs(desk.p, goal.id) == []
+    assert [(r["outcome"], r["reason"]) for r in desk.told] == [("Needs you", UNREAD)], desk.told
+
+
 async def test_a_rehearsal_does_not_run_either_when_the_switch_cannot_be_read(desk, monkeypatch):
     goal = await _goal(desk.p)
     _the_read_fails(monkeypatch)

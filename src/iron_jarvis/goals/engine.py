@@ -1226,11 +1226,14 @@ class GoalEngine:
             log.warning("goal %s: its woken try could not be counted", goal_id, exc_info=True)
 
     def _quiet_or_tell(self, goal: GoalContractRecord, result: dict[str, Any],
-                       receipt: "dict[str, Any] | None", *, woke: bool) -> tuple[bool, str]:
+                       receipt: "dict[str, Any] | None", *, woke: bool,
+                       reachable: bool = True) -> tuple[bool, str]:
         """Leap 08-c (D-08.3): does this try (not one a person started)
         write its report? ``goals/wake.decide_report`` over the ledger's
         receipt and the check's verdict, compare-and-set under the wake
-        lock. BLOCKING; never raises (unsure: it tells)."""
+        lock. ``reachable`` False (H-12, review): it has no chat, so a try
+        it would tell uses up none of the day's three. BLOCKING; never
+        raises (unsure: it tells)."""
         from . import wake as _wake
 
         try:
@@ -1248,6 +1251,7 @@ class GoalEngine:
                 lambda state, row: _wake.decide_report(
                     state, row, at=_wake.now(), signature=signature, changed=changed,
                     satisfied=satisfied, woke=woke, needs_you=needs_you, stopped=stopped,
+                    reachable=reachable,
                 ),
             )
             return said if isinstance(said, tuple) else (True, "")
@@ -1264,8 +1268,11 @@ class GoalEngine:
         failed), then the try's own summary. A try the user stopped writes
         nothing. Leap 08-c (D-08.3): a try nobody pressed Run now for writes
         it only when it changed something by the ledger or its check says
-        something new, at most a few a day, or "Tell me less" says only its
-        finish; a quiet try leaves one line on the goal's page instead.
+        something new, at most a few a day; under "Tell me less" (H-12) only
+        its finish, the stop after its tries kept failing, and a try that
+        needs you (``wake.ledger_needs_you``). A quiet try leaves one line on
+        the goal's page instead. A try that could not start is not reported
+        here: its own refusal report says it (``_report_refused``).
         Never raises."""
         from ..agents import chat_delivery as _cd
 
@@ -1290,7 +1297,9 @@ class GoalEngine:
         if not by_person:
             # Leap 08-c: decided for a woken try even with no chat, so a goal
             # that keeps waking to nothing new widens its gap all the same.
-            tell, _why = await asyncio.to_thread(self._quiet_or_tell, goal, result, receipt, woke=woke)
+            tell, _why = await asyncio.to_thread(
+                self._quiet_or_tell, goal, result, receipt, woke=woke, reachable=bool(chat)
+            )
             if not tell:
                 return
         if not chat:

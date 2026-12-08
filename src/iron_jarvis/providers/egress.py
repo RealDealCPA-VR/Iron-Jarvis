@@ -1146,8 +1146,11 @@ def thread_local_only_read(engine: Any, thread_id: Any) -> "bool | None":
     """:func:`thread_local_only` for a caller that must FAIL CLOSED: a read
     that fails is None, never False (H-12: a goal's try is not started on a
     guess that its chat is not Local only). A missing id or a missing row is
-    False (no chat: nothing to keep home). Blocking (one row read): call it
-    off the loop."""
+    False (no chat: nothing to keep home). A saved setup that cannot be
+    parsed is a read that failed too (H-12, review): None. Blocking (one row
+    read): call it off the loop."""
+    import json
+
     tid = str(thread_id or "").strip()[:80]
     if not tid or engine is None:
         return False
@@ -1159,6 +1162,8 @@ def thread_local_only_read(engine: Any, thread_id: Any) -> "bool | None":
 
         with session_scope(engine) as db:
             row = db.exec(select(T.setup_json).where(T.id == tid)).first()
+        if row is not None and str(row).strip():
+            json.loads(row)  # raises on a setup that cannot be parsed: unsure
         return setup_says_local_only(row)
     except Exception:  # noqa: BLE001 — unsure: the caller refuses
         return None

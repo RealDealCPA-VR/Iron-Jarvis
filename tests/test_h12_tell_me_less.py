@@ -135,6 +135,23 @@ def test_without_tell_me_less_a_try_with_something_new_past_the_days_three_puts_
     assert W.current_gap(goal, state) == W.MIN_GAP_S and int(state["streak"]) == 0
 
 
+def test_a_try_with_no_chat_to_tell_does_not_use_up_the_days_three():
+    """H-12 (review): a woken try of a goal with no chat (Stop reporting, or
+    its chat deleted) that would have been told writes nothing, so it never
+    counts toward the day's three nor moves "told": a goal pointed at a chat
+    again that day tells its next try."""
+    goal = _goal_row(tell="")
+    state: dict = {}
+    for i in range(W.REPORTS_PER_DAY + 1):
+        assert W.decide_report(state, goal, at=T0 + timedelta(minutes=16 * i), signature="same",
+                               changed=True, satisfied=False, woke=True, reachable=False) == (True, ""), i
+    assert "reports" not in state and "told_at" not in state, state
+    assert state["quiet"] is None and int(state["streak"]) == 0
+    assert W.decide_report(state, goal, at=T0 + timedelta(hours=2), signature="same", changed=True,
+                           satisfied=False, woke=True) == (True, "")
+    assert state["reports"]["n"] == 1
+
+
 @pytest.mark.parametrize("why, words", [
     ("nothing_new", NOTHING_NEW),
     ("capped", CAPPED),
@@ -333,3 +350,52 @@ async def test_a_try_you_start_with_run_now_still_tells_you_on_tell_me_less(desk
     goal = await _goal(desk.p)
     out = await desk.p.goal_engine.run_iteration(goal.id, by_person=True)
     assert [r["run_id"] for r in desk.told] == [out["session_id"]]
+
+
+#: H-12 (review): the refusal H-12 added, in its own words.
+UNREAD = "It did not try: whether its chat is Local only could not be read, so nothing was sent."
+AGENT_PAUSED = "Its agent is paused."
+
+
+@pytest.mark.parametrize("why", [
+    "its-agent-cannot-take-it", "its-model-would-leave-this-network", "its-local-only-switch-cannot-be-read",
+])
+async def test_on_tell_me_less_a_try_that_could_not_start_is_told_once_in_its_own_report(desk, monkeypatch, why):
+    """H-12 (review): "or needs you" includes a try that could not start.
+    Its refusal is its own "Needs you" report (``_report_refused``), which
+    does not read Tell me less: told once for each reason, nothing run."""
+    from iron_jarvis.agents.outcome import WORD_NEEDS_YOU
+    from iron_jarvis.agents.resolve import UnattendedRefusal
+    from iron_jarvis.providers import egress
+
+    goal = await _goal(desk.p)
+    assert goal.tell == "less"
+    if why == "its-agent-cannot-take-it":
+        def paused(_goal):
+            raise UnattendedRefusal(AGENT_PAUSED)
+
+        monkeypatch.setattr(desk.p.goal_engine, "_resolve_who", paused)
+        words = f"It did not try: {AGENT_PAUSED}"
+    elif why == "its-model-would-leave-this-network":
+        assert egress.set_thread_local_only(desk.p.engine, CHAT, True) is True
+        desk.p.config.default_provider, desk.p.config.default_model = "anthropic", "claude-haiku-test"
+        words = ("It did not try: This chat is local only, so nothing was sent to Claude. Pick a local model, "
+                 "or allow Claude for this one message.")
+    else:
+        def unreadable(_setup_json):
+            raise OSError("the database could not be read")
+
+        monkeypatch.setattr(egress, "setup_says_local_only", unreadable)
+        words = UNREAD
+    out = await _woken(desk, goal.id)
+    assert out.get("refused") is True and not out.get("session_id"), out
+    assert [(r["outcome"], r["reason"]) for r in desk.told] == [(WORD_NEEDS_YOU, words)], desk.told
+    # Said once for each reason: the next woken try refused the same way
+    # writes nothing more, and nothing ran either time.
+    out = await _woken(desk, goal.id)
+    assert out.get("refused") is True and not out.get("session_id"), out
+    assert len(desk.told) == 1, desk.told
+    from sqlmodel import select
+
+    with session_scope(desk.p.engine) as db:
+        assert list(db.exec(select(Session).where(Session.origin == f"goal:{goal.id}"))) == []
