@@ -94,6 +94,29 @@ async function boxIn(scope: Locator): Promise<Locator> {
   return box;
 }
 
+/** The page's own errors, kept beside the measurements (a view that broke
+ *  says why). */
+const pageErrors = new WeakMap<Page, string[]>();
+
+test.beforeEach(async ({ page }) => {
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(`pageerror: ${e.message}\n${e.stack ?? ""}`));
+  page.on("console", (m) => {
+    if (m.type() === "error") errors.push(m.text());
+  });
+  pageErrors.set(page, errors);
+});
+
+test.afterEach(async ({ page }, info) => {
+  const errors = pageErrors.get(page) ?? [];
+  if (OUT) {
+    mkdirSync(OUT, { recursive: true });
+    const name = `${info.title.slice(0, 40).replace(/[^A-Za-z0-9]+/g, "-")}-${page.viewportSize()?.width ?? ""}`;
+    writeFileSync(join(OUT, `errors-${name}.txt`), errors.join("\n"));
+  }
+  expect(errors.filter((e) => e.startsWith("pageerror:")), "the page threw").toEqual([]);
+});
+
 test.describe.serial("Send its files to my phone fits the window", () => {
   test("a schedule and a rule that send their files, and a schedule set to Don't notify", async ({ request }) => {
     const sends = await request.post(`${DAEMON}/schedules`, {
