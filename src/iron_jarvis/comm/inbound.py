@@ -171,14 +171,48 @@ def _only_file_names(line: str, names: set[str]) -> bool:
     return bool(parts) and all(p in names for p in parts)
 
 
+#: H-13: a letter or a digit (what is left must hold one to be words).
+_WORD_CHAR = re.compile(r"[^\W_]")
+
+
+def _name_in_line(name: str) -> "re.Pattern[str] | None":
+    """H-13: a file's name written WITH its extension anywhere in a line, in
+    any case and with any spaces or marks between its words ("see Website
+    folder plan.txt", "website-folder-plan.TXT"), never inside a longer word;
+    None for a name with no extension (without one, a name is only words)."""
+    stem, dot, ext = str(name or "").strip().rpartition(".")
+    if not dot or not _WORD_CHAR.search(stem) or not _WORD_CHAR.search(ext):
+        return None
+    runs = re.findall(r"[^\W_]+", f"{stem}.{ext}")
+    return re.compile(r"(?<![^\W_])" + r"[\W_]*".join(re.escape(r) for r in runs) + r"(?![^\W_])",
+                      re.IGNORECASE)
+
+
 def _without_file_names(words: str, file_names: list[str]) -> str:
-    """``words`` less every line that is only the names of the message's
-    files (14-d): a share sheet fills a new e-mail's subject with the file's
-    name, and a file's name is not the owner's words."""
+    """``words`` less the names of the message's files (14-d): every line
+    that is only their names (a share sheet fills a new e-mail's subject
+    with the file's name), and (H-13) a file's name written with its
+    extension inside a longer line ("see Website folder plan.txt"). A file's
+    name is not the owner's words. Each is left as ``phone_folder.BREAK``,
+    so no folder's name is read across the gap ("the website plan.txt
+    folder" never becomes "the website folder"): less, never more. "" when
+    no letter or digit is left."""
+    from ..workmap.phone_folder import BREAK
+
     names = {b for n in file_names for b in (_bare(n), _bare(Path(str(n or "")).stem)) if b}
     if not names:
         return words
-    return "\n".join(line for line in str(words or "").splitlines() if not _only_file_names(line, names))
+    inline = [rx for rx in (_name_in_line(n) for n in dict.fromkeys(file_names)) if rx is not None]
+    out: list[str] = []
+    for line in str(words or "").splitlines():
+        if _only_file_names(line, names):
+            out.append(BREAK)
+            continue
+        for rx in inline:
+            line = rx.sub(f" {BREAK} ", line)
+        out.append(line)
+    text = "\n".join(out)
+    return text if _WORD_CHAR.search(text) else ""
 
 
 def folder_words(msg: InboundMessage, text: str, *, kept_names: list[str], heard: str = "") -> str:
@@ -192,7 +226,8 @@ def folder_words(msg: InboundMessage, text: str, *, kept_names: list[str], heard
     the body up to the earlier e-mail it quotes or forwards), then the words
     heard in a voice memo it carried. Any other message: all of ``text``.
     Either way, a line that is only the names of the message's files (kept
-    or not) is dropped (:func:`_without_file_names`)."""
+    or not) is dropped, and (H-13) so is a file's name written with its
+    extension inside a longer line (:func:`_without_file_names`)."""
     if kept_names and text == files_only_line(list(kept_names)):
         return ""
     if getattr(msg, "forwarded", False):

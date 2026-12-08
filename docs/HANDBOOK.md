@@ -335,8 +335,11 @@ you type into a phone conversation in the app.
   where they went before. A phone chat that belongs to a project stays in
   its project.
 - **What your phone may be sent, as before.** Titles, when, and how each
-  piece ended. Never a folder's path, a file's name, a recap or Local only
-  work.
+  piece ended. A full path typed into a title is cut to its last part:
+  "Tidy C:\Sites\shop\old images" goes as "Tidy old images". A shorter
+  "Sites/shop", or a file's name, typed into a title goes as typed. Never a
+  recap, the list of files the work used, the folder's own path or Local
+  only work.
 - **A client's folder only when you name the client.** "In the harbour lane
   folder for Hartleys" works; without "Hartleys" Jarvis answers in no
   folder. A one-word client name counts with a capital ("Hartleys", not
@@ -344,17 +347,27 @@ you type into a phone conversation in the app.
   written with a capital too ("the Smith letters folder", not "the smith
   letters folder"), and a folder waiting for your answer on the Clients page
   is never used.
-- **Only what you typed.** A file's name names no folder, even when it is
-  all a message or an email's subject says, and neither does a message or a
-  voice note you forward into Telegram from someone else. In an email, the
-  subject of a new email counts, and so does what you wrote above an earlier
-  email you reply to or forward. That earlier email (Jarvis's last answer
-  often names the folder), a "Re:" or "Fwd:" subject, and anything you type
-  below a quote name no folder.
+- **Only what you typed.** The name of a file you send names no folder:
+  not written with its ending ("plan.txt") anywhere in your message, and
+  not on a line of its own, even when it is all a message or an email's
+  subject says. Written without its ending inside a longer line, it reads
+  as your words. Your own words beside it still can name a folder. A
+  message or a voice note you forward into Telegram from someone else
+  names no folder. In an email, the subject of a new email counts, and so
+  does what you wrote above an earlier email you reply to or forward. That
+  earlier email (Jarvis's last answer often names the folder), a reply's
+  or forward's subject ("Re:", "Fwd:", "AW:", "RES:" and the like), and
+  anything you type below a quote name no folder. Jarvis knows where an
+  earlier email starts when your mail app marks it in English, Spanish,
+  French, German, Italian, Portuguese or Dutch; marked in another language,
+  with no ">" before its lines, it reads as your words. A line of yours
+  that begins like that mark ("From: " or "Von: " and a space) ends what is
+  read for a folder's name.
 
 Good to know: the reply is written by the chat's model from these lines, so
 its wording can differ. What Iron Jarvis finds in your memory can still
-reach an answer on your phone, as before.
+reach an answer on your phone, as before. The rules above decide only
+which folder Jarvis stands in: what it reads to answer you is as before.
 
 ---
 

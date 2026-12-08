@@ -239,19 +239,80 @@ def without_signoff(text: str, *, quoted_reply: bool = False) -> str:
 
 #: NEXT LEAPS 14-d: a subject a mail app wrote for a reply or a forward
 #: ("Re: Iron Jarvis", "Fwd: …", "AW: …", "Re[2]: …"): it repeats an earlier
-#: e-mail's subject, so it is not the sender's words for THIS message.
+#: e-mail's subject, so it is not the sender's words for THIS message. H-13:
+#: Outlook's in the six languages the app ships in too (Italian "I:",
+#: Portuguese "RES:" and "ENC:", Dutch "Doorst:"; "AW:", "WG:", "TR:", "RV:",
+#: "R:" and "Antw:" were there).
 _CARRIED_SUBJECT = re.compile(
-    r"\s*(?:re|fw|fwd|aw|wg|sv|vs|tr|rv|antw|r)\s*(?:\[\d+\])?\s*:", re.IGNORECASE,
+    r"\s*(?:re|fw|fwd|aw|wg|sv|vs|tr|rv|antw|r|i|res|enc|doorst)\s*(?:\[\d+\])?\s*:", re.IGNORECASE,
 )
+#: H-13: the line Outlook (and Gmail) puts above an earlier e-mail it quotes
+#: or forwards, between dashes, in English and the six languages the app
+#: ships in (Spanish, French, German, Italian, Portuguese, Dutch).
+_EARLIER_MAIL_DASHED = (
+    "original message", "forwarded message",
+    "mensaje original", "mensaje reenviado",
+    "message d['’]origine", "message transféré",
+    "ursprüngliche nachricht", "weitergeleitete nachricht",
+    "messaggio originale", "messaggio inoltrato",
+    "mensagem original", "mensagem encaminhada", "mensagem reencaminhada",
+    "oorspronkelijk bericht", "doorgestuurd bericht",
+)
+#: H-13: the line Apple Mail puts above a forwarded e-mail, in the same
+#: seven languages.
+_EARLIER_MAIL_BEGINS = (
+    "begin forwarded message",
+    "inicio del mensaje reenviado",
+    "début du message réexpédié",
+    "anfang der weitergeleiteten (?:nachricht|e-mail)",
+    "inizio messaggio inoltrato",
+    "início da mensagem (?:reencaminhada|encaminhada)",
+    "begin doorgestuurd bericht",
+)
+#: H-13: the earlier e-mail's first header line ("From: …"), in the same
+#: seven languages: "From:", "De:" (Spanish, French, Portuguese; French
+#: Outlook writes "De :"), "Von:", "Da:", "Van:".
+_EARLIER_MAIL_FROM = ("from", "de", "von", "da", "van")
 #: NEXT LEAPS 14-d: a line where an earlier e-mail starts inside a body: the
 #: line Outlook or a phone puts above a reply or a forward, a line of
 #: underscores Outlook draws above the earlier e-mail's headers, or that
-#: e-mail's first header line. (A quoted ``>`` line is read on its own.)
+#: e-mail's first header line (H-13: in the six languages too). (A quoted
+#: ``>`` line is read on its own.)
 _EARLIER_MAIL = re.compile(
-    r"\s*(?:-{2,}\s*(?:original message|forwarded message)\s*-{2,}"
-    r"|begin forwarded message:|_{10,}\s*$|from:\s)",
+    r"\s*(?:-{2,}\s*(?:" + "|".join(_EARLIER_MAIL_DASHED) + r")\s*-{2,}"
+    r"|(?:" + "|".join(_EARLIER_MAIL_BEGINS) + r")\s*:"
+    r"|_{10,}\s*$"
+    r"|(?:" + "|".join(_EARLIER_MAIL_FROM) + r")\s*:\s)",
     re.IGNORECASE,
 )
+#: H-13: the line a mail app puts directly above the earlier e-mail a reply
+#: quotes, in English and the six languages (Gmail's and Apple Mail's
+#: words): "On … wrote:", "El … escribió:", "Le … a écrit :", "Am …
+#: schrieb …:", "Il … ha scritto:", "Em … escreveu:", "Op … schreef …:" and
+#: "Op … heeft … het volgende geschreven:". Read only on the line (or two)
+#: right above the first quoted line, or at the end of what is left.
+_QUOTE_INTRO = re.compile(
+    r"(?:on\s.+\swrote|el\s.+\sescribi[óo]|le\s.+\sa\s+[ée]crit|am\s.+\sschrieb(?:\s.+)?"
+    r"|il\s.+\sha\s+scritto|em\s.+\sescreveu|op\s.+\s(?:schreef(?:\s.+)?|geschreven))\s*:",
+    re.IGNORECASE | re.DOTALL,
+)
+#: The longest line read as such an introduction (they are short).
+_QUOTE_INTRO_MAX = 400
+
+
+def _without_quote_intro(lines: list[str]) -> list[str]:
+    """``lines`` less blank lines at the end and then the line that
+    introduces a quote (:data:`_QUOTE_INTRO`, once wrapped onto two lines),
+    when that is what they end with."""
+    out = list(lines)
+    while out and not out[-1].strip():
+        out.pop()
+    for n in (1, 2):
+        if len(out) >= n:
+            said = " ".join(x.strip() for x in out[-n:])
+            if len(said) <= _QUOTE_INTRO_MAX and _QUOTE_INTRO.fullmatch(said):
+                return out[:-n]
+    return out
 
 
 def typed_in_email(subject: object, own_words: object) -> str:
@@ -259,24 +320,23 @@ def typed_in_email(subject: object, own_words: object) -> str:
     reading which folder it names: its subject, unless a mail app wrote it
     for a reply or a forward (:data:`_CARRIED_SUBJECT`), then its body's own
     words (``own_words``: :func:`without_signoff` of the body) up to the
-    first line where an earlier e-mail starts: a quoted ``>`` line (and the
-    line above it that introduces the quote, :data:`_ATTRIBUTION`), or a
-    line of :data:`_EARLIER_MAIL`. Words typed below a quote are not read:
-    less, never more. The words a turn gets are never changed by it."""
+    first line where an earlier e-mail starts: a quoted ``>`` line, or a
+    line of :data:`_EARLIER_MAIL`; then the line that introduces the quote
+    ("On … wrote:", :data:`_QUOTE_INTRO`) if that is what is left at the
+    end. H-13: the headers, the lines and the introductions are known in
+    English and the six languages the app ships in; an earlier e-mail marked
+    in another language is read as the sender's words. Words typed below a
+    quote are not read: less, never more. The words a turn gets are never
+    changed by it."""
     subj = str(subject or "").strip()
     if _CARRIED_SUBJECT.match(subj):
         subj = ""
     lines = str(own_words or "").replace("\r\n", "\n").replace("\r", "\n").split("\n")
     for i, line in enumerate(lines):
-        if line.lstrip().startswith(">"):
-            # Kept, so ``without_signoff`` drops it with the line above it
-            # that introduces the quote ("On … wrote:").
-            lines = lines[: i + 1]
-            break
-        if _EARLIER_MAIL.match(line):
+        if line.lstrip().startswith(">") or _EARLIER_MAIL.match(line):
             lines = lines[:i]
             break
-    body = without_signoff("\n".join(lines), quoted_reply=True)
+    body = without_signoff("\n".join(_without_quote_intro(lines)), quoted_reply=True)
     return "\n".join(p for p in (subj, body) if p)
 
 

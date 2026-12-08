@@ -18,8 +18,9 @@ Nothing else gains the folder: the chat body's ``workspace_dir`` (where
 file tools work) is untouched, and so is the turn's own wall
 (``wall.current()``, read by memory recall, memory writes, history search
 and the client tools) and the client block. What is told follows D-13.2 as
-13-c built it: the phone gets titles, ages and how each ended, never a
-recap line, a folder path, a file name or Local only work, and a client's
+13-c built it: the phone gets titles (a full path in one cut to its last
+part, ``block.phone_title``), ages and how each ended, never a recap line,
+the folder's own path, the files list or Local only work, and a client's
 work only when the owner's message named that client
 (``lookup.Reader.told``, phone branch).
 
@@ -38,6 +39,9 @@ less ``keys.GENERIC_FOLDER_WORDS``: "Documents", "Downloads", "2026") is
 never named. A name inside a longer folder name named at the same place
 ("site" in "shop site") counts as the longer one. Two folders on record
 with that name, or two folders named in one message: nothing is bound.
+H-13: where the phone door took words out (a file's name,
+``comm/inbound.folder_words``) the message holds :data:`BREAK`, a word of
+its own that no name holds, so no name is read across the gap.
 
 WHO IT MAY BE (:func:`folder_for_message`). Bound only when
 
@@ -83,8 +87,15 @@ FOLDERS_READ_MAX = 5000
 FOLDER_WORD = "folder"
 #: "the folder called website", "the folder named website".
 CALLED_WORDS = frozenset({"called", "named"})
+#: H-13: where words were taken out of the message before its folder is
+#: read (a file's name: ``comm/inbound.folder_words``). It is a word of its
+#: own that no folder's name holds (NUL: no file or folder name can hold it,
+#: on any system), so no name is read ACROSS the gap: "the website plan.txt
+#: folder" less the file's name is not "the website folder". Less, never
+#: more.
+BREAK = "\x00"
 
-_TOKEN = re.compile(r"[a-z0-9]+")
+_TOKEN = re.compile(r"[a-z0-9]+|\x00")
 
 #: The folder the phone's message named, for the chat turn in flight.
 STORY: ContextVar[str] = ContextVar("iron_jarvis_phone_folder", default="")
@@ -92,7 +103,8 @@ STORY: ContextVar[str] = ContextVar("iron_jarvis_phone_folder", default="")
 
 def _tokens(text: object) -> list[str]:
     """Lower-case runs of letters and digits, apostrophes dropped first
-    ("Hartley's" is "hartleys")."""
+    ("Hartley's" is "hartleys"), and each :data:`BREAK` as a word of its
+    own."""
     raw = str(text or "")[:TEXT_MAX].lower().replace("'", "").replace("’", "")
     return _TOKEN.findall(raw)
 
@@ -138,7 +150,7 @@ def named_folder(wm: Any, text: object) -> str:
     unsure. BLOCKING. RAISES on a read that fails (the caller binds
     nothing)."""
     toks = _tokens(text)
-    if not toks:
+    if not any(t != BREAK for t in toks):
         return ""
     folders = _folders(wm)
     if folders is None:
@@ -154,7 +166,7 @@ def named_folder(wm: Any, text: object) -> str:
         if not pointing:
             continue
         name = _tokens(label)
-        if not name:
+        if not name or BREAK in name:
             continue
         k = len(name)
         for i in at.get(name[0], ()):
@@ -243,6 +255,6 @@ def current() -> str:
 
 
 __all__ = [
-    "CALLED_WORDS", "FOLDERS_READ_MAX", "FOLDER_WORD", "STORY", "TEXT_MAX", "current",
+    "BREAK", "CALLED_WORDS", "FOLDERS_READ_MAX", "FOLDER_WORD", "STORY", "TEXT_MAX", "current",
     "folder_for_message", "named_folder", "scope",
 ]
