@@ -593,7 +593,10 @@ email. A schedule or a rule can send the files each of its runs makes, too.
   destination that takes files. A run that failed, was stopped or waits for
   you sends no files, and neither does a schedule whose notices are off. A
   recorded browser task's proof picture arrives as a picture. Its row says
-  "Its files go to your phone." while it is on.
+  "Its files go to your phone." while it is on. Only a rule that runs an
+  agent can send its files: asked for on a rule that runs a workflow or
+  another computer's agent, it says "Only a rule that runs an agent can
+  send its files to your phone." and turns nothing on.
 - **Turned on from chat, it asks first.** Asked for in chat ("make the March
   sheet every Monday and send it to my phone", "send my weekly rule's files
   to my phone"), a new or changed schedule or rule asks on a card first, in
@@ -602,7 +605,10 @@ email. A schedule or a rule can send the files each of its runs makes, too.
 - **When nothing could go, the row says why.** With no Telegram, Slack or
   email set up, or a schedule whose result goes only to This PC, its files
   stay on this PC and its row says "Its files were not sent." and what to
-  change. A file that could not be sent is said in plain words.
+  change. When the files could not be sent and the phone could not be told
+  either (Telegram, Slack or email did not answer), the row says how many
+  stayed on this PC and that the phone could not be told. A file that could
+  not be sent is said in plain words.
 - **Which files.** Only files inside the folder the run worked in, read from
   its own record (never from its closing words); from chat, any file Iron
   Jarvis may read. At most five files of 20 MB each; never a file from a
@@ -611,11 +617,14 @@ email. A schedule or a rule can send the files each of its runs makes, too.
   A Local only schedule or rule asks on the phone first: "This schedule is
   Local only, so the 2 spreadsheets it made were not sent. Send them
   through Telegram?" It names how many files, their kind and size, never a
-  file's name, and your answer changes no setting. With two-way chat off
-  nobody can be asked, so they stay on this PC and the row says so.
+  file's name, and your answer changes no setting. Only someone on the
+  destination's Allowed senders list is asked. When nobody can be asked
+  (two-way chat is off, nobody on that list has written to Iron Jarvis there
+  yet, or the question could not reach the phone), they stay on this PC and
+  the row says why.
 - **Not yet.** A Local only chat on your phone does not offer this (the
   files its answers make are still asked about, as before). A rule that runs
-  a workflow or another computer's agent sends no files.
+  a workflow or another computer's agent cannot send its files.
 
 ---
 
