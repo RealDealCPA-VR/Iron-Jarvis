@@ -560,9 +560,10 @@ def test_config_set_for_one_run_in_this_pcs_environment_is_read_as_the_users_own
     ``GIT_CONFIG_COUNT`` with its keys and values, and ``GIT_CONFIG_PARAMETERS``,
     are config git reads after the files. H-11 first removed them, so a
     filter set only there was not run. Kept, the filter runs, and it is made
-    required AFTER the user's own entries (``_config_count``): written over
-    them, the filter's own clean step was lost and the file refused. What
-    they say of the patch's form is overridden by its flags."""
+    required AFTER the user's own entries (since review round 7 appended to
+    ``GIT_CONFIG_PARAMETERS``; round 6's ``GIT_CONFIG_COUNT`` entries, written
+    over the user's, lost the filter's own clean step). What they say of the
+    patch's form is overridden by its flags."""
     repo = _repo(tmp_path)
     (repo / ".gitattributes").write_text("*.vault filter=tidy\n", encoding="utf-8", newline="\n")
     _g(repo, "add", ".gitattributes")
@@ -580,12 +581,51 @@ def test_config_set_for_one_run_in_this_pcs_environment_is_read_as_the_users_own
     }
     for key, value in one_run.items():
         monkeypatch.setenv(key, value)
+    seen: list[str] = []
+    from iron_jarvis.git import integration
+
+    real = integration.run_git
+
+    def spy(args, cwd, **kw):
+        seen.append(str((kw.get("env") or {}).get("GIT_CONFIG_PARAMETERS", "")))
+        return real(args, cwd, **kw)
+
+    monkeypatch.setattr(integration, "run_git", spy)
     got = HC.pack(str(repo), tmp_path / "scratch")
     assert isinstance(got, HC.Packed), got
     patch = Path(got.patch).read_bytes()
     assert b"+PLAIN WORDS\n" in patch and b"plain words" not in patch, patch
     assert ("keys.vault", "new") in got.files and got.unclean == [], (got.files, got.unclean)
     assert patch == _v1705_patch(repo, tmp_path / "v1705"), "the patch v1.705.0 made, byte for byte"
+    # H-11 review round 7: the user's own GIT_CONFIG_PARAMETERS reach every
+    # git call whole and first; the hand-over's own entries only follow them.
+    assert seen and all(p.startswith(one_run["GIT_CONFIG_PARAMETERS"]) for p in seen), seen
+
+
+#: H-11 review round 7: a failing filter left NOT required by this PC's
+#: config set for one run, in each of the two ways git reads it.
+_NOT_REQUIRED = {
+    "parameters": {"GIT_CONFIG_PARAMETERS": "'filter.vault.required'='false'"},
+    "count": {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "filter.vault.required", "GIT_CONFIG_VALUE_0": "false"},
+}
+
+
+@pytest.mark.parametrize("how", sorted(_NOT_REQUIRED))
+def test_config_set_for_one_run_never_lets_a_failing_filters_plain_text_travel(tmp_path, monkeypatch, how):
+    """git reads ``GIT_CONFIG_PARAMETERS`` after ``GIT_CONFIG_COUNT``, and the
+    later of two settings of one key wins. Round 6 made each filter required
+    through ``GIT_CONFIG_COUNT``, so ``'filter.vault.required'='false'`` in
+    this PC's ``GIT_CONFIG_PARAMETERS`` turned it off again: the failing clean
+    step was not caught and the file's plain text went into the patch. The
+    hand-over's own ``required=true`` is now read last, both ways."""
+    repo = _failing_filter_repo(tmp_path)
+    for key, value in _NOT_REQUIRED[how].items():
+        monkeypatch.setenv(key, value)
+    got = HC.pack(str(repo), tmp_path / "scratch")
+    assert isinstance(got, HC.Packed) and got.unclean == ["keys.vault"], got
+    assert HC.filter_failed_words(got.unclean).startswith("The git filter of keys.vault could not"), got.unclean
+    assert "keys.vault" not in [p for p, _how in got.files], got.files
+    assert b"PLAIN WORDS" not in Path(got.patch).read_bytes()
 
 
 # --------------------------------------------------------------------------- #

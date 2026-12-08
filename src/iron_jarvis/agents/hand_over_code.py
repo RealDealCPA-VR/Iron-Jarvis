@@ -410,9 +410,9 @@ _USERS_OWN_FILES = frozenset({"GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CON
 #: ``GIT_CONFIG_VALUE_<n>``, and ``GIT_CONFIG_PARAMETERS``) is config git
 #: reads after the files, so it is kept too: removed, a filter set only that
 #: way was not run, and the file it cleans went as it is in the folder. The
-#: hand-over's own entries (``required``) are added after the user's.
-#: Pinned by ``test_config_set_for_one_run_in_this_pcs_environment_is_read_
-#: as_the_users_own_git_reads_it``.
+#: hand-over's own entries (``required``) are read after the user's
+#: (:func:`_git`). Pinned by ``test_config_set_for_one_run_in_this_pcs_
+#: environment_is_read_as_the_users_own_git_reads_it``.
 _USERS_ONE_RUN = re.compile(r"GIT_CONFIG_(?:COUNT|PARAMETERS|KEY_\d+|VALUE_\d+)\Z")
 
 
@@ -423,14 +423,11 @@ def _users_own(name: str) -> bool:
     return up in _USERS_OWN_FILES or _USERS_ONE_RUN.match(up) is not None
 
 
-def _config_count(env: "dict[str, str]") -> int:
-    """How many ``GIT_CONFIG_KEY_<n>`` entries the kept environment holds
-    (``GIT_CONFIG_COUNT``), so the hand-over's own come after them. A count
-    git itself would refuse is read as none."""
-    try:
-        return max(int(str(env.get("GIT_CONFIG_COUNT", "0")).strip() or "0"), 0)
-    except ValueError:
-        return 0
+def _sq(text: str) -> str:
+    """``text`` quoted as git's own ``sq_quote_buf`` quotes it for
+    ``GIT_CONFIG_PARAMETERS`` (what ``git -c`` writes there): in single
+    quotes, with ``'`` and ``!`` written ``'\\''`` and ``'\\!'``."""
+    return "'" + text.replace("'", "'\\''").replace("!", "'\\!'") + "'"
 
 
 def _git(args: list[str], cwd: Any, *, env_extra: "dict[str, str] | None" = None,
@@ -443,8 +440,9 @@ def _git(args: list[str], cwd: Any, *, env_extra: "dict[str, str] | None" = None
     for stand-ins follow that same history, never a shorter one a replace
     ref shows. A call on a throwaway index takes :data:`_INDEX_KEEP_OUT`
     (and :data:`_MODE_KEEP`). ``required``: filter names whose clean step
-    must succeed (H-11, :func:`pack`), set through ``GIT_CONFIG_COUNT`` so a
-    name is never read as config words, after the user's own entries there.
+    must succeed (H-11, :func:`pack`), appended to ``GIT_CONFIG_PARAMETERS``
+    after the user's own entries, key and value each quoted (:func:`_sq`), so
+    a name is never read as config words.
 
     THE ENVIRONMENT (H-11): this process's own, with NO variable of git's
     own (``GIT_...``) it inherited but the user's config (:func:`_users_own`).
@@ -469,11 +467,20 @@ def _git(args: list[str], cwd: Any, *, env_extra: "dict[str, str] | None" = None
     env.update({"GIT_TERMINAL_PROMPT": "0", "GIT_NO_REPLACE_OBJECTS": "1"})
     names = sorted({str(n) for n in required if str(n)})
     if names:
-        users = _config_count(env)
-        env["GIT_CONFIG_COUNT"] = str(users + len(names))
-        for i, name in enumerate(names, start=users):
-            env[f"GIT_CONFIG_KEY_{i}"] = f"filter.{name}.required"
-            env[f"GIT_CONFIG_VALUE_{i}"] = "true"
+        # H-11 review round 7: the hand-over's own ``required=true`` is the
+        # LAST setting of its key git reads (the call's ``-c`` words, which
+        # git appends after it, set no ``required``). git reads
+        # ``GIT_CONFIG_COUNT``'s entries, then ``GIT_CONFIG_PARAMETERS``,
+        # and the later setting of a key wins:
+        # written as ``GIT_CONFIG_COUNT`` entries (round 6), this PC's
+        # ``'filter.<name>.required'='false'`` in ``GIT_CONFIG_PARAMETERS``
+        # turned it off, and a failing clean step's plain text went into the
+        # patch. Chosen: appended after the user's own entries, as ``git -c``
+        # appends, rather than taking the user's ``required`` entries out,
+        # because appending reads and changes nothing of the user's.
+        own = " ".join(f"{_sq(f'filter.{name}.required')}={_sq('true')}" for name in names)
+        users = env.get("GIT_CONFIG_PARAMETERS", "")
+        env["GIT_CONFIG_PARAMETERS"] = f"{users} {own}" if users else own
     env.update(env_extra or {})
     return run_git(["-c", "core.quotepath=off", *keep_out, *args], Path(cwd), timeout=GIT_S,
                    env=env, identity=False, encoding="utf-8", keep_bytes=keep_bytes, input=input)
