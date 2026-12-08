@@ -129,6 +129,39 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## Review comments answered while you sleep (v1.706.0)
+
+When people comment on the pull request of a coding session (Chat › Code),
+the night shift can now answer them for you. In the morning the answers are
+waiting as small commits on the session's branch, and one press sends the
+branch and your replies.
+
+- **Turn it on once per folder.** On the Tonight list, open **GitHub** and
+  turn on **Answer review comments overnight** for the folder. It starts off.
+  The folder's repository must have its remote on GitHub. In chat: "answer
+  review comments overnight in this folder" (it asks first, and has Undo).
+- **Only people with write access.** Comments from the repository's owner,
+  members and collaborators are answered overnight. A comment from anyone
+  else waits on the card for your tick, as before.
+- **Inside the night window only.** Nothing starts outside it, nothing starts
+  under Emergency stop, and a run stops before its next comment once the
+  window closes. A session whose run stopped gets no second run that night.
+  A run takes the room of one task under **Runs at once**.
+- **Careful, like a check fix.** Each comment gets one turn on the session's
+  own model, under the night shift's careful settings for that turn only. A
+  step that needs your OK is not done, and that answer is not committed. A
+  comment whose answer stopped is never tried again by itself: it waits for
+  your **Answer these**. Emergency stop stops the run at once.
+- **Nothing leaves this PC.** Each answer is one commit on the session's
+  branch, never pushed, and no reply is posted. In the morning, **Last
+  night** lists each session: *2 review comments answered on ij/fix
+  (2 commits), not pushed.* Press **Open**, read the answers, then **Push and
+  reply** on the card.
+- **One notice.** The night's one notice counts them (*Last night: 2 review
+  comments answered*). A Local only session is named only as one.
+
+---
+
 ## A helper that only wrote its command down no longer ends "Done" (v1.707.5)
 
 When a helper, a teammate or an agent run replies with only the command it
@@ -4237,7 +4270,7 @@ label **jarvis** on an issue, and it joins tonight's list in Chat › Code ›
 Tonight by itself. In the morning its branch is ready, and the pull request
 you open already says *Closes #12*.
 
-- **Turn it on once per folder.** On the Tonight list, open **GitHub issues**
+- **Turn it on once per folder.** On the Tonight list, open **GitHub**
   and turn on **Queue issues labelled jarvis** for the folder. It starts off.
   The folder must be a repository whose remote is on GitHub, and the GitHub
   CLI (`gh`) must be installed and signed in on this PC: Iron Jarvis reads

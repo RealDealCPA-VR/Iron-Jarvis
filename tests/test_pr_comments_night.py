@@ -10,7 +10,8 @@ per turn.
 Pinned:
 
 * nothing starts outside the night window, nor with the folder's switch
-  off (it is off until the user turns it on);
+  off (it is off until the user turns it on); nor when Emergency stop is
+  turned on, or the window closes, while the pass reads its sessions;
 * inside it, the ticked comments are answered one commit each under the
   night's guarded posture (once per turn), and NOTHING is pushed or posted;
 * a comment from someone without write access is never worked on, never
@@ -177,6 +178,11 @@ async def test_the_switch_is_off_until_the_user_turns_it_on(app, tmp_path, monke
     model = _wire(app, AnswerModel({1: {"app.py": "x = 3\n"}}))
     app.state.clock["now"] = _local(23, 30)
     assert (await _pass(app, w["sid"]))["answers"] == []
+    # Another folder's switch being on changes nothing for this one.
+    other = tmp_path / "other"
+    other.mkdir()
+    PN.set_switch(app.state.platform.engine, str(other), True)
+    assert (await _pass(app, w["sid"]))["answers"] == []
     assert model.sent == [] and _runs(app) == []
     # Turned on (the route checks the folder and its GitHub remote), the next
     # pass answers; turned off again, nothing more starts.
@@ -185,7 +191,8 @@ async def test_the_switch_is_off_until_the_user_turns_it_on(app, tmp_path, monke
     assert got["folder"]["comments"] is True and got["folder"]["on"] is False, got  # the issues switch stays off
     status, view = await asgi(app, "GET", "/build/night")
     assert status == 200
-    assert [f["comments"] for f in view["issues"]["folders"]] == [True], view["issues"]
+    mine = [f for f in view["issues"]["folders"] if f["folder"] == got["folder"]["folder"]]
+    assert [f["comments"] for f in mine] == [True], view["issues"]
 
 
 async def test_turning_it_on_needs_a_github_remote(app, tmp_path, monkeypatch):
@@ -320,6 +327,8 @@ async def test_emergency_stop_stops_the_run_and_lists_it(app, tmp_path, monkeypa
     rows = PC.get_rows(app.state.platform.engine, sid, ids)
     assert [r["state"] for r in rows] == [PC.NEW, PC.NEW, PC.NEW]
     assert rows[0]["night_tried_at"] and not rows[1]["night_tried_at"], "only the comment whose turn ran is tried"
+    # The claim itself refuses a comment tried overnight (a race never takes it).
+    assert not PC.claim(app.state.platform.engine, sid, [ids[0]], "", untried=True)
     _nothing_left_the_pc(w)
 
     # Emergency stop off again, the same night: no second run for the session.
@@ -335,6 +344,46 @@ async def test_emergency_stop_stops_the_run_and_lists_it(app, tmp_path, monkeypa
     rows = {r["id"]: r for r in PC.get_rows(app.state.platform.engine, sid, ids)}
     assert rows[ids[0]]["state"] == PC.NEW and rows[ids[1]]["state"] == PC.ANSWERED, rows
     assert len(_commits(w)) == 1
+    _nothing_left_the_pc(w)
+
+
+async def test_answers_pass_starts_nothing_under_emergency_stop_or_a_closing_window(app, tmp_path, monkeypatch):
+    """The pass's OWN guards, not only the night pass's: Emergency stop on
+    before it (called directly), and Emergency stop turned on, or the window
+    closing, while it reads its sessions."""
+    w = await _world(app, tmp_path, monkeypatch)
+    sid = w["sid"]
+    ids = _three(app, sid, 450)
+    model = _wire(app, AnswerModel({1: {"app.py": "x = 3\n"}}))
+    config = app.state.platform.config
+    app.state.clock["now"] = _local(23, 30)
+    config.autonomy_kill_switch = True
+    try:
+        assert await NCm.answers_pass(app.state.d) == []
+    finally:
+        config.autonomy_kill_switch = False
+    real = W._candidates
+
+    def emergency_meanwhile(engine):
+        got = real(engine)
+        config.autonomy_kill_switch = True
+        return got
+
+    def window_closes_meanwhile(engine):
+        got = real(engine)
+        app.state.clock["now"] = _local(7, 30, day=21)
+        return got
+
+    for meanwhile in (emergency_meanwhile, window_closes_meanwhile):
+        app.state.clock["now"] = _local(23, 30)
+        monkeypatch.setattr(W, "_candidates", meanwhile)
+        try:
+            assert await NCm.answers_pass(app.state.d) == [], meanwhile.__name__
+        finally:
+            config.autonomy_kill_switch = False
+    assert model.sent == [] and _runs(app) == [] and _commits(w) == []
+    assert all(r["state"] == PC.NEW and not r["night_tried_at"]
+               for r in PC.get_rows(app.state.platform.engine, sid, ids))
     _nothing_left_the_pc(w)
 
 
@@ -402,6 +451,11 @@ def test_a_local_only_sessions_words_never_reach_the_notice():
     assert "secret" not in text.lower(), payload
     assert payload["title"] == "Last night: 2 review comments answered" and payload["answered"] == 2
     assert any(PN.LOCAL_ONLY_LINE in line for line in payload["lines"]), payload
+    # Each of the three keeps them out on its own (the notice uses all three).
+    shared = PN.shared_entry({**entry, "folder": "C:/work/secret", "stop": "Stopped at the secret step."})
+    assert "secret" not in repr(shared).lower(), shared
+    assert "secret" not in PN.phone_line(entry).lower()
+    assert "secret" not in repr(M.notice_words([], [entry])).lower()
 
 
 def test_the_entry_words():
