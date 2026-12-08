@@ -159,6 +159,11 @@ you type into a phone conversation in the app.
   folder. A folder whose own name holds a client's name needs that name in
   your message too, and a folder waiting for your answer on the Clients page
   is never used.
+- **In an email, only what you typed.** The subject of a new email counts,
+  and so does what you wrote above an earlier email you reply to or forward.
+  That earlier email (Jarvis's last answer often names the folder), a
+  "Re:" or "Fwd:" subject, and anything you type below a quote name no
+  folder.
 
 Good to know: the reply is written by the chat's model from these lines, so
 its wording can differ. What Iron Jarvis finds in your memory can still

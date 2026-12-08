@@ -1301,8 +1301,9 @@ class EmailChannel(Channel):
                         # shared voice memo's subject is the recording's name),
                         # without the line the mail app adds ("Sent from my
                         # iPhone") and the earlier e-mail a reply quotes. It
-                        # only decides whether a recording is heard; ``text``
-                        # above is what the turn reads.
+                        # only decides whether a recording is heard and (14-d,
+                        # ``inbound.folder_words``) which folder the message
+                        # names; ``text`` above is what the turn reads.
                         own_words=without_signoff(body, quoted_reply=True),
                         update_id=int(uid),
                         reply_to=sender,

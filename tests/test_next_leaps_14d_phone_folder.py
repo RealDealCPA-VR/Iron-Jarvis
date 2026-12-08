@@ -61,6 +61,7 @@ H = r"D:\Clients\Hartleys"
 H_LANE = r"D:\Work\Harbour Lane"  # Hartleys' too: a folder that does not carry the name
 S = r"D:\Clients\Smith"
 JONES = r"D:\Work\Jones"
+ACME = r"D:\Work\Acme Build"  # waiting for the owner's answer on Jones, without the name
 NEWCO = r"D:\Clients\Newco"  # under a Clients-type folder, no answer yet
 SITE = r"C:\Users\Owner\Projects\Website"
 SHOP = r"C:\Users\Owner\Projects\Shop site"
@@ -76,7 +77,7 @@ def make_map() -> store.ClientMap:
     confirmed = [(H_ID, "Hartleys", [H, H_LANE]), (S_ID, "Smith", [S])]
     roots = tuple(ClientRoot(cid, name, _k(f), f) for cid, name, folders in confirmed for f in folders)
     return store.ClientMap(
-        version=1, confirmed=roots, waiting=(Waiting(J_ID, "Jones", (_k(JONES),)),),
+        version=1, confirmed=roots, waiting=(Waiting(J_ID, "Jones", (_k(JONES), _k(ACME))),),
         names={cid: (name, names.signature(name), ()) for cid, name, _f in confirmed},
         waiting_names={J_ID: ("Jones", names.signature("Jones"), ())},
     )
@@ -221,6 +222,23 @@ def test_a_folder_whose_client_is_not_confirmed_binds_nothing(scene, folder, wor
     assert _bind(scene, words) == ""
 
 
+def test_a_folder_waiting_for_the_owners_answer_is_never_used_even_without_the_name(scene, monkeypatch):
+    """A waiting folder whose own name does not carry the waiting client's
+    name: the folder-name check passes it, so only the owner check refuses
+    it, whether or not the message names the waiting client."""
+    _chat(scene, "Site plan", ACME, hours_ago=3)
+    assert _bind(scene, "in the acme build folder, what is left?") == ""
+    assert _bind(scene, "what is left in Acme Build?") == ""
+    assert _bind(scene, "in the acme build folder for Jones, what is left?") == ""
+    # The control: the same folder, no longer waiting, binds.
+    unwaited = store.ClientMap(
+        version=2, confirmed=scene.cmap.confirmed, waiting=(Waiting(J_ID, "Jones", (_k(JONES),)),),
+        names=scene.cmap.names, waiting_names=scene.cmap.waiting_names,
+    )
+    monkeypatch.setattr(store, "load_map", lambda engine: unwaited)
+    assert _bind(scene, "in the acme build folder, what is left?") == ACME
+
+
 def test_a_folder_whose_name_names_a_client_binds_only_when_the_message_did(scene):
     letters = r"D:\Scans\Smith letters"  # no client's folder, but its name says Smith
     _chat(scene, "Scan the letters", letters, hours_ago=3)
@@ -333,11 +351,13 @@ def _door(tmp_path, monkeypatch):
     return d, app
 
 
-def _run_door(d, monkeypatch, texts, *, own_folder="", updates=None, files=None):
+def _run_door(d, monkeypatch, texts, *, own_folder="", updates=None, files=None, channel=None,
+              voice_deps=None):
     """Send ``texts`` from the phone, one after the other; ``seen`` holds,
     per chat turn, what its model was given (the system prompt and the
     newest message, where what was found for the question rides), the
-    turn's own wall while the model was asked, and the chat body's folder."""
+    turn's own wall while the model was asked, and the chat body's folder.
+    ``channel``: ``(name, channel)`` instead of the fake Telegram."""
     from iron_jarvis.providers.router import RouteResult
     from tests._fakes.phone_files import FakeTelegram, message, telegram
 
@@ -359,10 +379,16 @@ def _run_door(d, monkeypatch, texts, *, own_folder="", updates=None, files=None)
                                        usage={"input_tokens": 3, "output_tokens": 1}), "mock", "mock")
 
     monkeypatch.setattr(d.platform.router, "complete", fake_complete)
-    fake = FakeTelegram(updates if updates is not None else [message(10 + n, text=t) for n, t in enumerate(texts)],
-                        files=files)
+    if channel is None:
+        fake = FakeTelegram(updates if updates is not None else [message(10 + n, text=t) for n, t in enumerate(texts)],
+                            files=files)
+        name, ch = "tg", telegram(fake)
+    else:
+        fake, (name, ch) = None, channel
     poll = d.inbound_poller
-    poll.notifier.add_channel("tg", telegram(fake))
+    poll.notifier.add_channel(name, ch)
+    if voice_deps is not None:
+        poll.voice_deps = voice_deps
     if own_folder:
         # The phone chat's own folder (where its files are kept) is this one.
         monkeypatch.setattr(poll, "_chat_files", lambda *a, **k: {"workspace_dir": own_folder})
@@ -381,7 +407,7 @@ def _run_door(d, monkeypatch, texts, *, own_folder="", updates=None, files=None)
         return res
 
     results = asyncio.run(go())
-    rows = [r for r in results if r.get("channel") == "tg"]
+    rows = [r for r in results if r.get("channel") == name]
     assert rows and all(r["status"] == "chat" for r in rows), rows
     return seen, fake
 
@@ -438,6 +464,164 @@ def test_a_file_sent_with_no_words_names_no_folder_even_when_its_name_says_one(t
         document(11, "D2", name="notes.txt", mime="text/plain", caption="in the website folder, what is left?"),
     ], files={"D1": b"plain notes", "D2": b"more notes"})
     assert seen["named"] == ["", str(site)]
+
+
+# An e-mail through the real e-mail channel: only IMAP and SMTP are fakes.
+MAIL_CFG = {"host": "smtp.example.com", "imap_host": "imap.example.com", "username": "jarvis@example.com",
+            "password_secret": "imap_pw", "to_addr": "alice@example.com", "inbound_enabled": True,
+            "chat_enabled": True, "allowed_senders": ["alice@example.com"]}
+#: The line a mail app puts above the e-mail a reply quotes, and Jarvis's
+#: last answer quoted under it: it names the Website folder.
+ON_WROTE = "On Mon, Dec 7, 2026 at 9:00 AM Iron Jarvis <jarvis@example.com> wrote:"
+QUOTED = "> In the Website folder, the newest piece is Contact form fix."
+
+
+class _IMAP:
+    def __init__(self, mails):
+        self.mails = mails
+
+    def login(self, user, password):
+        return "OK", [b"ok"]
+
+    def select(self, mailbox="INBOX"):
+        return "OK", [b"1"]
+
+    def uid(self, command, *args):
+        if command.upper() == "SEARCH":
+            return "OK", [b" ".join(str(u).encode() for u, _ in self.mails)]
+        for u, raw in self.mails:
+            if u == int(args[0]):
+                return "OK", [(f"{u} (RFC822".encode(), raw), b")"]
+        return "OK", [None]
+
+    def logout(self):
+        return "BYE", [b"bye"]
+
+
+class _SMTP:
+    def __init__(self, *a, **k):
+        pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def starttls(self):
+        pass
+
+    def login(self, *a):
+        pass
+
+    def send_message(self, msg):
+        pass
+
+
+def _mail(subject, body, *, memo=False):
+    from email.message import EmailMessage
+
+    msg = EmailMessage()
+    msg["Authentication-Results"] = "mx.example.com; dkim=pass header.d=example.com"
+    msg["From"] = "Alice <alice@example.com>"
+    msg["To"] = "jarvis@example.com"
+    msg["Subject"] = subject
+    msg.set_content(body)
+    if memo:
+        msg.add_attachment(b"\x00\x00\x00\x18ftypM4A memo", maintype="audio", subtype="mp4",
+                           filename="New Recording 3.m4a")
+    return msg
+
+
+def _mailbox(monkeypatch, mails):
+    import smtplib
+
+    from iron_jarvis.comm.channels import EmailChannel
+
+    fake = _IMAP([(10 + i, m.as_bytes()) for i, m in enumerate(mails)])
+    monkeypatch.setattr("iron_jarvis.comm.channels._imap_connect", lambda host, port: fake)
+    monkeypatch.setattr(smtplib, "SMTP", _SMTP)
+    return "mail", EmailChannel(dict(MAIL_CFG), secret_resolver=lambda n: "pw-test" if n == "imap_pw" else None)
+
+
+class _OfflineSpeech:
+    """The daemon's voice deps: an offline speech model on this PC."""
+
+    _VOICE_MAX_BYTES = 25 * 1024 * 1024
+
+    def __init__(self, platform):
+        self.platform = platform
+
+    def _vosk_model_path(self):
+        return "vosk-model"
+
+    def _voice_backend(self):
+        return None
+
+
+@pytest.mark.usefixtures("no_network")
+def test_an_email_names_a_folder_only_in_what_the_owner_typed_into_it(tmp_path, monkeypatch):
+    """An e-mail's body keeps the earlier e-mail a reply quotes or a forward
+    carries, and Jarvis's own answer usually names the folder. Only what the
+    owner typed into THIS e-mail is read: its subject (unless a reply's), its
+    body up to the earlier e-mail, and a voice memo's words."""
+    from iron_jarvis.comm import voice_note as VN
+
+    d, app = _door(tmp_path, monkeypatch)
+    site, shop = tmp_path / "Website", tmp_path / "Shop site"
+    site.mkdir()
+    shop.mkdir()
+    s = SimpleNamespace(engine=d.platform.engine)
+    _chat(s, "Contact form fix", str(site), hours_ago=2)
+    _chat(s, "Logo ideas", str(shop), hours_ago=1)
+    monkeypatch.setattr(VN, "_ask_worker", lambda request, timeout: {
+        "text": "what is left in the website folder", "seconds": 2.0})
+    mails = [
+        # A reply whose own words name no folder: the quote's folder is not stood in.
+        _mail("Re: Iron Jarvis", f"thanks!\n\n{ON_WROTE}\n{QUOTED}\n"),
+        # A reply that names another folder: that one, not two.
+        _mail("Re: Iron Jarvis", f"and what is left in the shop site folder?\n\n{ON_WROTE}\n{QUOTED}\n"),
+        # Typed below the quote.
+        _mail("Re: Iron Jarvis", f"{ON_WROTE}\n{QUOTED}\n\nthanks!\n"),
+        # Outlook's reply: the earlier e-mail under a line, with no ">".
+        _mail("RE: Iron Jarvis", "ok, thanks\n\n________________________________\n"
+              "From: Iron Jarvis <jarvis@example.com>\nSent: Monday, December 7, 2026 9:00 AM\n"
+              "Subject: Iron Jarvis\n\nIn the Website folder, the newest piece is Contact form fix.\n"),
+        # A forward: someone else's words.
+        _mail("Fwd: launch plan", "what do you make of this?\n\n---------- Forwarded message ---------\n"
+              "From: Bob <bob@example.com>\nSubject: launch plan\n\nWe finished the Website folder's form.\n"),
+        # The controls: a new e-mail's subject is the owner's words, and so is its body ...
+        _mail("Website folder", "what is left?"),
+        _mail("A question", "in the website folder, what is left to do?"),
+        # ... and the words heard in a voice memo e-mailed with nothing typed.
+        _mail("New Recording 3", "Sent from my iPhone", memo=True),
+    ]
+    seen, _fake = _run_door(d, monkeypatch, [], channel=_mailbox(monkeypatch, mails),
+                            voice_deps=_OfflineSpeech(d.platform))
+    assert seen["named"] == ["", str(shop), "", "", "", str(site), str(site), str(site)]
+    # The turn still reads the whole e-mail: only the folder is read from less.
+    assert "Contact form fix" in seen["system"][0]
+
+
+@pytest.mark.usefixtures("no_network")
+def test_a_reply_or_forward_subject_names_no_folder(tmp_path, monkeypatch):
+    """A subject a mail app wrote for a reply or a forward repeats an
+    earlier e-mail's ("Fwd: Website folder handover"): it is not the owner's
+    words for this message, so it names no folder."""
+    d, app = _door(tmp_path, monkeypatch)
+    site = tmp_path / "Website"
+    site.mkdir()
+    _chat(SimpleNamespace(engine=d.platform.engine), "Contact form fix", str(site), hours_ago=2)
+    mails = [
+        _mail("Re: Website folder", "thanks!"),
+        _mail("Fwd: Website folder handover", "for later"),
+        _mail("AW: Website folder", "danke"),
+        _mail("Re[2]: Website folder", "ok"),
+        # The control: a new e-mail's subject names it.
+        _mail("Website folder", "what is left?"),
+    ]
+    seen, _fake = _run_door(d, monkeypatch, [], channel=_mailbox(monkeypatch, mails))
+    assert seen["named"] == ["", "", "", "", str(site)]
 
 
 @pytest.mark.usefixtures("no_network")

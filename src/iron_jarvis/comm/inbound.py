@@ -54,6 +54,7 @@ from .base import (
     FileNotTaken,
     InboundMessage,
     split_message,
+    typed_in_email,
     without_signoff,
 )
 from .models import InboundOffsetRecord
@@ -151,6 +152,25 @@ def files_only_line(names: list[str]) -> str:
     """The user's line when the phone sent files and no words (10-a): the turn
     needs words, and these are plainly not the sender's own."""
     return f"(Sent with no message: {', '.join(names)})"
+
+
+def folder_words(msg: InboundMessage, text: str, *, kept_names: list[str], heard: str = "") -> str:
+    """NEXT LEAPS 14-d: the owner's OWN words of THIS message, the only
+    words a folder is read from (``workmap/phone_folder``). ``text`` is what
+    the turn reads. Files sent with no message: none (the turn's line names
+    the files, :func:`files_only_line`). An e-mail (its ``own_words`` set):
+    what the owner typed into it (``base.typed_in_email``: the subject
+    unless a reply's or a forward's, the body up to the earlier e-mail it
+    quotes or forwards), then the words heard in a voice memo it carried.
+    Any other message: all of ``text``."""
+    if kept_names and text == files_only_line(list(kept_names)):
+        return ""
+    own = getattr(msg, "own_words", None)
+    if own is None:
+        return text
+    raw = getattr(msg, "raw", None)
+    subject = raw.get("subject", "") if isinstance(raw, dict) else ""
+    return "\n\n".join(p for p in (typed_in_email(subject, own), str(heard or "").strip()) if p)
 
 
 def _bare(words: str) -> str:
@@ -1940,10 +1960,12 @@ class InboundPoller:
         # owner's own words, never the files note), for the turn's work
         # record only (``workmap/phone_folder``): the body above keeps its
         # own folder, so no file tool gains one. Off the loop, bounded; ""
-        # when nothing is named, two are, or it may not be. Files sent with
-        # no message give the turn a line naming them (``files_only_line``):
-        # a file's name is not the owner's words, so it names no folder.
-        own_words = "" if (kept and text == files_only_line([k.name for k in kept])) else text
+        # when nothing is named, two are, or it may not be. Read from the
+        # owner's own words only (``folder_words``): a file's name (files
+        # sent with no message) and the earlier e-mail a reply quotes or a
+        # forward carries are not, so they name no folder.
+        own_words = folder_words(msg, text, kept_names=[k.name for k in kept],
+                                 heard=(taken.heard if taken is not None else ""))
         named_folder = await self._named_folder(
             own_words, project_id=project_id, own_folder=str(files_here.get("workspace_dir") or ""),
         )

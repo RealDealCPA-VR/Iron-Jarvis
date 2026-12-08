@@ -150,7 +150,8 @@ class InboundMessage:
     #: heard when the message has no words of its own, and the subject of a
     #: shared recording is usually only its name ("New Recording 3"). An
     #: e-mail's is its body without what the mail app adds by itself
-    #: (:func:`without_signoff`).
+    #: (:func:`without_signoff`). 14-d: a folder is read from them (with the
+    #: subject when it is not a reply's, :func:`typed_in_email`).
     own_words: str | None = None
     #: 10-b: a button press, not a message (``text`` is empty). Read only
     #: after the allowlist and the private-chat guard, like everything else:
@@ -230,6 +231,49 @@ def without_signoff(text: str, *, quoted_reply: bool = False) -> str:
         else:
             break
     return "\n".join(lines).strip()
+
+
+#: NEXT LEAPS 14-d: a subject a mail app wrote for a reply or a forward
+#: ("Re: Iron Jarvis", "Fwd: …", "AW: …", "Re[2]: …"): it repeats an earlier
+#: e-mail's subject, so it is not the sender's words for THIS message.
+_CARRIED_SUBJECT = re.compile(
+    r"\s*(?:re|fw|fwd|aw|wg|sv|vs|tr|rv|antw|r)\s*(?:\[\d+\])?\s*:", re.IGNORECASE,
+)
+#: NEXT LEAPS 14-d: a line where an earlier e-mail starts inside a body: the
+#: line Outlook or a phone puts above a reply or a forward, a line of
+#: underscores Outlook draws above the earlier e-mail's headers, or that
+#: e-mail's first header line. (A quoted ``>`` line is read on its own.)
+_EARLIER_MAIL = re.compile(
+    r"\s*(?:-{2,}\s*(?:original message|forwarded message)\s*-{2,}"
+    r"|begin forwarded message:|_{10,}\s*$|from:\s)",
+    re.IGNORECASE,
+)
+
+
+def typed_in_email(subject: object, own_words: object) -> str:
+    """NEXT LEAPS 14-d: the words the sender typed into THIS e-mail, for
+    reading which folder it names: its subject, unless a mail app wrote it
+    for a reply or a forward (:data:`_CARRIED_SUBJECT`), then its body's own
+    words (``own_words``: :func:`without_signoff` of the body) up to the
+    first line where an earlier e-mail starts: a quoted ``>`` line (and the
+    line above it that introduces the quote, :data:`_ATTRIBUTION`), or a
+    line of :data:`_EARLIER_MAIL`. Words typed below a quote are not read:
+    less, never more. The words a turn gets are never changed by it."""
+    subj = str(subject or "").strip()
+    if _CARRIED_SUBJECT.match(subj):
+        subj = ""
+    lines = str(own_words or "").replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    for i, line in enumerate(lines):
+        if line.lstrip().startswith(">"):
+            # Kept, so ``without_signoff`` drops it with the line above it
+            # that introduces the quote ("On … wrote:").
+            lines = lines[: i + 1]
+            break
+        if _EARLIER_MAIL.match(line):
+            lines = lines[:i]
+            break
+    body = without_signoff("\n".join(lines), quoted_reply=True)
+    return "\n".join(p for p in (subj, body) if p)
 
 
 def split_message(text: str, limit: int) -> list[str]:
