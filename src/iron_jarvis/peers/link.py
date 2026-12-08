@@ -327,9 +327,9 @@ async def _send_bytes(method: str, url: str, *, address: str, token: str, conten
                     raw = bytearray()
                     async for chunk in resp.aiter_bytes():
                         raw += chunk
-                        if len(raw) >= max_bytes:
+                        if len(raw) >= MAX_ANSWER_BYTES:
                             break
-                    return int(resp.status_code), bytes(raw[:max_bytes]).decode(
+                    return int(resp.status_code), bytes(raw[:MAX_ANSWER_BYTES]).decode(
                         "utf-8", errors="replace"
                     )
     except TimeoutError as err:

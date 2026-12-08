@@ -45,6 +45,11 @@ DEFAULT_PORT = 8787
 
 #: The state file under the home: this computer's own name. No secret in it.
 STATE_FILE = "peers.json"
+#: Next leaps 43-c: this computer's name is read on every call a paired
+#: computer makes to its model library, while the pairing screen may rewrite
+#: the file; on Windows a file being read cannot be replaced ("Access is
+#: denied"), so the read and the write hold this one lock.
+_STATE_LOCK = threading.Lock()
 
 #: A name for a computer when none can be made from what was given.
 FALLBACK_NAME = "computer"
@@ -377,7 +382,9 @@ class PeerStore:
         """What this computer calls itself when it pairs: the name the user
         gave, else this PC's own name."""
         try:
-            raw = json.loads((self.home / STATE_FILE).read_text(encoding="utf-8"))
+            with _STATE_LOCK:
+                text = (self.home / STATE_FILE).read_text(encoding="utf-8")
+            raw = json.loads(text)
             name = raw.get("this_name") if isinstance(raw, dict) else ""
         except Exception:  # noqa: BLE001 — no file yet / junk
             name = ""
@@ -393,8 +400,9 @@ class PeerStore:
         self.home.mkdir(parents=True, exist_ok=True)
         path = self.home / STATE_FILE
         tmp = path.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps({"this_name": name}, indent=2), encoding="utf-8")
-        tmp.replace(path)
+        with _STATE_LOCK:
+            tmp.write_text(json.dumps({"this_name": name}, indent=2), encoding="utf-8")
+            tmp.replace(path)
         return name
 
     # -- reading -------------------------------------------------------------

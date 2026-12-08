@@ -737,6 +737,35 @@ async def test_the_laptop_cancels_the_download_it_asked_for_on_the_desk(
     assert kept.state == "stopped" and kept.error == P.CANCELLED_WORDS
 
 
+def test_this_computers_name_is_read_and_rewritten_under_one_lock(tmp_path, monkeypatch):
+    """Every library call a paired computer makes reads this computer's name
+    (``peers.json``) while the pairing screen may rewrite it. On Windows a
+    file being read cannot be replaced (CI: "Access is denied" on
+    ``peers.json.tmp``), so the read and the replace hold one lock."""
+    from pathlib import Path
+
+    store = S.PeerStore.__new__(S.PeerStore)
+    store.home = tmp_path
+    seen: list[tuple[str, bool]] = []
+    real_read, real_replace = Path.read_text, Path.replace
+
+    def read(self, *a, **kw):
+        if self.name == S.STATE_FILE:
+            seen.append(("read", S._STATE_LOCK.locked()))
+        return real_read(self, *a, **kw)
+
+    def replace(self, target):
+        if Path(target).name == S.STATE_FILE:
+            seen.append(("replace", S._STATE_LOCK.locked()))
+        return real_replace(self, target)
+
+    monkeypatch.setattr(Path, "read_text", read)
+    monkeypatch.setattr(Path, "replace", replace)
+    assert store.set_this_name("desk") == "desk"
+    assert store.this_name() == "desk"
+    assert seen == [("replace", True), ("read", True)]
+
+
 async def test_the_downloads_list_asks_every_paired_computer_at_once(tmp_path, monkeypatch):
     """A computer that sleeps (each read waits up to its limit) holds up none
     of the others: each is asked before any answers."""

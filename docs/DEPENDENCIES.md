@@ -173,7 +173,7 @@ function runs.
 | `workflows` | automations | 11 | **11**: agents, comm, daemon, goals, guide, platform, reflex, scheduling, settings, tools, triggers | core, tools | agents, checks, comm, computeruse, mcp, providers, reflex, scheduling, settings, triggers |
 | `reflex` | automations | 6 | **10**: agents, daemon, goals, guide, platform, settings, tools, triggers, webhooks, workflows | core, deliverables | __init__, agents, comm, computeruse, goals, harness, providers, scheduling, tools, triggers, workflows |
 | `triggers` | automations | 6 | **10**: comm, daemon, goals, guide, motivation, platform, reflex, settings, webhooks, workflows | core, tools | agents, browser, comm, phone, providers, reflex, scheduling, workflows |
-| `peers` | messaging | 11 | **9**: agents, assignments, comm, daemon, fleet, phone, platform, settings, workmap | core, daemon, fleet, tools | agents, comm, detections, providers, webhooks |
+| `peers` | messaging | 12 | **9**: agents, assignments, comm, daemon, fleet, phone, platform, settings, workmap | core, daemon, fleet, tools | agents, comm, detections, providers, webhooks |
 | `terminals` | build | 18 | **9**: daemon, harness_bench, hosted, mcp, onboarding, platform, profile, providers, tools | browser, core, detections, hosted, iron_proxy, providers | connectors, daemon |
 | `motivation` | automations | 8 | **8**: comm, daemon, improve, inbox, platform, sentinels, settings, workmap | agents, core, tools | comm, computeruse, daemon, providers, sentinels, settings, triggers, workmap |
 | `projects` | memory | 7 | **8**: agents, daemon, harness, hosted, mcp, mcpserver, scheduling, workmap | core | agents, assignments, goals, harness, hosted, memory, providers, tools, workmap |
