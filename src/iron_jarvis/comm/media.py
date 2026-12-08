@@ -386,6 +386,18 @@ NO_FILE_HERE = (
 #: 10-c review: the head of the line a schedule's or a rule's row adds when
 #: its files did not reach the phone and the phone could not be told.
 FILES_NOT_SENT = "Its files were not sent."
+#: 10-c review 2: said after what did not go when no destination took the
+#: line that would have told the phone so.
+PHONE_NOT_TOLD = "The phone could not be told."
+#: 10-c review 2: the send stopped on a fault (logged): what did not go stays.
+SEND_STOPPED = "Sending them stopped on an error; what did not go is on this PC."
+#: 10-c review 2: why a Local only run's files stayed with nobody asked, by
+#: what ``_ask_phone_first`` found (after "stayed on this PC: ").
+_NOBODY_ASKED = {
+    "off": "two-way chat is off, so nobody could be asked on the phone.",
+    "nobody": "nobody on its Allowed senders list has written to Iron Jarvis there yet, so nobody could be asked.",
+    "failed": "the question could not reach the phone.",
+}
 
 
 @dataclass
@@ -407,23 +419,40 @@ class PhoneSend:
     failed: list[tuple[str, str, str]] = field(default_factory=list)
     #: The destinations whose allowed senders were asked (Local only work).
     asked: list[str] = field(default_factory=list)
+    #: 10-c review 2: what did not go that the phone could not be told about
+    #: (no destination took the line, or the send stopped on a fault), by
+    #: count, never a name. "" when the phone was told, or nothing stayed.
+    untold: str = ""
 
 
 def stayed_line(out: "PhoneSend | None") -> str:
     """10-c review (north star 4: never silent): the ONE line a schedule's or
     a rule's "Send its files to my phone" adds where its outcome is said (the
     row) when the files did not reach the phone AND the phone could not be
-    told: no destination that takes files ("refused") or Local only work
-    with nobody to ask ("kept"). "" when they went, the phone was asked, the
-    phone was told what did not go, or there was nothing to send. Never a
-    file's name."""
+    told: no destination that takes files ("refused"), Local only work with
+    nobody asked ("kept", with why), or (review 2) what did not go when no
+    destination took the line that said so, or the send stopped on a fault
+    (``untold``; headed "Its files were not sent." when none went). "" when
+    they went, the phone was asked, the phone was told what did not go, or
+    there was nothing to send. Never a file's name."""
     if out is None:
         return ""
     if out.status == "refused":
         return f"{FILES_NOT_SENT} {out.words}".strip()
     if out.status == "kept":
         return str(out.words or FILES_NOT_SENT)
+    if out.untold:
+        return f"{FILES_NOT_SENT if out.status == 'nothing' else ''} {out.untold}".strip()
     return ""
+
+
+def _told(results: Any) -> bool:
+    """10-c review 2: did ANY destination take a line (``Notifier.notify``'s
+    result)? Never raises: a result that cannot be read did not."""
+    try:
+        return any(bool((r or {}).get("ok")) for r in dict(results or {}).values())
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def file_destinations(notifier: Any) -> list[str]:
@@ -512,15 +541,21 @@ def _ask_phone_first(platform: Any, names: list[str], files: list[str], of: str)
     Local only (it names how many files, their kind and size, never a name),
     with Send and Keep it on the PC under it; an older unanswered one's files
     join it. Their Send (``comm/inbound``) sends to the chat that answered.
-    Returns the destinations asked. BLOCKING. Never raises."""
+    Returns ``(the destinations asked, why nobody was)``: a destination
+    counts as asked only when its question reached the phone (10-c review
+    2); why is a key of :data:`_NOBODY_ASKED` ("off": no destination with
+    two-way chat on; "nobody": nobody on its Allowed senders list has written
+    there; "failed": a question was due and did not reach the phone).
+    BLOCKING. Never raises."""
     from . import files_back
     from .prompts import FILE_SEND_OPTIONS, PendingPromptStore, _identities, prompt_buttons
 
     asked: list[str] = []
+    chat_on = due = False
     engine = getattr(platform, "engine", None)
     notifier = getattr(platform, "notifier", None)
     if engine is None or notifier is None:
-        return asked
+        return asked, "off"
     store = getattr(platform, "prompt_store", None) or PendingPromptStore(engine)
     threads = getattr(platform, "comm_thread_store", None)
     if threads is None:
@@ -536,12 +571,14 @@ def _ask_phone_first(platform: Any, names: list[str], files: list[str], of: str)
                 continue
         except Exception:  # noqa: BLE001 — a config quirk skips the destination
             continue
+        chat_on = True
         where = files_back.destination_words(ch, name)
         for identity in _identities(engine, name):
             try:
                 sender = str(identity.sender_id)
                 if not ch.is_authorized(sender):
                     continue
+                due = True
                 tid = str(identity.thread_id or "")
                 try:
                     tid = threads.resolve(name, sender, identity.display_name).id
@@ -567,12 +604,13 @@ def _ask_phone_first(platform: Any, names: list[str], files: list[str], of: str)
                 if getattr(ch, "supports_buttons", False):
                     res = ch.send(said, chat_id=sender, buttons=prompt_buttons(rec.id, FILE_SEND_OPTIONS))
                 if not (res or {}).get("ok"):
-                    ch.send(said, chat_id=sender)
-                if name not in asked:
+                    res = ch.send(said, chat_id=sender)
+                # 10-c review 2: asked only when the question reached the phone.
+                if (res or {}).get("ok") and name not in asked:
                     asked.append(name)
             except Exception:  # noqa: BLE001 — one sender never skips the rest
                 log.warning("send to phone: a sender could not be asked on %r", name, exc_info=True)
-    return asked
+    return asked, ("failed" if due else "nobody" if chat_on else "off")
 
 
 async def send_to_phone(
@@ -622,7 +660,9 @@ async def send_to_phone(
       (never a name); a failure is said in words, never the upload's own
       text (a Telegram address holds the bot token). ``say_missing``: a
       run's door tells the phone, in ONE line, what did not go (by count in
-      Local only work).
+      Local only work); 10-c review 2: a line no destination took, and a
+      send that stopped on a fault, are kept in ``untold`` (by count) for
+      the row (:func:`stayed_line`).
 
     Everything that touches the disk or a service runs off the event loop.
     Never raises."""
@@ -630,6 +670,7 @@ async def send_to_phone(
     from ..core.events import EventType
     from . import files_back
 
+    out: PhoneSend | None = None
     try:
         raw = [str(path)] if isinstance(path, (str, Path)) else [str(p) for p in (path or [])]
         raw = [p for p in raw if p.strip()]
@@ -678,20 +719,25 @@ async def send_to_phone(
             out = PhoneSend("nothing", files_back.not_sent_line(left, [], where_all, local_only=False), left=left)
             if say_missing and left:
                 line = files_back.not_sent_line(left, [], where_all, local_only=lo)
-                await asyncio.to_thread(notifier.notify, line, names)
+                told = await asyncio.to_thread(notifier.notify, line, names)
+                if not _told(told):
+                    # 10-c review 2: no destination took it, so the row says it.
+                    count = files_back.not_sent_line(left, [], where_all, local_only=True)
+                    out.untold = f"{count} {PHONE_NOT_TOLD}"
             return out
         if lo and not said_yes:
             of = _LOCAL_ONLY_OF.get(origin, "work")
-            asked = await asyncio.to_thread(_ask_phone_first, platform, names, files, of)
+            asked, why = await asyncio.to_thread(_ask_phone_first, platform, names, files, of)
             what = await asyncio.to_thread(files_back.what_words, files)
             if asked:
                 return PhoneSend("asked", f"This {of} is Local only, so {what} waits for a Send on the phone.",
                                  left=left, asked=asked)
-            return PhoneSend("kept", f"This {of} is Local only, so {what} stayed on this PC: two-way chat is "
-                                     "off, so nobody could be asked on the phone.", left=left)
+            return PhoneSend("kept", f"This {of} is Local only, so {what} stayed on this PC: "
+                                     f"{_NOBODY_ASKED.get(why, _NOBODY_ASKED['failed'])}", left=left)
         results = await asyncio.to_thread(notifier.notify_file, files, names, caption=caption, chat_id=chat_id)
         out = PhoneSend("nothing", left=left)
         lines: list[str] = []
+        untold: list[str] = []
         bus = event_bus if event_bus is not None else getattr(platform, "event_bus", None)
         for name in names:
             ch = notifier.get(name)
@@ -725,13 +771,23 @@ async def send_to_phone(
             if say_missing and (left or failed):
                 line = files_back.not_sent_line(left, failed, where, local_only=lo)
                 if line:
-                    await asyncio.to_thread(notifier.notify, line, [name])
+                    told = await asyncio.to_thread(notifier.notify, line, [name])
+                    if not _told(told):
+                        # 10-c review 2: no destination took it, so the row says it.
+                        count = files_back.not_sent_line(left, failed, where, local_only=True)
+                        untold.append(f"{count} {PHONE_NOT_TOLD}")
         out.status = "sent" if out.sent else "nothing"
         out.words = "\n".join(dict.fromkeys(lines))
+        out.untold = " ".join(dict.fromkeys(untold))
         return out
     except Exception:  # noqa: BLE001 — a send never breaks its caller
         log.warning("send to phone: the files could not be sent", exc_info=True)
-        return PhoneSend("nothing", "The files could not be sent to the phone; they are on this PC.")
+        if out is not None and out.sent:
+            # 10-c review 2: some went before the fault; the rest is said.
+            out.status, out.untold = "sent", SEND_STOPPED
+            return out
+        return PhoneSend("nothing", "The files could not be sent to the phone; they are on this PC.",
+                         untold=SEND_STOPPED)
 
 
 def run_finished(engine: Any, session_id: str) -> bool:

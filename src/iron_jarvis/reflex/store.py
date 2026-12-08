@@ -133,7 +133,11 @@ class ReflexStore:
         ``mode``, how it waits before it runs for real (a page's rule is
         ``live``; ``tools/rehearse_first.create_mode`` for one Jarvis makes)."""
         from ..tools.rehearse_first import norm as _mode_norm
+        from .models import SendFilesRefused, phone_switch_problem
 
+        problem = phone_switch_problem(action, send_files)
+        if problem:
+            raise SendFilesRefused(problem)  # 10-c review 2: nothing is made
         rule = ReflexRule(
             name=name.strip() or match.strip() or "reflex",
             source=source,
@@ -214,24 +218,36 @@ class ReflexStore:
         "start_json", "agent_name", "workspace_root", "max_fires_per_hour",
     )
 
-    def update(self, rule_id: str, **fields: Any) -> ReflexRule | None:
+    def update(self, rule_id: str, *, send_files: bool | None = None, **fields: Any) -> ReflexRule | None:
         """PARTIAL edit (v1.449.0, Wave D item 34): only the keys given change;
         an omitted field keeps its stored value (the PATCH /schedules rule).
         ``name`` / ``match`` / ``target`` are stripped; ``project_id`` ""
         clears the grounding. The CALLER validates the merged record (the
         route runs the add-time rules over it). None when the rule is gone;
         a key outside :data:`EDITABLE` is a ``ValueError`` — a counter or the
-        last fire's record must never be written by an edit."""
+        last fire's record must never be written by an edit. 10-c review 2:
+        ``send_files`` (None = unchanged) is written in the SAME transaction
+        as the action, and a rule left with the switch on that does not run
+        an agent (turned on here, or its action changed) is
+        :class:`SendFilesRefused`, nothing written."""
         bad = [k for k in fields if k not in self.EDITABLE]
         if bad:
             raise ValueError(f"not an editable field: {', '.join(sorted(bad))}")
         from .limits import LIMITS_FIELDS, decoded as _kept_limits
+        from .models import SendFilesRefused, phone_switch_problem
 
         dropped: list[str] | None = None
         with session_scope(self.engine) as db:
             row = db.get(ReflexRule, rule_id)
             if row is None:
                 return None
+            if send_files is not None:
+                row.send_files = send_files is True
+            action = str(fields.get("action", row.action) or "")
+            if send_files is True or action != str(row.action or ""):
+                problem = phone_switch_problem(action, getattr(row, "send_files", False) is True)
+                if problem:
+                    raise SendFilesRefused(problem)
             before = {k: _limits_value(row, k) for k in LIMITS_FIELDS}
             for key, value in fields.items():
                 if key == "project_id":
@@ -275,11 +291,18 @@ class ReflexStore:
 
     def set_send_files(self, rule_id: str, on: bool) -> ReflexRule | None:
         """10-c: "Send its files to my phone" on or off (one read and write
-        in one transaction). None when the rule is gone."""
+        in one transaction). None when the rule is gone. 10-c review 2: on,
+        for a rule that does not run an agent (read in this transaction), is
+        :class:`SendFilesRefused`, nothing written."""
+        from .models import SendFilesRefused, phone_switch_problem
+
         with session_scope(self.engine) as db:
             row = db.get(ReflexRule, rule_id)
             if row is None:
                 return None
+            problem = phone_switch_problem(row.action, on is True)
+            if problem:
+                raise SendFilesRefused(problem)
             row.send_files = on is True
             db.add(row)
             db.commit()

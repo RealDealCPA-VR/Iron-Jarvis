@@ -147,4 +147,17 @@ describe("Send its files to my phone on a rule (10-c)", () => {
     await waitFor(() => expect(api.patches).toHaveLength(2));
     expect(api.patches[1]).toMatchObject({ path: "/reflex/rules/reflex_1", body: { send_files: false } });
   });
+
+  it("a rule that runs a workflow never says its files go to the phone (review 2)", async () => {
+    mountRules([
+      ruleRow({ id: "reflex_wf", name: "wf-rule", action: "workflow", target: "monthly", send_files: true }),
+      ruleRow({ id: "reflex_ag", name: "agent-rule", send_files: true }),
+    ]);
+    // Wait for the workflow rule's own row: that row is what is asserted on.
+    const wfRow = (await screen.findByTestId("reflex-edit-reflex_wf")).closest("[id^='rule-']") as HTMLElement;
+    expect(wfRow?.id).toBe("rule-reflex_wf");
+    expect(wfRow.textContent).not.toContain(SENDS_FILES_WORDS);
+    const agentRow = screen.getByTestId("reflex-edit-reflex_ag").closest("[id^='rule-']") as HTMLElement;
+    expect(agentRow.textContent).toContain(SENDS_FILES_WORDS);
+  });
 });

@@ -25,6 +25,36 @@ REFLEX_SOURCES = ("webhook", "comm", "email", "calendar", "slack", "file", "down
 #: What firing does.
 REFLEX_ACTIONS = ("workflow", "remote_agent", "session")
 
+#: 10-c review 2: only a rule that runs an agent (``action`` session) sends
+#: its files (``ReflexRouter._run_session`` is the one run wrapped in
+#: ``_then_send_files``). Every door refuses the switch on any other rule in
+#: these words, and the store refuses it in the transaction that writes it.
+SEND_FILES_AGENT_ONLY = "Only a rule that runs an agent can send its files to your phone."
+
+
+class SendFilesRefused(ValueError):
+    """10-c review 2: "Send its files to my phone" on a rule that does not run
+    an agent (:data:`SEND_FILES_AGENT_ONLY`); nothing was written."""
+
+
+def phone_switch_problem(action: object, send_files: object) -> str:
+    """"" or :data:`SEND_FILES_AGENT_ONLY`: the switch on (``True``) for a
+    rule whose ``action`` is not ``session``."""
+    if send_files is True and str(action or "") != "session":
+        return SEND_FILES_AGENT_ONLY
+    return ""
+
+
+def sends_files(rule: object) -> bool:
+    """10-c review 2: does this rule really send its files? Its switch is on
+    AND it runs an agent. What the row, the card and the API say (a switch
+    stored on a rule that runs anything else says nothing: it sends none)."""
+    if isinstance(rule, dict):
+        on, action = rule.get("send_files"), rule.get("action")
+    else:
+        on, action = getattr(rule, "send_files", False), getattr(rule, "action", "")
+    return not phone_switch_problem(action, True) and on is True
+
 #: Leap 05-a (D-05.3): how many times one rule may start in an hour before it
 #: pauses itself and says so (once a day per rule).
 MAX_FIRES_PER_HOUR = 12

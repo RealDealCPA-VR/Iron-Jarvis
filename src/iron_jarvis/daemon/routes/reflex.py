@@ -24,7 +24,7 @@ from typing import Any
 from fastapi import FastAPI, HTTPException
 
 from ..schemas import ReflexRuleBody, ReflexToggleBody
-from ...reflex.models import REFLEX_ACTIONS, REFLEX_SOURCES
+from ...reflex.models import REFLEX_ACTIONS, REFLEX_SOURCES, SendFilesRefused, sends_files
 
 
 #: The fields an edit may change (v1.449.0, Wave D item 34) — the store's own
@@ -85,8 +85,9 @@ def register(app: FastAPI, d) -> None:
         from ...reflex import limits as _limits
 
         row = rule.model_dump()
-        # 10-c: NULL (an older row) reads as off.
-        row["send_files"] = getattr(rule, "send_files", False) is True
+        # 10-c: NULL (an older row) reads as off. Review 2: on only for a
+        # rule that runs an agent (no other rule sends its files).
+        row["send_files"] = sends_files(rule)
         row.update(_starts.describe_for(d.platform, rule))
         row["reports_to"] = _cd.reports_to_view(rule.chat_thread_id, titles)
         start = rule.decoded_start()
@@ -164,23 +165,27 @@ def register(app: FastAPI, d) -> None:
             problem = _records.rule_agent_problem(d.platform, agent)
             if problem:
                 raise HTTPException(status_code=400, detail=problem)
-        rule = d.platform.reflex.add(
-            name=body.name,
-            source=body.source,
-            match=body.match,
-            action=body.action,
-            target=body.target,
-            task_template=body.task_template,
-            enabled=body.enabled,
-            # Context spine (v1.200.0): the project this rule's work runs in.
-            project_id=body.project_id,
-            start=start or None,
-            agent_name=agent,
-            workspace_root=root,
-            max_fires_per_hour=body.max_fires_per_hour,
-            # 10-c: "Send its files to my phone" (off unless ticked).
-            send_files=body.send_files is True,
-        )
+        try:
+            rule = d.platform.reflex.add(
+                name=body.name,
+                source=body.source,
+                match=body.match,
+                action=body.action,
+                target=body.target,
+                task_template=body.task_template,
+                enabled=body.enabled,
+                # Context spine (v1.200.0): the project this rule's work runs in.
+                project_id=body.project_id,
+                start=start or None,
+                agent_name=agent,
+                workspace_root=root,
+                max_fires_per_hour=body.max_fires_per_hour,
+                # 10-c: "Send its files to my phone" (off unless ticked).
+                send_files=body.send_files is True,
+            )
+        except SendFilesRefused as exc:
+            # 10-c review 2: only a rule that runs an agent sends its files.
+            raise HTTPException(status_code=400, detail=str(exc)) from None
         if rule.source == "file":
             problem = _records.sync_rule_watcher(d.platform, rule.id)
             if problem:
@@ -231,6 +236,11 @@ def register(app: FastAPI, d) -> None:
             _check_rule(
                 str(merged["source"]), str(merged["match"]), str(merged["action"]), str(merged["target"]),
             )
+        # 10-c review 2: only a rule that runs an agent sends its files. The
+        # store refuses the switch turned on, or kept on while the action
+        # changes, for any other rule, in the transaction that writes it,
+        # which is this call's FIRST write (below), so a refusal changes nothing.
+        send_on = body.send_files
         touches_start = "source" in edits or any(
             getattr(body, k) is not None
             for k in ("path", "glob", "match_site", "workspace_root", "what", "what_name", "outcome", "again")
@@ -253,10 +263,18 @@ def register(app: FastAPI, d) -> None:
             edits["agent_name"] = agent
         if body.max_fires_per_hour is not None:
             edits["max_fires_per_hour"] = body.max_fires_per_hour
-        if edits:
-            if merged["action"] == "remote_agent" and body.project_id is None and rule.project_id:
-                edits["project_id"] = ""
-            rule = d.platform.reflex.update(rule_id, **edits) or rule
+        try:
+            if edits:
+                if merged["action"] == "remote_agent" and body.project_id is None and rule.project_id:
+                    edits["project_id"] = ""
+                # 10-c review 2: the switch rides the SAME write as the action.
+                rule = d.platform.reflex.update(rule_id, send_files=send_on, **edits) or rule
+            elif send_on is not None:
+                # 10-c: "Send its files to my phone" (omitted = keep), before
+                # any other write, so a refusal changes nothing.
+                rule = d.platform.reflex.set_send_files(rule_id, send_on) or rule
+        except SendFilesRefused as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
         if "start_json" in edits:
             problem = _records.sync_rule_watcher(d.platform, rule_id)
             if problem:
@@ -273,9 +291,6 @@ def register(app: FastAPI, d) -> None:
         # "" = clear the grounding, non-empty = re-ground in that project.
         if body.project_id is not None:
             rule = d.platform.reflex.set_project(rule_id, body.project_id) or rule
-        if body.send_files is not None:
-            # 10-c: "Send its files to my phone" (omitted = keep).
-            rule = d.platform.reflex.set_send_files(rule_id, body.send_files) or rule
         if rule.source == "file" or "start_json" in edits:
             _records.rearm_folder_watching(d.platform)
         return _one(rule_id)

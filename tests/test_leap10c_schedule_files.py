@@ -226,6 +226,49 @@ async def test_a_rule_with_no_destination_that_takes_files_says_so_on_its_row(pl
     assert said.endswith(f"Its files were not sent. {NO_FILE_DESTINATION}"), said
 
 
+class _DownTelegram(FakeTelegramBack):
+    """Review 2: a destination that is down for files AND for lines."""
+
+    def post(self, url, payload):
+        if url.rsplit("/", 1)[-1] == "sendMessage":
+            return {"status_code": 502}
+        return super().post(url, payload)
+
+
+#: What a schedule's or a rule's row adds when the destination is down for both.
+_DOWN_SAID = ("Its files were not sent. 1 file could not be sent to Telegram; it is on this PC. "
+              "The phone could not be told.")
+
+
+def _down(platform) -> _DownTelegram:
+    fake = _DownTelegram([])
+    fake.upload_error = RuntimeError("the line dropped")
+    platform.notifier.add_channel("tg", telegram_back(fake, chat_id=ALERT_CHAT))
+    return fake
+
+
+def test_a_schedule_whose_destination_is_down_for_files_and_lines_says_so_on_its_row(
+    platform, tmp_path, monkeypatch
+):
+    """Review 2 (never silent): every upload failed and the line saying so
+    reached no destination, so the row says it."""
+    _down(platform)
+    _schedule(platform, tmp_path, monkeypatch, send_files=True)
+
+    task = _fire(platform)
+
+    assert task.last_detail.endswith(_DOWN_SAID), task.last_detail
+
+
+async def test_a_rule_whose_destination_is_down_for_files_and_lines_says_so_on_its_row(platform, tmp_path):
+    _down(platform)
+
+    rule = await _fire_rule(platform, _RunThatWrites(platform, tmp_path / "rule-folder"), send_files=True)
+
+    said = str(platform.reflex.get(rule.id).last_result or "")
+    assert said.endswith(_DOWN_SAID), said
+
+
 def test_the_knob_is_true_or_false_and_task_schedules_only(platform):
     def check(payload, kind="task"):
         knobs.validate_knobs(payload, name="x", kind=kind, scheduler=platform.scheduler, skills=None)
@@ -454,3 +497,136 @@ def test_the_rule_switch_rides_the_page_and_its_undo(tmp_path):
     R.restore_reflex(p, rid, before)
     assert p.reflex.get(rid).send_files is False, "Undo puts the switch back"
     assert "sends its files to your phone" in (R._describe_reflex({**before, "send_files": True}) or "")
+
+
+# --------------------------------------------------------------------------- #
+# review 2: only a rule that runs an agent sends its files, at every door
+# --------------------------------------------------------------------------- #
+def test_the_store_keeps_the_switch_only_on_a_rule_that_runs_an_agent(platform):
+    """The one guard, in the transaction that writes the switch: a rule that
+    runs a workflow or another computer's agent never has it on (made with
+    it, turned on, or changed away from an agent while it is on)."""
+    from iron_jarvis.reflex.models import SEND_FILES_AGENT_ONLY, SendFilesRefused
+
+    store = platform.reflex
+    for action, target in (("workflow", "monthly-close"), ("remote_agent", "desk")):
+        with pytest.raises(SendFilesRefused) as refused:
+            store.add(name=f"x-{action}", source="webhook", match="m", action=action, target=target,
+                      send_files=True)
+        assert str(refused.value) == SEND_FILES_AGENT_ONLY
+    assert store.list() == []
+    wf = store.add(name="wf-rule", source="webhook", match="invoice", action="workflow", target="monthly-close")
+    with pytest.raises(SendFilesRefused):
+        store.set_send_files(wf.id, True)
+    with pytest.raises(SendFilesRefused):
+        store.update(wf.id, send_files=True, name="renamed")
+    assert (store.get(wf.id).send_files, store.get(wf.id).name) == (False, "wf-rule")
+    ag = store.add(name="ag", source="webhook", match="sheet", action="session", task_template="t",
+                   send_files=True)
+    with pytest.raises(SendFilesRefused):
+        store.update(ag.id, action="workflow", target="monthly-close")
+    assert (store.get(ag.id).action, store.get(ag.id).send_files) == ("session", True)
+    store.update(ag.id, action="workflow", target="monthly-close", send_files=False)
+    assert (store.get(ag.id).action, store.get(ag.id).send_files) == ("workflow", False)
+
+
+#: (door, a workflow rule there before, the call, the words that arm it)
+_REFUSED = [
+    ("reflex_create", False,
+     {"name": "wf-files", "source": "webhook", "match": "invoice", "action": "workflow",
+      "target": "monthly-close", "send_files": True},
+     "make a rule: when a webhook says invoice, run the monthly-close workflow and send its files to my phone"),
+    ("reflex_create", False,
+     {"name": "wf-files", "source": "webhook", "match": "invoice", "action": "remote_agent",
+      "target": "desk", "send_files": True},
+     "make a rule: when a webhook says invoice, hand it to my desk agent and send its files to my phone"),
+    ("reflex_update", True,
+     {"rule": "wf-files", "send_files": True, "enabled": False},
+     "change my wf-files rule so it sends its files to my phone"),
+]
+
+
+@pytest.mark.parametrize("door, before, args, text", _REFUSED, ids=["create-workflow", "create-remote", "update"])
+async def test_a_rule_that_does_not_run_an_agent_is_refused_the_switch_in_words_with_no_phone_card(
+    tmp_path, door, before, args, text
+):
+    """The reviewer's case, through the REAL stream lane in "Don't ask": no
+    card says its files will go to the phone, the call is refused in words,
+    and nothing turns on (nor does anything else the same call asked for)."""
+    from iron_jarvis.daemon.app import create_app
+    from iron_jarvis.reflex.models import SEND_FILES_AGENT_ONLY
+    from tests.test_chat_approvals_v1187 import _asgi_post, _drive_stream
+    from tests.test_settings_chat_tools_v1321 import _body, _calls_stream
+
+    app = create_app(str(tmp_path / "home"))
+    p = app.state.platform
+    if before:
+        p.reflex.add(name="wf-files", source="webhook", match="invoice", action="workflow", target="monthly-close")
+    stream = _calls_stream([(door, dict(args))])
+    p.router.stream = stream
+    cards: list[dict] = []
+
+    async def once(data):
+        cards.append(dict(data))
+        status, _ = await _asgi_post(app, f"/chat/approvals/{data['id']}", {"decision": "once"})
+        assert status == 200
+
+    frames = await _drive_stream(app, _body(text, "yolo"), once)
+
+    assert door in stream.tools[0], f"the words did not arm {door}"
+    assert not any("phone" in str(c.get("why") or "") for c in cards), cards
+    finished = [d for ev, d in frames if ev == "tool_call" and d.get("status") == "finished"]
+    assert finished and finished[-1].get("ok") is False, finished
+    assert SEND_FILES_AGENT_ONLY in str(finished[-1].get("error") or finished[-1].get("output") or ""), finished
+    rules = p.reflex.list()
+    if before:
+        (rule,) = rules
+        assert (rule.send_files, rule.enabled) == (False, True), "the refused call changed something"
+    else:
+        assert rules == []
+
+
+def test_the_rule_routes_refuse_the_switch_on_a_rule_that_does_not_run_an_agent(tmp_path):
+    """POST and PATCH: refused in words and nothing written; the page's own
+    edit (a new action with the switch sent off) goes through; and a switch
+    stored on a workflow rule is said nowhere (the row, the card)."""
+    from fastapi.testclient import TestClient
+
+    from iron_jarvis.daemon.app import create_app
+    from iron_jarvis.reflex.models import SEND_FILES_AGENT_ONLY, ReflexRule
+    from iron_jarvis.settings import records as R
+
+    app = create_app(str(tmp_path / "root"))
+    client = TestClient(app)
+    p = app.state.platform
+    wf_body = {"name": "wf", "source": "webhook", "match": "invoice", "action": "workflow",
+               "target": "monthly-close"}
+
+    made = client.post("/reflex/rules", json={**wf_body, "send_files": True})
+    assert (made.status_code, made.json().get("detail")) == (400, SEND_FILES_AGENT_ONLY)
+    assert p.reflex.list() == []
+    rid = client.post("/reflex/rules", json=wf_body).json()["id"]
+    on = client.patch(f"/reflex/rules/{rid}", json={"send_files": True, "enabled": False})
+    assert (on.status_code, on.json().get("detail")) == (400, SEND_FILES_AGENT_ONLY)
+    assert (p.reflex.get(rid).send_files, p.reflex.get(rid).enabled) == (False, True)
+
+    ag = client.post("/reflex/rules", json={"name": "ag", "source": "comm", "match": "sheet",
+                                            "action": "session", "send_files": True}).json()["id"]
+    moved = client.patch(f"/reflex/rules/{ag}", json={"action": "workflow", "target": "monthly-close",
+                                                      "enabled": False})
+    assert (moved.status_code, moved.json().get("detail")) == (400, SEND_FILES_AGENT_ONLY)
+    got = p.reflex.get(ag)
+    assert (got.action, got.send_files, got.enabled) == ("session", True, True)
+    off = client.patch(f"/reflex/rules/{ag}", json={"action": "workflow", "target": "monthly-close",
+                                                    "send_files": False})
+    assert off.status_code == 200, off.text
+    assert (off.json()["action"], off.json()["send_files"]) == ("workflow", False)
+
+    with session_scope(p.engine) as db:  # a switch stored on a workflow rule (never through a door)
+        row = db.get(ReflexRule, rid)
+        row.send_files = True
+        db.add(row)
+        db.commit()
+    listed = {r["id"]: r for r in client.get("/reflex/rules").json()["rules"]}
+    assert listed[rid]["send_files"] is False
+    assert "phone" not in (R._describe_reflex(R.snap_reflex(p, rid)) or "")

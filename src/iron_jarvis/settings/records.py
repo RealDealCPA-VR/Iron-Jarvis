@@ -2292,8 +2292,11 @@ def _describe_reflex(r: dict[str, Any] | None) -> str | None:
         # Leap 05-a (review): a rule that paused itself says so on the card.
         base = _describe_reflex({**r, "paused_reason": None}) or ""
         return f"{base} (paused itself)"
-    if r.get("send_files") is True:
-        # 10-c: the card says where its files go.
+    from ..reflex.models import sends_files
+
+    if sends_files(r):
+        # 10-c: the card says where its files go (review 2: only a rule that
+        # runs an agent sends them).
         return f"{_describe_reflex({**r, 'send_files': False}) or ''} · sends its files to your phone"
     if r.get("source") in ("file", "download", "run_ended"):
         # Leap 05-a: the card's own first line (its When, in words); 05-b
@@ -4960,7 +4963,7 @@ class ReflexCreateTool(_ReflexTool):
         "Optional: `agent` (a custom agent that does the "
         "work), `folder` (where the work runs), `max_fires_per_hour` (1-120, default 12: then the "
         "rule pauses and says so), `send_files` true (\"send its files to my phone\": after a run "
-        "finishes, the files it made go to the phone). Made in a chat, each run reports in that chat. The user approves "
+        "finishes, the files it made go to the phone; `action` session only). Made in a chat, each run reports in that chat. The user approves "
         "on a card that says When, Do, Where it works and Limits; Undo removes the rule and its "
         "watcher. A rule that starts a session or an agent is rehearsed on its NEXT real signal "
         "(nothing changes; the report comes to this chat) and runs for real only once the user "
@@ -5040,9 +5043,13 @@ class ReflexCreateTool(_ReflexTool):
 
         from ..tools import rehearse_first as RF
 
+        from ..reflex.models import phone_switch_problem
+
         row = SimpleNamespace(action=str(args.get("action") or "workflow"))
         skips = RF.asks_to_skip("rule", row, args)
-        if args.get("send_files") is True:
+        # 10-c review 2: a rule that does not run an agent is refused in words
+        # by ``execute`` (it sends no files), so it gets no phone card.
+        if args.get("send_files") is True and not phone_switch_problem(row.action, True):
             from ..scheduling.tools import phone_files_check
 
             return phone_files_check(str(args.get("name") or ""), what="rule",
@@ -5094,8 +5101,10 @@ class ReflexCreateTool(_ReflexTool):
         from ..tools import rehearse_first as RF
 
         mode = RF.create_mode("rule", SimpleNamespace(action=action), args.get("rehearse_first"))
-        rule = await asyncio.to_thread(
-            lambda: self.platform.reflex.add(
+        from ..reflex.models import SendFilesRefused
+
+        try:
+            rule = await asyncio.to_thread(lambda: self.platform.reflex.add(
                 local_only=local_only,
                 mode=mode,
                 name=str(args.get("name") or ""),
@@ -5113,8 +5122,11 @@ class ReflexCreateTool(_ReflexTool):
                 max_fires_per_hour=args.get("max_fires_per_hour"),
                 # 10-c: "Send its files to my phone" (only when asked for).
                 send_files=args.get("send_files") is True,
-            )
-        )
+            ))
+        except SendFilesRefused as exc:
+            # 10-c review 2: only a rule that runs an agent sends its files
+            # (the store's refusal; nothing was made).
+            return ToolResult(ok=False, error=str(exc))
         bind_created(rule.id)
         if source == "file":
             # ONE call makes the rule and the watcher of its folder.
@@ -5312,6 +5324,10 @@ class ReflexUpdateTool(_ReflexTool):
             before = None
         if before is not None and before.get("send_files") is True:
             return None
+        from ..reflex.models import phone_switch_problem
+
+        if before is not None and phone_switch_problem(before.get("action"), True):
+            return None  # 10-c review 2: refused in words by ``execute``; nothing turns on
         from ..scheduling.tools import phone_files_check
 
         return phone_files_check(str((before or {}).get("name") or self._target(args)), what="rule")
@@ -5337,6 +5353,17 @@ class ReflexUpdateTool(_ReflexTool):
                 error="Say what to change: enabled, project_id, task_template, agent, folder, "
                 "max_fires_per_hour, path, glob, match_site, what, what_name, outcome, again or send_files.",
             )
+        if send_files is True:
+            # 10-c review 2: only a rule that runs an agent sends its files.
+            # Written FIRST: the store refuses it in the transaction that
+            # writes it, so a refusal leaves every other part of this call
+            # unwritten.
+            from ..reflex.models import SendFilesRefused
+
+            try:
+                await asyncio.to_thread(self.platform.reflex.set_send_files, rid, True)
+            except SendFilesRefused as exc:
+                return ToolResult(ok=False, error=str(exc))
         # PATCH /reflex/rules/{id}'s three intents: omitted = unchanged,
         # "" = clear the grounding, a value = re-ground.
         if edits:
@@ -5360,9 +5387,10 @@ class ReflexUpdateTool(_ReflexTool):
             await asyncio.to_thread(self.platform.reflex.set_enabled, rid, enabled)
         if project is not None:
             await asyncio.to_thread(self.platform.reflex.set_project, rid, project)
-        if send_files is not None:
-            # 10-c: "Send its files to my phone" (this card is the yes; Undo puts it back).
-            await asyncio.to_thread(self.platform.reflex.set_send_files, rid, send_files)
+        if send_files is False:
+            # 10-c: "Send its files to my phone" off (on was written first,
+            # above: its card is the yes). Undo puts it back.
+            await asyncio.to_thread(self.platform.reflex.set_send_files, rid, False)
         if before.get("source") == "file":
             await asyncio.to_thread(rearm_folder_watching, self.platform)
         after = await asyncio.to_thread(snap_reflex, self.platform, rid)

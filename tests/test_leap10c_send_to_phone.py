@@ -353,6 +353,146 @@ def test_a_local_only_run_with_nobody_to_ask_keeps_its_files(platform, tmp_path)
         platform, str(work / "a.xlsx"), origin=media.ORIGIN_RULE, folders=[work], local_only=True))
 
     assert out.status == "kept" and fake.uploads == [] and fake.sent == []
+    assert media.stayed_line(out) == (
+        "This rule is Local only, so 1 spreadsheet (2 KB) stayed on this PC: "
+        "two-way chat is off, so nobody could be asked on the phone.")
+
+
+class _DownTelegram(FakeTelegramBack):
+    """10-c review 2: a destination whose every line fails (HTTP 502)."""
+
+    def post(self, url, payload):
+        if url.rsplit("/", 1)[-1] == "sendMessage":
+            self.calls.append(("sendMessage", dict(payload)))
+            return {"status_code": 502}
+        return super().post(url, payload)
+
+
+def test_only_an_allowed_sender_is_asked_about_a_local_only_runs_files(platform, tmp_path):
+    """Review 2 (M11): a person who wrote to Jarvis on the destination but is
+    not on its allowed list is never asked; with only such a person there,
+    nobody is asked and the row says why."""
+    stranger = "31337"
+    fake = FakeTelegramBack([])
+    _wire(platform, fake)
+    threads = CommThreadStore(platform.engine)
+    threads.resolve("tg", stranger, "Not allowed")
+    work = tmp_path / "work"
+    work.mkdir()
+    (work / "a.xlsx").write_bytes(SHEET)
+
+    alone = asyncio.run(media.send_to_phone(
+        platform, str(work / "a.xlsx"), origin=media.ORIGIN_RULE, folders=[work], local_only=True))
+
+    assert alone.status == "kept" and fake.sent == [] and _open_prompts(platform) == []
+    assert media.stayed_line(alone).endswith(
+        "stayed on this PC: nobody on its Allowed senders list has written to Iron Jarvis there yet, "
+        "so nobody could be asked.")
+
+    threads.resolve("tg", str(ME), "Val")
+    both = asyncio.run(media.send_to_phone(
+        platform, str(work / "a.xlsx"), origin=media.ORIGIN_RULE, folders=[work], local_only=True))
+
+    assert both.status == "asked" and [p["chat_id"] for p in fake.sent] == [str(ME)]
+    assert [rec.sender_id for rec in _open_prompts(platform)] == [str(ME)]
+
+
+def test_a_question_that_did_not_reach_the_phone_is_not_asked_and_the_row_says_so(platform, tmp_path):
+    """Review 2: a destination counts as asked only when its question reached
+    the phone (both tries, with and without buttons, failed here)."""
+    fake = _DownTelegram([])
+    _wire(platform, fake)
+    CommThreadStore(platform.engine).resolve("tg", str(ME), "Val")
+    work = tmp_path / "work"
+    work.mkdir()
+    (work / "a.xlsx").write_bytes(SHEET)
+
+    out = asyncio.run(media.send_to_phone(
+        platform, str(work / "a.xlsx"), origin=media.ORIGIN_SCHEDULE, folders=[work], local_only=True))
+
+    assert [m for m, _p in fake.calls] == ["sendMessage", "sendMessage"]
+    assert out.status == "kept" and out.asked == [] and fake.uploads == []
+    assert media.stayed_line(out) == (
+        "This schedule is Local only, so 1 spreadsheet (2 KB) stayed on this PC: "
+        "the question could not reach the phone.")
+
+
+def test_files_that_failed_and_a_phone_that_could_not_be_told_are_said_on_the_row(platform, tmp_path):
+    """Review 2 (never silent): every upload failed AND the line that says so
+    reached no destination, so the row says it (by count, never a name).
+    The same with the phone up adds nothing: the phone was told."""
+    secret = "family-budget.xlsx"
+    work = tmp_path / "work"
+    work.mkdir()
+    (work / secret).write_bytes(SHEET)
+    down = _DownTelegram([])
+    down.upload_error = RuntimeError("the line dropped")
+    _wire(platform, down, name="tg-down")
+
+    out = asyncio.run(media.send_to_phone(
+        platform, str(work / secret), origin=media.ORIGIN_SCHEDULE, destination="tg-down",
+        folders=[work], say_missing=True))
+
+    assert out.status == "nothing" and out.sent == {}
+    line = media.stayed_line(out)
+    assert line == ("Its files were not sent. 1 file could not be sent to Telegram; it is on this PC. "
+                    "The phone could not be told.")
+    assert secret not in line
+
+    up = FakeTelegramBack([])
+    up.upload_error = RuntimeError("the line dropped")
+    _wire(platform, up, name="tg-up")
+    told = asyncio.run(media.send_to_phone(
+        platform, str(work / secret), origin=media.ORIGIN_SCHEDULE, destination="tg-up",
+        folders=[work], say_missing=True))
+    assert told.status == "nothing" and up.texts and media.stayed_line(told) == ""
+
+
+def test_files_left_out_with_a_phone_that_could_not_be_told_are_said_on_the_row(platform, tmp_path):
+    """Review 2: the same when no file could go at all (outside the folders
+    the run worked in) and the line saying so reached no destination."""
+    _wire(platform, _DownTelegram([]))
+    outside = tmp_path / "elsewhere" / "a.xlsx"
+    outside.parent.mkdir()
+    outside.write_bytes(SHEET)
+    work = tmp_path / "work"
+    work.mkdir()
+
+    out = asyncio.run(media.send_to_phone(
+        platform, str(outside), origin=media.ORIGIN_RULE, folders=[work], say_missing=True))
+
+    assert out.status == "nothing" and out.left
+    assert media.stayed_line(out) == (
+        "Its files were not sent. 1 file could not be sent to Telegram; it is on this PC. "
+        "The phone could not be told.")
+
+
+def test_a_send_that_stops_on_a_fault_is_said_on_the_row(platform, tmp_path, monkeypatch):
+    """Review 2: a fault inside the door (logged) is never silent either:
+    before anything went, the row says the files were not sent; after some
+    went, it says the rest stayed."""
+    from iron_jarvis.agents import reply_files
+
+    fake = FakeTelegramBack([])
+    _wire(platform, fake)
+    work = tmp_path / "work"
+    work.mkdir()
+    (work / "a.xlsx").write_bytes(SHEET)
+
+    def broken(*_a, **_k):
+        raise RuntimeError("a fault")
+
+    with monkeypatch.context() as m:
+        m.setattr(reply_files, "pick", broken)
+        before = asyncio.run(media.send_to_phone(
+            platform, str(work / "a.xlsx"), origin=media.ORIGIN_RULE, folders=[work], say_missing=True))
+    assert media.stayed_line(before) == f"Its files were not sent. {media.SEND_STOPPED}"
+
+    monkeypatch.setattr(files_back, "what_words", broken)
+    after = asyncio.run(media.send_to_phone(
+        platform, str(work / "a.xlsx"), origin=media.ORIGIN_RULE, folders=[work], say_missing=True))
+    assert after.status == "sent" and [u["name"] for u in fake.uploads] == ["a.xlsx"]
+    assert media.stayed_line(after) == media.SEND_STOPPED
 
 
 # --------------------------------------------------------------------------- #

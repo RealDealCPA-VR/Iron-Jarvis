@@ -809,7 +809,10 @@ export default function ReflexPage() {
     const lines = r.when_words
       ? {
           when: r.when_words,
-          does: [r.does_words ?? "", r.send_files === true ? SENDS_FILES_WORDS : ""].filter(Boolean).join(" "),
+          // 10-c review 2: only a rule that runs an agent sends its files.
+          does: [r.does_words ?? "", r.action === "session" && r.send_files === true ? SENDS_FILES_WORDS : ""]
+            .filter(Boolean)
+            .join(" "),
           where: r.where_words ?? "",
           limits: r.limits_words ?? "",
         }
