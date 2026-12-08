@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.705.0
+
+**Try a new model on your last five questions.** A model you downloaded can now be tried on the last five questions of one of your chats, with its answers shown beside the ones you got.
+
 ## v1.704.0
 
 **An agent run on your own model, or on your plan, works until it is done.** v1.699.0 took the fixed number of steps off chat replies on a model of your own or on your plan.
@@ -24,7 +28,7 @@
 
 ## v1.699.0
 
-**Try a new model on your last five questions.** A model you downloaded can now be tried on the last five questions of one of your chats, with its answers shown beside the ones you got. **A reply on your own model, or on your plan, works until it is done.** A chat reply used to get a fixed number of steps: 6 for a plain reply, 12 for work on documents and 24 in the browser, with one more helping for the last two.
+**A reply on your own model, or on your plan, works until it is done.** A chat reply used to get a fixed number of steps: 6 for a plain reply, 12 for work on documents and 24 in the browser, with one more helping for the last two.
 
 ## v1.698.0
 
@@ -77,7 +81,3 @@
 ## v1.686.0
 
 **Settle it: a night branch that would clash, settled on its own branch.** On **Coding sessions › Last night**, a task whose branch would clash with your main branch (*Merging would clash in a.py*) now offers a quiet press under that line: **Settle it**.
-
-## v1.685.0
-
-**Iron Jarvis learns which kinds of suggestion you want.** Iron Jarvis's suggestions about your work (see "Iron Jarvis notices things about your work") now learn from your own answers.

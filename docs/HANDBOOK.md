@@ -1,7 +1,7 @@
 # Iron Jarvis — The Handbook
 
 *The user guide. What this app is, how to work it daily, and the rules it
-holds itself to. Current as of v1.704.0 (2026-11-19).*
+holds itself to. Current as of v1.705.0 (2026-11-19).*
 
 ---
 
@@ -129,7 +129,7 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
-## Try a new model on your last five questions (v1.699.0)
+## Try a new model on your last five questions (v1.705.0)
 
 A model you downloaded can now be tried on the last five questions of one of
 your chats, with its answers shown beside the ones you got. Nothing changes
