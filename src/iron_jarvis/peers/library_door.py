@@ -379,17 +379,40 @@ def forget(d: Any, peer_id: str) -> None:
 
 
 #: 43-c (review): a paired computer that misses a read of its downloads keeps
-#: its last rows listed, each saying it did not answer just now, for this many
-#: reads in a row (the Models tab reads every 3 s while one runs there), so
-#: one miss neither drops a running download from the list nor stops it being
-#: read. After that they go.
+#: its last rows listed, each saying why, for this many reads in a row (the
+#: Models tab reads every 3 s while one runs there), so one miss neither drops
+#: a running download from the list nor stops it being read. After that they
+#: go. A computer that says no (:data:`REFUSED`) keeps none.
 MISSES_KEPT = 5
+
+#: 43-c (second review): what a paired computer answers when it says no for
+#: good: it no longer knows this computer's pairing (401), its "See and manage
+#: my models" is off for this one (403), or it has no such door (404). Its
+#: rows go at once; they are never kept saying it did not answer.
+REFUSED = frozenset({401, 403, 404})
+
+
+class PeerProblem(L.LibraryProblem):
+    """43-c (second review): a request to a paired computer that went wrong.
+    ``said`` is the status it answered with; 0 when nothing answered (asleep,
+    off, too slow). Only then is it said not to have answered."""
+
+    def __init__(self, words: str, *, status: int, said: int) -> None:
+        super().__init__(words, status=status)
+        self.said = said
 
 
 def unanswered_words(computer: str) -> str:
     """43-c (review): said on a download row kept from a paired computer's
     last answer while it does not answer."""
     return f"{computer or 'That computer'} did not answer just now; this is what it said last."
+
+
+def unlisted_words(computer: str) -> str:
+    """43-c (second review): said on a download row kept from a paired
+    computer's last answer when it answered, but not with its downloads (it
+    was busy, it failed, or its answer could not be read)."""
+    return f"{computer or 'That computer'} did not send its downloads just now; this is what it said last."
 
 
 def _kept(d: Any) -> dict[str, Any]:
@@ -408,10 +431,11 @@ def _keep_rows(d: Any, peer_id: str, rows: list[dict[str, Any]]) -> None:
         _kept(d)[str(peer_id)] = (list(rows), 0)
 
 
-def _missed(d: Any, peer_id: str, computer: str) -> list[dict[str, Any]]:
-    """The rows kept from *peer_id*'s last answer, marked as not answering,
-    while it has missed no more than :data:`MISSES_KEPT` reads in a row
-    (checked and counted under one lock); ``[]`` after that."""
+def _missed(d: Any, peer_id: str, words: str) -> list[dict[str, Any]]:
+    """The rows kept from *peer_id*'s last answer, each carrying *words* (why
+    they are its last word), while it has missed no more than
+    :data:`MISSES_KEPT` reads in a row (checked and counted under one lock);
+    ``[]`` after that."""
     with _LOCK:
         kept = _kept(d)
         rows, misses = kept.get(str(peer_id), ([], 0))
@@ -420,8 +444,24 @@ def _missed(d: Any, peer_id: str, computer: str) -> list[dict[str, Any]]:
             kept.pop(str(peer_id), None)
             return []
         kept[str(peer_id)] = (rows, misses)
-    words = unanswered_words(computer)
     return [{**r, "unanswered": words} for r in rows]
+
+
+def _not_listed(d: Any, peer_id: str, computer: str, said: "int | None") -> list[dict[str, Any]]:
+    """43-c (second review): the rows for a paired computer whose downloads
+    could not be read this time, by what it answered (*said*,
+    :class:`PeerProblem`). Nothing answered: its last rows, saying it did not
+    answer. It said no for good (:data:`REFUSED`), or the request never left
+    this computer (no pairing or no token here: *said* is None): none, and
+    nothing is kept. Anything else it answered (busy, failed, unreadable): its
+    last rows, saying it did not send its downloads."""
+    if said == 0:
+        return _missed(d, peer_id, unanswered_words(computer))
+    if said is None or said in REFUSED:
+        with _LOCK:
+            _kept(d).pop(str(peer_id), None)
+        return []
+    return _missed(d, peer_id, unlisted_words(computer))
 
 
 def _keep(d: Any, peer_id: str, entry: dict[str, Any]) -> None:
@@ -586,7 +626,8 @@ def _need_manage(t: "L.Target") -> None:
 async def _ask(d: Any, t: "L.Target", method: str, path: str, *, body: Any = None, seconds: float) -> dict[str, Any]:
     """One bounded request to the paired computer *t* is on; its JSON answer,
     or :class:`library.LibraryProblem` in words (its own refusal when it
-    gave one)."""
+    gave one): a :class:`PeerProblem` saying what it answered once the
+    request left this computer."""
     from . import link as LK
     from .model_relay import sync_later
     from .store import store_for
@@ -606,18 +647,18 @@ async def _ask(d: Any, t: "L.Target", method: str, path: str, *, body: Any = Non
         )
     except LK.LinkFailed as exc:
         tail = f" Nothing was changed on {t.computer}." if method == "POST" else ""
-        raise L.LibraryProblem(exc.words + tail, status=502) from None
+        raise PeerProblem(exc.words + tail, status=502, said=0) from None
     if status // 100 != 2:
         words = LK._detail(text) or LK._refused(status, text, address).words  # noqa: SLF001
         if status == 403:
             sync_later(d, peer.name)  # its switch went off there: the menu follows its word
-        raise L.LibraryProblem(words, status=status if status in (400, 403, 404, 409, 413, 429) else 502)
+        raise PeerProblem(words, status=status if status in (400, 403, 404, 409, 413, 429) else 502, said=status)
     try:
         data = json.loads(text)
     except ValueError:
         data = None
     if not isinstance(data, dict):
-        raise L.LibraryProblem(f"{t.computer} answered, but its answer could not be read.", status=502)
+        raise PeerProblem(f"{t.computer} answered, but its answer could not be read.", status=502, said=status)
     return data
 
 
@@ -677,7 +718,9 @@ async def view(d: Any, node_id: str = "", q: str = "") -> dict[str, Any]:
     try:
         got = await _ask(d, t, "GET", path, seconds=VIEW_TIMEOUT_S)
     except L.LibraryProblem as exc:
-        if exc.status == 502:
+        # 43-c (second review): "did not answer" only when nothing answered;
+        # a computer that answered (no, busy, failed) is said in its words.
+        if getattr(exc, "said", None) == 0:
             base["summary"] = L.unreached_words(t.computer, exc.words)
         else:
             base["summary"] = "Free space: not known. " + exc.words
@@ -812,10 +855,11 @@ async def downloads(d: Any) -> list[dict[str, Any]]:
     async def _theirs(peer_id: str, t: L.Target) -> list[dict[str, Any]]:
         try:
             got = await _ask(d, t, "GET", DOWNLOADS_PATH, seconds=DOWNLOADS_TIMEOUT_S)
-        except L.LibraryProblem:
+        except L.LibraryProblem as exc:
             # 43-c (review): one miss keeps its last rows (bounded), so a
-            # running download stays listed and is read again.
-            return _missed(d, peer_id, t.computer)
+            # running download stays listed and is read again; a computer
+            # that says no keeps none (second review: _not_listed).
+            return _not_listed(d, peer_id, t.computer, getattr(exc, "said", None))
         out: list[dict[str, Any]] = []
         for raw in list(got.get("downloads") or [])[: P.LIST_LIMIT]:
             if not isinstance(raw, dict):

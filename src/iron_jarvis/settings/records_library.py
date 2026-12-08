@@ -52,36 +52,56 @@ def _d(platform: Any) -> Any:
     return R._d(platform)  # noqa: SLF001 — the records module's own deps lookup
 
 
-def _pick_server(d: Any, ref: Any) -> L.Target:
-    """The server *ref* names (its id, its name on Model servers, "ollama"),
-    else the first that can download. Raises ``LibraryProblem`` in words."""
-    all_targets = L.targets(d, paired=True)
+#: 43-c (second review): no server named, and none on this PC or its network.
+NONE_HERE_WORDS = (
+    "There is no model server on this PC, and one on another computer is used only when it is named. "
+    "Say which one: {names}."
+)
+
+
+def _none_here(all_targets: list[L.Target]) -> L.LibraryProblem:
+    """No server was named and this computer has none of its own (nor one on
+    its network): never one on a paired computer by itself (43-c second
+    review); the words name the ones to choose from."""
     if not all_targets:
-        raise L.LibraryProblem(
+        return L.LibraryProblem(
             "There is no model server to download into yet. Install Ollama on this PC "
             "(ollama.com/download), then ask again.",
             status=404,
         )
+    names = ", ".join(f"“{t.label}”" for t in all_targets)
+    return L.LibraryProblem(NONE_HERE_WORDS.format(names=names), status=404)
+
+
+def _pick_server(d: Any, ref: Any) -> L.Target:
+    """The server *ref* names (its id, its name on Model servers, "ollama",
+    43-c: a paired computer's name), else this computer's (or its network's)
+    first that can download. A paired computer's server only when *ref* names
+    it: never picked by itself (43-c second review: the tools' default is
+    Ollama on this PC). Raises ``LibraryProblem`` in words."""
     want = " ".join(str(ref or "").split()).lower()
-    if want:
-        for t in all_targets:
-            if want in (t.id.lower(), t.label.lower()):
-                return t
-        # 43-c: a paired computer by its name ("desk"): its first server
-        # that can do the most (one that downloads first).
-        on_it = [t for t in all_targets if t.computer and t.computer.lower() == want]
-        if on_it:
-            return next((t for t in on_it if t.downloads), next((t for t in on_it if t.manage), on_it[0]))
-        if want in ("ollama", "this pc", "here", "local"):
-            for t in all_targets:
-                if t.kind == "ollama" and t.this_pc:
-                    return t
-        names = ", ".join(f"“{t.label}”" for t in all_targets)
-        raise L.LibraryProblem(f"“{ref}” is not one of your model servers. They are: {names}.", status=404)
+    if not want:
+        own = L.targets(d)
+        if not own:
+            raise _none_here(L.targets(d, paired=True))
+        return next((t for t in own if t.downloads), own[0])
+    all_targets = L.targets(d, paired=True)
+    if not all_targets:
+        raise _none_here(all_targets)
     for t in all_targets:
-        if t.downloads:
+        if want in (t.id.lower(), t.label.lower()):
             return t
-    return all_targets[0]
+    # 43-c: a paired computer by its name ("desk"): its first server
+    # that can do the most (one that downloads first).
+    on_it = [t for t in all_targets if t.computer and t.computer.lower() == want]
+    if on_it:
+        return next((t for t in on_it if t.downloads), next((t for t in on_it if t.manage), on_it[0]))
+    if want in ("ollama", "this pc", "here", "local"):
+        for t in all_targets:
+            if t.kind == "ollama" and t.this_pc:
+                return t
+    names = ", ".join(f"“{t.label}”" for t in all_targets)
+    raise L.LibraryProblem(f"“{ref}” is not one of your model servers. They are: {names}.", status=404)
 
 
 def _rows_text(view: dict[str, Any]) -> list[str]:
@@ -277,8 +297,10 @@ class ModelDownloadTool(Tool):
         card = {
             "id": row["id"],
             "node_id": row["node_id"],
-            "model": row["model"],
-            "name": row["name"],
+            # 43-c: another computer's row is its data; a key it left out is
+            # filled from what the card showed, never a crash.
+            "model": row.get("model") or pv.get("model"),
+            "name": row.get("name") or pv.get("name") or row.get("model"),
             "server": target.label,
             "source": pv.get("source"),
             "size_words": pv.get("size_words"),
@@ -302,12 +324,13 @@ _ACT_PROPS = {
 
 
 def _acting_server(d: Any, ref: Any) -> L.Target:
-    """The server *ref* names, else the first that can act (Ollama on this
-    PC first). Raises ``LibraryProblem`` in words."""
+    """The server *ref* names, else this computer's (or its network's) first
+    that can act (Ollama on this PC first): a paired computer's server only
+    when named (43-c second review, :func:`_pick_server`). Raises
+    ``LibraryProblem`` in words."""
     if " ".join(str(ref or "").split()):
         return _pick_server(d, ref)
-    all_targets = L.targets(d, paired=True)
-    for t in all_targets:
+    for t in L.targets(d):
         if L.actions_of(t)[L.LOAD]:
             return t
     return _pick_server(d, ref)

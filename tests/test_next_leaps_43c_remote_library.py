@@ -1115,7 +1115,7 @@ async def test_a_computer_that_misses_a_read_keeps_its_rows_listed_for_a_few_rea
     async def fake_ask(_d, t, method, path, **_kw):
         got = answers.pop(0) if answers else None
         if got is None:
-            raise L.LibraryProblem("desk did not answer.", status=502)
+            raise LD.PeerProblem("desk did not answer.", status=502, said=0)
         return got
 
     monkeypatch.setattr(LD, "_ask", fake_ask)
@@ -1130,3 +1130,172 @@ async def test_a_computer_that_misses_a_read_keeps_its_rows_listed_for_a_few_rea
     assert len(await LD.downloads(d)) == 1
     LD.forget(d, "p1")
     assert getattr(d, "peer_download_rows", {}) == {}
+
+
+# --------------------------------------------------------------------------- #
+# C16 (second review) a computer that ANSWERED is never said not to have:
+#     it said no (its rows go) or it did not send its list (its rows stay,
+#     saying that). Through the REAL ``_ask``; the network is the stand-in.
+# --------------------------------------------------------------------------- #
+class _OnePeerStore:
+    """The laptop's pairing with desk (its address and its token)."""
+
+    peer = type("Peer", (), {"id": "p1", "name": "desk", "address": "http://192.168.1.20:8787"})()
+
+    def list(self):
+        return [self.peer]
+
+    def out_token(self, peer) -> str:
+        return "pairing-token-stand-in"
+
+
+def _desk_answers(tmp_path, monkeypatch, answers: list[Any]):
+    """A laptop whose desk lets it manage its models; each request to the desk
+    takes the next of *answers*: ``(status, text)`` or ``"none"`` (nothing
+    answered)."""
+    from iron_jarvis.peers import library_door as LD
+    from iron_jarvis.peers import link as LK
+    from iron_jarvis.peers import store as PS
+
+    d, _, _ = _wire(tmp_path, [], monkeypatch=monkeypatch)
+    d.peer_libraries = {"p1": {"name": "desk", "manage": True,
+                               "servers": [{"id": "box", "label": "desk · Ollama", "kind": "ollama", "downloads": True,
+                                            "actions": {"load": True, "unload": True, "remove": True, "why": ""}}]}}
+    monkeypatch.setattr(PS, "store_for", lambda platform: _OnePeerStore())
+    monkeypatch.setattr(MR, "sync_later", lambda *a, **k: None)
+    asked: list[str] = []
+
+    async def fake_request(method, url, **_kw):
+        asked.append(f"{method} {urlsplit(url).path}")
+        got = answers.pop(0)
+        if got == "none":
+            raise LK.LinkFailed("The computer at http://192.168.1.20:8787 did not answer within 8 seconds.")
+        return got
+
+    monkeypatch.setattr(LK, "_request", fake_request)
+    return d, LD, asked
+
+
+_RUNNING = (200, json.dumps({"downloads": [{"id": "dl_1", "node_id": "box", "model": QWEN, "state": "downloading",
+                                            "percent": 40}]}))
+
+
+@pytest.mark.parametrize(
+    ("answer", "kept"),
+    [
+        ("none", "unanswered"),
+        ((403, json.dumps({"detail": "“See and manage my models” is off for laptop."})), "gone"),
+        ((401, json.dumps({"detail": "That pairing is not known here."})), "gone"),
+        ((404, "{}"), "gone"),
+        ((500, "{}"), "unlisted"),
+        ((429, json.dumps({"detail": "Too many requests; wait a moment."})), "unlisted"),
+        ((200, "not an answer"), "unlisted"),
+    ],
+    ids=["no-answer", "403-switch-off", "401-pairing-gone", "404", "500", "429", "unreadable"],
+)
+async def test_a_computer_that_answered_is_never_said_not_to_have_answered(tmp_path, monkeypatch, answer, kept):
+    d, LD, asked = _desk_answers(tmp_path, monkeypatch, [_RUNNING, answer, "none"])
+    (row,) = await LD.downloads(d)
+    assert row["state"] == "downloading" and row["percent"] == 40
+    rows = await LD.downloads(d)
+    later = await LD.downloads(d)  # and then nothing answers
+    if kept == "gone":
+        # It said no: nothing is kept, and a later miss brings nothing back.
+        assert rows == [] and later == []
+    else:
+        (row,) = rows
+        words = LD.unanswered_words("desk") if kept == "unanswered" else LD.unlisted_words("desk")
+        assert row["percent"] == 40 and row["unanswered"] == words
+        if kept == "unlisted":
+            assert "did not answer" not in row["unanswered"]
+        (row,) = later
+        assert row["unanswered"] == LD.unanswered_words("desk")
+    assert asked == [f"GET {LD.DOWNLOADS_PATH}"] * 3
+
+
+@pytest.mark.parametrize(
+    ("answer", "unreached"),
+    [("none", True), ((403, json.dumps({"detail": "Switched off here."})), False),
+     ((401, "{}"), False), ((500, "{}"), False), ((200, "not an answer"), False)],
+    ids=["no-answer", "403", "401", "500", "unreadable"],
+)
+async def test_the_library_says_did_not_answer_only_when_nothing_answered(tmp_path, monkeypatch, answer, unreached):
+    d, LD, asked = _desk_answers(tmp_path, monkeypatch, [answer])
+    nid = MR.peer_node_id("p1", "box")
+    view = await LD.view(d, nid, "")
+    assert asked == [f"GET {LD.LIBRARY_PATH}/box"]
+    assert view["summary"].startswith("Free space: not known. ")
+    assert ("did not answer just now" in view["summary"]) is unreached
+    assert not any(view["server"]["actions"][a] for a in L.ACTIONS)
+
+
+# --------------------------------------------------------------------------- #
+# C17 (second review) chat never picks a paired computer's server by itself
+# --------------------------------------------------------------------------- #
+def _laptop_with_no_server(tmp_path, monkeypatch):
+    """A laptop with no model server of its own (Ollama not seen here) and a
+    desk that lets it manage its models. Every request to the desk is
+    recorded and answered as the desk would."""
+    from iron_jarvis.peers import library_door as LD
+
+    d, _, _ = _wire(tmp_path, [], monkeypatch=monkeypatch)
+    monkeypatch.setattr(L, "_ollama_seen_here", lambda: False)
+    d.peer_libraries = {"p1": {"name": "desk", "manage": True,
+                               "servers": [{"id": "box", "label": "desk · Ollama", "kind": "ollama", "downloads": True,
+                                            "actions": {"load": True, "unload": True, "remove": True, "why": ""}}]}}
+    sent: list[str] = []
+
+    async def fake_ask(_d, t, method, path, **_kw):
+        sent.append(f"{method} {path} → {t.computer}")
+        return {"words": "done there", "loaded": True, "unloaded": True, "removed": True, "model": QWEN,
+                "card_words": "Downloads qwen3:8b.", "download": {"id": "dl_1", "node_id": "box", "model": QWEN,
+                                                                   "name": "Qwen3 8B", "state": "downloading"},
+                "preview": {"name": "Qwen3 8B", "model": QWEN}}
+
+    monkeypatch.setattr(LD, "_ask", fake_ask)
+    return d, sent
+
+
+async def test_with_no_server_named_chat_never_picks_a_paired_computers_server(tmp_path, monkeypatch):
+    """Every chat tool that picks a server (the reader, Download's card and
+    its start, Load, Unload, Remove's card and its removal, Try): with no
+    server named and none on this PC, each refuses in words naming desk's,
+    and nothing is sent to the desk. Named, each reaches it."""
+    import types as _types
+
+    d, sent = _laptop_with_no_server(tmp_path, monkeypatch)
+    assert L.targets(d) == [] and [t.label for t in L.targets(d, paired=True)] == ["desk · Ollama"]
+    monkeypatch.setattr(LT, "_d", lambda platform: d)
+    monkeypatch.setattr(L, "announce", lambda *a, **k: asyncio.sleep(0))
+    ctx = _types.SimpleNamespace(thread_id="t1")
+    refused = LT.NONE_HERE_WORDS.format(names="“desk · Ollama”")
+
+    async def every_door(server: str) -> list[tuple[str, str]]:
+        args = {"model": QWEN, "model_server": server}
+        out: list[tuple[str, str]] = []
+        res = await LT.ModelLibraryTool(None).execute({"model_server": server}, ctx)
+        out.append(("reader", res.error if not res.ok else "ok"))
+        check = await LT.ModelDownloadTool(None).spend_check(args, ctx)
+        out.append(("download card", check.words))
+        res = await LT.ModelDownloadTool(None).execute(args, ctx)
+        out.append(("download", res.error if not res.ok else "ok"))
+        for tool in (LT.ModelLoadTool(None), LT.ModelUnloadTool(None)):
+            res = await tool.execute(args, ctx)
+            out.append((tool.name, res.error if not res.ok else "ok"))
+        check = await LT.ModelRemoveTool(None).spend_check(args, ctx)
+        out.append(("remove card", check.words))
+        res = await LT.ModelRemoveTool(None).execute(args, ctx)
+        out.append(("remove", res.error if not res.ok else "ok"))
+        res = await LT.ModelTryTool(None).execute(args, ctx)
+        out.append(("try", res.error if not res.ok else "ok"))
+        return out
+
+    for door, said in await every_door(""):
+        assert refused in said, door
+    assert sent == []
+    # Named, the same doors reach the desk (Try only for a server the model
+    # menu lists: desk's is not, so it says that instead).
+    for door, said in await every_door("desk"):
+        assert refused not in said, door
+    assert {s.split(" → ")[1] for s in sent} == {"desk"}
+    assert any(s.endswith("/load → desk") for s in sent) and any(s.endswith("/remove → desk") for s in sent)
