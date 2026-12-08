@@ -354,15 +354,17 @@ you type into a phone conversation in the app.
   as your words. Your own words beside it still can name a folder. A
   message or a voice note you forward into Telegram from someone else
   names no folder. In an email, the subject of a new email counts, and so
-  does what you wrote above an earlier email you reply to or forward. That
-  earlier email (Jarvis's last answer often names the folder), a reply's
-  or forward's subject ("Re:", "Fwd:", "AW:", "RES:" and the like), and
-  anything you type below a quote name no folder. Jarvis knows where an
-  earlier email starts when your mail app marks it in English, Spanish,
-  French, German, Italian, Portuguese or Dutch; marked in another language,
-  with no ">" before its lines, it reads as your words. A line of yours
-  that begins like that mark ("From: " or "Von: " and a space) ends what is
-  read for a folder's name.
+  does what you wrote above an earlier email you reply to or forward. A
+  reply's or forward's subject ("Re:", "Fwd:", "AW:", "RES:" and the like)
+  names no folder. Neither does the earlier email (Jarvis's last answer
+  often names the folder), or anything you type below it, when Jarvis can
+  tell where it starts: a ">" before its lines, the quote of an email sent
+  formatted, or a line above it such as "On … wrote:" or "From: …" in
+  English, Spanish, French, German, Italian, Portuguese or Dutch. An
+  earlier email marked any other way reads as your words. A line of yours
+  that looks like one of those ("From: " and a space at its start, or a
+  whole line like "On Monday Sam wrote:") ends what is read for a folder's
+  name.
 
 Good to know: the reply is written by the chat's model from these lines, so
 its wording can differ. What Iron Jarvis finds in your memory can still

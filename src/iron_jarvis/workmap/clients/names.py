@@ -64,6 +64,12 @@ _FILE_RX = re.compile(r"\.([A-Za-z0-9]{1,5})$")
 _DRIVE_RX = re.compile(r"[A-Za-z]:")
 #: A word in running text (apostrophes stay inside it: "Hartley's").
 _TOKEN_RX = re.compile(r"[^\W_](?:[^\W_]|['’])*")
+#: H-13: where the phone door took words out of the owner's words (a file's
+#: name, ``workmap.phone_folder.BREAK``): :func:`named_in` reads it as a
+#: word of its own, so no name of two words is read ACROSS the gap ("for Bay
+#: plan.txt Partners" names no Bay Partners). Less, never more.
+_GAP = "\x00"
+_NAMED_TOKEN_RX = re.compile(_TOKEN_RX.pattern + "|" + _GAP)
 #: The text :func:`named_in` reads, at most (linear and bounded).
 NAMED_TEXT_MAX = 8000
 
@@ -272,7 +278,8 @@ def named_in(text: object, names: NameTable, *, any_case: bool = False) -> froze
     A single-word name counts only when written capitalised as a whole word
     (apostrophes fold: "Hartley's" names Hartleys); a lower-case "hartleys"
     names nothing. A multi-word name counts in any case, as contiguous
-    signature tokens. Aliases count.
+    signature tokens; a ``\\x00`` (:data:`_GAP`, H-13) breaks them. Aliases
+    count.
 
     ``any_case`` (next leaps 13-c): a single-word name counts in any case
     too. For text that is SENT somewhere (a title on its way to the phone):
@@ -284,8 +291,11 @@ def named_in(text: object, names: NameTable, *, any_case: bool = False) -> froze
     capital: set[str] = set()
     seq: list[str] = []
     cache: dict[str, str] = {}
-    for m in _TOKEN_RX.finditer(body):
+    for m in _NAMED_TOKEN_RX.finditer(body):
         raw = m.group(0)
+        if raw == _GAP:
+            seq.append(_GAP)
+            continue
         low = raw.lower()
         sig = cache.get(low)
         if sig is None:

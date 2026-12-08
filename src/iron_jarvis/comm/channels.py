@@ -846,9 +846,93 @@ def _strip_html(raw_html: str) -> str:
     return re.sub(r"\s+", " ", "".join(parser.parts)).strip()
 
 
-def _email_body(em: Any) -> str:
+#: H-13: the tags that start a new line in an HTML body (the blocks a mail
+#: app's HTML puts its lines in, ``<br>`` and ``<hr>``).
+_HTML_LINE_TAGS = frozenset(
+    "address article aside blockquote br dd div dl dt figcaption figure footer form h1 h2 h3 h4 h5 h6"
+    " header hr li main nav ol p pre section table tbody tfoot thead tr ul".split()
+)
+#: What is never the sender's words: a script, a style, and the head (its
+#: title is often the subject).
+_HTML_SKIP_TAGS = frozenset({"script", "style", "head", "title"})
+
+
+def _html_lines(raw_html: str) -> str:
+    """H-13 (the review of 14-d): an HTML-only body's text with its LINES
+    kept, for the sender's own words only (``InboundMessage.own_words``,
+    what a folder is read from and whether a recording is heard): a new line
+    at each block tag, whitespace collapsed inside a line, nothing of a
+    script, a style or the head, and every line inside a ``<blockquote>``
+    (the earlier e-mail a reply quotes) starting with ``> `` as a plain-text
+    reply quotes it. :func:`_strip_html` makes the body ONE line, so no line
+    could mark where an earlier e-mail starts and the whole of it was read
+    as the sender's. What the turn reads is :func:`_strip_html`'s, unchanged.
+    LINEAR (stdlib ``html.parser``, no regex), like :func:`_strip_html`."""
+    from html.parser import HTMLParser
+
+    class _Lines(HTMLParser):
+        def __init__(self) -> None:
+            super().__init__(convert_charrefs=True)
+            self.lines: list[str] = []
+            self._words: list[str] = []
+            self._quoted = False
+            self._skip = 0
+            self._quote = 0
+            self._pre = 0
+
+        def end_line(self) -> None:
+            said = " ".join("".join(self._words).split())
+            if said:
+                self.lines.append("> " + said if self._quoted else said)
+            self._words = []
+            self._quoted = False
+
+        def handle_starttag(self, tag: str, attrs: Any) -> None:
+            if tag in _HTML_SKIP_TAGS:
+                self._skip += 1
+            elif tag in _HTML_LINE_TAGS:
+                self.end_line()
+                if tag == "blockquote":
+                    self._quote += 1
+                elif tag == "pre":
+                    self._pre += 1
+
+        def handle_endtag(self, tag: str) -> None:
+            if tag in _HTML_SKIP_TAGS:
+                self._skip = max(0, self._skip - 1)
+            elif tag in _HTML_LINE_TAGS:
+                self.end_line()
+                if tag == "blockquote":
+                    self._quote = max(0, self._quote - 1)
+                elif tag == "pre":
+                    self._pre = max(0, self._pre - 1)
+
+        def handle_data(self, data: str) -> None:
+            if self._skip:
+                return
+            for n, part in enumerate(data.split("\n") if self._pre else (data,)):
+                if n:
+                    self.end_line()
+                self._words.append(part)
+                self._quoted = self._quoted or (self._quote > 0 and bool(part.strip()))
+
+    parser = _Lines()
+    try:
+        # Never ``close()``: on an unclosed run of tags it re-reads the rest
+        # from every "<" (quadratic); what it would flush is dropped, as
+        # :func:`_strip_html` drops it.
+        parser.feed(raw_html)
+    except Exception:  # noqa: BLE001 — malformed HTML must never raise out of a poll
+        pass
+    parser.end_line()
+    return "\n".join(parser.lines)
+
+
+def _email_body(em: Any, *, lines: bool = False) -> str:
     """Best-effort readable body: prefer ``text/plain``, fall back to stripped
-    HTML. Both are size-capped before any parsing (DoS guard)."""
+    HTML. Both are size-capped before any parsing (DoS guard). ``lines``
+    (H-13, the sender's own words only): an HTML-only body with its lines
+    kept and its quote marked (:func:`_html_lines`)."""
     plain: str | None = None
     html_body: str | None = None
     if em.is_multipart():
@@ -873,7 +957,8 @@ def _email_body(em: Any) -> str:
     if plain:
         return plain[:_MAX_EMAIL_BODY_CHARS].strip()
     if html_body:
-        return _strip_html(html_body[:_MAX_EMAIL_BODY_CHARS])
+        capped = html_body[:_MAX_EMAIL_BODY_CHARS]
+        return _html_lines(capped) if lines else _strip_html(capped)
     return ""
 
 
@@ -1312,8 +1397,10 @@ class EmailChannel(Channel):
                         # iPhone") and the earlier e-mail a reply quotes. It
                         # only decides whether a recording is heard and (14-d,
                         # ``inbound.folder_words``) which folder the message
-                        # names; ``text`` above is what the turn reads.
-                        own_words=without_signoff(body, quoted_reply=True),
+                        # names; ``text`` above is what the turn reads. H-13:
+                        # an HTML-only body is read with its lines kept and
+                        # its quote as ">" lines (``_html_lines``).
+                        own_words=without_signoff(_email_body(em, lines=True), quoted_reply=True),
                         update_id=int(uid),
                         reply_to=sender,
                         is_bot=False,

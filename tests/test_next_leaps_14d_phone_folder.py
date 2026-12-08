@@ -36,8 +36,10 @@ The kinds this closes, each with its own cases below:
 H-13 (a fix of 14-d, section 5): the message's words reach no log line or
 event of the folder's path; the folder's name in the lead is masked, scanned
 and clipped; a stranger who names a folder gets nothing; a file's name with
-its extension inside a line names no folder, and an earlier e-mail marked in
-any of the app's seven languages is not the owner's words; a short path
+its extension inside a line names no folder (nor a client's name read across
+the gap it leaves), and an earlier e-mail marked in any of the app's seven
+languages (a quote's introduction wherever it stands, an e-mail sent as HTML
+only read by its lines and its quote) is not the owner's words; a short path
 typed into a title reaches the phone as typed.
 
 Made-up names and folders only (Hartleys, Smith, Jones).
@@ -571,7 +573,9 @@ class _SMTP:
         pass
 
 
-def _mail(subject, body, *, memo=False, files=()):
+def _mail(subject, body, *, memo=False, files=(), html=False):
+    """An e-mail from the owner; ``html``: its body is HTML only (no plain
+    copy), as some mail apps send it."""
     from email.message import EmailMessage
 
     msg = EmailMessage()
@@ -579,7 +583,7 @@ def _mail(subject, body, *, memo=False, files=()):
     msg["From"] = "Alice <alice@example.com>"
     msg["To"] = "jarvis@example.com"
     msg["Subject"] = subject
-    msg.set_content(body)
+    msg.set_content(body, subtype="html" if html else "plain")
     if memo:
         msg.add_attachment(b"\x00\x00\x00\x18ftypM4A memo", maintype="audio", subtype="mp4",
                            filename="New Recording 3.m4a")
@@ -1409,18 +1413,29 @@ def test_an_earlier_email_marked_in_any_of_the_apps_languages_is_not_the_owners_
     "Em seg., 7 de dez. de 2026 às 09:00, Iron Jarvis <jarvis@example.com> escreveu:",
     "Op ma 7 dec 2026 om 09:00 schreef Iron Jarvis <jarvis@example.com>:",
     "Op 7 dec. 2026 om 09:00 heeft Iron Jarvis <jarvis@example.com> het volgende geschreven:",
+    # The H-13 review's three: Gmail in Portugal's Portuguese, Thunderbird in
+    # Portuguese, Yahoo in German.
+    "Iron Jarvis <jarvis@example.com> escreveu (segunda, 7/12/2026 à(s) 09:00):",
+    "Às 09:00 de 07/12/2026, Iron Jarvis escreveu:",
+    "Am Montag, 7. Dezember 2026, 09:00:00 MEZ hat Iron Jarvis <jarvis@example.com> Folgendes geschrieben:",
 ])
-@pytest.mark.parametrize("where", ["above the quote", "last, the quote already cut", "wrapped onto two lines"])
+@pytest.mark.parametrize("where", ["above the quote", "last, the quote already cut", "wrapped onto two lines",
+                                   "above the earlier e-mail, no '>'", "wrapped, above the earlier e-mail, no '>'"])
 def test_the_line_that_introduces_a_quote_is_not_the_owners_words_in_any_of_the_apps_languages(intro, where):
     """The e-mail channel's own words already end where the quote is cut
-    (``without_signoff``), so the line that introduces it can be last."""
-    if where == "above the quote":
-        body = f"thanks\n\n{intro}\n> {EARLIER}\n"
-    elif where == "last, the quote already cut":
-        body = f"thanks\n\n{intro}"
-    else:
-        cut = intro.index("<")
-        body = f"thanks\n\n{intro[:cut]}\n{intro[cut:]}\n> {EARLIER}\n"
+    (``without_signoff``), so the line that introduces it can be last. The
+    H-13 review: a mail app that writes the earlier e-mail under that line
+    with no ">" (the line is where it starts, wherever it stands)."""
+    cut = intro.find("<")
+    cut = cut if cut > 0 else intro.index("Iron")
+    wrapped = f"{intro[:cut]}\n{intro[cut:]}"
+    body = {
+        "above the quote": f"thanks\n\n{intro}\n> {EARLIER}\n",
+        "last, the quote already cut": f"thanks\n\n{intro}",
+        "wrapped onto two lines": f"thanks\n\n{wrapped}\n> {EARLIER}\n",
+        "above the earlier e-mail, no '>'": f"thanks\n\n{intro}\n\n{EARLIER}\n",
+        "wrapped, above the earlier e-mail, no '>'": f"thanks\n\n{wrapped}\n{EARLIER}\n",
+    }[where]
     assert typed_in_email("A question", body) == "A question\nthanks"
 
 
@@ -1438,7 +1453,10 @@ def test_the_owners_own_lines_that_start_like_a_header_are_still_read():
     space, is the owner's own."""
     for body in ("De nada.\nin the website folder, what is left?",
                  "Von Montag an: the website folder",
-                 "From:the website folder"):
+                 "From:the website folder",
+                 # A line that starts like a quote's introduction but is not one.
+                 "On Monday, in the website folder: what is left?\nthanks",
+                 "Am Montag im Website Ordner: was fehlt?"):
         assert typed_in_email("A question", body) == f"A question\n{body}"
 
 
@@ -1466,6 +1484,150 @@ def test_an_email_names_no_folder_in_the_earlier_email_whatever_its_language(tmp
     assert seen["named"] == ["", "", "", str(site), str(site)]
     # The turn still reads the whole e-mail: only the folder is read from less.
     assert EARLIER in seen["system"][0]
+
+
+#: The H-13 review's e-mails sent as HTML only (no plain copy): Gmail's reply
+#: (the earlier e-mail in a <blockquote>, its introduction in a <div> above),
+#: Outlook's (a rule, then the earlier e-mail's headers and body in <div>s, no
+#: quote), Apple Mail's (the introduction inside the quote) and Outlook's in
+#: German. Each is one line once its tags are taken out ("thanksOn Mon ...").
+GMAIL_HTML = (
+    '<div dir="ltr">thanks</div><br><div class="gmail_quote"><div dir="ltr" class="gmail_attr">'
+    'On Mon, Dec 7, 2026 at 9:00 AM Iron Jarvis &lt;<a href="mailto:jarvis@example.com">jarvis@example.com</a>'
+    '&gt; wrote:<br></div><blockquote class="gmail_quote" style="margin:0px 0px 0px 0.8ex">'
+    f'<div dir="ltr">{EARLIER}</div></blockquote></div>'
+)
+OUTLOOK_HTML = (
+    '<html><head><meta charset="utf-8"><title>RE: Website folder</title><style>p {margin:0}</style></head>'
+    '<body><div>ok, thanks</div><hr style="display:inline-block;width:98%"><div id="divRplyFwdMsg" dir="ltr">'
+    '<font face="Calibri, sans-serif"><b>From:</b> Iron Jarvis &lt;jarvis@example.com&gt;<br>'
+    '<b>Sent:</b> Monday, December 7, 2026 9:00 AM<br><b>Subject:</b> Website folder</font>'
+    f'<div>&nbsp;</div></div><div>{EARLIER}</div></body></html>'
+)
+APPLE_HTML = (
+    '<html><body dir="auto"><div dir="ltr">thanks</div><div dir="ltr"><br><blockquote type="cite">'
+    'On Dec 7, 2026, at 09:00, Iron Jarvis &lt;jarvis@example.com&gt; wrote:<br><br></blockquote></div>'
+    f'<blockquote type="cite"><div dir="ltr">{EARLIER}</div></blockquote></body></html>'
+)
+GERMAN_OUTLOOK_HTML = (
+    '<div>danke</div><hr><div id="divRplyFwdMsg"><b>Von:</b> Iron Jarvis &lt;jarvis@example.com&gt;<br>'
+    '<b>Gesendet:</b> Montag, 7. Dezember 2026 09:00<br><b>Betreff:</b> Iron Jarvis</div>'
+    f'<div>{EARLIER}</div>'
+)
+
+
+@pytest.mark.usefixtures("no_network")
+def test_an_email_sent_as_html_only_or_with_no_quote_marks_names_no_folder_in_the_earlier_email(
+        tmp_path, monkeypatch):
+    """The H-13 review: an e-mail sent as HTML only was read whole (its tags
+    taken out, it is one line, so no line could mark where the earlier
+    e-mail starts), and so was a plain reply whose "On … wrote:" line has the
+    earlier e-mail under it with no ">". Jarvis's own earlier answer named
+    the folder. The controls: what the owner typed still names it."""
+    d, app = _door(tmp_path, monkeypatch)
+    site, shop = tmp_path / "Website", tmp_path / "Shop site"
+    site.mkdir()
+    shop.mkdir()
+    s = SimpleNamespace(engine=d.platform.engine)
+    _chat(s, "Contact form fix", str(site), hours_ago=2)
+    _chat(s, "Logo ideas", str(shop), hours_ago=1)
+    mails = [
+        _mail("Re: Iron Jarvis", GMAIL_HTML, html=True),
+        _mail("RE: Website folder", OUTLOOK_HTML, html=True),
+        _mail("Re: Iron Jarvis", APPLE_HTML, html=True),
+        _mail("AW: Iron Jarvis", GERMAN_OUTLOOK_HTML, html=True),
+        # Gmail in Swedish: its introduction is not known, the quote is.
+        _mail("SV: Iron Jarvis", GMAIL_HTML.replace(
+            ON_WROTE.replace("<", "&lt;").replace(">", "&gt;").replace(
+                "&lt;jarvis@example.com&gt;", '&lt;<a href="mailto:jarvis@example.com">jarvis@example.com</a>&gt;'),
+            "Den mån 7 dec. 2026 kl 09:00 skrev Iron Jarvis &lt;jarvis@example.com&gt;:"), html=True),
+        _mail("Re: Iron Jarvis", f"thanks\n\n{ON_WROTE}\n\n{EARLIER}\n"),
+        # The controls: a new HTML e-mail's words, and the words typed above
+        # an HTML quote that names another folder (read, it would be two).
+        _mail("A question", "<div>in the website folder, what is left to do?</div>", html=True),
+        _mail("Re: Iron Jarvis", "<div>what is left in the website folder?</div>"
+              + GMAIL_HTML.split("<br>", 1)[1].replace(EARLIER, "Logo ideas are in the Shop site folder."),
+              html=True),
+    ]
+    assert "skrev Iron Jarvis" in mails[4].get_content()  # the Swedish line is in place
+    seen, _fake = _run_door(d, monkeypatch, [], channel=_mailbox(monkeypatch, mails))
+    assert seen["named"] == ["", "", "", "", "", "", str(site), str(site)]
+    # The turn still reads the whole e-mail, as before: only the folder is read from less.
+    assert f"wrote:{EARLIER}" in seen["system"][0]
+
+
+def test_an_html_only_replys_quote_is_not_its_own_words_as_a_plain_replys_is(monkeypatch):
+    """What the e-mail channel hands on as the sender's own words (10-a reads
+    them too, to decide whether a recording is heard): an HTML-only reply's
+    quote and the English line above it are not, as a plain reply's are not.
+    What the turn reads (``text``) is the body as before."""
+    quote_only = GMAIL_HTML.replace('<div dir="ltr">thanks</div>', "")
+    _name, ch = _mailbox(monkeypatch, [
+        _mail("Re: Iron Jarvis", quote_only, html=True),
+        _mail("Re: Iron Jarvis", f"{ON_WROTE}\n{QUOTED}\n"),
+        _mail("Re: Iron Jarvis", GMAIL_HTML, html=True),
+    ])
+    msgs, _next = ch.poll(0)
+    assert [m.own_words for m in msgs] == ["", "", "thanks"]
+    assert msgs[0].text == f"Re: Iron Jarvis\n{ON_WROTE}{EARLIER}"
+
+
+def test_an_html_only_emails_own_words_keep_its_lines_and_mark_its_quote():
+    """What the folder is read from (``InboundMessage.own_words``): the HTML
+    body's lines, each line of a <blockquote> as a quoted line, nothing of
+    its <head>; what the turn reads is the body as before (one line)."""
+    from email import message_from_bytes
+
+    from iron_jarvis.comm.channels import _email_body
+
+    em = message_from_bytes(_mail("Re: Iron Jarvis", GMAIL_HTML, html=True).as_bytes())
+    assert _email_body(em, lines=True) == f"thanks\n{ON_WROTE}\n> {EARLIER}"
+    assert _email_body(em) == f"thanks{ON_WROTE}{EARLIER}"
+    em = message_from_bytes(_mail("RE: Website folder", OUTLOOK_HTML, html=True).as_bytes())
+    assert _email_body(em, lines=True).splitlines()[:2] == [
+        "ok, thanks", "From: Iron Jarvis <jarvis@example.com>"]
+    # A plain copy, when there is one, is what both read.
+    plain = _mail("Re: Iron Jarvis", f"thanks\n\n{ON_WROTE}\n{QUOTED}\n")
+    plain.add_alternative(GMAIL_HTML, subtype="html")
+    em = message_from_bytes(plain.as_bytes())
+    assert _email_body(em, lines=True) == _email_body(em) == f"thanks\n\n{ON_WROTE}\n{QUOTED}"
+
+
+def test_an_html_only_emails_lines_are_read_in_linear_time():
+    """The same guard as ``_strip_html``'s (CX-05): a hostile body is read
+    in linear time."""
+    import time
+
+    from iron_jarvis.comm.channels import _MAX_EMAIL_BODY_CHARS, _html_lines
+
+    for hostile in ("<script " * 140_000, "<blockquote>" * 50_000 + "x", "<pre>" + "a\n" * 60_000):
+        start = time.perf_counter()
+        _html_lines(hostile[:_MAX_EMAIL_BODY_CHARS])
+        assert time.perf_counter() - start < 2.0
+
+
+def test_no_clients_name_is_read_across_a_files_name_taken_out(scene, monkeypatch):
+    """The H-13 review's note: the gap a file's name leaves stopped FOLDER
+    names being read across it, not a CLIENT's of two words: "for Bay
+    plan.txt Partners" less the file named the client Bay Partners, so that
+    client's folder could be stood in. Less, never more: no name of either
+    kind is read across the gap."""
+    BAY, DOCK = "client_00000000000d", r"D:\Work\Dock Yard"
+    cmap = scene.cmap
+    table = {**cmap.names, BAY: ("Bay Partners", names.signature("Bay Partners"), ())}
+    bay = store.ClientMap(version=1, confirmed=(*cmap.confirmed, ClientRoot(BAY, "Bay Partners", _k(DOCK), DOCK)),
+                          waiting=cmap.waiting, names=table, waiting_names=cmap.waiting_names)
+    monkeypatch.setattr(store, "load_map", lambda engine: bay)
+    _chat(scene, "Dock repairs", DOCK, hours_ago=1)
+    assert names.named_in(f"for Bay {PF.BREAK} Partners", table) == frozenset()
+    assert names.named_in("for Bay Partners", table) == {BAY}  # the control
+    words = "in the dock yard folder for Bay plan.txt Partners, what is left?"
+    msg = InboundMessage(sender_id="777", text=words, update_id=1, files=[_file("plan.txt")])
+    assert _bind(scene, folder_words(msg, words, kept_names=["plan.txt"])) == ""
+    # The control: the client named in the owner's own words.
+    words = "in the dock yard folder for Bay Partners, see plan.txt"
+    msg = InboundMessage(sender_id="777", text=words, update_id=1, files=[_file("plan.txt")])
+    assert _bind(scene, folder_words(msg, words, kept_names=["plan.txt"])) == DOCK
 
 
 def test_a_short_path_typed_into_a_title_reaches_the_phone_as_typed(scene):

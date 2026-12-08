@@ -286,57 +286,62 @@ _EARLIER_MAIL = re.compile(
     re.IGNORECASE,
 )
 #: H-13: the line a mail app puts directly above the earlier e-mail a reply
-#: quotes, in English and the six languages (Gmail's and Apple Mail's
-#: words): "On … wrote:", "El … escribió:", "Le … a écrit :", "Am …
-#: schrieb …:", "Il … ha scritto:", "Em … escreveu:", "Op … schreef …:" and
-#: "Op … heeft … het volgende geschreven:". Read only on the line (or two)
-#: right above the first quoted line, or at the end of what is left.
+#: quotes, in English and the six languages (Gmail's, Apple Mail's,
+#: Thunderbird's and Yahoo's words): "On … wrote:", "El … escribió:", "Le … a
+#: écrit :", "Am … schrieb …:", "Am … Folgendes geschrieben:", "Il … ha
+#: scritto:", "Em … escreveu:", "Às … escreveu:", "… escreveu (…):", "Op …
+#: schreef …:" and "Op … heeft … het volgende geschreven:". Another mail
+#: app's words, or another language's, are not guessed at. The H-13 review:
+#: it is where the earlier e-mail starts wherever it stands, a ">" under it
+#: or not (:func:`_quote_intro_at`).
 _QUOTE_INTRO = re.compile(
-    r"(?:on\s.+\swrote|el\s.+\sescribi[óo]|le\s.+\sa\s+[ée]crit|am\s.+\sschrieb(?:\s.+)?"
-    r"|il\s.+\sha\s+scritto|em\s.+\sescreveu|op\s.+\s(?:schreef(?:\s.+)?|geschreven))\s*:",
+    r"(?:on\s.+\swrote|el\s.+\sescribi[óo]|le\s.+\sa\s+[ée]crit"
+    r"|am\s.+\s(?:schrieb(?:\s.+)?|folgendes\s+geschrieben)"
+    r"|il\s.+\sha\s+scritto|(?:em|[àa]s)\s.+\sescreveu|.+\sescreveu\s*\(.+\)"
+    r"|op\s.+\s(?:schreef(?:\s.+)?|geschreven))\s*:",
     re.IGNORECASE | re.DOTALL,
 )
 #: The longest line read as such an introduction (they are short).
 _QUOTE_INTRO_MAX = 400
 
 
-def _without_quote_intro(lines: list[str]) -> list[str]:
-    """``lines`` less blank lines at the end and then the line that
-    introduces a quote (:data:`_QUOTE_INTRO`, once wrapped onto two lines),
-    when that is what they end with."""
-    out = list(lines)
-    while out and not out[-1].strip():
-        out.pop()
+def _quote_intro_at(lines: list[str], i: int) -> bool:
+    """H-13: does ``lines[i]`` start the line that introduces a quote
+    (:data:`_QUOTE_INTRO`), on its own or wrapped onto the next line? A line
+    of the owner's own right above one, with no blank line between, can be
+    read with it: less, never more."""
     for n in (1, 2):
-        if len(out) >= n:
-            said = " ".join(x.strip() for x in out[-n:])
-            if len(said) <= _QUOTE_INTRO_MAX and _QUOTE_INTRO.fullmatch(said):
-                return out[:-n]
-    return out
+        if i + n <= len(lines):
+            said = " ".join(x.strip() for x in lines[i:i + n]).strip()
+            if said and len(said) <= _QUOTE_INTRO_MAX and _QUOTE_INTRO.fullmatch(said):
+                return True
+    return False
 
 
 def typed_in_email(subject: object, own_words: object) -> str:
     """NEXT LEAPS 14-d: the words the sender typed into THIS e-mail, for
     reading which folder it names: its subject, unless a mail app wrote it
     for a reply or a forward (:data:`_CARRIED_SUBJECT`), then its body's own
-    words (``own_words``: :func:`without_signoff` of the body) up to the
-    first line where an earlier e-mail starts: a quoted ``>`` line, or a
-    line of :data:`_EARLIER_MAIL`; then the line that introduces the quote
-    ("On … wrote:", :data:`_QUOTE_INTRO`) if that is what is left at the
-    end. H-13: the headers, the lines and the introductions are known in
-    English and the six languages the app ships in; an earlier e-mail marked
-    in another language is read as the sender's words. Words typed below a
-    quote are not read: less, never more. The words a turn gets are never
-    changed by it."""
+    words (``own_words``: :func:`without_signoff` of the body; an HTML-only
+    body with its lines kept and its quote as ``>`` lines,
+    ``channels._html_lines``) up to the first line where an earlier e-mail
+    starts: a quoted ``>`` line, a line of :data:`_EARLIER_MAIL`, or (the
+    H-13 review) the line that introduces a quote ("On … wrote:",
+    :data:`_QUOTE_INTRO`, :func:`_quote_intro_at`) wherever it stands. H-13:
+    the headers, the lines and the introductions are known in English and
+    the six languages the app ships in, as the mail apps named there write
+    them; an earlier e-mail marked any other way is read as the sender's
+    words. Words typed below a quote are not read: less, never more. The
+    words a turn gets are never changed by it."""
     subj = str(subject or "").strip()
     if _CARRIED_SUBJECT.match(subj):
         subj = ""
     lines = str(own_words or "").replace("\r\n", "\n").replace("\r", "\n").split("\n")
     for i, line in enumerate(lines):
-        if line.lstrip().startswith(">") or _EARLIER_MAIL.match(line):
+        if line.lstrip().startswith(">") or _EARLIER_MAIL.match(line) or _quote_intro_at(lines, i):
             lines = lines[:i]
             break
-    body = without_signoff("\n".join(_without_quote_intro(lines)), quoted_reply=True)
+    body = without_signoff("\n".join(lines), quoted_reply=True)
     return "\n".join(p for p in (subj, body) if p)
 
 
