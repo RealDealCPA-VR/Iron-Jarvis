@@ -2380,8 +2380,10 @@ def build_platform(
         knob, off unless ticked). After the outcome line, through THE door
         (``comm/media.send_to_phone``) to the destinations that line goes to
         (``notify_channels``, else every one that takes files; never "This
-        PC"): a recorded task's proof picture (07-b) whatever the outcome,
-        and the files a run that finished made, only inside the folders it
+        PC"): a recorded task's proof picture (07-b) after every outcome
+        line it follows, a failed run's included (10-c review 5; a stopped
+        or quiet fire says no line and sends nothing), and the files a run
+        that finished made, only inside the folders it
         worked in and within the phone's caps. A Local only schedule sends
         nothing until a person says Send on the phone (asked naming no file).
         A silenced schedule (``notify`` False) sends nothing, and no door

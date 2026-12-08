@@ -122,7 +122,9 @@ def test_a_failed_upload_is_said_in_words_never_the_address(platform, tmp_path, 
     assert BOT_TOKEN not in out.words and BOT_TOKEN not in str(out.failed) and BOT_TOKEN not in caplog.text
 
 
-def test_a_runs_file_outside_the_folders_it_worked_in_never_goes(platform, tmp_path):
+@pytest.mark.parametrize("origin", [media.ORIGIN_SCHEDULE, media.ORIGIN_RULE, media.ORIGIN_REPLAY])
+def test_a_runs_file_outside_the_folders_it_worked_in_never_goes(platform, tmp_path, origin):
+    """Every run's door (review 5: a recorded task's proof picture's too)."""
     fake = FakeTelegramBack([])
     _wire(platform, fake)
     work = tmp_path / "work"
@@ -133,7 +135,7 @@ def test_a_runs_file_outside_the_folders_it_worked_in_never_goes(platform, tmp_p
     outside.write_bytes(SHEET)
 
     out = asyncio.run(media.send_to_phone(
-        platform, [str(outside), str(work / "inside.xlsx")], origin=media.ORIGIN_SCHEDULE,
+        platform, [str(outside), str(work / "inside.xlsx")], origin=origin,
         folders=[work]))
 
     assert [u["name"] for u in fake.uploads] == ["inside.xlsx"]

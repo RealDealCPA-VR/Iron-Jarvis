@@ -69,6 +69,16 @@ window, every answer on the card reachable. `IJ_EXT_FIT_OUT=<folder>` writes
 the measurements, a screenshot and the page's errors per case; `IJ_E2E_DB`
 names the database of a daemon started on its own root.
 
+`e2e/send-files-fit.spec.ts` (next leaps 10-c) opens "Send its files to
+my phone" at 390 × 844 and 1440 × 900: on Schedules the add form (ticked,
+then set to Don't notify: cleared, greyed and why), the row and Edit of a
+task schedule that sends its files, and Edit of one set to Don't notify; on
+Rules the row, the add form and Edit of a rule that runs an agent (all made
+through the scratch daemon's own routes; nothing is sent). No sideways pan,
+the box, its words and the row line inside the window.
+`IJ_SEND_FILES_FIT_OUT=<folder>` writes the measurements and a screenshot
+per case.
+
 `e2e/ready-to-rehearse-fit.spec.ts` (leap 06-c) opens "Ready to rehearse"
 at 390 × 844 and 1440 × 900: the card under a reply that made a rule in
 chat (a saved chat stubbed with the daemon's card), and the row line on
