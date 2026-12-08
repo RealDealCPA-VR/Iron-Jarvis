@@ -670,10 +670,12 @@ def _merge_reversed(facts: dict[str, Any]) -> bool:
     return merge_reversed(facts)
 
 
-def _session_facts(engine: Any, thread_ids: list[str]) -> dict[str, dict[str, Any]]:
+def _session_facts(engine: Any, thread_ids: list[str],
+                   pushed_at: "dict[str, str] | None" = None) -> dict[str, dict[str, Any]]:
     """Each night session's branch as it is NOW (the buttons: pushed, a pull
     request, the folder thrown away), off its stored git facts — no git
-    call. BLOCKING."""
+    call. ``pushed_at`` (26-d review), when given, gets each session's last
+    push from Iron Jarvis (UTC), kept off the screen's keys. BLOCKING."""
     from sqlmodel import select as _select
 
     from ...core.db import session_scope
@@ -695,8 +697,6 @@ def _session_facts(engine: Any, thread_ids: list[str]) -> dict[str, dict[str, An
                 "has_branch": bool(facts),
                 "removed": bool(facts.get("removed_at")),
                 "pushed": bool(facts.get("pushed_at")),
-                # 26-d review: WHEN (UTC), to tell a push after an overnight run.
-                "pushed_at": str(facts.get("pushed_at") or ""),
                 "pr_url": str(facts.get("pr_url") or ""),
                 "merged": bool(facts.get("merged_at")),
                 # 25-a: where Merge (or Merge all) put it, and whether a
@@ -707,6 +707,8 @@ def _session_facts(engine: Any, thread_ids: list[str]) -> dict[str, dict[str, An
                 # made on a paired phone, from the record (``phone/presses``).
                 "pressed": pressed_lines(facts),
             }
+            if pushed_at is not None:
+                pushed_at[row.id] = str(facts.get("pushed_at") or "")
     return out
 
 
@@ -734,19 +736,19 @@ def summaries_view(d: Any) -> dict[str, Any]:
 
     engine = d.platform.engine
     nights = M.list_summaries(engine)
-    ids = [str(r.get("thread_id") or "") for n in nights for r in n["rows"]]
-    live = _session_facts(engine, ids)
     gone = {"exists": False, "archived": False, "has_branch": False, "removed": False, "pushed": False,
-            "pushed_at": "", "pr_url": "", "merged": False, "merged_into": "", "merge_reversed": False, "pressed": []}
+            "pr_url": "", "merged": False, "merged_into": "", "merge_reversed": False, "pressed": []}
     # 26-d: each night's review comments answered overnight, read off their
     # records, each with its session as it is now (Open, and whether the
-    # branch was pushed since).
+    # branch was pushed since). ONE read for the tasks' and the answers' sessions.
     from ...harness import pr_comments_night as PN
 
     answers = PN.entries_by_night(engine)
     shown = [e for n in nights for e in answers.get(n["night"], [])]
-    live.update(_session_facts(engine, [str(e.get("thread_id") or "") for e in shown
-                                        if str(e.get("thread_id") or "") not in live]))
+    ids = [str(r.get("thread_id") or "") for n in nights for r in n["rows"]]
+    ids += [str(e.get("thread_id") or "") for e in shown]
+    when: dict[str, str] = {}
+    live = _session_facts(engine, ids, when)
     # 26-d review: whether Push and reply still waits is read from the
     # comments' own record (a reply drafted, not posted), never from
     # "pushed"; "pushed since" is a push after the run ended.
@@ -755,7 +757,7 @@ def summaries_view(d: Any) -> dict[str, Any]:
         n["answers"] = []
         for e in answers.get(n["night"], []):
             session = live.get(str(e.get("thread_id") or ""), gone)
-            e = {**e, "pushed_since": _pushed_after(session.get("pushed_at"), e.get("ended_at")),
+            e = {**e, "pushed_since": _pushed_after(when.get(str(e.get("thread_id") or "")), e.get("ended_at")),
                  "waiting": int(waits.get(str(e.get("id") or ""), 0))}
             n["answers"].append({**e, "words": PN.entry_words(e), "session": session})
         if n["answers"]:
