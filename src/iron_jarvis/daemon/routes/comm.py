@@ -845,9 +845,18 @@ def register(app: FastAPI, d) -> None:
             project_id=str(getattr(rec, "project_id", "") or ""),
             thread_id=thread_id,
         )
+        # NEXT LEAPS 14-d: the ONE folder on record this message names, for
+        # the turn's work record only, exactly as the phone door reads it
+        # (``comm/inbound.InboundPoller._named_folder``). This door gives the
+        # turn no working folder, so the chat's own folder is none here.
+        from ...workmap import phone_folder
+
+        named_folder = await poller._named_folder(
+            text, project_id=desk_body.project_id, own_folder="",
+        )
         try:
             # v1.378.0 review: the reply goes to the PHONE — worded for it.
-            with phone_surface():
+            with phone_surface(), phone_folder.scope(named_folder):
                 result = await turn(d.platform, personas, desk_body)
         except HTTPException as exc:
             # Mirror the inbound pipeline: the honest error IS the reply —

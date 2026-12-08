@@ -100,11 +100,12 @@ def scene(tmp_path, monkeypatch):
     engine.dispose()
 
 
-def _chat(scene, title, folder, *, hours_ago=1.0, local_only=False) -> str:
+def _chat(scene, title, folder, *, hours_ago=1.0, local_only=False, docs=()) -> str:
     setup: dict = {"workspace_dir": folder} if folder else {}
     if local_only:
         setup["local_only"] = True
-    messages = [{"role": "user", "content": "hi"}, {"role": "assistant", "content": "done"}]
+    messages = [{"role": "user", "content": "hi"},
+                {"role": "assistant", "content": "done", "documents": list(docs)}]
     with session_scope(scene.engine) as db:
         rec = ChatThreadRecord(title=title, messages_json=json.dumps(messages),
                                setup_json=json.dumps(setup) if setup else "",
@@ -176,13 +177,28 @@ def test_a_name_inside_a_longer_name_named_there_counts_as_the_longer_one(scene)
 
 def test_a_generic_folder_name_never_binds(scene):
     _chat(scene, "Cover letter", DOCS, hours_ago=3)
+    _chat(scene, "Sort the installers", r"C:\Users\Owner\Downloads", hours_ago=3)
+    _chat(scene, "Year plan", r"D:\Work\2026", hours_ago=3)
     assert _bind(scene, "in the documents folder, what is left?") == ""
     assert _bind(scene, "what is left in Documents?") == ""
+    assert _bind(scene, "in the downloads folder, what is left?") == ""
+    assert _bind(scene, "what is left in Downloads?") == ""
+    assert _bind(scene, "in the 2026 folder, what is left?") == ""
 
 
 def test_a_coding_sessions_own_copy_is_its_repository_not_a_second_folder(scene):
     _chat(scene, "Form fix branch", SITE + r".ij-worktrees\fix-form", hours_ago=3)
     assert _bind(scene, "in the website folder, what is left?") == SITE
+    # A repository on record only through a session's own copy is named by its own name.
+    app = r"C:\Users\Owner\Projects\Shop app"
+    _chat(scene, "New cart", app + r".ij-worktrees\new-cart", hours_ago=3)
+    assert _bind(scene, "in the shop app folder, what is left?") == app
+    assert _bind(scene, "in the new-cart folder, what is left?") == ""
+
+
+def test_more_folders_on_record_than_are_read_bind_nothing(scene, monkeypatch):
+    monkeypatch.setattr(PF, "FOLDERS_READ_MAX", 1)  # two folders on record
+    assert _bind(scene, "in the website folder, what is left?") == ""
 
 
 # --------------------------------------------------------------------------- #
@@ -256,9 +272,9 @@ def test_the_blocks_lead_names_the_folder_by_its_name_only(scene):
     assert plain == default and B.HERE_LEAD in plain and "this message names" not in plain
 
 
-async def _ask(scene, args=None, *, session_id="chat", phone=True, named=SITE):
+async def _ask(scene, args=None, *, session_id="chat", phone=True, named=SITE, words="what is left?"):
     scene.wm.refresh(force=True)
-    with wall.turn_scope(wall.turn_wall(scene.engine, "", "what is left?")), PF.scope(named):
+    with wall.turn_scope(wall.turn_wall(scene.engine, "", words)), PF.scope(named):
         ctx = SimpleNamespace(thread_id="", session_id=session_id)
         if not phone:
             return await scene.tool.execute(dict(args or {}), ctx)
@@ -271,12 +287,17 @@ def _titles(result) -> list[str]:
 
 
 async def test_work_history_asked_with_nothing_lists_the_named_folder(scene):
+    _chat(scene, "Rent schedule", H_LANE, hours_ago=3)
     assert _titles(await _ask(scene)) == ["Contact form fix"]
-    # The controls: nothing named, words, a date, a helper's call, off the phone.
+    # The controls: nothing named, words, a date, a kind, a client, a
+    # helper's call, off the phone: each reads as it did, not the folder.
     assert "Logo ideas" in _titles(await _ask(scene, named=""))
     assert _titles(await _ask(scene, {"query": "logo"})) == ["Logo ideas"]
     week = {"after": (utcnow() - timedelta(days=6)).date().isoformat()}
     assert "Logo ideas" in _titles(await _ask(scene, week))
+    assert "Logo ideas" in _titles(await _ask(scene, {"kinds": "chat"}))
+    hartleys = await _ask(scene, {"client": "Hartleys"}, words="what is left for Hartleys?")
+    assert _titles(hartleys) == ["Rent schedule"]
     assert "Logo ideas" in _titles(await _ask(scene, session_id="run-1"))
     assert "Logo ideas" in _titles(await _ask(scene, phone=False))
 
@@ -309,10 +330,10 @@ def _door(tmp_path, monkeypatch):
     app = create_app(str(tmp_path / "home"))
     d = app.state.d
     chat_root(d.platform, tmp_path)
-    return d
+    return d, app
 
 
-def _run_door(d, monkeypatch, texts):
+def _run_door(d, monkeypatch, texts, *, own_folder="", updates=None, files=None):
     """Send ``texts`` from the phone, one after the other; ``seen`` holds,
     per chat turn, what its model was given (the system prompt and the
     newest message, where what was found for the question rides), the
@@ -338,9 +359,13 @@ def _run_door(d, monkeypatch, texts):
                                        usage={"input_tokens": 3, "output_tokens": 1}), "mock", "mock")
 
     monkeypatch.setattr(d.platform.router, "complete", fake_complete)
-    fake = FakeTelegram([message(10 + n, text=t) for n, t in enumerate(texts)])
+    fake = FakeTelegram(updates if updates is not None else [message(10 + n, text=t) for n, t in enumerate(texts)],
+                        files=files)
     poll = d.inbound_poller
     poll.notifier.add_channel("tg", telegram(fake))
+    if own_folder:
+        # The phone chat's own folder (where its files are kept) is this one.
+        monkeypatch.setattr(poll, "_chat_files", lambda *a, **k: {"workspace_dir": own_folder})
     real = poll.chat_turn
 
     async def spy(platform, personas, body, **kw):
@@ -363,41 +388,172 @@ def _run_door(d, monkeypatch, texts):
 
 @pytest.mark.usefixtures("no_network")
 def test_a_phone_message_that_names_a_folder_gets_its_story(tmp_path, monkeypatch):
-    d = _door(tmp_path, monkeypatch)
+    d, app = _door(tmp_path, monkeypatch)
     site, shop = tmp_path / "Website", tmp_path / "Shop site"
     site.mkdir()
     shop.mkdir()
     s = SimpleNamespace(engine=d.platform.engine)
-    newest = _chat(s, "Contact form fix", str(site), hours_ago=2)
+    newest = _chat(s, "Contact form fix", str(site), hours_ago=2, docs=[str(site / "contact.html")])
     _recap(s, newest, "DONE: fixed the contact form\nOPEN: the footer text waits on the owner")
     _chat(s, "Homepage copy", str(site), hours_ago=5)
     _chat(s, "Private budget", str(site), hours_ago=1, local_only=True)
     _chat(s, "Logo ideas", str(shop), hours_ago=1)
 
-    seen, fake = _run_door(d, monkeypatch, ["in the website folder, what is left to do?"])
+    seen, fake = _run_door(d, monkeypatch, ["in the website folder, what is left to do?", "and after that?"])
 
     system = seen["system"][0]
     lead = B.NAMED_HERE_LEAD.format(name="Website")
     assert lead in system, system[-1500:]
     told = system.split(lead, 1)[1]
     assert told.index("Contact form fix") < told.index("Homepage copy")
-    # D-13.2: no recap line, no path, no Local only work; nothing of another folder.
-    for gone in ("footer text", "fixed the contact form", "Private budget", "Logo ideas", str(site)):
+    # D-13.2: no recap line, no path, no file name, no Local only work;
+    # nothing of another folder.
+    for gone in ("footer text", "fixed the contact form", "Private budget", "Logo ideas", str(site),
+                 "contact.html"):
         assert gone not in system, gone
     # The reply cites the newest piece of work there.
-    assert "Contact form fix" in fake.texts[-1], fake.texts
+    assert "Contact form fix" in fake.texts[0], fake.texts
     # Nothing else gained the folder: not the body (file tools), not the
     # turn's own wall; the folder was the scope's only, and only for the turn.
-    assert seen["named"] == [str(site)]
-    assert seen["workspace"] == [""] and seen["wall"][0] == ("", None)
+    assert seen["named"][0] == str(site)
+    assert seen["workspace"][0] == "" and seen["wall"][0] == ("", None)
+    # For that message only: the next one names no folder and stands in none.
+    assert seen["named"][1] == "" and lead not in seen["system"][1]
     assert PF.STORY.get() == ""
+
+
+@pytest.mark.usefixtures("no_network")
+def test_a_file_sent_with_no_words_names_no_folder_even_when_its_name_says_one(tmp_path, monkeypatch):
+    """A file sent with no message: the turn's line names the file, and a
+    file's name is not the owner's own words, so it stands in no folder."""
+    from tests._fakes.phone_files import document
+
+    d, app = _door(tmp_path, monkeypatch)
+    site = tmp_path / "Website"
+    site.mkdir()
+    _chat(SimpleNamespace(engine=d.platform.engine), "Contact form fix", str(site), hours_ago=2)
+
+    seen, _fake = _run_door(d, monkeypatch, [], updates=[
+        document(10, "D1", name="website folder notes.txt", mime="text/plain"),
+        document(11, "D2", name="notes.txt", mime="text/plain", caption="in the website folder, what is left?"),
+    ], files={"D1": b"plain notes", "D2": b"more notes"})
+    assert seen["named"] == ["", str(site)]
+
+
+@pytest.mark.usefixtures("no_network")
+def test_a_phone_chat_whose_own_folder_is_a_clients_stands_in_no_other(tmp_path, monkeypatch):
+    from iron_jarvis.workmap.clients import store as store_mod
+
+    d, app = _door(tmp_path, monkeypatch)
+    site, theirs = tmp_path / "Website", tmp_path / "Hartleys files"
+    site.mkdir()
+    theirs.mkdir()
+    store_mod.create(d.platform, folder=str(theirs), name="Hartleys")
+    s = SimpleNamespace(engine=d.platform.engine)
+    _chat(s, "Contact form fix", str(site), hours_ago=2)
+
+    seen, _fake = _run_door(d, monkeypatch, ["in the website folder, what is left to do?"],
+                            own_folder=str(theirs))
+    assert seen["workspace"] == [str(theirs)] and seen["named"] == [""]
+    assert B.NAMED_HERE_LEAD.format(name="Website") not in seen["system"][0]
+
+
+@pytest.mark.usefixtures("no_network")
+def test_a_phone_chat_in_a_project_stands_in_no_other_folder(tmp_path, monkeypatch):
+    """A phone chat the owner tagged into a project works in the project's
+    folder: a folder its message names is not stood in."""
+    from fastapi.testclient import TestClient
+
+    from tests._fakes.phone_files import ME
+
+    d, app = _door(tmp_path, monkeypatch)
+    site, books = tmp_path / "Website", tmp_path / "Books"
+    site.mkdir()
+    books.mkdir()
+    s = SimpleNamespace(engine=d.platform.engine)
+    _chat(s, "Contact form fix", str(site), hours_ago=2)
+    got = TestClient(app).post("/projects", json={"name": "Books", "root": str(books)})
+    assert got.status_code in (200, 201), got.text
+    thread = d.inbound_poller.thread_store.resolve("tg", str(ME), "")
+    with session_scope(d.platform.engine) as db:
+        row = db.get(ChatThreadRecord, thread.id)
+        row.project_id = got.json()["id"]
+        db.add(row)
+        db.commit()
+
+    seen, _fake = _run_door(d, monkeypatch, ["in the website folder, what is left to do?"])
+    assert seen["named"] == [""]
+    assert B.NAMED_HERE_LEAD.format(name="Website") not in seen["system"][0]
+
+
+@pytest.mark.usefixtures("no_network")
+def test_a_reply_typed_into_a_phone_conversation_in_the_app_stands_in_the_folder_too(tmp_path, monkeypatch):
+    """The other door a phone conversation's turn runs through: the app's
+    box for it (``POST /comm/threads/{id}/send``) reads the folder the same
+    way, and a phone chat in a project stands in none there either."""
+    from fastapi.testclient import TestClient
+
+    from tests._fakes.phone_files import ME
+
+    d, app = _door(tmp_path, monkeypatch)
+    site, books = tmp_path / "Website", tmp_path / "Books"
+    site.mkdir()
+    books.mkdir()
+    s = SimpleNamespace(engine=d.platform.engine)
+    _chat(s, "Contact form fix", str(site), hours_ago=2)
+    _chat(s, "Homepage copy", str(site), hours_ago=5)
+
+    # The conversation starts on the phone, naming no folder ...
+    seen, fake = _run_door(d, monkeypatch, ["hello"])
+    assert seen["named"] == [""]
+    tid = d.inbound_poller.thread_store.resolve("tg", str(ME), "").id
+    client = TestClient(app)
+    words = "in the website folder, what is left to do?"
+    # ... and the owner answers it from the app.
+    got = client.post(f"/comm/threads/{tid}/send", json={"text": words})
+    assert got.status_code == 200, got.text
+    lead = B.NAMED_HERE_LEAD.format(name="Website")
+    assert seen["named"][-1] == str(site) and lead in seen["system"][-1]
+    assert seen["wall"][-1] == ("", None) and seen["workspace"][-1] == ""
+    assert "Contact form fix" in got.json()["reply"] and "Contact form fix" in fake.texts[-1]
+    assert PF.STORY.get() == ""
+    # The same chat tagged into a project: no folder from the app either.
+    made = client.post("/projects", json={"name": "Books", "root": str(books)})
+    assert made.status_code in (200, 201), made.text
+    with session_scope(d.platform.engine) as db:
+        row = db.get(ChatThreadRecord, tid)
+        row.project_id = made.json()["id"]
+        db.add(row)
+        db.commit()
+    again = client.post(f"/comm/threads/{tid}/send", json={"text": words})
+    assert again.status_code == 200, again.text
+    assert seen["named"][-1] == "" and lead not in seen["system"][-1]
+
+
+def test_every_door_that_answers_the_phone_reads_the_named_folder():
+    """A turn runs for the phone only inside ``phone_surface()``: every place
+    that opens it (the phone door and the app's box for a phone
+    conversation today) sets the folder the message named beside it, so a
+    new door cannot forget it."""
+    import re
+    from pathlib import Path
+
+    src = Path(__file__).resolve().parents[1] / "src" / "iron_jarvis"
+    doors = []
+    for path in sorted(src.rglob("*.py")):
+        text = path.read_text(encoding="utf-8").replace("\r\n", "\n")
+        for m in re.finditer(r"with phone_surface\(\)[^\n]*", text):
+            doors.append((path.relative_to(src).as_posix(), m.group(0)))
+    assert {p for p, _w in doors} >= {"comm/inbound.py", "daemon/routes/comm.py"}, doors
+    for where, line in doors:
+        assert "phone_folder.scope(named_folder)" in line, (where, line)
 
 
 @pytest.mark.usefixtures("no_network")
 def test_a_clients_folder_from_the_phone_tells_titles_only_and_only_when_named(tmp_path, monkeypatch):
     from iron_jarvis.workmap.clients import store as store_mod
 
-    d = _door(tmp_path, monkeypatch)
+    d, app = _door(tmp_path, monkeypatch)
     lane = tmp_path / "Harbour Lane"
     lane.mkdir()
     store_mod.create(d.platform, folder=str(lane), name="Hartleys")

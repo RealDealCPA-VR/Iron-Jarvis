@@ -129,6 +129,43 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## Ask your phone about one folder (v1.704.0)
+
+Text "in the website folder, what is left to do?" from your phone (Telegram,
+Slack or email, whichever you set up) and Jarvis answers knowing what was
+done in that folder before, newest first, the way a chat in that folder is
+told.
+
+Nothing to turn on: name the folder in your message. The same works when
+you type into a phone conversation in the app.
+
+- **How to name it.** Its whole name beside the word "folder" ("the website
+  folder", "the folder called shop site"), or its name with a capital in the
+  middle of a sentence ("what is left in Website?"). A folder counts when
+  Iron Jarvis's record has work in it.
+- **One folder at a time.** When two folders on record have that name, or
+  your message names two folders, Jarvis answers as before, in no folder.
+  Part of a folder's name, or a name like Documents or Downloads, names no
+  folder.
+- **For that message.** Your next message is in a folder only if it names
+  one again. Jarvis does not start working there: files and commands go
+  where they went before. A phone chat that belongs to a project stays in
+  its project.
+- **What your phone may be sent, as before.** Titles, when, and how each
+  piece ended. Never a folder's path, a file's name, a recap or Local only
+  work.
+- **A client's folder only when you name the client.** "In the harbour lane
+  folder for Hartleys" works; without "Hartleys" Jarvis answers in no
+  folder. A folder whose own name holds a client's name needs that name in
+  your message too, and a folder waiting for your answer on the Clients page
+  is never used.
+
+Good to know: the reply is written by the chat's model from these lines, so
+its wording can differ. What Iron Jarvis finds in your memory can still
+reach an answer on your phone, as before.
+
+---
+
 ## Try a new model on your last five questions (v1.705.0)
 
 A model you downloaded can now be tried on the last five questions of one of

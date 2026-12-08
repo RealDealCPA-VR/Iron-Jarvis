@@ -1165,10 +1165,9 @@ class InboundPoller:
         """NEXT LEAPS 14-d: the folder on record the owner's message names,
         for the phone chat turn's work record (``workmap/phone_folder.
         folder_for_message``: exactly one, unowned or a client the message
-        names, not in a project's chat). Read off the loop and bounded by the
-        client hop's limit; "" on anything else. Never raises."""
-        if project_id or not str(text or "").strip() or getattr(self.platform, "engine", None) is None:
-            return ""
+        names, not in a project's chat, nor when the chat's own folder is a
+        client's). Read off the loop and bounded by the client hop's limit;
+        "" on anything else. Never raises."""
         from ..workmap import phone_folder
         from ..workmap.clients import CLIENT_HOP_MAX_S
 
@@ -1941,9 +1940,12 @@ class InboundPoller:
         # owner's own words, never the files note), for the turn's work
         # record only (``workmap/phone_folder``): the body above keeps its
         # own folder, so no file tool gains one. Off the loop, bounded; ""
-        # when nothing is named, two are, or it may not be.
+        # when nothing is named, two are, or it may not be. Files sent with
+        # no message give the turn a line naming them (``files_only_line``):
+        # a file's name is not the owner's words, so it names no folder.
+        own_words = "" if (kept and text == files_only_line([k.name for k in kept])) else text
         named_folder = await self._named_folder(
-            text, project_id=project_id, own_folder=str(files_here.get("workspace_dir") or ""),
+            own_words, project_id=project_id, own_folder=str(files_here.get("workspace_dir") or ""),
         )
         # NEXT LEAPS 12-a: the sender THIS door proved, for the chat's
         # ``code_start`` (it asks only them, and only from here); the cards it
