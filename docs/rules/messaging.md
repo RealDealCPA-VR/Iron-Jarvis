@@ -22,16 +22,16 @@ How to use this file: read the contents list, then read only the entries your ch
 - L421: **A task from another computer carries its conversation PLANNED, never its newest N rows** (v1.546.2)
 - L459: **A paired computer may do here only what its switch on this computer's card allows: every switch starts off, only the card's press turns one on, and the switch is checked at the door every time** (v1.552.0)
 - L521: **A file from the phone is fetched only after the guards, kept in the chat's own folder, and handed to the turn as an attachment, never as the user's words** (v1.558.0)
-- L590: **A finished file goes back to the phone only from the work's own record, inside its folder, after a yes asked once per destination; a button press is a message, read after the guards, through the one answer path**
-- L671: **A paired computer uses this computer's models only through its "Use my models" switch, only a model that stays on this computer's network, with this computer's own work first, and never with this computer's keys leaving it** (v1.658.0)
-- L679: **A paired computer's task may ask the computer that sent it a question only while that computer's "Ask me questions about tasks I send it" switch is on, only from the task's own run, one question at a time and three a task, and the answer is fenced data from the sending computer only, never an OK** (v1.667.0)
-- L684: **A paired phone reaches only the phone's own door, only through Tailscale, with its own key; the install token never leaves the PC, and every daemon route is classed for the phone or it is refused** (v1.682.0)
-- L694: **A queued task goes to another computer only while this PC is busy, only to a pairing THIS PC put in the pool, only when that computer says it has a free slot, once, and its answer is the only thing that finishes its row here** (v1.684.0)
-- L702: **A card that always asks, and a push, a pull request or a merge pressed on a paired phone, go through only while its sign-in is under a day old; a press made there is named on the work; the coding view opens on the phone** (v1.688.0)
-- L711: **A whole chat goes to a paired computer only through its "Hand me a whole chat" switch, budgeted never sliced, with only the files inside its folder, and nothing starts there until every file arrived whole** (v1.694.0)
-- L717: **A coding session (Chat › Code or Build › Code) goes to a paired computer as its git work (a bundle of what HEAD reaches and a patch of what is not committed in the session's own folder, made against a throwaway index), opens there through the one create path on a branch of its own in a folder that arrival made, and only a hand-over's own room and run ever write into a coding session** (v1.696.0)
-- L722: **A coding session's uncommitted changes travel as git STORES each file, whatever the repository's own config says, and changes the other computer could not put in place are refused, naming their files, before anything travels** (v1.696.1)
-- L731: **A coding session's Send card names each uncommitted change from the same reading as the rest of the card, Send refuses a session whose branch or list changed since, and the names reach this PC's screen and no frame, word or body that leaves it** (v1.707.1)
+- L593: **A finished file goes back to the phone only from the work's own record, inside its folder, after a yes asked once per destination; a button press is a message, read after the guards, through the one answer path**
+- L674: **A paired computer uses this computer's models only through its "Use my models" switch, only a model that stays on this computer's network, with this computer's own work first, and never with this computer's keys leaving it** (v1.658.0)
+- L682: **A paired computer's task may ask the computer that sent it a question only while that computer's "Ask me questions about tasks I send it" switch is on, only from the task's own run, one question at a time and three a task, and the answer is fenced data from the sending computer only, never an OK** (v1.667.0)
+- L687: **A paired phone reaches only the phone's own door, only through Tailscale, with its own key; the install token never leaves the PC, and every daemon route is classed for the phone or it is refused** (v1.682.0)
+- L697: **A queued task goes to another computer only while this PC is busy, only to a pairing THIS PC put in the pool, only when that computer says it has a free slot, once, and its answer is the only thing that finishes its row here** (v1.684.0)
+- L705: **A card that always asks, and a push, a pull request or a merge pressed on a paired phone, go through only while its sign-in is under a day old; a press made there is named on the work; the coding view opens on the phone** (v1.688.0)
+- L714: **A whole chat goes to a paired computer only through its "Hand me a whole chat" switch, budgeted never sliced, with only the files inside its folder, and nothing starts there until every file arrived whole** (v1.694.0)
+- L720: **A coding session (Chat › Code or Build › Code) goes to a paired computer as its git work (a bundle of what HEAD reaches and a patch of what is not committed in the session's own folder, made against a throwaway index), opens there through the one create path on a branch of its own in a folder that arrival made, and only a hand-over's own room and run ever write into a coding session** (v1.696.0)
+- L725: **A coding session's uncommitted changes travel as git STORES each file, whatever the repository's own config says, and changes the other computer could not put in place are refused, naming their files, before anything travels** (v1.696.1)
+- L734: **A coding session's Send card names each uncommitted change from the same reading as the rest of the card, Send refuses a session whose branch or list changed since, and the names reach this PC's screen and no frame, word or body that leaves it** (v1.707.1)
 <!-- contents:end -->
 
 <!-- also:start (written once by the split; edit by hand) -->
@@ -578,7 +578,10 @@ How to use this file: read the contents list, then read only the entries your ch
   fixed `_SIGNOFFS` list and a reply's quoted tail (`>` lines and the English
   `_ATTRIBUTION` line right above them), never a guess at typed words; `text`
   is subject + body): an audio
-  file with no such words is heard, whatever the subject says. TWO QUESTIONS
+  file with no such words is heard, whatever the subject says, and (H-13's
+  review) only when `InboundMessage.body_words` (the whole body so cut, an
+  HTML-only body as ONE line, as before H-13) holds none either: a forward
+  sits in a `<blockquote>` as a quote does. TWO QUESTIONS
   STAY APART in `_take_files`: `hear_audio` (own words) picks a recording to
   hear; `words` (ALL of `text`, the subject too) decides whether anything is
   left to answer, so a subject with a file not taken still runs (R0.3). A

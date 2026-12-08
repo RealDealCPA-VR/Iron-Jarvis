@@ -1325,6 +1325,12 @@ def _file(name: str) -> InboundFile:
     # Taken out, it leaves a gap no folder's name is read across: less, never more.
     ("what is left in the website plan.txt folder?", "plan.txt", ""),
     ("what is left in the website\nplan.txt\nfolder?", "plan.txt", ""),
+    # The H-13 review's third round: a name a line break falls inside (typed
+    # so, or a plain copy wrapped at about 72 characters, a soft break's space
+    # kept) is taken out too.
+    ("please read the attached Website folder\nplan.txt and tell me", "Website folder plan.txt", ""),
+    ("please read the attached Website folder \nplan.txt and tell me", "Website folder plan.txt", ""),
+    ("please read the attached Website\r\nfolder plan.txt and tell me", "Website folder plan.txt", ""),
     # The controls: the owner's own words beside the name still name the folder,
     # and without its extension a name is only words.
     ("in the website folder, see plan.txt", "plan.txt", SITE),
@@ -1338,6 +1344,18 @@ def test_a_files_name_inside_a_longer_line_names_no_folder(scene, words, file, n
     that file named the Website folder)."""
     msg = InboundMessage(sender_id=str(777), text=words, update_id=1, files=[_file(file)])
     assert _bind(scene, folder_words(msg, words, kept_names=[file])) == named
+
+
+def test_a_files_name_wrapped_in_an_emails_body_names_no_folder(scene):
+    """The review's third round, on the e-mail's path: a plain copy wrapped
+    at about 72 characters (format=flowed keeps a space before the break)
+    put the file's name on two lines, and its words named the folder."""
+    plan = "Website folder plan.txt"
+    body = "please read the attached Website folder \nplan.txt and tell me what is left"
+    for files, named in (([_file(plan)], ""), ([], SITE)):  # the control: no such file sent
+        msg = InboundMessage(sender_id="alice@example.com", text=f"A file\n{body}", update_id=1,
+                             own_words=body, raw={"subject": "A file"}, files=files)
+        assert _bind(scene, folder_words(msg, msg.text, kept_names=[f.name for f in files])) == named
 
 
 @pytest.mark.usefixtures("no_network")
@@ -1440,12 +1458,21 @@ def test_the_line_that_introduces_a_quote_is_not_the_owners_words_in_any_of_the_
 
 
 @pytest.mark.parametrize("subject", ["I: Website folder", "RES: Website folder", "ENC: Website folder",
-                                     "Doorst: Website folder", "AW: Website folder"])
+                                     "Doorst: Website folder", "AW: Website folder",
+                                     "Antwort: Website folder", "Rif: Website folder"])
 def test_a_reply_or_forward_subject_in_the_apps_languages_is_not_the_owners_words(subject):
     """Outlook's reply and forward words in Italian, Portuguese and Dutch
     (Re, Fwd, AW, WG, TR, RV, R and Antw were known; AW, which the Handbook
-    names, is pinned here too)."""
+    names, is pinned here too). The review's third round: Notes' German
+    "Antwort:" and Italian "Rif:" (the validator's "Antwort:" was read)."""
     assert typed_in_email(subject, "ok") == "ok"
+
+
+def test_a_subject_that_only_starts_like_a_reply_word_is_the_owners():
+    """The controls: a reply's or forward's word is the whole word before
+    the colon."""
+    for subject in ("Antworten: Website folder", "Rifare il Website folder", "Iris: Website folder"):
+        assert typed_in_email(subject, "ok") == f"{subject}\nok"
 
 
 def test_the_owners_own_lines_that_start_like_a_header_are_still_read():
@@ -1557,18 +1584,24 @@ def test_an_email_sent_as_html_only_or_with_no_quote_marks_names_no_folder_in_th
 
 
 def test_an_html_only_replys_quote_is_not_its_own_words_as_a_plain_replys_is(monkeypatch):
-    """What the e-mail channel hands on as the sender's own words (10-a reads
-    them too, to decide whether a recording is heard): an HTML-only reply's
-    quote and the English line above it are not, as a plain reply's are not.
-    What the turn reads (``text``) is the body as before."""
+    """What the e-mail channel hands on as the sender's own words, what a
+    folder is read from: an HTML-only reply's quote and the English line
+    above it are not, as a plain reply's are not. What the turn reads
+    (``text``) is the body as before. The review's third round: whether a
+    recording is heard is read from the whole body as 14-d read it
+    (``body_words``, one line for an HTML-only body), since a forward sits in
+    a <blockquote> too."""
     quote_only = GMAIL_HTML.replace('<div dir="ltr">thanks</div>', "")
     _name, ch = _mailbox(monkeypatch, [
         _mail("Re: Iron Jarvis", quote_only, html=True),
         _mail("Re: Iron Jarvis", f"{ON_WROTE}\n{QUOTED}\n"),
         _mail("Re: Iron Jarvis", GMAIL_HTML, html=True),
+        _mail("Fwd: voice memo", APPLE_FORWARD_HTML, html=True),
     ])
     msgs, _next = ch.poll(0)
-    assert [m.own_words for m in msgs] == ["", "", "thanks"]
+    assert [m.own_words for m in msgs] == ["", "", "thanks", ""]
+    assert [m.body_words for m in msgs][:3] == [f"{ON_WROTE}{EARLIER}", "", f"thanks{ON_WROTE}{EARLIER}"]
+    assert msgs[3].body_words.startswith("Begin forwarded message:From: Bob")
     assert msgs[0].text == f"Re: Iron Jarvis\n{ON_WROTE}{EARLIER}"
 
 
@@ -1604,6 +1637,66 @@ def test_an_html_only_emails_lines_are_read_in_linear_time():
         start = time.perf_counter()
         _html_lines(hostile[:_MAX_EMAIL_BODY_CHARS])
         assert time.perf_counter() - start < 2.0
+
+
+#: The H-13 review's third round: Apple Mail forwards an e-mail sent as HTML
+#: only with all of it, its "Begin forwarded message:" line too, inside a
+#: <blockquote>, and the forwarded e-mail's recording rides with it.
+APPLE_FORWARD_HTML = (
+    '<html><head><meta http-equiv="content-type" content="text/html; charset=utf-8"></head><body dir="auto">'
+    '<div dir="ltr"><br></div><div dir="ltr"><br><blockquote type="cite"><div>Begin forwarded message:</div>'
+    '<br class="Apple-interchange-newline"><div><span><b>From: </b></span><span>Bob &lt;'
+    '<a href="mailto:bob@example.com">bob@example.com</a>&gt;<br></span></div>'
+    '<div><span><b>Subject: </b></span><span><b>voice memo</b><br></span></div>'
+    '<div><span><b>Date: </b></span><span>December 7, 2026 at 09:00:00 EST<br></span></div>'
+    '<div><span><b>To: </b></span><span>Alice &lt;alice@example.com&gt;<br></span></div><br>'
+    '<div>listen to this</div></blockquote></div></body></html>'
+)
+
+
+@pytest.mark.usefixtures("no_network")
+def test_a_voice_memo_in_a_forward_sent_as_html_only_is_not_heard_and_names_no_folder(tmp_path, monkeypatch):
+    """The H-13 review's third round: an HTML-only body's <blockquote> is read
+    as a quote for its folder, and a forward sits in one too (Apple Mail). Had
+    the same own words decided whether a recording is heard, someone else's
+    recording would be heard as the owner's message and its words would name
+    the folder. A recording is heard only when the body holds no words of the
+    sender's as 14-d read it (the whole body, one line): an Apple forward in
+    English or in a language the app does not ship in (Swedish) is not, and
+    neither (as 14-d shipped it) is an HTML-only reply with nothing typed
+    above its quote. The controls: the owner's own memo with nothing typed,
+    sent as HTML only or plain, is heard and names the folder."""
+    from iron_jarvis.comm import voice_note as VN
+
+    d, app = _door(tmp_path, monkeypatch)
+    site = tmp_path / "Website"
+    site.mkdir()
+    _chat(SimpleNamespace(engine=d.platform.engine), "Contact form fix", str(site), hours_ago=2)
+    heard: list = []
+
+    def ask(request, timeout):
+        heard.append(request)
+        return {"text": SPOKEN, "seconds": 2.0}
+
+    monkeypatch.setattr(VN, "_ask_worker", ask)
+    swedish = (APPLE_FORWARD_HTML.replace("Begin forwarded message:", "Vidarebefordrat brev:")
+               .replace("<b>From: </b>", "<b>Från: </b>").replace("<b>Subject: </b>", "<b>Ämne: </b>")
+               .replace("<b>Date: </b>", "<b>Datum: </b>").replace("<b>To: </b>", "<b>Till: </b>"))
+    mails = [
+        _mail("Fwd: voice memo", APPLE_FORWARD_HTML, memo=True, html=True),
+        _mail("VB: voice memo", swedish, memo=True, html=True),
+        _mail("Re: Iron Jarvis", GMAIL_HTML.replace('<div dir="ltr">thanks</div>', ""), memo=True, html=True),
+        # The controls: the owner's own memo, nothing typed, as HTML only and plain.
+        _mail("New Recording 3", '<div dir="ltr">Sent from my iPhone</div>', memo=True, html=True),
+        _mail("New Recording 3", "Sent from my iPhone", memo=True),
+    ]
+    assert "Vidarebefordrat brev:" in mails[1].get_body(("html",)).get_content()
+    seen, _fake = _run_door(d, monkeypatch, [], channel=_mailbox(monkeypatch, mails),
+                            voice_deps=_OfflineSpeech(d.platform))
+    assert seen["named"] == ["", "", "", str(site), str(site)]
+    assert len(heard) == 2, heard
+    assert not any(SPOKEN in given for given in seen["system"][:3]), seen["system"][:3]
+    assert all(SPOKEN in given for given in seen["system"][3:])
 
 
 def test_no_clients_name_is_read_across_a_files_name_taken_out(scene, monkeypatch):

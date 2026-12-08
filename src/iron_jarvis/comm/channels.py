@@ -1401,6 +1401,10 @@ class EmailChannel(Channel):
                         # an HTML-only body is read with its lines kept and
                         # its quote as ">" lines (``_html_lines``).
                         own_words=without_signoff(_email_body(em, lines=True), quoted_reply=True),
+                        # The H-13 review: whether a recording is heard is
+                        # read from the whole body too, as 14-d read it (a
+                        # forward sits in a <blockquote> as a quote does).
+                        body_words=without_signoff(body, quoted_reply=True),
                         update_id=int(uid),
                         reply_to=sender,
                         is_bot=False,

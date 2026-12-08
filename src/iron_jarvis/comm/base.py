@@ -153,6 +153,14 @@ class InboundMessage:
     #: (:func:`without_signoff`). 14-d: a folder is read from them (with the
     #: subject when it is not a reply's, :func:`typed_in_email`).
     own_words: str | None = None
+    #: H-13 review: an e-mail's whole body without what the mail app adds
+    #: under it, as 14-d read it (an HTML-only body as ONE line). A recording
+    #: is heard only when neither this nor ``own_words`` holds words: an
+    #: HTML-only body's ``<blockquote>`` is not the sender's words for its
+    #: folder, but a forward sits in one too (Apple Mail), and someone else's
+    #: recording is never heard as the sender's message. ``None``:
+    #: ``own_words`` alone decides.
+    body_words: str | None = None
     #: 14-d: the sender forwarded this message from someone else (Telegram
     #: marks a forward): its words are not theirs, so they name no folder
     #: (``inbound.folder_words``). The turn still reads them.
@@ -242,9 +250,10 @@ def without_signoff(text: str, *, quoted_reply: bool = False) -> str:
 #: e-mail's subject, so it is not the sender's words for THIS message. H-13:
 #: Outlook's in the six languages the app ships in too (Italian "I:",
 #: Portuguese "RES:" and "ENC:", Dutch "Doorst:"; "AW:", "WG:", "TR:", "RV:",
-#: "R:" and "Antw:" were there).
+#: "R:" and "Antw:" were there), and (the review) Notes' German "Antwort:" and
+#: Italian "Rif:". Another word is read as the sender's.
 _CARRIED_SUBJECT = re.compile(
-    r"\s*(?:re|fw|fwd|aw|wg|sv|vs|tr|rv|antw|r|i|res|enc|doorst)\s*(?:\[\d+\])?\s*:", re.IGNORECASE,
+    r"\s*(?:re|fw|fwd|aw|wg|sv|vs|tr|rv|antw|antwort|r|rif|i|res|enc|doorst)\s*(?:\[\d+\])?\s*:", re.IGNORECASE,
 )
 #: H-13: the line Outlook (and Gmail) puts above an earlier e-mail it quotes
 #: or forwards, between dashes, in English and the six languages the app

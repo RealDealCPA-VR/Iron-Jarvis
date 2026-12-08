@@ -176,10 +176,11 @@ _WORD_CHAR = re.compile(r"[^\W_]")
 
 
 def _name_in_line(name: str) -> "re.Pattern[str] | None":
-    """H-13: a file's name written WITH its extension anywhere in a line, in
-    any case and with any spaces or marks between its words ("see Website
-    folder plan.txt", "website-folder-plan.TXT"), never inside a longer word;
-    None for a name with no extension (without one, a name is only words)."""
+    """H-13: a file's name written WITH its extension anywhere in the words,
+    in any case and with any spaces, marks or line breaks between its words
+    ("see Website folder plan.txt", "website-folder-plan.TXT"), never inside
+    a longer word; None for a name with no extension (without one, a name is
+    only words)."""
     stem, dot, ext = str(name or "").strip().rpartition(".")
     if not dot or not _WORD_CHAR.search(stem) or not _WORD_CHAR.search(ext):
         return None
@@ -192,26 +193,23 @@ def _without_file_names(words: str, file_names: list[str]) -> str:
     """``words`` less the names of the message's files (14-d): every line
     that is only their names (a share sheet fills a new e-mail's subject
     with the file's name), and (H-13) a file's name written with its
-    extension inside a longer line ("see Website folder plan.txt"). A file's
-    name is not the owner's words. Each is left as ``phone_folder.BREAK``,
-    so no folder's name is read across the gap ("the website plan.txt
-    folder" never becomes "the website folder"): less, never more. "" when
-    no letter or digit is left."""
+    extension inside a longer line ("see Website folder plan.txt"), a line
+    break inside it too (the review: typed so, or a plain copy wrapped at
+    about 72 characters; the marks between its words read a break as one).
+    A file's name is not the owner's words. Each is left as
+    ``phone_folder.BREAK``, so no folder's name is read across the gap ("the
+    website plan.txt folder" never becomes "the website folder"): less,
+    never more. "" when no letter or digit is left."""
     from ..workmap.phone_folder import BREAK
 
     names = {b for n in file_names for b in (_bare(n), _bare(Path(str(n or "")).stem)) if b}
     if not names:
         return words
     inline = [rx for rx in (_name_in_line(n) for n in dict.fromkeys(file_names)) if rx is not None]
-    out: list[str] = []
-    for line in str(words or "").splitlines():
-        if _only_file_names(line, names):
-            out.append(BREAK)
-            continue
-        for rx in inline:
-            line = rx.sub(f" {BREAK} ", line)
-        out.append(line)
-    text = "\n".join(out)
+    text = "\n".join(BREAK if _only_file_names(line, names) else line
+                     for line in str(words or "").splitlines())
+    for rx in inline:
+        text = rx.sub(f" {BREAK} ", text)
     return text if _WORD_CHAR.search(text) else ""
 
 
@@ -1628,6 +1626,10 @@ class InboundPoller:
             # is read from ALL the words, the subject too (R0.3).
             own = getattr(msg, "own_words", None)
             mine = str(own).strip() if own is not None else text
+            # The H-13 review: an e-mail's whole body as 14-d read it decides
+            # too (``InboundMessage.body_words``): an HTML-only forward sits in
+            # a <blockquote>, which is not the sender's words for a folder.
+            mine = mine or str(getattr(msg, "body_words", None) or "").strip()
             taken = await self._take_files(name, ch, msg, chat_on=chat_on, words=text,
                                            hear_audio=not mine)
             if taken.stop is not None:
