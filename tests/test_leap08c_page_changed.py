@@ -605,6 +605,10 @@ async def test_a_goal_whose_chat_is_local_only_now_has_its_page_unread_and_none_
     assert W.watched_pages(p.engine) == {PAGE: [goal.id]}
 
     _chat_local_only(p, True)
+    await waker.refresh()
+    # The loop's work still counts it (only the goal's own flag takes it out),
+    # so the page is read again once the chat stops being Local only.
+    assert waker._work is True
     out = await waker.tick()
     assert out["read"] == [] and pages.reads == [], "its chat is Local only now: the page is not read"
     assert W.watched_pages(p.engine) == {}
@@ -649,3 +653,25 @@ async def test_a_goal_whose_chat_is_local_only_now_has_its_page_unread_and_none_
         res = await _change_contract_wake(tool, p.goal_engine, goal.id, {"name": "prices"}, {"watch_page": PAGE})
     assert not res.ok and "Local only" in res.error, res
     assert p.goal_engine.store.get(goal.id).decoded_wake()["on"] == []
+
+
+async def test_a_page_start_wakes_only_a_goal_that_watches_that_address(desk, monkeypatch):
+    """Review 3 (note): a page's start names the goals it is new to AND its
+    address; a goal named by it that watches another address wakes nothing
+    (``matches``, the second guard after the reading's own list)."""
+    app, p, clock = desk
+    monkeypatch.setattr(p.orchestrator, "run_session", _completing_run(p))
+    goal = await _goal(p)
+    waker = W.GoalWaker(p, reader=_Pages())
+    await waker.refresh()
+    assert waker.armed_kinds() == {"page_changed"}
+    try:
+        other = "https://example.org/other"
+        await p.start_hub.signal("page_changed", {"url": other, "site": W.site_words(other), "goals": [goal.id]})
+        await waker.settle()
+        assert _tries(p, goal.id) == [], "another address wakes nothing"
+        await p.start_hub.signal("page_changed", {"url": PAGE, "site": W.site_words(PAGE), "goals": [goal.id]})
+        await waker.settle()
+        assert len(_tries(p, goal.id)) == 1
+    finally:
+        await waker.stop()

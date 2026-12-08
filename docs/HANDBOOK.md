@@ -148,7 +148,10 @@ that matters to it happens, and it tells you only when there is something new.
   with a rule, a webhook, the browser for a download): it says what to set up
   and on which page, as a Wait until does. A page must be a public web page
   (no address on your own network), and a goal kept on this computer (Local
-  only) cannot watch one, because reading it leaves this computer.
+  only) cannot watch one, because reading it leaves this computer. The same
+  holds for a goal whose chat is Local only now (you turned it on later, or
+  the chat read an app): its page is not read and its card says so; once the
+  chat is no longer Local only, the page is read again.
 - **One try at a time, at least 15 minutes apart.** A start inside that time,
   or while a try is running, is kept (the newest one) and starts one try once
   the time has passed. Ten emails in a minute start one try at once and one
@@ -175,7 +178,11 @@ that matters to it happens, and it tells you only when there is something new.
   finish always tells you, and so does a try you start with **Run now**. A
   goal that wakes three times in a row to nothing new waits twice as long
   between tries (up to a day) and its card says so; a try with something new
-  puts it back.
+  puts it back. A try the goal woke for by itself sends nothing to your phone
+  or to this PC's notifications and adds nothing to the bell, finished or
+  not: its report in the chat is the notice. The goal's finish, a pause
+  because its tries kept failing, and a question a try asks you still reach
+  you as before.
 - **Tell me less.** On the goal's card (**Autonomy**) and under a goal's
   report in the chat: after it, the goal tells you only when it finishes or
   needs you. **Undo** puts back when it tells you and nothing else: a goal
