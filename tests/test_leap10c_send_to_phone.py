@@ -205,6 +205,34 @@ def test_the_notifier_says_why_a_destination_takes_no_file(platform, tmp_path):
     assert out["tg"][0]["ok"] is False and BOT_TOKEN not in str(out)
 
 
+class _RaisingDestination:
+    """A destination whose upload RAISES with the address in its words (the
+    Telegram address holds the bot token)."""
+
+    display_name = "Telegram"
+    supports_files = True
+
+    def send_files(self, paths, *, chat_id=None, caption=""):
+        raise RuntimeError(f"https://api.telegram.org/bot{BOT_TOKEN}/sendDocument said no")
+
+
+def test_an_upload_that_raises_is_said_by_its_kind_never_its_words(platform, tmp_path, caplog):
+    n = Notifier()
+    n.add_channel("tg", _RaisingDestination())
+    sheet = tmp_path / "a.xlsx"
+    sheet.write_bytes(SHEET)
+
+    out = n.notify_file([str(sheet)], ["tg"])
+    assert out == {"tg": [{"ok": False, "detail": "the upload failed (RuntimeError)"}]}
+
+    platform.notifier.add_channel("raising", _RaisingDestination())
+    with caplog.at_level(logging.DEBUG):
+        sent = asyncio.run(media.send_to_phone(
+            platform, str(sheet), origin=media.ORIGIN_CHAT, destination=["raising"], said_yes=True))
+    assert sent.status == "nothing" and sent.failed == [("Telegram", "a.xlsx", "the upload failed (RuntimeError)")]
+    assert BOT_TOKEN not in sent.words and BOT_TOKEN not in caplog.text
+
+
 # --------------------------------------------------------------------------- #
 # 2. Local only work asks on the phone first (D-10.3)
 # --------------------------------------------------------------------------- #
