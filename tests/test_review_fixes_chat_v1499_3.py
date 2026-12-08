@@ -71,13 +71,23 @@ def _hostile(n: int) -> str:
 
 
 class _Counted(str):
-    """A counting stand-in for the text (H-11 item 6c): every character of
-    it that Python code READS is counted, however it is read: walked
-    (``for``, ``enumerate``), indexed (``text[i]``), sliced, or handed to a
-    string method that reads it whole. A slice is counted again when it is
-    read in turn. What C code reads straight from the string's memory
-    (``json.loads``, a regular expression) is not seen here; the parser's
-    share is counted at ``jsonish._try``."""
+    """A counting stand-in for the text (H-11 item 6c): the characters of it
+    that Python code reads through these doors are counted: walked (``for``,
+    ``enumerate``), indexed (``text[i]``), sliced, or handed to one of the
+    20 string methods listed below, each counted as reading it whole. A
+    slice, and a string a listed method gives back, is a ``_Counted`` too,
+    so it is counted again when it is read in turn.
+
+    NOT counted (H-11 review round 3): a plain copy of the text, and
+    everything then read from that copy: ``str(text)``, a method outside
+    the list (``removeprefix``, ``casefold``, ``translate``, ``rsplit``),
+    or the parts a listed method gives back in a list or tuple (``split``,
+    ``partition``, ``splitlines``; the call itself is counted whole), each
+    a plain ``str`` (six of these pinned by
+    ``test_the_count_does_not_see_reads_of_a_plain_copy_of_the_text``);
+    and what C code reads straight from the string's memory (a regular
+    expression, ``json.loads``' parse). The parser's share is counted at
+    ``jsonish._try``."""
 
     reads = [0]
 
@@ -109,10 +119,11 @@ class _Counted(str):
 def _work(text: str) -> tuple[int, int]:
     """The WORK of one ``loads_lenient`` read, never its wall time (H-10: the
     timed version failed on a busy runner, Release 47788985827, and passed
-    only on its rerun): how many times the INPUT's characters are read
-    (:class:`_Counted`, H-11: the count no longer rests on the scan going
-    through ``jsonish._scan``, so a pass written as a plain loop is counted
-    too), and the characters handed to the parser (``jsonish._try``)."""
+    only on its rerun): how many of the INPUT's characters are read through
+    :class:`_Counted`'s doors (H-11: the count no longer rests on the scan
+    going through ``jsonish._scan``, so a pass written as a plain loop over
+    the text itself is counted too; one over a plain copy of it is not), and
+    the characters handed to the parser (``jsonish._try``)."""
     parsed = [0]
     real_try = jsonish._try
 
@@ -129,11 +140,12 @@ def _work(text: str) -> tuple[int, int]:
 
 def test_the_scan_is_linear_in_the_text():
     """One pass per bracket kind: 8x the text costs about 8x the work, never
-    64x. Counted, so a busy machine cannot fail it and a quadratic scan
-    cannot pass it, whether it walks the text through ``jsonish._scan``
-    (``test_the_count_sees_a_scan_that_starts_again_at_every_opener``) or
-    by index in a plain loop (``test_the_count_sees_a_quadratic_pass_written_
-    as_a_plain_loop``)."""
+    64x. Counted, so a busy machine cannot fail it, and a quadratic scan
+    of the text itself cannot pass it, whether it walks the text through
+    ``jsonish._scan`` (``test_the_count_sees_a_scan_that_starts_again_at_
+    every_opener``) or by index in a plain loop (``test_the_count_sees_a_
+    quadratic_pass_written_as_a_plain_loop``). A pass over a plain copy of
+    the text (``str(text)``) is not counted (:class:`_Counted`)."""
     small, big = _hostile(200), _hostile(1_600)
     (read_s, parse_s), (read_b, parse_b) = _work(small), _work(big)
     assert read_b >= 2 * len(big), "both scans' reads of the input are counted"
@@ -191,6 +203,46 @@ def test_the_count_sees_a_quadratic_pass_written_as_a_plain_loop(monkeypatch):
     assert jsonish.balanced_spans("{a} [b] {c}", "{") == [(0, 3), (8, 11)]
     (read_s, parse_s), (read_b, parse_b) = _work(_hostile(200)), _work(_hostile(1_600))
     assert (read_b + parse_b) / (read_s + parse_s) > 30, (read_s, read_b)
+
+
+#: Ways of making a plain copy of the text that :class:`_Counted` does not
+#: see (its "NOT counted", and the rules entry's): each gives back a plain
+#: ``str``, so what is then read from it is not counted. With each, how
+#: many times making the copy reads the text whole: 0 for a way outside the
+#: 20 listed methods, 1 for ``split`` (listed: the call is counted, the
+#: parts it gives back in a list are plain).
+_PLAIN_COPIES = {
+    "str": (str, 0),
+    "removeprefix": (lambda t: t.removeprefix(""), 0),
+    "casefold": (lambda t: t.casefold(), 0),
+    "translate": (lambda t: t.translate({}), 0),
+    "rsplit": (lambda t: t.rsplit("\n")[0], 0),
+    "split": (lambda t: t.split("\n")[0], 1),
+}
+
+
+@pytest.mark.parametrize("way", sorted(_PLAIN_COPIES))
+def test_the_count_does_not_see_reads_of_a_plain_copy_of_the_text(way):
+    """H-11 review round 3: the count sees what is read through
+    :class:`_Counted`'s doors, never what is read from a plain copy of the
+    text, as the class and the rules entry say. A plain loop over the copy
+    counts nothing; the same loop over the text itself counts each
+    character (the control). A count taught to see one of these ways turns
+    this test red, and the entry is changed with it."""
+    text = "{a} [b] " * 50
+    counted = _Counted(text)
+    _Counted.reads[0] = 0
+    make, whole = _PLAIN_COPIES[way]
+    plain = make(counted)
+    assert _Counted.reads[0] == whole * len(text), f"{way}: making the copy read {_Counted.reads[0]}"
+    assert type(plain) is str and plain == text
+    _Counted.reads[0] = 0
+    for i in range(len(plain)):
+        assert plain[i] == text[i]
+    assert _Counted.reads[0] == 0, f"{way}: {_Counted.reads[0]} read"
+    for i in range(len(counted)):
+        assert counted[i] == text[i]
+    assert _Counted.reads[0] == len(text), "the control: the text itself is counted"
 
 
 # --------------------------------------------------------------------------- #

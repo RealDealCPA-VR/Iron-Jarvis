@@ -1995,8 +1995,11 @@ def _git_call_words(tree: Any) -> "list[tuple[int, list[Any]]]":
     module passes for it, the module's top, and the strings an expression is
     built from; a git call's own output is not followed. If any of those
     starts with ``-`` (an option) or is in :data:`_GIT_NEVER`, the test is
-    red: an option reaches git only as a literal word. Anything else this
-    guard cannot read (a call outside a function, a list that is not
+    red: an option written as a string that starts with ``-`` reaches git
+    only as a literal word. Not followed, and pinned so (H-11 review round
+    3): an option read from a git call's own output, and one built from
+    strings none of which starts with ``-`` (``chr(45)``). Anything else
+    this guard cannot read (a call outside a function, a list that is not
     literal) is an assertion error too."""
     import ast
 
@@ -2172,7 +2175,9 @@ def _git_reached_other_ways(modname: str, extra: str = "") -> "list[str]":
                 bad.append(f"{at}: {n.id} outside hand_over_code")
             elif id(n) not in called:
                 bad.append(f"{at}: {n.id} used other than by a call")
-        # H-10 review 4: no process is started any other way, git or other.
+        # H-10 review 4: no process is started, git or other, in the ways read
+        # here (a name of _PROCESS_NAMES as an attribute or a getattr string,
+        # a list that starts git); the ways it does not read are pinned below.
         if isinstance(n, ast.Attribute) and _process_name(n.attr):
             bad.append(f"{at}: .{n.attr} starts a process")
         if (isinstance(n, ast.Call) and getattr(n.func, "id", None) == "getattr" and len(n.args) > 1
@@ -2342,10 +2347,11 @@ def test_the_git_guard_does_not_see_the_ways_of_starting_a_process_its_rules_ent
 
 
 def test_the_git_guard_does_not_follow_an_option_read_from_a_git_calls_own_output():
-    """H-11 review: the rules entry says an option written in the code
-    reaches git only as a literal word, and that one read from a git call's
-    own output is not followed ("Not read"). Such an option is read as a
-    word the guard cannot see (``None``), and no assertion stops it."""
+    """H-11 review: the rules entry says an option written in the code as a
+    string that starts with ``-`` reaches git only as a literal word, and
+    that one read from a git call's own output is not followed ("Not
+    read"). Such an option is read as a word the guard cannot see
+    (``None``), and no assertion stops it."""
     import ast
 
     src = Path(HC.__file__).read_text(encoding="utf-8").replace("\r\n", "\n")
@@ -2356,6 +2362,31 @@ def test_the_git_guard_does_not_follow_an_option_read_from_a_git_calls_own_outpu
     last = src.count("\n") + 1
     added = sorted((words for line, words in calls if line > last), key=lambda w: str(w[0]))
     assert added == [["config", "--get", "diff.mine"], ["diff", "--binary", *HC._PATCH_FORM, None, None]], added
+
+
+def test_the_git_guard_does_not_follow_an_option_built_with_no_literal_that_starts_with_a_dash():
+    """H-11 review round 3: the rules entry's "Not read" lists an option
+    built from strings none of which starts with ``-`` (``chr(45)``), and
+    its sentence "reaches git only as a literal word" names it as an
+    exception. Built so, the option is read as a word the guard cannot see
+    (``None``) and no assertion stops it; the same option written as
+    ``"--textconv"`` is red (the control). A guard taught to read the built
+    one turns this test red, and the entry is changed with it."""
+    import ast
+
+    src = Path(HC.__file__).read_text(encoding="utf-8").replace("\r\n", "\n")
+    last = src.count("\n") + 1
+
+    def unused(opt: str) -> str:
+        return ("\n\ndef _h11_review3_unused_option(root, sha):\n"
+                f"    opt = {opt}\n"
+                "    return _git([\"diff\", \"--binary\", *_PATCH_FORM, opt, sha], root)\n")
+
+    calls = _git_call_words(ast.parse(src + unused('chr(45) + chr(45) + "textconv"')))
+    added = [words for line, words in calls if line > last]
+    assert added == [["diff", "--binary", *HC._PATCH_FORM, None, None]], added
+    with pytest.raises(AssertionError, match="--textconv"):
+        _git_call_words(ast.parse(src + unused('"--textconv"')))
 # --------------------------------------------------------------------------- #
 
 
