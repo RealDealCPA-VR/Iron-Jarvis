@@ -413,6 +413,27 @@ describe("H-11: the card names the uncommitted changes", () => {
     expect(postMock).toHaveBeenLastCalledWith(handOverPath("desk"), { thread_id: "chat_s1", seen: "mark-2" }, expect.anything());
   });
 
+  // H-11 review round 2: the session read again may carry a refusal of its
+  // own (a new file's filter now fails). Send is gone then, and the card
+  // still said "Look at the card again, then send it." over the real reason.
+  it("a Send refused, then read again with a refusal of its own, shows that refusal, never the Send's", async () => {
+    const changed =
+      "This coding session's branch or its list of uncommitted changes changed after the card was read, so nothing was sent. Look at the card again, then send it.";
+    const filterFails =
+      "The git filter of keys.vault could not turn it into what git stores, so nothing was sent: it would have gone as it is in your folder. Check that filter, then send it again.";
+    getMock.mockResolvedValueOnce(
+      view({ code: { branch: "main", commits: 1, changes: 1, handoff: false, files: [{ path: "home.html", how: "" }], seen: "mark-1" } }),
+    );
+    getMock.mockResolvedValueOnce(view({ refusal: filterFails, code: { branch: "main", commits: 1, changes: 0, handoff: false } }));
+    postMock.mockRejectedValueOnce(new ApiError(changed, 409));
+    render(<SendToComputer kind="code" peer="desk" threadId="chat_s1" onClose={() => {}} />);
+    await waitFor(() => expect((screen.getByTestId("send-to-send") as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByTestId("send-to-send"));
+    await waitFor(() => expect(screen.getByTestId("send-to-refusal").textContent).toBe(filterFails));
+    expect(getMock).toHaveBeenCalledTimes(2);
+    expect(screen.queryByTestId("send-to-send")).toBeNull();
+  });
+
   it("the chat's ask card shows the same names, read by its id, and nothing when it names none", async () => {
     getMock.mockResolvedValueOnce({ files: files.slice(0, 2), more: 0, submodule_note: "" });
     render(<AskCodeNames askId="ap_1" />);

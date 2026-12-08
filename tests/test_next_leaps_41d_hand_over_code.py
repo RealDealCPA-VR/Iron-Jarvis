@@ -1932,7 +1932,11 @@ _GIT_WORDS: dict[str, set[str]] = {
     "bundle": {"create", "-q", "list-heads", "HEAD"},
     "rev-list": {"--count"},
     "read-tree": set(),
-    "add": {"-A", "--intent-to-add", "--"},
+    # H-11 review: the desk records each executable mark that arrives
+    # (``_record_marks``): it writes the copy's index, never reads a file's
+    # contents, and emits nothing that crosses the link.
+    "add": {"-A", "--intent-to-add", "--", "-f", "--chmod=+x", "--chmod=-x", "--pathspec-from-file=-",
+            "--pathspec-file-nul"},
     "diff": {"--binary", "--name-only", "-z", "--", *HC._PATCH_FORM},
     "ls-files": {"-z", "--cached", "--others", "--exclude-standard", "--", "-s"},
     "check-attr": {"-z", "--stdin", "--cached", "filter"},
@@ -2314,6 +2318,44 @@ def test_the_git_guard_sees_each_of_its_listed_ways_of_starting_a_process(modnam
     body = _STARTED_OTHER_WAYS[way]
     found = _git_reached_other_ways(modname, f"\n\ndef _h10_review4_unused(root):\n{body}\n")
     assert found, f"{modname}: {way} got past the guard"
+
+
+#: H-11 review: ways of starting a process that the guard does NOT read, as
+#: the rules entry's "Not read" says: a module that starts processes but is
+#: not in :data:`_STARTS_PROCESSES`, and a ``getattr`` whose name is built at
+#: run time. Each is green on the guard (the test below), so that sentence
+#: stays true: a guard taught one of them turns this red, and the entry is
+#: changed with it.
+_NOT_READ_WAYS = {
+    "winapi": "    import _winapi\n    return _winapi.CreateProcess(None, str(root), None, None, False, 0, None, None, None)",
+    "ctypes": ("    import ctypes\n"
+               "    return ctypes.windll.kernel32.CreateProcessW(None, str(root), None, None, 0, 0, None, None, None, None)"),
+    "getattr-built": "    import os\n    return getattr(os, \"sys\" + \"tem\")(str(root))",
+}
+
+
+@pytest.mark.parametrize("way", sorted(_NOT_READ_WAYS))
+@pytest.mark.parametrize("modname", _HAND_OVER_MODULES)
+def test_the_git_guard_does_not_see_the_ways_of_starting_a_process_its_rules_entry_lists_as_not_read(modname, way):
+    body = _NOT_READ_WAYS[way]
+    assert _git_reached_other_ways(modname, f"\n\ndef _h11_review_unused(root):\n{body}\n") == []
+
+
+def test_the_git_guard_does_not_follow_an_option_read_from_a_git_calls_own_output():
+    """H-11 review: the rules entry says an option written in the code
+    reaches git only as a literal word, and that one read from a git call's
+    own output is not followed ("Not read"). Such an option is read as a
+    word the guard cannot see (``None``), and no assertion stops it."""
+    import ast
+
+    src = Path(HC.__file__).read_text(encoding="utf-8").replace("\r\n", "\n")
+    extra = ("\n\ndef _h11_review_unused_option(root, sha):\n"
+             "    opt = _git([\"config\", \"--get\", \"diff.mine\"], root).out.strip()\n"
+             "    return _git([\"diff\", \"--binary\", *_PATCH_FORM, opt, sha], root)\n")
+    calls = _git_call_words(ast.parse(src + extra))
+    last = src.count("\n") + 1
+    added = sorted((words for line, words in calls if line > last), key=lambda w: str(w[0]))
+    assert added == [["config", "--get", "diff.mine"], ["diff", "--binary", *HC._PATCH_FORM, None, None]], added
 # --------------------------------------------------------------------------- #
 
 

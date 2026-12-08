@@ -223,15 +223,19 @@ export function SendToComputer({ peer, threadId, onClose, onSent, kind = "chat" 
 
   // H-11 review: a coding session's Send was refused (above all "changed
   // after the card was read"): read the session again, so the card shows
-  // what would go NOW and its new mark. The refusal's words stay. Dropped
-  // when the card moved to another chat or computer, or closed.
+  // what would go NOW and its new mark. The refusal's words stay, unless
+  // the session read again carries a refusal of its own (round 2): then
+  // that is the reason shown, as Send is gone. Dropped when the card moved
+  // to another chat or computer, or closed.
   async function readAgain(p: string, t: string, stillMine: () => boolean) {
     setReading(true);
     try {
       const v = decodeView(await get<unknown>(`${handOverPath(p)}?thread_id=${encodeURIComponent(t)}`), p);
       if (!stillMine()) return;
-      if (v) setRead({ peer: p, threadId: t, view: v });
-      else setError(NOT_READ);
+      if (v) {
+        setRead({ peer: p, threadId: t, view: v });
+        if (v.refusal) setError(null);
+      } else setError(NOT_READ);
     } catch {
       if (stillMine()) setError(NOT_READ);
     } finally {

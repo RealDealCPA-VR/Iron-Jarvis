@@ -126,11 +126,41 @@ def test_the_cards_names_are_the_files_of_the_patch_read_from_the_same_pack(tmp_
         HO._drop_scratch(pkg)
 
 
+def _marked_changes(repo: Path) -> None:
+    """tool.sh committed as not executable, then marked executable, and
+    fresh.sh new and executable: each staged with its mark (where Windows,
+    which keeps no mark in its folders, holds one), and marked in the folder
+    too where the folder keeps one."""
+    (repo / "tool.sh").write_text("#!/bin/sh\necho tool\n", encoding="utf-8", newline="\n")
+    _g(repo, "add", "tool.sh")
+    _g(repo, "commit", "-q", "-m", "A script", "--", "tool.sh")
+    (repo / "fresh.sh").write_text("#!/bin/sh\necho fresh\n", encoding="utf-8", newline="\n")
+    _g(repo, "add", "fresh.sh")
+    _g(repo, "update-index", "--chmod=+x", "tool.sh", "fresh.sh")
+    if os.name != "nt":
+        for name in ("tool.sh", "fresh.sh"):
+            (repo / name).chmod((repo / name).stat().st_mode | stat.S_IXUSR)
+
+
+def _committed_modes(work: Path, *names: str) -> dict[str, str]:
+    """Each file's mode in a commit made in ``work`` of everything there
+    (``add -A``): what the desk's own later commits carry."""
+    _g(work, "add", "-A")
+    _g(work, "commit", "-q", "-m", "Carried on")
+    out = _g(work, "ls-tree", "-z", "HEAD", "--", *names)
+    return {e.split("\t", 1)[1]: e.split(" ", 1)[0] for e in out.split("\0") if "\t" in e}
+
+
 async def test_the_desk_ends_with_exactly_the_files_the_card_named(tmp_path, lan):
+    """H-11 review: with a change of a file's executable mark and a new
+    executable file among them. On a desk whose folders keep no mark
+    (Windows), ``git apply`` put neither mark in place and git status there
+    showed no change to tool.sh; the desk's commits then carried neither."""
     a, b = _two(tmp_path)
     net = lan({A_HOST: a, B_HOST: b})
     b.state.platform.router.stream = _DeskModel().stream
     repo = _more_repo(tmp_path)
+    _marked_changes(repo)
     tid = _session(a, repo)
     async with _client(A_HOST) as ca, _client(B_HOST) as cb:
         await _pair(ca, cb)
@@ -148,8 +178,12 @@ async def test_the_desk_ends_with_exactly_the_files_the_card_named(tmp_path, lan
         arrived = {}
         for entry in filter(None, status):
             code, path = entry[:2], entry[3:]
-            arrived[path] = "new" if code == "??" else "deleted" if code == " D" else ""
+            # " A": a new file marked to be added, which is where a desk whose
+            # folders keep no executable mark keeps a new file's.
+            arrived[path] = "new" if code in ("??", " A") else "deleted" if code == " D" else ""
+        assert ("tool.sh", "") in named and ("fresh.sh", "new") in named, named
         assert arrived == dict(named), (arrived, named)
+        assert _committed_modes(work, "tool.sh", "fresh.sh") == {"tool.sh": "100755", "fresh.sh": "100755"}
 
 
 # --------------------------------------------------------------------------- #
@@ -295,6 +329,47 @@ def test_a_change_of_a_files_executable_mark_is_named_and_travels(tmp_path):
     assert isinstance(got, HC.Packed), got
     assert got.files == [("tool.sh", "")], got.files
     assert b"new mode 100755" in Path(got.patch).read_bytes()
+
+
+def test_a_desk_whose_folders_keep_no_executable_mark_takes_each_mark_that_arrives(tmp_path):
+    """H-11 review: a desk whose git reads no mark from its folders
+    (``core.fileMode=false``: Windows, set here on any system) took the
+    patch's mode lines without a word: ``git apply`` with no index puts no
+    mark anywhere git reads one there. Each mark is recorded in the copy's
+    index: a file marked executable, one whose mark was taken away, and a
+    new executable file (kept as a new file marked to be added), one the
+    sent ``.gitignore`` covers too (added with ``git add -f`` there). A new
+    file with no mark is left untracked, as every other new file is."""
+    repo = _executable_repo(tmp_path)  # run.sh committed executable, tool.sh not
+    _g(repo, "update-index", "--chmod=+x", "tool.sh")
+    _g(repo, "update-index", "--chmod=-x", "run.sh")
+    (repo / ".gitignore").write_text("kept.sh\n", encoding="utf-8", newline="\n")
+    for name in ("fresh.sh", "kept.sh"):
+        (repo / name).write_text("#!/bin/sh\necho fresh\n", encoding="utf-8", newline="\n")
+        _g(repo, "add", "-f", name)
+        _g(repo, "update-index", "--chmod=+x", name)
+    (repo / "plain.txt").write_text("not a script\n", encoding="utf-8", newline="\n")
+    if os.name != "nt":
+        for name in ("tool.sh", "fresh.sh", "kept.sh"):
+            (repo / name).chmod((repo / name).stat().st_mode | stat.S_IXUSR)
+        (repo / "run.sh").chmod((repo / "run.sh").stat().st_mode & ~(stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH))
+    got = HC.pack(str(repo), tmp_path / "scratch")
+    assert isinstance(got, HC.Packed), got
+    assert sorted(got.files) == [(".gitignore", "new"), ("fresh.sh", "new"), ("kept.sh", "new"),
+                                 ("plain.txt", "new"), ("run.sh", ""), ("tool.sh", "")]
+    staged = tmp_path / "arrived"
+    staged.mkdir()
+    shutil.copy(got.bundle, staged / "0.part")
+    shutil.copy(got.patch, staged / "1.part")
+    repo2 = HC.unpack(tmp_path / "desk-home", "laptop", "modes", staged,
+                      {"head": got.head, "branch": "main", "subdir": ""}).repo
+    _g(repo2, "config", "core.fileMode", "false")
+    HC.apply_changes(str(repo2), staged / "1.part")
+    status = dict((e[3:], e[:2]) for e in _g(repo2, "status", "--porcelain", "-z", "-uall").split("\0") if e)
+    assert status == {"tool.sh": "M ", "run.sh": "M ", "fresh.sh": " A", "kept.sh": " A", "plain.txt": "??",
+                      ".gitignore": "??"}, status
+    assert _committed_modes(repo2, "tool.sh", "run.sh", "fresh.sh", "kept.sh", "plain.txt") == {
+        "tool.sh": "100755", "run.sh": "100644", "fresh.sh": "100755", "kept.sh": "100755", "plain.txt": "100644"}
 
 
 # --------------------------------------------------------------------------- #

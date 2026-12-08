@@ -857,7 +857,10 @@ is listed by `git status` but neither named nor sent: git would store it
 unchanged. A file's executable mark goes as git stores it: on Windows, which
 keeps no such mark in its folders, a repository set to read the mark does not
 send every script as no longer executable, and a change of the mark you
-staged is named and goes. Changes inside a repository kept within this one (a
+staged is named and goes. It arrives on a Windows desk too: git there keeps
+the mark itself, so the desk's `git status` shows the change and its commits
+keep it, and a new executable file shows there as a new file to be added.
+Changes inside a repository kept within this one (a
 submodule) stay on the laptop, and the card names that repository. A file you
 told git to leave alone (a setting you keep for this computer only, for
 example) keeps its edit on the laptop and arrives as committed, and the

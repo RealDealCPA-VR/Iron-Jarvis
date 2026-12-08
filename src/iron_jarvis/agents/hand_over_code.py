@@ -377,7 +377,10 @@ def _git(args: list[str], cwd: Any, *, env_extra: "dict[str, str] | None" = None
     ``GIT_NOGLOB_PATHSPECS`` and ``GIT_ICASE_PATHSPECS`` which files a path
     names; ``GIT_PAGER``, ``GIT_EXEC_PATH``, ``GIT_TEST_*`` and every other.
     Pinned by ``test_no_git_variable_of_this_pcs_environment_changes_what_
-    travels``."""
+    travels``. So a config the user keeps at the path ``GIT_CONFIG_GLOBAL``
+    or ``GIT_CONFIG_SYSTEM`` names is not read (``~/.gitconfig``, the XDG
+    one and the system's are): a filter set only there is not run, and a
+    changed file it would clean goes as it is in the folder."""
     from ..git.integration import git_env, run_git
 
     index = (env_extra or {}).get("GIT_INDEX_FILE")
@@ -724,6 +727,35 @@ def _part_how(part: bytes) -> str:
     return ""
 
 
+#: git's mode for a file marked executable, and for one that is not.
+_EXECUTABLE = "100755"
+_NOT_EXECUTABLE = "100644"
+
+
+def _part_mark(part: bytes) -> str:
+    """The executable mark a file's part sets (H-11 review): ``"+"`` for a
+    file it marks executable (``old mode 100644``/``new mode 100755``, or
+    ``new file mode 100755``), ``"-"`` for one whose mark it takes away
+    (``old mode 100755``/``new mode 100644``), "" for any other part (a new
+    file that is not executable sets nothing). Read from the part's header,
+    before its first hunk or binary line. Pure."""
+    old, new, created = "", "", False
+    for line in part.split(b"\n")[1:]:
+        if line.startswith((b"--- ", b"+++ ", b"@@", b"GIT binary patch", b"Binary files ")):
+            break
+        if line.startswith(b"old mode "):
+            old = line[len(b"old mode "):].strip().decode("ascii", "replace")
+        elif line.startswith(b"new mode "):
+            new = line[len(b"new mode "):].strip().decode("ascii", "replace")
+        elif line.startswith(b"new file mode "):
+            new, created = line[len(b"new file mode "):].strip().decode("ascii", "replace"), True
+    if new == _EXECUTABLE and (created or old == _NOT_EXECUTABLE):
+        return "+"
+    if new == _NOT_EXECUTABLE and old == _EXECUTABLE:
+        return "-"
+    return ""
+
+
 def _patch_files(root: Path, patch: Path) -> "list[tuple[str, str]]":
     """THE files the patch carries, ``(path, how)`` in its own order, read
     from the patch's bytes themselves (H-11): the path as git's own reading
@@ -733,6 +765,14 @@ def _patch_files(root: Path, patch: Path) -> "list[tuple[str, str]]":
     differ. ``--whitespace=nowarn``: git reads the user's own
     ``apply.whitespace`` even for a list, and ``error`` stopped it at a line
     that ends in spaces (H-11 review). BLOCKING; raises :class:`_GitFailed`."""
+    return [(p, _part_how(part)) for p, part in _patch_parts(root, patch)]
+
+
+def _patch_parts(root: Path, patch: Path) -> "list[tuple[str, bytes]]":
+    """Each file of the patch as ``(path, its part's bytes)``, in its own
+    order (:func:`_patch_files`); a part is ``b""`` when the patch's parts
+    and git's list of its files do not pair up. BLOCKING; raises
+    :class:`_GitFailed`."""
     body = patch.read_bytes()
     if not body:
         return []
@@ -752,9 +792,9 @@ def _patch_files(root: Path, patch: Path) -> "list[tuple[str, str]]":
     starts = _part_starts(body)
     if len(starts) != len(paths):
         log.warning("hand-over: the patch's parts and its files did not pair up (%d, %d)", len(starts), len(paths))
-        return [(p, "") for p in paths]
+        return [(p, b"") for p in paths]
     ends = [*starts[1:], len(body)]
-    return [(p, _part_how(body[a:b])) for p, a, b in zip(paths, starts, ends)]
+    return [(p, body[a:b]) for p, a, b in zip(paths, starts, ends)]
 
 
 #: git's mode for a link to another repository's commit (a submodule).
@@ -1560,6 +1600,41 @@ def apply_changes(work: str, patch: Path) -> None:
     top = _git_ok(["rev-parse", "--show-toplevel"], work).out.strip()
     _git_ok(["apply", "--check", "--binary", "--whitespace=nowarn", str(patch)], top)
     _git_ok(["apply", "--binary", "--whitespace=nowarn", str(patch)], top)
+    _record_marks(Path(top), patch)
+
+
+def _record_marks(top: Path, patch: Path) -> None:
+    """H-11 review: on a copy whose git reads no executable mark from its
+    folder (``core.fileMode=false``: Windows, where a clone sets it so),
+    ``git apply`` with no index put no mark where git reads one: a file
+    marked executable on the other computer arrived as it was, git status
+    there showed no change, and the copy's later commits carried none. So
+    each mark the patch sets (:func:`_part_mark`) is recorded in the copy's
+    index (``add --intent-to-add --chmod``): a file that was there keeps its
+    contents in the index and only its mark changes; a new executable file
+    is added as one marked to be added (git status: " A"), its contents not
+    read. ``-f``: a new file the other computer sent though its
+    ``.gitignore`` covers it (added with ``git add -f`` there) is still
+    marked. Where the folder keeps the mark, ``git apply`` set it there, as
+    git status shows. Paths as ``:(literal)`` pathspecs on stdin (never a
+    pattern, never a command line too long). BLOCKING; raises
+    :class:`_GitFailed`."""
+    marks: dict[str, list[str]] = {"+": [], "-": []}
+    for path, part in _patch_parts(top, patch):
+        mark = _part_mark(part)
+        if mark and path:
+            marks[mark].append(path)
+    if not (marks["+"] or marks["-"]):
+        return
+    keeps = _git(["config", "--bool", "core.fileMode"], top)
+    if keeps.out.strip() != "false":
+        return
+    for flip in ("+", "-"):
+        if not marks[flip]:
+            continue
+        listed = "".join(f":(literal){p}\0" for p in marks[flip])
+        _git_ok(["add", "-f", "--intent-to-add", *(("--chmod=+x",) if flip == "+" else ("--chmod=-x",)),
+                 "--pathspec-from-file=-", "--pathspec-file-nul"], top, input=listed.encode("utf-8"))
 
 
 def _drop_session(engine: Any, home: Any, tid: str) -> None:
