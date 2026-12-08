@@ -2001,6 +2001,57 @@ def resolve_max_steps(session, config) -> int:
     return int(config.max_agent_steps)
 
 
+#: THE SAFETY STOP of a run with no step limit (:func:`run_has_no_step_limit`):
+#: the last guard against a model stuck in a loop the repeat breaker cannot
+#: see. The runtime's OWN number: it equals the chat reply's and the Build
+#: reply's safety stop (pinned by ``tests/test_run_no_step_limit.py``), and
+#: this module never reads theirs.
+RUN_SAFETY_STEPS = 1000
+
+
+def run_has_no_step_limit(platform, session) -> bool:
+    """Does this run work with NO fixed number of steps? The owner's
+    decision: a step budget is for pay-per-use models only.
+
+    True when no budget was SET on the run and its model (the provider and
+    model ``create_session`` stamped on the session, else the configured
+    default) is the user's own or on their plan
+    (``providers/billing.no_fixed_budget``, the reading the chat lanes ask).
+    Such a run, watched or not, works until the model ends it, the user stops
+    it or it meets :data:`RUN_SAFETY_STEPS`; it has no second allotment to
+    carry on into. False, the budgets exactly as they were, for a
+    pay-per-use model, the demo model, a reading that fails, and a run whose
+    caller typed a budget (a job card, a custom agent's own, ``max_steps`` on
+    the request): that number is the caller's, whatever the model. The two
+    settings ("Max steps per run", "Steps for runs you start") are therefore
+    read for pay-per-use models only. Pure and cheap; never raises."""
+    try:
+        if _decompose.explicit_max_steps(session) is not None:
+            return False
+        from ..providers.billing import no_fixed_budget
+
+        config = platform.config
+        provider = str(getattr(session, "provider", "") or "").strip() or str(
+            getattr(config, "default_provider", "") or "")
+        model = str(getattr(session, "model", "") or "").strip() or str(
+            getattr(config, "default_model", "") or "")
+        return no_fixed_budget(provider, getattr(platform, "providers", None), config, model)
+    except Exception:  # noqa: BLE001 — unsure keeps the limit
+        return False
+
+
+def run_step_budget(platform, session) -> int:
+    """The steps THIS run's flat loop gets: :data:`RUN_SAFETY_STEPS` with no
+    step limit (:func:`run_has_no_step_limit`), else
+    :func:`resolve_max_steps`. The planned-steps lane keeps reading
+    ``resolve_max_steps`` (``decompose.session_step_budget``): its per-step
+    figure shapes a plan for a model that holds little, it is not a spend
+    limit, and it has no ceiling over the whole plan."""
+    if run_has_no_step_limit(platform, session):
+        return RUN_SAFETY_STEPS
+    return resolve_max_steps(session, platform.config)
+
+
 #: v1.402.0 (3b): what the model reads when an attended run spent its step
 #: budget and Iron Jarvis carries it on ONCE by itself — the same run, its
 #: whole conversation kept (no step is repeated), one more budget of the same
@@ -4266,7 +4317,10 @@ class AgentRuntime:
             # Where THIS run's own messages start — anything before is the
             # carried history, not work this run did (agents-07).
             run_from = len(messages)
-            _budget = resolve_max_steps(session, self.p.config)
+            # NO FIXED NUMBER on a local model or one on the user's plan
+            # (`run_has_no_step_limit`): the safety stop, and no carry-on.
+            _no_limit = run_has_no_step_limit(self.p, session)
+            _budget = RUN_SAFETY_STEPS if _no_limit else resolve_max_steps(session, self.p.config)
             # v1.402.0 (3b): the repeat breaker's streaks span BOTH of the
             # run's allotments (a call refused in the first is still refused
             # in the second). The first call reads an empty dict exactly as it
@@ -4285,7 +4339,8 @@ class AgentRuntime:
                 breaker_state=_flat_breaker,
                 transcript=True,
             )
-            _carry = not finished and not final_text and carries_on_at_step_limit(session)
+            _carry = (not finished and not final_text and not _no_limit
+                      and carries_on_at_step_limit(session))
             if _carry:
                 # v1.402.0 review: the carry-on is spending nobody pressed
                 # for — a custom agent that is paused, or whose monthly

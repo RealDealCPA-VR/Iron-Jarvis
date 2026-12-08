@@ -2853,6 +2853,7 @@ def test_every_reading_of_cost_or_place_asks_the_gone_check_or_says_why_it_need_
         ("providers/billing.py", "billing_kind"): "the cost reader itself",
         ("providers/billing.py", "is_pay_per_use"): "billing_kind as a bool",
         ("providers/billing.py", "adapter_pays"): "is_pay_per_use for an adapter",
+        ("providers/billing.py", "no_fixed_budget"): "is_pay_per_use as 'no fixed number of steps'",
         ("providers/egress.py", "model_place"): "the place reader",
         ("providers/egress.py", "egress_ok"): "the Local only predicate for a call",
         ("providers/egress.py", "check_egress"): "egress_ok that raises",
@@ -2933,6 +2934,8 @@ def test_every_reading_of_cost_or_place_asks_the_gone_check_or_says_why_it_need_
         # A reply's loop size (no fixed number on a local model or the plan).
         ("daemon/chat_turn.py", "no_round_limit"): "sizes a reply's loop; a gone model reads pay per use, "
                                                    "which KEEPS the limit; never a refusal or words",
+        ("agents/runtime.py", "run_has_no_step_limit"): "sizes a run's loop the same way: a gone model "
+                                                        "keeps the limit; never a refusal or words",
     }
     # 14-c: _next_tool_job's reason above holds only while every coding
     # tool's provider is the tool's own vendor, never a paired computer's.

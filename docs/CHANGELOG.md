@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.704.0
+
+**An agent run on your own model, or on your plan, works until it is done.** v1.699.0 took the fixed number of steps off chat replies on a model of your own or on your plan.
+
 ## v1.703.0
 
 **Moving a coding session to Grok just works.** A coding session ran out of usage on one account and was moved to Grok.
@@ -77,7 +81,3 @@
 ## v1.685.0
 
 **Iron Jarvis learns which kinds of suggestion you want.** Iron Jarvis's suggestions about your work (see "Iron Jarvis notices things about your work") now learn from your own answers.
-
-## v1.684.0
-
-**Queued work goes to whichever of your computers is free.** When you give an agent a task to do later (on its screen, **Assign work**), and another computer running Iron Jarvis is paired with this one, the task now has a chip: **Where it may run**.

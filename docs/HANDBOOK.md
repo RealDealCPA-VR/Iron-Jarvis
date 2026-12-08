@@ -1,7 +1,7 @@
 # Iron Jarvis — The Handbook
 
 *The user guide. What this app is, how to work it daily, and the rules it
-holds itself to. Current as of v1.703.0 (2026-11-19).*
+holds itself to. Current as of v1.704.0 (2026-11-19).*
 
 ---
 
@@ -126,6 +126,35 @@ Slack…), which opens the Directory; that is also an optional checklist step,
 something needs you — work cut off by a restart, a background task failing, a
 job waiting for an answer — one quiet line appears above the chat box, with
 **Open**.
+
+---
+
+## An agent run on your own model, or on your plan, works until it is done (v1.704.0)
+
+v1.699.0 took the fixed number of steps off chat replies on a model of your
+own or on your plan. Agent runs now work the same way.
+
+- **Free** (a model of your own, on this PC or your network) and **your
+  plan** (Claude Code, Codex and the other tools you signed in to): an agent
+  run has no fixed number of steps, whether you are watching it (from chat,
+  the Agents page, a project task) or it runs in the background (a schedule,
+  a goal, a workflow). It works until the model finishes or you stop it. One
+  guard is left for a model stuck in a loop: 1,000 steps. A run that meets it
+  stops and offers **Keep going**.
+- **Pay per use**: exactly as before. **Steps for runs you start** (60, and
+  the run carries on once by itself) and **Max steps per run** (12, for
+  background runs) now say they are for pay-per-use models.
+- **A number you set on the run itself is kept**, whatever the model: the
+  steps on a job card, a custom agent's own steps, or a number given when
+  the run is started.
+- When Iron Jarvis cannot tell which of the three a model is, it keeps the
+  limit.
+
+Nothing to set up. Approval cards, Ask first, Local only, low trust, a custom
+agent's monthly allowance and **Emergency stop** work as before, and your
+plan's own limits still apply. A run planned as a list of small steps (what
+Iron Jarvis does for a model that holds little) keeps its shape: a few tries
+for each step, and no limit over the whole plan, as before.
 
 ---
 

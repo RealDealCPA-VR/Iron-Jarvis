@@ -791,8 +791,9 @@ SETTINGS: tuple[SettingDef, ...] = (
       tier="ask-floor", restart=True, put=False, aliases=("mcp auto approve",)),
     # -------------------------------------------------------------- automation
     S("max_agent_steps", "Max steps per run", "automation", "number",
-      "Safety ceiling on how many steps one agent run may take. Runs you start and watch "
-      "(from chat, the Agents page, a project) use “Steps for runs you start” instead.",
+      "Safety ceiling on how many steps one agent run may take on a pay-per-use model. Runs "
+      "you start and watch (from chat, the Agents page, a project) use “Steps for runs you "
+      "start” instead. On a model of your own or on your plan a run has no fixed number of steps.",
       tier="ask", check=_range(1, 1000),
       # v1.434.0 (Wave 2 group E): "change the max steps setting to 30".
       aliases=("max steps",)),
@@ -800,8 +801,9 @@ SETTINGS: tuple[SettingDef, ...] = (
     # budget, and carries on ONCE by itself when it spends it.
     S("attended_run_steps", "Steps for runs you start", "automation", "number",
       "How many steps an agent run you start and watch (from chat, the Agents page, a project "
-      "task) may take when nothing else says. If it uses them all before finishing, it "
-      "carries on once by itself with the same number again, then stops and offers Keep going.",
+      "task) may take on a pay-per-use model when nothing else says. If it uses them all before "
+      "finishing, it carries on once by itself with the same number again, then stops and offers "
+      "Keep going. On a model of your own or on your plan a run has no fixed number of steps.",
       tier="allow", check=_range(12, 200),
       aliases=("attended steps", "steps for my runs", "agent step budget")),
     S("tool_call_timeout_s", "Time limit for one step (seconds)", "automation", "number",

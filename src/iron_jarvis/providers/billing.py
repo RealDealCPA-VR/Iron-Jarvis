@@ -113,6 +113,28 @@ def is_pay_per_use(
     return kind == COST_PAY
 
 
+def no_fixed_budget(provider: str, manager: Any = None, config: Any = None, model: str = "") -> bool:
+    """Does work on *provider* (for *model*) run with NO fixed number of
+    steps? The owner's decision: "there should be no budget for local models
+    ... no budget if running on a sub. The budget should be constrained to
+    APIs only." A step limit only ever bounded what the work could SPEND.
+
+    True for a model that is ``free`` (it stays on this network) or on the
+    user's ``plan``. False, the limits as they were, for a pay-per-use model,
+    for a reading that fails (a limit is never lifted on a guess), for no
+    provider at all, and for the demo model (not a model the user chose).
+    The ONE reading the chat lanes (``chat_turn.no_round_limit``) and the
+    agent runtime (``runtime.run_has_no_step_limit``) both ask. Never
+    raises."""
+    try:
+        p = str(provider or "").strip().lower()
+        if not p or p == "mock":
+            return False
+        return not is_pay_per_use(p, manager, config, str(model or "").strip(), unsure=True)
+    except Exception:  # noqa: BLE001 — unsure keeps the limit
+        return False
+
+
 def adapter_pays(adapter: Any, manager: Any = None, config: Any = None, *, unsure: bool = True) -> bool:
     """:func:`is_pay_per_use` for the adapter that would REALLY answer (its
     ``provider`` and ``model`` — a keyless ``anthropic`` resolves to the
@@ -222,5 +244,5 @@ def not_moved_for(exc: BaseException | None, manager: Any = None) -> str:
 __all__ = [
     "COST_FREE", "COST_PAY", "COST_PLAN", "COST_WORDS", "LEFT_OUT_ATTR", "PLAN_CLIS",
     "adapter_pays", "billing_kind", "is_pay_per_use", "left_out", "mark_left_out",
-    "not_moved_for", "not_moved_sentence", "served_cli",
+    "no_fixed_budget", "not_moved_for", "not_moved_sentence", "served_cli",
 ]

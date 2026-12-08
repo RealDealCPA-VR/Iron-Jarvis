@@ -134,10 +134,12 @@ def run_signals(platform, session: Session) -> dict[str, Any]:
     # v1.402.0: the run's REAL budget (``runtime.resolve_max_steps`` — an
     # attended run's default is "Steps for runs you start", not the
     # background ceiling), so a 30-step chat job is not read as "used all 12".
-    from ..agents.runtime import resolve_max_steps
+    # A run on a local model or the user's plan has no fixed number
+    # (``runtime.run_step_budget``): 60 steps there is not "used them all".
+    from ..agents.runtime import run_step_budget
 
     try:
-        max_steps = int(resolve_max_steps(session, platform.config) or 0)
+        max_steps = int(run_step_budget(platform, session) or 0)
     except (AttributeError, TypeError, ValueError):
         max_steps = int(getattr(session, "max_steps", None) or 0)
 

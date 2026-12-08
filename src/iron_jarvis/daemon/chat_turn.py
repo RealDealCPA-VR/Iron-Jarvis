@@ -9681,9 +9681,9 @@ def no_round_limit(d: Any, provider: str, model: str, *,
     guard left is the safety stop (:data:`MAX_TURN_ROUNDS`, the Build reply's
     own). False, the limits as they were, for:
 
-    * a pay-per-use model (``providers/billing.is_pay_per_use``, the ONE
-      definition of who pays), and a reading that fails: a limit is never
-      lifted on a guess;
+    * a pay-per-use model (``providers/billing.no_fixed_budget``, the ONE
+      reading, over the one definition of who pays), and a reading that
+      fails: a limit is never lifted on a guess;
     * the demo model: it is not a model the user chose, and nothing it
       writes is real work;
     * a turn whose CALLER set its budget (``round_budget``: a Build reply,
@@ -9697,14 +9697,12 @@ def no_round_limit(d: Any, provider: str, model: str, *,
     if round_budget is not None:
         return False
     try:
-        from ..providers.billing import is_pay_per_use
+        from ..providers.billing import no_fixed_budget
 
         config = d.platform.config
-        p = (str(provider or "").strip() or str(getattr(config, "default_provider", "") or "")).lower()
-        if not p or p == "mock":
-            return False
+        p = str(provider or "").strip() or str(getattr(config, "default_provider", "") or "")
         m = str(model or "").strip() or str(getattr(config, "default_model", "") or "")
-        return not is_pay_per_use(p, d.platform.providers, config, m, unsure=True)
+        return no_fixed_budget(p, d.platform.providers, config, m)
     except Exception:  # noqa: BLE001 — unsure keeps the limit
         return False
 
