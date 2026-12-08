@@ -290,6 +290,11 @@ class Package:
     code_files: list = field(default_factory=list)
     code_submodules: list = field(default_factory=list)
     code_seen: str = ""
+    #: H-11 review round 5: a coding session's refusal that is said after
+    #: every refusal said before H-11 (a git filter that could not clean a
+    #: file: ``hand_over_code.filter_failed_words``), read by
+    #: :func:`refusal_for` after the other computer's. "" = none.
+    code_refusal: str = ""
 
     @property
     def total_bytes(self) -> int:
@@ -585,12 +590,19 @@ def build_package(engine: Any, thread_id: str, home: Any = "", *, own_turn: bool
     return _capped(pkg)
 
 
+def over_caps(files: list[PackFile]) -> bool:
+    """D-41.3's caps: more files than :data:`FILES_MAX`, more than
+    :data:`TOTAL_BYTES` in all, or one over :data:`FILE_BYTES`. Pure."""
+    return (len(files) > FILES_MAX or sum(f.size for f in files) > TOTAL_BYTES
+            or any(f.size > FILE_BYTES for f in files))
+
+
 def _capped(pkg: Package) -> Package:
     """D-41.3's caps, said in words (a coding session's in its own)."""
     if pkg.refusal:
         return pkg
     big = [(f.name, f.size) for f in pkg.files if f.size > FILE_BYTES]
-    if len(pkg.files) > FILES_MAX or pkg.total_bytes > TOTAL_BYTES or big:
+    if over_caps(pkg.files):
         if pkg.code:
             # 41-d: in the session's own words (never the files' names).
             from .hand_over_code import too_big_words
@@ -831,7 +843,14 @@ def _asks_open(platform: Any, thread_id: str) -> bool:
 
 def refusal_for(platform: Any, pkg: Package, peer: Any) -> tuple[int, str]:
     """``(status, words)`` when the chat may not go to ``peer``, else
-    ``(0, "")``. BLOCKING."""
+    ``(0, "")``. BLOCKING.
+
+    The order (H-11 review round 5): the package's own refusals, then the
+    other computer's, as before H-11; then H-11's ``code_refusal`` (a git
+    filter that could not clean a file), LAST: before H-11 such a session
+    packed, so it heard every refusal above, and a refusal H-11 added never
+    takes their place. :func:`_send_package` checks the card's mark after
+    this (``NOT_NAMED``, ``CHANGED_SINCE``) for the same reason."""
     from ..providers.egress import private_host
 
     if pkg.refusal:
@@ -852,6 +871,8 @@ def refusal_for(platform: Any, pkg: Package, peer: Any) -> tuple[int, str]:
         return 503, UNREADABLE
     if working_on(platform.engine, pkg.thread_id) is not None:
         return 409, already_words(name)
+    if pkg.code_refusal:
+        return 409, pkg.code_refusal
     return 0, ""
 
 
@@ -962,7 +983,8 @@ async def send_chat(platform: Any, thread_id: str, peer_name: str, *, own_turn: 
     differs from it (another branch, a commit, a file more or less), nothing
     goes and the card is to be read again (:data:`hand_over_code.CHANGED_SINCE`);
     ``seen`` :data:`hand_over_code.UNNAMED` (the chat's card said nothing
-    of what would go) refuses a coding session too (``NOT_NAMED``)."""
+    of what would go) refuses a coding session too (``NOT_NAMED``). Both
+    after every other refusal (:func:`_send_package`)."""
     from ..peers.store import store_for
 
     try:
@@ -972,12 +994,7 @@ async def send_chat(platform: Any, thread_id: str, peer_name: str, *, own_turn: 
         return {"ok": False, "status": 503, "words": UNREADABLE}
     pkg = await _package(platform, thread_id, own_turn)
     try:
-        if seen and pkg.code and not pkg.refusal and pkg.code_seen != seen:
-            from .hand_over_code import CHANGED_SINCE, NOT_NAMED, UNNAMED
-
-            log.info("hand-over: the coding session is not what its card named; nothing sent")
-            return {"ok": False, "status": 409, "words": NOT_NAMED if seen == UNNAMED else CHANGED_SINCE}
-        return await _send_package(platform, store, peer, pkg)
+        return await _send_package(platform, store, peer, pkg, seen=seen)
     finally:
         # 41-d: the bundle and the patch made for this send go, sent or not.
         await asyncio.to_thread(_drop_scratch, pkg)
@@ -1008,10 +1025,20 @@ def _drop_scratch(pkg: Package) -> None:
         pkg.scratch = ""
 
 
-async def _send_package(platform: Any, store: Any, peer: Any, pkg: Package) -> dict[str, Any]:
+async def _send_package(platform: Any, store: Any, peer: Any, pkg: Package, *, seen: str = "") -> dict[str, Any]:
     status, why = await asyncio.to_thread(refusal_for, platform, pkg, peer)
     if status:
         return {"ok": False, "status": status, "words": why}
+    # H-11 review round 5: the card's mark is checked only AFTER every other
+    # refusal (the package's, the other computer's, the filter's), so it
+    # never takes the place of one: a chat card whose look was refused keeps
+    # UNNAMED, and asked again it gets the same card, so a check before them
+    # hid their words for good.
+    if seen and pkg.code and pkg.code_seen != seen:
+        from .hand_over_code import CHANGED_SINCE, NOT_NAMED, UNNAMED
+
+        log.info("hand-over: the coding session is not what its card named; nothing sent")
+        return {"ok": False, "status": 409, "words": NOT_NAMED if seen == UNNAMED else CHANGED_SINCE}
     name = str(peer.name)
     settled: list = []
     rec_id = await asyncio.to_thread(functools.partial(claim_out, settled=settled), platform.engine, pkg, peer)

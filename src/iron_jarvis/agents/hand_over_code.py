@@ -672,6 +672,11 @@ class Packed:
     #: H-11: the repositories inside the session's folder (submodules),
     #: which do not travel (:func:`submodule_words`).
     submodules: "list[str]" = field(default_factory=list)
+    #: H-11 review round 5: the files whose git filter could not clean them
+    #: (:func:`_filter_failed`). When there are any, the patch was made
+    #: WITHOUT them and the send is refused (:func:`filter_failed_words`,
+    #: said after every older refusal, ``hand_over.refusal_for``).
+    unclean: "list[str]" = field(default_factory=list)
 
     def facts(self) -> dict[str, Any]:
         return {"head": self.head, "branch": self.branch, "subdir": self.subdir,
@@ -1038,12 +1043,25 @@ def pack(folder: str, scratch: Path) -> "Packed | str":
         # (:data:`_PATCH_FORM`).
         diff = _git(["diff", "--binary", *_PATCH_FORM, sha, "--", spec], root,
                     env_extra=index, keep_bytes=True, required=required)
+        unclean: list[str] = []
         if not diff.ok:
-            failed = _filter_failed(root, sha, [p for p, _name in found], index, required) if required else []
-            if failed:
-                log.warning("hand-over: a git filter could not clean %d file(s) of a coding session", len(failed))
-                return filter_failed_words(failed)
-            raise _GitFailed("diff", diff)
+            unclean = _filter_failed(root, sha, [p for p, _name in found], index, required) if required else []
+            if not unclean:
+                raise _GitFailed("diff", diff)
+            log.warning("hand-over: a git filter could not clean %d file(s) of a coding session", len(unclean))
+            # H-11 review round 5: the filter's refusal is said LAST, after
+            # every refusal said before H-11 (``hand_over.refusal_for``), so
+            # the pack goes on as before H-11 but without those files: the
+            # throwaway index forgets them (the paths on stdin, never words)
+            # and the patch is made again, their plain text never made. The
+            # refusals read from the patch (H-10's, below; the size caps)
+            # come first, as they did.
+            _git_ok(["update-index", "-z", "--force-remove", "--stdin"], root, env_extra=index,
+                    input=b"".join(p.encode("utf-8") + b"\0" for p in unclean))
+            diff = _git(["diff", "--binary", *_PATCH_FORM, sha, "--", spec], root,
+                        env_extra=index, keep_bytes=True, required=required)
+            if not diff.ok:
+                raise _GitFailed("diff", diff)
         patch = scratch / PATCH_NAME
         patch.write_bytes(diff.stdout or b"")
         # H-11: the files the cards name and count ARE the patch's, read
@@ -1077,7 +1095,7 @@ def pack(folder: str, scratch: Path) -> "Packed | str":
         return NOT_PACKED
     return Packed(bundle=str(bundle), patch=str(patch), head=sha, branch=branch, subdir=subdir,
                   commits=commits, changes=changes, filtered=filtered, stand_ins=stand_ins, repo=root.name,
-                  files=files, submodules=submodules)
+                  files=files, submodules=submodules, unclean=unclean)
 
 
 def scratch_for(home: Any) -> Path:
@@ -1135,7 +1153,7 @@ def _pack_into(pkg: Any, home: Any, folder: str, tool: str, handoff_of: Any) -> 
     """The bundle and the patch of ``folder`` as ``pkg``'s files, the tool
     and the written hand-off (``handoff_of()``). BLOCKING; raises only what
     the caller turns into words."""
-    from .hand_over import PackFile
+    from .hand_over import PackFile, over_caps
 
     scratch = scratch_for(home)
     got = pack(folder, scratch)
@@ -1143,11 +1161,25 @@ def _pack_into(pkg: Any, home: Any, folder: str, tool: str, handoff_of: Any) -> 
         drop_scratch(scratch)
         pkg.refusal = got
         return
-    pkg.scratch = str(scratch)
-    pkg.files = [
+    files = [
         PackFile(path=got.bundle, name=BUNDLE_NAME, size=Path(got.bundle).stat().st_size),
         PackFile(path=got.patch, name=PATCH_NAME, size=Path(got.patch).stat().st_size),
     ]
+    if got.unclean:
+        # H-11 review round 5: a filter that could not clean a file. The
+        # size caps are said first, as before H-11 (their size of the
+        # changes read without those files); else the filter's refusal,
+        # which ``refusal_for`` says after the other computer's. Nothing of
+        # this pack is kept: the card shows what it showed for any refusal
+        # of the pack (no branch line, no names), and nothing can go.
+        drop_scratch(scratch)
+        if over_caps(files):
+            pkg.refusal = too_big_words(files)
+        else:
+            pkg.code_refusal = filter_failed_words(list(got.unclean))
+        return
+    pkg.scratch = str(scratch)
+    pkg.files = files
     pkg.outside = 0
     handoff = str(handoff_of() or "")
     pkg.code = {"kind": CODE_KIND, "tool": tool, **got.facts(), "handoff": handoff[:HANDOFF_CHARS]}

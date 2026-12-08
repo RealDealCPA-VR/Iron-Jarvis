@@ -1932,6 +1932,10 @@ _GIT_WORDS: dict[str, set[str]] = {
     "bundle": {"create", "-q", "list-heads", "HEAD"},
     "rev-list": {"--count"},
     "read-tree": set(),
+    # H-11 review round 5: a file whose filter could not clean it is taken
+    # out of the THROWAWAY index (its paths on stdin), so the pack goes on
+    # without its plain text; it writes that index only, and emits nothing.
+    "update-index": {"-z", "--force-remove", "--stdin"},
     # H-11 review: the desk records each executable mark that arrives
     # (``_record_marks``): it writes the copy's index, never reads a file's
     # contents, and emits nothing that crosses the link.

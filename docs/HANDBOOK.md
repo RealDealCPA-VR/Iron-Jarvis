@@ -849,8 +849,13 @@ show on this PC's screen only, never in the words that can reach your phone.
 That holds when a Send is refused because of some of its files too (a git
 filter that fails, or changes the desk could not put in place, below): the
 answer in the chat counts them, and the card that **Send** opens from the
-session's **⋯** menu on the PC names them. A card that could not say what
-would go sends nothing when you allow it; ask again, and the new card says it.
+session's **⋯** menu on the PC names them. When a Send you ask for in words
+is refused for another reason (the desk does not take hand-overs, for one),
+its card says only where it would go, and allowing it gives you that reason,
+each time you ask. If the card could not say what would go and what stopped
+it has cleared since, or the card could not be read, nothing is sent: the
+answer asks you to look at the card again, and asking again brings a card
+that names the changes.
 Your own folder, your branch and what you staged are not changed: the changes
 are read into a copy that is thrown away after the send.
 
@@ -902,7 +907,9 @@ desk could not put in place as git stores them: the laptop tries them on a
 throwaway copy first, and the card names up to three of their files and asks
 you to commit them. So is a file whose git filter fails to turn it into what
 git stores: it would otherwise have gone as it is in your folder, so the card
-names it and nothing is sent. If the desk cannot open it (its Iron Jarvis folder is too
+names it and nothing is sent. When one of the reasons above holds as well,
+that is the reason you are told, ahead of the git filter's and ahead of a
+card that no longer matches the session. If the desk cannot open it (its Iron Jarvis folder is too
 deep for git, the changes still do not apply there, its
 model is not on its own network for a Local only session, or something else
 fails once the session there has opened), the laptop is told why, and nothing

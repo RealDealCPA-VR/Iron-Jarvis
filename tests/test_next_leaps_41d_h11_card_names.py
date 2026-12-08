@@ -25,7 +25,9 @@ two-computer harness where a desk is needed):
      PC's screen only;
   N7 the chat card's "no uncommitted changes"; a worktree session's index;
   N8 a Send refused in chat counts its files (the page's card names them),
-     and a chat card that named nothing never sends (review round 4).
+     and a chat card that named nothing never sends (review round 4);
+  N9 an H-11 check never takes the place of a refusal said before H-11:
+     the other computer's five, the size caps, H-10's (review round 5).
 """
 
 from __future__ import annotations
@@ -410,11 +412,15 @@ def test_a_filter_whose_clean_step_fails_is_refused_by_name_in_any_language(tmp_
 
     monkeypatch.setattr(HC, "_git", wordless)
     got = HC.pack(str(repo), tmp_path / "scratch")
-    assert got == HC.filter_failed_words(["keys.vault"]), got
-    assert got == ("The git filter of keys.vault could not turn it into what git stores, so nothing was sent: it "
-                   "would have gone as it is in your folder. Check that filter, then send it again.")
-    assert not (tmp_path / "scratch" / HC.PATCH_NAME).exists() or b"PLAIN WORDS" not in (
-        tmp_path / "scratch" / HC.PATCH_NAME).read_bytes()
+    # H-11 review round 5: the pack goes on without the file (so the
+    # refusals said before H-11 come first) and names it for the refusal.
+    assert isinstance(got, HC.Packed) and got.unclean == ["keys.vault"], got
+    assert HC.filter_failed_words(got.unclean) == (
+        "The git filter of keys.vault could not turn it into what git stores, so nothing was sent: it would have "
+        "gone as it is in your folder. Check that filter, then send it again.")
+    # Its plain text is never made, not even in this PC's scratch folder.
+    assert "keys.vault" not in [p for p, _how in got.files], got.files
+    assert b"PLAIN WORDS" not in Path(got.patch).read_bytes()
 
 
 async def test_a_session_whose_filter_fails_sends_nothing(tmp_path, lan):
@@ -782,6 +788,10 @@ def test_a_send_refused_in_chat_names_no_file_in_any_frame_of_the_stream_lane(tm
 
     app = create_app(str(tmp_path / "laptop"))
     monkeypatch.setattr(chat_routes, "_ASK_POLL_S", 0.05)
+    # A desk that takes hand-overs (H-11 review round 5: the filter's
+    # refusal comes after the other computer's, so with no desk this turn
+    # was told "No paired computer has that name.").
+    _a_desk_that_takes_hand_overs(app)
     tid = _session(app, _failing_filter_repo(tmp_path))
     _script(app, [ToolCall(id="s1", name="send_to_computer", arguments={"computer": "desk"})])
     frames = _stream(app, _body("send this session to my desk", thread_id=tid), answer="once")
@@ -841,3 +851,196 @@ async def test_a_chat_card_that_named_nothing_never_sends_what_it_did_not_name(t
         assert out.ok is True and out.output == HC.sent_line("desk"), out
         await _settled(b)
     assert len(_hand_overs_sent(net)) == 1
+
+
+# --------------------------------------------------------------------------- #
+# N9 — an H-11 check never takes the place of a refusal said before H-11
+#      (H-11 review round 5)
+# --------------------------------------------------------------------------- #
+
+#: The other computer's refusals, in the words and with the status master
+#: (v1.705.0, before H-11) gave each. Literal: the vocabulary rule applies,
+#: and a change of these words is a change this test must see.
+_THEIR_REFUSALS: dict[str, tuple[int, str]] = {
+    "unknown": (404, "No paired computer has that name."),
+    "switch_off": (403, "desk does not let this computer hand it a whole chat. On desk, open Settings › "
+                        "Connections › Your other computers and turn on “Hand me a whole chat” for this computer, "
+                        "then press Check here."),
+    "local_only": (409, "This chat is Local only, and desk is not on your own network, so it was not sent. "
+                        "Nothing left this computer."),
+    "ask_open": (409, "This chat is waiting for your answer. Answer it first, then send the chat to desk."),
+    "already": (409, "This chat is already with desk. Its result comes back here."),
+}
+
+
+def _their_refusal(app: Any, tid: str, why: str) -> None:
+    """Make the other computer (or this chat's state with it) refuse
+    ``why``; "unknown" and "switch_off" need nothing here (the name sent to,
+    the pairing)."""
+    from sqlmodel import select
+
+    from iron_jarvis.core.db import session_scope
+    from iron_jarvis.core.models import ChatThreadRecord
+    from iron_jarvis.peers import ask_back as AB
+    from iron_jarvis.peers.models import HandOverRecord, PeerRecord
+
+    engine = app.state.platform.engine
+    if why == "local_only":
+        S.update(engine, tid, setup={"local_only": True})
+        with session_scope(engine) as db:
+            peer = db.exec(select(PeerRecord).where(PeerRecord.name == "desk")).one()
+            peer.address = "http://203.0.113.7:8787"
+            db.add(peer)
+            db.commit()
+    elif why == "ask_open":
+        with session_scope(engine) as db:
+            row = db.get(ChatThreadRecord, tid)
+            lines = json.loads(row.messages_json or "[]")
+            lines.append({"role": "assistant", "content": "Which list?", "panelWho": "remote:desk",
+                          AB.LINE_KEY: {"id": "q1", "peer": "desk", "session": "s1", "state": AB.OPEN,
+                                        "until": "2026-12-05T10:00:00+00:00"}})
+            row.messages_json = json.dumps(lines)
+            db.add(row)
+            db.commit()
+    elif why == "already":
+        with session_scope(engine) as db:
+            db.add(HandOverRecord(direction=HO.OUT, peer_name="desk", chat_id=tid, title="Sent before",
+                                  state=HO.WORKING))
+            db.commit()
+
+
+def _break_a_filter(tmp_path: Path, repo: Path) -> None:
+    """A new file whose git filter's clean step fails (``required`` unset),
+    in a repository that already packs; only ``.gitattributes`` is
+    committed (the user's staged change stays staged)."""
+    (repo / ".gitattributes").write_text("*.vault filter=vault\n", encoding="utf-8", newline="\n")
+    _g(repo, "add", ".gitattributes")
+    _g(repo, "commit", "-q", "-m", "attributes", "--", ".gitattributes")
+    script = tmp_path / "clean_breaks.py"
+    script.write_text("import sys\nsys.stdin.buffer.read()\nsys.exit(1)\n", encoding="utf-8")
+    _g(repo, "config", "filter.vault.clean", f'"{sys.executable.replace(chr(92), "/")}" "{script.as_posix()}"')
+    (repo / "keys.vault").write_text("PLAIN WORDS NEVER TO LEAVE\n", encoding="utf-8", newline="\n")
+    probe = HC.pack(str(repo), tmp_path / "probe-filter")
+    HC.drop_scratch(tmp_path / "probe-filter")
+    assert isinstance(probe, HC.Packed) and probe.unclean == ["keys.vault"], probe
+
+
+def _a_desk_that_takes_hand_overs(app: Any) -> None:
+    """A pairing named "desk" on the user's network whose last answer lets
+    this computer hand it a whole chat (no second app: nothing is sent)."""
+    from iron_jarvis.core.db import session_scope
+    from iron_jarvis.peers import allows as A
+    from iron_jarvis.peers.models import PeerRecord
+
+    with session_scope(app.state.platform.engine) as db:
+        db.add(PeerRecord(name="desk", address="http://10.0.0.2:8787",
+                          they_allow_json=json.dumps({"allows": [A.HAND_OVER], "at": "2026-12-01T00:00:00+00:00"})))
+        db.commit()
+
+
+@pytest.mark.parametrize("why", sorted(_THEIR_REFUSALS))
+async def test_a_coding_session_hears_the_other_computers_refusal_never_an_h11_check_in_its_place(
+    tmp_path, lan, why
+):
+    """The reviewer's probe (round 5): sent from chat, a coding session's
+    card is refused by the other computer, so it names nothing (``UNNAMED``)
+    and its Send was told ``NOT_NAMED`` instead of the real reason, on every
+    try. Through the REAL tool on 41-c's two apps, each of the other
+    computer's refusals is said in master's words: from chat on a first and a
+    second try (the ``UNNAMED`` mark), from the page with a mark the session
+    no longer has (``CHANGED_SINCE``), and, once a git filter fails, from
+    both doors (the filter's refusal). Nothing is sent."""
+    from iron_jarvis.peers.hand_over_tool import SendToComputerTool
+
+    status, said = _THEIR_REFUSALS[why]
+    a, b = _two(tmp_path)
+    net = lan({A_HOST: a, B_HOST: b})
+    repo = _repo(tmp_path)
+    tid = _session(a, repo)
+    tool = SendToComputerTool(a.state.platform)
+    ctx = SimpleNamespace(thread_id=tid)
+    to = "nowhere" if why == "unknown" else "desk"
+    async with _client(A_HOST) as ca, _client(B_HOST) as cb:
+        await _pair(ca, cb, hand_over=why != "switch_off")
+        _their_refusal(a, tid, why)
+        for _try in range(2):
+            card = await tool.spend_check({"computer": to}, ctx)
+            assert card.words == f"Send this chat to {to}" and card.pc_detail is None, card
+            out = await tool.execute({"computer": to}, ctx)
+            assert out.ok is False and out.error == said, (why, _try, out)
+        r = await ca.post(f"/peers/{to}/hand-over", json={"thread_id": tid, "seen": "0" * 32})
+        assert r.status_code == status and r.json()["detail"] == said, r.text
+        _break_a_filter(tmp_path, repo)
+        view = (await ca.get(f"/peers/{to}/hand-over", params={"thread_id": tid})).json()
+        assert view["refusal"] == said, view
+        r = await ca.post(f"/peers/{to}/hand-over", json={"thread_id": tid})
+        assert r.status_code == status and r.json()["detail"] == said, r.text
+        await tool.spend_check({"computer": to}, ctx)
+        out = await tool.execute({"computer": to}, ctx)
+        assert out.ok is False and out.error == said, (why, "filter", out)
+    assert _hand_overs_sent(net) == [] and not any(c["method"] == "PUT" for c in net.calls)
+    assert all(b"PLAIN WORDS" not in (c["body"] or b"") for c in net.calls)
+
+
+#: master's size refusal for a coding session begins so (its sizes follow).
+_TOO_BIG = "This coding session's branch with its history is "
+
+
+async def test_the_size_cap_is_said_before_every_h11_check(tmp_path, lan, monkeypatch):
+    """The size caps (D-41.3) refused a coding session before H-11; they
+    still come first: before the chat card's ``UNNAMED`` mark, a page mark
+    the session no longer has, and a git filter that fails (the pack goes on
+    without that file, so the caps are read; their size of the changes is
+    read without it)."""
+    from iron_jarvis.peers.hand_over_tool import SendToComputerTool
+
+    monkeypatch.setattr(HO, "TOTAL_BYTES", 1)
+    a, b = _two(tmp_path)
+    net = lan({A_HOST: a, B_HOST: b})
+    repo = _repo(tmp_path)
+    tid = _session(a, repo)
+    tool = SendToComputerTool(a.state.platform)
+    ctx = SimpleNamespace(thread_id=tid)
+    async with _client(A_HOST) as ca, _client(B_HOST) as cb:
+        await _pair(ca, cb)
+        said = (await ca.get("/peers/desk/hand-over", params={"thread_id": tid})).json()["refusal"]
+        assert said.startswith(_TOO_BIG) and said.endswith(" Nothing was sent."), said
+        for _try in range(2):
+            card = await tool.spend_check({"computer": "desk"}, ctx)
+            assert card.words == "Send this chat to desk", card
+            out = await tool.execute({"computer": "desk"}, ctx)
+            assert out.ok is False and out.error == said, out
+        r = await ca.post("/peers/desk/hand-over", json={"thread_id": tid, "seen": "0" * 32})
+        assert r.status_code == 409 and r.json()["detail"] == said, r.text
+        _break_a_filter(tmp_path, repo)
+        view = (await ca.get("/peers/desk/hand-over", params={"thread_id": tid})).json()
+        assert view["refusal"].startswith(_TOO_BIG), view
+        r = await ca.post("/peers/desk/hand-over", json={"thread_id": tid})
+        assert r.status_code == 409 and r.json()["detail"].startswith(_TOO_BIG), r.text
+        await tool.spend_check({"computer": "desk"}, ctx)
+        out = await tool.execute({"computer": "desk"}, ctx)
+        assert out.ok is False and out.error.startswith(_TOO_BIG), out
+    assert _hand_overs_sent(net) == []
+
+
+def test_a_filter_that_fails_never_hides_changes_the_other_computer_could_not_put_in_place(tmp_path, monkeypatch):
+    """H-10's refusal (changes the other computer could not put in place)
+    was said before H-11 for a session whose filter also failed (its plain
+    text travelled in the patch then). It still is, in master's words: the
+    pack goes on without the file whose filter failed. The patch's form
+    before H-10 is put back (a textconv driver's plain text), the only way
+    known to make H-10's check refuse, and a second filter cannot clean a
+    new file."""
+    from tests.test_next_leaps_41d_hand_over_code import _vault_repo
+
+    monkeypatch.setattr(HC, "_PATCH_FORM", tuple(f for f in HC._PATCH_FORM if f != "--no-textconv"))
+    repo = _vault_repo(tmp_path, "text")
+    (repo / ".gitattributes").write_text("*.vault filter=vault diff=vault\n*.broken filter=broken\n",
+                                         encoding="utf-8", newline="\n")
+    script = tmp_path / "clean_breaks.py"
+    script.write_text("import sys\nsys.stdin.buffer.read()\nsys.exit(1)\n", encoding="utf-8")
+    _g(repo, "config", "filter.broken.clean", f'"{sys.executable.replace(chr(92), "/")}" "{script.as_posix()}"')
+    (repo / "keys.broken").write_text("PLAIN WORDS NEVER TO LEAVE\n", encoding="utf-8", newline="\n")
+    got = HC.pack(str(repo), tmp_path / "scratch")
+    assert got == ("The uncommitted changes to notes/garden.vault would not go into place on the other computer "
+                   "as git stores them, so nothing was sent. Commit them, then send it again."), got
