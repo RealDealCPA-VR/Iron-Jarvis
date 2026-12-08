@@ -146,6 +146,12 @@ async def test_a_tasks_own_limits_refuse_too(db_dir: Path, monkeypatch: pytest.M
                     {"program": "Notes", "control": "7.1.1.1", "text": str(want)}, task_scope=object())
     assert res.ok is False and "read-only for this task" in res.error
     assert seen == [want.resolve()] and act.requests == []
+    # At a commit too: Save with the box read holding that path (round 9).
+    act, look, tools = _setup(db_dir, monkeypatch, value=str(want))
+    res = await _do(db_dir, look, tools["desktop_press"], {"program": "Notes", "control": "7.1.2"},
+                    task_scope=object())
+    assert res.ok is False and "read-only for this task" in res.error and "was not pressed" in res.error
+    assert act.requests == []
 
 
 PROTECTED_WORDS = "one of Iron Jarvis's own protected folders"

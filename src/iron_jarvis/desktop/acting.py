@@ -185,8 +185,7 @@ FULL_PATH = (
 #: in ``dialogs.box_key``), the path that was checked (35-b review round 9).
 NOT_THE_CHECKED_PATH = (
     "The file name box holds {path}, which leads to {other} through a linked folder, a short name or a dot "
-    "or a space at the end of a name, so a Save or Open dialog given that text may use another place, and "
-    "Jarvis does not press it."
+    "or a space at the end of a name, so a Save or Open dialog given that text may use another place."
 )
 OUTSIDE = (
     "In a Save, Export or Open dialog Jarvis uses files only inside this chat's folder ({folder}), and "
@@ -904,9 +903,12 @@ def _not_as_named(target: Path, root: Path, text: str = "", base: "Path | None" 
     (``os.path.abspath`` is ``GetFullPathNameW`` on Windows) when it differs:
     a dot or a space dropped at the end of a name, a name this Windows keeps
     for a device (``NUL``; ``CON`` and ``COM1`` too on older versions), a
-    long-path prefix; (d) and (f), the file itself and the files a dialog
-    may add an ending to it to reach (:func:`_last_part`). The characters,
-    (e), are :func:`_odd_character`'s, before ``safe_path``. BLOCKING."""
+    long-path prefix; (e) and (h), the characters of the path Jarvis types
+    (:func:`_odd_character`; the text's own were read before ``safe_path``:
+    a link to a folder named with a percent sign puts one in the box only
+    when the resolved path is typed); (d) and (f), the file itself and the
+    files a dialog may add an ending to it to reach (:func:`_last_part`).
+    BLOCKING."""
     typed = str(target)
     text = text or typed
     base = base or root
@@ -920,6 +922,9 @@ def _not_as_named(target: Path, root: Path, text: str = "", base: "Path | None" 
         other = os.path.abspath(typed)
         if typed.startswith(("\\\\", "//")) or os.path.normcase(other) != os.path.normcase(typed):
             return NOT_AS_WRITTEN.format(path=typed, other=other)
+    why = _odd_character(typed)
+    if why:
+        return why
     return _last_part(text, target)
 
 

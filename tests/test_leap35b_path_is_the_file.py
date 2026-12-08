@@ -740,6 +740,35 @@ async def test_a_link_to_a_folder_so_named_is_refused_before_typing_and_at_save(
     assert [r["dialog"]["checked"] for r in act.requests] == ([""] if where == "saved_now" else [])
 
 
+# ===== (e) and (h) through a link: the path Jarvis types is read too (round 9) ==
+#
+# The text's characters are read before anything is opened; Jarvis types the
+# RESOLVED path, so its characters are read as well: a link inside the chat's
+# folder to a folder whose name holds a percent sign (a dialog replaces
+# %NAME% with a folder of this PC), or a character older programs read as
+# another, would put it in the box.
+
+THROUGH_A_LINK = [("50% off", PERCENT), ("x＼y", OLDER)]
+
+
+@pytest.mark.parametrize(("name", "words"), THROUGH_A_LINK)
+async def test_a_link_to_a_folder_named_with_a_character_a_dialog_reads_otherwise_is_refused(
+    db_dir: Path, monkeypatch: pytest.MonkeyPatch, plain: None, name: str, words: str
+) -> None:
+    monkeypatch.setattr(acting, "_ansi_reads", lambda ch: "\\" if ch == "＼" else "")
+    work = db_dir / "work"
+    (work / name).mkdir()
+    _link(work / name, work / "plain")
+    text = str(work / "plain" / "x.pdf")
+    assert acting._odd_character(text) == ""  # nothing as written
+    for as_is in (False, True):
+        path, why = acting.check_save_path(_ctx(work), text, as_is=as_is)
+        assert path == "" and words in why, (as_is, why)
+    res, act, _answers = await _type(db_dir, monkeypatch, text)
+    assert res.ok is False and words in res.error and "Nothing was typed" in res.error, res.error
+    assert act.requests == []
+
+
 # ================ (g) the text the dialog uses IS the path checked (round 9) ==
 #
 # A commit hands the dialog the box's TEXT, so no step between that text and
@@ -876,6 +905,37 @@ async def test_a_path_with_no_drive_letter_or_in_the_scratch_folder_is_refused_b
     res, act, _answers = await _type(db_dir, monkeypatch, scratch)
     assert res.ok is False and OUTSIDE in res.error and "Nothing was typed" in res.error, res.error
     assert act.requests == []
+
+
+@pytest.mark.parametrize("when", ["read", "now"])
+async def test_a_commit_of_a_path_outside_the_chats_folder_is_refused(
+    db_dir: Path, monkeypatch: pytest.MonkeyPatch, plain: None, when: str
+) -> None:
+    # safe_path's end, at a commit: a plain path in a folder that exists
+    # outside the chat's folder, which no other clause refuses (round 9).
+    text = str(db_dir / "elsewhere" / "x.pdf")
+    if when == "read":
+        res, act, _answers = await _press_save(db_dir, monkeypatch, text)
+    else:
+        res, act, _answers = await _press_save(db_dir, monkeypatch, str(db_dir / "work" / "x.pdf"), now=text)
+    assert res.ok is False and OUTSIDE in res.error and "was not pressed" in res.error, res.error
+    assert [r["dialog"]["checked"] for r in act.requests] == ([] if when == "read" else [""])
+
+
+@WINDOWS
+def test_a_checked_path_windows_gives_back_with_a_long_path_prefix_is_refused(
+    ws: Path, monkeypatch: pytest.MonkeyPatch, plain: None
+) -> None:
+    # resolve() may give a long path back with \\?\ in front. The path Jarvis
+    # types, and hands the child as checked, never starts with two
+    # backslashes: it is refused (NOT_AS_WRITTEN), never typed (round 9).
+    from iron_jarvis.tools import base
+
+    real = base.safe_path
+    monkeypatch.setattr(base, "safe_path", lambda w, rel: Path("\\\\?\\" + str(real(w, rel))))
+    for as_is in (False, True):
+        path, why = acting.check_save_path(_ctx(ws), str(ws / "x.pdf"), as_is=as_is)
+        assert path == "" and AS_WRITTEN in why, (as_is, why)
 
 
 # ===================== every check, at a commit (round 9: each half named) ==

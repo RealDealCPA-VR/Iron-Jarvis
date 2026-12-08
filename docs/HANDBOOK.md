@@ -704,7 +704,10 @@ controls, the way Windows lets screen readers use them, never with your mouse.
   - with a name ending in a dot and braces, like "docs.{...}", which
     Windows reads as a special place;
   - through a folder, from the chat's folder down, that holds a desktop.ini
-    file (a customised folder, which Windows can show as another place);
+    file (a customised folder, which Windows can show as another place).
+    Windows itself puts one in your Documents and Desktop folders, so in a
+    chat whose folder is Documents or Desktop every path is refused: open
+    the chat in a folder inside them instead;
   - to a shortcut: a .lnk, .url, .pif, .website or .appref-ms file, or a
     type this PC's Windows marks as a shortcut or opens as a folder (like
     .zip), read when the path is checked; a type whose entry Jarvis cannot
@@ -720,7 +723,8 @@ controls, the way Windows lets screen readers use them, never with your mouse.
     .txt to the name;
   - with a colon after the drive, with a name Windows reads as another (a
     dot or a space at the end of a name, or a device such as NUL), or that
-    starts with two backslashes.
+    does not start with a drive letter and a colon, then a backslash or a
+    slash (like C:\), such as one that starts with two backslashes.
 
   A linked folder inside the chat's folder is checked where it leads. A
   path that fails any of this is refused before a single letter is typed,
@@ -729,10 +733,14 @@ controls, the way Windows lets screen readers use them, never with your mouse.
   only while the box still holds the path that was checked (for Enter or
   Space, checked again just before the key). When the box, as Jarvis last
   saw it, holds anything else, Save is refused before you are asked
-  anything. This holds whatever the dialog's buttons say (Windows shows
-  "Open" on the Save button while a folder is selected), so Jarvis cannot
-  open a file from outside the chat's folder through a program's Open
-  dialog: it says so, and you pick that file yourself.
+  anything. A path in the box that Jarvis did not type itself is used only
+  when it names its file directly: one that reaches the file through a
+  linked folder or a short name, or ends a name with a dot or a space, is
+  refused, and Jarvis can type the checked path instead. This holds
+  whatever the dialog's buttons say (Windows shows "Open" on the Save
+  button while a folder is selected), so Jarvis cannot open a file from
+  outside the chat's folder through Windows' Open dialog either: it says
+  so, and you pick that file yourself.
   Besides that, in the dialog Jarvis presses Cancel, chooses in a list like
   "Save as type", types into another box such as Search (a space too), and
   presses keys that move (Tab, Shift+Tab, Esc, the arrows, Home, End, Page
