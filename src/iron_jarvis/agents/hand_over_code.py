@@ -730,11 +730,13 @@ def _patch_files(root: Path, patch: Path) -> "list[tuple[str, str]]":
     of each part gives it (``apply --numstat -z``: never a path parsed from
     text git may quote), how from the part's header (:func:`_part_how`). The
     card's names and count are these, so they and what travels cannot
-    differ. BLOCKING; raises :class:`_GitFailed`."""
+    differ. ``--whitespace=nowarn``: git reads the user's own
+    ``apply.whitespace`` even for a list, and ``error`` stopped it at a line
+    that ends in spaces (H-11 review). BLOCKING; raises :class:`_GitFailed`."""
     body = patch.read_bytes()
     if not body:
         return []
-    fields = _git_ok(["apply", "--numstat", "-z", str(patch)], root).out.split("\0")
+    fields = _git_ok(["apply", "--numstat", "-z", "--whitespace=nowarn", str(patch)], root).out.split("\0")
     paths: list[str] = []
     i = 0
     while i < len(fields):
@@ -830,7 +832,8 @@ def _wont_apply(root: Path, patch: Path, index: dict[str, str], scratch: Path, s
         if _git([*check, str(part)], root, env_extra=index).ok:
             continue
         # ``<added>\t<deleted>\t<path>\0``; a rename: ``<added>\t<deleted>\t\0<from>\0<to>\0``.
-        fields = [f for f in _git(["apply", "--numstat", "-z", str(part)], root).out.split("\0") if f]
+        listed = _git(["apply", "--numstat", "-z", "--whitespace=nowarn", str(part)], root)
+        fields = [f for f in listed.out.split("\0") if f]
         first = fields[0].split("\t", 2) if fields else []
         name = first[2] if len(first) == 3 and first[2] else (fields[-1] if len(fields) > 1 else "")
         names.append(name or "a file")

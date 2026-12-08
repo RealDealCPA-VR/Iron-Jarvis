@@ -2228,8 +2228,10 @@ def test_every_git_call_of_a_hand_over_goes_through_one_door_and_every_diff_take
     repository's on a throwaway index). Every call's words are read from the
     code itself: only the verbs and options in :data:`_GIT_WORDS`, never one
     in :data:`_GIT_NEVER`, every ``diff`` with all of ``_PATCH_FORM`` (never a
-    textconv's plain text) and every ``log`` with no patch and no signature's
-    check; an option given through a name or built at run time is red
+    textconv's plain text), every ``log`` with no patch and no signature's
+    check, and every ``apply`` with ``--whitespace=nowarn`` (H-11 review: the
+    user's ``apply.whitespace=error`` stopped the card's list of names); an
+    option given through a name or built at run time is red
     (:func:`_git_call_words`). No hand-over module reaches git another way
     (:func:`_git_reached_other_ways`). A new git call that skips any of it,
     or whose words this test cannot read, is red here before it ships."""
@@ -2263,6 +2265,10 @@ def test_every_git_call_of_a_hand_over_goes_through_one_door_and_every_diff_take
             assert set(HC._PATCH_FORM) <= set(literal), f"line {line}: a diff without the stored form"
         if verb == "log":
             assert {"--no-show-signature", "--format=", "--raw"} <= set(literal), f"line {line}"
+        if verb == "apply":
+            # H-11 review: git reads the user's ``apply.whitespace`` even when
+            # it only lists a patch's files, and ``error`` stops it there.
+            assert "--whitespace=nowarn" in literal, f"line {line}: an apply that the user's config can stop"
     # The other hand-over modules call no git of their own.
     for name in _HAND_OVER_MODULES[1:]:
         text = Path(importlib.import_module(name).__file__).read_text(encoding="utf-8")

@@ -839,8 +839,10 @@ files are changed. The card also says that a note of what was done goes
 with it, the size, whether the session is **Local only**, and that it travels
 unencrypted unless both computers are on Tailscale. Press **Send**. If the
 branch or the list of changed files changed after you read the card (a new
-file you saved since, for one), nothing is sent and the card asks you to look
-at it again.
+file you saved since, for one), nothing is sent: the card says so and shows
+the new list, and the next **Send** sends what it shows now. Asked for in
+words, nothing is sent either, and asking again brings a card with the new
+list.
 When you ask in words in Chat › Code, the card's words count the changes and
 say **The uncommitted changes are named on this card on your PC**: the names
 show on this PC's screen only, never in the words that can reach your phone.

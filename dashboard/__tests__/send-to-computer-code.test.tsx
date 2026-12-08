@@ -24,12 +24,15 @@
  * stubbed.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { readSrc } from "./helpers/dashGuard";
 
 const { getMock, postMock } = vi.hoisted(() => ({ getMock: vi.fn(), postMock: vi.fn() }));
 
-vi.mock("@/lib/api", () => {
+vi.mock("@/lib/api", async (orig) => {
+  // The real module under the stubs: the chat's ApprovalCard (rendered
+  // below) reaches more of it than the Send card does.
+  const real = await orig<typeof import("@/lib/api")>();
   class MockApiError extends Error {
     status: number;
     constructor(message: string, status: number) {
@@ -39,6 +42,7 @@ vi.mock("@/lib/api", () => {
     }
   }
   return {
+    ...real,
     ApiError: MockApiError,
     get: getMock,
     post: postMock,
@@ -50,6 +54,8 @@ vi.mock("@/lib/api", () => {
   };
 });
 
+import { ApiError } from "@/lib/api";
+import { ApprovalCard } from "@/components/chat/ApprovalCard";
 import { AskCodeNames, SendToComputer } from "@/components/chat/SendToComputer";
 import {
   CODE_CARRIES_ON,
@@ -362,6 +368,51 @@ describe("H-11: the card names the uncommitted changes", () => {
     expect(postMock).toHaveBeenCalledWith(handOverPath("desk"), { thread_id: "chat_s1", seen: "a1b2c3" }, expect.anything());
   });
 
+  // H-11 review: the refusal said "Look at the card again", but the card kept
+  // its old list and its old mark, so every press was refused the same way.
+  it("a Send refused because the session changed reads it again: the new file is named and the next Send goes", async () => {
+    const changed =
+      "This coding session's branch or its list of uncommitted changes changed after the card was read, so nothing was sent. Look at the card again, then send it.";
+    getMock.mockResolvedValueOnce(
+      view({ code: { branch: "main", commits: 1, changes: 1, handoff: false, files: [{ path: "home.html", how: "" }], seen: "mark-1" } }),
+    );
+    getMock.mockResolvedValueOnce(
+      view({
+        code: {
+          branch: "main",
+          commits: 1,
+          changes: 2,
+          handoff: false,
+          files: [
+            { path: "home.html", how: "" },
+            { path: "later.txt", how: "new" },
+          ],
+          seen: "mark-2",
+        },
+      }),
+    );
+    postMock.mockRejectedValueOnce(new ApiError(changed, 409));
+    postMock.mockResolvedValueOnce({ ok: true, words: "Sent." });
+    const onClose = vi.fn();
+    render(<SendToComputer kind="code" peer="desk" threadId="chat_s1" onClose={onClose} />);
+    const pressable = () => (screen.getByTestId("send-to-send") as HTMLButtonElement).disabled === false;
+    await waitFor(() => expect(pressable()).toBe(true));
+    fireEvent.click(screen.getByTestId("send-to-send"));
+    const rows = () => Array.from(screen.getByTestId("send-to-code-files").querySelectorAll("li")).map((li) => li.textContent);
+    // The new list (read again), under the daemon's own words.
+    await waitFor(() => expect(rows()).toEqual(["home.html", "later.txtnew"]));
+    expect(getMock).toHaveBeenCalledTimes(2);
+    expect(getMock).toHaveBeenLastCalledWith(`${handOverPath("desk")}?thread_id=chat_s1`);
+    expect(screen.getByTestId("send-to-refusal").textContent).toBe(changed);
+    expect(screen.getByTestId("send-to-code-branch").textContent).toBe("The branch main with 1 commit, and 2 uncommitted changes.");
+    expect(onClose).not.toHaveBeenCalled();
+    await waitFor(() => expect(pressable()).toBe(true));
+    fireEvent.click(screen.getByTestId("send-to-send"));
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+    expect(postMock).toHaveBeenCalledTimes(2);
+    expect(postMock).toHaveBeenLastCalledWith(handOverPath("desk"), { thread_id: "chat_s1", seen: "mark-2" }, expect.anything());
+  });
+
   it("the chat's ask card shows the same names, read by its id, and nothing when it names none", async () => {
     getMock.mockResolvedValueOnce({ files: files.slice(0, 2), more: 0, submodule_note: "" });
     render(<AskCodeNames askId="ap_1" />);
@@ -379,6 +430,38 @@ describe("H-11: the card names the uncommitted changes", () => {
     await act(async () => {});
     expect(screen.queryByTestId("approval-code-names")).toBeNull();
     expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  // H-11 review: the chat card's words say "named on this card on your PC";
+  // only a test of the REAL card holds that it shows them.
+  it("the chat's real ask card for send_to_computer shows the names inside it; another tool's card asks for none", async () => {
+    getMock.mockResolvedValueOnce({ files: files.slice(0, 3), more: 4, submodule_note: "" });
+    render(
+      <ApprovalCard
+        approval={{ id: "ap_1", callId: "c1", tool: "send_to_computer", args: { computer: "desk" }, timeoutS: 0, reversible: false }}
+        scope="chat"
+      />,
+    );
+    const card = screen.getByTestId("chat-approval-card");
+    const names = await within(card).findByTestId("approval-code-names");
+    expect(getMock).toHaveBeenCalledWith(askNamesPath("ap_1"));
+    expect(Array.from(names.querySelectorAll("li")).map((li) => li.textContent)).toEqual([
+      "home.html",
+      "NOTES.mdnew",
+      "old.txtdeleted",
+    ]);
+    expect(within(card).getByTestId("send-to-code-more").textContent).toBe("and 4 more");
+    cleanup();
+    getMock.mockReset();
+    render(
+      <ApprovalCard
+        approval={{ id: "ap_2", callId: "c2", tool: "write_file", args: { path: "notes/plan.md", content: "x" }, timeoutS: 0, reversible: true }}
+        scope="chat"
+      />,
+    );
+    await act(async () => {});
+    expect(getMock).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("approval-code-names")).toBeNull();
   });
 });
 

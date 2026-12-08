@@ -28,6 +28,10 @@
  * kept whole in its title. Send posts the card's mark (`seen`), so a session
  * that changed after the card was read is refused, never sent unnamed. The
  * chat's ask card shows the same list (`AskCodeNames`, by the card's id).
+ * H-11 review: a coding session's Send that is refused reads the session
+ * again (`readAgain`), so the card shows the new list and the new mark under
+ * the daemon's words, and the next Send can go; before, the card kept its
+ * old list and every press was refused the same way.
  *
  * A SEND BELONGS TO THE CARD THAT MADE IT (41-c, last review): each press
  * takes its own token (`sendSeqRef`), moved when the card shows another chat
@@ -217,6 +221,24 @@ export function SendToComputer({ peer, threadId, onClose, onSent, kind = "chat" 
     [],
   );
 
+  // H-11 review: a coding session's Send was refused (above all "changed
+  // after the card was read"): read the session again, so the card shows
+  // what would go NOW and its new mark. The refusal's words stay. Dropped
+  // when the card moved to another chat or computer, or closed.
+  async function readAgain(p: string, t: string, stillMine: () => boolean) {
+    setReading(true);
+    try {
+      const v = decodeView(await get<unknown>(`${handOverPath(p)}?thread_id=${encodeURIComponent(t)}`), p);
+      if (!stillMine()) return;
+      if (v) setRead({ peer: p, threadId: t, view: v });
+      else setError(NOT_READ);
+    } catch {
+      if (stillMine()) setError(NOT_READ);
+    } finally {
+      if (stillMine()) setReading(false);
+    }
+  }
+
   async function send() {
     if (!read || !view || view.refusal || sending || reading) return;
     const mine = sendSeqRef.current;
@@ -243,6 +265,7 @@ export function SendToComputer({ peer, threadId, onClose, onSent, kind = "chat" 
       const message = (f.message ?? "").trim();
       // Every refusal of this route is the daemon's own sentence.
       setError(message && f.status >= 400 ? message : NOT_READ);
+      if (read.view.code && f.status >= 400) void readAgain(read.peer, read.threadId, stillMine);
     } finally {
       if (stillMine()) setSending(false);
     }

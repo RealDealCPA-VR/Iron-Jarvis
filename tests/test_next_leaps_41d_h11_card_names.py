@@ -187,6 +187,27 @@ def test_a_file_whose_only_change_is_its_line_endings_is_listed_by_git_status_bu
     assert b"notes.txt" not in Path(got.patch).read_bytes()
 
 
+def test_the_users_own_whitespace_check_never_refuses_a_session_or_hides_a_name(tmp_path):
+    """H-11 review: git reads the user's ``apply.whitespace`` (the
+    repository's config or their own ``~/.gitconfig``) even when it only
+    lists a patch's files, and with ``error`` it stops at a line that ends in
+    spaces. The card's names are read with ``--whitespace=nowarn``, as the
+    check that the patch applies and the desk's own apply are: such a session
+    packs, is named, and its spaces travel as they are."""
+    repo = tmp_path / "spaces"
+    repo.mkdir()
+    _g(repo, "init", "-q", "-b", "main")
+    (repo / "notes.txt").write_bytes(b"one\n")
+    _g(repo, "add", "-A")
+    _g(repo, "commit", "-q", "-m", "notes")
+    _g(repo, "config", "apply.whitespace", "error")
+    (repo / "notes.txt").write_bytes(b"one\ntwo   \n")
+    got = HC.pack(str(repo), tmp_path / "scratch")
+    assert isinstance(got, HC.Packed), got
+    assert got.files == [("notes.txt", "")] and got.changes == 1, got.files
+    assert b"+two   \n" in Path(got.patch).read_bytes()
+
+
 def _submodule_repo(tmp_path: Path) -> Path:
     inner = tmp_path / "inner"
     inner.mkdir()
@@ -434,6 +455,38 @@ async def test_send_refuses_a_session_that_changed_after_its_card_was_read(tmp_p
     assert len(_hand_overs_sent(net)) == 1
     assert HC.CHANGED_SINCE == ("This coding session's branch or its list of uncommitted changes changed after the "
                                 "card was read, so nothing was sent. Look at the card again, then send it.")
+
+
+async def test_the_chat_cards_send_goes_only_with_what_its_card_named(tmp_path, lan):
+    """H-11 review: the chat's ask card keeps its mark to its own run
+    (``SendToComputerTool._seen``). A file written after the card was read is
+    refused with ``CHANGED_SINCE`` and nothing is sent; asked again, the new
+    card names it, and that card's Send sends."""
+    from iron_jarvis.peers.hand_over_tool import SendToComputerTool
+
+    a, b = _two(tmp_path)
+    net = lan({A_HOST: a, B_HOST: b})
+    b.state.platform.router.stream = _DeskModel().stream
+    repo = _repo(tmp_path)
+    tid = _session(a, repo)
+    tool = SendToComputerTool(a.state.platform)
+    ctx = SimpleNamespace(thread_id=tid)
+    async with _client(A_HOST) as ca, _client(B_HOST) as cb:
+        await _pair(ca, cb)
+        card = await tool.spend_check({"computer": "desk"}, ctx)
+        assert "and 4 uncommitted changes (" in card.words, card.words
+        assert "later.txt" not in json.dumps(card.pc_detail)
+        (repo / "later.txt").write_text("written after the card\n", encoding="utf-8", newline="\n")
+        out = await tool.execute({"computer": "desk"}, ctx)
+        assert out.ok is False and out.error == HC.CHANGED_SINCE, out
+        assert _hand_overs_sent(net) == [] and not any(c["method"] == "PUT" for c in net.calls)
+        again = await tool.spend_check({"computer": "desk"}, ctx)
+        assert "and 5 uncommitted changes (" in again.words, again.words
+        assert {"path": "later.txt", "how": "new"} in again.pc_detail["files"], again.pc_detail
+        out = await tool.execute({"computer": "desk"}, ctx)
+        assert out.ok is True and out.output == HC.sent_line("desk"), out
+        await _settled(b)
+    assert len(_hand_overs_sent(net)) == 1
 
 
 # --------------------------------------------------------------------------- #
