@@ -5689,6 +5689,8 @@ const TOOL_WORDS = {
   // Next leaps 11-a: a paired phone, switched off from chat
   // (lib/toolWords.ts, pinned equal).
   phone_switch_off: "switch off a paired phone",
+  // 10-c: a file sent to the phone (lib/toolWords.ts, pinned equal).
+  phone_send: "send a file to your phone",
   // Next leaps 43-a: a model downloaded into a model server (lib/toolWords.ts,
   // pinned equal).
   model_download: "download a model into your model server",

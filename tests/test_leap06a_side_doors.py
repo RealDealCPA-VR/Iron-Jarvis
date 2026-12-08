@@ -434,6 +434,20 @@ REVIEWED_DOORS: dict[tuple[str, str], tuple[int, str]] = {
     ("comm/integrations.py", "http_client"): (
         3, "build_notifier's default transports (httpx_post, httpx_get): imported, then handed "
            "to the phone channels it builds when the caller passed none; sends nothing itself"),
+    ("comm/media.py", "channel_send"): (
+        2, "10-c: _ask_phone_first's question to each allowed sender (with its buttons, then "
+           "without) for a Local only run's files: reached only through send_to_phone, whose callers are each listed: phone_send's execute (a tool that sends, held by registry.invoke in a rehearsal), platform._send_run_files (only from _fire) and reflex/router._then_send_files (never around a rehearsal)"),
+    ("comm/media.py", "direct_send"): (
+        1, "10-c: send_run_files's call of send_to_phone, the rule's door: called only by "
+           "reflex/router._then_send_files, which _run_session never wraps around a rehearsal "
+           "(test_a_rule_without_the_switch_or_a_failed_run_or_a_rehearsal_sends_nothing)"),
+    ("comm/media.py", "handed_off"): (
+        2, "10-c: send_to_phone hands notifier.notify_file to a worker (reached only through "
+           "send_to_phone, whose callers are each listed: phone_send's execute (a tool that sends, held by registry.invoke in a rehearsal), platform._send_run_files (only from _fire) and reflex/router._then_send_files (never around a rehearsal)); the other is reply_files.run_folders, a read of the run's folders that "
+           "sends nothing"),
+    ("comm/media.py", "notify"): (
+        2, "10-c: send_to_phone's one line for what did not go (say_missing, a run's door "
+           "only): reached only through send_to_phone, whose callers are each listed: phone_send's execute (a tool that sends, held by registry.invoke in a rehearsal), platform._send_run_files (only from _fire) and reflex/router._then_send_files (never around a rehearsal)"),
     ("comm/notifier.py", "channel_send"): (
         2, "Notifier.notify's own fan-out to each destination (its callers are listed), on one "
            "line: with an approval's Approve and Deny buttons (10-b) or without"),
@@ -442,6 +456,13 @@ REVIEWED_DOORS: dict[tuple[str, str], tuple[int, str]] = {
            "the second (10-b) is the same approval alert with Approve and Deny under it, and a "
            "rehearsal never asks: registry.invoke holds a call that would ask as \"would ask "
            "first\", never parked, so no approval is requested"),
+    ("comm/notifier.py", "direct_send"): (
+        1, "10-c: Notifier.notify_file's channel.send_files, called only by comm/media."
+           "send_to_phone (its callers are listed there)"),
+    ("comm/phone_send.py", "direct_send"): (
+        2, "10-c: the phone_send tool's import and call of media.send_to_phone inside its "
+           "execute: a tool that sends (tools/rehearsal: its effect is a send), so "
+           "registry.invoke holds it in a rehearsal; in the phone's own turn it sends nothing"),
     ("comm/prompts.py", "channel_send"): (
         1, "a question or an approval the phone can answer: a held call never asks "
            "(it records would ask), and a workflow cannot be rehearsed yet"),
@@ -485,6 +506,10 @@ REVIEWED_DOORS: dict[tuple[str, str], tuple[int, str]] = {
            "(_schedule_report, report_to_chat, idea 39): called only from _fire; a rehearsal goes "
            "through _rehearse_scheduled to _dispatch_scheduled and never _fire, and its run's own "
            "report is the held chat delivery (SIDE_DOORS chat_delivery)"),
+    ("platform.py", "direct_send"): (
+        4, "10-c: _send_run_files (its two calls, after the outcome line) and its two "
+           "media.send_to_phone calls: called only from _fire; a rehearsal goes through "
+           "_rehearse_scheduled to _dispatch_scheduled and never _fire"),
     ("platform.py", "notify"): (
         1, "a schedule's REAL delivery line (_deliver_outcome), reached only through _fire; a "
            "rehearsal goes through _rehearse_scheduled to _dispatch_scheduled and never _fire "
@@ -513,6 +538,9 @@ REVIEWED_DOORS: dict[tuple[str, str], tuple[int, str]] = {
     ("reflex/router.py", "remote_agent"): (
         1, "a rule's REAL fire to a remote agent; a rehearsal goes through ReflexRouter.rehearse "
            "(SIDE_DOORS remote_agent) and never here"),
+    ("reflex/router.py", "direct_send"): (
+        1, "10-c: _then_send_files's call of media.send_run_files, wrapped around a rule's run "
+           "only when its send_files is on and the run is not a rehearsal (_run_session)"),
     ("reflex/router.py", "tool_execute"): (
         6, "the router's own execute, not a tool's: a rule's REAL fire from a webhook, a signal, "
            "the phone's /run, a new file in a watched folder, a finished download or another task "

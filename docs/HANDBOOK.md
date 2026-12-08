@@ -569,6 +569,48 @@ controls, the way Windows lets screen readers use them, never with your mouse.
 
 ---
 
+## Send a file to your phone, from chat, a schedule or a rule (v1.706.0)
+
+Say "send the March report to my phone" and it arrives on Telegram, Slack or
+email. A schedule or a rule can send the files each of its runs makes, too.
+
+- **From chat on this PC, it asks every time.** A card names the file, its
+  size and where it goes: "Send march.xlsx (48 KB) to Telegram". Only
+  **Allow once** sends it; no approval level skips this card, Don't ask
+  included, and Deny sends nothing. With more than one destination that
+  takes files, say which ("send it to Slack"); with none, it says to add
+  Telegram, Slack or email in Settings › Connections.
+- **From chat on your phone, it stays in that chat.** Ask in the phone chat
+  and the file is offered there, with **Send** and **Keep it on the PC**.
+  Nothing goes until you press Send, and from the phone a file goes only to
+  the chat that asked: to send it somewhere else, ask on your PC. Your Send
+  is for that file only; it keeps no choice for the destination.
+- **A schedule or a rule.** Tick **Send its files to my phone** on a task
+  schedule (under its other options, or Edit) or on a rule whose action runs
+  an agent; it is off unless ticked, and untick it to stop. After a run that
+  finished, the files that run made go after its outcome line: a schedule's
+  to the destinations its outcome line goes to, a rule's to every
+  destination that takes files. A run that failed, was stopped or waits for
+  you sends no files, and neither does a schedule whose notices are off. A
+  recorded browser task's proof picture arrives as a picture. Asked for in
+  chat ("make the March sheet every Monday and send it to my phone"), the
+  new schedule asks on a card first; a change of a rule or schedule from
+  chat has an Undo.
+- **Which files.** Only files inside the folder the run worked in, read from
+  its own record (never from its closing words); from chat, any file Iron
+  Jarvis may read. At most five files of 20 MB each; never a file from a
+  protected place. What did not go is named, with the reason.
+- **Local only.** A Local only chat's card says "This chat is Local only".
+  A Local only schedule or rule asks on the phone first: "This schedule is
+  Local only, so the 2 spreadsheets it made were not sent. Send them
+  through Telegram?" It names how many files, their kind and size, never a
+  file's name, and your answer changes no setting.
+- **Not yet.** A Local only chat on your phone does not offer this (the
+  files its answers make are still asked about, as before). A rule that runs
+  a workflow or another computer's agent sends no files.
+
+---
+
 ## Ask your phone about one folder (v1.706.0)
 
 Text "in the website folder, what is left to do?" from your phone (Telegram,

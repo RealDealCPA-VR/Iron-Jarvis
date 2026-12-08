@@ -662,6 +662,12 @@
       "desktop": "switch off a paired phone"
     },
     {
+      "tool": "phone_send",
+      "kind": "table",
+      "card": "send a file to your phone",
+      "desktop": "send a file to your phone"
+    },
+    {
       "tool": "model_download",
       "kind": "table",
       "card": "download a model into your model server",
