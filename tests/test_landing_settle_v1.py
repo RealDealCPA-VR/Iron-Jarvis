@@ -32,6 +32,11 @@ the reviewer is the ``ci_watch.REVIEWER`` seam.
   leave it alone; a merge of the SAME main the user started again by hand
   cannot be told from Iron Jarvis's and is put back too), and every file
   changed in the copy is kept in the trash before a put-back.
+* 26-d review round 5: while a reply of the task's session waits to be
+  carried on (its wait armed for the reset, or its card waiting only for the
+  person's press), the press is refused with nothing begun, no settle ref and
+  no line; a reply that comes to wait after the press is caught by the run's
+  own look under the hold; the start's own refusal says so truly.
 """
 
 from __future__ import annotations

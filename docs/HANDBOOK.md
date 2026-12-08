@@ -171,9 +171,21 @@ branch and your replies.
   stopped at its account's limit (it waits for the reset, or for your
   **Resume when ready**), or was cut off by a restart and is about to be
   carried on, the overnight answers, a fix of failing checks and a settle of
-  a clash do not start in that session. The reply is carried on as before,
-  and the comments wait until it has been. The PC is not kept awake for that
-  session's comments while its reply waits on its account.
+  a clash do not start in that session, and none of them does or says
+  anything first. **Settle it** pressed then changes nothing and says so
+  (*'Make x two' has a reply waiting to be carried on, so nothing was
+  settled.*): press it again once that reply has been carried on, or once
+  you send a message there. An overnight run that finds such a reply before
+  its next comment stops there and says so. The reply is carried on as
+  before, and the comments wait until it has been. The PC is not kept awake
+  for that session's comments while its reply waits on its account.
+- **Two things this does not cover yet.** A reply whose card waits for your
+  **Resume when ready** with no wait armed (carrying on by itself is off, or
+  its wait was cancelled or ran out with the night window) holds all three
+  back for as long as the card stays, and Last night does not say why: press
+  **Resume when ready**, or send a message in the session. And a night task
+  you queued to carry on that session is not held back: it still starts
+  over such a reply, as it did before this release.
 - **Your pay-per-use limit holds.** On a model billed per use, the answers
   and the night tasks share what is left of your pay-per-use limit (Settings ›
   Models › Model team). What each answer spends counts toward the month as
