@@ -116,6 +116,7 @@
       "words": {"title": "Last night: 1 failed, 1 needs you, 1 done", "body": "Failed: Fix the parser · Needs you: Write the release notes · Done: Make add() add"},
       "ready_at": "2026-10-27T03:43:30Z",
       "notified": true,
+      "answers": [],
       "land": {
         "folders": [
           {"folder": "C:\\work\\parser", "folder_name": "parser", "green": 0, "total": 1, "words": "0 of 1 passed their tests.", "button": ""},
@@ -166,6 +167,7 @@
       "words": {"title": "Last night: 1 stopped", "body": "Stopped: Tidy the readme"},
       "ready_at": "2026-10-26T12:00:30Z",
       "notified": true,
+      "answers": [],
       "land": {
         "folders": [
           {"folder": "C:\\work\\shop", "folder_name": "shop", "green": 0, "total": 1, "words": "0 of 1 passed their tests.", "button": ""}

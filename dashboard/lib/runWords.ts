@@ -383,7 +383,7 @@ const AGENT_TOOLS: Readonly<Record<string, AgentToolWords>> = {
   // 29-a (R3.9): a folder's sealed room for night tasks.
   night_room_set: { did: "Answered whether a folder's night tasks use the sealed room", noun: "sealed room answer" },
   coding_session_sealed: { did: "Switched the sealed room on or off for a coding session", noun: "sealed room switch" },
-  night_issues_set: { did: "Changed which GitHub issues are queued for tonight", noun: "GitHub issues change" },
+  night_issues_set: { did: "Changed a folder's GitHub switches for tonight", noun: "GitHub switch change" },
   // Next leaps 46-b (R3.31): the answer to a night task held for its account.
   night_task_answer: { did: "Answered a task that waits for its account", noun: "task answer" },
 };

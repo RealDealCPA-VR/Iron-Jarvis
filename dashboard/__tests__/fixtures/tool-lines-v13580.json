@@ -657,8 +657,8 @@
       "failed": "tried a file change and it failed"
     },
     "night_issues_set": {
-      "ok": "changed which GitHub issues are queued for tonight",
-      "failed": "tried a GitHub issues change and it failed"
+      "ok": "changed a folder's GitHub switches for tonight",
+      "failed": "tried a GitHub switch change and it failed"
     },
     "night_review_run": {
       "ok": "ran the night review",

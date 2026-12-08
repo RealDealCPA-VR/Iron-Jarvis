@@ -223,7 +223,7 @@ const WORDS: Record<string, string> = {
   council_start: "start the council on a coding task in a folder",
   // 26-a (R2.16): "Stop telling me about comments here" from chat.
   pr_comments_quiet: "stop or start telling you about new review comments on a pull request",
-  night_issues_set: "turn queuing a folder's GitHub issues labelled jarvis for tonight on or off, or set one aside",
+  night_issues_set: "turn a folder's GitHub switches for tonight on or off (issues labelled jarvis, review comments answered overnight), or set an issue aside",
   // Next leaps 46-b (R3.31): the two presses on a task held for its account (Tonight, an agent's inbox), from chat.
   night_task_answer: "start a task that waits for its account anyway, or wait for that account's reset",
 };

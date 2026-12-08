@@ -456,7 +456,7 @@ ASK_WORDS: dict[str, str] = {
     # Next leaps 23-c: the council asked in chat.
     "council_start": "start the council on a coding task in a folder",
     "pr_comments_quiet": "stop or start telling you about new review comments on a pull request",
-    "night_issues_set": "turn queuing a folder's GitHub issues labelled jarvis for tonight on or off, or set one aside",
+    "night_issues_set": "turn a folder's GitHub switches for tonight on or off (issues labelled jarvis, review comments answered overnight), or set an issue aside",
     # Next leaps 46-b: the Tonight row's two presses on a task held for its account.
     "night_task_answer": "start a task that waits for its account anyway, or wait for that account's reset",
 }
@@ -845,7 +845,7 @@ _RUN_TOOL_WORDS: dict[str, tuple[str, str]] = {
     # 26-a (R2.16): a pull request's review comments. Twin: lib/runWords.ts.
     "pr_comments_list": ("read the review comments on a pull request", "review comments lookup"),
     "pr_comments_quiet": ("switched telling you about a pull request's review comments", "review comments switch"),
-    "night_issues_set": ("changed which GitHub issues are queued for tonight", "GitHub issues change"),
+    "night_issues_set": ("changed a folder's GitHub switches for tonight", "GitHub switch change"),
     # Next leaps 46-b: the answer to a night task held for its account. Twin: lib/runWords.ts.
     "night_task_answer": ("answered a task that waits for its account", "task answer"),
     # 24-a (R3.6): the board's Coding view. Twin: lib/runWords.ts.

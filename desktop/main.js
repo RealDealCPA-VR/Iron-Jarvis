@@ -5690,7 +5690,7 @@ const TOOL_WORDS = {
   // 26-a (R2.16): "Stop telling me about comments here" from chat (pinned equal).
   pr_comments_quiet: "stop or start telling you about new review comments on a pull request",
   // 26-c (R3.11): a folder's "Queue issues labelled jarvis" switch from chat (pinned equal).
-  night_issues_set: "turn queuing a folder's GitHub issues labelled jarvis for tonight on or off, or set one aside",
+  night_issues_set: "turn a folder's GitHub switches for tonight on or off (issues labelled jarvis, review comments answered overnight), or set an issue aside",
   // 46-b (R3.31): the two presses on a task held for its account, from chat (pinned equal).
   night_task_answer: "start a task that waits for its account anyway, or wait for that account's reset",
 };
@@ -5917,7 +5917,7 @@ const TOOL_WORDS_BUILTIN = {
   model_try: "start a model try on your last questions",
   model_unload: "unload a model",
   multi_edit: "change a file",
-  night_issues_set: "turn queuing a folder's GitHub issues labelled jarvis for tonight on or off, or set one aside",
+  night_issues_set: "turn a folder's GitHub switches for tonight on or off (issues labelled jarvis, review comments answered overnight), or set an issue aside",
   night_review_run: "run the night review now",
   night_room_set: "answer whether a folder's night tasks use the sealed room",
   night_task_add: "queue a coding task for tonight",

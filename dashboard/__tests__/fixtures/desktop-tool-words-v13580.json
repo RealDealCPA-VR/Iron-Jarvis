@@ -778,8 +778,8 @@
     {
       "tool": "night_issues_set",
       "kind": "table",
-      "card": "turn queuing a folder's GitHub issues labelled jarvis for tonight on or off, or set one aside",
-      "desktop": "turn queuing a folder's GitHub issues labelled jarvis for tonight on or off, or set one aside"
+      "card": "turn a folder's GitHub switches for tonight on or off (issues labelled jarvis, review comments answered overnight), or set an issue aside",
+      "desktop": "turn a folder's GitHub switches for tonight on or off (issues labelled jarvis, review comments answered overnight), or set an issue aside"
     },
     {
       "tool": "night_task_answer",
