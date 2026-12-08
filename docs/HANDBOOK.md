@@ -1,7 +1,7 @@
 # Iron Jarvis — The Handbook
 
 *The user guide. What this app is, how to work it daily, and the rules it
-holds itself to. Current as of v1.701.0 (2026-11-19).*
+holds itself to. Current as of v1.702.0 (2026-11-19).*
 
 ---
 
@@ -129,7 +129,7 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
-## A goal wakes when something relevant happens, and stays quiet otherwise (v1.699.0)
+## A goal wakes when something relevant happens, and stays quiet otherwise (v1.702.0)
 
 A goal you set in chat ("keep at it until every supplier quote is in") no
 longer works only on its timetable. It can also **wake** the moment something
