@@ -625,7 +625,8 @@ async def test_a_goal_whose_chat_is_local_only_now_has_its_page_unread_and_none_
     # … a new goal from that chat …
     with pytest.raises(ValueError, match="Local only"):
         await _goal(p)
-    # … and POST /goals, before the understanding step spends a model call.
+    # … and POST /goals (a chat that is Local only now makes the goal Local
+    # only there, H-1), before the understanding step spends a model call.
     calls: list = []
 
     async def understand(*a, **kw):
@@ -637,7 +638,7 @@ async def test_a_goal_whose_chat_is_local_only_now_has_its_page_unread_and_none_
         "contract_text": "Keep my price sheet current.", "budget": {"max_dollars": 1},
         "chat_thread_id": CHAT, "wake_on": [{"kind": "page_changed", "url": PAGE}],
     })
-    assert r.status_code == 400 and "Local only" in r.json()["detail"], r.text
+    assert r.status_code == 400 and r.json()["detail"] == W.LOCAL_ONLY_PAGE_WORDS, r.text
     assert calls == []
 
     # Its chat is not Local only any more: the page is read again at the next

@@ -619,16 +619,12 @@ def register(app: FastAPI, d) -> None:
             # Leap 08-c: a start nothing on this computer hears is refused in
             # words that say what sets it up (the reads are off the loop),
             # before the understanding step spends a model call.
-            from ...goals.wake import chat_kept_home, wakes_problem
+            from ...goals.wake import wakes_problem
 
-            # Review 3: kept on this computer = its own flag OR a chat that
-            # is Local only now.
+            # A chat that is Local only now already set ``local_only`` above.
             problem = await asyncio.to_thread(
-                lambda: wakes_problem(
-                    fields.get("wake_on"), platform=d.platform,
-                    local_only=fields.get("local_only") is True
-                    or chat_kept_home(d.platform.engine, fields.get("chat_thread_id")),
-                )
+                lambda: wakes_problem(fields.get("wake_on"), platform=d.platform,
+                                      local_only=fields.get("local_only") is True)
             )
             if problem:
                 # Refused HERE (review): a goal the door refuses spends no
