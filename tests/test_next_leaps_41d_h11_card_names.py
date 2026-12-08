@@ -63,19 +63,29 @@ pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="git is not 
 
 
 def _patch_list(repo: Path, patch: Path) -> list[tuple[str, str]]:
-    """The test's OWN reading of a patch's files, independent of
-    ``hand_over_code``: the paths from ``git apply --numstat -z``, new and
-    deleted from ``git apply --summary``."""
+    """The test's OWN reading of what a patch does, independent of
+    ``hand_over_code`` (H-11 review round 6: a moved file is now one part):
+    the patch put on a throwaway index of HEAD (``git apply --cached``), then
+    that index against HEAD file by file (``diff --cached --name-status
+    --no-renames``): A new, D deleted, any other changed. Sorted by path (the
+    card's own order is the patch's)."""
+    from iron_jarvis.git.integration import git_env, run_git
+
     if not patch.read_bytes():
         return []
-    fields = _g(repo, "apply", "--numstat", "-z", str(patch)).split("\0")
-    paths = [f.split("\t", 2)[2] for f in fields if f.count("\t") == 2 and f.split("\t", 2)[2]]
-    how: dict[str, str] = {}
-    for line in _g(repo, "apply", "--summary", str(patch)).splitlines():
-        words = line.strip().split(" ", 3)
-        if len(words) == 4 and words[0] in ("create", "delete") and words[1] == "mode":
-            how[words[3]] = "new" if words[0] == "create" else "deleted"
-    return [(p, how.get(p, "")) for p in paths]
+    env = git_env({"GIT_INDEX_FILE": str(patch.with_name("test-own-reading.index"))})
+
+    def git(*args: str) -> str:
+        res = run_git(["-c", "core.autocrlf=false", "-c", "core.quotepath=off", *args], repo, env=env,
+                      identity=False, encoding="utf-8")
+        assert res.ok, (args, res.err)
+        return res.out
+
+    git("read-tree", "HEAD")
+    git("apply", "--cached", "--binary", "--whitespace=nowarn", str(patch))
+    fields = git("diff", "--cached", "--name-status", "-z", "--no-renames", "HEAD").split("\0")
+    return sorted((path, {"A": "new", "D": "deleted"}.get(status, ""))
+                  for status, path in zip(fields[0::2], fields[1::2]) if path)
 
 
 def _card_list(view: dict[str, Any]) -> list[tuple[str, str]]:
@@ -112,9 +122,17 @@ def test_the_cards_names_are_the_files_of_the_patch_read_from_the_same_pack(tmp_
         assert pkg.refusal == "", pkg.refusal
         view = pkg.view()
         patch = Path(next(f.path for f in pkg.files if f.name == HC.PATCH_NAME))
-        # The card's list and the patch it was read from, file for file and
-        # in order: the same pack, the same moment.
-        assert _card_list(view) == _patch_list(repo, patch)
+        # The card's list and what the patch it was read from does, file for
+        # file: the same pack, the same moment.
+        card = _card_list(view)
+        assert sorted(card) == _patch_list(repo, patch)
+        # In the patch's own order (git's list of its parts), a move's old
+        # path just before its new one (H-11 review round 6: one part).
+        parts = [f.split("\t", 2)[2] for f in _g(repo, "apply", "--numstat", "-z", str(patch)).split("\0")
+                 if f.count("\t") == 2]
+        assert [p for p, _how in card if p != "moved.txt"] == parts, (card, parts)
+        assert card.index(("moved.txt", "deleted")) + 1 == card.index(("there.txt", "new")), card
+        assert b"rename from moved.txt\nrename to there.txt\n" in patch.read_bytes()
         assert view["code"]["changes"] == len(view["code"]["files"]) == 7
         assert sorted(_card_list(view)) == [
             ("NOTES.md", "new"), ("Noël plans/menu ü.md", "new"), ("index.html", ""), ("moved.txt", "deleted"),
@@ -202,7 +220,7 @@ def test_a_new_file_git_status_hides_is_named_and_travels(tmp_path):
     got = HC.pack(str(repo), tmp_path / "scratch")
     assert isinstance(got, HC.Packed), got
     assert ("NOTES.md", HC.NEW) in got.files, got.files
-    assert _patch_list(repo, Path(got.patch)) == got.files
+    assert _patch_list(repo, Path(got.patch)) == sorted(got.files)
     assert b"Remember to bring envelopes." in Path(got.patch).read_bytes()
 
 
@@ -442,21 +460,15 @@ async def test_a_session_whose_filter_fails_sends_nothing(tmp_path, lan):
 # --------------------------------------------------------------------------- #
 
 #: Each can change what git emits whatever a call's flags say (H-11 item 4):
-#: the patch's form, the config, the attributes, which repository, index,
-#: objects or history are read, and which files a path names.
+#: the patch's form, the attributes, which repository, index, objects or
+#: history are read, and which files a path names. Config set for one run
+#: (``GIT_CONFIG_COUNT``, ``GIT_CONFIG_PARAMETERS``) is the user's own since
+#: H-11 review round 6, read as their git reads it: its own test below.
 _GIT_VARIABLES = {
     "GIT_DIFF_OPTS": "-u0",
     "GIT_EXTERNAL_DIFF": "false",
-    "GIT_CONFIG_COUNT": "2",
-    "GIT_CONFIG_KEY_0": "diff.noprefix",
-    "GIT_CONFIG_VALUE_0": "true",
-    "GIT_CONFIG_KEY_1": "core.autocrlf",
-    "GIT_CONFIG_VALUE_1": "true",
-    "GIT_CONFIG_PARAMETERS": "'diff.context'='0'",
-    "GIT_CONFIG_NOSYSTEM": "1",
     "GIT_ICASE_PATHSPECS": "1",
     "GIT_GLOB_PATHSPECS": "1",
-    "GIT_ATTR_NOSYSTEM": "1",
     "GIT_PAGER": "false",
     "GIT_NAMESPACE": "elsewhere",
     "GIT_REPLACE_REF_BASE": "refs/elsewhere/",
@@ -469,8 +481,6 @@ def test_no_git_variable_of_this_pcs_environment_changes_what_travels(tmp_path, 
     assert isinstance(plain, HC.Packed), plain
     plain_patch = Path(plain.patch).read_bytes()
     other = _repo(tmp_path / "other", "other")
-    attrs = tmp_path / "attrs"
-    attrs.write_text("* filter=elsewhere\n", encoding="utf-8")
     env = {
         **_GIT_VARIABLES,
         # Which repository, index and objects: another one's.
@@ -480,7 +490,6 @@ def test_no_git_variable_of_this_pcs_environment_changes_what_travels(tmp_path, 
         "GIT_COMMON_DIR": str(other / ".git"),
         "GIT_OBJECT_DIRECTORY": str(tmp_path / "no-objects"),
         "GIT_ALTERNATE_OBJECT_DIRECTORIES": str(other / ".git" / "objects"),
-        "GIT_CONFIG_GLOBAL": str(attrs),
         "GIT_ATTR_SOURCE": "HEAD~0",
     }
     for key, value in env.items():
@@ -501,13 +510,82 @@ def test_no_git_variable_of_this_pcs_environment_changes_what_travels(tmp_path, 
     assert (got.files, got.head, got.commits, got.branch, got.seen()) == (
         plain.files, plain.head, plain.commits, plain.branch, plain.seen())
     # Every git call's environment: none of this PC's GIT_ variables, only
-    # the hand-over's own.
+    # the hand-over's own (and the user's own config, which this test does
+    # not set: the next two tests).
     assert seen
     own = {"GIT_TERMINAL_PROMPT", "GIT_NO_REPLACE_OBJECTS", "GIT_INDEX_FILE"}
     for e in seen:
-        extra = {k for k in e if k.upper().startswith("GIT_")} - own
+        extra = {k for k in e if k.upper().startswith("GIT_") and not HC._users_own(k)} - own
         assert not extra, extra
         assert e.get("GIT_INDEX_FILE", "") != env["GIT_INDEX_FILE"]
+    assert not [k for k in env if HC._users_own(k)], "this test sets none of the user's own"
+
+
+def test_the_users_own_config_files_are_read_as_their_own_git_reads_them(tmp_path, monkeypatch):
+    """H-11 review round 6: ``GIT_CONFIG_GLOBAL`` and ``GIT_CONFIG_SYSTEM``
+    say where the user's own config is (``git lfs install`` writes its
+    filter there). H-11 first removed them, so a filter set only there was
+    not run and a changed file it cleans went as it is in the folder, where
+    v1.705.0 sent what the filter stores. They are read again; what they say
+    of the patch's form (no prefixes, no context, colour, an outside diff
+    program) is overridden by its flags: the patch is v1.705.0's, byte for
+    byte."""
+    repo = _repo(tmp_path)
+    (repo / ".gitattributes").write_text("*.vault filter=tidy\n", encoding="utf-8", newline="\n")
+    _g(repo, "add", ".gitattributes")
+    _g(repo, "commit", "-q", "-m", "attributes", "--", ".gitattributes")
+    (repo / "keys.vault").write_text("plain words\n", encoding="utf-8", newline="\n")
+    script = tmp_path / "tidy.py"
+    script.write_text("import sys\nsys.stdout.buffer.write(sys.stdin.buffer.read().upper())\n", encoding="utf-8")
+    own = tmp_path / "users-own.gitconfig"
+    own.write_text(
+        f'[filter "tidy"]\n\tclean = "{sys.executable.replace(chr(92), "/")}" "{script.as_posix()}"\n'
+        "[diff]\n\tnoprefix = true\n\tcontext = 0\n\tmnemonicPrefix = true\n\texternal = echo OUTSIDE\n"
+        "[color]\n\tui = always\n", encoding="utf-8")
+    system = tmp_path / "system.gitconfig"
+    system.write_text("[diff]\n\tsrcPrefix = s/\n\tdstPrefix = d/\n", encoding="utf-8")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(own))
+    monkeypatch.setenv("GIT_CONFIG_SYSTEM", str(system))
+    got = HC.pack(str(repo), tmp_path / "scratch")
+    assert isinstance(got, HC.Packed), got
+    patch = Path(got.patch).read_bytes()
+    assert b"+PLAIN WORDS\n" in patch and b"plain words" not in patch, patch
+    assert ("keys.vault", "new") in got.files, got.files
+    assert patch == _v1705_patch(repo, tmp_path / "v1705"), "the patch v1.705.0 made, byte for byte"
+
+
+def test_config_set_for_one_run_in_this_pcs_environment_is_read_as_the_users_own_git_reads_it(
+        tmp_path, monkeypatch):
+    """The same kind as the files' (H-11 review round 6, closed by this lane):
+    ``GIT_CONFIG_COUNT`` with its keys and values, and ``GIT_CONFIG_PARAMETERS``,
+    are config git reads after the files. H-11 first removed them, so a
+    filter set only there was not run. Kept, the filter runs, and it is made
+    required AFTER the user's own entries (``_config_count``): written over
+    them, the filter's own clean step was lost and the file refused. What
+    they say of the patch's form is overridden by its flags."""
+    repo = _repo(tmp_path)
+    (repo / ".gitattributes").write_text("*.vault filter=tidy\n", encoding="utf-8", newline="\n")
+    _g(repo, "add", ".gitattributes")
+    _g(repo, "commit", "-q", "-m", "attributes", "--", ".gitattributes")
+    (repo / "keys.vault").write_text("plain words\n", encoding="utf-8", newline="\n")
+    script = tmp_path / "tidy.py"
+    script.write_text("import sys\nsys.stdout.buffer.write(sys.stdin.buffer.read().upper())\n", encoding="utf-8")
+    one_run = {
+        "GIT_CONFIG_COUNT": "2",
+        "GIT_CONFIG_KEY_0": "filter.tidy.clean",
+        "GIT_CONFIG_VALUE_0": f'"{sys.executable.replace(chr(92), "/")}" "{script.as_posix()}"',
+        "GIT_CONFIG_KEY_1": "diff.noprefix",
+        "GIT_CONFIG_VALUE_1": "true",
+        "GIT_CONFIG_PARAMETERS": "'diff.context'='0' 'color.ui'='always'",
+    }
+    for key, value in one_run.items():
+        monkeypatch.setenv(key, value)
+    got = HC.pack(str(repo), tmp_path / "scratch")
+    assert isinstance(got, HC.Packed), got
+    patch = Path(got.patch).read_bytes()
+    assert b"+PLAIN WORDS\n" in patch and b"plain words" not in patch, patch
+    assert ("keys.vault", "new") in got.files and got.unclean == [], (got.files, got.unclean)
+    assert patch == _v1705_patch(repo, tmp_path / "v1705"), "the patch v1.705.0 made, byte for byte"
 
 
 # --------------------------------------------------------------------------- #
@@ -1044,3 +1122,343 @@ def test_a_filter_that_fails_never_hides_changes_the_other_computer_could_not_pu
     got = HC.pack(str(repo), tmp_path / "scratch")
     assert got == ("The uncommitted changes to notes/garden.vault would not go into place on the other computer "
                    "as git stores them, so nothing was sent. Commit them, then send it again."), got
+
+
+# --------------------------------------------------------------------------- #
+# N10 — the patch H-11 makes against v1.705.0's (H-11 review round 6)
+# --------------------------------------------------------------------------- #
+
+#: v1.705.0's ``_PATCH_FORM``, literal: no rename flag, so git's own
+#: ``diff.renames`` (on by default) decided how a moved file was written.
+_V1705_FORM = ("--no-textconv", "--no-ext-diff", "--no-color", "--src-prefix=a/", "--dst-prefix=b/", "-U3",
+               "--ignore-submodules=all")
+
+
+def _v1705_patch(repo: Path, where: Path) -> bytes:
+    """The patch v1.705.0's ``pack`` made of a session at the top of
+    ``repo``: a copy of the user's own index, ``add -A --intent-to-add``,
+    then ``diff --binary`` with :data:`_V1705_FORM` and v1.705.0's ``-c``
+    words, in its environment (``git_env``: this process's own, less the
+    variables that name another repository). Made here with ``run_git``,
+    never through ``hand_over_code``, so no change of H-11's reaches it."""
+    from iron_jarvis.git.integration import git_env, run_git
+
+    where.mkdir(parents=True, exist_ok=True)
+    index = where / "index"
+    env = git_env({"GIT_NO_REPLACE_OBJECTS": "1", "GIT_INDEX_FILE": str(index)})
+    keep = ["-c", "core.quotepath=off", "-c", "core.splitIndex=false", "-c", "core.fsmonitor=false",
+            "-c", f"core.hooksPath={index}.no-hooks"]
+
+    def git(*args: str, **kw: Any) -> Any:
+        res = run_git([*keep, *args], repo, env=env, identity=False, encoding="utf-8", **kw)
+        assert res.ok, (args, res.err)
+        return res
+
+    sha = _g(repo, "rev-parse", "HEAD").strip()
+    own = Path(_g(repo, "rev-parse", "--git-path", "index").strip())
+    own = own if own.is_absolute() else repo / own
+    if own.is_file():
+        shutil.copy2(own, index)
+    else:
+        git("read-tree", sha)
+    git("add", "-A", "--intent-to-add", "--", ".")
+    return git("diff", "--binary", *_V1705_FORM, sha, "--", ".", keep_bytes=True).stdout or b""
+
+
+def _rows(n: int = 3000) -> str:
+    return "".join(f"row {i} of a long data file that the user keeps in git\n" for i in range(n))
+
+
+def _bare(tmp_path: Path, name: str = "plain") -> Path:
+    repo = tmp_path / "work" / name
+    repo.mkdir(parents=True)
+    _g(repo, "init", "-q", "-b", "main")
+    return repo
+
+
+def _write(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8", newline="\n")
+
+
+def _commit(repo: Path, message: str = "first") -> None:
+    _g(repo, "add", "-A")
+    _g(repo, "commit", "-q", "-m", message)
+
+
+def _moved(tmp_path: Path, *, edited: bool = False, renames: str = "") -> Path:
+    """A 3000-line file committed in data/, then moved into a new folder
+    (and one line of it edited); ``renames``: the user's ``diff.renames``."""
+    repo = _bare(tmp_path)
+    _write(repo / "data" / "big.txt", _rows())
+    _commit(repo)
+    if renames:
+        _g(repo, "config", "diff.renames", renames)
+    (repo / "assets").mkdir()
+    (repo / "data" / "big.txt").rename(repo / "assets" / "big.txt")
+    if edited:
+        _write(repo / "assets" / "big.txt", _rows().replace("row 1500 of", "ROW 1500 OF"))
+    return repo
+
+
+_MOVED = [("assets/big.txt", "new"), ("data/big.txt", "deleted")]
+
+
+def _moved_then_remade(tmp_path: Path) -> Path:
+    """A file moved, then a new file made at its old path."""
+    repo = _bare(tmp_path)
+    _write(repo / "data.txt", _rows())
+    _commit(repo)
+    (repo / "data.txt").rename(repo / "kept.txt")
+    _write(repo / "data.txt", "new words at the old path\n")
+    return repo
+
+
+def _mode_changed(tmp_path: Path) -> Path:
+    repo = _executable_repo(tmp_path)  # run.sh committed executable, tool.sh not
+    _g(repo, "update-index", "--chmod=+x", "tool.sh")
+    if os.name != "nt":
+        (repo / "tool.sh").chmod((repo / "tool.sh").stat().st_mode | stat.S_IXUSR)
+    return repo
+
+
+def _filemode_true(tmp_path: Path) -> Path:
+    repo = _executable_repo(tmp_path)
+    _g(repo, "config", "core.fileMode", "true")
+    return repo
+
+
+def _binary(tmp_path: Path) -> Path:
+    """A binary file edited and another moved into a new folder."""
+    repo = _bare(tmp_path)
+    (repo / "a.bin").write_bytes(bytes(range(256)) * 40)
+    (repo / "b.bin").write_bytes(bytes(reversed(range(256))) * 40)
+    _commit(repo)
+    (repo / "a.bin").write_bytes(bytes(range(256)) * 39 + b"\0edited\0" * 4)
+    (repo / "bin").mkdir()
+    (repo / "b.bin").rename(repo / "bin" / "b.bin")
+    return repo
+
+
+def _copies(tmp_path: Path) -> Path:
+    """The user's git finds copies: a new file copied from a file changed in
+    the same session, and one copied from a file left as it is."""
+    repo = _bare(tmp_path)
+    _write(repo / "src.txt", "".join(f"line {i} of the source\n" for i in range(200)))
+    _write(repo / "same.txt", "".join(f"other {i} words here\n" for i in range(200)))
+    _commit(repo)
+    _g(repo, "config", "diff.renames", "copies")
+    edited = (repo / "src.txt").read_text(encoding="utf-8").replace("line 5 of", "LINE 5 OF")
+    _write(repo / "src.txt", edited)
+    _write(repo / "copy.txt", edited)
+    _write(repo / "copy2.txt", (repo / "same.txt").read_text(encoding="utf-8"))
+    return repo
+
+
+def _tracked_filter_fails(tmp_path: Path) -> Path:
+    """The reviewer's probe (round 6): a 3000-line file kept through a filter
+    whose clean step now fails (``required`` unset), one line edited."""
+    repo = _bare(tmp_path)
+    _write(repo / "data.txt", _rows())
+    _write(repo / ".gitattributes", "*.txt filter=brk\n")
+    _commit(repo)
+    script = tmp_path / "clean_breaks.py"
+    script.write_text("import sys\nsys.stdin.buffer.read()\nsys.exit(1)\n", encoding="utf-8")
+    _g(repo, "config", "filter.brk.clean", f'"{sys.executable.replace(chr(92), "/")}" "{script.as_posix()}"')
+    _write(repo / "data.txt", _rows().replace("row 1500 of", "ROW 1500 PLAIN EDIT OF"))
+    return repo
+
+
+#: Each H-11 change to how the patch is made, as a folder: how H-11's patch
+#: stands to v1.705.0's ("==" byte for byte, "<" smaller, "<=" no larger:
+#: smaller on Windows, the same where folders keep the executable mark) and
+#: the files the card names.
+_CASES: dict[str, tuple[Any, str, list[tuple[str, str]]]] = {
+    "moved": (lambda t: _moved(t), "==", _MOVED),
+    "moved_and_edited": (lambda t: _moved(t, edited=True), "==", _MOVED),
+    "moved_then_remade": (_moved_then_remade, "==", [("data.txt", ""), ("kept.txt", "new")]),
+    "renames_false": (lambda t: _moved(t, renames="false"), "<", _MOVED),
+    "renames_copies": (_copies, "==", [("copy.txt", "new"), ("copy2.txt", "new"), ("src.txt", "")]),
+    "mode_changed": (_mode_changed, "==", [("tool.sh", "")]),
+    "filemode_true": (_filemode_true, "<=", []),
+    "binary": (_binary, "==", [("a.bin", ""), ("b.bin", "deleted"), ("bin/b.bin", "new")]),
+    # (Each of these two commits the user's staged change with its own commit.)
+    "submodule": (_submodule_repo, "==", [("NOTES.md", "new"), ("index.html", ""), ("old.txt", "deleted")]),
+    "new_filter_fails": (_failing_filter_repo, "<", [("NOTES.md", "new"), ("index.html", ""),
+                                                     ("old.txt", "deleted")]),
+    "tracked_filter_fails": (_tracked_filter_fails, "<", []),
+}
+
+
+@pytest.mark.parametrize("case", list(_CASES))
+def test_the_patch_is_the_one_v1705_made_or_smaller(tmp_path, case):
+    """CLOSE THE KIND (H-11 review round 6: ``--no-renames`` sent a moved
+    file whole twice, and a tracked file whose filter failed went as deleted;
+    each made the size caps refuse a session v1.705.0 sent, in words that
+    also took the place of the other computer's refusal). Through the REAL
+    ``pack()``, for each H-11 change to how the patch is made, the patch is
+    v1.705.0's byte for byte, or smaller where H-11 leaves out what v1.705.0
+    should not have sent (a file's plain text, a whole file twice for a user
+    whose git finds no renames, a mark Windows does not keep), and the card
+    names what it carries."""
+    make, relation, named = _CASES[case]
+    repo = make(tmp_path)
+    got = HC.pack(str(repo), tmp_path / "scratch")
+    assert isinstance(got, HC.Packed), got
+    h11 = Path(got.patch).read_bytes()
+    v1705 = _v1705_patch(repo, tmp_path / "v1705")
+    if relation == "==":
+        assert h11 == v1705, (len(h11), len(v1705))
+    elif relation == "<":
+        assert len(h11) < len(v1705), (len(h11), len(v1705))
+    else:
+        assert len(h11) <= len(v1705), (len(h11), len(v1705))
+    assert sorted(got.files) == named, got.files
+    if case in ("moved", "renames_false"):
+        # One part of a few bytes: 115 for the reviewer's 588890-byte file.
+        assert b"rename from data/big.txt\nrename to assets/big.txt\n" in h11 and len(h11) < 1000, len(h11)
+    if case == "renames_false":
+        assert len(v1705) > 2 * (repo / "assets" / "big.txt").stat().st_size, "v1.705.0: whole, twice"
+    if case == "renames_copies":
+        assert b"copy from src.txt\ncopy to copy.txt\n" in h11 and b"copy from same.txt" not in h11
+    if case.endswith("filter_fails"):
+        assert got.unclean == (["keys.vault"] if case.startswith("new") else ["data.txt"]), got.unclean
+        for plain in (b"PLAIN WORDS", b"PLAIN EDIT"):
+            assert plain not in h11, "the filter's plain text is never in the patch"
+        assert b"PLAIN" in v1705, "v1.705.0 sent it as it is in the folder"
+    if case == "tracked_filter_fails":
+        assert h11 == b"" and b"deleted file mode" not in h11, "never sent as deleted"
+    if case == "filemode_true":
+        assert h11 == b"", h11
+        if os.name == "nt":  # Windows keeps no mark in its folders
+            assert b"old mode 100755\nnew mode 100644\n" in v1705, "v1.705.0 took the mark away"
+    if case == "submodule":
+        assert got.submodules == ["vendor/lib"]
+
+
+def test_a_move_is_named_the_same_whether_git_finds_it_or_not(tmp_path, monkeypatch):
+    """The card names a move as its old path deleted and its new path new
+    (``_patch_files``, read from the part's "rename from" and the patch read
+    backwards): the same names and marks as the same folder written with
+    ``--no-renames`` (H-11's first form), a move into a new folder with one
+    line edited."""
+    repo = _moved(tmp_path, edited=True)
+    found = HC.pack(str(repo), tmp_path / "found")
+    monkeypatch.setattr(HC, "_PATCH_FORM",
+                        tuple("--no-renames" if f == "--find-renames" else f for f in HC._PATCH_FORM))
+    whole = HC.pack(str(repo), tmp_path / "whole")
+    assert isinstance(found, HC.Packed) and isinstance(whole, HC.Packed)
+    assert b"rename from" in Path(found.patch).read_bytes() and b"rename from" not in Path(whole.patch).read_bytes()
+    assert sorted(found.files) == sorted(whole.files) == _MOVED
+    assert found.changes == whole.changes == 2
+
+
+async def test_a_size_cap_is_never_said_where_v1705_passed_the_caps(tmp_path, monkeypatch):
+    """The N9 caps test sets the cap to 1 byte, so it could not see a cap
+    that H-11 itself made fire. Here each cap sits ABOVE the bundle,
+    v1.705.0's patch and H-11's, and BELOW what H-11's first form made (a
+    moved file whole twice; a tracked file whose filter failed sent as
+    deleted). Through the real ``preview`` (``pack``, ``_pack_into``, the
+    caps, ``refusal_for``): the other computer's refusal comes through, and
+    then, to a desk that takes hand-overs, nothing (the move) or the
+    filter's own words (the tracked file), never the caps' words."""
+    from iron_jarvis.daemon.app import create_app
+
+    app = create_app(str(tmp_path / "laptop"))
+    _a_desk_that_takes_hand_overs(app)
+    platform = app.state.platform
+    for case, first_form, then in (
+        ("moved", lambda repo: 2 * (repo / "assets" / "big.txt").stat().st_size, ""),
+        ("tracked_filter_fails", lambda repo: len(_rows()), HC.filter_failed_words(["data.txt"])),
+    ):
+        where = tmp_path / case
+        repo = _CASES[case][0](where)
+        tid = _session(app, repo)
+        got = HC.pack(str(repo), where / "measure")
+        assert isinstance(got, HC.Packed), got
+        sizes = [Path(got.bundle).stat().st_size, Path(got.patch).stat().st_size,
+                 len(_v1705_patch(repo, where / "v1705"))]
+        cap = max(sizes) + 2000
+        assert cap < first_form(repo), (case, sizes, first_form(repo))
+        monkeypatch.setattr(HO, "FILE_BYTES", cap)
+        view = await HO.preview(platform, tid, "nowhere")
+        assert view["refusal"] == "No paired computer has that name.", (case, view["refusal"])
+        view = await HO.preview(platform, tid, "desk")
+        assert view["refusal"] == then, (case, view["refusal"])
+        monkeypatch.undo()
+
+
+def test_a_stand_in_whose_path_another_file_moved_out_of_is_still_one(tmp_path):
+    """The stand-in read's ``git log --raw`` keeps ``--no-renames`` (H-11
+    review round 6: it reads each PATH's versions, never a patch). a.bin
+    was a stand-in, was moved to b.bin with its first bytes changed (no
+    longer a stand-in, still alike), and a new stand-in was made at a.bin.
+    With the move found, the log names a.bin and b.bin in one entry, b.bin's
+    version was counted for a.bin, and a.bin, a stand-in in every version,
+    was said not to be one. The user's git finds renames (its default, set
+    here so)."""
+    repo = _bare(tmp_path, "art")
+    _write(repo / ".gitattributes", "*.bin filter=bigfiles\n")
+    stand_in = "version https://git-lfs.github.com/spec/v1\noid sha256:" + "0" * 64 + "\nsize 12\n"
+    _write(repo / "a.bin", stand_in)
+    _commit(repo)
+    _g(repo, "config", "diff.renames", "true")
+    _g(repo, "mv", "a.bin", "b.bin")
+    _write(repo / "b.bin", "X" + stand_in)
+    _commit(repo, "moved, and no longer a stand-in")
+    _write(repo / "a.bin", stand_in.replace("0" * 64, "1" * 64))
+    _commit(repo, "a new stand-in at the old path")
+    raw = _g(repo, "log", "--format=", "--raw", "-M", "HEAD~1", "-1")
+    assert "\tb.bin" in raw and raw.split()[4].startswith("R"), raw  # git itself finds that move
+    got = HC.pack(str(repo), tmp_path / "scratch")
+    assert isinstance(got, HC.Packed), got
+    assert (got.filtered, got.stand_ins, got.files) == (2, 1, []), (got.filtered, got.stand_ins, got.files)
+
+
+def test_a_moved_file_whose_filter_fails_is_measured_as_its_old_path_deleted(tmp_path):
+    """NOT THE SAME AS BEFORE H-11, and it must not be (H-11 review round 6).
+    A file kept through a filter whose clean step fails, moved and not
+    edited. v1.705.0 sent it as a move (its plain text in it: the filter was
+    not required). H-11 refuses it, and while it does, the patch it measures
+    holds the old path DELETED, whole: git sees that the new path is the
+    same file only by reading it through that filter, which fails, and its
+    plain text is never read. So the size caps can be said for such a
+    session where v1.705.0 sent it (nothing is sent either way)."""
+    repo = _tracked_filter_fails(tmp_path)
+    _write(repo / "data.txt", _rows())
+    (repo / "moved").mkdir()
+    (repo / "data.txt").rename(repo / "moved" / "data.txt")
+    got = HC.pack(str(repo), tmp_path / "scratch")
+    assert isinstance(got, HC.Packed), got
+    assert got.unclean == ["moved/data.txt"] and got.files == [("data.txt", "deleted")], (got.unclean, got.files)
+    h11 = Path(got.patch).read_bytes()
+    v1705 = _v1705_patch(repo, tmp_path / "v1705")
+    assert b"rename from data.txt\nrename to moved/data.txt\n" in v1705 and len(v1705) < 1000, len(v1705)
+    assert len(h11) > len(_rows()), "the old path's every stored line, deleted"
+
+
+def test_a_diff_option_of_this_pcs_environment_no_longer_makes_a_patch_the_other_computer_refuses(
+    tmp_path, monkeypatch
+):
+    """NOT THE SAME AS BEFORE H-11, on purpose (item 4). With
+    ``GIT_DIFF_OPTS=-u0`` in the daemon's environment, v1.705.0 wrote hunks
+    with no lines around them, smaller, which git refuses to put in place:
+    H-10's own check refused such a session ("would not go into place ...
+    Commit them", advice that does not help). H-11's patch is the one made
+    without that variable: larger, and it goes into place."""
+    repo = _repo(tmp_path)
+    plain = HC.pack(str(repo), tmp_path / "plain")
+    assert isinstance(plain, HC.Packed), plain
+    monkeypatch.setenv("GIT_DIFF_OPTS", "-u0")
+    got = HC.pack(str(repo), tmp_path / "with")
+    assert isinstance(got, HC.Packed), got
+    h11 = Path(got.patch).read_bytes()
+    assert h11 == Path(plain.patch).read_bytes()
+    v1705 = tmp_path / "v1705.patch"
+    v1705.write_bytes(_v1705_patch(repo, tmp_path / "v1705"))
+    assert len(v1705.read_bytes()) < len(h11)
+    scratch = tmp_path / "check"
+    scratch.mkdir()
+    index = {"GIT_INDEX_FILE": str(scratch / "index")}
+    assert HC._wont_apply(repo, v1705, index, scratch, got.head) == ["index.html"], "H-10's check refused it"
+    assert HC._wont_apply(repo, Path(got.patch), index, scratch, got.head) is None

@@ -832,7 +832,10 @@ asks you first, with the same facts.
 Its card says what goes before anything is sent: **The branch main with 3
 commits, and 4 uncommitted changes.**, then those changes by name: the first
 8, then **and 4 more** with **Show all** (**Show fewer** folds them again). A
-new file is marked **new** and a deleted one **deleted**; a long path is
+new file is marked **new** and a deleted one **deleted**; a file you moved
+or renamed is named twice, its old path **deleted** and its new path **new**,
+and counts as two changes, but it travels as a move, the way git itself shows
+one (only the lines you changed), not as two whole copies; a long path is
 shortened in its middle, and pointing at it shows it whole. The names come
 from the same reading as the rest of the card, and on the desk exactly those
 files are changed. The card also says that a note of what was done goes
@@ -907,7 +910,9 @@ desk could not put in place as git stores them: the laptop tries them on a
 throwaway copy first, and the card names up to three of their files and asks
 you to commit them. So is a file whose git filter fails to turn it into what
 git stores: it would otherwise have gone as it is in your folder, so the card
-names it and nothing is sent. When one of the reasons above holds as well,
+names it and nothing is sent. The size limits are measured without that file,
+but if you also moved it, the whole of its earlier version still counts, so a
+big one can be refused for its size instead. When one of the reasons above holds as well,
 that is the reason you are told, ahead of the git filter's and ahead of a
 card that no longer matches the session. If the desk cannot open it (its Iron Jarvis folder is too
 deep for git, the changes still do not apply there, its
@@ -926,7 +931,10 @@ travels as git stores it, and so do its uncommitted changes: a file the
 repository keeps encrypted goes encrypted, never as the plain text a diff
 setting of the repository's own would show (until v1.696.1, an uncommitted
 change to such a file went as plain text, and the desk then refused it). The
-repository's own diff settings never change what arrives. For a file kept
+repository's own diff settings never change what arrives, nor does a diff
+option set where Iron Jarvis was started: one that left out the lines around
+each change made the changes smaller, too small for the desk to put in place,
+and the send was refused. For a file kept
 outside git by large file storage, that is a small stand-in, not the file:
 the card says so only when every
 version of it that travels is a stand-in. Any other filtered file (one whose

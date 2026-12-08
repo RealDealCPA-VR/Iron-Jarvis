@@ -394,6 +394,43 @@ _INDEX_KEEP_OUT = ("-c", "core.splitIndex=false", "-c", "core.fsmonitor=false")
 #: took the bit away on the other computer. A system that keeps the bit
 #: follows the repository's own setting, as ``git status`` does there.
 _MODE_KEEP = ("-c", "core.fileMode=false") if os.name == "nt" else ()
+#: H-11 review round 6: the ``GIT_...`` variables :func:`_git` keeps. They
+#: say WHERE the user's own config and attributes are kept (as ``HOME`` does
+#: for ``~/.gitconfig``), so a hand-over's git reads the same files as the
+#: user's own git, as before H-11. Removed (H-11's first form), a filter set
+#: only in the file ``GIT_CONFIG_GLOBAL`` names (large file storage's,
+#: which ``git lfs install`` writes to the global config) was not run, and a
+#: changed file went whole where v1.705.0 sent what that filter stores. What
+#: those files can say of the patch's form is overridden by the flags of
+#: :data:`_PATCH_FORM`. Pinned by ``test_the_users_own_config_files_are_read_
+#: as_their_own_git_reads_them``.
+_USERS_OWN_FILES = frozenset({"GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_NOSYSTEM", "GIT_ATTR_NOSYSTEM"})
+#: The same kind, closed in the same round: config set for one run in this
+#: PC's environment (``GIT_CONFIG_COUNT`` with its ``GIT_CONFIG_KEY_<n>`` and
+#: ``GIT_CONFIG_VALUE_<n>``, and ``GIT_CONFIG_PARAMETERS``) is config git
+#: reads after the files, so it is kept too: removed, a filter set only that
+#: way was not run, and the file it cleans went as it is in the folder. The
+#: hand-over's own entries (``required``) are added after the user's.
+#: Pinned by ``test_config_set_for_one_run_in_this_pcs_environment_is_read_
+#: as_the_users_own_git_reads_it``.
+_USERS_ONE_RUN = re.compile(r"GIT_CONFIG_(?:COUNT|PARAMETERS|KEY_\d+|VALUE_\d+)\Z")
+
+
+def _users_own(name: str) -> bool:
+    """Whether :func:`_git` keeps this inherited ``GIT_...`` variable: one
+    of :data:`_USERS_OWN_FILES` or of :data:`_USERS_ONE_RUN`."""
+    up = name.upper()
+    return up in _USERS_OWN_FILES or _USERS_ONE_RUN.match(up) is not None
+
+
+def _config_count(env: "dict[str, str]") -> int:
+    """How many ``GIT_CONFIG_KEY_<n>`` entries the kept environment holds
+    (``GIT_CONFIG_COUNT``), so the hand-over's own come after them. A count
+    git itself would refuse is read as none."""
+    try:
+        return max(int(str(env.get("GIT_CONFIG_COUNT", "0")).strip() or "0"), 0)
+    except ValueError:
+        return 0
 
 
 def _git(args: list[str], cwd: Any, *, env_extra: "dict[str, str] | None" = None,
@@ -407,16 +444,14 @@ def _git(args: list[str], cwd: Any, *, env_extra: "dict[str, str] | None" = None
     ref shows. A call on a throwaway index takes :data:`_INDEX_KEEP_OUT`
     (and :data:`_MODE_KEEP`). ``required``: filter names whose clean step
     must succeed (H-11, :func:`pack`), set through ``GIT_CONFIG_COUNT`` so a
-    name is never read as config words.
+    name is never read as config words, after the user's own entries there.
 
     THE ENVIRONMENT (H-11): this process's own, with NO variable of git's
-    own (``GIT_...``) it inherited. Each can change what git emits whatever
-    the call's flags say: ``GIT_DIFF_OPTS`` overrode ``-U3``;
-    ``GIT_EXTERNAL_DIFF`` runs a program in place of the diff;
-    ``GIT_CONFIG_COUNT`` with its ``GIT_CONFIG_KEY_<n>``/``VALUE_<n>``,
-    ``GIT_CONFIG_PARAMETERS``, ``GIT_CONFIG_GLOBAL``, ``GIT_CONFIG_SYSTEM``
-    and ``GIT_CONFIG_NOSYSTEM`` change the config; ``GIT_ATTR_SOURCE`` and
-    ``GIT_ATTR_NOSYSTEM`` the attributes (which file is filtered);
+    own (``GIT_...``) it inherited but the user's config (:func:`_users_own`).
+    Each can change what git emits whatever the call's flags say:
+    ``GIT_DIFF_OPTS`` overrode ``-U3``; ``GIT_EXTERNAL_DIFF`` runs a program
+    in place of the diff; ``GIT_ATTR_SOURCE`` reads the attributes (which
+    file is filtered) from a commit;
     ``GIT_DIR``, ``GIT_WORK_TREE``, ``GIT_INDEX_FILE``, ``GIT_COMMON_DIR``,
     ``GIT_OBJECT_DIRECTORY``, ``GIT_ALTERNATE_OBJECT_DIRECTORIES``,
     ``GIT_SHALLOW_FILE``, ``GIT_GRAFT_FILE``, ``GIT_REPLACE_REF_BASE`` and
@@ -425,20 +460,18 @@ def _git(args: list[str], cwd: Any, *, env_extra: "dict[str, str] | None" = None
     ``GIT_NOGLOB_PATHSPECS`` and ``GIT_ICASE_PATHSPECS`` which files a path
     names; ``GIT_PAGER``, ``GIT_EXEC_PATH``, ``GIT_TEST_*`` and every other.
     Pinned by ``test_no_git_variable_of_this_pcs_environment_changes_what_
-    travels``. So a config the user keeps at the path ``GIT_CONFIG_GLOBAL``
-    or ``GIT_CONFIG_SYSTEM`` names is not read (``~/.gitconfig``, the XDG
-    one and the system's are): a filter set only there is not run, and a
-    changed file it would clean goes as it is in the folder."""
+    travels``."""
     from ..git.integration import git_env, run_git
 
     index = (env_extra or {}).get("GIT_INDEX_FILE")
     keep_out = (*_INDEX_KEEP_OUT, *_MODE_KEEP, "-c", f"core.hooksPath={index}.no-hooks") if index else ()
-    env = {k: v for k, v in git_env().items() if not k.upper().startswith("GIT_")}
+    env = {k: v for k, v in git_env().items() if not k.upper().startswith("GIT_") or _users_own(k)}
     env.update({"GIT_TERMINAL_PROMPT": "0", "GIT_NO_REPLACE_OBJECTS": "1"})
     names = sorted({str(n) for n in required if str(n)})
     if names:
-        env["GIT_CONFIG_COUNT"] = str(len(names))
-        for i, name in enumerate(names):
+        users = _config_count(env)
+        env["GIT_CONFIG_COUNT"] = str(users + len(names))
+        for i, name in enumerate(names, start=users):
             env[f"GIT_CONFIG_KEY_{i}"] = f"filter.{name}.required"
             env[f"GIT_CONFIG_VALUE_{i}"] = "true"
     env.update(env_extra or {})
@@ -527,7 +560,14 @@ def _stand_ins_committed(root: Any, spec: str, paths: "set[str]", rev: str = "HE
     # Every version each path had: ``:<mode> <mode> <before> <after> <how>``
     # then the path, NUL apart, for every commit HEAD reaches. Never a
     # signature's check (``log.showSignature``: its lines stuck to a
-    # commit's first entry, which was then not read, H-10).
+    # commit's first entry, which was then not read, H-10). ``--no-renames``
+    # stays (H-11 review round 6): this reads which versions each PATH had,
+    # never a patch, and it makes every entry name one path, so a moved file
+    # is its old path's last version and its new path's first. With a move
+    # found, the entry names two paths, the new one is skipped, and BOTH
+    # versions were counted for the OLD path: a file at that path that was a
+    # stand-in in every version was then said not to be one
+    # (``test_a_stand_in_whose_path_another_file_moved_out_of_is_still_one``).
     raw = _git_ok(["log", "--format=", "--raw", "-z", "--no-abbrev", "--no-renames", "--no-show-signature",
                    rev, "--", spec], root).out.split("\0")
     i = 0
@@ -724,15 +764,38 @@ def _only(subdir: str) -> str:
 #:   is never put in place there (``git apply`` without an index skips it).
 #:   So no submodule is in the patch or in the count; the cards name each
 #:   one (:func:`submodule_words`, H-11);
-#: * ``--no-renames`` (H-11): a moved file is its old path deleted and its
-#:   new path new, whatever ``diff.renames`` says, so each file the cards
-#:   name is one path of the patch (:func:`_patch_files`).
+#: * ``--find-renames`` (H-11 review round 6): a moved file is ONE part of
+#:   the patch ("rename from"/"rename to", and only the lines that changed),
+#:   as git's own default wrote it before H-11, whatever ``diff.renames``
+#:   says. H-11 first wrote ``--no-renames``, and a moved file went whole
+#:   TWICE (its old path deleted, its new path new): a moved 588890-byte
+#:   file was 1218066 bytes, not 115, and the size caps refused sessions
+#:   v1.705.0 sent. The cards still name a move as its old path deleted and
+#:   its new path new (:func:`_patch_files`). A user whose ``diff.renames``
+#:   is ``copies`` gets :data:`_COPIES` after it, as git did for them before
+#:   H-11.
 #:
 #: Pinned by ``test_a_file_the_repository_keeps_encrypted_travels_as_git_
-#: stores_it_never_as_plain_text`` and ``test_a_repositorys_own_diff_config_
-#: never_changes_the_patch_that_travels``.
+#: stores_it_never_as_plain_text``, ``test_a_repositorys_own_diff_config_
+#: never_changes_the_patch_that_travels`` and (renames, copies)
+#: ``test_the_patch_is_the_one_v1705_made_or_smaller``.
 _PATCH_FORM = ("--no-textconv", "--no-ext-diff", "--no-color", "--src-prefix=a/", "--dst-prefix=b/", "-U3",
-               "--ignore-submodules=all", "--no-renames")
+               "--ignore-submodules=all", "--find-renames")
+#: H-11 review round 6: for a user whose own git finds copies
+#: (``diff.renames=copies``, :func:`_finds_copies`), added AFTER
+#: :data:`_PATCH_FORM`, so a new file copied from a file changed in the same
+#: patch is a copy part, as before H-11. Never alone: given while the
+#: user's config already says copies, ``--find-copies`` turns on
+#: ``--find-copies-harder`` (every unchanged file a source), a patch
+#: v1.705.0 never made; after ``--find-renames`` it is exactly that config.
+_COPIES = ("--find-copies",)
+
+
+def _finds_copies(root: Path) -> bool:
+    """Whether the user's own git finds copies in a diff (``diff.renames``
+    is ``copies`` or ``copy``, any case, as git reads it). BLOCKING."""
+    got = _git(["config", "--get", "diff.renames"], root)
+    return bool(got.ok) and got.out.strip().lower() in ("copies", "copy")
 
 
 def wont_apply_words(names: list[str]) -> str:
@@ -787,6 +850,27 @@ def _part_how(part: bytes) -> str:
     return ""
 
 
+#: What a file's part does when it names two paths (:func:`_part_move`).
+_MOVED, _COPIED = "moved", "copied"
+
+
+def _part_move(part: bytes) -> str:
+    """:data:`_MOVED` for a file's part that moves a file ("rename from",
+    :data:`_PATCH_FORM`'s ``--find-renames``), :data:`_COPIED` for one that
+    makes a new file as a copy of another ("copy from", :data:`_COPIES`),
+    else "". Read from the part's header, before its first hunk or binary
+    line: only the line's start, never its path (which git may quote).
+    Pure."""
+    for line in part.split(b"\n")[1:]:
+        if line.startswith((b"--- ", b"+++ ", b"@@", b"GIT binary patch", b"Binary files ")):
+            break
+        if line.startswith(b"rename from "):
+            return _MOVED
+        if line.startswith(b"copy from "):
+            return _COPIED
+    return ""
+
+
 #: git's mode for a file marked executable, and for one that is not.
 _EXECUTABLE = "100755"
 _NOT_EXECUTABLE = "100644"
@@ -824,19 +908,54 @@ def _patch_files(root: Path, patch: Path) -> "list[tuple[str, str]]":
     card's names and count are these, so they and what travels cannot
     differ. ``--whitespace=nowarn``: git reads the user's own
     ``apply.whitespace`` even for a list, and ``error`` stopped it at a line
-    that ends in spaces (H-11 review). BLOCKING; raises :class:`_GitFailed`."""
-    return [(p, _part_how(part)) for p, part in _patch_parts(root, patch)]
+    that ends in spaces (H-11 review).
+
+    A MOVED file (H-11 review round 6: one part, "rename from", since
+    :data:`_PATCH_FORM` finds renames) is named as what it does: its old
+    path :data:`DELETED`, then its new path :data:`NEW`, the old path as
+    git's own reading of the patch read backwards gives it (``apply
+    --numstat -z -R``: a part's path read so is the one it starts from; the
+    parts that are not moves must pair, path for path, or the pack is
+    refused, never misnamed). A COPY
+    (:data:`_COPIES`) is its new path :data:`NEW`; the file it was copied
+    from is named by its own part when it changed, and is left as it is.
+    So the list is the same whether git found the move or not.
+    BLOCKING; raises :class:`_GitFailed`."""
+    parts = _patch_parts(root, patch)
+    moves = [_part_move(part) for _p, part in parts]
+    olds: list[str] = []
+    if _MOVED in moves:
+        # Read backwards, git lists the parts last first (``apply -R`` puts
+        # each part it reads before the ones read so far).
+        olds = list(reversed(_numstat_paths(root, patch, back=True)))
+        if len(olds) != len(parts) or any(olds[i] != path for i, (path, _part) in enumerate(parts)
+                                          if not moves[i]):
+            # Never a name the patch does not carry: a part that is neither a
+            # move nor a copy starts and ends at one path, so this pairs.
+            raise _GitFailed("apply", None)
+    files: list[tuple[str, str]] = []
+    for i, (path, part) in enumerate(parts):
+        if moves[i] == _MOVED:
+            files.append((olds[i], DELETED))
+            files.append((path, NEW))
+        elif moves[i] == _COPIED:
+            files.append((path, NEW))
+        else:
+            files.append((path, _part_how(part)))
+    return files
 
 
-def _patch_parts(root: Path, patch: Path) -> "list[tuple[str, bytes]]":
-    """Each file of the patch as ``(path, its part's bytes)``, in its own
-    order (:func:`_patch_files`); a part is ``b""`` when the patch's parts
-    and git's list of its files do not pair up. BLOCKING; raises
+def _numstat_paths(root: Path, patch: Path, *, back: bool = False) -> "list[str]":
+    """The path of each file's part of ``patch`` as git reads it (``apply
+    --numstat -z``: the path a part ends at, in the patch's order; ``back``,
+    with ``-R``: the path it starts from, the old one of a move, listed last
+    part first). It reads the patch file only. BLOCKING; raises
     :class:`_GitFailed`."""
-    body = patch.read_bytes()
-    if not body:
-        return []
-    fields = _git_ok(["apply", "--numstat", "-z", "--whitespace=nowarn", str(patch)], root).out.split("\0")
+    if back:
+        out = _git_ok(["apply", "--numstat", "-z", "--whitespace=nowarn", "-R", str(patch)], root).out
+    else:
+        out = _git_ok(["apply", "--numstat", "-z", "--whitespace=nowarn", str(patch)], root).out
+    fields = out.split("\0")
     paths: list[str] = []
     i = 0
     while i < len(fields):
@@ -844,11 +963,23 @@ def _patch_parts(root: Path, patch: Path) -> "list[tuple[str, bytes]]":
         if len(parts) == 3 and parts[2]:
             paths.append(parts[2])
             i += 1
-        elif len(parts) == 3:  # a rename: ``<a>\t<d>\t\0<from>\0<to>\0`` (never made: --no-renames)
+        elif len(parts) == 3:  # ``<a>\t<d>\t\0<from>\0<to>\0``, how ``diff --numstat`` writes a move
             paths.append(fields[i + 2] if i + 2 < len(fields) else "")
             i += 3
         else:
             i += 1
+    return paths
+
+
+def _patch_parts(root: Path, patch: Path) -> "list[tuple[str, bytes]]":
+    """Each file of the patch as ``(path, its part's bytes)``, in its own
+    order (:func:`_patch_files`; a move's path is its new one); a part is
+    ``b""`` when the patch's parts and git's list of its files do not pair
+    up. BLOCKING; raises :class:`_GitFailed`."""
+    body = patch.read_bytes()
+    if not body:
+        return []
+    paths = _numstat_paths(root, patch)
     starts = _part_starts(body)
     if len(starts) != len(paths):
         log.warning("hand-over: the patch's parts and its files did not pair up (%d, %d)", len(starts), len(paths))
@@ -906,6 +1037,39 @@ def _filter_failed(root: Path, sha: str, paths: "list[str]", index: "dict[str, s
         if not one.ok:
             failed.append(path)
     return failed
+
+
+def _leave_out(root: Path, sha: str, paths: "list[str]", index: "dict[str, str]") -> None:
+    """``paths`` (files whose filter could not clean them) out of the patch
+    made next on the throwaway ``index``, and their plain text never read
+    (H-11 review round 5 and 6). A NEW one (not in ``sha``) leaves the index
+    (``update-index --force-remove``): a diff of ``sha`` against the folder
+    shows no file that is in neither. A TRACKED one is put back as ``sha``
+    holds it (its entry from ``ls-tree``, through ``update-index
+    --index-info``) and marked ``--skip-worktree``, so the diff takes it as
+    unchanged and never reads it from the folder or runs its filter. Taken
+    out of the index, a tracked one went as DELETED: every line git stores
+    for it, which the size caps then measured ahead of the other computer's
+    refusal and the filter's (a 3000-line file with one line changed: 170019
+    bytes, where v1.705.0's patch was 627). The paths go on stdin, NUL-ended
+    (never words, never a command line too long). BLOCKING; raises
+    :class:`_GitFailed`."""
+    left = set(paths)
+    stored: list[bytes] = []
+    for entry in _git_ok(["ls-tree", "-r", "-z", sha], root).out.split("\0"):
+        # ``<mode> <type> <object>\t<path>``, as ``--index-info`` reads it.
+        meta, _, path = entry.partition("\t")
+        if path in left and meta.split(" ")[1:2] == ["blob"]:
+            stored.append(entry.encode("utf-8") + b"\0")
+            left.discard(path)
+    tracked = [p for p in paths if p not in left]
+    if left:
+        _git_ok(["update-index", "-z", "--force-remove", "--stdin"], root, env_extra=index,
+                input=b"".join(p.encode("utf-8") + b"\0" for p in paths if p in left))
+    if stored:
+        _git_ok(["update-index", "-z", "--index-info"], root, env_extra=index, input=b"".join(stored))
+        _git_ok(["update-index", "-z", "--skip-worktree", "--stdin"], root, env_extra=index,
+                input=b"".join(p.encode("utf-8") + b"\0" for p in tracked))
 
 
 def _wont_apply(root: Path, patch: Path, index: dict[str, str], scratch: Path, sha: str) -> "list[str] | None":
@@ -1040,8 +1204,10 @@ def pack(folder: str, scratch: Path) -> "Packed | str":
         # and refused before anything travels.
         required = _cleaned_by(root, {name for _path, name in found})
         # As git STORES each file, whatever the repository's config says
-        # (:data:`_PATCH_FORM`).
-        diff = _git(["diff", "--binary", *_PATCH_FORM, sha, "--", spec], root,
+        # (:data:`_PATCH_FORM`; :data:`_COPIES` for a user whose git finds
+        # copies, as before H-11).
+        copies = _finds_copies(root)
+        diff = _git(["diff", "--binary", *_PATCH_FORM, *(_COPIES if copies else ()), sha, "--", spec], root,
                     env_extra=index, keep_bytes=True, required=required)
         unclean: list[str] = []
         if not diff.ok:
@@ -1051,14 +1217,12 @@ def pack(folder: str, scratch: Path) -> "Packed | str":
             log.warning("hand-over: a git filter could not clean %d file(s) of a coding session", len(unclean))
             # H-11 review round 5: the filter's refusal is said LAST, after
             # every refusal said before H-11 (``hand_over.refusal_for``), so
-            # the pack goes on as before H-11 but without those files: the
-            # throwaway index forgets them (the paths on stdin, never words)
-            # and the patch is made again, their plain text never made. The
-            # refusals read from the patch (H-10's, below; the size caps)
-            # come first, as they did.
-            _git_ok(["update-index", "-z", "--force-remove", "--stdin"], root, env_extra=index,
-                    input=b"".join(p.encode("utf-8") + b"\0" for p in unclean))
-            diff = _git(["diff", "--binary", *_PATCH_FORM, sha, "--", spec], root,
+            # the pack goes on as before H-11 but without those files
+            # (:func:`_leave_out`) and the patch is made again, their plain
+            # text never made. The refusals read from the patch (H-10's,
+            # below; the size caps) come first, as they did.
+            _leave_out(root, sha, unclean, index)
+            diff = _git(["diff", "--binary", *_PATCH_FORM, *(_COPIES if copies else ()), sha, "--", spec], root,
                         env_extra=index, keep_bytes=True, required=required)
             if not diff.ok:
                 raise _GitFailed("diff", diff)

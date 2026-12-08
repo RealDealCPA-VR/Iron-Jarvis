@@ -921,10 +921,10 @@ def _desk_filter(tmp_path: Path, monkeypatch, body: str) -> Path:
 
 
 def _desk_git_config(tmp_path: Path, monkeypatch, text: str) -> None:
-    """The desk's OWN git config: the file in its home folder. H-11 runs a
-    hand-over's git with none of this PC's ``GIT_...`` variables, so a
-    ``GIT_CONFIG_GLOBAL`` set by a test is never read (it used to stand in
-    for this file)."""
+    """The desk's OWN git config: the file in its home folder, as a desk
+    keeps it (H-11 first stopped reading config set for one run through
+    ``GIT_CONFIG_*`` and ``GIT_CONFIG_GLOBAL``; both are read again since
+    H-11 review round 6, and this helper sets neither)."""
     home = tmp_path / "desk-user"
     home.mkdir(exist_ok=True)
     (home / ".gitconfig").write_text(text, encoding="utf-8")
@@ -1935,19 +1935,25 @@ _GIT_WORDS: dict[str, set[str]] = {
     # H-11 review round 5: a file whose filter could not clean it is taken
     # out of the THROWAWAY index (its paths on stdin), so the pack goes on
     # without its plain text; it writes that index only, and emits nothing.
-    "update-index": {"-z", "--force-remove", "--stdin"},
+    # Round 6: a tracked one is put back as the commit holds it and marked
+    # to be left alone (``_leave_out``), never taken out (it went as deleted).
+    "update-index": {"-z", "--force-remove", "--stdin", "--index-info", "--skip-worktree"},
     # H-11 review: the desk records each executable mark that arrives
     # (``_record_marks``): it writes the copy's index, never reads a file's
     # contents, and emits nothing that crosses the link.
     "add": {"-A", "--intent-to-add", "--", "-f", "--chmod=+x", "--chmod=-x", "--pathspec-from-file=-",
             "--pathspec-file-nul"},
-    "diff": {"--binary", "--name-only", "-z", "--", *HC._PATCH_FORM},
+    # H-11 review round 6: ``_COPIES`` for a user whose git finds copies,
+    # after ``_PATCH_FORM``'s ``--find-renames``.
+    "diff": {"--binary", "--name-only", "-z", "--", *HC._PATCH_FORM, *HC._COPIES},
     "ls-files": {"-z", "--cached", "--others", "--exclude-standard", "--", "-s"},
     "check-attr": {"-z", "--stdin", "--cached", "filter"},
     "ls-tree": {"-r", "-z"},
     "log": {"--format=", "--raw", "-z", "--no-abbrev", "--no-renames", "--no-show-signature", "--"},
     "cat-file": {"--batch-check", "--batch"},
-    "apply": {"--cached", "--check", "--binary", "--whitespace=nowarn", "--numstat", "-z"},
+    # ``-R`` (H-11 review round 6): the card reads a moved file's old path
+    # from the patch read backwards; with ``--numstat`` nothing is applied.
+    "apply": {"--cached", "--check", "--binary", "--whitespace=nowarn", "--numstat", "-z", "-R"},
     "config": set(),
     "check-ref-format": {"--branch"},
     "clone": {"-q", "--no-checkout", *HC._CLONE_CONFIG},
@@ -2282,6 +2288,8 @@ def test_every_git_call_of_a_hand_over_goes_through_one_door_and_every_diff_take
             # H-11 review: git reads the user's ``apply.whitespace`` even when
             # it only lists a patch's files, and ``error`` stops it there.
             assert "--whitespace=nowarn" in literal, f"line {line}: an apply that the user's config can stop"
+            # H-11 review round 6: read backwards only to list (nothing applied).
+            assert "-R" not in literal or "--numstat" in literal, f"line {line}: an apply -R that changes files"
     # The other hand-over modules call no git of their own.
     for name in _HAND_OVER_MODULES[1:]:
         text = Path(importlib.import_module(name).__file__).read_text(encoding="utf-8")
