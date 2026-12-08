@@ -1,7 +1,7 @@
 # Iron Jarvis — The Handbook
 
 *The user guide. What this app is, how to work it daily, and the rules it
-holds itself to. Current as of v1.707.0 (2026-11-19).*
+holds itself to. Current as of v1.707.1 (2026-11-19).*
 
 ---
 
@@ -830,8 +830,9 @@ takes hand-overs has a row: **Send to desk** (not while a reply is running).
 In Chat › Code you can also ask in words: "send this session to my desk"
 asks you first, with the same facts.
 Its card says what goes before anything is sent: **The branch main with 3
-commits, and 4 uncommitted changes.**, then those changes by name: the first
-8, then **and 4 more** with **Show all** (**Show fewer** folds them again). A
+commits, and 4 uncommitted changes.**, then those changes by name (since
+v1.707.1): the first 8, then **and 4 more** with **Show all**
+(**Show fewer** folds them again). A
 new file is marked **new** and a deleted one **deleted**; a file you moved
 or renamed is named twice, its old path **deleted** and its new path **new**,
 and counts as two changes, but it travels as a move, the way git itself shows
