@@ -1432,5 +1432,11 @@
     "promoted_at": "2026-12-08T16:29:31.178722Z",
     "published_at": "2026-12-07T15:46:28Z",
     "why": "v1.696.1 has been out for 24 h and its Tests passed."
+  },
+  {
+    "version": "1.697.0",
+    "promoted_at": "2026-12-08T17:26:19.239701Z",
+    "published_at": "2026-12-07T16:30:09Z",
+    "why": "v1.697.0 has been out for 24 h and its Tests passed."
   }
 ]
