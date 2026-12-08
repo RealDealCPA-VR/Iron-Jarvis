@@ -1103,52 +1103,79 @@ async def test_emergency_stop_pressed_at_each_step_of_starting_a_fix_holds_the_n
     config.autonomy_kill_switch = False
 
 
-async def test_a_reply_still_to_be_carried_on_blocks_a_new_fix_turn(app, tmp_path, fake, model, monkeypatch):
+#: 26-d review round 5: the two kinds of reply that wait to be carried on — one
+#: whose wait is armed (carried on at its account's reset), and one whose card
+#: waits only for the person's press (no wait armed).
+WAITING = [
+    pytest.param({"account_wait": {"account": "c-work", "armed_at": "2026-10-29T11:00:00+00:00", "auto": True}},
+                 id="its-wait-armed"),
+    pytest.param({"account_limit": {"account": "c-work", "turn_id": "p-1"}}, id="its-card-waits-for-the-press"),
+]
+GONE = {"account_wait": None, "account_limit": None}
+
+
+@pytest.mark.parametrize("waiting", WAITING)
+async def test_a_reply_still_to_be_carried_on_blocks_a_new_fix_turn(app, tmp_path, fake, model, monkeypatch,
+                                                                     waiting):
     """26-d review round 4: a reply of the session waiting on its account (or
     a restart's resume not run yet, ``build.reply_waits``) holds the fix as a
-    running reply does — nothing read from GitHub, nothing said — and a
-    reply to carry on that comes up between the watch's look and the start
-    (the start refuses it inside its hold) puts the fix back to wait, never
-    stops it."""
+    running reply does — nothing read from GitHub, no git, nothing said — and
+    a reply to carry on that comes up after the watch's look puts the fix back
+    to wait, never stops it. Review round 5: for both kinds of waiting reply,
+    and in that race NOTHING is said either (the fix looks again after its
+    claim, before its line: before, "Checks failed … Iron Jarvis is fixing
+    them by itself" was said and then the start refused); should the start
+    itself refuse (inside its own hold), the fix still goes back to wait."""
     from iron_jarvis.daemon.routes import build as BR
+
+    from ._ci_watch_stop_h5 import GitRuns
 
     monkeypatch.setattr(W, "REVIEWER", FakeReviewer(["good"]))
     w = await _world(app, tmp_path, fake)
     await w.step()
     assert w.rec()["state"] == CI.FIX_DUE
-    waiting = {"account": "c-work", "armed_at": "2026-10-29T11:00:00+00:00", "auto": True}
-    S.update(w.engine, w.sid, setup={"account_wait": waiting})
-    before = len(fake.calls())
+    S.update(w.engine, w.sid, setup=waiting)
+    gits = GitRuns(monkeypatch)
+    before = _all_counts(w, gits, model)
     for _ in range(2):
         await w.step()
     rec = w.rec()
     assert rec["state"] == CI.FIX_DUE and int(rec.get("rounds") or 0) == 0, rec
-    assert model.fix_prompts == [] and w.ci_lines() == [] and w.events == []
-    assert len(fake.calls()) == before, "GitHub was read while a reply waited to be carried on"
+    # (GitHub calls, git runs, lines, bell rows, fix turns): none.
+    assert _all_counts(w, gits, model) == before, gits.calls
 
-    # The race: the watch looked before the wait was armed.
-    S.update(w.engine, w.sid, setup={"account_wait": None})
+    # The race: the watch looked before the reply came to wait.
+    S.update(w.engine, w.sid, setup=GONE)
     real = BR.reply_waits
     looks: list[bool] = []
 
     def late(d, thread_id, row=None):
         if not looks:
             looks.append(False)
-            S.update(w.engine, w.sid, setup={"account_wait": waiting})
+            S.update(w.engine, w.sid, setup=waiting)
             return False
         got = real(d, thread_id, row)
         looks.append(got)
         return got
 
     monkeypatch.setattr(BR, "reply_waits", late)
+    lines, bells = len(w.ci_lines()), len(w.events)
     await w.step()
     assert looks == [False, True], looks
+    rec = w.rec()
+    assert rec["state"] == CI.FIX_DUE and int(rec.get("rounds") or 0) == 0 and not rec.get("turn_id"), rec
+    assert model.fix_prompts == []
+    assert (len(w.ci_lines()), len(w.events)) == (lines, bells), "a line was said for a fix that did not start"
+
+    # The start itself refuses (it reads the row it holds): back to wait.
+    S.update(w.engine, w.sid, setup=GONE)
+    monkeypatch.setattr(BR, "reply_waits", lambda d, thread_id, row=None: row is not None)
+    await w.step()
     rec = w.rec()
     assert rec["state"] == CI.FIX_DUE and int(rec.get("rounds") or 0) == 0 and not rec.get("turn_id"), rec
     assert model.fix_prompts == []
     monkeypatch.setattr(BR, "reply_waits", real)
 
     # Carried on (the wait gone): the fix starts.
-    S.update(w.engine, w.sid, setup={"account_wait": None})
     await w.step()
     assert w.rec()["state"] == CI.FIXING

@@ -895,3 +895,133 @@ async def test_your_note_comes_first_when_iron_jarvis_closes_during_the_turn(app
     merge_left_for_you(w)
     assert lf(w["wt"] / "app.py") == b"x = 23\n"
     assert reviewer.jobs == []
+
+
+# --------------------------------------------------------------------------- #
+# 26-d review round 5: never over a reply still to be carried on
+# --------------------------------------------------------------------------- #
+
+#: The two kinds of reply that wait to be carried on: one whose wait is armed
+#: (it is carried on at its account's reset), and one whose card waits only for
+#: the person's press (no wait armed: it is never carried on by itself).
+WAITING = [
+    pytest.param({"account_wait": {"account": "c-work", "armed_at": "2026-11-20T22:00:00+00:00", "auto": True}},
+                 id="its-wait-armed"),
+    pytest.param({"account_limit": {"account": "c-work", "turn_id": "p-1"}}, id="its-card-waits-for-the-press"),
+]
+GONE = {"account_wait": None, "account_limit": None}
+
+
+def settle_refs(w: dict) -> str:
+    """Iron Jarvis's own refs of a settle (the head kept before a merge)."""
+    return git("for-each-ref", L.SETTLE_REF_ROOT, cwd=w["wt"])
+
+
+async def run_over() -> None:
+    """The background settle has finished (its hold released, its run off the list)."""
+    if NS._TASKS:
+        await asyncio.wait_for(asyncio.gather(*list(NS._TASKS), return_exceptions=True), 60)
+
+
+def nothing_begun(app, w: dict, lines: int) -> None:
+    """No merge begun in the task's copy, no settle ref, no line said, the session not held."""
+    branch_as_before(w)
+    assert settle_refs(w) == ""
+    assert len(messages_of(app, w["sid"])) == lines and settle_lines(app, w["sid"]) == []
+    assert not NS._busy(app.state.d, w["sid"]) and NS._active_threads() == set()
+
+
+def waits_words(step: dict) -> str:
+    return NS.REPLY_WAITS_WORDS.format(title=L._quote(str(step.get("title") or "The task")))
+
+
+@pytest.mark.parametrize("waiting", WAITING)
+async def test_settle_it_is_refused_while_a_reply_in_the_session_waits_to_be_carried_on(
+        app, repo, monkeypatch, waiting):
+    """Before review round 5 the press answered 202: the merge began in the
+    task's copy and the session said "Settling the clash…" before the start
+    refused, and the put-back promised a start "until then" that never came."""
+    from iron_jarvis.harness import sessions as S
+
+    w = await clash_night(app, repo)
+    monkeypatch.setattr(W, "REVIEWER", FakeReviewer("good"))
+    model = use(app, SettleModel({"app.py": "x = 23\n"}))
+    engine = app.state.platform.engine
+    S.update(engine, w["sid"], setup=waiting)
+    lines = len(messages_of(app, w["sid"]))
+    step = step_of(await look(app), w["task"])
+    status, out = await press(app, w["task"], step["settle_id"])
+    assert status == 409 and out["detail"] == waits_words(step), (status, out)
+    assert L.settles_for_night(engine, NIGHT) == []
+    nothing_begun(app, w, lines)
+    assert model.seen == []
+    # Carried on (the wait and the card gone): the same press settles it.
+    S.update(engine, w["sid"], setup=GONE)
+    rec = await settle_row(app, w)
+    assert rec["state"] == L.SETTLED, rec
+
+
+@pytest.mark.parametrize("waiting", WAITING)
+async def test_a_reply_to_carry_on_that_comes_up_after_the_press_settles_nothing(app, repo, monkeypatch, waiting):
+    """The press looked and found nothing waiting; by the time the settle
+    runs (the session HELD), a reply waits: the settle looks again before any
+    git and ends having done nothing, in the press's words."""
+    from iron_jarvis.daemon.routes import build as BR
+    from iron_jarvis.harness import sessions as S
+
+    w = await clash_night(app, repo)
+    monkeypatch.setattr(W, "REVIEWER", FakeReviewer("good"))
+    model = use(app, SettleModel({"app.py": "x = 23\n"}))
+    engine = app.state.platform.engine
+    real = BR.reply_waits
+    looks: list[bool] = []
+
+    def late(d, thread_id, row=None):
+        if not looks:
+            looks.append(False)
+            S.update(engine, w["sid"], setup=waiting)
+            return False
+        got = real(d, thread_id, row)
+        looks.append(got)
+        return got
+
+    monkeypatch.setattr(BR, "reply_waits", late)
+    lines = len(messages_of(app, w["sid"]))
+    step = step_of(await look(app), w["task"])
+    status, out = await press(app, w["task"], step["settle_id"])
+    assert status == 202, out
+    rec = await ended(app, out["settle"]["id"])
+    await run_over()
+    assert looks == [False, True], looks
+    assert rec["state"] == L.SETTLE_NOTHING and rec["words"] == waits_words(step), rec
+    nothing_begun(app, w, lines)
+    assert model.seen == []
+
+
+async def test_a_settle_the_start_itself_refuses_for_a_waiting_reply_says_so_truly(app, repo, monkeypatch):
+    """The start stays the authority (inside its own hold): should a reply
+    come to wait after the settle's own look, the start refuses, the branch
+    goes back, and the words promise no start that will not happen (no "until
+    then", no "reset" for a card only the person's press carries on)."""
+    from iron_jarvis.daemon.routes import build as BR
+
+    w = await clash_night(app, repo)
+    monkeypatch.setattr(W, "REVIEWER", FakeReviewer("good"))
+    model = use(app, SettleModel({"app.py": "x = 23\n"}))
+    looks: list[bool] = []
+
+    def at_the_start(d, thread_id, row=None):
+        looks.append(row is not None)  # the start reads it on the row read in its hold
+        return row is not None
+
+    monkeypatch.setattr(BR, "reply_waits", at_the_start)
+    rec = await settle_row(app, w)
+    await run_over()
+    assert looks == [False, False, True], looks
+    assert rec["state"] == L.SETTLE_PUT_BACK, rec
+    assert rec["words"].startswith(NS.PUT_BACK.format(why=NS.REPLY_WAITS_AT_START)), rec["words"]
+    for words in (NS.REPLY_WAITS_AT_START, BR.REPLY_WAITS):
+        for untrue in ("until then", "reset", "could not start"):
+            assert untrue not in words, (untrue, words)
+    branch_as_before(w)
+    assert model.seen == []

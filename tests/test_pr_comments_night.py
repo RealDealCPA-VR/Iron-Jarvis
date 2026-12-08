@@ -1311,12 +1311,26 @@ async def test_the_pass_never_starts_over_a_reply_waiting_on_its_account(app, tm
     assert (await _pass(app, sid))["answers"] == [sid]
 
 
+#: 26-d review round 5: the two kinds of reply that wait to be carried on — one
+#: whose wait is armed (carried on at its account's reset), and one whose card
+#: waits only for the person's press (no wait armed).
+WAITING = [
+    pytest.param({"account_wait": {"account": "c-work", "armed_at": "2026-11-20T22:00:00+00:00", "auto": True}},
+                 id="its-wait-armed"),
+    pytest.param({"account_wait": None, "account_limit": {"account": "c-work", "turn_id": "p-1"}},
+                 id="its-card-waits-for-the-press"),
+]
+
+
+@pytest.mark.parametrize("waiting", WAITING)
 async def test_a_reply_to_carry_on_that_comes_up_as_the_run_starts_leaves_the_comments_as_they_were(
-    app, tmp_path, monkeypatch,
+    app, tmp_path, monkeypatch, waiting,
 ):
-    """The pass looked and saw nothing waiting; by the start, a reply waits
-    (the start refuses it inside its hold): the run is dropped, never kept
-    as skipped, and no comment is tried."""
+    """The pass looked and saw nothing waiting; by the start, a reply waits:
+    the run is dropped, never kept as skipped, and no comment is tried.
+    Review round 5: the run's own start looks again (a night run only),
+    before git is asked about the folder and before any comment is claimed —
+    for both kinds of waiting reply."""
     from iron_jarvis.daemon.routes import build as BR
 
     w = await _world(app, tmp_path, monkeypatch)
@@ -1331,17 +1345,103 @@ async def test_a_reply_to_carry_on_that_comes_up_as_the_run_starts_leaves_the_co
     def late(d, thread_id, row=None):
         if not looks:
             looks.append(False)
-            S.update(engine, sid, setup={"account_wait": {"account": "c-work", "armed_at": "2026-11-20T22:00:00+00:00"}})
+            S.update(engine, sid, setup=waiting)
             return False
         got = real(d, thread_id, row)
         looks.append(got)
         return got
 
+    claims: list[tuple] = []
+    real_claim = PC.claim
+    monkeypatch.setattr(PC, "claim", lambda *a, **k: claims.append(a) or real_claim(*a, **k))
+    cleans: list[int] = []
+    real_clean = W._worktree_clean
+    monkeypatch.setattr(W, "_worktree_clean", lambda facts: cleans.append(1) or real_clean(facts))
     monkeypatch.setattr(BR, "reply_waits", late)
     assert await NCm.answers_pass(app.state.d) == []
     assert looks == [False, True], looks
+    assert claims == [] and cleans == [], "a comment was claimed, or git asked, for a run that could not start"
     assert model.sent == [] and _runs(app) == [] and NCm._LIVE == set()
     _untouched(app, sid, ids)
+
+
+@pytest.mark.parametrize("waiting", WAITING)
+async def test_a_reply_to_carry_on_that_comes_up_between_two_answers_stops_the_run_before_the_next(
+    app, tmp_path, monkeypatch, waiting,
+):
+    """Review round 5: a night run looks before each next comment, as it
+    looks at Emergency stop and the window: nothing is set for that comment,
+    no turn starts, and the stop's words are true whichever reply waits (no
+    start promised at a reset, nor "until then")."""
+    w = await _world(app, tmp_path, monkeypatch)
+    sid = w["sid"]
+    engine = app.state.platform.engine
+    ids = _three(app, sid, 2400)
+    model = _wire(app, AnswerModel({1: {"app.py": "x = 3\n"}, 2: {"util.py": "y = 1\n"}}))
+    real_record = PC.record_answer
+
+    def then_a_reply_waits(*a, **k):
+        got = real_record(*a, **k)
+        S.update(engine, sid, setup=waiting)  # a reply came to wait after the first answer
+        return got
+
+    monkeypatch.setattr(PC, "record_answer", then_a_reply_waits)
+    turns_set: list[str] = []
+    real_set = PC.set_turn
+
+    def spy_set(*a, **k):
+        turns_set.append(str(a[2]))
+        return real_set(*a, **k)
+
+    monkeypatch.setattr(PC, "set_turn", spy_set)
+    app.state.clock["now"] = _local(23, 30)
+    await _pass(app, sid)
+    [run] = _runs(app)
+    assert run["state"] == PN.STOPPED and run["done"] == 1 and run["stop"] == W.ANSWER_REPLY_WAITS_WORDS, run
+    assert turns_set == [ids[0]], turns_set
+    assert len(model.sent) == 1
+    rows = PC.get_rows(engine, sid, ids)
+    assert [r["state"] for r in rows] == [PC.ANSWERED, PC.NEW, PC.NEW]
+    assert not rows[1]["night_tried_at"], "the comment never reached is not tried"
+    assert _closings(app, sid)[-1]["content"].startswith(W.ANSWER_REPLY_WAITS_WORDS)
+    assert len(_commits(w)) == 1
+    for untrue in ("until then", "reset", "could not start"):
+        assert untrue not in W.ANSWER_REPLY_WAITS_WORDS, untrue
+    _nothing_left_the_pc(w)
+
+
+async def test_a_next_answer_the_start_itself_refuses_for_a_waiting_reply_stops_in_the_same_words(
+    app, tmp_path, monkeypatch,
+):
+    """Review round 5: the start stays the authority (it reads the row it
+    holds): should it refuse the next comment's turn, the run stops in the
+    same true words, never "could not start: … until then"."""
+    from iron_jarvis.daemon.routes import build as BR
+
+    w = await _world(app, tmp_path, monkeypatch)
+    sid = w["sid"]
+    engine = app.state.platform.engine
+    ids = _three(app, sid, 2500)
+    model = _wire(app, AnswerModel({1: {"app.py": "x = 3\n"}, 2: {"util.py": "y = 1\n"}}))
+    recorded: list[int] = []
+    real_record = PC.record_answer
+
+    def noted(*a, **k):
+        recorded.append(1)
+        return real_record(*a, **k)
+
+    monkeypatch.setattr(PC, "record_answer", noted)
+    # Every look before a start finds nothing; the start's own read, once an
+    # answer is recorded, finds a reply waiting.
+    monkeypatch.setattr(BR, "reply_waits", lambda d, thread_id, row=None: bool(recorded) and row is not None)
+    app.state.clock["now"] = _local(23, 30)
+    await _pass(app, sid)
+    [run] = _runs(app)
+    assert run["state"] == PN.STOPPED and run["done"] == 1 and run["stop"] == W.ANSWER_REPLY_WAITS_WORDS, run
+    assert len(model.sent) == 1
+    rows = PC.get_rows(engine, sid, ids)
+    assert [r["state"] for r in rows] == [PC.ANSWERED, PC.NEW, PC.NEW]
+    assert not rows[1]["night_tried_at"]
 
 
 async def test_after_a_restart_the_pass_waits_for_the_resume_pass_and_the_persons_reply_is_carried_on(
