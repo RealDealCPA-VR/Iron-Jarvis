@@ -166,6 +166,16 @@ def test_anything_less_than_the_whole_name_said_as_a_folders_binds_nothing(scene
     assert _bind(scene, words) == ""
 
 
+def test_the_word_folder_is_english_only_and_a_name_with_a_capital_binds_in_any_language(scene):
+    """The rules entry's OPEN: "folder", "called" and "named" are English
+    words; in another language only a name written with a capital in the
+    middle of a sentence names a folder (less, never more)."""
+    assert _bind(scene, "¿qué falta en la carpeta website?") == ""
+    assert _bind(scene, "was fehlt im website Ordner?") == ""
+    assert _bind(scene, "¿qué falta en la carpeta Website?") == SITE
+    assert _bind(scene, "was fehlt im Website Ordner?") == SITE
+
+
 def test_two_folders_with_that_name_bind_nothing(scene):
     _chat(scene, "Old banner", r"D:\Backup\Website", hours_ago=30)
     assert _bind(scene, "in the website folder, what is left to do?") == ""
