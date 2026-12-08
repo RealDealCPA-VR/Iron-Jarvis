@@ -24,6 +24,7 @@ exactly that path; otherwise ``check_path`` and nothing is done.
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Any
 
@@ -41,6 +42,18 @@ from ._fakes.jarvis_page_host import close_chat_turn, open_chat_turn
 
 DIALOG = H.window(202, H.NOTES["path"], title="Export report", product="Notes", publisher="Example Software",
                   cls="#32770")
+
+#: A folder outside the chat's folder, written as a full path the way this
+#: system writes one. The Linux release runs this file too, and there a full
+#: path starts at "/" (``acting._from_a_drive``): a ``C:`` path would be
+#: refused there as no full path at all, never as a place outside the folder.
+ELSEWHERE = "C:\\Elsewhere" if os.name == "nt" else "/Elsewhere"
+
+
+def elsewhere(name: str) -> str:
+    """The full path of ``name`` in :data:`ELSEWHERE` (on Windows exactly
+    ``C:\\Elsewhere\\<name>``)."""
+    return os.path.join(ELSEWHERE, name)
 
 
 def _nodes(commit: str = "Save", value: str = "report.pdf") -> list[dict[str, Any]]:
@@ -99,7 +112,7 @@ def db_dir(tmp_path: Path) -> Path:
 @pytest.mark.parametrize(
     ("typed", "words"),
     [
-        ("C:\\Elsewhere\\report.pdf", "only inside this chat's folder"),
+        (elsewhere("report.pdf"), "only inside this chat's folder"),
         ("report.pdf", "needs the FULL path"),
         ("\\\\fileserver\\share\\report.pdf", "needs the FULL path"),
         ("//fileserver/share/report.pdf", "needs the FULL path"),
@@ -273,7 +286,7 @@ async def test_save_is_pressed_only_with_a_checked_path_pinned(db_dir: Path, mon
     assert act.requests[1]["dialog"]["checked"] == str(Path(inside).resolve())
 
 
-@pytest.mark.parametrize("held", ["report.pdf", "C:\\Elsewhere\\report.pdf", ""])
+@pytest.mark.parametrize("held", ["report.pdf", elsewhere("report.pdf"), ""])
 @pytest.mark.parametrize(
     ("tool", "args"),
     [
@@ -339,7 +352,7 @@ async def test_an_open_dialog_is_checked_like_a_save(
     # words that tell the user to pick it themselves.
     act, look, tools = _setup(db_dir, monkeypatch, commit=commit)
     res = await _do(db_dir, look, tools["desktop_type"],
-                    {"program": "Notes", "control": "7.1.1.1", "text": "C:\\Elsewhere\\notes.txt"})
+                    {"program": "Notes", "control": "7.1.1.1", "text": elsewhere("notes.txt")})
     assert res.ok is False and "only inside this chat's folder" in res.error, res.error
     assert "pick it in the dialog yourself" in res.error and "Nothing was typed." in res.error
     assert act.requests == []
@@ -434,7 +447,7 @@ async def test_an_owned_save_dialog_inside_the_programs_window_is_checked(
     # (the edit and the drop-down that holds it): refused before it is typed.
     for box in ("42.1.7.1.1", "42.1.7.1"):
         res = await _do(db_dir, look, tools["desktop_type"],
-                        {"program": "Notes", "control": box, "text": "C:\\Elsewhere\\report.pdf"})
+                        {"program": "Notes", "control": box, "text": elsewhere("report.pdf")})
         assert res.ok is False and "only inside this chat's folder" in res.error, res.error
     assert act.requests == []
     # Inside it: typed as the full checked path.
@@ -634,7 +647,7 @@ async def test_only_a_checked_path_is_typed_into_a_dialog_the_program_draws(
     act, look, tools = _setup_drawn(db_dir, monkeypatch, root=root)
     box = "9.1.1.1" if root else "42.1.7.1.1"
     res = await _do(db_dir, look, tools["desktop_type"],
-                    {"program": "Notes", "control": box, "text": "C:\\Elsewhere\\report.pdf"})
+                    {"program": "Notes", "control": box, "text": elsewhere("report.pdf")})
     assert res.ok is False and "only inside this chat's folder" in res.error, res.error
     assert "Nothing was typed." in res.error and act.requests == []
     want = db_dir / "work" / "March" / "report.pdf"
@@ -846,7 +859,9 @@ def test_the_child_presses_save_only_while_the_box_holds_the_checked_path(monkey
            "dialog": {"checked": "C:\\Work\\report.pdf"}}
     out = A._act(dict(req), facts, A.Act())
     assert out["ok"] is False and out["code"] == "check_path" and save.calls == []
-    box.value = "c:/work/REPORT.pdf"  # the same path, spelled another way
+    # The same path, spelled another way, as Windows reads names (elsewhere,
+    # where only the Linux release runs this, the same text).
+    box.value = "c:/work/REPORT.pdf" if os.name == "nt" else "C:\\Work\\report.pdf"
     out = A._act(dict(req), facts, A.Act())
     assert out == {"ok": True} and save.calls == ["invoke"]
     # Enter in a file dialog is the same commit.
@@ -1033,7 +1048,7 @@ class _RealReader:
 async def test_the_daemon_finds_an_owned_save_dialog_in_what_the_real_reader_read(
     db_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    els, sent, facts = _owned_child(monkeypatch, "C:\\Elsewhere\\report.pdf")
+    els, sent, facts = _owned_child(monkeypatch, elsewhere("report.pdf"))
     facts = {**facts, "title": H.NOTES["title"], "product": "Notes", "rect": H.NOTES["rect"]}
     monkeypatch.setattr(W, "_checked", lambda req: (facts, None))
     monkeypatch.setattr(desktop_client, "ask", _RealReader(H.NOTES))
@@ -1061,7 +1076,7 @@ async def test_the_daemon_finds_an_owned_save_dialog_in_what_the_real_reader_rea
         assert "#32770" not in seen.output  # the class is never shown to the model
         # Each refused by the daemon, before any card and before the child.
         for tool, args, words in [
-            ("desktop_type", {"control": "42.1.7.1.1", "text": "C:\\Elsewhere\\x.pdf"}, "only inside this chat's folder"),
+            ("desktop_type", {"control": "42.1.7.1.1", "text": elsewhere("x.pdf")}, "only inside this chat's folder"),
             ("desktop_key", {"control": "42.1.7.1.1", "key": "Enter"}, "was not pressed, so nothing was saved"),
             ("desktop_press", {"control": "42.1.7.3.1"}, "In a Save, Export or Open dialog Jarvis only"),
             ("desktop_key", {"control": "42.1.9", "key": "Tab"}, "A Save or Open dialog is open in this window"),
@@ -1355,14 +1370,14 @@ RELABELS = ["Open", "&Open", "Öffnen"]
     ("tool", "args", "value", "words", "code"),
     [
         # a path anywhere else typed into the name box
-        ("desktop_type", {"control": "42.1.7.1.1", "text": "C:\\Elsewhere\\report.pdf"}, "report.pdf",
+        ("desktop_type", {"control": "42.1.7.1.1", "text": elsewhere("report.pdf")}, "report.pdf",
          "only inside this chat's folder", "outside"),
         # Enter on a file in the list (focusing it puts its name in the box)
         ("desktop_key", {"control": "42.1.7.3.1", "key": "Enter"}, "", IN_WORDS, "in_dialog"),
         # New folder (it writes where the dialog stands)
         ("desktop_press", {"control": "42.1.7.4"}, "", IN_WORDS, "in_dialog"),
         # its aid-1 button while the box holds a path anywhere else
-        ("desktop_press", {"control": "42.1.7.5"}, "C:\\Elsewhere\\report.pdf",
+        ("desktop_press", {"control": "42.1.7.5"}, elsewhere("report.pdf"),
          "was not pressed, so nothing was saved", "outside"),
     ],
 )
