@@ -713,7 +713,10 @@ async def test_cancel_reaches_only_a_download_that_computer_asked_for(tmp_path, 
     assert own.status_code == 200, own.text
     own_id = own.json()["download"]["id"]
     assert await asyncio.to_thread(box.pull_started.wait, 10)
-    rows = (await ca.get("/fleet/downloads")).json()["downloads"]
+    listed = (await ca.get("/fleet/downloads")).json()
+    rows = listed["downloads"]
+    # Third review: the page is told the desk answered with its downloads.
+    assert listed["read"] == {nid: "answered"}
     (seen,) = [x for x in rows if x["id"] == f"{nid}~{own_id}"]
     assert seen["can_cancel"] is False and seen["asked_by"] == "" and seen["state"] == "downloading"
     r = await ca.post(f"/fleet/downloads/{nid}~{own_id}/cancel")
@@ -1278,10 +1281,15 @@ _RUNNING = (200, json.dumps({"downloads": [{"id": "dl_1", "node_id": "box", "mod
 )
 async def test_a_computer_that_answered_is_never_said_not_to_have_answered(tmp_path, monkeypatch, answer, kept):
     d, LD, asked = _desk_answers(tmp_path, monkeypatch, [_RUNNING, answer, "none"])
-    (row,) = await LD.downloads(d)
+    nid = MR.peer_node_id("p1", "box")
+    reads: list[dict[str, str]] = [{}, {}, {}]
+    (row,) = await LD.downloads(d, read=reads[0])
     assert row["state"] == "downloading" and row["percent"] == 40
-    rows = await LD.downloads(d)
-    later = await LD.downloads(d)  # and then nothing answers
+    rows = await LD.downloads(d, read=reads[1])
+    later = await LD.downloads(d, read=reads[2])  # and then nothing answers
+    # Third review: the page is told what each read came to, by the server's id.
+    came = {"unanswered": "unanswered", "gone": "refused", "unlisted": "unsent"}[kept]
+    assert reads == [{nid: "answered"}, {nid: came}, {nid: "unanswered"}]
     if kept == "gone":
         # It said no: nothing is kept, and a later miss brings nothing back.
         assert rows == [] and later == []
@@ -1294,6 +1302,16 @@ async def test_a_computer_that_answered_is_never_said_not_to_have_answered(tmp_p
         (row,) = later
         assert row["unanswered"] == LD.unanswered_words("desk")
     assert asked == [f"GET {LD.DOWNLOADS_PATH}"] * 3
+
+
+def test_what_a_downloads_read_came_to_is_told_by_what_the_computer_answered():
+    """Third review: a request that never left this computer tells the page
+    nothing (its card then says this computer cannot see that computer's
+    downloads just now)."""
+    from iron_jarvis.peers import library_door as LD
+
+    assert [LD._why_not_read(s) for s in (0, None, 401, 403, 404, 500, 429)] == [
+        "unanswered", "", "refused", "refused", "refused", "unsent", "unsent"]
 
 
 @pytest.mark.parametrize(

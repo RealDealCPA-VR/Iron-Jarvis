@@ -447,21 +447,42 @@ def _missed(d: Any, peer_id: str, words: str) -> list[dict[str, Any]]:
     return [{**r, "unanswered": words} for r in rows]
 
 
+#: 43-c (third review): what reading a paired computer's downloads came to,
+#: told to the page by each of its servers' ids (``downloads(read=)``), so a
+#: card whose download is missing from the list says why: it sent its
+#: downloads, nothing answered, it answered without them, it said no for good.
+READ_ANSWERED, READ_UNANSWERED, READ_UNSENT, READ_REFUSED = "answered", "unanswered", "unsent", "refused"
+
+
+def _why_not_read(said: "int | None") -> str:
+    """43-c (third review): why a paired computer's downloads could not be
+    read, by what it answered (*said*, :class:`PeerProblem`): nothing
+    answered (0), it said no for good (:data:`REFUSED`), anything else it
+    answered (busy, failed, unreadable); "" when the request never left this
+    computer (no pairing or no token here: *said* is None)."""
+    if said == 0:
+        return READ_UNANSWERED
+    if said is None:
+        return ""
+    return READ_REFUSED if said in REFUSED else READ_UNSENT
+
+
 def _not_listed(d: Any, peer_id: str, computer: str, said: "int | None") -> list[dict[str, Any]]:
     """43-c (second review): the rows for a paired computer whose downloads
     could not be read this time, by what it answered (*said*,
-    :class:`PeerProblem`). Nothing answered: its last rows, saying it did not
-    answer. It said no for good (:data:`REFUSED`), or the request never left
-    this computer (no pairing or no token here: *said* is None): none, and
+    :class:`PeerProblem`, read by :func:`_why_not_read`). Nothing answered:
+    its last rows, saying it did not answer. It said no for good
+    (:data:`REFUSED`), or the request never left this computer: none, and
     nothing is kept. Anything else it answered (busy, failed, unreadable): its
     last rows, saying it did not send its downloads."""
-    if said == 0:
+    why = _why_not_read(said)
+    if why == READ_UNANSWERED:
         return _missed(d, peer_id, unanswered_words(computer))
-    if said is None or said in REFUSED:
-        with _LOCK:
-            _kept(d).pop(str(peer_id), None)
-        return []
-    return _missed(d, peer_id, unlisted_words(computer))
+    if why == READ_UNSENT:
+        return _missed(d, peer_id, unlisted_words(computer))
+    with _LOCK:
+        _kept(d).pop(str(peer_id), None)
+    return []
 
 
 def _keep(d: Any, peer_id: str, entry: dict[str, Any]) -> None:
@@ -835,11 +856,13 @@ async def remove_card(d: Any, node_id: str, model: str) -> dict[str, Any]:
     return _mapped(out, t)
 
 
-async def downloads(d: Any) -> list[dict[str, Any]]:
+async def downloads(d: Any, read: "dict[str, str] | None" = None) -> list[dict[str, Any]]:
     """This computer's downloads, and those on each paired computer that
     lets this one manage its models and has a server that downloads (one
     bounded request each, all at once, so one that sleeps holds up none of
-    the others; one that does not answer adds none)."""
+    the others; one that does not answer adds none). *read* (third review),
+    when given, is filled with what asking each such computer came to, by
+    each of its servers' ids (``READ_*``); a server not in it was not asked."""
     from ..fleet import pulls as P
     from .model_relay import peer_node_id
 
@@ -852,6 +875,13 @@ async def downloads(d: Any) -> list[dict[str, Any]]:
         if t.computer and t.manage is True and t.downloads:
             asked.setdefault(t.peer_id, t)
 
+    def _came_to(peer_id: str, how: str) -> None:
+        if read is None or not how:
+            return
+        for each in all_targets:
+            if each.computer and each.peer_id == peer_id:
+                read[each.id] = how
+
     async def _theirs(peer_id: str, t: L.Target) -> list[dict[str, Any]]:
         try:
             got = await _ask(d, t, "GET", DOWNLOADS_PATH, seconds=DOWNLOADS_TIMEOUT_S)
@@ -859,7 +889,9 @@ async def downloads(d: Any) -> list[dict[str, Any]]:
             # 43-c (review): one miss keeps its last rows (bounded), so a
             # running download stays listed and is read again; a computer
             # that says no keeps none (second review: _not_listed).
-            return _not_listed(d, peer_id, t.computer, getattr(exc, "said", None))
+            said = getattr(exc, "said", None)
+            _came_to(peer_id, _why_not_read(said))
+            return _not_listed(d, peer_id, t.computer, said)
         out: list[dict[str, Any]] = []
         for raw in list(got.get("downloads") or [])[: P.LIST_LIMIT]:
             if not isinstance(raw, dict):
@@ -869,6 +901,7 @@ async def downloads(d: Any) -> list[dict[str, Any]]:
             if row is not None:
                 out.append(row)
         _keep_rows(d, peer_id, out)
+        _came_to(peer_id, READ_ANSWERED)
         return out
 
     for theirs in await asyncio.gather(*(_theirs(p, t) for p, t in asked.items())):

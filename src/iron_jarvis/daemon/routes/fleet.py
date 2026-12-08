@@ -1614,10 +1614,14 @@ def register(app: FastAPI, d) -> None:
     async def fleet_downloads() -> dict[str, Any]:
         """The newest downloads, running ones with their live progress; 43-c:
         those on a paired computer that lets this one manage its models too
-        (``remote``, read from it)."""
+        (``remote``, read from it). ``read`` (third review): what asking each
+        such computer came to, by its servers' ids, so chat's card for a
+        download missing from the list says why."""
         from ...peers import library_door as _door
 
-        return {"downloads": await _door.downloads(d)}
+        read: dict[str, str] = {}
+        rows = await _door.downloads(d, read=read)
+        return {"downloads": rows, "read": read}
 
     @app.post("/fleet/downloads/{download_id}/cancel")
     async def fleet_download_cancel(download_id: str) -> dict[str, Any]:
