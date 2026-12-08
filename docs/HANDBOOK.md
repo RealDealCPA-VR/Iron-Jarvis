@@ -167,6 +167,13 @@ branch and your replies.
   when ready** says why instead of waiting: send a message in the session to
   carry on. A fix of failing checks and a settle of a clash work the same way
   now.
+- **A reply waiting to be carried on comes first.** When a reply in a session
+  stopped at its account's limit (it waits for the reset, or for your
+  **Resume when ready**), or was cut off by a restart and is about to be
+  carried on, the overnight answers, a fix of failing checks and a settle of
+  a clash do not start in that session. The reply is carried on as before,
+  and the comments wait until it has been. The PC is not kept awake for that
+  session's comments while its reply waits on its account.
 - **Your pay-per-use limit holds.** On a model billed per use, the answers
   and the night tasks share what is left of your pay-per-use limit (Settings ›
   Models › Model team). What each answer spends counts toward the month as

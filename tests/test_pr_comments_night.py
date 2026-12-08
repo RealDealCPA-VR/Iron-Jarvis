@@ -1295,7 +1295,8 @@ async def test_the_pass_never_starts_over_a_reply_waiting_on_its_account(app, tm
     ids = _three(app, sid, 2100)
     model = _wire(app, AnswerModel({1: {"app.py": "x = 3\n"}}))
     app.state.clock["now"] = _local(23, 30)
-    account = str(setup_of(app, sid).get("account") or "")
+    # A wait and a card always name an account (a session with none has neither).
+    account = str(setup_of(app, sid).get("account") or "c-work")
     for state in (
         {"account_wait": {"account": account, "armed_at": "2026-11-20T22:00:00+00:00", "auto": True}},
         {"account_wait": None, "account_limit": {"account": account, "turn_id": "p-1"}},
@@ -1330,7 +1331,7 @@ async def test_a_reply_to_carry_on_that_comes_up_as_the_run_starts_leaves_the_co
     def late(d, thread_id, row=None):
         if not looks:
             looks.append(False)
-            S.update(engine, sid, setup={"account_wait": {"account": "", "armed_at": "2026-11-20T22:00:00+00:00"}})
+            S.update(engine, sid, setup={"account_wait": {"account": "c-work", "armed_at": "2026-11-20T22:00:00+00:00"}})
             return False
         got = real(d, thread_id, row)
         looks.append(got)

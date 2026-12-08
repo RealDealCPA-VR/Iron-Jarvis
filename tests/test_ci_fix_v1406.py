@@ -1116,7 +1116,7 @@ async def test_a_reply_still_to_be_carried_on_blocks_a_new_fix_turn(app, tmp_pat
     w = await _world(app, tmp_path, fake)
     await w.step()
     assert w.rec()["state"] == CI.FIX_DUE
-    waiting = {"account": "", "armed_at": "2026-10-29T11:00:00+00:00", "auto": True}
+    waiting = {"account": "c-work", "armed_at": "2026-10-29T11:00:00+00:00", "auto": True}
     S.update(w.engine, w.sid, setup={"account_wait": waiting})
     before = len(fake.calls())
     for _ in range(2):
