@@ -13,6 +13,11 @@ in a.py.") gets **Settle it**. One press:
    looked") with nothing changed, and so is one while Emergency stop is on,
    while the session is busy, or while another settle of it runs (one
    transaction: ``landing.claim_settle``). Answers 202 with the record.
+   26-d review round 5: and one while a reply of the session waits to be
+   carried on (``build.reply_waits``, :data:`REPLY_WAITS_WORDS`), before the
+   hold, the claim or any git; the run looks again under the hold before its
+   merge begins (nothing begun, no line), and the start stays the authority
+   (:data:`REPLY_WAITS_AT_START`).
 2. In the TASK'S OWN COPY, under the session's git lock: the head kept under
    ``refs/ironjarvis/settle/<task>/before``, then ``git merge --no-commit
    --no-ff <base commit>`` (``landing.settle_begin``).
@@ -87,6 +92,19 @@ SESSION_BUSY = (
     "{title} is still answering (or busy with another git action), so nothing was settled. Wait for it, or stop "
     "it, then press Settle it again."
 )
+#: 26-d review round 5: a press while a reply of the session waits to be
+#: carried on (``build.reply_waits``: a wait armed for its account's reset, a
+#: card only the person's press carries on, a reply a restart cut off).
+#: Refused before the hold, the claim or any git; the settle's own run looks
+#: again, under the hold, before its merge begins, and ends in these words.
+REPLY_WAITS_WORDS = (
+    "{title} has a reply waiting to be carried on, so nothing was settled. Once it has been carried on, or once "
+    "you send a message there, press Settle it again."
+)
+#: ...and should the start itself refuse (inside its own hold, the authority):
+#: the merge is put back in these words (never "until then": the settle is
+#: not tried again by itself).
+REPLY_WAITS_AT_START = "A reply in this session is waiting to be carried on, so the settling reply did not start."
 
 #: The run's endings, in words ({why} is one sentence; the tail says where
 #: the branch is).
@@ -185,6 +203,14 @@ def _busy(d: Any, thread_id: str) -> bool:
                 or _running_turn(d, thread_id))
 
 
+async def _reply_waits(d: Any, thread_id: str) -> bool:
+    """26-d review round 5: does a reply of the session wait to be carried on
+    (``build.reply_waits``, the start gate's own rule)? Off the loop."""
+    from .build import reply_waits
+
+    return bool(await asyncio.to_thread(reply_waits, d, thread_id))
+
+
 def _hold(thread_id: str) -> None:
     from .build import _STARTING
     from .build_git import _GIT_ACTING
@@ -255,12 +281,28 @@ async def settle(d: Any, night: str, task_id: str, sid: str) -> Any:
         return JSONResponse(status_code=409, content={"detail": L.SETTLE_CHANGED.format(base=base),
                                                       "preview": fresh})
     thread_id = str(step.get("thread_id") or "")
-    if thread_id in _active_threads():
-        return JSONResponse(status_code=409, content={"detail": ALREADY})
-    if _busy(d, thread_id):
-        return JSONResponse(status_code=409, content={"detail": SESSION_BUSY.format(
-            title=L._quote(str(step.get("title") or "The task")))})
-    # Held from here (no await between the busy check and the hold).
+    title = L._quote(str(step.get("title") or "The task"))
+
+    def taken() -> "JSONResponse | None":
+        if thread_id in _active_threads():
+            return JSONResponse(status_code=409, content={"detail": ALREADY})
+        if _busy(d, thread_id):
+            return JSONResponse(status_code=409, content={"detail": SESSION_BUSY.format(title=title)})
+        return None
+
+    no = taken()
+    if no is not None:
+        return no
+    # 26-d review round 5: a reply of the session still to be carried on
+    # comes first — refused before the hold, the claim or any git (the run
+    # looks again under the hold before its merge; the start refuses it too).
+    if await _reply_waits(d, thread_id):
+        return JSONResponse(status_code=409, content={"detail": REPLY_WAITS_WORDS.format(title=title)})
+    # That read took a moment: look again. Held from here (no await between
+    # the busy check and the hold).
+    no = taken()
+    if no is not None:
+        return no
     _hold(thread_id)
     rid = new_id("settle")
     run = SettleRun(record_id=rid, thread_id=thread_id, base_sha=str(land.get("base_sha") or ""),
@@ -417,10 +459,15 @@ async def _wrote_during(d: Any, thread_id: str, turn_id: str) -> bool:
     return bool(W._user_wrote(messages, turn_id))
 
 
-async def _end(d: Any, run: SettleRun, state: str, words: str, kind: str, **changes: Any) -> None:
+async def _end(d: Any, run: SettleRun, state: str, words: str, kind: str, *, say: bool = True,
+               **changes: Any) -> None:
+    """The record ended ``state`` with ``words``, and (``say``) the session's
+    line. Never raises."""
     with contextlib.suppress(BaseException):
         await asyncio.shield(asyncio.to_thread(L.update_settle, d.platform.engine, run.record_id, state=state,
                                                words=words, ended_at=utcnow(), **changes))
+    if not say:
+        return
     with contextlib.suppress(BaseException):
         await asyncio.shield(_say(d, run.thread_id, kind, words))
 
@@ -431,7 +478,7 @@ async def _run(d: Any, run: SettleRun, land: dict[str, Any], step: dict[str, Any
     from ...harness import night as N
     from . import ci_watch as W
     from . import night_land as NL
-    from .build import UNATTENDED_REFUSAL, SessionBusy, start_build_turn
+    from .build import REPLY_WAITS, UNATTENDED_REFUSAL, SessionBusy, start_build_turn
 
     engine = d.platform.engine
     platform = d.platform
@@ -448,6 +495,14 @@ async def _run(d: Any, run: SettleRun, land: dict[str, Any], step: dict[str, Any
         return run.stop.is_set() or _emergency(d)
 
     try:
+        if await _reply_waits(d, tid):
+            # 26-d review round 5: a reply came to wait between the press's
+            # look and this run (the session is HELD now, so none comes up
+            # after this look): nothing begun, no git, no line in the session
+            # — the record ends in the press's own words.
+            await _end(d, run, L.SETTLE_NOTHING, REPLY_WAITS_WORDS.format(
+                title=L._quote(str(step.get("title") or "The task"))), "put_back", say=False)
+            return
         facts = (await asyncio.to_thread(NL.facts_by_thread, engine, [tid])).get(tid) or {}
         if not facts:
             await _end(d, run, L.SETTLE_NOTHING, "Nothing was settled: its session or its branch is gone.", "put_back")
@@ -488,7 +543,12 @@ async def _run(d: Any, run: SettleRun, land: dict[str, Any], step: dict[str, Any
             await _end(d, run, L.SETTLE_LEFT, LEFT_WORDS, "left")
             return
         except HTTPException as exc:
-            why = EMERGENCY_WORDS if exc.detail == UNATTENDED_REFUSAL else f"The settling reply could not start: {exc.detail}"
+            if exc.detail == UNATTENDED_REFUSAL:
+                why = EMERGENCY_WORDS
+            elif exc.detail == REPLY_WAITS:
+                why = REPLY_WAITS_AT_START  # review round 5: true for every kind of waiting reply
+            else:
+                why = f"The settling reply could not start: {exc.detail}"
             if not _busy(d, tid):
                 _hold(tid)
                 holding = True

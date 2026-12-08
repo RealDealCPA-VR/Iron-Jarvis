@@ -1009,6 +1009,15 @@ async def _start_fix(d: Any, thread_id: str, title: str, facts: dict[str, str], 
                                 due_text=text if revising else "", due_note=note if revising else "",
                                 due_low_trust=low_trust if revising else "")
         return
+    if await asyncio.to_thread(reply_waits, d, thread_id):
+        # 26-d review round 5: a reply to carry on came up after the look
+        # above (while GitHub was read): the failure goes back to waiting
+        # BEFORE its line is said — never "Iron Jarvis is fixing them by
+        # itself" for a fix that does not start (the start refuses it too).
+        await asyncio.to_thread(CI.save, engine, thread_id, state=CI.FIX_DUE, turn_id="", rounds=round_ - 1,
+                                due_text=text if revising else "", due_note=note if revising else "",
+                                due_low_trust=low_trust if revising else "")
+        return
     if why:
         await _end_not_ready(d, thread_id, title, rec, why, rounds=round_ - 1, local_only=local_only)
         return
@@ -1792,6 +1801,14 @@ ANSWER_PAY_WORDS = (
     "The session's model is billed per use, and your pay-per-use limit has no room left (Settings › Models › "
     "Model team), so Iron Jarvis stopped answering review comments."
 )
+#: 26-d review round 5: an overnight run's next comment found a reply of the
+#: session waiting to be carried on (``build.reply_waits``: a wait armed for
+#: its account's reset, a card only the person's press carries on, a reply a
+#: restart cut off). Looked at before the comment's turn is set; the start's
+#: own refusal (``build.REPLY_WAITS``) stops it in the same words.
+ANSWER_REPLY_WAITS_WORDS = (
+    "A reply in this session is waiting to be carried on, so Iron Jarvis stopped answering review comments."
+)
 
 #: Sessions whose closing line of an Answer these run is not written yet (it
 #: waits for the session to be free): the card keeps reading until it is, so
@@ -1954,7 +1971,8 @@ async def answer_each(d: Any, thread_id: str, facts: dict[str, str], rows: "list
     from ...harness import night_commit as NC
     from ...harness import pr_comments_night as PN
     from ...harness import reply_cap as RC
-    from .build import _PLAN_RUNS, UNATTENDED_REFUSAL, SessionBusy, _STARTING, start_build_turn
+    from .build import (_PLAN_RUNS, REPLY_WAITS, UNATTENDED_REFUSAL, SessionBusy, _STARTING, reply_waits,
+                        start_build_turn)
 
     engine = d.platform.engine
     bus = getattr(d.platform, "event_bus", None)
@@ -1992,6 +2010,12 @@ async def answer_each(d: Any, thread_id: str, facts: dict[str, str], rows: "list
                 if _session_busy(d, thread_id):
                     stop = ANSWER_BUSY_WORDS
                     break
+                if night and await asyncio.to_thread(reply_waits, d, thread_id):
+                    # 26-d review round 5: a reply of the session waits to be
+                    # carried on: nothing is set for this comment and no turn
+                    # starts (the start would refuse it, after the set).
+                    stop = ANSWER_REPLY_WAITS_WORDS
+                    break
                 turn_id = "bt_" + secrets.token_hex(8)
                 if not await asyncio.to_thread(PC.set_turn, engine, thread_id, cid, turn_id):
                     continue  # set aside or settled meanwhile: nothing to answer
@@ -2015,6 +2039,8 @@ async def answer_each(d: Any, thread_id: str, facts: dict[str, str], rows: "list
                         stop = ANSWER_EMERGENCY_WORDS
                     elif exc.detail == PN.PAY_WORDS:
                         stop = ANSWER_PAY_WORDS  # 26-d review: the pay-per-use limit ran out mid-run
+                    elif exc.detail == REPLY_WAITS:
+                        stop = ANSWER_REPLY_WAITS_WORDS  # review round 5: the start's own refusal, the same words
                     else:
                         stop = f"The answer to review comment {i} could not start: {exc.detail}"
                     break
@@ -2176,6 +2202,15 @@ async def start_answers(d: Any, thread_id: str, facts: dict[str, str], rows: "li
     engine = d.platform.engine
     if answer_running(thread_id):
         raise HTTPException(status_code=409, detail=PC.STILL_ANSWERING)
+    if night:
+        from .build import REPLY_WAITS, reply_waits
+
+        if await asyncio.to_thread(reply_waits, d, thread_id):
+            # 26-d review round 5: a reply of the session waits to be carried
+            # on (it came up after the pass's own look): refused before git
+            # is asked about the folder and before any comment is claimed
+            # (the pass takes it as "again"; the start refuses it too).
+            raise HTTPException(status_code=409, detail=REPLY_WAITS)
     # 26-b: each answer is a commit of its own, so nothing already waiting
     # in the folder may ride in one.
     if facts.get("worktree"):

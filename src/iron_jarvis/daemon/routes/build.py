@@ -3565,12 +3565,15 @@ GUARDED_AFTER = (
 )
 #: 26-d review round 4: why a turn Iron Jarvis starts by itself under the
 #: guarded posture (``night.GUARDED_STARTERS``) does not start now — a reply of
-#: the session still waits to be carried on (:func:`reply_waits`). It goes
-#: away by itself: the checks watch and the overnight pass look again later;
-#: a settle puts its merge back in these words.
+#: the session still waits to be carried on (:func:`reply_waits`). Review
+#: round 5: true for every kind of waiting reply (a wait armed for the
+#: account's reset, a card only the person's press carries on, a reply a
+#: restart cut off) and promising no later start: each door looks BEFORE it
+#: does anything and says this in its own words (``night_settle.
+#: REPLY_WAITS_WORDS``, ``ci_watch.ANSWER_REPLY_WAITS_WORDS``); the checks
+#: watch and the overnight pass say nothing and look again later.
 REPLY_WAITS = (
-    "A reply in this session is waiting to be carried on (at its account's reset, or after a restart), so Iron "
-    "Jarvis starts nothing of its own in it until then."
+    "A reply in this session is waiting to be carried on, so Iron Jarvis did not start a reply of its own in it."
 )
 
 
@@ -4077,6 +4080,10 @@ async def start_build_turn(d: Any, thread_id: str, text: str, turn_id: str, *,
             # that wait (or take over the card) and the reply would never be
             # carried on. Checked inside the session's start hold, on the row
             # read in it; the starters wait and look again (REPLY_WAITS).
+            # Review round 5: this stays the authority, and every door of
+            # that kind looks first too, before it does or says anything (the
+            # settle's press and its run, the checks watch's fix before its
+            # line, the overnight run's start and each next comment).
             raise HTTPException(status_code=409, detail=REPLY_WAITS)
         folder = S.folder_of(row)
         if folder and S.is_folderless(row) and await asyncio.to_thread(_make_again, folder):
