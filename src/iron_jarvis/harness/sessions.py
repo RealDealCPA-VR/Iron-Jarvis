@@ -225,6 +225,10 @@ LINE_KEYS: tuple[str, ...] = (
     # failed or was stopped keeps no route — so "Copy as a fix request"
     # (``agents/fix_request``) knows after the session is switched off.
     "localOnly",
+    # 26-d review round 3 (``routes/build.GUARDED_KEY``): on the question of a
+    # turn Iron Jarvis started under the guarded posture, who started it
+    # ("ci", "settle", "comments") — never carried on by itself.
+    "guardedBy",
 )
 
 

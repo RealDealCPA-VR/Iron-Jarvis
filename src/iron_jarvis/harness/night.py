@@ -1568,6 +1568,12 @@ BY_PHONE = "phone"
 BY_COMMENTS = "comments"
 #: Who starts a task's OWN first turn (never a carry-on of it).
 TASK_STARTERS = (BY_NIGHT, BY_PHONE)
+#: 26-d review round 3: who starts a turn under the GUARDED posture (it reads
+#: someone else's words: a check's log, a base's commit messages, a review
+#: comment) when no night task runs. Such a turn is never carried on by
+#: itself — not after a restart, not by an account's wait
+#: (``routes/build.guarded_turn``): the work that owns it has already ended.
+GUARDED_STARTERS = (BY_CI, BY_SETTLE, BY_COMMENTS)
 
 
 def may_run_now(task: "dict[str, Any] | None", config: Any, now: "datetime | None" = None) -> bool:

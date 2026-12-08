@@ -2358,6 +2358,12 @@ async def _keep_account_limit(engine: Any, thread_id: str, turn_id: str,
                     if served_calls:
                         setup.pop("account_moves", None)
                     wait = auto_wait(platform, setup, limit)
+                    if wait is not None and guarded_turn(await asyncio.to_thread(S._messages, row), turn_id):
+                        # 26-d review round 3: a turn started under the
+                        # guarded posture (a check fix, a settle, an overnight
+                        # answer) never arms the wait that would carry it on
+                        # by itself — the card waits for the user.
+                        wait = None
                     # Third plan G19 (contract point 3): a reply the user
                     # stopped never arms the wait that would carry it on by
                     # itself — the card waits for the user's own press.
@@ -3538,6 +3544,37 @@ def _newer_message(messages: "list[dict[str, Any]]", idx: int) -> bool:
     )
 
 
+#: 26-d review round 3: the question line's key naming who started a turn
+#: under the guarded posture (``night.GUARDED_STARTERS``; written only then).
+GUARDED_KEY = "guardedBy"
+#: ...and why a carry-on by itself of such a turn does not start (a restart's
+#: pass logs it; an account's wait ends with it on the session's limit card).
+GUARDED_CARRY_ON = (
+    "Iron Jarvis started this reply by itself, to fix failing checks, settle a clash with the base or answer "
+    "review comments, so it is never carried on by itself. Send a message to carry on."
+)
+
+
+def guarded_turn(messages: "list[dict[str, Any]]", turn_id: str = "") -> str:
+    """26-d review round 3: who started, under the guarded posture, the turn
+    a carry-on would carry on — turn ``turn_id``'s question line (a restart's
+    resume), or with no id the session's NEWEST question (what an account's
+    wait carries on) — read from its :data:`GUARDED_KEY`; "" when a person, the
+    night or a carry-on started it. Pure."""
+    from ...harness import night as _night
+
+    if turn_id:
+        idx = _question_index(messages, turn_id)
+    else:
+        idx = next((i for i in range(len(messages) - 1, -1, -1)
+                    if isinstance(messages[i], dict) and messages[i].get("role") == "user"
+                    and not messages[i].get("steer")), None)
+    if idx is None:
+        return ""
+    by = str(messages[idx].get(GUARDED_KEY) or "")
+    return by if by in _night.GUARDED_STARTERS else ""
+
+
 def _person_question(row: Any) -> str:
     """BLOCKING (the transcript's JSON): the newest question the PERSON wrote
     in the session — never a steer note, never Iron Jarvis's own hidden
@@ -3869,7 +3906,13 @@ async def start_build_turn(d: Any, thread_id: str, text: str, turn_id: str, *,
     added the two other presses that start a turn: "Choose account" with
     ``continue`` (``BuildAccountChoice.device_id``) and Allow on the plan door
     (the plan turn's id, stamped on the due plan by :func:`_after_turn_task`
-    and handed to its act turn by :func:`run_approved_plan`)."""
+    and handed to its act turn by :func:`run_approved_plan`).
+
+    26-d review round 3: a turn started under the guarded posture
+    (``night.GUARDED_STARTERS`` with no night task) says so on its question
+    (:data:`GUARDED_KEY`), and a carry-on by itself (``"wait"``,
+    ``"restart"``) of such a turn is refused (:data:`GUARDED_CARRY_ON`,
+    :func:`guarded_turn`)."""
     from .chat import _turn_logs
     from ...harness import night as _night
     from ...harness import reply_record as RR
@@ -3934,6 +3977,16 @@ async def start_build_turn(d: Any, thread_id: str, text: str, turn_id: str, *,
             # its level is the Build › Code session's, never one the user
             # picked here, and its messages belong in that session.
             raise HTTPException(status_code=409, detail=MESSAGE_ON_HOST)
+        if started_by in (_night.BY_WAIT, _night.BY_RESTART):
+            # 26-d review round 3: a carry-on by itself (a restart's pass, an
+            # account's wait or a move within its group) never carries on a
+            # turn started under the guarded posture (a check fix, a settle,
+            # an overnight answer): it would run the outside words that turn
+            # read under the session's OWN posture, and the work that owned
+            # the turn has already said it stopped. Checked inside the
+            # session's start hold, so no such turn starts in between.
+            if guarded_turn(await asyncio.to_thread(S._messages, row), resume_turn):
+                raise HTTPException(status_code=409, detail=GUARDED_CARRY_ON)
         folder = S.folder_of(row)
         if folder and S.is_folderless(row) and await asyncio.to_thread(_make_again, folder):
             # v1.379.0 review: the user removed this session's own folder
@@ -4110,7 +4163,7 @@ async def start_build_turn(d: Any, thread_id: str, text: str, turn_id: str, *,
         # 25-b: settling a clash reads the base's commit messages (anyone's
         # words) — the same guarded posture as a check fix.
         # 26-d: a review comment answered overnight (a reviewer's words) too.
-        ci_guard = started_by in (_night.BY_CI, _night.BY_SETTLE, _night.BY_COMMENTS) and night_task is None
+        ci_guard = started_by in _night.GUARDED_STARTERS and night_task is None
         if ci_guard:
             own_mode = str(setup.get("approval_mode") or "")
             own_granted = list(setup.get("granted_tools") or [])
@@ -4591,6 +4644,12 @@ async def start_build_turn(d: Any, thread_id: str, text: str, turn_id: str, *,
                 question["skillSource"] = "yours" if chat_body.skill else "folder"
             if continuation:
                 question["continuation"] = True
+            if ci_guard:
+                # 26-d review round 3: who started it under the guarded
+                # posture, on its question — the line a restart's pass and an
+                # account's wait read (:func:`guarded_turn`): never carried on
+                # by itself.
+                question[GUARDED_KEY] = started_by
             if move_line:
                 question["accountMove"] = move_line
             if forecast_line:
@@ -7031,6 +7090,11 @@ def register(app: FastAPI, d: Any) -> None:
         setup = _setup_of(row)
         if not setup.get("account"):
             raise HTTPException(status_code=409, detail=NO_ACCOUNT)
+        if guarded_turn(await asyncio.to_thread(S._messages, row)):
+            # 26-d review round 3: the wait would carry on a turn started
+            # under the guarded posture by itself, later, with nobody there
+            # (the wait loop's start refuses it too): said now, in words.
+            raise HTTPException(status_code=409, detail=GUARDED_CARRY_ON)
         limit = setup.get("account_limit") if isinstance(setup.get("account_limit"), dict) else None
         if limit is not None and limit.get("account") != setup.get("account"):
             limit = None
