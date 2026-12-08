@@ -35,7 +35,9 @@ Pinned:
   pay-per-use limit as a night task's turn is (limit 0 = nothing runs);
 * the PC is not held awake for a session the pass would never take (plan
   first, a folder with changes, a run that stopped tonight);
-* an answer run counts under "Night tasks at once" for the queued tasks too;
+* an answer run counts under "Night tasks at once" for the queued tasks and
+  the phone's start card too, and the pass counts the night's running tasks
+  and the other answer runs going now;
 * a night whose tasks ended before its comments were answered still has
   them in its one notice;
 * a night older than every kept summary is not made again on every pass;
@@ -760,3 +762,26 @@ def test_the_phones_start_card_counts_an_answer_run_under_night_tasks_at_once(ap
     assert PN.begin(platform.engine, night="2026-11-20", thread_id="t-other", folder="", branch="ij/x", title="t",
                     local_only=False, n=1)
     assert _wait_words(platform, str(folder)) == " It waits until one of the 1 running now ends."
+
+
+async def test_answers_wait_while_night_tasks_or_other_answer_runs_fill_night_tasks_at_once(app, tmp_path, monkeypatch):
+    """The other direction: the pass takes its room from "Night tasks at once"
+    after the night's RUNNING tasks and the answer runs going now."""
+    w = await _world(app, tmp_path, monkeypatch)
+    sid = w["sid"]
+    engine, config = app.state.platform.engine, app.state.platform.config
+    _three(app, sid, 1300)
+    model = _wire(app, AnswerModel({1: {"app.py": "x = 3\n"}, 2: {"util.py": "y = 1\n"}}))
+    config.night_max_at_once = 1
+    app.state.clock["now"] = _local(23, 30)
+    other = tmp_path / "work"
+    other.mkdir()
+    task = N.add_task(engine, folder=str(other), words="Tidy the readme.")
+    assert N.mark_running(engine, task["id"], night="2026-11-20")
+    assert await NCm.answers_pass(app.state.d) == [], "an answer run started beside a night task past the limit"
+    assert N.finish_task(engine, task["id"], N.DONE)
+    NCm._LIVE.add("na_probe")
+    assert await NCm.answers_pass(app.state.d) == [], "an answer run started beside another past the limit"
+    NCm._LIVE.clear()
+    assert model.sent == [] and _runs(app) == []
+    assert (await _pass(app, sid))["answers"] == [sid]
