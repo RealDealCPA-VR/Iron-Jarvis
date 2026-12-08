@@ -4594,6 +4594,45 @@ WAIT_TICK_S = 60.0
 #: often ("and every few minutes after"), and a wait with no reset time too.
 WAIT_RECHECK_S = 300.0
 
+#: v1.701.0 (a USER BUG): a wait for a SIGN-IN is looked at this often for its
+#: first :data:`WAIT_SIGN_IN_FAST_FOR_S` — the user is signing in right now
+#: (the card's Sign in press, or their own terminal), and "it carries on by
+#: itself" five minutes later reads as "it did not pick it up". Each look is
+#: a pick on this PC and a file's date; the account is asked again only when
+#: its sign-in file changed (``accounts.signed_in_elsewhere``).
+WAIT_SIGN_IN_RECHECK_S = 15.0
+WAIT_SIGN_IN_FAST_FOR_S = 900.0
+#: The loop never passes more often than this, whatever is due.
+WAIT_MIN_TICK_S = 2.0
+
+#: Seconds until the soonest wait is due, noted by each pass of
+#: :func:`resume_due` (``{"in_s": float}``; empty = nothing sooner than a tick).
+_NEXT_DUE: dict[str, float] = {}
+
+
+def recheck_after(limit: "dict[str, Any]", wait: "dict[str, Any]", when: Any) -> float:
+    """How long until a still-waiting account is looked at again."""
+    if limit.get("kind") == "signin":
+        armed = _parse_iso(wait.get("armed_at"))
+        if armed is not None and 0 <= (when - armed).total_seconds() < WAIT_SIGN_IN_FAST_FOR_S:
+            return WAIT_SIGN_IN_RECHECK_S
+    return WAIT_RECHECK_S
+
+
+def _note_due(seconds: float) -> None:
+    cur = _NEXT_DUE.get("in_s")
+    if cur is None or seconds < cur:
+        _NEXT_DUE["in_s"] = seconds
+
+
+def next_pass_in() -> float:
+    """The wait loop's sleep: a tick, or sooner when a wait is due sooner."""
+    soon = _NEXT_DUE.get("in_s")
+    if soon is None:
+        return WAIT_TICK_S
+    return max(WAIT_MIN_TICK_S, min(WAIT_TICK_S, soon))
+
+
 #: (loop, Event) the wait loop sleeps on — set by :func:`wake_wait_loop`.
 #: Holds no client and no live service (the v1.367.0 test-isolation rule).
 _WAKE: dict[str, Any] = {}
@@ -4841,11 +4880,14 @@ async def resume_due(d: Any, *, now: Any = None) -> list[str]:
     when = now or utcnow()
     groups = getattr(getattr(platform, "config", None), "account_groups", None) or {}
     resumed: list[str] = []
+    _NEXT_DUE.clear()
     for thread_id, setup in waits:
         wait = setup.get("account_wait") or {}
         account = str(setup.get("account") or "")
         due_at = _parse_iso(wait.get("next_check_at")) or _parse_iso(wait.get("resets_at")) or when
         due = due_at <= when
+        if not due:
+            _note_due((due_at - when).total_seconds())
         grouped = may_move_in_group(platform, setup)
         # A grouped wait's limit not yet said on the bell (the group may have
         # been changed since it was armed) is looked at now, due or not.
@@ -4931,7 +4973,9 @@ async def resume_due(d: Any, *, now: Any = None) -> list[str]:
                 })
             continue
         reset = _parse_iso(limit.get("resets_at"))
-        nxt = reset if reset is not None and reset > when else when + timedelta(seconds=WAIT_RECHECK_S)
+        again = recheck_after(limit, wait, when)
+        nxt = reset if reset is not None and reset > when else when + timedelta(seconds=again)
+        _note_due((nxt - when).total_seconds())
         changes = {"next_check_at": nxt.isoformat()}
         if reset is not None:
             changes["resets_at"] = reset.isoformat()
@@ -4962,7 +5006,7 @@ async def account_wait_loop(d: Any, on_tick: Any) -> None:
             except Exception as exc:  # noqa: BLE001 — a failed pass is a row, not a crash
                 on_tick(False, exc)
             with contextlib.suppress(asyncio.TimeoutError):
-                await asyncio.wait_for(event.wait(), timeout=WAIT_TICK_S)
+                await asyncio.wait_for(event.wait(), timeout=next_pass_in())
     finally:
         if _WAKE.get("event") is event:
             _WAKE.clear()

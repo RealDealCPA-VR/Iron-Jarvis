@@ -184,6 +184,75 @@ def _grok_models_from_cache() -> list[dict[str, Any]]:
     return out
 
 
+#: The model asked for when Grok's own list cannot be read at all (no model
+#: list in its home yet). Never the first choice: see :func:`grok_default_model`.
+GROK_LAST_RESORT_MODEL = "grok-build"
+#: How long :func:`grok_default_model` keeps its answer (two small file reads).
+GROK_DEFAULT_TTL_S = 15.0
+_grok_default_memo: dict[str, tuple[float, str]] = {}
+_grok_default_lock = threading.Lock()
+
+
+def _grok_listed_models(home: Path) -> list[str]:
+    """The ids in ``home``'s ``models_cache.json`` that Grok does not hide,
+    in Grok's own order."""
+    cache = _read_json(home / "models_cache.json")
+    models = cache.get("models") if isinstance(cache, dict) else None
+    out: list[str] = []
+    for model_id, entry in (models if isinstance(models, dict) else {}).items():
+        info = entry.get("info") if isinstance(entry, dict) else None
+        info = info if isinstance(info, dict) else {}
+        if info.get("hidden") is True:
+            continue
+        mid = str(info.get("id") or model_id or "").strip()
+        if mid and mid not in out:
+            out.append(mid)
+    return out
+
+
+def grok_default_model(home: str | Path | None = None) -> str:
+    """The model a Grok reply uses when none was chosen (v1.701.0, a USER
+    BUG: the fixed name ``grok-build`` was retired by xAI, so a session moved
+    to Grok was answered "the model grok-build does not exist").
+
+    Grok's own order: the user's ``[models] default`` in Grok's
+    ``config.toml`` when Grok still lists it (or lists nothing), else the
+    first model Grok lists; :data:`GROK_LAST_RESORT_MODEL` only when its home
+    has no model list at all. Memoised :data:`GROK_DEFAULT_TTL_S`. Never
+    raises."""
+    try:
+        root = Path(home) if home else grok_home()
+        key = str(root)
+        with _grok_default_lock:
+            hit = _grok_default_memo.get(key)
+            if hit is not None and time.monotonic() - hit[0] < GROK_DEFAULT_TTL_S:
+                return hit[1]
+        listed = _grok_listed_models(root)
+        chosen = ""
+        try:
+            import tomllib
+
+            cfg_path = root / "config.toml"
+            if cfg_path.is_file() and cfg_path.stat().st_size <= 2_000_000:
+                cfg = tomllib.loads(cfg_path.read_text(encoding="utf-8"))
+                section = cfg.get("models") if isinstance(cfg, dict) else None
+                if isinstance(section, dict) and isinstance(section.get("default"), str):
+                    chosen = section["default"].strip()
+        except Exception:  # noqa: BLE001 — a broken config never breaks a reply
+            chosen = ""
+        if chosen and (not listed or chosen in listed):
+            model = chosen
+        elif listed:
+            model = listed[0]
+        else:
+            model = GROK_LAST_RESORT_MODEL
+        with _grok_default_lock:
+            _grok_default_memo[key] = (time.monotonic(), model)
+        return model
+    except Exception:  # noqa: BLE001
+        return GROK_LAST_RESORT_MODEL
+
+
 def _grok_models_from_binary(exec_path: str) -> list[dict[str, Any]]:
     """Best-effort fallback: parse ``grok models`` stdout. Tolerates failure.
 
@@ -390,6 +459,9 @@ def forget_detection_memos() -> None:
         _grok_binary_memo.clear()
     # v1.420.0 (C6.8): and the Grok row's sign-in answer.
     _grok_status_memo.clear()
+    # v1.701.0: and the model a Grok reply uses when none was chosen.
+    with _grok_default_lock:
+        _grok_default_memo.clear()
 
 
 def detect_ollama(configured_url: str | None = None) -> list[DetectedModel]:

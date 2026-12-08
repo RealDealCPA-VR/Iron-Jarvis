@@ -56,6 +56,18 @@ tool call whose arguments never closed is reported by name in ``cut_calls``
 and NEVER run (the lanes' cut-off recovery, v1.387.0) — the same reading as
 the ChatGPT backend's (``openai._incomplete_for_tokens``).
 
+AN EXPIRED KEY IS RENEWED, NOT REFUSED (v1.701.0, a USER BUG). The key in
+``auth.json`` lasts six hours; the Grok program renews it whenever it starts,
+and Iron Jarvis only read the file — so a Grok account nobody had opened in
+the Grok program for six hours was "not logged in", and Iron-Proxy was told
+so and marked it for a sign-in it never needed. An expired key with a renewal
+token beside it now gets ONE bounded run of the Grok program in that home
+(``providers/grok_renew.renew``) and the file is read again; only a key that
+is still expired is a sign-in. THE MODEL WHEN NONE WAS CHOSEN is Grok's own
+(``cli_detect.grok_default_model``: its config's default, else the first it
+lists) — the fixed ``grok-build`` was retired by xAI; and a 404 "does not
+exist" names the model and the ones Grok lists (:func:`_model_gone_error`).
+
 A WHOLE REPLY'S ARGUMENTS GO THROUGH THE ONE RECOVERY LADDER (v1.424.0
 review): a tool call's arguments are read by ``core/jsonish.loads_object`` and
 peeled of the ``{"arguments": "<json>"}`` envelope (:func:`_call_arguments`),
@@ -75,7 +87,13 @@ from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any, Callable
 
-from ..cli_detect import GROK_PROXY_BASE, grok_home, grok_session, grok_session_expired
+from ..cli_detect import (
+    GROK_PROXY_BASE,
+    grok_default_model,
+    grok_home,
+    grok_session,
+    grok_session_expired,
+)
 from .base import (
     LLMAdapter,
     LLMMessage,
@@ -209,14 +227,16 @@ class GrokCliAdapter(LLMAdapter):
 
     def __init__(
         self,
-        model: str = "grok-build",
+        model: str | None = None,
         *,
         session_provider: Callable[[], dict[str, Any] | None] | None = None,
         http: Any = None,
         max_tokens: int | None = None,
         base_url: str | None = None,
     ) -> None:
-        self.model = model
+        #: v1.701.0: no model chosen = Grok's own default (its config, else the
+        #: first model it lists), never a fixed name xAI can retire.
+        self.model = model or grok_default_model()
         #: How the current session (token/base_url/version/expiry) is resolved.
         #: Defaults to reading ``~/.grok`` fresh; injectable for tests.
         self._session_provider = session_provider or grok_session
@@ -459,6 +479,23 @@ class GrokCliAdapter(LLMAdapter):
             return await asyncio.to_thread(self._session_provider)
         return await asyncio.to_thread(account_session, lease.home)
 
+    async def _live_session(self, lease: Any) -> dict[str, Any] | None:
+        """:meth:`_session`, with a key that only EXPIRED renewed first
+        (v1.701.0): one bounded run of the Grok program in the call's home
+        (``grok_renew.renew``, off the loop), then the file is read again. A
+        session a caller injected is left as it is."""
+        session = await self._session(lease)
+        if not session or not session.get("token") or not grok_session_expired(session):
+            return session
+        if lease is None and self._session_provider is not grok_session:
+            return session
+        from .. import grok_renew
+
+        home = (getattr(lease, "home", None) or None) if lease is not None else None
+        if await asyncio.to_thread(grok_renew.renew, home):
+            session = await self._session(lease)
+        return session
+
     async def _complete_once(
         self,
         system: str,
@@ -468,7 +505,7 @@ class GrokCliAdapter(LLMAdapter):
     ) -> LLMResponse:
         # Resolve the session off the loop (a small file read, but keep the
         # contract identical to token-refreshing adapters).
-        session = await self._session(lease)
+        session = await self._live_session(lease)
         if lease is not None and (not session or not session.get("token") or grok_session_expired(session)):
             raise _account_not_signed_in(lease)
         if not session or not session.get("token"):
@@ -506,6 +543,8 @@ class GrokCliAdapter(LLMAdapter):
                     f"{detail} (Iron Jarvis sent x-grok-client-version="
                     f"{version}; run `grok update` if the proxy rejects it)"
                 )
+            if _model_gone(status, detail):
+                raise await asyncio.to_thread(_model_gone_error, self.model, lease)
             # Typed error so the router classifies transient (429/5xx) vs
             # permanent (401/426) by status and honours any Retry-After.
             raise _with_signal(provider_error_from_response("grok-cli", resp, detail), resp, detail)
@@ -587,7 +626,7 @@ class GrokCliAdapter(LLMAdapter):
         tools: list[dict[str, Any]],
         lease: Any = None,
     ) -> AsyncIterator[dict[str, Any]]:
-        session = await self._session(lease)
+        session = await self._live_session(lease)
         if lease is not None and (not session or not session.get("token") or grok_session_expired(session)):
             raise _account_not_signed_in(lease)
         if not session or not session.get("token"):
@@ -629,6 +668,8 @@ class GrokCliAdapter(LLMAdapter):
                         f"{detail} (Iron Jarvis sent x-grok-client-version="
                         f"{version}; run `grok update` if the proxy rejects it)"
                     )
+                if _model_gone(status, detail):
+                    raise await asyncio.to_thread(_model_gone_error, self.model, lease)
                 raise _with_signal(
                     provider_error_from_response("grok-cli", resp, detail), resp, detail
                 )
@@ -670,6 +711,39 @@ _LIMIT_STATUSES = (401, 429)
 #: The response headers handed to Iron-Proxy (its xAI reset readers) — an
 #: allow-list: never Authorization, cookies or anything else.
 _EXPOSED_HEADERS = ("retry-after", "x-ratelimit-reset-requests", "x-ratelimit-reset-tokens")
+
+
+def _model_gone(status: Any, detail: str) -> bool:
+    """True for xAI's answer to a model name it does not serve (v1.701.0;
+    read LIVE: ``404`` "The model grok-build does not exist or your team …
+    does not have access to it")."""
+    return status == 404 and "does not exist" in (detail or "").lower()
+
+
+def _model_gone_error(model: str, lease: Any) -> ProviderError:
+    """BLOCKING (one small file read): the one plain sentence for a model
+    Grok does not serve on this account — the name asked for and the ones
+    Grok lists in the call's home. ``plain_words``, so it is shown as it is
+    (never "answered with an error"); nothing of xAI's own text (it carries
+    the account's team id) is repeated."""
+    from .. import cli_detect
+
+    names: list[str] = []
+    try:
+        home = (getattr(lease, "home", None) or None) if lease is not None else None
+        root = Path(home) if home else grok_home()
+        names = [m for m in cli_detect._grok_listed_models(root) if m != model][:6]
+    except Exception:  # noqa: BLE001 — the sentence still stands without the list
+        names = []
+    words = f'grok-cli: Grok does not offer the model "{model}" on this account.'
+    if names:
+        words += " Pick another Grok model for this session: " + ", ".join(names) + "."
+    else:
+        words += " Pick another Grok model for this session."
+    err = ProviderError(words, status_code=404, transient=False)
+    err.plain_words = True  # type: ignore[attr-defined]
+    err.failed_provider = "grok-cli"  # type: ignore[attr-defined]
+    return err
 
 
 def _sign_in_fix() -> str:

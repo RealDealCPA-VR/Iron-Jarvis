@@ -66,9 +66,11 @@ import logging
 import os
 import re
 import threading
+import time
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Callable
 
 from ..providers import subscription_clis as _SUBS
@@ -679,7 +681,15 @@ def _pinned_lease(spec: ProviderAccounts, pin: "_pin.AccountPin") -> Lease:
     try:
         answer = client.pick(spec.proxy_provider, lane="cli", profile_id=pin.profile_id, pinned=True)
     except Exception as exc:  # noqa: BLE001 — sorted by Iron-Proxy's code
-        raise _pinned_error(spec, pin, exc) from None
+        # v1.701.0: a sign-in made somewhere else (the user's own terminal)
+        # is looked for ONCE before the session is told to sign in.
+        if _sign_in_refusal(exc) is None or not signed_in_elsewhere(spec, client, pin.profile_id):
+            raise _pinned_error(spec, pin, exc) from None
+        try:
+            answer = client.pick(spec.proxy_provider, lane="cli", profile_id=pin.profile_id,
+                                 pinned=True)
+        except Exception as again:  # noqa: BLE001 — sorted by Iron-Proxy's code
+            raise _pinned_error(spec, pin, again) from None
     got = _lease_of(spec, answer)
     if got is None or got.profile_id != pin.profile_id:
         raise _refusal(spec, f'The account manager answered with a different {spec.label} account than '
@@ -878,6 +888,122 @@ def _all_turned_off(spec: ProviderAccounts) -> bool:
         return False
 
 
+# --------------------------------------------------------------------------- #
+# A sign-in made somewhere else (v1.701.0, a USER BUG)
+# --------------------------------------------------------------------------- #
+#: The file each vendor's program keeps its sign-in in, inside the account's
+#: home. A sign-in made ANYWHERE (the user's own terminal included) rewrites it.
+_SIGN_IN_FILES = {"anthropic": ".credentials.json", "openai": "auth.json", "xai": "auth.json"}
+#: How long Iron-Proxy gets to run the vendor program's own status command.
+RECHECK_TIMEOUT_S = 30.0
+#: At most this many re-checks of one account per :data:`RECHECK_WINDOW_S`,
+#: whatever its sign-in file does (a program that rewrites the file on every
+#: failed call must not turn the re-check into a loop of failing calls).
+RECHECK_MAX = 4
+RECHECK_WINDOW_S = 3600.0
+#: account id -> the sign-in file's (mtime, size) at its last re-check.
+_SIGN_IN_SEEN: dict[str, tuple[int, int] | None] = {}
+#: account id -> monotonic times of its re-checks inside the window.
+_RECHECKS: dict[str, list[float]] = {}
+_SIGN_IN_LOCK = threading.Lock()
+
+
+def _sign_in_mark(spec: ProviderAccounts, home: str) -> tuple[int, int] | None:
+    name = _SIGN_IN_FILES.get(spec.proxy_provider)
+    if not name or not home:
+        return None
+    try:
+        st = (Path(home) / name).stat()
+        return (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return None
+
+
+def forget_sign_in_rechecks() -> None:
+    """Drop what the re-check remembers (tests)."""
+    with _SIGN_IN_LOCK:
+        _SIGN_IN_SEEN.clear()
+        _RECHECKS.clear()
+
+
+def signed_in_elsewhere(spec: ProviderAccounts, client: Any, profile_id: str | None = None) -> bool:
+    """True when an account Iron-Proxy holds as "needs to sign in" turns out
+    to be signed in after all, so the pick is worth ONE more try. BLOCKING
+    (two small reads, and up to :data:`RECHECK_TIMEOUT_S` per account that
+    is re-checked). Never raises.
+
+    THE BUG: Iron-Proxy never notices a sign-in by itself (v1.303.3), and it
+    was only told to look while the Connections page showed a sign-in in
+    progress. The owner signed Grok in at their own terminal, the account's
+    sign-in file was rewritten 9 seconds later, and the next two tries were
+    still refused as "needs to sign in again".
+
+    THE RULE: an account that needs to sign in is re-checked (``POST
+    /iron/refresh`` for that ONE account — Iron-Proxy runs the vendor
+    program's own status command, which for Grok also renews an expired key)
+    when its sign-in FILE CHANGED since it was set aside (``_report_answer``
+    notes the file at that moment) or since the last re-check, and once per
+    account after a start. A file that did not change is never re-checked:
+    re-checking every signed-out account flipped a revoked Claude login back
+    to "ready" and into a loop of refused calls (v1.303.3's review), and
+    :data:`RECHECK_MAX` bounds even a file that keeps changing. ``profile_id``
+    limits it to one account (a session's own)."""
+    try:
+        profiles = client.profiles()
+        states = client.states()
+    except Exception as exc:  # noqa: BLE001 — nothing to go on: the refusal stands
+        _note("states", exc)
+        return False
+    if not isinstance(profiles, list) or not isinstance(states, dict):
+        return False
+    fixed = False
+    for prof in _cli_profiles(spec, profiles):
+        pid = str(prof.get("id") or "")
+        if profile_id and pid != profile_id:
+            continue
+        if not needs_sign_in(states.get(pid)):
+            continue
+        home = _profile_home(prof)
+        mark = _sign_in_mark(spec, home)
+        if mark is None:
+            continue  # no sign-in file in its home: nothing happened to look at
+        now = time.monotonic()
+        with _SIGN_IN_LOCK:
+            if pid in _SIGN_IN_SEEN and _SIGN_IN_SEEN[pid] == mark:
+                continue
+            recent = [t for t in _RECHECKS.get(pid, []) if now - t < RECHECK_WINDOW_S]
+            if len(recent) >= RECHECK_MAX:
+                _RECHECKS[pid] = recent
+                continue
+            _RECHECKS[pid] = recent + [now]
+        try:
+            answer = client.refresh(pid, timeout=RECHECK_TIMEOUT_S)
+        except Exception as exc:  # noqa: BLE001 — it could not look: the refusal stands
+            _note("refresh", exc)
+            answer = None
+        with _SIGN_IN_LOCK:
+            # The mark AFTER the re-check: the status command itself may have
+            # rewritten the file (Grok renews its key), and that is not news.
+            _SIGN_IN_SEEN[pid] = _sign_in_mark(spec, home)
+        for st in answer if isinstance(answer, list) else []:
+            if (isinstance(st, dict) and str(st.get("profileId") or "") == pid
+                    and st.get("status") in ("ready", "active")):
+                fixed = True
+    return fixed
+
+
+def _sign_in_refusal(exc: BaseException) -> str | None:
+    """The account id of a pick refused because THAT account must sign in,
+    ``""`` for "every account is parked" (some may need a sign-in), or None
+    for any other refusal."""
+    code = str(getattr(exc, "code", "") or "")
+    if code == "AUTH_REQUIRED":
+        return str(_details(exc).get("profileId") or "") or None
+    if code == "ALL_PROFILES_EXHAUSTED":
+        return ""
+    return None
+
+
 def lease(ij_provider: str) -> Lease | None:
     """The account to run ``ij_provider``'s CLI as right now, or None (run as
     today: the default login). BLOCKING — call through ``asyncio.to_thread``.
@@ -911,7 +1037,14 @@ def lease(ij_provider: str) -> Lease | None:
     if client is None:
         return None
     try:
-        answer = client.pick(spec.proxy_provider, lane="cli")
+        try:
+            answer = client.pick(spec.proxy_provider, lane="cli")
+        except Exception as first:  # noqa: BLE001 — sorted by Iron-Proxy's code below
+            # v1.701.0: a sign-in made somewhere else is looked for ONCE.
+            only = _sign_in_refusal(first)
+            if only is None or not signed_in_elsewhere(spec, client, only or None):
+                raise
+            answer = client.pick(spec.proxy_provider, lane="cli")
     except Exception as exc:  # noqa: BLE001 — sorted by Iron-Proxy's code below
         code = getattr(exc, "code", "")
         if code == "NO_PROFILE":
@@ -1053,6 +1186,16 @@ def _report_answer(
     except Exception as exc:  # noqa: BLE001 — reporting never fails a turn
         _note("signal", exc)
         return None
+    if isinstance(answer, dict) and answer.get("parked") is True:
+        # v1.701.0: the sign-in file as it is NOW, at the moment this account
+        # was set aside — so only a file that changes AFTER this (a sign-in
+        # made anywhere) is worth asking the account manager about again
+        # (:func:`signed_in_elsewhere`), never the refusal just reported.
+        spec = PROVIDERS.get(lease.ij_provider)
+        if spec is not None:
+            mark = _sign_in_mark(spec, lease.home)
+            with _SIGN_IN_LOCK:
+                _SIGN_IN_SEEN[lease.profile_id] = mark
     return answer if isinstance(answer, dict) else {"parked": False}
 
 

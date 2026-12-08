@@ -655,7 +655,9 @@ class ProviderManager:
     def _make_grok_cli(self, model: str | None) -> LLMAdapter:
         from .adapters.grok_cli import GrokCliAdapter
 
-        return GrokCliAdapter(model=model or "grok-build")
+        # v1.701.0: no model chosen = Grok's own default (the adapter reads
+        # it), never a fixed name xAI can retire.
+        return GrokCliAdapter(model=model or None)
 
     def _iron_proxy_has(self, name: str) -> bool:
         """A usable Iron-Proxy account for this CLI provider (v1.301.0) — a

@@ -436,6 +436,56 @@ describe("an account limit", () => {
     expect(within(card).getByRole("button", { name: "Choose account" })).toBeInTheDocument();
   });
 
+  // v1.701.0 (a USER BUG): the card said "sign it in on the Connections page"
+  // and the user had to go and find it. The card has the press itself.
+  const SIGNIN = { ...LIMIT, kind: "signin", resets_at: null, resumable: true };
+
+  it("the sign-in card has its own Sign in press: it opens the sign-in, then waits for it", async () => {
+    api.postAnswers["POST /iron-proxy/accounts/work/signin"] = { terminal_id: "pane-9", name: "Sign in" };
+    api.postAnswers["POST /build/sessions/s1/resume-when-ready"] = () =>
+      serverState({
+        account_limit: SIGNIN,
+        account_wait: { account: "work", account_name: "Work", resets_at: null },
+      });
+    const card = await hitLimit(SIGNIN);
+    expect(card).toHaveTextContent(
+      "This account needs to sign in again. Sign it in, or choose another account. Your conversation and work are preserved.",
+    );
+    expect(card).not.toHaveTextContent("Connections page");
+    fireEvent.click(within(card).getByRole("button", { name: "Sign in" }));
+    const link = await screen.findByRole("link", { name: "Open the sign-in terminal" });
+    expect(link).toHaveAttribute("href", "/terminals?focus=pane-9");
+    expect(await screen.findByTestId("account-limit-waiting")).toHaveTextContent(
+      "Waiting for Work to be signed in again",
+    );
+    // The link stays while it waits (a sign-in that asks for a code).
+    expect(screen.getByRole("link", { name: "Open the sign-in terminal" })).toBeInTheDocument();
+    const posts = api.calls.filter((c) => c.method === "POST").map((c) => c.path);
+    const opened = posts.indexOf("/iron-proxy/accounts/work/signin");
+    const armed = posts.indexOf("/build/sessions/s1/resume-when-ready");
+    expect(opened).toBeGreaterThanOrEqual(0);
+    expect(armed).toBeGreaterThan(opened);
+  });
+
+  it("a sign-in that could not be opened says why, and waits for nothing", async () => {
+    api.postAnswers["POST /iron-proxy/accounts/work/signin"] = new api.ApiError(
+      "Too many terminals are open. Close one and try again.",
+      429,
+    );
+    const card = await hitLimit(SIGNIN);
+    fireEvent.click(within(card).getByRole("button", { name: "Sign in" }));
+    expect(await within(card).findByRole("alert")).toHaveTextContent(
+      "Too many terminals are open. Close one and try again.",
+    );
+    expect(api.calls.some((c) => c.path === "/build/sessions/s1/resume-when-ready")).toBe(false);
+    expect(screen.queryByRole("link", { name: "Open the sign-in terminal" })).toBeNull();
+  });
+
+  it("a limit that is not a sign-in has no Sign in press", async () => {
+    const card = await hitLimit();
+    expect(within(card).queryByRole("button", { name: "Sign in" })).toBeNull();
+  });
+
   it("a removed account and a turned-off one say so in their own words", async () => {
     const card = await hitLimit({ ...LIMIT, kind: "missing", resumable: false });
     expect(card).toHaveTextContent("The account this session used was removed.");
