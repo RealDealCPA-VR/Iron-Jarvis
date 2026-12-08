@@ -611,9 +611,15 @@ async def test_a_pay_per_use_model_is_held_to_the_users_limit(app, tmp_path, mon
 
 
 class PricedModel(AnswerModel):
-    """Each model call of a turn reports 50,000 input tokens (a few cents
-    at the model's own price): what a turn spends is real money to the
-    month's figure."""
+    """A call reports ``tokens`` input tokens (cents at the model's own
+    price): what a turn spends is real money to the month's figure. Every
+    call, or (``last_only``) only an answer's closing words, the last call
+    of its turn (no cap is read after it)."""
+
+    def __init__(self, files, *, tokens: int = 50_000, last_only: bool = False) -> None:
+        super().__init__(files)
+        self.tokens = tokens
+        self.last_only = last_only
 
     async def stream(self, **kw):
         from iron_jarvis.providers.adapters.base import LLMResponse
@@ -621,8 +627,11 @@ class PricedModel(AnswerModel):
         async for item in super().stream(**kw):
             if item.get("type") == "final":
                 resp = item["response"]
-                item = {**item, "response": LLMResponse(text=resp.text, tool_calls=list(resp.tool_calls or []),
-                                                        usage={"input_tokens": 50_000, "output_tokens": 10})}
+                closing = str(resp.text or "").startswith("I looked at review comment")
+                if closing or not self.last_only:
+                    item = {**item, "response": LLMResponse(
+                        text=resp.text, tool_calls=list(resp.tool_calls or []),
+                        usage={"input_tokens": self.tokens, "output_tokens": 10})}
             yield item
 
 
@@ -657,8 +666,11 @@ async def test_each_answer_spends_from_what_the_ones_before_it_left(app, tmp_pat
         line_comment(1403, login="alex", assoc="OWNER", path="README.md", line=1, body="Say hello.",
                      created="2026-11-20T10:02:00Z"),
     ])
+    # About $0.30 an answer, spent only by its closing words: a turn says
+    # them twice (its answer, then once more when asked to check again), $0.15
+    # each — so the cap read between them ($0.15 of turn 2's $0.20) holds.
     model = _wire(app, PricedModel({1: {"app.py": "x = 3\n"}, 2: {"util.py": "y = 1\n"},
-                                    3: {"README.md": "hello\n"}}))
+                                    3: {"README.md": "hello\n"}}, tokens=50_000, last_only=True))
     monkeypatch.setattr(MT, "cost_type", lambda *a, **k: MT.COST_PAY)
     # $4.50 of a $5 limit was spent earlier this month (an attempt's row).
     assert attempt_spend.record(engine, thread_id="t-earlier", turn_id="bt_earlier", attempt="try1",
