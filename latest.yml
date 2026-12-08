@@ -1,8 +1,8 @@
-version: 1.698.1
+version: 1.699.0
 files:
-  - url: https://github.com/RealDealCPA-VR/Iron-Jarvis/releases/download/v1.698.1/Iron-Jarvis-Setup-1.698.1.exe
-    sha512: gerstF6btXPXMqwqDQ3HwNJkzjAn7/KEeYomn62/w2AQl8d0Y5RRN4BzgNQCTNcDTPQMNglF3MO+9Y3XZyjWZw==
-    size: 340736248
-path: https://github.com/RealDealCPA-VR/Iron-Jarvis/releases/download/v1.698.1/Iron-Jarvis-Setup-1.698.1.exe
-sha512: gerstF6btXPXMqwqDQ3HwNJkzjAn7/KEeYomn62/w2AQl8d0Y5RRN4BzgNQCTNcDTPQMNglF3MO+9Y3XZyjWZw==
-releaseDate: '2026-12-07T20:58:36.632Z'
+  - url: https://github.com/RealDealCPA-VR/Iron-Jarvis/releases/download/v1.699.0/Iron-Jarvis-Setup-1.699.0.exe
+    sha512: 8b9kxXKl53dnnIAnL+QPM2v9Xca9ymTHS0P01Nfr2XwdcQGKv0/7A5iVo6dxpgFeGIdyxkfLI3Lsl9MQyIk5EQ==
+    size: 340738608
+path: https://github.com/RealDealCPA-VR/Iron-Jarvis/releases/download/v1.699.0/Iron-Jarvis-Setup-1.699.0.exe
+sha512: 8b9kxXKl53dnnIAnL+QPM2v9Xca9ymTHS0P01Nfr2XwdcQGKv0/7A5iVo6dxpgFeGIdyxkfLI3Lsl9MQyIk5EQ==
+releaseDate: '2026-12-08T00:01:36.781Z'
