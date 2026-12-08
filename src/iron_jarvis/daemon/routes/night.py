@@ -272,19 +272,31 @@ def pay_problem(platform: Any, provider: str, model: str) -> str:
         return "The cost of this task's model could not be checked, so it did not start."
 
 
-def pay_room(platform: Any, provider: str, model: str) -> "float | None":
+def pay_room(platform: Any, provider: str, model: str, *, turn_id: str = "") -> "float | None":
     """v1.398.0 review: what is left of the model team's monthly pay-per-use
     limit for a night turn on a model billed per use (its reply's dollar
     cap), or None when the model is not billed per use. 0.0 when there is no
-    room (or it cannot be read). BLOCKING; never raises."""
+    room (or it cannot be read). BLOCKING; never raises.
+
+    26-d review: ONE room for every turn Iron Jarvis runs by itself
+    (``harness/night_pay``): what those going now have spent so far counts
+    too (read BEFORE the month, so a turn that ends in between is counted
+    twice, never missed). ``turn_id``: such a turn about to start — it is
+    listed and given what is left (none left: not listed)."""
     from ...agents import model_team as MT
+    from ...harness import night_pay as NP
 
     try:
         if not provider or MT.cost_type(platform, provider, model) != MT.COST_PAY:
             return None
         cap = max(0.0, float(getattr(platform.config, "team_paid_cap_usd", 0.0) or 0.0))
-        return max(0.0, cap - MT.paid_spend_this_month(platform))
+        if turn_id:
+            return NP.begin(turn_id, cap, lambda: MT.paid_spend_this_month(platform))
+        going = NP.going()
+        return max(0.0, cap - MT.paid_spend_this_month(platform) - going)
     except Exception:  # noqa: BLE001 — unsure: no room
+        if turn_id:
+            NP.forget(turn_id)
         return 0.0
 
 

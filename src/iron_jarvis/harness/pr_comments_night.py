@@ -6,15 +6,18 @@ itself is 26-b's ``routes/ci_watch.answer_each``).
   the user turns it on (``GithubWatchRecord.answer_comments``, beside 26-c's
   "Queue issues labelled jarvis"; :func:`set_switch`, :func:`switched_on`).
 * WHICH COMMENTS — a coding session in a switched-on folder whose pull request
-  has comments that are NEW, ticked by default (written by someone with write
-  access: owner, member, collaborator — D-26.3; everyone else waits for the
-  user's own tick), and never tried overnight before (:func:`ready`,
-  ``PrCommentRecord.night_tried_at``): a comment whose overnight answer
-  stopped is never tried again by itself, it waits for the user's press.
+  has comments that are NEW, ticked by default, and never tried overnight
+  before (:func:`ready`, ``PrCommentRecord.night_tried_at``): a comment whose
+  overnight answer stopped is never tried again by itself, it waits for the
+  user's press. 26-d review: only from someone with write access (D-26.3) —
+  the repository's owner, or a member or collaborator whose role GitHub says
+  is admin, maintain or write (:func:`can_write`, read once per author with
+  the user's own ``gh``); everyone else waits for the user's own tick.
 * ONE RUN PER SESSION PER NIGHT — :class:`NightAnswerRecord`, begun in ONE
   transaction (:func:`begin`): a session that already had a run tonight that
   did not finish (stopped, skipped, still running) gets no second one that
-  night. A run that finished leaves room for comments that came later.
+  night. A run that finished leaves room for comments that came later, up to
+  :data:`MAX_PER_NIGHT` comments a session a night, all its runs together.
 * THE MORNING — each run is one entry of that night's Last night summary
   ("4 review comments answered on <branch>, not pushed"), read off these
   records (:func:`entries_by_night`, :func:`entry_words`); a Local only
@@ -26,11 +29,14 @@ itself is 26-b's ``routes/ci_watch.answer_each``).
 
 from __future__ import annotations
 
+import json
 import logging
+import re
 import secrets
 import threading
+import time
 from datetime import datetime, timedelta, timezone
-from typing import Any
+from typing import Any, Callable
 
 from sqlmodel import Field, SQLModel, select
 
@@ -51,6 +57,9 @@ STATES = (RUNNING, DONE, STOPPED, SKIPPED)
 #: The runs one session may begin in one night: a run that FINISHED leaves
 #: room for comments that came later; anything else ends the session's night.
 MAX_RUNS_PER_NIGHT = 3
+#: 26-d review: the comments one session's runs may take in one night, all
+#: its runs together (the chat card says "at most 20 a night per session").
+MAX_PER_NIGHT = 20
 
 #: How long a night's entries are kept (as the summaries are).
 KEEP_DAYS = 15
@@ -144,9 +153,16 @@ def get_switch(engine: Any, folder: str) -> bool:
     return bool(view and view.get("comments"))
 
 
-def set_switch(engine: Any, folder: str, on: bool) -> dict[str, Any]:
+class SwitchChanged(Exception):
+    """The folder's switch is no longer what the caller read
+    (:func:`set_switch`'s ``expect``): nothing was written."""
+
+
+def set_switch(engine: Any, folder: str, on: bool, *, expect: "bool | None" = None) -> dict[str, Any]:
     """Turn the folder's switch on or off (its issues switch is left as it
-    is). Returns the folder's ``watch_view``. BLOCKING."""
+    is). Returns the folder's ``watch_view``. 26-d review: ``expect`` — write
+    only while the switch is still that (read and written under one lock, in
+    one transaction), else :class:`SwitchChanged`. BLOCKING."""
     from . import github_issues as GI
 
     key = GI._folder_key(folder)  # noqa: SLF001 — the one folder key
@@ -154,6 +170,8 @@ def set_switch(engine: Any, folder: str, on: bool) -> dict[str, Any]:
         raise GI.IssueRefused("Say which folder.", 400)
     with GI._LOCK, session_scope(engine) as db:  # noqa: SLF001 — the record's own lock
         row = db.get(GI.GithubWatchRecord, key)
+        if expect is not None and bool(row is not None and row.answer_comments) != bool(expect):
+            raise SwitchChanged(folder)
         if row is None:
             row = GI.GithubWatchRecord(folder_key=key, folder=str(folder))
         row.folder = str(folder)
@@ -200,13 +218,93 @@ def ready(row: dict[str, Any]) -> bool:
             and not row.get("night_tried_at"))
 
 
-def pick(listing: list[dict[str, Any]], pr_url: str) -> list[dict[str, Any]]:
+def pick(listing: list[dict[str, Any]], pr_url: str, *, limit: int = MAX_PER_NIGHT,
+         can_write: "Callable[[str], bool] | None" = None) -> list[dict[str, Any]]:
     """The comments of THIS pull request a run takes, oldest first, at most
-    ``pr_comments.MAX_ANSWER``. Pure."""
+    ``pr_comments.MAX_ANSWER`` and ``limit`` (26-d review: what is left of
+    the session's night, :func:`left_tonight`). 26-d review: with
+    ``can_write`` (:func:`can_write`), a member's or a collaborator's
+    comment only when GitHub says its author can write to the repository —
+    GitHub's "member" is any member of the owning organisation and a
+    "collaborator" may only read; the owner's always. Pure, apart from what
+    ``can_write`` reads."""
     from . import pr_comments as PC
 
     rows = [r for r in listing if str(r.get("pr_url") or "") == str(pr_url or "") and ready(r)]
-    return rows[: PC.MAX_ANSWER]
+    if can_write is not None:
+        rows = [r for r in rows if str(r.get("author_kind") or "") == "owner"
+                or can_write(str(r.get("author") or ""))]
+    return rows[: max(0, min(PC.MAX_ANSWER, int(limit)))]
+
+
+# --------------------------------------------------------------------------- #
+# who can write (D-26.3), read from GitHub
+# --------------------------------------------------------------------------- #
+
+#: 26-d review: the roles that can write to a repository (``gh api
+#: repos/<o>/<r>/collaborators/<login>/permission``'s ``role_name``).
+WRITE_ROLES = frozenset({"admin", "maintain", "write"})
+#: An author's role is read once in this long; one that could not be read
+#: is asked again after :data:`ROLE_RETRY_S` (it is never taken meanwhile).
+ROLE_KEPT_S = 6 * 3600.0
+ROLE_RETRY_S = 600.0
+#: A GitHub login, as GitHub allows it (anything else is never sent to ``gh``).
+_LOGIN_OK = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$")
+_ROLE_LOCK = threading.Lock()
+#: ``{(repository, login): (monotonic time it is kept until, can write)}``.
+_ROLES: dict[tuple[str, str], tuple[float, bool]] = {}
+
+
+def _role_key(pr_url: str, login: str) -> "tuple[str, str] | None":
+    from . import pr_comments as PC
+
+    ref = PC.pr_ref(pr_url)
+    if ref is None or not _LOGIN_OK.match(str(login or "")):
+        return None
+    return f"{ref.host}/{ref.owner}/{ref.repo}".lower(), str(login).lower()
+
+
+def role_known(pr_url: str, login: str, now: "float | None" = None) -> "bool | None":
+    """What was last read of ``login``'s write access (None = not read, or
+    no longer kept). Reads nothing. Never raises."""
+    key = _role_key(pr_url, login)
+    if key is None:
+        return False
+    at = time.monotonic() if now is None else now
+    with _ROLE_LOCK:
+        seen = _ROLES.get(key)
+    return seen[1] if seen is not None and at < seen[0] else None
+
+
+def can_write(facts: dict[str, Any], pr_url: str, login: str, now: "float | None" = None) -> bool:
+    """Can ``login`` write to the repository of the session's OWN pull
+    request (D-26.3)? Read with the user's own ``gh`` (one bounded read, kept
+    :data:`ROLE_KEPT_S`): admin, maintain or write. False when it cannot be
+    read (the comment waits for the user's tick). BLOCKING; never raises."""
+    from . import branches as B
+    from . import pr_comments as PC
+
+    key = _role_key(pr_url, login)
+    if key is None:
+        return False
+    at = time.monotonic() if now is None else now
+    known = role_known(pr_url, login, at)
+    if known is not None:
+        return known
+    ok, kept = False, ROLE_RETRY_S
+    try:
+        ref = PC.pr_ref(pr_url)
+        out = PC._api(ref, f"repos/{ref.owner}/{ref.repo}/collaborators/{login}/permission",  # noqa: SLF001
+                      B._live(facts))  # noqa: SLF001
+        data = json.loads(out or "{}")
+        if isinstance(data, dict):
+            role = str(data.get("role_name") or data.get("permission") or "").strip().lower()
+            ok, kept = role in WRITE_ROLES, ROLE_KEPT_S
+    except Exception:  # noqa: BLE001 — not read: not taken, asked again later
+        log.debug("reading a reviewer's role failed", exc_info=True)
+    with _ROLE_LOCK:
+        _ROLES[key] = (at + kept, ok)
+    return ok
 
 
 def left_out(setup: dict[str, Any], ci_rec: "dict[str, Any] | None") -> bool:
@@ -275,14 +373,19 @@ def waiting(engine: Any, config: Any = None, now: "datetime | None" = None) -> b
         found: list[tuple[str, dict[str, Any], set[str]]] = []
         with session_scope(engine) as db:
             rows = db.exec(
-                select(PC.PrCommentRecord.thread_id, PC.PrCommentRecord.pr_url).where(
+                select(PC.PrCommentRecord.thread_id, PC.PrCommentRecord.pr_url, PC.PrCommentRecord.author,
+                       PC.PrCommentRecord.author_kind).where(
                     PC.PrCommentRecord.state == PC.NEW,
                     PC.PrCommentRecord.author_kind.in_(list(PC.TICKED)),  # type: ignore[attr-defined]
                     PC.PrCommentRecord.night_tried_at.is_(None),  # type: ignore[union-attr]
                 ).distinct().limit(200)
             ).all()
             urls: dict[str, set[str]] = {}
-            for tid, url in rows:
+            for tid, url, author, kind in rows:
+                # 26-d review: an author the pass found cannot write is never
+                # taken (what is not read yet still counts: the pass reads it).
+                if str(kind or "") != "owner" and role_known(str(url or ""), str(author or "")) is False:
+                    continue
                 urls.setdefault(str(tid), set()).add(str(url or ""))
             for tid, pr_urls in urls.items():
                 thread = db.get(ChatThreadRecord, tid)
@@ -329,13 +432,23 @@ def tonight(config: Any, now: "datetime | None" = None) -> str:
 # --------------------------------------------------------------------------- #
 
 
-def _may_begin(db: Any, night: str, thread_id: str) -> bool:
+def _left(db: Any, night: str, thread_id: str) -> int:
+    """How many comments this session's run may still take on night
+    ``night``: 0 when it had a run that night that did not finish, or
+    :data:`MAX_RUNS_PER_NIGHT` runs; else :data:`MAX_PER_NIGHT` less the
+    comments its runs that night already took."""
     had = db.exec(
-        select(NightAnswerRecord.state).where(
+        select(NightAnswerRecord.state, NightAnswerRecord.n).where(
             NightAnswerRecord.night == str(night), NightAnswerRecord.thread_id == str(thread_id),
         )
     ).all()
-    return not any(str(s) != DONE for s in had) and len(had) < MAX_RUNS_PER_NIGHT
+    if any(str(s) != DONE for s, _n in had) or len(had) >= MAX_RUNS_PER_NIGHT:
+        return 0
+    return max(0, MAX_PER_NIGHT - sum(int(n or 0) for _s, n in had))
+
+
+def _may_begin(db: Any, night: str, thread_id: str) -> bool:
+    return _left(db, night, thread_id) > 0
 
 
 def may_begin(engine: Any, night: str, thread_id: str) -> bool:
@@ -345,14 +458,22 @@ def may_begin(engine: Any, night: str, thread_id: str) -> bool:
         return _may_begin(db, night, thread_id)
 
 
+def left_tonight(engine: Any, night: str, thread_id: str) -> int:
+    """26-d review: how many comments a run of this session may take on night
+    ``night`` (the rule :func:`begin` checks again, read only). BLOCKING."""
+    with session_scope(engine) as db:
+        return _left(db, night, thread_id)
+
+
 def begin(engine: Any, *, night: str, thread_id: str, folder: str, branch: str, title: str, local_only: bool,
           n: int, at: "datetime | None" = None) -> str:
     """Begin a session's overnight run, read and written in ONE transaction
     under one lock: "" (no run) when this session already had a run tonight
-    that did not finish, or :data:`MAX_RUNS_PER_NIGHT` runs. Returns its id.
-    BLOCKING."""
+    that did not finish, or :data:`MAX_RUNS_PER_NIGHT` runs, or (26-d review)
+    its ``n`` comments would pass :data:`MAX_PER_NIGHT` for the night.
+    Returns its id. BLOCKING."""
     with _LOCK, session_scope(engine) as db:
-        if not _may_begin(db, night, thread_id):
+        if int(n) < 1 or int(n) > _left(db, night, thread_id):
             return ""
         rid = "na_" + secrets.token_hex(8)
         db.add(NightAnswerRecord(
@@ -609,10 +730,11 @@ def phone_line(e: dict[str, Any]) -> str:
 
 
 __all__ = [
-    "CLEAN_SEEN_S", "DONE", "KEEP_DAYS", "LOCAL_ONLY_LINE", "LOCAL_ONLY_TITLE", "MAX_RUNS_PER_NIGHT",
+    "CLEAN_SEEN_S", "DONE", "KEEP_DAYS", "LOCAL_ONLY_LINE", "LOCAL_ONLY_TITLE", "MAX_PER_NIGHT", "MAX_RUNS_PER_NIGHT",
     "NOT_CLEAN_WORDS", "NO_GITHUB_REMOTE", "NightAnswerRecord", "PAY_WORDS", "PLAN_FIRST_WORDS", "RESTARTED_WORDS",
-    "RUNNING", "SKIPPED", "STATES", "STOPPED", "SWITCH_WORDS", "answered_count", "begin", "count_words", "drop",
-    "entries_by_night", "entries_for", "entry_words", "finish", "folder_key_of", "forget", "get", "get_switch",
-    "left_out", "may_begin", "phone_line", "pick", "prune", "ready", "replies_waiting", "running_ids", "set_switch",
-    "settle_orphans", "shared_entry", "skip", "switched_on", "tonight", "waiting",
+    "ROLE_KEPT_S", "ROLE_RETRY_S", "RUNNING", "SKIPPED", "STATES", "STOPPED", "SWITCH_WORDS", "SwitchChanged",
+    "WRITE_ROLES", "answered_count", "begin", "can_write", "count_words", "drop", "entries_by_night", "entries_for",
+    "entry_words", "finish", "folder_key_of", "forget", "get", "get_switch", "left_out", "left_tonight",
+    "may_begin", "phone_line", "pick", "prune", "ready", "replies_waiting", "role_known", "running_ids",
+    "set_switch", "settle_orphans", "shared_entry", "skip", "switched_on", "tonight", "waiting",
 ]

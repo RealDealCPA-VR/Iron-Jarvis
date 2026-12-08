@@ -1238,26 +1238,36 @@ def awake_needed(engine: Any, config: Any, now: "datetime | None" = None) -> boo
 
             if PN.running_ids(engine):
                 return True
-            if emergency_stop_on(config) or not PN.waiting(engine, config, now):
-                return False
+            # 26-d review: the records and git are asked only near the night
+            # (the desktop asks every 15 seconds, all day).
+            return (not emergency_stop_on(config) and _near_window(config, now)
+                    and PN.waiting(engine, config, now))
         if emergency_stop_on(config):
             return False
-        if now_task is not None or window_open(config, now):
+        if now_task is not None:
             return True
-        # v1.398.0 review: the plan's own words — "keep-awake holds while a
-        # night task is QUEUED or running". Holding only once the window was
-        # open let a PC set to sleep after an idle half hour fall asleep at
-        # 10:30 PM with tonight's tasks queued, and the night never came. It
-        # holds from AWAKE_BEFORE_S before the window opens (not all day: a
-        # task queued in the morning does not keep a laptop awake till night).
-        from .night_window import next_start
-
-        at = now or now_local()
-        start, end = window_of(config)
-        nxt = next_start(at, start, end)
-        return nxt is not None and 0 <= (nxt - at).total_seconds() <= AWAKE_BEFORE_S
+        return _near_window(config, now)
     except Exception:  # noqa: BLE001 — no table yet: nothing to keep awake for
         return False
+
+
+def _near_window(config: Any, now: "datetime | None" = None) -> bool:
+    """The night window is open, or opens within :data:`AWAKE_BEFORE_S`.
+    Raises what the window's reading raises (:func:`awake_needed` catches)."""
+    if window_open(config, now):
+        return True
+    # v1.398.0 review: the plan's own words — "keep-awake holds while a night
+    # task is QUEUED or running". Holding only once the window was open let a
+    # PC set to sleep after an idle half hour fall asleep at 10:30 PM with
+    # tonight's tasks queued, and the night never came. It holds from
+    # AWAKE_BEFORE_S before the window opens (not all day: a task queued in
+    # the morning does not keep a laptop awake till night).
+    from .night_window import next_start
+
+    at = now or now_local()
+    start, end = window_of(config)
+    nxt = next_start(at, start, end)
+    return nxt is not None and 0 <= (nxt - at).total_seconds() <= AWAKE_BEFORE_S
 
 
 # --------------------------------------------------------------------------- #

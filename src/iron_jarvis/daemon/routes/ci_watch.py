@@ -1938,6 +1938,7 @@ async def answer_each(d: Any, thread_id: str, facts: dict[str, str], rows: "list
     from ...harness import night as N
     from ...harness import night_commit as NC
     from ...harness import pr_comments_night as PN
+    from ...harness import reply_cap as RC
     from .build import _PLAN_RUNS, UNATTENDED_REFUSAL, SessionBusy, _STARTING, start_build_turn
 
     engine = d.platform.engine
@@ -2035,6 +2036,11 @@ async def answer_each(d: Any, thread_id: str, facts: dict[str, str], rows: "list
                     by_emergency = line is not None and N._stopped_by_other(line) == "emergency"  # noqa: SLF001
                     stop = (ANSWER_EMERGENCY_WORDS if by_emergency or _emergency(d)
                             else ANSWER_STOPPED_WORDS.format(i=i))
+                    break
+                if RC.pay_left(line.get("capMet")):
+                    # 26-d review: the answer stopped where what was left of
+                    # the pay-per-use limit ran out — never committed.
+                    stop = ANSWER_PAY_WORDS
                     break
                 if not run.holding:
                     stop = ANSWER_WAITING.format(i=i)

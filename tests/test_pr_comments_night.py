@@ -61,6 +61,7 @@ from iron_jarvis.harness import branches as B
 from iron_jarvis.harness import ci_fix as CI
 from iron_jarvis.harness import night as N
 from iron_jarvis.harness import night_morning as M
+from iron_jarvis.harness import night_pay as NP
 from iron_jarvis.harness import pr_comments as PC
 from iron_jarvis.harness import pr_comments_night as PN
 from iron_jarvis.harness import sessions as S
@@ -89,11 +90,15 @@ def _clean(monkeypatch):
     W._SAYING.clear()
     NCm._LIVE.clear()
     PN._CLEAN.clear()
+    PN._ROLES.clear()
+    NP.clear()
     yield
     W._ANSWER_RUNS.clear()
     W._SAYING.clear()
     NCm._LIVE.clear()
     PN._CLEAN.clear()
+    PN._ROLES.clear()
+    NP.clear()
     BR._PLAN_RUNS.clear()
     B.forget_gh_state()
 
@@ -136,11 +141,29 @@ def _three(app, sid: str, base: int) -> list[str]:
     ])
 
 
+def _roles(fake, **roles: str) -> None:
+    """GitHub's answer to ``collaborators/<login>/permission`` for each login
+    (the fake ``gh``; never the real GitHub)."""
+    answers = dict(fake.read().get("answers") or {})
+    for login, role in roles.items():
+        answers[f"repos/acme/proj/collaborators/{login}/permission"] = {
+            "permission": "admin" if role in ("admin", "maintain") else "write" if role == "write" else role,
+            "role_name": role, "user": {"login": login},
+        }
+    fake.set(answers=answers)
+
+
+def _role_reads(fake) -> list[list[str]]:
+    return [c for c in fake.calls("api") if any("/collaborators/" in a for a in c)]
+
+
 async def _world(app, tmp_path, monkeypatch, *, switch: bool = True) -> dict:
     fake = install(tmp_path, monkeypatch)
     w = await pr_world(app, tmp_path, fake)
     w["fake"] = fake
     w["repo"] = tmp_path / "proj"
+    # "sam" (a member of the owning organisation) can write to the repository.
+    _roles(fake, sam="write")
     if switch:
         PN.set_switch(app.state.platform.engine, str(w["repo"]), True)
     return w
@@ -586,7 +609,61 @@ async def test_a_pay_per_use_model_is_held_to_the_users_limit(app, tmp_path, mon
     assert all(r["state"] == PC.NEW and not r["night_tried_at"] for r in PC.get_rows(engine, sid, ids))
     _nothing_left_the_pc(w)
 
-    # The next night, $0.50 left of a $5 limit: each turn's cap is what is left.
+
+class PricedModel(AnswerModel):
+    """Each model call of a turn reports 50,000 input tokens (a few cents
+    at the model's own price): what a turn spends is real money to the
+    month's figure."""
+
+    async def stream(self, **kw):
+        from iron_jarvis.providers.adapters.base import LLMResponse
+
+        async for item in super().stream(**kw):
+            if item.get("type") == "final":
+                resp = item["response"]
+                item = {**item, "response": LLMResponse(text=resp.text, tool_calls=list(resp.tool_calls or []),
+                                                        usage={"input_tokens": 50_000, "output_tokens": 10})}
+            yield item
+
+
+def _turn_spend(engine) -> list[tuple[str, str, float]]:
+    from sqlmodel import select
+
+    from iron_jarvis.core.db import session_scope
+    from iron_jarvis.harness.attempt_spend import AttemptSpendRecord
+
+    with session_scope(engine) as db:
+        rows = db.exec(select(AttemptSpendRecord).order_by(AttemptSpendRecord.created_at)).all()
+        return [(r.attempt, r.turn_id, float(r.cost_usd)) for r in rows]
+
+
+async def test_each_answer_spends_from_what_the_ones_before_it_left(app, tmp_path, monkeypatch):
+    """26-d review round 2: what a turn spent counts toward the month BEFORE
+    the next turn is given its cap — turn 2's cap is what turn 1 left, and a
+    third answer with nothing left does not run (said in words). Before, every
+    turn was capped at the whole room again: $0.50 left let three turns of
+    about $0.30 each run."""
+    from iron_jarvis.agents import model_team as MT
+    from iron_jarvis.harness import attempt_spend
+    from iron_jarvis.harness import reply_cap as RC
+
+    w = await _world(app, tmp_path, monkeypatch)
+    sid = w["sid"]
+    engine, config = app.state.platform.engine, app.state.platform.config
+    ids = _store(app, sid, [
+        line_comment(1401, path="app.py", line=1, body="x should be 3."),
+        line_comment(1402, login="alex", assoc="OWNER", path="util.py", line=1, body="Add a helper.",
+                     created="2026-11-20T10:01:00Z"),
+        line_comment(1403, login="alex", assoc="OWNER", path="README.md", line=1, body="Say hello.",
+                     created="2026-11-20T10:02:00Z"),
+    ])
+    model = _wire(app, PricedModel({1: {"app.py": "x = 3\n"}, 2: {"util.py": "y = 1\n"},
+                                    3: {"README.md": "hello\n"}}))
+    monkeypatch.setattr(MT, "cost_type", lambda *a, **k: MT.COST_PAY)
+    # $4.50 of a $5 limit was spent earlier this month (an attempt's row).
+    assert attempt_spend.record(engine, thread_id="t-earlier", turn_id="bt_earlier", attempt="try1",
+                                provider="anthropic", model="claude-sonnet-4-5", cost_usd=4.5)
+    config.team_paid_cap_usd = 5.0
     caps: list[tuple] = []
     real = RC.from_setup
 
@@ -596,12 +673,114 @@ async def test_a_pay_per_use_model_is_held_to_the_users_limit(app, tmp_path, mon
         return got
 
     monkeypatch.setattr(RC, "from_setup", spy)
-    monkeypatch.setattr(MT, "paid_spend_this_month", lambda platform, now=None: 4.5)
-    config.team_paid_cap_usd = 5.0
-    app.state.clock["now"] = _local(23, 30, day=21)
+    app.state.clock["now"] = _local(23, 30)
     assert (await _pass(app, sid))["answers"] == [sid]
-    assert caps == [(0.5, RC.PAY_LEFT), (0.5, RC.PAY_LEFT)], caps
-    assert len(model.sent) == 2
+    spent = [s for s in _turn_spend(engine) if s[0] == N.BY_COMMENTS]
+    assert len(spent) == 2 and all(c > 0.25 for _a, _t, c in spent), spent
+    c1 = spent[0][2]
+    # Turn 1: what was left ($0.50). Turn 2: what turn 1 left. No turn 3.
+    assert caps == [(0.5, RC.PAY_LEFT), (round(0.5 - c1, 2), RC.PAY_LEFT)], (caps, c1)
+    assert len(model.sent) == 2 and len(_commits(w)) == 2
+    [run] = _runs(app)
+    assert run["state"] == PN.STOPPED and run["done"] == 2 and run["stop"] == W.ANSWER_PAY_WORDS, run
+    rows = PC.get_rows(engine, sid, ids)
+    assert rows[2]["state"] == PC.NEW and not rows[2]["night_tried_at"], rows[2]
+    # The month's figure (what night tasks, attempts and the team read) has it.
+    assert MT.paid_spend_this_month(app.state.platform) == pytest.approx(4.5 + sum(c for *_x, c in spent))
+    assert NP.going() == 0.0, "an ended turn is still listed"
+    _nothing_left_the_pc(w)
+
+
+async def test_an_answer_cut_at_what_was_left_is_never_committed(app, tmp_path, monkeypatch):
+    """The answer's own spend reaches what was left (its reply is cut there,
+    ``capMet`` of ``pay_left``): never committed, the run stops in words and
+    the comment is new again."""
+    from iron_jarvis.agents import model_team as MT
+    from iron_jarvis.harness import attempt_spend
+
+    w = await _world(app, tmp_path, monkeypatch)
+    sid = w["sid"]
+    engine, config = app.state.platform.engine, app.state.platform.config
+    ids = _three(app, sid, 1450)
+    _wire(app, PricedModel({1: {"app.py": "x = 3\n"}, 2: {"util.py": "y = 1\n"}}))
+    monkeypatch.setattr(MT, "cost_type", lambda *a, **k: MT.COST_PAY)
+    assert attempt_spend.record(engine, thread_id="t-earlier", turn_id="bt_earlier", attempt="try1",
+                                provider="anthropic", model="claude-sonnet-4-5", cost_usd=4.9)
+    config.team_paid_cap_usd = 5.0
+    app.state.clock["now"] = _local(23, 30)
+    await _pass(app, sid)
+    assert _commits(w) == [], "an answer cut at the pay-per-use limit was committed"
+    [run] = _runs(app)
+    assert run["state"] == PN.STOPPED and run["done"] == 0 and run["stop"] == W.ANSWER_PAY_WORDS, run
+    rows = PC.get_rows(engine, sid, ids)
+    assert rows[0]["state"] == PC.NEW and rows[1]["state"] == PC.NEW, rows
+    _nothing_left_the_pc(w)
+
+
+async def test_a_night_tasks_turn_spends_from_the_same_room(app, tmp_path, monkeypatch):
+    """The other door of the kind: a night task's turn on a model billed per
+    use is kept in the month's figure as it ends (before, a night task's own
+    spend never counted), so the comments answered after it get less."""
+    from iron_jarvis.agents import model_team as MT
+    from tests.test_build_git_v1375 import make_repo
+
+    engine, config = app.state.platform.engine, app.state.platform.config
+    _wire(app, PricedModel({}))
+    monkeypatch.setattr(MT, "cost_type", lambda *a, **k: MT.COST_PAY)
+    config.team_paid_cap_usd = 5.0
+    repo = make_repo(tmp_path / "work")
+    task = N.add_task(engine, folder=str(repo), words="Tidy the readme.")
+    app.state.clock["now"] = _local(23, 30)
+    out = await NR.night_pass(app.state.d)
+    assert out["started"] == [task["id"]], out
+    for _ in range(1200):
+        await NR.settle_running(app.state.d)
+        if N.get_task(engine, task["id"])["state"] in N.ENDED:
+            break
+        await asyncio.sleep(0.05)
+    spent = _turn_spend(engine)
+    assert [a for a, _t, _c in spent] == [N.BY_NIGHT] and spent[0][2] > 0.1, spent
+    assert MT.paid_spend_this_month(app.state.platform) == pytest.approx(spent[0][2])
+    assert NR.pay_room(app.state.platform, "anthropic", "claude-sonnet-4-5") == pytest.approx(5.0 - spent[0][2])
+
+
+def test_turns_going_at_once_share_one_room():
+    """Two turns Iron Jarvis runs by itself at once: the second is given what
+    the first has not spent, and each one's cap counts the other's spend as it
+    grows, so together they never pass the limit; what one spent when it
+    ended stays counted for the other, and for the next."""
+    from iron_jarvis.harness import reply_cap as RC
+
+    NP.clear()
+    kept: list[float] = []
+    try:
+        assert NP.begin("t1", 1.0, lambda: sum(kept)) == pytest.approx(1.0)
+        NP.note("t1", 0.6)
+        assert NP.going() == pytest.approx(0.6)
+        assert NP.begin("t2", 1.0, lambda: sum(kept)) == pytest.approx(0.4)
+        cap = NP.shared(RC.ReplyCap(usd=0.4, started_at=RC.WALL(), of=RC.PAY_LEFT), "t2")
+        assert isinstance(cap, NP.SharedPayCap)
+        # t2's own $0.30 is under its $0.40; with t1's $0.60 it is under $1.
+        assert cap.met(0.3) is None
+        # t1 spends on: together they reach the limit, t2's own spend alone
+        # does not.
+        NP.note("t1", 0.75)
+        assert cap.met(0.3) == {"kind": "cost", "limit": pytest.approx(0.4), "of": RC.PAY_LEFT}
+        # t1 ends: kept in the month, and still counted for t2 (t2 read the
+        # month before it was kept).
+        assert NP.end("t1", kept.append) == pytest.approx(0.75) and kept == [pytest.approx(0.75)]
+        assert NP.going() == pytest.approx(0.3)
+        assert cap.met(0.3) is not None
+        # A third turn now: the month's $0.75 and t2's $0.30 so far: no room.
+        assert NP.begin("t3", 1.0, lambda: sum(kept)) == 0.0 and not NP.listed("t3")
+        NP.forget("t2")
+        assert NP.going() == 0.0 and NP.begin("t4", 1.0, lambda: sum(kept)) == pytest.approx(0.25)
+        # Other readers (the attempts' night room, the phone's card) count
+        # the turns going now too.
+        NP.note("t4", 0.2)
+        assert NP.going() == pytest.approx(0.2)
+    finally:
+        NP.clear()
 
 
 async def test_the_pc_is_not_held_awake_for_comments_the_pass_would_never_take(app, tmp_path, monkeypatch):
@@ -785,3 +964,179 @@ async def test_answers_wait_while_night_tasks_or_other_answer_runs_fill_night_ta
     NCm._LIVE.clear()
     assert model.sent == [] and _runs(app) == []
     assert (await _pass(app, sid))["answers"] == [sid]
+
+
+# --------------------------------------------------------------------------- #
+# 26-d review round 2
+# --------------------------------------------------------------------------- #
+
+
+async def test_a_member_or_collaborator_who_cannot_write_waits_for_the_users_tick(app, tmp_path, monkeypatch):
+    """D-26.3 is "people with WRITE access": GitHub's "member" is any member of
+    the owning organisation and a "collaborator" may only read or triage, so
+    their role is read from GitHub (once per author) before their comment is
+    taken overnight. The owner's is always taken."""
+    w = await _world(app, tmp_path, monkeypatch)
+    sid = w["sid"]
+    engine, config = app.state.platform.engine, app.state.platform.config
+    ids = _store(app, sid, [
+        line_comment(1501, login="reader", assoc="MEMBER", path="app.py", line=1, body="Rename x."),
+        line_comment(1502, login="triager", assoc="COLLABORATOR", path="app.py", line=1, body="Use y.",
+                     created="2026-11-20T10:01:00Z"),
+        line_comment(1503, login="unknown-one", assoc="MEMBER", path="app.py", line=1, body="Use z.",
+                     created="2026-11-20T10:02:00Z"),
+        line_comment(1504, login="keeper", assoc="COLLABORATOR", path="util.py", line=1, body="Add a helper.",
+                     created="2026-11-20T10:03:00Z"),
+    ])
+    # "unknown-one": GitHub does not answer (the fake says 404).
+    _roles(w["fake"], reader="read", triager="triage", keeper="maintain")
+    model = _wire(app, AnswerModel({1: {"util.py": "y = 1\n"}}))
+    app.state.clock["now"] = _local(23, 30)
+    assert (await _pass(app, sid))["answers"] == [sid]
+    assert len(model.sent) == 1 and "Add a helper." in model.sent[0], model.sent
+    assert all(word not in model.sent[0] for word in ("Rename x.", "Use y.", "Use z."))
+    rows = {r["id"]: r for r in PC.get_rows(engine, sid, ids)}
+    assert [rows[i]["state"] for i in ids] == [PC.NEW, PC.NEW, PC.NEW, PC.ANSWERED], rows
+    assert not any(rows[i]["night_tried_at"] for i in ids[:3])
+    # Each author's role was read once, with the user's own gh (read only).
+    reads = _role_reads(w["fake"])
+    assert sorted(c[-1].split("/")[-2] for c in reads) == ["keeper", "reader", "triager", "unknown-one"], reads
+    assert w["fake"].writes() == []
+    # A later pass the same night asks GitHub again for nobody it read.
+    app.state.clock["now"] = _local(23, 50)
+    await _pass(app, sid)
+    assert len(_role_reads(w["fake"])) == 4
+    # The PC is not kept awake for comments only those authors wrote (the
+    # one GitHub did not answer is asked again after ROLE_RETRY_S).
+    assert PN.role_known(PR_URL, "reader") is False and PN.role_known(PR_URL, "unknown-one") is False
+    assert not N.awake_needed(engine, config, _local(20, 0, day=21))
+    _nothing_left_the_pc(w)
+
+
+def test_who_can_write_is_read_from_github_once_and_asked_again_after_a_failure(tmp_path, monkeypatch):
+    fake = install(tmp_path, monkeypatch)
+    wt = tmp_path / "wt"
+    wt.mkdir()
+    facts = {"worktree": str(wt)}
+    _roles(fake, writer="write", admin1="admin")
+    assert PN.can_write(facts, PR_URL, "writer", now=0.0) is True
+    assert PN.can_write(facts, PR_URL, "admin1", now=0.0) is True
+    assert PN.can_write(facts, PR_URL, "writer", now=10.0) is True
+    assert len(_role_reads(fake)) == 2, "read once, then kept"
+    # Not answered: never taken, and asked again only after ROLE_RETRY_S.
+    assert PN.can_write(facts, PR_URL, "nobody", now=0.0) is False
+    assert PN.can_write(facts, PR_URL, "nobody", now=PN.ROLE_RETRY_S - 1) is False
+    assert len(_role_reads(fake)) == 3
+    _roles(fake, nobody="write")
+    assert PN.can_write(facts, PR_URL, "nobody", now=PN.ROLE_RETRY_S + 1) is True
+    assert len(_role_reads(fake)) == 4
+    # A login GitHub does not allow is never sent to gh.
+    assert PN.can_write(facts, PR_URL, "bad/../name", now=0.0) is False
+    assert PN.can_write(facts, PR_URL, "x" * 40, now=0.0) is False
+    assert len(_role_reads(fake)) == 4
+    assert fake.writes() == []
+
+
+async def test_a_session_gets_at_most_max_per_night_comments_a_night_whatever_its_runs(app, tmp_path, monkeypatch):
+    """The chat card says "at most 20 a night per session": every run of the
+    session that night counts (a run that finished leaves room only up to it).
+    Pinned at 3 here (each answer is a real turn and a real commit)."""
+    monkeypatch.setattr(PN, "MAX_PER_NIGHT", 3)
+    w = await _world(app, tmp_path, monkeypatch)
+    sid = w["sid"]
+    engine = app.state.platform.engine
+    ids = _store(app, sid, [
+        line_comment(1600 + k, login="alex", assoc="OWNER", path=f"f{k}.py", line=1, body=f"Make f{k}.",
+                     created=f"2026-11-20T10:0{k}:00Z")
+        for k in range(1, 6)
+    ])
+    model = _wire(app, AnswerModel({k: {f"f{k}.py": f"v = {k}\n"} for k in range(1, 4)}))
+    app.state.clock["now"] = _local(23, 30)
+    assert (await _pass(app, sid))["answers"] == [sid]
+    app.state.clock["now"] = _local(23, 50)
+    assert (await _pass(app, sid))["answers"] == [], "a second run passed the night's number"
+    assert len(model.sent) == 3 and [r["n"] for r in _runs(app)] == [3]
+    assert PN.left_tonight(engine, "2026-11-20", sid) == 0
+    # begin checks it in its own transaction too (a race never passes it).
+    assert PN.begin(engine, night="2026-11-20", thread_id=sid, folder="", branch="b", title="t",
+                    local_only=False, n=1) == ""
+    # The next night, the rest.
+    model.files.update({1: {"f4.py": "v = 4\n"}, 2: {"f5.py": "v = 5\n"}})
+    app.state.clock["now"] = _local(23, 30, day=21)
+    assert (await _pass(app, sid))["answers"] == [sid]
+    rows = PC.get_rows(engine, sid, ids)
+    assert [r["state"] for r in rows] == [PC.ANSWERED] * 5, rows
+
+
+async def test_the_pass_skips_a_plan_first_session_in_words_and_asks_no_model(app, tmp_path, monkeypatch):
+    w = await _world(app, tmp_path, monkeypatch)
+    sid = w["sid"]
+    engine = app.state.platform.engine
+    ids = _three(app, sid, 1700)
+    model = _wire(app, AnswerModel({1: {"app.py": "x = 3\n"}}))
+    S.update(engine, sid, setup={"mode": S.MODE_PLAN})
+    app.state.clock["now"] = _local(23, 30)
+    assert await NCm.answers_pass(app.state.d) == []
+    [run] = _runs(app)
+    assert run["state"] == PN.SKIPPED and run["stop"] == PN.PLAN_FIRST_WORDS, run
+    assert model.sent == [] and _commits(w) == []
+    assert all(r["state"] == PC.NEW and not r["night_tried_at"] for r in PC.get_rows(engine, sid, ids))
+
+
+async def test_with_every_runs_at_once_slot_busy_nothing_starts_and_no_run_is_kept(app, tmp_path, monkeypatch):
+    from iron_jarvis.daemon.routes import night as night_routes
+
+    w = await _world(app, tmp_path, monkeypatch)
+    sid = w["sid"]
+    ids = _three(app, sid, 1800)
+    model = _wire(app, AnswerModel({1: {"app.py": "x = 3\n"}}))
+    held: list[str] = []
+
+    class Full:
+        def try_hold_slot(self, key):
+            held.append(key)
+            return False
+
+        def release_slot(self, key):
+            raise AssertionError("released a slot never held")
+
+    monkeypatch.setattr(night_routes, "_orchestrator", lambda d: Full())
+    app.state.clock["now"] = _local(23, 30)
+    assert await NCm.answers_pass(app.state.d) == []
+    assert len(held) == 1 and held[0].startswith("comments:"), held
+    assert _runs(app) == [] and model.sent == [] and NCm._LIVE == set()
+    assert all(r["state"] == PC.NEW and not r["night_tried_at"]
+               for r in PC.get_rows(app.state.platform.engine, sid, ids))
+
+
+async def test_a_session_whose_night_task_runs_or_whose_checks_are_fixed_is_passed_over(app, tmp_path, monkeypatch):
+    w = await _world(app, tmp_path, monkeypatch)
+    sid = w["sid"]
+    engine = app.state.platform.engine
+    _three(app, sid, 1900)
+    model = _wire(app, AnswerModel({1: {"app.py": "x = 3\n"}}))
+    app.state.clock["now"] = _local(23, 30)
+    # Its own night task runs: the comments wait for it.
+    task = N.add_task(engine, folder=str(w["repo"]), words="Tidy the readme.")
+    assert N.mark_running(engine, task["id"], night="2026-11-20")
+    N.set_session(engine, task["id"], thread_id=sid)
+    assert await NCm.answers_pass(app.state.d) == []
+    assert N.finish_task(engine, task["id"], N.DONE)
+    # The checks watch is fixing its pull request: no answer rides in it.
+    CI.ensure(engine, sid, setup_of(app, sid)["git"])
+    CI.save(engine, sid, state=CI.FIXING)
+    assert await NCm.answers_pass(app.state.d) == []
+    assert model.sent == [] and _runs(app) == []
+    CI.save(engine, sid, state=CI.WATCHING)
+    assert (await _pass(app, sid))["answers"] == [sid]
+
+
+def test_the_records_and_git_are_asked_only_near_the_night(app, monkeypatch):
+    engine, config = app.state.platform.engine, app.state.platform.config
+    asked: list[object] = []
+    monkeypatch.setattr(PN, "waiting", lambda engine, config, now=None: asked.append(now) or True)
+    assert not N.awake_needed(engine, config, _local(12, 0))
+    assert asked == [], "comments were looked for at noon"
+    assert N.awake_needed(engine, config, _local(20, 0))
+    assert N.awake_needed(engine, config, _local(23, 30))
+    assert len(asked) == 2

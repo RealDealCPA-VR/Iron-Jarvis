@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import logging
 from typing import Any
 
@@ -172,7 +173,17 @@ async def answers_pass(d: Any) -> list[str]:
         # council's host: passed over in silence.
         if PN.left_out(setup, await asyncio.to_thread(CI.get, engine, thread_id)):
             continue
-        picked = PN.pick(await asyncio.to_thread(PC.listing, engine, thread_id, pr_url), pr_url)
+        # 26-d review: at most what is left of the session's night (all its
+        # runs together, ``PN.MAX_PER_NIGHT``; ``PN.begin`` checks it again
+        # in its own transaction), and a member's or collaborator's comment
+        # only when GitHub says its author can write (D-26.3, ``PN.can_write``).
+        left = await asyncio.to_thread(PN.left_tonight, engine, night, thread_id)
+        if left <= 0:
+            continue
+        listing = await asyncio.to_thread(PC.listing, engine, thread_id, pr_url)
+        picked = await asyncio.to_thread(
+            functools.partial(PN.pick, listing, pr_url, limit=left,
+                              can_write=functools.partial(PN.can_write, facts, pr_url)))
         if not picked:
             continue
         if await asyncio.to_thread(_tending, thread_id, engine):
@@ -186,7 +197,7 @@ async def answers_pass(d: Any) -> list[str]:
             n=len(picked),
         )
         if not rid:
-            continue  # a run of this session ended tonight without finishing: it waits for the user
+            continue  # a run of it ended tonight without finishing, or its night is full: it waits
         if setup.get("mode") == MODE_PLAN:
             await asyncio.to_thread(PN.skip, engine, rid, PN.PLAN_FIRST_WORDS)
             continue

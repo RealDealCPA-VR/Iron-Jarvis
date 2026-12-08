@@ -2660,6 +2660,57 @@ def _with_save_notes(chunk: str, watch: "_ReplyWatch") -> str:
     return "".join(out) if changed else chunk
 
 
+def _metered(data: str) -> float:
+    """One ``model_call`` frame's METERED dollars: its usage's ``cost_usd``,
+    never a subscription's list-price equivalent (0.0 when unknown). Pure."""
+    try:
+        frame = json.loads(data or "{}")
+    except ValueError:
+        return 0.0
+    usage = frame.get("usage") if isinstance(frame, dict) else None
+    if not isinstance(usage, dict) or usage.get("list_price_equivalent") is True:
+        return 0.0
+    cost = usage.get("cost_usd")
+    if isinstance(cost, bool) or not isinstance(cost, (int, float)):
+        return 0.0
+    return max(0.0, float(cost))
+
+
+async def _pay_watched(frames: Any, engine: Any, thread_id: str, turn_id: str, by: str, provider: str,
+                       model: str, base: float = 0.0):
+    """26-d review: a turn Iron Jarvis runs by itself on a model billed per
+    use, listed in ``harness/night_pay``. Its frames pass through unchanged;
+    each billed call's metered cost is noted as it comes; when the turn ends,
+    what it spent is written where the month's pay-per-use figure reads it
+    (``attempt_spend``, ``attempt`` = who started it) and the turn leaves the
+    list — BEFORE its task ends, so the next turn of a run is given what is
+    left after it. ``base``: what the reply's part cut off by a restart had
+    spent (never written: that part never ended)."""
+    from ...harness import attempt_spend as _spend
+    from ...harness import night_pay as NP
+
+    spent = max(0.0, float(base or 0.0))
+    if spent:
+        NP.note(turn_id, spent)
+
+    def keep(dollars: float) -> None:
+        _spend.record(engine, thread_id=thread_id, turn_id=turn_id, attempt=str(by or "")[:20],
+                      provider=provider, model=model, cost_usd=dollars)
+
+    try:
+        async with contextlib.aclosing(frames) as inner:
+            async for chunk in inner:
+                if "model_call" in chunk:
+                    for event, data in _durable.parse_chunk(chunk):
+                        if event == "model_call":
+                            spent += _metered(data)
+                    NP.note(turn_id, spent)
+                yield chunk
+    finally:
+        with contextlib.suppress(BaseException):
+            await asyncio.shield(asyncio.to_thread(NP.end, turn_id, keep))
+
+
 async def _record_turn_end(engine: Any, thread_id: str, turn_id: str, watch: "_ReplyWatch",
                            status: str, pin: Any, platform: Any) -> None:
     """What a turn's END writes on the session: the reply line (plus any steer
@@ -3863,6 +3914,11 @@ async def start_build_turn(d: Any, thread_id: str, text: str, turn_id: str, *,
     # back (when still empty) if no turn starts after all.
     made_folder = ""
     started = False
+    #: 26-d review: the (provider, model) of a turn listed in the one
+    #: pay-per-use room (``harness/night_pay``); None = not listed.
+    pay_listed: "tuple[str, str] | None" = None
+    #: ...and handed to its turn's frames (``_pay_watched`` takes it off).
+    pay_handed = False
     try:
         row = await asyncio.to_thread(S.get_row, platform.engine, thread_id)
         if row is None:
@@ -4300,9 +4356,13 @@ async def start_build_turn(d: Any, thread_id: str, text: str, turn_id: str, *,
             # spend only what is left of the user's pay-per-use limit (its
             # reply's dollar cap) — the pair the turn really holds (its pick,
             # the project's default, the app's); none left = it does not run.
+            # 26-d review: ONE room for every such turn (``harness/night_pay``):
+            # this turn is listed, its spend is shared live and kept when it
+            # ends (``_pay_watched``), so the room shrinks by what it spent.
             from .night import pay_room
 
-            room = await asyncio.to_thread(pay_room, platform, *_turn_pair(platform, chat_body, project))
+            _pair = tuple(_turn_pair(platform, chat_body, project))
+            room = await asyncio.to_thread(functools.partial(pay_room, platform, *_pair, turn_id=turn_id))
             if room is not None:
                 if room < 0.01:
                     if night_task is None:
@@ -4310,6 +4370,7 @@ async def start_build_turn(d: Any, thread_id: str, text: str, turn_id: str, *,
 
                         raise HTTPException(status_code=409, detail=PAY_WORDS)
                     raise HTTPException(status_code=409, detail=_night.PAY_USED_UP)
+                pay_listed = _pair
                 _cap = dict(setup.get(RC.SETUP_KEY) or {})
                 if not _cap.get("usd") or float(_cap["usd"]) > room:
                     _cap["usd"] = round(room, 2)
@@ -4325,6 +4386,12 @@ async def start_build_turn(d: Any, thread_id: str, text: str, turn_id: str, *,
             spent_usd=float(resume.get("spent_usd") or 0.0) if resume is not None else 0.0,
             of=cap_of,
         )
+        if pay_listed is not None:
+            # 26-d review: met too once the OTHER listed turns' spend since
+            # this one began leaves it no room (turns going at once share it).
+            from ...harness import night_pay as _night_pay
+
+            reply_cap = _night_pay.shared(reply_cap, turn_id)
         # v1.511.0 (second review T2): the git guard's reading of the folder
         # (is it in a repository?) — found ONCE, off the loop, armed below.
         from ...harness import git_guard as _git_guard
@@ -4588,10 +4655,18 @@ async def start_build_turn(d: Any, thread_id: str, text: str, turn_id: str, *,
             except Exception:  # noqa: BLE001 — the reply still starts; its end replaces the card
                 log.warning("clearing why the wait of build session %s ended failed", thread_id,
                             exc_info=True)
-            lg = logs.start(turn_id, thread_id, recorded_turn(
+            turn_frames = recorded_turn(
                 platform.engine, thread_id, turn_id, gen, pin=pin, platform=platform,
                 no_limit=no_limit, record=record, account_move=move_line, local_only=ran_local_only,
-            ))
+            )
+            if pay_listed is not None:
+                # 26-d review: its spend noted live and kept as it ends.
+                turn_frames = _pay_watched(
+                    turn_frames, platform.engine, thread_id, turn_id, started_by, *pay_listed,
+                    base=float(resume.get("spent_usd") or 0.0) if resume is not None else 0.0,
+                )
+            lg = logs.start(turn_id, thread_id, turn_frames)
+            pay_handed = True
             # R2.15 review: the before picture starts NOW, as the reply begins
             # (a real Edge picture can take longer than the 8 s the first
             # screen write is held); the turn's end ends one no write took.
@@ -4657,6 +4732,12 @@ async def start_build_turn(d: Any, thread_id: str, text: str, turn_id: str, *,
         lg.surface = "build"  # the waiting row says it is not a chat
     finally:
         _STARTING.discard(thread_id)
+        if pay_listed is not None and not pay_handed:
+            # 26-d review: listed in the one pay-per-use room, but no turn
+            # started: off the list, nothing spent.
+            from ...harness import night_pay as _night_pay
+
+            _night_pay.forget(turn_id)
         if made_folder and not started:
             # v1.379.0: no turn started after all — the folder made for it
             # goes again (only while it is empty), so a refused first message

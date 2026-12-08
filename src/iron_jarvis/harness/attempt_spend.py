@@ -15,6 +15,12 @@ list-price equivalent, never a local model's nothing), written when the
 attempt ends (finished, failed, stopped or cut off by a shutdown): a late
 model (``core.db._LATE_MODEL_MODULES``). :func:`metered_between` is what the
 team's month reads. BLOCKING (SQLite); never raises.
+
+26-d review: and ONE ROW PER TURN Iron Jarvis ran by itself on a model billed
+per use (a night task's, a phone's Start, a review comment answered
+overnight), written as the turn ends (``harness/night_pay``,
+``routes/build._pay_watched``): ``attempt`` names who started it (``night``,
+``phone``, ``comments``), ``turn_id`` the turn.
 """
 
 from __future__ import annotations

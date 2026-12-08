@@ -128,6 +128,9 @@ async def test_on_from_chat_says_what_it_spends_and_undo_turns_it_off(tmp_path, 
     note = asked[0].get("cost_note") or ""
     assert "Answer review comments overnight in" in note and "Nothing is pushed or posted" in note, note
     assert "people with write access" in note and "wait for your tick" in note
+    # 26-d review: the card's number is the one a session's runs are held to
+    # in one night, all of them together (``PN.begin``).
+    assert PN.MAX_PER_NIGHT == 20 and f"at most {PN.MAX_PER_NIGHT} a night per session" in note, note
     assert PN.get_switch(p.engine, str(repo)) is True
     assert GI.get_watch(p.engine, str(repo))["on"] is False, "the issues switch is not touched"
     card = _card(frames, PN.SWITCH_WORDS)
@@ -161,6 +164,38 @@ async def test_undo_leaves_a_newer_change_and_says_when_it_is_already_back(tmp_p
         await asyncio.to_thread(RB.restore_kind, p, "night_issues", name, {"comments": True},
                                 {"after": {"comments": True}})
     assert "changed again" in str(refused.value) and "Undo leaves it" in str(refused.value)
+    assert PN.get_switch(p.engine, str(repo)) is False
+
+
+@pytest.mark.asyncio
+async def test_undo_never_overwrites_a_press_that_lands_after_its_read(tmp_path, gh_repo, monkeypatch):
+    """26-d review: the switch is compared and written under one lock: a
+    press that lands between Undo's read and its write is never overwritten
+    (Undo says so instead of "put back")."""
+    from iron_jarvis.settings import records as R
+
+    _gh, repo = gh_repo
+    app = create_app(str(tmp_path / "home"))
+    p = app.state.platform
+    name = RB.COMMENTS_NAME + str(repo)
+    # Chat's change turned it ON (it was off).
+    PN.set_switch(p.engine, str(repo), True)
+    real = RB.snap_night_issues
+
+    def read_then_press(platform, folder):
+        got = real(platform, folder)
+        if folder == name:
+            PN.set_switch(p.engine, str(repo), False)  # the user's own press, right after Undo's read
+        return got
+
+    monkeypatch.setattr(RB, "snap_night_issues", read_then_press)
+    with pytest.raises(R.RecordError) as refused:
+        await asyncio.to_thread(RB.restore_kind, p, "night_issues", name, {"comments": False},
+                                {"after": {"comments": True}})
+    assert "changed again" in str(refused.value), refused.value
+    assert PN.get_switch(p.engine, str(repo)) is False
+    with pytest.raises(PN.SwitchChanged):
+        PN.set_switch(p.engine, str(repo), True, expect=True)
     assert PN.get_switch(p.engine, str(repo)) is False
 
 

@@ -969,12 +969,17 @@ def _restore_comments(platform: Any, folder: str, prior: Any, after: Any, curren
     was_on = bool(prior and prior.get("comments"))
     if bool(current and current.get("comments")) == was_on:
         return f"undo: answering review comments overnight in {folder} was already back as it was"
+    changed_again = (f"Answering review comments overnight in {folder} was changed again after this change, so "
+                     "Undo leaves it.")
     if current != after:
-        raise R.RecordError(
-            f"Answering review comments overnight in {folder} was changed again after this change, so Undo "
-            "leaves it."
-        )
-    PN.set_switch(_engine(platform), folder, was_on)
+        raise R.RecordError(changed_again)
+    try:
+        # 26-d review: written only while the switch is still what was read
+        # above (compared and written under one lock): a press that lands in
+        # between is never overwritten.
+        PN.set_switch(_engine(platform), folder, was_on, expect=not was_on)
+    except PN.SwitchChanged:
+        raise R.RecordError(changed_again) from None
     return (f"undo: put back answering review comments overnight in {folder} "
             f"({comments_switch_words(prior)})")
 
@@ -2492,13 +2497,15 @@ class NightIssuesSetTool(_FolderTool):
         except Exception:  # noqa: BLE001 — no opinion: the ordinary card
             return None
         if comments:
-            from ..harness import pr_comments as PC
+            from ..harness import pr_comments_night as PN
 
+            # 26-d review: the number is the one ``PN.begin`` holds a
+            # session's runs to in one night, all of them together.
             return SpendCheck(
                 ask=True,
                 words=(f"Answer review comments overnight in {folder}: in the night window, new review comments "
                        "from people with write access on a coding session's pull request are answered by that "
-                       f"session's own model, one turn and one commit each (at most {PC.MAX_ANSWER} a night per "
+                       f"session's own model, one turn and one commit each (at most {PN.MAX_PER_NIGHT} a night per "
                        "session; each turn uses the model's account as a reply would). Nothing is pushed or "
                        "posted until you press Push and reply. Comments from anyone else wait for your tick."),
                 dont_ask_skips=True,
