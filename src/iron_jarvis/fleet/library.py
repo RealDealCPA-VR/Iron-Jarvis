@@ -18,8 +18,11 @@ What each kind of server can do over the network is the table
 :data:`ABILITIES` (from the servers' own documentation); the library shows only
 the presses a kind supports. This version downloads into Ollama
 (:data:`DOWNLOADS_FOR`). No model server tells another computer how much disk
-or memory it has, so a server on another computer reads "not known" and its
-fit is never guessed (``fleet/hardware``).
+or memory it has, so a server at a plain address on another computer reads
+"not known" and its fit is never guessed (``fleet/hardware``). Next leaps
+43-c: a PAIRED computer whose "See and manage my models" is on answers for
+its own servers (``peers/library_door``): its own daemon reads its memory and
+drive, and its library is shown here as it is there (:data:`ASKING`).
 
 The exact download size is read just before a download from the registry the
 server pulls from (Ollama's model manifest, :func:`measured_size`) and marked
@@ -33,6 +36,7 @@ and tools run it off the event loop.
 
 from __future__ import annotations
 
+import contextvars
 import json
 import re
 import threading
@@ -110,9 +114,10 @@ ABILITIES: dict[str, dict[str, Any]] = {
     "unknown": {"installed": False, "loaded": False, "free_disk": False, "free_memory": False,
                 "download": False, "load": False, "unload": False, "remove": False},
 }
-#: The kinds this version downloads for. LM Studio's download (0.4 and newer)
-#: needs its own kind, told apart from a plain OpenAI-compatible server; until
-#: then it reads as one and gets no Download press.
+#: The kinds this version downloads for. 43-c tells LM Studio (0.4 and newer)
+#: apart as its own kind; its download, which takes LM Studio's catalog names
+#: and reports its size only once it has started, is not offered yet (its
+#: words say so: :data:`NO_DOWNLOAD_WORDS`).
 DOWNLOADS_FOR: frozenset[str] = frozenset({"ollama"})
 
 #: Why a server gets no Download press, by kind.
@@ -126,13 +131,52 @@ NO_DOWNLOAD_WORDS: dict[str, str] = {
         "Iron Jarvis downloads models into Ollama. This server reads as a plain OpenAI-compatible server "
         "(LM Studio, llama.cpp and others read this way), so download its models in its own app."
     ),
+    "lmstudio": (
+        "Iron Jarvis does not download into LM Studio yet: download its models in LM Studio's own app "
+        "(Discover), and they show here."
+    ),
+    "llamacpp": "llama.cpp gets its models itself when it starts with one, so Iron Jarvis cannot download into it.",
     "unknown": "Iron Jarvis has not told yet what kind of server this is, so it offers no download here.",
 }
-#: Said beside a server on another computer (no server reports its room).
+#: Said beside a server at a plain address on another computer (no model
+#: server reports its computer's room). Its card has "Pair it" (:data:`PAIR_HREF`).
 NOT_KNOWN_WORDS = (
-    "This server is on another computer. No model server says how much memory or free space its "
-    "computer has, so whether a model fits there is not known."
+    "Free space: not known. This server is on another computer, and a model server does not say how much "
+    "memory or free space its computer has, so whether a model fits there is not known. Pair the Iron Jarvis "
+    "on that computer to see it."
 )
+#: 43-c: where a computer is paired ("Pair it").
+PAIR_HREF = "/settings?section=connections-computers"
+PAIR_IT = "Pair it"
+MANAGE_LABEL = "See and manage my models"
+
+
+def paired_off_words(computer: str, this_name: str) -> str:
+    """43-c: a paired computer whose "See and manage my models" is off for
+    this one: not known, why, and where to switch it on."""
+    there = computer or "that computer"
+    under = this_name or "this computer"
+    return (
+        f"Free space: not known. “{MANAGE_LABEL}” is off for this computer on {there}, so {there} does not say "
+        f"how much memory or free space it has, and offers no download, load or removal here. To see it, "
+        f"switch it on there: on {there}, open Settings › Connections › Your other computers and turn on "
+        f"“{MANAGE_LABEL}” under {under}."
+    )
+
+
+def manage_off_words(computer: str) -> str:
+    """43-c: why a paired computer's server has no press here."""
+    there = computer or "that computer"
+    return f"“{MANAGE_LABEL}” is off for this computer on {there}, so it offers no download, load or removal here."
+
+
+def unreached_words(computer: str, why: str) -> str:
+    """43-c: a paired computer that did not answer just now."""
+    there = computer or "That computer"
+    return (
+        f"Free space: not known. {there} did not answer just now ({why.rstrip('.')}), so what it has and how "
+        "much room it has could not be read. Try again in a moment."
+    )
 CLOUD_WORDS = (
     "{name} is one of Ollama's cloud models: it runs on Ollama's servers, not on your computer, so the "
     "library does not download it."
@@ -148,6 +192,41 @@ PARTIAL_KEPT_WORDS = "Ollama keeps the part already downloaded; Download again c
 #: door's "Use Ollama for answers" and Connections' "Use Ollama on this PC"
 #: both save it).
 CONNECT_OLLAMA_STEP = "Connect Ollama on Connections to have it in the model menu."
+
+
+# --------------------------------------------------------------------------- #
+# 43-c: answering a paired computer
+# --------------------------------------------------------------------------- #
+@dataclass(frozen=True)
+class Asking:
+    """Who this daemon is answering, while it answers a paired computer
+    (``peers/library_door``): its own name for itself (``here``), the
+    computer asking (``caller``) and that pairing's id."""
+
+    here: str
+    caller: str
+    peer_id: str
+
+
+#: Set (and copied into the worker thread by ``asyncio.to_thread``) while this
+#: computer answers a paired computer's library request. Under it, the
+#: library is this computer's OWN servers only (never one it reaches on the
+#: network, never one another computer shares), each named "<here> · <name>",
+#: and every sentence says "<here>" where it would say "this PC".
+ASKING: "contextvars.ContextVar[Asking | None]" = contextvars.ContextVar("ij_library_asking", default=None)
+
+
+def asking() -> "Asking | None":
+    return ASKING.get()
+
+
+def _here() -> tuple[str, str]:
+    """``("This PC", "this PC")``, or the computer's own name twice while it
+    answers a paired computer."""
+    a = ASKING.get()
+    if a is not None and a.here:
+        return a.here, a.here
+    return "This PC", "this PC"
 
 
 class LibraryProblem(Exception):
@@ -361,7 +440,8 @@ def fit(need: int | None, hw: HW.Hardware) -> tuple[str, str]:
 
 def fit_words(mark: str, hw: HW.Hardware) -> str:
     if mark == FITS:
-        return f"Fits this PC ({fmt_room(hw.total_ram)})" if hw.total_ram else "Fits this PC"
+        here = _here()[1]
+        return f"Fits {here} ({fmt_room(hw.total_ram)})" if hw.total_ram else f"Fits {here}"
     if mark == TIGHT:
         return "Tight"
     if mark == TOO_BIG:
@@ -466,7 +546,14 @@ def server_root(base_url: str) -> str:
 def installed_on(target: "Target", headers: "dict[str, str] | None" = None) -> tuple[list[dict[str, Any]], str]:
     """``(models, why)``: what an Ollama server has installed (``/api/tags``,
     one bounded GET), each ``{id, size_bytes}``; ``([], why)`` when it did not
-    answer. Another kind: what the last check of it listed. BLOCKING."""
+    answer. LM Studio and llama.cpp's router: their own lists (43-c). Another
+    kind, or a paired computer's server (its own Iron Jarvis reads it): what
+    the last check of it listed. BLOCKING."""
+    if target.computer:
+        return list(target.listed), ""
+    if target.kind in NATIVE_KINDS:
+        installed, _loaded, why = native_lists(target, headers)
+        return installed, why
     if target.kind != "ollama":
         return list(target.listed), ""
     root = server_root(target.base_url)
@@ -584,14 +671,35 @@ class Target:
     #: When it is not in the menu and one step puts it there, that step in
     #: words (:data:`CONNECT_OLLAMA_STEP`); else "".
     menu_step: str = ""
+    #: 43-c: a server on a PAIRED computer: that computer's name here
+    #: ("desk"), the pairing's id, the server's id there, whether that
+    #: computer lets this one see and manage its models (``True``: it said so
+    #: and listed this server; ``False``: off, or not said), and its last
+    #: answer for this server (``peers/library_door``: cleaned, its presses
+    #: already held to its kind's). "" / ``None`` for every other server.
+    computer: str = ""
+    peer_id: str = ""
+    remote_id: str = ""
+    manage: "bool | None" = None
+    remote: Any = None
 
     @property
     def downloads(self) -> bool:
+        if self.computer:
+            # The other computer's word, never more than its kind can do.
+            return (
+                self.manage is True
+                and isinstance(self.remote, dict)
+                and self.remote.get("downloads") is True
+                and ABILITIES.get(self.kind, {}).get("download") is True
+            )
         return self.kind in DOWNLOADS_FOR
 
     def where_words(self) -> str:
         if self.kind == "ollama":
             return "the drive Ollama uses" if self.this_pc else f"the drive {self.label} uses"
+        if self.kind == "lmstudio":
+            return "the drive LM Studio uses" if self.this_pc else f"the drive {self.label} uses"
         return "its drive"
 
 
@@ -664,6 +772,7 @@ def targets(d: Any) -> list[Target]:
     out: list[Target] = []
     fleet = getattr(d, "fleet", None)
     sampler = getattr(d, "fleet_sampler", None)
+    ask = ASKING.get()
     try:
         nodes = list(fleet.nodes()) if fleet is not None else []
     except Exception:  # noqa: BLE001
@@ -672,8 +781,10 @@ def targets(d: Any) -> list[Target]:
         if getattr(node, "parent_id", "") or not getattr(node, "enabled", True):
             continue
         if getattr(node, "source", "") == "peer":
-            continue  # next leaps 42-a: another computer's (its library is 43-c)
+            continue  # next leaps 42-a: another computer's (43-c: :func:`_paired_targets`)
         base = str(getattr(node, "base_url", "") or "")
+        if ask is not None and not HW.on_this_pc(base):
+            continue  # 43-c: a paired computer manages this computer's OWN servers only
         out.append(
             Target(
                 id=str(node.id),
@@ -698,6 +809,97 @@ def targets(d: Any) -> list[Target]:
                 )
             )
     out.sort(key=lambda t: (t.kind != "ollama", not t.this_pc))
+    if ask is not None:
+        here = ask.here or "This computer"
+        return [
+            Target(
+                t.id, f"{here} · {'Ollama' if t.id == THIS_PC_OLLAMA else t.label}", t.kind, t.base_url, True,
+                node=t.node, seen_only=t.seen_only, listed=t.listed, in_menu=t.in_menu, menu_step=t.menu_step,
+            )
+            for t in out
+        ]
+    seen = {t.id for t in out}
+    out += [t for t in _paired_targets(d) if t.id not in seen]
+    return out
+
+
+#: 43-c: no more than this many servers of one paired computer are listed.
+MAX_PAIRED_SERVERS = 16
+
+
+def remote_target(node_id: str, computer: str, manage: bool, server: dict[str, Any], *, node: Any = None,
+                  peer_id: str = "", listed: tuple = ()) -> Target:
+    """A server on a paired computer, from that computer's last answer for it
+    (*server*, cleaned by ``peers/library_door``). Its kind is the one that
+    computer read; anything else is "unknown" (no press)."""
+    kind = str(server.get("kind") or "unknown")
+    if kind not in ABILITIES:
+        kind = "unknown"
+    label = str(server.get("label") or "") or (f"{computer} · {server.get('id')}" if computer else str(node_id))
+    return Target(
+        id=str(node_id),
+        label=label[:120],
+        kind=kind,
+        base_url=str(getattr(node, "base_url", "") or ""),
+        this_pc=False,
+        node=node,
+        listed=tuple(listed),
+        in_menu=bool(node is not None and getattr(node, "routable", False) is True),
+        computer=computer,
+        peer_id=peer_id,
+        remote_id=str(server.get("id") or ""),
+        manage=manage is True,
+        remote=server,
+    )
+
+
+def _paired_targets(d: Any) -> list[Target]:
+    """43-c: the servers of each paired computer: those it lets this one see
+    and manage (its last answer, ``d.peer_libraries``, kept by
+    ``peers/library_door``), and those it shares through "Use my models"
+    (42-a's nodes) that are not among them. Never a request; never raises."""
+    out: list[Target] = []
+    fleet = getattr(d, "fleet", None)
+    try:
+        peer_nodes = {str(n.id): n for n in fleet.peer_nodes()} if fleet is not None else {}
+    except Exception:  # noqa: BLE001 — a double without paired computers
+        peer_nodes = {}
+    libs = getattr(d, "peer_libraries", None)
+    libs = dict(libs) if isinstance(libs, dict) else {}
+
+    def _listed(nid: str) -> tuple:
+        try:
+            return tuple({"id": m, "size_bytes": None} for m in fleet.peer_models(nid))
+        except Exception:  # noqa: BLE001
+            return ()
+
+    from ..peers.model_relay import peer_node_id
+
+    for peer_id, lib in libs.items():
+        if not isinstance(lib, dict) or not lib.get("manage"):
+            continue
+        for server in list(lib.get("servers") or [])[:MAX_PAIRED_SERVERS]:
+            nid = peer_node_id(str(peer_id), str(server.get("id") or ""))
+            out.append(remote_target(nid, str(lib.get("name") or ""), True, server, node=peer_nodes.get(nid),
+                                     peer_id=str(peer_id), listed=_listed(nid)))
+    seen = {t.id for t in out}
+    for nid, node in peer_nodes.items():
+        if nid in seen or not getattr(node, "enabled", True):
+            continue
+        peer_id = str(getattr(node, "peer_id", "") or "")
+        lib = libs.get(peer_id) if isinstance(libs.get(peer_id), dict) else {}
+        computer = str(lib.get("name") or "")
+        if not computer:
+            try:
+                computer = str(fleet.peer_name(nid) or "")
+            except Exception:  # noqa: BLE001
+                computer = ""
+        base = str(getattr(node, "base_url", "") or "")
+        sid = base.rstrip("/").rsplit("/", 1)[-1] if "/peer/v1/models/" in base else ""
+        # Shared for chat only: what can be done through "Use my models" is
+        # chat, so its kind there is a plain OpenAI-compatible server.
+        server = {"id": sid, "label": str(getattr(node, "label", "") or nid), "kind": "openai-compat"}
+        out.append(remote_target(nid, computer, False, server, node=node, peer_id=peer_id, listed=_listed(nid)))
     return out
 
 
@@ -763,9 +965,14 @@ def entry_view(e: Entry, hw: HW.Hardware, installed: list[dict[str, Any]], *, do
     }
 
 
-def summary_words(target: Target, hw: HW.Hardware, rows: list[dict[str, Any]]) -> str:
+def summary_words(target: Target, hw: HW.Hardware, rows: list[dict[str, Any]], this_name: str = "") -> str:
     """The line on top: "This PC has 64 GB of memory and 412 GB free on the
-    drive Ollama uses. 7 of the 13 models below fit." Only what was read."""
+    drive Ollama uses. 7 of the 13 models below fit." Only what was read.
+    A server at a plain address on another computer: "not known", why, and
+    "Pair it"; a paired computer's that it does not let this one see: why,
+    and "switch it on there" (43-c)."""
+    if target.computer:
+        return paired_off_words(target.computer, this_name)
     if not target.this_pc:
         return NOT_KNOWN_WORDS
     parts: list[str] = []
@@ -776,7 +983,8 @@ def summary_words(target: Target, hw: HW.Hardware, rows: list[dict[str, Any]]) -
         parts.append(mem)
     if hw.model_disk_free is not None and target.kind == "ollama":
         parts.append(f"{fmt_room(hw.model_disk_free)} free on {target.where_words()}")
-    lead = f"This PC has {' and '.join(parts)}." if parts else "This PC's memory could not be read."
+    here = _here()[0]
+    lead = f"{here} has {' and '.join(parts)}." if parts else f"{here}'s memory could not be read."
     fits = sum(1 for r in rows if r.get("fit") == FITS)
     known = [r for r in rows if r.get("fit") != UNKNOWN]
     if known:
@@ -784,6 +992,18 @@ def summary_words(target: Target, hw: HW.Hardware, rows: list[dict[str, Any]]) -
     if hw.total_ram and hw.gpus is None:
         lead += " Graphics memory is not known here, so fit is judged by the PC's memory."
     return lead
+
+
+def _this_name_of(d: Any) -> str:
+    """This computer's own name, as its pairings know it ("" when not read).
+    BLOCKING (one read of the pairing store); never raises."""
+    try:
+        from ..peers.store import store_for
+
+        platform = getattr(d, "platform", None)
+        return str(store_for(platform).this_name() or "") if platform is not None else ""
+    except Exception:  # noqa: BLE001
+        return ""
 
 
 def download_why(target: Target) -> str:
@@ -806,13 +1026,23 @@ def target_view(t: Target) -> dict[str, Any]:
         "download_why": download_why(t),
         # 43-b: Load, Unload and Remove for its installed models, or why not.
         "actions": actions_of(t),
+        # 43-c: the paired computer it is on ("" for any other), whether it
+        # lets this one see and manage its models, and "Pair it" for a server
+        # at a plain address on another computer.
+        "computer": t.computer,
+        "manage": t.manage if t.computer else None,
+        "pair_it": PAIR_HREF if not t.this_pc and not t.computer else "",
     }
 
 
 def library_view(d: Any, node_id: str = "", q: str = "") -> dict[str, Any]:
     """``GET /fleet/library``: the servers, the chosen one's hardware, the
     shipped list marked against it, what it has installed, and (only when
-    *q* has words) Hugging Face's answer. BLOCKING."""
+    *q* has words) Hugging Face's answer. BLOCKING.
+
+    A paired computer's server (43-c) reads here as "not known" with no
+    press: ``peers/library_door.view`` asks that computer and shows ITS
+    answer when it lets this one see and manage its models."""
     all_targets = targets(d)
     view: dict[str, Any] = {
         "servers": [target_view(t) for t in all_targets],
@@ -852,7 +1082,7 @@ def library_view(d: Any, node_id: str = "", q: str = "") -> dict[str, Any]:
     view.update(
         server=target_view(target),
         hardware=hw.view(),
-        summary=summary_words(target, hw, rows),
+        summary=summary_words(target, hw, rows, _this_name_of(d) if target.computer else ""),
         models=rows,
         installed=installed,
         installed_why=why,
@@ -974,9 +1204,15 @@ UNLOAD = "unload"
 REMOVE = "remove"
 ACTIONS = (LOAD, UNLOAD, REMOVE)
 
-#: The kinds this version loads, unloads and removes for (their own APIs;
-#: LM Studio and llama.cpp's router mode need their own kinds first, 43-c).
-ACTS_FOR: frozenset[str] = frozenset({"ollama"})
+#: The kinds this version loads, unloads and removes for, each through its own
+#: API (43-c: LM Studio 0.4's ``/api/v1/models/load|unload`` and llama.cpp's
+#: router ``/models/load|unload``; neither can remove: :data:`NO_REMOVE_WORDS`).
+ACTS_FOR: frozenset[str] = frozenset({"ollama", "lmstudio", "llamacpp"})
+#: 43-c: why a kind that loads and unloads offers no Remove.
+NO_REMOVE_WORDS: dict[str, str] = {
+    "lmstudio": "LM Studio lets no other app delete a model: remove it in LM Studio's own app (My Models).",
+    "llamacpp": "llama.cpp cannot delete a model through its address: delete the model's file in its models folder.",
+}
 #: Loading a large model from a slow drive can take minutes.
 LOAD_TIMEOUT_S = 300.0
 UNLOAD_TIMEOUT_S = 60.0
@@ -1034,10 +1270,21 @@ def actions_of(target: "Target") -> dict[str, Any]:
     """What the library offers for *target*'s installed models: ``{"load",
     "unload", "remove": bool, "why": words}`` (``why`` is "" when all three
     are offered). From :data:`ABILITIES`, for the kinds this version acts
-    for. Never raises."""
+    for ("router": llama.cpp's router mode, the only mode its kind is given
+    for). A paired computer's server (43-c): what that computer said it
+    offers, never more than its kind can do; none while it does not let
+    this one manage its models. Never raises."""
+    ab = ABILITIES.get(target.kind, {})
+    if target.computer:
+        said = target.remote.get("actions") if isinstance(target.remote, dict) else None
+        if target.manage is not True or not isinstance(said, dict):
+            return {a: False for a in ACTIONS} | {"why": manage_off_words(target.computer)}
+        acts = {a: said.get(a) is True and ab.get(a) in (True, "router") for a in ACTIONS}
+        why = str(said.get("why") or "")[:400] if not all(acts.values()) else ""
+        return acts | {"why": why}
     if target.kind in ACTS_FOR:
-        ab = ABILITIES.get(target.kind, {})
-        return {a: ab.get(a) is True for a in ACTIONS} | {"why": ""}
+        acts = {a: ab.get(a) in (True, "router") for a in ACTIONS}
+        return acts | {"why": "" if acts[REMOVE] else NO_REMOVE_WORDS.get(target.kind, "")}
     return {a: False for a in ACTIONS} | {"why": NO_ACTION_WORDS.get(target.kind, NO_ACTION_WORDS["unknown"])}
 
 
@@ -1117,7 +1364,13 @@ def loaded_on(target: "Target", headers: "dict[str, str] | None" = None) -> tupl
     """``(models, why)``: what an Ollama server has loaded now (``/api/ps``,
     one bounded GET), each ``{id, size_bytes, vram_bytes, context}`` (a
     number it did not report is ``None``); ``([], why)`` when it did not
-    answer or is another kind. BLOCKING."""
+    answer or is another kind. LM Studio and llama.cpp's router: their own
+    lists (43-c; neither reports memory use: ``None``). BLOCKING."""
+    if target.computer:
+        return [], ""
+    if target.kind in NATIVE_KINDS:
+        _installed, loaded, why = native_lists(target, headers)
+        return loaded, why
     if target.kind != "ollama":
         return [], ""
     root = server_root(target.base_url)
@@ -1153,6 +1406,60 @@ def loaded_on(target: "Target", headers: "dict[str, str] | None" = None) -> tupl
     return out[:100], ""
 
 
+#: 43-c: the kinds read through their own lists (installed and loaded).
+NATIVE_KINDS: frozenset[str] = frozenset({"lmstudio", "llamacpp"})
+#: The kinds whose list says which models are loaded now.
+LOADED_KNOWN: frozenset[str] = frozenset({"ollama"}) | NATIVE_KINDS
+
+
+def native_lists(
+    target: "Target", headers: "dict[str, str] | None" = None
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], str]:
+    """``(installed, loaded, why)`` from LM Studio's ``/api/v1/models`` or
+    llama.cpp's router ``/models`` (one bounded GET). Each loaded row is
+    ``{id, size_bytes, vram_bytes, context, instances}``; a number the
+    server does not report is ``None`` (neither reports memory use; llama.cpp
+    reports no room either). BLOCKING; never raises."""
+    from .probes import llamacpp_models, lmstudio_models
+
+    root = server_root(target.base_url)
+    if not root:
+        return [], [], "it has no address"
+    path = "/api/v1/models" if target.kind == "lmstudio" else "/models"
+    try:
+        from ..core import http as _http
+
+        with _http.client(timeout=TAGS_TIMEOUT_S, follow_redirects=False, trust_env=False) as c:
+            r = c.get(f"{root}{path}", headers=headers or {})
+        if r.status_code != 200:
+            return [], [], f"it answered {r.status_code}"
+        payload = r.json()
+    except Exception:  # noqa: BLE001
+        return [], [], "it did not answer"
+    if not isinstance(payload, dict):
+        return [], [], "its answer could not be read"
+    entries = lmstudio_models(payload) if target.kind == "lmstudio" else llamacpp_models(payload)
+    instances: dict[str, list[str]] = {}
+    if target.kind == "lmstudio":
+        for m in payload.get("models") or []:
+            if isinstance(m, dict) and m.get("key"):
+                instances[str(m["key"])] = [
+                    str(i.get("id")) for i in (m.get("loaded_instances") or []) if isinstance(i, dict) and i.get("id")
+                ][:8]
+    installed: list[dict[str, Any]] = []
+    loaded: list[dict[str, Any]] = []
+    for e in entries:
+        name = clean_model_name(e.id)
+        if not name or any(o["id"] == name for o in installed):
+            continue
+        installed.append({"id": name, "size_bytes": e.size_bytes if e.size_bytes and e.size_bytes > 0 else None})
+        if e.loaded:
+            loaded.append({"id": name, "size_bytes": None, "vram_bytes": None,
+                           "context": e.context_length if e.context_length and e.context_length > 0 else None,
+                           "instances": instances.get(e.id, [])})
+    return installed[:200], loaded[:100], ""
+
+
 def installed_rows(
     target: "Target", installed: list[dict[str, Any]], loaded: list[dict[str, Any]], loaded_why: str = ""
 ) -> list[dict[str, Any]]:
@@ -1164,7 +1471,7 @@ def installed_rows(
     for row in installed:
         name = str(row.get("id") or "")
         live = next((x for x in loaded if same_model(x["id"], name)), None)
-        known = target.kind == "ollama" and not loaded_why
+        known = target.kind in LOADED_KNOWN and not target.computer and not loaded_why
         is_loaded: bool | None = (live is not None) if known else None
         entry = entry_for(name)
         out.append({
@@ -1234,7 +1541,10 @@ def _ollama_call(d: Any, target: "Target", method: str, path: str, body: dict[st
     if r.status_code != 200 or data.get("error"):
         from .pulls import server_words
 
-        said = server_words(data.get("error") or f"it answered {r.status_code}")
+        err = data.get("error")
+        if isinstance(err, dict):  # LM Studio: {"error": {"message": ...}}
+            err = err.get("message") or err.get("type")
+        said = server_words(err or f"it answered {r.status_code}")
         raise LibraryProblem(f"{target.label} did not do it. It said: {said}", status=502)
     return data
 
@@ -1440,11 +1750,37 @@ def load(d: Any, node_id: str, model: str) -> dict[str, Any]:
         before, _ = loaded_on(target, auth_headers(d, target))
         already = next((x for x in before if same_model(x["id"], name)), None)
         free = _free_now(target) if already is None else None
-        # Sent for a model already loaded too: it keeps it loaded until
-        # Unload (Ollama reuses the loaded one; nothing loads twice).
-        _ollama_call(d, target, "POST", "/api/generate", {"model": name, "keep_alive": KEEP_LOADED}, LOAD_TIMEOUT_S)
+        echoed: int | None = None
+        if target.kind == "lmstudio":
+            # 43-c: LM Studio keeps the size a load names, but reports no
+            # memory per token, so no size can be chosen from free memory
+            # (:func:`choose_context` needs it): none is sent, LM Studio
+            # loads with its own, and the room it gave is read back.
+            if already is None:
+                said = _ollama_call(d, target, "POST", "/api/v1/models/load",
+                                    {"model": name, "echo_load_config": True}, LOAD_TIMEOUT_S)
+                cfg = said.get("load_config") if isinstance(said.get("load_config"), dict) else {}
+                n = cfg.get("context_length")
+                echoed = n if isinstance(n, int) and not isinstance(n, bool) and n > 0 else None
+        elif target.kind == "llamacpp":
+            if already is None:
+                _ollama_call(d, target, "POST", "/models/load", {"model": name}, LOAD_TIMEOUT_S)
+        else:
+            # Sent for a model already loaded too: it keeps it loaded until
+            # Unload (Ollama reuses the loaded one; nothing loads twice).
+            _ollama_call(d, target, "POST", "/api/generate", {"model": name, "keep_alive": KEEP_LOADED}, LOAD_TIMEOUT_S)
         after, why = loaded_on(target, auth_headers(d, target))
         live = next((x for x in after if same_model(x["id"], name)), None)
+        reads = 1
+        # llama.cpp's router says "loading" until the model is in memory:
+        # read again (bounded) before saying it is not listed.
+        while target.kind == "llamacpp" and live is None and reads < UNLOAD_READS:
+            _pause(UNLOAD_READ_GAP_S)
+            after, why = loaded_on(target, auth_headers(d, target))
+            live = next((x for x in after if same_model(x["id"], name)), None)
+            reads += 1
+        if live is not None and not live.get("context") and echoed:
+            live = {**live, "context": echoed}
     _check_again(d)
     shown = entry_for(name).name if entry_for(name) is not None else name
     if live is None:
@@ -1472,7 +1808,9 @@ def load(d: Any, node_id: str, model: str) -> dict[str, Any]:
             fit_words = f"{pages_words(fit)} ({step_words(fit)}) would fit."
         else:
             fit_words = "Not even 8k would fit in the memory free then."
-        advice = TOO_BIG_ADVICE.format(used=fmt_room(used), free=fmt_room(free), fit=fit_words)
+        advice = TOO_BIG_ADVICE.format(used=fmt_room(used), free=fmt_room(free), fit=fit_words).replace(
+            "this PC had", f"{_here()[1]} had"
+        )
     return {
         "model": name,
         "name": shown,
@@ -1499,7 +1837,15 @@ def unload(d: Any, node_id: str, model: str) -> dict[str, Any]:
         before, _ = loaded_on(target, auth_headers(d, target))
         was = next((x for x in before if same_model(x["id"], name)), None)
         if was is not None:
-            _ollama_call(d, target, "POST", "/api/generate", {"model": name, "keep_alive": 0}, UNLOAD_TIMEOUT_S)
+            if target.kind == "lmstudio":
+                # 43-c: by each loaded copy's own id (its key when none is listed).
+                for instance in (was.get("instances") or [name])[:8]:
+                    _ollama_call(d, target, "POST", "/api/v1/models/unload", {"instance_id": instance},
+                                 UNLOAD_TIMEOUT_S)
+            elif target.kind == "llamacpp":
+                _ollama_call(d, target, "POST", "/models/unload", {"model": name}, UNLOAD_TIMEOUT_S)
+            else:
+                _ollama_call(d, target, "POST", "/api/generate", {"model": name, "keep_alive": 0}, UNLOAD_TIMEOUT_S)
         after, why = loaded_on(target, auth_headers(d, target))
         still = next((x for x in after if same_model(x["id"], name)), None)
         # Taken but not done yet: Ollama stops the model after it answers.
@@ -1630,7 +1976,7 @@ def remove(d: Any, node_id: str, model: str, *, confirmed: bool = False) -> dict
             "removed": gone, "size_words": size_words, "words": words}
 
 
-async def announce(d: Any, action: str, result: dict[str, Any], *, by: str) -> None:
+async def announce(d: Any, action: str, result: dict[str, Any], *, by: str, asked_by: str = "") -> None:
     """One event for an action the server confirmed (a model it lists as
     loaded, one it no longer lists as loaded, one removed); nothing for one it
     did not confirm or an unload of a model that was not loaded. A Load of a
@@ -1653,6 +1999,9 @@ async def announce(d: Any, action: str, result: dict[str, Any], *, by: str) -> N
     if action == LOAD:
         payload["context"] = result.get("context")
     payload["by"] = by
+    if asked_by:
+        # 43-c: a paired computer asked for it (``by`` is "computer").
+        payload["asked_by"] = asked_by[:80]
     try:
         await bus.publish(etype, payload)
     except Exception:  # noqa: BLE001 — the action itself is done

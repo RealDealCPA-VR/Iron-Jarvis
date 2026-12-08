@@ -31,6 +31,7 @@ import re
 from typing import Any
 
 from ..fleet import library as L
+from ..peers import library_door as LD
 from ..tools.base import Reversibility, RiskClass, SpendCheck, Tool, ToolContext, ToolResult
 
 READER = "model_library"
@@ -66,6 +67,11 @@ def _pick_server(d: Any, ref: Any) -> L.Target:
         for t in all_targets:
             if want in (t.id.lower(), t.label.lower()):
                 return t
+        # 43-c: a paired computer by its name ("desk"): its first server
+        # that can do the most (one that downloads first).
+        on_it = [t for t in all_targets if t.computer and t.computer.lower() == want]
+        if on_it:
+            return next((t for t in on_it if t.downloads), next((t for t in on_it if t.manage), on_it[0]))
         if want in ("ollama", "this pc", "here", "local"):
             for t in all_targets:
                 if t.kind == "ollama" and t.this_pc:
@@ -144,7 +150,8 @@ class ModelLibraryTool(Tool):
             return ToolResult(ok=False, error=NEEDS_THE_APP)
         try:
             target = await asyncio.to_thread(_pick_server, d, (args or {}).get("model_server"))
-            view = await asyncio.to_thread(L.library_view, d, target.id, "")
+            # 43-c: a paired computer's server reads as that computer says.
+            view = await LD.view(d, target.id, "")
         except L.LibraryProblem as exc:
             return ToolResult(ok=False, error=exc.words, data={"door": HREF})
         except Exception:  # noqa: BLE001 — said in words, never a traceback
@@ -199,12 +206,13 @@ class ModelDownloadTool(Tool):
     def __init__(self, platform: Any) -> None:
         self.platform = platform
 
-    def _preview(self, args: dict[str, Any]) -> dict[str, Any]:
+    async def _preview(self, args: dict[str, Any]) -> dict[str, Any]:
         d = _d(self.platform)
         if d is None:
             raise L.LibraryProblem(NEEDS_THE_APP)
-        target = _pick_server(d, (args or {}).get("model_server"))
-        return L.preview(d, target.id, str((args or {}).get("model") or ""))
+        target = await asyncio.to_thread(_pick_server, d, (args or {}).get("model_server"))
+        # 43-c: on a paired computer, that computer reads the size and its room.
+        return await LD.preview(d, target.id, str((args or {}).get("model") or ""))
 
     async def spend_check(self, args: dict[str, Any], ctx: ToolContext) -> SpendCheck | None:
         """The card's words: name, source, the exact size and the free space
@@ -220,7 +228,7 @@ class ModelDownloadTool(Tool):
         if not name or L.is_cloud_name(name):
             return SpendCheck(ask=False, cost_note="refused before it starts")
         try:
-            pv = await asyncio.to_thread(self._preview, args)
+            pv = await self._preview(args)
         except L.LibraryProblem as exc:
             pv = {"card_words": f"Downloads {name}. {exc.words}", "size_words": ""}
         except Exception:  # noqa: BLE001 — still a card
@@ -250,9 +258,7 @@ class ModelDownloadTool(Tool):
         loop = asyncio.get_running_loop()
         try:
             target = await asyncio.to_thread(_pick_server, d, (args or {}).get("model_server"))
-            out = await asyncio.to_thread(
-                P.start_download, d, target.id, str((args or {}).get("model") or ""), loop=loop, started_by="chat"
-            )
+            out = await LD.download(d, target.id, str((args or {}).get("model") or ""), loop=loop, started_by="chat")
         except (L.LibraryProblem, P.PullRefused) as exc:
             return ToolResult(ok=False, error=exc.words, data={"door": HREF})
         row, pv = out["download"], out["preview"]
@@ -315,17 +321,17 @@ class _ActTool(Tool):
     def __init__(self, platform: Any) -> None:
         self.platform = platform
 
-    def _run(self, d: Any, args: dict[str, Any]) -> dict[str, Any]:
-        target = _acting_server(d, (args or {}).get("model_server"))
-        fn = {L.LOAD: L.load, L.UNLOAD: L.unload}[self.action]
-        return fn(d, target.id, str((args or {}).get("model") or ""))
+    async def _run(self, d: Any, args: dict[str, Any]) -> dict[str, Any]:
+        target = await asyncio.to_thread(_acting_server, d, (args or {}).get("model_server"))
+        # 43-c: on a paired computer's server, that computer does it.
+        return await LD.act(d, self.action, target.id, str((args or {}).get("model") or ""))
 
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         d = _d(self.platform)
         if d is None:
             return ToolResult(ok=False, error=NEEDS_THE_APP)
         try:
-            out = await asyncio.to_thread(self._run, d, args or {})
+            out = await self._run(d, args or {})
         except L.LibraryProblem as exc:
             return ToolResult(ok=False, error=exc.words, data={"door": HREF})
         except Exception:  # noqa: BLE001 — said in words, never a traceback
@@ -380,12 +386,12 @@ class ModelRemoveTool(Tool):
     def __init__(self, platform: Any) -> None:
         self.platform = platform
 
-    def _card(self, args: dict[str, Any]) -> dict[str, Any]:
+    async def _card(self, args: dict[str, Any]) -> dict[str, Any]:
         d = _d(self.platform)
         if d is None:
             raise L.LibraryProblem(NEEDS_THE_APP)
-        target = _acting_server(d, (args or {}).get("model_server"))
-        return L.remove_preview(d, target.id, str((args or {}).get("model") or ""))
+        target = await asyncio.to_thread(_acting_server, d, (args or {}).get("model_server"))
+        return await LD.remove_card(d, target.id, str((args or {}).get("model") or ""))
 
     async def spend_check(self, args: dict[str, Any], ctx: ToolContext) -> SpendCheck | None:
         """A card every time, whatever the approval setting ("Don't ask"
@@ -394,7 +400,7 @@ class ModelRemoveTool(Tool):
         cannot be read it still asks (``execute`` then refuses in words)."""
         raw = " ".join(str((args or {}).get("model") or "").split())[:120]
         try:
-            card = await asyncio.to_thread(self._card, args)
+            card = await self._card(args)
             words = str(card.get("words") or "")
             note = str(card.get("size_words") or "")
         except L.LibraryProblem as exc:
@@ -416,14 +422,14 @@ class ModelRemoveTool(Tool):
         if d is None:
             return ToolResult(ok=False, error=NEEDS_THE_APP)
 
-        def _run() -> dict[str, Any]:
-            target = _acting_server(d, (args or {}).get("model_server"))
+        async def _run() -> dict[str, Any]:
+            target = await asyncio.to_thread(_acting_server, d, (args or {}).get("model_server"))
             # The card above is this call's confirmation: the registry runs
             # execute only after the user approved it.
-            return L.remove(d, target.id, str((args or {}).get("model") or ""), confirmed=True)
+            return await LD.act(d, L.REMOVE, target.id, str((args or {}).get("model") or ""), confirmed=True)
 
         try:
-            out = await asyncio.to_thread(_run)
+            out = await _run()
         except L.LibraryProblem as exc:
             return ToolResult(ok=False, error=exc.words, data={"door": HREF})
         except Exception:  # noqa: BLE001

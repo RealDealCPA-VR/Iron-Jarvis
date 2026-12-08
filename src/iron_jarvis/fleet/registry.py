@@ -894,7 +894,7 @@ class FleetRegistry:
     #: Kinds that are known NOT to be Ollama: a server of one of these is
     #: never asked Ollama's own addresses (``/api/tags``, ``/api/show``,
     #: ``/api/version``) — a LiteLLM gateway 404s them all.
-    _NOT_OLLAMA_KINDS = frozenset({"litellm", "vllm", "openai-compat"})
+    _NOT_OLLAMA_KINDS = frozenset({"litellm", "vllm", "lmstudio", "llamacpp", "openai-compat"})
 
     def ollama_style_ok(self, url: str) -> bool | None:
         """May *url* be asked Ollama's native addresses?

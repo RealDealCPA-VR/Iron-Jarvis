@@ -39,6 +39,7 @@ from ...core.events import EventType
 from ...core.logging import get_logger
 from ...peers import allows as A
 from ...peers import codes as C
+from ...peers import library_door as LD
 from ...peers import link as L
 from ...peers import model_relay as MR
 from ...peers import store as S
@@ -347,6 +348,11 @@ async def change_allows(d: Any, name: str, changes: dict[str, Any]) -> dict[str,
         from ...peers.model_relay import cut_off
 
         cut_off(str(peer.id))
+    if before.get(A.MANAGE_MODELS) and not after.get(A.MANAGE_MODELS):
+        # Next leaps 43-c: the downloads it asked for here stop, with words.
+        from ...peers.library_door import stop_downloads_of
+
+        await asyncio.to_thread(stop_downloads_of, d, peer)
     fresh = await asyncio.to_thread(store.get, name) or peer
     if before != after:
         try:
@@ -840,6 +846,10 @@ def register(app: FastAPI, d: Any) -> None:
         # it shared with this computer leave the model menu.
         MR.cut_off(str(peer.id))
         await asyncio.to_thread(MR.forget, d, str(peer.id))
+        # Next leaps 43-c: the downloads it asked for here stop, and its
+        # servers leave this computer's library.
+        await asyncio.to_thread(LD.stop_downloads_of, d, peer)
+        LD.forget(d, str(peer.id))
         await _publish(EventType.PEER_REMOVED, {"name": peer.name, "by": "them"})
         return {"removed": True}
 
@@ -918,6 +928,10 @@ def register(app: FastAPI, d: Any) -> None:
         # shared with this computer leaves the model menu.
         MR.cut_off(str(peer.id))
         await asyncio.to_thread(MR.forget, d, str(peer.id))
+        # Next leaps 43-c: the downloads it asked for here stop, and its
+        # servers leave this computer's library.
+        await asyncio.to_thread(LD.stop_downloads_of, d, peer)
+        LD.forget(d, str(peer.id))
         await _publish(EventType.PEER_REMOVED, {"name": name, "by": "here"})
         return {
             "removed": True,

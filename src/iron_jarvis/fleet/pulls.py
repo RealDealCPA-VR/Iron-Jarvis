@@ -70,6 +70,15 @@ PROGRESS_EVENT = EventType.MODEL_DOWNLOAD_PROGRESS
 ENDED_EVENT = EventType.MODEL_DOWNLOAD_ENDED
 
 CANCELLED_WORDS = "Stopped: you pressed Cancel. " + L.PARTIAL_KEPT_WORDS
+
+
+def switched_off_words(computer: str) -> str:
+    """43-c: a download a paired computer asked for, stopped because "See and
+    manage my models" went off for it here (or the pairing was removed)."""
+    return (
+        f"Stopped: {computer or 'the computer that asked for it'} may no longer see and manage models here "
+        f"(“{L.MANAGE_LABEL}” is off for it, or it is no longer paired). " + L.PARTIAL_KEPT_WORDS
+    )
 APP_CLOSED_WORDS = "Stopped when Iron Jarvis closed. " + L.PARTIAL_KEPT_WORDS
 STALLED_WORDS = "Stopped: the model server sent nothing for 5 minutes. " + L.PARTIAL_KEPT_WORDS
 UNREACHABLE_WORDS = "The model server could not be reached, so nothing was downloaded."
@@ -101,6 +110,8 @@ class _Live:
         self.thread: threading.Thread | None = None
         self.status = ""
         self.unreachable = UNREACHABLE_WORDS
+        #: Why it was stopped, when not by Cancel (43-c: the switch went off).
+        self.cancel_words = CANCELLED_WORDS
         #: The name the row shows (every progress event carries it, so a row
         #: never reads as the bare model id while it runs).
         self.name = ""
@@ -167,6 +178,8 @@ def view(
         "percent": percent,
         "state": row.state,
         "started_by": row.started_by,
+        # 43-c: the paired computer that asked for it ("" for this computer's own).
+        "asked_by": getattr(row, "asked_by", "") or "",
         "started_at": row.started_at.isoformat() if row.started_at else None,
         "finished_at": row.finished_at.isoformat() if row.finished_at else None,
         "error": row.error,
@@ -294,6 +307,8 @@ class PullManager:
         headers: "dict[str, str] | None" = None,
         loop: "asyncio.AbstractEventLoop | None" = None,
         started_by: str = "page",
+        asked_by: str = "",
+        asked_by_peer: str = "",
     ) -> dict[str, Any]:
         """Start downloading *model* into *target* (its size checked by the
         caller). Refused in words when the server already downloads one."""
@@ -318,7 +333,9 @@ class PullManager:
                 name=str(name or clean)[:120],
                 bytes_total=size if isinstance(size, int) and size > 0 else None,
                 size_from=size_from if size_from in ("measured", "about") else "",
-                started_by="chat" if started_by == "chat" else "page",
+                started_by=started_by if started_by in ("chat", "computer") else "page",
+                asked_by=str(asked_by or "")[:80],
+                asked_by_peer=str(asked_by_peer or "")[:80],
             )
             with self._session() as db:
                 db.add(row)
@@ -342,12 +359,14 @@ class PullManager:
         worker.start()
         return view(row, live)
 
-    def cancel(self, row_id: str) -> dict[str, Any]:
+    def cancel(self, row_id: str, words: str = "") -> dict[str, Any]:
         """Stop a download. A running one stops at once (its connection is
         shut down); one an earlier daemon left is settled; an ended one is
-        returned as it is."""
+        returned as it is. *words*: why, when not Cancel (43-c)."""
         live = self._live.get(row_id)
         if live is not None:
+            if words:
+                live.cancel_words = words
             live.cancel.set()
             sock = live.sock
             if sock is not None:
@@ -370,8 +389,26 @@ class PullManager:
         if row is None:
             raise PullRefused("There is no such download.", status=404)
         if row.state == DOWNLOADING:
-            row = self._update(row_id, state=STOPPED, error=CANCELLED_WORDS, finished_at=utcnow()) or row
+            row = self._update(row_id, state=STOPPED, error=words or CANCELLED_WORDS, finished_at=utcnow()) or row
         return view(row, None, self._places().get(row.node_id))
+
+    def asked_by_peer(self, peer_id: str, *, running: bool = True) -> list[str]:
+        """43-c: the ids of the downloads the paired computer *peer_id* asked
+        for (only those still downloading, by default)."""
+        from sqlmodel import select
+
+        if not peer_id:
+            return []
+        with self._session() as db:
+            q = select(ModelDownload.id).where(ModelDownload.asked_by_peer == peer_id)
+            if running:
+                q = q.where(ModelDownload.state == DOWNLOADING)
+            return [str(r) for r in db.exec(q)]
+
+    def row_peer(self, row_id: str) -> str:
+        """43-c: the pairing that asked for download *row_id* ("" = none)."""
+        row = self._get_row(row_id)
+        return str(getattr(row, "asked_by_peer", "") or "") if row is not None else ""
 
     def wait(self, row_id: str, timeout: float = 30.0) -> dict[str, Any] | None:
         """Wait for a download's worker to end (tests and the chat card)."""
@@ -489,22 +526,22 @@ class PullManager:
                                 "percent": pct if pct >= 0 else None,
                             })
             if live.cancel.is_set():
-                state, error = STOPPED, CANCELLED_WORDS
+                state, error = STOPPED, live.cancel_words
             elif success:
                 state, error = DONE, ""
             else:
                 state, error = FAILED, "The model server ended the download without saying it was finished."
         except _Cancelled:
-            state, error = STOPPED, CANCELLED_WORDS
+            state, error = STOPPED, live.cancel_words
         except _Failed as exc:
             state, error = FAILED, str(exc)
         except httpx.ReadTimeout:
-            state, error = (STOPPED, CANCELLED_WORDS) if live.cancel.is_set() else (FAILED, STALLED_WORDS)
+            state, error = (STOPPED, live.cancel_words) if live.cancel.is_set() else (FAILED, STALLED_WORDS)
         except httpx.ConnectError:
-            state, error = (STOPPED, CANCELLED_WORDS) if live.cancel.is_set() else (FAILED, live.unreachable)
+            state, error = (STOPPED, live.cancel_words) if live.cancel.is_set() else (FAILED, live.unreachable)
         except Exception as exc:  # noqa: BLE001 — a download that breaks is a failed row, never a crash
             if live.cancel.is_set():
-                state, error = STOPPED, CANCELLED_WORDS
+                state, error = STOPPED, live.cancel_words
             else:
                 log.info("model download %s broke: %s", live.id, _mask(f"{type(exc).__name__}: {exc}")[:300])
                 state, error = FAILED, "The download broke off. " + L.PARTIAL_KEPT_WORDS
@@ -638,6 +675,8 @@ def start_download(
     *,
     loop: "asyncio.AbstractEventLoop | None" = None,
     started_by: str = "page",
+    asked_by: str = "",
+    asked_by_peer: str = "",
 ) -> dict[str, Any]:
     """THE download call (the Download press, chat's ``model_download``, and
     the later phases that need a model: idea 16's search model, idea 37's
@@ -665,5 +704,7 @@ def start_download(
             headers=L.auth_headers(d, target),
             loop=loop,
             started_by=started_by,
+            asked_by=asked_by,
+            asked_by_peer=asked_by_peer,
         )
     return {"download": row, "preview": preview}

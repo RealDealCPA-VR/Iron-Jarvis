@@ -1195,6 +1195,11 @@ def register(app: Any, d: Any) -> None:
         except HTTPException as exc:
             return refusal_response(exc)
 
+    # Next leaps 43-c: "See and manage my models", behind the same door.
+    from . import library_door as LD
+
+    LD.register(app, d)
+
     # The other computer's adapter tells this one (the laptop side) when a
     # relayed call was turned away, so what that computer shares is asked
     # again and a stale row leaves the model menu (review round 3).
@@ -1696,19 +1701,29 @@ def _lists(fleet: Any, peer_id: str) -> bool:
         return True
 
 
-def _note_word(store: Any, peer: Any, on: bool) -> None:
+#: One read-and-write of the card's cached word at a time (43-c: "Use my
+#: models" and "See and manage my models" are both noted after one ask).
+_NOTE_LOCK = threading.Lock()
+
+
+def _note_word(store: Any, peer: Any, on: bool, key: str = A.USE_MODELS) -> None:
     """The card's cached word of what the other computer lets this one do
     (``they_allow_json``, a cache only, never a permission here) follows its
-    answer about "Use my models": its 200 says on, its 403 says off. Only
-    that switch changes, and only when the word was wrong. BLOCKING; never
+    answer about "Use my models" (or, 43-c, "See and manage my models"):
+    its 200 says on, its 403 says off. Only that switch changes, and only
+    when the word was wrong; read fresh, under one lock. BLOCKING; never
     raises."""
     try:
-        they = A.they_allow_of(getattr(peer, "they_allow_json", None))
-        allows = list(they["allows"])
-        if (A.USE_MODELS in allows) == on:
-            return
-        allows = allows + [A.USE_MODELS] if on else [k for k in allows if k != A.USE_MODELS]
-        store.note_they_allow(peer.id, allows, older=bool(they.get("older")))
+        with _NOTE_LOCK:
+            fresh = store.get(peer.name) if getattr(peer, "name", None) else None
+            if fresh is not None and str(fresh.id) != str(peer.id):
+                fresh = None
+            they = A.they_allow_of(getattr(fresh or peer, "they_allow_json", None))
+            allows = list(they["allows"])
+            if (key in allows) == on:
+                return
+            allows = allows + [key] if on else [k for k in allows if k != key]
+            store.note_they_allow(peer.id, allows, older=bool(they.get("older")))
     except Exception:  # noqa: BLE001 — the card's line only
         log.debug("paired computers: the card's word could not be kept", exc_info=True)
 
@@ -1726,8 +1741,12 @@ async def sync(d: Any, peer_name: "str | None" = None) -> dict[str, str]:
         return out
     live = {p.id for p in peers}
     fleet = _fleet(d)
+    from . import library_door as LD
+
     for stale in {n.peer_id for n in fleet.peer_nodes()} - live:
         await asyncio.to_thread(forget, d, stale)
+    for stale in set(getattr(d, "peer_libraries", None) or {}) - {str(i) for i in live}:
+        LD.forget(d, stale)
     for peer in peers:
         if peer_name and peer.name != peer_name:
             continue
@@ -1736,6 +1755,12 @@ async def sync(d: Any, peer_name: "str | None" = None) -> dict[str, str]:
         except Exception:  # noqa: BLE001 — one pairing never stops the others
             log.warning("paired computers: what one shares could not be read", exc_info=True)
             out[peer.name] = "unreached"
+        # Next leaps 43-c: which of its servers it lets this one see and
+        # manage (the library's server menu), asked at the same moments.
+        try:
+            await LD.refresh(d, peer)
+        except Exception:  # noqa: BLE001
+            log.warning("paired computers: its model library could not be read", exc_info=True)
     return out
 
 

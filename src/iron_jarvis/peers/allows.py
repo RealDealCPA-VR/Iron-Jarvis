@@ -68,7 +68,9 @@ SWITCHES: tuple[Switch, ...] = (
     Switch(CODE, "Start coding work here", "start coding work", False, CODE_FOLDERS),
     # Next leaps 42-a: the models are here (``peers/model_relay``).
     Switch(USE_MODELS, "Use my models", "use your models", True),
-    Switch(MANAGE_MODELS, "See and manage my models", "see and manage your models", False),
+    # Next leaps 43-c: this computer's model library, from the other one
+    # (``peers/library_door``): see its room, download, load, unload, remove.
+    Switch(MANAGE_MODELS, "See and manage my models", "see and manage your models", True),
 )
 BY_KEY: dict[str, Switch] = {s.key: s for s in SWITCHES}
 KEYS: tuple[str, ...] = tuple(BY_KEY)

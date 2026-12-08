@@ -97,9 +97,10 @@ def _unreached(address: str, exc: BaseException | None, timed_out: bool, seconds
 
 
 async def _request(method: str, url: str, *, address: str, token: str = "", body: Any = None,
-                   seconds: float) -> tuple[int, str]:
+                   seconds: float, max_bytes: int = MAX_ANSWER_BYTES) -> tuple[int, str]:
     """One bounded request. Returns ``(status, text)``; raises LinkFailed when
-    nothing answered."""
+    nothing answered. At most *max_bytes* of the answer are read (next leaps
+    43-c: a library view is larger than a pairing's answers)."""
     headers = {"Authorization": f"Bearer {token}"} if token else {}
     deadline = asyncio.timeout(seconds)
     exc: BaseException | None = None
@@ -110,9 +111,9 @@ async def _request(method: str, url: str, *, address: str, token: str = "", body
                     raw = bytearray()
                     async for chunk in resp.aiter_bytes():
                         raw += chunk
-                        if len(raw) >= MAX_ANSWER_BYTES:
+                        if len(raw) >= max_bytes:
                             break
-                    return int(resp.status_code), bytes(raw[:MAX_ANSWER_BYTES]).decode(
+                    return int(resp.status_code), bytes(raw[:max_bytes]).decode(
                         "utf-8", errors="replace"
                     )
     except TimeoutError as err:
@@ -326,9 +327,9 @@ async def _send_bytes(method: str, url: str, *, address: str, token: str, conten
                     raw = bytearray()
                     async for chunk in resp.aiter_bytes():
                         raw += chunk
-                        if len(raw) >= MAX_ANSWER_BYTES:
+                        if len(raw) >= max_bytes:
                             break
-                    return int(resp.status_code), bytes(raw[:MAX_ANSWER_BYTES]).decode(
+                    return int(resp.status_code), bytes(raw[:max_bytes]).decode(
                         "utf-8", errors="replace"
                     )
     except TimeoutError as err:

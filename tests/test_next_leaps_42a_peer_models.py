@@ -434,7 +434,8 @@ def test_the_peer_door_opens_exactly_the_two_model_shapes():
 
 def test_use_my_models_can_be_turned_on_now():
     assert A.BY_KEY[A.USE_MODELS].ready is True
-    assert A.BY_KEY[A.MANAGE_MODELS].ready is False, "42-a builds Use, never See and manage (43-c)"
+    # Next leaps 43-c built "See and manage my models" (peers/library_door).
+    assert A.BY_KEY[A.MANAGE_MODELS].ready is True
 
 
 # --------------------------------------------------------------------------- #

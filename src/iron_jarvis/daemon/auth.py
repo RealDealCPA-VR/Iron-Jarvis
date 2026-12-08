@@ -393,6 +393,39 @@ PEER_MODELS_PATH = "/peer/v1/models"
 #: with a queued task that may run here (``assignments/pool``), behind its
 #: "Send me tasks" switch. A GET: EXACT MATCH, GET only (``_exempt_for``).
 PEER_LOAD_PATH = "/peer/v1/load"
+#: Next leaps 43-c ("See and manage my models", ``peers/library_door``): a
+#: paired computer reads this computer's servers and their room (GET), its
+#: downloads (GET), and presses one server's library (POST). EXACT MATCH for
+#: the two lists; the rest by shape (:func:`peer_library_method`).
+PEER_HARDWARE_PATH = "/peer/v1/hardware"
+PEER_LIBRARY_DOWNLOADS_PATH = "/peer/v1/library/downloads"
+PEER_LIBRARY_PRESSES = frozenset({"size", "download", "load", "unload", "remove-card", "remove"})
+_PEER_DOWNLOAD_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+
+
+def peer_library_method(path: str) -> str:
+    """The one method a peer-library path takes ("" = not one): the two
+    lists (GET), ``/peer/v1/library/downloads/<id>/cancel`` (POST),
+    ``/peer/v1/library/<server>`` (GET) and ``/peer/v1/library/<server>/<press>``
+    (POST), each server id in a fleet node id's shape (next leaps 43-c)."""
+    path = str(path or "")
+    if path in (PEER_HARDWARE_PATH, PEER_LIBRARY_DOWNLOADS_PATH):
+        return "GET"
+    parts = path.split("/")
+    if len(parts) < 5 or parts[:4] != ["", "peer", "v1", "library"]:
+        return ""
+    rest = parts[4:]
+    if len(rest) == 3 and rest[0] == "downloads" and _PEER_DOWNLOAD_ID.match(rest[1]) and rest[2] == "cancel":
+        return "POST"
+    if not _PEER_NODE_SEGMENT.match(rest[0]) or rest[0] == "downloads":
+        return ""
+    if len(rest) == 1:
+        return "GET"
+    if len(rest) == 2 and rest[1] in PEER_LIBRARY_PRESSES:
+        return "POST"
+    return ""
+
+
 #: Its relay: ``POST /peer/v1/models/<server>/v1/chat/completions``, one
 #: server id segment (a fleet node id's shape), POST only. Matched by shape
 #: (:func:`is_peer_model_relay`), never by prefix.
@@ -502,6 +535,10 @@ def _exempt_for(request: Request) -> bool:
     if path == PEER_LOAD_PATH and request.method != "GET":
         return False
     if is_peer_model_relay(path) and request.method != "POST":
+        return False
+    # Next leaps 43-c: each peer-library path takes its one method.
+    wanted = peer_library_method(path)
+    if wanted and request.method != wanted:
         return False
     # Next leaps 41-c: a hand-over's file pieces are PUTs.
     if is_peer_hand_over_piece(path) and request.method != "PUT":
@@ -758,6 +795,11 @@ def _is_exempt(path: str) -> bool:
     # Next leaps 42-b: how busy this computer is, checked by the pairing's
     # token and its "Send me tasks" switch in the handler. Exactly this path.
     if path == PEER_LOAD_PATH:
+        return True
+    # Next leaps 43-c: a paired computer's library requests, checked by the
+    # pairing's token and its "See and manage my models" switch in the
+    # handler (``peers/library_door``). Exactly these shapes.
+    if peer_library_method(path):
         return True
     # Next leaps 41-c: a hand-over's file pieces, checked by the pairing's
     # token and its "Hand me a whole chat" switch in the handler. Exactly

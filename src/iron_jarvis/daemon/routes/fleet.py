@@ -1560,11 +1560,12 @@ def register(app: FastAPI, d) -> None:
         """The library for one server (``node``; the first that can download
         when empty): this PC's memory and the model drive's room, the shipped
         list marked Fits / Tight / Too big, what is installed, and Hugging
-        Face's answer for ``q`` (only when it has words). Never raises."""
-        from ...fleet import library as _lib
+        Face's answer for ``q`` (only when it has words). Never raises.
+        A paired computer's server (43-c): that computer's own answer."""
+        from ...peers import library_door as _door
 
         try:
-            return await asyncio.to_thread(_lib.library_view, d, node, q)
+            return await _door.view(d, node, q)
         except Exception as exc:  # noqa: BLE001 — the tab shows a sentence, never a 500
             return {
                 "servers": [], "server": None, "hardware": None, "summary": "", "models": [],
@@ -1578,9 +1579,10 @@ def register(app: FastAPI, d) -> None:
         registry (``measured``) or the list's (``about``), the free space after
         it, and the refusal sentence when it may not start (D-43.2)."""
         from ...fleet import library as _lib
+        from ...peers import library_door as _door
 
         try:
-            return await asyncio.to_thread(_lib.preview, d, node_id, body.model)
+            return await _door.preview(d, node_id, body.model)
         except _lib.LibraryProblem as exc:
             raise HTTPException(status_code=exc.status, detail=exc.words) from None
 
@@ -1591,12 +1593,12 @@ def register(app: FastAPI, d) -> None:
         it is refused. Progress: ``model.download.progress`` / ``.ended``."""
         from ...fleet import library as _lib
         from ...fleet import pulls as _pulls
+        from ...peers import library_door as _door
 
         loop = asyncio.get_running_loop()
         try:
-            return await asyncio.to_thread(
-                _pulls.start_download, d, node_id, body.model, loop=loop, started_by="page"
-            )
+            # 43-c: into a paired computer's server, that computer starts it.
+            return await _door.download(d, node_id, body.model, loop=loop, started_by="page")
         except _lib.LibraryProblem as exc:
             raise HTTPException(status_code=exc.status, detail=exc.words) from None
         except _pulls.PullRefused as exc:
@@ -1604,22 +1606,24 @@ def register(app: FastAPI, d) -> None:
 
     @app.get("/fleet/downloads")
     async def fleet_downloads() -> dict[str, Any]:
-        """The newest downloads, running ones with their live progress."""
-        from ...fleet import pulls as _pulls
+        """The newest downloads, running ones with their live progress; 43-c:
+        those on a paired computer that lets this one manage its models too
+        (``remote``, read from it)."""
+        from ...peers import library_door as _door
 
-        mgr = await asyncio.to_thread(_pulls.manager_for, d)
-        return {"downloads": await asyncio.to_thread(mgr.list)}
+        return {"downloads": await _door.downloads(d)}
 
     @app.post("/fleet/downloads/{download_id}/cancel")
     async def fleet_download_cancel(download_id: str) -> dict[str, Any]:
         """Cancel: the connection is shut down and the row ends ``stopped``;
         Ollama keeps the part already downloaded."""
+        from ...fleet import library as _lib
         from ...fleet import pulls as _pulls
+        from ...peers import library_door as _door
 
-        mgr = await asyncio.to_thread(_pulls.manager_for, d)
         try:
-            return {"download": await asyncio.to_thread(mgr.cancel, download_id)}
-        except _pulls.PullRefused as exc:
+            return {"download": await _door.cancel(d, download_id)}
+        except (_pulls.PullRefused, _lib.LibraryProblem) as exc:
             raise HTTPException(status_code=exc.status, detail=exc.words) from None
 
     # --- the model library (next leaps 43-b): Load, Unload, Remove ---------
@@ -1629,10 +1633,11 @@ def register(app: FastAPI, d) -> None:
 
     async def _library_act(action: str, node_id: str, model: str, **kw: Any) -> dict[str, Any]:
         from ...fleet import library as _lib
+        from ...peers import library_door as _door
 
-        fn = {_lib.LOAD: _lib.load, _lib.UNLOAD: _lib.unload, _lib.REMOVE: _lib.remove}[action]
         try:
-            out = await asyncio.to_thread(fn, d, node_id, model, **kw)
+            # 43-c: on a paired computer's server, that computer does it.
+            out = await _door.act(d, action, node_id, model, **kw)
         except _lib.LibraryProblem as exc:
             raise HTTPException(status_code=exc.status, detail=exc.words) from None
         await _lib.announce(d, action, out, by="page")
@@ -1660,9 +1665,10 @@ def register(app: FastAPI, d) -> None:
         be undone. You can download it again (19 GB).", and what Iron Jarvis
         uses it for."""
         from ...fleet import library as _lib
+        from ...peers import library_door as _door
 
         try:
-            return await asyncio.to_thread(_lib.remove_preview, d, node_id, body.model)
+            return await _door.remove_card(d, node_id, body.model)
         except _lib.LibraryProblem as exc:
             raise HTTPException(status_code=exc.status, detail=exc.words) from None
 

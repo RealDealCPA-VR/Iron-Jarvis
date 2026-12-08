@@ -1,0 +1,750 @@
+"""Next leaps 43-c (build-out plan R4.18): the model library for a model
+server on another computer.
+
+Two computers paired (41-a). On the DESK (the computer the model servers are
+on), "See and manage my models" (``allows.MANAGE_MODELS``) is on for the
+LAPTOP. Then the laptop's library lists the desk's own servers ("desk ·
+Ollama"), shows the desk's memory, graphics memory and free disk as the desk's
+own Iron Jarvis reads them, and offers every press the server's kind can do:
+Download, Load, Unload, Remove. Off, or never paired (a plain address), the
+laptop says "Free space: not known" and why, and offers no press it cannot
+back.
+
+THE DESK answers through the peer door (``door.peer_for``: the pairing's own
+token, its "See and manage my models" switch, the per-address budget for
+calls). Each request runs the desk's OWN library call (``fleet/library``,
+``fleet/pulls``) under ``library.ASKING``: only this computer's own servers,
+named "<desk> · <server>", every sentence saying "<desk>" for "this PC". The
+desk records every action as asked by that computer (the download's row:
+``asked_by``; the events: ``by="computer"`` and ``asked_by``), so its own
+Activity says who asked. Switching the switch off, or removing the pairing,
+stops the downloads that computer asked for (:func:`stop_downloads_of`).
+
+  GET  /peer/v1/hardware                          its servers, each with the numbers for its drive
+  GET  /peer/v1/library/downloads                 its downloads (which ones that computer asked for)
+  POST /peer/v1/library/downloads/<id>/cancel     cancel one that computer asked for
+  GET  /peer/v1/library/<server>?q=               its library for one server
+  POST /peer/v1/library/<server>/<press>          size | download | load | unload | remove-card | remove
+
+THE LAPTOP keeps the desk's last answer to ``/peer/v1/hardware`` in memory
+(``d.peer_libraries``; asked at start, on Check and when the desk says its
+switches changed, through ``model_relay.sync``: never on a timer), so the
+server menu lists the desk's servers with no request. Showing one asks the
+desk for its library; each press asks the desk to do it. Download and Remove
+still ask HERE first: the Download press itself, or the chat card (every
+time); Remove's card, whose own press sends ``confirm`` (the desk refuses
+without it too). What the desk says is DATA: control characters gone, masked,
+cut to size, and a press is never shown that the server's kind cannot do.
+
+Never a fall-back: a desk that does not answer is said by name, and nothing
+is moved to another server.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import math
+import re
+import threading
+from typing import Any
+from urllib.parse import urlencode
+
+from fastapi import HTTPException, Request
+from fastapi.responses import JSONResponse
+
+from ..fleet import library as L
+from . import allows as A
+
+log = logging.getLogger("iron_jarvis.peers.library_door")
+
+PROTOCOL = 1
+HARDWARE_PATH = "/peer/v1/hardware"
+LIBRARY_PATH = "/peer/v1/library"
+DOWNLOADS_PATH = LIBRARY_PATH + "/downloads"
+#: The presses a paired computer may ask for, by their path segment.
+PRESSES = ("size", "download", "load", "unload", "remove-card", "remove")
+#: A press's body (``{"model", "confirm"}``) is never larger than this.
+MAX_BODY_BYTES = 8 * 1024
+#: The most of one answer the laptop reads (a library with a search's rows).
+MAX_ANSWER_BYTES = 2 * 1024 * 1024
+HARDWARE_TIMEOUT_S = 15.0
+#: A typed search reaches Hugging Face from the desk (8 s) after its reads.
+VIEW_TIMEOUT_S = 40.0
+DOWNLOADS_TIMEOUT_S = 8.0
+CANCEL_TIMEOUT_S = 20.0
+PRESS_TIMEOUT_S: dict[str, float] = {
+    "size": 30.0,
+    "download": 40.0,
+    "load": L.LOAD_TIMEOUT_S + 30.0,
+    "unload": L.UNLOAD_TIMEOUT_S + 30.0,
+    "remove-card": 30.0,
+    "remove": L.REMOVE_TIMEOUT_S + L.UNLOAD_TIMEOUT_S + 30.0,
+}
+#: A download on another computer is listed here as ``<server id>~<its id>``.
+REMOTE_SEP = "~"
+_ROW_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+
+NO_SUCH_DOWNLOAD = "There is no such download."
+GONE_WORDS = "That computer is no longer paired with this one."
+NO_TOKEN_WORDS = "This computer lost its token for that one. Remove it and pair again."
+
+
+# =========================================================================== #
+# THE DESK
+# =========================================================================== #
+def _this_name(d: Any) -> str:
+    from .model_relay import _this_name as name_of
+
+    return name_of(d)
+
+
+async def _as_desk(d: Any, peer: Any, fn: Any, *args: Any, **kw: Any) -> Any:
+    """Run one blocking library call off the loop, answering *peer*:
+    ``library.ASKING`` is set for it (``asyncio.to_thread`` copies it)."""
+    here = await asyncio.to_thread(_this_name, d)
+    token = L.ASKING.set(L.Asking(here=here, caller=str(getattr(peer, "name", "") or "")[:80],
+                                  peer_id=str(getattr(peer, "id", "") or "")))
+    try:
+        return await asyncio.to_thread(fn, *args, **kw)
+    finally:
+        L.ASKING.reset(token)
+
+
+def hardware_answer(d: Any) -> dict[str, Any]:
+    """This computer's own servers, as a paired computer's menu lists them,
+    each with what it can do and the numbers for its drive. BLOCKING."""
+    asking = L.asking()
+    servers: list[dict[str, Any]] = []
+    for t in L.targets(d)[: L.MAX_PAIRED_SERVERS]:
+        row = L.target_view(t)
+        row["hardware"] = L.hardware_for(t).view()
+        servers.append(row)
+    return {"protocol": PROTOCOL, "computer": asking.here if asking else "", "servers": servers}
+
+
+def downloads_answer(d: Any, peer_id: str) -> dict[str, Any]:
+    """The newest downloads into this computer's own servers; ``yours`` says
+    which ones the computer asking asked for. BLOCKING."""
+    from ..fleet import pulls as P
+
+    mine = {t.id for t in L.targets(d)}
+    mgr = P.manager_for(d)
+    rows: list[dict[str, Any]] = []
+    for row in mgr.list():
+        if row.get("node_id") not in mine:
+            continue
+        rows.append({**row, "yours": mgr.row_peer(str(row.get("id"))) == peer_id})
+    return {"protocol": PROTOCOL, "downloads": rows}
+
+
+def cancel_answer(d: Any, peer_id: str, row_id: str) -> dict[str, Any]:
+    """Cancel a download the computer asking asked for (none other). BLOCKING."""
+    from ..fleet import pulls as P
+
+    mgr = P.manager_for(d)
+    if not peer_id or mgr.row_peer(row_id) != peer_id:
+        raise P.PullRefused(NO_SUCH_DOWNLOAD, status=404)
+    return {"download": mgr.cancel(row_id)}
+
+
+def view_answer(d: Any, server_id: str, q: str) -> dict[str, Any]:
+    """One of this computer's own servers' library (404 in words for any
+    other id: the library would show the first one). BLOCKING."""
+    L.target_for(d, server_id)
+    return L.library_view(d, server_id, q)
+
+
+def press_answer(d: Any, peer: Any, server_id: str, press: str, model: str, confirm: bool,
+                 loop: Any) -> dict[str, Any]:
+    """The desk's own library call for one press. BLOCKING."""
+    from ..fleet import pulls as P
+
+    if press == "size":
+        return L.preview(d, server_id, model)
+    if press == "download":
+        return P.start_download(
+            d, server_id, model, loop=loop, started_by="computer",
+            asked_by=str(getattr(peer, "name", "") or ""), asked_by_peer=str(getattr(peer, "id", "") or ""),
+        )
+    if press == "load":
+        return L.load(d, server_id, model)
+    if press == "unload":
+        return L.unload(d, server_id, model)
+    if press == "remove-card":
+        return L.remove_preview(d, server_id, model)
+    if press == "remove":
+        # Refused without the card's own press, sent by the computer asking.
+        return L.remove(d, server_id, model, confirmed=confirm is True)
+    raise L.LibraryProblem("That is not something a model library does.", status=404)
+
+
+def stop_downloads_of(d: Any, peer: Any) -> int:
+    """The downloads *peer* asked for that still run here stop, with words
+    (its "See and manage my models" went off, or the pairing was removed).
+    BLOCKING; never raises."""
+    try:
+        from ..fleet import pulls as P
+
+        mgr = P.manager_for(d)
+        ids = mgr.asked_by_peer(str(getattr(peer, "id", "") or ""))
+    except Exception:  # noqa: BLE001
+        log.warning("model library: downloads a paired computer asked for could not be read", exc_info=True)
+        return 0
+    words = P.switched_off_words(str(getattr(peer, "name", "") or ""))
+    n = 0
+    for rid in ids:
+        try:
+            mgr.cancel(rid, words=words)
+            n += 1
+        except Exception:  # noqa: BLE001 — the next one still stops
+            log.warning("model library: a download could not be stopped", exc_info=True)
+    return n
+
+
+async def _read_body(request: Request) -> dict[str, Any]:
+    raw = bytearray()
+    async for chunk in request.stream():
+        raw += chunk
+        if len(raw) > MAX_BODY_BYTES:
+            raise HTTPException(status_code=413, detail="That request is too large.")
+    try:
+        body = json.loads(bytes(raw) or b"{}")
+    except ValueError:
+        body = {}
+    return body if isinstance(body, dict) else {}
+
+
+def register(app: Any, d: Any) -> None:
+    """Install the desk's doors (all behind "See and manage my models")."""
+    from ..fleet import pulls as P
+    from .model_relay import SERVER_ID_RX, refusal_response
+
+    async def _door(request: Request) -> Any:
+        from .door import peer_for
+
+        return await peer_for(d.platform, request, A.MANAGE_MODELS, calls=True)
+
+    def _said(status: int, words: str) -> JSONResponse:
+        return JSONResponse({"detail": words}, status_code=status)
+
+    @app.get(HARDWARE_PATH)
+    async def peer_library_hardware(request: Request) -> Any:
+        """This computer's servers and their room, for a paired computer
+        that may see and manage its models (next leaps 43-c)."""
+        try:
+            peer = await _door(request)
+        except HTTPException as exc:
+            return refusal_response(exc)
+        return await _as_desk(d, peer, hardware_answer, d)
+
+    @app.get(DOWNLOADS_PATH)
+    async def peer_library_downloads(request: Request) -> Any:
+        """The downloads into this computer's servers (next leaps 43-c)."""
+        try:
+            peer = await _door(request)
+        except HTTPException as exc:
+            return refusal_response(exc)
+        return await _as_desk(d, peer, downloads_answer, d, str(peer.id))
+
+    @app.post(DOWNLOADS_PATH + "/{download_id}/cancel")
+    async def peer_library_cancel(download_id: str, request: Request) -> Any:
+        """Cancel a download the paired computer asked for (next leaps 43-c)."""
+        try:
+            peer = await _door(request)
+        except HTTPException as exc:
+            return refusal_response(exc)
+        if not _ROW_ID.match(download_id):
+            return _said(404, NO_SUCH_DOWNLOAD)
+        try:
+            return await _as_desk(d, peer, cancel_answer, d, str(peer.id), download_id)
+        except P.PullRefused as exc:
+            return _said(exc.status, exc.words)
+
+    @app.get(LIBRARY_PATH + "/{server_id}")
+    async def peer_library_view(server_id: str, request: Request, q: str = "") -> Any:
+        """One of this computer's servers' library (next leaps 43-c)."""
+        try:
+            peer = await _door(request)
+        except HTTPException as exc:
+            return refusal_response(exc)
+        if not SERVER_ID_RX.match(server_id):
+            return _said(404, "That model server is not one of yours.")
+        try:
+            return await _as_desk(d, peer, view_answer, d, server_id, L.clean_search_words(q))
+        except L.LibraryProblem as exc:
+            return _said(exc.status, exc.words)
+
+    @app.post(LIBRARY_PATH + "/{server_id}/{press}")
+    async def peer_library_press(server_id: str, press: str, request: Request) -> Any:
+        """One press on one of this computer's servers, asked by a paired
+        computer; recorded as asked by it (next leaps 43-c)."""
+        try:
+            peer = await _door(request)
+        except HTTPException as exc:
+            return refusal_response(exc)
+        if press not in PRESSES or not SERVER_ID_RX.match(server_id):
+            return _said(404, "That is not something a model library does.")
+        try:
+            body = await _read_body(request)
+        except HTTPException as exc:
+            return refusal_response(exc)
+        model = " ".join(str(body.get("model") or "").split())[:200]
+        loop = asyncio.get_running_loop()
+        try:
+            out = await _as_desk(d, peer, press_answer, d, peer, server_id, press, model,
+                                 body.get("confirm") is True, loop)
+        except (L.LibraryProblem, P.PullRefused) as exc:
+            return _said(exc.status, exc.words)
+        action = {"load": L.LOAD, "unload": L.UNLOAD, "remove": L.REMOVE}.get(press)
+        if action:
+            await L.announce(d, action, out, by="computer", asked_by=str(peer.name or ""))
+        return out
+
+
+# =========================================================================== #
+# THE LAPTOP
+# =========================================================================== #
+_LOCK = threading.Lock()
+
+
+def _libs(d: Any) -> dict[str, Any]:
+    libs = getattr(d, "peer_libraries", None)
+    if not isinstance(libs, dict):
+        libs = {}
+        try:
+            d.peer_libraries = libs
+        except Exception:  # noqa: BLE001 — a double without attributes
+            pass
+    return libs
+
+
+def forget(d: Any, peer_id: str) -> None:
+    """What a paired computer said about its library is dropped (it said no,
+    or the pairing is gone): its servers leave the menu."""
+    with _LOCK:
+        _libs(d).pop(str(peer_id), None)
+
+
+def _keep(d: Any, peer_id: str, entry: dict[str, Any]) -> None:
+    with _LOCK:
+        _libs(d)[str(peer_id)] = entry
+
+
+def _txt(value: Any, limit: int = 200) -> str:
+    """Another computer's words, as data: control characters gone, spaces
+    folded, masked, cut."""
+    from .model_relay import _clean
+
+    text = _clean(value, limit * 2)
+    try:
+        from ..detections.redact import mask
+
+        text = str(mask(text))
+    except Exception:  # noqa: BLE001
+        pass
+    return text[:limit]
+
+
+def _int(value: Any) -> "int | None":
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
+
+
+def _data(value: Any, depth: int = 0) -> Any:
+    """Any JSON value from another computer, bounded and cleaned."""
+    if depth > 6 or value is None or isinstance(value, bool):
+        return None if depth > 6 else value
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, str):
+        return _txt(value, 600)
+    if isinstance(value, list):
+        return [_data(x, depth + 1) for x in value[:200]]
+    if isinstance(value, dict):
+        return {str(k)[:60]: _data(x, depth + 1) for k, x in list(value.items())[:80]}
+    return None
+
+
+def hardware_of(raw: Any, computer: str) -> dict[str, Any]:
+    """Another computer's numbers, as ``Hardware.view`` gives them: whole
+    numbers only; one it did not send stays ``None`` (not known, never 0)."""
+    r = raw if isinstance(raw, dict) else {}
+    gpus = None
+    if isinstance(r.get("gpus"), list):
+        gpus = [
+            {"name": _txt(g.get("name"), 80), "total": _int(g.get("total")), "free": _int(g.get("free"))}
+            for g in r["gpus"][:8]
+            if isinstance(g, dict)
+        ]
+    return {
+        "this_pc": False,
+        "computer": computer,
+        "total_ram": _int(r.get("total_ram")),
+        "free_ram": _int(r.get("free_ram")),
+        "gpus": gpus,
+        "model_dir": _txt(r.get("model_dir"), 200),
+        "model_disk_free": _int(r.get("model_disk_free")),
+        "model_disk_total": _int(r.get("model_disk_total")),
+    }
+
+
+def server_of(raw: Any) -> "dict[str, Any] | None":
+    """One server from another computer's answer, its presses held to what
+    its kind can do (``library.ABILITIES``)."""
+    from .model_relay import SERVER_ID_RX
+
+    if not isinstance(raw, dict):
+        return None
+    sid = str(raw.get("id") or "")
+    if not SERVER_ID_RX.match(sid):
+        return None
+    kind = str(raw.get("kind") or "unknown")
+    if kind not in L.ABILITIES:
+        kind = "unknown"
+    ab = L.ABILITIES[kind]
+    said = raw.get("actions") if isinstance(raw.get("actions"), dict) else {}
+    actions: dict[str, Any] = {a: said.get(a) is True and ab.get(a) in (True, "router") for a in L.ACTIONS}
+    actions["why"] = _txt(said.get("why"), 400)
+    return {
+        "id": sid,
+        "label": _txt(raw.get("label"), 120) or sid,
+        "kind": kind,
+        "downloads": raw.get("downloads") is True and ab.get("download") is True,
+        "download_why": _txt(raw.get("download_why"), 400),
+        "actions": actions,
+        "hardware": hardware_of(raw.get("hardware"), ""),
+    }
+
+
+def _note(store: Any, peer: Any, on: bool) -> None:
+    from .model_relay import _note_word
+
+    _note_word(store, peer, on, A.MANAGE_MODELS)
+
+
+async def refresh(d: Any, peer: Any) -> str:
+    """Ask one paired computer which of its servers this one may see and
+    manage. ``shared`` / ``refused`` / ``unreached`` / ``off``. One bounded
+    request; never raises."""
+    from . import link as LK
+    from .store import store_for
+
+    pid = str(getattr(peer, "id", "") or "")
+    try:
+        store = await asyncio.to_thread(store_for, d.platform)
+        token = await asyncio.to_thread(store.out_token, peer)
+    except Exception:  # noqa: BLE001
+        return "unreached"
+    if not token:
+        forget(d, pid)
+        return "off"
+    address = str(peer.address).rstrip("/")
+    try:
+        status, text = await LK._request(  # noqa: SLF001 — the pairing's one bounded request
+            "GET", address + HARDWARE_PATH, address=address, token=token, seconds=HARDWARE_TIMEOUT_S,
+            max_bytes=MAX_ANSWER_BYTES,
+        )
+    except LK.LinkFailed:
+        return "unreached"  # its last answer stays; showing a server says it did not answer
+    if status in (401, 403, 404):
+        forget(d, pid)
+        if status == 403:
+            await asyncio.to_thread(_note, store, peer, False)
+        return "refused"
+    if status != 200:
+        return "unreached"
+    try:
+        raw = json.loads(text)
+    except ValueError:
+        raw = {}
+    raw = raw if isinstance(raw, dict) else {}
+    servers = [s for s in (server_of(x) for x in list(raw.get("servers") or [])[: L.MAX_PAIRED_SERVERS]) if s]
+    _keep(d, pid, {"name": str(getattr(peer, "name", "") or ""), "manage": True, "servers": servers})
+    await asyncio.to_thread(_note, store, peer, True)
+    return "shared"
+
+
+# --- the calls the routes and chat make: here, or on the other computer --- #
+def _target(d: Any, node_id: str) -> "L.Target | None":
+    want = str(node_id or "").strip()
+    return next((t for t in L.targets(d) if t.id == want), None)
+
+
+def _shown(d: Any, node_id: str) -> "L.Target | None":
+    """The server ``library_view`` would show for *node_id*."""
+    all_targets = L.targets(d)
+    want = str(node_id or "").strip()
+    found = next((t for t in all_targets if t.id == want), None) if want else None
+    return found or (all_targets[0] if all_targets else None)
+
+
+def _need_manage(t: "L.Target") -> None:
+    if t.manage is not True:
+        raise L.LibraryProblem(L.manage_off_words(t.computer), status=403)
+
+
+async def _ask(d: Any, t: "L.Target", method: str, path: str, *, body: Any = None, seconds: float) -> dict[str, Any]:
+    """One bounded request to the paired computer *t* is on; its JSON answer,
+    or :class:`library.LibraryProblem` in words (its own refusal when it
+    gave one)."""
+    from . import link as LK
+    from .model_relay import sync_later
+    from .store import store_for
+
+    store = await asyncio.to_thread(store_for, d.platform)
+    peer = await asyncio.to_thread(lambda: next((p for p in store.list() if str(p.id) == t.peer_id), None))
+    if peer is None:
+        raise L.LibraryProblem(GONE_WORDS, status=404)
+    token = await asyncio.to_thread(store.out_token, peer)
+    if not token:
+        raise L.LibraryProblem(NO_TOKEN_WORDS, status=409)
+    address = str(peer.address).rstrip("/")
+    try:
+        status, text = await LK._request(  # noqa: SLF001
+            method, address + path, address=address, token=token, body=body, seconds=seconds,
+            max_bytes=MAX_ANSWER_BYTES,
+        )
+    except LK.LinkFailed as exc:
+        tail = f" Nothing was changed on {t.computer}." if method == "POST" else ""
+        raise L.LibraryProblem(exc.words + tail, status=502) from None
+    if status // 100 != 2:
+        words = LK._detail(text) or LK._refused(status, text, address).words  # noqa: SLF001
+        if status == 403:
+            sync_later(d, peer.name)  # its switch went off there: the menu follows its word
+        raise L.LibraryProblem(words, status=status if status in (400, 403, 404, 409, 413, 429) else 502)
+    try:
+        data = json.loads(text)
+    except ValueError:
+        data = None
+    if not isinstance(data, dict):
+        raise L.LibraryProblem(f"{t.computer} answered, but its answer could not be read.", status=502)
+    return data
+
+
+def _mapped(out: Any, t: "L.Target") -> dict[str, Any]:
+    """Another computer's answer to a press, as this computer's: cleaned, its
+    server named by this computer's id for it."""
+    got = _data(out) if isinstance(out, dict) else {}
+    if "node_id" in got:
+        got["node_id"] = t.id
+    if isinstance(got.get("server"), dict):
+        got["server"] = L.target_view(t)
+    elif "server" in got:
+        got["server"] = t.label
+    return got
+
+
+def _remote_row(raw: Any, t: "L.Target", *, yours: "bool | None" = None) -> "dict[str, Any] | None":
+    """A download on another computer, as this computer's list shows it."""
+    if not isinstance(raw, dict):
+        return None
+    row = _data(raw)
+    rid = str(row.get("id") or "")
+    if not _ROW_ID.match(rid):
+        return None
+    mine = row.get("yours") is True if yours is None else yours
+    state = row.get("state") if row.get("state") in ("downloading", "done", "stopped", "failed") else "failed"
+    row.update(
+        id=f"{t.id}{REMOTE_SEP}{rid}",
+        node_id=t.id,
+        state=state,
+        remote=True,
+        computer=t.computer,
+        server=t.label,
+        # Its models reach this computer's menu only through "Use my models".
+        in_menu=False,
+        menu_step="",
+        yours=mine,
+        can_cancel=state == "downloading" and mine,
+    )
+    row.pop("yours_peer", None)
+    return row
+
+
+async def view(d: Any, node_id: str = "", q: str = "") -> dict[str, Any]:
+    """``GET /fleet/library``: here, or the paired computer's own answer."""
+    t = await asyncio.to_thread(_shown, d, node_id)
+    if t is None or not t.computer:
+        return await asyncio.to_thread(L.library_view, d, node_id, q)
+    base = await asyncio.to_thread(L.library_view, d, t.id, "" if t.manage else q)
+    if t.manage is not True:
+        return base
+    path = f"{LIBRARY_PATH}/{t.remote_id}"
+    words = L.clean_search_words(q)
+    if words:
+        path += "?" + urlencode({"q": words})
+    try:
+        got = await _ask(d, t, "GET", path, seconds=VIEW_TIMEOUT_S)
+    except L.LibraryProblem as exc:
+        if exc.status == 502:
+            base["summary"] = L.unreached_words(t.computer, exc.words)
+        else:
+            base["summary"] = "Free space: not known. " + exc.words
+        base["server"] = {**base["server"], "actions": {a: False for a in L.ACTIONS} | {"why": exc.words},
+                          "downloads": False}
+        base["models"] = [{**r, "can_download": False} for r in base["models"]]
+        base["installed_models"] = [
+            {**r, "can_load": False, "can_unload": False, "can_remove": False} for r in base["installed_models"]
+        ]
+        return base
+    return _overlay(base, t, got)
+
+
+def _overlay(base: dict[str, Any], t: "L.Target", got: dict[str, Any]) -> dict[str, Any]:
+    said = server_of({**(got.get("server") if isinstance(got.get("server"), dict) else {}), "id": t.remote_id})
+    said = {**(said or {}), "id": t.remote_id, "label": t.label}
+    there = L.remote_target(t.id, t.computer, True, said, node=t.node, peer_id=t.peer_id, listed=t.listed)
+    server = L.target_view(there)
+    acts = server["actions"]
+    downloads = there.downloads
+
+    def _models(raw: Any) -> list[dict[str, Any]]:
+        out = []
+        for r in (raw if isinstance(raw, list) else [])[:200]:
+            if not isinstance(r, dict):
+                continue
+            row = _data(r)
+            row["fit"] = row.get("fit") if row.get("fit") in L.FIT_MARKS else L.UNKNOWN
+            row["can_download"] = row.get("can_download") is True and downloads
+            out.append(row)
+        return out
+
+    installed_models = []
+    for r in (got.get("installed_models") if isinstance(got.get("installed_models"), list) else [])[:200]:
+        if not isinstance(r, dict):
+            continue
+        row = _data(r)
+        row["can_load"] = row.get("can_load") is True and acts[L.LOAD]
+        row["can_unload"] = row.get("can_unload") is True and acts[L.UNLOAD]
+        row["can_remove"] = row.get("can_remove") is True and acts[L.REMOVE]
+        installed_models.append(row)
+    search = got.get("search") if isinstance(got.get("search"), dict) else {}
+    base.update(
+        server=server,
+        servers=[server if s.get("id") == t.id else s for s in base.get("servers") or []],
+        hardware=hardware_of(got.get("hardware"), t.computer),
+        summary=_txt(got.get("summary"), 600),
+        models=_models(got.get("models")),
+        installed=[r for r in (_data(got.get("installed")) or []) if isinstance(r, dict)][:200],
+        installed_why=_txt(got.get("installed_why"), 200),
+        installed_models=installed_models,
+        search={"words": _txt(search.get("words"), 80), "models": _models(search.get("models")),
+                "why": _txt(search.get("why"), 400)},
+        checked=_txt(got.get("checked"), 20) or base.get("checked"),
+    )
+    return base
+
+
+async def preview(d: Any, node_id: str, model: str) -> dict[str, Any]:
+    """What a download would be, before it starts: here, or asked there."""
+    t = await asyncio.to_thread(_target, d, node_id)
+    if t is None or not t.computer:
+        return await asyncio.to_thread(L.preview, d, node_id, model)
+    _need_manage(t)
+    out = await _ask(d, t, "POST", f"{LIBRARY_PATH}/{t.remote_id}/size", body={"model": model},
+                     seconds=PRESS_TIMEOUT_S["size"])
+    return _mapped(out, t)
+
+
+async def download(d: Any, node_id: str, model: str, *, loop: Any, started_by: str) -> dict[str, Any]:
+    """Start a download (the press, or chat's approved card): here, or asked
+    there. ``{"download": row, "preview": what was shown}``."""
+    from ..fleet import pulls as P
+
+    t = await asyncio.to_thread(_target, d, node_id)
+    if t is None or not t.computer:
+        return await asyncio.to_thread(P.start_download, d, node_id, model, loop=loop, started_by=started_by)
+    _need_manage(t)
+    out = await _ask(d, t, "POST", f"{LIBRARY_PATH}/{t.remote_id}/download", body={"model": model},
+                     seconds=PRESS_TIMEOUT_S["download"])
+    row = _remote_row(out.get("download"), t, yours=True)
+    if row is None:
+        raise L.LibraryProblem(f"{t.computer} answered, but did not say the download started.", status=502)
+    return {"download": row, "preview": _mapped(out.get("preview"), t)}
+
+
+async def act(d: Any, action: str, node_id: str, model: str, *, confirmed: bool = False) -> dict[str, Any]:
+    """Load, Unload or Remove: here, or asked there (Remove only with its
+    card's press, *confirmed*)."""
+    fn = {L.LOAD: L.load, L.UNLOAD: L.unload, L.REMOVE: L.remove}[action]
+    t = await asyncio.to_thread(_target, d, node_id)
+    if t is None or not t.computer:
+        kw = {"confirmed": confirmed is True} if action == L.REMOVE else {}
+        return await asyncio.to_thread(fn, d, node_id, model, **kw)
+    _need_manage(t)
+    body: dict[str, Any] = {"model": model}
+    if action == L.REMOVE:
+        body["confirm"] = confirmed is True
+    out = await _ask(d, t, "POST", f"{LIBRARY_PATH}/{t.remote_id}/{action}", body=body,
+                     seconds=PRESS_TIMEOUT_S[action])
+    return _mapped(out, t)
+
+
+async def remove_card(d: Any, node_id: str, model: str) -> dict[str, Any]:
+    """The Remove card's words, before anything is removed."""
+    t = await asyncio.to_thread(_target, d, node_id)
+    if t is None or not t.computer:
+        return await asyncio.to_thread(L.remove_preview, d, node_id, model)
+    _need_manage(t)
+    out = await _ask(d, t, "POST", f"{LIBRARY_PATH}/{t.remote_id}/remove-card", body={"model": model},
+                     seconds=PRESS_TIMEOUT_S["remove-card"])
+    return _mapped(out, t)
+
+
+async def downloads(d: Any) -> list[dict[str, Any]]:
+    """This computer's downloads, and those on each paired computer that
+    lets this one manage its models and has a server that downloads (one
+    bounded request each; one that does not answer adds none)."""
+    from ..fleet import pulls as P
+    from .model_relay import peer_node_id
+
+    mgr = await asyncio.to_thread(P.manager_for, d)
+    rows = await asyncio.to_thread(mgr.list)
+    all_targets = await asyncio.to_thread(L.targets, d)
+    by_id = {t.id: t for t in all_targets}
+    asked: dict[str, L.Target] = {}
+    for t in all_targets:
+        if t.computer and t.manage is True and t.downloads:
+            asked.setdefault(t.peer_id, t)
+    for peer_id, t in asked.items():
+        try:
+            got = await _ask(d, t, "GET", DOWNLOADS_PATH, seconds=DOWNLOADS_TIMEOUT_S)
+        except L.LibraryProblem:
+            continue
+        for raw in list(got.get("downloads") or [])[: P.LIST_LIMIT]:
+            if not isinstance(raw, dict):
+                continue
+            nid = peer_node_id(peer_id, str(raw.get("node_id") or ""))
+            row = _remote_row(raw, by_id.get(nid) or t)
+            if row is not None:
+                rows.append(row)
+    rows.sort(key=lambda r: str(r.get("started_at") or ""), reverse=True)
+    return rows
+
+
+async def cancel(d: Any, download_id: str) -> dict[str, Any]:
+    """Cancel: here, or on the paired computer the download runs on."""
+    from ..fleet import pulls as P
+
+    if REMOTE_SEP not in str(download_id):
+        mgr = await asyncio.to_thread(P.manager_for, d)
+        return await asyncio.to_thread(mgr.cancel, download_id)
+    nid, rid = str(download_id).split(REMOTE_SEP, 1)
+    t = await asyncio.to_thread(_target, d, nid)
+    if t is None or not t.computer or not _ROW_ID.match(rid):
+        raise P.PullRefused(NO_SUCH_DOWNLOAD, status=404)
+    out = await _ask(d, t, "POST", f"{DOWNLOADS_PATH}/{rid}/cancel", body={}, seconds=CANCEL_TIMEOUT_S)
+    row = _remote_row(out.get("download"), t, yours=True)
+    if row is None:
+        raise P.PullRefused(NO_SUCH_DOWNLOAD, status=404)
+    return row
+
+
+__all__ = [
+    "HARDWARE_PATH", "LIBRARY_PATH", "DOWNLOADS_PATH", "PRESSES", "REMOTE_SEP",
+    "register", "refresh", "forget", "stop_downloads_of",
+    "view", "preview", "download", "act", "remove_card", "downloads", "cancel",
+]

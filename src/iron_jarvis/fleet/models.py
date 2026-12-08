@@ -29,7 +29,10 @@ from pydantic import BaseModel
 #: What kind of server lives at a base URL. ``"openai-compat"`` is the honest
 #: fallback for something that answers ``/v1/models`` but identifies as nothing
 #: more specific; ``"unknown"`` means detection has not run or failed.
-NodeKind = Literal["ollama", "vllm", "litellm", "openai-compat", "unknown"]
+#: Next leaps 43-c: ``"lmstudio"`` (LM Studio 0.4 and newer, told apart by its
+#: own ``/api/v1/models``) and ``"llamacpp"`` (llama.cpp's router mode, told
+#: apart by ``/models`` entries that carry a status).
+NodeKind = Literal["ollama", "vllm", "litellm", "lmstudio", "llamacpp", "openai-compat", "unknown"]
 
 #: Reachability, as four distinct facts. ``"not-probeable"`` is the load-bearing
 #: one: the node is KNOWN (a proxy told us about it) but unreachable from this

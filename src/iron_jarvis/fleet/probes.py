@@ -316,7 +316,34 @@ def detect_kind(
     if resp is not None and "vllm:" in str(getattr(resp, "text", "") or ""):
         return "vllm", ""
 
-    # 4. Anything else speaking the OpenAI API (LM Studio, llama.cpp, TGI…).
+    # 4. LM Studio 0.4 and newer (next leaps 43-c): its own REST API lists
+    #    what is installed and what is loaded under ``models``.
+    resp = _try("/api/v1/models")
+    if refused:
+        return "unknown", NEEDS_KEY_REASON
+    if resp is not None:
+        try:
+            if isinstance(_payload(resp).get("models"), list):
+                return "lmstudio", ""
+        except ProbeUnreachable:
+            pass
+
+    # 5. llama.cpp's router mode (next leaps 43-c): ``/models`` whose entries
+    #    carry a status (loaded / unloaded / loading). One model served on
+    #    its own (no router) has no status and reads as a plain server.
+    resp = _try("/models")
+    if refused:
+        return "unknown", NEEDS_KEY_REASON
+    if resp is not None:
+        try:
+            data = _payload(resp).get("data")
+        except ProbeUnreachable:
+            data = None
+        if isinstance(data, list) and any(_router_entry(e) for e in data[:200]):
+            return "llamacpp", ""
+
+    # 6. Anything else speaking the OpenAI API (an older LM Studio, llama.cpp
+    #    serving one model, TGI…).
     resp = _try("/v1/models")
     if refused:
         return "unknown", NEEDS_KEY_REASON
@@ -701,6 +728,67 @@ def _probe_litellm(
     return snap, children
 
 
+def _router_entry(e: Any) -> bool:
+    """A llama.cpp router's ``/models`` entry: an id and a status with a value."""
+    return isinstance(e, dict) and bool(e.get("id")) and isinstance(e.get("status"), dict) and isinstance(
+        e["status"].get("value"), str
+    )
+
+
+def lmstudio_models(payload: dict[str, Any]) -> list[ModelEntry]:
+    """LM Studio's ``/api/v1/models``: each model it has, loaded or not, the
+    room its first loaded copy was given. A number it does not report (it
+    reports no memory use) stays ``None``."""
+    out: list[ModelEntry] = []
+    for m in payload.get("models") or []:
+        if not isinstance(m, dict) or not m.get("key"):
+            continue
+        inst = [i for i in (m.get("loaded_instances") or []) if isinstance(i, dict)]
+        cfg = (inst[0].get("config") if inst else None) or {}
+        quant = m.get("quantization") if isinstance(m.get("quantization"), dict) else {}
+        out.append(ModelEntry(
+            id=str(m.get("key")),
+            loaded=bool(inst),
+            size_bytes=_int(m.get("size_bytes")),
+            context_length=_int(cfg.get("context_length")) if isinstance(cfg, dict) else None,
+            parameter_size=str(m.get("params_string") or ""),
+            quantization=str(quant.get("name") or ""),
+            max_model_len=_int(m.get("max_context_length")),
+        ))
+    return out
+
+
+def llamacpp_models(payload: dict[str, Any]) -> list[ModelEntry]:
+    """llama.cpp's router ``/models``: each model it can serve, loaded when
+    its status says so. It reports no size and no room: both ``None``."""
+    return [
+        ModelEntry(id=str(e["id"]), loaded=e["status"]["value"] == "loaded")
+        for e in (payload.get("data") or [])
+        if _router_entry(e)
+    ]
+
+
+def _native_snapshot(node: FleetNode, models: list[ModelEntry]) -> NodeSnapshot:
+    return NodeSnapshot(
+        node=node,
+        status="online",
+        evidence="direct",
+        metrics_supported=False,
+        metrics_reason="This server lists its models and which are loaded, but has no Prometheus /metrics endpoint",
+        metrics=None,
+        rates=None,
+        models=models,
+    )
+
+
+def _probe_lmstudio(node: FleetNode, root: str, get: Getter) -> NodeSnapshot:
+    return _native_snapshot(node, lmstudio_models(_payload(_fetch(get, f"{root}/api/v1/models"))))
+
+
+def _probe_llamacpp(node: FleetNode, root: str, get: Getter) -> NodeSnapshot:
+    return _native_snapshot(node, llamacpp_models(_payload(_fetch(get, f"{root}/models"))))
+
+
 def _probe_openai_compat(node: FleetNode, root: str, get: Getter) -> NodeSnapshot:
     """``/v1/models`` is all a generic OpenAI-compatible server owes us."""
     listing = _payload(_fetch(get, f"{root}/v1/models"))
@@ -853,6 +941,10 @@ def probe_node(
             snap = _probe_vllm(node, root, get)
         elif node.kind == "litellm":
             snap, children = _probe_litellm(node, root, get, metrics_memo)
+        elif node.kind == "lmstudio":
+            snap = _probe_lmstudio(node, root, get)
+        elif node.kind == "llamacpp":
+            snap = _probe_llamacpp(node, root, get)
         elif node.kind == "openai-compat":
             snap = _probe_openai_compat(node, root, get)
         else:

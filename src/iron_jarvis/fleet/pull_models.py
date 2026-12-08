@@ -36,8 +36,14 @@ class ModelDownload(SQLModel, table=True):
     #: ``downloading`` | ``done`` | ``stopped`` (Cancel, or the app closed) |
     #: ``failed``.
     state: str = "downloading"
-    #: Who started it: ``page`` (the Download press) or ``chat`` (an approved card).
+    #: Who started it: ``page`` (the Download press), ``chat`` (an approved
+    #: card) or ``computer`` (a paired computer asked, next leaps 43-c).
     started_by: str = "page"
+    #: 43-c: the paired computer that asked for it (its name here, and the
+    #: pairing's id: switching "See and manage my models" off for it, or
+    #: removing it, stops what it asked for). "" for this computer's own.
+    asked_by: str = ""
+    asked_by_peer: str = Field(default="", index=True)
     started_at: datetime = Field(default_factory=utcnow)
     finished_at: datetime | None = None
     #: Why it stopped or failed, in plain words ("" while it runs or once done).
