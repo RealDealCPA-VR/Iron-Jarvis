@@ -129,7 +129,7 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
-## Review comments answered while you sleep (v1.706.0)
+## Review comments answered while you sleep (v1.707.0)
 
 When people comment on the pull request of a coding session (Chat › Code),
 the night shift can now answer them for you. In the morning the answers are
@@ -162,13 +162,20 @@ branch and your replies.
   step that needs your OK is not done, and that answer is not committed. A
   comment whose answer stopped is not tried again by itself: it waits for
   your **Answer these**. Emergency stop stops the run at once.
+- **Stopped means stopped.** An answer cut off by a restart, or stopped at
+  its account's limit, is not carried on by itself afterwards, and **Resume
+  when ready** says why instead of waiting: send a message in the session to
+  carry on. A fix of failing checks and a settle of a clash work the same way
+  now.
 - **Your pay-per-use limit holds.** On a model billed per use, the answers
   and the night tasks share what is left of your pay-per-use limit (Settings ›
   Models › Model team). What each answer spends counts toward the month as
-  it ends, so the next one gets only what is left after it, and work running
-  at the same time never spends more than that together. An answer that
-  reaches the limit stops and is not committed. With nothing left, or the
-  limit at $0, no comment is answered, and Last night says why.
+  it ends, so the next one gets only what is left after it. Answers, night
+  tasks and a night task tried on several models share that room while they
+  run: what one spends, the others no longer have. What a reply's helpers
+  spend inside it is not counted yet. An answer that reaches the limit stops
+  and is not committed. With nothing left, or the limit at $0, no comment is
+  answered, and Last night says why.
 - **Nothing leaves this PC.** Each answer is one commit on the session's
   branch, not pushed, and no reply is posted. In the morning, **Last night**
   lists each session: *2 review comments answered on ij/fix (2 commits), not

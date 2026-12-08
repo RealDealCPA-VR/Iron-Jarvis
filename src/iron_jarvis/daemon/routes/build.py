@@ -3550,7 +3550,7 @@ GUARDED_KEY = "guardedBy"
 #: ...and why a carry-on by itself of such a turn does not start (a restart's
 #: pass logs it; an account's wait ends with it on the session's limit card).
 GUARDED_CARRY_ON = (
-    "Iron Jarvis started this reply by itself, to fix failing checks, settle a clash with the base or answer "
+    "Iron Jarvis started this reply by itself, to fix failing checks, settle a clash with the main branch or answer "
     "review comments, so it is never carried on by itself. Send a message to carry on."
 )
 
