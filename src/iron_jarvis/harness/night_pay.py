@@ -22,6 +22,15 @@ month, so every one of twenty overnight answers could spend it again.
   the turn leaves the list — the turn's task ends only after, so the next
   turn of a run is given what is left after it.
 
+* A NIGHT TASK TRIED ON SEVERAL MODELS (26-d review round 3): its attempts
+  billed per use are ONE entry, listed under the attempts turn's own id
+  (``routes/build_attempts`` through ``pay_room(..., turn_id=)``); their
+  metered spend together is noted as each call comes
+  (``attempts.run_attempts``), their shared cap (``attempts.SharedCap``) is met
+  by the same rule as a turn's (:func:`met_together`), and the entry ends
+  after their spend is written (``attempts._keep_spend``), so answers, night
+  turns and attempts going at once all see each other's spend live.
+
 Every read and write of the list is under :data:`_LOCK` (in memory only: a
 restart lists nothing; what an ended turn spent is in the database).
 """
@@ -126,6 +135,28 @@ def note(turn_id: str, dollars: float) -> None:
             _LIVE[tid] = max(_LIVE[tid], value)
 
 
+def met_together(turn_id: str, total: float) -> bool:
+    """ONE rule for every listed entry's cap (:class:`SharedPayCap` and a
+    night task's attempts, ``attempts.SharedCap``): the entry has spent
+    ``total`` so far (noted), and is what was left when it began used up by it
+    and the OTHER listed entries together? False when it is not listed. Never
+    raises."""
+    try:
+        mine = max(0.0, float(total or 0.0))
+    except (TypeError, ValueError):
+        mine = 0.0
+    with _LOCK:
+        tid = str(turn_id or "")
+        share = _SHARE.get(tid)
+        if share is None:
+            return False
+        if tid in _LIVE:
+            _LIVE[tid] = max(_LIVE[tid], mine)
+        cap, spent, _room = share
+        used = spent + _others(tid) + _LIVE.get(tid, mine)
+    return used >= cap
+
+
 def end(turn_id: str, keep: "Callable[[float], Any] | None" = None) -> float:
     """The turn ended: what it spent is written by ``keep`` (the month's
     record) BEFORE it leaves the list. Returns the dollars. BLOCKING; never
@@ -190,14 +221,10 @@ class SharedPayCap(ReplyCap):
             mine = 0.0
         with _LOCK:
             share = _SHARE.get(self.turn_id)
-            if share is None:
-                return None
-            if self.turn_id in _LIVE:
-                _LIVE[self.turn_id] = max(_LIVE[self.turn_id], mine)
-            cap, spent, room = share
-            used = spent + _others(self.turn_id) + _LIVE.get(self.turn_id, mine)
-        if used >= cap:
-            return {"kind": "cost", "limit": float(room), "of": PAY_LEFT}
+        if share is None:
+            return None
+        if met_together(self.turn_id, mine):
+            return {"kind": "cost", "limit": float(share[2]), "of": PAY_LEFT}
         return None
 
 
@@ -210,4 +237,5 @@ def shared(cap: "ReplyCap | None", turn_id: str) -> "ReplyCap | None":
                         of=cap.of, turn_id=str(turn_id))
 
 
-__all__ = ["MIN_ROOM", "SharedPayCap", "begin", "clear", "end", "forget", "going", "listed", "note", "shared"]
+__all__ = ["MIN_ROOM", "SharedPayCap", "begin", "clear", "end", "forget", "going", "listed", "met_together", "note",
+           "shared"]

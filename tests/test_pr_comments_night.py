@@ -867,6 +867,54 @@ def test_turns_going_at_once_share_one_room():
         NP.clear()
 
 
+def test_a_night_tasks_attempts_and_an_answer_going_at_once_share_one_room():
+    """26-d review round 3: a night task tried on several models is ONE entry
+    of the room (listed under its turn's id): an answer that begins meanwhile
+    is given what the attempts have not spent, the attempts' shared cap counts
+    the answer's spend as it grows and the answer's counts theirs, and their
+    entry leaves only once their spend is kept."""
+    from iron_jarvis.harness import attempts as A
+    from iron_jarvis.harness import reply_cap as RC
+
+    def attempt(n: int) -> A.Attempt:
+        return A.Attempt(id=f"try{n}", target=A.Target(label=f"M{n}", provider=f"p{n}", model="m"), pin=None,
+                         git={}, folder="", sid=f"s{n}", turn_id=f"bt_try.try{n}", cost="pay")
+
+    NP.clear()
+    kept: list[float] = []
+    try:
+        # $1 left: the attempts begin first (``build_attempts`` lists them).
+        assert NP.begin("bt_try", 1.0, lambda: sum(kept)) == pytest.approx(1.0)
+        a1, a2 = attempt(1), attempt(2)
+        plan = A.Plan(thread_id="t", turn_id="bt_try", task="x", history=[], summary="", setup={},
+                      project_id="", start=None, attempts=[a1, a2], pay_room=1.0)
+        a1.usage["cost_usd"] = 0.3
+        A._note_paid(plan)
+        assert NP.going() == pytest.approx(0.3)
+        # An overnight answer begins: what the attempts have not spent.
+        assert NP.begin("bt_answer", 1.0, lambda: sum(kept)) == pytest.approx(0.7)
+        answer = NP.shared(RC.ReplyCap(usd=0.7, started_at=RC.WALL(), of=RC.PAY_LEFT), "bt_answer")
+        cap = A.attempt_cap(plan, a2)
+        assert cap.met(0.1) is None and answer.met(0.1) is None
+        # The answer spends $0.40: the attempts see it live ($0.30 + $0.30 of
+        # their own and the answer's $0.40 reach $1; their own $0.60 does not).
+        NP.note("bt_answer", 0.4)
+        assert cap.met(0.3) == {"kind": "cost", "limit": 1.0, "of": RC.PAY_LEFT}
+        # ...and the answer sees theirs as their calls come: $0.60 of theirs
+        # and its own $0.40 (under its own $0.70) reach $1.
+        a2.usage["cost_usd"] = 0.3
+        A._note_paid(plan)
+        assert answer.met(0.4) == {"kind": "cost", "limit": pytest.approx(0.7), "of": RC.PAY_LEFT}
+        # The attempts end: written first (``_keep_spend``), then off the
+        # list; what they spent stays counted for the answer, which read the
+        # month before it was written.
+        assert NP.end("bt_try") == pytest.approx(0.6)
+        assert not NP.listed("bt_try") and NP.going() == pytest.approx(0.4)
+        assert answer.met(0.4) is not None
+    finally:
+        NP.clear()
+
+
 async def test_the_pc_is_not_held_awake_for_comments_the_pass_would_never_take(app, tmp_path, monkeypatch):
     w = await _world(app, tmp_path, monkeypatch)
     sid = w["sid"]

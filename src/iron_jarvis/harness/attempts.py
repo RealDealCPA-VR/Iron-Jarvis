@@ -1981,8 +1981,15 @@ class SharedCap:
             if got is not None:
                 return got
         if self.pay_usd is not None:
+            from . import night_pay as _np
+
             paid = sum(a.metered_usd() for a in self.plan.attempts if a is not self.me and a.cost == "pay")
-            if paid + max(0.0, float(cost_so_far or 0.0)) >= float(self.pay_usd):
+            total = paid + max(0.0, float(cost_so_far or 0.0))
+            # 26-d review round 3: the attempts are ONE entry of the shared
+            # pay-per-use room (listed under the attempts turn's id): met too
+            # once what the other turns Iron Jarvis runs by itself spent since
+            # leaves no room (an overnight answer going at the same time).
+            if total >= float(self.pay_usd) or _np.met_together(self.plan.turn_id, total):
                 # Fourth review CS5: whose limit — never "this session's".
                 return {"kind": "cost", "limit": float(self.pay_usd), "of": PAY_LEFT}
         return None
@@ -2085,6 +2092,17 @@ async def _run_one(platform: Any, personas: dict, plan: Plan, a: Attempt, queue:
         with contextlib.suppress(BaseException):
             await asyncio.shield(_end_programs(a.sid))
         queue.put_nowait(("end", a.id, "", ""))
+
+
+def _note_paid(plan: Plan) -> None:
+    """26-d review round 3: the attempts' METERED pay-per-use spend so far,
+    noted on their entry of the shared room (``harness/night_pay``; a no-op
+    when they are not listed — by day, or on no model billed per use). Never
+    raises."""
+    from . import night_pay as _np
+
+    with contextlib.suppress(Exception):
+        _np.note(plan.turn_id, sum(a.metered_usd() for a in plan.attempts if a.cost == "pay"))
 
 
 async def _keep_spend(platform: Any, plan: Plan) -> None:
@@ -2405,7 +2423,10 @@ async def run_attempts(platform: Any, personas: dict, plan: Plan) -> AsyncIterat
                     a.last_said = time.monotonic()
                     yield _sse(EVENT, a.frame())
                     continue
-                if a.fold(event, data):
+                said = a.fold(event, data)
+                # 26-d review round 3: other turns going at once see it live.
+                _note_paid(plan)
+                if said:
                     a.last_said = time.monotonic()
                     yield _sse(EVENT, a.frame())
         finally:
@@ -2447,6 +2468,14 @@ async def run_attempts(platform: Any, personas: dict, plan: Plan) -> AsyncIterat
                     left.fold(event, data)
         with contextlib.suppress(BaseException):
             await asyncio.shield(_keep_spend(platform, plan))
+        # 26-d review round 3: their entry of the shared pay-per-use room
+        # leaves it only now, AFTER their spend is written where the month's
+        # figure reads it (a turn listed before them counts what they spent).
+        _note_paid(plan)
+        from . import night_pay as _np
+
+        with contextlib.suppress(Exception):
+            _np.end(plan.turn_id)
         TURNS.release(plan.turn_id, handle)
         _note_live(plan.thread_id, plan.turn_id, False)
 

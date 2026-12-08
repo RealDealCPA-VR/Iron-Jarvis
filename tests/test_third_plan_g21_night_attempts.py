@@ -241,6 +241,92 @@ async def test_na3_the_attempts_billed_per_use_share_what_is_left_of_the_limit(t
     assert getattr(caps.get(LOCAL[0]), "pay_usd", None) is None, "a free model got the pay-per-use limit"
 
 
+async def test_na3_the_attempts_share_the_room_live_with_the_other_turns_iron_jarvis_runs_by_itself(
+    tmp_path, monkeypatch,
+):
+    """26-d review round 3: a night task's attempts are ONE entry of the room
+    every turn Iron Jarvis runs by itself shares (``harness/night_pay``),
+    listed under their turn's id while they run: an overnight answer's spend
+    meanwhile stops the attempt billed per use at what was left, and the entry
+    is gone once they end."""
+    from iron_jarvis.harness import night_pay as NP
+
+    repo = make_calc_repo(tmp_path / "proj")
+    app = _app(tmp_path, monkeypatch)
+    _codex_pays(monkeypatch)
+    app.state.platform.config.team_paid_cap_usd = 1.0
+    listed: list[list[str]] = []
+
+    def answer_spends_the_room(world):  # noqa: ANN001
+        # An overnight answer going at the same time spends all that was left.
+        listed.append(sorted(NP._SHARE))
+        assert NP.begin("bt_answer", 1.0, lambda: 0.0) == pytest.approx(1.0)
+        NP.note("bt_answer", 1.0)
+        return write("c1", "notes_codex.txt", "codex\n")
+
+    NP.clear()
+    try:
+        world = wire_models(app, monkeypatch, World({"codex-cli": [answer_spends_the_room, "Codex finished."],
+                                                     "ollama": ["Local finished."]}))
+        task = N.add_task(app.state.platform.engine, folder=str(repo), words="write the notes file",
+                          try_on=[{"provider": CODEX[0], "model": CODEX[1]}, {"provider": LOCAL[0], "model": LOCAL[1]}])
+        await night_routes.night_pass(app.state.d)
+        ended = await _ended(app, task["id"], 120)
+        turn_id = N.last_reply_line(messages_of(app, ended["thread_id"]))["turnId"]
+        assert listed and turn_id in listed[0], (turn_id, listed)
+        codex = _item(_card(app, ended), CODEX[0])
+        assert codex["state"] != "done", codex
+        assert not [c for c in world.calls if c["provider"] == CODEX[0] and c["tools"]][1:], \
+            "the attempt billed per use asked for more after the room was spent"
+        # Their entry is gone; only the answer's is left.
+        assert not NP.listed(turn_id) and sorted(NP._SHARE) == ["bt_answer"]
+    finally:
+        NP.clear()
+
+
+async def test_na3_what_the_attempts_spend_reaches_the_room_as_their_calls_come(tmp_path, monkeypatch):
+    """26-d review round 3: the attempts' metered spend is noted on their
+    entry as each call is read (not only when they end), so a turn going at
+    the same time is held to what they left. One attempt at a time: the
+    second looks while the plan still runs."""
+    from iron_jarvis.harness import night_pay as NP
+
+    repo = make_calc_repo(tmp_path / "proj")
+    app = _app(tmp_path, monkeypatch)
+    _codex_pays(monkeypatch)
+    app.state.platform.config.team_paid_cap_usd = 1.0
+    app.state.platform.config.night_max_at_once = 1
+    # Each call of the attempt billed per use is metered at $0.40 in all.
+    monkeypatch.setattr(A.Attempt, "metered_usd",
+                        lambda self: 0.4 if self.target.provider == CODEX[0] and self.usage.get("input_tokens") else 0.0)
+    seen: list[float] = []
+
+    async def look(world):  # noqa: ANN001
+        for _ in range(500):
+            if max(NP._LIVE.values(), default=0.0) >= 0.4:
+                break
+            await asyncio.sleep(0.02)
+        seen.append(NP.going())
+        # An overnight answer begins now: given what the attempts left.
+        seen.append(NP.begin("bt_answer", 1.0, lambda: 0.0))
+        return "Local finished."
+
+    NP.clear()
+    try:
+        wire_models(app, monkeypatch, World({"codex-cli": ["Codex finished."], "ollama": [look]}))
+        task = N.add_task(app.state.platform.engine, folder=str(repo), words="write the notes file",
+                          try_on=[{"provider": CODEX[0], "model": CODEX[1]}, {"provider": LOCAL[0], "model": LOCAL[1]}])
+        await night_routes.night_pass(app.state.d)
+        ended = await _ended(app, task["id"], 120)
+        assert seen == [pytest.approx(0.4), pytest.approx(0.6)], seen
+        assert [i["state"] for i in _card(app, ended)["items"]] == ["done", "done"]
+        # Their entry ended (never just dropped): what they spent stays
+        # counted for the answer, which read the month before it was written.
+        assert sorted(NP._SHARE) == ["bt_answer"] and NP._others("bt_answer") == pytest.approx(0.4)
+    finally:
+        NP.clear()
+
+
 def test_na3_three_attempts_cannot_together_be_handed_more_than_the_remainder():
     def attempt(n: int, spent: float, cost: str = "pay") -> A.Attempt:
         a = A.Attempt(id=f"try{n}", target=A.Target(label=f"M{n}", provider=f"p{n}", model="m"), pin=None,

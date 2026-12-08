@@ -305,12 +305,20 @@ async def maybe_start(d: Any, thread_id: str, text: str, turn_id: str, body: Any
             room = None
             if night:
                 # Decision G11: the attempts billed per use share what is
-                # LEFT of the pay-per-use limit — read once, here.
+                # LEFT of the pay-per-use limit — read once, here. 26-d review
+                # round 3: and they are ONE entry of the room every turn Iron
+                # Jarvis runs by itself shares (``harness/night_pay``, listed
+                # under this turn's id): their spend and the others' are seen
+                # by each side live (``attempts.SharedCap``), and the entry
+                # ends with the attempts (``attempts.run_attempts``).
+                import functools
+
                 from .night import pay_room as _pay_room
 
                 for n, t in enumerate(targets):
                     if n not in refused:
-                        got_room = await asyncio.to_thread(_pay_room, platform, t.provider, t.model)
+                        got_room = await asyncio.to_thread(
+                            functools.partial(_pay_room, platform, t.provider, t.model, turn_id=turn_id))
                         if got_room is not None:
                             room = got_room
                             break
@@ -434,6 +442,13 @@ async def maybe_start(d: Any, thread_id: str, text: str, turn_id: str, body: Any
             if night_token is not None:
                 _night.reset_turn(night_token)
         lg.surface = "build"
+        with contextlib.suppress(Exception):
+            # 26-d review round 3: the attempts' entry of the shared room ends
+            # in their own driver; a turn torn down before it ever ran leaves
+            # none behind (after that end, nothing is left to take off).
+            from ...harness import night_pay as _night_pay
+
+            lg.task.add_done_callback(lambda _t, _tid=turn_id: _night_pay.forget(_tid))
         if started_by != _night.BY_PERSON:
             _night.note_unattended_turn(turn_id, thread_id, started_by)
             with contextlib.suppress(Exception):
@@ -453,6 +468,12 @@ async def maybe_start(d: Any, thread_id: str, text: str, turn_id: str, body: Any
         return lg
     finally:
         _STARTING.discard(thread_id)
+        if not started:
+            # 26-d review round 3: listed in the shared pay-per-use room, but
+            # no attempt started: off the list, nothing spent.
+            from ...harness import night_pay as _night_pay
+
+            _night_pay.forget(turn_id)
         if made and not started and start is not None:
             # Refused after the worktrees were made (the question could not be
             # written): they hold nothing of the user's — undone.
