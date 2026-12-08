@@ -129,7 +129,7 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
-## Manage the models on your other computer (v1.706.0)
+## Manage the models on your other computer (v1.707.0)
 
 The model library now works for the model servers on your other computer
 too: see how much room it has, download a model into it, load, unload and
@@ -155,8 +155,10 @@ remove, from this computer.
   only that card's Remove removes. From chat, a download and a removal each
   ask on a card every time.
 - **Progress.** A download running on the desk shows on the laptop's Models
-  tab, read from the desk every 3 seconds while it runs and the tab is open
-  (never otherwise), with Cancel on a download the laptop asked for.
+  tab, and on its card in chat, read from the desk every 3 seconds while it
+  runs and the window is open (never otherwise), with Cancel on a download
+  the laptop asked for. If the desk misses a read, the row stays, saying the
+  desk did not answer just now.
 - **On the desk.** The desk does each download, load and removal itself,
   and records it as asked by the laptop: the download's row says "Asked by
   laptop.", and Activity's line for a load, an unload or a removal says
@@ -164,17 +166,23 @@ remove, from this computer.
   one it reaches on the network, never one another computer shares with it.
   Turning the switch off, or removing the pairing, stops the downloads the
   laptop asked for, and the row says why (Ollama keeps the part already
-  downloaded).
+  downloaded). A download, load or removal the desk was still getting ready
+  then does not start, and the laptop is told why.
 - **Not switched on, or not paired.** A paired computer that has not
   switched it on reads "Free space: not known." with why, and "switch it on
-  there". A model server at an address on another computer that is not
+  there". A server the desk shares for chat only ("Use my models") that is
+  not one of the desk's own says that, not that the switch is off. A model
+  server at an address on another computer that is not
   paired reads "Free space: not known." and why (no model server says how
   much memory or free space its computer has), with **Pair it**, which opens
   Your other computers. Nothing is guessed: what is not known never shows as
   zero.
 - **LM Studio and llama.cpp.** LM Studio (0.4 and newer), and llama.cpp
   started as a router, are now told apart from a plain OpenAI-compatible
-  server, and their installed and loaded models are listed. Load and Unload
+  server, and their installed and loaded models are listed. One you saved
+  before is asked again once when Iron Jarvis starts (if it is not running
+  then, at a later start), while **Check model servers in the background**
+  is on, as it is unless you turned it off; nothing to press. Load and Unload
   work for both. Neither lets another app remove a model: remove it in LM
   Studio's own app, or delete its file. LM Studio loads with its own room
   setting, and the room it gave is read back and used by chat. Iron Jarvis

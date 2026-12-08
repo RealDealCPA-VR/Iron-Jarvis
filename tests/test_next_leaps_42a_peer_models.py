@@ -954,9 +954,12 @@ def test_a_paired_computers_server_is_never_saved_sampled_or_given_a_reserved_id
     # no press: only "See and manage my models" on that computer gives any.
     from iron_jarvis.fleet import library
 
-    (shown,) = [t for t in library.targets(app.state.d) if t.id == nodes[0].id]
+    (shown,) = [t for t in library.targets(app.state.d, paired=True) if t.id == nodes[0].id]
     assert shown.computer == "desk" and shown.manage is False and shown.downloads is False
     assert not any(library.actions_of(shown)[a] for a in library.ACTIONS)
+    # 43-c review: only the library's own views list it; search by meaning,
+    # the downloads' places and a press made here never see it.
+    assert nodes[0].id not in [t.id for t in library.targets(app.state.d)]
 
 
 async def test_removing_the_pairing_empties_the_laptops_menu_on_both_sides(tmp_path, lan):
@@ -1915,6 +1918,9 @@ def test_every_list_of_providers_is_a_named_pick_or_asks_the_rule():
         # computer's servers (named, "not known" unless it lets this one
         # manage them); a person picks one, the library never picks.
         ("fleet/library.py", "_paired_targets"),
+        # 43-c review: asks each saved server of the user's own what kind it
+        # is, once after start (a paired computer's never); picks no model.
+        ("fleet/probes.py", "recheck_candidates"),
     }
     classified = asks | through | named | shows
     found: dict[tuple[str, str], str] = {}
