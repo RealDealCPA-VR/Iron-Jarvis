@@ -44,6 +44,13 @@ log = logging.getLogger(__name__)
 _LIVE: set[str] = set()
 
 
+def live_runs() -> int:
+    """26-d review: the overnight answer runs going now — each one reply
+    under "Night tasks at once", counted by BOTH the night's tasks
+    (``routes/night._start_queued``) and this pass."""
+    return len(_LIVE)
+
+
 class CommentsSwitch(BaseModel):
     folder: str = Field(min_length=1, max_length=2000)
     on: bool
@@ -131,8 +138,8 @@ async def answers_pass(d: Any) -> list[str]:
     """ONE pass (see the module docstring). Returns the sessions whose run
     started. Never starts anything outside the window or under Emergency stop."""
     from ...harness import branches as B
+    from ...harness import ci_fix as CI
     from ...harness import night_morning as M
-    from ...harness.council_hosts import host_of
     from ...harness.sessions import MODE_PLAN
     from .build import UNATTENDED_REFUSAL, SessionBusy
     from .ci_watch import ANSWER_EMERGENCY_WORDS, _busy, _candidates, start_answers
@@ -147,7 +154,7 @@ async def answers_pass(d: Any) -> list[str]:
     if not folders:
         return out
     running = await asyncio.to_thread(N.rows_in, engine, N.RUNNING)
-    room = N.max_at_once(config) - sum(N.task_weight(t, config) for t in running) - len(_LIVE)
+    room = N.max_at_once(config) - sum(N.task_weight(t, config) for t in running) - live_runs()
     if room <= 0:
         return out
     start, end = N.window_of(config)
@@ -157,9 +164,13 @@ async def answers_pass(d: Any) -> list[str]:
             break
         facts = B.facts_of(setup) or {}
         pr_url = str(facts.get("pr_url") or "")
-        if not pr_url or facts.get("merged_at") or facts.get("removed_at") or host_of(setup) is not None:
-            continue
         if PN.folder_key_of(setup) not in folders or _busy(d, thread_id):
+            continue
+        # 26-d review: ONE rule with ``PN.waiting`` — no pull request, merged
+        # (from Iron Jarvis, or merged or closed on GitHub: the checks watch's
+        # record), comments no longer read, the folder thrown away, or a
+        # council's host: passed over in silence.
+        if PN.left_out(setup, await asyncio.to_thread(CI.get, engine, thread_id)):
             continue
         picked = PN.pick(await asyncio.to_thread(PC.listing, engine, thread_id, pr_url), pr_url)
         if not picked:
@@ -197,6 +208,8 @@ async def answers_pass(d: Any) -> list[str]:
                 why = PN.NOT_CLEAN_WORDS
             elif detail == UNATTENDED_REFUSAL:
                 why = ANSWER_EMERGENCY_WORDS
+            elif detail == PN.PAY_WORDS:
+                why = PN.PAY_WORDS  # 26-d review: no room under the pay-per-use limit
             else:
                 why = f"The review comments could not be answered: {detail}"
         except B.GitRefused as exc:

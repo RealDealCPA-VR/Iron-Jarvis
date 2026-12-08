@@ -616,9 +616,19 @@ async def morning_pass(d: Any, settled: "list[str] | None" = None) -> list[str]:
     from ...harness import pr_comments_night as PN
 
     answers = await asyncio.to_thread(PN.entries_by_night, engine)
+    # 26-d review: while any folder's "Answer review comments overnight" is
+    # on, tonight's comments may be answered until the window closes, so
+    # tonight's ONE notice waits for it (as it waits for a queued task).
+    answering = bool(current) and not emergency and bool(await asyncio.to_thread(PN.switched_on, engine))
+    # 26-d review: a night older than every kept summary, once KEEP_NIGHTS
+    # are kept, would be made and pruned again on every pass: it is left.
+    kept = await asyncio.to_thread(M.summary_nights, engine)
+    floor = min(kept) if len(kept) >= M.KEEP_NIGHTS else ""
     made: list[str] = []
     for key in sorted(set(by_night) | set(answers)):
         group = by_night.get(key, [])
+        if floor and key < floor and key not in kept:
+            continue
         rows = M.rows_for_night(group, key, start, end)
         if await asyncio.to_thread(M.has_summary, engine, key):
             # v1.399.0 review: a row is brought up to date when its task ENDED
@@ -633,7 +643,7 @@ async def morning_pass(d: Any, settled: "list[str] | None" = None) -> list[str]:
             if any(e.get("state") == PN.RUNNING for e in answers.get(key, [])):
                 continue  # 26-d: review comments are still being answered
             if key == current:
-                if not group:
+                if not group or answering:
                     continue  # 26-d: comments may still come tonight; the morning tells them
                 if any(t["state"] == N.RUNNING for t in group):
                     continue  # the night's work goes on
@@ -685,6 +695,8 @@ def _session_facts(engine: Any, thread_ids: list[str]) -> dict[str, dict[str, An
                 "has_branch": bool(facts),
                 "removed": bool(facts.get("removed_at")),
                 "pushed": bool(facts.get("pushed_at")),
+                # 26-d review: WHEN (UTC), to tell a push after an overnight run.
+                "pushed_at": str(facts.get("pushed_at") or ""),
                 "pr_url": str(facts.get("pr_url") or ""),
                 "merged": bool(facts.get("merged_at")),
                 # 25-a: where Merge (or Merge all) put it, and whether a
@@ -698,6 +710,22 @@ def _session_facts(engine: Any, thread_ids: list[str]) -> dict[str, dict[str, An
     return out
 
 
+def _pushed_after(pushed_at: Any, ended_at: Any) -> bool:
+    """26-d review: the branch was pushed after an overnight run ended (both
+    UTC: the git facts' naive ISO, the run's ``…Z``). Never raises."""
+    from datetime import datetime, timezone
+
+    def at(v: Any) -> "datetime | None":
+        try:
+            moment = datetime.fromisoformat(str(v or "").strip().replace("Z", "+00:00"))
+        except ValueError:
+            return None
+        return moment if moment.tzinfo is not None else moment.replace(tzinfo=timezone.utc)
+
+    pushed, ended = at(pushed_at), at(ended_at)
+    return pushed is not None and ended is not None and pushed > ended
+
+
 def summaries_view(d: Any) -> dict[str, Any]:
     """``GET /build/night/summaries``: the made summaries, newest night first
     (the newest is "Last night"), each row with its session's branch as it is
@@ -709,20 +737,27 @@ def summaries_view(d: Any) -> dict[str, Any]:
     ids = [str(r.get("thread_id") or "") for n in nights for r in n["rows"]]
     live = _session_facts(engine, ids)
     gone = {"exists": False, "archived": False, "has_branch": False, "removed": False, "pushed": False,
-            "pr_url": "", "merged": False, "merged_into": "", "merge_reversed": False, "pressed": []}
+            "pushed_at": "", "pr_url": "", "merged": False, "merged_into": "", "merge_reversed": False, "pressed": []}
     # 26-d: each night's review comments answered overnight, read off their
     # records, each with its session as it is now (Open, and whether the
     # branch was pushed since).
     from ...harness import pr_comments_night as PN
 
     answers = PN.entries_by_night(engine)
-    live.update(_session_facts(engine, [str(e.get("thread_id") or "") for n in nights
-                                        for e in answers.get(n["night"], [])
+    shown = [e for n in nights for e in answers.get(n["night"], [])]
+    live.update(_session_facts(engine, [str(e.get("thread_id") or "") for e in shown
                                         if str(e.get("thread_id") or "") not in live]))
+    # 26-d review: whether Push and reply still waits is read from the
+    # comments' own record (a reply drafted, not posted), never from
+    # "pushed"; "pushed since" is a push after the run ended.
+    waits = PN.replies_waiting(engine, [str(e.get("id") or "") for e in shown if int(e.get("done") or 0)])
     for n in nights:
-        n["answers"] = [{**e, "words": PN.entry_words(e),
-                         "session": live.get(str(e.get("thread_id") or ""), gone)}
-                        for e in answers.get(n["night"], [])]
+        n["answers"] = []
+        for e in answers.get(n["night"], []):
+            session = live.get(str(e.get("thread_id") or ""), gone)
+            e = {**e, "pushed_since": _pushed_after(session.get("pushed_at"), e.get("ended_at")),
+                 "waiting": int(waits.get(str(e.get("id") or ""), 0))}
+            n["answers"].append({**e, "words": PN.entry_words(e), "session": session})
         if n["answers"]:
             n["words"] = M.notice_words(n["rows"], n["answers"])
         for r in n["rows"]:
@@ -1558,7 +1593,11 @@ async def _start_queued(d: Any, out: dict[str, list[str]]) -> None:
     # Third plan NA7 (decision G12): "Night tasks at once" counts REPLIES — a
     # task tried on several models runs up to that many of its attempts at a
     # time (``night.task_weight``; the rest wait their turn inside it).
-    room = N.max_at_once(config) - sum(N.task_weight(t, config) for t in running)
+    # 26-d review: an overnight review-comments run is one reply too — the
+    # same count ``night_comments.answers_pass`` takes its room from.
+    from .night_comments import live_runs
+
+    room = N.max_at_once(config) - sum(N.task_weight(t, config) for t in running) - live_runs()
     busy = {S.folder_key(t["folder"]) for t in running}
     if room <= 0:
         return

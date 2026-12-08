@@ -1238,7 +1238,7 @@ def awake_needed(engine: Any, config: Any, now: "datetime | None" = None) -> boo
 
             if PN.running_ids(engine):
                 return True
-            if emergency_stop_on(config) or not PN.waiting(engine):
+            if emergency_stop_on(config) or not PN.waiting(engine, config, now):
                 return False
         if emergency_stop_on(config):
             return False

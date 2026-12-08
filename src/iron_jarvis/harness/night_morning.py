@@ -729,6 +729,16 @@ def list_summaries(engine: Any, limit: int = KEEP_NIGHTS) -> list[dict[str, Any]
         return [_summary_view(r) for r in recs[: max(1, int(limit))]]
 
 
+def summary_nights(engine: Any) -> list[str]:
+    """26-d review: the nights that have a made summary (their keys only).
+    BLOCKING; never raises ([] when unreadable)."""
+    try:
+        with session_scope(engine) as db:
+            return [str(k) for k in db.exec(select(NightSummaryRecord.night)).all()]
+    except Exception:  # noqa: BLE001
+        return []
+
+
 def prune(engine: Any, keep: int = KEEP_NIGHTS) -> int:
     """Keep the newest ``keep`` nights. Returns how many went. BLOCKING;
     never raises."""
@@ -752,6 +762,6 @@ __all__ = [
     "STATE_WORDS", "TRY_ON_NONE_NOTE", "TRY_ON_NOTE", "claim_notice", "commit_message", "commit_note_words", "committed_words",
     "counts_of", "get_summary", "has_summary", "list_summaries", "make_summary", "night_key", "night_label",
     "notice_payload", "notice_words", "phone_line", "phone_lines", "phone_message", "prune",
-    "refresh_summary", "rows_for_night", "sort_rows", "summary_row", "task_night", "usage_by_account",
-    "usage_words",
+    "refresh_summary", "rows_for_night", "sort_rows", "summary_nights", "summary_row", "task_night",
+    "usage_by_account", "usage_words",
 ]

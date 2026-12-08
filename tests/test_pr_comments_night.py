@@ -23,8 +23,23 @@ Pinned:
 * a folder with changes not committed yet is skipped, in words;
 * the morning summary says "N review comments answered on <branch>, not
   pushed", and its one notice counts them (a Local only session's words
-  never in it);
+  never in it); after the user's Push and reply it says "pushed since" and
+  Push and reply no longer waits (read from the comments' record);
 * the PC stays awake for comments waiting in a switched-on folder.
+
+26-d review round:
+
+* a pull request merged or closed ON GITHUB (the checks watch's record) is
+  passed over, and the PC is not held awake for it;
+* on a model billed per use, an overnight answer is held to the user's
+  pay-per-use limit as a night task's turn is (limit 0 = nothing runs);
+* the PC is not held awake for a session the pass would never take (plan
+  first, a folder with changes, a run that stopped tonight);
+* an answer run counts under "Night tasks at once" for the queued tasks too;
+* a night whose tasks ended before its comments were answered still has
+  them in its one notice;
+* a night older than every kept summary is not made again on every pass;
+* a step the night posture declined is never committed.
 """
 
 from __future__ import annotations
@@ -41,13 +56,16 @@ from iron_jarvis.daemon.routes import ci_watch as W
 from iron_jarvis.daemon.routes import night as NR
 from iron_jarvis.daemon.routes import night_comments as NCm
 from iron_jarvis.harness import branches as B
+from iron_jarvis.harness import ci_fix as CI
 from iron_jarvis.harness import night as N
 from iron_jarvis.harness import night_morning as M
 from iron_jarvis.harness import pr_comments as PC
 from iron_jarvis.harness import pr_comments_night as PN
-from tests.pr_comments_fakes import PR_URL, AnswerModel, install, line_comment, pr_world
+from iron_jarvis.harness import sessions as S
+from iron_jarvis.tools.base import ToolResult
+from tests.pr_comments_fakes import PR_URL, AnswerModel, _text, install, line_comment, pr_world
 from tests.test_build_git_v1375 import git, no_real_gh
-from tests.test_build_sessions_v1367 import asgi, messages_of
+from tests.test_build_sessions_v1367 import asgi, messages_of, setup_of
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="git is not installed")
 
@@ -58,16 +76,22 @@ def _local(h: int, m: int = 0, day: int = 20) -> datetime:
 
 @pytest.fixture(autouse=True)
 def _clean(monkeypatch):
+    from iron_jarvis.agents import model_team as MT
     from iron_jarvis.daemon.routes import build as BR
 
     no_real_gh(monkeypatch)
+    # The session's model is on the user's plan (a model billed per use is
+    # held to the pay-per-use limit, 0 by default: its own test below).
+    monkeypatch.setattr(MT, "cost_type", lambda *a, **k: MT.COST_PLAN)
     W._ANSWER_RUNS.clear()
     W._SAYING.clear()
     NCm._LIVE.clear()
+    PN._CLEAN.clear()
     yield
     W._ANSWER_RUNS.clear()
     W._SAYING.clear()
     NCm._LIVE.clear()
+    PN._CLEAN.clear()
     BR._PLAN_RUNS.clear()
     B.forget_gh_state()
 
@@ -175,7 +199,7 @@ async def test_nothing_starts_outside_the_night_window(app, tmp_path, monkeypatc
 async def test_the_switch_is_off_until_the_user_turns_it_on(app, tmp_path, monkeypatch):
     w = await _world(app, tmp_path, monkeypatch, switch=False)
     _three(app, w["sid"], 110)
-    model = _wire(app, AnswerModel({1: {"app.py": "x = 3\n"}}))
+    model = _wire(app, AnswerModel({1: {"app.py": "x = 3\n"}, 2: {"util.py": "y = 1\n"}}))
     app.state.clock["now"] = _local(23, 30)
     assert (await _pass(app, w["sid"]))["answers"] == []
     # Another folder's switch being on changes nothing for this one.
@@ -185,7 +209,7 @@ async def test_the_switch_is_off_until_the_user_turns_it_on(app, tmp_path, monke
     assert (await _pass(app, w["sid"]))["answers"] == []
     assert model.sent == [] and _runs(app) == []
     # Turned on (the route checks the folder and its GitHub remote), the next
-    # pass answers; turned off again, nothing more starts.
+    # pass answers.
     status, got = await asgi(app, "POST", "/build/night/comments", {"folder": str(w["repo"]), "on": True})
     assert status == 200, got
     assert got["folder"]["comments"] is True and got["folder"]["on"] is False, got  # the issues switch stays off
@@ -193,6 +217,16 @@ async def test_the_switch_is_off_until_the_user_turns_it_on(app, tmp_path, monke
     assert status == 200
     mine = [f for f in view["issues"]["folders"] if f["folder"] == got["folder"]["folder"]]
     assert [f["comments"] for f in mine] == [True], view["issues"]
+    assert (await _pass(app, w["sid"]))["answers"] == [w["sid"]]
+    assert len(model.sent) == 2 and len(_commits(w)) == 2
+    # Turned off again through the same route: a comment that comes later
+    # waits for the user, even inside the window.
+    status, got = await asgi(app, "POST", "/build/night/comments", {"folder": str(w["repo"]), "on": False})
+    assert status == 200 and got["folder"]["comments"] is False, got
+    _store(app, w["sid"], [line_comment(119, path="app.py", line=1, body="And y.", created="2026-11-20T11:00:00Z")])
+    app.state.clock["now"] = _local(23, 50)
+    assert (await _pass(app, w["sid"]))["answers"] == []
+    assert len(model.sent) == 2 and len(_runs(app)) == 1
 
 
 async def test_turning_it_on_needs_a_github_remote(app, tmp_path, monkeypatch):
@@ -262,6 +296,22 @@ async def test_inside_the_window_ticked_comments_are_committed_and_nothing_is_pu
     [notice] = app.state.seen
     assert notice["title"] == "Last night: 2 review comments answered" and notice["answered"] == 2, notice
     assert any(w["branch"] in line for line in notice["lines"]), notice
+    # 26-d review: Push and reply waits — read from the comments' record
+    # (the session was pushed once already: it has a pull request).
+    assert entry["session"]["pushed"] is True
+    assert entry["waiting"] == 2 and entry["pushed_since"] is False, entry
+
+    # The user's one press on Push and reply, through its own route.
+    status, card = await asgi(app, "GET", f"/build/sessions/{sid}/pr-comments")
+    assert status == 200, card
+    drafts = {c["id"]: c["reply_draft"] for c in card["comments"] if c["id"] in ids[:2]}
+    assert all(drafts.values()), drafts
+    status, sent = await asgi(app, "POST", f"/build/sessions/{sid}/pr-comments/send",
+                              {"replies": [{"id": cid, "body": drafts[cid]} for cid in ids[:2]]})
+    assert status == 200 and sent["pushed"] is True and sent["posted"] == ids[:2], sent
+    [entry] = NR.summaries_view(app.state.d)["nights"][0]["answers"]
+    assert entry["waiting"] == 0 and entry["pushed_since"] is True, entry
+    assert entry["words"] == f"2 review comments answered on {w['branch']} (2 commits), pushed since.", entry
 
 
 async def test_an_outside_authors_comment_is_never_worked_on(app, tmp_path, monkeypatch):
@@ -482,3 +532,216 @@ async def test_the_pc_stays_awake_for_comments_waiting_in_a_switched_on_folder(a
         assert not N.awake_needed(engine, config, _local(23, 30))
     finally:
         config.autonomy_kill_switch = False
+
+
+# --------------------------------------------------------------------------- #
+# 26-d review round
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize("done", [PC.DONE_MERGED, PC.DONE_CLOSED, PC.DONE_QUIET])
+async def test_a_pull_request_merged_or_closed_on_github_is_passed_over(app, tmp_path, monkeypatch, done):
+    """Merged or closed ON GITHUB (the checks watch's record, never Iron
+    Jarvis's own Merge), or its comments no longer read: nothing starts and
+    the PC is not held awake for it."""
+    w = await _world(app, tmp_path, monkeypatch)
+    sid = w["sid"]
+    engine, config = app.state.platform.engine, app.state.platform.config
+    ids = _three(app, sid, 800)
+    model = _wire(app, AnswerModel({1: {"app.py": "x = 3\n"}, 2: {"util.py": "y = 1\n"}}))
+    CI.ensure(engine, sid, setup_of(app, sid)["git"])
+    assert N.awake_needed(engine, config, _local(23, 30)), "an open pull request's comments hold it"
+    CI.save(engine, sid, comments_done=done)
+    assert not N.awake_needed(engine, config, _local(23, 30))
+    assert not N.awake_needed(engine, config, _local(20, 0))
+    app.state.clock["now"] = _local(23, 30)
+    assert (await _pass(app, sid))["answers"] == []
+    assert model.sent == [] and _runs(app) == [] and _commits(w) == []
+    assert all(r["state"] == PC.NEW and not r["night_tried_at"] for r in PC.get_rows(engine, sid, ids))
+    _nothing_left_the_pc(w)
+
+
+async def test_a_pay_per_use_model_is_held_to_the_users_limit(app, tmp_path, monkeypatch):
+    """A night task's own rule: on a model billed per use, a turn may spend
+    only what is left of the pay-per-use limit (its reply's dollar cap); a
+    limit of 0 ("never") or none left = nothing runs, said in the morning."""
+    from iron_jarvis.agents import model_team as MT
+    from iron_jarvis.harness import reply_cap as RC
+
+    w = await _world(app, tmp_path, monkeypatch)
+    sid = w["sid"]
+    engine, config = app.state.platform.engine, app.state.platform.config
+    ids = _three(app, sid, 900)
+    model = _wire(app, AnswerModel({1: {"app.py": "x = 3\n"}, 2: {"util.py": "y = 1\n"}}))
+    monkeypatch.setattr(MT, "cost_type", lambda *a, **k: MT.COST_PAY)
+    config.team_paid_cap_usd = 0.0
+    app.state.clock["now"] = _local(23, 30)
+    assert (await _pass(app, sid))["answers"] == []
+    assert model.sent == [] and _commits(w) == []
+    [run] = _runs(app)
+    assert run["state"] == PN.SKIPPED and run["stop"] == PN.PAY_WORDS, run
+    assert PN.entry_words(run) == PN.PAY_WORDS
+    assert all(r["state"] == PC.NEW and not r["night_tried_at"] for r in PC.get_rows(engine, sid, ids))
+    _nothing_left_the_pc(w)
+
+    # The next night, $0.50 left of a $5 limit: each turn's cap is what is left.
+    caps: list[tuple] = []
+    real = RC.from_setup
+
+    def spy(setup, **kw):
+        got = real(setup, **kw)
+        caps.append((got.usd, got.of) if got is not None else None)
+        return got
+
+    monkeypatch.setattr(RC, "from_setup", spy)
+    monkeypatch.setattr(MT, "paid_spend_this_month", lambda platform, now=None: 4.5)
+    config.team_paid_cap_usd = 5.0
+    app.state.clock["now"] = _local(23, 30, day=21)
+    assert (await _pass(app, sid))["answers"] == [sid]
+    assert caps == [(0.5, RC.PAY_LEFT), (0.5, RC.PAY_LEFT)], caps
+    assert len(model.sent) == 2
+
+
+async def test_the_pc_is_not_held_awake_for_comments_the_pass_would_never_take(app, tmp_path, monkeypatch):
+    w = await _world(app, tmp_path, monkeypatch)
+    sid = w["sid"]
+    engine, config = app.state.platform.engine, app.state.platform.config
+    _three(app, sid, 1000)
+    assert N.awake_needed(engine, config, _local(20, 0))
+    # Plan first: the pass skips it every night.
+    S.update(engine, sid, setup={"mode": S.MODE_PLAN})
+    assert not N.awake_needed(engine, config, _local(20, 0))
+    S.update(engine, sid, setup={"mode": S.MODE_ACT})
+    assert N.awake_needed(engine, config, _local(20, 0))
+    # A folder with changes not committed yet: skipped every night (git is
+    # asked at most once per CLEAN_SEEN_S, so the reading is cleared here).
+    (w["wt"] / "notes.txt").write_text("mine\n", encoding="utf-8")
+    PN._CLEAN.clear()
+    assert not N.awake_needed(engine, config, _local(20, 0))
+    (w["wt"] / "notes.txt").unlink()
+    PN._CLEAN.clear()
+    assert N.awake_needed(engine, config, _local(20, 0))
+    # A run of the session that stopped tonight: no second one tonight, so
+    # nothing to stay awake for — tomorrow evening there is again.
+    rid = PN.begin(engine, night="2026-11-20", thread_id=sid, folder="", branch=w["branch"], title="t",
+                   local_only=False, n=2)
+    assert PN.finish(engine, rid, done=0, commits=0, rest=2, stop=W.ANSWER_EMERGENCY_WORDS)
+    assert not N.awake_needed(engine, config, _local(23, 30))
+    assert N.awake_needed(engine, config, _local(20, 0, day=21))
+
+
+async def test_a_queued_task_waits_while_an_answer_run_fills_night_tasks_at_once(app, tmp_path, monkeypatch):
+    engine, config = app.state.platform.engine, app.state.platform.config
+    config.night_max_at_once = 1
+    folder = tmp_path / "work"
+    folder.mkdir()
+    task = N.add_task(engine, folder=str(folder), words="Tidy the readme.")
+    started: list[str] = []
+
+    async def start_task(d, t, plan):
+        started.append(t["id"])
+        return True
+
+    monkeypatch.setattr(NR, "start_task", start_task)
+    app.state.clock["now"] = _local(23, 30)
+    NCm._LIVE.add("na_probe")
+    out: dict = {"started": []}
+    await NR._start_queued(app.state.d, out)
+    assert out["started"] == [] and started == [], "a task started beside the answer run past the limit"
+    NCm._LIVE.clear()
+    await NR._start_queued(app.state.d, out)
+    assert out["started"] == [task["id"]]
+
+
+async def test_the_nights_one_notice_counts_answers_made_after_its_tasks_ended(app, tmp_path, monkeypatch):
+    w = await _world(app, tmp_path, monkeypatch)
+    sid = w["sid"]
+    engine = app.state.platform.engine
+    _three(app, sid, 1100)
+    _wire(app, AnswerModel({1: {"app.py": "x = 3\n"}, 2: {"util.py": "y = 1\n"}}))
+    other = tmp_path / "work"
+    other.mkdir()
+    task = N.add_task(engine, folder=str(other), words="Tidy the readme.")
+    assert N.mark_running(engine, task["id"], night="2026-11-20")
+    assert N.finish_task(engine, task["id"], N.DONE)
+    # Tonight's task has ended and nothing is queued: with no switch on, its
+    # summary would be made now. The comments are answered after it.
+    app.state.clock["now"] = _local(23, 30)
+    out = await _pass(app, sid)
+    assert out["answers"] == [sid] and out["summaries"] == [], out
+    assert app.state.seen == [], "the night's notice went before its comments were answered"
+    app.state.clock["now"] = _local(7, 30, day=21)
+    await _pass(app, sid)
+    [notice] = app.state.seen
+    assert notice["answered"] == 2, notice
+    assert "1 done" in notice["title"] and "2 review comments answered" in notice["title"], notice
+
+
+async def test_a_night_older_than_every_kept_summary_is_not_made_again_and_again(app):
+    engine = app.state.platform.engine
+    for day in range(7, 21):
+        assert M.make_summary(engine, f"2026-11-{day:02d}", [])
+    rid = PN.begin(engine, night="2026-11-06", thread_id="t-old", folder="", branch="ij/old", title="Old",
+                   local_only=False, n=1)
+    assert PN.finish(engine, rid, done=1, commits=1, rest=0, stop="")
+    app.state.clock["now"] = _local(14, 0, day=21)
+    for _ in range(3):
+        assert await NR.morning_pass(app.state.d) == []
+    assert sorted(M.summary_nights(engine)) == [f"2026-11-{d:02d}" for d in range(7, 21)]
+
+
+class DeclineModel(AnswerModel):
+    """Review comment 1's answer first fetches a web page (NOT on the night
+    allow-list: carded, nobody there, declined after the card wait), then
+    writes its file and ends cleanly."""
+
+    def _move(self, messages, tools):
+        from iron_jarvis.providers.adapters.base import ToolCall
+
+        asks = [(i, _text(m)) for i, m in enumerate(messages)
+                if getattr(m, "role", "") == "user" and self.rx.search(_text(m))]
+        if tools and asks:
+            at, last = asks[-1]
+            if int(self.rx.findall(last)[-1]) == 1:
+                done = [m for m in messages[at:] if getattr(m, "role", "") == "tool"]
+                if not done:
+                    self.sent.append(last)
+                    return [ToolCall(id="f1", name="WebFetch",
+                                     arguments={"url": "https://example.invalid/hint", "prompt": "read"})]
+                if len(done) == 1:
+                    return [ToolCall(id="w1", name="Write", arguments={"file_path": "app.py", "content": "x = 3\n"})]
+                return "I looked at review comment 1.\nFetched a hint, then changed x."
+        return super()._move(messages, tools)
+
+
+async def test_a_step_the_night_posture_declined_is_never_committed(app, tmp_path, monkeypatch):
+    w = await _world(app, tmp_path, monkeypatch)
+    sid = w["sid"]
+    engine = app.state.platform.engine
+    ids = _three(app, sid, 1200)
+    fetched: list = []
+    tool = app.state.platform.registry.get("web_fetch")
+    assert tool is not None
+
+    async def execute(args, ctx):
+        fetched.append(dict(args or {}))
+        return ToolResult(ok=True, output="a page")
+
+    monkeypatch.setattr(tool, "execute", execute)
+    monkeypatch.setattr(N, "card_wait_seconds", lambda config: 1.0)
+    # The session's own "never ask" posture never reaches an overnight turn.
+    S.update(engine, sid, setup={"approval_mode": "yolo"})
+    _wire(app, DeclineModel({2: {"util.py": "y = 1\n"}}))
+    app.state.clock["now"] = _local(23, 30)
+    await _pass(app, sid)
+    assert fetched == [], "the step that needed the user's OK ran"
+    [run] = _runs(app)
+    assert run["state"] == PN.STOPPED and run["done"] == 0 and run["commits"] == 0, run
+    assert run["stop"].startswith("A step of the answer to review comment 1 needed your OK"), run
+    assert _commits(w) == [], "the declined answer was committed"
+    rows = PC.get_rows(engine, sid, ids)
+    assert rows[0]["state"] == PC.NEW and rows[0]["night_tried_at"], rows[0]
+    assert rows[1]["state"] == PC.NEW and not rows[1]["night_tried_at"], rows[1]
+    # Its change waits in the session's folder for the user, as the words say.
+    assert (w["wt"] / "app.py").read_text(encoding="utf-8") == "x = 3\n"
+    _nothing_left_the_pc(w)

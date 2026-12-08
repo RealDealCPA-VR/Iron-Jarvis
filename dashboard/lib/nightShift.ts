@@ -462,6 +462,12 @@ export interface NightAnswer {
   commits: number;
   /** "4 review comments answered on ij/fix (4 commits), not pushed." */
   words: string;
+  /** 26-d review: the replies of the comments this run answered that are
+   *  not posted yet, read from the comments' own record (the Push and reply
+   *  card waits for them); 0 from a daemon without it. */
+  waiting: number;
+  /** 26-d review: the branch was pushed after the run ended. */
+  pushedSince: boolean;
   session: NightRowSession;
 }
 
@@ -484,6 +490,8 @@ export function decodeAnswer(raw: unknown): NightAnswer | null {
     done: int(r.done),
     commits: int(r.commits),
     words: str(r.words, 800),
+    waiting: int(r.waiting),
+    pushedSince: r.pushed_since === true,
     session: decodeRowSession(r.session),
   };
 }
@@ -674,11 +682,14 @@ export function answersWords(answers: readonly Pick<NightAnswer, "done">[]): str
 }
 
 /** A night's head line: "2 tasks: 1 done, 1 failed." and, 26-d, the review
- *  comments answered overnight ("2 review comments answered, not pushed."). */
+ *  comments answered overnight ("2 review comments answered, not pushed.";
+ *  26-d review: "not pushed" only while an answering run's branch was not
+ *  pushed since). */
 export function nightLine(s: Pick<NightSummary, "rows" | "counts" | "answers">): string {
   const tasks = `${s.rows.length} task${s.rows.length === 1 ? "" : "s"}: ${countsWords(s.counts)}.`;
   const said = answersWords(s.answers);
   if (!said) return tasks;
-  const answered = `${said[0].toUpperCase()}${said.slice(1)}, not pushed.`;
+  const unpushed = s.answers.some((a) => a.done > 0 && !a.pushedSince);
+  const answered = `${said[0].toUpperCase()}${said.slice(1)}${unpushed ? ", not pushed" : ""}.`;
   return s.rows.length ? `${tasks} ${answered}` : answered;
 }

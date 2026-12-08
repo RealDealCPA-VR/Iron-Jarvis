@@ -424,8 +424,13 @@ function NightAnswerRow({
           >
             Open
           </button>
-          {entry.done > 0 && !entry.session.pushed ? (
-            <span className="text-[12px] text-zinc-500">Push and reply waits in the session.</span>
+          {/* 26-d review: from the comments' own record (replies drafted, not
+              posted), never from "pushed": every session with a pull
+              request was pushed once. */}
+          {entry.waiting > 0 ? (
+            <span data-testid={`last-night-answer-waits-${entry.id}`} className="text-[12px] text-zinc-500">
+              Push and reply waits in the session.
+            </span>
           ) : null}
         </div>
       ) : null}

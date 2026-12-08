@@ -4292,7 +4292,10 @@ async def start_build_turn(d: Any, thread_id: str, text: str, turn_id: str, *,
         #: month's pay-per-use limit (it lowered the session's own, or there
         #: was none) — said as that limit, never "this session's cost limit".
         cap_of = ""
-        if night_task is not None:
+        # 26-d review: a review comment answered overnight by itself is held
+        # to the same limit as a night task's turn (it has no night task).
+        night_pay = night_task is not None or started_by == _night.BY_COMMENTS
+        if night_pay:
             # v1.398.0 review: on a model billed per use, a night turn may
             # spend only what is left of the user's pay-per-use limit (its
             # reply's dollar cap) — the pair the turn really holds (its pick,
@@ -4302,6 +4305,10 @@ async def start_build_turn(d: Any, thread_id: str, text: str, turn_id: str, *,
             room = await asyncio.to_thread(pay_room, platform, *_turn_pair(platform, chat_body, project))
             if room is not None:
                 if room < 0.01:
+                    if night_task is None:
+                        from ...harness.pr_comments_night import PAY_WORDS
+
+                        raise HTTPException(status_code=409, detail=PAY_WORDS)
                     raise HTTPException(status_code=409, detail=_night.PAY_USED_UP)
                 _cap = dict(setup.get(RC.SETUP_KEY) or {})
                 if not _cap.get("usd") or float(_cap["usd"]) > room:

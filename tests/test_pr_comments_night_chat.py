@@ -153,6 +153,15 @@ async def test_undo_leaves_a_newer_change_and_says_when_it_is_already_back(tmp_p
     said = await asyncio.to_thread(RB.restore_kind, p, "night_issues", name, {"comments": False},
                                    {"after": {"comments": True}})
     assert "already back" in said and PN.get_switch(p.engine, str(repo)) is False
+    # A newer change: chat's change left it ON (it was on already), and the
+    # user turned it OFF since — Undo leaves the user's change, in words.
+    from iron_jarvis.settings import records as R
+
+    with pytest.raises(R.RecordError) as refused:
+        await asyncio.to_thread(RB.restore_kind, p, "night_issues", name, {"comments": True},
+                                {"after": {"comments": True}})
+    assert "changed again" in str(refused.value) and "Undo leaves it" in str(refused.value)
+    assert PN.get_switch(p.engine, str(repo)) is False
 
 
 @pytest.mark.asyncio

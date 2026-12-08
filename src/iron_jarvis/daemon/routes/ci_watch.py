@@ -1771,6 +1771,12 @@ ANSWER_DECLINED_WORDS = (
     "A step of the answer to review comment {i} needed your OK and was not done ({steps}), so Iron Jarvis did "
     "not commit it and stopped. Its change is in the session's folder: look at it, then finish it yourself."
 )
+#: 26-d review: an overnight run's next turn found no room left under the
+#: user's pay-per-use limit (``pr_comments_night.PAY_WORDS`` for its first).
+ANSWER_PAY_WORDS = (
+    "The session's model is billed per use, and your pay-per-use limit has no room left (Settings › Models › "
+    "Model team), so Iron Jarvis stopped answering review comments."
+)
 
 #: Sessions whose closing line of an Answer these run is not written yet (it
 #: waits for the session to be free): the card keeps reading until it is, so
@@ -1931,6 +1937,7 @@ async def answer_each(d: Any, thread_id: str, facts: dict[str, str], rows: "list
     from ...core.failures import plain_failure
     from ...harness import night as N
     from ...harness import night_commit as NC
+    from ...harness import pr_comments_night as PN
     from .build import _PLAN_RUNS, UNATTENDED_REFUSAL, SessionBusy, _STARTING, start_build_turn
 
     engine = d.platform.engine
@@ -1988,8 +1995,12 @@ async def answer_each(d: Any, thread_id: str, facts: dict[str, str], rows: "list
                 except HTTPException as exc:
                     await asyncio.to_thread(PC.set_state, engine, thread_id, [cid], PC.ANSWERING, turn_id="",
                                             expect=(PC.ANSWERING,))
-                    stop = ANSWER_EMERGENCY_WORDS if exc.detail == UNATTENDED_REFUSAL else (
-                        f"The answer to review comment {i} could not start: {exc.detail}")
+                    if exc.detail == UNATTENDED_REFUSAL:
+                        stop = ANSWER_EMERGENCY_WORDS
+                    elif exc.detail == PN.PAY_WORDS:
+                        stop = ANSWER_PAY_WORDS  # 26-d review: the pay-per-use limit ran out mid-run
+                    else:
+                        stop = f"The answer to review comment {i} could not start: {exc.detail}"
                     break
                 finally:
                     _ANSWER_STARTING.discard(turn_id)
@@ -2048,7 +2059,7 @@ async def answer_each(d: Any, thread_id: str, facts: dict[str, str], rows: "list
                 if _emergency(d):
                     stop = ANSWER_EMERGENCY_WORDS
                     break
-                fresh =(await asyncio.to_thread(PC.get_rows, engine, thread_id, [cid]) or [row])[0]
+                fresh = (await asyncio.to_thread(PC.get_rows, engine, thread_id, [cid]) or [row])[0]
                 message = PC.commit_message(fresh)
                 these: list[dict[str, str]] = []
                 kill = CI.Kill()

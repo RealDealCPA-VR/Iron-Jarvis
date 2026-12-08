@@ -68,6 +68,15 @@ LOCAL_ONLY_TITLE = "A Local only coding session"
 LOCAL_ONLY_LINE = "open Iron Jarvis on this PC to see it"
 NO_GITHUB_REMOTE = ("This folder's repository has no remote on GitHub, so there are no review comments to answer "
                     "from it.")
+#: 26-d review: a turn on a model billed per use with no room left under the
+#: user's pay-per-use limit (a night task's own rule, ``night.PAY_USED_UP``).
+PAY_WORDS = ("The session's model is billed per use, and your pay-per-use limit has no room left (Settings › "
+             "Models › Model team), so Iron Jarvis did not answer its review comments by itself.")
+
+#: 26-d review: how long a folder's "has changes" reading is kept for
+#: :func:`waiting` (the desktop asks every 15 seconds; git is asked at most
+#: this often per folder).
+CLEAN_SEEN_S = 900.0
 
 
 class NightAnswerRecord(SQLModel, table=True):
@@ -102,6 +111,9 @@ class NightAnswerRecord(SQLModel, table=True):
 
 
 _LOCK = threading.Lock()
+
+#: ``{worktree: (monotonic time read, clean)}`` — :func:`_clean_seen`.
+_CLEAN: dict[str, tuple[float, bool]] = {}
 
 
 def _naive(moment: datetime) -> datetime:
@@ -197,39 +209,140 @@ def pick(listing: list[dict[str, Any]], pr_url: str) -> list[dict[str, Any]]:
     return rows[: PC.MAX_ANSWER]
 
 
-def waiting(engine: Any) -> bool:
+def left_out(setup: dict[str, Any], ci_rec: "dict[str, Any] | None") -> bool:
+    """26-d review: a session whose comments are NEVER answered overnight,
+    passed over in silence — the ONE rule the pass (``answers_pass``) and
+    :func:`waiting` both read: no pull request; merged from Iron Jarvis, or
+    merged or closed on GitHub (the checks watch's ``comments_done``), or
+    its comments no longer read after the quiet days; its folder thrown
+    away; or a council's hidden host. Pure."""
+    from . import pr_comments as PC
+    from .branches import facts_of
+    from .council_hosts import host_of
+
+    facts = facts_of(setup) or {}
+    if not facts.get("pr_url") or facts.get("merged_at") or facts.get("removed_at"):
+        return True
+    if host_of(setup) is not None:
+        return True
+    done = str((ci_rec or {}).get("comments_done") or "")
+    return done in (PC.DONE_MERGED, PC.DONE_CLOSED, PC.DONE_QUIET)
+
+
+def _clean_seen(facts: dict[str, Any], now: "float | None" = None) -> bool:
+    """Is the session's folder free of changes not committed yet (a run
+    there would be skipped in words)? Read with git at most once per
+    :data:`CLEAN_SEEN_S` per folder. True when git cannot say (the pass then
+    says why, once). BLOCKING; never raises."""
+    import time
+
+    from .branches import _g
+
+    wt = str(facts.get("worktree") or "")
+    if not wt:
+        return True
+    at = time.monotonic() if now is None else now
+    seen = _CLEAN.get(wt)
+    if seen is not None and at - seen[0] < CLEAN_SEEN_S:
+        return seen[1]
+    try:
+        got = _g(["status", "--porcelain", "--untracked-files=normal"], wt, reads=True)
+        clean = (not (got.out or "").strip()) if got.ok else True
+    except Exception:  # noqa: BLE001
+        clean = True
+    _CLEAN[wt] = (at, clean)
+    return clean
+
+
+def waiting(engine: Any, config: Any = None, now: "datetime | None" = None) -> bool:
     """Is any comment an overnight run would take waiting in a switched-on
-    folder (``night.awake_needed``)? BLOCKING; never raises."""
+    folder (``night.awake_needed``)? 26-d review: by the pass's own rules —
+    the comment is this pull request's and ready (:func:`ready`), the session
+    is not :func:`left_out`, not set to plan first, may begin a run tonight
+    (:func:`may_begin`, with ``config``) and its folder has no changes. A
+    session busy for a moment (a reply, a check fix, its own night task)
+    still counts: the pass takes it later. BLOCKING; never raises."""
     try:
         folders = switched_on(engine)
         if not folders:
             return False
         from ..core.models import ChatThreadRecord
+        from . import ci_fix as CI
         from . import pr_comments as PC
-        from .sessions import _setup
+        from .branches import facts_of
+        from .sessions import MODE_PLAN, _setup
 
+        found: list[tuple[str, dict[str, Any], set[str]]] = []
         with session_scope(engine) as db:
             rows = db.exec(
-                select(PC.PrCommentRecord.thread_id).where(
+                select(PC.PrCommentRecord.thread_id, PC.PrCommentRecord.pr_url).where(
                     PC.PrCommentRecord.state == PC.NEW,
                     PC.PrCommentRecord.author_kind.in_(list(PC.TICKED)),  # type: ignore[attr-defined]
                     PC.PrCommentRecord.night_tried_at.is_(None),  # type: ignore[union-attr]
                 ).distinct().limit(200)
             ).all()
-            for tid in rows:
-                thread = db.get(ChatThreadRecord, str(tid))
+            urls: dict[str, set[str]] = {}
+            for tid, url in rows:
+                urls.setdefault(str(tid), set()).add(str(url or ""))
+            for tid, pr_urls in urls.items():
+                thread = db.get(ChatThreadRecord, tid)
                 if thread is None or getattr(thread, "archived_at", None):
                     continue
-                if folder_key_of(_setup(thread)) in folders:
-                    return True
+                setup = _setup(thread)
+                if folder_key_of(setup) in folders:
+                    found.append((tid, setup, pr_urls))
+        night = tonight(config, now) if config is not None else ""
+        for tid, setup, pr_urls in found:
+            facts = facts_of(setup) or {}
+            if str(facts.get("pr_url") or "") not in pr_urls or setup.get("mode") == MODE_PLAN:
+                continue
+            if left_out(setup, CI.get(engine, tid)):
+                continue
+            if night and not may_begin(engine, night, tid):
+                continue
+            if not _clean_seen(facts):
+                continue
+            return True
         return False
     except Exception:  # noqa: BLE001 — unreadable: nothing to keep awake for
         return False
 
 
+def tonight(config: Any, now: "datetime | None" = None) -> str:
+    """The night the next overnight run would belong to: the open window's,
+    else the one that opens next (``night_morning.night_key``). Never
+    raises ("" when the window cannot be read)."""
+    try:
+        from .night import now_local, window_of
+        from .night_morning import night_key
+        from .night_window import next_start
+
+        at = now or now_local()
+        start, end = window_of(config)
+        return night_key(next_start(at, start, end) or at, start, end)
+    except Exception:  # noqa: BLE001
+        return ""
+
+
 # --------------------------------------------------------------------------- #
 # the runs
 # --------------------------------------------------------------------------- #
+
+
+def _may_begin(db: Any, night: str, thread_id: str) -> bool:
+    had = db.exec(
+        select(NightAnswerRecord.state).where(
+            NightAnswerRecord.night == str(night), NightAnswerRecord.thread_id == str(thread_id),
+        )
+    ).all()
+    return not any(str(s) != DONE for s in had) and len(had) < MAX_RUNS_PER_NIGHT
+
+
+def may_begin(engine: Any, night: str, thread_id: str) -> bool:
+    """Would :func:`begin` give this session a run on night ``night`` (the
+    same rule, read only)? BLOCKING."""
+    with session_scope(engine) as db:
+        return _may_begin(db, night, thread_id)
 
 
 def begin(engine: Any, *, night: str, thread_id: str, folder: str, branch: str, title: str, local_only: bool,
@@ -239,12 +352,7 @@ def begin(engine: Any, *, night: str, thread_id: str, folder: str, branch: str, 
     that did not finish, or :data:`MAX_RUNS_PER_NIGHT` runs. Returns its id.
     BLOCKING."""
     with _LOCK, session_scope(engine) as db:
-        had = db.exec(
-            select(NightAnswerRecord).where(
-                NightAnswerRecord.night == str(night), NightAnswerRecord.thread_id == str(thread_id),
-            )
-        ).all()
-        if any(r.state != DONE for r in had) or len(had) >= MAX_RUNS_PER_NIGHT:
+        if not _may_begin(db, night, thread_id):
             return ""
         rid = "na_" + secrets.token_hex(8)
         db.add(NightAnswerRecord(
@@ -410,7 +518,10 @@ def _comments(n: int) -> str:
 
 def entry_words(e: dict[str, Any]) -> str:
     """One run's line, from its record: "4 review comments answered on
-    <branch>, not pushed." Pure."""
+    <branch>, not pushed." 26-d review: "pushed since" once the branch was
+    pushed after the run ended (``pushed_since``, read live by
+    ``routes/night.summaries_view``; the notice is made before any push).
+    Pure."""
     state = str(e.get("state") or "")
     n, done, commits = int(e.get("n") or 0), int(e.get("done") or 0), int(e.get("commits") or 0)
     branch = str(e.get("branch") or "") or "the session's branch"
@@ -423,10 +534,46 @@ def entry_words(e: dict[str, Any]) -> str:
         head = f"No review comment was answered on {branch}"
         return f"{head}. {stop}".strip() if stop else f"{head}."
     c = f"{commits} commit{'s' if commits != 1 else ''}"
+    pushed = "pushed since" if e.get("pushed_since") else "not pushed"
     if state == STOPPED or done < n:
-        head = f"{done} of {_comments(n)} answered on {branch} ({c}), not pushed"
+        head = f"{done} of {_comments(n)} answered on {branch} ({c}), {pushed}"
         return f"{head}. {stop}".strip() if stop else f"{head}."
-    return f"{_comments(done)} answered on {branch} ({c}), not pushed."
+    return f"{_comments(done)} answered on {branch} ({c}), {pushed}."
+
+
+def replies_waiting(engine: Any, run_ids: "list[str]") -> dict[str, int]:
+    """26-d review: for each run, how many of the comments IT answered still
+    have a reply not posted (the Push and reply card waits for them): the
+    session's comments whose overnight turn started inside the run's own
+    time, answered (with a change or none), with a drafted reply and no
+    ``reply_posted_at``. Read from the records, never from "pushed".
+    BLOCKING; never raises."""
+    from . import pr_comments as PC
+
+    out: dict[str, int] = {}
+    try:
+        with session_scope(engine) as db:
+            for rid in dict.fromkeys(str(r) for r in run_ids if r):
+                rec = db.get(NightAnswerRecord, rid)
+                if rec is None:
+                    continue
+                lo = _naive(rec.started_at)
+                hi = _naive(rec.ended_at) if rec.ended_at is not None else None
+                rows = db.exec(select(PC.PrCommentRecord).where(
+                    PC.PrCommentRecord.thread_id == rec.thread_id,
+                    PC.PrCommentRecord.night_tried_at.is_not(None),  # type: ignore[union-attr]
+                )).all()
+                n = 0
+                for r in rows:
+                    tried = _naive(r.night_tried_at)  # type: ignore[arg-type]
+                    if tried < lo or (hi is not None and tried > hi):
+                        continue
+                    if r.state in (PC.ANSWERED, PC.UNCHANGED) and r.reply_draft and r.reply_posted_at is None:
+                        n += 1
+                out[rid] = n
+    except Exception:  # noqa: BLE001 — the list stands without it
+        log.warning("the replies waiting from overnight runs could not be read", exc_info=True)
+    return out
 
 
 def answered_count(entries: list[dict[str, Any]]) -> int:
@@ -462,9 +609,10 @@ def phone_line(e: dict[str, Any]) -> str:
 
 
 __all__ = [
-    "DONE", "KEEP_DAYS", "LOCAL_ONLY_LINE", "LOCAL_ONLY_TITLE", "MAX_RUNS_PER_NIGHT", "NOT_CLEAN_WORDS",
-    "NO_GITHUB_REMOTE", "NightAnswerRecord", "PLAN_FIRST_WORDS", "RESTARTED_WORDS", "RUNNING", "SKIPPED", "STATES",
-    "STOPPED", "SWITCH_WORDS", "answered_count", "begin", "count_words", "drop", "entries_by_night", "entries_for",
-    "entry_words", "finish", "folder_key_of", "forget", "get", "get_switch", "phone_line", "pick", "prune", "ready",
-    "running_ids", "set_switch", "settle_orphans", "shared_entry", "skip", "switched_on", "waiting",
+    "CLEAN_SEEN_S", "DONE", "KEEP_DAYS", "LOCAL_ONLY_LINE", "LOCAL_ONLY_TITLE", "MAX_RUNS_PER_NIGHT",
+    "NOT_CLEAN_WORDS", "NO_GITHUB_REMOTE", "NightAnswerRecord", "PAY_WORDS", "PLAN_FIRST_WORDS", "RESTARTED_WORDS",
+    "RUNNING", "SKIPPED", "STATES", "STOPPED", "SWITCH_WORDS", "answered_count", "begin", "count_words", "drop",
+    "entries_by_night", "entries_for", "entry_words", "finish", "folder_key_of", "forget", "get", "get_switch",
+    "left_out", "may_begin", "phone_line", "pick", "prune", "ready", "replies_waiting", "running_ids", "set_switch",
+    "settle_orphans", "shared_entry", "skip", "switched_on", "tonight", "waiting",
 ]

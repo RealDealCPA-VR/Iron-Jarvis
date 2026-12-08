@@ -567,7 +567,11 @@ def _wait_words(platform: Any, folder: str) -> str:
         if any(S.folder_key(t["folder"]) == key for t in running):
             return " It waits for the coding work already running in this folder to end."
         at_once = N.max_at_once(platform.config)
-        if sum(N.task_weight(t, platform.config) for t in running) >= at_once:
+        # 26-d review: an overnight review-comments run takes one of them too.
+        from .pr_comments_night import running_ids
+
+        answering = len(running_ids(platform.engine))
+        if sum(N.task_weight(t, platform.config) for t in running) + answering >= at_once:
             return f" It waits until one of the {at_once} running now ends."
     except Exception:  # noqa: BLE001 — words only
         pass

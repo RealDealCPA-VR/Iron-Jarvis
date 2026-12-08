@@ -71,8 +71,10 @@ function listOf(folders: unknown[]) {
   };
 }
 
+// A session with a pull request was pushed once already (Push sets it, and
+// so does Open a pull request): never `pushed: false` beside a `pr_url`.
 const SESSION = {
-  exists: true, archived: false, has_branch: true, removed: false, pushed: false, pr_url: "https://github.com/acme/proj/pull/7",
+  exists: true, archived: false, has_branch: true, removed: false, pushed: true, pr_url: "https://github.com/acme/proj/pull/7",
   merged: false, merged_into: "", merge_reversed: false, pressed: [],
 };
 
@@ -89,7 +91,8 @@ function nightWith(answers: unknown[], rows: unknown[] = []) {
 const ENTRY = {
   id: "na_1", night: "2026-11-20", thread_id: "bs_1", folder: "C:\\work\\shop", branch: "ij/fix",
   title: "Fix the cart", local_only: false, state: "done", n: 2, done: 2, commits: 2, rest: 0, stop: "",
-  words: "2 review comments answered on ij/fix (2 commits), not pushed.", session: SESSION,
+  words: "2 review comments answered on ij/fix (2 commits), not pushed.", waiting: 2, pushed_since: false,
+  session: SESSION,
 };
 
 beforeEach(() => {
@@ -140,6 +143,19 @@ describe("Answer review comments overnight", () => {
     expect(api.calls.filter(([m]) => m === "POST")).toEqual([]);
   });
 
+  it("after Push and reply: no 'waits' line and no 'not pushed', from the daemon's record", async () => {
+    api.summaries = nightWith([{
+      ...ENTRY, waiting: 0, pushed_since: true,
+      words: "2 review comments answered on ij/fix (2 commits), pushed since.",
+    }]);
+    render(<LastNightList onOpenSession={vi.fn()} />);
+    const list = await screen.findByTestId("last-night-answers-2026-11-20");
+    expect(list.textContent).toContain("2 review comments answered on ij/fix (2 commits), pushed since.");
+    expect(screen.queryByTestId("last-night-answer-waits-na_1")).toBeNull();
+    expect(list.textContent).not.toContain("Push and reply waits");
+    expect(screen.getByTestId("last-night-counts").textContent).toBe("2 review comments answered.");
+  });
+
   it("an older Iron Jarvis sends neither part: no answers, no second switch turned on", () => {
     const s = decodeSummary({ night: "2026-11-20", rows: [], counts: {}, words: {} });
     expect(s?.answers).toEqual([]);
@@ -148,5 +164,8 @@ describe("Answer review comments overnight", () => {
     expect(answersWords([])).toBe("");
     expect(answersWords([{ done: 0 }])).toBe("no review comment answered");
     expect(answersWords([{ done: 1 }, { done: 3 }])).toBe("4 review comments answered");
+    const old = decodeSummary({ night: "2026-11-20", rows: [], counts: {}, words: {}, answers: [{ id: "na_1", done: 1, n: 1 }] });
+    expect(old?.answers[0].waiting).toBe(0);
+    expect(old?.answers[0].pushedSince).toBe(false);
   });
 });

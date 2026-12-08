@@ -28,7 +28,7 @@ export const COMMENTS_SWITCH_WORDS = "Answer review comments overnight";
 
 /** What it does, said once under it. */
 export const COMMENTS_SWITCH_HINT =
-  "In the night window, new review comments from people with write access are answered in their coding session, one commit each. Nothing is pushed or posted until you press Push and reply; comments from anyone else wait for your tick.";
+  "In the night window, new review comments from people with write access are answered in their coding session, one commit each, by the session's own model on its own account. Nothing is pushed or posted until you press Push and reply; comments from anyone else wait for your tick.";
 
 export interface IssueFolder {
   folder: string;
