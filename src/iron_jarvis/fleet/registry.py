@@ -475,11 +475,13 @@ class FleetRegistry:
         # same, so nothing is rewritten just because the field exists.
         # Next leaps 42-a: ``peer_id`` is "" on every saved row (a paired
         # computer's server is never saved), so it is not written either.
+        # Next leaps 43-c (third review): nor is ``kind_rules`` 0 (a row read
+        # under older rules), so a row saved before reads back the same.
         payload = [
             {
                 k: v for k, v in n.model_dump().items()
                 if v is not None and not (isinstance(v, dict) and not v)
-                and not (k == "peer_id" and not v)
+                and not (k in ("peer_id", "kind_rules") and not v)
             }
             for n in rows
             if getattr(n, "source", "") != "peer"
@@ -533,20 +535,30 @@ class FleetRegistry:
         with _WRITE_LOCK:
             return self._update(node_id, **fields)
 
-    def set_kind_if(self, node_id: str, *, base_url: str, was: "frozenset[str] | set[str]", kind: str,
-                    at: float) -> "FleetNode | None":
-        """Next leaps 43-c (review): write *kind* (found in the background)
+    def set_kind_if(self, node_id: str, *, base_url: str, was: "frozenset[str] | set[str]",
+                    kind: str | None, at: float | None, rules: int) -> "FleetNode | None":
+        """Next leaps 43-c (review): write what the background check found
         only while the saved server *node_id* still has the address it was
-        read at and a kind in *was*; checked and written under one lock with
-        every other change to the saved servers. None when it changed
-        meanwhile (nothing is written)."""
+        read at, a kind in *was*, and was last asked under rules older than
+        *rules* (third review: an add or a Re-detect meanwhile wins); checked
+        and written under one lock with every other change to the saved
+        servers. *kind* None keeps the saved kind and only marks the server
+        asked; *at* None leaves ``kind_detected_at`` as it was. None when it
+        changed meanwhile (nothing is written)."""
         with _WRITE_LOCK:
             now = self.get(node_id)
             if now is None or now.parent_id or getattr(now, "source", "") == "peer":
                 return None
             if normalize_root(now.base_url) != normalize_root(base_url) or now.kind not in was:
                 return None
-            return self._update(node_id, kind=kind, kind_detected_at=at)
+            if int(getattr(now, "kind_rules", 0) or 0) >= int(rules):
+                return None
+            fields: dict[str, Any] = {"kind_rules": int(rules)}
+            if kind is not None:
+                fields["kind"] = kind
+            if at is not None:
+                fields["kind_detected_at"] = at
+            return self._update(node_id, **fields)
 
     def _update(self, node_id: str, **fields: Any) -> FleetNode:
         current = self.get(node_id)

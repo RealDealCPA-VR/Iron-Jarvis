@@ -556,7 +556,7 @@ async def add_fleet_node(d: Any, body: "FleetNodeBody") -> dict[str, Any]:
     A failed probe still SAVES the node — a box that happens to be asleep
     is still part of the fleet — and returns its honest snapshot.
     """
-    from ...fleet.models import FleetNode
+    from ...fleet.models import KIND_RULES, FleetNode
     from ...fleet.probes import detect_kind, probe_node
 
     base_url = (body.base_url or "").strip()
@@ -583,6 +583,9 @@ async def add_fleet_node(d: Any, body: "FleetNodeBody") -> dict[str, Any]:
         base_url=base_url,
         kind=kind,
         kind_detected_at=time.time(),
+        # 43-c (third review): asked under this version's rules, so the
+        # background check does not ask it again.
+        kind_rules=KIND_RULES,
         source="user",
         api_key_name=(body.api_key_name or "").strip(),
         routable=bool(body.routable),
@@ -1044,12 +1047,15 @@ def register(app: FastAPI, d) -> None:
         proxy reports, before anything is probed."""
         node = _node_or_404(node_id)
         _refuse_child(node)
+        from ...fleet.models import KIND_RULES
         from ...fleet.probes import detect_kind
 
         kind, reason = await asyncio.to_thread(
             lambda: detect_kind(node.base_url, **_auth_kw(node))
         )
-        updated = d.fleet.update(node_id, kind=kind, kind_detected_at=time.time())
+        updated = d.fleet.update(
+            node_id, kind=kind, kind_detected_at=time.time(), kind_rules=KIND_RULES
+        )
         # The gateway-key review: a remembered "/metrics is not there" is
         # asked again after a Re-detect.
         forget = getattr(getattr(d, "fleet_sampler", None), "forget_metrics", None)

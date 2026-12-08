@@ -34,6 +34,13 @@ from pydantic import BaseModel
 #: apart by ``/models`` entries that carry a status).
 NodeKind = Literal["ollama", "vllm", "litellm", "lmstudio", "llamacpp", "openai-compat", "unknown"]
 
+#: Next leaps 43-c (third review): the rules ``detect_kind`` reads a kind by.
+#: 1 = LM Studio and llama.cpp's router told apart. A saved server last asked
+#: under older rules (``FleetNode.kind_rules`` below this) is asked once more
+#: when the daemon starts (``probes.recheck_kinds``). Raise it when a later
+#: release teaches ``detect_kind`` a new kind.
+KIND_RULES = 1
+
 #: Reachability, as four distinct facts. ``"not-probeable"`` is the load-bearing
 #: one: the node is KNOWN (a proxy told us about it) but unreachable from this
 #: machine, so it gets a bind hint instead of invented numbers.
@@ -103,6 +110,12 @@ class FleetNode(BaseModel):
     #: ``PeerRecord.id``); "" for every other node. Last, with a default, so
     #: every stored row loads unchanged (a peer node is never stored).
     peer_id: str = ""
+    #: Next leaps 43-c (third review): the :data:`KIND_RULES` this server was
+    #: last asked what it is under (add, Re-detect, the background check). 0
+    #: (every row an older version saved, whenever it saved it) = asked under
+    #: older rules, so the background check asks it once more. Last, with a
+    #: default; 0 is never written (``FleetRegistry._save``).
+    kind_rules: int = 0
 
 
 class ModelEntry(BaseModel):

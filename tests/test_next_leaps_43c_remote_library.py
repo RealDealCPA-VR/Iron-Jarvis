@@ -38,6 +38,8 @@ from __future__ import annotations
 import asyncio
 import json
 import threading
+import time
+import types
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 from urllib.parse import urlsplit
@@ -52,7 +54,7 @@ from iron_jarvis.fleet import hardware as HW
 from iron_jarvis.fleet import library as L
 from iron_jarvis.fleet import probes
 from iron_jarvis.fleet import pulls as P
-from iron_jarvis.fleet.models import FleetNode
+from iron_jarvis.fleet.models import KIND_RULES, FleetNode
 from iron_jarvis.fleet.pull_models import ModelDownload
 from iron_jarvis.peers import model_relay as MR
 from iron_jarvis.peers import store as S
@@ -1033,19 +1035,77 @@ def _registry(tmp_path):
     return FleetRegistry(Config(home=tmp_path, project_root=tmp_path), persist=lambda *a, **k: None)
 
 
+def _saved_by_an_older_version(fleet, node_id: str, url: str, kind: str = "openai-compat", at: float = 1.0) -> None:
+    """A row exactly as a version before 43-c wrote it: no ``kind_rules``."""
+    rows = [r for r in list(fleet.config.fleet_nodes or []) if r.get("id") != node_id]
+    rows.append({"id": node_id, "label": node_id, "base_url": url, "kind": kind, "kind_detected_at": at,
+                 "source": "user", "enabled": True})
+    fleet.config.fleet_nodes = rows
+
+
 def test_a_saved_lmstudio_or_llamacpp_router_becomes_its_own_kind_once(tmp_path, boxes):
     lms, router, plain = boxes("lmstudio"), boxes("llamacpp"), boxes("llamacpp-single")
     fleet = _registry(tmp_path)
     for nid, box in (("lms", lms), ("router", router), ("plain", plain)):
-        fleet.add(FleetNode(id=nid, label=nid, base_url=box.url, kind="openai-compat", kind_detected_at=1.0))
-    changed = probes.recheck_kinds(fleet, now=lambda: probes.KINDS_TOLD_APART_AT + 60)
+        _saved_by_an_older_version(fleet, nid, box.url)
+    changed = probes.recheck_kinds(fleet, now=lambda: 1_900_000_000.0)
     assert sorted(changed) == ["lms", "router"]
     assert {n.id: n.kind for n in fleet.nodes()} == {"lms": "lmstudio", "router": "llamacpp", "plain": "openai-compat"}
+    assert {n.id: n.kind_rules for n in fleet.nodes()} == dict.fromkeys(("lms", "router", "plain"), KIND_RULES)
     # Each is asked once: the plain one is marked read, and none is asked again.
     asked = [len(b.requests) for b in (lms, router, plain)]
     assert probes.recheck_candidates(fleet) == []
     assert probes.recheck_kinds(fleet) == []
     assert [len(b.requests) for b in (lms, router, plain)] == asked
+
+
+def test_a_server_an_older_version_saved_at_any_time_is_asked_once(tmp_path, boxes):
+    """Third review: keyed on WHICH rules last asked it, never on a date. An
+    LM Studio an older version saved or re-detected today, tomorrow or next
+    year, before this version was installed, is still asked once."""
+    lms = boxes("lmstudio")
+    fleet = _registry(tmp_path)
+    for nid, at in (("before", 1.0), ("today", time.time()), ("next-year", time.time() + 365 * 86400)):
+        _saved_by_an_older_version(fleet, nid, lms.url, at=at)
+    _saved_by_an_older_version(fleet, "never-read", lms.url, kind="unknown", at=0.0)
+    assert sorted(n.id for n in probes.recheck_candidates(fleet)) == ["before", "never-read", "next-year", "today"]
+    assert sorted(probes.recheck_kinds(fleet)) == ["before", "never-read", "next-year", "today"]
+    assert {n.kind for n in fleet.nodes()} == {"lmstudio"}
+    assert probes.recheck_candidates(fleet) == []
+
+
+def test_a_server_added_or_re_detected_by_this_version_is_not_asked_again(tmp_path, boxes):
+    """The add and Re-detect doors write the rules they asked by (each cut
+    makes this go red), and a row saved before keeps no rules number when it
+    is saved again for another reason."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from iron_jarvis.daemon.routes import fleet as fleet_routes
+
+    plain, lms = boxes("llamacpp-single"), boxes("lmstudio")
+    fleet = _registry(tmp_path)
+    d = types.SimpleNamespace(platform=types.SimpleNamespace(providers=None), fleet=fleet, fleet_sampler=None)
+    app = FastAPI()
+    fleet_routes.register(app, d)
+    client = TestClient(app)
+    out = client.post("/fleet/nodes", json={"id": "added", "base_url": plain.url})
+    assert out.status_code == 200, out.text
+    assert (out.json()["node"]["kind"], out.json()["node"]["kind_rules"]) == ("openai-compat", KIND_RULES)
+    assert fleet.get("added").kind_rules == KIND_RULES
+    assert probes.recheck_candidates(fleet) == []
+    # A row an older version saved, edited here for another reason: still owed,
+    # and its saved row carries no rules number (0 is never written).
+    _saved_by_an_older_version(fleet, "old", lms.url)
+    fleet.update("old", label="LM Studio")
+    (raw,) = [r for r in fleet.config.fleet_nodes if r["id"] == "old"]
+    assert "kind_rules" not in raw
+    assert [n.id for n in probes.recheck_candidates(fleet)] == ["old"]
+    # Re-detect asks it under this version's rules: not asked again after.
+    out = client.post("/fleet/nodes/old/detect")
+    assert out.status_code == 200, out.text
+    assert (out.json()["node"]["kind"], out.json()["node"]["kind_rules"]) == ("lmstudio", KIND_RULES)
+    assert probes.recheck_candidates(fleet) == []
 
 
 def test_a_kind_found_in_the_background_is_written_only_where_it_was_read(tmp_path, boxes):
@@ -1059,14 +1119,35 @@ def test_a_kind_found_in_the_background_is_written_only_where_it_was_read(tmp_pa
 
     assert probes.recheck_kinds(fleet, detect=moved) == []
     (node,) = fleet.nodes()
-    assert (node.kind, node.base_url) == ("openai-compat", "http://127.0.0.1:9")
-    # Anything but LM Studio or llama.cpp's router (or a server that does not
-    # answer) is left as it was, to be asked again at the next start.
+    assert (node.kind, node.base_url, node.kind_rules) == ("openai-compat", "http://127.0.0.1:9", 0)
+
+    # Re-detect (or an add) asks it under this version's rules while the
+    # background check is asking: what the user's press read wins.
     fleet.update("lms", base_url=lms.url)
-    for said in ("ollama", "vllm", "unknown"):
+
+    def redetected(url, **_kw):
+        fleet.update("lms", kind="openai-compat", kind_detected_at=5.0, kind_rules=KIND_RULES)
+        return "lmstudio", ""
+
+    assert probes.recheck_kinds(fleet, detect=redetected) == []
+    (node,) = fleet.nodes()
+    assert (node.kind, node.kind_detected_at) == ("openai-compat", 5.0)
+
+    # A server that does not answer what it is (down, or it needs a key) is
+    # left as it was, to be asked again at the next start.
+    fleet.update("lms", kind_rules=0, kind_detected_at=0.0)
+    for said in ("unknown", "not-a-kind"):
         assert probes.recheck_kinds(fleet, detect=lambda url, said=said, **kw: (said, "")) == []
         (node,) = fleet.nodes()
-        assert (node.kind, node.kind_detected_at) == ("openai-compat", 0.0)
+        assert (node.kind, node.kind_detected_at, node.kind_rules) == ("openai-compat", 0.0, 0)
+        assert [n.id for n in probes.recheck_candidates(fleet)] == ["lms"]
+    # One that answers as anything else keeps its kind and is asked once only.
+    for said in ("ollama", "vllm", "litellm"):
+        fleet.update("lms", kind_rules=0)
+        assert probes.recheck_kinds(fleet, detect=lambda url, said=said, **kw: (said, "")) == []
+        (node,) = fleet.nodes()
+        assert (node.kind, node.kind_detected_at, node.kind_rules) == ("openai-compat", 0.0, KIND_RULES)
+        assert probes.recheck_candidates(fleet) == []
 
 
 def test_the_daemon_asks_a_saved_server_again_when_it_starts(tmp_path, boxes, monkeypatch):
@@ -1079,7 +1160,9 @@ def test_the_daemon_asks_a_saved_server_again_when_it_starts(tmp_path, boxes, mo
     lms = boxes("lmstudio")
     app = create_app(str(tmp_path))
     fleet = app.state.platform.fleet
-    fleet.add(FleetNode(id="lms", label="LM Studio", base_url=lms.url, kind="openai-compat", kind_detected_at=1.0))
+    # As an older version saved it, after any date this release could name.
+    fleet.add(FleetNode(id="lms", label="LM Studio", base_url=lms.url, kind="openai-compat",
+                        kind_detected_at=time.time()))
 
     async def _idle(self):
         return None

@@ -22,11 +22,11 @@ from __future__ import annotations
 import ipaddress
 import threading
 import time
-from typing import Any, Callable
+from typing import Any, Callable, get_args
 from urllib.parse import urlsplit
 
 from . import prometheus
-from .models import FleetNode, ModelEntry, NodeKind, NodeMetrics, NodeSnapshot
+from .models import KIND_RULES, FleetNode, ModelEntry, NodeKind, NodeMetrics, NodeSnapshot
 
 #: Ollama serves no Prometheus endpoint at all — this is the honest reason we
 #: show instead of an empty metrics panel (loaded models + VRAM stand in).
@@ -360,23 +360,25 @@ def detect_kind(
 # --------------------------------------------------------------------------- #
 # next leaps 43-c (review): the servers saved before, asked once more
 # --------------------------------------------------------------------------- #
-#: When LM Studio (0.4 and newer) and llama.cpp's router were first told apart
-#: (2026-12-08 00:00 UTC). A saved server whose kind was read before this (or
-#: never) is asked once more after Iron Jarvis starts (:func:`recheck_kinds`).
-KINDS_TOLD_APART_AT = 1796688000.0
+#: Third review: a saved server is asked again by WHICH rules last asked it
+#: (``FleetNode.kind_rules`` below :data:`~.models.KIND_RULES`), never by a
+#: date: an older version saving or re-detecting a server after any date
+#: still asked it under the older rules.
 #: The kinds a saved server may have had for want of this version's detection.
 RECHECK_FROM: frozenset[str] = frozenset({"openai-compat", "unknown"})
 #: The only kinds the background check writes (anything else stays as it was).
 RECHECK_TO: frozenset[str] = frozenset({"lmstudio", "llamacpp"})
 #: No more servers than this are asked in one start.
 RECHECK_MAX = 16
+#: Every kind ``detect_kind`` may say (anything else is not an answer).
+_KINDS: frozenset[str] = frozenset(get_args(NodeKind))
 
 
 def recheck_candidates(fleet: Any) -> list[FleetNode]:
     """The saved servers :func:`recheck_kinds` asks: top level, switched on,
     speaking the OpenAI protocol, read as a plain OpenAI-compatible server or
-    not read, and read before :data:`KINDS_TOLD_APART_AT`. Never a paired
-    computer's server or a proxy's model. Never raises."""
+    not read, and last asked under rules older than :data:`KIND_RULES`. Never
+    a paired computer's server or a proxy's model. Never raises."""
     try:
         nodes = list(fleet.nodes())
     except Exception:  # noqa: BLE001
@@ -389,7 +391,7 @@ def recheck_candidates(fleet: Any) -> list[FleetNode]:
             continue
         if (n.protocol or "openai") != "openai" or n.kind not in RECHECK_FROM:
             continue
-        if not normalize_root(n.base_url) or float(n.kind_detected_at or 0.0) >= KINDS_TOLD_APART_AT:
+        if not normalize_root(n.base_url) or int(getattr(n, "kind_rules", 0) or 0) >= KIND_RULES:
             continue
         out.append(n)
     return out[:RECHECK_MAX]
@@ -406,10 +408,13 @@ def recheck_kinds(
     the daemon runs it in the background after it starts. LM Studio or
     llama.cpp's router is saved as that kind (through
     ``FleetRegistry.set_kind_if``: only while its address and old kind are
-    unchanged); one saved as a plain OpenAI-compatible server that still
-    reads as one is marked read, so it is not asked again; one that does not
-    answer, or reads as anything else, is left as it was (asked again at the
-    next start). Returns the ids whose kind changed. BLOCKING; never raises."""
+    unchanged and nothing asked it under :data:`KIND_RULES` meanwhile); one
+    saved as a plain OpenAI-compatible server that still reads as one is
+    marked read; one that answers as anything else keeps its kind and is
+    marked asked (third review: every one that answers is asked once, not at
+    every start); one that does not answer (or answers that it needs a key)
+    is left as it was, asked again at the next start. Returns the ids whose
+    kind changed. BLOCKING; never raises."""
     ask = detect or detect_kind
     changed: list[str] = []
     for node in recheck_candidates(fleet):
@@ -422,13 +427,20 @@ def recheck_kinds(
             kind, _why = ask(node.base_url, headers=headers or None)
         except Exception:  # noqa: BLE001 — not read: asked again next start
             continue
+        if kind not in _KINDS or kind == "unknown":
+            continue  # it did not answer what it is: asked again next start
         if kind in RECHECK_TO or (kind == node.kind == "openai-compat"):
-            try:
-                done = fleet.set_kind_if(node.id, base_url=node.base_url, was=RECHECK_FROM, kind=kind, at=now())
-            except Exception:  # noqa: BLE001
-                done = None
-            if done is not None and kind != node.kind:
-                changed.append(node.id)
+            write: dict[str, Any] = {"kind": kind, "at": now()}
+        else:
+            write = {"kind": None, "at": None}  # answered: asked once, kind kept
+        try:
+            done = fleet.set_kind_if(
+                node.id, base_url=node.base_url, was=RECHECK_FROM, rules=KIND_RULES, **write
+            )
+        except Exception:  # noqa: BLE001
+            done = None
+        if done is not None and write["kind"] is not None and kind != node.kind:
+            changed.append(node.id)
     return changed
 
 
