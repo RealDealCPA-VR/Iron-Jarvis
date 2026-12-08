@@ -33,7 +33,7 @@ import threading
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Request
-from pydantic import BaseModel, ConfigDict, StrictBool
+from pydantic import BaseModel, ConfigDict, Field, StrictBool
 
 from ...core.events import EventType
 from ...core.logging import get_logger
@@ -483,6 +483,10 @@ class HandOverBody(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
     thread_id: str
+    #: H-11: the mark of the coding-session card the user answered
+    #: (``view["code"]["seen"]``); Send refuses when the session changed
+    #: since. "" = an older page, or not a coding session.
+    seen: str = Field(default="", max_length=64)
 
 
 def _ip(text: object) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
@@ -1103,10 +1107,24 @@ def register(app: FastAPI, d: Any) -> None:
         sent, or sent whole and started there."""
         from ...agents import hand_over as HO
 
-        out = await HO.send_chat(d.platform, body.thread_id, name)
+        out = await HO.send_chat(d.platform, body.thread_id, name, seen=body.seen)
         if not out.get("ok"):
             raise HTTPException(status_code=int(out.get("status") or 502), detail=out.get("words") or "")
         return out
+
+    @app.get("/peers/asks/{ask_id}/names")
+    async def hand_over_ask_names(ask_id: str) -> dict[str, Any]:
+        """H-11: the files a coding session's Send card in chat names, on
+        this PC's own screen only (``tools/base.pc_detail_of``: the same list
+        the card's count and Send come from). The phone's door refuses every
+        ``/peers`` path, so the names never reach it. 404 when this card
+        holds none (not a coding session, or an old card)."""
+        from ...tools.base import pc_detail_of
+
+        got = pc_detail_of(ask_id)
+        if got is None:
+            raise HTTPException(status_code=404, detail="This card names no files.")
+        return got
 
     from ...peers import hand_over_door as HD
 

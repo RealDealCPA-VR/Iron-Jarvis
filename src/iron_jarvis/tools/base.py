@@ -182,6 +182,35 @@ class SpendCheck:
     #: ``words`` still says the same facts (the POST lane's refusal, the
     #: ledger). None on every other check.
     card: "dict[str, Any] | None" = None
+    #: H-11: what the card shows on THIS PC's own screen only (a coding
+    #: session's Send names its uncommitted files). Never in ``words``, the
+    #: card's frame, an event, the ledger or a phone channel: the stream lane
+    #: holds it under the card's id (:func:`hold_pc_detail`) and the page
+    #: reads it from ``GET /peers/asks/{id}/names``, a door the phone's
+    #: refuses (``phone/allowed``, "computers"). None = nothing more.
+    pc_detail: "dict[str, Any] | None" = None
+
+
+#: H-11: :attr:`SpendCheck.pc_detail` by the card's id, the newest few.
+_PC_DETAILS: "dict[str, dict[str, Any]]" = {}
+PC_DETAILS_KEPT = 32
+
+
+def hold_pc_detail(ask_id: str, detail: "dict[str, Any] | None") -> None:
+    """Keep ``detail`` for the card ``ask_id`` (the newest
+    :data:`PC_DETAILS_KEPT`; an older one goes). On the event loop only."""
+    if not ask_id or not isinstance(detail, dict):
+        return
+    _PC_DETAILS.pop(str(ask_id), None)
+    _PC_DETAILS[str(ask_id)] = dict(detail)
+    while len(_PC_DETAILS) > PC_DETAILS_KEPT:
+        _PC_DETAILS.pop(next(iter(_PC_DETAILS)))
+
+
+def pc_detail_of(ask_id: str) -> "dict[str, Any] | None":
+    """What :func:`hold_pc_detail` keeps for the card ``ask_id``, or None."""
+    got = _PC_DETAILS.get(str(ask_id or ""))
+    return dict(got) if got is not None else None
 
 
 @dataclass

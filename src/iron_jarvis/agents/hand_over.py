@@ -284,6 +284,12 @@ class Package:
     #: its lines are written into its own record (``hand_over_code.
     #: hosted_note``).
     hosted: bool = False
+    #: H-11: a coding session's patch files ``(path, how)``, its submodules
+    #: and the mark of what the card says (``hand_over_code.Packed.seen``):
+    #: this PC's cards only, never on the wire.
+    code_files: list = field(default_factory=list)
+    code_submodules: list = field(default_factory=list)
+    code_seen: str = ""
 
     @property
     def total_bytes(self) -> int:
@@ -294,7 +300,10 @@ class Package:
         return f"chat:{self.thread_id}"
 
     def view(self) -> dict[str, Any]:
-        """What the card shows (no path, no words of the chat)."""
+        """What the card shows (no path of this PC's folders, no words of the
+        chat). H-11: a coding session's card names the files its patch
+        carries, by their paths in the repository; this view is read on this
+        PC's own page only (the phone's door refuses ``/peers/...``)."""
         return {
             "title": self.title,
             "messages": self.messages,
@@ -317,9 +326,25 @@ class Package:
                       # committed files go, not only that folder.
                       "repo_note": _code_repo_note(self.code),
                       # Files git keeps through a filter: which stay behind, which travel.
-                      "filter_note": _code_filter_note(self.code)}
+                      "filter_note": _code_filter_note(self.code),
+                      # H-11: the files the patch carries, by name (the
+                      # owner's "Yes, name them"), the repositories inside
+                      # the folder that stay here, and the mark Send checks.
+                      **_code_names(self)}
                      if self.code else None),
         }
+
+
+def _code_names(pkg: "Package") -> dict[str, Any]:
+    """H-11: the card's names of a coding session's uncommitted changes (the
+    patch's own list, at most ``VIEW_NAMES``, then ``more`` counted), its
+    submodules' line, and ``seen`` (what Send checks again)."""
+    from .hand_over_code import VIEW_NAMES, submodule_words
+
+    files = [{"path": str(p), "how": str(h)} for p, h in list(pkg.code_files)[:VIEW_NAMES]]
+    return {"files": files, "more": max(0, len(pkg.code_files) - VIEW_NAMES),
+            "submodules": len(pkg.code_submodules),
+            "submodule_note": submodule_words(list(pkg.code_submodules)), "seen": pkg.code_seen}
 
 
 def _code_filter_note(code: dict[str, Any]) -> str:
@@ -926,12 +951,16 @@ async def _upload(peer: Any, token: str, hid: str, item: dict[str, Any], path: s
     return started
 
 
-async def send_chat(platform: Any, thread_id: str, peer_name: str, *, own_turn: bool = False) -> dict[str, Any]:
+async def send_chat(platform: Any, thread_id: str, peer_name: str, *, own_turn: bool = False,
+                    seen: str = "") -> dict[str, Any]:
     """Hand the saved chat ``thread_id`` to the paired computer ``peer_name``.
 
     Returns ``{ok, status, words, id?}``; never raises. Nothing starts on the
     other computer until every file arrived whole; a refusal here sends
-    nothing at all."""
+    nothing at all. H-11: ``seen`` is the mark of the coding-session card the
+    user answered (``view()["code"]["seen"]``); when the session packed now
+    differs from it (another branch, a commit, a file more or less), nothing
+    goes and the card is to be read again (:data:`hand_over_code.CHANGED_SINCE`)."""
     from ..peers.store import store_for
 
     try:
@@ -941,6 +970,11 @@ async def send_chat(platform: Any, thread_id: str, peer_name: str, *, own_turn: 
         return {"ok": False, "status": 503, "words": UNREADABLE}
     pkg = await _package(platform, thread_id, own_turn)
     try:
+        if seen and pkg.code and not pkg.refusal and pkg.code_seen != seen:
+            from .hand_over_code import CHANGED_SINCE
+
+            log.info("hand-over: the coding session changed after its card was read; nothing sent")
+            return {"ok": False, "status": 409, "words": CHANGED_SINCE}
         return await _send_package(platform, store, peer, pkg)
     finally:
         # 41-d: the bundle and the patch made for this send go, sent or not.

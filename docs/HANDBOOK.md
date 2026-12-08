@@ -830,22 +830,42 @@ takes hand-overs has a row: **Send to desk** (not while a reply is running).
 In Chat › Code you can also ask in words: "send this session to my desk"
 asks you first, with the same facts.
 Its card says what goes before anything is sent: **The branch main with 3
-commits, and 4 uncommitted changes.**, that a note of what was done goes with
-it, the size, whether the session is **Local only**, and that it travels
-unencrypted unless both computers are on Tailscale. Press **Send**. Your own
-folder, your branch and what you staged are not changed: the changes are read
-into a copy that is thrown away after the send. The uncommitted changes that
-go are the ones git itself shows you: a file you told git to leave alone (a
-setting you keep for this computer only, for example) keeps its edit on the
-laptop and arrives as committed, and the folders a partial checkout leaves
-out arrive whole, never as deleted. A new file you added to git yourself goes
-too, even one git is told to ignore, counted on the card but not named. A
+commits, and 4 uncommitted changes.**, then those changes by name: the first
+8, then **and 4 more** with **Show all** (**Show fewer** folds them again). A
+new file is marked **new** and a deleted one **deleted**; a long path is
+shortened in its middle, and pointing at it shows it whole. The names come
+from the same reading as the rest of the card, and on the desk exactly those
+files are changed. The card also says that a note of what was done goes
+with it, the size, whether the session is **Local only**, and that it travels
+unencrypted unless both computers are on Tailscale. Press **Send**. If the
+branch or the list of changed files changed after you read the card (a new
+file you saved since, for one), nothing is sent and the card asks you to look
+at it again.
+When you ask in words in Chat › Code, the card's words count the changes and
+say **The uncommitted changes are named on this card on your PC**: the names
+show on this PC's screen only, never in the words that can reach your phone.
+Your own folder, your branch and what you staged are not changed: the changes
+are read into a copy that is thrown away after the send.
+
+What goes is what git would store for each file now, which is close to what
+`git status` lists but not the same in four places. A new file goes and is
+named even when git is set to hide new files from `git status`. A file whose
+only change is its line endings (git set to turn them, as Windows often is)
+is listed by `git status` but neither named nor sent: git would store it
+unchanged. A file's executable mark goes as git stores it: on Windows, which
+keeps no such mark in its folders, a repository set to read the mark does not
+send every script as no longer executable, and a change of the mark you
+staged is named and goes. Changes inside a repository kept within this one (a
+submodule) stay on the laptop, and the card names that repository. A file you
+told git to leave alone (a setting you keep for this computer only, for
+example) keeps its edit on the laptop and arrives as committed, and the
+folders a partial checkout leaves out arrive whole, never as deleted. A new
+file you added to git yourself goes too, even one git is told to ignore. A
 file you took out of git while keeping it in your folder arrives deleted if
 git is told to ignore it; if not, it goes as it is in your folder, like any
 new file. Each file goes as it is in your folder now, not as you staged it.
-Changes inside a repository kept within this one (a submodule) stay on the
-laptop. A commit you make while the session is being packed is never lost on
-the way: the desk's files match yours. The branch is the whole
+A commit you make while the session is being packed is never lost on the way:
+the desk's files match yours. The branch is the whole
 repository's: when the session works in a folder inside a bigger repository,
 every file committed in that repository, in every folder, goes too, with its
 history, and the card says so (**The whole of the repository shop goes with
@@ -870,7 +890,9 @@ and more than one hand-over carries (20 files, 25 MB each, 100 MB in all; the
 branch and the changes count as two files). So are uncommitted changes the
 desk could not put in place as git stores them: the laptop tries them on a
 throwaway copy first, and the card names up to three of their files and asks
-you to commit them. If the desk cannot open it (its Iron Jarvis folder is too
+you to commit them. So is a file whose git filter fails to turn it into what
+git stores: it would otherwise have gone as it is in your folder, so the card
+names it and nothing is sent. If the desk cannot open it (its Iron Jarvis folder is too
 deep for git, the changes still do not apply there, its
 model is not on its own network for a Local only session, or something else
 fails once the session there has opened), the laptop is told why, and nothing

@@ -1,0 +1,568 @@
+"""H-11 (fixes 41-d and H-10): the Send card of a coding session names what
+travels, and what travels is what it names.
+
+The owner, 2026-12-07: "Yes, name them". Both cards name the uncommitted
+changes: the page's card (``GET /peers/{name}/hand-over``, on this PC only:
+the phone's door refuses every ``/peers`` path) and the chat's ask card,
+whose words only count them (they reach the model, the ledger and a phone)
+while its names are read by the card's id from ``GET /peers/asks/{id}/names``.
+
+Through the REAL code and REAL git on scratch repositories (41-c's
+two-computer harness where a desk is needed):
+
+  N1 the card's names ARE the patch's files, read from the same pack; the
+     desk ends with exactly those files changed, new and deleted;
+  N2 what "git status" shows and what travels: a new file git status hides
+     (``status.showUntrackedFiles=no``) is named and travels; a file whose
+     only change is its line endings (``core.autocrlf``) is listed by git
+     status and neither named nor sent; a submodule's changes stay here,
+     by name; a file's executable mark (``core.fileMode``);
+  N3 a filter whose clean step fails is refused by name before anything
+     leaves, read from git's exit status in any language;
+  N4 no ``GIT_...`` variable of this PC's environment changes what travels;
+  N5 Send refuses a session that changed after its card was read;
+  N6 the chat's card names no file in its words; its names are on this
+     PC's screen only;
+  N7 the chat card's "no uncommitted changes"; a worktree session's index.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import stat
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from iron_jarvis.agents import hand_over as HO
+from iron_jarvis.agents import hand_over_code as HC
+from iron_jarvis.harness import sessions as S
+from tests.test_next_leaps_41c_hand_over import (  # noqa: F401 — fixtures
+    A_HOST,
+    B_HOST,
+    _client,
+    _fresh,
+    _hand_overs_sent,
+    _pair,
+    _settled,
+    _two,
+    lan,
+)
+from tests.test_next_leaps_41d_hand_over_code import _DeskModel, _build_threads, _g, _repo, _session
+
+pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="git is not installed")
+
+
+def _patch_list(repo: Path, patch: Path) -> list[tuple[str, str]]:
+    """The test's OWN reading of a patch's files, independent of
+    ``hand_over_code``: the paths from ``git apply --numstat -z``, new and
+    deleted from ``git apply --summary``."""
+    if not patch.read_bytes():
+        return []
+    fields = _g(repo, "apply", "--numstat", "-z", str(patch)).split("\0")
+    paths = [f.split("\t", 2)[2] for f in fields if f.count("\t") == 2 and f.split("\t", 2)[2]]
+    how: dict[str, str] = {}
+    for line in _g(repo, "apply", "--summary", str(patch)).splitlines():
+        words = line.strip().split(" ", 3)
+        if len(words) == 4 and words[0] in ("create", "delete") and words[1] == "mode":
+            how[words[3]] = "new" if words[0] == "create" else "deleted"
+    return [(p, how.get(p, "")) for p in paths]
+
+
+def _card_list(view: dict[str, Any]) -> list[tuple[str, str]]:
+    return [(f["path"], f["how"]) for f in view["code"]["files"]]
+
+
+def _more_repo(tmp_path: Path) -> Path:
+    """41-d's scratch repository plus a moved file and a new file in a
+    folder whose name has a space and letters outside ASCII."""
+    repo = _repo(tmp_path)
+    (repo / "moved.txt").write_text("this file moves\n" * 4, encoding="utf-8", newline="\n")
+    _g(repo, "add", "moved.txt")
+    # Only that file: the user's staged change stays staged.
+    _g(repo, "commit", "-q", "-m", "A file that moves", "--", "moved.txt")
+    (repo / "moved.txt").rename(repo / "there.txt")
+    (repo / "Noël plans").mkdir()
+    (repo / "Noël plans" / "menu ü.md").write_text("soup\n", encoding="utf-8", newline="\n")
+    return repo
+
+
+# --------------------------------------------------------------------------- #
+# N1 — the names are the patch's files
+# --------------------------------------------------------------------------- #
+
+
+def test_the_cards_names_are_the_files_of_the_patch_read_from_the_same_pack(tmp_path):
+    from iron_jarvis.daemon.app import create_app
+
+    app = create_app(str(tmp_path / "laptop"))
+    repo = _more_repo(tmp_path)
+    tid = _session(app, repo)
+    pkg = HO.build_package(app.state.platform.engine, tid, app.state.platform.config.home)
+    try:
+        assert pkg.refusal == "", pkg.refusal
+        view = pkg.view()
+        patch = Path(next(f.path for f in pkg.files if f.name == HC.PATCH_NAME))
+        # The card's list and the patch it was read from, file for file and
+        # in order: the same pack, the same moment.
+        assert _card_list(view) == _patch_list(repo, patch)
+        assert view["code"]["changes"] == len(view["code"]["files"]) == 7
+        assert sorted(_card_list(view)) == [
+            ("NOTES.md", "new"), ("Noël plans/menu ü.md", "new"), ("index.html", ""), ("moved.txt", "deleted"),
+            ("old.txt", "deleted"), ("staged.txt", ""), ("there.txt", "new"),
+        ]
+        assert view["code"]["more"] == 0 and view["code"]["submodule_note"] == ""
+        assert len(view["code"]["seen"]) == 32
+        # The names never go on the wire: the code facts that travel hold none.
+        assert not {"files", "more", "seen", "submodules", "submodule_note"} & set(pkg.code), pkg.code
+        said = json.dumps(pkg.code, ensure_ascii=False)
+        assert "there.txt" not in said and "menu ü.md" not in said, said
+    finally:
+        HO._drop_scratch(pkg)
+
+
+async def test_the_desk_ends_with_exactly_the_files_the_card_named(tmp_path, lan):
+    a, b = _two(tmp_path)
+    net = lan({A_HOST: a, B_HOST: b})
+    b.state.platform.router.stream = _DeskModel().stream
+    repo = _more_repo(tmp_path)
+    tid = _session(a, repo)
+    async with _client(A_HOST) as ca, _client(B_HOST) as cb:
+        await _pair(ca, cb)
+        view = (await ca.get("/peers/desk/hand-over", params={"thread_id": tid})).json()
+        assert view["refusal"] == "", view
+        named = _card_list(view)
+        r = await ca.post("/peers/desk/hand-over", json={"thread_id": tid, "seen": view["code"]["seen"]})
+        assert r.status_code == 200, r.text
+        (sent,) = _hand_overs_sent(net)
+        assert "files" not in sent["code"] and "seen" not in sent["code"], sent["code"]
+        await _settled(b)
+        (dsess,) = _build_threads(b)
+        work = Path(S.folder_of(dsess))
+        status = _g(work, "status", "--porcelain", "-z", "-uall").split("\0")
+        arrived = {}
+        for entry in filter(None, status):
+            code, path = entry[:2], entry[3:]
+            arrived[path] = "new" if code == "??" else "deleted" if code == " D" else ""
+        assert arrived == dict(named), (arrived, named)
+
+
+# --------------------------------------------------------------------------- #
+# N2 — what git status shows, and what travels
+# --------------------------------------------------------------------------- #
+
+
+def test_a_new_file_git_status_hides_is_named_and_travels(tmp_path):
+    repo = _repo(tmp_path)
+    _g(repo, "config", "status.showUntrackedFiles", "no")
+    assert "NOTES.md" not in _g(repo, "status", "--porcelain"), "git status hides it"
+    got = HC.pack(str(repo), tmp_path / "scratch")
+    assert isinstance(got, HC.Packed), got
+    assert ("NOTES.md", HC.NEW) in got.files, got.files
+    assert _patch_list(repo, Path(got.patch)) == got.files
+    assert b"Remember to bring envelopes." in Path(got.patch).read_bytes()
+
+
+def test_a_file_whose_only_change_is_its_line_endings_is_listed_by_git_status_but_never_named_or_sent(tmp_path):
+    repo = tmp_path / "crlf"
+    repo.mkdir()
+    _g(repo, "init", "-q", "-b", "main")
+    (repo / "notes.txt").write_bytes(b"one\ntwo\n")
+    (repo / "edited.txt").write_bytes(b"first\n")
+    _g(repo, "add", "-A")
+    _g(repo, "commit", "-q", "-m", "LF files")
+    _g(repo, "config", "core.autocrlf", "true")
+    # The same words with Windows line endings: git would store it unchanged.
+    (repo / "notes.txt").write_bytes(b"one\r\ntwo\r\n")
+    (repo / "edited.txt").write_bytes(b"first\r\nsecond\r\n")
+    assert " M notes.txt" in _g(repo, "status", "--porcelain"), "git status lists it"
+    got = HC.pack(str(repo), tmp_path / "scratch")
+    assert isinstance(got, HC.Packed), got
+    assert got.files == [("edited.txt", "")], got.files
+    assert b"notes.txt" not in Path(got.patch).read_bytes()
+
+
+def _submodule_repo(tmp_path: Path) -> Path:
+    inner = tmp_path / "inner"
+    inner.mkdir()
+    _g(inner, "init", "-q", "-b", "main")
+    (inner / "lib.py").write_text("x = 1\n", encoding="utf-8", newline="\n")
+    _g(inner, "add", "-A")
+    _g(inner, "commit", "-q", "-m", "lib")
+    repo = _repo(tmp_path)
+    _g(repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(inner), "vendor/lib")
+    _g(repo, "commit", "-q", "-m", "A submodule")
+    # Its own uncommitted edit AND a commit of its own the outer repository
+    # does not point at yet (a moved pointer).
+    sub = repo / "vendor" / "lib"
+    (sub / "lib.py").write_text("x = 2\n", encoding="utf-8", newline="\n")
+    (sub / "new.py").write_text("y = 1\n", encoding="utf-8", newline="\n")
+    _g(sub, "add", "new.py")
+    _g(sub, "commit", "-q", "-m", "moved")
+    return repo
+
+
+def test_a_submodules_changes_stay_on_this_computer_and_the_card_says_so_by_name(tmp_path):
+    from iron_jarvis.daemon.app import create_app
+    from iron_jarvis.peers.hand_over_tool import card_words
+
+    app = create_app(str(tmp_path / "laptop"))
+    repo = _submodule_repo(tmp_path)
+    assert "vendor/lib" in _g(repo, "status", "--porcelain")
+    tid = _session(app, repo)
+    pkg = HO.build_package(app.state.platform.engine, tid, app.state.platform.config.home)
+    try:
+        assert pkg.refusal == "", pkg.refusal
+        view = pkg.view()
+        assert view["code"]["submodule_note"] == (
+            "The repository inside this session's folder at vendor/lib (a submodule) does not go: its files and "
+            "their changes stay on this computer.")
+        assert view["code"]["submodules"] == 1
+        assert all(not p.startswith("vendor/lib") for p, _h in _card_list(view)), view["code"]["files"]
+        patch = Path(next(f.path for f in pkg.files if f.name == HC.PATCH_NAME)).read_bytes()
+        assert b"vendor/lib" not in patch and b"Subproject" not in patch
+        # The chat card's words count it and never name it.
+        words = card_words("desk", {**view, "peer": "desk"})
+        assert ("1 repository inside this session's folder (a submodule) does not go: its files and their changes "
+                "stay on this computer") in words
+        assert "vendor/lib" not in words
+    finally:
+        HO._drop_scratch(pkg)
+    assert HC.submodule_words(["a", "b", "c", "d"]) == (
+        "The repositories inside this session's folder at a, b, c and 1 more (submodules) do not go: their files "
+        "and their changes stay on this computer.")
+
+
+def _executable_repo(tmp_path: Path) -> Path:
+    repo = tmp_path / "modes"
+    repo.mkdir()
+    _g(repo, "init", "-q", "-b", "main")
+    (repo / "run.sh").write_text("#!/bin/sh\necho hi\n", encoding="utf-8", newline="\n")
+    (repo / "tool.sh").write_text("#!/bin/sh\necho tool\n", encoding="utf-8", newline="\n")
+    _g(repo, "add", "-A")
+    _g(repo, "update-index", "--chmod=+x", "run.sh")
+    _g(repo, "commit", "-q", "-m", "scripts")
+    if os.name != "nt":
+        (repo / "run.sh").chmod((repo / "run.sh").stat().st_mode | stat.S_IXUSR)
+    return repo
+
+
+def test_a_file_committed_as_executable_keeps_its_mark_whatever_core_filemode_says(tmp_path):
+    """On Windows, which keeps no executable mark in its folders, git with
+    ``core.fileMode=true`` (a repository made elsewhere) reads every
+    executable file as changed to not executable: the patch took the mark
+    away on the other computer and the card counted each such file."""
+    repo = _executable_repo(tmp_path)
+    _g(repo, "config", "core.fileMode", "true")
+    got = HC.pack(str(repo), tmp_path / "scratch")
+    assert isinstance(got, HC.Packed), got
+    assert got.files == [] and got.changes == 0, got.files
+    assert Path(got.patch).read_bytes() == b""
+
+
+def test_a_change_of_a_files_executable_mark_is_named_and_travels(tmp_path):
+    repo = _executable_repo(tmp_path)
+    _g(repo, "update-index", "--chmod=+x", "tool.sh")
+    if os.name != "nt":
+        (repo / "tool.sh").chmod((repo / "tool.sh").stat().st_mode | stat.S_IXUSR)
+    got = HC.pack(str(repo), tmp_path / "scratch")
+    assert isinstance(got, HC.Packed), got
+    assert got.files == [("tool.sh", "")], got.files
+    assert b"new mode 100755" in Path(got.patch).read_bytes()
+
+
+# --------------------------------------------------------------------------- #
+# N3 — a filter whose clean step fails
+# --------------------------------------------------------------------------- #
+
+
+def _failing_filter_repo(tmp_path: Path) -> Path:
+    repo = _repo(tmp_path)
+    (repo / ".gitattributes").write_text("*.vault filter=vault\n", encoding="utf-8", newline="\n")
+    _g(repo, "add", ".gitattributes")
+    _g(repo, "commit", "-q", "-m", "attributes")
+    script = tmp_path / "clean_fails.py"
+    script.write_text("import sys\nsys.stdin.buffer.read()\nsys.exit(1)\n", encoding="utf-8")
+    py = sys.executable.replace("\\", "/")
+    _g(repo, "config", "filter.vault.clean", f'"{py}" "{script.as_posix()}"')
+    # NOT required: git itself would store the plain text.
+    assert _g(repo, "config", "--get-regexp", "filter.vault").count("required") == 0
+    (repo / "keys.vault").write_text("PLAIN WORDS NEVER TO LEAVE\n", encoding="utf-8", newline="\n")
+    return repo
+
+
+def test_a_filter_whose_clean_step_fails_is_refused_by_name_in_any_language(tmp_path, monkeypatch):
+    repo = _failing_filter_repo(tmp_path)
+    # git's own messages in another language, and then blanked altogether:
+    # the refusal is read from git's exit status, never from its words.
+    monkeypatch.setenv("LANGUAGE", "de")
+    monkeypatch.setenv("LC_ALL", "de_DE.UTF-8")
+    real = HC._git
+
+    def wordless(*a: Any, **kw: Any) -> Any:
+        import dataclasses
+
+        res = real(*a, **kw)
+        return dataclasses.replace(res, err="", out="" if not res.ok else res.out)
+
+    monkeypatch.setattr(HC, "_git", wordless)
+    got = HC.pack(str(repo), tmp_path / "scratch")
+    assert got == HC.filter_failed_words(["keys.vault"]), got
+    assert got == ("The git filter of keys.vault could not turn it into what git stores, so nothing was sent: it "
+                   "would have gone as it is in your folder. Check that filter, then send it again.")
+    assert not (tmp_path / "scratch" / HC.PATCH_NAME).exists() or b"PLAIN WORDS" not in (
+        tmp_path / "scratch" / HC.PATCH_NAME).read_bytes()
+
+
+async def test_a_session_whose_filter_fails_sends_nothing(tmp_path, lan):
+    a, b = _two(tmp_path)
+    net = lan({A_HOST: a, B_HOST: b})
+    tid = _session(a, _failing_filter_repo(tmp_path))
+    async with _client(A_HOST) as ca, _client(B_HOST) as cb:
+        await _pair(ca, cb)
+        view = (await ca.get("/peers/desk/hand-over", params={"thread_id": tid})).json()
+        assert view["refusal"] == HC.filter_failed_words(["keys.vault"]), view
+        r = await ca.post("/peers/desk/hand-over", json={"thread_id": tid})
+        assert r.status_code >= 400 and r.json()["detail"] == HC.filter_failed_words(["keys.vault"]), r.text
+    assert _hand_overs_sent(net) == []
+    assert all(b"PLAIN WORDS" not in (c["body"] or b"") for c in net.calls)
+
+
+# --------------------------------------------------------------------------- #
+# N4 — this PC's GIT_... variables
+# --------------------------------------------------------------------------- #
+
+#: Each can change what git emits whatever a call's flags say (H-11 item 4):
+#: the patch's form, the config, the attributes, which repository, index,
+#: objects or history are read, and which files a path names.
+_GIT_VARIABLES = {
+    "GIT_DIFF_OPTS": "-u0",
+    "GIT_EXTERNAL_DIFF": "false",
+    "GIT_CONFIG_COUNT": "2",
+    "GIT_CONFIG_KEY_0": "diff.noprefix",
+    "GIT_CONFIG_VALUE_0": "true",
+    "GIT_CONFIG_KEY_1": "core.autocrlf",
+    "GIT_CONFIG_VALUE_1": "true",
+    "GIT_CONFIG_PARAMETERS": "'diff.context'='0'",
+    "GIT_CONFIG_NOSYSTEM": "1",
+    "GIT_ICASE_PATHSPECS": "1",
+    "GIT_GLOB_PATHSPECS": "1",
+    "GIT_ATTR_NOSYSTEM": "1",
+    "GIT_PAGER": "false",
+    "GIT_NAMESPACE": "elsewhere",
+    "GIT_REPLACE_REF_BASE": "refs/elsewhere/",
+}
+
+
+def test_no_git_variable_of_this_pcs_environment_changes_what_travels(tmp_path, monkeypatch):
+    repo = _more_repo(tmp_path)
+    plain = HC.pack(str(repo), tmp_path / "plain")
+    assert isinstance(plain, HC.Packed), plain
+    plain_patch = Path(plain.patch).read_bytes()
+    other = _repo(tmp_path / "other", "other")
+    attrs = tmp_path / "attrs"
+    attrs.write_text("* filter=elsewhere\n", encoding="utf-8")
+    env = {
+        **_GIT_VARIABLES,
+        # Which repository, index and objects: another one's.
+        "GIT_DIR": str(other / ".git"),
+        "GIT_WORK_TREE": str(other),
+        "GIT_INDEX_FILE": str(other / ".git" / "index"),
+        "GIT_COMMON_DIR": str(other / ".git"),
+        "GIT_OBJECT_DIRECTORY": str(tmp_path / "no-objects"),
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES": str(other / ".git" / "objects"),
+        "GIT_CONFIG_GLOBAL": str(attrs),
+        "GIT_ATTR_SOURCE": "HEAD~0",
+    }
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+    seen: list[dict[str, str]] = []
+    from iron_jarvis.git import integration
+
+    real = integration.run_git
+
+    def spy(args, cwd, **kw):
+        seen.append(dict(kw.get("env") or {}))
+        return real(args, cwd, **kw)
+
+    monkeypatch.setattr(integration, "run_git", spy)
+    got = HC.pack(str(repo), tmp_path / "with-vars")
+    assert isinstance(got, HC.Packed), got
+    assert Path(got.patch).read_bytes() == plain_patch
+    assert (got.files, got.head, got.commits, got.branch, got.seen()) == (
+        plain.files, plain.head, plain.commits, plain.branch, plain.seen())
+    # Every git call's environment: none of this PC's GIT_ variables, only
+    # the hand-over's own.
+    assert seen
+    own = {"GIT_TERMINAL_PROMPT", "GIT_NO_REPLACE_OBJECTS", "GIT_INDEX_FILE"}
+    for e in seen:
+        extra = {k for k in e if k.upper().startswith("GIT_")} - own
+        assert not extra, extra
+        assert e.get("GIT_INDEX_FILE", "") != env["GIT_INDEX_FILE"]
+
+
+# --------------------------------------------------------------------------- #
+# N5 — the card and what goes agree
+# --------------------------------------------------------------------------- #
+
+
+async def test_send_refuses_a_session_that_changed_after_its_card_was_read(tmp_path, lan):
+    a, b = _two(tmp_path)
+    net = lan({A_HOST: a, B_HOST: b})
+    b.state.platform.router.stream = _DeskModel().stream
+    repo = _repo(tmp_path)
+    tid = _session(a, repo)
+    async with _client(A_HOST) as ca, _client(B_HOST) as cb:
+        await _pair(ca, cb)
+        view = (await ca.get("/peers/desk/hand-over", params={"thread_id": tid})).json()
+        # A file appears after the card was read: the card did not name it.
+        (repo / "later.txt").write_text("written after the card\n", encoding="utf-8", newline="\n")
+        r = await ca.post("/peers/desk/hand-over", json={"thread_id": tid, "seen": view["code"]["seen"]})
+        assert r.status_code == 409 and r.json()["detail"] == HC.CHANGED_SINCE, r.text
+        assert _hand_overs_sent(net) == []
+        # Read again, it names the file, and Send sends.
+        again = (await ca.get("/peers/desk/hand-over", params={"thread_id": tid})).json()
+        assert ("later.txt", "new") in _card_list(again)
+        r = await ca.post("/peers/desk/hand-over", json={"thread_id": tid, "seen": again["code"]["seen"]})
+        assert r.status_code == 200, r.text
+        await _settled(b)
+    assert len(_hand_overs_sent(net)) == 1
+    assert HC.CHANGED_SINCE == ("This coding session's branch or its list of uncommitted changes changed after the "
+                                "card was read, so nothing was sent. Look at the card again, then send it.")
+
+
+# --------------------------------------------------------------------------- #
+# N6 — the chat's card: counted in its words, named on this PC's screen
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize("local_only", [False, True])
+async def test_the_chat_card_counts_the_changes_and_names_them_only_on_this_pcs_screen(
+    tmp_path, lan, monkeypatch, local_only
+):
+    from iron_jarvis.peers.hand_over_tool import SendToComputerTool
+    from iron_jarvis.phone import allowed
+    from iron_jarvis.tools.base import hold_pc_detail
+
+    a, b = _two(tmp_path)
+    lan({A_HOST: a, B_HOST: b})
+    tid = _session(a, _repo(tmp_path))
+    if local_only:
+        S.update(a.state.platform.engine, tid, setup={"local_only": True})
+    tool = SendToComputerTool(a.state.platform)
+    async with _client(A_HOST) as ca, _client(B_HOST) as cb:
+        await _pair(ca, cb)
+        # The page's card (the menu's Send, the session not replying).
+        view = (await ca.get("/peers/desk/hand-over", params={"thread_id": tid})).json()
+        assert view["refusal"] == "", view
+        # The chat's card, asked from the session's own running reply.
+        monkeypatch.setattr(HC, "session_running", lambda thread_id: thread_id == tid)
+        check = await tool.spend_check({"computer": "desk"}, SimpleNamespace(thread_id=tid))
+        # The words go wherever a card's words go: they count, never name.
+        assert "and 4 uncommitted changes (" in check.words, check.words
+        assert ". The uncommitted changes are named on this card on your PC" in check.words, check.words
+        for name in ("index.html", "NOTES.md", "old.txt", "staged.txt"):
+            assert name not in check.words, name
+        assert ("Local only" in check.words) is local_only
+        # The names: the patch's list, for this PC's own screen.
+        assert check.pc_detail == {"files": view["code"]["files"], "more": 0, "submodule_note": ""}
+        hold_pc_detail("ap_h11", check.pc_detail)
+        got = await ca.get("/peers/asks/ap_h11/names")
+        assert got.status_code == 200 and got.json() == check.pc_detail, got.text
+        assert (await ca.get("/peers/asks/ap_none/names")).status_code == 404
+    # The phone's door refuses the path that names them.
+    refused = allowed.refusal_for("GET", "/peers/asks/{ask_id}/names")
+    assert refused is not None and refused.key == "computers"
+
+
+def test_the_stream_lane_keeps_the_names_off_the_card_and_holds_them_under_its_id(tmp_path, monkeypatch):
+    """Through the stream lane: the card's frame carries the words (a count),
+    never the names; the names are held under the card's id for this PC's
+    page; the tool did not run (the card was denied)."""
+    import iron_jarvis.daemon.routes.chat as chat_routes
+    from iron_jarvis.daemon.app import create_app
+    from iron_jarvis.providers.adapters.base import ToolCall
+    from iron_jarvis.tools.base import SpendCheck, ToolResult, pc_detail_of
+    from tests.test_generate_media_tool_v1346 import _body, _cards, _script, _stream
+
+    app = create_app(str(tmp_path))
+    monkeypatch.setattr(chat_routes, "_ASK_POLL_S", 0.05)
+    tool = app.state.platform.registry.get("send_to_computer")
+    detail = {"files": [{"path": "notes/plan secret.md", "how": "new"}], "more": 0, "submodule_note": ""}
+    words = "Send this coding session to desk: the branch main with 1 commit and 1 uncommitted change"
+    ran: list[dict] = []
+
+    async def spend_check(args, ctx):
+        return SpendCheck(ask=True, words=words, once_only=True, reason="address", attended_only=True,
+                          dont_ask_skips=True, pc_detail=detail)
+
+    async def execute(args, ctx):
+        ran.append(dict(args))
+        return ToolResult(ok=True, output="sent")
+
+    monkeypatch.setattr(tool, "spend_check", spend_check)
+    monkeypatch.setattr(tool, "execute", execute)
+    _script(app, [ToolCall(id="s1", name="send_to_computer", arguments={"computer": "desk"})])
+    frames = _stream(app, _body("send this session to my desk"), answer="deny")
+    (card,) = _cards(frames)
+    assert card["tool"] == "send_to_computer"
+    assert words in (card.get("cost_note") or "") + (card.get("why") or ""), card
+    assert "plan secret" not in json.dumps(frames), "the names never ride a frame"
+    assert pc_detail_of(card["id"]) == detail
+    assert ran == []
+
+
+# --------------------------------------------------------------------------- #
+# N7 — "no uncommitted changes"; a worktree session's own index
+# --------------------------------------------------------------------------- #
+
+
+async def test_a_session_with_no_uncommitted_changes_says_so_on_the_chat_card(tmp_path, lan, monkeypatch):
+    from iron_jarvis.peers.hand_over_tool import SendToComputerTool
+
+    a, b = _two(tmp_path)
+    lan({A_HOST: a, B_HOST: b})
+    repo = tmp_path / "work" / "clean"
+    repo.mkdir(parents=True)
+    _g(repo, "init", "-q", "-b", "main")
+    (repo / "README.md").write_text("Seed swap\n", encoding="utf-8", newline="\n")
+    _g(repo, "add", "-A")
+    _g(repo, "commit", "-q", "-m", "First")
+    tid = _session(a, repo)
+    monkeypatch.setattr(HC, "session_running", lambda thread_id: thread_id == tid)
+    tool = SendToComputerTool(a.state.platform)
+    async with _client(A_HOST) as ca, _client(B_HOST) as cb:
+        await _pair(ca, cb)
+        check = await tool.spend_check({"computer": "desk"}, SimpleNamespace(thread_id=tid))
+    assert check.words.startswith(
+        "Send this coding session to desk: the branch main with 1 commit and no uncommitted changes (under 0.1 MB)"
+    ), check.words
+    assert "named on this card" not in check.words
+    assert check.pc_detail is None
+
+
+def test_a_worktree_sessions_own_index_is_read_never_the_main_checkouts(tmp_path):
+    """A session on a branch works in a git worktree, whose index is its own
+    (``rev-parse --git-path index``). What the user told git there (a file
+    to leave alone) holds in the patch: read from the main checkout's index,
+    that file's local edit went."""
+    repo = _repo(tmp_path)
+    _g(repo, "add", "-A")
+    _g(repo, "commit", "-q", "-m", "Everything")
+    wt = tmp_path / "wt"
+    _g(repo, "worktree", "add", "-q", "-b", "ij/session", str(wt))
+    assert (wt / ".git").is_file(), "a worktree's .git is a file"
+    own = HC._users_index(wt)
+    assert own is not None and own.resolve() == (repo / ".git" / "worktrees" / "wt" / "index").resolve()
+    (wt / "index.html").write_text("a local setting\n", encoding="utf-8", newline="\n")
+    _g(wt, "update-index", "--skip-worktree", "index.html")
+    (wt / "README.md").write_text("new here\n", encoding="utf-8", newline="\n")
+    got = HC.pack(str(wt), tmp_path / "scratch")
+    assert isinstance(got, HC.Packed), got
+    assert got.files == [("README.md", "new")], got.files
+    assert got.branch == "ij/session"

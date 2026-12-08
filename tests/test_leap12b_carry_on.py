@@ -358,6 +358,74 @@ async def test_a_carry_on_that_changes_nothing_never_claims_the_earlier_commit(t
     assert any(n["kind"] == "did_nothing" for n in ended["notes"]), ended["notes"]
 
 
+async def test_a_carry_ons_once_only_card_that_is_not_priced_never_reaches_the_phone(tmp_path, monkeypatch):
+    """H-11 (item 6f): the proof's commit card is a once-only card AND a
+    priced one, so with the once-only leg of ``stall.phone_may_ask`` removed
+    the priced leg still kept it off the phone and 12-b stayed green. Here
+    the carry-on's card is the plan door (``ExitPlanMode``, the session in
+    plan mode): once-only and NOT priced. It is judged app-only, never
+    reaches the phone, waits its night wait and is declined."""
+    from datetime import datetime
+
+    from iron_jarvis.daemon.app import create_app
+
+    repo = make_repo(tmp_path / "work" / "projA")
+    app = create_app(str(tmp_path / "home"))
+    platform = app.state.platform
+    engine = platform.engine
+    moment = datetime.now().astimezone().replace(hour=15, minute=0, second=0, microsecond=0)
+    monkeypatch.setattr(N, "CLOCK", lambda: moment)
+    monkeypatch.setattr(PC, "_LISTS", {})
+    monkeypatch.setattr(N, "card_wait_seconds", lambda config: 0.6)
+    monkeypatch.setattr(chat_routes, "_ASK_POLL_S", 0.05)
+    asked: list[tuple[dict, bool]] = []
+    real_may_ask = stall.phone_may_ask
+
+    def spy(**kw):
+        out = real_may_ask(**kw)
+        asked.append((kw, out))
+        return out
+
+    monkeypatch.setattr(stall, "phone_may_ask", spy)
+    row, _note = await build_routes.create_session_row(app.state.d, str(repo), title="add hello.py", setup={},
+                                                      branch=True)
+    sid = row.id
+    branch = str(B.facts_of(S._setup(S.get_row(engine, sid)))["branch"])  # noqa: SLF001
+    first = _phone_task(engine, str(repo), "add hello.py", state=N.DONE, thread=sid, branch=branch)
+    S.update(engine, sid, setup={"mode": "plan"})
+    assert setup_of(app, sid).get("mode") == "plan"
+    wire(app, LastAsk({
+        "PLAN-MORE": [
+            [ToolCall(id="x1", name="ExitPlanMode", arguments={"plan": "1. Add a test for hello.py"})],
+            "Done PLAN-MORE.",
+        ],
+    }))
+    fake = FakeTelegramBack([])
+    ch = telegram_back(fake, chat_id=ME)
+    platform.notifier.add_channel("tg", ch)
+    poll = poller(platform, ch)
+    poll.thread_store.resolve("tg", str(ME), "Val")
+
+    assert (await _say(poll, fake, "/code"))["status"] == "code_list"
+    res = await _say(poll, fake, "/code 1: PLAN-MORE plan a test for it")
+    assert res["status"] == "code_card" and res["kind"] == PC.CODE_CARRY_ON_KIND, (res, fake.texts[-1])
+    assert (await _say(poll, fake, "1"))["status"] == "code_started"
+    carry = next(t for t in N.list_tasks(engine) if t["id"] != first["id"])
+    assert (await night_routes.night_pass(app.state.d))["started"] == [carry["id"]]
+    ended = await _ended(app, carry["id"])
+
+    # No card but the Carry on card reached the phone.
+    assert len(fake.keyboards) == 1, fake.texts
+    assert not [t for t in fake.texts if "Needs your OK" in t and not t.startswith(ENDINGS)], fake.texts
+    # The plan door was the only card, once-only and NOT priced, and the
+    # once-only leg alone kept it off the phone.
+    assert asked, ended
+    assert [(kw["once_only"], kw["priced"], kw["local_ask"], kw.get("local_only", False)) for kw, _ in asked] == [
+        (True, False, False, False)] * len(asked), asked
+    assert [out for _, out in asked] == [False] * len(asked), asked
+    assert any(n["kind"] == "declined" for n in ended["notes"]), ended["notes"]
+
+
 @pytest.mark.parametrize("door,flag", [
     ("phone", "night_note"), ("phone", "day_reply"), ("phone", "none"), ("board", "night_note"),
 ])

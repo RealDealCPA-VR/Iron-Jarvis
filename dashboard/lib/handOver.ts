@@ -64,7 +64,15 @@ export interface HandOverView {
   code: HandOverCode | null;
 }
 
-/** 41-d: what of a Chat › Code session goes (never its words or paths). */
+/** H-11: one uncommitted change that travels, by its path in the repository;
+ *  `how` marks a file never committed ("new") or deleted ("deleted"). */
+export interface CodeFile {
+  path: string;
+  how: "" | "new" | "deleted";
+}
+
+/** 41-d: what of a Chat › Code session goes (never its words). H-11: the
+ *  uncommitted changes by name, read on this PC's own page only. */
 export interface HandOverCode {
   branch: string;
   commits: number;
@@ -80,6 +88,15 @@ export interface HandOverCode {
    *  committed files go, not only that folder (the daemon's words; "" when
    *  the session works at the repository's top). */
   repoNote: string;
+  /** H-11: the files the patch carries (the daemon's own list, the one its
+   *  count and Send come from), at most 500; `more` counts the rest. */
+  files: CodeFile[];
+  more: number;
+  /** H-11: repositories inside the folder (submodules), which stay here, by
+   *  name (the daemon's words; "" for none). */
+  submoduleNote: string;
+  /** H-11: the mark of what this card names; Send sends only that. */
+  seen: string;
 }
 
 // --------------------------------------------------------------------------- //
@@ -129,6 +146,33 @@ export function codeLine(c: HandOverCode): string {
 }
 
 export const CODE_HANDOFF_LINE = "A note of what was done so far, written from Iron Jarvis's own record.";
+
+/** H-11 (the owner: "Yes, name them"): the card names the uncommitted
+ *  changes, the first this many, then "and N more" and "Show all". */
+export const CARD_NAMES = 8;
+export const SHOW_ALL = "Show all";
+export const SHOW_FEWER = "Show fewer";
+export const NEW_MARK = "new";
+export const DELETED_MARK = "deleted";
+/** A path longer than this is shortened in the middle (its whole path stays
+ *  in the line's title). */
+export const PATH_CHARS = 48;
+
+export function moreLine(n: number): string {
+  return `and ${n} more`;
+}
+
+/** `path` whole when it fits, else its start and its end with "…" between,
+ *  the file's own name kept whole where it can be. */
+export function shortPath(path: string, limit: number = PATH_CHARS): string {
+  const text = path.split(/\s+/).filter(Boolean).join(" ");
+  if (text.length <= limit) return text;
+  const keep = Math.max(1, limit - 1);
+  const base = text.slice(text.lastIndexOf("/") + 1);
+  const tail = Math.max(Math.floor(keep / 2), Math.min(base.length, keep - 8));
+  const head = Math.max(1, keep - tail);
+  return `${text.slice(0, head)}…${text.slice(text.length - tail)}`;
+}
 
 export function codeSizeLine(totalBytes: number): string {
   return `${mb(totalBytes)} in all.`;
@@ -295,7 +339,40 @@ function decodeCode(raw: unknown): HandOverCode | null {
     toolNote: str(r.tool_note),
     filterNote: str(r.filter_note),
     repoNote: str(r.repo_note),
+    files: Array.isArray(r.files)
+      ? r.files
+          .map((f) => {
+            const o = (f && typeof f === "object" ? f : {}) as Record<string, unknown>;
+            const how = o.how === "new" || o.how === "deleted" ? o.how : "";
+            return { path: str(o.path), how } as CodeFile;
+          })
+          .filter((f) => f.path)
+      : [],
+    more: num(r.more),
+    submoduleNote: str(r.submodule_note),
+    seen: str(r.seen).slice(0, 64),
   };
+}
+
+/** H-11: the names a chat's ask card shows on this PC (`GET /peers/asks/
+ *  {id}/names`, a path the phone's door refuses). */
+export interface AskNames {
+  files: CodeFile[];
+  more: number;
+  submoduleNote: string;
+}
+
+/** The chat's tool whose ask card names a coding session's files. */
+export const SEND_TO_COMPUTER_TOOL = "send_to_computer";
+
+export function askNamesPath(askId: string): string {
+  return `/peers/asks/${encodeURIComponent(askId)}/names`;
+}
+
+export function decodeAskNames(raw: unknown): AskNames | null {
+  const c = decodeCode(raw);
+  if (!c || (c.files.length === 0 && !c.submoduleNote)) return null;
+  return { files: c.files, more: c.more, submoduleNote: c.submoduleNote };
 }
 
 export function handOverPath(name: string): string {

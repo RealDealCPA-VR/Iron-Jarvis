@@ -58,6 +58,14 @@ import {
   sendToLabel,
 } from "@/lib/handOver";
 
+/** H-11 item 6d: Send is pressed once it is PRESSABLE. The card draws it
+ *  when the read lands and enables it when the read ends (a later step);
+ *  a click on a disabled button does nothing. */
+async function pressSend() {
+  await waitFor(() => expect((screen.getByTestId("send-to-send") as HTMLButtonElement).disabled).toBe(false));
+  fireEvent.click(screen.getByTestId("send-to-send"));
+}
+
 const PLAIN = "The chat and its files travel between the two computers unencrypted, unless both are on Tailscale.";
 
 function view(extra: Record<string, unknown> = {}) {
@@ -130,8 +138,7 @@ describe("the card", () => {
     const onClose = vi.fn();
     const onSent = vi.fn();
     render(<SendToComputer peer="desk" threadId="chat_1" onClose={onClose} onSent={onSent} />);
-    const send = await screen.findByTestId("send-to-send");
-    fireEvent.click(send);
+    await pressSend();
     await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
     expect(postMock).toHaveBeenCalledWith(handOverPath("desk"), { thread_id: "chat_1" }, expect.anything());
     expect(onSent).toHaveBeenCalledWith("Sent this chat to desk.");
@@ -143,7 +150,7 @@ describe("the card", () => {
     postMock.mockRejectedValueOnce(new ApiError(words, 403));
     const onClose = vi.fn();
     render(<SendToComputer peer="desk" threadId="chat_1" onClose={onClose} />);
-    fireEvent.click(await screen.findByTestId("send-to-send"));
+    await pressSend();
     await waitFor(() => expect(screen.getByTestId("send-to-refusal").textContent).toBe(words));
     expect(onClose).not.toHaveBeenCalled();
   });
@@ -171,7 +178,7 @@ describe("a card whose chat changes under it (review 6)", () => {
     expect(screen.queryByTestId("send-to-send")).toBeNull();
     answer(view({ messages: 7, sent_messages: 7, files: [], total_bytes: 0, outside: 0 }));
     await waitFor(() => expect(screen.getByTestId("send-to-messages").textContent).toBe("7 messages"));
-    fireEvent.click(screen.getByTestId("send-to-send"));
+    await pressSend();
     await waitFor(() => expect(postMock).toHaveBeenCalledTimes(1));
     expect(postMock).toHaveBeenCalledWith(handOverPath("desk"), { thread_id: "chat_2" }, expect.anything());
   });
@@ -197,7 +204,7 @@ describe("a send belongs to the card that made it (41-c, last review)", () => {
     const onClose = vi.fn();
     const onSent = vi.fn();
     const { unmount } = render(<SendToComputer peer="desk" threadId="chat_1" onClose={onClose} onSent={onSent} />);
-    fireEvent.click(await screen.findByTestId("send-to-send"));
+    await pressSend();
     await waitFor(() => expect(postMock).toHaveBeenCalledTimes(1));
     unmount();
     await act(async () => {
@@ -215,12 +222,12 @@ describe("a send belongs to the card that made it (41-c, last review)", () => {
     postMock.mockImplementationOnce(() => new Promise(() => {}));
     const onClose = vi.fn();
     const { rerender } = render(<SendToComputer peer="desk" threadId="chat_1" onClose={onClose} />);
-    fireEvent.click(await screen.findByTestId("send-to-send"));
+    await pressSend();
     await waitFor(() => expect(postMock).toHaveBeenCalledTimes(1));
     rerender(<SendToComputer peer="desk" threadId="chat_2" onClose={onClose} />);
     await waitFor(() => expect(screen.getByTestId("send-to-messages").textContent).toBe("7 messages"));
     // chat_2's own send, still on its way.
-    fireEvent.click(screen.getByTestId("send-to-send"));
+    await pressSend();
     await waitFor(() => expect(postMock).toHaveBeenCalledTimes(2));
     expect(screen.getByTestId("send-to-send").textContent).toBe("Sending…");
     await act(async () => {
@@ -238,7 +245,7 @@ describe("a send belongs to the card that made it (41-c, last review)", () => {
     postMock.mockImplementationOnce(() => new Promise((r) => (land = r)));
     const onClose = vi.fn();
     const { rerender } = render(<SendToComputer peer="desk" threadId="chat_1" onClose={onClose} />);
-    fireEvent.click(await screen.findByTestId("send-to-send"));
+    await pressSend();
     await waitFor(() => expect(postMock).toHaveBeenCalledTimes(1));
     rerender(<SendToComputer peer="desk" threadId="chat_2" onClose={onClose} />);
     await waitFor(() => expect(screen.getByTestId("send-to-messages").textContent).toBe("7 messages"));

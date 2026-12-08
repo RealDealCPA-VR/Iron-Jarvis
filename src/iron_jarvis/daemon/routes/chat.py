@@ -8092,6 +8092,18 @@ async def chat_stream(
                                     once_only=_card_once, once_reason=_card_reason,
                                 )
                             _frame["id"] = _ap_id
+                            if _sc is not None and getattr(_sc, "pc_detail", None):
+                                # H-11: what this card shows on THIS PC's own
+                                # screen only (a coding session's Send names
+                                # its files), kept under the card's id for
+                                # `GET /peers/asks/{id}/names` (the phone's
+                                # door refuses it), never in the frame.
+                                # MIRROR NOTE: the POST lane never cards such
+                                # a call (it refuses it in `words`), and the
+                                # runtime's card carries `words` only.
+                                from ...tools.base import hold_pc_detail as _hold_pc
+
+                                _hold_pc(_ap_id, _sc.pc_detail)
                             # v1.402.0 (the autonomy metrics): this card, for
                             # COUNTING ONLY — `interrupt.asked` now, and
                             # `interrupt.answered` (decision, who answered,

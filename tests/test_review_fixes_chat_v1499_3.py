@@ -70,41 +70,75 @@ def _hostile(n: int) -> str:
     return ("{a} [b] " * n) + "{" * n
 
 
+class _Counted(str):
+    """A counting stand-in for the text (H-11 item 6c): every character of
+    it that Python code READS is counted, however it is read: walked
+    (``for``, ``enumerate``), indexed (``text[i]``), sliced, or handed to a
+    string method that reads it whole. A slice is counted again when it is
+    read in turn. What C code reads straight from the string's memory
+    (``json.loads``, a regular expression) is not seen here; the parser's
+    share is counted at ``jsonish._try``."""
+
+    reads = [0]
+
+    def __iter__(self):
+        for ch in str.__iter__(self):
+            _Counted.reads[0] += 1
+            yield ch
+
+    def __getitem__(self, key):
+        got = str.__getitem__(self, key)
+        _Counted.reads[0] += len(got)
+        return _Counted(got) if isinstance(key, slice) else got
+
+    def _whole(name):  # noqa: N805 — builds the counted methods below
+        def read(self, *a, **kw):
+            _Counted.reads[0] += len(self)
+            got = getattr(str, name)(self, *a, **kw)
+            return _Counted(got) if isinstance(got, str) else got
+        return read
+
+    for _name in ("strip", "lstrip", "rstrip", "find", "rfind", "index", "rindex", "count", "split", "replace",
+                  "startswith", "endswith", "lower", "upper", "partition", "rpartition", "__contains__", "__eq__",
+                  "encode", "splitlines"):
+        locals()[_name] = _whole(_name)
+    __hash__ = str.__hash__
+    del _name, _whole
+
+
 def _work(text: str) -> tuple[int, int]:
     """The WORK of one ``loads_lenient`` read, never its wall time (H-10: the
     timed version failed on a busy runner, Release 47788985827, and passed
-    only on its rerun): the characters the bracket scan walks (every step
-    goes through ``jsonish._scan``, ``enumerate`` itself) and the characters
-    handed to the parser (``jsonish._try``)."""
-    scanned = [0]
+    only on its rerun): how many times the INPUT's characters are read
+    (:class:`_Counted`, H-11: the count no longer rests on the scan going
+    through ``jsonish._scan``, so a pass written as a plain loop is counted
+    too), and the characters handed to the parser (``jsonish._try``)."""
     parsed = [0]
-    real_scan, real_try = jsonish._scan, jsonish._try
-
-    def scan(text):
-        for step in real_scan(text):
-            scanned[0] += 1
-            yield step
+    real_try = jsonish._try
 
     def parse(text):
         parsed[0] += len(text)
-        return real_try(text)
+        return real_try(str(text))
 
+    _Counted.reads[0] = 0
     with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(jsonish, "_scan", scan)
         mp.setattr(jsonish, "_try", parse)
-        assert jsonish.loads_lenient(text) is None
-    return scanned[0], parsed[0]
+        assert jsonish.loads_lenient(_Counted(text)) is None
+    return _Counted.reads[0], parsed[0]
 
 
 def test_the_scan_is_linear_in_the_text():
     """One pass per bracket kind: 8x the text costs about 8x the work, never
     64x. Counted, so a busy machine cannot fail it and a quadratic scan
-    cannot pass it (``test_the_count_sees_a_scan_that_starts_again_at_every_opener``)."""
+    cannot pass it, whether it walks the text through ``jsonish._scan``
+    (``test_the_count_sees_a_scan_that_starts_again_at_every_opener``) or
+    by index in a plain loop (``test_the_count_sees_a_quadratic_pass_written_
+    as_a_plain_loop``)."""
     small, big = _hostile(200), _hostile(1_600)
-    (scan_s, parse_s), (scan_b, parse_b) = _work(small), _work(big)
-    assert scan_b >= len(big), "the scan's own steps are counted"
-    ratio = (scan_b + parse_b) / (scan_s + parse_s)
-    assert 7.5 <= ratio <= 8.5, (scan_s, parse_s, scan_b, parse_b)
+    (read_s, parse_s), (read_b, parse_b) = _work(small), _work(big)
+    assert read_b >= 2 * len(big), "both scans' reads of the input are counted"
+    ratio = (read_b + parse_b) / (read_s + parse_s)
+    assert 7.5 <= ratio <= 8.5, (read_s, parse_s, read_b, parse_b)
 
 
 def test_the_count_sees_a_scan_that_starts_again_at_every_opener(monkeypatch):
@@ -122,8 +156,41 @@ def test_the_count_sees_a_scan_that_starts_again_at_every_opener(monkeypatch):
         return spans
 
     monkeypatch.setattr(jsonish, "balanced_spans", again_at_every_opener)
-    (scan_s, parse_s), (scan_b, parse_b) = _work(_hostile(200)), _work(_hostile(1_600))
-    assert (scan_b + parse_b) / (scan_s + parse_s) > 30, (scan_s, scan_b)
+    (read_s, parse_s), (read_b, parse_b) = _work(_hostile(200)), _work(_hostile(1_600))
+    assert (read_b + parse_b) / (read_s + parse_s) > 30, (read_s, read_b)
+
+
+def test_the_count_sees_a_quadratic_pass_written_as_a_plain_loop(monkeypatch):
+    """H-11 item 6c: a quadratic pass that never calls ``jsonish._scan`` (a
+    plain ``for i in range(len(text))`` reading ``text[j]`` from each opener
+    to the end) is counted too. The H-10 count (steps of ``jsonish._scan``
+    only) did not see such a pass: with one added beside the real scan in
+    ``balanced_spans``, the H-10 ``test_the_scan_is_linear_in_the_text``
+    stayed green, and this count reads 62x for 8x the text (seen in the
+    H-11 run)."""
+
+    def plain_loop(text: str, opener: str = "{") -> list[tuple[int, int]]:
+        closer = "}" if opener == "{" else "]"
+        spans = []
+        for i in range(len(text)):
+            if text[i] != opener:
+                continue
+            depth = 0
+            for j in range(i, len(text)):
+                ch = text[j]
+                if ch == opener:
+                    depth += 1
+                elif ch == closer:
+                    depth -= 1
+                    if depth == 0:
+                        spans.append((i, j + 1))
+                        break
+        return [s for s in spans if not any(o[0] < s[0] < o[1] for o in spans)]
+
+    monkeypatch.setattr(jsonish, "balanced_spans", plain_loop)
+    assert jsonish.balanced_spans("{a} [b] {c}", "{") == [(0, 3), (8, 11)]
+    (read_s, parse_s), (read_b, parse_b) = _work(_hostile(200)), _work(_hostile(1_600))
+    assert (read_b + parse_b) / (read_s + parse_s) > 30, (read_s, read_b)
 
 
 # --------------------------------------------------------------------------- #

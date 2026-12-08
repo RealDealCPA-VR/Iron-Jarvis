@@ -138,6 +138,14 @@ import ChatPage from "@/app/chat/page";
 import { NEW_CHAT_EVENT } from "@/lib/sidebarSlot";
 import { readDraft } from "@/lib/chatDrafts";
 
+/** H-11 item 6d: Send is pressed once it is PRESSABLE. The card draws it
+ *  when the read lands and enables it when the read ends (a later step);
+ *  a click on a disabled button does nothing. */
+async function pressSend() {
+  await waitFor(() => expect((screen.getByTestId("send-to-send") as HTMLButtonElement).disabled).toBe(false));
+  fireEvent.click(screen.getByTestId("send-to-send"));
+}
+
 const AT = "2026-12-05T15:12:00+00:00";
 const LOCAL = { provider: "ollama", model: "qwen3:14b", kind: "local", available: true };
 const CLOUD = { provider: "claude-cli", model: "claude-opus-4-8", label: "Opus 4.8", kind: "cli", available: true };
@@ -354,7 +362,7 @@ for (const door of ["New chat", "another chat"] as const) {
       await screen.findByTestId("handed-to");
       fireEvent.click(await screen.findByTestId("chat-more-trigger"));
       fireEvent.click(await screen.findByTestId("chat-more-send-to-desk"));
-      fireEvent.click(await screen.findByTestId("send-to-send"));
+      await pressSend();
       await waitFor(() => expect(H.posts.filter((p) => p.startsWith("/peers/"))).toEqual(["/peers/desk/hand-over"]));
       await leave(door);
       await act(async () => {
@@ -374,7 +382,7 @@ for (const door of ["New chat", "another chat"] as const) {
       await screen.findByTestId("handed-to");
       fireEvent.click(await screen.findByTestId("chat-more-trigger"));
       fireEvent.click(await screen.findByTestId("chat-more-send-to-desk"));
-      fireEvent.click(await screen.findByTestId("send-to-send"));
+      await pressSend();
       await waitFor(() => expect(H.posts.filter((p) => p.startsWith("/peers/"))).toEqual(["/peers/desk/hand-over"]));
       expect(screen.getByTestId("send-to-send").textContent).toBe("Sending…");
       await leave(door);

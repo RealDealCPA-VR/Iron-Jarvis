@@ -151,8 +151,14 @@ async def test_a_repository_with_a_commit_and_an_unsaved_edit_arrives_on_the_des
         view = (await ca.get("/peers/desk/hand-over", params={"thread_id": tid})).json()
         assert view["refusal"] == "", view
         assert [f["name"] for f in view["files"]] == [HC.BUNDLE_NAME, HC.PATCH_NAME]
+        seen = view["code"].pop("seen")
+        assert len(seen) == 32, seen
         assert view["code"] == {"branch": "main", "commits": 1, "changes": 4, "handoff": True, "tool_note": "",
-                                "repo_note": "", "filter_note": ""}
+                                "repo_note": "", "filter_note": "",
+                                # H-11: the files the patch carries, by name.
+                                "files": [{"path": "NOTES.md", "how": "new"}, {"path": "index.html", "how": ""},
+                                          {"path": "old.txt", "how": "deleted"}, {"path": "staged.txt", "how": ""}],
+                                "more": 0, "submodules": 0, "submodule_note": ""}
         assert _hand_overs_sent(net) == [], "the card sends nothing"
         outgoing = Path(a.state.platform.config.home) / HO.HANDED_DIR / HC.OUTGOING_DIR
         assert not outgoing.exists() or list(outgoing.iterdir()) == [], "the card's look leaves nothing behind"
@@ -276,9 +282,9 @@ def test_a_desk_whose_git_turns_line_endings_to_crlf_still_takes_the_changes(tmp
     staged.mkdir()
     shutil.copy(got.bundle, staged / "0.part")
     shutil.copy(got.patch, staged / "1.part")
-    desk_config = tmp_path / "desk-gitconfig"
-    desk_config.write_text("[core]\n\tautocrlf = true\n", encoding="utf-8")
-    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(desk_config))
+    _desk_git_config(tmp_path, monkeypatch, "[core]\n\tautocrlf = true\n")
+    shown = run_git(["config", "--global", "--get", "core.autocrlf"], tmp_path, identity=False, encoding="utf-8")
+    assert shown.out.strip() == "true", "the desk's git turns line endings to CRLF"
     repo2 = HC.unpack(tmp_path / "desk-home", "laptop", TITLE, staged,
                       {"head": got.head, "branch": "main", "subdir": ""}).repo
     HC.apply_changes(str(repo2), staged / "1.part")
@@ -906,11 +912,24 @@ def _desk_filter(tmp_path: Path, monkeypatch, body: str) -> Path:
     path."""
     mark = tmp_path / "checkout-step-ran.txt"
     step = f"echo ran >> '{mark.as_posix()}'; false"
-    desk_config = tmp_path / "desk-gitconfig"
-    desk_config.write_text('[filter "bigfiles"]\n' + body.replace("STEP", f'"{step}"')
-                           + "\trequired = true\n", encoding="utf-8")
-    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(desk_config))
+    _desk_git_config(tmp_path, monkeypatch,
+                     '[filter "bigfiles"]\n' + body.replace("STEP", f'"{step}"') + "\trequired = true\n")
+    shown = run_git(["config", "--global", "--get", "filter.bigfiles.required"], tmp_path, identity=False,
+                    encoding="utf-8")
+    assert shown.out.strip() == "true", "the desk's git requires that filter"
     return mark
+
+
+def _desk_git_config(tmp_path: Path, monkeypatch, text: str) -> None:
+    """The desk's OWN git config: the file in its home folder. H-11 runs a
+    hand-over's git with none of this PC's ``GIT_...`` variables, so a
+    ``GIT_CONFIG_GLOBAL`` set by a test is never read (it used to stand in
+    for this file)."""
+    home = tmp_path / "desk-user"
+    home.mkdir(exist_ok=True)
+    (home / ".gitconfig").write_text(text, encoding="utf-8")
+    for key in ("HOME", "USERPROFILE", "XDG_CONFIG_HOME"):
+        monkeypatch.setenv(key, str(home))
 
 
 @pytest.mark.parametrize("body", [
@@ -1915,7 +1934,7 @@ _GIT_WORDS: dict[str, set[str]] = {
     "read-tree": set(),
     "add": {"-A", "--intent-to-add", "--"},
     "diff": {"--binary", "--name-only", "-z", "--", *HC._PATCH_FORM},
-    "ls-files": {"-z", "--cached", "--others", "--exclude-standard", "--"},
+    "ls-files": {"-z", "--cached", "--others", "--exclude-standard", "--", "-s"},
     "check-attr": {"-z", "--stdin", "--cached", "filter"},
     "ls-tree": {"-r", "-z"},
     "log": {"--format=", "--raw", "-z", "--no-abbrev", "--no-renames", "--no-show-signature", "--"},
@@ -2278,11 +2297,14 @@ _STARTED_OTHER_WAYS = {
 
 @pytest.mark.parametrize("way", sorted(_STARTED_OTHER_WAYS))
 @pytest.mark.parametrize("modname", _HAND_OVER_MODULES)
-def test_the_git_guard_sees_a_process_started_any_other_way(modname, way):
+def test_the_git_guard_sees_each_of_its_listed_ways_of_starting_a_process(modname, way):
     """H-10 review 4: the guard's own check, through the real source of each
     hand-over module with one more function (nothing calls it) that starts a
-    process another way. Each is red in all four modules; the real modules
-    alone are green (the test above)."""
+    process in one of the ways :data:`_STARTED_OTHER_WAYS` lists (15). Each
+    is red in all four modules; the real modules alone are green (the test
+    above). H-11: it proves those 15 ways, never "any other way": a way the
+    guard does not read (``ctypes``, a function of another module that runs
+    one in turn) is not seen."""
     body = _STARTED_OTHER_WAYS[way]
     found = _git_reached_other_ways(modname, f"\n\ndef _h10_review4_unused(root):\n{body}\n")
     assert found, f"{modname}: {way} got past the guard"
@@ -2306,7 +2328,8 @@ def test_every_line_of_a_coding_sessions_chat_card_is_said_word_for_word():
     assert card_words("desk", view) == (
         "Send this coding session to desk: the branch fix-dates with 3 commits and 2 uncommitted changes "
         "(2.5 MB), with a note of what was done so far. It is Local only. It carries on there by itself on a "
-        "branch of its own, and the result comes back here. The whole of the repository shop goes with it, "
+        "branch of its own, and the result comes back here. The uncommitted changes are named on this card on "
+        "your PC. The whole of the repository shop goes with it, "
         "every file committed in it in every folder and their history, not only this session's folder site. "
         "Only the uncommitted changes are limited to site. 1 file in this session's folder is kept outside git "
         "by large file storage. Only git's small stand-in for it travels, not the file. 2 files in this "
@@ -2318,7 +2341,18 @@ def test_every_line_of_a_coding_sessions_chat_card_is_said_word_for_word():
            "code": {"branch": "", "commits": 1, "changes": 1, "handoff": False}}
     assert card_words("desk", one) == (
         "Send this coding session to desk: its branch with 1 commit and 1 uncommitted change (under 0.1 MB). "
-        "It carries on there by itself on a branch of its own, and the result comes back here"
+        "It carries on there by itself on a branch of its own, and the result comes back here. The uncommitted "
+        "changes are named on this card on your PC"
+    )
+    # H-11: a session with nothing uncommitted says so, and points nowhere;
+    # its submodules are counted, never named (the words leave this PC).
+    none = {"total_bytes": 900, "code": {"branch": "main", "commits": 2, "changes": 0, "submodules": 2,
+                                         "submodule_note": HC.submodule_words(["vendor/a", "vendor/b"])}}
+    assert card_words("desk", none) == (
+        "Send this coding session to desk: the branch main with 2 commits and no uncommitted changes (under 0.1 "
+        "MB). It carries on there by itself on a branch of its own, and the result comes back here. 2 "
+        "repositories inside this session's folder (submodules) do not go: their files and their changes stay "
+        "on this computer"
     )
 
 

@@ -50,12 +50,14 @@ REMOTE_RUN_KEEP``). A session that used one says so in the arrival line
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
+import os
 import re
 import secrets as _secrets
 import shutil
 import stat
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -164,6 +166,87 @@ def _n_files(n: int) -> str:
     return f"{n} file{'s' if n != 1 else ''}"
 
 
+#: H-11 (the owner, 2026-12-07: "Yes, name them"): the cards name the
+#: uncommitted changes that travel, on this PC's own screen only (the page
+#: shows the first 8, then "and N more" and "Show all"). The card's view
+#: lists at most this many; the rest are counted.
+VIEW_NAMES = 500
+#: A path longer than this is shortened in the middle in the words.
+PATH_CHARS = 60
+#: How a file of the patch is marked on the cards: one that is not in the
+#: commit that travels, and one the patch deletes ("" for a changed one).
+NEW, DELETED = "new", "deleted"
+
+
+def short_path(path: str, limit: int = PATH_CHARS) -> str:
+    """``path`` as the cards show it: whole when it fits, else its start and
+    its end with "…" between (the file's own name stays whole where it can).
+    Pure."""
+    text = " ".join(str(path or "").split())
+    if len(text) <= limit:
+        return text
+    keep = max(1, limit - 1)
+    tail = max(keep // 2, min(len(text.rsplit("/", 1)[-1]), keep - 8))
+    head = max(1, keep - tail)
+    return text[:head] + "…" + text[len(text) - tail:]
+
+
+def names_on_pc_words() -> str:
+    """The chat's card's words name no file: they go wherever a card's words
+    go (the phone's copy of a card, the ledger). This sentence says where the
+    names are: on the card itself, on this PC's own screen only."""
+    return "The uncommitted changes are named on this card on your PC"
+
+
+def submodule_count_words(n: int) -> str:
+    """The chat's card's words for repositories inside the session's folder
+    (submodules), counted; their names are on this PC's own screen only
+    (:func:`submodule_words`). "" for none."""
+    if n <= 0:
+        return ""
+    if n == 1:
+        return ("1 repository inside this session's folder (a submodule) does not go: its files and their "
+                "changes stay on this computer.")
+    return (f"{n} repositories inside this session's folder (submodules) do not go: their files and their "
+            "changes stay on this computer.")
+
+
+def submodule_words(paths: "list[str]") -> str:
+    """The cards' line for repositories inside the session's folder
+    (submodules): nothing of them travels, their changes included, by name.
+    "" for none."""
+    paths = [str(p) for p in paths if str(p)]
+    if not paths:
+        return ""
+    shown = ", ".join(short_path(p) for p in paths[:3]) + (f" and {len(paths) - 3} more" if len(paths) > 3 else "")
+    if len(paths) == 1:
+        return (f"The repository inside this session's folder at {shown} (a submodule) does not go: its files "
+                "and their changes stay on this computer.")
+    return (f"The repositories inside this session's folder at {shown} (submodules) do not go: their files and "
+            "their changes stay on this computer.")
+
+
+def filter_failed_words(names: "list[str]") -> str:
+    """The refusal when a file's git filter could not turn it into what git
+    stores (its clean step failed): it would have gone as it is in the
+    folder. The files, named, before anything is sent."""
+    shown = ", ".join(short_path(n) for n in names[:3]) if names else "a file"
+    if len(names) > 3:
+        shown += f" and {len(names) - 3} more"
+    return (
+        f"The git filter of {shown} could not turn it into what git stores, so nothing was sent: it would have "
+        "gone as it is in your folder. Check that filter, then send it again."
+    )
+
+
+#: The send found the session's branch or its list of uncommitted changes
+#: other than what the card named (H-11: the card and what travels agree).
+CHANGED_SINCE = (
+    "This coding session's branch or its list of uncommitted changes changed after the card was read, so "
+    "nothing was sent. Look at the card again, then send it."
+)
+
+
 def filter_words(filtered: int, stand_ins: int = 0) -> str:
     """The card's line for files git keeps through a filter. Only a file
     every version of which that travels is large file storage's stand-in
@@ -255,22 +338,59 @@ def handoff_line(text: str) -> str:
 #: whole`` and ``test_a_repositorys_own_diff_config_never_changes_the_patch_
 #: that_travels``.
 _INDEX_KEEP_OUT = ("-c", "core.splitIndex=false", "-c", "core.fsmonitor=false")
+#: H-11: on Windows, which keeps no executable bit, a call on a throwaway
+#: index reads each file's mode from the index (``core.fileMode=false``,
+#: Git for Windows' own default), so a file committed executable keeps its
+#: bit on the way. With ``core.fileMode=true`` there (a repository made
+#: elsewhere), git read every such file as changed to 100644, and the patch
+#: took the bit away on the other computer. A system that keeps the bit
+#: follows the repository's own setting, as ``git status`` does there.
+_MODE_KEEP = ("-c", "core.fileMode=false") if os.name == "nt" else ()
 
 
 def _git(args: list[str], cwd: Any, *, env_extra: "dict[str, str] | None" = None,
-         keep_bytes: bool = False, input: "bytes | None" = None) -> Any:
+         keep_bytes: bool = False, input: "bytes | None" = None,
+         required: "list[str] | tuple[str, ...]" = ()) -> Any:
     """One bounded git call (``core/procs`` through ``run_git``), with no
-    terminal prompt and no variable pointing it at another repository.
-    Replace refs are not read (``GIT_NO_REPLACE_OBJECTS``, H-10): ``bundle
-    create`` packs the history as it really is whatever ``git replace``
-    says, so the card's commit count and the history read for stand-ins
-    follow that same history, never a shorter one a replace ref shows. A
-    call on a throwaway index takes :data:`_INDEX_KEEP_OUT`."""
+    terminal prompt. Replace refs are not read (``GIT_NO_REPLACE_OBJECTS``,
+    H-10): ``bundle create`` packs the history as it really is whatever
+    ``git replace`` says, so the card's commit count and the history read
+    for stand-ins follow that same history, never a shorter one a replace
+    ref shows. A call on a throwaway index takes :data:`_INDEX_KEEP_OUT`
+    (and :data:`_MODE_KEEP`). ``required``: filter names whose clean step
+    must succeed (H-11, :func:`pack`), set through ``GIT_CONFIG_COUNT`` so a
+    name is never read as config words.
+
+    THE ENVIRONMENT (H-11): this process's own, with NO variable of git's
+    own (``GIT_...``) it inherited. Each can change what git emits whatever
+    the call's flags say: ``GIT_DIFF_OPTS`` overrode ``-U3``;
+    ``GIT_EXTERNAL_DIFF`` runs a program in place of the diff;
+    ``GIT_CONFIG_COUNT`` with its ``GIT_CONFIG_KEY_<n>``/``VALUE_<n>``,
+    ``GIT_CONFIG_PARAMETERS``, ``GIT_CONFIG_GLOBAL``, ``GIT_CONFIG_SYSTEM``
+    and ``GIT_CONFIG_NOSYSTEM`` change the config; ``GIT_ATTR_SOURCE`` and
+    ``GIT_ATTR_NOSYSTEM`` the attributes (which file is filtered);
+    ``GIT_DIR``, ``GIT_WORK_TREE``, ``GIT_INDEX_FILE``, ``GIT_COMMON_DIR``,
+    ``GIT_OBJECT_DIRECTORY``, ``GIT_ALTERNATE_OBJECT_DIRECTORIES``,
+    ``GIT_SHALLOW_FILE``, ``GIT_GRAFT_FILE``, ``GIT_REPLACE_REF_BASE`` and
+    ``GIT_NAMESPACE`` which repository, index or history it reads;
+    ``GIT_LITERAL_PATHSPECS``, ``GIT_GLOB_PATHSPECS``,
+    ``GIT_NOGLOB_PATHSPECS`` and ``GIT_ICASE_PATHSPECS`` which files a path
+    names; ``GIT_PAGER``, ``GIT_EXEC_PATH``, ``GIT_TEST_*`` and every other.
+    Pinned by ``test_no_git_variable_of_this_pcs_environment_changes_what_
+    travels``."""
     from ..git.integration import git_env, run_git
 
     index = (env_extra or {}).get("GIT_INDEX_FILE")
-    keep_out = (*_INDEX_KEEP_OUT, "-c", f"core.hooksPath={index}.no-hooks") if index else ()
-    env = git_env({"GIT_NO_REPLACE_OBJECTS": "1", **(env_extra or {})})
+    keep_out = (*_INDEX_KEEP_OUT, *_MODE_KEEP, "-c", f"core.hooksPath={index}.no-hooks") if index else ()
+    env = {k: v for k, v in git_env().items() if not k.upper().startswith("GIT_")}
+    env.update({"GIT_TERMINAL_PROMPT": "0", "GIT_NO_REPLACE_OBJECTS": "1"})
+    names = sorted({str(n) for n in required if str(n)})
+    if names:
+        env["GIT_CONFIG_COUNT"] = str(len(names))
+        for i, name in enumerate(names):
+            env[f"GIT_CONFIG_KEY_{i}"] = f"filter.{name}.required"
+            env[f"GIT_CONFIG_VALUE_{i}"] = "true"
+    env.update(env_extra or {})
     return run_git(["-c", "core.quotepath=off", *keep_out, *args], Path(cwd), timeout=GIT_S,
                    env=env, identity=False, encoding="utf-8", keep_bytes=keep_bytes, input=input)
 
@@ -493,11 +613,28 @@ class Packed:
     #: The repository's top folder's name: the card says the whole of it
     #: travels when the session works in a subfolder (:func:`repo_words`).
     repo: str = ""
+    #: H-11: the files the patch carries, ``(path from the repository's top,
+    #: how)``, read from the patch itself (:func:`_patch_files`); ``changes``
+    #: is how many. Shown on this PC's cards; never on the wire (the patch
+    #: carries them).
+    files: "list[tuple[str, str]]" = field(default_factory=list)
+    #: H-11: the repositories inside the session's folder (submodules),
+    #: which do not travel (:func:`submodule_words`).
+    submodules: "list[str]" = field(default_factory=list)
 
     def facts(self) -> dict[str, Any]:
         return {"head": self.head, "branch": self.branch, "subdir": self.subdir,
                 "commits": self.commits, "changes": self.changes, "filtered": self.filtered,
                 "stand_ins": self.stand_ins, "repo": self.repo}
+
+    def seen(self) -> str:
+        """What the card says of the session, as one short mark: the commit
+        and branch that travel, the commit count, each file of the patch and
+        how, the submodules. Send compares it with a fresh pack's
+        (:data:`CHANGED_SINCE`), so what goes is what the card named. Pure."""
+        said = json.dumps([self.head, self.branch, self.commits, [list(f) for f in self.files], self.submodules],
+                          ensure_ascii=False)
+        return hashlib.sha256(said.encode("utf-8")).hexdigest()[:32]
 
 
 def _only(subdir: str) -> str:
@@ -529,13 +666,17 @@ def _only(subdir: str) -> str:
 #:   other computer refused after the package crossed ("failed to read"),
 #:   ``diff.submodule=diff`` would write its files in, and a moved pointer
 #:   is never put in place there (``git apply`` without an index skips it).
-#:   So no submodule is in the patch or in the count.
+#:   So no submodule is in the patch or in the count; the cards name each
+#:   one (:func:`submodule_words`, H-11);
+#: * ``--no-renames`` (H-11): a moved file is its old path deleted and its
+#:   new path new, whatever ``diff.renames`` says, so each file the cards
+#:   name is one path of the patch (:func:`_patch_files`).
 #:
 #: Pinned by ``test_a_file_the_repository_keeps_encrypted_travels_as_git_
 #: stores_it_never_as_plain_text`` and ``test_a_repositorys_own_diff_config_
 #: never_changes_the_patch_that_travels``.
 _PATCH_FORM = ("--no-textconv", "--no-ext-diff", "--no-color", "--src-prefix=a/", "--dst-prefix=b/", "-U3",
-               "--ignore-submodules=all")
+               "--ignore-submodules=all", "--no-renames")
 
 
 def wont_apply_words(names: list[str]) -> str:
@@ -556,6 +697,115 @@ def wont_apply_words(names: list[str]) -> str:
 _NAME_CHECKS = 200
 
 
+def _part_starts(body: bytes) -> "list[int]":
+    """Where each file's part of a patch starts: a line that starts
+    "diff --git " opens one (no hunk line and no binary line can start so: a
+    hunk's lines start with " ", "+", "-" or "\\", and a binary line's
+    characters hold no space). Pure."""
+    starts = [0] if body.startswith(b"diff --git ") else []
+    at = body.find(b"\ndiff --git ")
+    while at >= 0:
+        starts.append(at + 1)
+        at = body.find(b"\ndiff --git ", at + 1)
+    return starts
+
+
+def _part_how(part: bytes) -> str:
+    """:data:`NEW` or :data:`DELETED` for a file's part that makes or
+    deletes it (its header, before its first hunk or binary line), else "".
+    Pure."""
+    for line in part.split(b"\n")[1:]:
+        if line.startswith((b"--- ", b"+++ ", b"@@", b"GIT binary patch", b"Binary files ")):
+            break
+        if line.startswith(b"new file mode "):
+            return NEW
+        if line.startswith(b"deleted file mode "):
+            return DELETED
+    return ""
+
+
+def _patch_files(root: Path, patch: Path) -> "list[tuple[str, str]]":
+    """THE files the patch carries, ``(path, how)`` in its own order, read
+    from the patch's bytes themselves (H-11): the path as git's own reading
+    of each part gives it (``apply --numstat -z``: never a path parsed from
+    text git may quote), how from the part's header (:func:`_part_how`). The
+    card's names and count are these, so they and what travels cannot
+    differ. BLOCKING; raises :class:`_GitFailed`."""
+    body = patch.read_bytes()
+    if not body:
+        return []
+    fields = _git_ok(["apply", "--numstat", "-z", str(patch)], root).out.split("\0")
+    paths: list[str] = []
+    i = 0
+    while i < len(fields):
+        parts = fields[i].split("\t", 2)
+        if len(parts) == 3 and parts[2]:
+            paths.append(parts[2])
+            i += 1
+        elif len(parts) == 3:  # a rename: ``<a>\t<d>\t\0<from>\0<to>\0`` (never made: --no-renames)
+            paths.append(fields[i + 2] if i + 2 < len(fields) else "")
+            i += 3
+        else:
+            i += 1
+    starts = _part_starts(body)
+    if len(starts) != len(paths):
+        log.warning("hand-over: the patch's parts and its files did not pair up (%d, %d)", len(starts), len(paths))
+        return [(p, "") for p in paths]
+    ends = [*starts[1:], len(body)]
+    return [(p, _part_how(body[a:b])) for p, a, b in zip(paths, starts, ends)]
+
+
+#: git's mode for a link to another repository's commit (a submodule).
+_GITLINK = "160000"
+
+
+def _submodules(root: Path, spec: str, index: "dict[str, str]") -> "list[str]":
+    """The repositories inside the session's folder (submodules, and a
+    repository ``add -A`` found there), from the throwaway index: nothing of
+    them is in the patch (``--ignore-submodules=all``) and the bundle
+    carries only the commit each points at, so the cards name them (H-11).
+    BLOCKING; raises :class:`_GitFailed`."""
+    out = _git_ok(["ls-files", "-s", "-z", "--", spec], root, env_extra=index).out
+    found: list[str] = []
+    for entry in out.split("\0"):
+        meta, _, path = entry.partition("\t")
+        if path and meta.split(" ", 1)[0] == _GITLINK and path not in found:
+            found.append(path)
+    return found
+
+
+def _cleaned_by(root: Path, names: "set[str]") -> "list[str]":
+    """Of the filter ``names``, those this repository's git runs a clean
+    step for (``filter.<name>.clean`` or ``.process`` set): only those can
+    fail to clean a file. A name with no driver set is no filter to git,
+    which stores the file as it is (as ``git add`` would). BLOCKING."""
+    out: list[str] = []
+    for name in sorted(names):
+        for key in ("clean", "process"):
+            got = _git(["config", "--get", f"filter.{name}.{key}"], root)
+            if got.ok and got.out.strip():
+                out.append(name)
+                break
+    return out
+
+
+def _filter_failed(root: Path, sha: str, paths: "list[str]", index: "dict[str, str]",
+                   required: "list[str]") -> "list[str]":
+    """Of ``paths`` (filtered files of the session's folder), those whose
+    filter could not clean them: the diff of each, alone, with its filter
+    required, fails. Read from git's exit status, never from its messages
+    (they are in the user's language). The same diff as the patch's, one
+    file at a time (``--name-only`` never reads a new file's contents, so it
+    never runs its filter). BLOCKING."""
+    failed: list[str] = []
+    for path in paths[:_NAME_CHECKS]:
+        one = _git(["diff", "--binary", *_PATCH_FORM, sha, "--", f":(literal){path}"], root,
+                   env_extra=index, keep_bytes=True, required=required)
+        if not one.ok:
+            failed.append(path)
+    return failed
+
+
 def _wont_apply(root: Path, patch: Path, index: dict[str, str], scratch: Path, sha: str) -> "list[str] | None":
     """None when ``patch`` applies to ``sha`` (the commit the bundle
     carries) as git stores it (a fresh throwaway index of it, ``apply
@@ -570,15 +820,8 @@ def _wont_apply(root: Path, patch: Path, index: dict[str, str], scratch: Path, s
     check = ["apply", "--cached", "--check", "--binary", "--whitespace=nowarn"]
     if _git([*check, str(patch)], root, env_extra=index).ok:
         return None
-    # One part per file: a line that starts "diff --git " opens one (no
-    # hunk line and no binary line can start so: a hunk's lines start with
-    # " ", "+", "-" or "\", and a binary line's characters hold no space).
     body = patch.read_bytes()
-    starts = [0] if body.startswith(b"diff --git ") else []
-    at = body.find(b"\ndiff --git ")
-    while at >= 0:
-        starts.append(at + 1)
-        at = body.find(b"\ndiff --git ", at + 1)
+    starts = _part_starts(body)
     names: list[str] = []
     part = scratch / "part.patch"
     for i, start in enumerate(starts[:_NAME_CHECKS]):
@@ -685,18 +928,33 @@ def pack(folder: str, scratch: Path) -> "Packed | str":
         else:
             _git_ok(["read-tree", sha], root, env_extra=index)
         _git_ok(["add", "-A", "--intent-to-add", "--", spec], root, env_extra=index)
-        # As git STORES each file, whatever the repository's config says
-        # (:data:`_PATCH_FORM`).
-        diff = _git_ok(["diff", "--binary", *_PATCH_FORM, sha, "--", spec], root,
-                       env_extra=index, keep_bytes=True)
-        names = _git_ok(["diff", "--name-only", "-z", *_PATCH_FORM, sha, "--", spec], root,
-                        env_extra=index)
-        patch = scratch / PATCH_NAME
-        patch.write_bytes(diff.stdout or b"")
-        changed = {n for n in names.out.split("\0") if n}
-        changes = len(changed)
         found = _filtered_paths(root, spec, env_extra=index)
         filtered = len(found)
+        # H-11: a filter whose clean step fails would leave the file as it
+        # is in the folder (git stores the plain text when the filter is not
+        # marked required): each filter git runs a clean step for is
+        # REQUIRED for this diff, so such a file fails it, and it is named
+        # and refused before anything travels.
+        required = _cleaned_by(root, {name for _path, name in found})
+        # As git STORES each file, whatever the repository's config says
+        # (:data:`_PATCH_FORM`).
+        diff = _git(["diff", "--binary", *_PATCH_FORM, sha, "--", spec], root,
+                    env_extra=index, keep_bytes=True, required=required)
+        if not diff.ok:
+            failed = _filter_failed(root, sha, [p for p, _name in found], index, required) if required else []
+            if failed:
+                log.warning("hand-over: a git filter could not clean %d file(s) of a coding session", len(failed))
+                return filter_failed_words(failed)
+            raise _GitFailed("diff", diff)
+        patch = scratch / PATCH_NAME
+        patch.write_bytes(diff.stdout or b"")
+        # H-11: the files the cards name and count ARE the patch's, read
+        # from its bytes (never a second diff, which could see the folder a
+        # moment later).
+        files = _patch_files(root, patch)
+        changed = {path for path, _how in files}
+        changes = len(files)
+        submodules = _submodules(root, spec, index)
         # A stand-in only when every version of it that travels is one:
         # unchanged since HEAD (a changed file travels in the patch as the
         # sender's git cleans it, never said to stay behind) and stored as a
@@ -720,7 +978,8 @@ def pack(folder: str, scratch: Path) -> "Packed | str":
         log.warning("hand-over: a coding session could not be packed", exc_info=True)
         return NOT_PACKED
     return Packed(bundle=str(bundle), patch=str(patch), head=sha, branch=branch, subdir=subdir,
-                  commits=commits, changes=changes, filtered=filtered, stand_ins=stand_ins, repo=root.name)
+                  commits=commits, changes=changes, filtered=filtered, stand_ins=stand_ins, repo=root.name,
+                  files=files, submodules=submodules)
 
 
 def scratch_for(home: Any) -> Path:
@@ -794,6 +1053,10 @@ def _pack_into(pkg: Any, home: Any, folder: str, tool: str, handoff_of: Any) -> 
     pkg.outside = 0
     handoff = str(handoff_of() or "")
     pkg.code = {"kind": CODE_KIND, "tool": tool, **got.facts(), "handoff": handoff[:HANDOFF_CHARS]}
+    # H-11: for this PC's cards only (never in ``pkg.code``, which travels).
+    pkg.code_files = list(got.files)
+    pkg.code_submodules = list(got.submodules)
+    pkg.code_seen = got.seen()
 
 
 # --------------------------------------------------------------------------- #

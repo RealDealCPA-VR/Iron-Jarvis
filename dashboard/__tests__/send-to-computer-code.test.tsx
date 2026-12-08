@@ -12,13 +12,19 @@
  *    that takes hand-overs, not pressable while a reply runs, and the card
  *    is kept with the session it was opened in;
  *  - a session of an outside coding tool says on the card, before Send,
- *    that it carries on in Chat › Code there.
+ *    that it carries on in Chat › Code there;
+ *  - H-11 (the owner: "Yes, name them"): the card names the uncommitted
+ *    changes (the first 8, "new" / "deleted", "and N more", "Show all"), a
+ *    long path shortened in the middle, the submodules that stay, and Send
+ *    posts the card's mark; the chat's ask card shows the same names, read
+ *    by its id. H-11 item 6a: the card's fixed lines are asserted as their
+ *    literal words, never as the constant the card itself renders.
  *
  * Driven through the REAL SendToComputer and lib/handOver; only lib/api is
  * stubbed.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { readSrc } from "./helpers/dashGuard";
 
 const { getMock, postMock } = vi.hoisted(() => ({ getMock: vi.fn(), postMock: vi.fn() }));
@@ -44,16 +50,26 @@ vi.mock("@/lib/api", () => {
   };
 });
 
-import { SendToComputer } from "@/components/chat/SendToComputer";
+import { AskCodeNames, SendToComputer } from "@/components/chat/SendToComputer";
 import {
   CODE_CARRIES_ON,
   CODE_HANDOFF_LINE,
   LOCAL_ONLY_LINE,
+  askNamesPath,
   codeCardTitle,
   codeLine,
   decodeView,
   handOverPath,
+  shortPath,
 } from "@/lib/handOver";
+
+// H-11 item 6a: the card's fixed lines, word for word. Asserting the
+// constant the card renders would pass with any words in it.
+const LOCAL_ONLY_WORDS = "This chat is Local only: it stays on computers on your own network.";
+const HANDOFF_WORDS = "A note of what was done so far, written from Iron Jarvis's own record.";
+const CARRIES_ON_WORDS =
+  "It carries on there by itself, as a coding session on its own branch with your uncommitted changes in place. The result comes back into this session.";
+const NO_CODE_NAMES = { files: [], more: 0, submoduleNote: "", seen: "" };
 
 const PLAIN = "The chat and its files travel between the two computers unencrypted, unless both are on Tailscale.";
 const NOT_A_REPO =
@@ -100,7 +116,8 @@ describe("the card for a coding session", () => {
     expect(screen.getByText(codeCardTitle("desk"))).toBeTruthy();
     expect(screen.getByTestId("send-to-code").textContent).toContain("A note of what was done so far");
     expect(screen.getByTestId("send-to-code-size").textContent).toBe("under 0.1 MB in all.");
-    expect(screen.getByText(CODE_CARRIES_ON)).toBeTruthy();
+    expect(screen.getByText(CARRIES_ON_WORDS)).toBeTruthy();
+    expect(screen.getByText(HANDOFF_WORDS)).toBeTruthy();
     expect(screen.getByTestId("send-to-plain-http").textContent).toBe(PLAIN);
     // Never the chat's lines, never the engine's file names.
     expect(screen.queryByTestId("send-to-messages")).toBeNull();
@@ -124,17 +141,20 @@ describe("the card for a coding session", () => {
     const onSent = vi.fn();
     const onClose = vi.fn();
     render(<SendToComputer kind="code" peer="desk" threadId="chat_s1" onClose={onClose} onSent={onSent} />);
-    fireEvent.click(await screen.findByTestId("send-to-send"));
+    // H-11 item 6d: wait for Send to be PRESSABLE (the read's end clears
+    // `reading` after the view is drawn), never only for it to be there.
+    await waitFor(() => expect((screen.getByTestId("send-to-send") as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByTestId("send-to-send"));
     await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
     expect(postMock).toHaveBeenCalledWith(handOverPath("desk"), { thread_id: "chat_s1" }, expect.anything());
     expect(onSent).toHaveBeenCalledWith(words);
   });
 
   it("the words follow the counts", () => {
-    expect(codeLine({ branch: "", commits: 1, changes: 0, handoff: false, toolNote: "", filterNote: "", repoNote: "" })).toBe(
+    expect(codeLine({ branch: "", commits: 1, changes: 0, handoff: false, toolNote: "", filterNote: "", repoNote: "", ...NO_CODE_NAMES })).toBe(
       "The branch with 1 commit, and no uncommitted changes.",
     );
-    expect(codeLine({ branch: "fix", commits: 2, changes: 1, handoff: false, toolNote: "", filterNote: "", repoNote: "" })).toBe(
+    expect(codeLine({ branch: "fix", commits: 2, changes: 1, handoff: false, toolNote: "", filterNote: "", repoNote: "", ...NO_CODE_NAMES })).toBe(
       "The branch fix with 2 commits, and 1 uncommitted change.",
     );
     expect(decodeView(view({ code: { branch: 7, commits: -1, changes: "x" } }), "desk")?.code).toEqual({
@@ -145,6 +165,7 @@ describe("the card for a coding session", () => {
       toolNote: "",
       filterNote: "",
       repoNote: "",
+      ...NO_CODE_NAMES,
     });
     expect(decodeView(view({ code: undefined }), "desk")?.code).toBeNull();
   });
@@ -201,7 +222,7 @@ describe("the card for a coding session", () => {
   it("a Local only session says so, before Send", async () => {
     getMock.mockResolvedValueOnce(view({ local_only: true }));
     render(<SendToComputer kind="code" peer="desk" threadId="chat_s1" onClose={() => {}} />);
-    await waitFor(() => expect(screen.getByTestId("send-to-local-only").textContent).toBe(LOCAL_ONLY_LINE));
+    await waitFor(() => expect(screen.getByTestId("send-to-local-only").textContent).toBe(LOCAL_ONLY_WORDS));
     expect(postMock).not.toHaveBeenCalled();
   });
 
@@ -233,13 +254,13 @@ describe("the card for a coding session", () => {
     const lines = Array.from(card.querySelectorAll("p")).map((p) => p.textContent);
     expect(lines).toEqual([
       "The branch fix-dates with 3 commits, and 2 uncommitted changes.",
-      CODE_HANDOFF_LINE,
+      HANDOFF_WORDS,
       repo,
       filter,
       tool,
       "2.5 MB in all.",
-      LOCAL_ONLY_LINE,
-      CODE_CARRIES_ON,
+      LOCAL_ONLY_WORDS,
+      CARRIES_ON_WORDS,
       PLAIN,
     ]);
     expect(postMock).not.toHaveBeenCalled();
@@ -253,6 +274,111 @@ describe("the card for a coding session", () => {
     expect(card.className).toContain("min-w-0");
     expect(card.className).not.toMatch(/\bw-\[\d+px\]/);
     expect(screen.getByTestId("send-to-code-branch").className).toContain("break-words");
+  });
+});
+
+describe("H-11: the card names the uncommitted changes", () => {
+  const files = [
+    { path: "index.html", how: "" },
+    { path: "NOTES.md", how: "new" },
+    { path: "old.txt", how: "deleted" },
+    ...Array.from({ length: 7 }, (_, i) => ({ path: `src/part${i}.ts`, how: "" })),
+  ];
+
+  it("keeps the fixed lines' words", () => {
+    expect(LOCAL_ONLY_LINE).toBe(LOCAL_ONLY_WORDS);
+    expect(CODE_HANDOFF_LINE).toBe(HANDOFF_WORDS);
+    expect(CODE_CARRIES_ON).toBe(CARRIES_ON_WORDS);
+  });
+
+  it("names the first 8, marks new and deleted, counts the rest, and Show all shows them", async () => {
+    getMock.mockResolvedValueOnce(view({ code: { branch: "main", commits: 3, changes: 10, handoff: false, files, more: 0 } }));
+    render(<SendToComputer kind="code" peer="desk" threadId="chat_s1" onClose={() => {}} />);
+    const list = await screen.findByTestId("send-to-code-files");
+    const rows = () => Array.from(screen.getByTestId("send-to-code-files").querySelectorAll("li")).map((li) => li.textContent);
+    expect(rows()).toEqual([
+      "index.html",
+      "NOTES.mdnew",
+      "old.txtdeleted",
+      "src/part0.ts",
+      "src/part1.ts",
+      "src/part2.ts",
+      "src/part3.ts",
+      "src/part4.ts",
+    ]);
+    expect(list.className).toContain("min-w-0");
+    expect(screen.getByTestId("send-to-code-more").textContent).toBe("and 2 moreShow all");
+    fireEvent.click(screen.getByTestId("send-to-code-show-all"));
+    await waitFor(() => expect(rows()).toHaveLength(10));
+    expect(rows()[9]).toBe("src/part6.ts");
+    expect(screen.getByTestId("send-to-code-more").textContent).toBe("Show fewer");
+    expect(postMock).not.toHaveBeenCalled();
+  });
+
+  it("counts what the daemon did not list", async () => {
+    getMock.mockResolvedValueOnce(
+      view({ code: { branch: "main", commits: 1, changes: 503, handoff: false, files: files.slice(0, 3), more: 500 } }),
+    );
+    render(<SendToComputer kind="code" peer="desk" threadId="chat_s1" onClose={() => {}} />);
+    await waitFor(() => expect(screen.getByTestId("send-to-code-more").textContent).toBe("and 500 more"));
+    expect(screen.queryByTestId("send-to-code-show-all")).toBeNull();
+  });
+
+  // jsdom lays nothing out: this holds the shortening, the title and the
+  // class that lets a name break anywhere, never a measured width at 390 px.
+  it("shortens a long path in the middle, keeps it whole in its title, and lets it break anywhere", async () => {
+    const long = "packages/website/src/components/marketing/landing/sections/HeroBannerWithNewsletter.tsx";
+    getMock.mockResolvedValueOnce(view({ code: { branch: "main", commits: 1, changes: 1, handoff: false, files: [{ path: long, how: "new" }] } }));
+    render(<SendToComputer kind="code" peer="desk" threadId="chat_s1" onClose={() => {}} />);
+    const list = await screen.findByTestId("send-to-code-files");
+    const li = list.querySelector("li") as HTMLLIElement;
+    expect(li.getAttribute("title")).toBe(long);
+    const shown = li.querySelector("span")?.textContent ?? "";
+    expect(shown).toBe(shortPath(long));
+    expect(shown.length).toBe(48);
+    expect(shown).toContain("…");
+    expect(shown.endsWith("HeroBannerWithNewsletter.tsx")).toBe(true);
+    expect(shown.startsWith("packages/website/")).toBe(true);
+    expect(li.querySelector("span")?.className).toContain("break-all");
+    expect(shortPath("a/b.txt")).toBe("a/b.txt");
+  });
+
+  it("names the submodules that stay on this computer", async () => {
+    const note =
+      "The repository inside this session's folder at lib (a submodule) does not go: its files and their changes stay on this computer.";
+    getMock.mockResolvedValueOnce(view({ code: { branch: "main", commits: 1, changes: 0, handoff: false, submodule_note: note } }));
+    render(<SendToComputer kind="code" peer="desk" threadId="chat_s1" onClose={() => {}} />);
+    await waitFor(() => expect(screen.getByTestId("send-to-code-submodule").textContent).toBe(note));
+  });
+
+  it("Send posts the card's mark, so only what it named goes", async () => {
+    getMock.mockResolvedValueOnce(view({ code: { branch: "main", commits: 1, changes: 1, handoff: false, files: files.slice(0, 1), seen: "a1b2c3" } }));
+    postMock.mockResolvedValueOnce({ ok: true, words: "Sent." });
+    const onClose = vi.fn();
+    render(<SendToComputer kind="code" peer="desk" threadId="chat_s1" onClose={onClose} />);
+    await waitFor(() => expect((screen.getByTestId("send-to-send") as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByTestId("send-to-send"));
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+    expect(postMock).toHaveBeenCalledWith(handOverPath("desk"), { thread_id: "chat_s1", seen: "a1b2c3" }, expect.anything());
+  });
+
+  it("the chat's ask card shows the same names, read by its id, and nothing when it names none", async () => {
+    getMock.mockResolvedValueOnce({ files: files.slice(0, 2), more: 0, submodule_note: "" });
+    render(<AskCodeNames askId="ap_1" />);
+    const names = await screen.findByTestId("approval-code-names");
+    expect(getMock).toHaveBeenCalledWith(askNamesPath("ap_1"));
+    expect(askNamesPath("ap_1")).toBe("/peers/asks/ap_1/names");
+    expect(Array.from(names.querySelectorAll("li")).map((li) => li.textContent)).toEqual(["index.html", "NOTES.mdnew"]);
+    cleanup();
+    // The phone's door refuses the path: the card shows no names and no error.
+    const refused = Promise.reject(new Error("refused"));
+    getMock.mockReturnValueOnce(refused);
+    render(<AskCodeNames askId="ap_2" />);
+    expect(getMock).toHaveBeenCalledWith(askNamesPath("ap_2"));
+    await refused.catch(() => {});
+    await act(async () => {});
+    expect(screen.queryByTestId("approval-code-names")).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 });
 

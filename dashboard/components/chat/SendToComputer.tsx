@@ -21,6 +21,14 @@
  * refused in words before anything leaves, or sent whole and started there.
  * Nothing here moves by itself (no timer). Stacks at 390 px.
  *
+ * H-11 (the owner: "Yes, name them"): a coding session's card names the
+ * uncommitted changes that travel, the daemon's own list (the one its count
+ * and Send come from): the first 8, "new" or "deleted" beside a file, then
+ * "and N more" with "Show all". A long path is shortened in the middle and
+ * kept whole in its title. Send posts the card's mark (`seen`), so a session
+ * that changed after the card was read is refused, never sent unnamed. The
+ * chat's ask card shows the same list (`AskCodeNames`, by the card's id).
+ *
  * A SEND BELONGS TO THE CARD THAT MADE IT (41-c, last review): each press
  * takes its own token (`sendSeqRef`), moved when the card shows another chat
  * or computer and when the card closes. A send that lands after that never
@@ -34,7 +42,9 @@ import { Loader2 } from "lucide-react";
 import { get, post } from "@/lib/api";
 import { failureOf } from "@/lib/loadFailed";
 import {
+  askNamesPath,
   CANCEL,
+  CARD_NAMES,
   CARRIES_ON,
   CODE_CARRIES_ON,
   CODE_HANDOFF_LINE,
@@ -48,14 +58,96 @@ import {
   SEND,
   SENDING,
   cardTitle,
+  decodeAskNames,
   decodeView,
+  DELETED_MARK,
   filesLine,
   handOverPath,
   mb,
   messagesLine,
+  moreLine,
+  NEW_MARK,
   outsideLine,
+  SHOW_ALL,
+  SHOW_FEWER,
+  shortPath,
+  type AskNames,
+  type CodeFile,
   type HandOverView,
 } from "@/lib/handOver";
+
+/** H-11: the uncommitted changes that travel, by name: the first
+ *  `CARD_NAMES`, then "and N more" and "Show all" (one line, on this card). */
+export function CodeNames({ files, more, submoduleNote }: { files: CodeFile[]; more: number; submoduleNote: string }) {
+  const [all, setAll] = useState(false);
+  const shown = all ? files : files.slice(0, CARD_NAMES);
+  const rest = files.length - shown.length + more;
+  return (
+    <>
+      {files.length > 0 && (
+        <ul className="min-w-0 space-y-0.5 pl-3" data-testid="send-to-code-files">
+          {shown.map((f) => (
+            <li key={f.path} className="flex min-w-0 gap-2" title={f.path}>
+              <span className="min-w-0 break-all font-mono text-[11px] text-zinc-300">{shortPath(f.path)}</span>
+              {f.how && (
+                <span className="shrink-0 text-zinc-500" data-testid="send-to-code-how">
+                  {f.how === "new" ? NEW_MARK : DELETED_MARK}
+                </span>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+      {(rest > 0 || files.length > CARD_NAMES) && (
+        <p className="flex min-w-0 flex-wrap items-center gap-2" data-testid="send-to-code-more">
+          {rest > 0 && <span>{moreLine(rest)}</span>}
+          {files.length > CARD_NAMES && (
+            <button
+              type="button"
+              className="text-zinc-300 underline-offset-2 hover:underline"
+              onClick={() => setAll((v) => !v)}
+              data-testid="send-to-code-show-all"
+            >
+              {all ? SHOW_FEWER : SHOW_ALL}
+            </button>
+          )}
+        </p>
+      )}
+      {submoduleNote && (
+        <p data-testid="send-to-code-submodule" className="min-w-0 break-words">
+          {submoduleNote}
+        </p>
+      )}
+    </>
+  );
+}
+
+/** H-11: the names on the chat's ask card for `send_to_computer`, read by
+ *  the card's id from a path the phone's door refuses: on this PC's own
+ *  screen only. Nothing (no line, no error) when the card names none. */
+export function AskCodeNames({ askId }: { askId: string }) {
+  const [names, setNames] = useState<{ id: string; names: AskNames } | null>(null);
+  useEffect(() => {
+    let live = true;
+    if (!askId) return;
+    get<unknown>(askNamesPath(askId))
+      .then((raw) => {
+        const n = decodeAskNames(raw);
+        if (live && n) setNames({ id: askId, names: n });
+      })
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [askId]);
+  const got = names && names.id === askId ? names.names : null;
+  if (!got) return null;
+  return (
+    <div className="min-w-0 space-y-1 text-[12px] text-zinc-400" data-testid="approval-code-names">
+      <CodeNames files={got.files} more={got.more} submoduleNote={got.submoduleNote} />
+    </div>
+  );
+}
 
 /** A whole chat with its files can take a while to travel. */
 const SEND_TIMEOUT_MS = 15 * 60 * 1000;
@@ -133,7 +225,13 @@ export function SendToComputer({ peer, threadId, onClose, onSent, kind = "chat" 
     setError(null);
     try {
       // The chat that was read and shown, never a newer prop.
-      const res = await post<{ words?: unknown }>(handOverPath(read.peer), { thread_id: read.threadId }, { timeoutMs: SEND_TIMEOUT_MS });
+      // H-11: a coding session's card posts its mark, so only what it named goes.
+      const seen = read.view.code?.seen ?? "";
+      const res = await post<{ words?: unknown }>(
+        handOverPath(read.peer),
+        seen ? { thread_id: read.threadId, seen } : { thread_id: read.threadId },
+        { timeoutMs: SEND_TIMEOUT_MS },
+      );
       // The page's own onSent of the render this press was made in: it
       // checks the chat that card was opened in, so it is told even if this
       // card closed since.
@@ -172,6 +270,7 @@ export function SendToComputer({ peer, threadId, onClose, onSent, kind = "chat" 
           <p data-testid="send-to-code-branch" className="min-w-0 break-words">
             {codeLine(code)}
           </p>
+          <CodeNames files={code.files} more={code.more} submoduleNote={code.submoduleNote} />
           {code.handoff && <p>{CODE_HANDOFF_LINE}</p>}
           {code.repoNote && (
             <p data-testid="send-to-code-repo" className="min-w-0 break-words">

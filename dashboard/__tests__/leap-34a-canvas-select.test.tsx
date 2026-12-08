@@ -237,6 +237,20 @@ describe("the canvas", () => {
     H.events = [{ id: "u1", type: "action.reverted", session_id: null, ts: "", payload: { action_id: "a1" } }];
     view.rerender(<DocCanvas path={PATH} onClose={() => {}} />);
     await waitFor(() => expect(reads("/documents/blocks?")).toBe(2));
+    // (H-11 item 6d) The count above says the file was ASKED for again, not
+    // that its answer was read: a redraw it caused would ask for the versions
+    // and clear the selection only after. Let every read the canvas asked
+    // for be answered (and any read that answer caused), then say what was
+    // left alone.
+    await act(async () => {
+      for (let seen = 0; seen < H.get.mock.results.length; ) {
+        const now = H.get.mock.results.length;
+        await Promise.allSettled(H.get.mock.results.slice(seen).map((r) => r.value));
+        for (let i = 0; i < 5; i += 1) await Promise.resolve();
+        seen = now;
+      }
+    });
+    expect(reads("/documents/blocks?")).toBe(2);
     expect(reads("/documents/versions?")).toBe(1);
     expect(canvasForSend()?.block_ids).toEqual(["t:1"]);
     // "undo that" put THIS file back: the canvas shows what is on disk now.

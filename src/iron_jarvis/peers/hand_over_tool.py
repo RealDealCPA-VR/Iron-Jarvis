@@ -46,7 +46,12 @@ def card_words(name: str, view: dict[str, Any]) -> str:
 
 
 def code_card_words(name: str, view: dict[str, Any], code: dict[str, Any]) -> str:
+    """The words of a coding session's card. They name no file (H-11): they
+    go wherever a card's words go (the model's refusal, the ledger, the
+    phone's copy of a card), so they count the uncommitted changes and say
+    the card names them on this PC (:func:`card_detail`)."""
     from ..agents.hand_over import _mb
+    from ..agents.hand_over_code import names_on_pc_words, submodule_count_words
 
     branch = str(code.get("branch") or "")
     commits = int(code.get("commits") or 0)
@@ -61,11 +66,34 @@ def code_card_words(name: str, view: dict[str, Any], code: dict[str, Any]) -> st
     if view.get("local_only"):
         words += ". It is Local only"
     words += ". It carries on there by itself on a branch of its own, and the result comes back here"
-    for key in ("repo_note", "filter_note", "tool_note"):
-        note = str(code.get(key) or "").strip()
+    notes = [str(code.get(key) or "").strip() for key in ("repo_note", "filter_note", "tool_note")]
+    if changes:
+        notes.insert(0, names_on_pc_words())
+    notes.append(submodule_count_words(int(code.get("submodules") or 0)))
+    for note in notes:
         if note:
             words = f"{words}. {note.rstrip('.')}"
     return words
+
+
+def card_detail(view: dict[str, Any]) -> "dict[str, Any] | None":
+    """H-11: what a coding session's chat card shows on THIS PC's own screen
+    only (``SpendCheck.pc_detail``): the files of the patch by name, how many
+    more, and the submodules by name. None for a chat that is not a coding
+    session, or one with neither."""
+    code = view.get("code")
+    if not isinstance(code, dict):
+        return None
+    files = [f for f in (code.get("files") or []) if isinstance(f, dict)]
+    note = str(code.get("submodule_note") or "")
+    if not files and not note:
+        return None
+    return {"files": files, "more": int(code.get("more") or 0), "submodule_note": note}
+
+
+#: H-11: the card's mark (``view["code"]["seen"]``) by chat and computer,
+#: from the card to its Send; the newest few.
+SEEN_KEPT = 64
 
 
 class SendToComputerTool(Tool):
@@ -95,6 +123,8 @@ class SendToComputerTool(Tool):
 
     def __init__(self, platform: Any) -> None:
         self.platform = platform
+        #: H-11: what each card named (its mark), so Send sends only that.
+        self._seen: dict[tuple[str, str], str] = {}
 
     async def spend_check(self, args: dict[str, Any], ctx: ToolContext) -> SpendCheck | None:
         """Every call asks ("Allow once" only), naming what goes; nobody
@@ -105,17 +135,26 @@ class SendToComputerTool(Tool):
         name = " ".join(str(args.get("computer") or "").split())[:80]
         tid = str(getattr(ctx, "thread_id", "") or "")
         words = f"Send this chat to {name or 'another computer'}"
+        detail = None
+        key = (tid, name.lower())
+        self._seen.pop(key, None)
         if name and tid:
             try:
                 # own_turn: in a coding session, THIS reply is the one running.
                 view = await preview(self.platform, tid, name, own_turn=True)
                 if not view.get("refusal"):
                     words = card_words(str(view.get("peer") or name), view)
+                    detail = card_detail(view)
+                    seen = str((view.get("code") or {}).get("seen") or "")
+                    if seen:
+                        self._seen[key] = seen
+                        while len(self._seen) > SEEN_KEPT:
+                            self._seen.pop(next(iter(self._seen)))
             except Exception:  # noqa: BLE001 — the plain words then
                 pass
         return SpendCheck(
             ask=True, words=words, once_only=True, reason=ADDRESS_REASON,
-            dont_ask_skips=True, attended_only=True,
+            dont_ask_skips=True, attended_only=True, pc_detail=detail,
         )
 
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
@@ -127,10 +166,13 @@ class SendToComputerTool(Tool):
         tid = str(getattr(ctx, "thread_id", "") or "")
         if not tid:
             return ToolResult(ok=False, error=NO_CHAT)
-        out = await send_chat(self.platform, tid, name, own_turn=True)
+        # H-11: only what the card named goes (its mark); a session that
+        # changed since is refused in words (``CHANGED_SINCE``).
+        seen = self._seen.pop((tid, name.lower()), "")
+        out = await send_chat(self.platform, tid, name, own_turn=True, seen=seen)
         if not out.get("ok"):
             return ToolResult(ok=False, error=str(out.get("words") or ""))
         return ToolResult(ok=True, output=str(out.get("words") or ""), data={"id": out.get("id")})
 
 
-__all__ = ["SendToComputerTool", "TOOL_NAME", "card_words", "code_card_words"]
+__all__ = ["SendToComputerTool", "TOOL_NAME", "card_detail", "card_words", "code_card_words"]

@@ -101,6 +101,8 @@
 import { useEffect, useRef, useState } from "react";
 import { ApprovalPreview } from "@/components/chat/ApprovalPreview";
 import { CouncilStartCard } from "@/components/council/CouncilStartCard";
+import { AskCodeNames } from "@/components/chat/SendToComputer";
+import { SEND_TO_COMPUTER_TOOL } from "@/lib/handOver";
 import { Markdown } from "@/components/Markdown";
 import { LoaderInline } from "@/components/ui";
 import { post } from "@/lib/api";
@@ -484,6 +486,13 @@ export function ApprovalCard({
         >
           {approval.costNote}
         </p>
+      )}
+
+      {approval.tool === SEND_TO_COMPUTER_TOOL && approval.id && (
+        // H-11: a coding session's Send names its uncommitted files on THIS
+        // PC's screen only (read by the card's id; the phone's door refuses
+        // the path, and the card's own words only count them).
+        <AskCodeNames askId={approval.id} />
       )}
 
       {approval.useExtension && (
