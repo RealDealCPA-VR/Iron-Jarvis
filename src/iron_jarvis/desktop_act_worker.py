@@ -423,7 +423,8 @@ def _norm(path: Any) -> str:
     """A path as the commit check compares it: ``dialogs.box_key``, the
     daemon's own comparison at a commit (``dialogs.unquote``: nothing inside
     changed, so two spaces are not one, 35-b review round 8; one comparison
-    on both sides, round 9)."""
+    on both sides, round 9; the letter case as Windows compares names,
+    never one letter read as two, round 10)."""
     return D.box_key(path)
 
 

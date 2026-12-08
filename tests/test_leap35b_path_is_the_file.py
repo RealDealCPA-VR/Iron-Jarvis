@@ -33,6 +33,7 @@ key refused near a part of a window Jarvis could not read are in
 
 from __future__ import annotations
 
+import json
 import os
 import sys
 import tempfile
@@ -45,12 +46,13 @@ import pytest
 
 from iron_jarvis import desktop_act_worker as A
 from iron_jarvis.desktop import acting
+from iron_jarvis.desktop import client as desktop_client
 from iron_jarvis.desktop import never as desktop_never
 from iron_jarvis.desktop import tools as desktop_tools
 
 from ._fakes import desktop_host as H
 from ._fakes.jarvis_page_host import close_chat_turn, open_chat_turn
-from .test_leap35b_save_dialog_scope import _child, _owned_nodes, _setup_owned
+from .test_leap35b_save_dialog_scope import _child, _owned_child, _owned_nodes, _setup_owned
 
 WINDOWS = pytest.mark.skipif(sys.platform != "win32", reason="what Windows itself does")
 GUID = "450D8FBA-AD25-11D0-98A8-0800361B1103"
@@ -1105,3 +1107,251 @@ def test_the_files_type_and_entry_are_read_by_both_names(ws: Path, monkeypatch: 
     text, target = (bad, good) if half == "as written" else (good, bad)
     why = acting._last_part(str(text), target)
     assert NOT_A_FILE in why and "as a folder" in why, why
+
+
+# ============= one letter is one letter: the box as Windows compares names ==
+#
+# Review round 10: ``dialogs.box_key`` (the daemon's ``as_is`` and the child's
+# ``recheck``) folded with ``str.casefold``, which reads one letter as two
+# (``ß`` as ``ss``, a ligature as its letters) or as another (the Kelvin sign
+# as ``k``). A box changed after the check to a look-alike SIBLING folder then
+# passed the child's comparison, and Save was pressed outside the chat's
+# folder. It now folds as Windows itself compares names
+# (``os.path.normcase``).
+
+#: (a name, another name, whether Windows reads the two as ONE name). What
+#: Windows does with each is read on a real folder by
+#: ``test_box_key_reads_two_names_as_one_exactly_when_windows_does``.
+LOOK_ALIKES = [
+    ("stra\u00dfe", "strasse", False),          # the sharp s: casefold gives "ss"
+    ("cla\u00df", "CLASS", False),
+    ("\ufb01le", "file", False),                 # a ligature: casefold gives its two letters
+    ("\ufb02ow", "flow", False),
+    ("\u212aelvin", "kelvin", False),            # the Kelvin sign: casefold gives k
+    ("\u2126hm", "\u03c9hm", False),             # the Ohm sign: casefold gives the Greek omega
+    ("\u212bngstrom", "\u00e5ngstrom", False),   # the Angstrom sign: casefold gives the a with a ring
+    ("\u017fet", "set", False),                  # the long s: casefold gives s
+    ("\u0131t", "it", False),                    # the Turkish dotless i: Windows keeps it apart from i
+    ("\u0131t", "IT", False),                    # ... and from I
+    ("\u0130t", "it", False),                    # the Turkish capital I with a dot: apart from i
+    ("\uff21b", "Ab", False),                    # a full-width letter: Windows keeps it apart from A
+    ("\uff41b", "\uff21B", True),                # ... and reads it as one with its own capital
+    ("report", "REPORT", True),                  # another letter case: one name
+    ("\u00e9t\u00e9", "\u00c9T\u00c9", True),
+]
+SIBLINGS = [(other, one) for one, other, same in LOOK_ALIKES if not same]
+
+
+@WINDOWS
+@pytest.mark.parametrize(("one", "other", "same"), LOOK_ALIKES)
+def test_box_key_reads_two_names_as_one_exactly_when_windows_does(
+    tmp_path: Path, one: str, other: str, same: bool
+) -> None:
+    (tmp_path / one).mkdir()
+    on_disk = (tmp_path / other).exists() and os.path.samefile(tmp_path / one, tmp_path / other)
+    assert on_disk is same, (one, other)  # what Windows itself does with the two names
+    keys = acting.D.box_key(str(tmp_path / one / "x.pdf")) == acting.D.box_key(str(tmp_path / other / "x.pdf"))
+    assert keys is same, (one, other)
+
+
+@pytest.mark.parametrize(("checked", "now"), SIBLINGS)
+def test_the_child_presses_nothing_while_the_box_names_a_look_alike_folder(
+    monkeypatch: pytest.MonkeyPatch, checked: str, now: str
+) -> None:
+    box, save, facts = _child(monkeypatch, f"C:\\Work\\{now}\\report.pdf")
+    dialog = {"checked": f"C:\\Work\\{checked}\\report.pdf"}
+    press = {"action": "press", "element": {"id": "7.1.2", "name": "Save", "role": "button"}, "dialog": dialog}
+    out = A._act(dict(press), facts, A.Act())
+    assert out["ok"] is False and out["code"] == "check_path" and save.calls == [], out
+    enter = {"action": "key", "key": "Enter", "element": {"id": "7.1.1.1", "name": "File name:", "role": "edit"},
+             "dialog": dialog}
+    out = A._act(dict(enter), facts, A.Act())
+    assert out["ok"] is False and out["code"] == "check_path", out
+    box.value = dialog["checked"]  # the control: the box holds the path checked
+    assert A._act(dict(press), facts, A.Act()) == {"ok": True} and save.calls == ["invoke"]
+
+
+@pytest.mark.parametrize(("checked", "now"), [*SIBLINGS, ("class", "class")])
+async def test_save_is_not_pressed_when_the_box_turns_to_a_look_alike_folder_after_the_check(
+    db_dir: Path, monkeypatch: pytest.MonkeyPatch, plain: None, checked: str, now: str
+) -> None:
+    # Through the real desktop_press AND the shipped acting child: the chat's
+    # folder is ``checked``; once the daemon has checked the box, the user or
+    # the program changes it to the same file in the look-alike folder beside
+    # it, outside the chat's folder.
+    folder = db_dir / checked
+    folder.mkdir(exist_ok=True)
+    if now != checked:
+        (db_dir / now).mkdir()
+    full = str(folder / "x.pdf")
+    _act, look, tools = _setup_owned(db_dir, monkeypatch, nodes=_owned_nodes(full))
+    els, _sent, facts = _owned_child(monkeypatch, full)
+    asked: list[dict[str, Any]] = []
+
+    async def child(request: dict[str, Any], timeout: float = 0.0) -> dict[str, Any]:
+        asked.append(json.loads(json.dumps(request)))
+        done = str((request.get("dialog") or {}).get("checked") or "")
+        if done:  # the daemon checked it: now the box changes
+            els["box"].value = str(Path(done).parent.parent / now / Path(done).name)
+        return A._act(dict(request), facts, A.Act())
+
+    monkeypatch.setattr(desktop_client, "act", child)
+    turn = open_chat_turn(H.Answers("allow"))
+    try:
+        c = H.ctx(folder, turn)
+        assert (await look.execute({"program": "Notes"}, c)).ok is True
+        res = await tools["desktop_press"].execute({"program": "Notes", "control": "42.1.7.5"}, c)
+    finally:
+        close_chat_turn(turn)
+    assert [r["dialog"]["checked"] for r in asked] == ["", str(Path(full).resolve())]
+    if now == checked:  # the control: the box still holds the path checked
+        assert res.ok is True and els["save"].calls == ["invoke"], res.error
+        return
+    assert res.ok is False and res.error == acting.SAVE_UNCHECKED and els["save"].calls == [], res.error
+
+
+# ================== a chat whose folder is on the network: its own words ==
+#
+# Review round 10: a chat whose folder is a share (``\\server\share``), a
+# drive mapped to one, or a link to one had every path refused with words
+# that asked for a drive letter or gave a reason that was not the real one.
+# It still fails closed, in words of its own (``acting.ON_THE_NETWORK``),
+# before anything is opened: no computer is connected to.
+
+SHARES = ["\\\\nas\\share\\clients", "//nas/share/clients", "\\\\?\\UNC\\nas\\share\\clients",
+          "\\\\localhost\\C$\\work"]
+
+
+def _nothing_opened(monkeypatch: pytest.MonkeyPatch, *, drive: bool = True) -> None:
+    from iron_jarvis.tools import base
+
+    def opened(*_a: Any, **_k: Any) -> Any:
+        raise AssertionError("opened")
+
+    monkeypatch.setattr(base, "safe_path", opened)
+    monkeypatch.setattr(acting, "_shell_kind", opened)
+    monkeypatch.setattr(Path, "resolve", opened)
+    if drive:
+        monkeypatch.setattr(acting, "_drive_kind", opened)
+
+
+def _network_words(folder: Any) -> str:
+    return acting.ON_THE_NETWORK.format(folder=str(Path(folder)))
+
+
+@pytest.mark.parametrize("folder", SHARES)
+def test_a_chat_whose_folder_is_a_share_has_every_path_refused_in_its_own_words(
+    monkeypatch: pytest.MonkeyPatch, folder: str
+) -> None:
+    _nothing_opened(monkeypatch)
+    for text in (str(Path(folder) / "x.pdf"), "C:\\x.pdf", ""):
+        for as_is in (False, True):
+            path, why = acting.check_save_path(SimpleNamespace(workspace=folder, task_scope=None), text, as_is=as_is)
+            assert (path, why) == ("", _network_words(folder)), (text, why)
+            assert "drive letter" not in why and "Windows reads" not in why
+
+
+def test_a_chat_on_a_network_drive_has_every_path_refused_in_its_own_words(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The drive's kind is injected: no network drive, and no call to one.
+    _nothing_opened(monkeypatch, drive=False)
+    asked: list[str] = []
+    monkeypatch.setattr(acting, "_drive_kind", lambda d: asked.append(d) or ("network" if d == "Z:" else ""))
+    folder = "Z:\\clients"
+    for text in ("Z:\\clients\\x.pdf", "Z:\\clients\\sub\\x.pdf"):
+        for as_is in (False, True):
+            path, why = acting.check_save_path(SimpleNamespace(workspace=folder, task_scope=None), text, as_is=as_is)
+            assert (path, why) == ("", _network_words(folder)), (text, why)
+    assert set(asked) == {"Z:"}
+
+
+def test_a_chat_whose_folder_leads_to_a_share_has_every_path_refused_in_its_own_words(
+    ws: Path, monkeypatch: pytest.MonkeyPatch, plain: None
+) -> None:
+    # A link to a share: resolve() gives the share (as it does for a folder
+    # on a network drive). Faked: no share is reached.
+    from iron_jarvis.tools import base
+
+    real = Path.resolve
+
+    def opened(*_a: Any, **_k: Any) -> Any:
+        raise AssertionError("opened")
+
+    monkeypatch.setattr(acting, "_drive_kind", lambda d: "")
+    monkeypatch.setattr(Path, "resolve",
+                        lambda self, strict=False: Path("\\\\nas\\share\\clients") if self == ws else real(self, strict))
+    monkeypatch.setattr(base, "safe_path", opened)
+    for as_is in (False, True):
+        assert acting.check_save_path(_ctx(ws), str(ws / "x.pdf"), as_is=as_is) == ("", _network_words(ws))
+
+
+def test_this_pcs_own_drives_are_not_on_the_network(ws: Path, monkeypatch: pytest.MonkeyPatch, plain: None) -> None:
+    monkeypatch.setattr(acting, "_drive_kind", lambda d: "")
+    for local in ("\\\\?\\C:\\work", "\\\\.\\C:\\work", "C:\\work", str(ws)):
+        assert acting._on_the_network(Path(local)) is False, local
+    assert acting.check_save_path(_ctx(ws), str(ws / "x.pdf"))[1] == ""
+
+
+class _OnTheNetworkWhileOpen(H.Answers):
+    """A card during which the chat's folder becomes one on the network."""
+
+    def __init__(self, state: dict[str, bool], *answers: Any) -> None:
+        super().__init__(*answers)
+        self.state = state
+
+    async def __call__(self, req: Any, ctx: Any, *, name: str, args: dict) -> Any:
+        if name == "desktop_key":
+            self.state["net"] = True
+        return await super().__call__(req, ctx, name=name, args=args)
+
+
+@pytest.mark.parametrize("door", ["typing", "a commit", "after its card", "the child's answer, typing",
+                                  "the child's answer, a press"])
+async def test_every_door_says_only_the_network_words_and_nothing_reaches_the_child(
+    db_dir: Path, monkeypatch: pytest.MonkeyPatch, plain: None, door: str
+) -> None:
+    # Each caller of check_save_path (acting._then): the words alone, never
+    # a tail that asks for a full path typed into the box.
+    work = db_dir / "work"
+    full = str(work / "x.pdf")
+    state = {"net": door != "after its card"}
+    monkeypatch.setattr(acting, "_on_the_network", lambda folder: state["net"])
+    if door == "typing":
+        res, act, _answers = await _type(db_dir, monkeypatch, full)
+        sent: list[str] = []
+    elif door == "a commit":
+        res, act, _answers = await _press_save(db_dir, monkeypatch, full)
+        sent = []
+    elif door == "after its card":  # Enter in the box asks first; the folder changed while the card was open
+        act, look, tools = _setup_owned(db_dir, monkeypatch)
+        turn = open_chat_turn(_OnTheNetworkWhileOpen(state, "allow", "allow"))
+        try:
+            c = H.ctx(work, turn)
+            assert (await look.execute({"program": "Notes"}, c)).ok is True
+            typed = await tools["desktop_type"].execute({"program": "Notes", "control": "42.1.7.1.1", "text": full}, c)
+            assert typed.ok is True, typed.error
+            res = await tools["desktop_key"].execute({"program": "Notes", "control": "42.1.7.1.1", "key": "Enter"}, c)
+        finally:
+            close_chat_turn(turn)
+        assert state["net"] is True
+        sent = ["set_value"]
+    else:  # a dialog the look did not show: the child finds it and answers with the box's path
+        monkeypatch.setattr(desktop_client, "ask", H.FakeChild([H.NOTES]))
+        act = H.FakeAct({"ok": False, "code": "check_path", "path": full})
+        monkeypatch.setattr(desktop_client, "act", act)
+        store = H.store(db_dir / "db")
+        store.answer(H.NOTES["path"], name="Notes", publisher="Example Software", access="read", expect=None)
+        store.switch(H.NOTES["path"], "act")
+        look = desktop_tools.DesktopLookTool(store, H.Bus())
+        tools = {t.name: t for t in acting.acting_tools(store, H.Bus())}
+        call = (("desktop_type", {"control": "42.1.3", "text": full}) if door.endswith("typing")
+                else ("desktop_press", {"control": "42.1.2"}))
+        turn = open_chat_turn(H.Answers("allow", "allow"))
+        try:
+            c = H.ctx(work, turn)
+            assert (await look.execute({"program": "Notes"}, c)).ok is True
+            res = await tools[call[0]].execute({"program": "Notes", **call[1]}, c)
+        finally:
+            close_chat_turn(turn)
+        sent = [call[0].replace("desktop_type", "set_value").replace("desktop_press", "press")]
+    assert res.ok is False and res.error == _network_words(work), res.error
+    assert [r["action"] for r in act.requests] == sent  # nothing typed or pressed after it

@@ -427,11 +427,16 @@ def box_key(text: Any) -> str:
     ``recheck`` before the commit) both make. :func:`unquote`, then the
     folding that names no other place: a forward slash read as a backslash,
     ``.`` and ``..`` folded as written (as Windows folds them before it opens
-    anything), the letter case. Nothing else: a dot or a space at a name's
-    end, a short 8.3 name and a link are NOT folded, so a box holding one is
-    not the checked path. "" for no text. Pure."""
+    anything), and the letter case as Windows itself compares names
+    (``os.path.normcase``, Windows' own lower case: one letter for one
+    letter, so the sharp s (U+00DF) is not ``ss``, the ligature U+FB01 is
+    not ``fi``, the Kelvin sign (U+212A) is not ``k``; 35-b review round 10;
+    off Windows, where only the tests run, no case is folded). Nothing else:
+    a dot or a space at a name's end, a short 8.3 name and a link are NOT
+    folded, so a box holding one is not the checked path. "" for no text.
+    Pure."""
     s = unquote(text)
-    return os.path.normpath(s).casefold() if s else ""
+    return os.path.normcase(os.path.normpath(s)) if s else ""
 
 
 def step(

@@ -726,12 +726,18 @@ controls, the way Windows lets screen readers use them, never with your mouse.
     does not start with a drive letter and a colon, then a backslash or a
     slash (like C:\), such as one that starts with two backslashes.
 
+  In a chat whose folder is on the network (a folder shared from another
+  computer, or a network drive), Jarvis does not yet type a file's path
+  into a Save or Open dialog, or save or open through one, and says so:
+  save or open the file yourself, or open the chat in a folder on this PC.
   A linked folder inside the chat's folder is checked where it leads. A
   path that fails any of this is refused before a single letter is typed,
   and the folders and the file are checked again as they are when Save is
   pressed. Save (or Open) is pressed
-  only while the box still holds the path that was checked (for Enter or
-  Space, checked again just before the key). When the box, as Jarvis last
+  only while the box still holds the path that was checked, read the way
+  Windows reads names: other capitals or slashes are the same path, a
+  look-alike letter (like ß for ss) is not (for Enter or Space, checked
+  again just before the key). When the box, as Jarvis last
   saw it, holds anything else, Save is refused before you are asked
   anything. A path in the box that Jarvis did not type itself is used only
   when it names its file directly: one that reaches the file through a

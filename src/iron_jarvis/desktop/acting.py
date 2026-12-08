@@ -181,6 +181,17 @@ FULL_PATH = (
     "The file name box needs the FULL path of the file, starting with its drive letter (like C:\\), in a "
     "folder inside {folder}, so Iron Jarvis can check where it goes before anything is saved or opened."
 )
+#: A chat whose folder is on the network: a share, a drive mapped to one, a
+#: link to one (:func:`_on_the_network`). Every path is refused, in these
+#: words and no others: nothing follows them (:func:`_then`; 35-b review
+#: round 10).
+ON_THE_NETWORK = (
+    "This chat's folder ({folder}) is on the network (a folder shared from another computer, or a network "
+    "drive), and Jarvis does not yet type a file's path into a Save or Open dialog, or save or open through "
+    "one, for a folder on the network. Nothing was typed or pressed. Save or open the file yourself, or open "
+    "the chat in a folder on this PC."
+)
+_AFTER_THE_FOLDER = ON_THE_NETWORK.split("{folder}", 1)[1]
 #: A commit of box text that is not, letter for letter (but for the folding
 #: in ``dialogs.box_key``), the path that was checked (35-b review round 9).
 NOT_THE_CHECKED_PATH = (
@@ -945,6 +956,47 @@ def _from_a_drive(text: str) -> bool:
     return text.startswith("/") and not text.startswith("//")
 
 
+#: A folder shared from a computer, as Windows writes it: ``\\server\share``,
+#: ``//server/share``, ``\\?\UNC\server\share``. Not ``\\?\C:\`` or
+#: ``\\.\C:\``, which are this PC's own drives.
+_SHARE = re.compile(r"(?:[\\/]{2}[?.][\\/]UNC[\\/]|[\\/]{2}(?![?.][\\/]))[^\\/]+[\\/][^\\/]+", re.IGNORECASE)
+_DRIVE_REMOTE = 4  # GetDriveTypeW: a drive mapped to a folder on the network
+
+
+def _drive_kind(drive: str) -> str:
+    """``"network"`` when Windows says the drive letter ``drive`` (``Z:``)
+    is mapped to a folder on the network, else "" (no answer is "": the
+    other checks then judge the path). Opens no file and connects to
+    nothing; off Windows always "". The tests' seam."""
+    if os.name != "nt":
+        return ""
+    try:
+        import ctypes  # noqa: PLC0415
+
+        kind = ctypes.windll.kernel32.GetDriveTypeW(drive + "\\")  # type: ignore[attr-defined]
+    except (AttributeError, OSError):
+        return ""
+    return "network" if kind == _DRIVE_REMOTE else ""
+
+
+def _on_the_network(folder: Path) -> bool:
+    """Whether the chat's folder is on the network (35-b review round 10): as
+    written, a share (:data:`_SHARE`) or a drive letter mapped to one
+    (:func:`_drive_kind`); as resolved, a share (a link to one: ``resolve()``
+    gives the share). Every path in a Save or Open dialog is then refused in
+    its own words (:data:`ON_THE_NETWORK`). BLOCKING (resolves the folder, but
+    not one written as a share or on a network drive)."""
+    text = str(folder)
+    if _SHARE.match(text):
+        return True
+    if re.match(r"[A-Za-z]:", text) and _drive_kind(text[:2]) == "network":
+        return True
+    try:
+        return bool(_SHARE.match(str(folder.resolve())))
+    except OSError:
+        return False
+
+
 def check_save_path(ctx: Any, raw: str, *, as_is: bool = False) -> tuple[str, str]:
     """``(full path, "")`` when ``raw`` is a full path this chat may write
     (its folder; a task's own limits; never Iron Jarvis's protected
@@ -966,14 +1018,20 @@ def check_save_path(ctx: Any, raw: str, *, as_is: bool = False) -> tuple[str, st
     full path itself, compared as the child compares it
     (``dialogs.box_key``); a text that reaches its file through a link, a
     short name, or a dot or a space at a name's end is refused
-    (:data:`NOT_THE_CHECKED_PATH`). BLOCKING (resolves the path, reads the
-    folders on the way and the registry)."""
+    (:data:`NOT_THE_CHECKED_PATH`). A chat whose folder is on the network
+    (:func:`_on_the_network`) has every path refused first, in its own words
+    (:data:`ON_THE_NETWORK`, 35-b review round 10). BLOCKING (resolves the
+    path, reads the folders on the way and the registry)."""
     from ..core.fs_policy import is_protected_path  # noqa: PLC0415
     from ..core.model_cwd import remap  # noqa: PLC0415
     from ..tools.base import safe_path  # noqa: PLC0415
 
     workspace = Path(getattr(ctx, "workspace", None) or ".")
     folder = str(workspace)
+    if _on_the_network(workspace):
+        # Fails closed, in its own words: no path can be one there (35-b
+        # review round 10).
+        return "", ON_THE_NETWORK.format(folder=folder)
     text = D.unquote(raw)
     # No drive letter, a drive with no backslash, another computer, a
     # device, a long-path prefix: never one place (:data:`_FROM_A_DRIVE`).
@@ -1022,6 +1080,15 @@ def check_save_path(ctx: Any, raw: str, *, as_is: bool = False) -> tuple[str, st
         # path checked (35-b review round 9).
         return "", NOT_THE_CHECKED_PATH.format(path=text, other=full)
     return full, ""
+
+
+def _then(why: str, tail: str) -> str:
+    """A path refusal from :func:`check_save_path` and what follows it:
+    ``tail`` (:data:`NOT_TYPED` before typing, :data:`NOT_SAVED` before a
+    commit), but nothing after :data:`ON_THE_NETWORK`, which says itself
+    what was not done (typing the full path, which :data:`NOT_SAVED` asks
+    for, would be refused again). Used at every one of its callers. Pure."""
+    return why if why.endswith(_AFTER_THE_FOLDER) else why + tail
 
 
 # --------------------------------------------------------------------------- #
@@ -1139,7 +1206,7 @@ class _ActTool(Tool):
             if rule == D.PATH:
                 checked, why = await asyncio.to_thread(check_save_path, ctx, str(args.get("text") or ""))
                 if why:
-                    return _refused(why + NOT_TYPED, program=name, code="outside")
+                    return _refused(_then(why, NOT_TYPED), program=name, code="outside")
             elif rule == D.COMMIT:
                 # The commit saves what the name box holds. What Jarvis last
                 # read there (or typed there since, :func:`_note_typed`) is
@@ -1150,7 +1217,7 @@ class _ActTool(Tool):
                 _full, why = await asyncio.to_thread(check_save_path, ctx, _box_text(seen["nodes"], gov),
                                                      as_is=True)
                 if why:
-                    return _refused(why + NOT_SAVED, program=name, code="outside")
+                    return _refused(_then(why, NOT_SAVED), program=name, code="outside")
         elif self.action == "key" and D.outside(found, idx):
             # The words say whether a file dialog is known to be open, or a
             # part of the window Jarvis could not read only may be one.
@@ -1193,7 +1260,7 @@ class _ActTool(Tool):
                 _full, why = await asyncio.to_thread(check_save_path, ctx, _box_text(seen["nodes"], gov),
                                                      as_is=True)
                 if why:
-                    return _refused(why + NOT_SAVED, program=name, code="outside", risk=row)
+                    return _refused(_then(why, NOT_SAVED), program=name, code="outside", risk=row)
         # (8) the action, raced against Stop, through the one door to the child.
         request = {
             "op": "act", "action": self.action, "window": target.get("id"), "pid": target.get("pid"),
@@ -1220,7 +1287,7 @@ class _ActTool(Tool):
             full, why = await asyncio.to_thread(check_save_path, ctx, raw, as_is=not typing)
             if why:
                 tail = NOT_TYPED if typing else NOT_SAVED
-                return _refused(why + tail, program=name, code="outside", risk=row)
+                return _refused(_then(why, tail), program=name, code="outside", risk=row)
             request["dialog"] = {**(request.get("dialog") or {}), "checked": full}
             out, how = await self._go(request, turn, target, node, name, doing)
         if how == _EMERGENCY:
