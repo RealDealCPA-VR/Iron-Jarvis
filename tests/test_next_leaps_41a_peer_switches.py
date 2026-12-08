@@ -214,9 +214,11 @@ async def test_a_new_pairing_has_every_switch_off_on_both_computers(tmp_path, la
             assert row["kept_note"] == "", "a new pairing is no pairing from before"
             # The card draws from the daemon's one table, in its order.
             assert [s["key"] for s in view["switches"]] == list(A.KEYS)
-            # Next leaps 42-a made "Use my models" ready, 41-b "Ask me questions";
-            # they start off all the same.
-            assert [s["key"] for s in view["switches"] if s["ready"]] == [A.SEND_TASKS, A.ASK_BACK, A.HAND_OVER, A.USE_MODELS]
+            # Next leaps 42-a made "Use my models" ready, 41-b "Ask me questions",
+            # 43-c "See and manage my models"; they start off all the same.
+            assert [s["key"] for s in view["switches"] if s["ready"]] == [
+                A.SEND_TASKS, A.ASK_BACK, A.HAND_OVER, A.USE_MODELS, A.MANAGE_MODELS,
+            ]
     for app in (a, b):
         (peer,) = _peers(app)
         assert all(getattr(peer, k) is False for k in A.KEYS)

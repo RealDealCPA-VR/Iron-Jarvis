@@ -950,9 +950,13 @@ def test_a_paired_computers_server_is_never_saved_sampled_or_given_a_reserved_id
     assert asked == [] and kids == [] and snap.status == "online"
     assert [m.id for m in snap.models] == [LOCAL_MODEL]
     # Review round 10 (M9): never a place the model library downloads to.
+    # Next leaps 43-c lists it there (its computer's name, "not known"), with
+    # no press: only "See and manage my models" on that computer gives any.
     from iron_jarvis.fleet import library
 
-    assert nodes[0].id not in [t.id for t in library.targets(app.state.d)]
+    (shown,) = [t for t in library.targets(app.state.d) if t.id == nodes[0].id]
+    assert shown.computer == "desk" and shown.manage is False and shown.downloads is False
+    assert not any(library.actions_of(shown)[a] for a in library.ACTIONS)
 
 
 async def test_removing_the_pairing_empties_the_laptops_menu_on_both_sides(tmp_path, lan):
@@ -1907,6 +1911,10 @@ def test_every_list_of_providers_is_a_named_pick_or_asks_the_rule():
         ("daemon/routes/access_summary.py", "_model_servers"),
         ("daemon/routes/connections.py", "build_selectable_models"),
         ("platform.py", "build_platform._endpoint_answers"),
+        # Next leaps 43-c: the model library's server menu lists a paired
+        # computer's servers (named, "not known" unless it lets this one
+        # manage them); a person picks one, the library never picks.
+        ("fleet/library.py", "_paired_targets"),
     }
     classified = asks | through | named | shows
     found: dict[tuple[str, str], str] = {}

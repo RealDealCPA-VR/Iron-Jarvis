@@ -377,6 +377,17 @@ export function eventDetail(type: string, payload: Record<string, unknown> | nul
     case "webhook.received":
       add(pick(p, "slug"));
       break;
+    case "model.loaded":
+    case "model.unloaded":
+    case "model.removed": {
+      // Next leaps 43-c: which model, on which server, and the paired
+      // computer that asked for it (the desk's own Activity says who).
+      add(pick(p, "name") || pick(p, "model"));
+      add(pick(p, "server"));
+      const asker = pick(p, "asked_by");
+      if (asker) add(`asked by ${asker}`);
+      break;
+    }
     case "tool.executed":
     case "tool.denied":
     case "tool.rehearsed":

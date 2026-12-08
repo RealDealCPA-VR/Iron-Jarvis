@@ -8,7 +8,10 @@
  * - The line on top says what THIS PC has, from what it read ("This PC has
  *   64 GB of memory and 412 GB free on the drive Ollama uses. 7 of the 13
  *   models below fit."). A server on another computer says that its room is
- *   not known; nothing is guessed.
+ *   not known and why, with "Pair it" for one at a plain address; nothing is
+ *   guessed. A paired computer that lets this one see and manage its models
+ *   (43-c) lists its servers on the server menu ("desk · Ollama"), and its
+ *   line, rows and presses are that computer's own.
  * - Each row: name, what it is good at, download size, memory it needs, and
  *   its mark (Fits this PC (64 GB) / Tight / Too big / Fit not known).
  * - Download first reads the exact size and the free space after (one
@@ -16,7 +19,9 @@
  *   open, G4); a download that would leave less than a tenth of the drive
  *   free is refused in words with no Start.
  * - Progress and Cancel come from the daemon's events while the tab is open;
- *   nothing is polled (G7).
+ *   nothing on this PC is polled (G7). A download on another computer sends
+ *   no event here, so the list is read every 3 s only while one runs there
+ *   and this tab is open and showing (43-c).
  * - The search box asks Hugging Face ONLY for what you type there (D-43.1),
  *   and says so beside the box.
  * - Installed (43-b): each model the server has, loaded or not, with Load,
@@ -47,6 +52,8 @@ import { useEvents } from "@/lib/useEvents";
 import {
   CHANGE_EVENT_TYPES,
   DOWNLOAD_EVENT_TYPES,
+  PAIR_IT,
+  REMOTE_POLL_MS,
   STEP_ON_CONNECTIONS,
   fitTone,
   foldDownload,
@@ -56,6 +63,7 @@ import {
   readLibrary,
   readRemoveCard,
   readSize,
+  remoteRunning,
   removeModel,
   startDownload,
   unloadModel,
@@ -503,6 +511,29 @@ export function ModelLibrary() {
     if (ended) void load(node);
   }, [events, load, node]);
 
+  // 43-c: a download on another computer sends no event here: while one
+  // runs there (and only then), the list is read again, paced, and not
+  // while the window is hidden. When one ends, the library is read again.
+  const remoteBusy = remoteRunning(downloads);
+  useEffect(() => {
+    if (!remoteBusy) return;
+    let live = true;
+    const t = setInterval(() => {
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+      readDownloads()
+        .then((list) => {
+          if (!live) return;
+          setDownloads(list);
+          if (!remoteRunning(list)) void load(node);
+        })
+        .catch(() => undefined);
+    }, REMOTE_POLL_MS);
+    return () => {
+      live = false;
+      clearInterval(t);
+    };
+  }, [remoteBusy, load, node]);
+
   // The search box: Hugging Face only for typed words, after a pause, for
   // the server on show (its rows' Download goes there).
   const shownId = view?.server?.id ?? node;
@@ -579,6 +610,15 @@ export function ModelLibrary() {
           <p data-testid="library-summary" className="break-words text-xs leading-relaxed text-zinc-400">
             {view.summary}
           </p>
+          {server?.pair_it && (
+            <Link
+              href={server.pair_it}
+              data-testid="library-pair-it"
+              className="inline-block text-xs text-accent hover:underline"
+            >
+              {PAIR_IT}
+            </Link>
+          )}
           {server && !server.downloads && server.download_why && (
             <p data-testid="library-no-download" className="break-words text-xs leading-relaxed text-zinc-500">
               {server.download_why}

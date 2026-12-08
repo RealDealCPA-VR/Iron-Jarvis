@@ -435,6 +435,9 @@ const KIND_LABELS: Record<string, string> = {
   ollama: "Ollama",
   vllm: "vLLM",
   litellm: "LiteLLM",
+  // Next leaps 43-c: told apart by their own lists of models.
+  lmstudio: "LM Studio",
+  llamacpp: "llama.cpp",
   // v1.329.0: the words the endpoint form's Server type uses.
   openai: "OpenAI-compatible",
   "openai-compat": "OpenAI-compatible",
@@ -499,6 +502,8 @@ const KIND_TONES: Record<string, Tone> = {
   ollama: "violet",
   vllm: "cyan",
   litellm: "amber",
+  lmstudio: "violet",
+  llamacpp: "cyan",
   openai: "slate",
   "openai-compat": "slate",
 };

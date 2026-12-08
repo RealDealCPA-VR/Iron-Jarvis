@@ -51,7 +51,7 @@ export function DownloadProgress({
           ) : null}
           <span className="min-w-0 break-words font-medium">{download.name}</span>
         </span>
-        {running && (
+        {running && download.can_cancel !== false && (
           <button
             type="button"
             data-testid={`${testId}-cancel`}

@@ -1,0 +1,211 @@
+/**
+ * Next leaps 43-c (R4.18): the same library for a model server on another
+ * computer.
+ *
+ *  - A server at a plain address on another computer: the daemon's "Free
+ *    space: not known" line and "Pair it", which opens Your other computers.
+ *  - A paired computer's server is on the server menu by its name there
+ *    ("desk · Ollama"); its line is that computer's own.
+ *  - A download on another computer sends no event here: the list is read
+ *    again every 3 s ONLY while one runs there, and not at all otherwise;
+ *    when it ends, the library is read again.
+ *  - Cancel only on a download this computer asked for.
+ *  - Activity says which computer asked for a model to be loaded.
+ *
+ * The REAL ModelLibrary; only the transport is mocked.
+ */
+
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, render, screen, within } from "@testing-library/react";
+
+const hooks = vi.hoisted(() => ({
+  gets: [] as string[],
+  library: {} as Record<string, unknown>,
+  downloads: [] as Record<string, unknown>[][],
+}));
+
+vi.mock("@/lib/api", () => ({
+  ApiError: class extends Error {},
+  API_BASE: "http://127.0.0.1:8787",
+  ijToken: () => null,
+  sseUrl: (p: string) => p,
+  wsUrl: (p: string) => p,
+  onUnauthorizedChange: () => () => {},
+  onRequestErrorChange: () => () => {},
+  get: vi.fn((path: string) => {
+    hooks.gets.push(path);
+    if (path.startsWith("/fleet/library")) return Promise.resolve(hooks.library);
+    if (path === "/fleet/downloads") {
+      const next = hooks.downloads.length > 1 ? hooks.downloads.shift()! : hooks.downloads[0] ?? [];
+      return Promise.resolve({ downloads: next });
+    }
+    return Promise.resolve({});
+  }),
+  post: vi.fn(() => Promise.resolve({})),
+  put: vi.fn(() => Promise.resolve({})),
+  patch: vi.fn(() => Promise.resolve({})),
+  del: vi.fn(() => Promise.resolve({})),
+}));
+vi.mock("@/lib/useEvents", () => ({
+  useEvents: () => ({ events: [], connected: true }),
+}));
+
+import { ModelLibrary } from "@/components/fleet/ModelLibrary";
+import { REMOTE_POLL_MS } from "@/lib/modelLibrary";
+import { eventDetail } from "@/lib/eventWords";
+import { kindLabel } from "@/lib/fleet";
+
+const NONE = { load: false, unload: false, remove: false, why: "" };
+const ALL = { load: true, unload: true, remove: true, why: "" };
+const PAIR_HREF = "/settings?section=connections-computers";
+const HERE = {
+  id: "box", label: "Ollama on this PC", kind: "ollama", this_pc: true, downloads: true, download_why: "",
+  actions: ALL, in_menu: true, menu_step: "", computer: "", manage: null, pair_it: "",
+};
+const PLAIN = {
+  id: "lan", label: "Box on the network", kind: "vllm", this_pc: false, downloads: false,
+  download_why: "vLLM serves the one model it was started with.", actions: NONE, in_menu: true, menu_step: "",
+  computer: "", manage: null, pair_it: PAIR_HREF,
+};
+const DESK = {
+  id: "peer-0123456789", label: "desk · Ollama", kind: "ollama", this_pc: false, downloads: true,
+  download_why: "", actions: ALL, in_menu: false, menu_step: "", computer: "desk", manage: true, pair_it: "",
+};
+
+function view(server: Record<string, unknown>, summary: string) {
+  return {
+    servers: [HERE, PLAIN, DESK],
+    server,
+    summary,
+    models: [],
+    search: { words: "", models: [], why: "" },
+    checked: "2026-11-22",
+    installed_why: "",
+    installed_models: [],
+  };
+}
+
+function remoteRow(state: string, over: Record<string, unknown> = {}) {
+  return {
+    id: "peer-0123456789~dl_1", node_id: "peer-0123456789", model: "qwen3:8b", name: "Qwen3 8B",
+    bytes_total: 5_200_000_000, bytes_done: 2_600_000_000, percent: 50, state, error: "",
+    server: "desk · Ollama", in_menu: false, menu_step: "", remote: true, asked_by: "", can_cancel: true,
+    ...over,
+  };
+}
+
+const downloadReads = () => hooks.gets.filter((g) => g === "/fleet/downloads").length;
+const libraryReads = () => hooks.gets.filter((g) => g.startsWith("/fleet/library")).length;
+
+async function flush() {
+  await act(async () => {
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+}
+
+beforeEach(() => {
+  hooks.gets.length = 0;
+  hooks.downloads = [[]];
+  hooks.library = view(HERE, "This PC has 64 GB of memory.");
+});
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+});
+
+describe("Model servers › Models: a server on another computer", () => {
+  it("a plain address says not known, why, and offers Pair it to Your other computers", async () => {
+    const words =
+      "Free space: not known. This server is on another computer, and a model server does not say how much " +
+      "memory or free space its computer has, so whether a model fits there is not known. Pair the Iron Jarvis " +
+      "on that computer to see it.";
+    hooks.library = view(PLAIN, words);
+    render(<ModelLibrary />);
+    expect((await screen.findByTestId("library-summary")).textContent).toBe(words);
+    const link = screen.getByTestId("library-pair-it");
+    expect(link.textContent).toBe("Pair it");
+    expect(link.getAttribute("href")).toBe(PAIR_HREF);
+  });
+
+  it("this PC's server and a paired computer's offer no Pair it", async () => {
+    render(<ModelLibrary />);
+    await screen.findByTestId("library-summary");
+    expect(screen.queryByTestId("library-pair-it")).toBeNull();
+    cleanup();
+    hooks.library = view(DESK, "desk has 64 GB of memory and 900 GB free on the drive Ollama uses.");
+    render(<ModelLibrary />);
+    expect((await screen.findByTestId("library-summary")).textContent).toContain("desk has 64 GB");
+    expect(screen.queryByTestId("library-pair-it")).toBeNull();
+    const menu = screen.getByTestId("library-server") as HTMLSelectElement;
+    expect(within(menu).getByText("desk · Ollama")).toBeTruthy();
+    expect(menu.value).toBe(DESK.id);
+  });
+
+  it("reads a download on another computer every 3 s only while it runs, then reads the library again", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: false });
+    hooks.downloads = [[remoteRow("downloading")], [remoteRow("downloading", { percent: 80 })], [remoteRow("done")]];
+    render(<ModelLibrary />);
+    await flush();
+    expect(downloadReads()).toBe(1);
+    const libsBefore = libraryReads();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(REMOTE_POLL_MS - 10);
+    });
+    expect(downloadReads()).toBe(1);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(20);
+    });
+    expect(downloadReads()).toBe(2);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(REMOTE_POLL_MS);
+    });
+    expect(downloadReads()).toBe(3);
+    // It ended there: the library is read again, and the reading stops.
+    expect(libraryReads()).toBe(libsBefore + 1);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(REMOTE_POLL_MS * 4);
+    });
+    expect(downloadReads()).toBe(3);
+  });
+
+  it("reads nothing again while no download runs on another computer", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: false });
+    hooks.downloads = [[remoteRow("done"), { ...remoteRow("downloading"), id: "dl_here", remote: false, node_id: "box" }]];
+    render(<ModelLibrary />);
+    await flush();
+    expect(downloadReads()).toBe(1);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(REMOTE_POLL_MS * 5);
+    });
+    expect(downloadReads()).toBe(1);
+  });
+
+  it("offers Cancel only on a download this computer asked for", async () => {
+    hooks.downloads = [[
+      remoteRow("downloading"),
+      remoteRow("downloading", { id: "peer-0123456789~dl_2", name: "Gemma", can_cancel: false }),
+    ]];
+    render(<ModelLibrary />);
+    await screen.findByTestId("library-download-row-peer-0123456789~dl_1");
+    expect(screen.getByTestId("library-download-row-peer-0123456789~dl_1-cancel")).toBeTruthy();
+    expect(screen.queryByTestId("library-download-row-peer-0123456789~dl_2-cancel")).toBeNull();
+    expect(screen.getByTestId("library-download-row-peer-0123456789~dl_1-words").textContent).toContain(
+      "on desk · Ollama",
+    );
+  });
+});
+
+describe("words", () => {
+  it("Activity says which computer asked for a model to be loaded", () => {
+    const detail = eventDetail("model.loaded", {
+      name: "Qwen3 8B", server: "desk · Ollama", by: "computer", asked_by: "laptop",
+    });
+    expect(detail).toEqual(["Qwen3 8B", "desk · Ollama", "asked by laptop"]);
+  });
+
+  it("LM Studio and llama.cpp have their own names", () => {
+    expect(kindLabel("lmstudio" as never)).toBe("LM Studio");
+    expect(kindLabel("llamacpp" as never)).toBe("llama.cpp");
+  });
+});

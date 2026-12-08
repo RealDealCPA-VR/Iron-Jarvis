@@ -346,6 +346,16 @@ def _can(kind: str) -> set[str]:
     return {a for a in (*L.ACTIONS, "download") if ab.get(a) in (True, "router")}
 
 
+def test_another_computers_numbers_it_did_not_send_stay_not_known_never_zero():
+    from iron_jarvis.peers import library_door as LD
+
+    hw = LD.hardware_of({"total_ram": 64 * GIB, "model_disk_free": "lots", "gpus": None}, "desk")
+    assert hw["total_ram"] == 64 * GIB and hw["computer"] == "desk"
+    assert hw["model_disk_free"] is None and hw["model_disk_total"] is None and hw["free_ram"] is None
+    assert hw["gpus"] is None
+    assert LD.hardware_of(None, "desk")["total_ram"] is None
+
+
 @pytest.mark.parametrize("kind", sorted(L.ABILITIES))
 def test_no_press_is_offered_that_the_kinds_abilities_do_not_have(kind):
     for this_pc in (True, False):
@@ -404,7 +414,7 @@ async def _pair_up(tmp_path, lan, box: "Box | None", *, manage: bool, use: bool 
 
     a, b = create_app(str(tmp_path / "laptop")), create_app(str(tmp_path / "desk"))
     gpu = _GPU()
-    lan({A_HOST: a, B_HOST: b, GPU_HOST: gpu.app})
+    a.state.test_net = lan({A_HOST: a, B_HOST: b, GPU_HOST: gpu.app})
     if use:
         _desk_server(b)
     if box is not None:
@@ -460,6 +470,12 @@ async def test_a_paired_computer_with_the_switch_off_reads_not_known_and_says_sw
     assert r.status_code == 403 and "See and manage my models" in r.json()["detail"]
     r = await ca.get(f"http://{B_HOST}/peer/v1/hardware", headers={"Authorization": "Bearer not-a-pairing"})
     assert r.status_code == 401
+    # A press is refused HERE, in words, before anything is sent to the desk.
+    net = a.state.test_net
+    before = len(net.calls)
+    r = await ca.post(f"/fleet/nodes/{desk_gpu['id']}/models/load", json={"model": "qwen3-coder"})
+    assert r.status_code == 403 and r.json()["detail"] == L.manage_off_words("desk")
+    assert not [c for c in net.calls[before:] if "/peer/v1/library" in c["url"]]
 
 
 # --------------------------------------------------------------------------- #
@@ -601,3 +617,104 @@ def test_the_doors_are_exact_shapes_and_the_right_method(method, path, ok):
     assert _exempt_for(_req(method, path)) is ok
     if ok:
         assert _is_exempt(path)
+
+
+# --------------------------------------------------------------------------- #
+# C10 the desk offers only its own servers; its floor is its own drive's
+# --------------------------------------------------------------------------- #
+def test_answering_a_paired_computer_the_library_is_this_computers_own_servers_only(tmp_path, monkeypatch):
+    here = FleetNode(id="box", label="Ollama", base_url="http://127.0.0.1:11434", kind="ollama")
+    lan_box = FleetNode(id="lan", label="Box on the network", base_url="http://10.0.0.50:11434", kind="ollama")
+    d, _, _ = _wire(tmp_path, [here, lan_box], monkeypatch=monkeypatch)
+    assert {t.id for t in L.targets(d)} == {"box", "lan"}
+    token = L.ASKING.set(L.Asking(here="desk", caller="laptop", peer_id="p1"))
+    try:
+        (only,) = L.targets(d)
+        assert (only.id, only.label, only.this_pc) == ("box", "desk · Ollama", True)
+        with pytest.raises(L.LibraryProblem):
+            L.target_for(d, "lan")
+        assert L.fit_words(L.FITS, DESK_HW) == "Fits desk (64 GB)"
+    finally:
+        L.ASKING.reset(token)
+    assert L.fit_words(L.FITS, DESK_HW) == "Fits this PC (64 GB)"
+
+
+async def test_the_desk_refuses_a_download_that_would_leave_less_than_a_tenth_of_its_drive(
+    tmp_path, lan, boxes, monkeypatch  # noqa: F811
+):
+    small = HW.Hardware(total_ram=64 * GIB, free_ram=40 * GIB, gpus=None, model_dir="D:/models",
+                        model_disk_free=6 * GIB, model_disk_total=40 * GIB, this_pc=True)
+    monkeypatch.setattr(HW, "this_pc", lambda folder="", *, force=False, **kw: small if L.asking() else LAPTOP_HW)
+    box = boxes("ollama")
+    a, b, ca, cb = await _pair_up(tmp_path, lan, box, manage=True)
+    nid = MR.peer_node_id(_peer_id(a), "box")
+    r = await ca.post(f"/fleet/nodes/{nid}/models/download", json={"model": QWEN})
+    assert r.status_code == 409, r.text
+    assert "a tenth of that drive" in r.json()["detail"] and "the drive Ollama uses" in r.json()["detail"]
+    assert box.calls("POST", "/api/pull") == []
+
+
+# --------------------------------------------------------------------------- #
+# C11 a desk that does not answer is said by name; Cancel is the asker's only
+# --------------------------------------------------------------------------- #
+async def test_a_desk_that_does_not_answer_is_said_by_name_and_nothing_is_pressed(
+    tmp_path, lan, boxes, monkeypatch  # noqa: F811
+):
+    from iron_jarvis.daemon.app import create_app
+
+    _desk_numbers(monkeypatch)
+    box = boxes("ollama")
+    a, b = create_app(str(tmp_path / "laptop")), create_app(str(tmp_path / "desk"))
+    net = lan({A_HOST: a, B_HOST: b, GPU_HOST: _GPU().app})
+    b.state.d.fleet.add(FleetNode(id="box", label="Ollama", base_url=box.url, kind="ollama", routable=True))
+    ca, cb = _client(A_HOST), _client(B_HOST)
+    await _pair(ca, cb)
+    assert (await cb.patch("/peers/laptop/allows", json={"may_manage_models": True})).status_code == 200
+    await R.drain_tells()
+    await MR.drain_syncs()
+    nid = MR.peer_node_id(_peer_id(a), "box")
+    net.down.add(B_HOST)
+    view = (await ca.get("/fleet/library", params={"node": nid})).json()
+    assert view["summary"].startswith("Free space: not known. desk did not answer just now")
+    assert view["hardware"]["model_disk_free"] is None
+    assert not any(view["server"]["actions"][x] for x in L.ACTIONS) and view["server"]["downloads"] is False
+    r = await ca.post(f"/fleet/nodes/{nid}/models/load", json={"model": "llama3.2"})
+    assert r.status_code == 502 and "Nothing was changed on desk." in r.json()["detail"]
+    assert box.loaded == {}
+
+
+async def test_cancel_reaches_only_a_download_that_computer_asked_for(tmp_path, lan, boxes, monkeypatch):  # noqa: F811
+    # The desk's own download is started on the desk's own page: its numbers either way.
+    monkeypatch.setattr(HW, "this_pc", lambda folder="", *, force=False, **kw: DESK_HW)
+    box = boxes("ollama")
+    box.mode = "hold"
+    a, b, ca, cb = await _pair_up(tmp_path, lan, box, manage=True)
+    nid = MR.peer_node_id(_peer_id(a), "box")
+    # The desk's own download (not asked by the laptop): listed, no Cancel there.
+    own = await cb.post("/fleet/nodes/box/models/download", json={"model": QWEN})
+    assert own.status_code == 200, own.text
+    own_id = own.json()["download"]["id"]
+    assert await asyncio.to_thread(box.pull_started.wait, 10)
+    rows = (await ca.get("/fleet/downloads")).json()["downloads"]
+    (seen,) = [x for x in rows if x["id"] == f"{nid}~{own_id}"]
+    assert seen["can_cancel"] is False and seen["asked_by"] == "" and seen["state"] == "downloading"
+    r = await ca.post(f"/fleet/downloads/{nid}~{own_id}/cancel")
+    assert r.status_code == 404
+    assert P.manager_for(b.state.d).get(own_id)["state"] == "downloading"
+    await cb.post(f"/fleet/downloads/{own_id}/cancel")
+
+
+async def test_removing_the_pairing_stops_the_download_it_asked_for(tmp_path, lan, boxes, monkeypatch):  # noqa: F811
+    _desk_numbers(monkeypatch)
+    box = boxes("ollama")
+    box.mode = "hold"
+    a, b, ca, cb = await _pair_up(tmp_path, lan, box, manage=True)
+    nid = MR.peer_node_id(_peer_id(a), "box")
+    assert (await ca.post(f"/fleet/nodes/{nid}/models/download", json={"model": QWEN})).status_code == 200
+    assert await asyncio.to_thread(box.pull_started.wait, 10)
+    r = await cb.delete("/peers/laptop")
+    assert r.status_code == 200, r.text
+    with Session(b.state.platform.engine) as db:
+        (kept,) = db.exec(select(ModelDownload)).all()
+    assert kept.state == "stopped" and "no longer paired" in kept.error
+    assert nid not in [s["id"] for s in (await ca.get("/fleet/library")).json()["servers"]]

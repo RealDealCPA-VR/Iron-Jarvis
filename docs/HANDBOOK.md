@@ -129,6 +129,61 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## Manage the models on your other computer (v1.706.0)
+
+The model library now works for the model servers on your other computer
+too: see how much room it has, download a model into it, load, unload and
+remove, from this computer.
+
+- **Switch it on there.** On the computer the models are on (say, the
+  desk), open Settings › Connections › Your other computers and turn on
+  **See and manage my models** under the computer you will use (the
+  laptop). It is off for every pairing until you press it, and you can turn
+  it off there again, or from chat.
+- **Where.** On the laptop, Everything › Model servers, then **Models**: the
+  model server menu lists the desk's own model servers, as "desk · Ollama".
+  Or ask in a chat: "download qwen3 8b onto desk", "load qwen3 8b on desk".
+- **What you see.** The desk's memory, graphics memory and free space, as
+  the desk's own Iron Jarvis reads them ("desk has 64 GB of memory and
+  900 GB free on the drive Ollama uses."), every model in the list marked
+  against the desk, and what its server has installed and loaded.
+- **What you can do.** The presses that server's kind can do, and no
+  other: Download, Load, Unload and Remove for Ollama; Load and Unload for
+  LM Studio and for llama.cpp started as a router. Download first shows the
+  size and the free space after it, and is refused when it would leave less
+  than a tenth of the desk's drive free. Remove shows its card first, and
+  only that card's Remove removes. From chat, a download and a removal each
+  ask on a card every time.
+- **Progress.** A download running on the desk shows on the laptop's Models
+  tab, read from the desk every 3 seconds while it runs and the tab is open
+  (never otherwise), with Cancel on a download the laptop asked for.
+- **On the desk.** The desk does each download, load and removal itself,
+  and records it as asked by the laptop: the download's row says "Asked by
+  laptop.", and Activity's line for a load, an unload or a removal says
+  "asked by laptop". Only the desk's own model servers are offered: never
+  one it reaches on the network, never one another computer shares with it.
+  Turning the switch off, or removing the pairing, stops the downloads the
+  laptop asked for, and the row says why (Ollama keeps the part already
+  downloaded).
+- **Not switched on, or not paired.** A paired computer that has not
+  switched it on reads "Free space: not known." with why, and "switch it on
+  there". A model server at an address on another computer that is not
+  paired reads "Free space: not known." and why (no model server says how
+  much memory or free space its computer has), with **Pair it**, which opens
+  Your other computers. Nothing is guessed: what is not known never shows as
+  zero.
+- **LM Studio and llama.cpp.** LM Studio (0.4 and newer), and llama.cpp
+  started as a router, are now told apart from a plain OpenAI-compatible
+  server, and their installed and loaded models are listed. Load and Unload
+  work for both. Neither lets another app remove a model: remove it in LM
+  Studio's own app, or delete its file. LM Studio loads with its own room
+  setting, and the room it gave is read back and used by chat. Iron Jarvis
+  does not download into LM Studio yet.
+- **Never another server.** If the desk does not answer, the library says
+  so by its name, and nothing is moved to another server.
+
+---
+
 ## Send a file to your phone, from chat, a schedule or a rule (v1.712.0)
 
 Say "send the March report to my phone" and it arrives on Telegram, Slack or

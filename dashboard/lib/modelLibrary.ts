@@ -71,7 +71,21 @@ export interface LibraryServer {
    *  them: "Try it"); when not, the one step that puts them there. */
   in_menu: boolean;
   menu_step: string;
+  /** 43-c: the paired computer it is on ("" for any other server). */
+  computer: string;
+  /** 43-c: does that computer let this one see and manage its models?
+   *  null for a server that is not on a paired computer. */
+  manage: boolean | null;
+  /** 43-c: where to pair the computer a server at a plain address is on
+   *  ("" for this PC's servers and a paired computer's). */
+  pair_it: string;
 }
+
+/** 43-c: the words of the link a server at a plain address offers. */
+export const PAIR_IT = "Pair it";
+/** 43-c: how often a download on another computer is read while one runs
+ *  (no event reaches this computer from there). */
+export const REMOTE_POLL_MS = 3000;
 
 /** 43-b: one model a server has installed. `loaded` null = not known. */
 export interface InstalledModel {
@@ -144,6 +158,13 @@ export interface Download {
   /** When it is not in the menu, the one step that puts it there, in the
    *  daemon's words ("" = none known). */
   menu_step: string;
+  /** 43-c: it runs on a paired computer (its progress is read from there). */
+  remote: boolean;
+  /** 43-c: the paired computer that asked for it, on the computer it runs
+   *  on ("" for this computer's own). */
+  asked_by: string;
+  /** Cancel is offered: this computer's own, or one it asked another for. */
+  can_cancel: boolean;
 }
 
 const str = (v: unknown, max = 300): string => (typeof v === "string" ? v.slice(0, max) : "");
@@ -192,6 +213,9 @@ function decodeServer(raw: unknown): LibraryServer | null {
     actions: { load: a.load === true, unload: a.unload === true, remove: a.remove === true, why: str(a.why, 400) },
     in_menu: r.in_menu === true,
     menu_step: str(r.menu_step, 300),
+    computer: str(r.computer, 80),
+    manage: r.manage === true ? true : r.manage === false ? false : null,
+    pair_it: str(r.pair_it, 200).startsWith("/") ? str(r.pair_it, 200) : "",
   };
 }
 
@@ -273,7 +297,16 @@ export function decodeDownload(raw: unknown): Download | null {
     server: str(r.server, 80),
     in_menu: r.in_menu === true,
     menu_step: r.in_menu === true ? "" : str(r.menu_step, 200),
+    remote: r.remote === true,
+    asked_by: str(r.asked_by, 80),
+    can_cancel: state === "downloading" && (r.remote === true ? r.can_cancel === true : true),
   };
+}
+
+/** 43-c: is a download on another computer running (then, and only then,
+ *  the list is read again every REMOTE_POLL_MS)? */
+export function remoteRunning(list: Download[]): boolean {
+  return list.some((d) => d.remote && d.state === "downloading");
 }
 
 /** Fold one download event into a list (newest first), by id. */
@@ -324,9 +357,12 @@ export function progressWords(d: Download): string {
       : `${d.server ? ` It is on ${d.server} now.` : ""}${d.menu_step ? ` ${d.menu_step}` : ""}`;
     return `${total ? `Downloaded, ${total}.` : "Downloaded."}${where}`;
   }
-  if (d.state !== "downloading") return d.error || (d.state === "stopped" ? "Stopped." : "The download did not finish.");
-  if (!total) return `${done} so far`;
-  return `${done} of ${total}${d.percent !== null ? ` · ${d.percent}%` : ""}`;
+  const by = d.asked_by ? ` Asked by ${d.asked_by}.` : "";
+  if (d.state !== "downloading")
+    return (d.error || (d.state === "stopped" ? "Stopped." : "The download did not finish.")) + by;
+  const on = d.remote && d.server ? ` · on ${d.server}` : "";
+  if (!total) return `${done} so far${on}${by ? ` ·${by}` : ""}`;
+  return `${done} of ${total}${d.percent !== null ? ` · ${d.percent}%` : ""}${on}${by ? ` ·${by}` : ""}`;
 }
 
 /** 43-d: why "Try it" is not on a server's installed models (its models are
