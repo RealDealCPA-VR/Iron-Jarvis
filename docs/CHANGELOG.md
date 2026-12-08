@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.701.0
+
+**Ask the council from Build › Code, or in any chat.** The council (*The council: one task, several coding tools* below) is no longer only in Chat › Code.
+
 ## v1.700.0
 
 **A reply at work shows one line, not a list.** While Iron Jarvis works on a reply in chat, you now see one quiet line where there used to be a growing list of steps.
@@ -16,7 +20,7 @@
 
 ## v1.697.0
 
-**Ask the council from Build › Code, or in any chat.** The council (*The council: one task, several coding tools* below) is no longer only in Chat › Code. **Talk to Iron Jarvis from any program with the talk key.** With your hands in another program, press the talk key, say what you want and pause.
+**Talk to Iron Jarvis from any program with the talk key.** With your hands in another program, press the talk key, say what you want and pause.
 
 ## v1.696.0
 
@@ -77,7 +81,3 @@
 ## v1.683.0
 
 **Every kind of change you accepted shows its result.** Under **Results of changes you accepted** on Improvements, more kinds of change now show a before and after, counted from Iron Jarvis's own records.
-
-## v1.682.0
-
-**Open Iron Jarvis on your phone.** A **paired phone** opens Iron Jarvis itself: the chat, its cards, the bell and replies as they are written.

@@ -1,7 +1,7 @@
 # Iron Jarvis — The Handbook
 
 *The user guide. What this app is, how to work it daily, and the rules it
-holds itself to. Current as of v1.700.0 (2026-11-19).*
+holds itself to. Current as of v1.701.0 (2026-11-19).*
 
 ---
 
@@ -129,57 +129,7 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
-## A reply at work shows one line, not a list (v1.700.0)
-
-While Iron Jarvis works on a reply in chat, you now see one quiet line where
-there used to be a growing list of steps. Nothing to set up.
-
-- **The line says what it is doing right now.** "Thinking…", "Reading
-  harbor.xlsx…", "Searching the web for pier 9 hours…". It changes as the
-  work changes, and shows a clock once the reply has taken more than a few
-  seconds. A step that reports how far along it is shows that too ("40% ·
-  reading"). Every word on it comes from the work itself.
-- **Press the line to see the steps.** It opens onto everything it stands
-  for: the thinking and each step with its detail, exactly as they were
-  listed before. Press it again to fold them away.
-- **While the answer is being written** the line reads "Working for 24 s ·
-  read 2 files". When the answer is finished it becomes the "Worked for …"
-  line above the reply, which opens the same way.
-- **In a Build terminal's chat too.**
-- **Not changed.** A card that needs your answer still appears by itself.
-  Coding sessions (Chat › Code and Build › Code) and agent runs still list
-  their steps as they happen.
-
----
-
-## A reply on your own model, or on your plan, works until it is done (v1.699.0)
-
-A chat reply used to get a fixed number of steps: 6 for a plain reply, 12 for
-work on documents and 24 in the browser, with one more helping for the last
-two. A job that needed more ended early. A reply asked to split a PDF said "I
-did not create the PDF files. This turn ran out of tool budget before the
-split could be executed." That number only ever limited what a reply could
-spend, so it now applies to **pay per use** models only.
-
-- **Free** (a model of your own, on this PC or your network) and **your
-  plan** (Claude Code, Codex and the other tools you signed in to): no fixed
-  number of steps. The reply works until the model finishes or you press
-  **Stop**, and it no longer hands the job to an agent because it ran out of
-  steps. One guard is left for a model stuck in a loop: 1,000 steps, the same
-  safety stop a Build reply has.
-- **Pay per use** (a model billed for each use through a key you added):
-  exactly as before, so a reply cannot run up a bill you did not expect.
-- When Iron Jarvis cannot tell which of the three a model is, it keeps the
-  limit.
-
-Nothing to set up, and nothing else changes: approval cards, Ask first, Local
-only and low trust work as before, and your plan's own limits still apply. A
-coding reply in Chat › Code and Build keeps its own setting, **Steps per
-coding reply**. Agent runs keep theirs, **Steps for runs you start**.
-
----
-
-## Ask the council from Build › Code, or in any chat (v1.697.0)
+## Ask the council from Build › Code, or in any chat (v1.701.0)
 
 The council (*The council: one task, several coding tools* below) is no
 longer only in Chat › Code.
@@ -243,7 +193,8 @@ or to try again in a moment. Once it has ended, the rewind waits until you
 keep one of its attempts or press **Discard all** on its card, and says so;
 nothing changes meanwhile. This holds for a council started from another
 window at the same moment too. While a rewind runs, **Keep** and **Discard
-all** on the card wait and say the session is being rewound. **Branch from
+all** on the card are refused: the message says the session is being rewound
+and to try again in a moment. **Branch from
 here** does not take the council's card along: where it was, the branch says
 the council stays with the session it was branched from, so you keep or
 discard its attempts there. When a very
@@ -268,6 +219,56 @@ it a message, is refused, so its card only ever lives in the Build › Code
 session. Running now and the bell's waiting line call it **The council**;
 those lines, and the bell's and the desktop app's notices about it, open the
 Build › Code session, and so does a link to the hidden session.
+
+---
+
+## A reply at work shows one line, not a list (v1.700.0)
+
+While Iron Jarvis works on a reply in chat, you now see one quiet line where
+there used to be a growing list of steps. Nothing to set up.
+
+- **The line says what it is doing right now.** "Thinking…", "Reading
+  harbor.xlsx…", "Searching the web for pier 9 hours…". It changes as the
+  work changes, and shows a clock once the reply has taken more than a few
+  seconds. A step that reports how far along it is shows that too ("40% ·
+  reading"). Every word on it comes from the work itself.
+- **Press the line to see the steps.** It opens onto everything it stands
+  for: the thinking and each step with its detail, exactly as they were
+  listed before. Press it again to fold them away.
+- **While the answer is being written** the line reads "Working for 24 s ·
+  read 2 files". When the answer is finished it becomes the "Worked for …"
+  line above the reply, which opens the same way.
+- **In a Build terminal's chat too.**
+- **Not changed.** A card that needs your answer still appears by itself.
+  Coding sessions (Chat › Code and Build › Code) and agent runs still list
+  their steps as they happen.
+
+---
+
+## A reply on your own model, or on your plan, works until it is done (v1.699.0)
+
+A chat reply used to get a fixed number of steps: 6 for a plain reply, 12 for
+work on documents and 24 in the browser, with one more helping for the last
+two. A job that needed more ended early. A reply asked to split a PDF said "I
+did not create the PDF files. This turn ran out of tool budget before the
+split could be executed." That number only ever limited what a reply could
+spend, so it now applies to **pay per use** models only.
+
+- **Free** (a model of your own, on this PC or your network) and **your
+  plan** (Claude Code, Codex and the other tools you signed in to): no fixed
+  number of steps. The reply works until the model finishes or you press
+  **Stop**, and it no longer hands the job to an agent because it ran out of
+  steps. One guard is left for a model stuck in a loop: 1,000 steps, the same
+  safety stop a Build reply has.
+- **Pay per use** (a model billed for each use through a key you added):
+  exactly as before, so a reply cannot run up a bill you did not expect.
+- When Iron Jarvis cannot tell which of the three a model is, it keeps the
+  limit.
+
+Nothing to set up, and nothing else changes: approval cards, Ask first, Local
+only and low trust work as before, and your plan's own limits still apply. A
+coding reply in Chat › Code and Build keeps its own setting, **Steps per
+coding reply**. Agent runs keep theirs, **Steps for runs you start**.
 
 ---
 
