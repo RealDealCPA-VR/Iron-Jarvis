@@ -87,6 +87,18 @@ export const PAIR_IT = "Pair it";
 /** 43-c: how often a download on another computer is read while one runs
  *  (no event reaches this computer from there). */
 export const REMOTE_POLL_MS = 3000;
+/** 43-c (second review): chat's card for a download on another computer
+ *  stops reading after this many reads in a row that do not list it (the
+ *  first one when it is shown counts), and says so. */
+export const UNLISTED_AFTER_READS = 2;
+
+/** 43-c (second review): a chat card whose download the list no longer
+ *  holds (it is older than the newest 20, or the computer it ran on stopped
+ *  listing it: its switch went off, the pairing went, it stopped answering). */
+export function unlistedWords(server: string, remote: boolean): string {
+  const where = remote ? server || "That computer" : "This computer";
+  return `${where} no longer lists this download, so how far it got is not known here. Model servers › Models shows what is there now.`;
+}
 
 /** 43-b: one model a server has installed. `loaded` null = not known. */
 export interface InstalledModel {

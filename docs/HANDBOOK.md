@@ -143,6 +143,9 @@ remove, from this computer.
 - **Where.** On the laptop, Everything › Model servers, then **Models**: the
   model server menu lists the desk's own model servers, as "desk · Ollama".
   Or ask in a chat: "download qwen3 8b onto desk", "load qwen3 8b on desk".
+  Chat uses a server on the desk only when you name the desk; with none
+  named it uses this computer's own, and if this computer has none it says
+  which ones you can name.
 - **What you see.** The desk's memory, graphics memory and free space, as
   the desk's own Iron Jarvis reads them ("desk has 64 GB of memory and
   900 GB free on the drive Ollama uses."), every model in the list marked
@@ -157,8 +160,13 @@ remove, from this computer.
 - **Progress.** A download running on the desk shows on the laptop's Models
   tab, and on its card in chat, read from the desk every 3 seconds while it
   runs and the window is open (never otherwise), with Cancel on a download
-  the laptop asked for. If the desk misses a read, the row stays, saying the
-  desk did not answer just now.
+  the laptop asked for. If the desk does not answer a read, the row stays
+  for a few reads, saying the desk did not answer just now; if it answers
+  without its downloads, the row says that instead. If the desk says no
+  (its switch is off, or it no longer knows the laptop), the row goes. A
+  card in chat whose download is no longer listed (the desk stopped listing
+  it, or it is older than the newest 20) says so in place of the row, and
+  is not read again.
 - **On the desk.** The desk does each download, load and removal itself,
   and records it as asked by the laptop: the download's row says "Asked by
   laptop.", and Activity's line for a load, an unload or a removal says

@@ -261,6 +261,12 @@ export const SECTION_LINES: Record<string, ComponentType> = {
 /** The Appearance group's own Theme card (not a folded section). */
 const APPEARANCE_SECTION = "appearance";
 
+/** 43-c (second review): a section a link opens is looked for every
+ *  SCROLL_RETRY_MS, at most SCROLL_TRIES times (5 s), and brought into view
+ *  once it is there. */
+export const SCROLL_RETRY_MS = 50;
+export const SCROLL_TRIES = 100;
+
 /** v1.405.0 review: settings whose ONE control on this page lives in one of
  *  its sections (the schema row still serves chat and the config tools). A
  *  second, plain control beside it would disagree with it until a reload. A
@@ -443,12 +449,22 @@ export function SettingsHome() {
   // is dropped when the page goes away: run after that, it reached a page
   // with no document (the Linux release's dashboard gate, v1.546.0).
   const scrolls = useRef(new Set<number>());
+  // 43-c (second review): a section shows only once the settings are read
+  // (and its page loads lazily), so a link from another page ("Pair it")
+  // found nothing to scroll to 50 ms in. It is looked for again every
+  // SCROLL_RETRY_MS until it is there, at most SCROLL_TRIES times.
   const scrollSoon = useCallback((id: string) => {
-    const t = window.setTimeout(() => {
-      scrolls.current.delete(t);
-      document.getElementById(id)?.scrollIntoView?.({ block: "start" });
-    }, 50);
-    scrolls.current.add(t);
+    let tries = 0;
+    const look = () => {
+      const t = window.setTimeout(() => {
+        scrolls.current.delete(t);
+        const el = document.getElementById(id);
+        if (el) el.scrollIntoView?.({ block: "start" });
+        else if (++tries < SCROLL_TRIES) look();
+      }, SCROLL_RETRY_MS);
+      scrolls.current.add(t);
+    };
+    look();
   }, []);
   useEffect(() => {
     const waiting = scrolls.current;
@@ -485,9 +501,14 @@ export function SettingsHome() {
     if (section) {
       const group = section.split("-")[0];
       setActive(group);
-      if (section.includes("-")) setOpenSub(section);
+      if (section.includes("-")) {
+        setOpenSub(section);
+        // 43-c (second review): opened from another page's link, the
+        // section is brought into view too (it used to open out of sight).
+        scrollSoon(section);
+      }
     }
-  }, [load]);
+  }, [load, scrollSoon]);
 
   // v1.445.0: a LATER address change while Settings is open (Ctrl K, a link
   // from one section to another, Back/Forward) opens its section too. The

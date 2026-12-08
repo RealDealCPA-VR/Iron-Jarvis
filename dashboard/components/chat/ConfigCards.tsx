@@ -18,7 +18,7 @@
  * quiet Continue carries the user's task on (lib/appConnect).
  */
 
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import Link from "next/link";
 import { ArrowRight, Check, Download as DownloadIcon, Eye, EyeOff, KeyRound, RotateCcw, Settings2 } from "lucide-react";
 import { get, post } from "@/lib/api";
@@ -44,9 +44,11 @@ import { ModelTryCard, type ChatModelNow } from "@/components/fleet/ModelTryCard
 import {
   DOWNLOAD_EVENT_TYPES,
   LIBRARY_HREF,
+  UNLISTED_AFTER_READS,
   foldDownload,
   isRemoteDownload,
   readDownloads,
+  unlistedWords,
   useRemoteDownloadsPoll,
   type Download,
 } from "@/lib/modelLibrary";
@@ -68,25 +70,48 @@ import {
  * events. 43-c: a download on another computer sends no event here, so while
  * it runs there (and only then) it is read again the way the Models tab reads
  * it (useRemoteDownloadsPoll); a download on this PC is never polled.
+ *
+ * 43-c (second review): a download the list no longer holds (older than the
+ * newest 20, or on a computer that stopped listing it) is never shown as
+ * running: the card says so in place of the row, and nothing is read again.
+ * This PC's list is its own record, so one read decides; another computer's
+ * after UNLISTED_AFTER_READS reads in a row (one it missed is not the end).
  */
 function ModelDownloadCardView({ card }: { card: ModelDownloadCard }) {
   const [rows, setRows] = useState<Download[]>([]);
+  const remoteId = isRemoteDownload(card.id);
+  const [unlisted, setUnlisted] = useState(false);
+  // No read again before the first one has answered (one read at a time).
+  const [readOnce, setReadOnce] = useState(false);
+  const misses = useRef(0);
   useEffect(() => {
     let live = true;
+    misses.current = 0;
+    setUnlisted(false);
+    setReadOnce(false);
     readDownloads()
-      .then((list) => live && setRows(list.filter((d) => d.id === card.id)))
-      .catch(() => undefined);
+      .then((list) => {
+        if (!live) return;
+        const mine = list.filter((d) => d.id === card.id);
+        if (mine.length) setRows(mine);
+        else if (!remoteId) setUnlisted(true);
+        else misses.current = 1;
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        if (live) setReadOnce(true);
+      });
     return () => {
       live = false;
     };
-  }, [card.id]);
+  }, [card.id, remoteId]);
   const { events } = useEvents(20, { types: DOWNLOAD_EVENT_TYPES });
   useEffect(() => {
     const mine = events.filter((e) => e.payload?.id === card.id);
     if (!mine.length) return;
     setRows((cur) => mine.slice().reverse().reduce((acc, e) => foldDownload(acc, e.payload), cur));
   }, [events, card.id]);
-  const remote = rows[0]?.remote ?? isRemoteDownload(card.id);
+  const remote = rows[0]?.remote ?? remoteId;
   const row: Download = rows[0] ?? {
     id: card.id,
     node_id: card.node_id,
@@ -107,10 +132,21 @@ function ModelDownloadCardView({ card }: { card: ModelDownloadCard }) {
     // Chat started it from this computer, so its Cancel is this computer's.
     can_cancel: true,
   };
-  useRemoteDownloadsPoll(remote && row.state === "downloading", (list) => {
+  useRemoteDownloadsPoll(remote && readOnce && !unlisted && row.state === "downloading", (list) => {
     const mine = list.filter((d) => d.id === card.id);
-    if (mine.length) setRows(mine);
+    if (mine.length) {
+      misses.current = 0;
+      setRows(mine);
+      return;
+    }
+    misses.current += 1;
+    if (misses.current >= UNLISTED_AFTER_READS) {
+      setRows([]);
+      setUnlisted(true);
+    }
   });
+  // An event for it (this PC's own) still shows its row.
+  const gone = unlisted && rows.length === 0;
   return (
     <div
       data-testid="download-card"
@@ -123,11 +159,17 @@ function ModelDownloadCardView({ card }: { card: ModelDownloadCard }) {
           {card.free_after_words ? `, ${card.free_after_words}` : ""}.
         </span>
       </p>
-      <DownloadProgress
-        download={row}
-        onChange={(next) => setRows((cur) => foldDownload(cur, next))}
-        testId="download-card-row"
-      />
+      {gone ? (
+        <p data-testid="download-card-unlisted" className="text-[12px] text-zinc-400">
+          {unlistedWords(card.server, remote)}
+        </p>
+      ) : (
+        <DownloadProgress
+          download={row}
+          onChange={(next) => setRows((cur) => foldDownload(cur, next))}
+          testId="download-card-row"
+        />
+      )}
       <Link href={LIBRARY_HREF} className="inline-flex items-center gap-1 text-[11px] text-accent-soft underline-offset-2 hover:underline">
         Open Model servers › Models <ArrowRight size={11} aria-hidden />
       </Link>

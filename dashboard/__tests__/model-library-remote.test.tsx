@@ -15,6 +15,10 @@
  *    the same way (review: it stayed at its first reading), and never polls
  *    one on this PC.
  *  - A computer that missed the last read: its row says so.
+ *  - Second review: a card whose download the list does not hold (older than
+ *    the newest 20, or a computer that stopped listing it) is never shown
+ *    running and is not read forever: it says so after two reads (this PC's
+ *    own, after one), and nothing is read again.
  *
  * The REAL ModelLibrary; only the transport is mocked.
  */
@@ -68,7 +72,13 @@ vi.mock("@/lib/useEvents", () => ({
 import { ModelLibrary } from "@/components/fleet/ModelLibrary";
 import { ConfigCards } from "@/components/chat/ConfigCards";
 import { decodeConfigCards } from "@/lib/configCards";
-import { REMOTE_POLL_MS, decodeDownload, progressWords } from "@/lib/modelLibrary";
+import {
+  REMOTE_POLL_MS,
+  UNLISTED_AFTER_READS,
+  decodeDownload,
+  progressWords,
+  unlistedWords,
+} from "@/lib/modelLibrary";
 import { eventDetail } from "@/lib/eventWords";
 import { kindLabel } from "@/lib/fleet";
 
@@ -303,6 +313,84 @@ describe("chat's download card: a download on another computer", () => {
     render(<ConfigCards cards={card("dl_here", "Ollama on this PC")} onSettle={() => {}} />);
     await flush();
     expect(downloadReads()).toBe(1);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(REMOTE_POLL_MS * 5);
+    });
+    expect(downloadReads()).toBe(1);
+  });
+
+  // 43-c (second review): a card whose download the list does not hold read
+  // every 3 s forever and showed a frozen "downloading" row.
+  const unlisted = () => screen.queryByTestId("download-card-unlisted")?.textContent ?? "";
+
+  it("a download the other computer does not list: two reads, then it says so and reads nothing again", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: false });
+    hooks.downloads = [[]];
+    render(<ConfigCards cards={card("peer-0123456789~dl_1", "desk · Ollama")} onSettle={() => {}} />);
+    await flush();
+    expect(downloadReads()).toBe(1);
+    expect(unlisted()).toBe(""); // one read that misses it is not the end
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(REMOTE_POLL_MS);
+    });
+    expect(downloadReads()).toBe(UNLISTED_AFTER_READS);
+    expect(unlisted()).toBe(unlistedWords("desk · Ollama", true));
+    expect(unlisted()).toMatch(/^desk · Ollama no longer lists this download/);
+    expect(screen.queryByTestId("download-card-row")).toBeNull();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(downloadReads()).toBe(UNLISTED_AFTER_READS);
+  });
+
+  it("a running download that drops off the list is not shown running: it says so after two reads", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: false });
+    hooks.downloads = [[remoteRow("downloading")], []];
+    render(<ConfigCards cards={card("peer-0123456789~dl_1", "desk · Ollama")} onSettle={() => {}} />);
+    await flush();
+    expect(words()).toContain("50%");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(REMOTE_POLL_MS);
+    });
+    expect(downloadReads()).toBe(2);
+    expect(words()).toContain("50%");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(REMOTE_POLL_MS);
+    });
+    expect(downloadReads()).toBe(3);
+    expect(unlisted()).toBe(unlistedWords("desk · Ollama", true));
+    expect(screen.queryByTestId("download-card-row")).toBeNull();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(downloadReads()).toBe(3);
+  });
+
+  it("one read that misses it, then it is listed again: the row carries on", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: false });
+    hooks.downloads = [[remoteRow("downloading")], [], [remoteRow("downloading", { percent: 80, bytes_done: 4_160_000_000 })]];
+    render(<ConfigCards cards={card("peer-0123456789~dl_1", "desk · Ollama")} onSettle={() => {}} />);
+    await flush();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(REMOTE_POLL_MS * 2);
+    });
+    expect(downloadReads()).toBe(3);
+    expect(words()).toContain("80%");
+    expect(unlisted()).toBe("");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(REMOTE_POLL_MS);
+    });
+    expect(downloadReads()).toBe(4);
+  });
+
+  it("this PC's own download its list no longer holds: says so at once, and is never read again", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: false });
+    hooks.downloads = [[]];
+    render(<ConfigCards cards={card("dl_old", "Ollama on this PC")} onSettle={() => {}} />);
+    await flush();
+    expect(unlisted()).toBe(unlistedWords("Ollama on this PC", false));
+    expect(unlisted()).toMatch(/^This computer no longer lists this download/);
+    expect(screen.queryByTestId("download-card-row")).toBeNull();
     await act(async () => {
       await vi.advanceTimersByTimeAsync(REMOTE_POLL_MS * 5);
     });
