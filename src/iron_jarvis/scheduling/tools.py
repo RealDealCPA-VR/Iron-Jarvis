@@ -12,9 +12,28 @@ from typing import Any
 
 from ..tools.base import Reversibility, Tool, ToolContext, ToolResult
 
-#: 10-c: the card a schedule made from chat asks on when it turns "Send its
-#: files to my phone" on (the knob ``send_files``; scheduling/knobs.py).
+#: 10-c: the card a schedule or a rule asks on when chat turns "Send its files
+#: to my phone" on (the knob ``send_files``, scheduling/knobs.py; the rule's
+#: ``ReflexRule.send_files``).
 SEND_FILES_CARD = "Make “{name}” send the files it makes to your phone after each run"
+
+
+def send_files_check(name: str, *, what: str = "schedule", also: str = "") -> Any:
+    """10-c (G10): the card for EVERY chat door that turns "Send its files to
+    my phone" on (``schedule_create``, ``schedule_update``, ``reflex_create``,
+    ``reflex_update``): a schedule or a rule that sends its files off this PC
+    is the person's yes, never the model's argument alone. "Allow once"
+    only, in every approval level ("Don't ask" included), refused in words
+    where nobody can answer a card. ``also``: another card's words that ride
+    first (making it live without a rehearsal). Turning it off asks nothing."""
+    from ..tools.base import SpendCheck
+    from ..webhooks.tools import ADDRESS_REASON
+
+    words = SEND_FILES_CARD.format(name=str(name or "").strip()[:80] or f"this {what}")
+    if also:
+        words = f"{also}. {words}"
+    return SpendCheck(ask=True, words=words, once_only=True, reason=ADDRESS_REASON,
+                      dont_ask_skips=False, attended_only=True)
 
 
 class ScheduleCreateTool(Tool):
@@ -96,17 +115,10 @@ class ScheduleCreateTool(Tool):
         row = SimpleNamespace(kind="task", payload_json=_json.dumps(payload, default=str))
         skips = RF.asks_to_skip("schedule", row, args)
         if payload.get("send_files") is True:
-            # 10-c (G10): a schedule that sends its files off this PC is the
-            # person's yes, never the model's argument alone: asked on a card
-            # (every level), refused in words where nobody can answer one.
-            from ..tools.base import SpendCheck
-            from ..webhooks.tools import ADDRESS_REASON
-
-            words = SEND_FILES_CARD.format(name=str(args.get("name") or "").strip()[:80] or "this schedule")
-            if skips:
-                words = f"{RF.keep_live_check().words}. {words}"
-            return SpendCheck(ask=True, words=words, once_only=True, reason=ADDRESS_REASON,
-                              dont_ask_skips=False, attended_only=True)
+            # 10-c (G10): asked on a card (every level), refused in words
+            # where nobody can answer one (``send_files_check``).
+            return send_files_check(str(args.get("name") or ""),
+                                    also=RF.keep_live_check().words if skips else "")
         return RF.keep_live_check() if skips else None
 
     async def capture_undo(self, args: dict[str, Any], ctx: ToolContext) -> dict[str, Any] | None:

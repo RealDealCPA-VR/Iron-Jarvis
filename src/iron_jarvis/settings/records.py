@@ -3200,7 +3200,28 @@ class ScheduleUpdateTool(_RecordTool):
 
     async def spend_check(self, args: dict[str, Any], ctx: ToolContext) -> SpendCheck | None:
         # Leap 06-c (review): Keep it without rehearsing is the person's yes.
-        return await keep_live_check(args)
+        keep = await keep_live_check(args)
+        if keep is not None:
+            return keep
+        # 10-c review: so is a payload that turns "Send its files to my
+        # phone" on (``scheduling/tools.send_files_check``). Fail-closed: the
+        # card unless the schedule is read and already sends them, or is not
+        # a task schedule (whose knob check refuses it).
+        payload = args.get("payload") if isinstance(args, dict) else None
+        if not (isinstance(payload, dict) and payload.get("send_files") is True):
+            return None
+        name = self._target(args)
+        try:
+            before = await asyncio.to_thread(snap_schedule, self.platform, name)
+        except Exception:  # noqa: BLE001 — a doubt asks
+            before = None
+        if before is not None and (
+            before.get("kind") != "task" or (before.get("payload") or {}).get("send_files") is True
+        ):
+            return None  # nothing turns on (a workflow's is refused by its knob check)
+        from ..scheduling.tools import send_files_check
+
+        return send_files_check(name)
 
     def _until(self, args: dict[str, Any]) -> tuple[Any, str]:
         """Next leaps 38-a: ``(resume_at, why)``: the day a pause ends, as the
@@ -5012,13 +5033,21 @@ class ReflexCreateTool(_ReflexTool):
         """Leap 06-c (review): a rule the model asks to make live at once
         (``rehearse_first: false``) asks on its OWN card in every lane
         (``rehearse_first.keep_live_check``: no Auto judge, refused where
-        nobody can answer). ``None`` otherwise (the ordinary card)."""
+        nobody can answer). ``None`` otherwise (the ordinary card).
+        10-c review: so does a rule made with "Send its files to my phone"
+        (``scheduling/tools.send_files_check``: every level, Allow once)."""
         from types import SimpleNamespace
 
         from ..tools import rehearse_first as RF
 
         row = SimpleNamespace(action=str(args.get("action") or "workflow"))
-        return RF.keep_live_check() if RF.asks_to_skip("rule", row, args) else None
+        skips = RF.asks_to_skip("rule", row, args)
+        if args.get("send_files") is True:
+            from ..scheduling.tools import send_files_check
+
+            return send_files_check(str(args.get("name") or ""), what="rule",
+                                    also=RF.keep_live_check().words if skips else "")
+        return RF.keep_live_check() if skips else None
 
     async def capture_undo(self, args: dict[str, Any], ctx: ToolContext) -> dict[str, Any] | None:
         # The store mints the rule's id, so the capture is named after the write.
@@ -5268,7 +5297,24 @@ class ReflexUpdateTool(_ReflexTool):
 
     async def spend_check(self, args: dict[str, Any], ctx: ToolContext) -> SpendCheck | None:
         # Leap 06-c (review): Keep it without rehearsing is the person's yes.
-        return await keep_live_check(args)
+        keep = await keep_live_check(args)
+        if keep is not None:
+            return keep
+        # 10-c review: so is "Send its files to my phone" turned on
+        # (``scheduling/tools.send_files_check``). Fail-closed: the card
+        # unless the rule is read and already sends them. Off asks nothing.
+        if not isinstance(args, dict) or args.get("send_files") is not True:
+            return None
+        try:
+            rid = await asyncio.to_thread(self._resolve, args)
+            before = await asyncio.to_thread(snap_reflex, self.platform, rid) if rid else None
+        except Exception:  # noqa: BLE001 — a doubt asks
+            before = None
+        if before is not None and before.get("send_files") is True:
+            return None
+        from ..scheduling.tools import send_files_check
+
+        return send_files_check(str((before or {}).get("name") or self._target(args)), what="rule")
 
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         rid = await asyncio.to_thread(self._resolve, args)

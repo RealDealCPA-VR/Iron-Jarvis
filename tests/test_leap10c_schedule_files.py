@@ -196,6 +196,112 @@ async def test_a_schedule_made_from_chat_with_the_knob_asks_on_a_card(platform):
 
 
 # --------------------------------------------------------------------------- #
+# every chat door that turns the switch on asks on a card, "Don't ask" too
+# --------------------------------------------------------------------------- #
+def _sends_files(p, door: str) -> bool:
+    if door.startswith("schedule"):
+        rec = p.scheduler.get("march-sheet")
+        return rec is not None and rec.decoded_payload().get("send_files") is True
+    rule = next((r for r in p.reflex.list() if r.name == "new-sheet"), None)
+    return rule is not None and rule.send_files is True
+
+
+#: (door, what was there before, the call, the words that ask for it)
+_DOORS = [
+    ("schedule_create", None,
+     {"name": "march-sheet", "cron": "0 7 * * 1", "task": "make the March spreadsheet",
+      "payload": {"send_files": True}},
+     "make a schedule every Monday at 7 that makes the March spreadsheet and sends it to my phone"),
+    ("schedule_update", "schedule",
+     {"name": "march-sheet", "payload": {"task": "make the March spreadsheet", "send_files": True}},
+     "change my march-sheet schedule so it sends its files to my phone"),
+    ("reflex_create", None,
+     {"name": "new-sheet", "source": "webhook", "match": "sheet", "action": "session",
+      "task_template": "make the sheet", "send_files": True},
+     "make a rule: when a webhook says sheet, make the sheet and send its files to my phone"),
+    ("reflex_update", "rule",
+     {"rule": "new-sheet", "send_files": True},
+     "change my new-sheet rule so it sends its files to my phone"),
+]
+
+
+def _before(p, kind: str | None, *, on: bool = False) -> None:
+    if kind == "schedule":
+        p.scheduler.add_task("march-sheet", "0 7 * * 1", kind="task",
+                             payload={"task": "make the March spreadsheet", **({"send_files": True} if on else {})})
+    elif kind == "rule":
+        p.reflex.add(name="new-sheet", source="webhook", match="sheet", action="session",
+                     task_template="make the sheet", send_files=on)
+
+
+@pytest.mark.parametrize("door, before, args, text", _DOORS, ids=[d[0] for d in _DOORS])
+async def test_every_chat_door_that_turns_it_on_asks_on_a_card_in_dont_ask_too(tmp_path, door, before, args, text):
+    """Through the REAL stream lane and the REAL registry, in "Don't ask"
+    (``yolo``): the switch turns on only after the card's Allow once."""
+    from iron_jarvis.daemon.app import create_app
+    from tests.test_chat_approvals_v1187 import _asgi_post, _drive_stream
+    from tests.test_settings_chat_tools_v1321 import _body, _calls_stream
+
+    app = create_app(str(tmp_path / "home"))
+    p = app.state.platform
+    _before(p, before)
+    stream = _calls_stream([(door, dict(args))])
+    p.router.stream = stream
+    cards: list[dict] = []
+
+    async def once(data):
+        cards.append(dict(data))
+        assert not _sends_files(p, door), "the switch turned on before the card was answered"
+        status, _ = await _asgi_post(app, f"/chat/approvals/{data['id']}", {"decision": "once"})
+        assert status == 200
+
+    await _drive_stream(app, _body(text, "yolo"), once)
+
+    assert door in stream.tools[0], f"the words did not arm {door}"
+    assert [c.get("tool") for c in cards] == [door], f"{door}: Don't ask skipped the card"
+    assert cards[0].get("once_only") is True
+    assert "send the files it makes to your phone" in str(cards[0].get("why") or ""), cards[0]
+    assert _sends_files(p, door), f"{door}: Allow once did not turn it on"
+
+
+@pytest.mark.parametrize("door, before, args, text", _DOORS, ids=[d[0] for d in _DOORS])
+async def test_a_denied_card_leaves_the_switch_off(tmp_path, door, before, args, text):
+    from iron_jarvis.daemon.app import create_app
+    from tests.test_chat_approvals_v1187 import _asgi_post, _drive_stream
+    from tests.test_settings_chat_tools_v1321 import _body, _calls_stream
+
+    app = create_app(str(tmp_path / "home"))
+    p = app.state.platform
+    _before(p, before)
+    p.router.stream = _calls_stream([(door, dict(args))])
+
+    async def deny(data):
+        status, _ = await _asgi_post(app, f"/chat/approvals/{data['id']}", {"decision": "deny"})
+        assert status == 200
+
+    await _drive_stream(app, _body(text, "yolo"), deny)
+    assert not _sends_files(p, door)
+
+
+async def test_turning_it_off_or_leaving_it_on_asks_nothing(platform):
+    """Off, or a call that changes nothing (already on), carries no card of its own."""
+    _before(platform, "schedule", on=True)
+    _before(platform, "rule", on=True)
+    upd = platform.registry.get("schedule_update")
+    rupd = platform.registry.get("reflex_update")
+    assert await upd.spend_check({"name": "march-sheet", "payload": {"task": "t", "send_files": True}}, None) is None
+    assert await upd.spend_check({"name": "march-sheet", "payload": {"task": "t", "send_files": False}}, None) is None
+    assert await rupd.spend_check({"rule": "new-sheet", "send_files": True}, None) is None
+    assert await rupd.spend_check({"rule": "new-sheet", "send_files": False}, None) is None
+    assert await platform.registry.get("reflex_create").spend_check(
+        {"name": "x", "source": "webhook", "match": "m", "action": "session", "send_files": False}, None) is None
+    # A schedule or rule that cannot be read asks (fail-closed).
+    for check in (await upd.spend_check({"name": "gone", "payload": {"task": "t", "send_files": True}}, None),
+                  await rupd.spend_check({"rule": "gone", "send_files": True}, None)):
+        assert check is not None and check.ask is True and check.once_only is True and check.dont_ask_skips is False
+
+
+# --------------------------------------------------------------------------- #
 # a recorded browser task's proof picture (07-b)
 # --------------------------------------------------------------------------- #
 @pytest.fixture
