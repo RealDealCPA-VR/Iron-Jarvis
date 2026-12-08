@@ -512,21 +512,28 @@ export function ModelLibrary() {
   }, [events, load, node]);
 
   // 43-c: a download on another computer sends no event here: while one
-  // runs there (and only then), the list is read again, paced, and not
-  // while the window is hidden. When one ends, the library is read again.
+  // runs there (and only then), the list is read again, paced, one read at
+  // a time (a computer slow to answer never piles reads up), and not while
+  // the window is hidden. When one ends, the library is read again.
   const remoteBusy = remoteRunning(downloads);
   useEffect(() => {
     if (!remoteBusy) return;
     let live = true;
+    let reading = false;
     const t = setInterval(() => {
+      if (reading) return;
       if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+      reading = true;
       readDownloads()
         .then((list) => {
           if (!live) return;
           setDownloads(list);
           if (!remoteRunning(list)) void load(node);
         })
-        .catch(() => undefined);
+        .catch(() => undefined)
+        .finally(() => {
+          reading = false;
+        });
     }, REMOTE_POLL_MS);
     return () => {
       live = false;

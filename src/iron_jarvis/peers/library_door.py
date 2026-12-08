@@ -697,7 +697,8 @@ async def remove_card(d: Any, node_id: str, model: str) -> dict[str, Any]:
 async def downloads(d: Any) -> list[dict[str, Any]]:
     """This computer's downloads, and those on each paired computer that
     lets this one manage its models and has a server that downloads (one
-    bounded request each; one that does not answer adds none)."""
+    bounded request each, all at once, so one that sleeps holds up none of
+    the others; one that does not answer adds none)."""
     from ..fleet import pulls as P
     from .model_relay import peer_node_id
 
@@ -709,18 +710,24 @@ async def downloads(d: Any) -> list[dict[str, Any]]:
     for t in all_targets:
         if t.computer and t.manage is True and t.downloads:
             asked.setdefault(t.peer_id, t)
-    for peer_id, t in asked.items():
+
+    async def _theirs(peer_id: str, t: L.Target) -> list[dict[str, Any]]:
         try:
             got = await _ask(d, t, "GET", DOWNLOADS_PATH, seconds=DOWNLOADS_TIMEOUT_S)
         except L.LibraryProblem:
-            continue
+            return []
+        out: list[dict[str, Any]] = []
         for raw in list(got.get("downloads") or [])[: P.LIST_LIMIT]:
             if not isinstance(raw, dict):
                 continue
             nid = peer_node_id(peer_id, str(raw.get("node_id") or ""))
             row = _remote_row(raw, by_id.get(nid) or t)
             if row is not None:
-                rows.append(row)
+                out.append(row)
+        return out
+
+    for theirs in await asyncio.gather(*(_theirs(p, t) for p, t in asked.items())):
+        rows.extend(theirs)
     rows.sort(key=lambda r: str(r.get("started_at") or ""), reverse=True)
     return rows
 

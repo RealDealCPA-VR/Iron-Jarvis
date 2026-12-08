@@ -22,6 +22,9 @@ const hooks = vi.hoisted(() => ({
   gets: [] as string[],
   library: {} as Record<string, unknown>,
   downloads: [] as Record<string, unknown>[][],
+  /** A computer slow to answer: the downloads read waits for `release`. */
+  slow: false,
+  release: null as null | (() => void),
 }));
 
 vi.mock("@/lib/api", () => ({
@@ -37,6 +40,14 @@ vi.mock("@/lib/api", () => ({
     if (path.startsWith("/fleet/library")) return Promise.resolve(hooks.library);
     if (path === "/fleet/downloads") {
       const next = hooks.downloads.length > 1 ? hooks.downloads.shift()! : hooks.downloads[0] ?? [];
+      if (hooks.slow) {
+        return new Promise((resolve) => {
+          hooks.release = () => {
+            hooks.slow = false;
+            resolve({ downloads: next });
+          };
+        });
+      }
       return Promise.resolve({ downloads: next });
     }
     return Promise.resolve({});
@@ -107,6 +118,8 @@ async function flush() {
 beforeEach(() => {
   hooks.gets.length = 0;
   hooks.downloads = [[]];
+  hooks.slow = false;
+  hooks.release = null;
   hooks.library = view(HERE, "This PC has 64 GB of memory.");
 });
 afterEach(() => {
@@ -179,6 +192,28 @@ describe("Model servers › Models: a server on another computer", () => {
       await vi.advanceTimersByTimeAsync(REMOTE_POLL_MS * 5);
     });
     expect(downloadReads()).toBe(1);
+  });
+
+  it("reads one at a time: a computer slow to answer never piles reads up", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: false });
+    hooks.downloads = [[remoteRow("downloading")]];
+    render(<ModelLibrary />);
+    await flush();
+    expect(downloadReads()).toBe(1);
+    hooks.slow = true;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(REMOTE_POLL_MS);
+    });
+    expect(downloadReads()).toBe(2);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(REMOTE_POLL_MS * 5);
+    });
+    expect(downloadReads()).toBe(2);
+    await act(async () => {
+      hooks.release?.();
+      await vi.advanceTimersByTimeAsync(REMOTE_POLL_MS);
+    });
+    expect(downloadReads()).toBe(3);
   });
 
   it("reads nothing again while the window is hidden, and again once it shows", async () => {

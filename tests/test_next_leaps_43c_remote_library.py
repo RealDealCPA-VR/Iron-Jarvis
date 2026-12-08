@@ -737,6 +737,35 @@ async def test_the_laptop_cancels_the_download_it_asked_for_on_the_desk(
     assert kept.state == "stopped" and kept.error == P.CANCELLED_WORDS
 
 
+async def test_the_downloads_list_asks_every_paired_computer_at_once(tmp_path, monkeypatch):
+    """A computer that sleeps (each read waits up to its limit) holds up none
+    of the others: each is asked before any answers."""
+    from iron_jarvis.peers import library_door as LD
+
+    d, _, _ = _wire(tmp_path, [], monkeypatch=monkeypatch)
+    d.peer_libraries = {
+        p: {"name": name, "manage": True,
+            "servers": [{"id": "box", "label": f"{name} · Ollama", "kind": "ollama", "downloads": True}]}
+        for p, name in (("p1", "desk"), ("p2", "studio"))
+    }
+    asked: list[str] = []
+    both = asyncio.Event()
+
+    async def fake_ask(_d, t, method, path, **_kw):
+        assert (method, path) == ("GET", LD.DOWNLOADS_PATH)
+        asked.append(t.computer)
+        if len(asked) == 2:
+            both.set()
+        # Asked one at a time, the first would wait here for a second that never comes.
+        await asyncio.wait_for(both.wait(), 10)
+        return {"downloads": [{"id": f"dl_{t.computer}", "node_id": "box", "model": QWEN, "state": "downloading"}]}
+
+    monkeypatch.setattr(LD, "_ask", fake_ask)
+    rows = await LD.downloads(d)
+    assert sorted(asked) == ["desk", "studio"]
+    assert sorted(r["server"] for r in rows) == ["desk · Ollama", "studio · Ollama"]
+
+
 @pytest.mark.parametrize("remover", ["desk", "laptop"])
 async def test_removing_the_pairing_stops_the_download_it_asked_for(
     tmp_path, lan, boxes, monkeypatch, remover  # noqa: F811
