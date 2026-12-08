@@ -330,7 +330,7 @@ def test_a_number_in_its_usual_written_forms_is_right(reply):
 
 @pytest.mark.parametrize("reply", [
     "1480", "4800", "480.5", "480,000", "CC-480", "R480", "2026-480", "4/480", "10:480", "1,480.00", "-480",
-    "480.006",
+    "480.006", "480-500", "480/2", "480:15", "480,5",
 ])
 def test_the_number_inside_a_longer_number_or_code_is_not_the_answer(reply):
     assert S.grade_one(reply, num(480, 0.005)) == "wrong"
