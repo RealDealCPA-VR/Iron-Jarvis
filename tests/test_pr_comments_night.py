@@ -42,6 +42,22 @@ Pinned:
   them in its one notice;
 * a night older than every kept summary is not made again on every pass;
 * a step the night posture declined is never committed.
+
+26-d review round 2:
+
+* the pay-per-use limit holds across turns: each turn's spend is kept in the
+  month's figure as it ends, so the next answer gets only what is left after
+  it and one with nothing left does not run; a night task's turn spends from
+  the same room; turns going at once share it live; an answer cut where the
+  room ran out is never committed;
+* "write access" is read from GitHub for a member or a collaborator (once per
+  author, asked again after a failure), never taken from their association;
+* a session gets at most ``MAX_PER_NIGHT`` comments a night, all its runs
+  together (the chat card's number);
+* the pass skips a plan-first session in words, starts nothing while every
+  "Runs at once" slot is busy, and passes over a session whose own night task
+  runs or whose checks are being fixed;
+* the PC's keep-awake asks the records and git only near the night.
 """
 
 from __future__ import annotations
@@ -729,6 +745,55 @@ async def test_an_answer_cut_at_what_was_left_is_never_committed(app, tmp_path, 
     _nothing_left_the_pc(w)
 
 
+class NeighbourModel(AnswerModel):
+    """As the answer's first call is made, ANOTHER turn Iron Jarvis runs by
+    itself (a night task's, say) is listed and spends ``dollars``."""
+
+    def __init__(self, files, dollars: float) -> None:
+        super().__init__(files)
+        self.dollars = dollars
+        self.calls = 0
+
+    async def stream(self, **kw):
+        self.calls += 1
+        if self.calls == 1:
+            NP.begin("bt_neighbour", 5.0, lambda: 4.5)
+            NP.note("bt_neighbour", self.dollars)
+        async for item in super().stream(**kw):
+            yield item
+
+
+async def test_an_answer_stops_when_a_turn_going_at_once_spends_what_was_left(app, tmp_path, monkeypatch):
+    """Turns going at once share ONE room (``night_pay.SharedPayCap``, given
+    to the real turn): the answer's own spend is next to nothing, but the
+    other turn spends the $0.50 that was left while it runs, so the answer
+    stops at its next step and is never committed."""
+    from iron_jarvis.agents import model_team as MT
+    from iron_jarvis.harness import attempt_spend
+
+    w = await _world(app, tmp_path, monkeypatch)
+    sid = w["sid"]
+    engine, config = app.state.platform.engine, app.state.platform.config
+    ids = _three(app, sid, 1470)
+    model = _wire(app, NeighbourModel({1: {"app.py": "x = 3\n"}, 2: {"util.py": "y = 1\n"}}, 0.5))
+    monkeypatch.setattr(MT, "cost_type", lambda *a, **k: MT.COST_PAY)
+    assert attempt_spend.record(engine, thread_id="t-earlier", turn_id="bt_earlier", attempt="try1",
+                                provider="anthropic", model="claude-sonnet-4-5", cost_usd=4.5)
+    config.team_paid_cap_usd = 5.0
+    app.state.clock["now"] = _local(23, 30)
+    try:
+        await _pass(app, sid)
+        assert model.calls >= 1 and NP.listed("bt_neighbour")
+        assert _commits(w) == [], "an answer went on past the room a turn going at once spent"
+        [run] = _runs(app)
+        assert run["state"] == PN.STOPPED and run["done"] == 0 and run["stop"] == W.ANSWER_PAY_WORDS, run
+        rows = PC.get_rows(engine, sid, ids)
+        assert rows[0]["state"] == PC.NEW and rows[1]["state"] == PC.NEW, rows
+        _nothing_left_the_pc(w)
+    finally:
+        NP.forget("bt_neighbour")
+
+
 async def test_a_night_tasks_turn_spends_from_the_same_room(app, tmp_path, monkeypatch):
     """The other door of the kind: a night task's turn on a model billed per
     use is kept in the month's figure as it ends (before, a night task's own
@@ -754,6 +819,13 @@ async def test_a_night_tasks_turn_spends_from_the_same_room(app, tmp_path, monke
     assert [a for a, _t, _c in spent] == [N.BY_NIGHT] and spent[0][2] > 0.1, spent
     assert MT.paid_spend_this_month(app.state.platform) == pytest.approx(spent[0][2])
     assert NR.pay_room(app.state.platform, "anthropic", "claude-sonnet-4-5") == pytest.approx(5.0 - spent[0][2])
+    # Its other readers (the attempts' night room, the phone's card) count
+    # what a turn going now has spent so far too.
+    assert NP.begin("bt_going", 5.0, lambda: spent[0][2]) == pytest.approx(5.0 - spent[0][2])
+    NP.note("bt_going", 0.2)
+    assert NR.pay_room(app.state.platform, "anthropic", "claude-sonnet-4-5") == pytest.approx(
+        5.0 - spent[0][2] - 0.2)
+    NP.forget("bt_going")
 
 
 def test_turns_going_at_once_share_one_room():

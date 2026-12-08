@@ -140,14 +140,19 @@ branch and your replies.
   turn on **Answer review comments overnight** for the folder. It starts off.
   The folder's repository must have its remote on GitHub. In chat: "answer
   review comments overnight in this folder" (it asks first, and has Undo).
-- **Only people with write access.** Comments from the repository's owner,
-  members and collaborators are answered overnight. A comment from anyone
-  else waits on the card for your tick, as before.
+- **Only people with write access.** The repository owner's comments are
+  answered overnight. For a member or a collaborator, Iron Jarvis first asks
+  GitHub whether that person can write to the repository (once, with your own
+  GitHub sign-in, read only), and answers only when they can. A comment from
+  anyone else, or from someone GitHub did not say, waits on the card for
+  your tick, as before.
 - **Inside the night window only.** Nothing starts outside it, nothing starts
   under Emergency stop, and a run stops before its next comment once the
   window closes. A session whose run stopped gets no second run that night.
   Each session's run counts as one of **Night tasks at once**, the same as a
   night task, so the two together never pass that number.
+- **At most 20 a night per session.** All of a session's runs in one night
+  together answer at most 20 comments. The rest wait for the next night.
 - **Open pull requests only.** A pull request merged or closed on GitHub, or
   one with no new comment for 30 days, is passed over. The PC is not kept
   awake for it, nor for a session set to plan first, a folder with changes
@@ -157,10 +162,13 @@ branch and your replies.
   step that needs your OK is not done, and that answer is not committed. A
   comment whose answer stopped is not tried again by itself: it waits for
   your **Answer these**. Emergency stop stops the run at once.
-- **Your pay-per-use limit holds.** On a model billed per use, each answer
-  may spend only what is left of your pay-per-use limit (Settings › Models ›
-  Model team), as a night task's turn may. With nothing left, or the limit at
-  $0, no comment is answered, and Last night says why.
+- **Your pay-per-use limit holds.** On a model billed per use, the answers
+  and the night tasks share what is left of your pay-per-use limit (Settings ›
+  Models › Model team). What each answer spends counts toward the month as
+  it ends, so the next one gets only what is left after it, and work running
+  at the same time never spends more than that together. An answer that
+  reaches the limit stops and is not committed. With nothing left, or the
+  limit at $0, no comment is answered, and Last night says why.
 - **Nothing leaves this PC.** Each answer is one commit on the session's
   branch, not pushed, and no reply is posted. In the morning, **Last night**
   lists each session: *2 review comments answered on ij/fix (2 commits), not
