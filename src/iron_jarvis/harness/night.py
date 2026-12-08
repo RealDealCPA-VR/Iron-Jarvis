@@ -1574,6 +1574,54 @@ TASK_STARTERS = (BY_NIGHT, BY_PHONE)
 #: itself — not after a restart, not by an account's wait
 #: (``routes/build.guarded_turn``): the work that owns it has already ended.
 GUARDED_STARTERS = (BY_CI, BY_SETTLE, BY_COMMENTS)
+#: 26-d review round 3: the key on a turn's question line naming who started
+#: it under the guarded posture (one of :data:`GUARDED_STARTERS`; written only
+#: then, by ``routes/build.start_build_turn``).
+GUARDED_KEY = "guardedBy"
+
+
+def guarded_by(messages: "list[dict[str, Any]]", turn_id: str = "") -> str:
+    """Who started, under the guarded posture, turn ``turn_id`` (its question
+    line, never a steer note) — or with no id the session's NEWEST question —
+    read from its :data:`GUARDED_KEY`; "" when a person, the night or a
+    carry-on started it (26-d review round 3, ``routes/build.guarded_turn``;
+    here since round 4 so the overnight pass's keep-awake reads the same
+    rule). Pure."""
+    rows = [m for m in messages or [] if isinstance(m, dict)
+            and m.get("role") == "user" and not m.get("steer")]
+    if turn_id:
+        line = next((m for m in rows if m.get("turnId") == turn_id), None)
+    else:
+        line = rows[-1] if rows else None
+    if line is None:
+        return ""
+    by = str(line.get(GUARDED_KEY) or "")
+    return by if by in GUARDED_STARTERS else ""
+
+
+def reply_waits_on_account(setup: "dict[str, Any]", messages: "list[dict[str, Any]]") -> bool:
+    """26-d review round 4: does a reply of this session WAIT ON ITS ACCOUNT —
+    a "Resume when ready" wait is armed (by the user's press or by itself), or
+    the account's limit card is on the session for a reply the user may still
+    carry on with Resume when ready? The rule ``routes/build.resume_refusal``
+    and ``plan_run_refusal`` already read ("it waits on its account"). A turn
+    Iron Jarvis starts by itself under the guarded posture never starts over
+    it (``routes/build.reply_waits``): it would end that wait, or take over the
+    card, and the reply would never be carried on.
+
+    A card of a turn a guarded starter began (its ``turn_id``'s question says
+    so, :func:`guarded_by`) is not one: that reply is never carried on, by
+    itself or by the press, so a turn after it takes nothing from anyone.
+    Pure (``messages`` is read only for a card with no wait)."""
+    if setup.get("account_wait"):
+        return True
+    card = setup.get("account_limit")
+    if not card:
+        return False
+    if not isinstance(card, dict):
+        return True
+    turn = str(card.get("turn_id") or "")
+    return not (turn and guarded_by(messages, turn))
 
 
 def may_run_now(task: "dict[str, Any] | None", config: Any, now: "datetime | None" = None) -> bool:
@@ -1963,4 +2011,5 @@ __all__ = [
     "morning_of", "outcome_of", "posture_setup", "remove_task", "reset_turn", "running_task_for",
     "set_morning", "set_session",
     "set_turn", "stop_unattended_turns", "task_minutes", "try_on_of", "unattended_turns", "view",
+    "GUARDED_KEY", "GUARDED_STARTERS", "guarded_by", "reply_waits_on_account",
 ]

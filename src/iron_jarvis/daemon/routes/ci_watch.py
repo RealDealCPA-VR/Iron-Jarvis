@@ -931,6 +931,14 @@ async def _start_fix(d: Any, thread_id: str, title: str, facts: dict[str, str], 
         # A running reply ALWAYS blocks a new fix turn — and nothing is read
         # from GitHub meanwhile: the fix waits for the session to be free.
         return
+    from .build import REPLY_WAITS, reply_waits
+
+    if await asyncio.to_thread(reply_waits, d, thread_id):
+        # 26-d review round 4: so does a reply still to be carried on (its
+        # account's wait or limit card, a restart's resume not run yet): the
+        # fix turn would end that wait. Nothing read, nothing said; the next
+        # pass looks again (the start refuses it too, inside its hold).
+        return
     round_ = int(rec.get("rounds") or 0) + 1
     if round_ > CI.MAX_ROUNDS:
         await _end(d, thread_id, title, CI.GAVE_UP, CI.KIND_GAVE_UP,
@@ -1016,6 +1024,13 @@ async def _start_fix(d: Any, thread_id: str, title: str, facts: dict[str, str], 
                                 due_low_trust=low_trust if revising else "")
         return
     except HTTPException as exc:
+        if exc.detail == REPLY_WAITS:
+            # 26-d review round 4: a reply to carry on came up meanwhile: the
+            # fix waits for it, as for the user's own message.
+            await asyncio.to_thread(CI.save, engine, thread_id, state=CI.FIX_DUE, turn_id="", rounds=round_ - 1,
+                                    due_text=text if revising else "", due_note=note if revising else "",
+                                    due_low_trust=low_trust if revising else "")
+            return
         if exc.detail == UNATTENDED_REFUSAL:
             await _end(d, thread_id, title, CI.STOPPED, CI.KIND_STOPPED, EMERGENCY_WORDS, local_only=local_only)
         else:

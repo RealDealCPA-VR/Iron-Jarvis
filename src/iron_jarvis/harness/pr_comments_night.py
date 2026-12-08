@@ -358,17 +358,21 @@ def waiting(engine: Any, config: Any = None, now: "datetime | None" = None) -> b
     the comment is this pull request's and ready (:func:`ready`), the session
     is not :func:`left_out`, not set to plan first, may begin a run tonight
     (:func:`may_begin`, with ``config``) and its folder has no changes. A
-    session busy for a moment (a reply, a check fix, its own night task)
-    still counts: the pass takes it later. BLOCKING; never raises."""
+    session busy for a moment (a reply, a check fix, its own night task, the
+    boot's resume pass) still counts: the pass takes it later. Review round 4:
+    a session whose reply waits on its account (``night.reply_waits_on_account``,
+    the pass's own rule) does not — the PC is not held awake for it.
+    BLOCKING; never raises."""
     try:
         folders = switched_on(engine)
         if not folders:
             return False
         from ..core.models import ChatThreadRecord
         from . import ci_fix as CI
+        from . import night as N
         from . import pr_comments as PC
         from .branches import facts_of
-        from .sessions import MODE_PLAN, _setup
+        from .sessions import MODE_PLAN, _messages, _setup
 
         found: list[tuple[str, dict[str, Any], set[str]]] = []
         with session_scope(engine) as db:
@@ -392,8 +396,12 @@ def waiting(engine: Any, config: Any = None, now: "datetime | None" = None) -> b
                 if thread is None or getattr(thread, "archived_at", None):
                     continue
                 setup = _setup(thread)
-                if folder_key_of(setup) in folders:
-                    found.append((tid, setup, pr_urls))
+                if folder_key_of(setup) not in folders:
+                    continue
+                messages = _messages(thread) if setup.get("account_limit") and not setup.get("account_wait") else []
+                if N.reply_waits_on_account(setup, messages):
+                    continue  # round 4: the pass passes it over until the reply is carried on
+                found.append((tid, setup, pr_urls))
         night = tonight(config, now) if config is not None else ""
         for tid, setup, pr_urls in found:
             facts = facts_of(setup) or {}

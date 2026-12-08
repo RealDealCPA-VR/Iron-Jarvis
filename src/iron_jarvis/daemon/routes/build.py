@@ -75,6 +75,7 @@ from ..schemas import ChatArchiveBody, ChatBody, ChatMessageBody
 from ...core import auto_approve as _auto_approve
 from ...core.ids import utcnow
 from ...core.turns import STOP_BY_YOU, TURNS
+from ...harness import night as _night_rules
 from ...harness import session_grants as _session_grants
 from ...harness import sessions as S
 
@@ -3546,33 +3547,106 @@ def _newer_message(messages: "list[dict[str, Any]]", idx: int) -> bool:
 
 #: 26-d review round 3: the question line's key naming who started a turn
 #: under the guarded posture (``night.GUARDED_STARTERS``; written only then).
-GUARDED_KEY = "guardedBy"
+GUARDED_KEY = _night_rules.GUARDED_KEY
 #: ...and why a carry-on by itself of such a turn does not start (a restart's
 #: pass logs it; an account's wait ends with it on the session's limit card).
 GUARDED_CARRY_ON = (
     "Iron Jarvis started this reply by itself, to fix failing checks, settle a clash with the main branch or answer "
     "review comments, so it is never carried on by itself. Send a message to carry on."
 )
+#: 26-d review round 4: ...and when the reply a carry-on is for is not such a
+#: turn, but Iron Jarvis started one AFTER it (carrying on would run that
+#: turn's outside words under the session's own posture). The start gate
+#: below keeps such a turn from starting while a reply waits; this is the
+#: true sentence should one have started anyway.
+GUARDED_AFTER = (
+    "Iron Jarvis started a reply of its own after this one, to fix failing checks, settle a clash with the main "
+    "branch or answer review comments, so this one is no longer carried on by itself. Send a message to carry on."
+)
+#: 26-d review round 4: why a turn Iron Jarvis starts by itself under the
+#: guarded posture (``night.GUARDED_STARTERS``) does not start now — a reply of
+#: the session still waits to be carried on (:func:`reply_waits`). It goes
+#: away by itself: the checks watch and the overnight pass look again later;
+#: a settle puts its merge back in these words.
+REPLY_WAITS = (
+    "A reply in this session is waiting to be carried on (at its account's reset, or after a restart), so Iron "
+    "Jarvis starts nothing of its own in it until then."
+)
 
 
 def guarded_turn(messages: "list[dict[str, Any]]", turn_id: str = "") -> str:
     """26-d review round 3: who started, under the guarded posture, the turn
     a carry-on would carry on — turn ``turn_id``'s question line (a restart's
-    resume), or with no id the session's NEWEST question (what an account's
-    wait carries on) — read from its :data:`GUARDED_KEY`; "" when a person, the
-    night or a carry-on started it. Pure."""
-    from ...harness import night as _night
+    resume, the reply an account's wait was armed for: :func:`wait_turn_of`),
+    or with no id the session's NEWEST question — read from its
+    :data:`GUARDED_KEY`; "" when a person, the night or a carry-on started it
+    (``night.guarded_by``). Pure."""
+    return _night_rules.guarded_by(messages, turn_id)
 
-    if turn_id:
-        idx = _question_index(messages, turn_id)
-    else:
-        idx = next((i for i in range(len(messages) - 1, -1, -1)
-                    if isinstance(messages[i], dict) and messages[i].get("role") == "user"
-                    and not messages[i].get("steer")), None)
-    if idx is None:
-        return ""
-    by = str(messages[idx].get(GUARDED_KEY) or "")
-    return by if by in _night.GUARDED_STARTERS else ""
+
+def wait_turn_of(setup: dict[str, Any]) -> str:
+    """26-d review round 4: the reply an account's wait carries on — the turn
+    of the session's limit card (``account_limit.turn_id``) while the card is
+    of the session's account; "" when that is not known (then the newest
+    question is read). Pure."""
+    card = setup.get("account_limit")
+    if isinstance(card, dict) and card.get("account") == setup.get("account"):
+        return str(card.get("turn_id") or "")
+    return ""
+
+
+def guarded_refusal(messages: "list[dict[str, Any]]", turn_id: str) -> str:
+    """26-d review round 4: why a carry-on of turn ``turn_id`` (a restart's
+    resume, the reply a wait was armed for; "" = the newest question) is not
+    started by itself, or "": :data:`GUARDED_CARRY_ON` when a guarded starter
+    began THAT turn, :data:`GUARDED_AFTER` when one began a newer turn. A
+    person's wait is never ended in words about another reply. Pure."""
+    if guarded_turn(messages, turn_id):
+        return GUARDED_CARRY_ON
+    if turn_id and guarded_turn(messages):
+        return GUARDED_AFTER
+    return ""
+
+
+def reply_waits(d: Any, thread_id: str, row: Any = None) -> bool:
+    """26-d review round 4: does a reply of this session still WAIT TO BE
+    CARRIED ON, so that no turn Iron Jarvis starts by itself under the guarded
+    posture may start over it? Either
+
+    * it waits on its account (``night.reply_waits_on_account``: a "Resume
+      when ready" wait, or the limit card of a reply that may still be carried
+      on) — the rule :func:`resume_refusal` and :func:`plan_run_refusal` read;
+    * or the boot's resume pass has not run yet (``build_resume_done``) and a
+      reply of the session a restart cut off is kept for it (``reply_record``,
+      not one this process runs; one parked on the user is never carried on) —
+      the rule the night's own tasks wait on (``routes/night.settle_running``).
+
+    BLOCKING. Unreadable records count as waiting (the starter looks again
+    later); never raises."""
+    from ...harness import reply_record as RR
+
+    try:
+        if row is None:
+            row = S.get_row(d.platform.engine, thread_id)
+            if row is None:
+                return False
+        setup = _setup_of(row)
+        messages = S._messages(row) if setup.get("account_limit") and not setup.get("account_wait") else []
+        if _night_rules.reply_waits_on_account(setup, messages):
+            return True
+        if getattr(d.platform, "build_resume_done", False):
+            return False
+        from .chat import _turn_logs
+
+        logs = _turn_logs(d)
+        return any(
+            str(r.get("thread_id") or "") == thread_id and not r.get("waiting")
+            and logs.get(str(r.get("turn_id") or "")) is None
+            for r in RR.kept(d.platform.engine)
+        )
+    except Exception:  # noqa: BLE001 — unknown: the starter waits and looks again
+        log.warning("reading whether a reply of build session %s waits failed", thread_id, exc_info=True)
+        return True
 
 
 def _person_question(row: Any) -> str:
@@ -3912,7 +3986,9 @@ async def start_build_turn(d: Any, thread_id: str, text: str, turn_id: str, *,
     (``night.GUARDED_STARTERS`` with no night task) says so on its question
     (:data:`GUARDED_KEY`), and a carry-on by itself (``"wait"``,
     ``"restart"``) of such a turn is refused (:data:`GUARDED_CARRY_ON`,
-    :func:`guarded_turn`)."""
+    :func:`guarded_turn`). Review round 4: a wait reads the reply it was armed
+    for (:func:`wait_turn_of`), and a guarded start never starts over a reply
+    still to be carried on (:func:`reply_waits`, :data:`REPLY_WAITS`)."""
     from .chat import _turn_logs
     from ...harness import night as _night
     from ...harness import reply_record as RR
@@ -3985,8 +4061,23 @@ async def start_build_turn(d: Any, thread_id: str, text: str, turn_id: str, *,
             # read under the session's OWN posture, and the work that owned
             # the turn has already said it stopped. Checked inside the
             # session's start hold, so no such turn starts in between.
-            if guarded_turn(await asyncio.to_thread(S._messages, row), resume_turn):
-                raise HTTPException(status_code=409, detail=GUARDED_CARRY_ON)
+            # Review round 4: an account's wait reads the reply it was armed
+            # for (its card's turn), never just the newest question — and a
+            # newer guarded turn is said as one (:func:`guarded_refusal`).
+            carried = resume_turn if started_by == _night.BY_RESTART else wait_turn_of(_setup_of(row))
+            why = guarded_refusal(await asyncio.to_thread(S._messages, row), carried)
+            if why:
+                raise HTTPException(status_code=409, detail=why)
+        if started_by in _night.GUARDED_STARTERS and await asyncio.to_thread(reply_waits, d, thread_id, row):
+            # 26-d review round 4: a turn Iron Jarvis starts by itself under
+            # the guarded posture (a check fix, a settle, an overnight answer)
+            # NEVER starts over a reply of the session still to be carried on
+            # — an account's wait or limit card, or a reply a restart cut off
+            # that the boot's resume pass has not carried on yet. It would end
+            # that wait (or take over the card) and the reply would never be
+            # carried on. Checked inside the session's start hold, on the row
+            # read in it; the starters wait and look again (REPLY_WAITS).
+            raise HTTPException(status_code=409, detail=REPLY_WAITS)
         folder = S.folder_of(row)
         if folder and S.is_folderless(row) and await asyncio.to_thread(_make_again, folder):
             # v1.379.0 review: the user removed this session's own folder
@@ -4976,6 +5067,10 @@ WAIT_ENDED_WORDS = (
     "Iron Jarvis stopped waiting to carry this reply on, because it cannot start: {why}"
     " Once that is fixed, press Resume when ready, or send a message."
 )
+#: 26-d review round 4: ...and when nothing can fix it (a reply Iron Jarvis
+#: started under the guarded posture, or one it started after this reply:
+#: Resume when ready refuses it too) — never "press Resume when ready".
+WAIT_ENDED_FOR_GOOD_WORDS = "Iron Jarvis stopped waiting to carry this reply on: {why}"
 #: ...and when a PASSING refusal went on for :data:`WAIT_GIVE_UP_S`.
 WAIT_GAVE_UP_WORDS = (
     "Iron Jarvis stopped waiting to carry this reply on: for a whole day it could not start. The last"
@@ -5036,6 +5131,8 @@ async def _wait_refused(platform: Any, thread_id: str, setup: dict[str, Any], wa
         if (when - first).total_seconds() < WAIT_GIVE_UP_S:
             return
         words = WAIT_GAVE_UP_WORDS.format(why=why)
+    elif str(getattr(exc, "detail", "") or "") in (GUARDED_CARRY_ON, GUARDED_AFTER):
+        words = WAIT_ENDED_FOR_GOOD_WORDS.format(why=why)
     else:
         words = WAIT_ENDED_WORDS.format(why=why)
     try:
@@ -7090,11 +7187,13 @@ def register(app: FastAPI, d: Any) -> None:
         setup = _setup_of(row)
         if not setup.get("account"):
             raise HTTPException(status_code=409, detail=NO_ACCOUNT)
-        if guarded_turn(await asyncio.to_thread(S._messages, row)):
+        why = guarded_refusal(await asyncio.to_thread(S._messages, row), wait_turn_of(setup))
+        if why:
             # 26-d review round 3: the wait would carry on a turn started
             # under the guarded posture by itself, later, with nobody there
             # (the wait loop's start refuses it too): said now, in words.
-            raise HTTPException(status_code=409, detail=GUARDED_CARRY_ON)
+            # Round 4: the reply the card is for, by the wait loop's own rule.
+            raise HTTPException(status_code=409, detail=why)
         limit = setup.get("account_limit") if isinstance(setup.get("account_limit"), dict) else None
         if limit is not None and limit.get("account") != setup.get("account"):
             limit = None

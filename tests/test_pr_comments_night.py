@@ -1272,3 +1272,114 @@ def test_the_records_and_git_are_asked_only_near_the_night(app, monkeypatch):
     assert N.awake_needed(engine, config, _local(20, 0))
     assert N.awake_needed(engine, config, _local(23, 30))
     assert len(asked) == 2
+
+
+# --------------------------------------------------------------------------- #
+# 26-d review round 4: never over a reply still to be carried on
+# --------------------------------------------------------------------------- #
+
+
+def _untouched(app, sid: str, ids: list[str]) -> None:
+    assert all(r["state"] == PC.NEW and not r["night_tried_at"]
+               for r in PC.get_rows(app.state.platform.engine, sid, ids))
+
+
+async def test_the_pass_never_starts_over_a_reply_waiting_on_its_account(app, tmp_path, monkeypatch):
+    """A person's reply waits on its account — its wait armed, or its card
+    waiting for the press: the pass passes the session over (nothing read
+    from GitHub, no comment tried, no run kept) and the PC is not held awake
+    for it; once the reply is carried on, the comments are answered."""
+    w = await _world(app, tmp_path, monkeypatch)
+    sid = w["sid"]
+    engine, config = app.state.platform.engine, app.state.platform.config
+    ids = _three(app, sid, 2100)
+    model = _wire(app, AnswerModel({1: {"app.py": "x = 3\n"}}))
+    app.state.clock["now"] = _local(23, 30)
+    account = str(setup_of(app, sid).get("account") or "")
+    for state in (
+        {"account_wait": {"account": account, "armed_at": "2026-11-20T22:00:00+00:00", "auto": True}},
+        {"account_wait": None, "account_limit": {"account": account, "turn_id": "p-1"}},
+    ):
+        S.update(engine, sid, setup=state)
+        assert not N.awake_needed(engine, config, _local(23, 30)), state
+        assert (await _pass(app, sid))["answers"] == [], state
+        assert model.sent == [] and _runs(app) == [] and _role_reads(w["fake"]) == [], state
+        _untouched(app, sid, ids)
+    S.update(engine, sid, setup={"account_limit": None})
+    assert N.awake_needed(engine, config, _local(23, 30))
+    assert (await _pass(app, sid))["answers"] == [sid]
+
+
+async def test_a_reply_to_carry_on_that_comes_up_as_the_run_starts_leaves_the_comments_as_they_were(
+    app, tmp_path, monkeypatch,
+):
+    """The pass looked and saw nothing waiting; by the start, a reply waits
+    (the start refuses it inside its hold): the run is dropped, never kept
+    as skipped, and no comment is tried."""
+    from iron_jarvis.daemon.routes import build as BR
+
+    w = await _world(app, tmp_path, monkeypatch)
+    sid = w["sid"]
+    engine = app.state.platform.engine
+    ids = _three(app, sid, 2200)
+    model = _wire(app, AnswerModel({1: {"app.py": "x = 3\n"}}))
+    app.state.clock["now"] = _local(23, 30)
+    real = BR.reply_waits
+    looks: list[bool] = []
+
+    def late(d, thread_id, row=None):
+        if not looks:
+            looks.append(False)
+            S.update(engine, sid, setup={"account_wait": {"account": "", "armed_at": "2026-11-20T22:00:00+00:00"}})
+            return False
+        got = real(d, thread_id, row)
+        looks.append(got)
+        return got
+
+    monkeypatch.setattr(BR, "reply_waits", late)
+    assert await NCm.answers_pass(app.state.d) == []
+    assert looks == [False, True], looks
+    assert model.sent == [] and _runs(app) == [] and NCm._LIVE == set()
+    _untouched(app, sid, ids)
+
+
+async def test_after_a_restart_the_pass_waits_for_the_resume_pass_and_the_persons_reply_is_carried_on(
+    app, tmp_path, monkeypatch,
+):
+    """Door B of review round 4: at boot inside the window the night's pass
+    runs at once, while the boot's resume pass still waits for the app's
+    packs. The pass starts nothing over the person's cut-off reply; the
+    resume pass carries it on; then the comments are answered."""
+    from iron_jarvis.daemon.routes import build as BR
+    from iron_jarvis.harness import reply_record as RR
+    from iron_jarvis.providers.adapters.base import ToolCall
+    from tests.test_build_resume_v1391 import Hold, _reboot
+    from tests.test_build_sessions_v1367 import Script, until, wire
+
+    w = await _world(app, tmp_path, monkeypatch)
+    sid = w["sid"]
+    ids = _three(app, sid, 2300)
+    hold = Hold()
+    wire(app, Script([[ToolCall(id="c1", name="Read", arguments={"file_path": "app.py"})], hold]))
+    await BR.start_build_turn(app.state.d, sid, "read app.py and tell me", "bt-p")
+    await asyncio.wait_for(hold.reached.wait(), 60)
+    await app.state.platform.turn_logs.shutdown()
+    hold.gate.set()
+    assert RR.has_record(app.state.platform.engine, "bt-p")
+
+    second = _reboot(str(tmp_path / "home"))
+    model = _wire(second, AnswerModel({1: {"app.py": "x = 3\n"}}))
+    app.state.clock["now"] = _local(23, 30)
+    assert await NCm.answers_pass(second.state.d) == []
+    assert model.sent == [] and _runs(second) == [] and _role_reads(w["fake"]) == []
+    _untouched(second, sid, ids)
+
+    wire(second, Script(["Carried on."]))
+    assert await BR.resume_after_restart(second.state.d) == [sid]
+    logs = second.state.platform.turn_logs
+    new = await until(lambda: next((lg for lg in list(logs._logs.values()) if lg.thread_id == sid), None))
+    await until(lambda: new.status != "running", 60)
+    assert [m for m in messages_of(second, sid) if m.get("resumedFrom") == "bt-p"]
+
+    _wire(second, AnswerModel({1: {"app.py": "x = 3\n"}, 2: {"util.py": "def helper():\n    return 1\n"}}))
+    assert (await _pass(second, sid))["answers"] == [sid]

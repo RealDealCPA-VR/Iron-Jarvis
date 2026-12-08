@@ -13,7 +13,9 @@ the answering is 26-b's ``routes/ci_watch.answer_each``).
   posture for that turn only, on Emergency stop's list, and holding a "Runs
   at once" slot (the night's tasks count against the same number). Each
   answer is one commit on the session's branch; NOTHING is pushed or posted
-  (the Push and reply card waits for the user's one press, D-26.1).
+  (the Push and reply card waits for the user's one press, D-26.1). Never in
+  a session whose reply still waits to be carried on (review round 4,
+  ``routes/build.reply_waits``).
 * ``POST /build/night/comments {folder, on}`` — the folder's switch (off
   until the user turns it on; on is refused in words for a folder night tasks
   cannot use or one with no GitHub remote).
@@ -142,7 +144,7 @@ async def answers_pass(d: Any) -> list[str]:
     from ...harness import ci_fix as CI
     from ...harness import night_morning as M
     from ...harness.sessions import MODE_PLAN
-    from .build import UNATTENDED_REFUSAL, SessionBusy
+    from .build import REPLY_WAITS, UNATTENDED_REFUSAL, SessionBusy, reply_waits
     from .ci_watch import ANSWER_EMERGENCY_WORDS, _busy, _candidates, start_answers
 
     platform = d.platform
@@ -172,6 +174,13 @@ async def answers_pass(d: Any) -> list[str]:
         # record), comments no longer read, the folder thrown away, or a
         # council's host: passed over in silence.
         if PN.left_out(setup, await asyncio.to_thread(CI.get, engine, thread_id)):
+            continue
+        # 26-d review round 4: a reply of the session still to be carried on
+        # (its account's wait or limit card — ``PN.waiting``'s rule too — or a
+        # reply a restart cut off before the boot's resume pass has run) is
+        # never started over: passed over, nothing read from GitHub, no
+        # comment tried. The start refuses it too, inside its hold.
+        if await asyncio.to_thread(reply_waits, d, thread_id):
             continue
         # 26-d review: at most what is left of the session's night (all its
         # runs together, ``PN.MAX_PER_NIGHT``; ``PN.begin`` checks it again
@@ -213,8 +222,8 @@ async def answers_pass(d: Any) -> list[str]:
             again = True  # the user's own reply won the race: a later pass
         except HTTPException as exc:
             detail = str(exc.detail)
-            if detail in (PC.STILL_ANSWERING, PC.ALREADY_ANSWERING, PC.NOT_NEW):
-                again = True
+            if detail in (PC.STILL_ANSWERING, PC.ALREADY_ANSWERING, PC.NOT_NEW, REPLY_WAITS):
+                again = True  # round 4: REPLY_WAITS — a reply to carry on came up meanwhile
             elif detail == PC.NOT_CLEAN:
                 why = PN.NOT_CLEAN_WORDS
             elif detail == UNATTENDED_REFUSAL:
