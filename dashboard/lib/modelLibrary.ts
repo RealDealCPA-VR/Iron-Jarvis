@@ -20,6 +20,7 @@
  * files mock).
  */
 
+import { useEffect, useRef } from "react";
 import { get, post } from "@/lib/api";
 
 export const LIBRARY_VIEW = "models";
@@ -165,6 +166,9 @@ export interface Download {
   asked_by: string;
   /** Cancel is offered: this computer's own, or one it asked another for. */
   can_cancel: boolean;
+  /** 43-c: the computer it runs on did not answer the last read; the row is
+   *  its last word, and this says so ("" / absent = it answered). */
+  unanswered?: string;
 }
 
 const str = (v: unknown, max = 300): string => (typeof v === "string" ? v.slice(0, max) : "");
@@ -300,13 +304,52 @@ export function decodeDownload(raw: unknown): Download | null {
     remote: r.remote === true,
     asked_by: str(r.asked_by, 80),
     can_cancel: state === "downloading" && (r.remote === true ? r.can_cancel === true : true),
+    unanswered: r.remote === true ? str(r.unanswered, 200) : "",
   };
+}
+
+/** 43-c: a download on another computer is listed here as
+ *  `<server id>~<its id there>` (peers/library_door.REMOTE_SEP). */
+export function isRemoteDownload(id: string): boolean {
+  return id.includes("~");
 }
 
 /** 43-c: is a download on another computer running (then, and only then,
  *  the list is read again every REMOTE_POLL_MS)? */
 export function remoteRunning(list: Download[]): boolean {
   return list.some((d) => d.remote && d.state === "downloading");
+}
+
+/** 43-c: a download on another computer sends no event here. While `active`
+ *  (one runs there, and only then), the downloads are read again every
+ *  REMOTE_POLL_MS, one read at a time (a computer slow to answer never piles
+ *  reads up), and not while the window is hidden; each list read goes to
+ *  `onList`. The Models tab and the chat card under a reply both use it. */
+export function useRemoteDownloadsPoll(active: boolean, onList: (list: Download[]) => void): void {
+  const latest = useRef(onList);
+  latest.current = onList;
+  useEffect(() => {
+    if (!active) return;
+    let live = true;
+    let reading = false;
+    const t = setInterval(() => {
+      if (reading) return;
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+      reading = true;
+      readDownloads()
+        .then((list) => {
+          if (live) latest.current(list);
+        })
+        .catch(() => undefined)
+        .finally(() => {
+          reading = false;
+        });
+    }, REMOTE_POLL_MS);
+    return () => {
+      live = false;
+      clearInterval(t);
+    };
+  }, [active]);
 }
 
 /** Fold one download event into a list (newest first), by id. */
@@ -361,8 +404,9 @@ export function progressWords(d: Download): string {
   if (d.state !== "downloading")
     return (d.error || (d.state === "stopped" ? "Stopped." : "The download did not finish.")) + by;
   const on = d.remote && d.server ? ` · on ${d.server}` : "";
-  if (!total) return `${done} so far${on}${by ? ` ·${by}` : ""}`;
-  return `${done} of ${total}${d.percent !== null ? ` · ${d.percent}%` : ""}${on}${by ? ` ·${by}` : ""}`;
+  const quiet = d.unanswered ? ` · ${d.unanswered}` : "";
+  if (!total) return `${done} so far${on}${by ? ` ·${by}` : ""}${quiet}`;
+  return `${done} of ${total}${d.percent !== null ? ` · ${d.percent}%` : ""}${on}${by ? ` ·${by}` : ""}${quiet}`;
 }
 
 /** 43-d: why "Try it" is not on a server's installed models (its models are

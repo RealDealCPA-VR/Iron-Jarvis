@@ -56,6 +56,12 @@ PEER_NODE_RX = re.compile(r"^peer-[0-9a-f]{10}$")
 #: detail and the hover only (``peers/model_relay``, ``router._peer_said``).
 PEER_SAID_LEAD = " It said: "
 
+#: Next leaps 43-c (review): every read-change-write of the saved servers
+#: (``add``, ``update``, ``remove``, ``set_kind_if``) holds this, so a kind
+#: found in the background is written only to the server it was read from
+#: (its address unchanged, its kind still the one that was asked again).
+_WRITE_LOCK = threading.RLock()
+
 
 def provider_name(node_id: str) -> str:
     return f"{_PROVIDER_PREFIX}{node_id}"
@@ -496,9 +502,10 @@ class FleetRegistry:
         if PEER_NODE_RX.match(node.id or "") or getattr(node, "source", "") == "peer":
             raise ValueError("that node id is kept for model servers a paired computer shares")
         _check_protocol(node.protocol)
-        rows = [n for n in self._stored() if n.id != node.id]
-        rows.append(node)
-        self._save(rows)
+        with _WRITE_LOCK:
+            rows = [n for n in self._stored() if n.id != node.id]
+            rows.append(node)
+            self._save(rows)
         return node
 
     def child_refusal(self, node: FleetNode | None) -> str:
@@ -523,6 +530,25 @@ class FleetRegistry:
         )
 
     def update(self, node_id: str, **fields: Any) -> FleetNode:
+        with _WRITE_LOCK:
+            return self._update(node_id, **fields)
+
+    def set_kind_if(self, node_id: str, *, base_url: str, was: "frozenset[str] | set[str]", kind: str,
+                    at: float) -> "FleetNode | None":
+        """Next leaps 43-c (review): write *kind* (found in the background)
+        only while the saved server *node_id* still has the address it was
+        read at and a kind in *was*; checked and written under one lock with
+        every other change to the saved servers. None when it changed
+        meanwhile (nothing is written)."""
+        with _WRITE_LOCK:
+            now = self.get(node_id)
+            if now is None or now.parent_id or getattr(now, "source", "") == "peer":
+                return None
+            if normalize_root(now.base_url) != normalize_root(base_url) or now.kind not in was:
+                return None
+            return self._update(node_id, kind=kind, kind_detected_at=at)
+
+    def _update(self, node_id: str, **fields: Any) -> FleetNode:
         current = self.get(node_id)
         if current is None:
             raise KeyError(node_id)
@@ -580,10 +606,11 @@ class FleetRegistry:
         # Drop any stored row first (a promoted seed has one; a user node is
         # one). A child row an older build saved on an edit goes with its
         # proxy too.
-        stored = self._stored()
-        rows = [n for n in stored if n.id != node_id and n.parent_id != node_id]
-        if len(rows) != len(stored):
-            self._save(rows)
+        with _WRITE_LOCK:
+            stored = self._stored()
+            rows = [n for n in stored if n.id != node_id and n.parent_id != node_id]
+            if len(rows) != len(stored):
+                self._save(rows)
 
         # v1.330.0: a proxy's children go with it, from every place they are
         # held here: the topology list and the reachability cache. They used

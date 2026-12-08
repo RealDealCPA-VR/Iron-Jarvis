@@ -2406,6 +2406,16 @@ def create_app(project_root: str | None = None) -> FastAPI:
                     )
                     bg_tasks["fleet"] = asyncio.create_task(fleet_sampler.start())
                     log.info("fleet sampler (re)armed")
+                    # Next leaps 43-c (review): a saved server read before LM
+                    # Studio and llama.cpp's router were told apart is asked
+                    # once more, off the loop and bounded, the first time the
+                    # sampler (which asks the same servers) is armed.
+                    if "fleet_kinds" not in bg_tasks:
+                        from ..fleet.probes import recheck_kinds as _recheck_kinds
+
+                        bg_tasks["fleet_kinds"] = asyncio.create_task(
+                            asyncio.to_thread(_recheck_kinds, platform.fleet)
+                        )
                     # No _tick here (v1.229.0): the sampler's on_tick reports
                     # each cycle. Ticking ok at arm time read "healthy" over a
                     # loop whose every cycle failed (audit OBS2).

@@ -542,6 +542,8 @@ async def test_load_and_remove_on_the_desk_from_the_laptop_are_recorded_asked_by
     assert r.status_code == 200, r.text
     words = r.json()["words"]
     assert words.startswith("Loaded ") and " on desk · Ollama." in words
+    # The room was written for desk's own chats, and the answer says whose.
+    assert "chats on desk now plan for that." in words and "; chat now plans" not in words
     assert box.loaded == {"llama3.2:latest": 32768}
     # Remove still needs its card's own press, on the desk too.
     r = await ca.post(f"/fleet/nodes/{nid}/models/remove", json={"model": "llama3.2"})
@@ -637,7 +639,9 @@ def test_answering_a_paired_computer_the_library_is_this_computers_own_servers_o
     d.peer_libraries = {"p9": {"name": "studio", "manage": True,
                                "servers": [{"id": "box", "label": "studio · Ollama", "kind": "ollama"}]}}
     studio = MR.peer_node_id("p9", "box")
-    assert {t.id for t in L.targets(d)} == {"box", "lan", studio}
+    # The library's own views list a paired computer's servers; nothing else does.
+    assert {t.id for t in L.targets(d, paired=True)} == {"box", "lan", studio}
+    assert {t.id for t in L.targets(d)} == {"box", "lan"}
     token = L.ASKING.set(L.Asking(here="desk", caller="laptop", peer_id="p1"))
     try:
         (only,) = L.targets(d)
@@ -816,3 +820,313 @@ async def test_removing_the_pairing_stops_the_download_it_asked_for(
         (kept,) = db.exec(select(ModelDownload)).all()
     assert kept.state == "stopped" and "no longer paired" in kept.error
     assert nid not in [s["id"] for s in (await ca.get("/fleet/library")).json()["servers"]]
+
+
+# --------------------------------------------------------------------------- #
+# C12 (review) a switch-off or an unpairing that lands while the desk gets an
+#     action ready: nothing starts after it
+# --------------------------------------------------------------------------- #
+async def _withdraw(how: str, ca, cb) -> None:
+    if how == "switch-off":
+        r = await cb.patch("/peers/laptop/allows", json={"may_manage_models": False})
+    elif how == "desk-removes":
+        r = await cb.delete("/peers/laptop")
+    else:  # the laptop removes it and tells the desk (``unpair_here`` there)
+        r = await ca.delete("/peers/desk")
+    assert r.status_code == 200, r.text
+
+
+@pytest.mark.parametrize("how", ["switch-off", "desk-removes", "laptop-removes"])
+@pytest.mark.parametrize("press", ["download", "load", "unload", "remove"])
+async def test_an_action_the_desk_was_getting_ready_never_starts_after_the_switch_goes_off(
+    tmp_path, lan, boxes, monkeypatch, how, press  # noqa: F811
+):
+    """The desk reads a model's size (or what its server has) BEFORE it starts
+    the action; the switch goes off, or the pairing is removed, meanwhile. The
+    action is refused in words and never reaches the desk's model server."""
+    from iron_jarvis.peers import allows as A
+    from iron_jarvis.peers import library_door as LD
+
+    _desk_numbers(monkeypatch)
+    box = boxes("ollama")
+    a, b, ca, cb = await _pair_up(tmp_path, lan, box, manage=True)
+    nid = MR.peer_node_id(_peer_id(a), "box")
+    if press == "unload":
+        box.loaded = {"llama3.2:latest": 32768}
+    entered, go = threading.Event(), threading.Event()
+    name = "preview" if press == "download" else "_installed_name"
+    real = getattr(L, name)
+
+    def slow(*args, **kw):
+        if L.asking() is not None:  # the desk, answering the laptop
+            entered.set()
+            go.wait(10)
+        return real(*args, **kw)
+
+    monkeypatch.setattr(L, name, slow)
+    body: dict[str, Any] = {"model": QWEN if press == "download" else "llama3.2"}
+    if press == "remove":
+        body["confirm"] = True  # the card's own press
+    pressed = asyncio.ensure_future(ca.post(f"/fleet/nodes/{nid}/models/{press}", json=body))
+    try:
+        assert await asyncio.to_thread(entered.wait, 10)
+        await _withdraw(how, ca, cb)
+    finally:
+        go.set()
+    r = await pressed
+    assert r.status_code == 403, r.text
+    words = r.json()["detail"]
+    if how == "switch-off":
+        assert words == A.switch_off_words(A.MANAGE_MODELS, "desk", "laptop")
+    else:
+        assert words == LD.no_longer_paired_words("desk")
+    # Nothing reached the desk's model server: no download, load, unload or removal.
+    assert box.calls("POST", "/api/pull") == []
+    assert box.calls("POST", "/api/generate") == [] and box.calls("DELETE", "/api/delete") == []
+    assert "llama3.2:latest" in box.installed
+    with Session(b.state.platform.engine) as db:
+        assert db.exec(select(ModelDownload)).all() == []
+
+
+async def test_a_download_being_started_when_the_switch_goes_off_is_listed_and_stopped(
+    tmp_path, lan, boxes, monkeypatch  # noqa: F811
+):
+    """The other order: the desk has checked the switch and is writing the
+    download's row when the switch goes off. The switch-off's list of
+    downloads to stop waits for that row (one lock), so it is stopped too."""
+    from iron_jarvis.peers import library_door as LD
+
+    _desk_numbers(monkeypatch)
+    box = boxes("ollama")
+    box.mode = "hold"
+    a, b, ca, cb = await _pair_up(tmp_path, lan, box, manage=True)
+    nid = MR.peer_node_id(_peer_id(a), "box")
+    in_start, go, stop_waits = threading.Event(), threading.Event(), threading.Event()
+    real_start, real_listed = P.PullManager.start, P.PullManager.asked_by_peer
+
+    def start(self, *args, **kw):
+        if L.asking() is not None:
+            in_start.set()  # the switch was read as on, under the lock
+            go.wait(10)
+        return real_start(self, *args, **kw)
+
+    def listed(self, *args, **kw):
+        stop_waits.set()  # (with no lock, the stop lists here at once)
+        return real_listed(self, *args, **kw)
+
+    class SpyLock:
+        def __init__(self) -> None:
+            self.real, self.tries = threading.Lock(), 0
+
+        def __enter__(self):
+            self.tries += 1
+            if self.tries >= 2:
+                stop_waits.set()  # the stop is at the lock the start holds
+            self.real.acquire()
+            return self
+
+        def __exit__(self, *exc):
+            self.real.release()
+
+    monkeypatch.setattr(P.PullManager, "start", start)
+    monkeypatch.setattr(P.PullManager, "asked_by_peer", listed)
+    monkeypatch.setattr(LD, "_STILL_LOCK", SpyLock())
+    pressed = asyncio.ensure_future(ca.post(f"/fleet/nodes/{nid}/models/download", json={"model": QWEN}))
+    off = None
+    try:
+        assert await asyncio.to_thread(in_start.wait, 10)
+        off = asyncio.ensure_future(cb.patch("/peers/laptop/allows", json={"may_manage_models": False}))
+        assert await asyncio.to_thread(stop_waits.wait, 10)
+    finally:
+        go.set()
+    r = await pressed
+    assert r.status_code == 200, r.text
+    assert (await off).status_code == 200
+    with Session(b.state.platform.engine) as db:
+        (kept,) = db.exec(select(ModelDownload)).all()
+    assert kept.state == "stopped" and "See and manage my models" in kept.error
+
+
+# --------------------------------------------------------------------------- #
+# C13 (review) a paired computer's servers reach the library's own views only
+# --------------------------------------------------------------------------- #
+class _PairedRegistry:
+    """The test registry, with one server a paired computer shares through
+    "Use my models" (42-a)."""
+
+    def __init__(self, shared: FleetNode, models: list[str]) -> None:
+        self.shared, self.models = shared, models
+
+    def nodes(self) -> list[FleetNode]:
+        return []
+
+    def get(self, node_id: str):
+        return None
+
+    def headers_for(self, node) -> dict[str, str]:
+        return {}
+
+    def peer_nodes(self) -> list[FleetNode]:
+        return [self.shared]
+
+    def peer_models(self, node_id: str) -> list[str]:
+        return list(self.models) if node_id == self.shared.id else []
+
+    def peer_name(self, node_id: str) -> str:
+        return "desk"
+
+
+def _shared_node(server: str = "box") -> FleetNode:
+    return FleetNode(id="peer-0123456789", label=f"desk · {server}", kind="openai-compat", source="peer",
+                     peer_id="p1", base_url=f"http://192.168.1.20:8787/peer/v1/models/{server}")
+
+
+def test_a_paired_computers_server_is_never_a_search_by_meaning_choice(tmp_path, monkeypatch):
+    from iron_jarvis.memory import meaning
+
+    d, _, _ = _wire(tmp_path, [], monkeypatch=monkeypatch)
+    d.fleet = _PairedRegistry(_shared_node(), ["nomic-embed-text:latest"])
+    d.peer_libraries = {"p1": {"name": "desk", "manage": True,
+                               "servers": [{"id": "gpu", "label": "desk · Ollama", "kind": "ollama"}]}}
+    # The library's own views list both of desk's servers.
+    assert {t.id for t in L.targets(d, paired=True)} == {"peer-0123456789", MR.peer_node_id("p1", "gpu")}
+    # Search by meaning, the downloads' places and a press made here: none.
+    assert L.targets(d) == []
+    monkeypatch.setattr(meaning, "BUILTIN", lambda: None)
+    found, _problems = meaning.discover(d)
+    assert found == []
+    assert meaning._target_for(d, "http://192.168.1.20:8787/peer/v1/models/box") is None
+    for nid in ("peer-0123456789", MR.peer_node_id("p1", "gpu")):
+        with pytest.raises(L.LibraryProblem):
+            L.target_for(d, nid)
+
+
+def test_a_server_shared_for_chat_only_says_so_while_see_and_manage_is_on(tmp_path, monkeypatch):
+    """desk lets this computer see and manage its models AND shares, through
+    "Use my models", a server that is not one of its own: that server never
+    reads "switched off"."""
+    d, _, _ = _wire(tmp_path, [], monkeypatch=monkeypatch)
+    d.fleet = _PairedRegistry(_shared_node("gpu"), ["qwen3:8b"])
+    d.peer_libraries = {"p1": {"name": "desk", "manage": True,
+                               "servers": [{"id": "box", "label": "desk · Ollama", "kind": "ollama"}]}}
+    view = L.library_view(d, "peer-0123456789")
+    said = L.chat_only_words("desk")
+    assert view["summary"] == "Free space: not known. " + said
+    assert "is off" not in view["summary"] and "switch it on there" not in view["summary"]
+    assert view["server"]["download_why"] == said and view["server"]["actions"]["why"] == said
+    assert _press_set(view["server"]) == set() and view["server"]["manage"] is False
+    # Its switch really off there (desk lists nothing for this computer): says so.
+    d.peer_libraries = {}
+    view = L.library_view(d, "peer-0123456789")
+    assert view["summary"].startswith("Free space: not known. “See and manage my models” is off for this computer on desk")
+    assert view["server"]["download_why"] == L.manage_off_words("desk")
+    assert view["server"]["actions"]["why"] == L.manage_off_words("desk")
+
+
+# --------------------------------------------------------------------------- #
+# C14 (review) a server saved before is asked once more what it is
+# --------------------------------------------------------------------------- #
+def _registry(tmp_path):
+    from iron_jarvis.core.config import Config
+    from iron_jarvis.fleet.registry import FleetRegistry
+
+    return FleetRegistry(Config(home=tmp_path, project_root=tmp_path), persist=lambda *a, **k: None)
+
+
+def test_a_saved_lmstudio_or_llamacpp_router_becomes_its_own_kind_once(tmp_path, boxes):
+    lms, router, plain = boxes("lmstudio"), boxes("llamacpp"), boxes("llamacpp-single")
+    fleet = _registry(tmp_path)
+    for nid, box in (("lms", lms), ("router", router), ("plain", plain)):
+        fleet.add(FleetNode(id=nid, label=nid, base_url=box.url, kind="openai-compat", kind_detected_at=1.0))
+    changed = probes.recheck_kinds(fleet, now=lambda: probes.KINDS_TOLD_APART_AT + 60)
+    assert sorted(changed) == ["lms", "router"]
+    assert {n.id: n.kind for n in fleet.nodes()} == {"lms": "lmstudio", "router": "llamacpp", "plain": "openai-compat"}
+    # Each is asked once: the plain one is marked read, and none is asked again.
+    asked = [len(b.requests) for b in (lms, router, plain)]
+    assert probes.recheck_candidates(fleet) == []
+    assert probes.recheck_kinds(fleet) == []
+    assert [len(b.requests) for b in (lms, router, plain)] == asked
+
+
+def test_a_kind_found_in_the_background_is_written_only_where_it_was_read(tmp_path, boxes):
+    lms = boxes("lmstudio")
+    fleet = _registry(tmp_path)
+    fleet.add(FleetNode(id="lms", label="lms", base_url=lms.url, kind="openai-compat"))
+
+    def moved(url, **_kw):  # the address is changed while the server is asked
+        fleet.update("lms", base_url="http://127.0.0.1:9")
+        return "lmstudio", ""
+
+    assert probes.recheck_kinds(fleet, detect=moved) == []
+    (node,) = fleet.nodes()
+    assert (node.kind, node.base_url) == ("openai-compat", "http://127.0.0.1:9")
+    # Anything but LM Studio or llama.cpp's router (or a server that does not
+    # answer) is left as it was, to be asked again at the next start.
+    fleet.update("lms", base_url=lms.url)
+    for said in ("ollama", "vllm", "unknown"):
+        assert probes.recheck_kinds(fleet, detect=lambda url, said=said, **kw: (said, "")) == []
+        (node,) = fleet.nodes()
+        assert (node.kind, node.kind_detected_at) == ("openai-compat", 0.0)
+
+
+def test_the_daemon_asks_a_saved_server_again_when_it_starts(tmp_path, boxes, monkeypatch):
+    """Nothing to press: the installed app, started after the update, asks."""
+    from fastapi.testclient import TestClient
+
+    from iron_jarvis.daemon.app import create_app
+    from iron_jarvis.fleet.sampler import FleetSampler
+
+    lms = boxes("lmstudio")
+    app = create_app(str(tmp_path))
+    fleet = app.state.platform.fleet
+    fleet.add(FleetNode(id="lms", label="LM Studio", base_url=lms.url, kind="openai-compat", kind_detected_at=1.0))
+
+    async def _idle(self):
+        return None
+
+    monkeypatch.setattr(FleetSampler, "_sample_all_async", _idle)
+    done = threading.Event()
+    real = probes.recheck_kinds
+
+    def spy(f, **kw):
+        try:
+            return real(f, **kw)
+        finally:
+            done.set()
+
+    monkeypatch.setattr(probes, "recheck_kinds", spy)
+    with TestClient(app):
+        assert done.wait(30)
+    assert fleet.get("lms").kind == "lmstudio"
+
+
+# --------------------------------------------------------------------------- #
+# C15 (review) one missed read keeps a running download listed, bounded
+# --------------------------------------------------------------------------- #
+async def test_a_computer_that_misses_a_read_keeps_its_rows_listed_for_a_few_reads(tmp_path, monkeypatch):
+    from iron_jarvis.peers import library_door as LD
+
+    d, _, _ = _wire(tmp_path, [], monkeypatch=monkeypatch)
+    d.peer_libraries = {"p1": {"name": "desk", "manage": True,
+                               "servers": [{"id": "box", "label": "desk · Ollama", "kind": "ollama", "downloads": True}]}}
+    answers: list[Any] = [{"downloads": [{"id": "dl_1", "node_id": "box", "model": QWEN, "state": "downloading",
+                                          "percent": 40, "unanswered": "from the desk"}]}]
+
+    async def fake_ask(_d, t, method, path, **_kw):
+        got = answers.pop(0) if answers else None
+        if got is None:
+            raise L.LibraryProblem("desk did not answer.", status=502)
+        return got
+
+    monkeypatch.setattr(LD, "_ask", fake_ask)
+    (row,) = await LD.downloads(d)
+    assert row["state"] == "downloading" and "unanswered" not in row  # only this computer says it
+    for _ in range(LD.MISSES_KEPT):
+        (row,) = await LD.downloads(d)
+        assert row["percent"] == 40 and row["unanswered"] == LD.unanswered_words("desk")
+    assert await LD.downloads(d) == []
+    # Removing the pairing drops what was kept.
+    answers.append({"downloads": [{"id": "dl_2", "node_id": "box", "model": QWEN, "state": "downloading"}]})
+    assert len(await LD.downloads(d)) == 1
+    LD.forget(d, "p1")
+    assert getattr(d, "peer_download_rows", {}) == {}

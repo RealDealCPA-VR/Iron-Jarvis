@@ -11,6 +11,10 @@
  *    not at all otherwise; when it ends, the library is read again.
  *  - Cancel only on a download this computer asked for.
  *  - Activity says which computer asked for a model to be loaded.
+ *  - Chat's download card under a reply reads a download on another computer
+ *    the same way (review: it stayed at its first reading), and never polls
+ *    one on this PC.
+ *  - A computer that missed the last read: its row says so.
  *
  * The REAL ModelLibrary; only the transport is mocked.
  */
@@ -62,7 +66,9 @@ vi.mock("@/lib/useEvents", () => ({
 }));
 
 import { ModelLibrary } from "@/components/fleet/ModelLibrary";
-import { REMOTE_POLL_MS } from "@/lib/modelLibrary";
+import { ConfigCards } from "@/components/chat/ConfigCards";
+import { decodeConfigCards } from "@/lib/configCards";
+import { REMOTE_POLL_MS, decodeDownload, progressWords } from "@/lib/modelLibrary";
 import { eventDetail } from "@/lib/eventWords";
 import { kindLabel } from "@/lib/fleet";
 
@@ -251,6 +257,64 @@ describe("Model servers › Models: a server on another computer", () => {
     expect(screen.getByTestId("library-download-row-peer-0123456789~dl_1-words").textContent).toContain(
       "on desk · Ollama",
     );
+  });
+});
+
+describe("chat's download card: a download on another computer", () => {
+  function card(id: string, server: string) {
+    return decodeConfigCards([
+      { kind: "download", id, node_id: id.split("~")[0], model: "qwen3:8b", name: "Qwen3 8B", server,
+        source: "Ollama's library", size_words: "5.2 GB", free_after_words: "", bytes_total: 5_200_000_000 },
+    ]);
+  }
+  const words = () => screen.getByTestId("download-card-row-words").textContent ?? "";
+
+  it("is read again every 3 s while it runs there, and its percent moves, until it ends", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: false });
+    hooks.downloads = [
+      [remoteRow("downloading")],
+      [remoteRow("downloading", { percent: 80, bytes_done: 4_160_000_000 })],
+      [remoteRow("done", { bytes_done: 5_200_000_000 })],
+    ];
+    render(<ConfigCards cards={card("peer-0123456789~dl_1", "desk · Ollama")} onSettle={() => {}} />);
+    await flush();
+    expect(downloadReads()).toBe(1);
+    expect(words()).toContain("50%");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(REMOTE_POLL_MS);
+    });
+    expect(downloadReads()).toBe(2);
+    expect(words()).toContain("80%");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(REMOTE_POLL_MS);
+    });
+    expect(downloadReads()).toBe(3);
+    expect(words()).toMatch(/^Downloaded/);
+    // Ended there: nothing is read again.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(REMOTE_POLL_MS * 4);
+    });
+    expect(downloadReads()).toBe(3);
+  });
+
+  it("a download on this PC is never read again by a timer (its events say how far it got)", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: false });
+    hooks.downloads = [[{ ...remoteRow("downloading"), id: "dl_here", remote: false, node_id: "box", server: "Ollama on this PC" }]];
+    render(<ConfigCards cards={card("dl_here", "Ollama on this PC")} onSettle={() => {}} />);
+    await flush();
+    expect(downloadReads()).toBe(1);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(REMOTE_POLL_MS * 5);
+    });
+    expect(downloadReads()).toBe(1);
+  });
+
+  it("a row kept while its computer did not answer says so", () => {
+    const row = decodeDownload(remoteRow("downloading", { unanswered: "desk did not answer just now; this is what it said last." }));
+    expect(progressWords(row!)).toContain("desk did not answer just now");
+    // Only another computer's row can say it (this PC's own never does).
+    const here = decodeDownload({ ...remoteRow("downloading"), remote: false, unanswered: "x did not answer" });
+    expect(progressWords(here!)).not.toContain("did not answer");
   });
 });
 

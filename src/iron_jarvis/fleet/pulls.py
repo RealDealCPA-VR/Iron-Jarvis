@@ -694,7 +694,11 @@ def start_download(
     # 43-b: a download starts under the server's action lock, so it never
     # starts while a model is being removed from that server (Remove checks
     # for a running download under the same lock). Starting returns at once.
-    with L.server_action(target):
+    # 43-c (review): asked by a paired computer, its row is written only while
+    # it still may, read again now under the lock its switch-off and its
+    # unpairing hold while they list the downloads to stop (``still_asked``):
+    # reading the size above can take seconds.
+    with L.server_action(target), L.still_asked():
         row = mgr.start(
             target,
             model=str(preview["model"]),

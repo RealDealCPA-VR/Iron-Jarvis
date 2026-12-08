@@ -55,7 +55,7 @@ def _d(platform: Any) -> Any:
 def _pick_server(d: Any, ref: Any) -> L.Target:
     """The server *ref* names (its id, its name on Model servers, "ollama"),
     else the first that can download. Raises ``LibraryProblem`` in words."""
-    all_targets = L.targets(d)
+    all_targets = L.targets(d, paired=True)
     if not all_targets:
         raise L.LibraryProblem(
             "There is no model server to download into yet. Install Ollama on this PC "
@@ -97,14 +97,15 @@ def _rows_text(view: dict[str, Any]) -> list[str]:
     return lines
 
 
-def _running_lines(d: Any) -> list[str]:
+async def _running_lines(d: Any) -> list[str]:
     """The downloads running now, with how far each has got (the same rows
-    the card and Models tab show). ``[]`` when none, or when they could not
-    be read. BLOCKING."""
+    the card and Models tab show: 43-c, those on a paired computer this one
+    asked or may manage too, ``library_door.downloads``). ``[]`` when none,
+    or when they could not be read."""
     from ..fleet import pulls as P
 
     try:
-        rows = P.manager_for(d).list()
+        rows = await LD.downloads(d)
     except Exception:  # noqa: BLE001 — the rest of the answer still stands
         return []
     said: list[str] = []
@@ -156,7 +157,7 @@ class ModelLibraryTool(Tool):
             return ToolResult(ok=False, error=exc.words, data={"door": HREF})
         except Exception:  # noqa: BLE001 — said in words, never a traceback
             return ToolResult(ok=False, error="The model library could not be read just now.", data={"door": HREF})
-        running = await asyncio.to_thread(_running_lines, d)
+        running = await _running_lines(d)
         server = view.get("server") or {}
         lines = [f"Model library for {server.get('label') or target.label} ({PLACE}):", str(view.get("summary") or "")]
         lines += running
@@ -305,7 +306,7 @@ def _acting_server(d: Any, ref: Any) -> L.Target:
     PC first). Raises ``LibraryProblem`` in words."""
     if " ".join(str(ref or "").split()):
         return _pick_server(d, ref)
-    all_targets = L.targets(d)
+    all_targets = L.targets(d, paired=True)
     for t in all_targets:
         if L.actions_of(t)[L.LOAD]:
             return t

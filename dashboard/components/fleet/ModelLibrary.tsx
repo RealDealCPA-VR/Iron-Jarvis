@@ -53,7 +53,6 @@ import {
   CHANGE_EVENT_TYPES,
   DOWNLOAD_EVENT_TYPES,
   PAIR_IT,
-  REMOTE_POLL_MS,
   STEP_ON_CONNECTIONS,
   fitTone,
   foldDownload,
@@ -67,6 +66,7 @@ import {
   removeModel,
   startDownload,
   unloadModel,
+  useRemoteDownloadsPoll,
   type Download,
   type DownloadSize,
   type InstalledModel,
@@ -515,31 +515,10 @@ export function ModelLibrary() {
   // runs there (and only then), the list is read again, paced, one read at
   // a time (a computer slow to answer never piles reads up), and not while
   // the window is hidden. When one ends, the library is read again.
-  const remoteBusy = remoteRunning(downloads);
-  useEffect(() => {
-    if (!remoteBusy) return;
-    let live = true;
-    let reading = false;
-    const t = setInterval(() => {
-      if (reading) return;
-      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
-      reading = true;
-      readDownloads()
-        .then((list) => {
-          if (!live) return;
-          setDownloads(list);
-          if (!remoteRunning(list)) void load(node);
-        })
-        .catch(() => undefined)
-        .finally(() => {
-          reading = false;
-        });
-    }, REMOTE_POLL_MS);
-    return () => {
-      live = false;
-      clearInterval(t);
-    };
-  }, [remoteBusy, load, node]);
+  useRemoteDownloadsPoll(remoteRunning(downloads), (list) => {
+    setDownloads(list);
+    if (!remoteRunning(list)) void load(node);
+  });
 
   // The search box: Hugging Face only for typed words, after a pause, for
   // the server on show (its rows' Download goes there).

@@ -358,6 +358,81 @@ def detect_kind(
 
 
 # --------------------------------------------------------------------------- #
+# next leaps 43-c (review): the servers saved before, asked once more
+# --------------------------------------------------------------------------- #
+#: When LM Studio (0.4 and newer) and llama.cpp's router were first told apart
+#: (2026-12-08 00:00 UTC). A saved server whose kind was read before this (or
+#: never) is asked once more after Iron Jarvis starts (:func:`recheck_kinds`).
+KINDS_TOLD_APART_AT = 1796688000.0
+#: The kinds a saved server may have had for want of this version's detection.
+RECHECK_FROM: frozenset[str] = frozenset({"openai-compat", "unknown"})
+#: The only kinds the background check writes (anything else stays as it was).
+RECHECK_TO: frozenset[str] = frozenset({"lmstudio", "llamacpp"})
+#: No more servers than this are asked in one start.
+RECHECK_MAX = 16
+
+
+def recheck_candidates(fleet: Any) -> list[FleetNode]:
+    """The saved servers :func:`recheck_kinds` asks: top level, switched on,
+    speaking the OpenAI protocol, read as a plain OpenAI-compatible server or
+    not read, and read before :data:`KINDS_TOLD_APART_AT`. Never a paired
+    computer's server or a proxy's model. Never raises."""
+    try:
+        nodes = list(fleet.nodes())
+    except Exception:  # noqa: BLE001
+        return []
+    out: list[FleetNode] = []
+    for n in nodes:
+        if not isinstance(n, FleetNode):
+            continue  # a double, or a row that is not a saved server
+        if n.parent_id or not n.enabled or n.source in ("peer", "topology"):
+            continue
+        if (n.protocol or "openai") != "openai" or n.kind not in RECHECK_FROM:
+            continue
+        if not normalize_root(n.base_url) or float(n.kind_detected_at or 0.0) >= KINDS_TOLD_APART_AT:
+            continue
+        out.append(n)
+    return out[:RECHECK_MAX]
+
+
+def recheck_kinds(
+    fleet: Any,
+    *,
+    detect: "Callable[..., tuple[NodeKind, str]] | None" = None,
+    now: Callable[[], float] = time.time,
+) -> list[str]:
+    """Ask each of :func:`recheck_candidates` what it is, once (each bounded
+    by :data:`PROBE_TOTAL_S`, one after the other, on the caller's thread):
+    the daemon runs it in the background after it starts. LM Studio or
+    llama.cpp's router is saved as that kind (through
+    ``FleetRegistry.set_kind_if``: only while its address and old kind are
+    unchanged); one saved as a plain OpenAI-compatible server that still
+    reads as one is marked read, so it is not asked again; one that does not
+    answer, or reads as anything else, is left as it was (asked again at the
+    next start). Returns the ids whose kind changed. BLOCKING; never raises."""
+    ask = detect or detect_kind
+    changed: list[str] = []
+    for node in recheck_candidates(fleet):
+        try:
+            lookup = getattr(fleet, "headers_for", None)
+            headers = dict(lookup(node) or {}) if callable(lookup) else {}
+        except Exception:  # noqa: BLE001 — asked without a key
+            headers = {}
+        try:
+            kind, _why = ask(node.base_url, headers=headers or None)
+        except Exception:  # noqa: BLE001 — not read: asked again next start
+            continue
+        if kind in RECHECK_TO or (kind == node.kind == "openai-compat"):
+            try:
+                done = fleet.set_kind_if(node.id, base_url=node.base_url, was=RECHECK_FROM, kind=kind, at=now())
+            except Exception:  # noqa: BLE001
+                done = None
+            if done is not None and kind != node.kind:
+                changed.append(node.id)
+    return changed
+
+
+# --------------------------------------------------------------------------- #
 # unreachable — the honesty core
 # --------------------------------------------------------------------------- #
 def _is_private_host(host: str) -> bool:

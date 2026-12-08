@@ -45,7 +45,9 @@ import {
   DOWNLOAD_EVENT_TYPES,
   LIBRARY_HREF,
   foldDownload,
+  isRemoteDownload,
   readDownloads,
+  useRemoteDownloadsPoll,
   type Download,
 } from "@/lib/modelLibrary";
 import { useEvents } from "@/lib/useEvents";
@@ -63,7 +65,9 @@ import {
  * once-only card). Name, where it comes from, its size and the free space
  * after (what the approval card said), then the SAME progress row and Cancel
  * as Model servers › Models. Read once when shown, then by the daemon's
- * events; nothing is polled.
+ * events. 43-c: a download on another computer sends no event here, so while
+ * it runs there (and only then) it is read again the way the Models tab reads
+ * it (useRemoteDownloadsPoll); a download on this PC is never polled.
  */
 function ModelDownloadCardView({ card }: { card: ModelDownloadCard }) {
   const [rows, setRows] = useState<Download[]>([]);
@@ -82,6 +86,7 @@ function ModelDownloadCardView({ card }: { card: ModelDownloadCard }) {
     if (!mine.length) return;
     setRows((cur) => mine.slice().reverse().reduce((acc, e) => foldDownload(acc, e.payload), cur));
   }, [events, card.id]);
+  const remote = rows[0]?.remote ?? isRemoteDownload(card.id);
   const row: Download = rows[0] ?? {
     id: card.id,
     node_id: card.node_id,
@@ -97,7 +102,15 @@ function ModelDownloadCardView({ card }: { card: ModelDownloadCard }) {
     // only from the daemon's own row or its ended event.
     in_menu: false,
     menu_step: "",
+    remote,
+    asked_by: "",
+    // Chat started it from this computer, so its Cancel is this computer's.
+    can_cancel: true,
   };
+  useRemoteDownloadsPoll(remote && row.state === "downloading", (list) => {
+    const mine = list.filter((d) => d.id === card.id);
+    if (mine.length) setRows(mine);
+  });
   return (
     <div
       data-testid="download-card"

@@ -36,11 +36,13 @@ and tools run it off the event loop.
 
 from __future__ import annotations
 
+import contextlib
 import contextvars
 import json
 import re
 import threading
 import time
+from collections.abc import Iterator
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -170,6 +172,28 @@ def manage_off_words(computer: str) -> str:
     return f"“{MANAGE_LABEL}” is off for this computer on {there}, so it offers no download, load or removal here."
 
 
+def chat_only_words(computer: str) -> str:
+    """43-c (review): why a server a paired computer shares through "Use my
+    models" has no press here while that computer's "See and manage my
+    models" IS on for this one: it is not among the servers it lets this one
+    manage (only those on that computer itself are)."""
+    there = computer or "that computer"
+    return (
+        f"{there} shares this model server with this computer for chat only (“Use my models”). It is not "
+        f"among the model servers {there} lets this computer see and manage (only those on {there} itself), "
+        "so it offers no download, load or removal here."
+    )
+
+
+def not_managed_words(target: "Target") -> str:
+    """43-c (review): why a paired computer's server that this computer may
+    not manage has no press: the switch is off there, or (switch on) the
+    server is shared for chat only."""
+    if isinstance(target.remote, dict) and target.remote.get("manage_on") is True:
+        return chat_only_words(target.computer)
+    return manage_off_words(target.computer)
+
+
 def unreached_words(computer: str, why: str) -> str:
     """43-c: a paired computer that did not answer just now."""
     there = computer or "That computer"
@@ -206,6 +230,12 @@ class Asking:
     here: str
     caller: str
     peer_id: str
+    #: 43-c (review): asks again, at the moment an action starts, whether the
+    #: computer asking still may (``peers/library_door._still``): a context
+    #: manager that holds the lock its switch-off and its unpairing take while
+    #: they list what to stop, and yields the refusal in words ("" = it may).
+    #: None: nothing to ask (a test's double).
+    still: Any = None
 
 
 #: Set (and copied into the worker thread by ``asyncio.to_thread``) while this
@@ -218,6 +248,37 @@ ASKING: "contextvars.ContextVar[Asking | None]" = contextvars.ContextVar("ij_lib
 
 def asking() -> "Asking | None":
     return ASKING.get()
+
+
+@contextlib.contextmanager
+def still_asked() -> Iterator[None]:
+    """43-c (review): while this computer answers a paired computer, an
+    action starts only inside this, and only if that computer may still see
+    and manage its models (its switch on, its pairing there), read again NOW
+    under the lock that turning the switch off and removing the pairing hold
+    while they list the downloads to stop. A download's row is written inside
+    it, so a switch-off landing while the desk reads a model's size either
+    finds that row and stops it, or comes first and the download never
+    starts. Refused in words (403). For this computer's own presses there is
+    nothing to ask."""
+    a = ASKING.get()
+    still = getattr(a, "still", None) if a is not None else None
+    if still is None:
+        yield
+        return
+    with still() as refusal:
+        if refusal:
+            raise LibraryProblem(str(refusal), status=403)
+        yield
+
+
+def _still_may() -> None:
+    """:func:`still_asked` just before a load, an unload or a removal is sent:
+    the request itself is not held under the lock (a load can take minutes,
+    and a switch-off never waits for one); one sent before the switch went
+    off is done or doing, the way a download already running is stopped."""
+    with still_asked():
+        pass
 
 
 def _here() -> tuple[str, str]:
@@ -764,11 +825,20 @@ def _menu_lists_this_pc_ollama(d: Any) -> bool:
         return False
 
 
-def targets(d: Any) -> list[Target]:
+def targets(d: Any, *, paired: bool = False) -> list[Target]:
     """Every server the library can show: the saved model servers (top
     level, switched on), and Ollama on this PC when it is not saved yet but
     is installed or answering (the starter model downloads there). Ollama
-    first, this PC first. Never raises."""
+    first, this PC first. Never raises.
+
+    *paired* (43-c): add the servers of each paired computer
+    (:func:`_paired_targets`). Only the library's own views ask for them
+    (``library_view``, ``peers/library_door``, chat's library tools), and
+    every press on one goes through that computer's own door. Every other
+    caller (search by meaning, the downloads' places, a press made here)
+    gets this computer's and the network's servers only: a paired computer's
+    server is never asked directly, and never used for anything its pairing
+    did not grant."""
     out: list[Target] = []
     fleet = getattr(d, "fleet", None)
     sampler = getattr(d, "fleet_sampler", None)
@@ -818,8 +888,9 @@ def targets(d: Any) -> list[Target]:
             )
             for t in out
         ]
-    seen = {t.id for t in out}
-    out += [t for t in _paired_targets(d) if t.id not in seen]
+    if paired:
+        seen = {t.id for t in out}
+        out += [t for t in _paired_targets(d) if t.id not in seen]
     return out
 
 
@@ -898,7 +969,11 @@ def _paired_targets(d: Any) -> list[Target]:
         sid = base.rstrip("/").rsplit("/", 1)[-1] if "/peer/v1/models/" in base else ""
         # Shared for chat only: what can be done through "Use my models" is
         # chat, so its kind there is a plain OpenAI-compatible server.
-        server = {"id": sid, "label": str(getattr(node, "label", "") or nid), "kind": "openai-compat"}
+        # ``manage_on``: that computer's "See and manage my models" IS on for
+        # this one, but this server is not among those it lets it manage
+        # (its words say so, never "switched off": ``not_managed_words``).
+        server = {"id": sid, "label": str(getattr(node, "label", "") or nid), "kind": "openai-compat",
+                  "manage_on": lib.get("manage") is True}
         out.append(remote_target(nid, computer, False, server, node=node, peer_id=peer_id, listed=_listed(nid)))
     return out
 
@@ -972,6 +1047,8 @@ def summary_words(target: Target, hw: HW.Hardware, rows: list[dict[str, Any]], t
     "Pair it"; a paired computer's that it does not let this one see: why,
     and "switch it on there" (43-c)."""
     if target.computer:
+        if isinstance(target.remote, dict) and target.remote.get("manage_on") is True:
+            return "Free space: not known. " + chat_only_words(target.computer)
         return paired_off_words(target.computer, this_name)
     if not target.this_pc:
         return NOT_KNOWN_WORDS
@@ -1009,6 +1086,10 @@ def _this_name_of(d: Any) -> str:
 def download_why(target: Target) -> str:
     if target.downloads:
         return ""
+    if target.computer and target.manage is not True:
+        # 43-c (review): a paired computer's server this one may not manage
+        # (its kind here is only how chat reaches it, never what it is).
+        return not_managed_words(target)
     return NO_DOWNLOAD_WORDS.get(target.kind, NO_DOWNLOAD_WORDS["unknown"])
 
 
@@ -1043,7 +1124,7 @@ def library_view(d: Any, node_id: str = "", q: str = "") -> dict[str, Any]:
     A paired computer's server (43-c) reads here as "not known" with no
     press: ``peers/library_door.view`` asks that computer and shows ITS
     answer when it lets this one see and manage its models."""
-    all_targets = targets(d)
+    all_targets = targets(d, paired=True)
     view: dict[str, Any] = {
         "servers": [target_view(t) for t in all_targets],
         "server": None,
@@ -1278,7 +1359,7 @@ def actions_of(target: "Target") -> dict[str, Any]:
     if target.computer:
         said = target.remote.get("actions") if isinstance(target.remote, dict) else None
         if target.manage is not True or not isinstance(said, dict):
-            return {a: False for a in ACTIONS} | {"why": manage_off_words(target.computer)}
+            return {a: False for a in ACTIONS} | {"why": not_managed_words(target)}
         acts = {a: said.get(a) is True and ab.get(a) in (True, "router") for a in ACTIONS}
         why = str(said.get("why") or "")[:400] if not all(acts.values()) else ""
         return acts | {"why": why}
@@ -1751,6 +1832,7 @@ def load(d: Any, node_id: str, model: str) -> dict[str, Any]:
         already = next((x for x in before if same_model(x["id"], name)), None)
         free = _free_now(target) if already is None else None
         echoed: int | None = None
+        _still_may()  # 43-c (review): asked by a paired computer that still may
         if target.kind == "lmstudio":
             # 43-c: LM Studio keeps the size a load names, but reports no
             # memory per token, so no size can be chosen from free memory
@@ -1795,10 +1877,16 @@ def load(d: Any, node_id: str, model: str) -> dict[str, Any]:
     pinned = pin_context(d, target.id, name, ctx) if ctx else False
     room = pages_words(ctx)
     lead = f"{shown} was already loaded on {target.label}." if already is not None else f"Loaded {shown} on {target.label}."
+    # 43-c (review): the room is written for THIS computer's chats; asked by a
+    # paired computer, the answer says whose chats plan for it.
+    asker = ASKING.get()
+    chats = f"chats on {asker.here}" if asker is not None and asker.here else ""
     if ctx:
-        tail = f" {room} ({step_words(ctx)}), the room {target.label} gave it; chat now plans for that."
+        plans = f"{chats} now plan for that" if chats else "chat now plans for that"
+        tail = f" {room} ({step_words(ctx)}), the room {target.label} gave it; {plans}."
     else:
-        tail = f" {target.label} did not say how much it holds, so chat plans as before."
+        plans = f"{chats} plan as before" if chats else "chat plans as before"
+        tail = f" {target.label} did not say how much it holds, so {plans}."
     used = live.get("size_bytes")
     advice = ""
     if free is not None and used and ctx and used > free:
@@ -1837,6 +1925,7 @@ def unload(d: Any, node_id: str, model: str) -> dict[str, Any]:
         before, _ = loaded_on(target, auth_headers(d, target))
         was = next((x for x in before if same_model(x["id"], name)), None)
         if was is not None:
+            _still_may()  # 43-c (review): asked by a paired computer that still may
             if target.kind == "lmstudio":
                 # 43-c: by each loaded copy's own id (its key when none is listed).
                 for instance in (was.get("instances") or [name])[:8]:
@@ -1954,6 +2043,7 @@ def remove(d: Any, node_id: str, model: str, *, confirmed: bool = False) -> dict
         if _downloading_here(d, target, name):
             raise LibraryProblem(DOWNLOADING_WORDS.format(name=shown, server=target.label))
         before, _ = loaded_on(target, auth_headers(d, target))
+        _still_may()  # 43-c (review): asked by a paired computer that still may
         if any(same_model(x["id"], name) for x in before):
             _ollama_call(d, target, "POST", "/api/generate", {"model": name, "keep_alive": 0}, UNLOAD_TIMEOUT_S)
         _ollama_call(d, target, "DELETE", "/api/delete", {"model": name, "name": name}, REMOVE_TIMEOUT_S)

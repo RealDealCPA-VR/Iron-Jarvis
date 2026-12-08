@@ -43,11 +43,13 @@ is moved to another server.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import math
 import re
 import threading
+from collections.abc import Iterator
 from typing import Any
 from urllib.parse import urlencode
 
@@ -100,12 +102,57 @@ def _this_name(d: Any) -> str:
     return name_of(d)
 
 
+#: 43-c (review): held while an action a paired computer asked for is checked
+#: again and started (a download's row is written under it: ``pulls.
+#: start_download`` through ``library.still_asked``), and while the downloads
+#: a paired computer asked for are listed to be stopped
+#: (:func:`stop_downloads_of`). Turning "See and manage my models" off and
+#: removing the pairing write the switch first, then list under this lock, so
+#: a download that started before is listed and stopped, and one that would
+#: start after reads the switch off and never starts. Held only for a read of
+#: the pairings and a row's write, never for a request to a model server.
+_STILL_LOCK = threading.Lock()
+
+
+def no_longer_paired_words(here: str) -> str:
+    """43-c (review): the desk's refusal of an action asked for by a computer
+    whose pairing was removed while the desk was getting it ready (shown on
+    that computer, so "this computer" there is the one that asked)."""
+    return f"This computer is no longer paired with {here or 'that computer'}, so nothing was done there."
+
+
+def _refusal_now(d: Any, peer: Any, here: str) -> str:
+    """Why *peer* may no longer have an action done here, read from the
+    pairings NOW ("" = it may). BLOCKING; never raises (a pairing that
+    cannot be read lets nothing start)."""
+    from .model_relay import _fresh_peer
+
+    now = _fresh_peer(d, peer)
+    if now is None:
+        return no_longer_paired_words(here)
+    if not A.may(now, A.MANAGE_MODELS):
+        return A.switch_off_words(A.MANAGE_MODELS, here, str(getattr(peer, "name", "") or "that computer"))
+    return ""
+
+
+def _still(d: Any, peer: Any, here: str) -> Any:
+    """``library.Asking.still`` for *peer*: holds :data:`_STILL_LOCK` and
+    yields the refusal read under it."""
+
+    @contextlib.contextmanager
+    def held() -> Iterator[str]:
+        with _STILL_LOCK:
+            yield _refusal_now(d, peer, here)
+
+    return held
+
+
 async def _as_desk(d: Any, peer: Any, fn: Any, *args: Any, **kw: Any) -> Any:
     """Run one blocking library call off the loop, answering *peer*:
     ``library.ASKING`` is set for it (``asyncio.to_thread`` copies it)."""
     here = await asyncio.to_thread(_this_name, d)
     token = L.ASKING.set(L.Asking(here=here, caller=str(getattr(peer, "name", "") or "")[:80],
-                                  peer_id=str(getattr(peer, "id", "") or "")))
+                                  peer_id=str(getattr(peer, "id", "") or ""), still=_still(d, peer, here)))
     try:
         return await asyncio.to_thread(fn, *args, **kw)
     finally:
@@ -183,12 +230,15 @@ def press_answer(d: Any, peer: Any, server_id: str, press: str, model: str, conf
 def stop_downloads_of(d: Any, peer: Any) -> int:
     """The downloads *peer* asked for that still run here stop, with words
     (its "See and manage my models" went off, or the pairing was removed).
-    BLOCKING; never raises."""
+    Called AFTER the switch or the pairing is written; listed under
+    :data:`_STILL_LOCK`, so a download being started for *peer* right now is
+    either listed here or refused (43-c review). BLOCKING; never raises."""
     try:
         from ..fleet import pulls as P
 
         mgr = P.manager_for(d)
-        ids = mgr.asked_by_peer(str(getattr(peer, "id", "") or ""))
+        with _STILL_LOCK:
+            ids = mgr.asked_by_peer(str(getattr(peer, "id", "") or ""))
     except Exception:  # noqa: BLE001
         log.warning("model library: downloads a paired computer asked for could not be read", exc_info=True)
         return 0
@@ -325,6 +375,53 @@ def forget(d: Any, peer_id: str) -> None:
     or the pairing is gone): its servers leave the menu."""
     with _LOCK:
         _libs(d).pop(str(peer_id), None)
+        _kept(d).pop(str(peer_id), None)
+
+
+#: 43-c (review): a paired computer that misses a read of its downloads keeps
+#: its last rows listed, each saying it did not answer just now, for this many
+#: reads in a row (the Models tab reads every 3 s while one runs there), so
+#: one miss neither drops a running download from the list nor stops it being
+#: read. After that they go.
+MISSES_KEPT = 5
+
+
+def unanswered_words(computer: str) -> str:
+    """43-c (review): said on a download row kept from a paired computer's
+    last answer while it does not answer."""
+    return f"{computer or 'That computer'} did not answer just now; this is what it said last."
+
+
+def _kept(d: Any) -> dict[str, Any]:
+    kept = getattr(d, "peer_download_rows", None)
+    if not isinstance(kept, dict):
+        kept = {}
+        try:
+            d.peer_download_rows = kept
+        except Exception:  # noqa: BLE001 — a double without attributes
+            pass
+    return kept
+
+
+def _keep_rows(d: Any, peer_id: str, rows: list[dict[str, Any]]) -> None:
+    with _LOCK:
+        _kept(d)[str(peer_id)] = (list(rows), 0)
+
+
+def _missed(d: Any, peer_id: str, computer: str) -> list[dict[str, Any]]:
+    """The rows kept from *peer_id*'s last answer, marked as not answering,
+    while it has missed no more than :data:`MISSES_KEPT` reads in a row
+    (checked and counted under one lock); ``[]`` after that."""
+    with _LOCK:
+        kept = _kept(d)
+        rows, misses = kept.get(str(peer_id), ([], 0))
+        misses += 1
+        if not rows or misses > MISSES_KEPT:
+            kept.pop(str(peer_id), None)
+            return []
+        kept[str(peer_id)] = (rows, misses)
+    words = unanswered_words(computer)
+    return [{**r, "unanswered": words} for r in rows]
 
 
 def _keep(d: Any, peer_id: str, entry: dict[str, Any]) -> None:
@@ -470,12 +567,12 @@ async def refresh(d: Any, peer: Any) -> str:
 # --- the calls the routes and chat make: here, or on the other computer --- #
 def _target(d: Any, node_id: str) -> "L.Target | None":
     want = str(node_id or "").strip()
-    return next((t for t in L.targets(d) if t.id == want), None)
+    return next((t for t in L.targets(d, paired=True) if t.id == want), None)
 
 
 def _shown(d: Any, node_id: str) -> "L.Target | None":
     """The server ``library_view`` would show for *node_id*."""
-    all_targets = L.targets(d)
+    all_targets = L.targets(d, paired=True)
     want = str(node_id or "").strip()
     found = next((t for t in all_targets if t.id == want), None) if want else None
     return found or (all_targets[0] if all_targets else None)
@@ -483,7 +580,7 @@ def _shown(d: Any, node_id: str) -> "L.Target | None":
 
 def _need_manage(t: "L.Target") -> None:
     if t.manage is not True:
-        raise L.LibraryProblem(L.manage_off_words(t.computer), status=403)
+        raise L.LibraryProblem(L.not_managed_words(t), status=403)
 
 
 async def _ask(d: Any, t: "L.Target", method: str, path: str, *, body: Any = None, seconds: float) -> dict[str, Any]:
@@ -561,6 +658,7 @@ def _remote_row(raw: Any, t: "L.Target", *, yours: "bool | None" = None) -> "dic
         can_cancel=state == "downloading" and mine,
     )
     row.pop("yours_peer", None)
+    row.pop("unanswered", None)  # said by this computer only (``_missed``)
     return row
 
 
@@ -704,7 +802,7 @@ async def downloads(d: Any) -> list[dict[str, Any]]:
 
     mgr = await asyncio.to_thread(P.manager_for, d)
     rows = await asyncio.to_thread(mgr.list)
-    all_targets = await asyncio.to_thread(L.targets, d)
+    all_targets = await asyncio.to_thread(lambda: L.targets(d, paired=True))
     by_id = {t.id: t for t in all_targets}
     asked: dict[str, L.Target] = {}
     for t in all_targets:
@@ -715,7 +813,9 @@ async def downloads(d: Any) -> list[dict[str, Any]]:
         try:
             got = await _ask(d, t, "GET", DOWNLOADS_PATH, seconds=DOWNLOADS_TIMEOUT_S)
         except L.LibraryProblem:
-            return []
+            # 43-c (review): one miss keeps its last rows (bounded), so a
+            # running download stays listed and is read again.
+            return _missed(d, peer_id, t.computer)
         out: list[dict[str, Any]] = []
         for raw in list(got.get("downloads") or [])[: P.LIST_LIMIT]:
             if not isinstance(raw, dict):
@@ -724,6 +824,7 @@ async def downloads(d: Any) -> list[dict[str, Any]]:
             row = _remote_row(raw, by_id.get(nid) or t)
             if row is not None:
                 out.append(row)
+        _keep_rows(d, peer_id, out)
         return out
 
     for theirs in await asyncio.gather(*(_theirs(p, t) for p, t in asked.items())):
