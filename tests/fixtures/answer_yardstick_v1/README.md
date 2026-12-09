@@ -111,21 +111,28 @@ Rule-based and literal: the reply's text in, a verdict out, no model.
 - **Dates.** ISO, `17 May 2026`, `17th of May`, `May 17, 2026`, `Sun 17 May`,
   `17/05/2026` and `05/17/2026`. A written year must be the right one; a
   date with a month name and no year is accepted.
-- **Which entries differ.** Every differing entry is named, and no more than
-  half of the matching ones are named AS PICKS (a reply that lists everything
-  has not picked any out). A matching entry is a pick only when the reply
-  presents it as an answer: one named in a piece of the reply that says it
-  matches / agrees / is fine / is the same / shows no difference ("A1, A2 and
-  B1 all match", "the rest (A1, B2) are the same", "No difference for A1",
-  the lines under a "Matching:" heading) is not a pick; after "except",
-  "apart from", "other than" or "besides" in such a piece, or with the match
-  word negated ("does not match"), it is. Pieces are cut at `. ! ? ; : ,`
-  and line ends; a piece with no verdict word of its own takes the last
-  heading's (a line ending in `:`), else the next verdict in its sentence,
-  else the previous one. Limits: it reads words, not meaning ("as is A4"
-  after a "match" sentence ends is a pick; a "Matching:" heading stops
-  carrying at the end of a sentence; "no", "same" and "fine" are read
-  wherever they stand in the piece).
+- **Which entries differ.** Right = every differing entry is a pick AND no
+  matching entry is one (a reply that lists everything has picked all of
+  them, so it is wrong). An entry is a pick only when the reply presents it
+  as an answer: one named in a piece of the reply that says it matches /
+  agrees / checks out / is the same / is identical / shows no difference /
+  is unchanged, or is (are, looks, seems) correct / OK / fine / right ("A1,
+  A2 and B1 all match", "the rest (A1, B2) are the same", "No difference for
+  A1", "A1, A2: no change", the lines under a "Matching:" heading) is not a
+  pick. It is a pick after "except", "apart from", "other than" or "besides"
+  in such a piece, or with the match word negated before or after it ("does
+  not match", "fail to match", "should match but don't"). A piece that only
+  says "do" / "don't" takes the sense of the verdict before it ("A3 and C1
+  don't match. A1 and A2 do." = A1 and A2 match; after "differ", "do" =
+  differ). Pieces are cut at `. ! ? ; : ,` and line ends; a piece with no
+  verdict word of its own takes the last heading's (a line ending in `:`),
+  else the next verdict in its sentence, else the previous one. Shapes still
+  misread (it reads words, not meaning): "as is A4" after a "match" sentence
+  ends is a pick; "A1 is fine but A3 is not" in one piece makes A1 a pick;
+  "A3 and C1 are not the same; A1 and A2 are." makes A1 and A2 picks (a bare
+  "are" is not read like a bare "do"); a "Matching:" heading stops carrying
+  at the end of a sentence; "no", "same" and "fine" are read wherever they
+  stand in the piece.
 - **Order.** The items appear in that order (other words between them are
   skipped; a restated question before the answer does not hurt).
 - The "not finished" line the check-again loop adds under a reply

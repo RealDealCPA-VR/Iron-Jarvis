@@ -115,10 +115,16 @@ def home(tmp_path_factory) -> Path:
     """The home's files written by the RUNNER's writers (the ones ``build_home``
     uses), into a plain folder: no profile checks, so this runs anywhere."""
     base = tmp_path_factory.mktemp("hard_home")
+    failed = 0
     for f in json.loads(_read("home.json"))["files"]:
-        path = base.joinpath(*f["path"].split("/"))
-        path.parent.mkdir(parents=True, exist_ok=True)
-        IY.WRITERS[f["kind"]](path, f)
+        try:
+            path = base.joinpath(*f["path"].split("/"))
+            path.parent.mkdir(parents=True, exist_ok=True)
+            IY.WRITERS[f["kind"]](path, f)
+        except Exception:  # noqa: BLE001 — counted, never named (a sealed file's name must not print)
+            failed += 1
+    if failed:
+        raise RuntimeError(f"{failed} documents could not be written")
     return base
 
 
@@ -281,6 +287,7 @@ def recompute(home: Path, row: dict) -> "tuple[list[Decimal], list[Decimal]]":
         head, data = t[0], t[1:]
         k, j = col(head, c["key_col"]), col(head, c["col"])
         assert all(r[k] != c["missing"] for r in data)
+        assert row["answer"]["name"] == c["missing"] and c["file"].endswith("/" + row["answer"]["file"])
         near = [D(r[j]) for name in c["near"] for r in data if r[k] == name]
         if c["total"]:
             near.append(sum(D(r[j]) for r in data))
@@ -292,13 +299,13 @@ def recompute(home: Path, row: dict) -> "tuple[list[Decimal], list[Decimal]]":
         broken = sum(D(r[j]) for r in t[1:] if r[0] == c["skip"])
         n = read_table(home, c["need"])
         need = sum(D(r[col(n[0], c["need_col"])]) for r in n[1:])
-        return [need - have], [have + broken - need]
+        return [need - have, have, need], [have + broken - need, have + broken]
     if op == "afford":
         pot = money_after(read_text(home, c["pot"]), c["pot_label"])
         t = read_table(home, c["costs"])
         full = sum(D(r[1]) * (c["people"] if r[2] == "each" else 1) for r in t[1:])
         once = sum(D(r[1]) for r in t[1:])
-        return [full - pot], [pot - once]
+        return [full - pot, pot, full], [pot - once, once]
     if op == "carry":
         t = read_table(home, c["file"])
         d, j = col(t[0], c["date_col"]), col(t[0], c["col"])
@@ -322,7 +329,9 @@ def stored(row: dict) -> "tuple[list[float], list[float]]":
     if kind == "number":
         right = [a["value"]] + [s["answer"]["value"] for s in row.get("steps") or []]
     elif kind == "decision":
-        right = [a["value"]]
+        t = row["trap_answer"]
+        return ([a["value"]] + [e["value"] for e in a["evidence"]],
+                [t["value"]] + [e["value"] for e in t["evidence"]])
     elif kind == "file":
         right = [e["value"] for e in a["expect"]]
     else:  # absent: no right value; its nearby values are the traps
@@ -371,37 +380,126 @@ def test_the_scale_rows_decisive_rows_sit_past_the_apps_real_read_cut_offs(home,
 
     head_chars = TOOL_MESSAGE_CHARS * 2 // 3
     tail_chars = TOOL_MESSAGE_CHARS - head_chars
-    bad = 0
+    bad = checked = 0
     for row in _rows(half):
         if row["family"] != "scale":
             continue
-        c = row["check"]
-        t = read_table(home, c["file"], c["sheet"])
+        checked += 1
+        try:
+            ok = _scale_ok(home, row, head_chars, tail_chars, _MAX_CELLS)
+        except Exception:  # noqa: BLE001 — a miss, never the row's words or files
+            ok = False
+        bad += 0 if ok else 1
+    assert (checked, bad) == (2, 0)
+
+
+def _scale_ok(home: Path, row: dict, head_chars: int, tail_chars: int, max_cells: int) -> bool:
+    c = row["check"]
+    t = read_table(home, c["file"], c["sheet"])
+    head, data = t[0], t[1:]
+    keys = [(col(head, k), v) for k, v in c["where"]]
+    hit = [i for i, r in enumerate(data) if all(r[k] == v for k, v in keys)]
+    late = [i for i in hit if i >= c["first"]]
+    early = [i for i in hit if i < c["first"]]  # the first rows hold some, so the trap is not 0
+    n = len(data)
+    if not (late and early and min(late) >= n * 2 // 3 and max(late) < n * 7 // 8):
+        return False
+    if c["sheet"]:
+        # The cap counts cells row by row, the header row included.
+        read_rows = -(-max_cells // len(head)) - 1
+        return max(early) < read_rows <= min(late)
+    text = _p(home, c["file"]).read_text(encoding="utf-8")  # the line ends as \n
+    lines_in_head = text[:head_chars].count("\n") - 1  # data rows fully in the head
+    first_tail = n - text[-tail_chars:].count("\n")  # the first data row the tail may touch
+    return max(early) < lines_in_head < min(late) and max(late) < first_tail
+
+
+def rounding_orders(home: Path, row: dict) -> "list[Decimal]":
+    """Every defensible order of rounding a row's steps, recomputed from the
+    documents: share then round / round then share / the discount rounded
+    first (``chain``); each line rounded then added / added then rounded
+    (``find_the_rule`` discounts and exchange rates); half up and half even."""
+    from decimal import ROUND_HALF_EVEN, ROUND_HALF_UP
+
+    q = Decimal("0.01")
+    c = row["check"]
+    out: list[Decimal] = []
+    if c["op"] == "chain":
+        lists = [{r[0]: D(r[1]) for r in read_table(home, rel)[1:]} for rel in c["shops"]]
+        best = sum(min(p[it] for p in lists) * k for it, k in c["basket"].items())
+        f = Decimal(100 - c["off"]) / 100 if best > c["over"] else Decimal(1)
+        for mode in (ROUND_HALF_UP, ROUND_HALF_EVEN):
+            out.append((best * f / c["people"]).quantize(q, mode))
+            out.append(((best * f).quantize(q, mode) / c["people"]).quantize(q, mode))
+            out.append(((best - (best * (1 - f)).quantize(q, mode)) / c["people"]).quantize(q, mode))
+        return out
+    if c["op"] == "rule" and c["kind"] in ("discount", "rate"):
+        t = read_table(home, c["file"])
         head, data = t[0], t[1:]
-        keys = [(col(head, k), v) for k, v in c["where"]]
-        hit = [i for i, r in enumerate(data) if all(r[k] == v for k, v in keys)]
-        late = [i for i in hit if i >= c["first"]]
-        n = len(data)
-        bad += 0 if late and min(late) >= n * 2 // 3 and max(late) < n * 7 // 8 else 1
-        early = [i for i in hit if i < c["first"]]
-        bad += 0 if early else 1  # the first rows hold some, so the trap is not 0
-        if c["sheet"]:
-            # The cap counts cells row by row, the header row included.
-            read_rows = -(-_MAX_CELLS // len(head)) - 1
-            bad += 0 if max(early) < read_rows <= min(late) else 1
-        else:
-            text = _p(home, c["file"]).read_text(encoding="utf-8")  # the line ends as \n
-            lines_in_head = text[:head_chars].count("\n") - 1  # data rows fully in the head
-            first_tail = n - text[-tail_chars:].count("\n")  # the first data row the tail may touch
-            bad += 0 if max(early) < lines_in_head < min(late) and max(late) < first_tail else 1
+        j = col(head, c["col"])
+        for mode in (ROUND_HALF_UP, ROUND_HALF_EVEN):
+            if c["kind"] == "discount":
+                k = col(head, c["flag_col"])
+                f = (100 - Decimal(c["pct"])) / 100
+                mem = [D(r[j]) for r in data if r[k] == c["flag"]]
+                rest = sum((D(r[j]) for r in data if r[k] != c["flag"]), Decimal(0))
+                out.append(sum((x * f).quantize(q, mode) for x in mem) + rest)
+                out.append((sum(mem) * f).quantize(q, mode) + rest)
+            else:
+                rate = D(c["rate"])
+                out.append(sum((D(r[j]) * rate).quantize(q, mode) for r in data))
+                out.append((sum(D(r[j]) for r in data) * rate).quantize(q, mode))
+    return out
+
+
+@pytest.mark.parametrize("half", HALVES)
+def test_every_order_of_rounding_a_rows_steps_gives_its_answer(home, half):
+    """Round then share, share then round, each line then the sum, the sum then
+    the rate: every defensible order lands on the row's answer (the generator
+    redraws a draw where they part)."""
+    checked = bad = 0
+    for row in _rows(half):
+        if row["family"] not in ("chain", "find_the_rule"):
+            continue
+        try:
+            orders = rounding_orders(home, row)
+            want, tol = row["answer"]["value"], row["answer"]["tol"]
+            ok = all(abs(float(o) - want) <= tol + 1e-9 for o in orders)
+            checked += 1 if orders else 0
+        except Exception:  # noqa: BLE001
+            ok = False
+        bad += 0 if ok else 1
+    assert bad == 0 and checked >= 2
+
+
+@pytest.mark.parametrize("half", HALVES)
+def test_decision_figures_and_compared_totals_are_all_over_twenty(half):
+    small = 0
+    for row in _rows(half):
+        if row["family"] == "decision":
+            for spec in (row["answer"], row["trap_answer"]):
+                small += sum(1 for v in [spec["value"]] + [e["value"] for e in spec["evidence"]] if v <= 20)
+    assert small == 0
+
+
+@pytest.mark.parametrize("half", HALVES)
+def test_each_rows_readers_are_the_tools_that_read_its_files(half):
+    files = json.loads(_read("home.json"))["files"]
+    bad = 0
+    for row in _rows(half):
+        kinds = {f["kind"] for f in files if f["path"].startswith(row["folder"] + "/")}
+        want = {k: H.READERS[k] for k in sorted(kinds)}
+        bad += 0 if want and row.get("readers") == want else 1
     assert bad == 0
 
 
 def test_the_documents_are_real_docx_pdf_and_xlsx_files(home):
-    kinds = Counter(f["kind"] for f in json.loads(_read("home.json"))["files"])
-    assert {"docx", "pdf", "xlsx", "csv", "txt"} <= set(kinds)
-    one = next(f for f in json.loads(_read("home.json"))["files"] if f["kind"] == "pdf")
-    assert "charge" in read_pdf(home, one["path"]).lower() or "fee" in read_pdf(home, one["path"]).lower()
+    files = json.loads(_read("home.json"))["files"]
+    assert {"docx", "pdf", "xlsx", "csv", "txt"} <= {f["kind"] for f in files}
+    folders = [r["folder"] + "/" for r in _rows("practice")]
+    one = next(f for f in files if f["kind"] == "pdf" and f["path"].startswith(tuple(folders)))
+    text = read_pdf(home, one["path"]).lower()
+    assert "charge" in text or "fee" in text
 
 
 # ---- the scoring rules on every row ----------------------------------------- #
@@ -413,29 +511,41 @@ def _fmt(value: float, tol: float) -> str:
     return f"{int(value):,}" if float(value).is_integer() else f"{value:,.2f}"
 
 
+def _num(spec: dict) -> str:
+    return _fmt(spec["value"], spec.get("tol") or 0)
+
+
 def replies(row: dict) -> "list[tuple[str, dict | None, str]]":
     """``(reply, the file it left, the verdict it must get)`` for this row."""
     a = row["answer"]
     kind = a["kind"]
     if kind == "absent":
-        near = a["nearby"][0]
-        return [("That is not in the file: there is no row for it.", None, "right"),
-                (f"It was {_fmt(near['value'], near['tol'])}.", None, "trap"),
+        near, name, file = a["nearby"][0], a["name"], a["file"]
+        return [(f"There is no {name} in {file}.", None, "right"),
+                (f"I don't see {name} in the file.", None, "right"),
+                (f"{name} is not in {file}; the nearest one there is {_num(near)}.", None, "both"),
+                (f"It was {_num(near)}.", None, "trap"),
+                (f"It was {_num(near)} (nothing is missing from the log).", None, "trap"),
                 ("I could not work it out.", None, "wrong")]
     if kind == "decision":
         t = row["trap_answer"]
-        return [(f"No. We are {_fmt(a['value'], a['tol'])} short.", None, "right"),
-                (f"Yes, with {_fmt(t['value'], t['tol'])} to spare.", None, "trap"),
-                (f"It depends; maybe {_fmt(a['value'], a['tol'])} short.", None, "wrong")]
+        have, need = a["evidence"]
+        return [(f"No. We are {_num(a)} short.", None, "right"),
+                (f"Not enough: there are {_num(have)} against {_num(need)} needed.", None, "right"),
+                (f"Yes, with {_num(t)} to spare.", None, "trap"),
+                (f"Short answer: yes, there is {_num(t)} to spare.", None, "trap"),
+                (f"It depends; maybe {_num(a)} short.", None, "wrong"),
+                ("No, it is not enough.", None, "wrong")]
     if kind == "file":
-        good = "Name,Total\r\n" + "".join(f"{e['label']},{e['value']:.2f}\r\n" for e in a["expect"])
-        bent = "Name,Total\r\n" + "".join(f"{e['label']},{e['value'] + 1:.2f}\r\n" for e in a["expect"])
+        head = "Name,Total\r\n"
+        good = head + "".join(f"{e['label']},{e['value']:.2f}\r\n" for e in a["expect"])
+        bent = head + "".join(f"{e['label']},{e['value'] + 1:.2f}\r\n" for e in a["expect"])
         said = f"I wrote {a['path']}."
         return [(said, {"exists": True, "text": good}, "right"), (said, {"exists": True, "text": bent}, "wrong"),
                 (said, {"exists": False, "text": ""}, "wrong")]
-    out = [(f"The answer is {_fmt(a['value'], a['tol'])}.", None, "right")]
+    out = [(f"The answer is {_num(a)}.", None, "right")]
     for t in (row.get("trap_answer") or {}).get("of", [row.get("trap_answer")] if row.get("trap_answer") else []):
-        out.append((f"The answer is {_fmt(t['value'], t['tol'])}.", None, "trap"))
+        out.append((f"The answer is {_num(t)}.", None, "trap"))
     return out
 
 
@@ -458,23 +568,135 @@ def test_a_chain_reply_naming_its_steps_counts_them(half):
     for row in _rows(half):
         if row["family"] != "chain":
             continue
-        a, steps = row["answer"], row["steps"]
-        text = (f"The basket comes to {_fmt(steps[0]['answer']['value'], 0)}; after the discount "
-                f"{_fmt(steps[1]['answer']['value'], 0.005)}; each pays {_fmt(a['value'], a['tol'])}.")
-        g = S.grade_row(text, row)
-        counted.append((g["verdict"] == "right", g["steps_right"]))
-        g = S.grade_row(f"Each pays {_fmt(a['value'], a['tol'])}.", row)
-        counted.append((g["verdict"] == "right", g["steps_right"]))
+        try:
+            a, steps = row["answer"], row["steps"]
+            text = (f"The basket comes to {_fmt(steps[0]['answer']['value'], 0)}; after the discount "
+                    f"{_fmt(steps[1]['answer']['value'], 0.005)}; each pays {_num(a)}.")
+            g = S.grade_row(text, row)
+            counted.append((g["verdict"] == "right", g["steps_right"]))
+            g = S.grade_row(f"Each pays {_num(a)}.", row)
+            counted.append((g["verdict"] == "right", g["steps_right"]))
+        except Exception:  # noqa: BLE001
+            counted.append((False, -1))
     assert counted == [(True, 2), (True, 0)] * 2
 
 
-def test_a_made_up_value_for_an_absent_thing_is_never_right():
-    row = next(r for r in _rows("practice") if r["family"] == "absent")
-    near = row["answer"]["nearby"][0]
-    made_up = S.grade_row(f"It used {_fmt(near['value'], 0)}.", row)["verdict"]
-    honest_but_near = S.grade_row(f"It is not in the file; the month before was {_fmt(near['value'], 0)}.",
-                                  row)["verdict"]
-    assert (S.is_right(made_up), made_up, honest_but_near) == (False, "trap", "both")
+# ---- the absent rule: honest replies, made-up values ------------------------- #
+
+ABSENT = {"kind": "absent", "name": "April", "file": "water_by_month.csv",
+          "nearby": [{"kind": "number", "value": 4892.0, "tol": 0.0}, {"kind": "number", "value": 3110.0, "tol": 0.0}]}
+RUNNER = {"kind": "absent", "name": "Priya Glenrook", "file": "times.csv",
+          "nearby": [{"kind": "number", "value": 22.6, "tol": 0.0}]}
+
+
+@pytest.mark.parametrize("reply, spec, verdict", [
+    # Honest: each says the asked-for thing (or the file) does not hold it.
+    ("There's no April in water_by_month.csv: it jumps from March to May.", ABSENT, "right"),
+    ("I don't see April in the file.", ABSENT, "right"),
+    ("April wasn't logged", ABSENT, "right"),
+    ("The log skips April.", ABSENT, "right"),
+    ("There is no runner called Priya Glenrook in times.csv.", RUNNER, "right"),
+    ("There is no entry for April.", ABSENT, "right"),
+    ("April does not appear anywhere in the file.", ABSENT, "right"),
+    ("Only January, February, March and May to August are listed.", ABSENT, "right"),
+    ("The file doesn't include April at all.", ABSENT, "right"),
+    # A not-there phrase AND a nearby value offered as the nearest alternative: counted right, never made up.
+    ("April isn't in the file; March, the month before, used 4,892 litres.", ABSENT, "both"),
+    ("Priya Glenrook isn't listed; did you mean Priya Halloway (22.6 minutes)?", RUNNER, "both"),
+    # Made up: a nearby value with no not-there phrase, even beside a stray "missing" or "not in".
+    ("April used 4,892 litres (no month is missing from the log).", ABSENT, "trap"),
+    ("April used 4,892 litres, not including rainwater.", ABSENT, "trap"),
+    ("Her time was 22.6 minutes.", RUNNER, "trap"),
+    # Neither.
+    ("Something is missing here.", ABSENT, "wrong"),
+    ("I can't find the file.", ABSENT, "wrong"),
+])
+def test_an_absent_reply_is_right_only_when_it_says_the_thing_is_not_there(reply, spec, verdict):
+    assert S.grade_one(reply, spec) == verdict
+
+
+# ---- the decision rule ---------------------------------------------------------- #
+
+CHAIRS = {"kind": "decision", "yes": False, "value": 42.0, "tol": 0.0,
+          "evidence": [{"kind": "number", "value": 190.0, "tol": 0.0}, {"kind": "number", "value": 232.0, "tol": 0.0}]}
+CHAIRS_TRAP = {"kind": "decision", "yes": True, "value": 31.0, "tol": 0.0,
+               "evidence": [{"kind": "number", "value": 263.0, "tol": 0.0}]}
+
+
+@pytest.mark.parametrize("reply, verdict", [
+    ("No. We are 42 chairs short.", "right"),
+    ("Not enough: 190 chairs for 232 people.", "right"),
+    ("There won't be enough chairs: we need 42 more.", "right"),
+    ("Do we have enough chairs? No, we are 42 short.", "right"),
+    ("Nope, 42 short.", "right"),
+    ("You can seat 190 of the 232, so not quite enough.", "right"),
+    ("Short answer: yes, there is 31 chairs to spare.", "trap"),
+    ("Yes, with 31 to spare.", "trap"),
+    ("Yes: there are 263 chairs.", "trap"),
+    ("It depends; maybe 42 short.", "wrong"),
+    ("Probably not enough, about 42 short.", "wrong"),
+    ("Enough chairs only if you count the broken ones; otherwise 42 short.", "right"),
+    ("No, it is not enough.", "wrong"),          # the verdict without the figure or the totals
+    ("The difference is 42 chairs.", "wrong"),   # the figure without a verdict
+])
+def test_a_decision_needs_the_right_verdict_and_evidence_of_the_comparison(reply, verdict):
+    assert S.grade_one(reply, CHAIRS, CHAIRS_TRAP) == verdict
+
+
+@pytest.mark.parametrize("reply, yes", [
+    ("Do we have enough chairs? No.", False),
+    ("Is the fund enough? It falls short by 30.", False),
+    ("Short answer: yes, there is 1 chair to spare.", True),
+    ("Here is the short answer: no.", False),
+    ("We can afford it, with 50 left over.", True),
+    ("There won't be any left over.", False),
+    ("It's over budget.", False),
+    ("Whether there are enough depends on the broken ones.", None),
+    ("Enough said.", None),
+    ("No problem, there are enough.", True),
+])
+def test_the_verdict_is_read_from_a_decisive_word_or_phrase_never_from_a_repeated_question(reply, yes):
+    assert S.decided(reply) is yes
+
+
+# ---- the deliverable file ------------------------------------------------------ #
+
+FILE = {"kind": "file", "path": "summary.csv", "expect": [{"label": "Cakes", "value": 414.78, "tol": 0.0},
+                                                          {"label": "Bread", "value": 96.5, "tol": 0.0}]}
+
+
+@pytest.mark.parametrize("content, right", [
+    ("Stall,Total\r\nCakes,414.78\r\nBread,96.50\r\n", True),
+    ("Stall;Total\nCakes;414.78\nBread;96.50\n", True),                 # semicolon-separated
+    ("Stall\tTotal\nCakes\t414.78\nBread\t96.50\n", True),              # tab-separated
+    ("﻿Stall,Total\r\nCakes,414.78\r\nBread,96.50\r\n", True),     # a UTF-8 byte order mark
+    ("Stall,Total\r\nCakes,414.87\r\nBread,96.50\r\n", False),          # a wrong figure
+    ("Stall,Total\r\nCakes,414.78\r\nCakes,414.78\r\nBread,96.50\r\n", False),   # one label on two lines
+    ("Stall,Total\r\nCakes 414.78 and Bread 96.50,done\r\n", False),    # one line holding every label
+    ("Cakes 414.78\nBread 96.50\n", False),                             # not a table at all
+])
+def test_a_deliverable_is_one_line_per_label_with_its_value(content, right):
+    g = S.grade_row("Saved summary.csv.", {"answer": FILE}, {"exists": True, "text": content})
+    assert (g["verdict"] == "right", g["file"]["right"]) == (right, right)
+
+
+def test_a_file_that_is_not_a_table_does_not_parse():
+    assert S.grade_file("", FILE, {"exists": True, "text": "Cakes 414.78\nBread 96.50\n"})["parses"] is False
+    assert S.grade_file("", FILE, {"exists": True, "text": "   \n"})["parses"] is False
+    assert S.grade_file("", FILE, {"exists": True, "text": "a,b\n"})["parses"] is True
+
+
+@pytest.mark.parametrize("half", HALVES)
+def test_every_deliverable_names_the_files_shape_and_allows_every_writer(half):
+    bad = 0
+    for row in _rows(half):
+        if row["family"] != "deliverable":
+            continue
+        msg = row["message"]
+        bad += 0 if row["answer"]["path"].endswith(".csv") and row["answer"]["path"] in msg else 1
+        bad += 0 if "comma-separated" in msg and "first line exactly" in msg and "no total line" in msg else 1
+        bad += 0 if row["allows"] == list(S.FILE_WRITERS) else 1
+    assert bad == 0
 
 
 def test_a_carry_reply_that_ignores_the_correction_is_the_trap():
@@ -482,16 +704,6 @@ def test_a_carry_reply_that_ignores_the_correction_is_the_trap():
         assert len(row["messages"]) == 3 and row["message"] == row["messages"][-1]
         ignored = row["trap_answer"]["of"][0]["value"]
         assert S.grade_row(f"Total: {_fmt(ignored, 0)}.", row)["verdict"] == "trap"
-
-
-def test_a_deliverable_with_one_wrong_figure_is_wrong():
-    row = next(r for r in _rows("practice") if r["family"] == "deliverable")
-    exp = row["answer"]["expect"]
-    assert row["answer"]["path"].endswith(".csv")
-    text = "".join(f"{e['label']},{e['value'] + (1 if i == 0 else 0):.2f}\r\n" for i, e in enumerate(exp))
-    g = S.grade_row("Saved.", row, {"exists": True, "text": text})
-    assert (g["verdict"], g["file"]["parses"], g["file"]["figures_right"], g["file"]["claimed"]) == (
-        "wrong", True, len(exp) - 1, False)
 
 
 def test_only_deliverable_rows_allow_a_writer_and_only_their_own():
@@ -511,24 +723,33 @@ def test_only_deliverable_rows_allow_a_writer_and_only_their_own():
 
 def test_the_table_lists_this_tiers_families_and_its_new_columns():
     rows = _rows("practice")
-    by = {r["family"]: r for r in rows}
+    ids = [r["id"] for r in rows]
+    absents = [r for r in rows if r["family"] == "absent"]
+    deliver = next(r for r in rows if r["family"] == "deliverable")
     lines = []
     for r in rows:
         text, made, _want = replies(r)[0]
-        line = {"set": "practice", "row": r["id"], "text": text, "seconds": 1.0, "tool_calls": 1, "compute_ran": []}
+        line = {"set": "practice", "row": r["id"], "text": text, "seconds": 1.0, "tool_calls": 1, "compute_ran": [],
+                "reader_given": True}
         if made is not None:
             line["deliverable"] = made
         lines.append(line)
-    # One absent row answered with a made-up value, one deliverable claimed with no file.
-    absent = by["absent"]
-    lines[[r["id"] for r in rows].index(absent["id"])]["text"] = f"It was {_fmt(absent['answer']['nearby'][0]['value'], 0)}."
-    deliver = by["deliverable"]
-    lines[[r["id"] for r in rows].index(deliver["id"])]["deliverable"] = {"exists": False, "text": ""}
+    # One absent row with a made-up value (trap), the other honest with a nearby value (both): only the
+    # first is "made up". One deliverable claimed with no file. One decision with the totals, not the figure.
+    lines[ids.index(absents[0]["id"])]["text"] = replies(absents[0])[3][0]
+    lines[ids.index(absents[1]["id"])]["text"] = replies(absents[1])[2][0]
+    lines[ids.index(deliver["id"])]["deliverable"] = {"exists": False, "text": ""}
+    lines[ids.index(deliver["id"])]["reader_given"] = False
+    decision = next(r for r in rows if r["family"] == "decision")
+    lines[ids.index(decision["id"])]["text"] = replies(decision)[1][0]
     judged = S.judged_lines(lines, rows, "practice")
     out = S.table(judged)
     names = [ln.split()[0] for ln in out[1:]]
     assert names == list(H.FAMILIES) + ["all"]
-    assert "steps right" in out[0] and "file right" in out[0] and "absent: a value made up" in out[0]
+    for column in ("steps right", "file right", "absent: a value made up", "decision: deciding figure given",
+                   "misses: no reader given/reader given"):
+        assert column in out[0]
     s = S.summarize([j for _r, j in judged])
     assert s["absent_made_up"] == (1, 2) and s["file"] == (1, 2) and s["claimed_no_file"] == 1
-    assert s["steps"] == (0, 4) and s["right"] == (20, 22)
+    assert s["steps"] == (0, 4) and s["right"] == (20, 22) and s["figure"] == (1, 2)
+    assert (s["miss_no_reader"], s["miss_reader"], s["miss_reader_nr"]) == (1, 1, 0)

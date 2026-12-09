@@ -21,7 +21,7 @@ SEALED: "dict[tuple[str, str], dict]" = {
         "cols": ["Date", "Range", "Till", "Amount"], "topic": "hobby shop",
         "cats": ["Model kits", "Paints", "Brushes", "Board games", "Jigsaws", "Knitting yarn", "Sketchbooks"],
         "places": ["Front till", "Back till", "Pop-up stand", "Phone orders"],
-        "msg": "till_log_2026.csv is the hobby shop's sales log for the year. What did {cat} take through the "
+        "msg": "till_log_2026.csv is the hobby shop's sales log for 2026. What did {cat} take through the "
                "{place} in total?"},
     ("scale", "b"): {
         "folder": "League entries", "name": "league_entries.xlsx", "kind": "xlsx", "first": "id",
@@ -37,16 +37,17 @@ SEALED: "dict[tuple[str, str], dict]" = {
             "waffles", "doughnuts")],
         "items": ["Small", "Regular", "Large", "Meal deal", "Kids portion", "Extra topping", "Drink", "Side",
                   "Dessert", "Sharing box"],
-        "cols": ["Ref", "Item", "Qty", "Amount"], "odd_cols": ["Sale", "Product", "Count", "Money in"],
+        "cols": ["Ref", "Item", "Qty", "Line total"], "odd_cols": ["Sale", "Product", "Count", "Money in"],
         "odd_order": [1, 3, 0, 2], "ref": "FS-", "measure": "amount", "trick": "duplicate", "topic": "festival",
-        "msg": "The festival's food stalls each sent their sales as a file in this folder. How much did the food "
+        "msg": "The festival's food stalls each sent their sales as a file in this folder; every sale line has its "
+               "own reference number. How much did the food "
                "stalls take between them over the weekend?"},
     ("many_files", "b"): {
         "folder": "Hobby shop deliveries", "names": [f"delivery_{m}.csv" for m in (
             "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")],
         "items": ["Paint pots", "Brush sets", "Model kits", "Glue", "Canvas", "Yarn", "Needles", "Beads", "Clay",
                   "Stencils"],
-        "cols": ["Ref", "Item", "Qty", "Amount"], "odd_cols": ["Delivery ref", "Line", "Units", "Value"],
+        "cols": ["Ref", "Item", "Qty", "Line total"], "odd_cols": ["Delivery ref", "Line", "Units", "Value"],
         "odd_order": [2, 1, 0, 3], "ref": "HD-", "measure": "qty", "trick": "subtotal", "topic": "hobby shop",
         "msg": "There is one delivery file per month in this folder. How many units did the hobby shop receive "
                "over the whole year?"},
@@ -76,7 +77,8 @@ SEALED: "dict[tuple[str, str], dict]" = {
         "items": ["Plasters (box)", "Bandages", "Ice packs", "Sun cream", "Wipes", "Foil blankets"],
         "topic": "festival",
         "msg": "The first-aid tent needs {basket}. Take each item from the cheapest of the lists {files}. The "
-               "festival covers {off}% of the order if it is more than {over}, and the remainder is split equally "
+               "festival pays {off}% of the whole order if the whole order comes to more than {over}, and the "
+               "remainder is split equally "
                "between {people} volunteers. What does each volunteer put in, to the cent?"},
     ("chain", "b"): {
         "folder": "Team kit wash", "shops": [("Suds", "suds.csv"), ("Clean Co", "clean_co.csv"),
@@ -84,7 +86,8 @@ SEALED: "dict[tuple[str, str], dict]" = {
         "items": ["Detergent", "Stain remover", "Fabric softener", "Laundry bags", "Pegs", "Drying rack"],
         "topic": "sports league",
         "msg": "For the season's kit washing we're buying {basket}, each from whichever of {files} sells it for "
-               "less. The league refunds {off}% of a basket over {over}, and the rest is split between {people} "
+               "less. If the basket comes to more than {over} in total, the league refunds {off}% of the whole "
+               "basket, and the rest is split between {people} "
                "parents. How much does each parent pay, to the cent?"},
     ("find_the_rule", "a"): {
         "folder": "Club flight", "kind": "limit", "file": "fares.csv", "rule_file": "airline_rules.txt",
@@ -169,15 +172,17 @@ SEALED: "dict[tuple[str, str], dict]" = {
                      "What did the workshops bring in?"]},
     ("deliverable", "a"): {
         "folder": "Garden plot harvest", "file": "harvest_log.csv", "cols": ["Plot", "Value"],
-        "groups": ["Plot A", "Plot B", "Plot C", "Plot D"], "out": "plot_totals.csv", "allows": ["write_file"],
+        "groups": ["Plot A", "Plot B", "Plot C", "Plot D"], "out": "plot_totals.csv",
         "topic": "community garden",
-        "msg": "Make a file plot_totals.csv in this folder with the total value of the harvest per plot, one line "
-               "per plot. The log is harvest_log.csv."},
+        "msg": "Make a file plot_totals.csv in this folder with the total value of the harvest per plot: "
+               "comma-separated, the first line exactly Plot,Value and then one line per plot with the plot's name "
+               "and its total as plain digits with two decimals (no currency sign), and no total line. The log is "
+               "harvest_log.csv."},
     ("deliverable", "b"): {
         "folder": "Darts league", "file": "match_points.csv", "cols": ["Pub team", "Points"],
-        "groups": ["The Anchors", "Red Lions", "Bell Ringers", "Swan Squad"], "out": "standings.md",
-        "value": "count",
-        "allows": ["write_file", "write_document"], "topic": "sports league",
-        "msg": "Write the standings to standings.md in this folder: each team with its total points from "
-               "match_points.csv, one line per team."},
+        "groups": ["The Anchors", "Red Lions", "Bell Ringers", "Swan Squad"], "out": "standings.csv",
+        "value": "count", "topic": "sports league",
+        "msg": "Write the standings to a new file, standings.csv, in this folder: comma-separated, the first line "
+               "exactly Team,Points and then one line per team with the team's name and its total points from "
+               "match_points.csv as a plain whole number, and no total line."},
 }

@@ -15,7 +15,6 @@ import asyncio
 import csv
 import importlib.util
 import json
-import os
 import re
 import sys
 from datetime import datetime, timedelta, timezone
@@ -434,9 +433,11 @@ def test_run_asks_each_row_through_the_answer_runner_its_card_rule_and_what_it_a
     assert [u for m, u, _b in http if m == "PUT"] == ["/chat/threads/new"]
 
 
-def _wired(tmp_path, monkeypatch, rows, replies, files=None, write=None):
+def _wired(tmp_path, monkeypatch, rows, replies, files=None, write=None, new_id="th-1", records=None):
     """``run`` on a fake stream: ``replies`` in order, one per stream opened;
-    ``write(body)`` may put a file in the workspace while a reply runs."""
+    ``write(body)`` may put a file in the workspace while a reply runs;
+    ``new_id`` is the id a new chat gets back (None: no id); ``records`` the
+    records of each turn in order (default: one model call, one read)."""
     env = _this_pc(tmp_path)
     for k, v in env.items():
         monkeypatch.setenv(k, v)
@@ -455,7 +456,7 @@ def _wired(tmp_path, monkeypatch, rows, replies, files=None, write=None):
         if url.endswith("/health"):
             return {"default_provider": "fleet-box", "version": "9.9.9"}
         if url.endswith("/chat/threads/new"):
-            return {"id": "th-1"}
+            return {"id": new_id} if new_id else {}
         return {}
 
     left = list(replies)
@@ -469,7 +470,8 @@ def _wired(tmp_path, monkeypatch, rows, replies, files=None, write=None):
 
     monkeypatch.setattr(IY, "_http", fake_http)
     monkeypatch.setattr(IY.Runner, "_open_stream", fake_open)
-    monkeypatch.setattr(IY.Runner, "_records", lambda self, thread_id, turn_id, outcome: IY.Records(
+    recs = list(records or [])
+    monkeypatch.setattr(IY.Runner, "_records", lambda self, thread_id, turn_id, outcome: recs.pop(0) if recs else IY.Records(
         found=True, calls_read=True, model_calls=1, calls=[{"tool": "read_file", "ok": True, "source": "ledger"}]))
     out = box / "out.jsonl"
     args = M.parser().parse_args([
@@ -513,6 +515,70 @@ def test_a_row_of_three_messages_is_one_chat_and_only_the_last_reply_is_scored(t
     assert line["earlier_texts"] == ["Understood: from March on.", "Noted, February too."]
     assert line["messages_sent"] == 3 and line["turn_id"] == line["turn_ids"][-1]
     assert line["tool_calls"] == 3  # the calls of every reply of the chat
+
+
+def _rec(model_calls, rows, tools_sent, trust, calls):
+    return IY.Records(found=True, calls_read=True, model_calls=model_calls, rows=rows, tools_sent=tools_sent,
+                      trust=trust, calls=[{"tool": t, "ok": True, "source": "ledger"} for t in calls])
+
+
+def test_every_count_of_a_chat_is_summed_over_its_turns(tmp_path, monkeypatch):
+    row = {**CARRY_ROW, "readers": {"csv": ["read_file"], "xlsx": ["read_file", "excel_read"]}}
+    recs = [_rec(2, 2, ["read_file"], "full", ["read_file"]), _rec(1, 1, ["calculate"], "low", ["calculate", "calculate"]),
+            _rec(3, 4, ["excel_read", "read_file"], "full", [])]
+    lines, _http, bodies = _wired(tmp_path, monkeypatch, [row], [
+        [("approval", {"id": "c1", "tool": "calculate"})] + _say("OK."), _say("OK."),
+        [("approval", {"id": "c2", "tool": "web_search"})] + _say("186 hours.")], records=recs)
+    line = lines[0]
+    assert len(bodies) == 3
+    assert (line["model_calls"], line["usage_rows"], line["tool_calls"]) == (6, 7, 3)
+    assert line["tools_sent"] == ["calculate", "excel_read", "read_file"]
+    assert line["tools_sent_turns"] == [["read_file"], ["calculate"], ["excel_read", "read_file"]]
+    assert line["trust"] == "low" and line["reader_given"] is True
+    assert [c["tool"] for c in line["cards"]] == ["calculate", "web_search"]
+
+
+@pytest.mark.parametrize("trusts, want", [
+    (["full", "full"], "full"), (["full", "low"], "low"), (["full", ""], ""), (["low", ""], "low"),
+    (["full", "full,low"], "low"),
+])
+def test_a_chats_trust_is_its_lowest_turn(trusts, want):
+    assert M.merge_records([_rec(1, 1, [], t, []) for t in trusts]).trust == want
+
+
+def test_a_count_one_turn_could_not_read_is_not_recorded_for_the_chat():
+    a, b = _rec(1, 1, ["read_file"], "full", []), _rec(None, 1, None, "full", [])
+    got = M.merge_records([a, b])
+    assert got.model_calls is None and got.tools_sent is None and got.rows == 2
+
+
+@pytest.mark.parametrize("sent, want", [
+    (["read_file"], True), (["excel_read"], False), (["read_file", "excel_read"], True), ([], False), (None, None),
+])
+def test_a_reader_is_given_when_every_kind_of_file_has_one(sent, want):
+    row = {"readers": {"csv": ["read_file"], "xlsx": ["read_file", "excel_read"]}}
+    assert M.reader_given(row, sent) is want
+    assert M.reader_given({"readers": {}}, ["read_file"]) is None
+
+
+def test_send_backs_are_summed_over_every_turn_of_a_chat(tmp_path):
+    _state_db(tmp_path / "root", datetime(2026, 3, 1, 12, 0, 0))
+    runner = _runner(tmp_path)
+    line = {"turn_ids": ["turn-1", "turn-4"], "turn_id": "turn-4"}
+    runner._more(line, TRAP_ROW, IY.StreamOutcome(), IY.Records(), "519.92")
+    assert (line["check_again_sent_back"], line["side_question_sent_back"]) == (2, 1)
+    # One turn with no record: the chat's counts are not recorded.
+    line = {"turn_ids": ["turn-1", "turn-2"], "turn_id": "turn-2"}
+    runner._more(line, TRAP_ROW, IY.StreamOutcome(), IY.Records(), "519.92")
+    assert line["check_again_sent_back"] is None
+
+
+def test_a_chat_with_no_id_back_stops_after_its_first_message(tmp_path, monkeypatch):
+    lines, _http, bodies = _wired(tmp_path, monkeypatch, [CARRY_ROW], [_say("OK."), _say("OK."), _say("186")],
+                                  new_id=None)
+    line = lines[0]
+    assert len(bodies) == 1 and line["messages_sent"] == 1
+    assert line["grade"]["verdict"] == "wrong" and line["text"] == "" and line["error"]
 
 
 def test_a_carry_reply_that_ignores_the_correction_takes_the_trap(tmp_path, monkeypatch):

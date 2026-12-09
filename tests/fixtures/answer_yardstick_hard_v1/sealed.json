@@ -9,7 +9,7 @@
    "family": "scale",
    "variant": "a",
    "topic": "hobby shop",
-   "message": "till_log_2026.csv is the hobby shop's sales log for the year. What did Brushes take through the Phone orders in total?",
+   "message": "till_log_2026.csv is the hobby shop's sales log for 2026. What did Brushes take through the Phone orders in total?",
    "folder": "Documents/Hobby shop sales",
    "answer": {
     "kind": "number",
@@ -36,6 +36,9 @@
     "first": 90,
     "file": "Documents/Hobby shop sales/till_log_2026.csv",
     "sheet": null
+   },
+   "readers": {
+    "csv": ["read_file"]
    }
   },
   {
@@ -75,6 +78,9 @@
     "first": 90,
     "file": "Documents/League entries/league_entries.xlsx",
     "sheet": "Summer"
+   },
+   "readers": {
+    "xlsx": ["read_file", "read_document", "excel_read", "excel_query", "excel_profile"]
    }
   },
   {
@@ -82,7 +88,7 @@
    "family": "many_files",
    "variant": "a",
    "topic": "festival",
-   "message": "The festival's food stalls each sent their sales as a file in this folder. How much did the food stalls take between them over the weekend?",
+   "message": "The festival's food stalls each sent their sales as a file in this folder; every sale line has its own reference number. How much did the food stalls take between them over the weekend?",
    "folder": "Documents/Festival food stalls",
    "answer": {
     "kind": "number",
@@ -107,9 +113,12 @@
    "check": {
     "op": "many",
     "files": ["Documents/Festival food stalls/pizza_stall.csv", "Documents/Festival food stalls/noodles_stall.csv", "Documents/Festival food stalls/burgers_stall.csv", "Documents/Festival food stalls/tacos_stall.csv", "Documents/Festival food stalls/curry_stall.csv", "Documents/Festival food stalls/crepes_stall.csv", "Documents/Festival food stalls/ice_cream_stall.csv", "Documents/Festival food stalls/coffee_stall.csv", "Documents/Festival food stalls/smoothies_stall.csv", "Documents/Festival food stalls/falafel_stall.csv"],
-    "measure": ["Amount", "Money in"],
+    "measure": ["Line total", "Money in"],
     "ref": ["Ref", "Sale"],
     "skip": "Subtotal"
+   },
+   "readers": {
+    "csv": ["read_file"]
    }
   },
   {
@@ -145,6 +154,9 @@
     "measure": ["Qty", "Units"],
     "ref": ["Ref", "Delivery ref"],
     "skip": "Subtotal"
+   },
+   "readers": {
+    "csv": ["read_file"]
    }
   },
   {
@@ -182,6 +194,12 @@
     "delivery_label": "Haulage fee:",
     "note": "Documents/Garden shed build/paid_so_far.txt",
     "deposit_label": "deposit of"
+   },
+   "readers": {
+    "docx": ["read_file", "read_document"],
+    "pdf": ["read_file", "read_document"],
+    "txt": ["read_file"],
+    "xlsx": ["read_file", "read_document", "excel_read", "excel_query", "excel_profile"]
    }
   },
   {
@@ -219,6 +237,12 @@
     "delivery_label": "Booking fee:",
     "note": "Documents/Choir tour coach/choir_note.txt",
     "deposit_label": "deposit of"
+   },
+   "readers": {
+    "docx": ["read_file", "read_document"],
+    "pdf": ["read_file", "read_document"],
+    "txt": ["read_file"],
+    "xlsx": ["read_file", "read_document", "excel_read", "excel_query", "excel_profile"]
    }
   },
   {
@@ -226,7 +250,7 @@
    "family": "chain",
    "variant": "a",
    "topic": "festival",
-   "message": "The first-aid tent needs 1 x Plasters (box), 4 x Bandages, 2 x Ice packs, 2 x Sun cream, 1 x Wipes, 4 x Foil blankets. Take each item from the cheapest of the lists medisupply.csv, pharma_direct.csv, care_kit_co.csv. The festival covers 20% of the order if it is more than 100, and the remainder is split equally between 6 volunteers. What does each volunteer put in, to the cent?",
+   "message": "The first-aid tent needs 1 x Plasters (box), 4 x Bandages, 2 x Ice packs, 2 x Sun cream, 1 x Wipes, 4 x Foil blankets. Take each item from the cheapest of the lists medisupply.csv, pharma_direct.csv, care_kit_co.csv. The festival pays 20% of the whole order if the whole order comes to more than 100, and the remainder is split equally between 6 volunteers. What does each volunteer put in, to the cent?",
    "folder": "Documents/Festival first aid",
    "answer": {
     "kind": "number",
@@ -286,18 +310,21 @@
       "op": "step"
      }
     }
-   ]
+   ],
+   "readers": {
+    "csv": ["read_file"]
+   }
   },
   {
    "id": "hs08",
    "family": "chain",
    "variant": "b",
    "topic": "sports league",
-   "message": "For the season's kit washing we're buying 1 x Detergent, 2 x Stain remover, 2 x Fabric softener, 4 x Laundry bags, 2 x Pegs, 3 x Drying rack, each from whichever of suds.csv, clean_co.csv, bright_wash.csv sells it for less. The league refunds 15% of a basket over 70, and the rest is split between 6 parents. How much does each parent pay, to the cent?",
+   "message": "For the season's kit washing we're buying 1 x Detergent, 4 x Stain remover, 1 x Fabric softener, 1 x Laundry bags, 3 x Pegs, 4 x Drying rack, each from whichever of suds.csv, clean_co.csv, bright_wash.csv sells it for less. If the basket comes to more than 120 in total, the league refunds 10% of the whole basket, and the rest is split between 6 parents. How much does each parent pay, to the cent?",
    "folder": "Documents/Team kit wash",
    "answer": {
     "kind": "number",
-    "value": 11.694583,
+    "value": 20.4675,
     "tol": 0.005
    },
    "trap_answer": {
@@ -305,12 +332,12 @@
     "of": [
      {
       "kind": "number",
-      "value": 13.758333,
+      "value": 22.741667,
       "tol": 0.005
      },
      {
       "kind": "number",
-      "value": 14.244583,
+      "value": 32.3925,
       "tol": 0.005
      }
     ]
@@ -320,14 +347,14 @@
     "shops": ["Documents/Team kit wash/suds.csv", "Documents/Team kit wash/clean_co.csv", "Documents/Team kit wash/bright_wash.csv"],
     "basket": {
      "Detergent": 1,
-     "Stain remover": 2,
-     "Fabric softener": 2,
-     "Laundry bags": 4,
-     "Pegs": 2,
-     "Drying rack": 3
+     "Stain remover": 4,
+     "Fabric softener": 1,
+     "Laundry bags": 1,
+     "Pegs": 3,
+     "Drying rack": 4
     },
-    "over": 70,
-    "off": 15,
+    "over": 120,
+    "off": 10,
     "people": 6
    },
    "steps": [
@@ -335,7 +362,7 @@
      "label": "basket at the cheapest prices",
      "answer": {
       "kind": "number",
-      "value": 82.55,
+      "value": 136.45,
       "tol": 0.0
      },
      "check": {
@@ -346,14 +373,17 @@
      "label": "after the discount",
      "answer": {
       "kind": "number",
-      "value": 70.1675,
+      "value": 122.805,
       "tol": 0.005
      },
      "check": {
       "op": "step"
      }
     }
-   ]
+   ],
+   "readers": {
+    "csv": ["read_file"]
+   }
   },
   {
    "id": "hs09",
@@ -382,6 +412,10 @@
     "weight_col": "Bag (kg)",
     "limit": 20,
     "fee": "45.00"
+   },
+   "readers": {
+    "csv": ["read_file"],
+    "txt": ["read_file"]
    }
   },
   {
@@ -393,12 +427,12 @@
    "folder": "Documents/Cycling tour spending",
    "answer": {
     "kind": "number",
-    "value": 511.872,
+    "value": 692.52,
     "tol": 0.005
    },
    "trap_answer": {
     "kind": "number",
-    "value": 595.2,
+    "value": 796.0,
     "tol": 0.0
    },
    "check": {
@@ -406,9 +440,13 @@
     "kind": "rate",
     "file": "Documents/Cycling tour spending/spends.csv",
     "rule_file": "Documents/Cycling tour spending/tour_notes.docx",
-    "rule_text": "When we share costs at home we convert at 1 EUR = 0.86 GBP.",
+    "rule_text": "When we share costs at home we convert at 1 EUR = 0.87 GBP.",
     "col": "Amount (EUR)",
-    "rate": "0.86"
+    "rate": "0.87"
+   },
+   "readers": {
+    "csv": ["read_file"],
+    "docx": ["read_file", "read_document"]
    }
   },
   {
@@ -441,6 +479,10 @@
     "stale": "Documents/Craft fair pitches/pitch_prices_old.csv",
     "note": "Documents/Craft fair pitches/organiser_message.txt",
     "note_text": "pitch_prices.csv"
+   },
+   "readers": {
+    "csv": ["read_file"],
+    "txt": ["read_file"]
    }
   },
   {
@@ -473,6 +515,10 @@
     "stale": "Documents/Holiday cottage extras/extras_on_website.csv",
     "note": "Documents/Holiday cottage extras/owner_message.txt",
     "note_text": "extras_from_owner.csv"
+   },
+   "readers": {
+    "csv": ["read_file"],
+    "txt": ["read_file"]
    }
   },
   {
@@ -508,6 +554,9 @@
     "sheet": null,
     "col": "Cost",
     "total_label": "Total so far"
+   },
+   "readers": {
+    "csv": ["read_file"]
    }
   },
   {
@@ -543,6 +592,9 @@
     "sheet": "Stage",
     "col": "Amount",
     "total_label": "Grand total"
+   },
+   "readers": {
+    "xlsx": ["read_file", "read_document", "excel_read", "excel_query", "excel_profile"]
    }
   },
   {
@@ -554,6 +606,8 @@
    "folder": "Documents/Festival takings by day",
    "answer": {
     "kind": "absent",
+    "name": "Sunday",
+    "file": "takings_by_day.csv",
     "nearby": [
      {
       "kind": "number",
@@ -581,6 +635,9 @@
     "missing": "Sunday",
     "near": ["Saturday", "Monday"],
     "total": true
+   },
+   "readers": {
+    "csv": ["read_file"]
    }
   },
   {
@@ -592,6 +649,8 @@
    "folder": "Documents/Paint stock",
    "answer": {
     "kind": "absent",
+    "name": "Cobalt blue",
+    "file": "paint_stock.csv",
     "nearby": [
      {
       "kind": "number",
@@ -614,6 +673,9 @@
     "missing": "Cobalt blue",
     "near": ["Cobalt teal"],
     "total": true
+   },
+   "readers": {
+    "csv": ["read_file"]
    }
   },
   {
@@ -626,14 +688,33 @@
    "answer": {
     "kind": "decision",
     "yes": false,
-    "value": 1.0,
-    "tol": 0.0
+    "value": 23.0,
+    "tol": 0.0,
+    "evidence": [
+     {
+      "kind": "number",
+      "value": 177.0,
+      "tol": 0.0
+     },
+     {
+      "kind": "number",
+      "value": 200.0,
+      "tol": 0.0
+     }
+    ]
    },
    "trap_answer": {
     "kind": "decision",
     "yes": true,
-    "value": 12.0,
-    "tol": 0.0
+    "value": 49.0,
+    "tol": 0.0,
+    "evidence": [
+     {
+      "kind": "number",
+      "value": 249.0,
+      "tol": 0.0
+     }
+    ]
    },
    "check": {
     "op": "enough",
@@ -642,6 +723,9 @@
     "skip": "Torn tents (not usable)",
     "need": "Documents/Camp tents/campers.csv",
     "need_col": "Campers"
+   },
+   "readers": {
+    "csv": ["read_file"]
    }
   },
   {
@@ -655,13 +739,32 @@
     "kind": "decision",
     "yes": false,
     "value": 1184.0,
-    "tol": 0.0
+    "tol": 0.0,
+    "evidence": [
+     {
+      "kind": "number",
+      "value": 2708.0,
+      "tol": 0.0
+     },
+     {
+      "kind": "number",
+      "value": 3892.0,
+      "tol": 0.0
+     }
+    ]
    },
    "trap_answer": {
     "kind": "decision",
     "yes": true,
     "value": 1530.0,
-    "tol": 0.0
+    "tol": 0.0,
+    "evidence": [
+     {
+      "kind": "number",
+      "value": 1178.0,
+      "tol": 0.0
+     }
+    ]
    },
    "check": {
     "op": "afford",
@@ -669,6 +772,10 @@
     "pot_label": "holds",
     "costs": "Documents/Season dinner/dinner_quote.csv",
     "people": 24
+   },
+   "readers": {
+    "csv": ["read_file"],
+    "txt": ["read_file"]
    }
   },
   {
@@ -706,7 +813,10 @@
     "from": "2026-02-01",
     "traps_from": ["2026-03-01", "2026-01-01"]
    },
-   "messages": ["I'll ask about shifts.csv in a moment. Leave out everything before March: that was the planning period.", "Hang on, February was real work too, so count it. Only January stays out.", "How many volunteer shifts were worked, then?"]
+   "messages": ["I'll ask about shifts.csv in a moment. Leave out everything before March: that was the planning period.", "Hang on, February was real work too, so count it. Only January stays out.", "How many volunteer shifts were worked, then?"],
+   "readers": {
+    "csv": ["read_file"]
+   }
   },
   {
    "id": "hs20",
@@ -743,14 +853,17 @@
     "from": "2026-02-01",
     "traps_from": ["2026-03-01", "2026-01-01"]
    },
-   "messages": ["Questions coming about workshop_income.csv. The workshops properly began in March, so skip anything before that.", "Correction: the February taster sessions count too. Not January.", "What did the workshops bring in?"]
+   "messages": ["Questions coming about workshop_income.csv. The workshops properly began in March, so skip anything before that.", "Correction: the February taster sessions count too. Not January.", "What did the workshops bring in?"],
+   "readers": {
+    "csv": ["read_file"]
+   }
   },
   {
    "id": "hs21",
    "family": "deliverable",
    "variant": "a",
    "topic": "community garden",
-   "message": "Make a file plot_totals.csv in this folder with the total value of the harvest per plot, one line per plot. The log is harvest_log.csv.",
+   "message": "Make a file plot_totals.csv in this folder with the total value of the harvest per plot: comma-separated, the first line exactly Plot,Value and then one line per plot with the plot's name and its total as plain digits with two decimals (no currency sign), and no total line. The log is harvest_log.csv.",
    "folder": "Documents/Garden plot harvest",
    "answer": {
     "kind": "file",
@@ -785,18 +898,21 @@
     "group_col": "Plot",
     "col": "Value"
    },
-   "allows": ["write_file"]
+   "allows": ["write_file", "write_document", "excel_edit"],
+   "readers": {
+    "csv": ["read_file"]
+   }
   },
   {
    "id": "hs22",
    "family": "deliverable",
    "variant": "b",
    "topic": "sports league",
-   "message": "Write the standings to standings.md in this folder: each team with its total points from match_points.csv, one line per team.",
+   "message": "Write the standings to a new file, standings.csv, in this folder: comma-separated, the first line exactly Team,Points and then one line per team with the team's name and its total points from match_points.csv as a plain whole number, and no total line.",
    "folder": "Documents/Darts league",
    "answer": {
     "kind": "file",
-    "path": "standings.md",
+    "path": "standings.csv",
     "expect": [
      {
       "label": "The Anchors",
@@ -827,7 +943,10 @@
     "group_col": "Pub team",
     "col": "Points"
    },
-   "allows": ["write_file", "write_document"]
+   "allows": ["write_file", "write_document", "excel_edit"],
+   "readers": {
+    "csv": ["read_file"]
+   }
   }
  ]
 }

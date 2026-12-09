@@ -177,11 +177,11 @@
    "kind": "csv",
    "rows": [
     ["Patrol", "Campers"],
-    ["Kestrels", "35"],
-    ["Owls", "16"],
-    ["Otters", "18"],
-    ["Foxes", "13"],
-    ["Leaders", "27"]
+    ["Kestrels", "4"],
+    ["Owls", "61"],
+    ["Otters", "36"],
+    ["Foxes", "12"],
+    ["Leaders", "87"]
    ]
   },
   {
@@ -189,12 +189,12 @@
    "kind": "csv",
    "rows": [
     ["Store", "Places"],
-    ["Scout hut", "13"],
-    ["Church loft", "15"],
-    ["Garage", "8"],
-    ["Leader's shed", "37"],
-    ["School store", "35"],
-    ["Torn tents (not usable)", "13"]
+    ["Scout hut", "56"],
+    ["Church loft", "25"],
+    ["Garage", "27"],
+    ["Leader's shed", "20"],
+    ["School store", "49"],
+    ["Torn tents (not usable)", "72"]
    ]
   },
   {
@@ -338,20 +338,20 @@
    "kind": "csv",
    "rows": [
     ["Item", "Amount (EUR)"],
-    ["Hotel", "94.80"],
-    ["Bike hire", "49.00"],
-    ["Ferry", "87.70"],
-    ["Dinners", "11.00"],
-    ["Museum", "121.40"],
-    ["Repairs", "51.90"],
-    ["Picnics", "148.00"],
-    ["Train", "31.40"]
+    ["Hotel", "73.40"],
+    ["Bike hire", "97.30"],
+    ["Ferry", "146.90"],
+    ["Dinners", "107.40"],
+    ["Museum", "64.60"],
+    ["Repairs", "95.20"],
+    ["Picnics", "145.10"],
+    ["Train", "66.10"]
    ]
   },
   {
    "path": "Documents/Cycling tour spending/tour_notes.docx",
    "kind": "docx",
-   "paragraphs": ["Tour notes", "When we share costs at home we convert at 1 EUR = 0.86 GBP.", "Receipts are in the blue folder."],
+   "paragraphs": ["Tour notes", "When we share costs at home we convert at 1 EUR = 0.87 GBP.", "Receipts are in the blue folder."],
    "tables": []
   },
   {
@@ -411,12 +411,12 @@
    "kind": "csv",
    "rows": [
     ["Room", "Chairs"],
-    ["Main hall", "10"],
-    ["Small hall", "32"],
-    ["Classroom 3", "16"],
+    ["Main hall", "22"],
+    ["Small hall", "56"],
+    ["Classroom 3", "44"],
     ["Library", "28"],
-    ["Stage store", "32"],
-    ["Broken (do not use)", "22"]
+    ["Stage store", "40"],
+    ["Broken (do not use)", "69"]
    ]
   },
   {
@@ -424,11 +424,11 @@
    "kind": "csv",
    "rows": [
     ["Group", "Seats"],
-    ["Parents", "31"],
-    ["Grandparents", "1"],
-    ["Staff", "9"],
+    ["Parents", "61"],
+    ["Grandparents", "54"],
+    ["Staff", "1"],
     ["Guests", "9"],
-    ["Choir families", "89"]
+    ["Choir families", "107"]
    ]
   },
   {
@@ -515,7 +515,7 @@
    "path": "Documents/Festival food stalls/burgers_stall.csv",
    "kind": "csv",
    "rows": [
-    ["Ref", "Item", "Qty", "Amount"],
+    ["Ref", "Item", "Qty", "Line total"],
     ["FS-111", "Side", "32", "52.72"],
     ["FS-112", "Large", "34", "54.16"],
     ["FS-113", "Meal deal", "31", "19.02"],
@@ -529,7 +529,7 @@
    "path": "Documents/Festival food stalls/coffee_stall.csv",
    "kind": "csv",
    "rows": [
-    ["Ref", "Item", "Qty", "Amount"],
+    ["Ref", "Item", "Qty", "Line total"],
     ["FS-144", "Large", "37", "9.85"],
     ["FS-145", "Regular", "36", "30.49"],
     ["FS-146", "Extra topping", "16", "65.00"],
@@ -542,7 +542,7 @@
    "path": "Documents/Festival food stalls/crepes_stall.csv",
    "kind": "csv",
    "rows": [
-    ["Ref", "Item", "Qty", "Amount"],
+    ["Ref", "Item", "Qty", "Line total"],
     ["FS-134", "Large", "25", "26.54"],
     ["FS-135", "Meal deal", "28", "62.33"],
     ["FS-136", "Kids portion", "24", "52.15"],
@@ -554,7 +554,7 @@
    "path": "Documents/Festival food stalls/curry_stall.csv",
    "kind": "csv",
    "rows": [
-    ["Ref", "Item", "Qty", "Amount"],
+    ["Ref", "Item", "Qty", "Line total"],
     ["FS-126", "Extra topping", "2", "24.38"],
     ["FS-127", "Meal deal", "25", "33.95"],
     ["FS-128", "Regular", "19", "53.00"],
@@ -569,7 +569,7 @@
    "path": "Documents/Festival food stalls/falafel_stall.csv",
    "kind": "csv",
    "rows": [
-    ["Ref", "Item", "Qty", "Amount"],
+    ["Ref", "Item", "Qty", "Line total"],
     ["FS-156", "Kids portion", "12", "55.45"],
     ["FS-157", "Small", "14", "11.31"],
     ["FS-158", "Meal deal", "15", "31.01"],
@@ -582,7 +582,7 @@
    "path": "Documents/Festival food stalls/ice_cream_stall.csv",
    "kind": "csv",
    "rows": [
-    ["Ref", "Item", "Qty", "Amount"],
+    ["Ref", "Item", "Qty", "Line total"],
     ["FS-139", "Side", "32", "64.57"],
     ["FS-140", "Drink", "4", "33.77"],
     ["FS-141", "Large", "40", "14.46"],
@@ -595,7 +595,7 @@
    "path": "Documents/Festival food stalls/noodles_stall.csv",
    "kind": "csv",
    "rows": [
-    ["Ref", "Item", "Qty", "Amount"],
+    ["Ref", "Item", "Qty", "Line total"],
     ["FS-106", "Large", "5", "47.10"],
     ["FS-107", "Meal deal", "14", "13.57"],
     ["FS-108", "Side", "38", "46.86"],
@@ -607,7 +607,7 @@
    "path": "Documents/Festival food stalls/pizza_stall.csv",
    "kind": "csv",
    "rows": [
-    ["Ref", "Item", "Qty", "Amount"],
+    ["Ref", "Item", "Qty", "Line total"],
     ["FS-101", "Drink", "40", "62.81"],
     ["FS-102", "Dessert", "34", "3.20"],
     ["FS-103", "Meal deal", "16", "62.56"],
@@ -619,7 +619,7 @@
    "path": "Documents/Festival food stalls/smoothies_stall.csv",
    "kind": "csv",
    "rows": [
-    ["Ref", "Item", "Qty", "Amount"],
+    ["Ref", "Item", "Qty", "Line total"],
     ["FS-150", "Meal deal", "16", "52.48"],
     ["FS-151", "Regular", "25", "11.36"],
     ["FS-152", "Sharing box", "12", "60.28"],
@@ -5228,7 +5228,7 @@
    "path": "Documents/Hobby shop deliveries/delivery_apr.csv",
    "kind": "csv",
    "rows": [
-    ["Ref", "Item", "Qty", "Amount"],
+    ["Ref", "Item", "Qty", "Line total"],
     ["HD-122", "Glue", "20", "24.19"],
     ["HD-123", "Brush sets", "15", "32.31"],
     ["", "Subtotal", "35", "56.50"],
@@ -5241,7 +5241,7 @@
    "path": "Documents/Hobby shop deliveries/delivery_aug.csv",
    "kind": "csv",
    "rows": [
-    ["Ref", "Item", "Qty", "Amount"],
+    ["Ref", "Item", "Qty", "Line total"],
     ["HD-148", "Stencils", "10", "7.88"],
     ["HD-149", "Brush sets", "40", "42.20"],
     ["HD-150", "Clay", "19", "18.86"],
@@ -5256,7 +5256,7 @@
    "path": "Documents/Hobby shop deliveries/delivery_feb.csv",
    "kind": "csv",
    "rows": [
-    ["Ref", "Item", "Qty", "Amount"],
+    ["Ref", "Item", "Qty", "Line total"],
     ["HD-109", "Beads", "20", "15.07"],
     ["HD-110", "Brush sets", "18", "21.99"],
     ["HD-111", "Needles", "30", "5.73"],
@@ -5283,7 +5283,7 @@
    "path": "Documents/Hobby shop deliveries/delivery_jul.csv",
    "kind": "csv",
    "rows": [
-    ["Ref", "Item", "Qty", "Amount"],
+    ["Ref", "Item", "Qty", "Line total"],
     ["HD-142", "Yarn", "40", "53.60"],
     ["HD-143", "Clay", "8", "56.16"],
     ["HD-144", "Glue", "36", "64.91"],
@@ -5296,7 +5296,7 @@
    "path": "Documents/Hobby shop deliveries/delivery_jun.csv",
    "kind": "csv",
    "rows": [
-    ["Ref", "Item", "Qty", "Amount"],
+    ["Ref", "Item", "Qty", "Line total"],
     ["HD-134", "Stencils", "19", "21.21"],
     ["HD-135", "Needles", "2", "7.23"],
     ["HD-136", "Beads", "17", "43.30"],
@@ -5311,7 +5311,7 @@
    "path": "Documents/Hobby shop deliveries/delivery_mar.csv",
    "kind": "csv",
    "rows": [
-    ["Ref", "Item", "Qty", "Amount"],
+    ["Ref", "Item", "Qty", "Line total"],
     ["HD-114", "Canvas", "12", "48.13"],
     ["HD-115", "Brush sets", "34", "35.75"],
     ["HD-116", "Yarn", "15", "55.63"],
@@ -5326,7 +5326,7 @@
    "path": "Documents/Hobby shop deliveries/delivery_may.csv",
    "kind": "csv",
    "rows": [
-    ["Ref", "Item", "Qty", "Amount"],
+    ["Ref", "Item", "Qty", "Line total"],
     ["HD-127", "Stencils", "40", "5.41"],
     ["HD-128", "Model kits", "33", "42.27"],
     ["HD-129", "Clay", "4", "31.22"],
@@ -5340,7 +5340,7 @@
    "path": "Documents/Hobby shop deliveries/delivery_oct.csv",
    "kind": "csv",
    "rows": [
-    ["Ref", "Item", "Qty", "Amount"],
+    ["Ref", "Item", "Qty", "Line total"],
     ["HD-161", "Paint pots", "34", "23.90"],
     ["HD-162", "Clay", "6", "22.99"],
     ["HD-163", "Glue", "13", "53.51"],
@@ -5354,7 +5354,7 @@
    "path": "Documents/Hobby shop deliveries/delivery_sep.csv",
    "kind": "csv",
    "rows": [
-    ["Ref", "Item", "Qty", "Amount"],
+    ["Ref", "Item", "Qty", "Line total"],
     ["HD-156", "Paint pots", "11", "16.88"],
     ["HD-157", "Brush sets", "28", "37.75"],
     ["HD-158", "Needles", "11", "55.86"],
@@ -9685,7 +9685,7 @@
    "path": "Documents/League kit orders/team_comets.csv",
    "kind": "csv",
    "rows": [
-    ["Ref", "Item", "Qty", "Amount"],
+    ["Ref", "Item", "Qty", "Line total"],
     ["KO-101", "Socks", "8", "46.99"],
     ["KO-102", "Shirt", "38", "46.28"],
     ["KO-103", "Hoodie", "25", "62.01"],
@@ -9698,7 +9698,7 @@
    "path": "Documents/League kit orders/team_foxes.csv",
    "kind": "csv",
    "rows": [
-    ["Ref", "Item", "Qty", "Amount"],
+    ["Ref", "Item", "Qty", "Line total"],
     ["KO-107", "Socks", "16", "62.88"],
     ["KO-108", "Gloves", "15", "59.59"],
     ["KO-109", "Water bottle", "22", "62.08"],
@@ -9712,7 +9712,7 @@
    "path": "Documents/League kit orders/team_harriers.csv",
    "kind": "csv",
    "rows": [
-    ["Ref", "Item", "Qty", "Amount"],
+    ["Ref", "Item", "Qty", "Line total"],
     ["KO-114", "Rain jacket", "12", "35.16"],
     ["KO-115", "Water bottle", "2", "47.28"],
     ["KO-116", "Hoodie", "15", "48.28"],
@@ -9727,7 +9727,7 @@
    "path": "Documents/League kit orders/team_kestrels.csv",
    "kind": "csv",
    "rows": [
-    ["Ref", "Item", "Qty", "Amount"],
+    ["Ref", "Item", "Qty", "Line total"],
     ["KO-122", "Shorts", "26", "41.43"],
     ["KO-123", "Water bottle", "30", "36.69"],
     ["KO-124", "Kit bag", "27", "62.77"],
@@ -9740,7 +9740,7 @@
    "path": "Documents/League kit orders/team_lions.csv",
    "kind": "csv",
    "rows": [
-    ["Ref", "Item", "Qty", "Amount"],
+    ["Ref", "Item", "Qty", "Line total"],
     ["KO-128", "Shorts", "27", "11.04"],
     ["KO-129", "Gloves", "40", "53.95"],
     ["KO-130", "Hoodie", "12", "18.56"],
@@ -9755,7 +9755,7 @@
    "path": "Documents/League kit orders/team_otters.csv",
    "kind": "csv",
    "rows": [
-    ["Ref", "Item", "Qty", "Amount"],
+    ["Ref", "Item", "Qty", "Line total"],
     ["KO-136", "Shirt", "12", "17.75"],
     ["KO-137", "Cap", "26", "11.69"],
     ["KO-138", "Hoodie", "4", "30.05"],
@@ -9769,7 +9769,7 @@
    "path": "Documents/League kit orders/team_panthers.csv",
    "kind": "csv",
    "rows": [
-    ["Ref", "Item", "Qty", "Amount"],
+    ["Ref", "Item", "Qty", "Line total"],
     ["KO-142", "Gloves", "30", "12.64"],
     ["KO-143", "Rain jacket", "12", "40.36"],
     ["KO-144", "Shorts", "22", "37.48"],
@@ -9783,7 +9783,7 @@
    "path": "Documents/League kit orders/team_ravens.csv",
    "kind": "csv",
    "rows": [
-    ["Ref", "Item", "Qty", "Amount"],
+    ["Ref", "Item", "Qty", "Line total"],
     ["KO-149", "Socks", "33", "50.07"],
     ["KO-150", "Shorts", "20", "51.27"],
     ["KO-151", "Gloves", "38", "33.14"],
@@ -9797,7 +9797,7 @@
    "path": "Documents/League kit orders/team_stags.csv",
    "kind": "csv",
    "rows": [
-    ["Ref", "Item", "Qty", "Amount"],
+    ["Ref", "Item", "Qty", "Line total"],
     ["KO-156", "Kit bag", "2", "42.57"],
     ["KO-157", "Socks", "25", "51.54"],
     ["KO-158", "Rain jacket", "32", "51.45"],
@@ -9810,7 +9810,7 @@
    "path": "Documents/League kit orders/team_tigers.csv",
    "kind": "csv",
    "rows": [
-    ["Ref", "Item", "Qty", "Amount"],
+    ["Ref", "Item", "Qty", "Line total"],
     ["KO-162", "Water bottle", "21", "32.22"],
     ["KO-163", "Socks", "14", "60.40"],
     ["KO-164", "Rain jacket", "34", "28.14"],
@@ -9825,7 +9825,7 @@
    "path": "Documents/League kit orders/team_vipers.csv",
    "kind": "csv",
    "rows": [
-    ["Ref", "Item", "Qty", "Amount"],
+    ["Ref", "Item", "Qty", "Line total"],
     ["KO-170", "Kit bag", "5", "29.53"],
     ["KO-171", "Water bottle", "36", "4.07"],
     ["KO-172", "Shorts", "39", "15.69"],
@@ -10045,7 +10045,7 @@
    "path": "Documents/School fair stalls/stall_books.csv",
    "kind": "csv",
    "rows": [
-    ["Ref", "Item", "Qty", "Amount"],
+    ["Ref", "Item", "Qty", "Line total"],
     ["SF-106", "Jigsaw", "35", "37.02"],
     ["SF-107", "Bracelet", "6", "29.26"],
     ["", "Subtotal", "41", "66.28"],
@@ -10058,7 +10058,7 @@
    "path": "Documents/School fair stalls/stall_cakes.csv",
    "kind": "csv",
    "rows": [
-    ["Ref", "Item", "Qty", "Amount"],
+    ["Ref", "Item", "Qty", "Line total"],
     ["SF-101", "Pot plant", "27", "11.51"],
     ["SF-102", "Greeting card", "13", "42.55"],
     ["SF-103", "Candle", "9", "16.05"],
@@ -10070,7 +10070,7 @@
    "path": "Documents/School fair stalls/stall_candles.csv",
    "kind": "csv",
    "rows": [
-    ["Ref", "Item", "Qty", "Amount"],
+    ["Ref", "Item", "Qty", "Line total"],
     ["SF-158", "Pot plant", "10", "46.34"],
     ["SF-159", "Toy car", "29", "40.46"],
     ["SF-160", "Greeting card", "23", "17.63"],
@@ -10082,7 +10082,7 @@
    "path": "Documents/School fair stalls/stall_crafts.csv",
    "kind": "csv",
    "rows": [
-    ["Ref", "Item", "Qty", "Amount"],
+    ["Ref", "Item", "Qty", "Line total"],
     ["SF-132", "Toy car", "35", "62.78"],
     ["SF-133", "Bracelet", "22", "33.51"],
     ["SF-134", "Greeting card", "31", "24.70"],
@@ -10097,7 +10097,7 @@
    "path": "Documents/School fair stalls/stall_drinks.csv",
    "kind": "csv",
    "rows": [
-    ["Ref", "Item", "Qty", "Amount"],
+    ["Ref", "Item", "Qty", "Line total"],
     ["SF-146", "Lemonade", "2", "13.53"],
     ["SF-147", "Raffle ticket", "9", "14.14"],
     ["SF-148", "Paperback", "28", "64.99"],
@@ -10111,7 +10111,7 @@
    "path": "Documents/School fair stalls/stall_games.csv",
    "kind": "csv",
    "rows": [
-    ["Ref", "Item", "Qty", "Amount"],
+    ["Ref", "Item", "Qty", "Line total"],
     ["SF-140", "Pot plant", "5", "10.06"],
     ["SF-141", "Bracelet", "31", "34.73"],
     ["SF-142", "Greeting card", "26", "20.89"],
@@ -10124,7 +10124,7 @@
    "path": "Documents/School fair stalls/stall_jewellery.csv",
    "kind": "csv",
    "rows": [
-    ["Ref", "Item", "Qty", "Amount"],
+    ["Ref", "Item", "Qty", "Line total"],
     ["SF-153", "Lemonade", "40", "55.47"],
     ["SF-154", "Paperback", "37", "19.46"],
     ["SF-155", "Toy car", "5", "40.51"],
@@ -10136,7 +10136,7 @@
    "path": "Documents/School fair stalls/stall_plants.csv",
    "kind": "csv",
    "rows": [
-    ["Ref", "Item", "Qty", "Amount"],
+    ["Ref", "Item", "Qty", "Line total"],
     ["SF-111", "Jigsaw", "7", "58.42"],
     ["SF-112", "Paperback", "23", "47.67"],
     ["SF-113", "Candle", "32", "17.79"],
@@ -10166,7 +10166,7 @@
    "path": "Documents/School fair stalls/stall_tombola.csv",
    "kind": "csv",
    "rows": [
-    ["Ref", "Item", "Qty", "Amount"],
+    ["Ref", "Item", "Qty", "Line total"],
     ["SF-126", "Jigsaw", "4", "25.06"],
     ["SF-127", "Cupcake", "34", "37.20"],
     ["SF-128", "Bracelet", "11", "41.11"],
@@ -10179,7 +10179,7 @@
    "path": "Documents/School fair stalls/stall_toys.csv",
    "kind": "csv",
    "rows": [
-    ["Ref", "Item", "Qty", "Amount"],
+    ["Ref", "Item", "Qty", "Line total"],
     ["SF-119", "Jigsaw", "25", "42.87"],
     ["SF-120", "Pot plant", "7", "16.88"],
     ["SF-121", "Paperback", "29", "14.56"],
@@ -10246,12 +10246,12 @@
    "kind": "csv",
    "rows": [
     ["Item", "Price"],
-    ["Detergent", "5.85"],
-    ["Stain remover", "18.55"],
-    ["Fabric softener", "19.05"],
-    ["Laundry bags", "5.95"],
-    ["Pegs", "13.00"],
-    ["Drying rack", "22.90"]
+    ["Detergent", "3.65"],
+    ["Stain remover", "16.35"],
+    ["Fabric softener", "9.55"],
+    ["Laundry bags", "23.60"],
+    ["Pegs", "20.00"],
+    ["Drying rack", "21.55"]
    ]
   },
   {
@@ -10259,12 +10259,12 @@
    "kind": "csv",
    "rows": [
     ["Item", "Price"],
-    ["Detergent", "22.80"],
-    ["Stain remover", "7.50"],
-    ["Fabric softener", "15.80"],
-    ["Laundry bags", "7.75"],
-    ["Pegs", "7.20"],
-    ["Drying rack", "6.30"]
+    ["Detergent", "23.10"],
+    ["Stain remover", "16.70"],
+    ["Fabric softener", "14.25"],
+    ["Laundry bags", "3.30"],
+    ["Pegs", "21.40"],
+    ["Drying rack", "2.35"]
    ]
   },
   {
@@ -10272,12 +10272,12 @@
    "kind": "csv",
    "rows": [
     ["Item", "Price"],
-    ["Detergent", "4.25"],
-    ["Stain remover", "7.85"],
-    ["Fabric softener", "3.55"],
-    ["Laundry bags", "6.00"],
-    ["Pegs", "15.75"],
-    ["Drying rack", "6.00"]
+    ["Detergent", "9.40"],
+    ["Stain remover", "20.60"],
+    ["Fabric softener", "19.90"],
+    ["Laundry bags", "4.50"],
+    ["Pegs", "15.05"],
+    ["Drying rack", "13.65"]
    ]
   },
   {

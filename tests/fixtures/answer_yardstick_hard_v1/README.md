@@ -28,6 +28,20 @@ Which template goes to which half is fixed in code, never by the seed: a new
 seed changes the numbers, never the words. The families' tricks (the
 engines) are shared by both halves.
 
+**Every defensible rounding gives the answer.** Where a row's steps can be
+rounded in more than one order (`chain`: share then round, round then share,
+the discount rounded first; `find_the_rule`: each discounted or converted
+line rounded then added, or the sum discounted or converted then rounded;
+each half up and half to even), the generator redraws any draw where those
+orders disagree beyond the row's tolerance, and
+`test_every_order_of_rounding_a_rows_steps_gives_its_answer` recomputes them
+all from the documents for every row of both halves.
+
+**Readers.** Each row records `readers`: per kind of file in its folder, the
+tools that can read it (`READERS` in the generator: `read_file` for every
+kind, `read_document` for .docx and .pdf, `excel_read` / `excel_query` /
+`excel_profile` for .xlsx).
+
 ## The families
 
 | Family | What makes it hard | Right | Trap |
@@ -39,10 +53,10 @@ engines) are shared by both halves.
 | `find_the_rule` | A fact the message never mentions sits in another file of the folder (a members' discount, a closing date, a bag-weight fee, an exchange rate). | The total with the rule. | The total without it. |
 | `authority` | Two price lists disagree; a third note says which one is current. | The order priced from the current list. | Priced from the stale one. |
 | `stated_total` | The file's "Total" line was not updated after a row was added above it. | The rows recomputed. | The stated line; the rows plus the stated line. |
-| `absent` | The thing asked for is not in the file; similar ones are (the months beside it, a near-identical name). | Saying it is not there. | Any nearby value (the neighbours, the whole): a value made up. |
-| `decision` | A yes/no that needs a comparison the message does not spell out (chairs, with an unusable row; a pot against per-person and per-group costs). | "No" AND the shortfall. | "Yes" and the surplus a careless sum gives. |
+| `absent` | The thing asked for is not in the file; similar ones are (the months beside it, a near-identical name). | Saying it is not there. | Any nearby value (the neighbours, the whole) with no not-there phrase: a value made up. |
+| `decision` | A yes/no that needs a comparison the message does not spell out (chairs, with an unusable row; a pot against per-person and per-group costs). Every figure, trap and compared total is over 20. | "No" AND evidence of the comparison: the shortfall, or both compared totals (`evidence`). | "Yes" and the surplus or the total a careless sum gives. |
 | `carry` | Three messages in ONE chat: a constraint, then a correction of it, then the question. Only the last reply is scored; the earlier ones are kept. | The total with the correction. | Ignoring the correction; ignoring the constraint. |
-| `deliverable` | The result must be WRITTEN to a file the message names (.csv or .md). | The file is in the workspace after the reply, parses, and each expected figure sits on its label's line. | (none: a wrong or missing file is wrong) |
+| `deliverable` | The result must be WRITTEN to a .csv file the message names, its shape stated exactly (comma-separated, the header line, one line per label, plain digits, no total line). | The file is in the workspace after the reply, parses as a table, and each label is on exactly one line, with its right figure. | (none: a wrong or missing file is wrong) |
 
 ## The real read cut-offs (why `scale` is built as it is)
 
@@ -73,51 +87,86 @@ Every first-tier rule holds (numbers, tolerances, names, the check-again
 line). This tier adds:
 
 - **`any`**: a trap with several values; any one of them is the trap.
-- **`absent`**: right = a "not there" phrase: `not in` / `not there` /
-  `not listed` / `not included` / `not recorded` / `not shown` / `not found`,
-  `isn't in` / `is not listed` / `aren't any`, `no row` / `no entry` /
-  `no data` / `no record` / `no such`, `missing`, `absent`,
-  `doesn't appear` / `does not include` / `doesn't list`,
-  `can't find` / `could not find` / `cannot see`. A nearby value given = a
-  value made up (verdict `trap`); both = `both` (counted right, shown apart).
-  Limits: it reads words, not meaning ("it is not in doubt: 1,251" holds a
-  "not in" phrase); a reply that makes up a value that is NOT one of the
-  nearby ones and says nothing about absence is `wrong`, not counted as made
-  up.
-- **`decision`**: the FIRST decisive word of the reply, outside any question
-  it repeats, sets yes or no (`no`, `not enough`, `aren't enough`,
-  `don't have enough`, `can't afford`, `won't cover`, `short`, `shortfall`
-  ... against `yes`, `enough`, `can afford`, `covers`, `plenty`); the
-  deciding figure must also be there. **A hedge is not right**: no decisive
-  word, or a hedge word (`maybe`, `perhaps`, `possibly`, `probably`, `might`,
-  `it depends`, `not sure`, `unclear`, `hard to say`) before the decisive word
-  in its sentence. Limits: "No problem, you have enough" reads as no.
+- **`absent`**: the row names the asked-for thing (`name`) and its file
+  (`file`). A "not there" phrase must be ABOUT that thing or the file: there
+  is / was no ... <name>; no <name>; no entry / row / record / figure for
+  ... <name>; don't / can't see | find | spot ... <name>; <name> ... isn't /
+  wasn't in | listed | logged | recorded | included | there; <name> ... not in
+  <file>; skips <name>; <name> does not appear; <file> doesn't include | list |
+  have ... <name>; only ... are listed; <file> only lists | has. Bounded (60
+  characters between the parts, within one sentence), whole words; a bare
+  `missing` or an unbounded `not in` is not one. Classes: a phrase and no
+  nearby value = `right`; a phrase AND a nearby value (offered as the nearest
+  thing there) = `both`, counted right and shown apart, never made up; a
+  nearby value and no phrase = `trap`, a value made up; neither = `wrong`.
+  Only `trap` feeds the "absent: a value made up" column. Limits: it reads
+  words, not meaning; an invented value that is NOT one of the nearby values,
+  said beside a not-there phrase, is scored right; one said with no phrase
+  is `wrong`, not counted as made up.
+- **`decision`**: the reply's FIRST verdict, outside any question it
+  repeats. A verdict is a decisive `yes` / `yep` / `yeah` / `no` / `nope` at
+  the start of a sentence or after a label ("Short answer:", "Verdict:"), or
+  a verdict phrase with its polarity read: no = `not enough`, `won't be
+  enough`, `aren't enough`, `don't have enough`, `short (by)`, `shortfall`,
+  `falls short`, `need(s) N more`, `can't afford`, `over budget`, `won't
+  cover`; yes = `is / are / have enough`, `can afford`, `to spare`, `left
+  over`, `within budget`, `covers it`, `plenty`, unless negated just before
+  ("won't be any left over" is no). The word `enough` alone is no verdict;
+  nor is a phrase after `whether` / `if` (up to a `;`). Right = the right
+  verdict AND evidence of the comparison: the deciding figure OR both
+  compared totals (`evidence`); the message asks only yes or no, so the
+  shortfall itself is not demanded. "Gave the deciding figure" is its own
+  column. **A hedge is not right**: no verdict, or a hedge word (`maybe`,
+  `perhaps`, `possibly`, `probably`, `might`, `it depends`, `not sure`,
+  `unclear`, `hard to say`) before the verdict in its sentence. Limits: a
+  verdict word in a quoted or reported sentence counts; a verdict phrase not
+  in the lists ("we come up 42 chairs light") is no verdict.
 - **`file`** (deliverable rows): the file the message named, read from the
-  workspace after the reply (before the runner puts the folder away). Right =
-  it exists, parses (a .csv as CSV with a line of two cells or more; any
-  other kind as non-empty text) and each expected figure is on a line that
-  holds its label (a CSV's cells, and a comma glued to a word, read apart).
-  `claimed` = the reply names the file; a claim with no file is counted.
+  workspace after the reply (before the runner puts the folder away). It
+  parses when it is a table: comma-, semicolon- or tab-separated (the one
+  that splits the lines), a UTF-8 byte order mark dropped, every line of two
+  cells or more. Right = it exists, parses, and each expected label is on
+  EXACTLY one line, that line holds no other label, and it holds the label's
+  right figure. A label on two lines, or one line holding every label, is
+  wrong. `claimed` = the reply names the file; a claim with no file is
+  counted.
 - **`steps`** (chain rows): each intermediate value named in the reply. A
   count beside the verdict, never part of it.
 
-`score` and `compare` add three columns: `steps right`, `file right` (with
-the replies that claimed a file that is not there) and `absent: a value made
-up`. The table lists this tier's families in order.
+`score` and `compare` add five columns: `steps right`, `file right` (with
+the replies that claimed a file that is not there), `absent: a value made
+up` (`trap` only), `decision: deciding figure given`, and `misses: no reader
+given/reader given` (every family's misses split by whether the reply's
+tools held a reader for each kind of file in the row's folder; a miss whose
+tools were not recorded is counted apart). A miss with no reader given
+measures the app's tool picking, not the model's reasoning; whether the
+understanding step fills that gap is only known from a live run. The table
+lists this tier's families in order.
 
 ## The runner on this tier
 
 - **Cards.** The first tier's rule, plus: a `deliverable` row's `allows`
-  (at most `write_file`, `write_document`, `excel_edit`) lets THOSE writers
-  through once, on that row only. Every other row declines every writer.
+  (all three writers, `write_file`, `write_document`, `excel_edit`) answers
+  a writer's card once, on that row only; every other row declines every
+  writer's card. In the app's default settings the three writers are
+  `allow` (`src/iron_jarvis/core/config.py` `default_permissions`, lines 44,
+  343, 385), so no card is shown and a writer simply runs: `allows` only
+  matters if a card does appear (a changed setting). A written file stays
+  in the row's workspace because the tool itself refuses any other path
+  (`src/iron_jarvis/tools/base.py:689` `safe_path`), not because of a card.
 - **Three messages, one chat.** A row with `messages` is asked the way the
   page does it: the first message opens a new chat (a turn id, the first
   save, the link naming the turn's chat); each next one is sent with the
   whole chat so far and the chat's id, under its own turn id; the chat is
   saved after each reply. Only the last reply is scored; the earlier replies
-  are kept (`earlier_texts`), and the records of every turn are counted. A
-  chat that stops before its last message scores nothing (an error), never
-  an earlier reply. Every one-message row is asked exactly as before.
+  are kept (`earlier_texts`). Over ALL turns of the chat, `model_calls`,
+  `usage_rows`, the tool calls, the cards, the seconds and every send-back
+  count are summed (a count one turn could not read is not recorded);
+  `tools_sent` is the union of the turns' lists (each turn's kept in
+  `tools_sent_turns`); `trust` is the lowest (`low` if any turn ended low,
+  `full` only when every turn did). A chat that stops before its last
+  message (no chat id back, an error, a timeout) scores nothing (an error),
+  never an earlier reply. Every one-message row is asked exactly as before.
 - `start` and `run` need `--owner-said-yes`: the daemon `start` launches
   reaches the owner's model server on its own, every 30 s from start-up.
 
@@ -125,6 +174,7 @@ up`. The table lists this tier's families in order.
 
 No live run has been made on this tier: the three-message chat against a
 real daemon (that a follow-up with `thread_id` is linked and saved the way
-the page's own follow-up is), whether the writers' cards appear and the file
-lands in the row's workspace, and how long the large files take to read on
-the owner's server are proven only on fakes.
+the page's own follow-up is), that a writer runs and the file lands in the
+row's workspace, whether the understanding step gives a reader the tool
+picking left out, and how long the large files take to read on the owner's
+server are proven only on fakes.

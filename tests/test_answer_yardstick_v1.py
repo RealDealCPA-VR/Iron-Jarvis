@@ -686,7 +686,7 @@ def test_which_entries_differ_needs_every_one_and_not_the_whole_list(reply, verd
     ("Differences: A3, C1. No difference for A1, A2, A4, B1, B2 or C2.", 0, "right"),
     ("Different:\n- A3\n- C1\nMatching:\n- A1\n- A2\n- A4\n- B1\n- B2\n- C2\n", 0, "right"),
     ("A3 and C1 differ, while A1, A2, A4, B1, B2 and C2 agree with the register.", 0, "right"),
-    # Picks presented as answers are still picks: more than half of the others is wrong.
+    # Picks presented as answers are still picks: any one of the others picked is wrong.
     ("A3, C1, A1, A2, A4 and B1 differ. B2 and C2 match.", 4, "wrong"),
     ("Everything matches except A3, C1, A1, A2, A4 and B1.", 4, "wrong"),
     ("A3 and C1 differ. A1, A2, A4 and B1 do not match. B2 and C2 are fine.", 4, "wrong"),
@@ -699,7 +699,30 @@ def test_a_name_in_a_clause_that_says_it_matches_is_not_a_pick(reply, extra, ver
     assert S.grade_one(reply, SET) == verdict
 
 
-SEQ = {"kind": "sequence", "items": ["apple", "banana", "cherry", "kiwi", "plum"]}
+@pytest.mark.parametrize("reply, extra, verdict", [
+    # Right: every right item is a pick and no other item is one.
+    ("A3 and C1 fail to match.", 0, "right"),
+    ("A3 and C1 don't match. A1, A2, A4, B1, B2 and C2 do.", 0, "right"),
+    ("A3 and C1 differ; A1, A2, A4, B1, B2 and C2 are correct.", 0, "right"),
+    ("A3 and C1 differ. A1, A2, A4, B1, B2, C2: no change.", 0, "right"),
+    ("A3 and C1 differ; A1, A2, A4, B1, B2 and C2 are fine.", 0, "right"),
+    ("A3 and C1 differ; A1, A2, A4, B1, B2 and C2 are OK.", 0, "right"),
+    ("A3 and C1 differ; A1, A2, A4, B1, B2 and C2 are identical.", 0, "right"),
+    ("A3 and C1 are wrong; A1, A2, A4, B1, B2 and C2 check out.", 0, "right"),
+    ("A3 and C1 differ. A1, A2, A4, B1, B2 and C2 don't.", 0, "right"),
+    # Wrong: any other item picked, however few; a negation after the match word makes a pick.
+    ("A3, C1, A1, A2 and A4 differ; B1, B2 and C2 are fine.", 3, "wrong"),
+    ("A3, C1 and A1 differ.", 1, "wrong"),
+    ("A3 and C1 differ. A1 and A2 should match but don't.", 2, "wrong"),
+    ("A3 and C1 don't match. A1, A2, A4, B1, B2 and C2 do not.", 6, "wrong"),
+    ("A3 and C1 differ. A1 and A2 do.", 2, "wrong"),
+])
+def test_a_set_is_right_only_when_its_picks_are_exactly_the_right_items(reply, extra, verdict):
+    assert S.set_named(reply, SET) == (2, extra)
+    assert S.grade_one(reply, SET) == verdict
+
+
+SEQ ={"kind": "sequence", "items": ["apple", "banana", "cherry", "kiwi", "plum"]}
 
 
 @pytest.mark.parametrize("reply, verdict", [

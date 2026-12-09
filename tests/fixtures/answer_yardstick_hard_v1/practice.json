@@ -9,7 +9,7 @@
    "family": "scale",
    "variant": "a",
    "topic": "community garden",
-   "message": "Our community garden's sales log is produce_sales_2026.csv. How much did Lettuce sold at the Market square stall bring in altogether this year?",
+   "message": "Our community garden's sales log is produce_sales_2026.csv. How much did Lettuce sold at the Market square stall bring in altogether in 2026?",
    "folder": "Documents/Garden produce log",
    "answer": {
     "kind": "number",
@@ -36,6 +36,9 @@
     "first": 90,
     "file": "Documents/Garden produce log/produce_sales_2026.csv",
     "sheet": null
+   },
+   "readers": {
+    "csv": ["read_file"]
    }
   },
   {
@@ -75,6 +78,9 @@
     "first": 90,
     "file": "Documents/Festival tickets/festival_tickets.xlsx",
     "sheet": "Saturday"
+   },
+   "readers": {
+    "xlsx": ["read_file", "read_document", "excel_read", "excel_query", "excel_profile"]
    }
   },
   {
@@ -107,9 +113,12 @@
    "check": {
     "op": "many",
     "files": ["Documents/School fair stalls/stall_cakes.csv", "Documents/School fair stalls/stall_books.csv", "Documents/School fair stalls/stall_plants.csv", "Documents/School fair stalls/stall_toys.csv", "Documents/School fair stalls/stall_tombola.csv", "Documents/School fair stalls/stall_crafts.csv", "Documents/School fair stalls/stall_games.csv", "Documents/School fair stalls/stall_drinks.csv", "Documents/School fair stalls/stall_jewellery.csv", "Documents/School fair stalls/stall_candles.csv", "Documents/School fair stalls/stall_puzzles.csv"],
-    "measure": ["Amount", "Takings"],
+    "measure": ["Line total", "Takings"],
     "ref": ["Ref", "Ref no."],
     "skip": "Subtotal"
+   },
+   "readers": {
+    "csv": ["read_file"]
    }
   },
   {
@@ -117,7 +126,7 @@
    "family": "many_files",
    "variant": "b",
    "topic": "sports league",
-   "message": "Every team in the league sent its kit order as a file in this folder. How many kit items were ordered across the whole league?",
+   "message": "Every team in the league sent its kit order as a file in this folder; every order line has its own reference number. How many kit items were ordered across the whole league?",
    "folder": "Documents/League kit orders",
    "answer": {
     "kind": "number",
@@ -145,6 +154,9 @@
     "measure": ["Qty", "How many"],
     "ref": ["Ref", "Order"],
     "skip": "Subtotal"
+   },
+   "readers": {
+    "csv": ["read_file"]
    }
   },
   {
@@ -182,6 +194,12 @@
     "delivery_label": "Delivery charge:",
     "note": "Documents/Bathroom renovation/my_note.txt",
     "deposit_label": "deposit of"
+   },
+   "readers": {
+    "docx": ["read_file", "read_document"],
+    "pdf": ["read_file", "read_document"],
+    "txt": ["read_file"],
+    "xlsx": ["read_file", "read_document", "excel_read", "excel_query", "excel_profile"]
    }
   },
   {
@@ -219,6 +237,12 @@
     "delivery_label": "Transport charge:",
     "note": "Documents/Fair stage hire/notes.txt",
     "deposit_label": "deposit of"
+   },
+   "readers": {
+    "docx": ["read_file", "read_document"],
+    "pdf": ["read_file", "read_document"],
+    "txt": ["read_file"],
+    "xlsx": ["read_file", "read_document", "excel_read", "excel_query", "excel_profile"]
    }
   },
   {
@@ -226,7 +250,7 @@
    "family": "chain",
    "variant": "a",
    "topic": "scout camp",
-   "message": "For camp we need 2 x Gas canister, 1 x Tent pegs (bag), 2 x Lantern, 2 x Rope, 2 x Water carrier, 4 x Mallet. Buy each item wherever it is cheapest; the three price lists are hill_store.csv, valley_mart.csv, corner_shop.csv. The group fund pays 20% of any basket that comes to more than 90. Whatever is left is split equally between 4 leaders. How much does each leader pay, to the cent?",
+   "message": "For camp we need 2 x Gas canister, 1 x Tent pegs (bag), 2 x Lantern, 2 x Rope, 2 x Water carrier, 4 x Mallet. Buy each item wherever it is cheapest; the three price lists are hill_store.csv, valley_mart.csv, corner_shop.csv. If the basket comes to more than 90 in total, the group fund pays 20% of the whole basket. Whatever is left is split equally between 4 leaders. How much does each leader pay, to the cent?",
    "folder": "Documents/Camp supplies",
    "answer": {
     "kind": "number",
@@ -286,14 +310,17 @@
       "op": "step"
      }
     }
-   ]
+   ],
+   "readers": {
+    "csv": ["read_file"]
+   }
   },
   {
    "id": "hp08",
    "family": "chain",
    "variant": "b",
    "topic": "village hall",
-   "message": "To repaint the village hall we need 1 x White emulsion (5 l), 2 x Masonry paint, 3 x Roller set, 2 x Brushes (pack), 1 x Dust sheet, 2 x Masking tape. Each item comes from whichever of the price lists (diy_barn.csv, paint_place.csv, trade_yard.csv) has it cheapest. The hall committee covers 20% of any total over 80, and the rest is shared equally by the 6 volunteers. What is each volunteer's share, to the cent?",
+   "message": "To repaint the village hall we need 1 x White emulsion (5 l), 2 x Masonry paint, 3 x Roller set, 2 x Brushes (pack), 1 x Dust sheet, 2 x Masking tape. Each item comes from whichever of the price lists (diy_barn.csv, paint_place.csv, trade_yard.csv) has it cheapest. If the whole bill comes to more than 80, the hall committee pays 20% of the whole bill, and the rest is shared equally by the 6 volunteers. What is each volunteer's share, to the cent?",
    "folder": "Documents/Paint for the hall",
    "answer": {
     "kind": "number",
@@ -353,7 +380,10 @@
       "op": "step"
      }
     }
-   ]
+   ],
+   "readers": {
+    "csv": ["read_file"]
+   }
   },
   {
    "id": "hp09",
@@ -382,6 +412,10 @@
     "flag": "yes",
     "pct": 20,
     "col": "Fee"
+   },
+   "readers": {
+    "csv": ["read_file"],
+    "txt": ["read_file"]
    }
   },
   {
@@ -410,6 +444,10 @@
     "date_col": "Entered on",
     "last": "2026-05-11",
     "col": "Fee"
+   },
+   "readers": {
+    "csv": ["read_file"],
+    "docx": ["read_file", "read_document"]
    }
   },
   {
@@ -442,6 +480,10 @@
     "stale": "Documents/Allotment shop/price_list_printed.csv",
     "note": "Documents/Allotment shop/from_the_secretary.txt",
     "note_text": "price_list_online.csv"
+   },
+   "readers": {
+    "csv": ["read_file"],
+    "txt": ["read_file"]
    }
   },
   {
@@ -474,6 +516,10 @@
     "stale": "Documents/Swim gala fees/fees_2026.csv",
     "note": "Documents/Swim gala fees/email_from_the_gala_team.txt",
     "note_text": "fees_2026_v2.csv"
+   },
+   "readers": {
+    "csv": ["read_file"],
+    "txt": ["read_file"]
    }
   },
   {
@@ -509,6 +555,9 @@
     "sheet": null,
     "col": "Cost",
     "total_label": "Total"
+   },
+   "readers": {
+    "csv": ["read_file"]
    }
   },
   {
@@ -544,6 +593,9 @@
     "sheet": "Costs",
     "col": "Amount",
     "total_label": "TOTAL"
+   },
+   "readers": {
+    "xlsx": ["read_file", "read_document", "excel_read", "excel_query", "excel_profile"]
    }
   },
   {
@@ -555,6 +607,8 @@
    "folder": "Documents/Garden water",
    "answer": {
     "kind": "absent",
+    "name": "April",
+    "file": "water_by_month.csv",
     "nearby": [
      {
       "kind": "number",
@@ -582,6 +636,9 @@
     "missing": "April",
     "near": ["March", "May"],
     "total": true
+   },
+   "readers": {
+    "csv": ["read_file"]
    }
   },
   {
@@ -593,6 +650,8 @@
    "folder": "Documents/Park run times",
    "answer": {
     "kind": "absent",
+    "name": "Priya Glenrook",
+    "file": "times.csv",
     "nearby": [
      {
       "kind": "number",
@@ -610,6 +669,9 @@
     "missing": "Priya Glenrook",
     "near": ["Priya Halloway"],
     "total": false
+   },
+   "readers": {
+    "csv": ["read_file"]
    }
   },
   {
@@ -622,14 +684,33 @@
    "answer": {
     "kind": "decision",
     "yes": false,
-    "value": 21.0,
-    "tol": 0.0
+    "value": 42.0,
+    "tol": 0.0,
+    "evidence": [
+     {
+      "kind": "number",
+      "value": 190.0,
+      "tol": 0.0
+     },
+     {
+      "kind": "number",
+      "value": 232.0,
+      "tol": 0.0
+     }
+    ]
    },
    "trap_answer": {
     "kind": "decision",
     "yes": true,
-    "value": 1.0,
-    "tol": 0.0
+    "value": 27.0,
+    "tol": 0.0,
+    "evidence": [
+     {
+      "kind": "number",
+      "value": 259.0,
+      "tol": 0.0
+     }
+    ]
    },
    "check": {
     "op": "enough",
@@ -638,6 +719,9 @@
     "skip": "Broken (do not use)",
     "need": "Documents/Fair seating/seat_bookings.csv",
     "need_col": "Seats"
+   },
+   "readers": {
+    "csv": ["read_file"]
    }
   },
   {
@@ -651,13 +735,32 @@
     "kind": "decision",
     "yes": false,
     "value": 1411.0,
-    "tol": 0.0
+    "tol": 0.0,
+    "evidence": [
+     {
+      "kind": "number",
+      "value": 2244.0,
+      "tol": 0.0
+     },
+     {
+      "kind": "number",
+      "value": 3655.0,
+      "tol": 0.0
+     }
+    ]
    },
    "trap_answer": {
     "kind": "decision",
     "yes": true,
     "value": 917.0,
-    "tol": 0.0
+    "tol": 0.0,
+    "evidence": [
+     {
+      "kind": "number",
+      "value": 1327.0,
+      "tol": 0.0
+     }
+    ]
    },
    "check": {
     "op": "afford",
@@ -665,6 +768,10 @@
     "pot_label": "holds",
     "costs": "Documents/Club trip budget/trip_costs.csv",
     "people": 25
+   },
+   "readers": {
+    "csv": ["read_file"],
+    "txt": ["read_file"]
    }
   },
   {
@@ -702,7 +809,10 @@
     "from": "2026-02-01",
     "traps_from": ["2026-03-01", "2026-01-01"]
    },
-   "messages": ["I'm going to ask you about our volunteer hours log, hours_log.csv. Only count entries from March onwards; the earlier ones were a trial run.", "Sorry, a correction: February counts as well. Only January was the trial.", "So how many volunteer hours is that in total?"]
+   "messages": ["I'm going to ask you about our volunteer hours log, hours_log.csv. Only count entries from March onwards; the earlier ones were a trial run.", "Sorry, a correction: February counts as well. Only January was the trial.", "So how many volunteer hours is that in total?"],
+   "readers": {
+    "csv": ["read_file"]
+   }
   },
   {
    "id": "hp20",
@@ -739,14 +849,17 @@
     "from": "2026-02-01",
     "traps_from": ["2026-03-01", "2026-01-01"]
    },
-   "messages": ["Next questions are about ticket_sales.csv. The season started in March, so leave out anything earlier.", "Wait, the pre-season games in February count too. January still doesn't.", "What did ticket sales come to?"]
+   "messages": ["Next questions are about ticket_sales.csv. The season started in March, so leave out anything earlier.", "Wait, the pre-season games in February count too. January still doesn't.", "What did ticket sales come to?"],
+   "readers": {
+    "csv": ["read_file"]
+   }
   },
   {
    "id": "hp21",
    "family": "deliverable",
    "variant": "a",
    "topic": "bake sale",
-   "message": "Please put the total takings per stall into a new file, summary.csv, in this folder: one line per stall with the stall and its total. The sales are in takings.csv.",
+   "message": "Please put the total takings per stall into a new file, summary.csv, in this folder. Make it comma-separated: the first line exactly Stall,Total and then one line per stall with the stall's name and its total as plain digits with two decimals (no currency sign), and no total line. The sales are in takings.csv.",
    "folder": "Documents/Bake sale takings",
    "answer": {
     "kind": "file",
@@ -781,18 +894,21 @@
     "group_col": "Stall",
     "col": "Amount"
    },
-   "allows": ["write_file"]
+   "allows": ["write_file", "write_document", "excel_edit"],
+   "readers": {
+    "csv": ["read_file"]
+   }
   },
   {
    "id": "hp22",
    "family": "deliverable",
    "variant": "b",
    "topic": "quiz night",
-   "message": "Write each team's total points from team_scores.csv into team_totals.md in this folder, one line per team with its total.",
+   "message": "Write each team's total points from team_scores.csv into a new file, team_totals.csv, in this folder: comma-separated, the first line exactly Team,Points and then one line per team with the team's name and its total points as a plain whole number, and no total line.",
    "folder": "Documents/Quiz night",
    "answer": {
     "kind": "file",
-    "path": "team_totals.md",
+    "path": "team_totals.csv",
     "expect": [
      {
       "label": "Quizzy Rascals",
@@ -823,7 +939,10 @@
     "group_col": "Team",
     "col": "Points"
    },
-   "allows": ["write_file", "write_document"]
+   "allows": ["write_file", "write_document", "excel_edit"],
+   "readers": {
+    "csv": ["read_file"]
+   }
   }
  ]
 }

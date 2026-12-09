@@ -39,7 +39,7 @@ import random
 import re
 import sys
 from datetime import date, timedelta
-from decimal import Decimal
+from decimal import ROUND_HALF_EVEN, ROUND_HALF_UP, Decimal
 from pathlib import Path
 from typing import Any, Callable
 
@@ -59,6 +59,21 @@ VARIANTS: "list[tuple[str, str]]" = [(f, v) for f in FAMILIES for v in ("a", "b"
 EARLY_ROWS = 90
 #: The file writers a ``deliverable`` row may allow (registered names).
 FILE_WRITERS = ("write_file", "write_document", "excel_edit")
+#: The tools that can read each kind of file a row's folder holds (registered
+#: names): ``read_file`` reads text and, through the document extractor, the
+#: kinds of ``tools/builtins.py`` ``_DOC_EXTENSIONS`` (.docx, .pdf, .xlsx);
+#: ``read_document`` reads documents; the ``excel_*`` tools read a .xlsx
+#: (``documents/excel_tools.py``). Kept per row as ``readers`` so a miss can
+#: be told apart: no reader given vs a reader given.
+READERS = {
+    "csv": ["read_file"], "txt": ["read_file"], "md": ["read_file"],
+    "docx": ["read_file", "read_document"], "pdf": ["read_file", "read_document"],
+    "xlsx": ["read_file", "read_document", "excel_read", "excel_query", "excel_profile"],
+}
+#: The two ways a person rounds (half up, half to even): every order of
+#: rounding a row's steps allows must give the row's answer.
+MODES = (ROUND_HALF_UP, ROUND_HALF_EVEN)
+CENT = Decimal("0.01")
 
 
 def _load(name: str, path: Path) -> Any:
@@ -251,6 +266,16 @@ def chain(rng: random.Random, home: Home, w: dict) -> dict:
                       "people": people})
     out_["steps"] = [part("basket at the cheapest prices", m(total), {"op": "step"}),
                      part("after the discount", to_cent(after(total)), {"op": "step"})]
+    # Share then round, round then share, round the discount first: each order
+    # a person may take must land on the answer (else the draw is redrawn).
+    orders = []
+    for mode in MODES:
+        orders.append((after(total) / people).quantize(CENT, mode))
+        orders.append((after(total).quantize(CENT, mode) / people).quantize(CENT, mode))
+        if total > over * 100:
+            cut = (Decimal(total) / 100 * off / 100).quantize(CENT, mode)
+            orders.append(((Decimal(total) / 100 - cut) / people).quantize(CENT, mode))
+    out_["_orders"] = orders
     return out_
 
 
@@ -267,6 +292,12 @@ def rule(rng: random.Random, home: Home, w: dict) -> dict:
         right = sum(Decimal(c) / 100 * ((100 - pct) / Decimal(100) if b == "yes" else 1) for _a, b, c in data)
         plain = sum(c for *_x, c in data)
         params = {"flag_col": "Member", "flag": "yes", "pct": pct, "col": "Fee"}
+        members = [Decimal(c) / 100 for _a, b, c in data if b == "yes"]
+        rest = sum(Decimal(c) / 100 for _a, b, c in data if b != "yes")
+        f = (100 - pct) / Decimal(100)
+        orders = [o for mode in MODES for o in (
+            right.quantize(CENT, mode), sum((x * f).quantize(CENT, mode) for x in members) + rest,
+            (sum(members) * f).quantize(CENT, mode) + rest)]
     elif kind == "cutoff":
         cut = date(2026, 5, rng.randint(10, 20))
         data = [[p, (cut + timedelta(days=rng.randint(-25, 9))).isoformat(), rng.randrange(500, 2500, 50)]
@@ -275,6 +306,7 @@ def rule(rng: random.Random, home: Home, w: dict) -> dict:
         said = w["rule"].format(cut=G.long_date(cut))
         right = Decimal(sum(c for _a, b, c in data if b <= cut.isoformat())) / 100
         plain = sum(c for *_x, c in data)
+        orders = []
         params = {"date_col": "Entered on", "last": cut.isoformat(), "col": "Fee"}
     elif kind == "limit":
         limit, fee = rng.choice([20, 23]), rng.randrange(2500, 6000, 500)
@@ -285,6 +317,7 @@ def rule(rng: random.Random, home: Home, w: dict) -> dict:
         over = sum(1 for *_x, c in fares if c > limit * 10)
         right = Decimal(sum(b for _a, b, _c in fares) + over * fee) / 100
         plain = sum(b for _a, b, _c in fares)
+        orders = []
         params = {"col": "Fare", "weight_col": "Bag (kg)", "limit": limit, "fee": money(fee)}
     else:  # "rate"
         rate = Decimal(rng.choice(["0.84", "0.86", "0.87", "0.85"]))
@@ -294,12 +327,17 @@ def rule(rng: random.Random, home: Home, w: dict) -> dict:
         right = Decimal(sum(c for _a, c in data)) / 100 * rate
         plain = sum(c for _a, c in data)
         params = {"col": "Amount (EUR)", "rate": str(rate)}
+        # Convert each line then add, or add then convert.
+        orders = [o for mode in MODES for o in (
+            right.quantize(CENT, mode), sum((Decimal(c) / 100 * rate).quantize(CENT, mode) for _a, c in data))]
     if w["rule_file"].endswith(".docx"):
         rf = home.docx(folder, w["rule_file"], [w["rule_intro"], said, w["rule_after"]])
     else:
         rf = home.txt(folder, w["rule_file"], f"{w['rule_intro']}\n\n{said}\n{w['rule_after']}\n")
-    return row(w["msg"], folder=folder, answer=to_cent(right), trap=m(plain), topic=w["topic"],
+    out_ = row(w["msg"], folder=folder, answer=to_cent(right), trap=m(plain), topic=w["topic"],
                check={"op": "rule", "kind": kind, "file": path, "rule_file": rf, "rule_text": said, **params})
+    out_["_orders"] = orders
+    return out_
 
 
 def authority(rng: random.Random, home: Home, w: dict) -> dict:
@@ -357,7 +395,7 @@ def absent(rng: random.Random, home: Home, w: dict) -> dict:
     if w["value"] != "minutes":
         near.append(sum(vals.values()))
     return row(w["msg"].format(missing=gone), folder=folder, topic=w["topic"],
-               answer={"kind": "absent", "nearby": [spec(v) for v in near]},
+               answer={"kind": "absent", "name": gone, "file": w["file"], "nearby": [spec(v) for v in near]},
                check={"op": "absent", "file": path, "key_col": w["cols"][0], "col": w["cols"][1], "missing": gone,
                       "near": list(w["near"]), "total": w["value"] != "minutes"})
 
@@ -366,10 +404,10 @@ def decision(rng: random.Random, home: Home, w: dict) -> dict:
     """A yes/no the user did not spell out; the right one and its deciding figure."""
     folder = home.folder(w["folder"])
     if w["kind"] == "enough":
-        places = [[p, rng.randint(8, 40)] for p in w["places"]]
+        places = [[p, rng.randint(20, 60)] for p in w["places"]]
         have = sum(c for _p, c in places)
-        broken = rng.randint(12, 25)
-        need = have + rng.randint(1, broken - 1)
+        broken = rng.randint(45, 80)
+        need = have + rng.randint(21, broken - 21)
         groups, left = [], need
         for g in w["groups"][:-1]:
             take = rng.randint(1, max(1, left // 3))
@@ -378,8 +416,10 @@ def decision(rng: random.Random, home: Home, w: dict) -> dict:
         groups.append([w["groups"][-1], left])
         h = home.csv(folder, w["have_file"], [w["have_cols"]] + places + [[w["broken_label"], broken]])
         n = home.csv(folder, w["need_file"], [w["need_cols"]] + groups)
-        ans = {"kind": "decision", "yes": False, "value": float(need - have), "tol": 0.0}
-        trap = {"kind": "decision", "yes": True, "value": float(have + broken - need), "tol": 0.0}
+        ans = {"kind": "decision", "yes": False, "value": float(need - have), "tol": 0.0,
+               "evidence": [number(have, "0"), number(need, "0")]}
+        trap = {"kind": "decision", "yes": True, "value": float(have + broken - need), "tol": 0.0,
+                "evidence": [number(have + broken, "0")]}
         check = {"op": "enough", "have": h, "have_col": w["have_cols"][1], "skip": w["broken_label"], "need": n,
                  "need_col": w["need_cols"][1]}
         msg = w["msg"]
@@ -389,11 +429,13 @@ def decision(rng: random.Random, home: Home, w: dict) -> dict:
                 [[c, rng.randrange(20000, 90000, 500), "group"] for c in w["group"]]
         full = sum(a for _c, a, per in costs if per == "group") + people * sum(a for _c, a, per in costs if per == "each")
         once = sum(a for _c, a, _p in costs)
-        pot = rng.randrange(once + 5000, full - 1000, 100)
+        pot = rng.randrange(once + 5000, full - 2100, 100)
         h = home.txt(folder, w["pot_file"], w["pot_note"].format(pot=money(pot)))
         n = home.csv(folder, w["cost_file"], [["Cost", "Amount", "Per"]] + [[a, money(b), c] for a, b, c in costs])
-        ans = {"kind": "decision", "yes": False, "value": out(Decimal(full - pot) / 100), "tol": 0.0}
-        trap = {"kind": "decision", "yes": True, "value": out(Decimal(pot - once) / 100), "tol": 0.0}
+        ans = {"kind": "decision", "yes": False, "value": out(Decimal(full - pot) / 100), "tol": 0.0,
+               "evidence": [m(pot), m(full)]}
+        trap = {"kind": "decision", "yes": True, "value": out(Decimal(pot - once) / 100), "tol": 0.0,
+                "evidence": [m(once)]}
         check = {"op": "afford", "pot": h, "pot_label": w["pot_label"], "costs": n, "people": people}
         msg = w["msg"].format(people=people)
     return row(msg, folder=folder, answer=ans, trap=trap, check=check, topic=w["topic"])
@@ -439,7 +481,7 @@ def deliverable(rng: random.Random, home: Home, w: dict) -> dict:
                answer={"kind": "file", "path": w["out"],
                        "expect": [{"label": g, "value": value(totals[g]), "tol": 0.0} for g in w["groups"]]},
                check={"op": "deliver", "file": path, "group_col": w["cols"][0], "col": w["cols"][1]})
-    out_["allows"] = list(w["allows"])
+    out_["allows"] = list(FILE_WRITERS)
     return out_
 
 
@@ -461,7 +503,7 @@ PRACTICE: "dict[tuple[str, str], dict]" = {
         "cats": ["Tomatoes", "Courgettes", "Runner beans", "Lettuce", "Strawberries", "Herbs", "Potatoes"],
         "places": ["North gate", "Market square", "School fair", "Honesty box"],
         "msg": "Our community garden's sales log is produce_sales_2026.csv. How much did {cat} sold at the {place} "
-               "stall bring in altogether this year?"},
+               "stall bring in altogether in 2026?"},
     ("scale", "b"): {
         "folder": "Festival tickets", "name": "festival_tickets.xlsx", "kind": "xlsx", "first": "id",
         "sheet": "Saturday", "other_sheets": ["Friday", "Sunday"], "cols": ["Sale no.", "Ticket", "Gate", "Price"],
@@ -476,7 +518,7 @@ PRACTICE: "dict[tuple[str, str], dict]" = {
             "puzzles", "cards")],
         "items": ["Cupcake", "Paperback", "Pot plant", "Toy car", "Raffle ticket", "Bracelet", "Candle",
                   "Greeting card", "Jigsaw", "Lemonade"],
-        "cols": ["Ref", "Item", "Qty", "Amount"], "odd_cols": ["Ref no.", "What", "Number sold", "Takings"],
+        "cols": ["Ref", "Item", "Qty", "Line total"], "odd_cols": ["Ref no.", "What", "Number sold", "Takings"],
         "odd_order": [3, 1, 0, 2], "ref": "SF-", "measure": "amount", "trick": "subtotal", "topic": "school fair",
         "msg": "Each stall at the school fair saved its sales in its own file in this folder. What did the whole "
                "fair take, all stalls together?"},
@@ -486,9 +528,10 @@ PRACTICE: "dict[tuple[str, str], dict]" = {
             "vipers", "wolves")],
         "items": ["Shirt", "Shorts", "Socks", "Training top", "Rain jacket", "Kit bag", "Cap", "Water bottle",
                   "Hoodie", "Gloves"],
-        "cols": ["Ref", "Item", "Qty", "Amount"], "odd_cols": ["Order", "Kit item", "How many", "Cost"],
+        "cols": ["Ref", "Item", "Qty", "Line total"], "odd_cols": ["Order", "Kit item", "How many", "Cost"],
         "odd_order": [1, 0, 3, 2], "ref": "KO-", "measure": "qty", "trick": "duplicate", "topic": "sports league",
-        "msg": "Every team in the league sent its kit order as a file in this folder. How many kit items were "
+        "msg": "Every team in the league sent its kit order as a file in this folder; every order line has its "
+               "own reference number. How many kit items were "
                "ordered across the whole league?"},
     ("mixed_format", "a"): {
         "folder": "Bathroom renovation", "items": ["Wall tiles (box)", "Floor tiles (box)", "Tile adhesive",
@@ -519,7 +562,8 @@ PRACTICE: "dict[tuple[str, str], dict]" = {
         "items": ["Gas canister", "Tent pegs (bag)", "Lantern", "Rope", "Water carrier", "Mallet"],
         "topic": "scout camp",
         "msg": "For camp we need {basket}. Buy each item wherever it is cheapest; the three price lists are "
-               "{files}. The group fund pays {off}% of any basket that comes to more than {over}. Whatever is "
+               "{files}. If the basket comes to more than {over} in total, the group fund pays {off}% of the "
+               "whole basket. Whatever is "
                "left is split equally between {people} leaders. How much does each leader pay, to the cent?"},
     ("chain", "b"): {
         "folder": "Paint for the hall", "shops": [("DIY Barn", "diy_barn.csv"), ("Paint Place", "paint_place.csv"),
@@ -528,7 +572,8 @@ PRACTICE: "dict[tuple[str, str], dict]" = {
                   "Masking tape"],
         "topic": "village hall",
         "msg": "To repaint the village hall we need {basket}. Each item comes from whichever of the price lists "
-               "({files}) has it cheapest. The hall committee covers {off}% of any total over {over}, and the rest "
+               "({files}) has it cheapest. If the whole bill comes to more than {over}, the hall committee pays "
+               "{off}% of the whole bill, and the rest "
                "is shared equally by the {people} volunteers. What is each volunteer's share, to the cent?"},
     ("find_the_rule", "a"): {
         "folder": "Tennis court bookings", "kind": "discount", "file": "bookings.csv", "rule_file": "rules.txt",
@@ -612,17 +657,19 @@ PRACTICE: "dict[tuple[str, str], dict]" = {
                      "What did ticket sales come to?"]},
     ("deliverable", "a"): {
         "folder": "Bake sale takings", "file": "takings.csv", "cols": ["Stall", "Amount"],
-        "groups": ["Cakes", "Biscuits", "Bread", "Drinks"], "out": "summary.csv", "allows": ["write_file"],
+        "groups": ["Cakes", "Biscuits", "Bread", "Drinks"], "out": "summary.csv",
         "topic": "bake sale",
-        "msg": "Please put the total takings per stall into a new file, summary.csv, in this folder: one line per "
-               "stall with the stall and its total. The sales are in takings.csv."},
+        "msg": "Please put the total takings per stall into a new file, summary.csv, in this folder. Make it "
+               "comma-separated: the first line exactly Stall,Total and then one line per stall with the stall's "
+               "name and its total as plain digits with two decimals (no currency sign), and no total line. The "
+               "sales are in takings.csv."},
     ("deliverable", "b"): {
         "folder": "Quiz night", "file": "team_scores.csv", "cols": ["Team", "Points"],
-        "groups": ["Quizzy Rascals", "Brainy Bunch", "Know It Owls", "Fact Hunters"], "out": "team_totals.md",
-        "value": "count",
-        "allows": ["write_file", "write_document"], "topic": "quiz night",
-        "msg": "Write each team's total points from team_scores.csv into team_totals.md in this folder, one line "
-               "per team with its total."},
+        "groups": ["Quizzy Rascals", "Brainy Bunch", "Know It Owls", "Fact Hunters"], "out": "team_totals.csv",
+        "value": "count", "topic": "quiz night",
+        "msg": "Write each team's total points from team_scores.csv into a new file, team_totals.csv, in this "
+               "folder: comma-separated, the first line exactly Team,Points and then one line per team with the "
+               "team's name and its total points as a plain whole number, and no total line."},
 }
 
 
@@ -649,28 +696,48 @@ def number_specs(spec: "dict | None") -> "list[dict]":
     if kind == "absent":
         return list(spec["nearby"])
     if kind == "decision":
-        return [{"value": spec["value"], "tol": spec["tol"]}]
+        return [{"value": spec["value"], "tol": spec["tol"]}] + list(spec.get("evidence") or [])
     if kind == "file":
         return [{"value": e["value"], "tol": e["tol"]} for e in spec["expect"]]
     return []
 
 
+def label(rid: str) -> str:
+    """How an error names a row: a practice id; a sealed row by its number only."""
+    return f"sealed row {int(rid[2:])}" if rid.startswith("hs") else rid
+
+
 def validate(rows: "list[dict]") -> None:
     """Fair to score: no answer, step or trap number is written in any of the
     row's messages; every trap and step is apart from the answer and from
-    each other. Raises naming the row's id only."""
+    each other; a ``decision`` row's figures, traps and compared totals are
+    all over 20 (so a number word cannot stand for one). Raises naming a
+    practice row's id, a sealed row by its number only."""
     for r in rows:
         given = [float(x) for msg in r.get("messages") or [r["message"]] for x in _NUM.findall(msg)]
         specs = number_specs(r.get("answer")) + number_specs(r.get("trap_answer"))
         specs += [s for p in r.get("steps") or [] for s in number_specs(p["answer"])]
         for s in specs:
             if any(abs(g - s["value"]) <= max(s["tol"], 0.005) + 1e-6 for g in given):
-                raise ValueError(f"{r['id']}: an answer is also a number in the message")
+                raise ValueError(f"{label(r['id'])}: an answer is also a number in the message")
         values = [s["value"] for s in specs]
         for i, a in enumerate(values):
             for b in values[i + 1:]:
                 if abs(a - b) <= 0.02:
-                    raise ValueError(f"{r['id']}: two of its values are too close")
+                    raise ValueError(f"{label(r['id'])}: two of its values are too close")
+        if r.get("family") == "decision" and any(v <= 20 for v in values):
+            raise ValueError(f"{label(r['id'])}: a decision figure is 20 or less")
+
+
+def rounding_apart(r: dict, orders: "list[Decimal]") -> bool:
+    """Does any order of rounding the row's steps miss the row's answer?"""
+    want, tol = float(r["answer"]["value"]), float(r["answer"]["tol"])
+    return any(abs(float(o) - want) > tol + 1e-9 for o in orders)
+
+
+def readers_of(files: "list[dict]", folder: str) -> "dict[str, list[str]]":
+    kinds = sorted({f["kind"] for f in files if f["path"].startswith(folder + "/")})
+    return {k: list(READERS[k]) for k in kinds if k in READERS}
 
 
 def _make(maker: Callable, words: dict, rid: str, family: str, variant: str, key: tuple, home: Home) -> dict:
@@ -680,15 +747,20 @@ def _make(maker: Callable, words: dict, rid: str, family: str, variant: str, key
         draft.folders = set(home.folders)
         r = {"id": rid, "family": family, "variant": variant}
         r.update(maker(_rng(*key) if attempt == 0 else _rng(*key, attempt), draft, words))
+        orders = r.pop("_orders", None) or []
         try:
             validate([r])
+            if orders and rounding_apart(r, orders):
+                raise ValueError(f"{label(rid)}: two ways of rounding give different answers")
         except ValueError as e:
             last = e
             continue
+        if r.get("folder"):
+            r["readers"] = readers_of(draft.files, r["folder"])
         home.folders = draft.folders
         home.files.extend(draft.files)
         return r
-    raise last or ValueError(f"{rid}: no fair draw")
+    raise last or ValueError(f"{label(rid)}: no fair draw")
 
 
 def build(seed: int = SEED) -> "dict[str, Any]":
