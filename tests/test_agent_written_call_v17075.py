@@ -1,4 +1,4 @@
-"""v9.9.9 — A RUN WHOSE REPLY IS A TOOL CALL WRITTEN AS TEXT IS NOT "DONE".
+"""v1.707.5 — A RUN WHOSE REPLY IS A TOOL CALL WRITTEN AS TEXT IS NOT "DONE".
 
 A helper on a local model, under a lead whose dialect hides ``shell`` (a
 Codex-named lead: only ``exec_command`` → ``process_start`` reaches), wrote
@@ -81,7 +81,7 @@ SHELL_NOTE = ("Your last reply wrote a call to 'shell' as text, so that call did
 
 
 def _gate(p, dialect: str) -> list[str]:
-    """The coding set a lead of ``dialect`` reached before v9.9.9 — what its
+    """The coding set a lead of ``dialect`` reached before v1.707.5 — what its
     workers were handed (``chat_turn``: ``turn.full_plan.gate``)."""
     return sorted(M.plan_tools(p.registry, p.permissions, D.DIALECTS[dialect], family=dialect, stream=True).gate)
 
@@ -641,7 +641,7 @@ def test_c_under_a_tool_limit_with_process_start_workers_get_it_and_it_still_ask
     p = build_platform(str(tmp_path / "home"))
     ceiling = ("read_file", "grep", "glob", "list_files", "delegate", "spawn_agent", "process_start")
     t = _lead(p, dialect, tool_ceiling=ceiling)
-    assert "process_start" not in set(t.full_plan.gate)  # before v9.9.9
+    assert "process_start" not in set(t.full_plan.gate)  # before v1.707.5
     assert "process_start" in set(t.worker_gate) and "shell" not in set(t.worker_gate)
     assert "process_start" in _generic(p, tool_ceiling=ceiling).ask
 

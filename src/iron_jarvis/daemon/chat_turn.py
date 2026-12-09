@@ -10069,7 +10069,7 @@ async def _build_harness(
         # source of a member's line: the roster), BEFORE the planner — its
         # cost is in the budget; it is not in the fingerprint.
         try:
-            # v9.9.9: the WORKERS' set is the whole coding set in Jarvis's own
+            # v1.707.5: the WORKERS' set is the whole coding set in Jarvis's own
             # names (``HarnessTurn.worker_gate``: every filter the full plan
             # had, minus the lead dialect's hiding) — a worker is an agent run.
             _workers = turn.worker_gate if turn.worker_gate is not None else turn.full_plan.gate

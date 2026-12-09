@@ -969,7 +969,7 @@ def named_text_tool_call(text: str, offered: Iterable[str]) -> str:
     return ""
 
 
-#: v9.9.9: a call written as text to a tool the step did NOT offer. A model
+#: v1.707.5: a call written as text to a tool the step did NOT offer. A model
 #: with no tool parser writes ITS OWN call bare, as the whole reply or after
 #: a short lead-in ("I will check the folder first."), and stops: so such a
 #: call is read only there (:func:`_unoffered_call`), never inside a sentence,
@@ -1006,7 +1006,7 @@ CALL_NAME_MAX = 64
 
 @dataclass(frozen=True)
 class WrittenCall:
-    """A tool call a reply WROTE AS TEXT (v9.9.9): the tool it names, whether
+    """A tool call a reply WROTE AS TEXT (v1.707.5): the tool it names, whether
     the step offered that tool, and whether Iron Jarvis knows that name (a
     whole-reply call to an invented name is read too: ``known`` False)."""
 
@@ -1085,7 +1085,7 @@ def _own_call(text: str) -> "tuple[str, int] | None":
 
 def written_call(text: str, offered: Iterable[str], known: Iterable[str] = ()) -> "WrittenCall | None":
     """The tool call a reply WROTE AS TEXT instead of making it, or None
-    (v9.9.9; the agent runtime's reading). A call to an OFFERED tool is read
+    (v1.707.5; the agent runtime's reading). A call to an OFFERED tool is read
     exactly as :func:`named_text_tool_call` reads it. A call to a tool the
     step did not offer (``shell`` on a run that holds ``process_start``) only
     where a model writes its own call (:func:`_unoffered_call`): after a
@@ -1112,7 +1112,7 @@ def written_call(text: str, offered: Iterable[str], known: Iterable[str] = ()) -
     return None
 
 
-#: v9.9.9: real tools that do the SAME THING, used only to WORD the note a
+#: v1.707.5: real tools that do the SAME THING, used only to WORD the note a
 #: call to a tool the run does not have gets — never to arm or reach
 #: anything. In the order the note names them.
 _SAME_JOB: tuple[tuple[str, ...], ...] = (
@@ -1159,7 +1159,7 @@ def same_job_tools(name: str, offered: Iterable[str]) -> list[str]:
 
 def unoffered_call_note(name: str, offered: Iterable[str], *, known: bool = True) -> str:
     """What a run is told when its reply wrote a call to ``name``, a tool it
-    does not have, as text (v9.9.9). MODEL-facing, so it names tools by their
+    does not have, as text (v1.707.5). MODEL-facing, so it names tools by their
     ids: the run's own tools for the same thing when they are knowable. A
     name Iron Jarvis does not know (``known`` False) is "a tool this run does
     not have", never repeated. Arms nothing."""
@@ -1205,7 +1205,7 @@ def _plain_what(name: str) -> str:
 
 def written_call_end(name: str) -> str:
     """A run's result when it ended on a call written as text that it could
-    not be told about again (v9.9.9): NOT finished, in the words a person
+    not be told about again (v1.707.5): NOT finished, in the words a person
     reads (no tool id). The ONE source of these words; the record and the
     team lead get :func:`written_call_detail`."""
     return (f"It wrote a request to {_plain_what(name)} as text instead of making it, "
@@ -1355,7 +1355,7 @@ class HarnessTurn:
         #: (:meth:`unlock_lead`).
         self.team: Any = None
         self.full_plan: "ToolPlan | None" = None
-        #: v9.9.9: the real tools the team's WORKERS get — the whole coding
+        #: v1.707.5: the real tools the team's WORKERS get — the whole coding
         #: set through every filter :attr:`full_plan` went through (the
         #: ceiling, low trust, Local only, the folder's denies, the
         #: permission table), but NOT the lead dialect's hiding: a worker is
@@ -1848,7 +1848,7 @@ def build(
     worker_gate: "set[str] | None" = None
     if lead and not plan_mode and plan.gate & HELPER_TARGETS:
         full_plan = plan
-        # v9.9.9: the workers' set — the same plan in Jarvis's own names
+        # v1.707.5: the workers' set — the same plan in Jarvis's own names
         # (``generic`` hides nothing), so only the dialect's hiding differs.
         worker_gate = plan_tools(
             registry, permissions, _dialects.DIALECTS["generic"], family=family, stream=stream,

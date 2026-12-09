@@ -15,10 +15,10 @@ step OFFERED, with a step left, never twice in a row, at most
 before. The decomposed lane's mini-loops run the same method, and their count
 spans the run through the caller's breaker state.
 
-v9.9.9: a written call that can get no note (twice in a row, past the two,
+v1.707.5: a written call that can get no note (twice in a row, past the two,
 the last step) no longer ends the run COMPLETED with the markup as its
 answer: it ends NOT finished, in plain words
-(``tests/test_agent_written_call_v9999.py``). A run with no tools at all is
+(``tests/test_agent_written_call_v17075.py``). A run with no tools at all is
 as before.
 
 Driven through the REAL orchestrator + runtime on a real platform; only the
@@ -214,7 +214,7 @@ def test_a_call_written_as_text_gets_one_note_and_the_run_does_the_work(tmp_path
     ]
 
 
-#: v9.9.9: a written call that can get no note ends the run NOT finished, in
+#: v1.707.5: a written call that can get no note ends the run NOT finished, in
 #: plain words (it used to end COMPLETED with the markup as its answer).
 ENDED = ("It wrote a request to look in a folder as text instead of making it, so that did not happen "
          "and its work is not finished.")
@@ -224,7 +224,7 @@ def test_never_twice_in_a_row_the_second_text_call_ends_the_run_not_finished(tmp
     again = "<tool_call>list_files\n</tool_call>"
     s, calls, events, p, _ = _agent(tmp_path, [GLM, again, "never reached"])
     assert len(calls) == 2
-    # v9.9.9 (was: the markup as the answer, completed).
+    # v1.707.5 (was: the markup as the answer, completed).
     assert s.summary == ENDED and s.status.value == "failed"
     assert len(events) == 1 and _tool_rows(p, s.id) == []
 
@@ -233,14 +233,14 @@ def test_at_most_two_a_run(tmp_path):
     s, calls, events, p, _ = _agent(tmp_path, [GLM, LIST, HERMES, LIST, INVOKE, "never reached"])
     assert len(calls) == 5
     assert _nudges_in(calls[-1]) == 2  # the third written call got no note
-    assert s.summary == ENDED and s.status.value == "failed"  # v9.9.9 (was: INVOKE, completed)
+    assert s.summary == ENDED and s.status.value == "failed"  # v1.707.5 (was: INVOKE, completed)
     assert len(events) == 2 and _tool_rows(p, s.id) == ["list_files", "list_files"]
 
 
 def test_no_note_on_the_last_step(tmp_path):
     s, calls, events, _, _ = _agent(tmp_path, [GLM], max_steps=1)
     assert len(calls) == 1 and not events
-    assert s.summary == ENDED and s.status.value == "failed"  # v9.9.9 (was: GLM, completed)
+    assert s.summary == ENDED and s.status.value == "failed"  # v1.707.5 (was: GLM, completed)
 
 
 def test_one_step_left_is_enough(tmp_path):
@@ -339,7 +339,7 @@ def test_the_decomposed_lanes_mini_loops_share_the_rule_and_one_count(tmp_path):
     """``agents/decompose`` runs each step (and its retry) through the SAME
     ``perceive_act`` with ONE breaker-state dict for the whole run and a fresh
     message list per step. The rule applies in a mini-loop, and the two-a-run
-    cap holds across them: a later step's written call ends that step — v9.9.9:
+    cap holds across them: a later step's written call ends that step — v1.707.5:
     NOT finished, in plain words, with the tool left for ``decompose`` to read
     (was: finished, the markup as the step's answer)."""
     from iron_jarvis.agents.runtime import AgentRuntime

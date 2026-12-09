@@ -194,7 +194,7 @@ def settled_hand_off(child_session: Any, run: Any, handle: str) -> tuple[bool, s
         if ending.status == "completed":
             why = _SHORT_FOR_THE_LEAD.get(str(ending.outcome or ""), ending.reason)
             return False, report, ending.outcome, f"{ending.words}: {why}{_SHORT_NEXT}\n{report}"
-        # v9.9.9: a worker that ended on a call written as text — its words
+        # v1.707.5: a worker that ended on a call written as text — its words
         # are plain (no tool id); the lead's model is told WHICH tool, so it
         # can act. A helper's card says it plainly again (``mode.for_people``).
         from ..harness.mode import for_the_lead

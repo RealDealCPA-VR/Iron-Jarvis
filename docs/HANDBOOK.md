@@ -1,7 +1,7 @@
 # Iron Jarvis — The Handbook
 
 *The user guide. What this app is, how to work it daily, and the rules it
-holds itself to. Current as of v1.707.4 (2026-11-19).*
+holds itself to. Current as of v1.707.5 (2026-11-19).*
 
 ---
 
@@ -129,7 +129,7 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
-## A helper that only wrote its command down no longer ends "Done" (v9.9.9)
+## A helper that only wrote its command down no longer ends "Done" (v1.707.5)
 
 When a helper, a teammate or an agent run replies with only the command it
 meant to run, written as text instead of run, Jarvis now tells it so, and if

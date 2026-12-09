@@ -2,7 +2,7 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
-## v9.9.9
+## v1.707.5
 
 **A helper that only wrote its command down no longer ends "Done".** When a helper, a teammate or an agent run replies with only the command it meant to run, written as text instead of run, Jarvis now tells it so, and if it does that again the run ends **Failed**, no longer **Done** with that text as its report.
 

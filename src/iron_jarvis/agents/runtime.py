@@ -365,16 +365,16 @@ TEXT_CALL_NUDGES_PER_RUN = 2
 #: breaker's dict: the flat lane's two allotments, or a decomposed run's
 #: every step and retry, share one).
 _TEXT_CALL_KEY = "text_call_nudges"
-#: v9.9.9: the key ``perceive_act`` leaves in the caller's state, holding the
+#: v1.707.5: the key ``perceive_act`` leaves in the caller's state, holding the
 #: tool's name, when it ended a step NOT finished because the reply was a
 #: call written as text (``decompose`` fails that step on it).
 WRITTEN_CALL_END_KEY = "written_call_end"
-#: v9.9.9: set by the flat lane on its FIRST allotment when the run carries on
+#: v1.707.5: set by the flat lane on its FIRST allotment when the run carries on
 #: once at its step limit (``carries_on_at_step_limit``): a call written as
 #: text on that allotment's last step is told and the run carries on, rather
 #: than ending.
 WRITTEN_CALL_CARRY_KEY = "written_call_may_carry_on"
-#: v9.9.9: the runs that ended on a call written as text, by run id → the
+#: v1.707.5: the runs that ended on a call written as text, by run id → the
 #: tool's id, so the team lead's result can name it (``delegate_tool.
 #: settled_hand_off``). In memory and bounded: the lead reads it right after
 #: the run, in the same process; the durable record is the run's
@@ -394,7 +394,7 @@ def note_written_call_end(run_id: str, name: str) -> None:
 
 
 def written_call_ended(run_id: str) -> str:
-    """The tool id run ``run_id`` ended on, written as text, or "" (v9.9.9)."""
+    """The tool id run ``run_id`` ended on, written as text, or "" (v1.707.5)."""
     return _WRITTEN_CALL_ENDS.get(str(run_id or ""), "")
 
 
@@ -406,7 +406,7 @@ def _written_call_turn(
     WRITTEN AS TEXT (``harness/mode.written_call``): ``("note", call)`` — the
     run is told once and goes on; ``("carry", call)`` — told, on the last
     step of an allotment the run carries on from; ``("end", call)`` — no note
-    can be sent, so the step ends NOT finished (v9.9.9: it used to end
+    can be sent, so the step ends NOT finished (v1.707.5: it used to end
     COMPLETED with the markup as its answer); ``("", None)`` — the answer is
     not such a call, or the run has no tools at all (its text is its answer,
     as before).
@@ -416,7 +416,7 @@ def _written_call_turn(
     a note, and fewer than :data:`TEXT_CALL_NUDGES_PER_RUN` a run — counted
     in the caller's ``state`` AND in the run's own messages (the record a
     resume carries: a resumed run never gets more). Both kinds of note count
-    (a call to an offered tool, and v9.9.9's to one the run does not have).
+    (a call to an offered tool, and v1.707.5's to one the run does not have).
     Counts the note it answers for. Never raises."""
     try:
         from ..harness.mode import is_text_call_note, written_call
@@ -4382,7 +4382,7 @@ class AgentRuntime:
             # run's allotments (a call refused in the first is still refused
             # in the second). The first call reads an empty dict exactly as it
             # read ``None`` (a fresh per-invocation scope).
-            # v9.9.9: a call written as text on the first allotment's last
+            # v1.707.5: a call written as text on the first allotment's last
             # step is told and carried on with, when the run carries on.
             _flat_breaker: dict[str, Any] = {
                 WRITTEN_CALL_CARRY_KEY: bool(not _no_limit and carries_on_at_step_limit(session)),
@@ -4434,7 +4434,7 @@ class AgentRuntime:
                 from ..harness.mode import is_text_call_note
 
                 if messages and messages[-1].role == "user" and is_text_call_note(messages[-1].content):
-                    # v9.9.9: the allotment ended on a note (a call written
+                    # v1.707.5: the allotment ended on a note (a call written
                     # as text on its last step): ONE user turn, never two in
                     # a row (strict chat templates refuse that).
                     messages[-1] = LLMMessage(
@@ -4462,7 +4462,7 @@ class AgentRuntime:
                 # A not-finished step may carry its OWN reason (v1.228.0: the
                 # streamed-output ceiling); the empty default is max steps.
                 run.result = final_text or STEP_LIMIT_RESULT
-                # v9.9.9: ended on a call written as text — the record keeps
+                # v1.707.5: ended on a call written as text — the record keeps
                 # the tool's id (the event's detail), the words stay plain.
                 _written = str(_flat_breaker.get(WRITTEN_CALL_END_KEY) or "") if final_text else ""
                 if _written:
@@ -6262,7 +6262,7 @@ class AgentRuntime:
                 # closing offer, as in the chat lanes. Shared by the
                 # decomposed lane's mini-loops (this method), whose count
                 # spans the whole run through the caller's breaker state.
-                # v9.9.9: A CALL TO A TOOL THE RUN DOES NOT HAVE, written as
+                # v1.707.5: A CALL TO A TOOL THE RUN DOES NOT HAVE, written as
                 # text (a local model's `shell` on a run that holds
                 # `process_start`), gets a note too when it is the model's own
                 # call (the whole reply or after a short lead-in, a name Iron

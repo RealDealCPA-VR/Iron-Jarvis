@@ -1230,7 +1230,7 @@ async def execute_plan(
             from .transcript import save_steps
 
             await save_steps(p.engine, run.id, session.id, kept_steps)
-            # v9.9.9: a mini-loop that ended on a tool call WRITTEN AS TEXT
+            # v1.707.5: a mini-loop that ended on a tool call WRITTEN AS TEXT
             # (``runtime.WRITTEN_CALL_END_KEY``) did not do the step: the step
             # FAILS with the runtime's own words, unchecked — never a pass
             # (a step with no criteria passes its check unread).

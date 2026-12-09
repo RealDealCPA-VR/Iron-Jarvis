@@ -1108,7 +1108,7 @@ class HelperCall:
             state, text = "done", report_text(getattr(result, "output", ""))
         else:
             state = "stopped" if str(data.get("state") or "") == "cancelled" else "failed"
-            # v9.9.9: the lead's model reads a written call's tool by its id;
+            # v1.707.5: the lead's model reads a written call's tool by its id;
             # the card says it in plain words (``mode.for_people``).
             from .mode import for_people
 
