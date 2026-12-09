@@ -129,6 +129,31 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## A helper that only wrote its command down is no longer "Done" (v9.9.9)
+
+A helper, a teammate or an agent run whose model wrote the command it meant
+to run as text, instead of running it, now ends saying nothing ran, never
+**Done**. Some models on your own computer do this now and then; such a run
+used to end **Done**, with that text as its report, while nothing had run.
+
+- Jarvis first tells the model, once, that nothing ran and which of its own
+  tools does the same thing. Most models then do the work, and the run ends
+  as usual.
+- If it writes the command down again, the run ends **Failed** and says so
+  in one sentence: "It wrote a call to 'shell' as text instead of making it,
+  so nothing ran and its work is not done." The coding session is told the
+  helper did not finish, and the helper's row says so.
+- A report that only quotes such a command, in the middle of an
+  explanation, is still the report.
+- In a coding session with a team, a worker on its own model now gets every
+  coding tool, whichever model leads the team. Everything that keeps a tool
+  away for safety (Ask first, Local only, low trust, a reviewer that only
+  reads) works as before.
+
+Nothing to set up.
+
+---
+
 ## Jarvis can act in a program's window you allowed, and you can stop it at any time (v1.707.0)
 
 In a chat in Iron Jarvis on Windows, Jarvis can now do things in another

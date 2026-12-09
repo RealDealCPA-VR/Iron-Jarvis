@@ -969,6 +969,142 @@ def named_text_tool_call(text: str, offered: Iterable[str]) -> str:
     return ""
 
 
+#: v9.9.9: a call written as text to a tool the step did NOT offer is read
+#: only when it ENDS the bare text or the closing fence (a model with no tool
+#: parser stops right after its call), and only in a tag shape: ``<tool_call>``,
+#: ``<function_calls>`` / ``<invoke name=…>`` or ``<function=…>``. A JSON blob
+#: still counts only when it names an OFFERED tool (:func:`named_text_tool_call`).
+_CALL_OPEN_RX = re.compile(
+    r"<\s*tool_call\s*>|<\s*function_calls\s*>|<\s*invoke\s+name\s*=|<\s*function\s*=",
+    re.IGNORECASE,
+)
+_CALL_CLOSE_RX = re.compile(r"<\s*/\s*(?:tool_call|function_calls|invoke|function)\s*>", re.IGNORECASE)
+#: An unclosed tag is a call only with arguments in it (GLM's ``<arg_key>``,
+#: a ``<parameter…>``, a JSON ``"arguments":``) — never a sentence that names
+#: the tag ("the model wrote <tool_call> tags").
+_CALL_ARGS_RX = re.compile(
+    r"<\s*/?\s*arg_(?:key|value)\s*>|<\s*parameter\b|\"(?:arguments|parameters|input|args)\"\s*:",
+    re.IGNORECASE,
+)
+
+
+@dataclass(frozen=True)
+class WrittenCall:
+    """A tool call a reply WROTE AS TEXT (v9.9.9): the tool it names, and
+    whether the step offered that tool."""
+
+    name: str
+    offered: bool
+
+
+def _ending_call_name(body: str) -> str:
+    """The tool named by a call written in tag shape that ENDS ``body`` (only
+    blank text after its closing tag, or an unclosed tag that carries
+    arguments), or ""."""
+    opens = list(_CALL_OPEN_RX.finditer(body))
+    if not opens:
+        return ""
+    tail = body[opens[-1].start():]
+    closes = list(_CALL_CLOSE_RX.finditer(tail))
+    if closes:
+        if tail[closes[-1].end():].strip():
+            return ""
+    elif not _CALL_ARGS_RX.search(tail):
+        return ""
+    for rx in _CALL_NAME_RXS:
+        m = rx.search(tail)
+        if m:
+            return m.group(1)
+    return ""
+
+
+def written_call(text: str, offered: Iterable[str]) -> "WrittenCall | None":
+    """The tool call a reply WROTE AS TEXT instead of making it, or None
+    (v9.9.9; the agent runtime's reading). A call to an OFFERED tool is read
+    exactly as :func:`named_text_tool_call` reads it. A call to any OTHER name
+    (``shell`` on a run that holds ``process_start``, an ``edit`` no run has)
+    is read from the same text (:func:`_call_text`: the bare text or the fence
+    that ends the reply, never inline code or a fence the reply goes on
+    after) and only when it ENDS that text in a tag shape — so a report that
+    quotes or explains the markup is still its answer. Never raises."""
+    try:
+        names = {str(n) for n in (offered or ()) if n}
+        name = named_text_tool_call(text, names)
+        if name:
+            return WrittenCall(name, True)
+        if not _CALL_OPEN_RX.search(str(text or "")):
+            # Every ordinary answer: no tag at all, nothing more to read.
+            return None
+        bare, ending = _call_text(str(text or ""))
+        for body in (bare, *ending):
+            found = _ending_call_name(body)
+            if found:
+                return WrittenCall(found, found in names)
+    except Exception:  # noqa: BLE001
+        return None
+    return None
+
+
+#: v9.9.9: real tools that do the SAME JOB, used only to WORD the note a call
+#: to a tool the run does not have gets — never to arm or reach anything. In
+#: the order the note names them.
+_SAME_JOB: tuple[tuple[str, ...], ...] = (
+    ("process_start", "shell"),
+    ("apply_patch", "edit_file", "multi_edit", "write_file"),
+    ("read_file",),
+    ("grep", "glob", "list_files"),
+)
+#: How the note to a call written as text for a tool the run does not have
+#: begins (its tool's name follows). :func:`is_text_call_note` reads it.
+UNOFFERED_CALL_NOTE_LEAD = "Your last reply wrote a call to "
+
+
+def same_job_tools(name: str, offered: Iterable[str]) -> list[str]:
+    """The OFFERED tools that do the job ``name`` does — ``name`` read as a
+    real tool or as any dialect's name for one (``bash`` → Claude Code's
+    ``Bash``, ``edit`` → Qwen Code's ``edit``) — or [] when that is not
+    knowable. Never raises."""
+    try:
+        have = {str(n) for n in (offered or ()) if n}
+        real = {str(name or "")}
+        for dialect in _dialects.DIALECTS.values():
+            tool = dialect.lookup(str(name or ""))
+            if tool is not None:
+                real.update(tool.targets)
+        out: list[str] = []
+        for job in _SAME_JOB:
+            if real & set(job):
+                out += [t for t in job if t in have and t not in out]
+        return out
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def unoffered_call_note(name: str, offered: Iterable[str]) -> str:
+    """What a run is told when its reply wrote a call to ``name``, a tool it
+    does not have, as text (v9.9.9). Names the run's own tools for that job
+    when they are knowable; arms nothing."""
+    lead = f"{UNOFFERED_CALL_NOTE_LEAD}'{name}' as text, so nothing ran. '{name}' is not one of your tools"
+    alt = same_job_tools(name, offered)
+    if alt:
+        shown = alt[0] if len(alt) == 1 else ", ".join(alt[:-1]) + f" or {alt[-1]}"
+        return f"{lead}; for that job call {shown} yourself."
+    return f"{lead}; use only the tools you were given, and call them yourself instead of writing them."
+
+
+def is_text_call_note(content: Any) -> bool:
+    """Is ``content`` one of the notes a reply that wrote a call as text gets
+    (either kind)? The count and the never-twice-in-a-row rule read it."""
+    text = str(content or "")
+    return text == TEXT_TOOL_CALL_NUDGE or text.startswith(UNOFFERED_CALL_NOTE_LEAD)
+
+
+def written_call_end(name: str) -> str:
+    """A run's result when it ended on a call written as text that it could
+    not be told about again (v9.9.9): NOT finished, by name."""
+    return f"It wrote a call to '{name}' as text instead of making it, so nothing ran and its work is not done."
+
+
 # --------------------------------------------------------------------------- #
 # the per-turn object the lanes hold
 # --------------------------------------------------------------------------- #
@@ -1080,6 +1216,15 @@ class HarnessTurn:
         #: (:meth:`unlock_lead`).
         self.team: Any = None
         self.full_plan: "ToolPlan | None" = None
+        #: v9.9.9: the real tools the team's WORKERS get — the whole coding
+        #: set through every filter :attr:`full_plan` went through (the
+        #: ceiling, low trust, Local only, the folder's denies, the
+        #: permission table), but NOT the lead dialect's hiding: a worker is
+        #: an agent run, shown Jarvis's own names whatever its lead speaks,
+        #: so a Codex-named lead's ``exec_command``-only reach no longer took
+        #: ``shell`` and the single-file editors from a worker on a local
+        #: model. None with no team lead (:attr:`full_plan` None).
+        self.worker_gate: "set[str] | None" = None
         #: v1.417.0 (skill parity, ``skills/native.listing``): the skills
         #: this turn's model may load, listed up front in the words of the
         #: harness its dialect speaks (Claude Code's "The following skills
@@ -1561,8 +1706,16 @@ def build(
         extra=extra, plugins=plugins, plan_mode=plan_mode, ask_user=ask_user, asked=asked,
     )
     full_plan: "ToolPlan | None" = None
+    worker_gate: "set[str] | None" = None
     if lead and not plan_mode and plan.gate & HELPER_TARGETS:
         full_plan = plan
+        # v9.9.9: the workers' set — the same plan in Jarvis's own names
+        # (``generic`` hides nothing), so only the dialect's hiding differs.
+        worker_gate = plan_tools(
+            registry, permissions, _dialects.DIALECTS["generic"], family=family, stream=stream,
+            low_trust=low_trust, local_only=local_only, tool_ceiling=tool_ceiling,
+            extra=extra, plugins=plugins, plan_mode=plan_mode, ask_user=ask_user, asked=asked,
+        ).gate
         plan = plan_tools(
             registry, permissions, dialect, family=family, stream=stream,
             low_trust=low_trust, local_only=local_only, tool_ceiling=tool_ceiling,
@@ -1599,6 +1752,7 @@ def build(
     turn.plan_mode = bool(plan_mode)
     # v1.403.0: the whole coding set behind a team lead's plan (None: solo).
     turn.full_plan = full_plan
+    turn.worker_gate = worker_gate
     # v1.377.0: a Build session's commands run with the user's own PATH; the
     # caller worked out the words off the loop (``harness/command_env``).
     turn.shell_description = str(shell_description or "")

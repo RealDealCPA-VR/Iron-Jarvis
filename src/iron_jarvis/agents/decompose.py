@@ -1229,9 +1229,16 @@ async def execute_plan(
             from .transcript import save_steps
 
             await save_steps(p.engine, run.id, session.id, kept_steps)
+            # v9.9.9: a mini-loop that ended on a tool call WRITTEN AS TEXT
+            # (``runtime.WRITTEN_CALL_END_KEY``) did not do the step: the step
+            # FAILS with the runtime's own words, unchecked — never a pass
+            # (a step with no criteria passes its check unread).
+            from .runtime import WRITTEN_CALL_END_KEY
+
+            written = "" if finished else str(breaker_state.pop(WRITTEN_CALL_END_KEY, "") or "")
             # A mini-loop that spends its budget is a step OUTCOME (verify will
             # judge it), never a whole-run failure like the flat loop's budget.
-            output = text if finished else (
+            output = text if (finished or written) else (
                 "(step stopped: mini-loop budget reached before a final answer)"
             )
             # LEAP 05-c: the step stopped at its rule's kept Limits (a write
@@ -1243,12 +1250,17 @@ async def execute_plan(
             if stopped_words:
                 ok, reason, method, output = False, stopped_words, "none", stopped_words
                 break
-            if sink is not None:
-                sink.phase("verifying", f"checking step {index + 1}")
-            ok, reason, method = await verify_step(
-                runtime, run, session, workspace, step, output,
-                llm=judge_llm, verify_all=verify_all,
-            )
+            if written:
+                # Retried once like a failed check (the run's note count
+                # spans the retry: past it, the retry ends the same way).
+                ok, reason, method = False, output, "none"
+            else:
+                if sink is not None:
+                    sink.phase("verifying", f"checking step {index + 1}")
+                ok, reason, method = await verify_step(
+                    runtime, run, session, workspace, step, output,
+                    llm=judge_llm, verify_all=verify_all,
+                )
             if ok or attempt == 1:
                 break
             retry_reason = reason

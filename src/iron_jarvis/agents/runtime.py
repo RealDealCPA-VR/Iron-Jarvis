@@ -364,43 +364,64 @@ TEXT_CALL_NUDGES_PER_RUN = 2
 #: breaker's dict: the flat lane's two allotments, or a decomposed run's
 #: every step and retry, share one).
 _TEXT_CALL_KEY = "text_call_nudges"
+#: v9.9.9: the key ``perceive_act`` leaves in the caller's state, holding the
+#: tool's name, when it ended a step NOT finished because the reply was a
+#: call written as text (``decompose`` fails that step on it).
+WRITTEN_CALL_END_KEY = "written_call_end"
+
+
+def _written_call_turn(
+    text: str, offered: "set[str]", messages: list[LLMMessage], *, steps_left: int,
+    state: "dict[str, Any]",
+) -> "tuple[str, Any]":
+    """What an agent step does with a final answer that is a tool call
+    WRITTEN AS TEXT (``harness/mode.written_call``): ``("note", call)`` — the
+    run is told once and goes on; ``("end", call)`` — no note can be sent, so
+    the step ends NOT finished, by name (v9.9.9: it used to end COMPLETED with
+    the markup as its answer); ``("", None)`` — the answer is not such a call.
+
+    A note (v1.421.0, A5) needs tools offered (a text-only run cannot call
+    one), a step left (the call needs a step to happen in), the step before
+    not to be such a note, and fewer than :data:`TEXT_CALL_NUDGES_PER_RUN`
+    a run — counted in the caller's ``state`` AND in the run's own messages
+    (the record a resume carries: a resumed run never gets more). Both kinds
+    of note count (a call to an offered tool, and v9.9.9's to one the run
+    does not have). Counts the note it answers for. Never raises."""
+    try:
+        from ..harness.mode import is_text_call_note, written_call
+
+        call = written_call(text or "", offered)
+        if call is None:
+            return "", None
+        if not offered or int(steps_left) < 1:
+            return "end", call
+        last = messages[-1] if messages else None
+        if (last is not None and getattr(last, "role", "") == "user"
+                and is_text_call_note(getattr(last, "content", ""))):
+            return "end", call
+        recorded = sum(
+            1 for m in messages
+            if getattr(m, "role", "") == "user" and is_text_call_note(getattr(m, "content", ""))
+        )
+        used = max(int(state.get(_TEXT_CALL_KEY, 0) or 0), recorded)
+        if used >= TEXT_CALL_NUDGES_PER_RUN:
+            return "end", call
+        state[_TEXT_CALL_KEY] = used + 1
+        return "note", call
+    except Exception:  # noqa: BLE001 — a reading never breaks a run
+        return "", None
 
 
 def _text_call_nudge(
     text: str, offered: "set[str]", messages: list[LLMMessage], *, steps_left: int,
     state: "dict[str, Any]",
 ) -> str:
-    """The offered tool an agent step's final answer wrote a call to AS TEXT
-    (``harness/mode.named_text_tool_call``), when the run should be told to
-    call it for real and go on; ``""`` otherwise (v1.421.0, A5). Never with no
-    tools offered (a text-only run cannot call one), never on the last step
-    (the call needs a step to happen in), never right after the same nudge,
-    and at most :data:`TEXT_CALL_NUDGES_PER_RUN` a run — counted in the
-    caller's ``state`` AND in the run's own messages (the record a resume
-    carries, like the closing offer's: a resumed run never gets more). Counts
-    the nudge it answers for. Never raises."""
-    try:
-        from ..harness.mode import TEXT_TOOL_CALL_NUDGE, named_text_tool_call
-
-        if not offered or int(steps_left) < 1:
-            return ""
-        last = messages[-1] if messages else None
-        if (last is not None and getattr(last, "role", "") == "user"
-                and str(getattr(last, "content", "") or "") == TEXT_TOOL_CALL_NUDGE):
-            return ""
-        recorded = sum(
-            1 for m in messages
-            if getattr(m, "role", "") == "user" and str(getattr(m, "content", "") or "") == TEXT_TOOL_CALL_NUDGE
-        )
-        used = max(int(state.get(_TEXT_CALL_KEY, 0) or 0), recorded)
-        if used >= TEXT_CALL_NUDGES_PER_RUN:
-            return ""
-        name = named_text_tool_call(text or "", offered)
-        if name:
-            state[_TEXT_CALL_KEY] = used + 1
-        return name
-    except Exception:  # noqa: BLE001 — a reading never breaks a run
-        return ""
+    """The tool an agent step's final answer wrote a call to AS TEXT, when
+    the run should be told about it and go on (:func:`_written_call_turn`'s
+    ``"note"``); ``""`` otherwise (v1.421.0, A5). Counts the note it answers
+    for. Never raises."""
+    kind, call = _written_call_turn(text, offered, messages, steps_left=steps_left, state=state)
+    return call.name if kind == "note" and call is not None else ""
 
 
 #: Origin PREFIXES whose sessions may PAUSE on an ask-tier tool and put the
@@ -6182,22 +6203,35 @@ class AgentRuntime:
                 # closing offer, as in the chat lanes. Shared by the
                 # decomposed lane's mini-loops (this method), whose count
                 # spans the whole run through the caller's breaker state.
-                _tc_name = _text_call_nudge(
+                # v9.9.9: A CALL TO A TOOL THE RUN DOES NOT HAVE, written as
+                # text (a local model's `shell` on a run that holds
+                # `process_start`), gets a note too — naming the run's own
+                # tools for that job, arming nothing — and a written call that
+                # can get no note (the two a run spent, right after a note,
+                # the last step, a run with no tools) ENDS THE STEP NOT
+                # FINISHED, by name: it used to end the run COMPLETED with the
+                # markup as its answer ("Done" on a helper that ran nothing).
+                _wc_kind, _wc = _written_call_turn(
                     resp.text, _offered, messages,
                     steps_left=max_steps - (run.steps - _offer_from), state=_bstate,
                 )
-                if _tc_name:
+                if _wc_kind == "note":
                     from ..core.nudges import TEXT_TOOL_CALL, note_nudge
-                    from ..harness.mode import TEXT_TOOL_CALL_NUDGE
+                    from ..harness.mode import TEXT_TOOL_CALL_NUDGE, unoffered_call_note
 
                     messages.append(LLMMessage(
                         role="assistant", content=resp.text,
                         raw_blocks=list(getattr(resp, "raw_blocks", None) or []),
                     ))
-                    messages.append(LLMMessage(role="user", content=TEXT_TOOL_CALL_NUDGE))
+                    messages.append(LLMMessage(
+                        role="user",
+                        content=(TEXT_TOOL_CALL_NUDGE if _wc.offered
+                                 else unoffered_call_note(_wc.name, _offered)),
+                    ))
                     await note_nudge(
                         self.p.event_bus, TEXT_TOOL_CALL, session_id=session.id,
-                        run_id=run.id, step=int(run.steps), surface="agent", tool=_tc_name,
+                        run_id=run.id, step=int(run.steps), surface="agent", tool=_wc.name,
+                        offered=bool(_wc.offered),
                     )
                     if sink:
                         # The streamed markup is not the answer (the stream
@@ -6205,6 +6239,16 @@ class AgentRuntime:
                         sink.reset("text_tool_call")
                     await asyncio.to_thread(self._save, run)
                     continue
+                if _wc_kind == "end":
+                    from ..harness.mode import written_call_end
+
+                    # The caller's not-finished branch carries these words
+                    # (the flat lane ends FAILED; `decompose` fails the step).
+                    _bstate[WRITTEN_CALL_END_KEY] = _wc.name
+                    if sink:
+                        sink.reset("text_tool_call")
+                    await asyncio.to_thread(self._save, run)
+                    return False, written_call_end(_wc.name)
                 # A FINAL ANSWER THAT ENDS ON AN OFFER (v1.402.0, part 4 —
                 # harness/closing_offer, the chat lanes' rule): "Want me to
                 # also add tests?" with steps left is told ONCE to do it

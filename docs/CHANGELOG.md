@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v9.9.9
+
+**A helper that only wrote its command down is no longer "Done".** A helper, a teammate or an agent run whose model wrote the command it meant to run as text, instead of running it, now ends saying nothing ran, never **Done**.
+
 ## v1.707.0
 
 **Jarvis can act in a program's window you allowed, and you can stop it at any time.** In a chat in Iron Jarvis on Windows, Jarvis can now do things in another program's window, not only read it: press a button, type in a box, choose an item in a list, or press a key.
@@ -77,7 +81,3 @@
 ## v1.689.0
 
 **Iron Jarvis learns from requests that went wrong, and from how you ask.** Two new groups on **Improvements**, filled as you work.
-
-## v1.688.0
-
-**Watch and steer coding work from your phone.** On a **paired phone**, Chat › Code opens as it does on your PC: your coding sessions, last night's tasks, a session's changes and its branch, laid out for a phone's width (the changes show one under the other, never side by side).
