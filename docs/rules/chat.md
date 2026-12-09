@@ -12,7 +12,7 @@ How to use this file: read the contents list, then read only the entries your ch
 - L169: **The natural voice is made on this PC by ONE child program started through `core/procs`, which holds at most four sentences and gives each 10 seconds; a Stop names its reading, and a voice that cannot start falls back to this computer's own voice with one line, never to a cloud voice** (v1.668.0)
 - L250: **The intent yardstick's sealed half is opened only to score a release: build against the practice half, and check a fix found in sealed misses on newly written rows** (v1.661.1)
 - L286: **The answer yardstick's sealed half is never read for ideas: build against the practice half, check a fix found in sealed misses on newly written templates (never a new seed), and run it live only with the owner's yes** (v1.707.3)
-- L326: **The answer yardstick's harder tier is a second set beside the first, scored by the same rules: its sealed templates live in their own do-not-read module, a writer's card is answered only on a row that names it in `allows`, and the scratch daemon is started only with the owner's yes**
+- L326: **The answer yardstick's harder tier is a second set beside the first, scored by the same rules: its sealed templates live in their own do-not-read module, a writer's card is answered only on a row that names it in `allows`, and the scratch daemon is started only with the owner's yes** (v1.707.4)
 - L354: **What the understanding step took a reply's request to need is kept on the reply's usage row and printed in the copied fix request; a pick that gets no place is told to the model in that same reply and written down, never dropped in silence** (v1.666.0)
 - L360: **Before a chat reply says it cannot do a job, Iron Jarvis looks the job up itself: ONE reader decides what "I can't" is, a tool it finds joins behind every rule of the join, and the model is asked ONCE more; in a language outside the seven the reader reads, the check does not fire** (v1.675.0)
 - L369: **What the understanding step names takes the FIRST places, all of them, as many as the reply's model can hold; the word rules fill what is left and stay the fallback; a tool the user's own words would bring ready to use comes ready to use from the step too; a model of the user's own waits for the step (4 s, never more than 6)**
@@ -323,7 +323,7 @@ How to use this file: read the contents list, then read only the entries your ch
     with no `chatturnrecord` row, is "not recorded". On `sealed.json` it
     prints numbers only. No live run has been made yet.
 
-- **The answer yardstick's harder tier is a second set beside the first, scored by the same rules: its sealed templates live in their own do-not-read module, a writer's card is answered only on a row that names it in `allows`, and the scratch daemon is started only with the owner's yes** (v9.9.9).
+- **The answer yardstick's harder tier is a second set beside the first, scored by the same rules: its sealed templates live in their own do-not-read module, a writer's card is answered only on a row that names it in `allows`, and the scratch daemon is started only with the owner's yes** (v1.707.4).
   `tests/fixtures/answer_yardstick_hard_v1/` (written by
   `scripts/gen_answer_yardstick_hard.py`, seed 20261209, from the first
   tier's helpers; sealed words in `scripts/_answer_yardstick_hard_sealed.py`)
