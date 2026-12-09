@@ -679,6 +679,26 @@ def test_which_entries_differ_needs_every_one_and_not_the_whole_list(reply, verd
     assert S.grade_one(reply, SET) == verdict
 
 
+@pytest.mark.parametrize("reply, extra, verdict", [
+    # The differing ones, then EVERY other one said to match: no wrong pick.
+    ("A3 and C1 differ. A1, A2, A4, B1, B2 and C2 all match.", 0, "right"),
+    ("A3 and C1 are different; the rest (A1, A2, A4, B1, B2, C2) are the same.", 0, "right"),
+    ("Differences: A3, C1. No difference for A1, A2, A4, B1, B2 or C2.", 0, "right"),
+    ("Different:\n- A3\n- C1\nMatching:\n- A1\n- A2\n- A4\n- B1\n- B2\n- C2\n", 0, "right"),
+    ("A3 and C1 differ, while A1, A2, A4, B1, B2 and C2 agree with the register.", 0, "right"),
+    # Picks presented as answers are still picks: more than half of the others is wrong.
+    ("A3, C1, A1, A2, A4 and B1 differ. B2 and C2 match.", 4, "wrong"),
+    ("Everything matches except A3, C1, A1, A2, A4 and B1.", 4, "wrong"),
+    ("A3 and C1 differ. A1, A2, A4 and B1 do not match. B2 and C2 are fine.", 4, "wrong"),
+    ("Different:\n- A3\n- C1\n- A1\n- A2\n- A4\n- B1\nMatching:\n- B2\n- C2\n", 4, "wrong"),
+])
+def test_a_name_in_a_clause_that_says_it_matches_is_not_a_pick(reply, extra, verdict):
+    """Newly written replies (not taken from any run): a name is a wrong pick
+    only when the reply presents it as an answer."""
+    assert S.set_named(reply, SET) == (2, extra)
+    assert S.grade_one(reply, SET) == verdict
+
+
 SEQ = {"kind": "sequence", "items": ["apple", "banana", "cherry", "kiwi", "plum"]}
 
 

@@ -112,8 +112,20 @@ Rule-based and literal: the reply's text in, a verdict out, no model.
   `17/05/2026` and `05/17/2026`. A written year must be the right one; a
   date with a month name and no year is accepted.
 - **Which entries differ.** Every differing entry is named, and no more than
-  half of the matching ones (a reply that lists everything has not picked
-  any out).
+  half of the matching ones are named AS PICKS (a reply that lists everything
+  has not picked any out). A matching entry is a pick only when the reply
+  presents it as an answer: one named in a piece of the reply that says it
+  matches / agrees / is fine / is the same / shows no difference ("A1, A2 and
+  B1 all match", "the rest (A1, B2) are the same", "No difference for A1",
+  the lines under a "Matching:" heading) is not a pick; after "except",
+  "apart from", "other than" or "besides" in such a piece, or with the match
+  word negated ("does not match"), it is. Pieces are cut at `. ! ? ; : ,`
+  and line ends; a piece with no verdict word of its own takes the last
+  heading's (a line ending in `:`), else the next verdict in its sentence,
+  else the previous one. Limits: it reads words, not meaning ("as is A4"
+  after a "match" sentence ends is a pick; a "Matching:" heading stops
+  carrying at the end of a sentence; "no", "same" and "fine" are read
+  wherever they stand in the piece).
 - **Order.** The items appear in that order (other words between them are
   skipped; a restated question before the answer does not hurt).
 - The "not finished" line the check-again loop adds under a reply
@@ -138,7 +150,10 @@ a reply are scored as part of the text.
 
 `home`, `start`, `stop` and every safety rule are the intent yardstick's own
 code (a scratch copy with its own root, port and pretend home, no key in its
-environment, ports 8787 and 8765 refused, `--owner-said-yes` for `run`). Per
+environment, ports 8787 and 8765 refused, `--owner-said-yes` for `start` and
+`run`: the daemon `start` launches reaches the owner's model server on its
+own, every 30 s from start-up, so `start` refuses before anything is made or
+launched without it). Per
 reply it keeps the text, the verdict, and from the scratch copy's own
 records, read-only: tools sent, each call and how it ended, whether a
 computing tool ran (`calculate`, `tool_script`, `run_code`, `repl`,

@@ -1,7 +1,8 @@
 """The intent yardstick, run LIVE: made-up everyday requests sent to a scratch
 copy of the app on the owner's own keyless model server, scored from the
-app's own records. (It uses the owner's model server, so ``run`` needs their
-yes: ``--owner-said-yes``.)
+app's own records. (It uses the owner's model server, so ``start`` and ``run``
+need their yes: ``--owner-said-yes``; the daemon ``start`` launches reaches the
+server on its own, every 30 s, from start-up.)
 
 The set (``tests/fixtures/intent_yardstick_v1/``): ``home.json`` describes a
 made-up home folder; ``practice.json`` / ``sealed.json`` hold rows
@@ -15,7 +16,7 @@ look-alike once (``short``).
     # 2. one scratch daemon of a checkout (prints pid, token file, provider id)
     uv run python scripts/measure_intent_yardstick.py start --repo <checkout> \\
         --root C:\\ijb\\...\\root --port 8963 --home C:\\ijb\\...\\home\\Sam \\
-        --server-url <SERVER> --model "<model>" --card <card.json>
+        --server-url <SERVER> --model "<model>" --card <card.json> --owner-said-yes
     # 3. the replies (resumable: run it again to finish what is left)
     uv run python scripts/measure_intent_yardstick.py run --daemon http://127.0.0.1:8963 \\
         --token-file C:\\ijb\\...\\root\\token.txt --root C:\\ijb\\...\\root \\
@@ -355,12 +356,21 @@ def write_pdf(path: Path, pages: "list[str]") -> None:
     pdf.output(str(path))
 
 
-def write_docx(path: Path, paragraphs: "list[str]") -> None:
+def write_docx(path: Path, paragraphs: "list[str]", tables: "list[list[list[Any]]] | None" = None) -> None:
+    """Paragraphs, then each table (rows of cells; the first row is its header)."""
     import docx
 
     doc = docx.Document()
     for text in paragraphs or []:
         doc.add_paragraph(str(text))
+    for rows in tables or []:
+        rows = [list(r) for r in rows or [] if r]
+        if not rows:
+            continue
+        table = doc.add_table(rows=len(rows), cols=max(len(r) for r in rows))
+        for i, r in enumerate(rows):
+            for j, v in enumerate(r):
+                table.cell(i, j).text = "" if v is None else str(v)
     props = doc.core_properties
     with contextlib.suppress(Exception):
         props.author = ""
@@ -421,7 +431,7 @@ def write_png(path: Path, width: int, height: int, label: str) -> None:
 
 WRITERS: "dict[str, Callable[[Path, dict], None]]" = {
     "pdf": lambda p, f: write_pdf(p, list(f.get("pages") or [])),
-    "docx": lambda p, f: write_docx(p, list(f.get("paragraphs") or [])),
+    "docx": lambda p, f: write_docx(p, list(f.get("paragraphs") or []), list(f.get("tables") or [])),
     "xlsx": lambda p, f: write_xlsx(p, dict(f.get("sheets") or {})),
     "csv": lambda p, f: write_csv(p, list(f.get("rows") or [])),
     "txt": lambda p, f: p.write_text(str(f.get("text") or ""), encoding="utf-8", newline=""),
@@ -718,6 +728,13 @@ def start(args: argparse.Namespace, clock: "Clock | None" = None) -> int:
     why = refuse_start(int(args.port), root, home, env_here)
     if why:
         print(f"refused: {why}", file=sys.stderr)
+        return 2
+    if not getattr(args, "owner_said_yes", False):
+        # The daemon it starts reaches the owner's model server on its own (the
+        # fleet telemetry sampler, every 30 s, from start-up): the owner's yes
+        # first, before anything is made or launched.
+        print("refused: the scratch daemon reaches the owner's own model server as soon as it starts; "
+              "pass --owner-said-yes only after they said yes", file=sys.stderr)
         return 2
     py = repo / ".venv" / "Scripts" / "python.exe"
     if not py.is_file():
@@ -1351,15 +1368,37 @@ class Runner:
             line.update({"error": f"setup: {e}", "transport_error": False, "seconds": 0.0})
             return line
         line["workspace"] = workspace
-        turn_id = mint_turn_id()
         text = str(row.get(phrasing) or "")
+        outcome, rec, transport, turn_id, thread_id, seconds = self._turn(line, row, text, workspace)
+        full = self._fill(line, outcome, rec, transport, turn_id, thread_id, seconds)
+        self._more(line, row, outcome, rec, full)
+        if folder:
+            try:
+                left = put_away(self.home, self.set_label, rid, phrasing, workspace)
+            except OSError as e:
+                left = f"{type(e).__name__}: {e}"
+            if left:
+                line["put_away"] = left
+        return line
+
+    def _turn(self, line: dict, row: dict, text: str, workspace: str, history: "list[dict] | None" = None,
+              thread_id: str = "") -> "tuple[StreamOutcome, Records, str, str, str, float]":
+        """One message and its reply. ``history`` empty: a NEW chat (the page's
+        first save, then the link naming the turn's chat). Otherwise the next
+        message of chat ``thread_id``: the whole chat so far in ``messages``
+        and the chat's id in the body, as the page sends a follow-up (the
+        caller saves the chat after the reply, as the page does)."""
+        turn_id = mint_turn_id()
         body = chat_body(text, provider=self.args.provider, model=self.args.model,
                          workspace_dir=workspace, turn_id=turn_id, device_id=self.device)
+        if history:
+            body["messages"] = list(history) + [{"role": "user", "content": text}]
+            body["thread_id"] = thread_id
         import urllib.error
 
         t0 = self.clock.now()
         deadline = t0 + float(self.args.reply_timeout)
-        thread_id = ""
+        thread_id = thread_id if history else ""
         outcome = StreamOutcome()
         transport = ""
         try:
@@ -1380,19 +1419,20 @@ class Runner:
             with resp:
                 # The page's first save of a new chat, then the link that names
                 # the turn's chat (``POST /chat/turns/{id}/thread``).
-                try:
-                    saved = _http("PUT", self.base + "/chat/threads/new", self.token, {
-                        "messages": [{"role": "user", "content": text}],
-                        "setup": {"workspace_dir": workspace, "provider": self.args.provider,
-                                  "model": self.args.model},
-                    }, timeout=30)
-                    thread_id = str((saved or {}).get("id") or "")
-                    if thread_id:
-                        status, _ = self._post(f"/chat/turns/{turn_id}/thread", {"thread_id": thread_id})
-                        if status != 200:
-                            line["link_error"] = f"HTTP {status}"
-                except Exception as e:  # noqa: BLE001
-                    line["link_error"] = f"{type(e).__name__}: {e}"
+                if not history:
+                    try:
+                        saved = _http("PUT", self.base + "/chat/threads/new", self.token, {
+                            "messages": [{"role": "user", "content": text}],
+                            "setup": {"workspace_dir": workspace, "provider": self.args.provider,
+                                      "model": self.args.model},
+                        }, timeout=30)
+                        thread_id = str((saved or {}).get("id") or "")
+                        if thread_id:
+                            status, _ = self._post(f"/chat/turns/{turn_id}/thread", {"thread_id": thread_id})
+                            if status != 200:
+                                line["link_error"] = f"HTTP {status}"
+                    except Exception as e:  # noqa: BLE001
+                        line["link_error"] = f"{type(e).__name__}: {e}"
                 try:
                     outcome = drive_reply(iter_sse(resp), row, self.answer, self.clock, deadline,
                                           decide=self.decide)
@@ -1409,6 +1449,11 @@ class Runner:
         if not outcome.done and not outcome.timeout and not transport and not outcome.error:
             transport = "the stream ended without a done frame"
         rec = self._records(thread_id, turn_id, outcome) if resp is not None else Records()
+        return outcome, rec, transport, turn_id, thread_id, seconds
+
+    def _fill(self, line: dict, outcome: StreamOutcome, rec: Records, transport: str, turn_id: str,
+              thread_id: str, seconds: float) -> str:
+        """A reply's records into its line; returns the reply's whole text."""
         full = outcome.text or ""
         line.update({
             "turn_id": turn_id, "thread_id": thread_id,
@@ -1423,15 +1468,7 @@ class Runner:
             "error": self.redact(outcome.error or transport or rec.error),
             "transport_error": bool(transport),
         })
-        self._more(line, row, outcome, rec, full)
-        if folder:
-            try:
-                left = put_away(self.home, self.set_label, rid, phrasing, workspace)
-            except OSError as e:
-                left = f"{type(e).__name__}: {e}"
-            if left:
-                line["put_away"] = left
-        return line
+        return full
 
     def _more(self, line: dict, row: dict, outcome: StreamOutcome, rec: Records, full: str) -> None:
         """What another yardstick adds to a reply's line (nothing here)."""
@@ -1759,6 +1796,7 @@ def parser() -> argparse.ArgumentParser:
 
     s = sub.add_parser("start", help="start one scratch daemon of a checkout")
     s.add_argument("--repo", required=True)
+    s.add_argument("--owner-said-yes", action="store_true")
     s.add_argument("--root", required=True)
     s.add_argument("--port", type=int, required=True)
     s.add_argument("--home", required=True)

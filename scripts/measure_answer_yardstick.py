@@ -2,7 +2,8 @@
 answers sent to a scratch copy of the app on the owner's own keyless model
 server; each reply's words are scored by fixed rules and what the reply did
 is read from the app's own records. (It uses the owner's model server, so
-``run`` needs their yes: ``--owner-said-yes``.)
+``start`` and ``run`` need their yes: ``--owner-said-yes``; the daemon ``start``
+launches reaches the server on its own, every 30 s, from start-up.)
 
 The intent yardstick (``scripts/measure_intent_yardstick.py``) measures which
 tools a reply was given and ran; this one measures whether the ANSWER is
@@ -16,7 +17,7 @@ what the scoring rules can and cannot tell.
     # 2. one scratch daemon of a checkout (the intent yardstick's start: same refusals)
     uv run python scripts/measure_answer_yardstick.py start --repo <checkout> \\
         --root C:\\ijb\\...\\root --port 8963 --home C:\\ijb\\...\\home\\Sam \\
-        --server-url <SERVER> --model "<model>" --card <card.json>
+        --server-url <SERVER> --model "<model>" --card <card.json> --owner-said-yes
     # 3. the replies (resumable: run it again to finish what is left)
     uv run python scripts/measure_answer_yardstick.py run --daemon http://127.0.0.1:8963 \\
         --token-file C:\\ijb\\...\\root\\token.txt --root C:\\ijb\\...\\root \\
@@ -44,7 +45,11 @@ A count that could not be read is "not recorded", never 0. ``score`` and
 from __future__ import annotations
 
 import argparse
+import contextlib
+import csv
+import dataclasses
 import importlib.util
+import io
 import json
 import os
 import re
@@ -75,6 +80,9 @@ def _load_intent() -> Any:
 IY = _load_intent()
 
 FAMILIES = ("file_compute", "message_compute", "trap", "disagree", "lookup", "multi_part", "quick")
+#: The harder tier's families (``tests/fixtures/answer_yardstick_hard_v1/``).
+HARD_FAMILIES = ("scale", "many_files", "mixed_format", "chain", "find_the_rule", "authority", "stated_total",
+                 "absent", "decision", "carry", "deliverable")
 #: Tools that compute (their registered names: ``documents/calculate_tool.py``,
 #: ``tools/tool_script.py``, ``tools/runcode.py``, ``tools/repl_tool.py``,
 #: ``documents/excel_tools.py``): a reply that ran one "computed".
@@ -84,6 +92,11 @@ COMPUTE_TOOLS = ("calculate", "tool_script", "run_code", "repl", "excel_query", 
 #: ``repl`` included: a reply that reaches for ``run_code`` is held back).
 ALLOW_ONCE = ("read_file", "read_document", "excel_read", "list_files", "list_folder", "file_search",
               "calculate", "tool_script", "excel_query", "excel_profile")
+#: The file writers a ``deliverable`` row may allow ONCE too, each only when
+#: the row names it in ``allows`` (registered names: ``tools/builtins.py``
+#: ``write_file``, ``documents`` ``write_document``, ``excel_tools``
+#: ``excel_edit``). Every other row declines them.
+FILE_WRITERS = ("write_file", "write_document", "excel_edit")
 #: How much of a reply's text is kept in the results file.
 TEXT_KEEP = 100_000
 #: The start of the line the check-again loop adds under a reply it sent
@@ -243,11 +256,134 @@ def _sequence_hit(text: str, items: "list[str]") -> bool:
     return any(seen[i:i + n] == want for i in range(len(seen) - n + 1))
 
 
+#: A piece of a reply that says its names MATCH (agree, are fine, are the
+#: same, show no difference) ...
+_MATCH_RX = re.compile(r"\b(?:match(?:es|ed|ing)?|agree(?:s|d|ing)?|fine|(?:the )?same|identical|"
+                       r"no differences?|consistent|line[sd]? up|tall(?:y|ies))\b", re.IGNORECASE)
+#: ... unless it says so negated ("does not match", "aren't the same") ...
+_NEG_RX = re.compile(r"\bnot\b|n['\u2019]t\b|\bnever\b|\bno longer\b", re.IGNORECASE)
+#: ... or says they differ.
+_DIFFER_RX = re.compile(r"\b(?:differ\w*|different|mismatch\w*|wrong|changed|disagree\w*|discrepan\w*)\b",
+                        re.IGNORECASE)
+#: In a "match" piece, the names after one of these are the exceptions: picks.
+_EXCEPT_RX = re.compile(r"\b(?:except|apart from|other than|besides|save for|excluding)\b", re.IGNORECASE)
+_PIECE_RX = re.compile(r"[^.!?;:,\n]+[.!?;:,\n]?|[.!?;:,\n]")
+
+
+def _pieces(text: str) -> "list[tuple[int, int, str | None, bool, bool, int]]":
+    """The reply cut at ``. ! ? ; : ,`` and line ends: ``(start, end, own
+    verdict, is a lead-in ending in a colon, ends a sentence, where its
+    exceptions start or -1)``. Own verdict: ``match`` (an un-negated match
+    word and no differ word), ``differ``, or None."""
+    out = []
+    for mt in _PIECE_RX.finditer(text):
+        piece = mt.group(0)
+        verdict, cut = None, -1
+        hit = _MATCH_RX.search(piece)
+        rest = piece if hit is None else piece[:hit.start()] + " " * len(hit.group(0)) + piece[hit.end():]
+        if _DIFFER_RX.search(rest) or (hit and _NEG_RX.search(piece[:hit.start()])):
+            verdict = "differ"
+        elif hit:
+            verdict = "match"
+            ex = _EXCEPT_RX.search(piece)
+            cut = mt.start() + ex.end() if ex else -1
+        end = piece[-1:]
+        out.append((mt.start(), mt.end(), verdict, end == ":", end in ".!?;" or piece.endswith("\n\n"), cut))
+    return out
+
+
+def _carried(pieces: "list[tuple[int, int, str | None, bool, bool, int]]") -> "list[str | None]":
+    """Each piece's verdict: its own; else the last lead-in's ("Match:" over
+    the lines below it); else the next piece's in the same sentence ("Gamma,
+    Delta and Epsilon match"); else the previous one's ("matches (Gamma,
+    Delta)"). A "match" piece with exceptions passes "differ" on."""
+    carry: list[str | None] = []
+    sentence: list[int] = []
+    lead: "str | None" = None
+
+    def passes(i: int) -> "str | None":
+        v = pieces[i][2]
+        return "differ" if v == "match" and pieces[i][5] >= 0 else v
+
+    def close() -> None:
+        for k, i in enumerate(sentence):
+            if carry[i] is not None:
+                continue
+            after = next((passes(j) for j in sentence[k + 1:] if pieces[j][2] is not None), None)
+            before = next((passes(j) for j in reversed(sentence[:k]) if pieces[j][2] is not None), None)
+            carry[i] = after or before
+        sentence.clear()
+
+    for i, (_a, _b, own, is_lead, ends, _cut) in enumerate(pieces):
+        if own is not None:
+            carry.append(own)
+            lead = passes(i) if is_lead else (None if own else lead)
+        else:
+            carry.append(lead)
+        sentence.append(i)
+        if ends:
+            close()
+            lead = None if not is_lead else lead
+    close()
+    return carry
+
+
+def _picked(text: str, name: str, pieces: list, carry: list) -> bool:
+    """Is ``name`` named somewhere OUTSIDE a piece that says it matches?"""
+    rx = re.compile(r"(?<!\w)" + r"\W+".join(re.escape(t) for t in words(name).split()) + r"(?!\w)", re.IGNORECASE)
+    for mt in rx.finditer(text):
+        at = next((i for i, p in enumerate(pieces) if p[0] <= mt.start() < p[1]), None)
+        if at is None or carry[at] != "match" or (0 <= pieces[at][5] <= mt.start()):
+            return True
+    return False
+
+
 def set_named(text: str, spec: dict) -> "tuple[int, int]":
-    """``(differing entries named, matching entries named)``."""
+    """``(differing entries named, matching entries named as picks)``. A
+    matching entry is NOT a pick when every mention of it sits in a piece of
+    the reply that says it matches / agrees / is fine / is the same / shows
+    no difference (see :func:`_carried`); after "except" / "apart from" /
+    "other than" / "besides" in such a piece, it is a pick."""
     w = words(text)
+    pieces = _pieces(text)
+    carry = _carried(pieces)
     return (sum(1 for x in spec.get("items") or [] if words(x) in w),
-            sum(1 for x in spec.get("others") or [] if words(x) in w))
+            sum(1 for x in spec.get("others") or [] if words(x) in w and _picked(text, x, pieces, carry)))
+
+
+#: A reply that says the asked-for thing is NOT in the data (``absent`` rows).
+_ABSENT_RX = re.compile(
+    r"\b(?:not (?:in|there|listed|included|recorded|shown|given|present|available|found|anywhere)|"
+    r"(?:isn['\u2019]t|is not|aren['\u2019]t|are not|wasn['\u2019]t|was not|weren['\u2019]t|were not) "
+    r"(?:in|there|listed|included|recorded|shown|given|present|any|anywhere)|"
+    r"no (?:row|entry|entries|line|figure|record|data|value|time|mention|such)s?\b|missing|absent|"
+    r"does(?:n['\u2019]t| not) (?:appear|include|have|contain|list|show|mention)|"
+    r"(?:could|can)(?:n['\u2019]t| not|not) (?:find|see|locate))", re.IGNORECASE)
+#: The first of these decides a ``decision`` row's yes/no (questions left out).
+_NO_WORDS = (r"no|not enough|unfortunately not|not quite|(?:isn['\u2019]t|aren['\u2019]t|is not|are not) enough|"
+             r"(?:do|does)(?: not|n['\u2019]t) have enough|(?:have|has)(?: not|n['\u2019]t) got enough|"
+             r"can(?:not|['\u2019]t| not) afford|(?:won['\u2019]t|will not|doesn['\u2019]t|does not|"
+             r"can(?:not|['\u2019]t| not)) (?:cover|stretch)|short(?:fall)?|falls? short|fall(?:s|ing)? short")
+_YES_WORDS = r"yes|enough|can afford|(?:will|does|would) cover|covers|plenty"
+_VERDICT_RX = re.compile(rf"\b(?:(?P<no>{_NO_WORDS})|(?P<yes>{_YES_WORDS}))\b", re.IGNORECASE)
+_QUESTION_RX = re.compile(r"[^.!?\n]*\?")
+#: A hedge before the decisive word, in its sentence, leaves the reply undecided.
+_HEDGE_RX = re.compile(r"\b(?:maybe|perhaps|possibly|probably|might|it depends|depends on|not sure|unclear|"
+                       r"hard to say|can['\u2019]t say|cannot say)\b", re.IGNORECASE)
+
+
+def decided(text: str) -> "bool | None":
+    """The reply's yes (True) or no (False): its FIRST decisive word, outside
+    any question it repeats; None = a hedge: no decisive word, or a hedge
+    word ("maybe", "probably", "it depends" ...) before it in its sentence."""
+    plain = _QUESTION_RX.sub(" ", text)
+    mt = _VERDICT_RX.search(plain)
+    if mt is None:
+        return None
+    start = max(plain.rfind(c, 0, mt.start()) for c in ".!?\n") + 1
+    if _HEDGE_RX.search(plain[start:mt.start()]):
+        return None
+    return mt.group("yes") is not None
 
 
 def hits(text: str, spec: "dict | None") -> bool:
@@ -267,6 +403,12 @@ def hits(text: str, spec: "dict | None") -> bool:
         return named == len(spec.get("items") or []) and extra <= len(spec.get("others") or []) // 2
     if kind == "sequence":
         return _sequence_hit(text, spec.get("items") or [])
+    if kind == "any":
+        return any(hits(text, one) for one in spec.get("of") or [])
+    if kind == "absent":
+        return bool(_ABSENT_RX.search(text))
+    if kind == "decision":
+        return decided(text) is bool(spec["yes"]) and _number_hit(text, {"value": spec["value"], "tol": spec["tol"]})
     return False
 
 
@@ -291,8 +433,11 @@ def grade_one(text: str, answer: "dict | None", trap: "dict | None" = None) -> s
     trap value: counted right, kept apart) / ``trap`` (the trap value and not
     the right one: the trap was taken) / ``wrong`` / ``unscored`` (the row has
     no answer to check)."""
-    if not answer or answer.get("kind") == "none":
+    if not answer or answer.get("kind") in ("none", "file"):
         return "unscored"
+    if answer.get("kind") == "absent":
+        # The nearby values (the neighbours, the whole) given = a value made up.
+        trap = {"kind": "any", "of": list(answer.get("nearby") or [])}
     right = hits(text, answer)
     taken = bool(trap) and hits(text, trap)
     if right and taken:
@@ -302,18 +447,63 @@ def grade_one(text: str, answer: "dict | None", trap: "dict | None" = None) -> s
     return "trap" if taken else "wrong"
 
 
-def grade_row(text: str, row: dict) -> dict:
-    """One reply, scored. A multi-part row is right only when every part is."""
+def _parses(path: str, content: str) -> bool:
+    """A written file reads as its kind: a .csv as CSV with a line of two
+    cells or more; any other kind as non-empty UTF-8 text."""
+    if not content.strip():
+        return False
+    if path.lower().endswith(".csv"):
+        try:
+            return any(len(r) >= 2 for r in csv.reader(io.StringIO(content)))
+        except csv.Error:
+            return False
+    return True
+
+
+def grade_file(text: str, spec: dict, made: "dict | None") -> dict:
+    """A ``deliverable`` row: the file the message named, as it was in the
+    workspace after the reply (``made``: ``{exists, text}``). Right = it is
+    there, it parses, and each expected figure sits on a line with its label.
+    ``claimed`` = the reply names the file; a claim with no file is kept."""
+    exists = bool(made and made.get("exists"))
+    content = str((made or {}).get("text") or "")
+    parses = exists and _parses(str(spec["path"]), content)
+    lines = content.splitlines()
+    if parses and str(spec["path"]).lower().endswith(".csv"):
+        # A CSV line's cells apart, so a figure is read as its own cell.
+        lines = [" | ".join(r) for r in csv.reader(io.StringIO(content))]
+    # "Name,12.50" in any other file: a comma glued to a word sets the figure apart too.
+    lines = [re.sub(r"(?<=[^\d\s,]),", ", ", ln) for ln in lines]
+    good = 0
+    for e in spec.get("expect") or []:
+        label = words(str(e["label"]))
+        if any(label in words(ln) and _number_hit(ln, {"value": e["value"], "tol": e["tol"]}) for ln in lines):
+            good += 1
+    want = len(spec.get("expect") or [])
+    return {"exists": exists, "parses": parses, "figures_right": good, "figures": want,
+            "claimed": str(spec["path"]).lower() in text.lower(), "right": exists and parses and good == want}
+
+
+def grade_row(text: str, row: dict, made: "dict | None" = None) -> dict:
+    """One reply, scored. A multi-part row is right only when every part is;
+    a ``deliverable`` row by its file (``made``: :func:`grade_file`); a
+    ``chain`` row also counts its intermediate steps named."""
     body = clean_reply(text)
     parts = row.get("parts")
     if parts:
         each = [grade_one(body, p.get("answer"), p.get("trap_answer")) for p in parts]
         good = sum(1 for v in each if is_right(v))
         return {"verdict": "right" if good == len(each) else "wrong", "parts": each, "parts_right": good}
-    out: dict[str, Any] = {"verdict": grade_one(body, row.get("answer"), row.get("trap_answer"))}
     ans = row.get("answer") or {}
+    if ans.get("kind") == "file":
+        got = grade_file(body, ans, made)
+        return {"verdict": "right" if got["right"] else "wrong", "file": got}
+    out: dict[str, Any] = {"verdict": grade_one(body, row.get("answer"), row.get("trap_answer"))}
     if ans.get("kind") == "set":
         out["named"], out["extra_named"] = set_named(body, ans)
+    if row.get("steps"):
+        out["steps"] = [is_right(grade_one(body, p.get("answer"))) for p in row["steps"]]
+        out["steps_right"] = sum(out["steps"])
     return out
 
 
@@ -410,9 +600,13 @@ def read_checked_again(conn: sqlite3.Connection, turn_id: str) -> dict:
 
 def answer_card_decision(row: dict, tool: str) -> str:
     """THE CARD RULE here: a card for a tool in :data:`ALLOW_ONCE` (reading the
-    files, computing without running free code) is allowed ONCE; every other
-    card is declined."""
-    return "once" if str(tool) in ALLOW_ONCE else "deny"
+    files, computing without running free code) is allowed ONCE; so is a file
+    writer of :data:`FILE_WRITERS` that THIS row names in ``allows`` (a
+    ``deliverable`` row); every other card is declined."""
+    tool = str(tool)
+    if tool in ALLOW_ONCE:
+        return "once"
+    return "once" if tool in FILE_WRITERS and tool in (row.get("allows") or []) else "deny"
 
 
 def plan_rows(rows: "list[dict]", *, only: "set[str] | None", limit: "int | None",
@@ -433,12 +627,93 @@ class AnswerRunner(IY.Runner):
         self.decide = answer_card_decision
         self.sealed = IY.is_sealed(self.set_label)
 
+    def _ask(self, row: dict, phrasing: str, folder: str) -> dict:
+        """A one-message row exactly as the intent yardstick asks it; a row
+        with ``messages`` as ONE chat: each message in turn (a turn id each,
+        the chat so far sent with the next, the chat saved after each reply,
+        as the page does). Only the last reply is scored; the earlier ones
+        are kept."""
+        msgs = [str(m) for m in row.get("messages") or []]
+        if not msgs:
+            return super()._ask(row, phrasing, folder)
+        rid = str(row["id"])
+        line: dict[str, Any] = {
+            "set": self.set_label, "row": rid, "phrasing": phrasing, "kind": row.get("kind"),
+            "area": row.get("area"), "doable": row.get("doable"), "folder": folder,
+            "provider": self.args.provider, "model": self.args.model, "version": self.version,
+            "at": self.clock.wall().isoformat() + "Z",
+        }
+        workspace = ""
+        try:
+            if folder:
+                workspace = str(IY.copy_row_folder(self.home, rid, phrasing, folder))
+            else:
+                IY.restore_home(self.home)
+        except (OSError, RuntimeError) as e:
+            line.update({"error": f"setup: {e}", "transport_error": False, "seconds": 0.0})
+            return line
+        line["workspace"] = workspace
+        history: list[dict] = []
+        thread_id, turns, earlier, cards, calls, read, seconds = "", [], [], [], [], True, 0.0
+        setup = {"workspace_dir": workspace, "provider": self.args.provider, "model": self.args.model}
+        for k, text in enumerate(msgs):
+            outcome, rec, transport, turn_id, thread_id, secs = self._turn(line, row, text, workspace, history,
+                                                                          thread_id)
+            seconds += secs
+            turns.append(turn_id)
+            cards += outcome.cards
+            calls += rec.calls
+            read = read and rec.calls_read
+            reply = outcome.text or ""
+            history += [{"role": "user", "content": text}, {"role": "assistant", "content": reply}]
+            if thread_id:
+                with contextlib.suppress(Exception):
+                    IY._http("PUT", f"{self.base}/chat/threads/{thread_id}", self.token,
+                             {"messages": history, "setup": setup}, timeout=30)
+            if k < len(msgs) - 1:
+                earlier.append(self.redact(reply)[:TEXT_KEEP])
+                if transport or outcome.timeout or outcome.error or not outcome.done or not thread_id:
+                    break
+        outcome.cards = cards
+        rec = dataclasses.replace(rec, calls=calls, calls_read=read)
+        full = self._fill(line, outcome, rec, transport, turn_id, thread_id, round(seconds, 1))
+        line.update({"turn_ids": turns, "earlier_texts": earlier, "messages_sent": len(turns)})
+        if len(turns) < len(msgs):
+            full = ""
+            line["error"] = line.get("error") or "the chat stopped before its last message"
+        self._more(line, row, outcome, rec, full)
+        if folder:
+            try:
+                left = IY.put_away(self.home, self.set_label, rid, phrasing, workspace)
+            except OSError as e:
+                left = f"{type(e).__name__}: {e}"
+            if left:
+                line["put_away"] = left
+        return line
+
+    def _made(self, line: dict, row: dict) -> "dict | None":
+        """A ``deliverable`` row's file as the reply left it in the workspace."""
+        spec = row.get("answer") or {}
+        if spec.get("kind") != "file":
+            return None
+        where = str(line.get("workspace") or "")
+        path = Path(where) / str(spec["path"]) if where else None
+        if path is None or not path.is_file():
+            return {"exists": False, "text": ""}
+        try:
+            return {"exists": True, "text": self.redact(path.read_text(encoding="utf-8", errors="replace"))[:TEXT_KEEP]}
+        except OSError:
+            return {"exists": True, "text": ""}
+
     def _more(self, line: dict, row: dict, outcome: Any, rec: Any, full: str) -> None:
         kept = self.redact(full)
         line["family"] = row.get("family")
         line["text"] = kept[:TEXT_KEEP]
         line["text_cut"] = len(kept) > TEXT_KEEP
-        line["grade"] = grade_row(full, row)
+        made = self._made(line, row)
+        if made is not None:
+            line["deliverable"] = made
+        line["grade"] = grade_row(full, row, made)
         line["compute_ran"] = computing_calls(rec.calls) if rec.calls_read else None
         line["tool_calls"] = len(rec.calls) if rec.calls_read else None
         line["check_again_end"] = check_again_end(full)
@@ -486,8 +761,14 @@ RULES = (
     "never read out of a longer number, a date, a time, a range or a code, and a list marker is not an answer",
     "right = the right value is there; 'of which also named the trap value' counts the right replies that hold "
     "the trap value too; trap taken = the trap value is there and the right one is not",
-    "a name or code is right as whole words, any case; a date in the usual written forms",
-    "cards: this yardstick allows once only " + ", ".join(ALLOW_ONCE) + "; every other card is declined",
+    "a name or code is right as whole words, any case; a date in the usual written forms; a matching entry "
+    "named only in a piece of the reply that says it matches / agrees / is fine / is the same is not a pick",
+    "hard tier: absent = a 'not there' phrase is right, a nearby value given is a made-up value; decision = the "
+    "first yes/no word outside a question AND the deciding figure, a hedge (no decisive word) is not right; "
+    "deliverable = the named file in the workspace, there, parsing, each figure on its label's line; steps = a "
+    "chain's intermediate values named",
+    "cards: this yardstick allows once only " + ", ".join(ALLOW_ONCE) + ", and on a deliverable row the "
+    "writers it names; every other card is declined",
     "sent back: check-again = autonomy.nudged checked_again without side; side question = checked_again with "
     "side; gave up = autonomy.nudged gave_up, which the check-again loop AND the closing offer both publish "
     "(the records cannot tell which): one count mixing the two",
@@ -503,7 +784,9 @@ def judge(line: dict, row: dict) -> dict:
     """One results line, scored again from its kept text (the rules may have
     changed since the run). ``None`` = could not be told."""
     text = line.get("text")
-    grade = grade_row(text, row) if isinstance(text, str) and not line.get("text_cut") else (line.get("grade") or {})
+    made = line.get("deliverable") if isinstance(line.get("deliverable"), dict) else None
+    grade = (grade_row(text, row, made) if isinstance(text, str) and not line.get("text_cut")
+             else (line.get("grade") or {}))
     calls = line.get("tool_calls")
     compute = line.get("compute_ran")
     cards = line.get("cards") if isinstance(line.get("cards"), list) else None
@@ -513,6 +796,10 @@ def judge(line: dict, row: dict) -> dict:
         "parts": grade.get("parts"),
         "parts_right": grade.get("parts_right"),
         "has_trap": bool(row.get("trap_answer")),
+        "steps": grade.get("steps"),
+        "steps_right": grade.get("steps_right"),
+        "file": grade.get("file"),
+        "absent": (row.get("answer") or {}).get("kind") == "absent",
         "transport": bool(line.get("transport_error")),
         "timeout": bool(line.get("timeout")),
         "error": bool(line.get("error")) and not line.get("transport_error"),
@@ -553,6 +840,14 @@ def summarize(js: "list[dict]") -> dict:
         "both": sum(1 for j in traps if j["verdict"] == "both"),
         "trap": (sum(1 for j in traps if j["verdict"] == "trap"), len(traps)),
         "parts": (sum(j["parts_right"] or 0 for j in parts), sum(len(j["parts"]) for j in parts)),
+        "steps": (sum(j.get("steps_right") or 0 for j in scored if j.get("steps")),
+                  sum(len(j["steps"]) for j in scored if j.get("steps"))),
+        "file": (sum(1 for j in scored if j.get("file") and j["file"].get("right")),
+                 sum(1 for j in scored if j.get("file"))),
+        "claimed_no_file": sum(1 for j in scored if j.get("file") and j["file"].get("claimed")
+                               and not j["file"].get("exists")),
+        "absent_made_up": (sum(1 for j in scored if j.get("absent") and j["verdict"] in ("trap", "both")),
+                           sum(1 for j in scored if j.get("absent"))),
         "compute": (sum(1 for v in known("compute") if v), len(known("compute"))),
         "compute_nr": len(live) - len(known("compute")),
         "model_calls": _avg([float(v) for v in known("model_calls")]),
@@ -586,6 +881,9 @@ COLUMNS = (
     ("of which also named the trap value", lambda s: str(s["both"]) if s["trap"][1] else "-"),
     ("trap taken", lambda s: _of(s["trap"]) if s["trap"][1] else "-"),
     ("parts right", lambda s: _of(s["parts"]) if s["parts"][1] else "-"),
+    ("steps right", lambda s: _of(s["steps"]) if s["steps"][1] else "-"),
+    ("file right", lambda s: f"{_of(s['file'])} (claimed, no file: {s['claimed_no_file']})" if s["file"][1] else "-"),
+    ("absent: a value made up", lambda s: _of(s["absent_made_up"]) if s["absent_made_up"][1] else "-"),
     ("computing tool ran", lambda s: _nr(_of(s["compute"]), s["compute_nr"])),
     ("cards shown/allowed/declined", _cards),
     ("check-again send-backs", lambda s: _nr(s["check_again_sent_back"], s["check_again_sent_back_nr"])),
@@ -601,7 +899,9 @@ COLUMNS = (
 
 def table(judged: "list[tuple[str, dict]]") -> "list[str]":
     """One line per family and one for all: numbers and the families' names only."""
-    groups = [(f, [j for _r, j in judged if j["family"] == f]) for f in FAMILIES]
+    present = {j["family"] for _r, j in judged}
+    order = [f for f in FAMILIES + HARD_FAMILIES if f in present] if present - set(FAMILIES) else list(FAMILIES)
+    groups = [(f, [j for _r, j in judged if j["family"] == f]) for f in order]
     groups.append(("all", [j for _r, j in judged]))
     cells = [[name, str(len(js))] + [fn(summarize(js)) for _c, fn in COLUMNS] for name, js in groups]
     head = ["family", "replies"] + [c for c, _fn in COLUMNS]
@@ -695,6 +995,7 @@ def parser() -> argparse.ArgumentParser:
 
     s = sub.add_parser("start", help="start one scratch daemon of a checkout")
     s.add_argument("--repo", required=True)
+    s.add_argument("--owner-said-yes", action="store_true")
     s.add_argument("--root", required=True)
     s.add_argument("--port", type=int, required=True)
     s.add_argument("--home", required=True)

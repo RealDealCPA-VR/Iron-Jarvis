@@ -64,7 +64,10 @@ hand chose a half.
 `tests/test_intent_yardstick_v1.py` scores 1 and 3 with no model, through the
 word rules only, and keeps today's numbers as floors and ceilings.
 `scripts/measure_intent_yardstick.py` runs the same rows live, against a real
-model.
+model. Its `start` and `run` both need `--owner-said-yes`: the scratch daemon
+`start` launches reaches the owner's model server on its own (the fleet
+telemetry sampler, every 30 s, from start-up), so `start` refuses without the
+yes before anything is made or launched.
 
 **Build against the practice half. The sealed half is opened only to score a
 release; it is never read for ideas, and a fix found by reading its misses is

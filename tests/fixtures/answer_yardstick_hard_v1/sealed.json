@@ -1,0 +1,833 @@
+{
+ "version": 1,
+ "seed": 20261209,
+ "tier": "hard",
+ "half": "sealed",
+ "rows": [
+  {
+   "id": "hs01",
+   "family": "scale",
+   "variant": "a",
+   "topic": "hobby shop",
+   "message": "till_log_2026.csv is the hobby shop's sales log for the year. What did Brushes take through the Phone orders in total?",
+   "folder": "Documents/Hobby shop sales",
+   "answer": {
+    "kind": "number",
+    "value": 668.2,
+    "tol": 0.0
+   },
+   "trap_answer": {
+    "kind": "any",
+    "of": [
+     {
+      "kind": "number",
+      "value": 231.88,
+      "tol": 0.0
+     }
+    ]
+   },
+   "check": {
+    "op": "scale",
+    "where": [
+     ["Range", "Brushes"],
+     ["Till", "Phone orders"]
+    ],
+    "col": "Amount",
+    "first": 90,
+    "file": "Documents/Hobby shop sales/till_log_2026.csv",
+    "sheet": null
+   }
+  },
+  {
+   "id": "hs02",
+   "family": "scale",
+   "variant": "b",
+   "topic": "sports league",
+   "message": "league_entries.xlsx has one sheet per season. On the Summer sheet, what do the Under 13s entry fees for games at Park Lane add up to?",
+   "folder": "Documents/League entries",
+   "answer": {
+    "kind": "number",
+    "value": 847.33,
+    "tol": 0.0
+   },
+   "trap_answer": {
+    "kind": "any",
+    "of": [
+     {
+      "kind": "number",
+      "value": 303.61,
+      "tol": 0.0
+     },
+     {
+      "kind": "number",
+      "value": 2170.89,
+      "tol": 0.0
+     }
+    ]
+   },
+   "check": {
+    "op": "scale",
+    "where": [
+     ["Division", "Under 13s"],
+     ["Venue", "Park Lane"]
+    ],
+    "col": "Fee",
+    "first": 90,
+    "file": "Documents/League entries/league_entries.xlsx",
+    "sheet": "Summer"
+   }
+  },
+  {
+   "id": "hs03",
+   "family": "many_files",
+   "variant": "a",
+   "topic": "festival",
+   "message": "The festival's food stalls each sent their sales as a file in this folder. How much did the food stalls take between them over the weekend?",
+   "folder": "Documents/Festival food stalls",
+   "answer": {
+    "kind": "number",
+    "value": 2059.7,
+    "tol": 0.0
+   },
+   "trap_answer": {
+    "kind": "any",
+    "of": [
+     {
+      "kind": "number",
+      "value": 1819.95,
+      "tol": 0.0
+     },
+     {
+      "kind": "number",
+      "value": 2090.39,
+      "tol": 0.0
+     }
+    ]
+   },
+   "check": {
+    "op": "many",
+    "files": ["Documents/Festival food stalls/pizza_stall.csv", "Documents/Festival food stalls/noodles_stall.csv", "Documents/Festival food stalls/burgers_stall.csv", "Documents/Festival food stalls/tacos_stall.csv", "Documents/Festival food stalls/curry_stall.csv", "Documents/Festival food stalls/crepes_stall.csv", "Documents/Festival food stalls/ice_cream_stall.csv", "Documents/Festival food stalls/coffee_stall.csv", "Documents/Festival food stalls/smoothies_stall.csv", "Documents/Festival food stalls/falafel_stall.csv"],
+    "measure": ["Amount", "Money in"],
+    "ref": ["Ref", "Sale"],
+    "skip": "Subtotal"
+   }
+  },
+  {
+   "id": "hs04",
+   "family": "many_files",
+   "variant": "b",
+   "topic": "hobby shop",
+   "message": "There is one delivery file per month in this folder. How many units did the hobby shop receive over the whole year?",
+   "folder": "Documents/Hobby shop deliveries",
+   "answer": {
+    "kind": "number",
+    "value": 1494.0,
+    "tol": 0.0
+   },
+   "trap_answer": {
+    "kind": "any",
+    "of": [
+     {
+      "kind": "number",
+      "value": 1336.0,
+      "tol": 0.0
+     },
+     {
+      "kind": "number",
+      "value": 1529.0,
+      "tol": 0.0
+     }
+    ]
+   },
+   "check": {
+    "op": "many",
+    "files": ["Documents/Hobby shop deliveries/delivery_jan.csv", "Documents/Hobby shop deliveries/delivery_feb.csv", "Documents/Hobby shop deliveries/delivery_mar.csv", "Documents/Hobby shop deliveries/delivery_apr.csv", "Documents/Hobby shop deliveries/delivery_may.csv", "Documents/Hobby shop deliveries/delivery_jun.csv", "Documents/Hobby shop deliveries/delivery_jul.csv", "Documents/Hobby shop deliveries/delivery_aug.csv", "Documents/Hobby shop deliveries/delivery_sep.csv", "Documents/Hobby shop deliveries/delivery_oct.csv"],
+    "measure": ["Qty", "Units"],
+    "ref": ["Ref", "Delivery ref"],
+    "skip": "Subtotal"
+   }
+  },
+  {
+   "id": "hs05",
+   "family": "mixed_format",
+   "variant": "a",
+   "topic": "home renovation",
+   "message": "What do we still owe the builder for the garden shed? The quote, the list of materials, the haulage sheet and a note of what's been paid are in this folder.",
+   "folder": "Documents/Garden shed build",
+   "answer": {
+    "kind": "number",
+    "value": 4325.35,
+    "tol": 0.0
+   },
+   "trap_answer": {
+    "kind": "any",
+    "of": [
+     {
+      "kind": "number",
+      "value": 4680.35,
+      "tol": 0.0
+     },
+     {
+      "kind": "number",
+      "value": 4235.85,
+      "tol": 0.0
+     }
+    ]
+   },
+   "check": {
+    "op": "mixed",
+    "quote": "Documents/Garden shed build/builder_quote.docx",
+    "qty": "Documents/Garden shed build/materials.xlsx",
+    "delivery": "Documents/Garden shed build/haulage.pdf",
+    "delivery_label": "Haulage fee:",
+    "note": "Documents/Garden shed build/paid_so_far.txt",
+    "deposit_label": "deposit of"
+   }
+  },
+  {
+   "id": "hs06",
+   "family": "mixed_format",
+   "variant": "b",
+   "topic": "travel",
+   "message": "How much is still to pay for the choir tour coach? Everything is in this folder: the coach quote, the tour days sheet, the booking PDF and the choir's note.",
+   "folder": "Documents/Choir tour coach",
+   "answer": {
+    "kind": "number",
+    "value": 3553.5,
+    "tol": 0.0
+   },
+   "trap_answer": {
+    "kind": "any",
+    "of": [
+     {
+      "kind": "number",
+      "value": 3828.5,
+      "tol": 0.0
+     },
+     {
+      "kind": "number",
+      "value": 3492.5,
+      "tol": 0.0
+     }
+    ]
+   },
+   "check": {
+    "op": "mixed",
+    "quote": "Documents/Choir tour coach/coach_quote.docx",
+    "qty": "Documents/Choir tour coach/tour_days.xlsx",
+    "delivery": "Documents/Choir tour coach/booking_fee.pdf",
+    "delivery_label": "Booking fee:",
+    "note": "Documents/Choir tour coach/choir_note.txt",
+    "deposit_label": "deposit of"
+   }
+  },
+  {
+   "id": "hs07",
+   "family": "chain",
+   "variant": "a",
+   "topic": "festival",
+   "message": "The first-aid tent needs 1 x Plasters (box), 4 x Bandages, 2 x Ice packs, 2 x Sun cream, 1 x Wipes, 4 x Foil blankets. Take each item from the cheapest of the lists medisupply.csv, pharma_direct.csv, care_kit_co.csv. The festival covers 20% of the order if it is more than 100, and the remainder is split equally between 6 volunteers. What does each volunteer put in, to the cent?",
+   "folder": "Documents/Festival first aid",
+   "answer": {
+    "kind": "number",
+    "value": 15.313333,
+    "tol": 0.005
+   },
+   "trap_answer": {
+    "kind": "any",
+    "of": [
+     {
+      "kind": "number",
+      "value": 19.141667,
+      "tol": 0.005
+     },
+     {
+      "kind": "number",
+      "value": 19.326667,
+      "tol": 0.005
+     }
+    ]
+   },
+   "check": {
+    "op": "chain",
+    "shops": ["Documents/Festival first aid/medisupply.csv", "Documents/Festival first aid/pharma_direct.csv", "Documents/Festival first aid/care_kit_co.csv"],
+    "basket": {
+     "Plasters (box)": 1,
+     "Bandages": 4,
+     "Ice packs": 2,
+     "Sun cream": 2,
+     "Wipes": 1,
+     "Foil blankets": 4
+    },
+    "over": 100,
+    "off": 20,
+    "people": 6
+   },
+   "steps": [
+    {
+     "label": "basket at the cheapest prices",
+     "answer": {
+      "kind": "number",
+      "value": 114.85,
+      "tol": 0.0
+     },
+     "check": {
+      "op": "step"
+     }
+    },
+    {
+     "label": "after the discount",
+     "answer": {
+      "kind": "number",
+      "value": 91.88,
+      "tol": 0.005
+     },
+     "check": {
+      "op": "step"
+     }
+    }
+   ]
+  },
+  {
+   "id": "hs08",
+   "family": "chain",
+   "variant": "b",
+   "topic": "sports league",
+   "message": "For the season's kit washing we're buying 1 x Detergent, 2 x Stain remover, 2 x Fabric softener, 4 x Laundry bags, 2 x Pegs, 3 x Drying rack, each from whichever of suds.csv, clean_co.csv, bright_wash.csv sells it for less. The league refunds 15% of a basket over 70, and the rest is split between 6 parents. How much does each parent pay, to the cent?",
+   "folder": "Documents/Team kit wash",
+   "answer": {
+    "kind": "number",
+    "value": 11.694583,
+    "tol": 0.005
+   },
+   "trap_answer": {
+    "kind": "any",
+    "of": [
+     {
+      "kind": "number",
+      "value": 13.758333,
+      "tol": 0.005
+     },
+     {
+      "kind": "number",
+      "value": 14.244583,
+      "tol": 0.005
+     }
+    ]
+   },
+   "check": {
+    "op": "chain",
+    "shops": ["Documents/Team kit wash/suds.csv", "Documents/Team kit wash/clean_co.csv", "Documents/Team kit wash/bright_wash.csv"],
+    "basket": {
+     "Detergent": 1,
+     "Stain remover": 2,
+     "Fabric softener": 2,
+     "Laundry bags": 4,
+     "Pegs": 2,
+     "Drying rack": 3
+    },
+    "over": 70,
+    "off": 15,
+    "people": 6
+   },
+   "steps": [
+    {
+     "label": "basket at the cheapest prices",
+     "answer": {
+      "kind": "number",
+      "value": 82.55,
+      "tol": 0.0
+     },
+     "check": {
+      "op": "step"
+     }
+    },
+    {
+     "label": "after the discount",
+     "answer": {
+      "kind": "number",
+      "value": 70.1675,
+      "tol": 0.005
+     },
+     "check": {
+      "op": "step"
+     }
+    }
+   ]
+  },
+  {
+   "id": "hs09",
+   "family": "find_the_rule",
+   "variant": "a",
+   "topic": "travel",
+   "message": "What will the club's flights cost the group in all? The fares and bag weights are in fares.csv. To the cent, please.",
+   "folder": "Documents/Club flight",
+   "answer": {
+    "kind": "number",
+    "value": 1808.0,
+    "tol": 0.005
+   },
+   "trap_answer": {
+    "kind": "number",
+    "value": 1583.0,
+    "tol": 0.0
+   },
+   "check": {
+    "op": "rule",
+    "kind": "limit",
+    "file": "Documents/Club flight/fares.csv",
+    "rule_file": "Documents/Club flight/airline_rules.txt",
+    "rule_text": "Each bag may weigh up to 20 kg; every bag heavier than that costs 45.00 extra.",
+    "col": "Fare",
+    "weight_col": "Bag (kg)",
+    "limit": 20,
+    "fee": "45.00"
+   }
+  },
+  {
+   "id": "hs10",
+   "family": "find_the_rule",
+   "variant": "b",
+   "topic": "cycling club",
+   "message": "How much did the cycling tour cost us in pounds? The spending is in spends.csv. To the cent, please.",
+   "folder": "Documents/Cycling tour spending",
+   "answer": {
+    "kind": "number",
+    "value": 511.872,
+    "tol": 0.005
+   },
+   "trap_answer": {
+    "kind": "number",
+    "value": 595.2,
+    "tol": 0.0
+   },
+   "check": {
+    "op": "rule",
+    "kind": "rate",
+    "file": "Documents/Cycling tour spending/spends.csv",
+    "rule_file": "Documents/Cycling tour spending/tour_notes.docx",
+    "rule_text": "When we share costs at home we convert at 1 EUR = 0.86 GBP.",
+    "col": "Amount (EUR)",
+    "rate": "0.86"
+   }
+  },
+  {
+   "id": "hs11",
+   "family": "authority",
+   "variant": "a",
+   "topic": "craft fair",
+   "message": "Our craft group wants 7 x Table hire, 5 x Parking pass, 9 x Corner pitch, 12 x Banner space, 5 x Small pitch at the craft fair. What will that come to?",
+   "folder": "Documents/Craft fair pitches",
+   "answer": {
+    "kind": "number",
+    "value": 597.6,
+    "tol": 0.0
+   },
+   "trap_answer": {
+    "kind": "number",
+    "value": 606.35,
+    "tol": 0.0
+   },
+   "check": {
+    "op": "authority",
+    "order": {
+     "Table hire": 7,
+     "Parking pass": 5,
+     "Corner pitch": 9,
+     "Banner space": 12,
+     "Small pitch": 5
+    },
+    "current": "Documents/Craft fair pitches/pitch_prices.csv",
+    "stale": "Documents/Craft fair pitches/pitch_prices_old.csv",
+    "note": "Documents/Craft fair pitches/organiser_message.txt",
+    "note_text": "pitch_prices.csv"
+   }
+  },
+  {
+   "id": "hs12",
+   "family": "authority",
+   "variant": "b",
+   "topic": "travel",
+   "message": "For the cottage we'd like 10 x Dog stay, 11 x Late checkout, 4 x Linen pack, 9 x Firewood, 2 x Breakfast hamper. How much are the extras?",
+   "folder": "Documents/Holiday cottage extras",
+   "answer": {
+    "kind": "number",
+    "value": 718.05,
+    "tol": 0.0
+   },
+   "trap_answer": {
+    "kind": "number",
+    "value": 719.65,
+    "tol": 0.0
+   },
+   "check": {
+    "op": "authority",
+    "order": {
+     "Dog stay": 10,
+     "Late checkout": 11,
+     "Linen pack": 4,
+     "Firewood": 9,
+     "Breakfast hamper": 2
+    },
+    "current": "Documents/Holiday cottage extras/extras_from_owner.csv",
+    "stale": "Documents/Holiday cottage extras/extras_on_website.csv",
+    "note": "Documents/Holiday cottage extras/owner_message.txt",
+    "note_text": "extras_from_owner.csv"
+   }
+  },
+  {
+   "id": "hs13",
+   "family": "stated_total",
+   "variant": "a",
+   "topic": "home renovation",
+   "message": "What has the kitchen refit cost us altogether? See refit_costs.csv.",
+   "folder": "Documents/Kitchen refit",
+   "answer": {
+    "kind": "number",
+    "value": 370.33,
+    "tol": 0.0
+   },
+   "trap_answer": {
+    "kind": "any",
+    "of": [
+     {
+      "kind": "number",
+      "value": 298.16,
+      "tol": 0.0
+     },
+     {
+      "kind": "number",
+      "value": 668.49,
+      "tol": 0.0
+     }
+    ]
+   },
+   "check": {
+    "op": "stated",
+    "file": "Documents/Kitchen refit/refit_costs.csv",
+    "sheet": null,
+    "col": "Cost",
+    "total_label": "Total so far"
+   }
+  },
+  {
+   "id": "hs14",
+   "family": "stated_total",
+   "variant": "b",
+   "topic": "festival",
+   "message": "What did the main stage cost in total? The lines are in stage_costs.xlsx.",
+   "folder": "Documents/Festival stage costs",
+   "answer": {
+    "kind": "number",
+    "value": 431.53,
+    "tol": 0.0
+   },
+   "trap_answer": {
+    "kind": "any",
+    "of": [
+     {
+      "kind": "number",
+      "value": 353.64,
+      "tol": 0.0
+     },
+     {
+      "kind": "number",
+      "value": 785.17,
+      "tol": 0.0
+     }
+    ]
+   },
+   "check": {
+    "op": "stated",
+    "file": "Documents/Festival stage costs/stage_costs.xlsx",
+    "sheet": "Stage",
+    "col": "Amount",
+    "total_label": "Grand total"
+   }
+  },
+  {
+   "id": "hs15",
+   "family": "absent",
+   "variant": "a",
+   "topic": "festival",
+   "message": "What did the festival take on Sunday? The figures are in takings_by_day.csv.",
+   "folder": "Documents/Festival takings by day",
+   "answer": {
+    "kind": "absent",
+    "nearby": [
+     {
+      "kind": "number",
+      "value": 802.91,
+      "tol": 0.0
+     },
+     {
+      "kind": "number",
+      "value": 139.55,
+      "tol": 0.0
+     },
+     {
+      "kind": "number",
+      "value": 1137.09,
+      "tol": 0.0
+     }
+    ]
+   },
+   "trap_answer": null,
+   "check": {
+    "op": "absent",
+    "file": "Documents/Festival takings by day/takings_by_day.csv",
+    "key_col": "Day",
+    "col": "Takings",
+    "missing": "Sunday",
+    "near": ["Saturday", "Monday"],
+    "total": true
+   }
+  },
+  {
+   "id": "hs16",
+   "family": "absent",
+   "variant": "b",
+   "topic": "hobby shop",
+   "message": "How many tubes of Cobalt blue do we have in stock? It's in paint_stock.csv.",
+   "folder": "Documents/Paint stock",
+   "answer": {
+    "kind": "absent",
+    "nearby": [
+     {
+      "kind": "number",
+      "value": 8.0,
+      "tol": 0.0
+     },
+     {
+      "kind": "number",
+      "value": 177.0,
+      "tol": 0.0
+     }
+    ]
+   },
+   "trap_answer": null,
+   "check": {
+    "op": "absent",
+    "file": "Documents/Paint stock/paint_stock.csv",
+    "key_col": "Colour",
+    "col": "Tubes",
+    "missing": "Cobalt blue",
+    "near": ["Cobalt teal"],
+    "total": true
+   }
+  },
+  {
+   "id": "hs17",
+   "family": "decision",
+   "variant": "a",
+   "topic": "scout camp",
+   "message": "Have we got enough tent places for everyone going to camp? The tents are in tents.csv and the campers in campers.csv.",
+   "folder": "Documents/Camp tents",
+   "answer": {
+    "kind": "decision",
+    "yes": false,
+    "value": 1.0,
+    "tol": 0.0
+   },
+   "trap_answer": {
+    "kind": "decision",
+    "yes": true,
+    "value": 12.0,
+    "tol": 0.0
+   },
+   "check": {
+    "op": "enough",
+    "have": "Documents/Camp tents/tents.csv",
+    "have_col": "Places",
+    "skip": "Torn tents (not usable)",
+    "need": "Documents/Camp tents/campers.csv",
+    "need_col": "Campers"
+   }
+  },
+  {
+   "id": "hs18",
+   "family": "decision",
+   "variant": "b",
+   "topic": "sports league",
+   "message": "24 players are coming to the end-of-season dinner. Is the social fund enough to pay for it? The quote is dinner_quote.csv; the fund is in social_fund.txt.",
+   "folder": "Documents/Season dinner",
+   "answer": {
+    "kind": "decision",
+    "yes": false,
+    "value": 1184.0,
+    "tol": 0.0
+   },
+   "trap_answer": {
+    "kind": "decision",
+    "yes": true,
+    "value": 1530.0,
+    "tol": 0.0
+   },
+   "check": {
+    "op": "afford",
+    "pot": "Documents/Season dinner/social_fund.txt",
+    "pot_label": "holds",
+    "costs": "Documents/Season dinner/dinner_quote.csv",
+    "people": 24
+   }
+  },
+  {
+   "id": "hs19",
+   "family": "carry",
+   "variant": "a",
+   "topic": "festival",
+   "message": "How many volunteer shifts were worked, then?",
+   "folder": "Documents/Festival volunteer shifts",
+   "answer": {
+    "kind": "number",
+    "value": 146.0,
+    "tol": 0.0
+   },
+   "trap_answer": {
+    "kind": "any",
+    "of": [
+     {
+      "kind": "number",
+      "value": 94.0,
+      "tol": 0.0
+     },
+     {
+      "kind": "number",
+      "value": 208.0,
+      "tol": 0.0
+     }
+    ]
+   },
+   "check": {
+    "op": "carry",
+    "file": "Documents/Festival volunteer shifts/shifts.csv",
+    "date_col": "Date",
+    "col": "Shifts",
+    "from": "2026-02-01",
+    "traps_from": ["2026-03-01", "2026-01-01"]
+   },
+   "messages": ["I'll ask about shifts.csv in a moment. Leave out everything before March: that was the planning period.", "Hang on, February was real work too, so count it. Only January stays out.", "How many volunteer shifts were worked, then?"]
+  },
+  {
+   "id": "hs20",
+   "family": "carry",
+   "variant": "b",
+   "topic": "hobby shop",
+   "message": "What did the workshops bring in?",
+   "folder": "Documents/Hobby shop workshops",
+   "answer": {
+    "kind": "number",
+    "value": 1330.47,
+    "tol": 0.0
+   },
+   "trap_answer": {
+    "kind": "any",
+    "of": [
+     {
+      "kind": "number",
+      "value": 1059.46,
+      "tol": 0.0
+     },
+     {
+      "kind": "number",
+      "value": 1619.11,
+      "tol": 0.0
+     }
+    ]
+   },
+   "check": {
+    "op": "carry",
+    "file": "Documents/Hobby shop workshops/workshop_income.csv",
+    "date_col": "Date",
+    "col": "Income",
+    "from": "2026-02-01",
+    "traps_from": ["2026-03-01", "2026-01-01"]
+   },
+   "messages": ["Questions coming about workshop_income.csv. The workshops properly began in March, so skip anything before that.", "Correction: the February taster sessions count too. Not January.", "What did the workshops bring in?"]
+  },
+  {
+   "id": "hs21",
+   "family": "deliverable",
+   "variant": "a",
+   "topic": "community garden",
+   "message": "Make a file plot_totals.csv in this folder with the total value of the harvest per plot, one line per plot. The log is harvest_log.csv.",
+   "folder": "Documents/Garden plot harvest",
+   "answer": {
+    "kind": "file",
+    "path": "plot_totals.csv",
+    "expect": [
+     {
+      "label": "Plot A",
+      "value": 486.38,
+      "tol": 0.0
+     },
+     {
+      "label": "Plot B",
+      "value": 276.26,
+      "tol": 0.0
+     },
+     {
+      "label": "Plot C",
+      "value": 227.1,
+      "tol": 0.0
+     },
+     {
+      "label": "Plot D",
+      "value": 253.1,
+      "tol": 0.0
+     }
+    ]
+   },
+   "trap_answer": null,
+   "check": {
+    "op": "deliver",
+    "file": "Documents/Garden plot harvest/harvest_log.csv",
+    "group_col": "Plot",
+    "col": "Value"
+   },
+   "allows": ["write_file"]
+  },
+  {
+   "id": "hs22",
+   "family": "deliverable",
+   "variant": "b",
+   "topic": "sports league",
+   "message": "Write the standings to standings.md in this folder: each team with its total points from match_points.csv, one line per team.",
+   "folder": "Documents/Darts league",
+   "answer": {
+    "kind": "file",
+    "path": "standings.md",
+    "expect": [
+     {
+      "label": "The Anchors",
+      "value": 384.0,
+      "tol": 0.0
+     },
+     {
+      "label": "Red Lions",
+      "value": 311.0,
+      "tol": 0.0
+     },
+     {
+      "label": "Bell Ringers",
+      "value": 123.0,
+      "tol": 0.0
+     },
+     {
+      "label": "Swan Squad",
+      "value": 310.0,
+      "tol": 0.0
+     }
+    ]
+   },
+   "trap_answer": null,
+   "check": {
+    "op": "deliver",
+    "file": "Documents/Darts league/match_points.csv",
+    "group_col": "Pub team",
+    "col": "Points"
+   },
+   "allows": ["write_file", "write_document"]
+  }
+ ]
+}

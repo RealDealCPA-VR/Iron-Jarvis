@@ -233,6 +233,27 @@ def test_start_on_a_live_port_launches_nothing(tmp_path, built, monkeypatch, cap
     assert not (tmp_path / "r").exists()
 
 
+def test_start_without_the_owners_yes_launches_nothing(tmp_path, built, monkeypatch, capsys):
+    """The daemon ``start`` launches reaches the owner's model server on its
+    own: without ``--owner-said-yes`` nothing is made or launched."""
+    def boom(*_a, **_k):
+        raise AssertionError("nothing may be launched")
+
+    monkeypatch.setattr(subprocess, "Popen", boom)
+    monkeypatch.setattr(subprocess, "run", boom)
+    for k, v in built["env"].items():
+        monkeypatch.setenv(k, v)
+    base = ["start", "--repo", str(tmp_path), "--root", str(tmp_path / "r"), "--port", "8961",
+            "--home", str(built["home"]), "--server-url", "http://model-server.test:8006/v1", "--model", "Tiny (test)"]
+    assert M.main(base) == 2
+    assert "--owner-said-yes" in capsys.readouterr().err
+    assert not (tmp_path / "r").exists()
+    # With the yes it goes on to its next check (this folder has no .venv): still nothing launched.
+    assert M.main(base + ["--owner-said-yes"]) == 2
+    assert "no .venv" in capsys.readouterr().err
+    assert not (tmp_path / "r").exists()
+
+
 def test_the_scratch_daemon_env_holds_no_key_and_lives_in_the_pretend_home(tmp_path, built):
     env_pc, home = built["env"], built["home"]
     real = Path(env_pc["USERPROFILE"])

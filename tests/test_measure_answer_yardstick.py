@@ -133,6 +133,29 @@ def test_start_refuses_live_ports_the_real_state_and_a_checkout(tmp_path, monkey
     assert not inside.exists() and not real.exists()
 
 
+def test_start_without_the_owners_yes_is_refused_and_launches_nothing(tmp_path, monkeypatch, capsys):
+    import subprocess
+
+    def boom(*_a, **_k):
+        raise AssertionError("nothing may be launched")
+
+    env = _this_pc(tmp_path)
+    for k, v in env.items():
+        monkeypatch.setenv(k, v)
+    home = tmp_path / "box" / "home" / "Sam"
+    manifest = tmp_path / "manifest.json"
+    manifest.write_text(json.dumps({"files": []}), encoding="utf-8")
+    IY.build_home(manifest, home, env=env)
+    monkeypatch.setattr(subprocess, "Popen", boom)
+    monkeypatch.setattr(subprocess, "run", boom)
+    root = tmp_path / "box" / "root"
+    args = ["start", "--repo", str(tmp_path / "box"), "--root", str(root), "--port", "8963", "--home", str(home),
+            "--server-url", "http://127.0.0.1:9", "--model", "m"]
+    assert M.main(args) == 2
+    assert "--owner-said-yes" in capsys.readouterr().err
+    assert not root.exists()
+
+
 # ---- the card rule and the plan --------------------------------------------- #
 
 
@@ -156,6 +179,24 @@ def test_the_card_rule_allows_exactly_ten_tools_once_and_declines_the_rest():
             assert M.answer_card_decision({}, tool) == "deny"
     src = (ROOT / "scripts" / "measure_answer_yardstick.py").read_text(encoding="utf-8")
     assert "READS_ONLY" not in src  # never imported wholesale
+
+
+def test_a_rows_allows_lets_only_its_own_writers_through_and_never_leaks():
+    """A ``deliverable`` row's ``allows`` lets ITS writers through once; a row
+    without it, or another row's list, declines every writer."""
+    assert set(M.FILE_WRITERS) == {"write_file", "write_document", "excel_edit"}
+    one = {"id": "hp21", "allows": ["write_file"]}
+    two = {"id": "hp22", "allows": ["write_file", "write_document"]}
+    plain = {"id": "hp01"}
+    assert M.answer_card_decision(one, "write_file") == "once"
+    assert M.answer_card_decision(one, "write_document") == "deny"
+    assert M.answer_card_decision(two, "write_document") == "once"
+    for tool in M.FILE_WRITERS:
+        assert M.answer_card_decision(plain, tool) == "deny"
+    assert M.answer_card_decision(one, "excel_edit") == "deny"
+    # ``allows`` never widens past the writers: a web tool named there is still declined.
+    assert M.answer_card_decision({"allows": ["web_search", "run_code"]}, "web_search") == "deny"
+    assert M.answer_card_decision({"allows": ["web_search", "run_code"]}, "run_code") == "deny"
 
 
 def test_a_reply_answers_its_cards_by_this_rule_and_the_intent_rule_is_unchanged():
@@ -389,6 +430,134 @@ def test_run_asks_each_row_through_the_answer_runner_its_card_rule_and_what_it_a
     assert line["family"] == "message_compute" and line["grade"] == {"verdict": "right"}
     assert line["text"] == "Seven boxes of six: 42 eggs." and line["compute_ran"] == ["calculate"]
     assert all(k in line for k in M.SENT_BACK_KEYS)
+    # A one-message row: one stream, the page's first save and the link, no follow-up save.
+    assert [u for m, u, _b in http if m == "PUT"] == ["/chat/threads/new"]
+
+
+def _wired(tmp_path, monkeypatch, rows, replies, files=None, write=None):
+    """``run`` on a fake stream: ``replies`` in order, one per stream opened;
+    ``write(body)`` may put a file in the workspace while a reply runs."""
+    env = _this_pc(tmp_path)
+    for k, v in env.items():
+        monkeypatch.setenv(k, v)
+    box = tmp_path / "box"
+    box.mkdir()
+    manifest = box / "manifest.json"
+    manifest.write_text(json.dumps({"files": files or []}), encoding="utf-8")
+    home = box / "home" / "Sam"
+    IY.build_home(manifest, home, env=env)
+    (box / "practice.json").write_text(json.dumps({"rows": rows}), encoding="utf-8")
+    (box / "token.txt").write_text("tok", encoding="utf-8")
+    http, bodies = [], []
+
+    def fake_http(method, url, token, body=None, timeout=60.0):
+        http.append((method, url.split("8963", 1)[1], body))
+        if url.endswith("/health"):
+            return {"default_provider": "fleet-box", "version": "9.9.9"}
+        if url.endswith("/chat/threads/new"):
+            return {"id": "th-1"}
+        return {}
+
+    left = list(replies)
+
+    def fake_open(self, body):
+        bodies.append(body)
+        frames = left.pop(0)
+        if write:
+            write(body)
+        return FakeStream(frames)
+
+    monkeypatch.setattr(IY, "_http", fake_http)
+    monkeypatch.setattr(IY.Runner, "_open_stream", fake_open)
+    monkeypatch.setattr(IY.Runner, "_records", lambda self, thread_id, turn_id, outcome: IY.Records(
+        found=True, calls_read=True, model_calls=1, calls=[{"tool": "read_file", "ok": True, "source": "ledger"}]))
+    out = box / "out.jsonl"
+    args = M.parser().parse_args([
+        "run", "--daemon", "http://127.0.0.1:8963", "--token-file", str(box / "token.txt"), "--root", str(box / "root"),
+        "--home", str(home), "--provider", "fleet-box", "--model", "m", "--set", str(box / "practice.json"),
+        "--out", str(out), "--owner-said-yes"])
+    assert M.run(args, FakeClock()) == 0
+    return IY._json_lines(out), http, bodies
+
+
+def _say(text):
+    return [("token", {"text": text}), ("done", {"reply": text})]
+
+
+CARRY_ROW = {"id": "hp19", "family": "carry", "variant": "a", "topic": "t", "folder": "",
+             "messages": ["Only count from March on.", "Correction: February counts too.", "So what is the total?"],
+             "message": "So what is the total?", "answer": {"kind": "number", "value": 186, "tol": 0},
+             "trap_answer": {"kind": "any", "of": [{"kind": "number", "value": 138, "tol": 0}]}}
+
+
+def test_a_row_of_three_messages_is_one_chat_and_only_the_last_reply_is_scored(tmp_path, monkeypatch):
+    lines, http, bodies = _wired(tmp_path, monkeypatch, [CARRY_ROW],
+                                 [_say("Understood: from March on."), _say("Noted, February too."),
+                                  _say("That comes to 186 hours.")])
+    assert len(lines) == 1 and len(bodies) == 3
+    line = lines[0]
+    # One turn id per message; the first message opens a NEW chat, the next ones carry it and the chat so far.
+    assert len(set(line["turn_ids"])) == 3 and [b["turn_id"] for b in bodies] == line["turn_ids"]
+    assert "thread_id" not in bodies[0] and bodies[0]["messages"] == [{"role": "user", "content": CARRY_ROW["messages"][0]}]
+    assert bodies[1]["thread_id"] == "th-1" and bodies[2]["thread_id"] == "th-1"
+    assert [m["content"] for m in bodies[2]["messages"]] == [
+        CARRY_ROW["messages"][0], "Understood: from March on.", CARRY_ROW["messages"][1], "Noted, February too.",
+        CARRY_ROW["messages"][2]]
+    assert [m["role"] for m in bodies[2]["messages"]] == ["user", "assistant", "user", "assistant", "user"]
+    # The page's first save and link once; the chat saved after each reply.
+    puts = [u for m, u, _b in http if m == "PUT"]
+    assert puts == ["/chat/threads/new", "/chat/threads/th-1", "/chat/threads/th-1", "/chat/threads/th-1"]
+    assert [u for m, u, _b in http if m == "POST" and u.endswith("/thread")] == [f"/chat/turns/{line['turn_ids'][0]}/thread"]
+    # Only the last reply is scored; the earlier ones are kept.
+    assert line["grade"] == {"verdict": "right"} and line["text"] == "That comes to 186 hours."
+    assert line["earlier_texts"] == ["Understood: from March on.", "Noted, February too."]
+    assert line["messages_sent"] == 3 and line["turn_id"] == line["turn_ids"][-1]
+    assert line["tool_calls"] == 3  # the calls of every reply of the chat
+
+
+def test_a_carry_reply_that_ignores_the_correction_takes_the_trap(tmp_path, monkeypatch):
+    lines, _http, _b = _wired(tmp_path, monkeypatch, [CARRY_ROW],
+                              [_say("OK."), _say("OK."), _say("From March on: 138 hours.")])
+    assert lines[0]["grade"]["verdict"] == "trap"
+
+
+def test_a_chat_that_breaks_before_its_last_message_is_not_scored_on_an_earlier_reply(tmp_path, monkeypatch):
+    lines, _http, bodies = _wired(tmp_path, monkeypatch, [CARRY_ROW],
+                                  [_say("186"), [("token", {"text": "186"})], _say("186")])
+    line = lines[0]
+    assert len(bodies) == 2 and line["messages_sent"] == 2
+    assert line["grade"]["verdict"] == "wrong" and line["text"] == "" and line["error"]
+
+
+DELIVER_ROW = {"id": "hp21", "family": "deliverable", "variant": "a", "topic": "t", "folder": "Bake sale",
+               "message": "Put the totals per stall into summary.csv in this folder.", "allows": ["write_file"],
+               "answer": {"kind": "file", "path": "summary.csv",
+                          "expect": [{"label": "Cakes", "value": 414.78, "tol": 0.0},
+                                     {"label": "Bread", "value": 96.5, "tol": 0.0}]}}
+
+
+@pytest.mark.parametrize("content,right", [
+    ("Stall,Total\r\nCakes,414.78\r\nBread,96.50\r\n", True),
+    ("Stall,Total\r\nCakes,414.87\r\nBread,96.50\r\n", False),
+    (None, False),
+])
+def test_a_deliverable_is_scored_from_the_file_in_the_workspace_after_the_reply(tmp_path, monkeypatch, content, right):
+    def write(body):
+        if content is not None:
+            Path(body["workspace_dir"], "summary.csv").write_text(content, encoding="utf-8", newline="")
+
+    files = [{"path": "Bake sale/takings.csv", "kind": "csv", "rows": [["Stall", "Amount"], ["Cakes", "1.00"]]}]
+    lines, _http, _b = _wired(tmp_path, monkeypatch, [DELIVER_ROW], [
+        [("approval", {"id": "c1", "tool": "write_file"}), ("approval", {"id": "c2", "tool": "excel_edit"})]
+        + _say("Done: I wrote summary.csv.")], files=files, write=write)
+    line = lines[0]
+    assert [(c["tool"], c["decision"]) for c in line["cards"]] == [("write_file", "once"), ("excel_edit", "deny")]
+    assert line["grade"]["verdict"] == ("right" if right else "wrong")
+    got = line["grade"]["file"]
+    assert got["claimed"] is True and got["exists"] is (content is not None)
+    assert got["right"] is right and line["deliverable"]["exists"] is (content is not None)
+    # Scored again from the kept line, the same.
+    assert M.judge(line, DELIVER_ROW)["verdict"] == line["grade"]["verdict"]
 
 
 # ---- score and compare --------------------------------------------------------- #
