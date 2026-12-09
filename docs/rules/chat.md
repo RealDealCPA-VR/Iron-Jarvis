@@ -11,7 +11,7 @@ How to use this file: read the contents list, then read only the entries your ch
 - L146: **A chat reply's fixed number of tool rounds is for PAY-PER-USE models only: a reply on a local model or on the user's plan runs until the model ends it or the user presses Stop, stays in chat, and both lanes ask ONE reading once, at the start of the reply** (v1.699.0)
 - L168: **The natural voice is made on this PC by ONE child program started through `core/procs`, which holds at most four sentences and gives each 10 seconds; a Stop names its reading, and a voice that cannot start falls back to this computer's own voice with one line, never to a cloud voice** (v1.668.0)
 - L249: **The intent yardstick's sealed half is opened only to score a release: build against the practice half, and check a fix found in sealed misses on newly written rows** (v1.661.1)
-- L285: **The answer yardstick's sealed half is never read for ideas: build against the practice half, check a fix found in sealed misses on newly written templates (never a new seed), and run it live only with the owner's yes**
+- L285: **The answer yardstick's sealed half is never read for ideas: build against the practice half, check a fix found in sealed misses on newly written templates (never a new seed), and run it live only with the owner's yes** (v1.707.3)
 - L325: **What the understanding step took a reply's request to need is kept on the reply's usage row and printed in the copied fix request; a pick that gets no place is told to the model in that same reply and written down, never dropped in silence** (v1.666.0)
 - L331: **Before a chat reply says it cannot do a job, Iron Jarvis looks the job up itself: ONE reader decides what "I can't" is, a tool it finds joins behind every rule of the join, and the model is asked ONCE more; in a language outside the seven the reader reads, the check does not fire** (v1.675.0)
 - L340: **What the understanding step names takes the FIRST places, all of them, as many as the reply's model can hold; the word rules fill what is left and stay the fallback; a tool the user's own words would bring ready to use comes ready to use from the step too; a model of the user's own waits for the step (4 s, never more than 6)**
@@ -282,7 +282,7 @@ How to use this file: read the contents list, then read only the entries your ch
     each; the practice misses left on v1.660.1 are `rename_file`, the image
     tools, `write_document` and `excel_edit` not being offered.
 
-- **The answer yardstick's sealed half is never read for ideas: build against the practice half, check a fix found in sealed misses on newly written templates (never a new seed), and run it live only with the owner's yes** (v9.9.9).
+- **The answer yardstick's sealed half is never read for ideas: build against the practice half, check a fix found in sealed misses on newly written templates (never a new seed), and run it live only with the owner's yes** (v1.707.3).
   `tests/fixtures/answer_yardstick_v1/` holds 60 made-up everyday tasks with
   known right answers in seven families (`file_compute`, `message_compute`,
   `trap`, `disagree`, `lookup`, `multi_part`, `quick`), 30 a half, every
