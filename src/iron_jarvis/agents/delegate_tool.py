@@ -194,7 +194,14 @@ def settled_hand_off(child_session: Any, run: Any, handle: str) -> tuple[bool, s
         if ending.status == "completed":
             why = _SHORT_FOR_THE_LEAD.get(str(ending.outcome or ""), ending.reason)
             return False, report, ending.outcome, f"{ending.words}: {why}{_SHORT_NEXT}\n{report}"
-        return False, report, ending.outcome, (settled or "subagent failed")
+        # v9.9.9: a worker that ended on a call written as text — its words
+        # are plain (no tool id); the lead's model is told WHICH tool, so it
+        # can act. A helper's card says it plainly again (``mode.for_people``).
+        from ..harness.mode import for_the_lead
+        from .runtime import written_call_ended
+
+        lead_words = for_the_lead(settled or "subagent failed", written_call_ended(getattr(run, "id", "")))
+        return False, report, ending.outcome, lead_words
     except Exception:  # noqa: BLE001 — the hand-off itself never fails here
         ok = getattr(run, "state", None) is AgentState.COMPLETED
         report = _with_handle(run.result, handle)

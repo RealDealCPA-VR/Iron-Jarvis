@@ -129,26 +129,34 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
-## A helper that only wrote its command down is no longer "Done" (v9.9.9)
+## A helper that only wrote its command down no longer ends "Done" (v9.9.9)
 
-A helper, a teammate or an agent run whose model wrote the command it meant
-to run as text, instead of running it, now ends saying nothing ran, never
-**Done**. Some models on your own computer do this now and then; such a run
-used to end **Done**, with that text as its report, while nothing had run.
+When a helper, a teammate or an agent run replies with only the command it
+meant to run, written as text instead of run, Jarvis now tells it so, and if
+it does that again the run ends **Failed**, no longer **Done** with that text
+as its report. Some models on your own computer do this now and then.
 
-- Jarvis first tells the model, once, that nothing ran and which of its own
-  tools does the same thing. Most models then do the work, and the run ends
-  as usual.
-- If it writes the command down again, the run ends **Failed** and says so
-  in one sentence: "It wrote a call to 'shell' as text instead of making it,
-  so nothing ran and its work is not done." The coding session is told the
-  helper did not finish, and the helper's row says so.
-- A report that only quotes such a command, in the middle of an
-  explanation, is still the report.
+- When a reply is only such a command (or a sentence or two, then the
+  command, with nothing after it), Jarvis tells the model, once, that the
+  command did not run and which of its own tools does that. If the command
+  was only an example, the model is asked to give its answer again in words.
+- If it writes the command down again, the run ends **Failed** in one
+  sentence, for example: "It wrote a request to run a command as text
+  instead of making it, so that did not happen and its work is not
+  finished." What it did before that stays done, and what it wrote is kept
+  in the run's record. The coding session is told the helper did not finish,
+  and the helper's row says so.
+- A reply that quotes, shows or explains such a command (in a code block, in
+  a sentence, or with more text after it) is still the reply.
+- Not caught: a command written down with more text after it; a way of
+  writing a command Jarvis does not already read; a run that answers "Done"
+  after being told, with nothing run; and chat replies, which work as before.
 - In a coding session with a team, a worker on its own model now gets every
   coding tool, whichever model leads the team. Everything that keeps a tool
-  away for safety (Ask first, Local only, low trust, a reviewer that only
-  reads) works as before.
+  away (Ask first, Local only, low trust, a session limited to certain tools,
+  the folder's own rules, a reviewer that only reads) still keeps it away. In
+  a session limited to certain tools that include starting a program, the
+  workers can now start one, and it still asks first.
 
 Nothing to set up.
 

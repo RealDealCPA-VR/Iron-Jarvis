@@ -16,9 +16,10 @@ before. The decomposed lane's mini-loops run the same method, and their count
 spans the run through the caller's breaker state.
 
 v9.9.9: a written call that can get no note (twice in a row, past the two,
-the last step, a run with no tools) no longer ends the run COMPLETED with the
-markup as its answer: it ends NOT finished, by name
-(``tests/test_agent_written_call_v9999.py``).
+the last step) no longer ends the run COMPLETED with the markup as its
+answer: it ends NOT finished, in plain words
+(``tests/test_agent_written_call_v9999.py``). A run with no tools at all is
+as before.
 
 Driven through the REAL orchestrator + runtime on a real platform; only the
 model is scripted.
@@ -213,9 +214,10 @@ def test_a_call_written_as_text_gets_one_note_and_the_run_does_the_work(tmp_path
     ]
 
 
-#: v9.9.9: a written call that can get no note ends the run NOT finished, by
-#: name (it used to end COMPLETED with the markup as its answer).
-ENDED = "It wrote a call to 'list_files' as text instead of making it, so nothing ran and its work is not done."
+#: v9.9.9: a written call that can get no note ends the run NOT finished, in
+#: plain words (it used to end COMPLETED with the markup as its answer).
+ENDED = ("It wrote a request to look in a folder as text instead of making it, so that did not happen "
+         "and its work is not finished.")
 
 
 def test_never_twice_in_a_row_the_second_text_call_ends_the_run_not_finished(tmp_path):
@@ -258,27 +260,16 @@ def test_a_report_quoting_the_format_is_its_answer(tmp_path):
     assert len(calls) == 1 and not events and s.summary == report
 
 
-def test_a_text_only_run_gets_no_note_and_ends_not_finished(tmp_path):
+def test_a_text_only_run_is_exactly_as_before(tmp_path):
     """A run with no tools armed cannot call one: "call the tool itself"
-    would name a tool it does not have, so it gets NO note — one model call,
-    as before. v9.9.9: its markup is no longer its answer either (was: the
-    text as its answer, byte for byte): it wrote a call it could not make, so
-    the run ends NOT finished, by name."""
-    from iron_jarvis.core.models import AgentState
-
+    would name a tool it does not have. One model call, the text as its
+    answer — the pre-v1.421.0 run byte for byte."""
     run, calls, offered = _direct_run(
         tmp_path, [GLM, "never reached"], lambda d: dataclasses.replace(d, tools=[]),
     )
     assert offered == [set()]
-    assert len(calls) == 1 and run.result == ENDED and run.state is AgentState.FAILED
+    assert len(calls) == 1 and run.result == GLM
     assert _nudges_in(calls[0]) == 0
-
-
-def test_a_text_only_runs_ordinary_answer_is_exactly_as_before(tmp_path):
-    run, calls, offered = _direct_run(
-        tmp_path, [DONE, "never reached"], lambda d: dataclasses.replace(d, tools=[]),
-    )
-    assert offered == [set()] and len(calls) == 1 and run.result == DONE
 
 
 def _direct_run(tmp_path, steps: list, shape=None, parent_id=None):
@@ -349,8 +340,8 @@ def test_the_decomposed_lanes_mini_loops_share_the_rule_and_one_count(tmp_path):
     ``perceive_act`` with ONE breaker-state dict for the whole run and a fresh
     message list per step. The rule applies in a mini-loop, and the two-a-run
     cap holds across them: a later step's written call ends that step — v9.9.9:
-    NOT finished, by name, with the tool left for ``decompose`` to read (was:
-    finished, the markup as the step's answer)."""
+    NOT finished, in plain words, with the tool left for ``decompose`` to read
+    (was: finished, the markup as the step's answer)."""
     from iron_jarvis.agents.runtime import AgentRuntime
     from iron_jarvis.agents.types import get_agent_definition
 

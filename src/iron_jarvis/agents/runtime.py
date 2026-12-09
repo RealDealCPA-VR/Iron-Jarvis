@@ -13,6 +13,7 @@ import contextvars
 import json
 import logging
 import re
+from collections import OrderedDict
 from collections.abc import Iterable
 from pathlib import Path
 from types import SimpleNamespace
@@ -368,33 +369,63 @@ _TEXT_CALL_KEY = "text_call_nudges"
 #: tool's name, when it ended a step NOT finished because the reply was a
 #: call written as text (``decompose`` fails that step on it).
 WRITTEN_CALL_END_KEY = "written_call_end"
+#: v9.9.9: set by the flat lane on its FIRST allotment when the run carries on
+#: once at its step limit (``carries_on_at_step_limit``): a call written as
+#: text on that allotment's last step is told and the run carries on, rather
+#: than ending.
+WRITTEN_CALL_CARRY_KEY = "written_call_may_carry_on"
+#: v9.9.9: the runs that ended on a call written as text, by run id → the
+#: tool's id, so the team lead's result can name it (``delegate_tool.
+#: settled_hand_off``). In memory and bounded: the lead reads it right after
+#: the run, in the same process; the durable record is the run's
+#: ``agent.completed`` event and its kept conversation.
+_WRITTEN_CALL_ENDS: "OrderedDict[str, str]" = OrderedDict()
+_WRITTEN_CALL_ENDS_MAX = 512
+
+
+def note_written_call_end(run_id: str, name: str) -> None:
+    """Remember that run ``run_id`` ended on a call to ``name`` written as text."""
+    if not run_id or not name:
+        return
+    _WRITTEN_CALL_ENDS[str(run_id)] = str(name)
+    _WRITTEN_CALL_ENDS.move_to_end(str(run_id))
+    while len(_WRITTEN_CALL_ENDS) > _WRITTEN_CALL_ENDS_MAX:
+        _WRITTEN_CALL_ENDS.popitem(last=False)
+
+
+def written_call_ended(run_id: str) -> str:
+    """The tool id run ``run_id`` ended on, written as text, or "" (v9.9.9)."""
+    return _WRITTEN_CALL_ENDS.get(str(run_id or ""), "")
 
 
 def _written_call_turn(
     text: str, offered: "set[str]", messages: list[LLMMessage], *, steps_left: int,
-    state: "dict[str, Any]",
+    state: "dict[str, Any]", known: "Iterable[str]" = (),
 ) -> "tuple[str, Any]":
     """What an agent step does with a final answer that is a tool call
     WRITTEN AS TEXT (``harness/mode.written_call``): ``("note", call)`` — the
-    run is told once and goes on; ``("end", call)`` — no note can be sent, so
-    the step ends NOT finished, by name (v9.9.9: it used to end COMPLETED with
-    the markup as its answer); ``("", None)`` — the answer is not such a call.
+    run is told once and goes on; ``("carry", call)`` — told, on the last
+    step of an allotment the run carries on from; ``("end", call)`` — no note
+    can be sent, so the step ends NOT finished (v9.9.9: it used to end
+    COMPLETED with the markup as its answer); ``("", None)`` — the answer is
+    not such a call, or the run has no tools at all (its text is its answer,
+    as before).
 
-    A note (v1.421.0, A5) needs tools offered (a text-only run cannot call
-    one), a step left (the call needs a step to happen in), the step before
-    not to be such a note, and fewer than :data:`TEXT_CALL_NUDGES_PER_RUN`
-    a run — counted in the caller's ``state`` AND in the run's own messages
-    (the record a resume carries: a resumed run never gets more). Both kinds
-    of note count (a call to an offered tool, and v9.9.9's to one the run
-    does not have). Counts the note it answers for. Never raises."""
+    A note (v1.421.0, A5) needs a step left (the call needs a step to happen
+    in; the carry-on's next allotment counts), the step before not to be such
+    a note, and fewer than :data:`TEXT_CALL_NUDGES_PER_RUN` a run — counted
+    in the caller's ``state`` AND in the run's own messages (the record a
+    resume carries: a resumed run never gets more). Both kinds of note count
+    (a call to an offered tool, and v9.9.9's to one the run does not have).
+    Counts the note it answers for. Never raises."""
     try:
         from ..harness.mode import is_text_call_note, written_call
 
-        call = written_call(text or "", offered)
+        if not offered:
+            return "", None
+        call = written_call(text or "", offered, known)
         if call is None:
             return "", None
-        if not offered or int(steps_left) < 1:
-            return "end", call
         last = messages[-1] if messages else None
         if (last is not None and getattr(last, "role", "") == "user"
                 and is_text_call_note(getattr(last, "content", ""))):
@@ -406,6 +437,11 @@ def _written_call_turn(
         used = max(int(state.get(_TEXT_CALL_KEY, 0) or 0), recorded)
         if used >= TEXT_CALL_NUDGES_PER_RUN:
             return "end", call
+        if int(steps_left) < 1:
+            if not state.get(WRITTEN_CALL_CARRY_KEY):
+                return "end", call
+            state[_TEXT_CALL_KEY] = used + 1
+            return "carry", call
         state[_TEXT_CALL_KEY] = used + 1
         return "note", call
     except Exception:  # noqa: BLE001 — a reading never breaks a run
@@ -4346,7 +4382,11 @@ class AgentRuntime:
             # run's allotments (a call refused in the first is still refused
             # in the second). The first call reads an empty dict exactly as it
             # read ``None`` (a fresh per-invocation scope).
-            _flat_breaker: dict[str, Any] = {}
+            # v9.9.9: a call written as text on the first allotment's last
+            # step is told and carried on with, when the run carries on.
+            _flat_breaker: dict[str, Any] = {
+                WRITTEN_CALL_CARRY_KEY: bool(not _no_limit and carries_on_at_step_limit(session)),
+            }
             finished, final_text = await self.perceive_act(
                 run,
                 session,
@@ -4390,9 +4430,19 @@ class AgentRuntime:
                     self.p.event_bus, STEP_LIMIT_CONTINUE, session_id=session.id,
                     run_id=run.id, steps=_budget,
                 )
-                messages.append(LLMMessage(
-                    role="user", content=STEP_LIMIT_CARRY_ON_NOTE.format(steps=_budget),
-                ))
+                _carry_note = STEP_LIMIT_CARRY_ON_NOTE.format(steps=_budget)
+                from ..harness.mode import is_text_call_note
+
+                if messages and messages[-1].role == "user" and is_text_call_note(messages[-1].content):
+                    # v9.9.9: the allotment ended on a note (a call written
+                    # as text on its last step): ONE user turn, never two in
+                    # a row (strict chat templates refuse that).
+                    messages[-1] = LLMMessage(
+                        role="user", content=f"{messages[-1].content}\n\n{_carry_note}",
+                    )
+                else:
+                    messages.append(LLMMessage(role="user", content=_carry_note))
+                _flat_breaker.pop(WRITTEN_CALL_CARRY_KEY, None)
                 if sink:
                     sink.phase("running", "used its step budget — carrying on")
                 finished, final_text = await self.perceive_act(
@@ -4412,10 +4462,19 @@ class AgentRuntime:
                 # A not-finished step may carry its OWN reason (v1.228.0: the
                 # streamed-output ceiling); the empty default is max steps.
                 run.result = final_text or STEP_LIMIT_RESULT
+                # v9.9.9: ended on a call written as text — the record keeps
+                # the tool's id (the event's detail), the words stay plain.
+                _written = str(_flat_breaker.get(WRITTEN_CALL_END_KEY) or "") if final_text else ""
+                if _written:
+                    from ..harness.mode import written_call_detail
+
+                    note_written_call_end(run.id, _written)
                 await self._set_state(run, AgentState.FAILED, session.id)
                 await self.p.event_bus.publish(
                     EventType.AGENT_COMPLETED,
-                    {"run_id": run.id, "ok": False, "result": run.result},
+                    {"run_id": run.id, "ok": False, "result": run.result,
+                     **({"written_call": _written, "detail": written_call_detail(_written)}
+                        if _written else {})},
                     session_id=session.id,
                 )
                 if sink:
@@ -6205,17 +6264,24 @@ class AgentRuntime:
                 # spans the whole run through the caller's breaker state.
                 # v9.9.9: A CALL TO A TOOL THE RUN DOES NOT HAVE, written as
                 # text (a local model's `shell` on a run that holds
-                # `process_start`), gets a note too — naming the run's own
-                # tools for that job, arming nothing — and a written call that
+                # `process_start`), gets a note too when it is the model's own
+                # call (the whole reply or after a short lead-in, a name Iron
+                # Jarvis knows) — naming the run's own tools for it, arming
+                # nothing. On the last step of an allotment the run carries on
+                # from, the note goes with the carry-on. A written call that
                 # can get no note (the two a run spent, right after a note,
-                # the last step, a run with no tools) ENDS THE STEP NOT
-                # FINISHED, by name: it used to end the run COMPLETED with the
-                # markup as its answer ("Done" on a helper that ran nothing).
+                # the last step) ENDS THE STEP NOT FINISHED: it used to end
+                # the run COMPLETED with the markup as its answer. A run with
+                # no tools at all is as before (its text is its answer).
+                try:
+                    _known = self.p.registry.names()
+                except Exception:  # noqa: BLE001 — the coding names still apply
+                    _known = ()
                 _wc_kind, _wc = _written_call_turn(
                     resp.text, _offered, messages,
-                    steps_left=max_steps - (run.steps - _offer_from), state=_bstate,
+                    steps_left=max_steps - (run.steps - _offer_from), state=_bstate, known=_known,
                 )
-                if _wc_kind == "note":
+                if _wc_kind in ("note", "carry"):
                     from ..core.nudges import TEXT_TOOL_CALL, note_nudge
                     from ..harness.mode import TEXT_TOOL_CALL_NUDGE, unoffered_call_note
 
@@ -6238,16 +6304,31 @@ class AgentRuntime:
                         # lane's `reset`, reason "text_tool_call").
                         sink.reset("text_tool_call")
                     await asyncio.to_thread(self._save, run)
+                    if _wc_kind == "carry":
+                        # The allotment is spent: the caller's step-limit
+                        # carry-on goes on from here, the note in the record.
+                        if transcript:
+                            await _transcript.save(self.p.engine, run.id, session.id, messages)
+                        return False, ""
                     continue
                 if _wc_kind == "end":
                     from ..harness.mode import written_call_end
 
-                    # The caller's not-finished branch carries these words
-                    # (the flat lane ends FAILED; `decompose` fails the step).
+                    # KEEP THE EVIDENCE: what the model wrote stays in the
+                    # run's conversation (and the flat lane's kept record), so
+                    # it can be read later. The caller's not-finished branch
+                    # carries the words (the flat lane ends FAILED;
+                    # `decompose` fails the step).
+                    messages.append(LLMMessage(
+                        role="assistant", content=resp.text,
+                        raw_blocks=list(getattr(resp, "raw_blocks", None) or []),
+                    ))
                     _bstate[WRITTEN_CALL_END_KEY] = _wc.name
                     if sink:
                         sink.reset("text_tool_call")
                     await asyncio.to_thread(self._save, run)
+                    if transcript:
+                        await _transcript.save(self.p.engine, run.id, session.id, messages)
                     return False, written_call_end(_wc.name)
                 # A FINAL ANSWER THAT ENDS ON AN OFFER (v1.402.0, part 4 —
                 # harness/closing_offer, the chat lanes' rule): "Want me to

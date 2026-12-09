@@ -1108,7 +1108,11 @@ class HelperCall:
             state, text = "done", report_text(getattr(result, "output", ""))
         else:
             state = "stopped" if str(data.get("state") or "") == "cancelled" else "failed"
-            text = str(getattr(result, "error", "") or "The helper failed.")
+            # v9.9.9: the lead's model reads a written call's tool by its id;
+            # the card says it in plain words (``mode.for_people``).
+            from .mode import for_people
+
+            text = for_people(str(getattr(result, "error", "") or "The helper failed."))
         self.state = state
         self.ask_id = ""
         extra: dict[str, Any] = {"usage": usage} if isinstance(usage, dict) else {}

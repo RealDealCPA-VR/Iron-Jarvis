@@ -4,7 +4,7 @@
 
 ## v9.9.9
 
-**A helper that only wrote its command down is no longer "Done".** A helper, a teammate or an agent run whose model wrote the command it meant to run as text, instead of running it, now ends saying nothing ran, never **Done**.
+**A helper that only wrote its command down no longer ends "Done".** When a helper, a teammate or an agent run replies with only the command it meant to run, written as text instead of run, Jarvis now tells it so, and if it does that again the run ends **Failed**, no longer **Done** with that text as its report.
 
 ## v1.707.0
 

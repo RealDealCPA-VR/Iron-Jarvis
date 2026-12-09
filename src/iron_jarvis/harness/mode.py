@@ -969,11 +969,17 @@ def named_text_tool_call(text: str, offered: Iterable[str]) -> str:
     return ""
 
 
-#: v9.9.9: a call written as text to a tool the step did NOT offer is read
-#: only when it ENDS the bare text or the closing fence (a model with no tool
-#: parser stops right after its call), and only in a tag shape: ``<tool_call>``,
-#: ``<function_calls>`` / ``<invoke name=…>`` or ``<function=…>``. A JSON blob
-#: still counts only when it names an OFFERED tool (:func:`named_text_tool_call`).
+#: v9.9.9: a call written as text to a tool the step did NOT offer. A model
+#: with no tool parser writes ITS OWN call bare, as the whole reply or after
+#: a short lead-in ("I will check the folder first."), and stops: so such a
+#: call is read only there (:func:`_unoffered_call`), never inside a sentence,
+#: after a long explanation, or with words after it. In a fence that ends the
+#: reply only the JSON shape is read (the shape a model taught to answer in
+#: JSON fences writes); tag markup in a fence is markup SHOWN, as in a
+#: tutorial, a review or a file's contents. And only a name Iron Jarvis knows
+#: as a tool (its own, or another coding tool's name for one): a call to a
+#: name nothing knows ("get_weather") is an example. The SAME regexes as the
+#: offered reading (:data:`_CALL_NAME_RXS`, :data:`_JSON_CALL_RX`).
 _CALL_OPEN_RX = re.compile(
     r"<\s*tool_call\s*>|<\s*function_calls\s*>|<\s*invoke\s+name\s*=|<\s*function\s*=",
     re.IGNORECASE,
@@ -986,6 +992,10 @@ _CALL_ARGS_RX = re.compile(
     r"<\s*/?\s*arg_(?:key|value)\s*>|<\s*parameter\b|\"(?:arguments|parameters|input|args)\"\s*:",
     re.IGNORECASE,
 )
+#: :data:`_JSON_CALL_RX` as the START of a JSON object (its name the first key).
+_JSON_OPEN_RX = re.compile(r"\{\s*" + _JSON_CALL_RX.pattern)
+#: The most a lead-in before a call to a tool the step did not offer may hold.
+CALL_LEAD_IN_MAX = 200
 
 
 @dataclass(frozen=True)
@@ -997,57 +1007,93 @@ class WrittenCall:
     offered: bool
 
 
-def _ending_call_name(body: str) -> str:
-    """The tool named by a call written in tag shape that ENDS ``body`` (only
-    blank text after its closing tag, or an unclosed tag that carries
-    arguments), or ""."""
-    opens = list(_CALL_OPEN_RX.finditer(body))
-    if not opens:
+def _lead_in_ok(lead: str) -> bool:
+    """A short lead-in that ends a sentence or a line (never "…replies like")."""
+    if len(lead.strip()) > CALL_LEAD_IN_MAX:
+        return False
+    tail = lead.rstrip(" \t")
+    return not tail or tail[-1] in "\n.!?:"
+
+
+def known_tool(name: str, known: Iterable[str] = ()) -> bool:
+    """Is ``name`` a tool Iron Jarvis knows: one of ``known`` (the registry's
+    names), a coding tool, or another coding tool's name for one (Claude
+    Code's ``Bash``, Qwen Code's ``edit``)? Never raises."""
+    try:
+        name = str(name or "")
+        if not name:
+            return False
+        if name in set(known or ()) or name in CODING_TOOLS:
+            return True
+        return any(d.lookup(name) is not None for d in _dialects.DIALECTS.values())
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _unoffered_call(text: str) -> str:
+    """The name of a call the reply wrote as its OWN (the whole reply, or a
+    short lead-in then the call, nothing after), or "" (see above)."""
+    bare, _ending = _call_text(text)
+    tag = _CALL_OPEN_RX.search(bare)
+    blob = _JSON_OPEN_RX.search(bare)
+    first = min((m for m in (tag, blob) if m is not None), key=lambda m: m.start(), default=None)
+    if first is not None and _lead_in_ok(text[:first.start()]):
+        if first is blob:
+            if text[first.start():].rstrip().endswith("}"):
+                return blob.group(1)
+        else:
+            opens = list(_CALL_OPEN_RX.finditer(bare))
+            tail = bare[opens[-1].start():]
+            closes = list(_CALL_CLOSE_RX.finditer(bare, first.start()))
+            if closes:
+                done = not text[closes[-1].end():].strip()
+            else:
+                done = bool(_CALL_ARGS_RX.search(tail))
+            if done:
+                for rx in _CALL_NAME_RXS:
+                    m = rx.search(tail)
+                    if m:
+                        return m.group(1)
         return ""
-    tail = body[opens[-1].start():]
-    closes = list(_CALL_CLOSE_RX.finditer(tail))
-    if closes:
-        if tail[closes[-1].end():].strip():
-            return ""
-    elif not _CALL_ARGS_RX.search(tail):
-        return ""
-    for rx in _CALL_NAME_RXS:
-        m = rx.search(tail)
-        if m:
+    for fence in _FENCE_RX.finditer(text):
+        if text[fence.end():].strip() or not _lead_in_ok(text[:fence.start()]):
+            continue
+        body = (fence.group("body") or "").strip()
+        m = _JSON_OPEN_RX.match(body)
+        if m and body.endswith("}"):
             return m.group(1)
     return ""
 
 
-def written_call(text: str, offered: Iterable[str]) -> "WrittenCall | None":
+def written_call(text: str, offered: Iterable[str], known: Iterable[str] = ()) -> "WrittenCall | None":
     """The tool call a reply WROTE AS TEXT instead of making it, or None
     (v9.9.9; the agent runtime's reading). A call to an OFFERED tool is read
-    exactly as :func:`named_text_tool_call` reads it. A call to any OTHER name
-    (``shell`` on a run that holds ``process_start``, an ``edit`` no run has)
-    is read from the same text (:func:`_call_text`: the bare text or the fence
-    that ends the reply, never inline code or a fence the reply goes on
-    after) and only when it ENDS that text in a tag shape — so a report that
-    quotes or explains the markup is still its answer. Never raises."""
+    exactly as :func:`named_text_tool_call` reads it. A call to a tool the
+    step did not offer (``shell`` on a run that holds ``process_start``) only
+    where a model writes its own call (:func:`_unoffered_call`) and only for a
+    name Iron Jarvis knows (:func:`known_tool`; ``known`` adds the registry's
+    names) — so a report that quotes, shows or explains the markup is still
+    its answer. Never raises."""
     try:
+        body = str(text or "")
         names = {str(n) for n in (offered or ()) if n}
-        name = named_text_tool_call(text, names)
+        name = named_text_tool_call(body, names)
         if name:
             return WrittenCall(name, True)
-        if not _CALL_OPEN_RX.search(str(text or "")):
-            # Every ordinary answer: no tag at all, nothing more to read.
+        if "<" not in body and "{" not in body:
+            # Every ordinary answer: no tag and no JSON, nothing more to read.
             return None
-        bare, ending = _call_text(str(text or ""))
-        for body in (bare, *ending):
-            found = _ending_call_name(body)
-            if found:
-                return WrittenCall(found, found in names)
+        found = _unoffered_call(body)
+        if found and found not in names and known_tool(found, known):
+            return WrittenCall(found, False)
     except Exception:  # noqa: BLE001
         return None
     return None
 
 
-#: v9.9.9: real tools that do the SAME JOB, used only to WORD the note a call
-#: to a tool the run does not have gets — never to arm or reach anything. In
-#: the order the note names them.
+#: v9.9.9: real tools that do the SAME THING, used only to WORD the note a
+#: call to a tool the run does not have gets — never to arm or reach
+#: anything. In the order the note names them.
 _SAME_JOB: tuple[tuple[str, ...], ...] = (
     ("process_start", "shell"),
     ("apply_patch", "edit_file", "multi_edit", "write_file"),
@@ -1059,18 +1105,28 @@ _SAME_JOB: tuple[tuple[str, ...], ...] = (
 UNOFFERED_CALL_NOTE_LEAD = "Your last reply wrote a call to "
 
 
-def same_job_tools(name: str, offered: Iterable[str]) -> list[str]:
-    """The OFFERED tools that do the job ``name`` does — ``name`` read as a
-    real tool or as any dialect's name for one (``bash`` → Claude Code's
-    ``Bash``, ``edit`` → Qwen Code's ``edit``) — or [] when that is not
-    knowable. Never raises."""
+def _real_tools(name: str) -> list[str]:
+    """``name`` as Jarvis's own tools: itself, then each tool any dialect maps
+    it to (``Bash`` → ``shell``). Never raises."""
+    out = [str(name or "")]
     try:
-        have = {str(n) for n in (offered or ()) if n}
-        real = {str(name or "")}
         for dialect in _dialects.DIALECTS.values():
             tool = dialect.lookup(str(name or ""))
             if tool is not None:
-                real.update(tool.targets)
+                out += [t for t in tool.targets if t not in out]
+    except Exception:  # noqa: BLE001
+        pass
+    return out
+
+
+def same_job_tools(name: str, offered: Iterable[str]) -> list[str]:
+    """The OFFERED tools that do what ``name`` does — ``name`` read as a real
+    tool or as any dialect's name for one (``bash`` → Claude Code's ``Bash``,
+    ``edit`` → Qwen Code's ``edit``) — or [] when that is not knowable.
+    Never raises."""
+    try:
+        have = {str(n) for n in (offered or ()) if n}
+        real = set(_real_tools(name))
         out: list[str] = []
         for job in _SAME_JOB:
             if real & set(job):
@@ -1082,27 +1138,84 @@ def same_job_tools(name: str, offered: Iterable[str]) -> list[str]:
 
 def unoffered_call_note(name: str, offered: Iterable[str]) -> str:
     """What a run is told when its reply wrote a call to ``name``, a tool it
-    does not have, as text (v9.9.9). Names the run's own tools for that job
-    when they are knowable; arms nothing."""
-    lead = f"{UNOFFERED_CALL_NOTE_LEAD}'{name}' as text, so nothing ran. '{name}' is not one of your tools"
+    does not have, as text (v9.9.9). MODEL-facing, so it names tools by their
+    ids: the run's own tools for the same thing when they are knowable. Arms
+    nothing."""
+    lead = (f"{UNOFFERED_CALL_NOTE_LEAD}'{name}' as text, so that call did not run. "
+            f"'{name}' is not one of your tools")
     alt = same_job_tools(name, offered)
     if alt:
         shown = alt[0] if len(alt) == 1 else ", ".join(alt[:-1]) + f" or {alt[-1]}"
-        return f"{lead}; for that job call {shown} yourself."
-    return f"{lead}; use only the tools you were given, and call them yourself instead of writing them."
+        lead = f"{lead}; to do that, call {shown} yourself."
+    else:
+        lead = f"{lead}; use only the tools you were given, and call them yourself instead of writing them."
+    return f"{lead} If that was only an example, give your answer again in words."
 
 
 def is_text_call_note(content: Any) -> bool:
     """Is ``content`` one of the notes a reply that wrote a call as text gets
-    (either kind)? The count and the never-twice-in-a-row rule read it."""
+    (either kind; a note the step-limit carry-on was joined to counts too)?
+    The count and the never-twice-in-a-row rule read it."""
     text = str(content or "")
-    return text == TEXT_TOOL_CALL_NUDGE or text.startswith(UNOFFERED_CALL_NOTE_LEAD)
+    return text.startswith(TEXT_TOOL_CALL_NUDGE) or text.startswith(UNOFFERED_CALL_NOTE_LEAD)
+
+
+def _plain_what(name: str) -> str:
+    """What a call to ``name`` set out to do, in the approval card's words
+    (``agents/mission.card_words``, the ONE rule: "run a command", "change a
+    file"); a name the app has no words for is "use a tool this run does not
+    have" — never its id."""
+    try:
+        from ..agents.mission import card_words, tool_own_name
+
+        for tool in _real_tools(name):
+            words = card_words(tool)
+            if words and words != f"use {tool_own_name(tool)}":
+                return words
+    except Exception:  # noqa: BLE001
+        pass
+    return "use a tool this run does not have"
 
 
 def written_call_end(name: str) -> str:
     """A run's result when it ended on a call written as text that it could
-    not be told about again (v9.9.9): NOT finished, by name."""
-    return f"It wrote a call to '{name}' as text instead of making it, so nothing ran and its work is not done."
+    not be told about again (v9.9.9): NOT finished, in the words a person
+    reads (no tool id). The ONE source of these words; the record and the
+    team lead get :func:`written_call_detail`."""
+    return (f"It wrote a request to {_plain_what(name)} as text instead of making it, "
+            "so that did not happen and its work is not finished.")
+
+
+def written_call_detail(name: str) -> str:
+    """The same ending with the tool's id, for the record (the run's
+    ``agent.completed`` event) and for the team lead's model, so it can act."""
+    return (f"It wrote a call to '{name}' as text instead of making it, "
+            "so that call did not run and its work is not finished.")
+
+
+_DETAIL_RX = re.compile(
+    r"It wrote a call to '([^'\n]{1,64})' as text instead of making it, "
+    r"so that call did not run and its work is not finished\."
+)
+
+
+def for_the_lead(text: str, name: str) -> str:
+    """``text`` (a helper's settled summary) with the ending said by tool id,
+    for the team lead's model; the detail added when the words are not in it."""
+    if not name:
+        return text
+    plain, detail = written_call_end(name), written_call_detail(name)
+    return text.replace(plain, detail) if plain in text else f"{text}\n{detail}".strip()
+
+
+def for_people(text: str) -> str:
+    """``text`` with every :func:`written_call_detail` said in plain words
+    (:func:`written_call_end`) — what a helper's card shows of the lead's
+    result. Never raises."""
+    try:
+        return _DETAIL_RX.sub(lambda m: written_call_end(m.group(1)), str(text or ""))
+    except Exception:  # noqa: BLE001
+        return str(text or "")
 
 
 # --------------------------------------------------------------------------- #

@@ -1194,6 +1194,7 @@ async def execute_plan(
         retried = False
         retry_reason = ""
         stopped_words: str | None = None
+        written = ""
         for attempt in (0, 1):
             left = _left()
             if attempt == 1 and left is not None and left <= 0:
@@ -1264,6 +1265,11 @@ async def execute_plan(
             if ok or attempt == 1:
                 break
             retry_reason = reason
+        if written and not ok:
+            # The team lead's result names the tool (``settled_hand_off``).
+            from .runtime import note_written_call_end
+
+            note_written_call_end(run.id, written)
         results.append(
             StepResult(
                 index=index,
