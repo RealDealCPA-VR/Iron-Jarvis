@@ -976,10 +976,13 @@ def named_text_tool_call(text: str, offered: Iterable[str]) -> str:
 #: after a long explanation, or with words after it. In a fence that ends the
 #: reply only the JSON shape is read (the shape a model taught to answer in
 #: JSON fences writes); tag markup in a fence is markup SHOWN, as in a
-#: tutorial, a review or a file's contents. And only a name Iron Jarvis knows
-#: as a tool (its own, or another coding tool's name for one): a call to a
-#: name nothing knows ("get_weather") is an example. The SAME regexes as the
-#: offered reading (:data:`_CALL_NAME_RXS`, :data:`_JSON_CALL_RX`).
+#: tutorial, a review or a file's contents. After a lead-in, only a name Iron
+#: Jarvis knows as a tool (its own, or another coding tool's name for one): a
+#: call to a name nothing knows ("get_weather") there is an example. A reply
+#: that is ENTIRELY one call (no lead-in, nothing after) is read WHATEVER the
+#: name: a model invents names ("typecheck_quick") and that run did nothing.
+#: The SAME regexes as the offered reading (:data:`_CALL_NAME_RXS`,
+#: :data:`_JSON_CALL_RX`); a name is cut to :data:`CALL_NAME_MAX`.
 _CALL_OPEN_RX = re.compile(
     r"<\s*tool_call\s*>|<\s*function_calls\s*>|<\s*invoke\s+name\s*=|<\s*function\s*=",
     re.IGNORECASE,
@@ -996,15 +999,20 @@ _CALL_ARGS_RX = re.compile(
 _JSON_OPEN_RX = re.compile(r"\{\s*" + _JSON_CALL_RX.pattern)
 #: The most a lead-in before a call to a tool the step did not offer may hold.
 CALL_LEAD_IN_MAX = 200
+#: The most of a written call's tool name kept (the regexes allow only
+#: letters, digits, ``_``, ``.`` and ``-``).
+CALL_NAME_MAX = 64
 
 
 @dataclass(frozen=True)
 class WrittenCall:
-    """A tool call a reply WROTE AS TEXT (v9.9.9): the tool it names, and
-    whether the step offered that tool."""
+    """A tool call a reply WROTE AS TEXT (v9.9.9): the tool it names, whether
+    the step offered that tool, and whether Iron Jarvis knows that name (a
+    whole-reply call to an invented name is read too: ``known`` False)."""
 
     name: str
     offered: bool
+    known: bool = True
 
 
 def _lead_in_ok(lead: str) -> bool:
@@ -1030,9 +1038,19 @@ def known_tool(name: str, known: Iterable[str] = ()) -> bool:
         return False
 
 
-def _unoffered_call(text: str) -> str:
+def _unoffered_call(text: str) -> tuple[str, bool]:
     """The name of a call the reply wrote as its OWN (the whole reply, or a
-    short lead-in then the call, nothing after), or "" (see above)."""
+    short lead-in then the call, nothing after), or "" (see above); and
+    whether the call is the WHOLE reply (no lead-in at all)."""
+    found = _own_call(text)
+    if not found:
+        return "", False
+    name, start = found
+    return name[:CALL_NAME_MAX], not text[:start].strip()
+
+
+def _own_call(text: str) -> "tuple[str, int] | None":
+    """``(name, where the call starts)`` for :func:`_unoffered_call`."""
     bare, _ending = _call_text(text)
     tag = _CALL_OPEN_RX.search(bare)
     blob = _JSON_OPEN_RX.search(bare)
@@ -1040,7 +1058,7 @@ def _unoffered_call(text: str) -> str:
     if first is not None and _lead_in_ok(text[:first.start()]):
         if first is blob:
             if text[first.start():].rstrip().endswith("}"):
-                return blob.group(1)
+                return blob.group(1), first.start()
         else:
             opens = list(_CALL_OPEN_RX.finditer(bare))
             tail = bare[opens[-1].start():]
@@ -1053,16 +1071,16 @@ def _unoffered_call(text: str) -> str:
                 for rx in _CALL_NAME_RXS:
                     m = rx.search(tail)
                     if m:
-                        return m.group(1)
-        return ""
+                        return m.group(1), first.start()
+        return None
     for fence in _FENCE_RX.finditer(text):
         if text[fence.end():].strip() or not _lead_in_ok(text[:fence.start()]):
             continue
         body = (fence.group("body") or "").strip()
         m = _JSON_OPEN_RX.match(body)
         if m and body.endswith("}"):
-            return m.group(1)
-    return ""
+            return m.group(1), fence.start()
+    return None
 
 
 def written_call(text: str, offered: Iterable[str], known: Iterable[str] = ()) -> "WrittenCall | None":
@@ -1070,10 +1088,11 @@ def written_call(text: str, offered: Iterable[str], known: Iterable[str] = ()) -
     (v9.9.9; the agent runtime's reading). A call to an OFFERED tool is read
     exactly as :func:`named_text_tool_call` reads it. A call to a tool the
     step did not offer (``shell`` on a run that holds ``process_start``) only
-    where a model writes its own call (:func:`_unoffered_call`) and only for a
-    name Iron Jarvis knows (:func:`known_tool`; ``known`` adds the registry's
-    names) — so a report that quotes, shows or explains the markup is still
-    its answer. Never raises."""
+    where a model writes its own call (:func:`_unoffered_call`): after a
+    lead-in only for a name Iron Jarvis knows (:func:`known_tool`; ``known``
+    adds the registry's names), as the WHOLE reply whatever the name — so a
+    report that quotes, shows or explains the markup is still its answer.
+    Never raises."""
     try:
         body = str(text or "")
         names = {str(n) for n in (offered or ()) if n}
@@ -1083,9 +1102,11 @@ def written_call(text: str, offered: Iterable[str], known: Iterable[str] = ()) -
         if "<" not in body and "{" not in body:
             # Every ordinary answer: no tag and no JSON, nothing more to read.
             return None
-        found = _unoffered_call(body)
-        if found and found not in names and known_tool(found, known):
-            return WrittenCall(found, False)
+        found, whole = _unoffered_call(body)
+        if found and found not in names:
+            knows = known_tool(found, known)
+            if knows or whole:
+                return WrittenCall(found, False, knows)
     except Exception:  # noqa: BLE001
         return None
     return None
@@ -1136,11 +1157,16 @@ def same_job_tools(name: str, offered: Iterable[str]) -> list[str]:
         return []
 
 
-def unoffered_call_note(name: str, offered: Iterable[str]) -> str:
+def unoffered_call_note(name: str, offered: Iterable[str], *, known: bool = True) -> str:
     """What a run is told when its reply wrote a call to ``name``, a tool it
     does not have, as text (v9.9.9). MODEL-facing, so it names tools by their
-    ids: the run's own tools for the same thing when they are knowable. Arms
-    nothing."""
+    ids: the run's own tools for the same thing when they are knowable. A
+    name Iron Jarvis does not know (``known`` False) is "a tool this run does
+    not have", never repeated. Arms nothing."""
+    if not known:
+        return (f"{UNOFFERED_CALL_NOTE_LEAD}a tool this run does not have, as text, so that call did not run. "
+                "Use only the tools you were given, and call them yourself instead of writing them. "
+                "If that was only an example, give your answer again in words.")
     lead = (f"{UNOFFERED_CALL_NOTE_LEAD}'{name}' as text, so that call did not run. "
             f"'{name}' is not one of your tools")
     alt = same_job_tools(name, offered)

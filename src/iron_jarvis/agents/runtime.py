@@ -6292,7 +6292,7 @@ class AgentRuntime:
                     messages.append(LLMMessage(
                         role="user",
                         content=(TEXT_TOOL_CALL_NUDGE if _wc.offered
-                                 else unoffered_call_note(_wc.name, _offered)),
+                                 else unoffered_call_note(_wc.name, _offered, known=_wc.known)),
                     ))
                     await note_nudge(
                         self.p.event_bus, TEXT_TOOL_CALL, session_id=session.id,

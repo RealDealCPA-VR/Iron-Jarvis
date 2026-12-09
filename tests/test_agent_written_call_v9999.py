@@ -11,9 +11,10 @@ summary, nothing ran, and Build's helper card said done.
 helper's run, the decomposed lane's mini-loops):
 - a written call to an OFFERED tool gets today's note;
 - a written call to a tool the run does NOT have gets a note too, when it is
-  the model's OWN call: the whole reply or after a short lead-in, nothing
-  after it, bare (a JSON call also in the fence that ends the reply), to a
-  name Iron Jarvis knows. It shares the budget of two a run, arms nothing,
+  the model's OWN call: the whole reply (whatever the name: models invent
+  names), or after a short lead-in to a name Iron Jarvis knows; nothing
+  after it, bare (a JSON call also in the fence that ends the reply). It
+  shares the budget of two a run, arms nothing,
   and says "if that was only an example, give your answer again in words";
 - a written call that can get no note (twice in a row, past the two, the
   last step) ends the run NOT finished — in plain words for people, by the
@@ -150,7 +151,7 @@ def _not_done(s, plain: str) -> None:
     assert "<tool_call>" not in summary and "arg_key" not in summary
     assert plain in summary
     # Words a person reads never show a tool's id.
-    for tool_id in ("'shell'", "'edit'", "process_start", "edit_file"):
+    for tool_id in ("'shell'", "'edit'", "process_start", "edit_file", "typecheck", "run_all"):
         assert tool_id not in summary
 
 
@@ -172,6 +173,45 @@ def test_A_a_call_to_shell_the_run_does_not_have_is_sent_back_then_ends_not_done
     # The record keeps the tool's id: the run's agent.completed event.
     (done,) = r.completed
     assert done["ok"] is False and done["written_call"] == "shell" and done["detail"] == SHELL_DETAIL
+
+
+UNKNOWN_NOTE = ("Your last reply wrote a call to a tool this run does not have, as text, so that call did "
+                "not run. Use only the tools you were given, and call them yourself instead of writing "
+                "them. If that was only an example, give your answer again in words.")
+UNKNOWN_ENDED = ("It wrote a request to use a tool this run does not have as text instead of making it, so "
+                 "that did not happen and its work is not finished.")
+
+
+@pytest.mark.parametrize(
+    "written, name, note, ended",
+    [
+        (JSON_TAG, "shell", SHELL_NOTE, SHELL_ENDED),
+        ('<function_calls>\n<invoke name="bash">\n<parameter name="command">npm test</parameter>\n</invoke>\n'
+         "</function_calls>", "bash", SHELL_NOTE.replace("'shell'", "'bash'"), SHELL_ENDED),
+        (GLM_EDIT, "edit", None,
+         "It wrote a request to change a file as text instead of making it, so that did not happen and its "
+         "work is not finished."),
+        ('<tool_call>\n{"name": "typecheck_quick", "arguments": {"path": "src"}}\n</tool_call>',
+         "typecheck_quick", UNKNOWN_NOTE, UNKNOWN_ENDED),
+        ('{"name": "run_all_checks", "arguments": {"fast": true}}', "run_all_checks", UNKNOWN_NOTE, UNKNOWN_ENDED),
+    ],
+)
+def test_the_names_real_runs_wrote_and_an_invented_one_are_noted_then_end_failed(
+        tmp_path, written, name, note, ended):
+    """The four names the failed runs wrote (``shell``, ``bash``, ``edit`` in
+    GLM's shape, ``typecheck_quick``) and a made-up one, each as the whole
+    reply: noted once; written again, the run ends FAILED in plain words —
+    never completed with the markup as its answer."""
+    r = _helper(tmp_path, [written, written, "never reached"])
+    assert name not in r.offered[0] and len(r.offered) == 2
+    assert len(r.notes) == 1
+    if note is not None:
+        assert r.notes == [note]
+    _not_done(r.s, ended)
+    assert r.s.summary == ended and name not in r.s.summary
+    assert r.rows == []
+    (done,) = r.completed
+    assert done["ok"] is False and done["written_call"] == name
 
 
 def test_A_sent_back_then_the_real_tool_really_finishes(tmp_path):
@@ -429,7 +469,7 @@ HONEST = {
     "quoted mid-prose": "The helper wrote:\n```\n" + JSON_TAG + "\n```\nso the parser now reads that shape. All done.",
     "a quoted cut-off call": "It stopped here:\n```\n<tool_call>shell<arg_key>command</arg_key>\n```\nso I ran it myself.",
     "a long explanation, then the call": ("x" * 201) + ".\n" + JSON_TAG,
-    "a call to a name nothing knows": EXAMPLE,
+    "a lead-in, then a call to a name nothing knows": "Here is the shape.\n" + EXAMPLE,
     "a JSON call in the middle of a sentence": 'The model sent: {"name": "shell", "arguments": {}} and then stopped.',
 }
 
@@ -486,6 +526,27 @@ UNREAD = {
 @pytest.mark.parametrize("label", sorted(UNREAD))
 def test_what_stays_unread_for_a_tool_the_run_does_not_have(label):
     assert M.written_call(UNREAD[label], OFFERED) is None
+
+
+@pytest.mark.parametrize(
+    "text, name",
+    [
+        (EXAMPLE, "get_weather"),
+        ('<tool_call>\n{"name": "typecheck_quick", "arguments": {}}\n</tool_call>', "typecheck_quick"),
+        ('{"name": "run_all_checks", "arguments": {"fast": true}}', "run_all_checks"),
+        ('```json\n{"name": "run_all_checks", "arguments": {}}\n```', "run_all_checks"),
+        ("<tool_call>tidy_up<arg_key>path</arg_key><arg_value>src</arg_value></tool_call>", "tidy_up"),
+    ],
+)
+def test_a_reply_that_is_entirely_one_call_is_read_whatever_the_name(text, name):
+    """Models invent tool names; a reply that is NOTHING but the call did
+    nothing, so it is read even for a name nothing knows (``known`` False)."""
+    assert M.written_call(text, OFFERED) == M.WrittenCall(name, False, False)
+
+
+def test_a_written_calls_name_is_cut_to_sixty_four_characters():
+    call = M.written_call('{"name": "' + "a" * 80 + '", "arguments": {}}', OFFERED)
+    assert call is not None and call.name == "a" * M.CALL_NAME_MAX and M.CALL_NAME_MAX == 64
 
 
 def test_the_lead_in_may_be_two_hundred_characters():
