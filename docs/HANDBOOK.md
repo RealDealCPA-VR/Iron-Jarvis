@@ -475,8 +475,12 @@ controls, the way Windows lets screen readers use them, never with your mouse.
   PC. A chat whose folder is on this PC but reached through a share or a
   device name (like \\localhost\C$\Work or \\?\C:\Work) is refused
   too, and Jarvis says that is the reason, not the network: open the chat
-  in that folder by its drive letter (like C:\Work). A Linux folder (WSL)
-  is refused as a Linux folder. A folder beside the chat's folder whose
+  in that folder by its drive letter (like C:\Work). A chat whose folder
+  has a drive letter but leads to a folder on this PC through a share (a
+  network drive, or a linked folder, that leads to \\localhost\C$) is
+  refused in its own words: open the chat in the folder it leads to,
+  chosen on this PC's own drive. A Linux folder (WSL) is refused as a
+  Linux folder. A folder beside the chat's folder whose
   name only looks the same (a letter that looks like another, such as the
   Kelvin sign for k) is not inside it. A linked folder inside the chat's
   folder is checked where it leads. A path that fails
@@ -534,13 +538,15 @@ controls, the way Windows lets screen readers use them, never with your mouse.
   in Notes"). Neither takes your mouse or your keyboard.
 - **You can stop it at any time.** A **Stop Jarvis** button sits beside the
   window, and the key **Ctrl+Alt+Esc** works anywhere (**Ctrl+Alt+F12** when
-  another app holds it); the chat's own Stop works too. The button and the
+  another app holds it); the chat's own Stop works too (when other apps
+  hold both keys, the button and the chat's Stop still work). The button and the
   key come up whenever Jarvis acts, even when the border cannot be drawn
   (the button then sits at the top right of the main screen). Jarvis acts
   only once the Iron Jarvis app on this PC has shown them, so it needs the
   app's window open (it may be minimized): in a chat in a web browser with
   no app window open, it does nothing in the program's window and says so
-  in one sentence. Stop cuts the step
+  in one sentence. Emergency stop switched on while the button is still
+  coming up stops the action before anything is done. Stop cuts the step
   under way off at once, and nothing more is done in any window in that
   reply, not even a step you then allow on a card that was still open. The
   button and the key stay about 15 seconds after the last step, so you can

@@ -204,16 +204,31 @@ THIS_PC_FOLDER = (
     "(like C:\\Work). Nothing was typed or pressed. Open the chat in that folder by its drive letter (choose "
     "the folder again), or save or open the file yourself."
 )
+#: H-15 review: a chat whose folder is WRITTEN from a drive letter but leads
+#: to this PC's own folder through a share: a network drive mapped to
+#: ``\\localhost\C$`` or to this PC's own name, or a linked folder that
+#: leads to one. Choosing the same folder again would give the same refusal,
+#: so the words say where it leads and to choose that folder instead.
+THIS_PC_SHARE = (
+    "This chat's folder ({folder}) leads to a folder on this PC through a share (a network drive, or a linked "
+    "folder, that leads to a share like \\\\localhost\\C$), and Jarvis types a file's path into a Save or Open "
+    "dialog, or saves or opens through one, only for a chat whose folder is on this PC's own drive. Nothing was "
+    "typed or pressed. Open the chat in the folder it leads to, chosen on this PC's own drive and not through the "
+    "network drive or the link, or save or open the file yourself."
+)
 #: H-15: a chat whose folder is a Linux folder (WSL: ``\\wsl$\...``,
-#: ``\\wsl.localhost\...``, or a drive mapped to one).
+#: ``\\wsl.localhost\...``, or a drive mapped to one, or a link to one: so its
+#: advice never names an example folder the chat may already be in).
 LINUX_FOLDER = (
     "This chat's folder ({folder}) is a Linux folder (WSL), and Jarvis does not type a file's path into a Save "
     "or Open dialog, or save or open through one, for a Linux folder. Nothing was typed or pressed. Save or "
-    "open the file yourself, or open the chat in a folder on this PC's own drive (like C:\\Work)."
+    "open the file yourself, or open the chat in a folder on this PC's own drive (one that is not a Linux "
+    "folder, or a network drive or a link that leads to one)."
 )
 #: Each kind of chat folder :func:`check_save_path` refuses every path in,
 #: and its words (:func:`_folder_kind`).
-FOLDER_WORDS = {"network": ON_THE_NETWORK, "this_pc": THIS_PC_FOLDER, "linux": LINUX_FOLDER}
+FOLDER_WORDS = {"network": ON_THE_NETWORK, "this_pc": THIS_PC_FOLDER, "this_pc_share": THIS_PC_SHARE,
+                "linux": LINUX_FOLDER}
 _AFTER_THE_FOLDER = tuple(w.split("{folder}", 1)[1] for w in FOLDER_WORDS.values())
 #: A commit of box text that is not, letter for letter (but for the folding
 #: in ``dialogs.box_key``), the path that was checked (35-b review round 9).
@@ -1160,9 +1175,10 @@ def _folder_kind(folder: Path) -> str:
     ``"network"``, ``"this_pc"`` for ``\\localhost\C$`` or this PC's own name,
     ``"linux"`` for WSL), this PC by a device name (``"this_pc"``), a drive
     letter mapped to a share (:func:`_drive_kind`, then the share it names,
-    :func:`_drive_target`, judged the same way: ``"network"`` when it cannot
-    tell). As RESOLVED (a link to a share: ``resolve()`` gives the share): a
-    share by its computer; a long form of this PC's own drive (``\\?\C:\``,
+    :func:`_drive_target`, judged the same way, a share of this PC being
+    ``"this_pc_share"``: ``"network"`` when it cannot tell). As RESOLVED (a
+    link to a share: ``resolve()`` gives the share): a share by its computer
+    (this PC's: ``"this_pc_share"``); a long form of this PC's own drive (``\\?\C:\``,
     a long path) is not judged here (the path to type is, :data:`LONG_FORM`).
     BLOCKING (resolves the folder, but not one written as a share, a device
     name or on a network drive). H-15: 35-b's ``_on_the_network`` called each
@@ -1173,18 +1189,15 @@ def _folder_kind(folder: Path) -> str:
         return "this_pc" if kind == "device" else kind
     if re.match(r"[A-Za-z]:", text) and _drive_kind(text[:2]) == "network":
         mapped = _spelled_kind(_drive_target(text[:2]))
-        return mapped if mapped in ("this_pc", "linux") else "network"
+        return {"this_pc": "this_pc_share", "linux": "linux"}.get(mapped, "network")
     try:
         resolved = str(folder.resolve())
     except OSError:
         return ""
     kind = _spelled_kind(resolved)
-    return "" if kind == "device" else kind
-
-
-def _on_the_network(folder: Path) -> bool:
-    """Whether the chat's folder is on the network (:func:`_folder_kind`)."""
-    return _folder_kind(folder) == "network"
+    # Written from a drive letter, so a share of this PC is reached through
+    # a link: :data:`THIS_PC_SHARE` (H-15 review), never "by its drive letter".
+    return {"device": "", "this_pc": "this_pc_share"}.get(kind, kind)
 
 
 def check_save_path(ctx: Any, raw: str, *, as_is: bool = False) -> tuple[str, str]:
@@ -1671,6 +1684,12 @@ class _ActTool(Tool):
                 if why:
                     outcome = "not_done" if why == _NO_STOP else "stopped"
                     return None, why
+            # Emergency stop read again after the start frame and the wait
+            # for the Stop control (H-15 review): one switched on meanwhile
+            # sends nothing, as one switched on before ``_go`` does.
+            if self._emergency():
+                outcome = "not_done"
+                return None, _EMERGENCY
             child = asyncio.ensure_future(self._send(request, live))
             waiter = asyncio.ensure_future(live.event.wait())
             done, _pending = await asyncio.wait({child, waiter}, return_when=asyncio.FIRST_COMPLETED)

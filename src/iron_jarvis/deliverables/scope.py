@@ -46,6 +46,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterator
 
+from ..core import pathcase
+
 #: How much of the user's message is read (a pasted README fits; a pasted
 #: book does not need to).
 MAX_TEXT_CHARS = 20_000
@@ -201,8 +203,10 @@ class TaskScope:
             return str(path)
 
     def is_deliverable(self, path: Path) -> bool:
-        key = _key(path)
-        return any(_key(d.path) == key for d in self.deliverables)
+        # It LETS a script in, so it is compared as the disk reads names
+        # (H-15: ``core.pathcase``; normcase reads more names as one).
+        key = _resolved(path)
+        return any(pathcase.same(_resolved(d.path), key) for d in self.deliverables)
 
 
 def _key(path: Path) -> str:
@@ -213,8 +217,28 @@ def _key(path: Path) -> str:
 
 
 def _within(target: Path, root: Path) -> bool:
+    """Whether *target* is *root* or inside it by ``os.path.normcase``, which
+    reads MORE names as one than the disk does (the Deseret pairs): used only
+    where it SHUTS a path out (a read-only folder), so it stays closed. A
+    test that lets a path in is :func:`_inside` (H-15)."""
     t, r = _key(target), _key(root)
     return t == r or t.startswith(r.rstrip("\\/") + os.sep)
+
+
+def _resolved(path: Path) -> Path:
+    try:
+        return Path(path).resolve()
+    except OSError:
+        return Path(os.path.abspath(str(path)))
+
+
+def _inside(target: Path, root: Path) -> bool:
+    """Whether *target* is *root* or inside it as the disk reads names
+    (``core.pathcase.within``: a folder whose name differs only by a letter
+    the disk keeps apart, a Deseret capital for its small letter, is
+    outside). Every test that LETS a path in (the scratch folder, the write
+    folders) is this one (H-15, for 35-b's Save and Open path)."""
+    return pathcase.within(_resolved(target), _resolved(root))
 
 
 # --- reading the message ----------------------------------------------------
@@ -688,7 +712,7 @@ def in_scratch(target: Path) -> bool:
     """True when *target* is inside the running call's scratch folder (the one
     place outside the task folder a scoped turn's file tools may write)."""
     scope = _SCOPE.get()
-    return bool(scope and scope.scratch and _within(target, scope.scratch))
+    return bool(scope and scope.scratch and _inside(target, scope.scratch))
 
 
 # --- refusing a write -------------------------------------------------------
@@ -819,7 +843,7 @@ def _scratch_words(scope: TaskScope) -> str:
 
 def refusal_for(scope: TaskScope, name: str, target: Path, *, touch: bool = False) -> str:
     """Iron Jarvis's own refusal of one write, or ""."""
-    if scope.scratch is not None and _within(target, scope.scratch):
+    if scope.scratch is not None and _inside(target, scope.scratch):
         return ""
     for folder in scope.read_only:
         if _within(target, folder):
@@ -837,7 +861,7 @@ def refusal_for(scope: TaskScope, name: str, target: Path, *, touch: bool = Fals
         # Leap 05-c: a rule's kept Limits. Outside them the run STOPS
         # (``agents/runtime`` reads the result's ``outside_limits``) and ends
         # "Needs you"; inside them any file may be written, scripts too.
-        if any(_within(target, root) for root in scope.write_roots):
+        if any(_inside(target, root) for root in scope.write_roots):
             return ""
         folders = ", ".join(str(p) for p in scope.write_roots)
         return (
@@ -846,7 +870,7 @@ def refusal_for(scope: TaskScope, name: str, target: Path, *, touch: bool = Fals
             f"{target}. Stop here: the run ends and the person decides whether to widen "
             "its limits."
         )
-    if not any(_within(target, root) for root in scope.write_roots):
+    if not any(_inside(target, root) for root in scope.write_roots):
         return (
             f"NOTHING WAS WRITTEN. This task may write only in "
             f"{_folder_list(scope, scope.write_roots)} (task folder {scope.root}), and "

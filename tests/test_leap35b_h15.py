@@ -205,6 +205,87 @@ def test_every_place_35b_compares_a_path_uses_the_one_fold() -> None:
         assert "is_relative_to(" not in text, mod
     worker = (SRC / "desktop_act_worker.py").read_text(encoding="utf-8")
     assert "return D.box_key(path)" in worker
+    # A task's limits (deliverables/scope.py, reached by check_save_path
+    # through safe_path's scratch door and refusal_for): every test that LETS
+    # a path in (the scratch folder, the write folders, a required file) is
+    # the one fold; normcase stays only where it shuts a path out (a
+    # read-only folder), where reading more names as one keeps it closed.
+    tree = ast.parse((SRC / "deliverables" / "scope.py").read_text(encoding="utf-8"))
+    funcs = {n.name: n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)}
+
+    def calls(fn: ast.AST) -> list[str]:
+        return [c.func.id if isinstance(c.func, ast.Name) else getattr(c.func, "attr", "")
+                for c in ast.walk(fn) if isinstance(c, ast.Call)]
+
+    assert "within" in calls(funcs["_inside"]) and "normcase" not in calls(funcs["_inside"])
+    assert "_within" not in calls(funcs["in_scratch"]) and "_inside" in calls(funcs["in_scratch"])
+    assert "_key" not in calls(funcs["is_deliverable"])
+    refusal = funcs["refusal_for"]
+    loops = [n for n in ast.walk(refusal) if isinstance(n, ast.For)]
+    deny = {id(c) for loop in loops for c in ast.walk(loop) if isinstance(c, ast.Call)}
+    lets_in = [c.func.id for c in ast.walk(refusal) if isinstance(c, ast.Call)
+               and isinstance(c.func, ast.Name) and id(c) not in deny and c.func.id in ("_within", "_inside")]
+    assert lets_in and set(lets_in) == {"_inside"}, lets_in
+    assert {c.func.id for loop in loops for c in ast.walk(loop)
+            if isinstance(c, ast.Call) and isinstance(c.func, ast.Name)} >= {"_within"}
+
+
+def _deseret_siblings(tmp_path: Path, capital: str, small: str, under: str = "s") -> tuple[Path, Path]:
+    """A REAL folder whose name has a Deseret capital, and the sibling the
+    disk keeps apart, each with a folder ``under`` in it."""
+    mine, sibling = tmp_path / f"{capital}x" / under, tmp_path / f"{small}x" / under
+    mine.mkdir(parents=True)
+    sibling.mkdir(parents=True)
+    assert not os.path.samefile(mine, sibling)
+    return mine.resolve(), sibling.resolve()
+
+
+@WINDOWS
+def test_a_tasks_limits_let_in_only_the_folder_the_disk_reads_by_that_name(tmp_path: Path) -> None:
+    from iron_jarvis.deliverables import scope as S
+
+    for capital, small in (DESERET[0], DESERET[39]):
+        base = tmp_path / f"{ord(capital):x}"
+        ws = (base / "ws").resolve()
+        ws.mkdir(parents=True)
+        scratch, near = _deseret_siblings(base, capital, small)
+        out, out_near = _deseret_siblings(ws, capital, small, "out")
+        for limits_of in ("", "rule-1"):
+            scope = S.TaskScope(root=ws, workspace=ws, deliverables=(), write_roots=(out,),
+                                scratch=scratch, limits_of=limits_of)
+            assert S.refusal_for(scope, "desktop_type", scratch / "f.pdf") == ""
+            assert S.refusal_for(scope, "desktop_type", out / "f.pdf") == ""
+            assert S.refusal_for(scope, "desktop_type", near / "f.pdf") != ""  # the scratch's sibling
+            assert S.refusal_for(scope, "desktop_type", out_near / "f.pdf") != ""  # a write folder's
+            with S.using_scope(scope):
+                assert S.in_scratch(scratch / "f.pdf") is True
+                assert S.in_scratch(near / "f.pdf") is False
+        # A required script by that name lets in only that file.
+        script = S.TaskScope(root=ws, workspace=ws, deliverables=(S.Deliverable("x", out / "go.py"),),
+                             write_roots=(ws,))
+        assert S.refusal_for(script, "desktop_type", out / "go.py") == ""
+        assert S.refusal_for(script, "desktop_type", out_near / "go.py") != ""
+        # A read-only folder still shuts out every name normcase reads as it.
+        ro = S.TaskScope(root=ws, workspace=ws, deliverables=(), write_roots=(ws,), read_only=(out,))
+        assert S.refusal_for(ro, "desktop_type", out_near / "f.pdf") != ""
+
+
+@WINDOWS
+def test_a_save_box_naming_the_scratch_folders_sibling_is_refused(tmp_path: Path, plain: None) -> None:
+    # check_save_path end to end: safe_path's scratch door and refusal_for.
+    from iron_jarvis.deliverables import scope as S
+
+    ws = (tmp_path / "ws").resolve()
+    ws.mkdir()
+    scratch, near = _deseret_siblings(tmp_path, *DESERET[5])
+    scope = S.TaskScope(root=ws, workspace=ws, deliverables=(), write_roots=(ws,), scratch=scratch)
+    ctx = SimpleNamespace(workspace=str(ws), task_scope=scope)
+    with S.using_scope(scope):
+        path, why = acting.check_save_path(ctx, str(scratch / "f.pdf"))
+        assert why == "" and path == str(scratch / "f.pdf")
+        for as_is in (False, True):
+            path, why = acting.check_save_path(ctx, str(near / "f.pdf"), as_is=as_is)
+            assert path == "" and why, (as_is, why)
 
 
 # ================ (2) each chat folder no path can be used in: true words ==
@@ -257,7 +338,8 @@ def test_every_chat_folder_written_with_two_slashes_is_refused_in_the_words_of_i
 
 
 @pytest.mark.parametrize(("target", "kind"), [("\\\\nas\\share", "network"), ("", "network"),
-                                              ("\\\\localhost\\C$", "this_pc"), ("\\\\ThisPC\\data", "this_pc"),
+                                              ("\\\\localhost\\C$", "this_pc_share"),
+                                              ("\\\\ThisPC\\data", "this_pc_share"),
                                               ("\\\\wsl$\\Ubuntu", "linux"),
                                               ("\\\\wsl.localhost\\Ubuntu", "linux")])
 def test_a_network_drive_is_judged_by_the_share_it_names(
@@ -270,11 +352,13 @@ def test_a_network_drive_is_judged_by_the_share_it_names(
     words = acting.FOLDER_WORDS[kind].format(folder=str(Path(folder)))
     for as_is in (False, True):
         assert acting.check_save_path(_ctx(folder), "Z:\\clients\\x.pdf", as_is=as_is) == ("", words)
+    _true_for_a_folder_from_a_drive_letter(kind, words)
 
 
 @pytest.mark.parametrize(("resolved", "kind"), [("\\\\nas\\share\\clients", "network"),
                                                 ("\\\\?\\UNC\\nas\\share\\clients", "network"),
-                                                ("\\\\localhost\\C$\\work", "this_pc"),
+                                                ("\\\\localhost\\C$\\work", "this_pc_share"),
+                                                ("\\\\ThisPC\\data\\work", "this_pc_share"),
                                                 ("\\\\wsl.localhost\\Ubuntu\\home", "linux")])
 def test_a_chat_folder_that_leads_to_a_share_is_judged_by_where_it_leads(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, this_pc: None, plain: None, resolved: str, kind: str
@@ -290,6 +374,20 @@ def test_a_chat_folder_that_leads_to_a_share_is_judged_by_where_it_leads(
     words = acting.FOLDER_WORDS[kind].format(folder=str(ws))
     for as_is in (False, True):
         assert acting.check_save_path(_ctx(ws), str(ws / "x.pdf"), as_is=as_is) == ("", words)
+    _true_for_a_folder_from_a_drive_letter(kind, words)
+
+
+def _true_for_a_folder_from_a_drive_letter(kind: str, words: str) -> None:
+    """The words for a folder ALREADY written from a drive letter (a network
+    drive, a linked folder) never tell the user to write it from a drive
+    letter or to choose it again (that gives the same refusal): they say
+    where it leads and to choose the folder it leads to."""
+    assert "by its drive letter" not in words and "choose the folder again" not in words
+    if kind == "this_pc_share":
+        assert "leads to a folder on this PC through a share" in words and "the folder it leads to" in words
+        assert "on the network" not in words
+    if kind == "linux":
+        assert "a link that leads to one" in words and "C:\\Work" not in words
 
 
 def test_this_pcs_name_is_read_from_this_pc() -> None:
@@ -331,7 +429,7 @@ def test_a_path_windows_gives_back_in_its_long_form_has_its_own_words(
         assert "a dot or a space" not in why
 
 
-@pytest.mark.parametrize("kind", ["network", "this_pc", "linux"])
+@pytest.mark.parametrize("kind", ["network", "this_pc", "this_pc_share", "linux"])
 async def test_each_kinds_words_reach_every_door_alone(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, plain: None, kind: str
 ) -> None:
@@ -456,6 +554,37 @@ async def test_a_stop_while_waiting_for_the_stop_control_sends_nothing(
     res = await _press(tmp_path, look, tools, turn)
     assert res.ok is False and res.data["outcome"] == "stopped" and res.error == acting.STOPPED, res.error
     assert act.requests == []
+
+
+@pytest.mark.parametrize("word_after", [0.05, None])
+async def test_emergency_stop_switched_on_while_waiting_for_the_stop_control_sends_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, word_after: "float | None"
+) -> None:
+    # Emergency stop switched on at the start frame; the desktop app's word
+    # that the Stop control is up comes a moment later (or with the frame).
+    # The child must never start: Emergency stop is read again after the wait.
+    config = SimpleNamespace(autonomy_kill_switch=False)
+
+    class _EmergencyFirst(H.Bus):
+        async def publish(self, type: str, payload: "dict[str, Any] | None" = None, session_id: Any = None) -> None:
+            await super().publish(type, payload, session_id)
+            if type == acting.EVENT_ACTING and (payload or {}).get("state") == "start":
+                config.autonomy_kill_switch = True
+                call_id = str((payload or {})["id"])
+                if word_after is None:
+                    acting.stop_shown(call_id)
+                else:
+                    asyncio.get_running_loop().call_later(word_after, acting.stop_shown, call_id)
+
+    bus = _EmergencyFirst(stop_control=False)
+    act, look, _ = _tools(tmp_path, monkeypatch, bus)
+    tools = {t.name: t for t in acting.acting_tools(look.programs, bus, config=config)}
+    res = await _press(tmp_path, look, tools)
+    assert res.ok is False and res.error == acting.EMERGENCY, res.error
+    assert res.data["outcome"] == "not_done"
+    assert act.requests == []  # the child was never started
+    frames = [p for t, p in bus.events if t == acting.EVENT_ACTING]
+    assert [p["state"] for p in frames] == ["start", "end"] and frames[1]["outcome"] == "not_done"
 
 
 def test_the_phone_may_not_say_the_stop_control_is_up() -> None:

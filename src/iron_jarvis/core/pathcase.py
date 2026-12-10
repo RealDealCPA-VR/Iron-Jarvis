@@ -1,4 +1,10 @@
-"""Names compared the way the disk compares them (H-15, for 35-b).
+"""Names compared the way this Windows compares them (H-15, for 35-b).
+
+Proven, below U+10000, equal to this Windows' own name comparison
+(``CompareStringOrdinal`` ignoring case). A volume keeps its own upcase
+table, written when it was formatted: one formatted by an older Windows may
+keep apart letters added to Unicode later that this table merges (not tested
+against such a volume).
 
 Windows' file systems (NTFS, and exFAT and FAT with Windows) find a name by
 upper-casing it with an upcase table that covers only the Basic Multilingual

@@ -1293,7 +1293,7 @@ def test_a_chat_whose_folder_leads_to_a_share_has_every_path_refused_in_its_own_
 def test_this_pcs_own_drives_are_not_on_the_network(ws: Path, monkeypatch: pytest.MonkeyPatch, plain: None) -> None:
     monkeypatch.setattr(acting, "_drive_kind", lambda d: "")
     for local in ("\\\\?\\C:\\work", "\\\\.\\C:\\work", "C:\\work", str(ws)):
-        assert acting._on_the_network(Path(local)) is False, local
+        assert acting._folder_kind(Path(local)) != "network", local
     assert acting.check_save_path(_ctx(ws), str(ws / "x.pdf"))[1] == ""
 
 
