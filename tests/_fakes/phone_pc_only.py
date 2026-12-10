@@ -261,6 +261,7 @@ PC_ONLY_ROUTES: dict[tuple[str, str], str] = {
     ('WS', '/browser/ws'): 'other_doors',
     ('POST', '/comm/slack/events/{name}'): 'other_doors',
     ('POST', '/system/idle'): 'other_doors',
+    ('POST', '/desktop/acting/shown'): 'other_doors',  # H-15: the desktop app says its Stop control is up
     ('POST', '/webhooks/{slug}'): 'other_doors',
     # programs
     ('POST', '/desktop/never'): 'programs',
