@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.709.0
+
+**Fix it tonight: a fix to Iron Jarvis runs at night on a branch of its own.** A fix under **Fixes to Iron Jarvis itself** on Improvements can now really be done for you.
+
 ## v1.708.0
 
 **Review comments answered while you sleep.** When people comment on the pull request of a coding session (Chat › Code), the night shift can now answer them for you.
@@ -77,7 +81,3 @@
 ## v1.691.0
 
 **Your skills from the very first message in Chat › Code.** Type **/** in the box a new Chat › Code session starts from, and the same list a session shows opens: your skills, the skills of the folder you chose, and your Claude Code commands for it.
-
-## v1.690.0
-
-**Any coding session in the sealed room, with its page.** A **Chat › Code** session can now run in the **sealed room** too, not only a night task: its commands and the programs it keeps running (a dev server) run in a small machine on this PC that holds only the session's own copy of the folder, with no network and none of your other files.
