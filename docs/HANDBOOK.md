@@ -1,7 +1,7 @@
 # Iron Jarvis — The Handbook
 
 *The user guide. What this app is, how to work it daily, and the rules it
-holds itself to. Current as of v1.709.1 (2026-11-19).*
+holds itself to. Current as of v1.709.2 (2026-11-19).*
 
 ---
 
@@ -682,7 +682,13 @@ that matters to it happens, and it tells you only when there is something new.
   counts as changed, and nothing wakes), and the card says "Whether its chat
   is Local only could not be read, so the watcher did not read its web
   page."; a goal is not set to watch a page then ("… could not be read, so no
-  web page was set. Try again in a moment").
+  web page was set. Try again in a moment"). Any chat whose Local only switch
+  cannot be read is kept on this computer the same way: a message in it goes
+  only to a model on this PC or your own network ("Whether this chat is Local
+  only could not be read, so nothing was sent to …. Try again in a moment."),
+  and work started from it (Start it here, a coding session, a goal) does not
+  start ("… so nothing was started and nothing was sent. Try again in a
+  moment.").
 - **One try at a time, at least 15 minutes apart.** A start inside that time,
   or while a try is running, is kept (the newest one) and starts one try once
   the time has passed. Ten emails in a minute start one try at once and one
