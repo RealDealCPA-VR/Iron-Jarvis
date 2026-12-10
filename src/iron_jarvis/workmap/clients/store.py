@@ -925,6 +925,14 @@ def confirm(platform: Any, client_id: str, *, name: str | None = None) -> dict[s
     return out
 
 
+def _drop_rollups(db: Any, client_id: str) -> None:
+    """Next leaps 04-d: a client that stops being confirmed loses its month
+    and year lines (``workmap/rollups``) in the caller's write."""
+    from .. import rollups
+
+    rollups.drop_client(db, client_id)
+
+
 def decline(platform: Any, client_id: str, *, expect: str | None = None) -> dict[str, Any]:
     """``proposed`` or ``confirmed`` → ``declined`` (Not a client). Folders
     and preferences are kept but claim and reach nothing; the signature and
@@ -947,6 +955,8 @@ def decline(platform: Any, client_id: str, *, expect: str | None = None) -> dict
         row.decided_at = now
         row.updated_at = now
         db.add(row)
+        # Next leaps 04-d: its month and year lines go in the same write.
+        _drop_rollups(db, str(row.id))
         db.commit()
         if was == CLIENT_CONFIRMED:
             note = (f"Chats in {names.possessive(row.name)} folders stop being told about {row.name}. "
@@ -1138,6 +1148,8 @@ def unconfirm(platform: Any, client_id: str, *, back_to: str) -> dict[str, Any]:
             db.add(row)
             note = (f"{name} waits for your answer again." if back_to == CLIENT_PROPOSED
                     else f"{name} is marked as not a client again.")
+        # Next leaps 04-d: its month and year lines go in the same write.
+        _drop_rollups(db, str(client_id))
         db.commit()
         out = {"ok": True, "client": {"id": str(client_id), "name": name}, "note": note}
     bump_version()

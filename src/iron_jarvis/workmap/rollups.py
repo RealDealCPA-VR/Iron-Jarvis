@@ -64,6 +64,7 @@ from .models import (
     ROLLUP_CLIENT,
     ROLLUP_MONTH,
     ROLLUP_YEAR,
+    WorkClient,
     WorkEntry,
     WorkForgotten,
     WorkOpenItem,
@@ -241,7 +242,9 @@ def drop_all(db: Any) -> None:
     db.exec(sa_delete(WorkRollup).where(WorkRollup.scope == ROLLUP_CLIENT))  # type: ignore[arg-type]
 
 
-def _drop_client(db: Any, client_id: str) -> None:
+def drop_client(db: Any, client_id: str) -> None:
+    """Remove one client's lines, in the caller's write (it is no longer a
+    confirmed client)."""
     db.exec(sa_delete(WorkRollup).where(WorkRollup.scope == ROLLUP_CLIENT,  # type: ignore[arg-type]
                                         WorkRollup.scope_key == client_id))
 
@@ -254,6 +257,13 @@ def refresh_client(engine: Any, cmap: Any, client_id: str) -> bool:
     cid = str(client_id or "")
     with ROLLUP_LOCK:
         with session_scope(engine) as db:
+            # Asked again in this transaction: a client declined since the
+            # map was read keeps no lines.
+            row = db.get(WorkClient, cid)
+            if row is None or row.status != CLIENT_CONFIRMED:
+                drop_client(db, cid)
+                db.commit()
+                return False
             inputs = _inputs(db, cmap, cid)
             stamp = _stamp(inputs)
             stored = {str(s or "") for s in db.exec(
@@ -261,7 +271,7 @@ def refresh_client(engine: Any, cmap: Any, client_id: str) -> bool:
             )}
             if stored == {stamp}:
                 return False
-            _drop_client(db, cid)
+            drop_client(db, cid)
             now = utcnow()
             lines = _derive(inputs)
             if not lines:
@@ -313,7 +323,7 @@ def for_client(platform: Any, client_id: str, status: str) -> "dict[str, Any] | 
         if engine is not None and cid:
             try:
                 with ROLLUP_LOCK, session_scope(engine) as db:
-                    _drop_client(db, cid)
+                    drop_client(db, cid)
                     db.commit()
             except Exception:  # noqa: BLE001 — nothing is shown either way
                 log.debug("by month and by year: a client's rows could not be removed", exc_info=True)
@@ -360,7 +370,7 @@ def one_pass(platform: Any, *, limit: int = PASS_CLIENTS) -> dict[str, Any]:
     with ROLLUP_LOCK, session_scope(engine) as db:
         kept = {str(k) for k in db.exec(select(WorkRollup.scope_key).where(WorkRollup.scope == ROLLUP_CLIENT))}
         for cid in kept - set(ids):
-            _drop_client(db, cid)
+            drop_client(db, cid)
         db.commit()
     start = _NEXT["at"] if _NEXT["at"] < len(ids) else 0
     batch = ids[start : start + max(1, int(limit))]
@@ -442,6 +452,6 @@ async def rollup_loop(
 
 __all__ = [
     "DECIDED_KEPT", "LOOP_FIRST_S", "LOOP_IDLE_S", "LOOP_PACE_S", "MONTHS_SHOWN", "NOTHING_WORDS",
-    "PASS_CLIENTS", "ROLLUP_LOCK", "ROWS_READ", "UNREADABLE_WORDS", "YEARS_SHOWN", "drop_all", "for_client",
+    "PASS_CLIENTS", "ROLLUP_LOCK", "ROWS_READ", "UNREADABLE_WORDS", "YEARS_SHOWN", "drop_all", "drop_client", "for_client",
     "one_pass", "refresh_client", "rollup_loop",
 ]
