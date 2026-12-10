@@ -32,6 +32,9 @@ class ScheduleCreateTool(Tool):
         "'event' (`payload` carries the event to publish). A task schedule is rehearsed on its "
         "NEXT fire (nothing changes; the report comes to this chat) and runs for real only once "
         "the user keeps it, unless the user said to make it live now (rehearse_first false). "
+        "`report_when` (a task schedule made in a chat): \"changed\" when the user wants to hear "
+        "only when something changed (a fire with nothing new writes nothing), \"changed_brief\" "
+        "for one short line when nothing did; leave it out to report every time. "
         "Returns the created task name and its next run time."
     )
     permission_key = "schedule_create"
@@ -56,6 +59,7 @@ class ScheduleCreateTool(Tool):
                     "to make it live now without a rehearsal."
                 ),
             },
+            "report_when": {"type": "string", "enum": ["always", "changed", "changed_brief"]},
         },
         "required": ["name"],
     }
@@ -96,6 +100,15 @@ class ScheduleCreateTool(Tool):
         from . import knobs as _knobs
 
         payload = args.get("payload")
+        # Idea 39 (39-c): when it reports, checked BEFORE anything is made.
+        from ..agents import report_shape as _shape
+
+        report_when = args.get("report_when")
+        if report_when is not None and (
+            not isinstance(report_when, str) or report_when.strip().lower() not in _shape.REPORT_WHEN_VALUES
+        ):
+            return ToolResult(ok=False, error=_shape.UNKNOWN_WHEN_WORDS)
+        report_when = _shape.clean_report_when(report_when)
         # v1.483.0: a plain TASK schedule from chat (the Schedules page could
         # always make one; this tool offered only a whole workflow definition,
         # so "every Monday at 8, pull together the rent list" became questions
@@ -143,6 +156,8 @@ class ScheduleCreateTool(Tool):
         elif task:
             return ToolResult(ok=False, error=(
                 f"`task` makes a task schedule; leave `kind` out, or set it to 'task' (not {kind!r})"))
+        if report_when != _shape.REPORT_WHEN_ALWAYS and kind != "task":
+            return ToolResult(ok=False, error=_shape.NOT_A_TASK_WORDS)
         # THE SCRIPT KNOB IS THE USER'S (v1.299.0): a pre-run command runs on
         # the host with the shell tool's confinement, so a schedule an AGENT
         # makes may never carry one — refused by name, before anything else
@@ -217,6 +232,15 @@ class ScheduleCreateTool(Tool):
         data["mode"] = mode
         if card and mode != RF.LIVE:
             card["rehearse"] = RF.card_view("schedule", rec.id, rec.name, mode)
+        if report_when != _shape.REPORT_WHEN_ALWAYS:
+            # Idea 39 (39-c): through the one writer (it reports only when
+            # something changed, or one short line when nothing did).
+            set_when = await asyncio.to_thread(
+                _shape.set_report_when, self.platform.engine, "schedule", rec.id, report_when,
+            )
+            if not set_when.get("ok"):
+                report_when = _shape.REPORT_WHEN_ALWAYS
+        data["report_when"] = report_when
         reports = bool(getattr(rec, "chat_thread_id", ""))
         if not reports:
             # Review: the page names a new chat a moment after its first
@@ -232,6 +256,8 @@ class ScheduleCreateTool(Tool):
             ok=True,
             output=f"scheduled task '{rec.name}' (next run: {next_run})"
             + (f"; {REPORTS_HERE_WORDS}" if reports else "")
+            + (f"; it reports: {_shape.report_when_words(report_when).lower()}"
+               if report_when != _shape.REPORT_WHEN_ALWAYS else "")
             + (f". {RF.READY_WORDS}: {RF.waiting_words('schedule', mode)}" if mode != RF.LIVE else ""),
             data=data,
         )

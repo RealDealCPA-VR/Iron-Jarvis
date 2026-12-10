@@ -2541,6 +2541,10 @@ def build_platform(
             "chat_thread_id": chat,
             _cd.REPORT_OPTION: {
                 "kind": "schedule", "name": task.name, "id": task.id, "href": "/schedules",
+                # Idea 39 (39-c): the last full report as this fire found it,
+                # so only a report that lands after it moves it
+                # (``report_shape.note_reported``, compare-and-set).
+                "was": str(getattr(task, "report_last_run_id", "") or ""),
             },
         }
         try:
@@ -2840,6 +2844,25 @@ def build_platform(
                     fire_options[_cd_home.REPORT_OPTION] = {
                         **_report, _cd_home.REPORT_WORDS_HOME: True, _cd_home.REPORT_NAME_HOME: True,
                     }
+            # Idea 39 (39-c): a schedule that reports only when something
+            # changed is given its last full report to compare with (read
+            # here, with the fire's own Local only known) and runs carrying
+            # that report's run as ``report_from.baseline``: its report is
+            # held back (or cut to one line) only when it was given one.
+            from .agents import chat_delivery as _cd_when
+            from .agents import report_shape as _shape
+
+            _change_block = ""
+            _report_src = fire_options.get(_cd_when.REPORT_OPTION)
+            if (
+                isinstance(_report_src, dict)
+                and _shape.clean_report_when(getattr(task, "report_when", None)) != _shape.REPORT_WHEN_ALWAYS
+            ):
+                _change_block, _baseline = await asyncio.to_thread(
+                    _shape.baseline_block, platform, task,
+                    local_only=fire_options.get("local_only") is True,
+                )
+                fire_options[_cd_when.REPORT_OPTION] = {**_report_src, "baseline": _baseline}
             if rehearsal_id:
                 # Leap 06-a: the run carries its rehearsal; the person who
                 # pressed Rehearse started it (passed only then).
@@ -2926,6 +2949,9 @@ def build_platform(
                 extras.append(block)
                 if note:
                     knob_notes.append(note)
+            if _change_block:
+                # Idea 39 (39-c): its last report and the NO CHANGE instruction.
+                extras.append(_change_block)
             if extras:
                 await asyncio.to_thread(
                     _knobs.set_session_task,

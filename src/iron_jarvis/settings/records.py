@@ -1041,7 +1041,28 @@ def snap_schedule(platform: Any, name: str) -> dict[str, Any] | None:
         "chat_thread_id": str(getattr(rec, "chat_thread_id", "") or ""),
         # Next leaps 38-a: a pause's "until", so an Undo restores both fields.
         "resume_at": _iso(getattr(rec, "resume_at", None)),
+        # Idea 39 (39-c): when it reports, so an Undo puts it back.
+        "report_when": _report_when_of(rec),
     }
+
+
+def _report_when_of(rec: Any) -> str:
+    from ..agents.report_shape import clean_report_when
+
+    return clean_report_when(getattr(rec, "report_when", None))
+
+
+def _restore_report_when(platform: Any, record_id: str, prior: dict[str, Any]) -> None:
+    """Idea 39 (39-c): an Undo puts back when the schedule reported (a
+    snapshot from before 39-c has none: left as it is). Never raises."""
+    if "report_when" not in prior or not record_id:
+        return
+    try:
+        from ..agents.report_shape import set_report_when
+
+        set_report_when(platform.engine, "schedule", record_id, prior.get("report_when") or "always")
+    except Exception:  # noqa: BLE001 — the rest of the Undo stands
+        pass
 
 
 #: Idea 39 (39-a, review): the snapshots a ``report_here`` change marks
@@ -1099,6 +1120,7 @@ def restore_schedule(platform: Any, name: str, prior: dict[str, Any] | None) -> 
             sch.update_task(name, resume_at=prior["resume_at"])  # 38-a: its "until" too
         made = sch.get(name)
         _restore_report_target(platform, "schedule", getattr(made, "id", ""), prior, always=True)
+        _restore_report_when(platform, getattr(made, "id", ""), prior)
         return f"undo: recreated the schedule '{name}'"
     enabled = bool(prior.get("enabled", True))
     rec = sch.update_task(
@@ -1112,6 +1134,7 @@ def restore_schedule(platform: Any, name: str, prior: dict[str, Any] | None) -> 
         resume_at=None if enabled else (prior.get("resume_at") or None),
     )
     _restore_report_target(platform, "schedule", getattr(rec, "id", ""), prior)
+    _restore_report_when(platform, getattr(rec, "id", ""), prior)
     prior_payload = prior.get("payload") if isinstance(prior.get("payload"), dict) else {}
     from ..tools.rehearse_first import MODE_CHANGE_MARK, set_mode
 
@@ -1149,7 +1172,15 @@ def _describe_schedule(s: dict[str, Any] | None) -> str | None:
         if t == "interval"
         else f"cron {s.get('cron')}"
     )
-    return f"{when}{'' if s.get('enabled', True) else _paused_words(s)}{_reports_words(s)}"
+    return f"{when}{'' if s.get('enabled', True) else _paused_words(s)}{_reports_words(s)}{_when_words(s)}"
+
+
+def _when_words(s: dict[str, Any]) -> str:
+    """Idea 39 (39-c): a card's line names when it reports, unless every time."""
+    from ..agents.report_shape import REPORT_WHEN_ALWAYS, clean_report_when, report_when_words
+
+    when = clean_report_when(s.get("report_when"))
+    return "" if when == REPORT_WHEN_ALWAYS else f", reports: {report_when_words(when).lower()}"
 
 
 _MONTHS = (
@@ -2654,7 +2685,13 @@ def _left_view(record: str, snap: Any, prior: Any) -> Any:
         record in _LEFT_REPORTS and isinstance(prior, dict) and prior.get(_hist().REPORT_CHANGE_MARK)
     ):
         fields = (*fields, "chat_thread_id")  # removed with it, or written back
-    return {f: snap.get(f) for f in fields}
+    view = {f: snap.get(f) for f in fields}
+    if record == "schedule" and isinstance(snap, dict) and snap.get("report_when") not in (None, "", "always"):
+        # Idea 39 (39-c): when it reports is part of what a change left, said
+        # only when it is not "every time", so a change recorded before 39-c
+        # (its fingerprint never held it) is still as it left it.
+        view["report_when"] = snap.get("report_when")
+    return view
 
 
 def _sha(value: Any) -> str:
@@ -3126,13 +3163,17 @@ class ScheduleUpdateTool(_RecordTool):
         "when it turns back on by itself (\"pause the Monday one until January\" = "
         "resume_at the 1st of the next January; leave `enabled` out or false). "
         "`report_here`: true makes it report each result in THIS chat, false stops its "
-        "reports (Stop reporting). " + KEEP_WITHOUT_ARG_WORDS + " The user approves on a card; the change has an Undo."
+        "reports (Stop reporting). `report_when`: \"changed\" reports only when something changed "
+        "since its last report (\"only tell me when something changed\"), \"changed_brief\" leaves one "
+        "short line when nothing did, \"always\" reports every time. "
+        + KEEP_WITHOUT_ARG_WORDS + " The user approves on a card; the change has an Undo."
     )
     input_schema = {
         "type": "object",
         "properties": {
             "name": {"type": "string"},
             "keep_without_rehearsing": {"type": "boolean"},
+            "report_when": {"type": "string", "enum": ["always", "changed", "changed_brief"]},
             "cron": {"type": "string"},
             "run_at": {"type": "string"},
             "interval_seconds": {"type": "integer", "minimum": 1},
@@ -3203,6 +3244,17 @@ class ScheduleUpdateTool(_RecordTool):
             report_chat, why = await _report_chat_for(self.platform, ctx, report_here)
             if why:
                 return ToolResult(ok=False, error=why)
+        # Idea 39 (39-c): when it reports is CHECKED first and APPLIED last,
+        # like report_here.
+        from ..agents import report_shape as _shape
+
+        report_when = args.get("report_when")
+        if report_when is not None:
+            if not isinstance(report_when, str) or report_when.strip().lower() not in _shape.REPORT_WHEN_VALUES:
+                return ToolResult(ok=False, error=_shape.UNKNOWN_WHEN_WORDS)
+            report_when = report_when.strip().lower()
+            if report_when != _shape.REPORT_WHEN_ALWAYS and (args.get("kind") or before.get("kind")) != "task":
+                return ToolResult(ok=False, error=_shape.NOT_A_TASK_WORDS)
         try:
             if isinstance(payload, dict):
                 # The add-time rules every schedule door applies
@@ -3251,6 +3303,16 @@ class ScheduleUpdateTool(_RecordTool):
             return ToolResult(ok=False, error=exc.detail)
         except ValueError as exc:
             return ToolResult(ok=False, error=str(exc))
+        if report_when is not None:
+            # 39-c: before report_here, so either failing puts back both
+            # (the snapshot carries when it reported; ``restore_schedule``).
+            set_when = await asyncio.to_thread(
+                _shape.set_report_when, self.platform.engine, "schedule", before.get("id") or "", report_when,
+            )
+            if not set_when.get("ok"):
+                # The rest of the change is put back: the answer says it failed.
+                await asyncio.to_thread(restore_schedule, self.platform, name, before)
+                return ToolResult(ok=False, error=str(set_when.get("why") or "That could not be changed."))
         if isinstance(report_here, bool):
             why = await _apply_report_here(self.platform, "schedule", before.get("id") or "", report_chat)
             if why:

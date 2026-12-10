@@ -1203,7 +1203,11 @@ export default function SchedulesPage() {
                                 />
                                 {/* Idea 39 (39-a): made in a chat, it reports there. */}
                                 {s.id ? (
-                                  <ReportsTo kind="schedule" id={s.id} to={s.reports_to} onChanged={reload} />
+                                  <ReportsTo kind="schedule" id={s.id} to={s.reports_to}
+                                    // 39-c: a task schedule says when it reports.
+                                    when={s.kind === "task" ? String(s.report_when ?? "always") : undefined}
+                                    onChanged={reload}
+                                  />
                                 ) : null}
                               </span>
                             </span>

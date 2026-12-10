@@ -61,6 +61,7 @@ from .models import InboundOffsetRecord
 from .threads import ADDRESSEE_KEY
 #: 10-a: the pending-prompt kind of "Use <service> for phone voice notes
 #: too?" (its ``ref_id`` is the kept recording).
+from .report_phone import PROMPT_KIND as _REPORT_SEND_KIND
 from .voice_note import ASK_KIND as _VOICE_ASK_KIND
 from .prompts import (
     ALREADY_ANSWERED_REPLY,
@@ -2620,6 +2621,15 @@ class InboundPoller:
                 self.prompt_store.expire(prompt.id, status="expired")
                 return False, ""
             return True, ""
+        if kind == _REPORT_SEND_KIND:
+            # 39-c: "Send this schedule's reports to Telegram?" waits a day;
+            # after that a "1" is chat, and its reports stay on the PC.
+            from . import report_phone as _rp
+
+            if not _rp.prompt_fresh(prompt):
+                self.prompt_store.expire(prompt.id, status="expired")
+                return False, ""
+            return True, ""
         if kind == SUGGESTION_KIND:
             # 03-b: a suggestion about your work waits a day, and only while
             # it still waits (answered on the PC, or withdrawn because it is
@@ -2718,6 +2728,11 @@ class InboundPoller:
             from ..harness.phone_code import answer_hint as _code_hint
 
             return f"\n\n(Still waiting for your answer: {prompt.question} {_code_hint(prompt.kind)})"
+        if getattr(prompt, "kind", "") == _REPORT_SEND_KIND:
+            # 39-c: the report question's own words.
+            from . import report_phone as _rp
+
+            return f"\n\n(Still waiting for your answer: {prompt.question} {_rp.HINT_WORDS})"
         if getattr(prompt, "kind", "") == SUGGESTION_KIND:
             # 03-b: a suggestion's own words (never a workflow's).
             from ..motivation import notice_phone as _np
@@ -2840,6 +2855,10 @@ class InboundPoller:
             )
         if getattr(prompt, "kind", "") == SUGGESTION_KIND:
             return await self._resolve_suggestion_prompt(
+                name, ch, msg, display, chat_on, prompt, answer, original_text
+            )
+        if getattr(prompt, "kind", "") == _REPORT_SEND_KIND:
+            return await self._resolve_report_prompt(
                 name, ch, msg, display, chat_on, prompt, answer, original_text
             )
         if self.answer_run is None:
@@ -3644,6 +3663,39 @@ class InboundPoller:
                  else {"press_label": "Queued"} if status == "code_queued" else {})
         return await self._answer_reply(
             name, ch, msg, display, chat_on, original_text, reply, status, **extra,
+        )
+
+    async def _resolve_report_prompt(
+        self,
+        name: str,
+        ch: Channel,
+        msg: InboundMessage,
+        display: str,
+        chat_on: bool,
+        prompt: Any,
+        answer: str,
+        original_text: str,
+    ) -> dict[str, Any]:
+        """The answer to "Send this schedule's reports to Telegram?" (idea
+        39, 39-c, ``comm/report_phone``): 1 Yes (its newest report comes now,
+        every later one too), 2 No (they stay on the PC). The prompt is
+        CLAIMED FIRST (first answer wins)."""
+        from . import report_phone as _rp
+
+        said = " ".join(str(answer or "").split())
+        if said.casefold() not in ("yes", "no", "1", "2"):
+            return await self._answer_reply(
+                name, ch, msg, display, chat_on, original_text, _rp.HINT_WORDS, "answer_usage",
+            )
+        if not await asyncio.to_thread(self.prompt_store.resolve, prompt.id, said):
+            return await self._answer_reply(
+                name, ch, msg, display, chat_on, original_text, f"{PRESS_ANSWERED}.", "answer_superseded",
+            )
+        status, words = await asyncio.to_thread(_rp.answer, self.engine, prompt, said, platform=self.platform)
+        return await self._answer_reply(
+            name, ch, msg, display, chat_on, original_text, words,
+            "report_answered" if status in ("yes", "no") else "report_refused",
+            prompt_id=prompt.id,
         )
 
     async def _resolve_suggestion_prompt(

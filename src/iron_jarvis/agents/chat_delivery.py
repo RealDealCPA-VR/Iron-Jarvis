@@ -145,6 +145,7 @@ def content_for_session(session: Any) -> str:
 
 def line_for_session(
     session: Any, result: Any, who: str, *, now: Any = None, chat_local_only: bool = False,
+    words: "str | None" = None,
 ) -> dict[str, Any]:
     """The ONE chat line a finished session leaves in the chat it was asked
     in — the page's ``finalize()`` message shape under the daemon's keys
@@ -158,7 +159,9 @@ def line_for_session(
     """
     source = report_from_of(session)
     if source is not None:
-        return report_line_for_session(session, result, source, now=now, chat_local_only=chat_local_only)
+        return report_line_for_session(
+            session, result, source, now=now, chat_local_only=chat_local_only, words=words,
+        )
     line: dict[str, Any] = {
         "role": "assistant",
         "content": content_for_session(session),
@@ -236,6 +239,7 @@ def deliver_session_line(
     event_bus: Any = None,
     manager: Any = None,
     config: Any = None,
+    platform: Any = None,
 ) -> dict[str, Any]:
     """Append the session's line to the chat it was asked in. BLOCKING
     (SQLite reads + the append) — call it off the loop. Returns
@@ -243,6 +247,10 @@ def deliver_session_line(
     when the session carries no chat or the delivery faulted. Never raises.
     ``manager`` / ``config`` (optional) let the receipt judge whether the
     run's model stayed on this network (:func:`delivery_result`).
+    ``platform`` (39-c, optional): a report into a phone conversation may
+    reach its destination through ``platform.notifier``
+    (``comm/report_phone``); without it the report stays in that chat on
+    this PC.
     """
     thread_id = chat_thread_of(session)
     if not thread_id:
@@ -293,7 +301,35 @@ def deliver_session_line(
             if kind in REPORT_TARGET_KINDS and rid and report_target_of(engine, kind, rid) != thread_id:
                 return {"ok": True, "updated_at": None, "why": "it stopped reporting here",
                         "appended": 0, "skipped": 1}
-            return _write_report(engine, event_bus, thread_id, line, source)
+            full = True
+            if kind in _report_shape().REPORT_WHEN_KINDS and rid:
+                # Idea 39 (39-c): a schedule told to report only when
+                # something changed. Its setting is read NOW (a change made
+                # while the run went holds); the run's "nothing changed" is
+                # believed only when the ledger agrees.
+                shape = _report_shape()
+                when = shape.report_when_of(engine, kind, rid)
+                if when != shape.REPORT_WHEN_ALWAYS and shape.nothing_changed(session, result, source):
+                    full = False
+                    if when == shape.REPORT_WHEN_CHANGED:
+                        return {"ok": True, "updated_at": None, "why": "nothing changed",
+                                "appended": 0, "skipped": 1, "quiet": True}
+                    line = line_for_session(session, result, who, chat_local_only=chat_local_only,
+                                            words=shape.NO_CHANGE_WORDS)
+                elif shape.said_no_change(getattr(session, "summary", "")):
+                    # Not believed: the full report, without the mark.
+                    rest = shape.words_after_mark(getattr(session, "summary", ""))
+                    line = line_for_session(session, result, who, chat_local_only=chat_local_only,
+                                            words=rest or str(getattr(session, "summary", "") or ""))
+            out = _write_report(engine, event_bus, thread_id, line, source, platform=platform)
+            if full and kind in _report_shape().REPORT_WHEN_KINDS and (
+                (out.get("appended") or 0) + (out.get("folded") or 0) > 0
+            ):
+                # The words the next "changed" fire compares with.
+                _report_shape().note_reported(
+                    engine, kind, rid, str(getattr(session, "id", "") or ""), after=str(source.get("was") or ""),
+                )
+            return out
         out = _chat_append.append_to_chat_thread(
             engine, thread_id, [line], event_bus=event_bus, who=who
         )
@@ -691,12 +727,15 @@ def report_line(report: dict[str, Any], *, now: Any = None) -> "dict[str, Any] |
 
 def report_line_for_session(
     session: Any, result: Any, source: dict[str, Any], *, now: Any = None, chat_local_only: bool = False,
+    words: "str | None" = None,
 ) -> dict[str, Any]:
     """A source's report, written by the run it started (a schedule's fire):
     the verdict from the LEDGER (``outcome.run_ending``), never the model's
     closing words; the run's summary as the body; the run's receipt. A source
     marked :data:`REPORT_WORDS_HOME` keeps the run's words out unless
-    ``chat_local_only`` (the chat it reports to is Local only). Pure."""
+    ``chat_local_only`` (the chat it reports to is Local only). ``words``
+    (39-c): the body to say instead of the run's summary (a ``changed_brief``
+    schedule's one short line, composed by code). Pure."""
     from .outcome import result_line, run_ending
 
     home = bool(source.get(REPORT_WORDS_HOME)) and not chat_local_only
@@ -718,7 +757,7 @@ def report_line_for_session(
         "run_id": sid,
         "outcome": said if ending.ok else ending.words,
         "reason": "" if ending.ok else ending.reason,
-        "words": LOCAL_ONLY_RUN_WORDS if home else summary,
+        "words": LOCAL_ONLY_RUN_WORDS if home else (summary if words is None else words),
         "key": f"run:{sid}" if sid else "",
         "receipt": receipt_kept_home(result) if home else result,
     }
@@ -747,21 +786,37 @@ def _publish_event(event_bus: Any, etype: str, payload: dict[str, Any]) -> None:
         log.warning("could not publish %s", etype, exc_info=True)
 
 
+def _report_shape() -> Any:
+    """``agents/report_shape`` (39-c), imported when first used."""
+    from . import report_shape
+
+    return report_shape
+
+
 def _write_report(
-    engine: Any, event_bus: Any, thread_id: str, line: dict[str, Any], source: dict[str, Any]
+    engine: Any, event_bus: Any, thread_id: str, line: dict[str, Any], source: dict[str, Any],
+    *, platform: Any = None,
 ) -> dict[str, Any]:
     """Append one report line and say what happened. BLOCKING; never raises.
 
     A chat that is gone clears the record's link and rings the bell
     (``report.chat_gone``); an archived chat stays archived and the bell says a
-    report arrived (``report.arrived``, D-39.2). A phone thread or a coding
-    session refuses in words (``append_to_chat_thread``'s ``why``)."""
+    report arrived (``report.arrived``, D-39.2). A coding session refuses in
+    words (``append_to_chat_thread``'s ``why``). Idea 39 (39-c): a PHONE
+    conversation (a daemon-owned chat of a destination) is written through
+    its own one writer, the comm store, and may go out to that destination
+    (``comm/report_phone.write``: asked once, never for Local only work)."""
     from ..core.events import EventType
     from ..daemon import chat_append as _chat_append
 
-    out = _chat_append.append_to_chat_thread(
-        engine, thread_id, [line], event_bus=event_bus, who=REPORT_WHO, unarchive=False
-    )
+    from ..comm import report_phone as _report_phone
+
+    if _report_phone.is_phone_chat(engine, thread_id):
+        out = _report_phone.write(engine, event_bus, thread_id, line, source, platform=platform)
+    else:
+        out = _chat_append.append_to_chat_thread(
+            engine, thread_id, [line], event_bus=event_bus, who=REPORT_WHO, unarchive=False
+        )
     kind = str(source.get("kind") or "")
     # Review: the bell's notices may reach the phone, so a source whose words
     # must stay on this PC (a Local only night task) names itself there only
@@ -814,7 +869,7 @@ def report_to_chat(platform: Any, thread_id: str, report: dict[str, Any], *, now
         engine = getattr(platform, "engine", None)
         if engine is None:
             return {**empty, "why": "no database"}
-        return _write_report(engine, getattr(platform, "event_bus", None), tid, line, report)
+        return _write_report(engine, getattr(platform, "event_bus", None), tid, line, report, platform=platform)
     except Exception as exc:  # noqa: BLE001 — a report never breaks its source
         log.exception("could not write a report into chat %s", thread_id)
         return {**empty, "why": f"could not report: {type(exc).__name__}"}
@@ -873,14 +928,18 @@ def report_target_of(engine: Any, kind: str, record_id: str) -> str:
         return ""
 
 
-def _takes_reports(chat: Any) -> bool:
-    """Whether a saved chat row may take reports: a chat on the Chat page,
-    never a phone conversation (``owner == "daemon"``, until 39-c) or a coding
-    session (``surface == "build"``, its own turns write it). Pure."""
+def _takes_reports(chat: Any, *, phone: bool = True) -> bool:
+    """Whether a saved chat row may take reports: a chat on the Chat page, or
+    (39-c, ``phone`` True) a PHONE conversation (a daemon-owned chat of a
+    destination, ``comm_channel`` set: its reports are written by the comm
+    store and may go to that destination, ``comm/report_phone``); never
+    another daemon-owned chat or a coding session (``surface == "build"``,
+    its own turns write it). ``phone`` False: a chat on the Chat page only
+    (the doors that START work in a chat, 39-b). Pure."""
     if chat is None:
         return False
     if (getattr(chat, "owner", "user") or "user") == "daemon":
-        return False
+        return phone and bool(str(getattr(chat, "comm_channel", "") or "").strip())
     return str(getattr(chat, "surface", "") or "") != "build"
 
 
@@ -933,6 +992,12 @@ def set_report_target(
         out["ok"] = True
         out["thread_id"] = tid
         out["changed"] = True
+        if tid and tid != out["previous"]:
+            # Idea 39 (39-c): pointed at a phone conversation anew, its next
+            # report there asks again whether to send them.
+            from ..comm.report_phone import forget_answer
+
+            forget_answer(engine, tid, kind, str(record_id or ""))
         return out
     except Exception as exc:  # noqa: BLE001
         log.exception("could not change where a %s reports", kind)
@@ -1014,13 +1079,15 @@ def note_gone_if_cleared(engine: Any, kind: str, record_id: str, thread_id: str)
     return note_gone_on_row(engine, kind, record_id)
 
 
-def stampable_chat(engine: Any, thread_id: Any) -> str:
+def stampable_chat(engine: Any, thread_id: Any, *, phone: bool = False) -> str:
     """The chat a create tool may stamp on its record (idea 39, 39-a): the
     saved chat it was asked in (``ToolContext.thread_id``, set by both chat
     lanes and by a run started from a chat), "" when there is none, it is not
-    saved, it is a coding session (its own turns write it) or a phone
-    conversation (review: nothing can report there until 39-c, so nothing
-    says it does). BLOCKING; never raises."""
+    saved, it is a coding session (its own turns write it) or a daemon-owned
+    chat (:func:`_takes_reports`). ``phone`` True (39-c, a record set up by a
+    tool call, :func:`report_chat_for`): a phone conversation is stamped
+    too, and its reports go there; the doors that start work in a chat
+    (39-b) leave it False. BLOCKING; never raises."""
     tid = clean_chat_thread_id(thread_id)
     if not tid or engine is None:
         return ""
@@ -1030,7 +1097,7 @@ def stampable_chat(engine: Any, thread_id: Any) -> str:
 
         with session_scope(engine) as db:
             row = db.get(ChatThreadRecord, tid)
-            if not _takes_reports(row):
+            if not _takes_reports(row, phone=phone):
                 return ""
         return tid
     except Exception:  # noqa: BLE001 — unreadable: nothing is stamped
@@ -1107,7 +1174,7 @@ def report_chat_for(platform: Any, ctx: Any) -> str:
     tid = clean_chat_thread_id(getattr(ctx, "thread_id", "") or "")
     if not tid:
         tid = chat_of_turn(platform, getattr(ctx, "turn_id", ""))
-    return stampable_chat(engine, tid)
+    return stampable_chat(engine, tid, phone=True)
 
 
 def note_pending_report(turn_id: Any, kind: str, record_id: str) -> str:

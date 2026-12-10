@@ -5165,6 +5165,24 @@ async def chat_stream(
         _refs_block, thread_refs_receipt = _refs
         _prompt.refs(_refs_block)  # release 7: it carries its own fence
 
+    # REPORTS YOU CAN ANSWER (idea 39, 39-c): the newest message before the
+    # person's is a report of a schedule, watcher or goal: the model is told
+    # which record "it" is, before the planner (its cost is priced), and the
+    # arming below adds that record's ONE change tool (visible, on a card).
+    # MIRROR NOTE (lock-step): chat_turn.run_chat_turn says the same record
+    # and that changing it needs the chat page (it shows no card).
+    from ...agents import report_shape as _report_shape
+
+    _answered = await asyncio.to_thread(
+        _report_shape.answered_report, d.platform.engine, getattr(body, "thread_id", ""), body.messages,
+    )
+    _answer_tool = ""
+    if _answered is not None and bool(getattr(body, "auto_tools", True)) and (
+        d.platform.registry.get(_answered["tool"]) is not None
+    ):
+        _answer_tool = _answered["tool"]
+    _prompt.report(_report_shape.answer_lines(_answered, can_ask=True if _answer_tool else None))
+
     if (body.skill or "").strip():
         sk = _skill_early if _skill_early is not None else await _chat_turn.turn_skill_async(d.platform, body)
         if sk is None:
@@ -5529,6 +5547,8 @@ async def chat_stream(
                     d, text, armed_now, ask_now, workflow_names=names,
                     **_chat_turn.client_arming_kw(d.platform),
                     **({"page_path": _page_path} if _page_path else {}),
+                    # 39-c: the report being answered (passed only when set).
+                    **({"answering": _answer_tool} if _answer_tool else {}),
                 )
 
             ask_armed += await asyncio.to_thread(

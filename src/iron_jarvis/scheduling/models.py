@@ -60,6 +60,16 @@ class ScheduledTaskRecord(SQLModel, table=True):
     #: Additive; NULL on an older table reads as "". Indexed (the plan;
     #: ``core.db._HOT_INDEXES`` gives an older table the same index).
     chat_thread_id: str = Field(default="", index=True)
+    #: Idea 39 (39-c): when its reports are written: "always" (every fire),
+    #: "changed" (only when something changed since its last report) or
+    #: "changed_brief" (one short line when nothing did); NULL on an older
+    #: table reads "always" (``agents/report_shape.clean_report_when``).
+    #: Written only by ``report_shape.set_report_when``. Additive column.
+    report_when: str = "always"
+    #: Idea 39 (39-c): the run whose words were last reported in full, the
+    #: earlier result a ``changed`` fire compares with. Written only by
+    #: ``report_shape.note_reported`` (compare-and-set). Additive column.
+    report_last_run_id: str = ""
     #: Leap 06-a: when the user pressed Keep it on a rehearsal of this
     #: schedule (None = never). Additive column (auto-reconciled).
     rehearsed_at: datetime | None = None

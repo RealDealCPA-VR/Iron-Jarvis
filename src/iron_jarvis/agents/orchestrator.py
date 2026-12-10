@@ -2730,6 +2730,9 @@ class Orchestrator:
                 event_bus=getattr(self.p, "event_bus", None),
                 manager=getattr(self.p, "providers", None),
                 config=getattr(self.p, "config", None),
+                # Idea 39 (39-c): a report into a phone conversation may go to
+                # its destination (``comm/report_phone``).
+                platform=self.p,
             )
             if not out.get("ok"):
                 log.warning(

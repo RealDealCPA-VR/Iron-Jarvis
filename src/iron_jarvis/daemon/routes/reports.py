@@ -14,6 +14,13 @@ that asked).
   that reports nowhere already answers ok with ``previous`` "" (it IS
   stopped; the page shows "Reports stopped." and no Undo).
 
+* ``POST /reports/when {kind, id, when}`` → ``{ok, kind, id, when,
+  previous}`` (idea 39, 39-c): when a schedule reports: ``always``,
+  ``changed`` (only when something changed) or ``changed_brief`` (one short
+  line when nothing did). ``previous`` is what it was, so the row's Undo puts
+  it back with the same call. 400 in words for another kind, an unknown
+  value, a schedule that runs no task, or one that is not there.
+
 Chat reaches the same field through ``schedule_update`` / ``sentinel_update``
 (``report_here``), with the usual card and Undo. The write is one SQLite row
 (``agents/chat_delivery.set_report_target``), so the handler is a plain
@@ -40,7 +47,25 @@ class ReportTargetBody(BaseModel):
     only_if: str | None = None
 
 
+class ReportWhenBody(BaseModel):
+    """``POST /reports/when``: which record, and when it reports (39-c)."""
+
+    kind: str
+    id: str
+    when: str
+
+
 def register(app: Any, d: Any) -> None:
+    @app.post("/reports/when")
+    def set_report_when(body: ReportWhenBody) -> dict[str, Any]:
+        from ...agents import report_shape as _shape
+
+        out = _shape.set_report_when(d.platform.engine, body.kind, body.id, body.when)
+        if not out.get("ok"):
+            raise HTTPException(status_code=400, detail=str(out.get("why") or "That could not be changed."))
+        return {"ok": True, "kind": body.kind, "id": body.id, "when": out.get("when") or "",
+                "previous": out.get("previous") or ""}
+
     @app.post("/reports/target")
     def set_report_target(body: ReportTargetBody) -> dict[str, Any]:
         from ...agents import chat_delivery as _cd

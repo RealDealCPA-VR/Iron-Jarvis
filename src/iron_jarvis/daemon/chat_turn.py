@@ -6658,6 +6658,7 @@ def settings_ask_tools(
     client_names: Any = (),
     in_client: str = "",
     page_path: str = "",
+    answering: str = "",
 ) -> "list[str]":
     """The STREAM lane's settings and record tools for *text* — VISIBLE,
     never granted (each call renders the ordinary card). Lifted out of the
@@ -6682,6 +6683,11 @@ def settings_ask_tools(
       tools (``settings.page_tools.page_tools_for``: a question keeps the
       readers), PASSED ONLY WHEN SET. The POST lane's
       :func:`post_record_tools` never passes it.
+    * (idea 39, 39-c) ``answering``: the ONE change tool of the report the
+      person's newest message answers (``agents/report_shape.
+      answered_report``: ``schedule_update``, ``sentinel_update`` or
+      ``goal_update``), whatever the words, PASSED ONLY WHEN SET. Only that
+      one: the record's other tools come only by their own words.
 
     A create tool among them (``records.ASK_FIRST_CREATE_TOOLS``) is
     allow-tier by itself; the lane writes an "ask" override for it
@@ -6721,6 +6727,12 @@ def settings_ask_tools(
             from ..settings.page_tools import page_tools_for
 
             names += page_tools_for(page_path, text)
+        if answering:
+            # Idea 39 (39-c): "change it to Mondays" under a report.
+            from ..agents.report_shape import ANSWER_TOOLS
+
+            if answering in ANSWER_TOOLS.values():
+                names.append(answering)
         # Next leaps 41-a: what a paired computer may do here, shown and
         # turned OFF from chat (never on: that is the card's press, D-41.2).
         # The pairings' names are one SQLite read: both lanes run this
@@ -15781,6 +15793,17 @@ async def run_chat_turn(
         await _prep.take("refs") if _prep.has("refs") else ("", [])
     )
     _prompt.refs(_refs_block)  # release 7: it carries its own fence
+    # REPORTS YOU CAN ANSWER (idea 39, 39-c): the newest message before the
+    # person's is a report of a schedule, watcher or goal: the model is told
+    # which record "it" is, and that changing it needs the chat page (this
+    # lane shows no card, so it arms no change tool). Before the planner.
+    # MIRROR NOTE (lock-step): routes/chat.py's stream lane, same seam.
+    from ..agents import report_shape as _report_shape
+
+    _answered = await asyncio.to_thread(
+        _report_shape.answered_report, d.platform.engine, getattr(body, "thread_id", ""), body.messages,
+    )
+    _prompt.report(_report_shape.answer_lines(_answered, can_ask=False))
 
     # "/" skill invocation: the chosen skill's playbook rides the system
     # prompt (provider-agnostic, same as the terminal assist).

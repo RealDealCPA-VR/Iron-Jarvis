@@ -75,6 +75,17 @@ def agent_line_label(name: str) -> str:
     return f"[Reply from the agent {name}, on the agent panel — not Iron Jarvis]"
 
 
+def _report_label(source: Any) -> str:
+    """Idea 39 (39-c): the label a report wears for a model, the page's words
+    (``agents/report_shape.report_request_label``). Never raises."""
+    try:
+        from ..agents.report_shape import report_request_label
+
+        return report_request_label(source)
+    except Exception:  # noqa: BLE001
+        return "[Report from your task, written when it ran. Not your words.]"
+
+
 class CommThreadStore:
     """Find-or-create + atomic append for daemon-owned chat threads."""
 
@@ -277,6 +288,155 @@ class CommThreadStore:
         self._publish_updated(thread_id, count)
         return count
 
+    # -- 39-c: a REPORT into a phone conversation ------------------------------
+    def append_report(self, thread_id: str, line: dict[str, Any]) -> dict[str, Any]:
+        """Idea 39 (39-c): write ONE report line (``agents/chat_delivery.
+        report_line``'s shape) into this daemon-owned chat, the way
+        ``daemon/chat_append.append_to_chat_thread`` writes one into a chat on
+        the Chat page, under this store's lock in one transaction: the line's
+        keys whitelisted and server-stamped, a repeat (its ``reportKey``, its
+        run, a key a day-fold replaced) skipped, the day's line of the same
+        record REPLACED in place (one line a day per record), older messages
+        kept, history search re-indexed. A report never un-archives the chat
+        (only the person's own line does). Returns ``{ok, why, appended,
+        folded, skipped, archived?, title?}``; ``why`` "no such chat" when the
+        chat is gone. BLOCKING; never raises."""
+        from ..daemon import chat_append as _ca
+
+        out: dict[str, Any] = {"ok": False, "why": "", "appended": 0, "folded": 0, "skipped": 0,
+                               "updated_at": None}
+        stamp = utcnow().isoformat()
+        clean = _ca._clean_line(line, stamp)
+        if clean is None:
+            out["why"] = "not a report"
+            return out
+        older_ok = _older.ensure_older_table(self.engine)
+        try:
+            with self._lock, session_scope(self.engine) as db:
+                r = db.get(ChatThreadRecord, thread_id)
+                if r is None:
+                    out["why"] = "no such chat"
+                    return out
+                try:
+                    msgs = json.loads(r.messages_json or "[]")
+                    if not isinstance(msgs, list):
+                        msgs = []
+                except Exception:  # noqa: BLE001
+                    msgs = []
+                known: set[str] = set()
+                for m in msgs:
+                    if isinstance(m, dict):
+                        known |= _ca._line_keys(m)
+                if _ca._line_keys(clean) & known:
+                    out["ok"] = True
+                    out["skipped"] = 1
+                    return out
+                at = _ca._fold_index(msgs, clean)
+                if at is not None:
+                    msgs[at] = _ca._folded(msgs[at], clean)
+                    out["folded"] = 1
+                else:
+                    msgs.append(clean)
+                    out["appended"] = 1
+                if len(msgs) > _MAX_MESSAGES and older_ok:
+                    try:
+                        _older.keep_older(db, r, msgs[:-_MAX_MESSAGES], engine=self.engine, kind="comm")
+                        msgs = msgs[-_MAX_MESSAGES:]
+                    except Exception:  # noqa: BLE001 — logged there; they stay live
+                        pass
+                r.messages_json = json.dumps(msgs)
+                r.updated_at = utcnow()
+                if getattr(r, "archived_at", None) is not None:
+                    out["archived"] = True
+                    out["title"] = str(r.title or "")
+                db.add(r)
+                self._index_thread(db, r, msgs)
+                db.commit()
+                out["ok"] = True
+                out["updated_at"] = r.updated_at.isoformat() if r.updated_at else None
+                count = len(msgs)
+        except Exception as exc:  # noqa: BLE001 — never raises; the caller reads ``why``
+            log.warning("report append failed for comm thread %s", thread_id, exc_info=True)
+            return {**out, "ok": False, "why": f"could not append: {type(exc).__name__}", "appended": 0,
+                    "folded": 0}
+        self._publish_updated(thread_id, count)
+        return out
+
+    #: 39-c: the ``setup_json`` key that holds each record's answer to "Send
+    #: this schedule's reports to Telegram?" (``{"<kind>:<id>": "asked" |
+    #: "yes" | "no"}``), at most :data:`REPORT_OUT_MAX` of them.
+    REPORT_OUT_KEY = "report_out"
+    REPORT_OUT_MAX = 200
+
+    def report_out(self, thread_id: str, key: str) -> str:
+        """This chat's answer for the record ``key`` ("" = never asked).
+        Never raises ("" on a read that fails: nothing is sent)."""
+        try:
+            with session_scope(self.engine) as db:
+                r = db.get(ChatThreadRecord, thread_id)
+                setup = json.loads((r.setup_json or "") or "{}") if r is not None else {}
+            got = setup.get(self.REPORT_OUT_KEY) if isinstance(setup, dict) else None
+            val = got.get(key) if isinstance(got, dict) else None
+            return str(val) if isinstance(val, str) else ""
+        except Exception:  # noqa: BLE001
+            return ""
+
+    def set_report_out(self, thread_id: str, key: str, value: str, *, only_from: "tuple[str, ...] | None" = None) -> "tuple[bool, str]":
+        """Compare-and-set this chat's answer for the record ``key``, under
+        this store's lock in one transaction: written only while the stored
+        answer is one of ``only_from`` (None = any); ``value`` "" forgets it.
+        Returns ``(written, previous)``. Never raises (``(False, "")``)."""
+        try:
+            with self._lock, session_scope(self.engine) as db:
+                r = db.get(ChatThreadRecord, thread_id)
+                if r is None:
+                    return False, ""
+                try:
+                    setup = json.loads(r.setup_json or "{}")
+                except Exception:  # noqa: BLE001
+                    setup = {}
+                if not isinstance(setup, dict):
+                    setup = {}
+                answers = setup.get(self.REPORT_OUT_KEY)
+                answers = dict(answers) if isinstance(answers, dict) else {}
+                prev = answers.get(key)
+                prev = prev if isinstance(prev, str) else ""
+                if only_from is not None and prev not in only_from:
+                    return False, prev
+                if value:
+                    answers.pop(key, None)
+                    answers[key] = value
+                    while len(answers) > self.REPORT_OUT_MAX:
+                        answers.pop(next(iter(answers)))
+                else:
+                    answers.pop(key, None)
+                if answers:
+                    setup[self.REPORT_OUT_KEY] = answers
+                else:
+                    setup.pop(self.REPORT_OUT_KEY, None)
+                r.setup_json = json.dumps(setup) if setup else ""
+                db.add(r)
+                db.commit()
+                return True, prev
+        except Exception:  # noqa: BLE001
+            log.warning("could not keep a report answer on %s", thread_id, exc_info=True)
+            return False, ""
+
+    def newest_report(self, thread_id: str, kind: str, record_id: str) -> "dict[str, Any] | None":
+        """The newest report line of the record in this chat (None for
+        none). Never raises."""
+        try:
+            with session_scope(self.engine) as db:
+                r = db.get(ChatThreadRecord, thread_id)
+                msgs = json.loads(r.messages_json or "[]") if r is not None else []
+            for m in reversed(msgs if isinstance(msgs, list) else []):
+                src = m.get("reportFrom") if isinstance(m, dict) else None
+                if isinstance(src, dict) and src.get("kind") == kind and str(src.get("id") or "") == record_id:
+                    return dict(m)
+            return None
+        except Exception:  # noqa: BLE001
+            return None
+
     @staticmethod
     def _revive_if_archived(record: ChatThreadRecord, role: str) -> None:
         """A message FROM the person (role ``user``) on an ARCHIVED
@@ -387,6 +547,12 @@ class CommThreadStore:
                     # what Iron Jarvis committed to.
                     name = who.split(":", 1)[1] if ":" in who else who
                     content = f"{agent_line_label(name)}\n{content}"
+                elif role == "assistant" and isinstance(m.get("reportFrom"), dict):
+                    # Idea 39 (39-c): a REPORT in a phone conversation wears
+                    # the page's report label, so the lane fences it as
+                    # outside data (``chat_refs.fence_agent_lines``) and the
+                    # person's answer to it is read as one.
+                    content = f"{_report_label(m['reportFrom'])}\n{content}"
                 out.append({"role": role, "content": content})
             return out
         except Exception:  # noqa: BLE001 — a read helper must never take out a turn
@@ -425,6 +591,10 @@ class CommThreadStore:
             who = "user"
         else:
             who = str(m.get("panelWho") or "jarvis")
+            if who == "jarvis" and isinstance(m.get("reportFrom"), dict):
+                # 39-c: said as a report, never Iron Jarvis's own words
+                # (``agents/threads._speaker_line`` reads the label).
+                content = f"{_report_label(m['reportFrom'])}\n{content}"
         return {"who": who, "content": content}
 
     def _window(

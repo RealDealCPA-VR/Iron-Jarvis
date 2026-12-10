@@ -129,6 +129,57 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## Reports you can shape and answer (v1.711.0)
+
+A schedule you set up from a chat writes each result back into that chat
+(see "Results come home to the chat that asked"). Now you can say how often
+you want to hear from it, and answer a report right where it is.
+
+**Only when something changed.** Under a report, say "only tell me when
+something changed". On weeks when nothing changed, that schedule writes
+nothing. When something did, you get the full report as before. You can also
+choose on the Schedules row, beside **Reports to**: **When it reports** is
+**Every time**, **Only when something changed**, or **A short line when
+nothing changed** (that writes one line, "Nothing changed since the last
+report."). Each change has an **Undo**. Schedules you already have keep
+reporting every time until you change them.
+
+- Each run is given the words of the last report it wrote, and is asked to
+  say whether anything changed. Iron Jarvis believes "nothing changed" only
+  when its own record of the run agrees: a run that made or changed a file,
+  hit an error, or waits on you is always reported in full.
+- The first run after the change has nothing to compare with, so it reports
+  what it finds.
+- This works for a schedule that runs a task. A schedule that runs a
+  workflow or an event reports every time, and asking for anything else
+  there says so.
+
+**Answer a report.** Type under a report: "change it to Mondays", "only tell
+me when something changed", "pause it until January". "It" means the
+schedule, watcher or goal that wrote the report just above your message. The
+change shows on the usual card, with **Undo**. This works on the Chat page.
+From your phone, Iron Jarvis tells you which schedule you mean and that
+changes are made in the chat on your PC.
+
+**Reports on your phone.** A schedule set up in a conversation you have with
+Iron Jarvis from Telegram, Slack or email reports into that conversation.
+The report is always kept in that chat in Iron Jarvis on your PC. The first
+time, your phone is asked once: "Send this schedule's reports to Telegram?"
+Reply **1** for Yes or **2** for No. After a Yes, each new report also goes
+to the phone (at most one a day for each schedule, as in the chat). After a
+No, they stay on your PC. After that, the destination's own settings decide:
+if you turn its chat off or remove yourself from its allowed people, nothing
+more is sent.
+
+- Nothing from a **Local only** chat or a Local only run ever goes to the
+  phone, and you are not asked.
+- Changing a schedule from the phone still is not possible: the phone
+  conversation cannot show the card with Undo, so it says to make the change
+  in the chat on your PC. A schedule can only be set up from the phone where
+  your phone is already allowed to start that kind of work.
+
+---
+
 ## Press a total to see how it was worked out (v1.710.0)
 
 A figure Iron Jarvis worked out in a chat is now a link too: a total it

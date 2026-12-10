@@ -5,6 +5,9 @@
  * the chat this was set up from, where each result is written, and **Stop
  * reporting** with Undo right after it. Nothing is drawn for a record that
  * reports nowhere (made on a page, or stopped), so a row stays as it was.
+ * 39-c: a schedule that runs a task (``when`` given) also says when it
+ * reports (every time, only when something changed, a short line when nothing
+ * did), changed in place with Undo.
  */
 
 import Link from "next/link";
@@ -12,27 +15,50 @@ import { useState } from "react";
 
 import {
   type ReportsTo as ReportsToRow,
+  REPORT_WHEN_LABEL,
+  REPORT_WHEN_WORDS,
   REPORTS_STOPPED,
   REPORTS_TO,
   STOP_REPORTING,
   setReportTarget,
+  setReportWhen,
 } from "@/lib/reports";
 
 export function ReportsTo({
   kind,
   id,
   to,
+  when,
   onChanged,
 }: {
   kind: string;
   id: string;
   to: ReportsToRow | null | undefined;
+  /** 39-c: when it reports (a schedule that runs a task); absent: not shown. */
+  when?: string;
   onChanged?: () => void;
 }) {
   const [stopped, setStopped] = useState<string>("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  // 39-c: the value just chosen here and the one before it (the Undo).
+  const [chosen, setChosen] = useState<{ now: string; was: string } | null>(null);
   if (!to && !stopped) return null;
+
+  async function changeWhen(value: string, undo = false) {
+    setBusy(true);
+    setError("");
+    try {
+      const out = await setReportWhen(kind, id, value);
+      setChosen(undo ? null : { now: out.when, was: out.previous || "always" });
+      onChanged?.();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "That could not be changed.");
+    } finally {
+      setBusy(false);
+    }
+  }
+  const whenNow = chosen?.now ?? (when && when in REPORT_WHEN_WORDS ? when : "always");
 
   async function change(threadId: string) {
     setBusy(true);
@@ -76,6 +102,40 @@ export function ReportsTo({
           >
             {STOP_REPORTING}
           </button>
+          {when !== undefined ? (
+            <>
+              <select
+                data-testid="reports-when"
+                aria-label={REPORT_WHEN_LABEL}
+                title={REPORT_WHEN_LABEL}
+                value={whenNow}
+                disabled={busy}
+                onClick={(e) => e.stopPropagation()}
+                onChange={(e) => void changeWhen(e.target.value)}
+                className="max-w-full rounded border border-zinc-800 bg-transparent px-1 py-0 text-[11px] text-zinc-400 disabled:opacity-50"
+              >
+                {Object.entries(REPORT_WHEN_WORDS).map(([value, words]) => (
+                  <option key={value} value={value}>
+                    {words}
+                  </option>
+                ))}
+              </select>
+              {chosen ? (
+                <button
+                  type="button"
+                  data-testid="reports-when-undo"
+                  disabled={busy}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    void changeWhen(chosen.was, true);
+                  }}
+                  className="text-accent-soft transition-colors hover:text-accent disabled:opacity-50"
+                >
+                  Undo
+                </button>
+              ) : null}
+            </>
+          ) : null}
         </>
       ) : (
         <>

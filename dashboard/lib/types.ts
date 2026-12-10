@@ -591,6 +591,9 @@ export interface Schedule {
    *  none: made on this page, or Stop reporting). */
   id?: string;
   reports_to?: { thread_id: string; title: string } | null;
+  /** Idea 39 (39-c): when it reports ("always", "changed",
+   *  "changed_brief"); absent on an older daemon (every time). */
+  report_when?: string;
   [k: string]: unknown;
 }
 

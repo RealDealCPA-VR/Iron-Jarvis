@@ -340,6 +340,8 @@ def earlier_result(
     event_bus: Any = None,
     session_id: str | None = None,
     local_only: bool = False,
+    run_id: str = "",
+    label: str = "",
 ) -> tuple[str, str]:
     """``(prompt_block, note)`` for ``context_from``: the other schedule's last
     session summary, capped to :data:`EARLIER_RESULT_CAP` and scanned under
@@ -348,12 +350,19 @@ def earlier_result(
     carries the same sentence for ``last_detail``. H-1 review 2: a result
     of Local only work (the other schedule is Local only, or that run was)
     reaches only a fire that is Local only itself (``local_only``); any
-    other fire is told it was left out. BLOCKING (two DB reads)."""
+    other fire is told it was left out. BLOCKING (two DB reads).
+
+    Idea 39 (39-c): ``run_id`` reads THAT run of the schedule instead of its
+    last one (a ``changed`` schedule's last full report,
+    ``agents/report_shape.baseline_block``) and ``label`` heads the block
+    ("Your last report"); every rule above holds for it unchanged."""
     from ..core.promptguard import guard
 
     missing = f"no earlier result from {other} yet"
     rec = scheduler.get(other) if scheduler is not None else None
     sid = str(getattr(rec, "last_session_id", "") or "") if rec is not None else ""
+    if run_id:
+        sid = str(run_id) if rec is not None else ""
     prev = orchestrator.get_session(sid) if (sid and orchestrator is not None) else None
     summary = str(getattr(prev, "summary", "") or "").strip() if prev is not None else ""
     if not summary:
@@ -376,7 +385,8 @@ def earlier_result(
         session_id=session_id,
         cap=EARLIER_RESULT_CAP,
     ).strip()
-    return f"Earlier result from {other} ({_when(prev)}):\n{text}", ""
+    head = label or f"Earlier result from {other}"
+    return f"{head} ({_when(prev)}):\n{text}", ""
 
 
 def run_pre_run_script(

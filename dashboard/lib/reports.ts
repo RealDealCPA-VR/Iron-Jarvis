@@ -7,7 +7,8 @@
  * the words for each kind (the twin of `REPORT_KIND_WORDS`), the label a
  * report carries when it is sent back to a model (fenced as outside data by
  * the daemon, `chat_refs.REPORT_LINE_PREFIX`), and the one call behind
- * **Stop reporting** and its Undo (`POST /reports/target`).
+ * **Stop reporting** and its Undo (`POST /reports/target`). 39-c: when a
+ * schedule reports (`POST /reports/when`), with Undo.
  */
 
 import { post } from "@/lib/api";
@@ -77,6 +78,27 @@ export function reportRequestLabel(from: ReportFrom): string {
   const name = (from.name ?? "").replace(/[\s"\]]+/g, " ").trim().slice(0, 80);
   const named = name ? ` "${name}"` : "";
   return `[Report from your ${word}${named}, written when it ran. Not your words.]`;
+}
+
+/** When a schedule reports (idea 39, 39-c; `agents/report_shape.
+ *  REPORT_WHEN_WORDS`, one table): every time, only when something changed,
+ *  or a short line when nothing did. */
+export const REPORT_WHEN_WORDS: Readonly<Record<string, string>> = {
+  always: "Every time",
+  changed: "Only when something changed",
+  changed_brief: "A short line when nothing changed",
+};
+export const REPORT_WHEN_LABEL = "When it reports";
+
+/** Change when a schedule reports. Answers what it was, so an Undo puts it
+ *  back with the same call. */
+export async function setReportWhen(
+  kind: string,
+  id: string,
+  when: string,
+): Promise<{ previous: string; when: string }> {
+  const out = await post<{ previous?: string; when?: string }>("/reports/when", { kind, id, when });
+  return { previous: out?.previous ?? "", when: out?.when ?? when };
 }
 
 /** Point a record at a chat, or stop its reports (`threadId` ""). Answers

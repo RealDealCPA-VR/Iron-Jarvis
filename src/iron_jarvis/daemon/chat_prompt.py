@@ -87,6 +87,9 @@ PARTS: tuple[Part, ...] = (
     Part("page", "memory", "attachments", keep=True, where="beside"),
     Part("resources", "plugins", "attachments", keep=True, where="beside"),
     Part("refs", "memory", "attachments", keep=True, where="beside"),
+    # Idea 39 (39-c): the report the person's newest message answers, and
+    # which record "it" is (``agents/report_shape.answer_lines``).
+    Part("report", "memory", "attachments", keep=True, where="beside"),
     Part("skill", "skills", "skills", keep=True, where="beside"),
     Part("roster", "sub_agents", keep=True),
     Part("folder", "memory", "project", keep=True),
@@ -370,6 +373,15 @@ class ChatPrompt:
         if block:
             self._piece("attachments", block)
         self._note("refs", block)
+
+    def report(self, text: str) -> None:
+        """Idea 39 (39-c): the report being answered, said beside the newest
+        message (the app's own words: the record's kind and name, and the one
+        tool that changes it or where it is changed)."""
+        if text:
+            self.tail += _own(text)
+            self._piece("attachments", text)
+        self._note("report", text)
 
     def skill(self, name: str, playbook: str) -> None:
         """The "/" skill's playbook: the person's own request, held at the end."""
