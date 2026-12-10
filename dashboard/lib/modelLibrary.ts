@@ -149,7 +149,10 @@ export function notReadWords(server: string, how: DownloadsRead | ""): string {
   if (how === "unanswered") return `${server || "That computer"} did not answer just now, ${unknown} ${again}`;
   if (how === "unsent") return `${server || "That computer"} answered without its downloads just now, ${unknown} ${again}`;
   if (how === "refused") return `${server || "That computer"} no longer lets this computer see its downloads, ${unknown}`;
-  if (how === "unpaired") return `${server || "That computer"} is on a computer this one is no longer paired with, ${unknown}`;
+  // Fifth review: true of both states "unpaired" stands for (the pairing
+  // was removed, or this computer lost its token for it).
+  if (how === "unpaired")
+    return `${server || "That computer"} can no longer be asked from this computer (the pairing was removed, or has to be made again), ${unknown}`;
   return `This computer cannot see the downloads on ${where} just now, ${unknown} Check on Your other computers asks that computer again.`;
 }
 

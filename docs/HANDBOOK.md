@@ -184,7 +184,12 @@ remove, from this computer.
   then does not start, and the laptop is told why.
 - **Not switched on, or not paired.** A paired computer that has not
   switched it on reads "Free space: not known." with why, and "switch it on
-  there". A server the desk shares for chat only ("Use my models") that is
+  there", but only once that computer has said so. One that has not
+  answered since this computer started (asleep, say) reads that whether it
+  lets this computer see and manage its models is not known, and **Check**
+  on Your other computers asks it again. One that no longer knows the
+  pairing, or runs an older Iron Jarvis without the switch, says that
+  instead. A server the desk shares for chat only ("Use my models") that is
   not one of the desk's own says that, not that the switch is off. A model
   server at an address on another computer that is not
   paired reads "Free space: not known." and why (no model server says how

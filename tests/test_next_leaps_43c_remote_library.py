@@ -1031,6 +1031,21 @@ def test_a_server_shared_for_chat_only_says_so_while_see_and_manage_is_on(tmp_pa
     view = L.library_view(d, "peer-0123456789")
     assert view["summary"] == "Free space: not known. " + L.not_known_words("desk")
     assert view["server"]["download_why"] == L.not_known_words("desk") and _OFF not in view["summary"]
+    # Every other mark this computer can hold for desk, in the words of each place.
+    for mark, words in (
+        (("refused", 0.0, 401), L.forgot_words("desk")),
+        (("refused", 0.0, 404), L.older_words("desk")),
+        (("refused", 0.0), L.not_known_words("desk")),
+        (("unpaired", 0.0, None), L.lost_token_words("desk")),
+        (("unanswered", 0.0), L.not_known_words("desk")),
+        (("unsent", 0.0), L.not_known_words("desk")),
+        (("", 0.0), L.not_known_words("desk")),
+    ):
+        d.peer_library_marks = {"p1": mark}
+        view = L.library_view(d, "peer-0123456789")
+        assert view["summary"] == "Free space: not known. " + words, mark
+        assert view["server"]["download_why"] == words == view["server"]["actions"]["why"], mark
+        assert _OFF not in view["summary"] and "switch it on there" not in view["summary"], mark
 
 
 # --------------------------------------------------------------------------- #

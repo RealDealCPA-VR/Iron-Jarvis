@@ -538,7 +538,7 @@ describe("chat's download card: a download on another computer", () => {
     });
     expect(downloadReads()).toBe(2);
     expect(notRead()).toBe(notReadWords("desk · Ollama", "unpaired"));
-    expect(notRead()).toMatch(/^desk · Ollama is on a computer this one is no longer paired with/);
+    expect(notRead()).toMatch(/^desk · Ollama can no longer be asked from this computer \(the pairing was removed, or has to be made again\)/);
     expect(unlisted()).toBe("");
     await act(async () => {
       await vi.advanceTimersByTimeAsync(NOT_READ_POLL_MS * 3);
@@ -589,6 +589,11 @@ describe("chat's download card: a download on another computer", () => {
     expect(cardRead("peer-9999999999", PAIRING, read, { [PAIRING]: "refused" })).toBe("refused");
     expect(cardRead("peer-9999999999", PAIRING, {}, { [PAIRING]: "" })).toBe("");
     expect(cardRead("peer-9999999999", PAIRING, {}, {})).toBe("unpaired");
+    // Fifth review: this computer lost its token for a pairing it still has:
+    // the same state, and a sentence true of both (never "no longer paired").
+    expect(cardRead("peer-9999999999", PAIRING, {}, { [PAIRING]: "unpaired" })).toBe("unpaired");
+    expect(notReadWords("desk · Ollama", "unpaired")).not.toContain("no longer paired");
+    expect(notReadWords("desk · Ollama", "unpaired")).toContain("the pairing was removed, or has to be made again");
     expect(cardRead("peer-9999999999", PAIRING, {}, null)).toBe("");
     expect(cardRead("peer-9999999999", "", {}, {})).toBe("");
     // The card keeps the pairing it was given; junk is dropped.
