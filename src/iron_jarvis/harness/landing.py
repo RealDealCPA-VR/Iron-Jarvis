@@ -336,6 +336,25 @@ def reversed_words(facts: "dict[str, str] | None") -> str:
     return f"It was merged into {into}, then Undo reversed it, so Merge all leaves it out."
 
 
+#: Next leaps 21-b (D-21.2): why Merge all leaves a fix to Iron Jarvis itself
+#: out (its row carries ``self_fix``, ``night_morning.summary_row``).
+SELF_FIX_WHY = (
+    "A fix to Iron Jarvis itself is not merged with the others: open it, read the change, and merge it "
+    "yourself."
+)
+
+
+def mark_fix_rows(rows: list[dict[str, Any]], fix_threads: "set[str]") -> list[dict[str, Any]]:
+    """21-b review: ``rows`` with ``self_fix`` set on every row whose coding
+    session is a fix's (``improve/self_fix.fix_threads``), not only the
+    fix's own task: a night task that carries on a fix's session (the
+    board's "Do this tonight", the phone's carry-on) has no ``source`` but
+    works on the fix's branch, so Merge all leaves it out the same way.
+    Copies; the rows given are not changed. Pure."""
+    if not fix_threads:
+        return list(rows)
+    return [{**r, "self_fix": True} if str(r.get("thread_id") or "") in fix_threads else r for r in rows]
+
 _STATE_WHY = {
     "failed": "It failed.",
     "needs_you": "It needs you.",
@@ -436,7 +455,9 @@ def night_counts(rows: list[dict[str, Any]], facts: dict[str, "dict[str, str] | 
         f = facts.get(str(r.get("thread_id") or ""))
         g = groups.setdefault(key, {"folder": str(r.get("folder") or ""), "folder_key": key,
                                     "folder_name": str(r.get("folder_name") or ""), "green": 0, "total": 0})
-        if f and f.get("merged_at"):
+        if (f and f.get("merged_at")) or r.get("self_fix"):
+            # 21-b (D-21.2): a fix to Iron Jarvis itself is never one of Merge
+            # all's: the owner merges it after reading it.
             continue
         g["total"] += 1
         if not why_not(r, f) and str(r.get("id") or "") not in stopped:
@@ -583,6 +604,11 @@ def _preview_folder(engine: Any, night: str, key: str, group: list[dict[str, Any
         f = facts.get(str(r.get("thread_id") or ""))
         item = {"task_id": str(r.get("id") or ""), "thread_id": str(r.get("thread_id") or ""),
                 "title": str(r.get("title") or "Night task")}
+        if r.get("self_fix"):
+            # 21-b (D-21.2): listed with why, never a step, never counted.
+            done += 1
+            left.append({**item, "why": SELF_FIX_WHY})
+            continue
         if f and f.get("merged_at"):
             done += 1
             if merge_reversed(f):
@@ -1715,6 +1741,6 @@ __all__ = [
     "settle_note", "settle_put_back", "settle_touched", "settle_view", "settles_for_night", "settling_words", "update_settle",
     "LandRecord", "MERGED", "MOVING", "RUNNING", "STOPPED", "UNDO_PUT_BACK", "UNDO_REFUSED", "UNDO_REVERSE",
     "button_words", "clash_words", "command_for", "create_record", "get_record", "head_words", "into_words",
-    "move_base", "night_counts", "preview", "preview_id", "records_for_night", "result_words", "run",
+    "mark_fix_rows", "move_base", "night_counts", "preview", "preview_id", "records_for_night", "result_words", "run",
     "settle_stale", "stopped_tasks", "undo", "undo_plan", "update_record", "view", "why_not",
 ]

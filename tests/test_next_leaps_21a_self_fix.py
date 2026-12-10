@@ -8,13 +8,14 @@ in Improvements, "Fixes to Iron Jarvis itself", with masked evidence lines,
 characters, every row of Local only work left out and counted, never a
 client's name or a client file's text).
 
-THIS RELEASE SUGGESTS AND RUNS NOTHING (21-b, the night task, is not built):
-"Fix it tonight" is always blocked with ONE sentence, the first that holds of
-D-21.1 (Self-development off; no source folder; a folder that is not Iron
-Jarvis's source or cannot take a branch; the night review and its results
-have not run on this PC for two weeks), and with every gate met the sentence
-says plainly that this version cannot fix itself at night: copy the report.
-Its route answers the same sentence and queues nothing.
+Making one runs nothing. "Fix it tonight" is blocked with ONE sentence, the
+first that holds of D-21.1 (Self-development off; no source folder; a folder
+that is not Iron Jarvis's source or cannot take a branch; the night review
+and its results have not run on this PC for two weeks); its route answers the
+same sentence and queues nothing. CHANGED ON PURPOSE in 21-b
+(``tests/test_next_leaps_21b_queue.py``): with every gate met it is no longer
+refused ("this version cannot fix itself at night"), it queues ONE night
+task in the source folder.
 
 Real platform, real ledger rows and events, the real routes; time through
 ``improve/self_fix.CLOCK`` and the scan's own ``now`` (never a sleep). The
@@ -697,16 +698,17 @@ def test_fix_it_tonight_is_refused_in_its_own_sentence_at_each_gate(desk):
     _ran_for(desk, 13)
     SF.CLOCK = lambda: NOW
     refused(SF.too_soon_words(13), None)
-    # 5. Every gate met: this version cannot fix itself at night, and says so.
+    # 5. Every gate met. CHANGED ON PURPOSE in 21-b: nothing blocks the press,
+    #    and it queues (tests/test_next_leaps_21b_queue.py has the night).
     SF.CLOCK = lambda: NOW + timedelta(days=1, hours=1)
-    refused(SF.NOT_YET, None)
-    assert len(set(said)) == len(said) == 6
+    (it,) = _items(desk)
+    assert it["accept"]["blocked"] == "" and it["accept"]["confirm"] is True
+    assert len(set(said)) == len(said) == 5
     for words in said:
         assert len(re.findall(r"[.!?](?:\s|$)", words)) == 1, words  # ONE sentence each
-    # 21-a review: the wait promises no offer this version would never make:
-    # it says too that this version cannot fix itself at night yet.
+    # 21-b: the wait promises only what this version does once it is over.
     for words in (SF.too_soon_words(None), SF.too_soon_words(13)):
-        assert "this version of Iron Jarvis cannot fix itself at night yet" in words, words
+        assert "cannot fix itself" not in words, words
         assert "offers to fix itself" not in words, words
 
 
@@ -779,19 +781,18 @@ def test_a_client_list_that_cannot_be_read_makes_no_item(desk, monkeypatch):
     assert cluster["self_fix_id"] is None and _rows(desk) == []
 
 
-def test_a_queue_press_never_writes_or_starts_anything(desk):
-    """Mutation guard: the queue never reaches the night shift in 21-a."""
-    src = inspect.getsource(SF)
-    for word in ("add_night_task", "NightTaskRecord", "routes.night", "QUEUED", "status = \"queued\""):
-        assert word not in src, word
+def test_a_refused_queue_press_never_writes_or_starts_anything(desk):
+    """CHANGED ON PURPOSE in 21-b: a press with every gate met queues ONE
+    night task (``tests/test_next_leaps_21b_queue.py``); a press a gate
+    refuses still writes and starts nothing."""
     _on(desk)
     _chat_fail(desk, 5)
     fix_id = _scan(desk)[0]["self_fix_id"]
     desk.platform.config.self_dev_root = str(_source_folder(desk.tmp))
-    _ran_for(desk, 30)
+    _ran_for(desk, 3)
     with pytest.raises(SF.Refused) as got:
         SF.queue(desk.engine, desk.platform.config, fix_id)
-    assert str(got.value) == SF.NOT_YET
+    assert str(got.value) == SF.too_soon_words(3)
     assert [r.status for r in _rows(desk)] == ["waiting"]
     _no_night_task(desk)
 
@@ -962,8 +963,9 @@ def test_the_old_tool_failure_tasks_are_hidden_behind_their_own_line(desk, monke
 
 def test_the_inbox_hands_out_only_the_items_own_routes():
     src = inspect.getsource(collect)
-    paths = set(re.findall(r'f"/self-fixes/\{_seg\(\w+\)\}/([a-z]+)"', src))
-    assert paths == {"queue", "decline", "report"}, paths
+    paths = set(re.findall(r'f"/self-fixes/\{_seg\(\w+\)\}/([a-z\-]+)"', src))
+    # 21-b adds Keep the branch and Throw it away, each the fix's own route.
+    assert paths == {"queue", "decline", "keep", "throw-away", "report"}, paths
     for word in ("SF.queue(", "SF.decline(", "self_fix.queue(", "self_fix.decline("):
         assert word not in src, word
 

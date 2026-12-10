@@ -2597,12 +2597,17 @@ def worse_body(worse: int) -> str:
     return "Undo it or keep it on Improvements." if int(worse) == 1 else "Undo or keep each one on Improvements."
 
 
-def notice_payload(night: str, made: list[dict[str, Any]], worse: int = 0) -> dict[str, Any]:
+def notice_payload(night: str, made: list[dict[str, Any]], worse: int = 0, fixes: int = 0) -> dict[str, Any]:
     """The bell's row. 18-b (D-18.2): ``worse`` results of changes the owner
     accepted may be making things worse: the notice adds "1 change you
     accepted may be making things worse" (the count only, never which
     change); a night that made no suggestion and found one rings with that
-    line as its title."""
+    line as its title.
+
+    21-b: ``fixes`` ready fixes to Iron Jarvis itself not named before: a
+    notice that rings anyway names them ("A fix to Iron Jarvis itself is
+    ready on its own branch."), the count only; they never make it ring (the
+    night shift's own summary already rang for their night task)."""
     by_kind: dict[str, int] = {}
     for m in made:
         kind = str(m.get("kind") or "")
@@ -2614,7 +2619,14 @@ def notice_payload(night: str, made: list[dict[str, Any]], worse: int = 0) -> di
         body = f"{ML.worse_words(w)}. {NOTICE_BODY}" if w else NOTICE_BODY
     else:
         title, body = ML.worse_words(w), worse_body(w)
-    return {"night": night, "made": len(made), "worse": w, "by_kind": by_kind, "title": title, "body": body}
+    out = {"night": night, "made": len(made), "worse": w, "by_kind": by_kind, "title": title, "body": body}
+    f = max(0, int(fixes))
+    if f and (made or w):
+        from .self_fix import told_words
+
+        out["body"] = f"{told_words(f)} {body}"
+        out["fixes"] = f
+    return out
 
 
 def _worse_of(engine: Any, night: str) -> int:
@@ -2820,14 +2832,21 @@ async def announce_once(platform: Any, night: str) -> bool:
             if bus is None:
                 await asyncio.to_thread(_release, engine, night)
                 return False
+            # 21-b: ready fixes to Iron Jarvis itself are named in a notice
+            # that rings anyway (once each), never a ring of their own.
+            from . import self_fix as SF
+
+            fixes = await asyncio.to_thread(SF.ready_untold, engine)
             try:
-                await bus.publish(EventType.IMPROVEMENT_NIGHT_REVIEW, notice_payload(night, made, worse),
-                                  session_id=None)
+                await bus.publish(EventType.IMPROVEMENT_NIGHT_REVIEW,
+                                  notice_payload(night, made, worse, fixes=len(fixes)), session_id=None)
             except Exception:  # noqa: BLE001 — the night's record stands; the next pass rings
                 log.warning("night review %s: the notice could not be sent yet", night, exc_info=True)
                 await asyncio.to_thread(_release, engine, night)
                 return False
             rang = True
+            if fixes:
+                await asyncio.to_thread(SF.mark_told, engine, fixes, night)
             try:
                 await asyncio.to_thread(_stamp, engine, night, rang_at=utcnow())
             except Exception:  # noqa: BLE001 — the bell rang; only the chat line is lost

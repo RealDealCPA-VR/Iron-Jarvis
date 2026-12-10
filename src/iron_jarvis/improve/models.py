@@ -184,9 +184,14 @@ class ChangeResultCheck(SQLModel, table=True):
 
 
 #: 21-a: the states of a fix to Iron Jarvis itself. 21-a uses ``waiting``
-#: and ``declined`` only; the rest are 21-b's (the night task) and 21-c's.
+#: and ``declined`` only; 21-b (the night task, ``improve/self_fix.queue`` and
+#: ``settle``) the rest.
 FIX_WAITING, FIX_DECLINED = "waiting", "declined"
-FIX_STATUSES = (FIX_WAITING, "queued", "running", "ready", "failed", FIX_DECLINED, "kept", "thrown_away")
+FIX_QUEUED, FIX_RUNNING, FIX_READY, FIX_FAILED = "queued", "running", "ready", "failed"
+#: ``kept`` is the word 18-c's results read (``results.SELF_FIX_KEPT``).
+FIX_KEPT, FIX_THROWN_AWAY = "kept", "thrown_away"
+FIX_STATUSES = (FIX_WAITING, FIX_QUEUED, FIX_RUNNING, FIX_READY, FIX_FAILED, FIX_DECLINED, FIX_KEPT,
+                FIX_THROWN_AWAY)
 
 
 class SelfFixRecord(SQLModel, table=True):
@@ -204,9 +209,12 @@ class SelfFixRecord(SQLModel, table=True):
       work left out).
     * ``evidence_json``: at most six masked lines; ``report_md``: the masked,
       scanned report, fenced as data, at most 16,000 characters.
-    * ``status``: ``waiting`` | ``declined`` (Not now) in 21-a; ``queued`` …
-      ``thrown_away`` are 21-b's. ``night_task_id``, ``thread_id``,
-      ``branch``, ``commit_sha`` and ``facts_json`` are 21-b's too.
+    * ``status``: ``waiting`` | ``declined`` (Not now) in 21-a; 21-b's
+      ``queued`` (Fix it tonight: ONE night task in the source folder,
+      ``night_task_id``), ``running`` (its coding session ``thread_id`` on
+      its own ``branch``), ``ready`` / ``failed`` (the task ended; its facts
+      read off the night task's record into ``facts_json``, its commit in
+      ``commit_sha``), ``kept`` (Keep the branch) and ``thrown_away``.
     """
 
     __tablename__ = "selffix"
@@ -230,6 +238,7 @@ class SelfFixRecord(SQLModel, table=True):
 
 
 __all__ = [
-    "ChangeResultCheck", "ChangeResultRecord", "DONE", "FIX_DECLINED", "FIX_STATUSES", "FIX_WAITING",
-    "NightReviewRecord", "RUNNING", "SKIPPED", "SelfFixRecord", "WAITING",
+    "ChangeResultCheck", "ChangeResultRecord", "DONE", "FIX_DECLINED", "FIX_FAILED", "FIX_KEPT", "FIX_QUEUED",
+    "FIX_READY", "FIX_RUNNING", "FIX_STATUSES", "FIX_THROWN_AWAY", "FIX_WAITING", "NightReviewRecord", "RUNNING",
+    "SKIPPED", "SelfFixRecord", "WAITING",
 ]

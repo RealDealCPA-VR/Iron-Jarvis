@@ -270,9 +270,11 @@ const DECISION_PATHS: RegExp[] = [
   // Next leaps 18-b: Undo this change or Keep it on a result that may be
   // making things worse (the result's id is `<kind>:<ref>`).
   new RegExp(`^/changes/results/(coach|skill|skill_refine|habit|lesson|preference):${ID}/(undo|keep)$`),
-  // Next leaps 21-a: Fix it tonight (refused in this version, in one sentence
-  // shown before the press) and Not now on a fix to Iron Jarvis itself.
-  new RegExp(`^/self-fixes/${ID}/(queue|decline)$`),
+  // Next leaps 21-a: Fix it tonight (blocked, in one sentence shown before
+  // the press, until its gates are met) and Not now on a fix to Iron Jarvis
+  // itself; 21-b: Keep the branch and Throw it away once its night task
+  // ended.
+  new RegExp(`^/self-fixes/${ID}/(queue|decline|keep|throw-away)$`),
   // Intent-first release 6: a request that went wrong (Keep as a note, Not
   // needed), and Forget on a way you asked (one, or all at once).
   new RegExp(`^/capability/went-wrong/${ID}/(note|decline)$`),
@@ -295,6 +297,24 @@ export function selfFixReport(item: ImprovementItem): { path: string; label: str
 
 /** 21-a: the press's words when the daemon did not send its own. */
 export const SELF_FIX_COPY = "Copy the report";
+
+/** 21-b: a listed item that waits for nothing (a fix to Iron Jarvis itself
+ *  queued for tonight, or running): shown with its words and its link, never
+ *  counted as waiting and never "answered where it lives". */
+export function waitsForNothing(item: ImprovementItem): boolean {
+  return item.extra.waits_for_nothing === true;
+}
+
+/** 21-b: the one address "Review the change" may open: the fix's own coding
+ *  session in Chat › Code. */
+const SELF_FIX_REVIEW = new RegExp(`^/chat\\?view=code&session=${ID}$`);
+
+/** 21-b: "Review the change" on a fix whose night task ended: its session,
+ *  opened on its Changes pane (null for anything else). */
+export function selfFixReview(item: ImprovementItem): { href: string; label: string } | null {
+  if (item.kind !== "self_fix" || item.extra.review !== true || !item.home) return null;
+  return SELF_FIX_REVIEW.test(item.home.href) ? item.home : null;
+}
 
 /** 21-a: the report's text from its route's answer ("" when it is not one). */
 export function selfFixReportText(answer: unknown): string {
@@ -715,7 +735,16 @@ export function stillWaiting(item: ImprovementItem): boolean {
 export function groupsToShow(
   inbox: ImprovementsInbox,
   gone: ReadonlySet<string>,
-): { kind: string; label: string; items: ImprovementItem[]; more: number; quiet: boolean; count: number }[] {
+): {
+  kind: string;
+  label: string;
+  items: ImprovementItem[];
+  more: number;
+  quiet: boolean;
+  count: number;
+  /** 21-b: how many of this group wait for an answer (drawn or not). */
+  waiting: number;
+}[] {
   return inbox.groups
     .map((g) => {
       const mine = inbox.items.filter((i) => i.kind === g.kind);
@@ -723,10 +752,13 @@ export function groupsToShow(
       // Everything that waits and is not drawn here: past the list's bound,
       // or an item this page could not read.
       // Release 6: a quiet group's "Forget all" line is not one of the
-      // things it counts.
+      // things it counts. 21-b: nor is an item that waits for nothing (the
+      // daemon's count leaves it out too).
       const quiet = g.quiet === true;
-      const counted = quiet ? mine.filter((i) => i.extra.all !== true).length : mine.length;
-      return { kind: g.kind, label: g.label, items, more: Math.max(0, g.count - counted), quiet, count: g.count };
+      const counted = mine.filter((i) => !(quiet && i.extra.all === true) && !waitsForNothing(i)).length;
+      const more = Math.max(0, g.count - counted);
+      const waiting = items.filter((i) => !waitsForNothing(i)).length + more;
+      return { kind: g.kind, label: g.label, items, more, quiet, count: g.count, waiting };
     })
     .filter((g) => g.items.length > 0 || g.more > 0);
 }

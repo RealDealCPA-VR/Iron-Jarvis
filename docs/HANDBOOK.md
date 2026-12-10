@@ -129,6 +129,80 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## Fix it tonight: a fix to Iron Jarvis runs at night on a branch of its own (v1.709.0)
+
+A fix under **Fixes to Iron Jarvis itself** on Improvements can now really
+be done for you. Once every reason it waited is met (Self-development on,
+the source folder named and checked, and the night review and the results of
+changes you accepted run on this PC for two weeks), **Fix it tonight** can
+be pressed. Before you press, it says what it does: "Queues one night task
+in your source folder: it works on a branch of its own, Iron Jarvis commits
+it there, and nothing is merged or pushed.", and what it costs: "It runs on
+the model the night shift uses for that folder and spends that model's plan
+usage (a pay-per-use model only within your monthly limit), and the masked
+problem report is sent to that model." It asks twice. Once a night task ran
+nothing (it was refused at its start), Fix it tonight and Not now are
+offered again.
+
+- **One night task, in your source folder.** It joins tonight's list in
+  Chat › Code with the problem report and fixed rules: fix only what the
+  report names, add a test that fails before the change and passes after it,
+  run only the test files it changed or added (never the whole test suite),
+  never change the version, and never commit or push by itself. The night
+  shift runs it in its own copy of the folder, on a branch of its own, and
+  Iron Jarvis commits the work there when it ends, with the fix's title as
+  the message: the rules and the problem report stay out of the commit. If
+  your own copy of the folder changes while it runs (one of its commands
+  wrote there), the fix is not ready and says so.
+- **It is checked again before it starts.** If Self-development is off by
+  then, the source folder is another folder, or a pay-per-use model has no
+  limit left, it does not start and the fix says why. The night shift's own
+  rules hold as for any night task: a push by it waits for you and is
+  declined when nobody answers.
+- **While it waits.** The fix reads "Queued for tonight", with a link to
+  tonight's list, then "Running now", with a link to its session. Neither
+  counts as waiting for you, on Improvements or in chat.
+- **Cancelled before it ran?** Cancel it on tonight's list or in chat and it
+  does not run; Undo in chat leaves it cancelled. To queue the fix again,
+  press **Fix it tonight** on Improvements.
+- **In the morning.** When the night review has news for you, the text of
+  its notice starts with "A fix to Iron Jarvis itself is ready on its own
+  branch." (once per fix; a ready fix alone never rings it). On Improvements the fix
+  reads, for example, "A fix is ready on its own branch: 2 files changed, 1
+  new test, tests passed.", read from the night task's own record, never from
+  what the model said. When it did not finish, it says "This fix is not
+  ready." and why. It also says on which night its branch was made ("Its
+  branch was made on the night of 26 Oct.") and, when they differ, which
+  version your source folder holds beside the app's. Its three answers:
+  - **Review the change** opens its coding session on the Changes pane, the
+    branch's whole diff.
+  - **Keep the branch** keeps it in your source folder: merge it yourself, or
+    ask a coding session to.
+  - **Throw it away** (asks twice) moves its own copy of the folder to Iron
+    Jarvis's trash and takes the fix off the list; the branch stays in your
+    source folder. Keep the branch pressed elsewhere while that runs (another
+    window, your phone) is answered "That fix was already answered."
+- **Merge all leaves it out.** In Last night, Merge all never merges a fix to
+  Iron Jarvis itself, nor a later night task that carries on the fix's coding
+  session (**Do this tonight** on the board): "open it, read the change, and
+  merge it yourself."
+- **Building it is yours.** A kept fix is a branch in your source folder. It
+  reaches the app you run after a new version is built from that folder and
+  installed; Iron Jarvis does not do that.
+- **Ask in chat.** "What suggestions are waiting?" lists the fix and where it
+  stands; a fix queued for tonight or running comes after the suggestions
+  that wait for an answer and is not in their count. Accepting it from chat answers Fix it tonight (or Keep the branch)
+  and declining it answers Not now (or Throw it away). Fix it tonight and
+  Throw it away ask first, under Auto too, on a card that says what that
+  answer does, for example "Fix it tonight on “…”: Queues one night task in
+  your source folder: …", with what it costs. Keep the branch and Not now
+  have a card with their own words too, except under Auto, where they run as
+  any answer does. Under Don't ask, none of the four asks. If the fix changed
+  while the card waited (it ran, or was answered elsewhere), nothing is done
+  and chat says so.
+
+---
+
 ## Review comments answered while you sleep (v1.708.0)
 
 When people comment on the pull request of a coding session (Chat › Code),

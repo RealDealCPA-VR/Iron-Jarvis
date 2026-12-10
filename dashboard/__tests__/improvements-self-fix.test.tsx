@@ -3,8 +3,8 @@
  * Next leaps 21-a: "Fixes to Iron Jarvis itself" on Improvements.
  *
  *  - the item shows its evidence, and Fix it tonight is BLOCKED with the
- *    daemon's one sentence before any press (this version never queues a
- *    night fix): the button cannot be pressed and nothing is posted;
+ *    daemon's one sentence before any press while a gate is not met: the
+ *    button cannot be pressed and nothing is posted;
  *  - with no source folder, "Copy the report" reads the item's own masked
  *    report (a GET, only when pressed) and copies it; nothing is posted;
  *  - Not now presses its own route;
@@ -12,6 +12,12 @@
  *  - only the item's own routes are decisions or a report to read.
  *  - The Settings row "Iron Jarvis source folder" is picked with the folder
  *    picker (Windows' own in the desktop app).
+ *
+ * Next leaps 21-b: with every gate met, Fix it tonight asks twice and posts
+ * its own route; a fix queued for tonight or running waits for nothing (no
+ * answer, no "answered where it lives", never counted); a fix whose night
+ * task ended offers Review the change (its session, on the Changes pane),
+ * Keep the branch, and Throw it away (twice), each saying what it does.
  *
  * The real ImprovementsInbox and SettingRow; only the network, the event
  * socket and the desktop bridge are stubbed.
@@ -67,9 +73,17 @@ vi.mock("next/link", () => ({
 }));
 
 import type React from "react";
-import { ImprovementsInbox } from "@/components/improvements/ImprovementsInbox";
+import { ImprovementsInbox, PRESS_AGAIN, SECOND_PRESS_AFTER_MS } from "@/components/improvements/ImprovementsInbox";
 import { SettingRow, type SchemaSetting } from "@/components/settings/SettingRow";
-import { isDecisionPath, selfFixReport, type ImprovementItem } from "@/lib/improvements";
+import {
+  groupsToShow,
+  isDecisionPath,
+  selfFixReport,
+  selfFixReview,
+  type ImprovementItem,
+  type ImprovementsInbox as Inbox,
+} from "@/lib/improvements";
+import { PANE_NEXT_KEY } from "@/lib/paneNext";
 
 function fix(blocked = NO_FOLDER) {
   return {
@@ -133,12 +147,12 @@ describe("a fix to Iron Jarvis itself", () => {
     expect(H.posts).toEqual([]);
   });
 
-  it("every gate's sentence is drawn the same way, the version's own included", async () => {
-    const notYet =
-      "This version of Iron Jarvis cannot fix itself at night yet, so nothing is queued: copy the report and give it to a coding session in your source folder.";
-    H.inbox = { ...(H.inbox as object), items: [fix(notYet)] };
+  it("every gate's sentence is drawn the same way, the two-week wait's included", async () => {
+    const tooSoon =
+      "Fix it tonight needs the night review and the results of changes you accepted to have run on this PC for two weeks (so far they have run for 3 days).";
+    H.inbox = { ...(H.inbox as object), items: [fix(tooSoon)] };
     render(<ImprovementsInbox />);
-    expect((await screen.findByTestId("improvement-blocked")).textContent).toBe(notYet);
+    expect((await screen.findByTestId("improvement-blocked")).textContent).toBe(tooSoon);
     expect((screen.getByTestId("improvement-accept") as HTMLButtonElement).disabled).toBe(true);
   });
 
@@ -198,6 +212,195 @@ describe("a fix to Iron Jarvis itself", () => {
     expect(selfFixReport({ ...item, extra: { report_path: "/settings" } })).toBeNull();
     expect(selfFixReport({ ...item, extra: { report_path: "/self-fixes/fix_other/report" } })).toBeNull();
     expect(selfFixReport({ ...item, kind: "report" })).toBeNull();
+  });
+});
+
+// --------------------------------------------------------------------------- //
+// 21-b: Fix it tonight, and the fix's night task on Improvements.
+// --------------------------------------------------------------------------- //
+
+const THREAD = "build_7f3a9c21d0e4";
+const FIX_NOTE =
+  "Queues one night task in your source folder: it works on a branch of its own, Iron Jarvis commits it there, and nothing is merged or pushed.";
+// 21-b review (G10): what it spends and sends is said before the press too
+// (the daemon's ``self_fix.FIX_SAYS``).
+const SPEND_NOTE =
+  "It runs on the model the night shift uses for that folder and spends that model's plan usage (a pay-per-use model only within your monthly limit), and the masked problem report is sent to that model.";
+const FIX_SAYS = `${FIX_NOTE} ${SPEND_NOTE}`;
+const QUEUED_WORDS =
+  "Queued for tonight: it runs in your source folder on a branch of its own, and nothing is merged or pushed.";
+const READY_WORDS =
+  "A fix is ready on its own branch: 2 files changed, 1 new test, tests passed. This fix reaches your app only after a new version is built from this folder and installed. Iron Jarvis does not do that.";
+const KEEP_NOTE = "Its branch stays in your source folder: merge it yourself, or ask a coding session to.";
+const THROW_NOTE =
+  "Its own copy of the folder goes to Iron Jarvis's trash and the fix leaves this list; its branch stays in your source folder.";
+
+function openFix() {
+  const f = fix("");
+  return {
+    ...f,
+    accept: { ...f.accept, note: FIX_SAYS, confirm: true, blocked: "" },
+    home: null,
+    extra: { ...f.extra, gate: "open", status: "waiting" },
+  };
+}
+
+function queuedFix(id = FID) {
+  return {
+    ...fix(),
+    id: `self_fix:${id}`,
+    ref: id,
+    why: QUEUED_WORDS,
+    accept: null,
+    decline: null,
+    home: { href: "/chat?view=code", label: "See tonight's list in Chat › Code" },
+    extra: { report_path: `/self-fixes/${id}/report`, copy_label: "Copy the report", status: "queued",
+             waits_for_nothing: true },
+  };
+}
+
+function readyFix(committed = true) {
+  return {
+    ...fix(),
+    why: READY_WORDS,
+    accept: committed
+      ? { label: "Keep the branch", method: "POST", path: `/self-fixes/${FID}/keep`, body: {}, note: KEEP_NOTE,
+          confirm: false, blocked: "" }
+      : null,
+    decline: { label: "Throw it away", method: "POST", path: `/self-fixes/${FID}/throw-away`, body: {},
+               note: THROW_NOTE, confirm: true, blocked: "" },
+    home: { href: `/chat?view=code&session=${THREAD}`, label: "Review the change" },
+    extra: { report_path: `/self-fixes/${FID}/report`, copy_label: "Copy the report", status: "ready",
+             review: true, branch: "night/fix-pdf-rotation" },
+  };
+}
+
+function onlyThese(items: unknown[], count: number) {
+  H.inbox = {
+    items, groups: [{ kind: "self_fix", label: "Fixes to Iron Jarvis itself", count, shown: items.length }],
+    total: count, unreadable: [], hidden: [], results: [],
+  };
+}
+
+describe("21-b: Fix it tonight", () => {
+  it("with every gate met, says what it does before the press, asks twice, then posts its own route", async () => {
+    let now = 1_000_000;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    H.answer = { id: FID, status: "queued", task_id: "night_1", note: "Queued for tonight." };
+    onlyThese([openFix()], 1);
+    render(<ImprovementsInbox />);
+    expect((await screen.findByTestId("improvement-does")).textContent).toBe(FIX_SAYS);
+    expect(screen.queryByTestId("improvement-blocked")).toBeNull();
+    const press = screen.getByTestId("improvement-accept") as HTMLButtonElement;
+    expect(press.disabled).toBe(false);
+    fireEvent.click(press);
+    expect(press.textContent).toBe(PRESS_AGAIN);
+    expect(H.posts).toEqual([]);
+    now += SECOND_PRESS_AFTER_MS + 1;
+    fireEvent.click(press);
+    await waitFor(() => expect(H.posts).toEqual([`/self-fixes/${FID}/queue`]));
+    await waitFor(() => expect(screen.getByTestId("improvements-note").textContent).toBe("Queued for tonight."));
+  });
+
+  it("a fix queued for tonight waits for nothing: its words and Tonight's list, no answer, never counted", async () => {
+    onlyThese([queuedFix()], 0);
+    render(<ImprovementsInbox />);
+    const card = await screen.findByTestId(`improvement-self_fix:${FID}`);
+    expect(card.textContent).toContain(QUEUED_WORDS);
+    expect(screen.queryByTestId("improvement-accept")).toBeNull();
+    expect(screen.queryByTestId("improvement-decline")).toBeNull();
+    expect(screen.queryByTestId("improvement-offer-only")).toBeNull();
+    const home = screen.getByTestId("improvement-home");
+    expect(home.getAttribute("href")).toBe("/chat?view=code");
+    expect(home.textContent).toBe("See tonight's list in Chat › Code");
+    // Nothing waits for you: no count on the page or on its group.
+    expect(screen.queryByTestId("improvements-count")).toBeNull();
+    expect(screen.getByTestId("improvements-group-self_fix").querySelector("h2")!.textContent).toBe(
+      "Fixes to Iron Jarvis itself",
+    );
+  });
+
+  it("the counts leave out what waits for nothing, beside one that waits", async () => {
+    onlyThese([openFix(), queuedFix("fix_00000000000b")], 1);
+    render(<ImprovementsInbox />);
+    await screen.findByTestId("improvement-self_fix:fix_00000000000b");
+    expect(screen.getByTestId("improvements-count").textContent).toBe("1 suggestion is waiting for you.");
+    expect(screen.getByTestId("improvements-group-self_fix").querySelector("h2")!.textContent).toBe(
+      "Fixes to Iron Jarvis itself · 1",
+    );
+    expect(screen.queryByTestId("improvements-more-self_fix")).toBeNull();
+    // Past the list's bound: 3 wait, one is drawn, so 2 more (the queued one is not one of them).
+    const groups = groupsToShow(
+      { ...(H.inbox as Inbox), groups: [{ kind: "self_fix", label: "Fixes", count: 3, shown: 2 }],
+        items: [openFix(), queuedFix("fix_00000000000b")] as unknown as ImprovementItem[] },
+      new Set(),
+    );
+    expect(groups.map((g) => [g.more, g.waiting])).toEqual([[2, 3]]);
+  });
+
+  it("a fix whose night task ended: Review the change opens its session on the Changes pane", async () => {
+    window.localStorage.setItem(PANE_NEXT_KEY, "terminal");
+    onlyThese([readyFix()], 1);
+    render(<ImprovementsInbox />);
+    const card = await screen.findByTestId(`improvement-self_fix:${FID}`);
+    expect(card.textContent).toContain(READY_WORDS);
+    const review = screen.getByTestId("improvement-home");
+    expect(review.textContent).toBe("Review the change");
+    expect(review.getAttribute("href")).toBe(`/chat?view=code&session=${THREAD}`);
+    fireEvent.click(review);
+    expect(window.localStorage.getItem(PANE_NEXT_KEY)).toBe("changes");
+    expect(screen.getByTestId("improvement-does").textContent).toBe(KEEP_NOTE);
+    expect(screen.getByTestId("improvement-does-decline").textContent).toBe(THROW_NOTE);
+    expect(screen.getByTestId("improvement-accept").textContent).toBe("Keep the branch");
+  });
+
+  it("Keep the branch posts its own route and says the route's words", async () => {
+    const said = "Kept: the branch night/fix-pdf-rotation stays in your source folder. Merge it yourself, or ask a coding session to.";
+    H.answer = { id: FID, status: "kept", note: said };
+    onlyThese([readyFix()], 1);
+    render(<ImprovementsInbox />);
+    fireEvent.click(await screen.findByTestId("improvement-accept"));
+    await waitFor(() => expect(H.posts).toEqual([`/self-fixes/${FID}/keep`]));
+    await waitFor(() => expect(screen.getByTestId("improvements-note").textContent).toBe(said));
+  });
+
+  it("Throw it away asks twice, posts its own route, and says what it did", async () => {
+    let now = 1_000_000;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const said = "Thrown away: its own copy of the folder is in Iron Jarvis's trash, and the branch stays.";
+    H.answer = { id: FID, status: "thrown_away", note: said };
+    onlyThese([readyFix()], 1);
+    render(<ImprovementsInbox />);
+    const away = await screen.findByTestId("improvement-decline");
+    fireEvent.click(away);
+    expect(away.textContent).toBe(PRESS_AGAIN);
+    expect(H.posts).toEqual([]);
+    now += SECOND_PRESS_AFTER_MS + 1;
+    fireEvent.click(away);
+    await waitFor(() => expect(H.posts).toEqual([`/self-fixes/${FID}/throw-away`]));
+    await waitFor(() => expect(screen.getByTestId("improvements-note").textContent).toBe(said));
+  });
+
+  it("a night task that committed nothing offers no Keep, only Throw it away with its words", async () => {
+    onlyThese([readyFix(false)], 1);
+    render(<ImprovementsInbox />);
+    await screen.findByTestId(`improvement-self_fix:${FID}`);
+    expect(screen.queryByTestId("improvement-accept")).toBeNull();
+    expect(screen.getByTestId("improvement-does").textContent).toBe(THROW_NOTE);
+    expect(screen.getByTestId("improvement-decline").textContent).toBe("Throw it away");
+  });
+
+  it("only the fix's own routes are its answers, and only its own session is a review", () => {
+    expect(isDecisionPath(`/self-fixes/${FID}/keep`)).toBe(true);
+    expect(isDecisionPath(`/self-fixes/${FID}/throw-away`)).toBe(true);
+    expect(isDecisionPath(`/self-fixes/${FID}/throw-away/now`)).toBe(false);
+    expect(isDecisionPath(`/self-fixes/${FID}/discard`)).toBe(false);
+    const item = readyFix() as unknown as ImprovementItem;
+    expect(selfFixReview(item)).toEqual({ href: `/chat?view=code&session=${THREAD}`, label: "Review the change" });
+    expect(selfFixReview({ ...item, home: { href: "https://example.invalid/x", label: "x" } })).toBeNull();
+    expect(selfFixReview({ ...item, home: { href: `/chat?view=code&session=${THREAD}&beside=x`, label: "x" } })).toBeNull();
+    expect(selfFixReview({ ...item, extra: { ...item.extra, review: false } })).toBeNull();
+    expect(selfFixReview({ ...item, kind: "report" })).toBeNull();
   });
 });
 

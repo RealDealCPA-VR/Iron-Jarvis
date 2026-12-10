@@ -63,6 +63,7 @@ import { LoadFailedLine } from "@/components/LoadFailedLine";
 import { Empty } from "@/components/ui";
 import { RehearsalReport, decodeRehearsal, type RehearsalView } from "@/components/RehearsalReport";
 import { AskStopLine } from "@/components/improvements/AskStopLine";
+import { choosePaneNext } from "@/lib/paneNext";
 import {
   CUT_NOTE,
   IMPROVEMENTS_PATH,
@@ -94,6 +95,8 @@ import {
   reportPreview,
   selfFixReport,
   selfFixReportText,
+  selfFixReview,
+  waitsForNothing,
   resultAnswerWords,
   decodeNightReview,
   groupsToShow,
@@ -390,6 +393,7 @@ function ImprovementCard({
   const preview = reportPreview(item);
   const copyText = reportCopy(item);
   const selfFix = selfFixReport(item);
+  const review = selfFixReview(item);
   const extensions = missingExtensions(item);
   return (
     <li
@@ -457,7 +461,14 @@ function ImprovementCard({
           {item.decline.note}
         </p>
       ) : null}
-      {!item.accept && !item.decline ? (
+      {review && accept && item.decline?.note ? (
+        // 21-b: both answers on a fix whose night task ended say what they do
+        // (Throw it away asks twice; its words are never only a hover).
+        <p data-testid="improvement-does-decline" className="text-[12px] text-zinc-500">
+          {item.decline.note}
+        </p>
+      ) : null}
+      {!item.accept && !item.decline && !waitsForNothing(item) ? (
         <p data-testid="improvement-offer-only" className="text-[12px] text-zinc-500">
           {OFFER_ONLY_NOTE}
         </p>
@@ -509,6 +520,9 @@ function ImprovementCard({
           <Link
             href={item.home.href}
             data-testid="improvement-home"
+            // 21-b: "Review the change" opens the fix's session on its Changes
+            // pane (the branch's whole diff).
+            onClick={review ? () => choosePaneNext("changes") : undefined}
             className="rounded-md px-2 py-1 text-[12px] text-accent-soft underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/50"
           >
             {item.home.label}
@@ -685,10 +699,13 @@ export function ImprovementsInbox() {
       // Release 6: an item whose one answer is its decline (Forget this)
       // says what its route did ("This can't be undone").
       const onlyDecline = !item.accept && !!item.decline;
+      // 21-b: Throw it away says what it did (where the folder went, and that
+      // the branch stays).
+      const declineSays = onlyDecline || selfFixReview(item) !== null;
       setNote(
         accepted
           ? said || acceptedWords(item.kind)
-          : stopped || onlyDecline
+          : stopped || declineSays
             ? said || TAKEN_OFF
             : TAKEN_OFF,
       );
@@ -718,7 +735,8 @@ export function ImprovementsInbox() {
   const groups = useMemo(() => (inbox ? groupsToShow(inbox, gone) : []), [inbox, gone]);
   shownGroups.current = groups;
   // Release 6: a quiet group (the ways you ask for things) waits for nothing.
-  const waiting = groups.reduce((n, g) => (g.quiet ? n : n + g.items.length + g.more), 0);
+  // 21-b: nor does a fix queued for tonight or running (`g.waiting`).
+  const waiting = groups.reduce((n, g) => (g.quiet ? n : n + g.waiting), 0);
   // 03-d: a kind stopped since (here, on another door) needs no question.
   const openAsk = ask && !inbox?.stoppedKinds.some((k) => k.kind === ask.view.kind) ? ask : null;
   const askAt = openAsk ? askSpot(openAsk, groups) : null;
@@ -791,7 +809,11 @@ export function ImprovementsInbox() {
       {groups.map((g) => (
         <section key={g.kind} data-testid={`improvements-group-${g.kind}`} aria-label={g.label} className="space-y-2">
           <h2 className="text-[13px] font-medium text-zinc-300">
-            {g.label} <span className="text-zinc-500">· {g.quiet ? g.count : g.items.length + g.more}</span>
+            {g.label}
+            {/* 21-b: a group holding only what waits for nothing shows no count. */}
+            {g.quiet || g.waiting > 0 ? (
+              <span className="text-zinc-500">{` · ${g.quiet ? g.count : g.waiting}`}</span>
+            ) : null}
           </h2>
           <ul className="space-y-2">
             {askAt && !askAt.top && askAt.group === g.kind && askAt.after < 0 ? (

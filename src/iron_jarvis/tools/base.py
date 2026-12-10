@@ -172,9 +172,11 @@ class SpendCheck:
     irreversible: bool = False
     #: The owner, 2026-12-04 ("if it is on auto mode it should simply do the
     #: work"): Auto drops this verdict, so the call is decided like any other
-    #: under Auto's own rules. Only the git guard sets it, and only for
-    #: everyday git and GitHub work (``harness/git_guard.auto_runs``); what
-    #: cannot be put back keeps False and cards in every level.
+    #: under Auto's own rules. The git guard sets it for everyday git and
+    #: GitHub work (``harness/git_guard.auto_runs``), and next leaps 21-b's
+    #: ``suggestion_answer`` for a fix's Keep the branch and Not now (a card
+    #: with words, never one Auto did not ask before); what cannot be put back
+    #: keeps False and cards in every level.
     auto_skips: bool = False
     #: Next leaps 23-c: a card the approval shows IN FULL instead of the
     #: one-line ``words`` (the council's start card, ``council.Prepared.card``):

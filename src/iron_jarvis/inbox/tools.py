@@ -53,6 +53,12 @@ made. "Run the night review now" arms ``night_review_run``
 one sentence that says why Fix it tonight waits, and ``suggestion_list`` with
 ``report`` (its id) gives its masked problem report, the text the page's
 "Copy the report" copies, so chat and the phone reach it too.
+
+21-b review: a listed item that waits for nothing (a fix queued for tonight,
+or running: :func:`waits_for_nothing`) is in no count of ``suggestion_list``,
+as on the page and in the daemon's ``total``: the header is that total, "The
+other N" counts only the waiting items not shown, ``from_last_night`` counts
+the same way, and those items follow under :data:`STANDING_HEAD`.
 """
 
 from __future__ import annotations
@@ -60,9 +66,10 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+from collections import OrderedDict
 from typing import Any
 
-from ..tools.base import Reversibility, RiskClass, Tool, ToolContext, ToolResult
+from ..tools.base import Reversibility, RiskClass, SpendCheck, Tool, ToolContext, ToolResult
 
 log = logging.getLogger(__name__)
 
@@ -82,6 +89,9 @@ ANSWERS = ("accept", "decline")
 RESULT_ANSWERS = ("undo", "keep")
 
 NOTHING_WAITING = "No suggestion is waiting for an answer."
+#: 21-b review: the heading of the listed items that wait for no answer (a
+#: fix queued for tonight or running), after those that do; never counted.
+STANDING_HEAD = "Also on the list, with nothing to answer now:"
 #: Intent-first release 6: the heading of the ways the user asked that did
 #: the job (kept on this PC; each forgotten with suggestion_answer decline).
 ASKED_HEAD = ("How the user asked for things, kept on this PC from replies that did the job (to forget one, or "
@@ -99,6 +109,22 @@ REPORT_LEAD = "The problem report of “{}”, the same text Copy the report giv
 REPORT_GONE = ("No fix to Iron Jarvis itself {!r} is waiting now (it may have been answered), so it has no report "
                "to copy. Call suggestion_list.")
 REPORT_UNREADABLE = "The problem report could not be read just now."
+#: 21-b review: a fix whose press is no longer the one its card named.
+FIX_CHANGED = (
+    "This fix changed while the card waited, so nothing was done: call suggestion_list to see what it offers now."
+)
+#: How many cards' presses are remembered (the newest; one message rarely
+#: carries more than a few).
+_CARDED_KEEP = 64
+#: The route each press of a fix's item takes (``inbox/collect.self_fix_item``).
+_FIX_PRESS_BY_PATH = (("/queue", "queue"), ("/decline", "not_now"), ("/keep", "keep"), ("/throw-away", "throw"))
+
+
+def _fix_press(press: "dict[str, Any] | None") -> str:
+    """Which press of a fix's item ``press`` is, read from its own route
+    (``improve/self_fix.PRESS_*``); "" for none."""
+    path = str((press or {}).get("path") or "") if isinstance(press, dict) else ""
+    return next((name for tail, name in _FIX_PRESS_BY_PATH if path.endswith(tail)), "")
 
 
 def _d(platform: Any) -> Any:
@@ -167,6 +193,14 @@ def wall_noticed(platform: Any, items: list[dict[str, Any]]) -> None:
             it["extra"] = {**(it.get("extra") or {}), "walled": True}
 
 
+def waits_for_nothing(it: dict[str, Any]) -> bool:
+    """21-b: a listed item that waits for no answer (``extra.
+    waits_for_nothing``: a fix queued for tonight, or running). The daemon's
+    ``total`` and the page leave it out of every count; so does chat."""
+    extra = it.get("extra")
+    return isinstance(extra, dict) and extra.get("waits_for_nothing") is True
+
+
 def _line(n: int, it: dict[str, Any], label: str) -> str:
     bits = [f"{n}. [{it.get('id')}] {label}: {chat_title(it)}"]
     if it.get("about"):
@@ -184,6 +218,15 @@ def _line(n: int, it: dict[str, Any], label: str) -> str:
         # the Directory's own step, never chat's.
         bits.append(f"({'; '.join(names)} in the Directory can do it: each is connected there, not from chat)")
     acc, dec = it.get("accept"), it.get("decline")
+    fix_extra = (it.get("extra") or {}) if it.get("kind") == "self_fix" else {}
+    if fix_extra.get("waits_for_nothing"):
+        # 21-b: a fix queued for tonight (or running) waits for nothing.
+        bits.append(f"— {str(it.get('why') or '').strip()} Nothing to answer now.".replace("—  ", "— "))
+        return " ".join(bits)
+    if fix_extra.get("review"):
+        # 21-b: what its night task did, read from its record, and where to
+        # read the change (its coding session).
+        bits.append(f"({str(it.get('why') or '').strip()} Review the change in its coding session in Chat › Code.)")
     if acc is None and dec is None:
         bits.append("— answered only on its own page, not from chat.")
     else:
@@ -192,9 +235,13 @@ def _line(n: int, it: dict[str, Any], label: str) -> str:
             word = acc.get("label") or "Accept"
             if acc.get("blocked"):
                 word += f" (cannot right now: {acc['blocked']})"
+            elif fix_extra and acc.get("note"):
+                # 21-b: what Fix it tonight (or Keep the branch) does, before the card.
+                word += f" ({acc['note']})"
             opts.append(f"accept = {word}")
         if dec:
-            opts.append(f"decline = {dec.get('label') or 'Decline'}")
+            said = f" ({dec['note']})" if fix_extra.get("review") and dec.get("note") else ""
+            opts.append(f"decline = {dec.get('label') or 'Decline'}{said}")
         if isinstance(it.get("stop"), dict):
             # 03-a: the third answer of a suggestion noticed in the work.
             opts.append(f"{it['stop'].get('label') or 'Stop suggesting this kind'} = decline with stop_kind true")
@@ -294,19 +341,31 @@ class SuggestionListTool(Tool):
             return await self._report(items, rid)
         if (args or {}).get("from_last_night") is True:
             return await self._last_night(items, unreadable, LABELS)
+        # 21-b review: a listed item that waits for nothing (a fix queued for
+        # tonight, or running) is in no count: the header is the daemon's own
+        # total of what waits for an answer (never len(items)), and those
+        # items follow under their own heading.
+        asks = [i for i in items if not waits_for_nothing(i)]
+        standing = [i for i in items if waits_for_nothing(i)]
         lines: list[str] = []
-        if not items:
+        if not asks:
             lines.append(NOTHING_WAITING)
         else:
-            total = int(got.get("total") or len(items))
+            total = max(int(got.get("total") or 0), len(asks))
+            shown = min(len(asks), LIST_MAX)
             lines.append(f"{total} suggestion{'s' if total != 1 else ''} waiting for an answer:")
-            for n, it in enumerate(items[:LIST_MAX], 1):
+            for n, it in enumerate(asks[:LIST_MAX], 1):
                 lines.append(_line(n, it, LABELS.get(str(it.get("kind") or ""), "Suggestion")))
-            if total > min(len(items), LIST_MAX):
-                lines.append(f"(The other {total - min(len(items), LIST_MAX)} are on the Improvements page.)")
+            if total > shown:
+                lines.append(f"(The other {total - shown} are on the Improvements page.)")
         if unreadable:
             # A store that could not be read is never "nothing waiting".
             lines.append("Could not be read just now, so there may be more: " + ", ".join(unreadable) + ".")
+        if standing:
+            lines.append(STANDING_HEAD)
+            first = min(len(asks), LIST_MAX) + 1
+            for n, it in enumerate(standing[:LIST_MAX], first):
+                lines.append(_line(n, it, LABELS.get(str(it.get("kind") or ""), "Suggestion")))
         # 18-a: the results of changes already accepted, under their own
         # heading (they wait for nothing, so they are in no count above).
         results = [r for r in got.get("results") or [] if isinstance(r, dict)]
@@ -332,7 +391,7 @@ class SuggestionListTool(Tool):
             lines += [_line(n, it, "Kept") for n, it in enumerate(asked[:LIST_MAX], 1)]
         rows = [
             {"id": it.get("id"), "kind": it.get("kind"), "title": chat_title(it)}
-            for it in (items[:LIST_MAX] + asked[:LIST_MAX])
+            for it in (asks[:LIST_MAX] + standing[:LIST_MAX] + asked[:LIST_MAX])
         ]
         return ToolResult(ok=True, output="\n".join(lines), data={"suggestions": rows, "total": got.get("total", 0)})
 
@@ -352,15 +411,22 @@ class SuggestionListTool(Tool):
             if night and isinstance((it.get("extra") or {}).get("night"), dict)
             and str(it["extra"]["night"].get("night") or "") == night
         ]
+        # 21-b review: one it made that waits for nothing now (a fix queued
+        # for tonight, or running) is not counted as still waiting.
+        asks = [it for it in mine if not waits_for_nothing(it)]
+        standing = [it for it in mine if waits_for_nothing(it)]
+
+        def told(k: int, it: dict[str, Any]) -> str:
+            line = _line(k, it, labels.get(str(it.get("kind") or ""), "Suggestion"))
+            why = str((it.get("extra") or {}).get("night", {}).get("why") or "").strip()
+            return f"{line} Why: {why}" if why else line
+
         lines: list[str] = []
-        if mine:
-            n = len(mine)
+        if asks:
+            n = len(asks)
             lines.append(f"Last night's review made {n} suggestion{'s' if n != 1 else ''} that still "
                          f"wait{'s' if n == 1 else ''} for an answer ({night}):")
-            for k, it in enumerate(mine[:LIST_MAX], 1):
-                line = _line(k, it, labels.get(str(it.get("kind") or ""), "Suggestion"))
-                why = str((it.get("extra") or {}).get("night", {}).get("why") or "").strip()
-                lines.append(f"{line} Why: {why}" if why else line)
+            lines += [told(k, it) for k, it in enumerate(asks[:LIST_MAX], 1)]
         elif not night and not enabled(getattr(self.platform, "config", None)):
             lines.append(LAST_NIGHT_NOT_ON)
         else:
@@ -369,9 +435,13 @@ class SuggestionListTool(Tool):
                 lines.append(skipped)
         if unreadable:
             lines.append("Could not be read just now, so there may be more: " + ", ".join(unreadable) + ".")
-        rows = [{"id": it.get("id"), "kind": it.get("kind"), "title": chat_title(it)} for it in mine[:LIST_MAX]]
+        if standing:
+            lines.append(STANDING_HEAD)
+            lines += [told(k, it) for k, it in enumerate(standing[:LIST_MAX], min(len(asks), LIST_MAX) + 1)]
+        rows = [{"id": it.get("id"), "kind": it.get("kind"), "title": chat_title(it)}
+                for it in asks[:LIST_MAX] + standing[:LIST_MAX]]
         return ToolResult(ok=True, output="\n".join(lines),
-                          data={"suggestions": rows, "total": len(mine), "night": night})
+                          data={"suggestions": rows, "total": len(asks), "night": night})
 
     async def _report(self, items: list[dict[str, Any]], rid: str) -> ToolResult:
         """21-a: "Copy the report" in chat (and so from the phone): the masked
@@ -687,10 +757,59 @@ class SuggestionAnswerTool(Tool):
 
     def __init__(self, platform: Any) -> None:
         self.platform = platform
+        #: 21-b review: the press each fix's card was shown for, by (the
+        #: message's ``ToolContext.own_id``, the id, the answer), so a fix
+        #: that changed while its card waited is never pressed in another
+        #: press's place (:data:`FIX_CHANGED`).
+        self._carded: "OrderedDict[tuple[str, str, str], str]" = OrderedDict()
+
+    async def spend_check(self, args: dict[str, Any], ctx: ToolContext) -> "SpendCheck | None":
+        """21-b review: on a fix to Iron Jarvis itself (``self_fix:<id>``) the
+        card says what THIS press does, in the words its item shows beside
+        it (``improve/self_fix.card_words``): Fix it tonight (a night task in
+        the source folder, the night shift's model and plan usage, the masked
+        report sent to it) cards every time and only where someone can be
+        asked, like queuing any night task (``night_task_add``); Throw it away
+        (its copy of the folder to the trash; the page asks twice) cards every
+        time; Keep the branch and Not now carry their words and Auto decides
+        them as before. "Don't ask" drops each, as it drops every card. A fix
+        that cannot be read cards the widest press of that answer. Every
+        other suggestion: no opinion (the ask tier's own card)."""
+        args = args if isinstance(args, dict) else {}
+        sid = str(args.get("id") or "").strip()
+        answer = str(args.get("answer") or "").strip().lower()
+        if not sid.startswith("self_fix:") or answer not in ANSWERS or args.get("stop_kind") is True:
+            return None
+        from ..improve import self_fix as SF
+
+        try:
+            row = await asyncio.to_thread(SF.get, self.platform.engine, sid.split(":", 1)[1])
+        except SF.NotFound:
+            return None  # execute refuses in words: nothing waits under that id
+        except Exception:  # noqa: BLE001 — not read: the widest press's card
+            log.warning("suggestion_answer: the fix %s could not be read for its card", sid, exc_info=True)
+            row = None
+        press = SF.press_of(row, answer)
+        own = str(getattr(ctx, "own_id", "") or "")
+        if own:
+            self._carded[(own, sid, answer)] = press
+            self._carded.move_to_end((own, sid, answer))
+            while len(self._carded) > _CARDED_KEEP:
+                self._carded.popitem(last=False)
+        if not press:
+            return None  # queued, running or answered: execute says so in words
+        words = SF.card_words(row, answer)
+        if press == SF.PRESS_QUEUE:
+            return SpendCheck(ask=True, words=words, dont_ask_skips=True, attended_only=True)
+        if press == SF.PRESS_THROW:
+            return SpendCheck(ask=True, words=words, dont_ask_skips=True)
+        return SpendCheck(ask=True, words=words, dont_ask_skips=True, auto_skips=True)
 
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         sid = str(args.get("id") or "").strip()
         answer = str(args.get("answer") or "").strip().lower()
+        own = str(getattr(ctx, "own_id", "") or "")
+        carded = self._carded.pop((own, sid, answer), None) if own else None
         if answer in RESULT_ANSWERS:
             return await self._result(sid, answer)
         if answer not in ANSWERS:
@@ -718,6 +837,18 @@ class SuggestionAnswerTool(Tool):
                 return ToolResult(ok=False, error="Only a suggestion Iron Jarvis noticed in your work can "
                                                   "stop its kind, with the answer decline.", data={"door": HREF})
             press = it["stop"]
+        fix_extra = (it.get("extra") or {}) if it.get("kind") == "self_fix" else {}
+        if not isinstance(press, dict) and fix_extra.get("waits_for_nothing"):
+            # 21-b: a fix queued for tonight or running has no answer: say
+            # where it stands, never "answered only on its own page".
+            return ToolResult(ok=False, error=f"Nothing to answer now. {str(it.get('why') or '').strip()}".strip(),
+                              data={"door": HREF})
+        if not isinstance(press, dict) and fix_extra.get("review"):
+            # 21-b: a night task that committed nothing has no Keep.
+            from ..improve import self_fix as SF
+
+            return ToolResult(ok=False, error=f"{SF.NOTHING_TO_KEEP} Its one answer is decline (Throw it away).",
+                              data={"door": HREF})
         if not isinstance(press, dict):
             return ToolResult(
                 ok=False,
@@ -728,6 +859,10 @@ class SuggestionAnswerTool(Tool):
         if press.get("blocked"):
             return ToolResult(ok=False, error=f"It cannot be {answer}ed right now: {press['blocked']}",
                               data={"door": HREF})
+        if it.get("kind") == "self_fix" and carded is not None and carded != _fix_press(press):
+            # 21-b review: the fix changed while its card waited (it ran, or
+            # was answered elsewhere): never another press than the card said.
+            return ToolResult(ok=False, error=FIX_CHANGED, data={"door": HREF})
         extra_in = it.get("extra") if isinstance(it.get("extra"), dict) else {}
         if answer == "accept" and extra_in.get("page_only_accept"):
             # Problem reports 2c: Send opens a page in the browser for the

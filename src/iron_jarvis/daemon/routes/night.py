@@ -420,7 +420,11 @@ async def _settle_morning(d: Any, task: dict[str, Any], thread: str, git: "dict[
             if stopped_by_emergency:
                 commit_note = M.EMERGENCY_NOT_COMMITTED
             else:
-                done = await commit_for_night(d, thread, M.commit_message(task.get("words") or "", state))
+                # 21-b review: a fix to Iron Jarvis itself commits with its
+                # title line only (its rules and report stay out of git).
+                from ...improve.self_fix import commit_words
+
+                done = await commit_for_night(d, thread, M.commit_message(commit_words(task), state))
                 left_out = [x for x in (done.get("left_out") or []) if isinstance(x, dict)]
                 if done.get("committed") and done.get("sha"):
                     commit = {"sha": str(done["sha"]), "subject": str(done.get("subject") or ""),
@@ -1223,6 +1227,14 @@ async def start_task(d: Any, task: dict[str, Any], plan: Any = None) -> bool:
                 turn_id = await _start_continued(d, task)
                 await _after_start(d, task, turn_id)
                 return True
+            from ...improve import self_fix as SF
+
+            if task.get("source") == SF.NIGHT_SOURCE:
+                # Next leaps 21-b: a fix to Iron Jarvis itself starts only while
+                # its gate still holds and in the source folder named NOW.
+                why = await asyncio.to_thread(SF.start_problem, platform.config, engine, task)
+                if why:
+                    raise CreateRefused(why)
             folder = S.resolved_folder(task["folder"])
             problem = await asyncio.to_thread(S.folder_problem, folder)
             if problem:
@@ -1559,7 +1571,23 @@ async def night_pass(d: Any) -> dict[str, list[str]]:
     """ONE pass of the night loop (see the module docstring). Serialized per
     platform (:func:`_pass_lock`)."""
     async with _pass_lock(d.platform):
-        return await _night_pass(d)
+        out = await _night_pass(d)
+        await _settle_fixes(d)
+        return out
+
+
+async def _settle_fixes(d: Any) -> None:
+    """Next leaps 21-b: at the END of every pass (whatever it returned
+    early for), each fix to Iron Jarvis itself follows its night task's
+    RECORD: running, then ready or failed with the facts read off it — a
+    task that ended, or was refused at its start, in this very pass
+    included. Never raises."""
+    try:
+        from ...improve import self_fix as SF
+
+        await asyncio.to_thread(SF.settle, d.platform.engine)
+    except Exception:  # noqa: BLE001 — a fix never stops the night
+        log.warning("self fix settle failed", exc_info=True)
 
 
 async def _night_pass(d: Any) -> dict[str, list[str]]:
@@ -1909,6 +1937,10 @@ async def _add_from_card(d: Any, body: NightTaskBody, *, local_only: bool = Fals
 
 ISSUE_AND_TRY_ON = "A task from a GitHub issue runs on one model. Pick one model, or none, not several."
 ISSUE_FOLDER = "A task from a GitHub issue stays in the folder of that issue's repository."
+#: Next leaps 21-b: a fix to Iron Jarvis itself (``improve/self_fix``, source
+#: ``self_fix``) stays in the source folder and runs on one model.
+SELF_FIX_FOLDER = "A fix to Iron Jarvis itself stays in the source folder Iron Jarvis checked."
+SELF_FIX_ONE_MODEL = "A fix to Iron Jarvis itself runs on one model. Pick one model, or none, not several."
 
 
 def queue_issue(engine: Any, folder: str, number: int, extra: str = "", *, who: str = "",
@@ -2061,7 +2093,8 @@ def register(app: FastAPI, d: Any) -> None:
             if "folder" in fields and body.folder is not None:
                 changes["folder"] = await _check_folder(body.folder)
                 if current.get("source") and S.folder_key(changes["folder"]) != S.folder_key(current["folder"]):
-                    raise N.NightRefused(ISSUE_FOLDER)  # 26-c: the issue's own repository
+                    # 26-c: the issue's own repository; 21-b: the source folder.
+                    raise N.NightRefused(SELF_FIX_FOLDER if current.get("source") == "self_fix" else ISSUE_FOLDER)
             for key in ("words", "provider", "model", "team"):
                 if key in fields and getattr(body, key) is not None:
                     value = getattr(body, key)
@@ -2071,7 +2104,9 @@ def register(app: FastAPI, d: Any) -> None:
                 if current.get("source") and changes["try_on"]:
                     # 26-c: the edit form's Try on is refused as the add is
                     # (the attempts path never sends the issue's fence).
-                    raise N.NightRefused(ISSUE_AND_TRY_ON)
+                    # 21-b: a fix to Iron Jarvis itself runs on one model too.
+                    raise N.NightRefused(SELF_FIX_ONE_MODEL if current.get("source") == "self_fix"
+                                         else ISSUE_AND_TRY_ON)
             provider = changes.get("provider", current["provider"])
             model = changes.get("model", current["model"])
             team = changes.get("team", current["team"])

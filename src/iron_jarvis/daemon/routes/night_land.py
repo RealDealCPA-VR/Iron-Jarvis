@@ -142,12 +142,25 @@ def _rows(engine: Any, night: str) -> "list[dict[str, Any]] | None":
     return None if summary is None else list(summary.get("rows") or [])
 
 
+def _fixes_marked(engine: Any, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Next leaps 21-b review: every row on a fix to Iron Jarvis itself's
+    coding session is ``self_fix`` (``landing.mark_fix_rows``), the fix's own
+    task AND a task that carries its session on, so the head line, the
+    preview and the merge (which reads the preview again) all leave it out.
+    BLOCKING; RAISES when the fixes cannot be read (nothing is counted or
+    merged then)."""
+    from ...improve.self_fix import fix_threads
+
+    return L.mark_fix_rows(rows, fix_threads(engine))
+
+
 def night_land_view(engine: Any, night: str, rows: list[dict[str, Any]],
                     facts: "dict[str, dict[str, Any]] | None" = None) -> dict[str, Any]:
     """What a night's summary carries for Merge all, WITHOUT a git call (the
     summary is read every few seconds while it is on screen): the head line's
     numbers per folder and the night's merges, newest first (a merge a closed
     Iron Jarvis left running is settled as stopped here). BLOCKING."""
+    rows = _fixes_marked(engine, rows)
     ids = [str(r.get("thread_id") or "") for r in rows]
     git_facts = facts_by_thread(engine, ids)
     records = L.records_for_night(engine, night)
@@ -165,6 +178,7 @@ def preview_view(engine: Any, night: str) -> "dict[str, Any] | None":
     rows = _rows(engine, night)
     if rows is None:
         return None
+    rows = _fixes_marked(engine, rows)
     facts = facts_by_thread(engine, [str(r.get("thread_id") or "") for r in rows])
     positions = _positions(engine, [str(r.get("id") or "") for r in rows])
     records = L.records_for_night(engine, night)

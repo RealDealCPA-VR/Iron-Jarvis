@@ -404,6 +404,10 @@ def summary_row(task: dict[str, Any]) -> dict[str, Any]:
         err = next((str(n.get("text") or "") for n in reversed(notes) if n.get("kind") == "error"), "")
         if err:
             row["failure"] = masked(_first_line(err, 300))
+    if str(task.get("source") or "") == "self_fix":
+        # Next leaps 21-b (D-21.2): a fix to Iron Jarvis itself is merged only
+        # by the owner, after reading it: Merge all leaves it out (landing).
+        row["self_fix"] = True
     return row
 
 

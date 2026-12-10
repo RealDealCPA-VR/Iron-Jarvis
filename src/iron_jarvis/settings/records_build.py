@@ -248,6 +248,21 @@ def _q(text: Any, cap: int = 80) -> str:
     return "“" + (words if len(words) <= cap else words[: cap - 1] + "…") + "”"
 
 
+#: Next leaps 21-b: a night task queued by Fix it tonight (``improve/self_fix.NIGHT_SOURCE``).
+_FIX_SOURCE = "self_fix"
+
+
+def _tq(task: Any, cap: int = 80) -> str:
+    """A night task's words in quotes (:func:`_q`); a fix to Iron Jarvis
+    itself by its title line only, never its rules or its report (21-b
+    review 5). ``task``: its dict or its record. Pure."""
+    get = task.get if isinstance(task, dict) else (lambda k: getattr(task, k, ""))
+    text = str(get("words") or "")
+    if str(get("source") or "") == _FIX_SOURCE and text.strip():
+        text = text.strip().splitlines()[0]
+    return _q(text, cap)
+
+
 def _d(platform: Any) -> Any:
     return R._d(platform)  # noqa: SLF001 — the records module's own deps lookup
 
@@ -437,7 +452,7 @@ def restore_night_answer(platform: Any, task_id: str, prior: "dict[str, Any] | N
         row = db.get(N.NightTaskRecord, task_id)
         if row is None:
             raise R.RecordError("The night task was removed after it was answered, so there is nothing to put back.")
-        words = _q(row.words)
+        words = _tq(row)
         if row.state != N.QUEUED:
             raise R.RecordError(_night_not_waiting(words, row.state, row.started_at))
         now_kept = N.forecast_of(row)
@@ -520,6 +535,13 @@ def _same_task(a: dict[str, Any], b: dict[str, Any]) -> bool:
     )
 
 
+#: 21-b review 5: chat's Undo of a cancelled fix's night task.
+FIX_NOT_PUT_BACK = (
+    "This night task is a fix to Iron Jarvis itself, so Undo leaves it cancelled. To queue the fix "
+    "again, press Fix it tonight on its item in Improvements."
+)
+
+
 def restore_night_task(platform: Any, task_id: str, prior: "dict[str, Any] | None", desc: dict[str, Any]) -> str:
     """``POST /undo`` for a night task queued or cancelled from chat. Blocking.
 
@@ -536,7 +558,7 @@ def restore_night_task(platform: Any, task_id: str, prior: "dict[str, Any] | Non
     if prior is None:
         if current is None:
             return "undo: the night task was already gone"
-        words = _q(current.get("words"))
+        words = _tq(current)
         if current.get("state") == N.RUNNING:
             raise R.RecordError(
                 f"The night task {words} has already started, so Undo cannot take it off the list; "
@@ -553,7 +575,14 @@ def restore_night_task(platform: Any, task_id: str, prior: "dict[str, Any] | Non
             )
         N.remove_task(_engine(platform), task_id)
         return f"undo: took {words} off tonight's list"
-    words = _q(prior.get("words"))
+    words = _tq(prior)
+    if str(prior.get("source") or "") == _FIX_SOURCE:
+        # 21-b review 5: a fix's night task is queued only by Fix it
+        # tonight, in ONE transaction with its fix (``improve/self_fix.
+        # queue``). Put back by hand it would be refused at its start
+        # (``STALE_TASK``) and would block the fix's own press (the twin
+        # check), so Undo never puts one back, running or queued.
+        raise R.RecordError(FIX_NOT_PUT_BACK)
     if prior.get("state") != N.QUEUED:
         raise R.RecordError(
             f"The night task {words} was running when it was stopped; Undo cannot start it again. "
@@ -1324,14 +1353,14 @@ class NightTaskAddTool(_BuildTool):
         when = f"between {start} and {end}" if start and end else "inside the night window"
         stop = " Emergency stop is on, so it will not start until it is turned off." if _emergency_on(self.platform) else ""
         soon = " The night window is open now, so it may start within a minute." if open_now else ""
-        new = f"{_q(task['words'])} in {task['folder']}, runs {when}"
+        new = f"{_tq(task)} in {task['folder']}, runs {when}"
         data: dict[str, Any] = {"task_id": task["id"]}
         if R._CHANGE_ID.get():  # noqa: SLF001 — a card only when an Undo was captured
             data["record_change"] = self._card("Night task queued", "Tonight's list", None, new, f"night.{task['id']}")
         return ToolResult(
             ok=True,
             output=(
-                f"Queued {_q(task['words'])} for the night shift in {task['folder']}: it runs on its own {when}, "
+                f"Queued {_tq(task)} for the night shift in {task['folder']}: it runs on its own {when}, "
                 f"on a branch of its own.{soon}{stop}"
             ),
             data=data,
@@ -1375,7 +1404,7 @@ class NightTaskListTool(Tool):
         queued = [t for t in tasks if t.get("state") == N.QUEUED]
         for n, t in enumerate(queued, start=1):
             state, why = _queued_state(t)
-            line = f"{n}. {_q(t.get('words'))} — {state}, in {t.get('folder')} (id {t.get('id')})"
+            line = f"{n}. {_tq(t)} — {state}, in {t.get('folder')} (id {t.get('id')})"
             lines.append(f"{line}. {why}" if why else line)
         # 26-c: which folders queue their labelled GitHub issues, and the
         # issues labelled by someone else that wait for the user's Queue it.
@@ -1384,7 +1413,7 @@ class NightTaskListTool(Tool):
             if t.get("state") == N.QUEUED:
                 continue
             lines.append(
-                f"- {_q(t.get('words'))} — {_STATE_WORDS.get(str(t.get('state')), str(t.get('state')))}, "
+                f"- {_tq(t)} — {_STATE_WORDS.get(str(t.get('state')), str(t.get('state')))}, "
                 f"in {t.get('folder')} (id {t.get('id')})"
             )
         return ToolResult(
@@ -1459,7 +1488,7 @@ def resolve_night_task(platform: Any, ref: str, *, states: "tuple[str, ...]") ->
     if len(hits) == 1:
         return hits[0]["id"], ""
     if len(hits) > 1:
-        names = ", ".join(_q(t.get("words"), 40) for t in hits[:6])
+        names = ", ".join(_tq(t, 40) for t in hits[:6])
         return "", f"More than one night task matches {_q(ref)}: {names}. Say which one."
     ended = [t for t in tasks if words in str(t.get("words") or "").casefold()]
     if ended:
@@ -1467,7 +1496,7 @@ def resolve_night_task(platform: Any, ref: str, *, states: "tuple[str, ...]") ->
     open_tasks = [t for t in tasks if t.get("state") in states]
     if not open_tasks:
         return "", "Nothing is queued for the night shift."
-    names = ", ".join(_q(t.get("words"), 40) for t in open_tasks[:6])
+    names = ", ".join(_tq(t, 40) for t in open_tasks[:6])
     return "", f"No night task matches {_q(ref)}. Tonight's list: {names}."
 
 
@@ -1475,8 +1504,8 @@ def _ended_words(task: dict[str, Any]) -> str:
     from ..harness import night as N
 
     if task.get("state") == N.RUNNING:
-        return f"The night task {_q(task.get('words'))} is running now."
-    return f"The night task {_q(task.get('words'))} has already ended."
+        return f"The night task {_tq(task)} is running now."
+    return f"The night task {_tq(task)} has already ended."
 
 
 class NightTaskCancelTool(_BuildTool):
@@ -1524,7 +1553,7 @@ class NightTaskCancelTool(_BuildTool):
             return ToolResult(ok=False, error=_refusal_words(exc))
         after = out.get("task") or {}
         _note(after=after)
-        words = _q(after.get("words"))
+        words = _tq(after)
         was_running = bool(out.get("stopped_turn")) or N.CANCELLED_RUNNING in json.dumps(after.get("notes") or [])
         old = "running" if was_running else "queued for tonight"
         new = "stopped" if was_running else "cancelled (it will not start)"
@@ -1588,7 +1617,7 @@ class NightTaskMoveTool(_BuildTool):
             return ToolResult(ok=False, error=_refusal_words(exc))
         _note(after=after)
         tasks = {t["id"]: t for t in await asyncio.to_thread(N.rows_in, _engine(self.platform), N.QUEUED)}
-        words = _q((tasks.get(task_id) or {}).get("words"))
+        words = _tq(tasks.get(task_id) or {})
         place = after.index(task_id) + 1 if task_id in after else 0
         if after == before:
             return ToolResult(ok=True, output=f"{words} is already number {place} of {len(after)} on tonight's list.")
@@ -1652,7 +1681,7 @@ def resolve_answer_task(platform: Any, ref: str) -> tuple[str, str, str]:
     if len(night_hits) + len(agent_hits) == 1:
         return (NIGHT, night_hits[0]["id"], "") if night_hits else (AGENT, agent_hits[0].id, "")
     if night_hits or agent_hits:
-        names = [f"{_q(t.get('words'), 40)} (tonight)" for t in night_hits[:3]]
+        names = [f"{_tq(t, 40)} (tonight)" for t in night_hits[:3]]
         names += [_agent_task_label(r) for r in agent_hits[:3]]
         return "", "", f"More than one task that waits for its account matches {_q(ref)}: {', '.join(names)}. Say which one."
     tid, problem = resolve_night_task(platform, ref, states=(N.QUEUED,))
@@ -1748,7 +1777,7 @@ class NightTaskAnswerTool(_BuildTool):
             log.debug("night loop wake failed", exc_info=True)
         from ..providers.forecast import held_words
 
-        words = _q(task.get("words"))
+        words = _tq(task)
         said = _ANSWER_WORDS[answer]
         output = f"{said} for {words}. {held_words(kept)}".strip()
         data = {"record_change": self._card(

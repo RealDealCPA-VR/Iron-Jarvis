@@ -90,6 +90,7 @@ import {
 import type { TerminalInfo } from "@/lib/types";
 import { useVisibleInterval } from "@/lib/useVisibleInterval";
 import { replyChangedFiles } from "@/lib/buildSessions";
+import { PANE_NEXT_KEY, choosePaneNext as choosePaneNextOf } from "@/lib/paneNext";
 
 /** v1.420.0 (C2.10): how often Changes is read again while a reply runs
  *  (Build › Code's CodePanes reads at the same pace). */
@@ -172,17 +173,15 @@ export const PANE_TABS: readonly { value: PaneTab; label: string; icon: LucideIc
   { value: "session", label: "Session", icon: SquareMenu },
 ];
 
-const TAB_KEY = "ij.build.pane";
+/** The key lives in lib/paneNext (21-b: Improvements' "Review the change"
+ *  writes it too, without this module). */
+const TAB_KEY = PANE_NEXT_KEY;
 
 /** v1.399.0 (night shift N2): open the NEXT session shown on this pane tab —
  *  Last night's "Changes" opens the task's session on its Changes pane, whose
  *  Branch view is a live branch's first view (the branch's whole diff). */
 export function choosePaneNext(tab: PaneTab): void {
-  try {
-    window.localStorage.setItem(TAB_KEY, tab);
-  } catch {
-    /* the session opens on its usual tab */
-  }
+  choosePaneNextOf(tab);
 }
 
 function readTab(fallback: PaneTab): PaneTab {

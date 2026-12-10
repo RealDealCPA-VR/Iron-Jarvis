@@ -1702,35 +1702,73 @@ def _reports(d: Any) -> Read:
 
 
 def self_fix_item(view: dict[str, Any], gate: Any) -> dict[str, Any]:
-    """Next leaps 21-a: ONE fix to Iron Jarvis's own code, with its evidence
-    (``improve/self_fix.view``) and the gate read once for the list
-    (``self_fix.gate``). Fix it tonight is ``blocked`` with the gate's ONE
-    sentence before the press (in 21-a always: with every gate met it says
-    this version cannot fix itself at night, copy the report); Not now is
-    its own route. "Copy the report" reads ``extra.report_path`` (the masked
-    report). The home link is the page that changes the gate, by name."""
+    """Next leaps 21-a and 21-b: ONE fix to Iron Jarvis's own code, with its
+    evidence (``improve/self_fix.view``) and the gate read once for the list
+    (``self_fix.gate``). Each press is the fix's OWN route:
+
+    * waiting (or failed before any session was made): Fix it tonight,
+      ``blocked`` with the gate's ONE sentence before the press, else two
+      presses with what it does, spends and sends (:data:`~iron_jarvis.
+      improve.self_fix.FIX_SAYS`); Not now; "Copy the report"
+      (``extra.report_path``). The
+      home link is the page that changes the gate, by name.
+    * queued / running: no answer (it waits for nothing: ``extra.
+      waits_for_nothing``, never counted), its words, and Tonight's list or
+      its coding session.
+    * ready / failed with its session: Review the change (the session, its
+      Changes pane), Keep the branch, Throw it away (two presses); the words
+      read from its record, and that the fix reaches the app only after a
+      new version is built from the folder and installed."""
     from ..improve import self_fix as SF
 
     fid = str(view.get("id") or "")
+    status = str(view.get("status") or "waiting")
+    thread = str(view.get("thread_id") or "")
+    words = str(view.get("state_words") or "")
     versions = SF.versions_words(getattr(gate, "folder", None))
+    base_extra = {"report_path": f"/self-fixes/{_seg(fid)}/report", "copy_label": SF.COPY_LABEL,
+                  "source": str(view.get("source") or ""), "gate": str(getattr(gate, "code", "") or ""),
+                  "status": status}
+    common = {"title": str(view.get("title") or "A fix to Iron Jarvis itself"),
+              "evidence": list(view.get("evidence") or []), "created_at": view.get("created_at")}
+    if status in ("queued", "running"):
+        home, label = (("/chat?view=code&session=" + _seg(thread), SF.OPEN_SESSION_LABEL) if thread
+                       else ("/chat?view=code", SF.OPEN_TONIGHT_LABEL))
+        return item(KIND_SELF_FIX, fid, why=words, home=home, home_label=label,
+                    extra={**base_extra, "waits_for_nothing": True}, **common)
+    if status in ("ready", "failed") and thread:
+        # 21-b review (the plan's Risk): the branch's age and both versions
+        # stay on the item while it waits for Keep or Throw it away.
+        age = SF.branch_words(view.get("facts") if isinstance(view.get("facts"), dict) else {})
+        return item(
+            KIND_SELF_FIX, fid, why=" ".join(w for w in (words, age, versions, SF.REACHES_YOUR_APP) if w),
+            accept=action(SF.KEEP_LABEL, f"/self-fixes/{_seg(fid)}/keep", note=SF.KEEP_NOTE)
+            if str(view.get("commit_sha") or "") else None,
+            decline=action(SF.THROW_LABEL, f"/self-fixes/{_seg(fid)}/throw-away", note=SF.THROW_NOTE,
+                           confirm=True),
+            home="/chat?view=code&session=" + _seg(thread), home_label=SF.REVIEW_LABEL,
+            extra={**base_extra, "review": True, "branch": str(view.get("branch") or "")}, **common,
+        )
     door = getattr(gate, "door", None)
+    blocked = str(getattr(gate, "words", "") or "")
+    if getattr(gate, "code", "") != SF.OPEN and not blocked:
+        blocked = SF.GATE_FAULT  # never an open press on a gate that said nothing
     return item(
-        KIND_SELF_FIX, fid, title=str(view.get("title") or "A fix to Iron Jarvis itself"),
-        why=" ".join(w for w in (SF.WHY, versions) if w), evidence=list(view.get("evidence") or []),
-        created_at=view.get("created_at"),
-        accept=action(SF.FIX_LABEL, f"/self-fixes/{_seg(fid)}/queue", blocked=str(getattr(gate, "words", "")
-                                                                                   or SF.NOT_YET)),
+        KIND_SELF_FIX, fid, why=" ".join(w for w in (words, SF.WHY, versions) if w),
+        accept=action(SF.FIX_LABEL, f"/self-fixes/{_seg(fid)}/queue", note=SF.FIX_SAYS, confirm=True,
+                      blocked=blocked),
         decline=action(SF.NOT_NOW_LABEL, f"/self-fixes/{_seg(fid)}/decline", note=SF.NOT_NOW_NOTE),
         home=door[0] if door else "", home_label=door[1] if door else "",
-        extra={"report_path": f"/self-fixes/{_seg(fid)}/report", "copy_label": SF.COPY_LABEL,
-               "source": str(view.get("source") or ""), "gate": str(getattr(gate, "code", "") or "")},
+        extra=base_extra, **common,
     )
 
 
 def _self_fixes(d: Any) -> Read:
     """21-a: the fixes to Iron Jarvis itself that wait (``self_fix.waiting``,
-    which RAISES when its table cannot be read). The gate is read once, and
-    only when one waits (a named folder's check runs git)."""
+    which RAISES when its table cannot be read; 21-b: the list holds those
+    queued, running, ready or failed too, and the count only those that wait
+    for an answer). The gate is read once, and only when one is listed (a
+    named folder's check runs git)."""
     from ..improve import self_fix as SF
 
     rows, total = SF.waiting(d.platform.engine)
@@ -1900,7 +1938,9 @@ def collect(d: Any) -> dict[str, Any]:
     groups: list[dict[str, Any]] = []
     for kind, label in KINDS:
         rows, count = got.get(kind, ([], 0))
-        if not count:
+        if not count and not rows:
+            # 21-b: a group whose items wait for nothing (a fix queued for
+            # tonight) is still shown, with a count of 0.
             continue
         items += rows
         group = {"kind": kind, "label": label, "count": int(count), "shown": len(rows)}

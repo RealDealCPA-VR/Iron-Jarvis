@@ -53,6 +53,9 @@ NO_FOLDER_WORK = "This session has no folder of its own, so a night task has now
 PR_CARD = "This pull request's session is archived, so it is not carried on tonight. Unarchive the session first."
 ATTEMPT_CARD = "One attempt of several is not queued on its own: keep the one you want, then queue its session."
 ISSUE_AGAIN = "A task made from a GitHub issue is queued again from the issue: queue issue #{n} for tonight."
+#: Next leaps 21-b review: a fix to Iron Jarvis itself's night task (source
+#: ``self_fix``) is never "a GitHub issue #0": its own item queues it again.
+SELF_FIX_AGAIN = "A fix to Iron Jarvis itself is queued again from its item on Improvements, with Fix it tonight."
 CONTINUE_SEALED = (
     "This folder's night tasks run in a sealed room, and this session is not sealed, so it is not carried on "
     "tonight. Turn on Sealed room in the session's ⋯ menu first, or add a new task for this folder on "
@@ -210,6 +213,8 @@ async def plan_from_card(d: Any, kind: str, cid: str, *, handoff: bool = True) -
             raise N.NightRefused(NO_SUCH_WORK, 404)
         if task["state"] in (N.QUEUED, N.RUNNING):
             raise N.NightRefused(N.CARD_ON_LIST, 409)
+        if task.get("source") == "self_fix":
+            raise N.NightRefused(SELF_FIX_AGAIN, 409)
         if task.get("source"):
             raise N.NightRefused(ISSUE_AGAIN.format(n=int(task.get("issue") or 0)), 409)
         folder = await _check_folder(str(task.get("folder") or ""))

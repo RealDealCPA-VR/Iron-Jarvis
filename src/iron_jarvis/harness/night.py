@@ -53,7 +53,7 @@ import threading
 from contextvars import ContextVar, Token
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
-from typing import Any
+from typing import Any, Callable
 
 from sqlmodel import Field, SQLModel, select
 
@@ -421,6 +421,9 @@ TOO_LONG = f"A night task's words are at most {MAX_WORDS:,} characters."
 FULL = f"The night list holds at most {MAX_TASKS} tasks. Remove some first."
 #: 26-c: one not-ended task per issue.
 SOURCE_ON_LIST = "That issue is already on tonight's list."
+#: Next leaps 21-b (review 5): the same check for a fix to Iron Jarvis itself
+#: (source ``self_fix``), in a fix's words, never "That issue".
+SELF_FIX_ON_LIST = "This fix to Iron Jarvis itself is already on tonight's list."
 #: Next leaps 24-b: one not-ended task per board card (and per session it carries on).
 CARD_ON_LIST = "That work is already on tonight's list."
 #: The longest hand-off a task keeps (``hosted/tool_switch.MAX_CHARS`` and its fence).
@@ -545,9 +548,15 @@ def _insert_task(db: Any, *, folder: str, words: str, provider: str = "", model:
                  report_json: str = "", source: str = "", source_ref: str = "", source_url: str = "",
                  outside_json: str = "", local_only: bool = False, from_card: str = "",
                  continue_thread: str = "", model_note: str = "", start_from: str = "",
-                 start_base: str = "") -> dict[str, Any]:
+                 start_base: str = "", task_id: str = "",
+                 also: "Callable[[Any], None] | None" = None) -> dict[str, Any]:
     """:func:`add_task`'s write, inside the caller's transaction: the list's
-    size, an issue already on the list, then the row, LAST."""
+    size, an issue already on the list, then the row, LAST. ``task_id``: an
+    id the caller made first; ``also``: the caller's own write, made in this
+    session after every refusal above and before the ONE commit that writes
+    the row (next leaps 21-b: ``improve/self_fix.queue`` marks its fix queued
+    with ``task_id``, so the fix and its task are written together or not at
+    all)."""
     total = len(db.exec(select(NightTaskRecord.id)).all())
     if total >= MAX_TASKS:
         _prune_ended(db, keep=MAX_TASKS - 1)
@@ -560,10 +569,13 @@ def _insert_task(db: Any, *, folder: str, words: str, provider: str = "", model:
             .where(NightTaskRecord.state.in_((QUEUED, RUNNING)))  # type: ignore[attr-defined]
         ).first()
         if twin is not None:
-            raise NightRefused(SOURCE_ON_LIST, 409)
+            raise NightRefused(SELF_FIX_ON_LIST if str(source) == "self_fix" else SOURCE_ON_LIST, 409)
+    if also is not None:
+        also(db)
     queued = _queued_rows(db)
     position = (max((r.position for r in queued), default=0) + 1) if queued else 1
     row = NightTaskRecord(
+        **({"id": str(task_id)} if task_id else {}),
         folder=str(folder), words=words, provider=str(provider or ""), model=str(model or ""),
         team=bool(team), try_on_json=json.dumps(list(try_on or [])) if try_on else "",
         position=position, account=str(account or ""),
