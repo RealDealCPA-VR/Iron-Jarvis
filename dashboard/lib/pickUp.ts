@@ -91,7 +91,12 @@ function continuedFrom(title: string, folderName: string): string {
   while (base.toLowerCase().endsWith(CONTINUED_MARK.toLowerCase()))
     base = base.slice(0, base.length - CONTINUED_MARK.length).trim();
   const low = base.toLowerCase();
-  if (!base || low === CONTINUE_SENTENCE.toLowerCase() || low === PICK_ITEM_SENTENCE.toLowerCase())
+  if (
+    !base ||
+    low === CONTINUE_SENTENCE.toLowerCase() ||
+    low === PICK_ITEM_SENTENCE.toLowerCase() ||
+    low === COMPARE_SENTENCE.toLowerCase()
+  )
     base = folderName.trim() || "Earlier work";
   if (base.length > CONTINUED_BASE_CHARS) base = `${base.slice(0, CONTINUED_BASE_CHARS - 1).trimEnd()}…`;
   return `${base}${CONTINUED_MARK}`;
@@ -139,6 +144,22 @@ export interface PickUpClosed extends PickUpLine {
   closedAt: string | null;
 }
 
+/** Next leaps 04-d: an earlier time the same work was done (the daemon's
+ *  `workmap/compare.describe`): in this folder, or another folder of the same
+ *  client (`folderName`). `files` and `decisions` are counted from its
+ *  record. */
+export interface PickUpEarlier {
+  id: string;
+  kind: string;
+  title: string;
+  at: string | null;
+  link: string;
+  folderName: string;
+  sameFolder: boolean;
+  files: number;
+  decisions: number;
+}
+
 export interface PickUp {
   folder: string;
   name: string;
@@ -154,6 +175,10 @@ export interface PickUp {
   recapPending: boolean;
   /** D-04.4: the full card (else the quiet line). */
   full: boolean;
+  /** 04-d: the last time the same work was done, at least 25 days earlier. */
+  lastTime: PickUpEarlier | null;
+  /** 04-d: the time nearest a year earlier (null when it is `lastTime`). */
+  aYearAgo: PickUpEarlier | null;
   words: string;
 }
 
@@ -214,6 +239,30 @@ function closedItem(v: unknown): PickUpClosed | null {
   return { ...l, id, status, how: text(o.how), closedAt: text(o.closed_at) || null };
 }
 
+function count(v: unknown): number {
+  return typeof v === "number" && Number.isFinite(v) && v > 0 ? Math.floor(v) : 0;
+}
+
+/** 04-d: an earlier time, or null (no id or no title: not one). */
+function earlier(v: unknown): PickUpEarlier | null {
+  if (!v || typeof v !== "object" || Array.isArray(v)) return null;
+  const o = v as Record<string, unknown>;
+  const id = text(o.id).slice(0, 300);
+  const title = text(o.title).trim().slice(0, 200);
+  if (!id || !title) return null;
+  return {
+    id,
+    kind: text(o.kind),
+    title,
+    at: text(o.at) || null,
+    link: insideLink(o.link),
+    folderName: text(o.folder_name).slice(0, 200),
+    sameFolder: o.same_folder !== false,
+    files: count(o.files),
+    decisions: count(o.decisions),
+  };
+}
+
 function many<T>(v: unknown, one: (x: unknown) => T | null): T[] {
   return (Array.isArray(v) ? v : []).map(one).filter((x): x is T => x !== null);
 }
@@ -252,6 +301,8 @@ export function decodePickUp(raw: unknown): PickUp | null {
     pieces,
     recapPending: o.recap_pending === true,
     full: o.full === true,
+    lastTime: earlier(o.last_time),
+    aYearAgo: earlier(o.a_year_ago),
     words: text(o.words),
   };
 }
@@ -285,6 +336,61 @@ export function continueTitle(tool: boolean): string {
 
 /** What failed to load, in the app's one sentence shape. */
 export const PICK_UP_FAILED_THING = "Earlier work in this folder";
+
+// ------------------------------------- compare with last time (next leaps 04-d)
+
+/** The quiet text press under "Last time you did this". */
+export const PICK_UP_COMPARE = "Compare with last time";
+/** Its hover words: what is sent, and what the reply is told. */
+export const PICK_UP_COMPARE_TITLE = `Sends "${COMPARE_SENTENCE}" The reply is told that earlier work and its recap.`;
+
+const MONTH_NAMES = [
+  "January",
+  "February",
+  "March",
+  "April",
+  "May",
+  "June",
+  "July",
+  "August",
+  "September",
+  "October",
+  "November",
+  "December",
+];
+
+/** "March 2025", on this PC's own calendar; "" for none. */
+export function monthWords(iso: string | null | undefined): string {
+  if (!iso) return "";
+  const d = new Date(normalizeIso(iso));
+  if (Number.isNaN(d.getTime())) return "";
+  return `${MONTH_NAMES[d.getMonth()]} ${d.getFullYear()}`;
+}
+
+function counted(e: PickUpEarlier): string {
+  const bits: string[] = [];
+  if (e.files) bits.push(`${e.files} ${e.files === 1 ? "file" : "files"}`);
+  if (e.decisions) bits.push(`${e.decisions} ${e.decisions === 1 ? "decision" : "decisions"}`);
+  return bits.length ? `: ${bits.join(", ")}.` : ".";
+}
+
+function when(e: PickUpEarlier): string {
+  const month = monthWords(e.at);
+  const where = e.sameFolder || !e.folderName ? "" : `in ${e.folderName}`;
+  const inside = [month, where].filter(Boolean).join(", ");
+  return inside ? ` (${inside})` : "";
+}
+
+/** "Last time you did this (March 2025): 4 files, 2 decisions." (another
+ *  folder of the same client: "(March 2025, in Hartleys 2025)"). */
+export function lastTimeYouDidThis(e: PickUpEarlier): string {
+  return `Last time you did this${when(e)}${counted(e)}`;
+}
+
+/** "A year ago (March 2025): 3 files, 1 decision." */
+export function aYearAgoWords(e: PickUpEarlier): string {
+  return `A year ago${when(e)}${counted(e)}`;
+}
 
 // ------------------------------------------- open items (next leaps 04-b)
 

@@ -137,10 +137,11 @@ def test_every_page_claim_names_its_evidence(scene):
     r = scene.client.get(f"/clients/{cid}")
     assert r.status_code == 200, r.text
     got = r.json()
-    # Next leaps 04-c added "where_things_stand" (tests/test_clients_where_things_stand.py).
+    # Next leaps 04-c added "where_things_stand" (tests/test_clients_where_things_stand.py),
+    # 04-d "rollups" (tests/test_work_rollups.py).
     assert set(got) == {"client", "folders", "entries", "entries_total", "files", "files_total", "decisions",
                         "people", "preferences", "named_elsewhere", "projects", "told", "told_for",
-                        "where_things_stand"}
+                        "where_things_stand", "rollups"}
     c = got["client"]
     assert (c["id"], c["name"], c["status"], c["how"]) == (cid, "Hartleys", "confirmed", "added")
     assert c["why"] == ["You added it with the folder Work › Hartleys."] and c["confirmed_at"]

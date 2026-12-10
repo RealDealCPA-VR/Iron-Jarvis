@@ -102,6 +102,8 @@ import { scorePalette, type PaletteItem } from "@/lib/palette";
 // Next leaps 04-c: where things stand.
 import * as PICK_UP from "@/lib/pickUp";
 import { decodeWhereThingsStand, folderDoor, moreFoldersWords } from "@/lib/whereThingsStand";
+// Next leaps 04-d: by month and by year.
+import { BY_PERIOD, decodeRollups, periodName, periodWords } from "@/lib/rollups";
 import { noticeDoor } from "@/lib/improvements";
 import { ProjectOpenItems } from "@/components/work/WhereThingsStand";
 
@@ -1221,5 +1223,73 @@ describe("a Project's Activity shows the open items of its folder (next leaps 04
     expect(page).toMatch(/tab === "activity" && \([\s\S]{0,400}<ProjectOpenItems projectId=\{id\} \/>[\s\S]{0,80}<ActivityList projectId=\{id\} \/>/);
     const comp = src("components/work/WhereThingsStand.tsx");
     expect(comp).not.toMatch(/usePolledApi|setInterval/);
+  });
+});
+
+describe("by month and by year (next leaps 04-d)", () => {
+  const line = (period: string, key: string, over: Record<string, unknown> = {}) => ({
+    period, key, pieces: 2, files: 4, decisions: 2, opened: 1, closed: 1,
+    decided: [
+      { text: "Use the blue cover", entry_id: "chat:c1" },
+      { text: "Print 200 copies", entry_id: "chat:c1" },
+    ],
+    ...over,
+  });
+  const ROLLUPS = () => ({
+    months: [line("month", "2026-03", { decisions: 0, decided: [], opened: 0, closed: 0, files: 1, pieces: 1 }), line("month", "2025-03")],
+    years: [line("year", "2026"), line("year", "2025")],
+    unreadable: false,
+    words: "",
+  });
+
+  it("a line per month and per year, counted, and a line with decisions opens to list them", async () => {
+    await openPage({ ...PAGE(), rollups: ROLLUPS() });
+    const section = screen.getByTestId("client-rollups");
+    expect(within(section).getByRole("heading", { name: BY_PERIOD })).toBeTruthy();
+    expect(within(within(section).getByTestId("client-rollup-2025-03")).getByText(/^March 2025$/).parentElement?.textContent).toBe(
+      "March 2025 · 2 pieces of work · 4 files · 2 decisions · 1 open item opened, 1 closed",
+    );
+    expect(within(section).getByTestId("client-rollup-2026-03").textContent).toBe("March 2026 · 1 piece of work · 1 file");
+    expect(within(section).getByTestId("client-rollup-2025").textContent).toContain("2025 · 2 pieces of work");
+    expect(within(section).getByTestId("client-rollup-2025-03-decided").textContent).toContain("Print 200 copies");
+    // Nothing to press but the native disclosure; nothing is posted.
+    expect(within(section).queryAllByRole("button")).toHaveLength(0);
+    expect(H.posts).toEqual([]);
+    // It sits after where things stand.
+    const stand = screen.queryByTestId("client-where-things-stand");
+    if (stand) expect(stand.compareDocumentPosition(section) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("a failed count says so in the daemon's words; a waiting name shows nothing", async () => {
+    const words = "The months and years could not be counted just now. Nothing was changed.";
+    await openPage({ ...PAGE(), rollups: { months: [], years: [], unreadable: true, words } });
+    expect(screen.getByTestId("client-rollups-words")).toHaveTextContent(words);
+    expect(screen.getByTestId("client-rollups-words").getAttribute("role")).toBe("alert");
+    cleanup();
+    const waiting = PAGE();
+    await openPage({ ...waiting, client: { ...waiting.client, status: "proposed" }, rollups: ROLLUPS() });
+    expect(screen.queryByTestId("client-rollups")).toBeNull();
+  });
+
+  it("the decoder keeps only real periods, and the words count right", () => {
+    const d = decodeRollups({
+      months: [line("month", "2025-13"), line("month", "x"), line("month", "2025-03")],
+      years: [line("year", "25"), line("year", "2025")],
+      unreadable: false, words: "",
+    });
+    expect(d?.months.map((l) => l.key)).toEqual(["2025-03"]);
+    expect(d?.years.map((l) => l.key)).toEqual(["2025"]);
+    expect(decodeRollups(null)).toBeNull();
+    expect(periodName("2025-12")).toBe("December 2025");
+    expect(periodName("nope")).toBe("");
+    const one = { key: "2025", pieces: 1, files: 0, decisions: 1, opened: 0, closed: 2, decided: [] };
+    expect(periodWords(one)).toBe("1 piece of work · 1 decision · 2 open items closed");
+  });
+
+  it("its words are in the vocabulary", () => {
+    const vocab = readFileSync(join(ROOT, "..", "VOCABULARY.md"), "utf8");
+    expect(vocab).toContain("**By month and by year**");
+    expect(vocab).toContain("**Last time you did this (March 2025): 4 files, 2 decisions.**");
+    expect(vocab).toContain("**Compare with last time**");
   });
 });

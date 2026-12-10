@@ -47,6 +47,15 @@
  * showing other work says so and sends nothing; a folder with nothing here
  * for this chat says that nothing was sent; a failed read never sends later;
  * words or files in the box drop the ask.
+ *
+ * COMPARE WITH LAST TIME (next leaps 04-d, R5.3): on the full card, "Last
+ * time you did this (March 2025): 4 files, 2 decisions." (the daemon's
+ * `last_time`: the same work, at least 25 days earlier, in this folder or
+ * this client's own folders) and, when it is another time, "A year ago
+ * (…)". Where the host can say which piece (`onCompare`, the new chat), a
+ * quiet TEXT press, "Compare with last time", sends COMPARE_SENTENCE with
+ * that piece's id (the chat body's `compare_with`); the reply is told that
+ * piece and its recap. One press at a time, as Continue.
  */
 
 import Link from "next/link";
@@ -61,6 +70,8 @@ import { couldnt, failureOf, serverSentence, type FailureLike } from "@/lib/load
 import {
   PICK_UP_CHANGE_FAILED,
   PICK_UP_CLOSED_LATELY,
+  PICK_UP_COMPARE,
+  PICK_UP_COMPARE_TITLE,
   PICK_UP_CONTINUE,
   PICK_UP_DECIDED,
   PICK_UP_DIFFERENT_WORK,
@@ -81,6 +92,7 @@ import {
   PICK_UP_PENDING,
   PICK_UP_STILL_OPEN,
   PICK_UP_TOOL_NOTE,
+  aYearAgoWords,
   afterAnswer,
   askMatches,
   closedWords,
@@ -89,6 +101,7 @@ import {
   hideFor,
   isHidden,
   lastHereWords,
+  lastTimeYouDidThis,
   lastTimeWords,
   moreWords,
   openItemClosePath,
@@ -99,6 +112,7 @@ import {
   type ContinueAsk,
   type PickUp,
   type PickUpClosed,
+  type PickUpEarlier,
   type PickUpItem,
 } from "@/lib/pickUp";
 
@@ -237,6 +251,7 @@ export function PickUpCard({
   settling = false,
   onContinue,
   onContinueItem,
+  onCompare,
   continueOnRead,
 }: {
   /** The folder the new chat or session is in; null / "" = none (nothing drawn). */
@@ -259,6 +274,10 @@ export function PickUpCard({
    *  `pick_up_item`). Left out (a host that cannot say which item): an item
    *  has no Continue of its own, only its ⋯ menu. */
   onContinueItem?: (card: PickUp, item: PickUpItem) => void | Promise<unknown>;
+  /** 04-d: send COMPARE_SENTENCE with this earlier piece's id (the chat
+   *  body's `compare_with`). Left out (a host that cannot say which piece):
+   *  the line is shown with no press. */
+  onCompare?: (card: PickUp, earlier: PickUpEarlier) => void | Promise<unknown>;
   /** Next leaps 04-c: the host is still settling the new chat (its Local
    *  only switch from the owner's setting, its project): an ask from a
    *  client's page waits, so it is never answered with a switch about to
@@ -428,6 +447,18 @@ export function PickUpCard({
     setSending(true);
     try {
       await onContinueItem(card, item);
+    } finally {
+      sendingRef.current = false;
+      if (alive.current) setSending(false);
+    }
+  }
+
+  async function pressCompare(earlier: PickUpEarlier) {
+    if (!onCompare || sendingRef.current || disabled) return;
+    sendingRef.current = true;
+    setSending(true);
+    try {
+      await onCompare(card, earlier);
     } finally {
       sendingRef.current = false;
       if (alive.current) setSending(false);
@@ -659,6 +690,31 @@ export function PickUpCard({
             </button>
             {closedShown ? <ul className="min-w-0 space-y-0.5">{card.closedLately.map(closedRow)}</ul> : null}
           </div>
+        ) : null}
+        {card.lastTime ? (
+          <p data-testid="pick-up-last-time" className="min-w-0 text-zinc-400 [overflow-wrap:anywhere]">
+            <span title={card.lastTime.title}>{lastTimeYouDidThis(card.lastTime)}</span>
+            {onCompare ? (
+              <>
+                {" "}
+                <button
+                  type="button"
+                  data-testid="pick-up-compare"
+                  title={PICK_UP_COMPARE_TITLE}
+                  disabled={disabled || sending}
+                  onClick={() => card.lastTime && void pressCompare(card.lastTime)}
+                  className={`${QUIET_LINK} disabled:opacity-40`}
+                >
+                  {PICK_UP_COMPARE}
+                </button>
+              </>
+            ) : null}
+          </p>
+        ) : null}
+        {card.aYearAgo ? (
+          <p data-testid="pick-up-a-year-ago" className="min-w-0 text-zinc-500 [overflow-wrap:anywhere]">
+            <span title={card.aYearAgo.title}>{aYearAgoWords(card.aYearAgo)}</span>
+          </p>
         ) : null}
         {itemProblem ? (
           <p role="alert" data-testid="pick-up-item-problem" className="text-tone-warn [overflow-wrap:anywhere]">

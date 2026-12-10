@@ -374,6 +374,7 @@ import { FolderChip, useFolderPicker } from "@/components/folders/FolderChip";
 // Next leaps 04-a (build-out plan R2.1): the card when a new chat's folder is picked.
 import { ChatPickUpCard } from "@/components/work/PickUpCard";
 import {
+  COMPARE_SENTENCE,
   CONTINUE_ASK_MS,
   CONTINUE_SENTENCE,
   PICK_ITEM_SENTENCE,
@@ -1124,6 +1125,11 @@ interface ChatMessage {
    *  pick-up card) — sent as `pick_up_item` with this turn, and again on a
    *  Try again. The message's words are the fixed PICK_ITEM_SENTENCE. */
   pickUpItem?: string;
+  /** Next leaps 04-d: the earlier piece of work this user message's Compare
+   *  named (the pick-up card) — sent as `compare_with` with this turn, and
+   *  again on a Try again. The message's words are the fixed
+   *  COMPARE_SENTENCE. */
+  compareWith?: string;
   /** v1.328.0 (calm chat W3-1): the saved chats this user message pointed at
    *  with "@" ({id, title}) — sent as `thread_refs` with this turn, and again
    *  on a Try again. */
@@ -1248,6 +1254,7 @@ type ChatRequestBody = {
   mcp_cards?: boolean; // v1.324.0: this page draws the apps' question/model-request cards
   page_context?: { title: string; path: string; text: string }; // v1.325.0: "Ask Jarvis about this page"
   pick_up_item?: string; // next leaps 04-b: the open item a per-item Continue picked
+  compare_with?: string; // next leaps 04-d: the earlier piece of work the card's Compare named
   excel_now?: { workbook: string; sheet: string; selection: string }; // v1.468.0: "Use Excel in this chat"
   office_now?: { word: { document: string; selection: string } }; // idea 32-a: the document open in Word, same switch
   canvas?: { path: string; block_ids: string[]; text: string; sha256: string }; // next leaps 34-a: the part selected on the canvas
@@ -10786,6 +10793,10 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
     // read from the message, so a Try again sends it again.
     const turnItem = asked?.role === "user" ? asked.pickUpItem : undefined;
     if (turnItem) body.pick_up_item = turnItem;
+    // Next leaps 04-d: the earlier piece the card's Compare named — read from
+    // the message, so a Try again sends it again.
+    const turnCompare = asked?.role === "user" ? asked.compareWith : undefined;
+    if (turnCompare) body.compare_with = turnCompare;
     // v1.468.0: what is in front in Excel, only while the user switched
     // "Use it in this chat" on (read from the strip's store at send time).
     const excelNow = excelNowForSend();
@@ -11578,7 +11589,13 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
   /** CHAT MODE: append the user's message and run one completion. */
   async function sendChat(
     message: string,
-    opts: { queued?: QueuedMessage; editBefore?: ChatMessage[] | null; cloudOnce?: string; pickUpItem?: string } = {},
+    opts: {
+      queued?: QueuedMessage;
+      editBefore?: ChatMessage[] | null;
+      cloudOnce?: string;
+      pickUpItem?: string;
+      compareWith?: string;
+    } = {},
   ) {
     // v1.323.0: the draft's words are now a message — never restore them.
     if (!opts.queued && saveTargetRef.current.id) clearDraft(saveTargetRef.current.id);
@@ -11606,6 +11623,8 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
       ...(page ? { pageContext: page } : {}),
       // 04-b: the open item a per-item Continue picked (never from the box).
       ...(opts.pickUpItem ? { pickUpItem: opts.pickUpItem } : {}),
+      // 04-d: the earlier piece the card's Compare named (never from the box).
+      ...(opts.compareWith ? { compareWith: opts.compareWith } : {}),
       // Saved as id + title only: the age shown in the menu and on the chip is
       // for telling chats apart at pick time, not part of the conversation.
       ...(refs.length ? { chatRefs: refs.map((r) => ({ id: r.id, title: r.title })) } : {}),
@@ -12365,8 +12384,13 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
   /** `opts.title` (next leaps 04-a): the name a NEW chat this send starts is
    *  saved under (the pick-up card's Continue); ignored once the chat has
    *  messages or an id. `opts.pickUpItem` (04-b): the open item an item's
-   *  own Continue picked, sent with this turn as `pick_up_item`. */
-  function send(text: string, opts: { cloudOnce?: string; title?: string; pickUpItem?: string } = {}) {
+   *  own Continue picked, sent with this turn as `pick_up_item`.
+   *  `opts.compareWith` (04-d): the earlier piece of work the card's Compare
+   *  named, sent with this turn as `compare_with`. */
+  function send(
+    text: string,
+    opts: { cloudOnce?: string; title?: string; pickUpItem?: string; compareWith?: string } = {},
+  ) {
     const message = text.trim();
     // v1.275.0: a message can be a file alone ("here" + a PDF), and a send
     // pressed mid-upload is QUEUED — it fires with the box's text the moment
@@ -12399,7 +12423,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
           send(text, opts);
         },
         () => {
-          if (!opts.pickUpItem && !composer.get().text.trim()) composer.setText(text);
+          if (!opts.pickUpItem && !opts.compareWith && !composer.get().text.trim()) composer.setText(text);
         },
       )
     )
@@ -12426,8 +12450,10 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
           // words there instead, so nothing the user chose is lost. An open
           // item's own Continue (04-b, review 5) leaves the box empty: its
           // sentence alone would lose WHICH item was picked, and an empty
-          // box keeps the card, whose Continue sends that item again.
-          if (!opts.pickUpItem && !composer.get().text.trim()) composer.setText(text);
+          // box keeps the card, whose Continue sends that item again. So
+          // does Compare (04-d): its sentence alone would lose WHICH earlier
+          // work was named.
+          if (!opts.pickUpItem && !opts.compareWith && !composer.get().text.trim()) composer.setText(text);
         },
       )
     )
@@ -12499,6 +12525,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
       editBefore,
       ...(opts.cloudOnce ? { cloudOnce: opts.cloudOnce } : {}),
       ...(opts.pickUpItem ? { pickUpItem: opts.pickUpItem } : {}),
+      ...(opts.compareWith ? { compareWith: opts.compareWith } : {}),
     });
   }
 
@@ -15910,6 +15937,9 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
                         onContinue={(card) => send(CONTINUE_SENTENCE, { title: continuedTitle(card) })}
                         onContinueItem={(card, item) =>
                           send(PICK_ITEM_SENTENCE, { title: continuedItemTitle(card, item), pickUpItem: item.id })
+                        }
+                        onCompare={(card, earlier) =>
+                          send(COMPARE_SENTENCE, { title: continuedTitle(card), compareWith: earlier.id })
                         }
                         continueOnRead={continueAskedFor}
                         settling={!settingsSettled || !projectsSettled}

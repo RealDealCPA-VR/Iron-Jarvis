@@ -147,8 +147,13 @@ import { StartComposer } from "@/components/buildCode/StartComposer";
 import { PickUpCard } from "@/components/work/PickUpCard";
 import { decodeCodingTools } from "@/lib/buildApp";
 import {
+  COMPARE_SENTENCE,
   CONTINUE_ASK_MS,
   CONTINUE_SENTENCE,
+  PICK_UP_COMPARE,
+  aYearAgoWords,
+  lastTimeYouDidThis,
+  monthWords,
   PICK_ITEM_SENTENCE,
   PICK_UP_DIFFERENT_WORK,
   PICK_UP_IN_PROJECT,
@@ -1443,5 +1448,107 @@ describe("Continue pressed on a client's page (next leaps 04-c)", () => {
     expect(askMatches({ last: "chat:t2", open: [ITEM] }, card)).toBe(false);
     expect(askMatches({ last: "chat:t1", open: [ITEM, "open_ffffffffffff"] }, card)).toBe(false);
     expect(askMatches({ last: "", open: [] }, card)).toBe(false);
+  });
+});
+
+/* ---------------------------------------- compare with last time (04-d) */
+
+const EARLIER = {
+  id: "chat:t0",
+  kind: "chat",
+  title: "Reconcile February bank statement",
+  at: "2026-02-15T10:00:00+00:00",
+  link: "/chat?thread=t0",
+  folder_name: "",
+  same_folder: true,
+  files: 4,
+  decisions: 2,
+};
+const YEAR = { ...EARLIER, id: "chat:ty", at: "2025-11-12T10:00:00+00:00", files: 1, decisions: 1 };
+
+describe("compare with last time (04-d)", () => {
+  it("the answer's earlier times are decoded, and said in the row's words", () => {
+    const card = decodePickUp(answer({ last_time: EARLIER, a_year_ago: YEAR })) as PickUp;
+    expect(card.lastTime?.id).toBe("chat:t0");
+    expect(card.aYearAgo?.id).toBe("chat:ty");
+    expect(lastTimeYouDidThis(card.lastTime!)).toBe("Last time you did this (February 2026): 4 files, 2 decisions.");
+    expect(aYearAgoWords(card.aYearAgo!)).toBe("A year ago (November 2025): 1 file, 1 decision.");
+    // Another folder of the same client is named; nothing to count says nothing.
+    expect(
+      lastTimeYouDidThis({ ...card.lastTime!, sameFolder: false, folderName: "Books 2025", files: 0, decisions: 0 }),
+    ).toBe("Last time you did this (February 2026, in Books 2025).");
+    expect(monthWords("not a day")).toBe("");
+    // None, or not one: null.
+    expect(decodePickUp(answer())?.lastTime).toBeNull();
+    expect(decodePickUp(answer({ last_time: { id: "chat:t0" } }))?.lastTime).toBeNull();
+    // The row's calm note: never "job" in what is shown or sent.
+    for (const words of [COMPARE_SENTENCE, PICK_UP_COMPARE, lastTimeYouDidThis(card.lastTime!)])
+      expect(words.toLowerCase()).not.toContain("job");
+    // A chat Compare starts that was itself named by the sentence: the folder's name.
+    expect(continuedTitle({ ...card, last: { ...card.last, title: COMPARE_SENTENCE } })).toBe("Books (continued)");
+  });
+
+  it("the card says it, and Compare is a quiet text press that sends once", async () => {
+    H.api.getResponses[pickUpPath(BOOKS)] = answer({ last_time: EARLIER, a_year_ago: YEAR });
+    let release: () => void = () => {};
+    const onCompare = vi.fn(() => new Promise<void>((r) => (release = r)));
+    render(<PickUpCard folder={BOOKS} onContinue={() => {}} onCompare={onCompare} />);
+    const line = await screen.findByTestId("pick-up-last-time");
+    expect(line.textContent).toContain("Last time you did this (February 2026): 4 files, 2 decisions.");
+    expect(screen.getByTestId("pick-up-a-year-ago").textContent).toBe("A year ago (November 2025): 1 file, 1 decision.");
+    const press = within(line).getByTestId("pick-up-compare");
+    expect(press.textContent).toBe(PICK_UP_COMPARE);
+    expect(press.getAttribute("title")).toContain(COMPARE_SENTENCE);
+    // A text press, never a second main button: Continue keeps the filled style.
+    expect(press.className).not.toContain("rounded-full");
+    expect(screen.getByTestId("pick-up-continue").className).toContain("rounded-full");
+    fireEvent.click(press);
+    fireEvent.click(press);
+    fireEvent.click(screen.getByTestId("pick-up-continue"));
+    expect(onCompare).toHaveBeenCalledTimes(1);
+    expect((onCompare.mock.calls[0] as unknown[])[1]).toMatchObject({ id: "chat:t0" });
+    await act(async () => release());
+  });
+
+  it("a host that cannot say which piece shows the line with no press; no earlier time shows nothing", async () => {
+    H.api.getResponses[pickUpPath(BOOKS)] = answer({ last_time: EARLIER });
+    const { unmount } = render(<PickUpCard folder={BOOKS} onContinue={() => {}} />);
+    expect((await screen.findByTestId("pick-up-last-time")).textContent).toContain("Last time you did this");
+    expect(screen.queryByTestId("pick-up-compare")).toBeNull();
+    expect(screen.queryByTestId("pick-up-a-year-ago")).toBeNull();
+    unmount();
+    H.api.getResponses[pickUpPath(LEDGERS)] = answer({ folder: LEDGERS });
+    render(<PickUpCard folder={LEDGERS} onContinue={() => {}} onCompare={() => {}} />);
+    await screen.findByTestId("pick-up-continue");
+    expect(screen.queryByTestId("pick-up-last-time")).toBeNull();
+  });
+
+  it("in a new chat, Compare sends the fixed sentence with the earlier piece's id, named after the work", async () => {
+    desktop({ path: BOOKS });
+    H.api.getResponses[pickUpPath(BOOKS)] = answer({ last_time: EARLIER });
+    render(<ChatPage />);
+    fireEvent.click(await screen.findByTestId("chat-hero-folder-choose"));
+    fireEvent.click(await screen.findByTestId("pick-up-compare"));
+    await waitFor(() => expect(H.stream.bodies).toHaveLength(1));
+    const body = H.stream.bodies[0];
+    expect(body.compare_with).toBe("chat:t0");
+    expect(body.pick_up_item).toBeUndefined();
+    const users = (body.messages as { role: string; content: string }[]).filter((m) => m.role === "user");
+    expect(users.map((m) => m.content)).toEqual([COMPARE_SENTENCE]);
+    await waitFor(() => expect(H.api.puts.some((p) => p.path === "/chat/threads/new")).toBe(true));
+    expect(H.api.puts.find((p) => p.path === "/chat/threads/new")?.body.title).toBe(CONTINUED);
+  });
+
+  it("a message typed in a new chat carries no compare_with", async () => {
+    desktop({ path: BOOKS });
+    H.api.getResponses[pickUpPath(BOOKS)] = answer({ last_time: EARLIER });
+    render(<ChatPage />);
+    fireEvent.click(await screen.findByTestId("chat-hero-folder-choose"));
+    await screen.findByTestId("pick-up-compare");
+    const input = await box();
+    fireEvent.change(input, { target: { value: "compare this with last time" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => expect(H.stream.bodies).toHaveLength(1));
+    expect(H.stream.bodies[0].compare_with).toBeUndefined();
   });
 });

@@ -101,7 +101,9 @@ import { ConfirmButton } from "@/components/ui";
 import { EntryRow } from "@/components/memory/WorkByFolder";
 import { PIECE_NOT_LISTED_WORDS, PIECE_OPEN_IN_MEMORY, focusedWorkId, memoryPieceHref } from "@/lib/workHistory";
 // Next leaps 04-c: the page opens with "Where things stand".
+import { ClientRollups } from "@/components/clients/ClientRollups";
 import { WhereThingsStandList } from "@/components/work/WhereThingsStand";
+import { BY_PERIOD, BY_PERIOD_ABOUT } from "@/lib/rollups";
 import { STAND_ABOUT, WHERE_THINGS_STAND } from "@/lib/whereThingsStand";
 
 type PageState =
@@ -264,6 +266,15 @@ export function ClientPage({ id }: { id: string }) {
         <Section id="client-where-things-stand" title={WHERE_THINGS_STAND}>
           <p className="mt-1 max-w-2xl text-[12px] text-zinc-500">{STAND_ABOUT}</p>
           <WhereThingsStandList stand={d.whereThingsStand} canContinue />
+        </Section>
+      ) : null}
+
+      {/* Next leaps 04-d: a line per month and per year, counted from the
+          record (the owner's screen only). Only for a client now. */}
+      {d.rollups ? (
+        <Section id="client-rollups" title={BY_PERIOD}>
+          <p className="mt-1 max-w-2xl text-[12px] text-zinc-500">{BY_PERIOD_ABOUT}</p>
+          <ClientRollups rollups={d.rollups} />
         </Section>
       ) : null}
 
