@@ -526,6 +526,10 @@ class LocalOnlyScope:
 
     on: bool = False
     allowed_once: str = ""
+    #: H-14 review: on because whether the chat is Local only could not be
+    #: read (never because it is). Its refusal says so, and no one-message
+    #: OK is honoured (the apps held on the chat could not be read either).
+    unread: bool = False
 
 
 _OFF = LocalOnlyScope()
@@ -533,17 +537,19 @@ _OFF = LocalOnlyScope()
 LOCAL_ONLY: ContextVar[LocalOnlyScope] = ContextVar("iron_jarvis_local_only", default=_OFF)
 
 
-def make_scope(on: Any, allowed_once: Any = "") -> LocalOnlyScope:
-    """A normalised scope: ``allowed_once`` only means something while ``on``."""
+def make_scope(on: Any, allowed_once: Any = "", unread: Any = False) -> LocalOnlyScope:
+    """A normalised scope: ``allowed_once`` only means something while ``on``
+    and the chat's switch was read (``unread`` is on, never a guess)."""
     flag = on is True
-    once = " ".join(str(allowed_once or "").split()) if flag else ""
-    return LocalOnlyScope(on=flag, allowed_once=once)
+    lost = flag and unread is True
+    once = " ".join(str(allowed_once or "").split()) if flag and not lost else ""
+    return LocalOnlyScope(on=flag, allowed_once=once, unread=lost)
 
 
 @contextmanager
-def local_only_scope(on: Any, allowed_once: Any = "") -> Iterator[LocalOnlyScope]:
+def local_only_scope(on: Any, allowed_once: Any = "", unread: Any = False) -> Iterator[LocalOnlyScope]:
     """Set :data:`LOCAL_ONLY` for the body of the ``with`` (reset after)."""
-    scope = make_scope(on, allowed_once)
+    scope = make_scope(on, allowed_once, unread)
     token = LOCAL_ONLY.set(scope)
     try:
         yield scope
@@ -600,6 +606,14 @@ async def scoped_frames(frames: AsyncIterator[Any], scope: LocalOnlyScope) -> As
                     LOCAL_ONLY.set(_OFF)
 
 
+#: H-14 review: a turn refused because whether its chat is Local only could
+#: not be read (``{name}``: the model it would have gone to).
+LOCAL_ONLY_UNREAD_SEND_WORDS = (
+    "Whether this chat is Local only could not be read, so nothing was sent to {name}. "
+    "Try again in a moment."
+)
+
+
 class LocalOnlyRefused(ProviderError):
     """Nothing was sent: this chat is local only and *provider* runs off the
     user's network. Never transient, never failed over from (``no_failover``,
@@ -613,6 +627,13 @@ class LocalOnlyRefused(ProviderError):
         self.provider = str(provider or "")
         self.model = str(model or "")
         name = friendly_name(self.provider, manager)
+        # H-14 review: the scope is on because the chat's switch could not be
+        # read. Said as that, with no "send once" (``payload`` names no
+        # provider, so the page shows the words as they are).
+        self.unread = bool(current_scope().unread)
+        if self.unread:
+            super().__init__(LOCAL_ONLY_UNREAD_SEND_WORDS.format(name=name), transient=False)
+            return
         if self._proxied(manager):
             # v1.362.0: the server is on the user's network and the NAME is
             # what leaves it — saying "nothing was sent to DGX Spark" would
@@ -646,11 +667,12 @@ class LocalOnlyRefused(ProviderError):
 
     def payload(self) -> dict[str, Any]:
         """The refusal as the routes and the stream's error frame carry it."""
+        unread = getattr(self, "unread", False) is True
         return {
             "detail": str(self),
             "code": self.code,
-            "provider": self.provider,
-            "model": self.model,
+            "provider": "" if unread else self.provider,
+            "model": "" if unread else self.model,
         }
 
 
@@ -918,6 +940,17 @@ def clean_holds(raw: Any) -> list[str]:
     return sorted({str(x) for x in raw if isinstance(x, str) and _HOLD_ID_RX.match(x)})[:8]
 
 
+def setup_says_local_only_strict(setup_json: Any) -> bool:
+    """:func:`setup_says_local_only` for a reader that must FAIL CLOSED
+    (H-14 review): a saved setup that cannot be parsed RAISES (ValueError),
+    never reads as "not Local only". An empty setup is not Local only."""
+    import json
+
+    if setup_json is not None and str(setup_json).strip():
+        json.loads(setup_json)  # raises on a setup that cannot be parsed
+    return setup_says_local_only(setup_json)
+
+
 def setup_says_local_only(setup_json: Any) -> bool:
     """True when a saved thread's ``setup_json`` carries ``local_only: true``,
     or holds the chat local for an app it read (v1.428.0, :data:`HOLDS_KEY`)."""
@@ -1149,8 +1182,6 @@ def thread_local_only_read(engine: Any, thread_id: Any) -> "bool | None":
     False (no chat: nothing to keep home). A saved setup that cannot be
     parsed is a read that failed too (H-12, review): None. Blocking (one row
     read): call it off the loop."""
-    import json
-
     tid = str(thread_id or "").strip()[:80]
     if not tid or engine is None:
         return False
@@ -1162,9 +1193,7 @@ def thread_local_only_read(engine: Any, thread_id: Any) -> "bool | None":
 
         with session_scope(engine) as db:
             row = db.exec(select(T.setup_json).where(T.id == tid)).first()
-        if row is not None and str(row).strip():
-            json.loads(row)  # raises on a setup that cannot be parsed: unsure
-        return setup_says_local_only(row)
+        return setup_says_local_only_strict(row)  # raises on a setup it cannot parse: unsure
     except Exception:  # noqa: BLE001 — unsure: the caller refuses
         return None
 
@@ -1225,10 +1254,13 @@ def local_only_thread_ids(engine: Any) -> "frozenset[str] | None":
         return None
 
 
-async def effective_local_only(engine: Any, local_only: Any, thread_id: Any) -> bool:
+async def effective_local_only_read(engine: Any, local_only: Any, thread_id: Any) -> "bool | None":
     """A request's local-only verdict: what the request says OR what the saved
-    chat it names says. A stale client cannot switch a saved local-only chat
-    off by leaving the flag out. The row read runs off the loop."""
+    chat it names says, or None when the request did not say Local only and
+    the saved chat's switch could not be read (H-14 review: the phone never
+    sends the switch, so the saved one alone decides there). A stale client
+    cannot switch a saved local-only chat off by leaving the flag out. The
+    row read runs off the loop."""
     if local_only is True:
         return True
     tid = str(thread_id or "").strip()
@@ -1237,9 +1269,16 @@ async def effective_local_only(engine: Any, local_only: Any, thread_id: Any) -> 
     import asyncio
 
     try:
-        return await asyncio.to_thread(thread_local_only, engine, tid)
-    except Exception:  # noqa: BLE001 — a read failure is "the request decides"
-        return False
+        return await asyncio.to_thread(thread_local_only_read, engine, tid)
+    except Exception:  # noqa: BLE001 — unsure: the caller keeps it home
+        return None
+
+
+async def effective_local_only(engine: Any, local_only: Any, thread_id: Any) -> bool:
+    """:func:`effective_local_only_read` as a yes or no, FAIL CLOSED (H-14
+    review): a saved chat whose switch could not be read is Local only, so
+    nothing is sent off this network on a guess. Never raises."""
+    return (await effective_local_only_read(engine, local_only, thread_id)) is not False
 
 
 __all__ = [
@@ -1258,6 +1297,7 @@ __all__ = [
     "check_egress",
     "current_scope",
     "effective_local_only",
+    "effective_local_only_read",
     "egress_ok",
     "endpoint_url",
     "friendly_name",
@@ -1282,10 +1322,12 @@ __all__ = [
     "scoped_frames",
     "set_thread_local_only",
     "setup_says_local_only",
+    "setup_says_local_only_strict",
     "stays_on_this_network",
     "take_pending_local_only",
     "thread_local_only",
     "thread_local_only_or_unread",
     "thread_local_only_read",
     "LOCAL_ONLY_UNREAD_START_WORDS",
+    "LOCAL_ONLY_UNREAD_SEND_WORDS",
 ]

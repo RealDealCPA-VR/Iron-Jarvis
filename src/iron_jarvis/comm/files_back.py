@@ -386,7 +386,7 @@ def turn_folder(platform: Any, workspace_dir: str, project_id: str) -> list[Path
 
 def work_is_local_only(engine: Any, thread_id: str, session_id: str = "") -> bool:
     """Is this work Local only (BLOCKING)? The saved chat's switch
-    (``egress.setup_says_local_only``, an app's hold included) or the run
+    (``egress.setup_says_local_only_strict``, an app's hold included) or the run
     created Local only (``options.local_only``): the readings Local only
     alerts use (``core/events.event_is_local_only``), read STRICTLY here: a
     read that fails is Local only, so nothing leaves on a doubt (the alert's
@@ -401,12 +401,14 @@ def work_is_local_only(engine: Any, thread_id: str, session_id: str = "") -> boo
 
         from ..core.db import session_scope
         from ..core.models import ChatThreadRecord, Session
-        from ..providers.egress import setup_says_local_only
+        from ..providers.egress import setup_says_local_only_strict
 
         with session_scope(engine) as db:
             if tid:
                 setup = db.exec(select(ChatThreadRecord.setup_json).where(ChatThreadRecord.id == tid)).first()
-                if setup_says_local_only(setup):
+                # H-14 review: a setup that cannot be parsed raises (a read
+                # that failed), never "not Local only".
+                if setup_says_local_only_strict(setup):
                     return True
             if sid:
                 raw = db.exec(select(Session.options_json).where(Session.id == sid)).first()

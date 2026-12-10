@@ -1558,10 +1558,12 @@ def _local_pick_or_refuse(platform, provider: str, model: str, setup_json: str) 
     raise _egress.LocalOnlyRefused(provider, model, manager=getattr(platform, "providers", None))
 
 
-async def _thread_scope_for(d, thread_id: str, body) -> tuple[bool, str]:
-    """``(local_only, setup_json)`` for a per-thread route (v1.332.0): on when
-    the body says so OR the saved chat's setup does. One row read, off the
-    loop; a read failure is "the body decides"."""
+async def _thread_scope_for(d, thread_id: str, body) -> tuple[bool, str, bool]:
+    """``(local_only, setup_json, unread)`` for a per-thread route (v1.332.0):
+    on when the body says so OR the saved chat's setup does. One row read,
+    off the loop. A read that fails, or a setup that cannot be parsed, is ON
+    and ``unread`` (H-14 review: never "the body decides", so a chat's text
+    never reaches a cloud model on a guess; the refusal says why)."""
     from ...core.models import ChatThreadRecord
 
     def _read() -> str:
@@ -1569,12 +1571,16 @@ async def _thread_scope_for(d, thread_id: str, body) -> tuple[bool, str]:
             r = db.get(ChatThreadRecord, thread_id)
             return (r.setup_json or "") if r is not None else ""
 
+    unread = False
     try:
         setup = await asyncio.to_thread(_read)
-    except Exception:  # noqa: BLE001
-        setup = ""
-    on = bool(getattr(body, "local_only", False)) or _egress.setup_says_local_only(setup)
-    return on, setup
+        saved = _egress.setup_says_local_only_strict(setup)
+    except Exception:  # noqa: BLE001 — unsure: kept home
+        setup, saved, unread = "", True, True
+    if getattr(body, "local_only", False) is True:
+        unread = False  # the request itself says Local only: nothing unsure
+    on = bool(getattr(body, "local_only", False)) or saved
+    return on, setup, unread
 
 
 def _approvals(d) -> ChatApprovals:
@@ -2998,8 +3004,8 @@ def register(app: FastAPI, d) -> None:
         LOCAL ONLY (v1.332.0): a local-only chat's digest is written by a
         model on this network (:func:`_local_one_shot_pick`), under the
         scope; with none, 409 in the local-only shape."""
-        on, setup = await _thread_scope_for(d, thread_id, body)
-        with _egress.local_only_scope(on):
+        on, setup, unread = await _thread_scope_for(d, thread_id, body)
+        with _egress.local_only_scope(on, unread=unread):
             return await _share_chat_thread(thread_id, body, on, setup)
 
     async def _share_chat_thread(
@@ -3120,8 +3126,8 @@ def register(app: FastAPI, d) -> None:
         this network (:func:`_local_one_shot_pick`), under the scope; with
         none it keeps the verbatim excerpt (``memory/commit``), never a 409.
         Where the memory is WRITTEN is the user's own pick of ``source``."""
-        on, setup = await _thread_scope_for(d, thread_id, body)
-        with _egress.local_only_scope(on):
+        on, setup, unread = await _thread_scope_for(d, thread_id, body)
+        with _egress.local_only_scope(on, unread=unread):
             return await _remember_chat_thread(thread_id, body, on, setup)
 
     async def _remember_chat_thread(
@@ -3232,8 +3238,8 @@ def register(app: FastAPI, d) -> None:
         LOCAL ONLY (v1.332.0): a local-only chat's draft is written by a
         model on this network (:func:`_local_one_shot_pick`), under the
         scope; with none, 409 in the local-only shape."""
-        on, setup = await _thread_scope_for(d, thread_id, body)
-        with _egress.local_only_scope(on):
+        on, setup, unread = await _thread_scope_for(d, thread_id, body)
+        with _egress.local_only_scope(on, unread=unread):
             return await _crystallize_chat_thread(thread_id, body, on, setup)
 
     async def _crystallize_chat_thread(
@@ -3410,10 +3416,13 @@ def register(app: FastAPI, d) -> None:
         saved chat ``body.thread_id`` says so) is compacted under the scope:
         a model off this network is refused with the 409 local-only shape.
         """
-        on = await _egress.effective_local_only(
+        # H-14 review: a chat whose switch could not be read is compacted
+        # Local only too, and its refusal says so (``unread``).
+        _read = await _egress.effective_local_only_read(
             d.platform.engine, getattr(body, "local_only", False),
             getattr(body, "thread_id", ""),
         )
+        on, unread = _read is not False, _read is None
         # THE CHAT'S ACCOUNT (v1.424.0 review): a chat put on one Iron-Proxy
         # account is summarized on THAT account (the turn's rule,
         # ``chat_turn.account_pin_for``: the pin, or a 409 in words before
@@ -3421,13 +3430,13 @@ def register(app: FastAPI, d) -> None:
         # named: exactly as before (nothing armed).
         pin = await _chat_turn.account_pin_for(d.platform, body)
         if pin is None:
-            with _egress.local_only_scope(on):
+            with _egress.local_only_scope(on, unread=unread):
                 return await _chat_compact(body)
         from ...iron_proxy.pin import reset_pin, set_pin
 
         token = set_pin(pin)
         try:
-            with _egress.local_only_scope(on):
+            with _egress.local_only_scope(on, unread=unread):
                 return await _chat_compact(body)
         finally:
             reset_pin(token)

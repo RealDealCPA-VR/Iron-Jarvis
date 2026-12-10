@@ -14742,19 +14742,23 @@ async def local_only_scope_for(platform, body) -> "_egress.LocalOnlyScope":
     """The LOCAL-ONLY scope one chat turn runs under (v1.332.0).
 
     On when ``body.local_only`` says so OR the saved chat ``body.thread_id``
-    names is switched to local only (a read failure → the body decides): a
-    stale client that leaves the flag out cannot turn a saved local-only chat
-    off. ``allow_cloud_once`` is honoured only when it names the turn's CHOSEN
+    names is switched to local only: a stale client that leaves the flag out
+    cannot turn a saved local-only chat off. A read that fails is ON, marked
+    ``unread`` (H-14 review: the phone never sends the switch, so a failed
+    read there sent a Local only chat to a cloud model); its refusal says the
+    switch could not be read, and no one-message OK is honoured. ``allow_cloud_once`` is honoured only when it names the turn's CHOSEN
     provider — the body's pick, else the project's default, else the
     configured default (the same ladder the lanes route by) — and otherwise
     ignored. It is never remembered: it lives in this one scope. Both lanes
     call this (MIRROR NOTE, lock-step)."""
-    on = await _egress.effective_local_only(
+    read = await _egress.effective_local_only_read(
         getattr(platform, "engine", None),
         getattr(body, "local_only", False),
         getattr(body, "thread_id", ""),
     )
-    if not on:
+    if read is None:
+        return _egress.make_scope(True, unread=True)
+    if not read:
         return _egress.make_scope(False)
     once = str(getattr(body, "allow_cloud_once", "") or "").strip()
     if once:
@@ -14897,7 +14901,7 @@ def _local_only_turn(turn):
         scope = await local_only_scope_for(platform, body)
         if not scope.on:
             return await turn(platform, personas, body, *args, **kwargs)
-        with _egress.local_only_scope(scope.on, scope.allowed_once):
+        with _egress.local_only_scope(scope.on, scope.allowed_once, scope.unread):
             return await turn(platform, personas, body, *args, **kwargs)
 
     return scoped

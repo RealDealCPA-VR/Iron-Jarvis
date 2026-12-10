@@ -718,7 +718,8 @@ def _chat_local_only(engine: Any, thread_id: Any) -> bool:
     chat that is gone is not. BLOCKING (one row read). RAISES on a read
     fault (review 3), as :func:`_posture_of_runs` does: the same read as
     ``egress.thread_local_only``, which answers False on a fault (right for
-    a chat turn, whose own request then decides; wrong here)."""
+    a chat turn, whose own request then decides; wrong here). A saved setup
+    that cannot be parsed RAISES too (H-14 review: a read that failed)."""
     tid = str(thread_id or "").strip()[:80]
     if not tid or engine is None:
         return False
@@ -726,11 +727,11 @@ def _chat_local_only(engine: Any, thread_id: Any) -> bool:
 
     from ..core.db import session_scope
     from ..core.models import ChatThreadRecord
-    from ..providers.egress import setup_says_local_only
+    from ..providers.egress import setup_says_local_only_strict
 
     with session_scope(engine) as db:
         setup = db.exec(select(ChatThreadRecord.setup_json).where(ChatThreadRecord.id == tid)).first()
-    return bool(setup_says_local_only(setup))
+    return bool(setup_says_local_only_strict(setup))
 
 
 #: ``agents/outcome.run_ending``'s badge word -> a run's verdict.
