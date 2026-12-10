@@ -462,6 +462,45 @@ email. A schedule or a rule can send the files each of its runs makes, too.
 
 ---
 
+## Compare with the last time you did it (v1.710.0)
+
+When you pick a folder for a new chat, its card now also says when you last
+did the same work, and what came of it: **Last time you did this (March
+2025): 4 files, 2 decisions.** When there is also a time about a year before,
+it says **A year ago (…)** too. A client's page now counts its work **By
+month and by year**. You do nothing different.
+
+- **What counts as the same work.** Earlier work whose name has the same
+  words as the work the card shows (months, days and words like "monthly"
+  aside), at least 25 days older, in the same folder, or in another folder of
+  the same client once you have said it is a client (the line then names
+  that folder). Never another client's work, never work you set aside or
+  told Iron Jarvis to forget.
+- **One quiet press.** In a new chat, **Compare with last time** sends
+  "Compare this with the last time we did it." The reply is told that
+  earlier work and its recap beside this time's, and nothing from any other
+  client. In Chat › Code and Build › Code the card shows the line, with no
+  press.
+- **From chat too.** Ask "compare this with last time" (or "with a year
+  ago") in a chat that has a folder: the reply is told the same.
+- **Local only stays Local only.** Work kept Local only is told only to a
+  Local only chat; otherwise the reply says it cannot be told, without
+  guessing what it held. A message from your phone or another app never
+  compares.
+- **By month and by year.** On a client's page: a line per month (the last
+  12) and per year (the last 10) with how many pieces of work, files,
+  decisions, and open items opened and closed. A line with decisions opens
+  to list them. It is counted from the record on this PC, with no model, and
+  only for a client you said yes to. It is counted again only when its work
+  changed: when you open the page, and in the background at most 20 clients
+  at a time, never while a reply is being written. It is your screen only;
+  no chat is told these counts. A count that could not be made says so
+  (**The months and years could not be counted just now. Nothing was
+  changed.**). Forgetting a folder, or saying a client is not a client,
+  removes its lines at once.
+
+---
+
 ## Reports you can shape and answer (v1.711.0)
 
 A schedule you set up from a chat writes each result back into that chat

@@ -293,6 +293,43 @@ def test_never_on_the_phone(scene, monkeypatch):
     assert "Print 40 copies" not in text
 
 
+def test_a_piece_in_the_same_folder_that_names_another_client_is_refused(scene, monkeypatch):
+    # The folder is no one's, but the earlier piece's name is a client's: THE
+    # WALL (``reader.told``) keeps it home, whatever folder it is in.
+    _client(scene, SMITH, "Smith")
+    named = _chat(scene, GARDEN, "Smith spring catalogue", days_ago=60)
+    _recap(scene, named, "Decided: Smith wants the green logo")
+    _chat(scene, GARDEN, "Garden spring catalogue", days_ago=1)
+    text = _block(scene, GARDEN, monkeypatch, query=C.COMPARE_SENTENCE, compare_with=f"chat:{named}")
+    assert C.COMPARE_REFUSED in text and "green logo" not in text and C.COMPARE_LEAD not in text
+
+
+def test_a_piece_changed_since_it_was_recorded_is_measured_as_it_is_now(scene):
+    old, _new = _newsletters(scene)
+    scene.wm.refresh(force=True)
+    # The March chat was carried on two days ago; the record still says 40.
+    with session_scope(scene.engine) as db:
+        rec = db.get(ChatThreadRecord, old)
+        rec.updated_at = utcnow() - timedelta(days=2)
+        db.add(rec)
+        db.commit()
+    assert pickup.pick_up(scene.platform, GARDEN)["last_time"] is None
+
+
+def test_never_to_another_app_and_never_from_a_forgotten_folder(scene, monkeypatch):
+    old, _new = _newsletters(scene)
+    # Another app over the connector is told no earlier time to compare
+    # (what it is told of the folder itself is as before).
+    text = _block(scene, GARDEN, monkeypatch, outside=True, query=C.COMPARE_SENTENCE, compare_with=f"chat:{old}")
+    assert C.COMPARE_LEAD not in text and C.COMPARE_REFUSED not in text and C.COMPARE_NOTHING not in text
+    # A forgotten folder's work is no earlier time, on the card or in a turn.
+    assert _card(scene, GARDEN)["last_time"]["id"] == f"chat:{old}"
+    assert scene.wm.forget(GARDEN)["ok"]
+    assert pickup.pick_up(scene.platform, GARDEN)["last_time"] is None
+    text = B.work_block(scene.platform, folder=GARDEN, query=C.COMPARE_SENTENCE, compare_with=f"chat:{old}")
+    assert "Print 40 copies" not in text
+
+
 def test_with_nothing_asked_the_block_is_what_it_was(scene, monkeypatch):
     _newsletters(scene)
     plain = _block(scene, GARDEN, monkeypatch, query="")

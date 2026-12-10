@@ -49,6 +49,7 @@ from iron_jarvis.workmap.models import (
     RECAP_KEPT,
     WorkClient,
     WorkClientFolder,
+    WorkEntry,
     WorkOpenItem,
     WorkRecap,
     WorkRollup,
@@ -261,8 +262,10 @@ def test_a_count_read_before_a_forget_is_never_written_after_it(scene, monkeypat
     forgetting = threading.Thread(target=scene.wm.forget, args=(HART,))
     forgetting.start()
     forgetting.join(0.5)
-    # The forget waits for the count (one lock) ...
+    # The forget waits for the count (one lock): nothing of it has landed yet ...
     assert forgetting.is_alive()
+    with session_scope(scene.engine) as db:
+        assert list(db.exec(select(WorkEntry).where(WorkEntry.folder_key == keys.folder_key(HART))))
     go.set()
     counting.join(10)
     forgetting.join(10)
@@ -279,6 +282,17 @@ def test_only_a_confirmed_client_reads_anything_and_its_lines_go_when_it_is_not_
     with session_scope(scene.engine) as db:
         assert not list(db.exec(select(WorkRollup).where(WorkRollup.scope_key == hid)))
     assert _page(scene, hid) is None
+    with session_scope(scene.engine) as db:
+        assert not list(db.exec(select(WorkRollup).where(WorkRollup.scope_key == hid)))
+
+
+def test_a_client_declined_after_the_map_was_read_keeps_no_lines(scene):
+    hid, _ids = _hartleys(scene)
+    scene.wm.refresh(force=True)
+    cmap = store.load_map(scene.engine)  # read while it is still a client
+    r = scene.client.post(f"/clients/{hid}/decline", json={"expect": "confirmed"})
+    assert r.status_code == 200, r.text
+    assert rollups.refresh_client(scene.engine, cmap, hid) is False
     with session_scope(scene.engine) as db:
         assert not list(db.exec(select(WorkRollup).where(WorkRollup.scope_key == hid)))
 

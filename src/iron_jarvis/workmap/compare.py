@@ -161,9 +161,21 @@ def _home_key(folder: object) -> str:
 
 
 def _when(value: Any) -> "datetime | None":
+    if isinstance(value, str) and value.strip():
+        try:
+            value = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+        except ValueError:
+            return None
     if not isinstance(value, datetime):
         return None
     return value if value.tzinfo is None else value.astimezone(timezone.utc).replace(tzinfo=None)
+
+
+def _at(row: dict[str, Any]) -> "datetime | None":
+    """When a piece last changed AS IT IS NOW: its source's own stamp
+    (``live_updated``, from ``Reader.live``) when the source gave one, else
+    the record's."""
+    return _when(row.get("live_updated")) or _when(row.get("updated"))
 
 
 def _client_id(reader: Any) -> str:
@@ -230,7 +242,7 @@ def same_job(reader: Any, folder: str, *, job: "dict[str, Any] | None" = None, w
     none: dict[str, "dict[str, Any] | None"] = {LAST_TIME: None, A_YEAR_AGO: None}
     if not wanted:
         return none
-    since = (_when((job or {}).get("updated")) or _when(now)
+    since = (_at(job or {}) or _when(now)
              or datetime.now(timezone.utc).replace(tzinfo=None))
     cutoff = since - timedelta(days=MIN_DAYS)
     places = _places(reader, folder)
@@ -255,16 +267,16 @@ def same_job(reader: Any, folder: str, *, job: "dict[str, Any] | None" = None, w
     found = [live[r["id"]] for r in matches if r["id"] in live and may_compare(reader, folder, live[r["id"]])]
     # As it is now: a piece that moved on since the record was read may no
     # longer be old enough.
-    found = [r for r in found if (_when(r.get("updated")) or since) <= cutoff]
+    found = [r for r in found if (_at(r) or since) <= cutoff]
     if not found:
         return none
-    found.sort(key=lambda r: (_when(r.get("updated")) or datetime.min, r["id"]), reverse=True)
+    found.sort(key=lambda r: (_at(r) or datetime.min, r["id"]), reverse=True)
     last = found[0]
     year = None
     target = since - timedelta(days=YEAR_DAYS)
     best = None
     for r in found:
-        when = _when(r.get("updated"))
+        when = _at(r)
         if when is None:
             continue
         off = abs((when - target).total_seconds())
