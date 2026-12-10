@@ -365,6 +365,80 @@ branch and your replies.
   comments answered*). While a folder's switch is on, that notice waits for
   the night window to close, so a comment answered late in the night is in
   it. A Local only session is named only as one.
+## Send a file to your phone, from chat, a schedule or a rule (v1.708.0)
+
+Say "send the March report to my phone" and it arrives on Telegram, Slack or
+email. A schedule or a rule can send the files each of its runs makes, too.
+
+- **From chat on this PC, it asks every time.** A card names the file, its
+  size and where it goes: "Send march.xlsx (48 KB) to Telegram". Only
+  **Allow once** sends it; no approval level skips this card, Don't ask
+  included, and Deny sends nothing. With more than one destination that
+  takes files, say which ("send it to Slack"); with none, it says to add
+  Telegram, Slack or email in Settings › Connections.
+- **From chat on your phone, it stays in that chat.** Ask in the phone chat
+  and the file is offered there, with **Send** and **Keep it on the PC**.
+  Nothing goes until you press Send, and from the phone a file goes only to
+  the chat that asked: to send it somewhere else, ask on your PC. Your Send
+  is for that file only; it keeps no choice for the destination.
+- **A schedule or a rule.** Tick **Send its files to my phone** on a task
+  schedule (under its other options, or Edit) or on a rule whose action runs
+  an agent; it is off unless ticked, and untick it to stop. After a run that
+  finished, the files that run made go after its outcome line: a schedule's
+  to the destinations its outcome line goes to, a rule's to every
+  destination that takes files. A run that failed, was stopped or waits for
+  you sends none of the files it made. A recorded browser task's proof
+  picture arrives as a picture, after a failed run too. Its row says "Its
+  files go to your phone." while it is on. Only a
+  rule that runs an agent can send its files: asked for on a rule that runs
+  a workflow or another computer's agent, it says "Only a rule that runs an
+  agent can send its files to your phone." and turns nothing on. A schedule
+  set to **Don't notify** tells no one, so it cannot send its files either:
+  picking Don't notify clears the box and greys it out, and the two asked
+  for together, from chat or any other way, get "A schedule set to “Don't
+  notify” cannot send its files to your phone: pick where its result goes,
+  or leave “Send its files to my phone” off." and change nothing.
+- **Turned on from chat, it asks first.** Asked for in chat ("make the March
+  sheet every Monday and send it to my phone", "send my weekly rule's files
+  to my phone"), a new or changed schedule or rule asks on a card first, in
+  every approval level, Don't ask included; only **Allow once** turns it on.
+  Turning it off asks nothing. A change from chat has an Undo.
+- **When nothing could go, the row says why.** With no Telegram, Slack or
+  email set up, or a schedule whose result goes only to This PC, its files
+  stay on this PC and its row says "Its files were not sent." and what to
+  change. When the files could not be sent and the phone could not be told
+  either (Telegram, Slack or email did not answer), the row says how many
+  stayed on this PC and that the phone could not be told. A file that could
+  not be sent is said in plain words. The row keeps the run's own outcome
+  whole, with this after it.
+- **Which files.** Only files inside the folder the run worked in, read from
+  its own record (never from its closing words); from chat, any file Iron
+  Jarvis may read. At most five files of 20 MB each; never a file from a
+  protected place. What did not go is named, with the reason (ten at
+  most, then how many more); what Local only work left out is counted
+  instead, on the phone and on the row, never named. Every count is of
+  different files: a file left out twice is counted once.
+- **Local only.** A Local only chat's card says "This chat is Local only".
+  A Local only schedule or rule asks on the phone first: "This schedule is
+  Local only, so the 2 spreadsheets it made were not sent. Send them
+  through Telegram?" It names how many files, their kind and size, never a
+  file's name, and your answer changes no setting. Other files the run made
+  that cannot go at all (over 20 MB, or outside its folder) are counted in
+  the same question ("2 other files it made could not be sent to Telegram;
+  they are on this PC.") and again in the reply to Send, the same number
+  both times. When the schedule or rule runs again before you answer, the
+  new run's files join the same question and its count covers both runs:
+  a file both runs made is counted once, and a file that could not go the
+  first time but can now is no longer counted as staying. At most ten files
+  wait on one question; any more stay on this PC and are counted with the
+  others. Only someone on the
+  destination's Allowed senders list is asked. When nobody can be asked
+  (two-way chat is off, nobody on that list has written to Iron Jarvis there
+  yet, or the question could not reach the phone), they stay on this PC and
+  the row says why, and counts the others too.
+- **Not yet.** A Local only chat on your phone does not offer this (the
+  files its answers make are still asked about, as before). A rule that runs
+  a workflow or another computer's agent cannot send its files.
 
 ---
 
@@ -566,75 +640,6 @@ controls, the way Windows lets screen readers use them, never with your mouse.
   only from a chat in Iron Jarvis on this PC: not from a coding tool connected
   to Iron Jarvis, another computer's task, a schedule or an agent run, and not
   in a reply that read words like instructions to the AI.
-
----
-
-## Send a file to your phone, from chat, a schedule or a rule (v1.707.0)
-
-Say "send the March report to my phone" and it arrives on Telegram, Slack or
-email. A schedule or a rule can send the files each of its runs makes, too.
-
-- **From chat on this PC, it asks every time.** A card names the file, its
-  size and where it goes: "Send march.xlsx (48 KB) to Telegram". Only
-  **Allow once** sends it; no approval level skips this card, Don't ask
-  included, and Deny sends nothing. With more than one destination that
-  takes files, say which ("send it to Slack"); with none, it says to add
-  Telegram, Slack or email in Settings › Connections.
-- **From chat on your phone, it stays in that chat.** Ask in the phone chat
-  and the file is offered there, with **Send** and **Keep it on the PC**.
-  Nothing goes until you press Send, and from the phone a file goes only to
-  the chat that asked: to send it somewhere else, ask on your PC. Your Send
-  is for that file only; it keeps no choice for the destination.
-- **A schedule or a rule.** Tick **Send its files to my phone** on a task
-  schedule (under its other options, or Edit) or on a rule whose action runs
-  an agent; it is off unless ticked, and untick it to stop. After a run that
-  finished, the files that run made go after its outcome line: a schedule's
-  to the destinations its outcome line goes to, a rule's to every
-  destination that takes files. A run that failed, was stopped or waits for
-  you sends none of the files it made. A recorded browser task's proof
-  picture arrives as a picture, after a failed run too. Its row says "Its
-  files go to your phone." while it is on. Only a
-  rule that runs an agent can send its files: asked for on a rule that runs
-  a workflow or another computer's agent, it says "Only a rule that runs an
-  agent can send its files to your phone." and turns nothing on. A schedule
-  set to **Don't notify** tells no one, so it cannot send its files either:
-  picking Don't notify clears the box and greys it out, and the two asked
-  for together, from chat or any other way, get "A schedule set to “Don't
-  notify” cannot send its files to your phone: pick where its result goes,
-  or leave “Send its files to my phone” off." and change nothing.
-- **Turned on from chat, it asks first.** Asked for in chat ("make the March
-  sheet every Monday and send it to my phone", "send my weekly rule's files
-  to my phone"), a new or changed schedule or rule asks on a card first, in
-  every approval level, Don't ask included; only **Allow once** turns it on.
-  Turning it off asks nothing. A change from chat has an Undo.
-- **When nothing could go, the row says why.** With no Telegram, Slack or
-  email set up, or a schedule whose result goes only to This PC, its files
-  stay on this PC and its row says "Its files were not sent." and what to
-  change. When the files could not be sent and the phone could not be told
-  either (Telegram, Slack or email did not answer), the row says how many
-  stayed on this PC and that the phone could not be told. A file that could
-  not be sent is said in plain words.
-- **Which files.** Only files inside the folder the run worked in, read from
-  its own record (never from its closing words); from chat, any file Iron
-  Jarvis may read. At most five files of 20 MB each; never a file from a
-  protected place. What did not go is named, with the reason; what Local
-  only work left out is counted instead, on the phone and on the row, never
-  named.
-- **Local only.** A Local only chat's card says "This chat is Local only".
-  A Local only schedule or rule asks on the phone first: "This schedule is
-  Local only, so the 2 spreadsheets it made were not sent. Send them
-  through Telegram?" It names how many files, their kind and size, never a
-  file's name, and your answer changes no setting. Other files the run made
-  that cannot go at all (over 20 MB, or outside its folder) are counted in
-  the same question ("2 other files it made could not be sent to Telegram;
-  they are on this PC.") and again in the reply to Send. Only someone on the
-  destination's Allowed senders list is asked. When nobody can be asked
-  (two-way chat is off, nobody on that list has written to Iron Jarvis there
-  yet, or the question could not reach the phone), they stay on this PC and
-  the row says why, and counts the others too.
-- **Not yet.** A Local only chat on your phone does not offer this (the
-  files its answers make are still asked about, as before). A rule that runs
-  a workflow or another computer's agent cannot send its files.
 
 ---
 

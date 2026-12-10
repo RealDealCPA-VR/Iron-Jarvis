@@ -886,6 +886,29 @@ def test_the_same_file_twice_is_counted_once_everywhere_the_door_says_it(platfor
         "1 other file it made could not be sent to Telegram; it is on this PC."), media.stayed_line(kept)
 
 
+def test_pick_and_the_chats_read_gate_say_each_file_once(platform, tmp_path):
+    """Each file once at both places a left-out list is made: ``pick`` (the
+    run's files, a paired computer's answer, the phone's reply) and the
+    chat's read gate (a protected file given twice)."""
+    from iron_jarvis.agents.reply_files import PHONE_CAPS, pick
+    from iron_jarvis.core import fs_policy
+
+    work, paths = _three(tmp_path)
+    picked = pick([paths[2], paths[2], paths[1], paths[1]], [work], PHONE_CAPS)
+    assert [n for n, _why in picked.left] == [OUTSIDE, TOO_BIG], picked.left
+
+    fake = FakeTelegramBack([])
+    _wire(platform, fake)
+    kept = tmp_path / "kept"
+    kept.mkdir()
+    (kept / "keys.txt").write_bytes(b"not for the phone")
+    fs_policy.register_protected_root(kept)
+    out = asyncio.run(media.send_to_phone(
+        platform, [str(kept / "keys.txt")] * 2, origin=media.ORIGIN_CHAT, destination="tg", said_yes=True))
+    assert out.left == [("keys.txt", "it is kept on this PC only")], out.left
+    assert out.words.count("keys.txt") == 1, out.words
+
+
 def test_a_local_only_chats_question_counts_the_files_its_send_will_not_send(platform):
     """10-b's Local only chat, a reply that made seven sheets: the question
     counts the two past the phone's five, and the reply to Send counts the
@@ -936,6 +959,47 @@ def test_more_left_out_than_a_question_keeps_is_said_as_more_than(platform, tmp_
     assert files_back.not_sent_line(kept, [], "Telegram", local_only=True, over=over) == (
         "More than 1000 files could not be sent to Telegram; they are on this PC.")
     assert files_back.not_sent_line(kept, [], "Telegram", over=over).endswith("; and more than 990 more.")
+
+    # A later question joins it: still "more than" (the older one's mark is carried).
+    again = files_back.ask_merged(
+        PendingPromptStore(platform.engine), "tg", str(ME), "", keep, [], local_only=True, once=True,
+        words=lambda fs, _lo, _on, st: files_back.local_only_question(
+            "1 spreadsheet (2 KB)", "Telegram", 1, of="schedule", others=st.n, over=st.over))
+    assert "More than 1000 other files" in again.question, again.question
+    assert files_back.ref_left_over(again.rec.ref_id) is True
+
+    # And the reply to its Send says it too.
+    fake = FakeTelegramBack([])
+    ch = _wire(platform, fake)
+    reply = _press_send(platform, ch, fake)
+    assert [u["name"] for u in fake.uploads] == ["sheet-00.xlsx"]
+    assert reply.endswith("\nMore than 1000 files could not be sent to Telegram; they are on this PC."), reply
+
+
+def test_the_phones_own_card_counts_an_older_questions_files_that_stay(platform, tmp_path):
+    """``phone_send`` in a Local only phone chat joins an older Local only
+    question (a run's: one file may go, one over 20 MB). Its card counts the
+    file that stays, as the reply to its Send will."""
+    from iron_jarvis.comm.phone_send import phone_card
+    from iron_jarvis.comm.prompts import PendingPromptStore
+
+    fake = FakeTelegramBack([])
+    _wire(platform, fake)
+    CommThreadStore(platform.engine).resolve("tg", str(ME), "Val")
+    work, paths = _three(tmp_path)
+    asyncio.run(media.send_to_phone(
+        platform, paths[:2], origin=media.ORIGIN_SCHEDULE, folders=[work], local_only=True, say_missing=True))
+    extra = work / "extra-sheet.xlsx"
+    extra.write_bytes(SHEET)
+    who = types.SimpleNamespace(store=PendingPromptStore(platform.engine), channel="tg", sender_id=str(ME),
+                                thread_id="", local_only=True)
+
+    card = phone_card(platform, who, extra)
+
+    assert card.ok, card.words
+    assert card.words == (
+        "This chat is Local only, so the 2 spreadsheets (4 KB) it made were not sent. 1 other file it made "
+        "could not be sent to Telegram; it is on this PC. Send them through Telegram?"), card.words
 
 
 # --------------------------------------------------------------------------- #

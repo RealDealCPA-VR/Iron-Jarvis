@@ -280,14 +280,15 @@ def ref_for(paths: list[str], *, local_only: bool, left: list[tuple[str, str]] |
     the files already. ``once`` (10-c): a question asked for these files
     only (``phone_send`` in the phone's chat, a Local only run's files): its
     answer keeps no choice for the destination. Written only when set.
-    10-c review 6: each left-out file ONCE (``reply_files.left_key``), never
-    one the question waits on, with its key (a digest, never said), up to
-    :data:`MAX_LEFT_KEPT` of them; past that, or when an older question was
-    past it (``over``), ``left_over`` (the count is then said "more than")."""
-    from ..agents.reply_files import distinct_left, file_key, left_key
+    10-c review 6: ``left`` is :func:`merge_refs`' (each file once, never
+    one the question waits on); each is kept with its key (a digest, never
+    said), up to :data:`MAX_LEFT_KEPT` of them; past that, or when an older
+    question was past it (``over``), ``left_over`` (the count is then said
+    "more than")."""
+    from ..agents.reply_files import left_key
 
     waits = [str(p) for p in paths][:MAX_WAITING]
-    gone = distinct_left(left or [], {file_key(p) for p in waits})
+    gone = list(left or [])
     data: dict[str, Any] = {
         "paths": waits,
         "local_only": bool(local_only),
