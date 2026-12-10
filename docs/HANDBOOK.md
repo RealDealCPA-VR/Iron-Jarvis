@@ -602,6 +602,44 @@ words.
 - Figures from an agent run and figures in a document Iron Jarvis writes are
   not linked yet.
 
+---
+
+## Schedules, rules and goals can browse in the Jarvis browser on their own (v1.710.0)
+
+A schedule, a rule or a goal can now use the **Jarvis browser** with nobody
+there, without a recording. It reads pages on sites you allowed, and clicks
+and types only on sites you allowed for that too.
+
+- **Ask for it in chat**, for example "every morning at 7, look at my inbox
+  on mail.example in the Jarvis browser and tell me what is new". The
+  schedule, rule or goal is made to use the Jarvis browser, never Your
+  browser. It is refused while the Jarvis browser is off.
+- **Say yes per site, by name.** "Let the Jarvis browser read mail.example"
+  lets it open and read that site. "Let the Jarvis browser act on
+  mail.example with nobody there" lets it click and type there too, when it
+  runs on its own. Each yes is asked on its own card, every time, only in a
+  chat on this PC; no run can give itself one. On the Jarvis browser card the
+  site then shows **May run with nobody there**; its switch (or "stop letting
+  the Jarvis browser act on mail.example") takes it back.
+- **It stops at the first step outside your yes.** A run that would open a
+  site with no yes, act on a site it may only read, or act on a site that may
+  not run with nobody there stops at that step, does nothing there, and ends
+  **Needs you** with the site named and the sentence to say in chat. So does
+  any step that would pay, delete or type into a password field, and the run
+  stops after 20 steps that change something (the computer-use step limit).
+  Nothing waits for an answer nobody is there to give. If clicking in the
+  browser is set to **Deny**, it stays denied.
+- **Local only.** In Local only work the Jarvis browser opens only pages on
+  this PC and your own network. Any other address is refused before the
+  browser starts, and the browser itself runs behind a stop that refuses
+  everything outside this PC and your network.
+- **What did not change.** Chats still ask once per site, as before. A
+  recorded task still runs only from its schedule, under its own Allow.
+  Recording a task in the Jarvis browser itself is not in this version: record
+  it in Your browser's sidebar as before.
+
+---
+
 ## Fix it tonight: a fix to Iron Jarvis runs at night on a branch of its own (v1.709.0)
 
 A fix under **Fixes to Iron Jarvis itself** on Improvements can now really
