@@ -1021,7 +1021,7 @@ def test_a_server_shared_for_chat_only_says_so_while_see_and_manage_is_on(tmp_pa
     assert view["server"]["download_why"] == said and view["server"]["actions"]["why"] == said
     assert _press_set(view["server"]) == set() and view["server"]["manage"] is False
     # Its switch really off there (desk answered 403 when last asked): says so.
-    d.peer_libraries, d.peer_library_marks = {}, {"p1": ("refused", 0.0, 403)}
+    d.peer_libraries, d.peer_library_marks = {}, {"p1": ("refused", 0.0, 403, L.MANAGE_OFF)}
     view = L.library_view(d, "peer-0123456789")
     assert view["summary"].startswith("Free space: not known. “See and manage my models” is off for this computer on desk")
     assert view["server"]["download_why"] == L.manage_off_words("desk")
@@ -1033,8 +1033,14 @@ def test_a_server_shared_for_chat_only_says_so_while_see_and_manage_is_on(tmp_pa
     assert view["server"]["download_why"] == L.not_known_words("desk") and _OFF not in view["summary"]
     # Every other mark this computer can hold for desk, in the words of each place.
     for mark, words in (
-        (("refused", 0.0, 401), L.forgot_words("desk")),
-        (("refused", 0.0, 404), L.older_words("desk")),
+        (("refused", 0.0, 401, L.MANAGE_FORGOT), L.forgot_words("desk")),
+        (("refused", 0.0, 401, L.MANAGE_OLDER), L.older_words("desk")),
+        (("refused", 0.0, 404, L.MANAGE_OLDER), L.older_words("desk")),
+        # Sixth review: a refusal is worded by the state read from it when
+        # it came, never by its status alone.
+        (("refused", 0.0, 401), L.not_known_words("desk")),
+        (("refused", 0.0, 403), L.not_known_words("desk")),
+        (("refused", 0.0, 403, L.MANAGE_ON), L.not_known_words("desk")),
         (("refused", 0.0), L.not_known_words("desk")),
         (("unpaired", 0.0, None), L.lost_token_words("desk")),
         (("unanswered", 0.0), L.not_known_words("desk")),
@@ -1280,6 +1286,10 @@ class _OnePeerStore:
         return "pairing-token-stand-in"
 
 
+#: The desk's door's own 401 words (``peers/door.UNKNOWN_TOKEN``).
+_UNKNOWN_TOKEN = "This computer does not know that token: it is not paired with the computer that sent it."
+
+
 def _desk_answers(tmp_path, monkeypatch, answers: list[Any]):
     """A laptop whose desk lets it manage its models; each request to the desk
     takes the next of *answers*: ``(status, text)`` or ``"none"`` (nothing
@@ -1321,8 +1331,9 @@ _RUNNING = (200, json.dumps({"downloads": [{"id": "dl_1", "node_id": "box", "mod
         ((500, "{}"), "unlisted"),
         ((429, json.dumps({"detail": "Too many requests; wait a moment."})), "unlisted"),
         ((200, "not an answer"), "unlisted"),
+        ((403, json.dumps({"detail": "host not allowed"})), "unlisted"),
     ],
-    ids=["no-answer", "403-switch-off", "401-pairing-gone", "404", "500", "429", "unreadable"],
+    ids=["no-answer", "403-switch-off", "401-pairing-gone", "404", "500", "429", "unreadable", "403-host-guard"],
 )
 async def test_a_computer_that_answered_is_never_said_not_to_have_answered(tmp_path, monkeypatch, answer, kept):
     d, LD, asked = _desk_answers(tmp_path, monkeypatch, [_RUNNING, answer, "none"])
@@ -1536,12 +1547,15 @@ async def test_a_desk_not_heard_from_since_this_computer_started_is_asked_again_
     [
         ("none", "unanswered"),
         ((403, json.dumps({"detail": "“See and manage my models” is off for laptop."})), "refused"),
-        ((401, json.dumps({"detail": "That pairing is not known here."})), "refused"),
+        ((401, json.dumps({"detail": _UNKNOWN_TOKEN})), "refused"),
+        ((401, json.dumps({"detail": "missing or invalid token"})), "refused"),
         ((404, "{}"), "refused"),
         ((500, "{}"), "unsent"),
+        ((403, json.dumps({"detail": "host not allowed"})), "unsent"),
         ("no-token", "unpaired"),
     ],
-    ids=["no-answer", "403-switch-off", "401-pairing-gone-there", "404", "500", "token-lost-here"],
+    ids=["no-answer", "403-switch-off", "401-pairing-gone-there", "401-older-desk", "404", "500", "403-host-guard",
+         "token-lost-here"],
 )
 async def test_a_desk_whose_library_is_not_held_is_named_by_its_last_ask(tmp_path, monkeypatch, answer, came):
     """Through the real ``refresh`` and ``_ask``: a desk this computer holds
@@ -1611,11 +1625,57 @@ async def test_a_pairing_whose_state_could_not_be_placed_is_still_named(tmp_path
 #: How "See and manage my models" is said to be off (``library.manage_off_words``).
 _OFF = "is off for this computer"
 
+def _pairing_token(app) -> str:
+    """The token this computer sends its one pairing (as ``refresh`` does)."""
+    return app.state.platform.secrets.get(S.store_for(app.state.platform).list()[0].out_secret)
 
-def _desk_door(net, *, status: "int | None" = None, wrong_token: bool = False) -> None:
-    """The desk's library door as this computer meets it: an older desk
-    (404), one that fails (500), or a request whose token the desk does not
-    know (its REAL door then answers 401)."""
+
+def test_a_refusal_is_read_by_what_it_said_not_by_its_status_alone():
+    """Sixth review: ONLY the door's own 401 says the desk forgot this
+    pairing; every other 401 (an Iron Jarvis older than 43-c: its install
+    token guard, with or without an install token, or no words) is older;
+    a 403 from the desk's host guard says nothing of the switch."""
+    from iron_jarvis.daemon import auth
+    from iron_jarvis.peers import door
+    from iron_jarvis.peers import library_door as LD
+
+    assert door.UNKNOWN_TOKEN == _UNKNOWN_TOKEN
+    cases = [
+        (401, door.UNKNOWN_TOKEN, L.MANAGE_FORGOT),
+        (401, "missing or invalid token", L.MANAGE_OLDER),
+        (401, auth.NO_TOKEN_FROM_NETWORK, L.MANAGE_OLDER),
+        (401, "", L.MANAGE_OLDER),
+        (404, "Not Found", L.MANAGE_OLDER),
+        (403, "“See and manage my models” is off for laptop.", L.MANAGE_OFF),
+        (403, "", L.MANAGE_OFF),
+        (403, "host not allowed", ""),
+        (403, "address not allowed", ""),
+        (500, "It failed.", ""),
+    ]
+    assert [LD.refused_state(s, w) for s, w, _ in cases] == [want for _, _, want in cases]
+    # Read from the answer unmasked: the mask for showing turns the door's own
+    # words into others ("that token: ***"), which would read as older.
+    from iron_jarvis.peers import link as LK
+
+    answer = json.dumps({"detail": door.UNKNOWN_TOKEN})
+    assert LK._detail(answer) != door.UNKNOWN_TOKEN
+    assert LD.refused_state(401, LD.said_words(answer)) == L.MANAGE_FORGOT
+    # The two guard words are the desk's own (auth.HostOriginGuardMiddleware).
+    from pathlib import Path
+
+    src = (Path(auth.__file__)).read_text(encoding="utf-8")
+    for words in LD.NOT_THE_SWITCH:
+        assert f'"{words}")' in src, words
+    assert LD._why_not_read(403, "host not allowed") == "unsent"
+    assert LD._why_not_read(403, "address not allowed") == "unsent"
+    assert LD._why_not_read(403, "“See and manage my models” is off for laptop.") == "refused"
+
+
+def _desk_door(net, *, status: "int | None" = None, wrong_token: bool = False, detail: str = "") -> None:
+    """The desk's library door as this computer meets it: no such door
+    (404), one that fails (500), a 403 with *detail* (its host guard), or a
+    request whose token the desk does not know (its REAL door then answers
+    401)."""
     import httpx
 
     from iron_jarvis.peers import library_door as LD
@@ -1626,7 +1686,7 @@ def _desk_door(net, *, status: "int | None" = None, wrong_token: bool = False) -
         if urlsplit(str(request.url)).path == LD.HARDWARE_PATH:
             if status is not None:
                 net.calls.append({"method": request.method, "url": str(request.url), "auth": ""})
-                return httpx.Response(status, json={"detail": "Not Found" if status == 404 else "It failed."})
+                return httpx.Response(status, json={"detail": detail or ("Not Found" if status == 404 else "It failed.")})
             if wrong_token:
                 request.headers["authorization"] = "Bearer not-a-pairing-here"
         return await real(request)
@@ -1634,7 +1694,7 @@ def _desk_door(net, *, status: "int | None" = None, wrong_token: bool = False) -
     net.handle_async_request = handle
 
 
-@pytest.mark.parametrize("case", ["not-asked", "no-answer", "500", "401", "404", "403"])
+@pytest.mark.parametrize("case", ["not-asked", "no-answer", "500", "401", "404", "403", "older-401", "403-host"])
 async def test_see_and_manage_is_said_off_only_when_that_computer_said_so(
     tmp_path, lan, boxes, monkeypatch, case  # noqa: F811
 ):
@@ -1642,7 +1702,15 @@ async def test_see_and_manage_is_said_off_only_when_that_computer_said_so(
     models; then the laptop restarts (it holds nothing of desk's library) and
     its next ask comes to *case*. The library's line, the "Use my models"
     server's why, and chat's download, its card and the reader say what is
-    known: "is off ... switch it on there" ONLY after desk answered 403."""
+    known: "is off ... switch it on there" ONLY after desk answered 403.
+
+    Sixth review: ``older-401`` is the desk running an Iron Jarvis from
+    before 43-c, whose install token guard does not know this door (its
+    exemption list without it, the install token set as the packaged app
+    has): it answers 401 "missing or invalid token", which is never "no
+    longer knows this pairing ... pair it again" (that same pairing still
+    carries "Use my models"). ``403-host`` is the desk's host guard, never
+    "is off"."""
     import types as _types
 
     from iron_jarvis.peers import library_door as LD
@@ -1657,13 +1725,22 @@ async def test_see_and_manage_is_said_off_only_when_that_computer_said_so(
     d.peer_libraries, d.peer_download_rows, d.peer_library_marks = {}, {}, {}
     net = a.state.test_net
     came = {"not-asked": None, "no-answer": "unanswered", "500": "unsent", "401": "refused", "404": "refused",
-            "403": "refused"}[case]
+            "403": "refused", "older-401": "refused", "403-host": "unsent"}[case]
     if case == "no-answer":
         net.down.add(B_HOST)
     elif case in ("500", "404"):
         _desk_door(net, status=int(case))
     elif case == "401":
         _desk_door(net, wrong_token=True)
+    elif case == "older-401":
+        from iron_jarvis.daemon import auth as _auth
+
+        monkeypatch.setattr(_auth, "peer_library_method", lambda path: "")
+        r = await ca.get(f"http://{B_HOST}{LD.HARDWARE_PATH}",
+                         headers={"Authorization": f"Bearer {_pairing_token(a)}"})
+        assert (r.status_code, r.json()["detail"]) == (401, "missing or invalid token"), r.text
+    elif case == "403-host":
+        _desk_door(net, status=403, detail="host not allowed")
     elif case == "403":
         r = await cb.patch("/peers/laptop/allows", json={"may_manage_models": False})
         assert r.status_code == 200, r.text
@@ -1673,7 +1750,8 @@ async def test_see_and_manage_is_said_off_only_when_that_computer_said_so(
         listed = (await ca.get("/fleet/downloads")).json()
         assert listed["paired"] == {pid: came}
     why = {"not-asked": L.not_known_words, "no-answer": L.not_known_words, "500": L.not_known_words,
-           "401": L.forgot_words, "404": L.older_words, "403": L.manage_off_words}[case]("desk")
+           "401": L.forgot_words, "404": L.older_words, "403": L.manage_off_words, "older-401": L.older_words,
+           "403-host": L.not_known_words}[case]("desk")
     servers = (await ca.get("/fleet/library")).json()["servers"]
     assert [s["id"] for s in servers if s["computer"]] == [shared]
     view = (await ca.get("/fleet/library", params={"node": shared})).json()
@@ -1696,6 +1774,10 @@ async def test_see_and_manage_is_said_off_only_when_that_computer_said_so(
     assert res.ok and view["summary"] in res.output
     for words in (view["summary"], why, res.output, check.words):
         assert (_OFF in words) is (case == "403"), (case, words)
+        # Sixth review: "no longer knows ... pair it again" ONLY of the
+        # desk's own door turning away a token it does not know.
+        assert ("no longer knows" in words) is (case == "401"), (case, words)
+        assert ("pair it again" in words) is (case == "401"), (case, words)
     assert ("switch it on there" in view["summary"]) is (case == "403")
     assert "switch it on there" not in why and "switch it on there" not in check.words
 

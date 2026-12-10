@@ -415,14 +415,15 @@ def _mark(d: Any, peer_id: str, how: str) -> None:
         _marks(d)[str(peer_id)] = (how, _now())
 
 
-def _said_no(d: Any, peer_id: str, how: str, status: "int | None" = None) -> None:
+def _said_no(d: Any, peer_id: str, how: str, status: "int | None" = None, state: str = "") -> None:
     """It said no for good (or cannot be asked: *how*; *status*, what it
-    answered): its library and kept rows go, and the mark says why, in one
-    step under :data:`_LOCK`."""
+    answered; *state*, what that answer says of its switch,
+    :func:`refused_state`): its library and kept rows go, and the mark says
+    why, in one step under :data:`_LOCK`."""
     with _LOCK:
         _libs(d).pop(str(peer_id), None)
         _kept(d).pop(str(peer_id), None)
-        _marks(d)[str(peer_id)] = (how, _now(), status)
+        _marks(d)[str(peer_id)] = (how, _now(), status, state)
 
 
 def _claim_retry(d: Any, peer_id: str) -> bool:
@@ -459,21 +460,71 @@ def held(d: Any) -> "tuple[dict[str, Any], dict[str, Any]]":
         return dict(_libs(d)), dict(_marks(d))
 
 
+#: 43-c (sixth review): a 403 that is not the switch: the desk's own guard
+#: refused the request's host or address (``daemon/auth``
+#: ``HostOriginGuardMiddleware``) before any door read it.
+NOT_THE_SWITCH = frozenset({"host not allowed", "address not allowed"})
+
+
+def said_words(text: str) -> str:
+    """43-c (sixth review): the ``detail`` sentence of a paired computer's
+    answer, spaces folded and cut, NOT masked: only ever compared with the
+    words its guards and door say (:func:`refused_state`,
+    :func:`_why_not_read`), never shown, logged or kept. ``link._detail``
+    masks it for showing, and the mask turns the door's own 401 ("... that
+    token: it is not paired ...") into other words."""
+    try:
+        parsed = json.loads(text) if text else None
+    except ValueError:
+        parsed = None
+    detail = parsed.get("detail") if isinstance(parsed, dict) else ""
+    return " ".join(detail.split())[:240] if isinstance(detail, str) else ""
+
+
+def refused_state(status: "int | None", detail: str) -> str:
+    """43-c (sixth review): what a paired computer's 401, 403 or 404 to
+    ``GET /peer/v1/hardware`` says of its "See and manage my models" for
+    this one (``library.MANAGE_*``), by the status AND the words it sent
+    (*detail*, :func:`said_words`); "" when it says nothing of it (a 403 from
+    its host guard, :data:`NOT_THE_SWITCH`: asked again like any other
+    answer without its library).
+
+    ONLY the door's own 401 (``door.UNKNOWN_TOKEN``) means it no longer
+    knows this pairing. Any other 401 ("missing or invalid token",
+    ``auth.NO_TOKEN_FROM_NETWORK``, none) comes from an Iron Jarvis whose
+    install token guard does not know this door: one older than 43-c, which
+    still carries "Use my models" for the same pairing. A 404 is no such
+    door either. Either way: older."""
+    from .door import UNKNOWN_TOKEN
+
+    said = " ".join(str(detail or "").split())
+    if status == 403:
+        return "" if said in NOT_THE_SWITCH else L.MANAGE_OFF
+    if status == 401:
+        return L.MANAGE_FORGOT if said == " ".join(UNKNOWN_TOKEN.split()) else L.MANAGE_OLDER
+    if status == 404:
+        return L.MANAGE_OLDER
+    return ""
+
+
 def manage_state_in(libs: dict[str, Any], marks: dict[str, Any], peer_id: str) -> str:
     """43-c (fifth review): what this computer knows of *peer_id*'s "See and
     manage my models" for it (``library.MANAGE_*``), from :func:`held`. On
-    while it holds that computer's library; off ONLY when its last ask was
-    answered 403; 401 and 404 their own; this computer's token lost; any
-    other mark (unanswered, unsent, "") or none: not known."""
+    while it holds that computer's library; a refusal by what
+    :func:`refused_state` read from it when it came (sixth review: the
+    state kept in the mark, never the status alone: off ONLY for the
+    switch's own 403, forgot ONLY for the door's own 401); this computer's
+    token lost; any other mark (unanswered, unsent, "", a refusal that
+    kept no state) or none: not known."""
     pid = str(peer_id)
     lib = libs.get(pid)
     if isinstance(lib, dict) and lib.get("manage"):
         return L.MANAGE_ON
     mark = tuple(marks.get(pid) or ("", None))
     how = mark[0] if mark else ""
-    status = mark[2] if len(mark) > 2 else None
     if how == READ_REFUSED:
-        return {403: L.MANAGE_OFF, 401: L.MANAGE_FORGOT, 404: L.MANAGE_OLDER}.get(status, L.MANAGE_NOT_KNOWN)
+        state = mark[3] if len(mark) > 3 else ""
+        return str(state) if state in L.MANAGE_STATES and state != L.MANAGE_ON else L.MANAGE_NOT_KNOWN
     if how == READ_UNPAIRED:
         return L.MANAGE_NO_TOKEN
     return L.MANAGE_NOT_KNOWN
@@ -498,9 +549,12 @@ class PeerProblem(L.LibraryProblem):
     ``said`` is the status it answered with; 0 when nothing answered (asleep,
     off, too slow). Only then is it said not to have answered."""
 
-    def __init__(self, words: str, *, status: int, said: int) -> None:
+    def __init__(self, words: str, *, status: int, said: int, detail: str = "") -> None:
         super().__init__(words, status=status)
         self.said = said
+        #: Sixth review: the words it answered with, unmasked, for
+        #: comparing only (:func:`said_words`); never shown.
+        self.said_words = detail
 
 
 def unanswered_words(computer: str) -> str:
@@ -558,21 +612,25 @@ READ_ANSWERED, READ_UNANSWERED, READ_UNSENT, READ_REFUSED = "answered", "unanswe
 READ_UNPAIRED = "unpaired"
 
 
-def _why_not_read(said: "int | None") -> str:
+def _why_not_read(said: "int | None", detail: str = "") -> str:
     """43-c (third review): why a paired computer's downloads could not be
     read, by what it answered (*said*, :class:`PeerProblem`): nothing
     answered (0), it said no for good (:data:`REFUSED`), anything else it
     answered (busy, failed, unreadable). Fourth review: the request never
     left this computer (no pairing or no token here: *said* is None):
-    :data:`READ_UNPAIRED`."""
+    :data:`READ_UNPAIRED`. Sixth review: a 403 from its host guard
+    (*detail* in :data:`NOT_THE_SWITCH`) is no refusal of this computer:
+    :data:`READ_UNSENT`, asked again."""
     if said == 0:
         return READ_UNANSWERED
     if said is None:
         return READ_UNPAIRED
+    if said == 403 and " ".join(str(detail or "").split()) in NOT_THE_SWITCH:
+        return READ_UNSENT
     return READ_REFUSED if said in REFUSED else READ_UNSENT
 
 
-def _not_listed(d: Any, peer_id: str, computer: str, said: "int | None") -> list[dict[str, Any]]:
+def _not_listed(d: Any, peer_id: str, computer: str, said: "int | None", detail: str = "") -> list[dict[str, Any]]:
     """43-c (second review): the rows for a paired computer whose downloads
     could not be read this time, by what it answered (*said*,
     :class:`PeerProblem`, read by :func:`_why_not_read`). Nothing answered:
@@ -580,7 +638,7 @@ def _not_listed(d: Any, peer_id: str, computer: str, said: "int | None") -> list
     (:data:`REFUSED`), or the request never left this computer: none, and
     nothing is kept. Anything else it answered (busy, failed, unreadable): its
     last rows, saying it did not send its downloads."""
-    why = _why_not_read(said)
+    why = _why_not_read(said, detail)
     if why == READ_UNANSWERED:
         return _missed(d, peer_id, unanswered_words(computer))
     if why == READ_UNSENT:
@@ -718,8 +776,15 @@ async def refresh(d: Any, peer: Any, *, seconds: float = HARDWARE_TIMEOUT_S) -> 
         _mark(d, pid, READ_UNANSWERED)
         return "unreached"  # its last answer stays; showing a server says it did not answer
     if status in REFUSED:
-        _said_no(d, pid, READ_REFUSED, status)
-        if status == 403:
+        # Sixth review: what the refusal says is read from its words too: an
+        # older desk's install token guard answers 401 to this door, and a
+        # host guard 403; neither is this pairing forgotten or the switch off.
+        state = refused_state(status, said_words(text))
+        if not state:
+            _mark(d, pid, READ_UNSENT)
+            return "unreached"
+        _said_no(d, pid, READ_REFUSED, status, state)
+        if state == L.MANAGE_OFF:
             await asyncio.to_thread(_note, store, peer, False)
         return "refused"
     if status != 200:
@@ -784,7 +849,8 @@ async def _ask(d: Any, t: "L.Target", method: str, path: str, *, body: Any = Non
         words = LK._detail(text) or LK._refused(status, text, address).words  # noqa: SLF001
         if status == 403:
             sync_later(d, peer.name)  # its switch went off there: the menu follows its word
-        raise PeerProblem(words, status=status if status in (400, 403, 404, 409, 413, 429) else 502, said=status)
+        raise PeerProblem(words, status=status if status in (400, 403, 404, 409, 413, 429) else 502, said=status,
+                          detail=said_words(text))
     try:
         data = json.loads(text)
     except ValueError:
@@ -1039,8 +1105,9 @@ async def downloads_read(d: Any) -> "tuple[list[dict[str, Any]], dict[str, str],
             # running download stays listed and is read again; a computer
             # that says no keeps none (second review: _not_listed).
             got_said = getattr(exc, "said", None)
-            _came_to(peer_id, _why_not_read(got_said), theirs)
-            return _not_listed(d, peer_id, t.computer, got_said)
+            got_detail = str(getattr(exc, "said_words", "") or "")
+            _came_to(peer_id, _why_not_read(got_said, got_detail), theirs)
+            return _not_listed(d, peer_id, t.computer, got_said, got_detail)
         by_id = {x.id: x for x in theirs}
         out: list[dict[str, Any]] = []
         for raw in list(got.get("downloads") or [])[: P.LIST_LIMIT]:
