@@ -49,12 +49,73 @@ class Caps:
 PHONE_CAPS = Caps(count=5, each=20 * _MB, total=None)
 
 
+def file_key(path: Any) -> str:
+    """10-c review 6: the ONE key a file is counted by, wherever the door
+    counts or lists files (the files a question waits on, the files left
+    out): its path, normalised as the OS compares paths
+    (``os.path.normcase`` of ``os.path.normpath``), so the same file left
+    out by two runs, or left out once and picked later, is one file. Never
+    said: a short digest, so a key kept beside a question holds no name.
+    Pure."""
+    import hashlib
+    import os
+
+    raw = str(path or "").strip()
+    try:
+        raw = os.path.normcase(os.path.normpath(raw)) if raw else ""
+    except Exception:  # noqa: BLE001 — the raw text keys it
+        pass
+    return hashlib.sha256(raw.encode("utf-8", "surrogatepass")).hexdigest()[:20]
+
+
+class LeftOut(tuple):
+    """10-c review 6: one file left out: ``(name, why)`` as every reader
+    unpacks it, and its :func:`file_key` (``key``), which no word says: the
+    counts and lists of the files that stayed are of DISTINCT files."""
+
+    key: str
+
+    def __new__(cls, name: Any, why: Any, key: str = "") -> "LeftOut":
+        self = super().__new__(cls, (str(name), str(why)))
+        self.key = str(key or "")
+        return self
+
+
+def left_key(item: Any) -> str:
+    """The key a left-out file is counted by: its :func:`file_key` when it
+    carries one, else its name and why (an entry kept before review 6).
+    Pure."""
+    key = str(getattr(item, "key", "") or "")
+    if key:
+        return key
+    try:
+        name, why = item
+    except Exception:  # noqa: BLE001
+        name, why = str(item), ""
+    return f"name:{name}\x00{why}"
+
+
+def distinct_left(left: Any, keep_out: "set[str] | None" = None) -> list[Any]:
+    """``left`` with each file once (:func:`left_key`), in order, without a
+    file whose key is in ``keep_out`` (the files that may still go). Pure."""
+    seen: set[str] = set(keep_out or ())
+    out: list[Any] = []
+    for item in left or []:
+        key = left_key(item)
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(item)
+    return out
+
+
 @dataclass
 class Picked:
     """The files picked, and the ones left out with why (names only)."""
 
     files: list[Path] = field(default_factory=list)
-    #: ``(name, why)`` for every file not picked, in order.
+    #: ``(name, why)`` for every file not picked, in order, each file once
+    #: (10-c review 6: :class:`LeftOut`, keyed by :func:`file_key`).
     left: list[tuple[str, str]] = field(default_factory=list)
     #: The bytes picked, in all.
     total: int = 0
@@ -101,34 +162,40 @@ def pick(paths: list[str], folders: list[Path], caps: Caps) -> Picked:
             continue
         name = Path(raw).name or raw
         inside = inside_a_folder(raw, folders) if folders else None
+        # 10-c review 6: each file once, left out or picked (its resolved
+        # path when it has one, else the path as given).
+        key = file_key(inside if inside is not None else raw)
+        if key in seen:
+            continue
+        seen.add(key)
+
+        def leave(why: str) -> None:
+            out.left.append(LeftOut(name, why, key))
+
         if inside is None:
-            out.left.append((name, "it is not in the folder this work was done in"))
+            leave("it is not in the folder this work was done in")
             continue
         if _kept_here(inside):
             # 07-a (D-07.1) and every other protected place (the vault, the
             # Jarvis browser's sign-ins): never sent to another computer.
-            out.left.append((name, "it is kept on this PC only"))
+            leave("it is kept on this PC only")
             continue
-        key = str(inside).lower()
-        if key in seen:
-            continue
-        seen.add(key)
         try:
             if not inside.is_file():
-                out.left.append((name, "it is not on this PC any more"))
+                leave("it is not on this PC any more")
                 continue
             size = inside.stat().st_size
         except OSError:
-            out.left.append((name, "it could not be read on this PC"))
+            leave("it could not be read on this PC")
             continue
         if len(out.files) >= caps.count:
-            out.left.append((name, f"at most {caps.count} files go back with one answer"))
+            leave(f"at most {caps.count} files go back with one answer")
             continue
         if size > caps.each:
-            out.left.append((name, f"it is {_mb(size)}, and the most sent is {_mb(caps.each)}"))
+            leave(f"it is {_mb(size)}, and the most sent is {_mb(caps.each)}")
             continue
         if caps.total is not None and out.total + size > caps.total:
-            out.left.append((name, f"the files sent with one answer are at most {_mb(caps.total)} in all"))
+            leave(f"the files sent with one answer are at most {_mb(caps.total)} in all")
             continue
         out.files.append(inside)
         out.total += size

@@ -284,9 +284,9 @@ def test_one_question_per_person_two_askers_at_once_leave_one(platform, tmp_path
 
     def ask(store, path):
         return files_back.ask_merged(store, "tg", str(ME), "", [str(path)], [], local_only=True, once=True,
-                                     words=lambda fs, _lo, _on: f"Send {len(fs)}?")
+                                     words=lambda fs, _lo, _on, _st: f"Send {len(fs)}?")
 
-    def words_while_the_other_asks(fs, _lo, _on):
+    def words_while_the_other_asks(fs, _lo, _on, _st):
         # The question is built under the lock that also closes and keeps.
         assert P._REPLACE_LOCK.locked()
         other = threading.Thread(target=lambda: second_done.append(ask(second, b)))
@@ -704,6 +704,238 @@ def test_a_failed_upload_is_said_on_the_phone_by_name_or_by_count_never_its_own_
     assert "1 file could not be sent to Telegram; it is on this PC." in lo_fake.texts[-1], lo_fake.texts
     _no_name_no_token(_said_on_the_phone(lo_fake))
     assert "refused" not in _said_on_the_phone(lo_fake)
+
+
+# --------------------------------------------------------------------------- #
+# 2c. review 6: every count and list the door says is of DISTINCT files that
+#     really stayed, a merged question's and a capped list's included
+# --------------------------------------------------------------------------- #
+def _sheets(folder: Path, n: int, start: int = 0) -> list[str]:
+    folder.mkdir(parents=True, exist_ok=True)
+    out = []
+    for i in range(start, start + n):
+        p = folder / f"sheet-{i:02d}.xlsx"
+        p.write_bytes(SHEET)
+        out.append(str(p))
+    return out
+
+
+def _press_send(platform, ch, fake, name: str = "tg") -> str:
+    (rec,) = [r for r in _open_prompts(platform) if r.channel == name]
+    fake.updates = [press(9, f"ij:p:{rec.id}:1", sender=ME)]
+    run(poller(platform, ch, name=name))
+    return fake.texts[-1]
+
+
+def _questions(fake) -> list[str]:
+    return [m["text"] for m in fake.sent if m.get("reply_markup")]
+
+
+def test_a_local_only_schedule_asked_twice_counts_its_left_out_file_once(platform, tmp_path):
+    """The reviewer's probe: the same two files (one may go, one over 20 MB)
+    from a Local only schedule that fired twice before an answer. Both
+    questions, and the reply to Send, count ONE file that stayed."""
+    fake = FakeTelegramBack([])
+    ch = _wire(platform, fake)
+    CommThreadStore(platform.engine).resolve("tg", str(ME), "Val")
+    work, paths = _three(tmp_path)
+
+    for _ in range(2):
+        out = asyncio.run(media.send_to_phone(
+            platform, paths[:2], origin=media.ORIGIN_SCHEDULE, folders=[work], local_only=True,
+            say_missing=True))
+        assert out.status == "asked"
+    asked = _questions(fake)
+    assert len(asked) == 2
+    for q in asked:
+        assert q.startswith(
+            "Iron Jarvis: This schedule is Local only, so the 1 spreadsheet (2 KB) it made was not sent. "
+            "1 other file it made could not be sent to Telegram; it is on this PC."), q
+    (rec,) = _open_prompts(platform)
+    _paths, _lo, left = files_back.read_ref(rec.ref_id)
+    assert len(left) == 1, left
+
+    reply = _press_send(platform, ch, fake)
+
+    assert [u["name"] for u in fake.uploads] == [MAY_GO]
+    assert reply == ("Iron Jarvis: → Sent 1 spreadsheet (2 KB) to Telegram.\n"
+                     "1 file could not be sent to Telegram; it is on this PC."), reply
+    _no_name_no_token(_said_on_the_phone(fake))
+
+
+def test_a_file_left_out_once_and_then_sent_is_never_also_counted_as_stayed(platform, tmp_path):
+    """A file over 20 MB on the first run is small on the second, before an
+    answer: the merged question waits on it, counts nothing as stayed, and
+    the reply to Send says both went and nothing stayed."""
+    fake = FakeTelegramBack([])
+    ch = _wire(platform, fake)
+    CommThreadStore(platform.engine).resolve("tg", str(ME), "Val")
+    work, paths = _three(tmp_path)
+    asyncio.run(media.send_to_phone(
+        platform, paths[:2], origin=media.ORIGIN_SCHEDULE, folders=[work], local_only=True, say_missing=True))
+    Path(paths[1]).write_bytes(SHEET)
+
+    asyncio.run(media.send_to_phone(
+        platform, paths[1], origin=media.ORIGIN_SCHEDULE, folders=[work], local_only=True, say_missing=True))
+
+    assert _questions(fake)[-1] == (
+        "Iron Jarvis: This schedule is Local only, so the 2 files (4 KB) it made were not sent. "
+        "Send them through Telegram? Reply 1 to send or 2 to keep them on the PC.")
+    before = len(fake.texts)
+    _press_send(platform, ch, fake)
+    assert sorted(u["name"] for u in fake.uploads) == sorted([MAY_GO, TOO_BIG])
+    # Everything went: the pressed button says "Sent" and no line says a file stayed.
+    after = "\n".join(fake.texts[before:])
+    assert "could not be sent" not in after and "on this PC" not in after, after
+    assert fake.edits()[-1] == "Sent", fake.edits()
+
+
+def test_seventeen_files_count_twelve_stayed_in_the_question_and_in_the_reply(platform, tmp_path):
+    """The reviewer's probe: 17 small sheets from a Local only run. Five may
+    go; the question and the reply to Send both count the 12 that stayed
+    (the reply said 10 when the ref kept only ten of them)."""
+    fake = FakeTelegramBack([])
+    ch = _wire(platform, fake)
+    CommThreadStore(platform.engine).resolve("tg", str(ME), "Val")
+    work = tmp_path / "work"
+    paths = _sheets(work, 17)
+
+    asyncio.run(media.send_to_phone(
+        platform, paths, origin=media.ORIGIN_SCHEDULE, folders=[work], local_only=True, say_missing=True))
+
+    assert _questions(fake)[-1].startswith(
+        "Iron Jarvis: This schedule is Local only, so the 5 spreadsheets (10 KB) it made were not sent. "
+        "12 other files it made could not be sent to Telegram; they are on this PC."), _questions(fake)
+    reply = _press_send(platform, ch, fake)
+    assert len(fake.uploads) == 5
+    assert reply == ("Iron Jarvis: → Sent 5 spreadsheets (10 KB) to Telegram.\n"
+                     "12 files could not be sent to Telegram; they are on this PC."), reply
+    assert "sheet-" not in _said_on_the_phone(fake)
+
+
+def test_three_runs_before_an_answer_count_every_file_that_stayed(platform, tmp_path):
+    """Three Local only runs of five new sheets each, unanswered: the merged
+    question waits on the newest ten and sends five; the five past ten are
+    left out, never dropped unsaid. The question counts the 10 that stay,
+    and so does the reply to Send."""
+    fake = FakeTelegramBack([])
+    ch = _wire(platform, fake)
+    CommThreadStore(platform.engine).resolve("tg", str(ME), "Val")
+    work = tmp_path / "work"
+    for start in (0, 5, 10):
+        asyncio.run(media.send_to_phone(
+            platform, _sheets(work, 5, start), origin=media.ORIGIN_SCHEDULE, folders=[work],
+            local_only=True, say_missing=True))
+
+    asked = _questions(fake)
+    assert "other file" not in asked[0], asked[0]
+    assert "5 other files it made could not be sent to Telegram; they are on this PC." in asked[1], asked[1]
+    assert "10 other files it made could not be sent to Telegram; they are on this PC." in asked[2], asked[2]
+    reply = _press_send(platform, ch, fake)
+    assert len(fake.uploads) == 5
+    assert reply.endswith("\n10 files could not be sent to Telegram; they are on this PC."), reply
+
+
+def test_a_list_by_name_past_ten_says_how_many_more(platform, tmp_path):
+    """Work that is not Local only, 17 sheets: five go and the phone hears
+    the rest by name, ten of them, then 'and 2 more' (it used to stop at ten
+    in silence)."""
+    fake = FakeTelegramBack([])
+    _wire(platform, fake)
+    work = tmp_path / "work"
+    paths = _sheets(work, 17)
+
+    out = asyncio.run(media.send_to_phone(
+        platform, paths, origin=media.ORIGIN_SCHEDULE, folders=[work], say_missing=True))
+
+    assert out.status == "sent" and len(fake.uploads) == 5
+    said = _said_on_the_phone(fake)
+    named = [f"sheet-{i:02d}.xlsx (at most 5 files go back with one answer)" for i in range(5, 15)]
+    assert f"Also made, kept on this PC and not sent: {'; '.join(named)}; and 2 more." in said, said
+    assert "sheet-15" not in said and "sheet-16" not in said
+    # The PC's words (the chat's line and the row read them) say the same.
+    assert out.words.endswith("; and 2 more."), out.words
+
+
+def test_the_same_file_twice_is_counted_once_everywhere_the_door_says_it(platform, tmp_path):
+    """One file outside the run's folder, given twice: the phone hears ONE
+    file (by count, and by name once), and a Local only rule's row with
+    nobody to ask counts one other file."""
+    fake = FakeTelegramBack([])
+    _wire(platform, fake)
+    work, paths = _three(tmp_path)
+    twice = [paths[2], paths[2]]
+
+    lo = asyncio.run(media.send_to_phone(
+        platform, twice, origin=media.ORIGIN_SCHEDULE, folders=[work], local_only=True, say_missing=True))
+    assert lo.status == "nothing" and len(lo.left) == 1
+    assert fake.texts[-1] == "1 file could not be sent to Telegram; it is on this PC.", fake.texts
+
+    named = asyncio.run(media.send_to_phone(
+        platform, twice, origin=media.ORIGIN_SCHEDULE, folders=[work], say_missing=True))
+    assert fake.texts[-1].count(OUTSIDE) == 1, fake.texts[-1]
+    assert named.words.count(OUTSIDE) == 1
+
+    off = FakeTelegramBack([])
+    _wire(platform, off, name="tg-off", chat_enabled=False)
+    kept = asyncio.run(media.send_to_phone(
+        platform, [paths[0], paths[2], paths[2]], origin=media.ORIGIN_RULE, destination="tg-off",
+        folders=[work], local_only=True, say_missing=True))
+    assert kept.status == "kept"
+    assert media.stayed_line(kept).endswith(
+        "1 other file it made could not be sent to Telegram; it is on this PC."), media.stayed_line(kept)
+
+
+def test_a_local_only_chats_question_counts_the_files_its_send_will_not_send(platform):
+    """10-b's Local only chat, a reply that made seven sheets: the question
+    counts the two past the phone's five, and the reply to Send counts the
+    same two."""
+    from tests._fakes.phone_back import making_turn_of
+
+    fake = FakeTelegramBack([message(1, text="split the list into sheets")])
+    up = Path(platform.config.home) / "uploads"
+    poll = poller(platform, telegram_back(fake),
+                  turn=making_turn_of([up / f"part-{i}.xlsx" for i in range(7)], data=SHEET))
+    tid = poll.thread_store.resolve("tg", str(ME), "Val").id
+    set_local_only(platform, tid)
+
+    run(poll)
+
+    assert _questions(fake)[-1] == (
+        "Iron Jarvis: This chat is Local only, so the 5 spreadsheets (10 KB) it made were not sent. "
+        "2 other files it made could not be sent to Telegram; they are on this PC. "
+        "Send them through Telegram? Reply 1 to send or 2 to keep them on the PC.")
+    (rec,) = _open_prompts(platform)
+    fake.updates = [press(2, f"ij:p:{rec.id}:1", sender=ME)]
+    run(poll)
+    assert len(fake.uploads) == 5
+    assert fake.texts[-1].endswith("\n2 files could not be sent to Telegram; they are on this PC."), fake.texts
+    assert "part-" not in _said_on_the_phone(fake)
+
+
+def test_more_left_out_than_a_question_keeps_is_said_as_more_than(platform, tmp_path):
+    """Past the 1000 left-out files a question keeps a key for, the count is
+    said 'more than', never a smaller number: on the question, on the reply
+    to Send, and by name ('and more than N more')."""
+    from iron_jarvis.agents.reply_files import LeftOut, file_key
+    from iron_jarvis.comm.prompts import PendingPromptStore
+
+    keep = _sheets(tmp_path / "work", 1)
+    left = [LeftOut(f"x{i}.xlsx", "it is not in the folder this work was done in", file_key(f"/else/x{i}.xlsx"))
+            for i in range(files_back.MAX_LEFT_KEPT + 1)]
+    seen: list = []
+    got = files_back.ask_merged(
+        PendingPromptStore(platform.engine), "tg", str(ME), "", keep, left, local_only=True, once=True,
+        words=lambda fs, _lo, _on, st: seen.append(st) or files_back.local_only_question(
+            "1 spreadsheet (2 KB)", "Telegram", 1, of="schedule", others=st.n, over=st.over))
+    assert got is not None and seen[-1].over is True
+    assert "More than 1000 other files it made could not be sent to Telegram; they are on this PC." in got.question
+    _p, _lo, kept = files_back.read_ref(got.rec.ref_id)
+    over = files_back.ref_left_over(got.rec.ref_id)
+    assert len(kept) == files_back.MAX_LEFT_KEPT and over is True
+    assert files_back.not_sent_line(kept, [], "Telegram", local_only=True, over=over) == (
+        "More than 1000 files could not be sent to Telegram; they are on this PC.")
+    assert files_back.not_sent_line(kept, [], "Telegram", over=over).endswith("; and more than 990 more.")
 
 
 # --------------------------------------------------------------------------- #

@@ -52,6 +52,10 @@ SETTING_WHERE = "Settings, Phone, Send finished files to your phone"
 ASK_TTL_S = 24 * 3600.0
 #: The most files one question waits on (a later answer's files join it).
 MAX_WAITING = 10
+#: 10-c review 6: the most left-out files a question keeps a key for, so a
+#: later run's left-out files join it each counted once. Past it the count
+#: is said as "more than" (:func:`count_words`), never a smaller number.
+MAX_LEFT_KEPT = 1000
 
 SEND_WORDS = frozenset({"1", "send", "send it", "send them", "yes", "y", "ok"})
 KEEP_WORDS = frozenset({"2", "keep", "keep it", "keep them", "keep it on the pc",
@@ -178,25 +182,53 @@ def first_time_question(what: str, where: str, n: int) -> str:
             f"for {where} ({SETTING_WHERE} changes it).")
 
 
-def others_line(n: int, where: str) -> str:
+def count_words(n: int, *, over: bool = False, other: bool = False) -> str:
+    """"1 file", "12 files", "1 other file"; with ``over`` (10-c review 6:
+    more distinct files stayed than a question keeps a key for,
+    :data:`MAX_LEFT_KEPT`) "more than 1000 files": a count is never said
+    smaller than what really stayed. Pure."""
+    word = "other file" if other else "file"
+    if over:
+        return f"more than {n} {word}s"
+    return f"1 {word}" if n == 1 else f"{n} {word}s"
+
+
+def _stays(n: int, over: bool) -> str:
+    return "it is" if n == 1 and not over else "they are"
+
+
+def others_line(n: int, where: str, *, over: bool = False) -> str:
     """10-c review 5: the files a Local only run made that cannot go at all
     (past the caps, outside its folder), BY COUNT, never a name, said beside
-    the files that may. "" for none."""
+    the files that may. 10-c review 6: ``n`` counts DISTINCT files (each
+    once, however many runs left it out). "" for none."""
     if n <= 0:
         return ""
-    return (f"{'1 other file' if n == 1 else f'{n} other files'} it made could not be sent to {where}; "
-            f"{'it is' if n == 1 else 'they are'} on this PC.")
+    count = count_words(n, over=over, other=True)
+    return f"{count[:1].upper()}{count[1:]} it made could not be sent to {where}; {_stays(n, over)} on this PC."
 
 
-def local_only_question(what: str, where: str, n: int, *, of: str = "chat", others: int = 0) -> str:
+@dataclass(frozen=True)
+class Stayed:
+    """10-c review 6: how many DISTINCT files a question's Send will not
+    send (its left-out files, and its files past the phone's count cap),
+    and whether that is a lower bound (``over``)."""
+
+    n: int = 0
+    over: bool = False
+
+
+def local_only_question(what: str, where: str, n: int, *, of: str = "chat", others: int = 0,
+                        over: bool = False) -> str:
     """D-10.3: a Local only chat's files are not sent until the user says so;
     the question names how many, their kind and size, never a name. ``of``
     (10-c): what is Local only, "chat", "schedule" or "rule". ``others``
     (10-c review 5): how many other files it made cannot go at all, said
-    by count (:func:`others_line`) before the question."""
+    by count (:func:`others_line`) before the question; 10-c review 6:
+    distinct files, a merged question's included."""
     verb = "it made was" if n == 1 else "it made were"
     pronoun = "it" if n == 1 else "them"
-    also = others_line(others, where)
+    also = others_line(others, where, over=over)
     return (f"This {of} is Local only, so the {what} {verb} not sent. {also + ' ' if also else ''}"
             f"Send {pronoun} through {where}?")
 
@@ -240,22 +272,43 @@ def answer_hint(n: int) -> str:
 
 
 def ref_for(paths: list[str], *, local_only: bool, left: list[tuple[str, str]] | None = None,
-            once: bool = False) -> str:
+            once: bool = False, over: bool = False) -> str:
     """The prompt's ``ref_id`` (kept on this PC only): the files' absolute
     paths, whether the chat is Local only, and what was left out and why.
     10-c review 5: Local only too, so the reply to its Send says the files
     left out (by count: :func:`not_sent_line`); the paths it waits on name
     the files already. ``once`` (10-c): a question asked for these files
     only (``phone_send`` in the phone's chat, a Local only run's files): its
-    answer keeps no choice for the destination. Written only when set."""
+    answer keeps no choice for the destination. Written only when set.
+    10-c review 6: each left-out file ONCE (``reply_files.left_key``), never
+    one the question waits on, with its key (a digest, never said), up to
+    :data:`MAX_LEFT_KEPT` of them; past that, or when an older question was
+    past it (``over``), ``left_over`` (the count is then said "more than")."""
+    from ..agents.reply_files import distinct_left, file_key, left_key
+
+    waits = [str(p) for p in paths][:MAX_WAITING]
+    gone = distinct_left(left or [], {file_key(p) for p in waits})
     data: dict[str, Any] = {
-        "paths": [str(p) for p in paths][:MAX_WAITING],
+        "paths": waits,
         "local_only": bool(local_only),
-        "left": [[str(a), str(b)] for a, b in (left or [])][:MAX_WAITING],
+        "left": [[str(item[0]), str(item[1]), left_key(item)] for item in gone[:MAX_LEFT_KEPT]],
     }
     if once:
         data["once"] = True
+    if over or len(gone) > MAX_LEFT_KEPT:
+        data["left_over"] = True
     return json.dumps(data)
+
+
+def ref_left_over(ref: Any) -> bool:
+    """10-c review 6: did the question keep fewer left-out files than
+    stayed (:data:`MAX_LEFT_KEPT`)? Then its count is said "more than".
+    Never raises (a ref that cannot be read: no)."""
+    try:
+        data = json.loads(str(ref or ""))
+        return isinstance(data, dict) and data.get("left_over") is True
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def ref_once(ref: Any) -> bool:
@@ -268,20 +321,46 @@ def ref_once(ref: Any) -> bool:
         return True
 
 
+#: Why a file an older question waited on is not on the new one (10-c review 6).
+WAITED_TOO_LONG = f"at most {MAX_WAITING} files wait on one question"
+
+
 def merge_refs(older: list[str], files: list[str], left: list[tuple[str, str]],
-               *, local_only: bool, once: bool) -> tuple[list[str], list[tuple[str, str]], bool, bool]:
+               *, local_only: bool, once: bool) -> tuple[list[str], list[tuple[str, str]], bool, bool, bool]:
     """10-c: what the older unanswered questions (their ``ref_id``s, oldest
     first) waited on, carried into the new one, at most :data:`MAX_WAITING`:
     the new one is Local only when any was (it then names no file) and asked
-    once when any was (its answer keeps no choice). Pure."""
-    files, left = list(files), list(left)
+    once when any was (its answer keeps no choice).
+
+    10-c review 6, every file ONCE (``reply_files.file_key``, the path as
+    the OS compares it): a file two questions wait on is waited on once
+    (where the newest put it); a file left out by two runs is left out once
+    (its first why); a file left out once and waited on later is waited on,
+    never also counted as left out; and a file past the :data:`MAX_WAITING`
+    newest is left out (:data:`WAITED_TOO_LONG`), never dropped unsaid.
+    Returns ``(files, left, local_only, once, over)``; ``over``: a count
+    past :data:`MAX_LEFT_KEPT` (said "more than"). Pure."""
+    from ..agents.reply_files import LeftOut, distinct_left, file_key
+
+    chain: list[str] = []
+    gone: list[tuple[str, str]] = []
+    over = False
     for ref in older:
         was, was_local, was_left = read_ref(ref)
-        files = [p for p in was if p not in files] + files
-        left = was_left + left
+        chain.extend(was)
+        gone.extend(was_left)
         local_only = local_only or was_local
         once = once or ref_once(ref)
-    return files[-MAX_WAITING:], left, local_only, once
+        over = over or ref_left_over(ref)
+    chain.extend(str(p) for p in files)
+    gone.extend(left)
+    # Each file once, where it was waited on last (the newest question's order).
+    last: dict[str, int] = {file_key(p): i for i, p in enumerate(chain)}
+    waiting = [p for i, p in enumerate(chain) if last[file_key(p)] == i]
+    kept, dropped = waiting[-MAX_WAITING:], waiting[:-MAX_WAITING]
+    gone.extend(LeftOut(PurePath(p).name or p, WAITED_TOO_LONG, file_key(p)) for p in dropped)
+    stayed = distinct_left(gone, {file_key(p) for p in kept})
+    return kept, stayed, local_only, once, over
 
 
 @dataclass
@@ -295,28 +374,37 @@ class Asked:
     local_only: bool
     once: bool
     question: str
+    #: 10-c review 6: the distinct files its Send will not send.
+    stayed: "Stayed | None" = None
 
 
 def ask_merged(store: Any, channel: str, sender: str, thread_id: str, files: list[str],
                left: list[tuple[str, str]], *, local_only: bool, once: bool,
-               words: Callable[[list[str], bool, bool], str]) -> "Asked | None":
+               words: Callable[[list[str], bool, bool, "Stayed"], str]) -> "Asked | None":
     """10-c: ONE question to answer per sender. This sender's older
     unanswered ``file_send`` question on ``channel`` is closed, its files
     join the new one (:func:`merge_refs`) and the new one is registered in
     ONE step under one lock (``PendingPromptStore.replace_kind``, 10-c
     review), so a phone reply, a Local only run's files and ``phone_send``
     asking at once never leave two open questions. ``words(files,
-    local_only, once)`` is the question. BLOCKING. None when nothing was
-    asked. Never raises."""
+    local_only, once, stayed)`` is the question; ``stayed`` (10-c review 6)
+    counts the DISTINCT files its Send will not send, read off the MERGED
+    question (its left-out files, an older question's included, and its
+    files past the phone's count cap), the count the reply to Send says.
+    BLOCKING. None when nothing was asked. Never raises."""
+    from ..agents.reply_files import PHONE_CAPS
     from .prompts import FILE_SEND_KIND, FILE_SEND_OPTIONS
 
     got: dict[str, Any] = {}
 
     def make(older: list[str]) -> tuple[str, str]:
-        fs, lf, lo, on = merge_refs(older, files, left, local_only=local_only, once=once)
-        question = words(fs, lo, on)
-        got.update(files=fs, left=lf, local_only=lo, once=on, question=question)
-        return ref_for(fs, local_only=lo, left=lf, once=on), question
+        fs, lf, lo, on, over = merge_refs(older, files, left, local_only=local_only, once=once)
+        kept = lf[:MAX_LEFT_KEPT]
+        over = over or len(lf) > MAX_LEFT_KEPT
+        stayed = Stayed(len(kept) + max(0, len(fs) - PHONE_CAPS.count), over)
+        question = words(fs, lo, on, stayed)
+        got.update(files=fs, left=kept, local_only=lo, once=on, question=question, stayed=stayed)
+        return ref_for(fs, local_only=lo, left=kept, once=on, over=over), question
 
     try:
         rec = store.replace_kind(FILE_SEND_KIND, channel, sender, thread_id, make, FILE_SEND_OPTIONS)
@@ -332,9 +420,13 @@ def read_ref(ref: Any) -> tuple[list[str], bool, list[tuple[str, str]]]:
     """``(paths, local_only, left)`` out of a prompt's ``ref_id``. A ref
     that cannot be read is Local only with no files (nothing is sent)."""
     try:
+        from ..agents.reply_files import LeftOut
+
         data = json.loads(str(ref or ""))
         paths = [str(p) for p in (data.get("paths") or []) if str(p or "").strip()]
-        left = [(str(a), str(b)) for a, b in (data.get("left") or [])]
+        # 10-c review 6: ``[name, why, key]`` (a ref kept before it: ``[name, why]``).
+        left = [LeftOut(item[0], item[1], item[2] if len(item) > 2 else "")
+                for item in (data.get("left") or [])]
         return paths, data.get("local_only") is not False, left
     except Exception:  # noqa: BLE001
         return [], True, []
@@ -371,18 +463,28 @@ def decision_of(answer: Any) -> str:
 
 
 def not_sent_line(left: list[tuple[str, str]], failed: list[tuple[str, str]], where: str,
-                  *, local_only: bool = False) -> str:
+                  *, local_only: bool = False, over: bool = False) -> str:
     """What did not go, in words: failures by name and why, then files left
-    out. In a Local only chat by count only (no names cross the service)."""
+    out. In a Local only chat by count only (no names cross the service).
+    10-c review 6: each left-out file ONCE (``reply_files.distinct_left``);
+    by name at most :data:`MAX_WAITING`, then "and N more" (a count is never
+    cut short in silence); ``over``: more stayed than were kept, said
+    "more than"."""
+    from ..agents.reply_files import distinct_left
+
+    left = distinct_left(left)
     if local_only:
         n = len(left) + len(failed)
         if not n:
             return ""
-        return (f"{'1 file' if n == 1 else f'{n} files'} could not be sent to {where}; "
-                f"{'it is' if n == 1 else 'they are'} on this PC.")
+        count = count_words(n, over=over)
+        return f"{count[:1].upper()}{count[1:]} could not be sent to {where}; {_stays(n, over)} on this PC."
     lines = [f"I couldn't send {name} to {where}: {why}." for name, why in failed]
     if left:
         named = "; ".join(f"{name} ({why})" for name, why in left[:MAX_WAITING])
+        extra = len(left) - MAX_WAITING
+        if extra > 0 or over:
+            named += f"; and {'more than ' if over else ''}{max(extra, 0)} more"
         lines.append(f"Also made, kept on this PC and not sent: {named}.")
     return "\n".join(lines)
 

@@ -3306,7 +3306,7 @@ class InboundPoller:
     async def _send_files_now(
         self, name: str, ch: Channel, msg: InboundMessage, files: list[str],
         left: list[tuple[str, str]], *, tid: str = "", display: str = "", local_only: bool = False,
-        say: bool = True,
+        say: bool = True, over: bool = False,
     ) -> tuple[list[str], str]:
         """Send ``files`` into the chat that asked, through THE door (10-c
         review: ``media.send_to_phone`` with :data:`media.ORIGIN_REPLY`, this
@@ -3333,7 +3333,7 @@ class InboundPoller:
             # The door itself could not send (it says why in its own words).
             failed = [(Path(p).name, "it did not go") for p in files]
         line = files_back.not_sent_line(left, failed, files_back.destination_words(ch, name),
-                                        local_only=local_only)
+                                        local_only=local_only, over=over)
         if failed:
             log.info("inbound: %d of %d file(s) could not go back on %r", len(failed), len(files), name)
         if line and say:
@@ -3364,10 +3364,13 @@ class InboundPoller:
 
         where = files_back.destination_words(ch, name)
 
-        def words(fs: list[str], lo: bool, once: bool) -> str:
+        def words(fs: list[str], lo: bool, once: bool, stayed: Any) -> str:
             going = fs[:PHONE_CAPS.count]
             what = files_back.what_words(going)
-            return (files_back.local_only_question(what, where, len(going)) if lo
+            # 10-c review 6: a Local only question counts, by number, the
+            # distinct files its Send will not send (the reply's count).
+            return (files_back.local_only_question(what, where, len(going), others=stayed.n, over=stayed.over)
+                    if lo
                     else files_back.once_question(what, where) if once
                     else files_back.first_time_question(what, where, len(going)))
 
@@ -3426,6 +3429,8 @@ class InboundPoller:
 
         decision = files_back.decision_of(answer)
         paths, local_only, left = files_back.read_ref(getattr(prompt, "ref_id", ""))
+        # 10-c review 6: more stayed than the question kept? Said "more than".
+        over = files_back.ref_left_over(getattr(prompt, "ref_id", ""))
         # 10-c: a question asked for these files only (``phone_send`` on the
         # phone, a Local only run's files) keeps no choice either way.
         once = files_back.ref_once(getattr(prompt, "ref_id", ""))
@@ -3462,9 +3467,9 @@ class InboundPoller:
             # The line for what did not go rides this answer's reply (below).
             sent, line = await self._send_files_now(
                 name, ch, msg, files, left + picked.left,
-                tid="", display=display, local_only=local_only, say=False)
+                tid="", display=display, local_only=local_only, say=False, over=over)
         else:
-            line = files_back.not_sent_line(left + picked.left, [], where, local_only=local_only)
+            line = files_back.not_sent_line(left + picked.left, [], where, local_only=local_only, over=over)
         # Named from the files that WENT, never from what was picked.
         what = await asyncio.to_thread(files_back.what_words, sent) if sent else ""
         head = f"→ Sent {what} to {where}." if sent else ""

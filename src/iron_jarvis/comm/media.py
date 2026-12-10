@@ -560,7 +560,6 @@ def _ask_phone_first(
     asked: list[str] = []
     chat_on = due = False
     left = list(left or [])
-    others = len(left) if say_left else 0
     engine = getattr(platform, "engine", None)
     notifier = getattr(platform, "notifier", None)
     if engine is None or notifier is None:
@@ -595,11 +594,14 @@ def _ask_phone_first(
                     log.warning("send to phone: the phone chat could not be read on %r", name, exc_info=True)
                 # An older unanswered question's files join this one, closed
                 # and kept in ONE step (10-c review: one lock).
+                # 10-c review 6: the files that stay are counted off the
+                # MERGED question (each once), the count its Send's reply says.
                 got = files_back.ask_merged(
                     store, name, sender, tid, list(files), left, local_only=True, once=True,
-                    words=lambda fs, _lo, _on: files_back.local_only_question(
+                    words=lambda fs, _lo, _on, st: files_back.local_only_question(
                         files_back.what_words(fs[:PHONE_CAPS.count]), where,
-                        len(fs[:PHONE_CAPS.count]), of=of, others=others))
+                        len(fs[:PHONE_CAPS.count]), of=of, others=st.n if say_left else 0,
+                        over=st.over and say_left))
                 if got is None:
                     continue
                 rec, question, going = got.rec, got.question, got.files[:PHONE_CAPS.count]
@@ -716,13 +718,16 @@ async def send_to_phone(
                 if ok:
                     readable.append(p)
                 else:
-                    left_out.append((Path(p).name or p, "it is kept on this PC only" if "protected" in why
-                                     else "Iron Jarvis may not read it"))
+                    left_out.append(reply_files.LeftOut(
+                        Path(p).name or p, "it is kept on this PC only" if "protected" in why
+                        else "Iron Jarvis may not read it", reply_files.file_key(p)))
             raw = readable
             where_ok = list(folders or []) or [Path(p).parent for p in raw]
         picked = await asyncio.to_thread(reply_files.pick, raw, where_ok, reply_files.PHONE_CAPS)
         files = [str(p) for p in picked.files]
-        left = left_out + list(picked.left)
+        # 10-c review 6: each file that stays is said once (the same file
+        # refused twice, or refused and also picked, is one file).
+        left = reply_files.distinct_left(left_out + list(picked.left), {reply_files.file_key(p) for p in files})
         lo = bool(local_only)
         if not lo and (thread_id or session_id):
             lo = bool(await asyncio.to_thread(files_back.work_is_local_only, engine, thread_id, session_id))

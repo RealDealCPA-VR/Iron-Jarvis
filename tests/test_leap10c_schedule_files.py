@@ -212,6 +212,35 @@ def test_a_local_only_schedule_with_nobody_to_ask_says_so_on_its_row_naming_no_f
     assert "march.xlsx" not in task.last_detail
 
 
+def test_a_long_kept_line_never_cuts_the_runs_own_outcome_on_the_row(platform, tmp_path, monkeypatch):
+    """Review 6 (the reviewer's note): the files line used to take its room
+    out of the row's 300 characters, so a long one (a recorded task's
+    picture AND its documents kept, about 280 characters) left the run's own
+    outcome 19 of them. The row now keeps the outcome WHOLE, as a schedule
+    without the files line records it, and the files line whole after it."""
+    from iron_jarvis.comm import media
+
+    _telegram(platform, chat_enabled=False)
+    _schedule(platform, tmp_path, monkeypatch, send_files=True, local_only=True)
+    platform.scheduler.add_task("march-plain", "0 7 * * 1", kind="task",
+                                payload={"task": "make the March spreadsheet"})
+    # The reviewer's numbers: a kept line with nobody asked and two other files.
+    picture = ("This schedule is Local only, so 1 picture (1 KB) stayed on this PC: "
+               f"{media._NOBODY_ASKED['nobody']} 2 other files it made could not be sent to Telegram "
+               "and Slack; they are on this PC.")
+    real = media.stayed_line
+    monkeypatch.setattr(media, "stayed_line", lambda out: f"{picture} {real(out)}".strip())
+
+    outcome = _fire(platform, "march-plain").last_detail
+    task = _fire(platform)
+
+    line = (f"{picture} This schedule is Local only, so 1 spreadsheet (1 KB) stayed on this PC: two-way "
+            "chat is off, so nobody could be asked on the phone.")
+    assert outcome and len(line) > 300
+    assert task.last_detail == f"{outcome} {line}", task.last_detail
+    assert "march.xlsx" not in task.last_detail
+
+
 def test_files_that_went_add_nothing_to_the_row(platform, tmp_path, monkeypatch):
     _telegram(platform)
     _schedule(platform, tmp_path, monkeypatch, send_files=True)

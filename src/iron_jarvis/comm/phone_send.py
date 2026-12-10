@@ -142,10 +142,13 @@ def phone_card(platform: Any, who: Any, path: Path) -> Any:
     ch = notifier.get(who.channel) if notifier is not None else None
     where = files_back.destination_words(ch, who.channel)
 
-    def words(files: list[str], local_only: bool, _once: bool) -> str:
+    def words(files: list[str], local_only: bool, _once: bool, stayed: Any) -> str:
         going = files[:PHONE_CAPS.count]
         if local_only:
-            return files_back.local_only_question(files_back.what_words(going), where, len(going))
+            # 10-c review 6: an older Local only question's files that stay
+            # are counted here too, each once (the reply to Send's count).
+            return files_back.local_only_question(files_back.what_words(going), where, len(going),
+                                                  others=stayed.n, over=stayed.over)
         if len(going) == 1:
             return files_back.once_question(file_words(going[0]), where)
         return files_back.once_question(files_back.what_words(going), where)

@@ -474,6 +474,10 @@ def build_recipe_preparer(url: str):
     return prepare
 
 
+#: 10-c review 6: the most a schedule row's files line ("Send its files to
+#: my phone") adds after the run's outcome, which it never cuts.
+_ROW_NOTE_CAP = 1000
+
 #: Longest string the events LOG line shows per payload value (v1.311.0).
 EVENT_LOG_VALUE_CHARS = 200
 #: Items of a list/tuple the events log line shows before eliding the rest.
@@ -2429,18 +2433,21 @@ def build_platform(
 
     def _note_on_row(name: str, line: str) -> None:
         """10-c review: ``line`` after the row's own detail (the outcome
-        ``_record_outcome`` just wrote), read and written in ONE transaction,
-        the line kept whole inside the row's 300 characters. BLOCKING."""
+        ``_record_outcome`` just wrote, at most 300 characters), read and
+        written in ONE transaction. 10-c review 6: the outcome is kept WHOLE
+        and the line whole after it (each says what really happened; the
+        line's sentences are bounded, :data:`_ROW_NOTE_CAP` the guard), so a
+        long "kept" line never cuts the run's own outcome. BLOCKING."""
         from sqlmodel import select
 
         from .scheduling.models import ScheduledTaskRecord
 
-        line = " ".join(str(line or "").split())[:300]
+        line = " ".join(str(line or "").split())[:_ROW_NOTE_CAP]
         with session_scope(engine) as db:
             rec = db.exec(select(ScheduledTaskRecord).where(ScheduledTaskRecord.name == name)).first()
             if rec is None or not line:
                 return
-            head = " ".join(str(rec.last_detail or "").split())[: max(0, 299 - len(line))].rstrip()
+            head = " ".join(str(rec.last_detail or "").split())
             rec.last_detail = f"{head} {line}".strip()
             db.add(rec)
             db.commit()
