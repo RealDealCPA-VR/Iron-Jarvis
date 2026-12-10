@@ -331,6 +331,41 @@ def _record_name(db: Any, kind: str, record_id: str) -> str:
     return str(getattr(row, "name", "") or "")
 
 
+#: Where a record whose name stays on this PC is changed (``answer_lines``).
+_CHANGE_PAGE: dict[str, str] = {"schedule": "Schedules", "watcher": "Autonomy", "goal": "Autonomy"}
+
+
+def _name_kept_home(db: Any, kind: str, record_id: str, source: dict[str, Any]) -> bool:
+    """H-1 for answering (39-c review): is this record's name kept on this PC
+    when the chat is not Local only? True when Local only work made it (a
+    schedule's payload ``local_only``; a watcher's, goal's or rule's
+    ``local_only``), when its saved report carries the H-1 marks
+    (``name_home``/``words_home``), or when that report was written WITHOUT a
+    name the record has (its writer kept the name home). A read that fails
+    keeps it home. BLOCKING; never raises."""
+    try:
+        from .chat_delivery import REPORT_NAME_HOME, REPORT_WORDS_HOME, _record_class
+
+        if source.get(REPORT_NAME_HOME) or source.get(REPORT_WORDS_HOME):
+            return True
+        cls = _record_class(kind)
+        row = db.get(cls, str(record_id)) if cls is not None else None
+        if row is None:
+            return True
+        if kind == "schedule":
+            try:
+                payload = row.decoded_payload()
+            except Exception:  # noqa: BLE001 — a payload that cannot be read keeps it home
+                return True
+            if isinstance(payload, dict) and payload.get("local_only") is True:
+                return True
+        elif getattr(row, "local_only", False) is True:
+            return True
+        return not str(source.get("name") or "").strip() and bool(str(getattr(row, "name", "") or "").strip())
+    except Exception:  # noqa: BLE001
+        return True
+
+
 def answered_report(engine: Any, thread_id: Any, messages: Any) -> "dict[str, str] | None":
     """The report the person is answering, or None: ``{kind, id, name,
     tool, arg}``. Only when ALL hold: the message the model was sent right
@@ -389,6 +424,16 @@ def answered_report(engine: Any, thread_id: Any, messages: Any) -> "dict[str, st
             name = _record_name(db, kind, rid)
             if not name:
                 return None
+            kept = _name_kept_home(db, kind, rid, source)
+        if kept:
+            # H-1 (39-c review): a record Local only work made is named to a
+            # chat that is not Local only by its kind alone, and no tool is
+            # armed by its name. The chat's switch is read FAIL CLOSED: a
+            # read that fails is not Local only, so the name stays home.
+            from ..providers.egress import thread_local_only_read
+
+            if thread_local_only_read(engine, tid) is not True:
+                return {"kind": kind, "id": rid, "name": "", "tool": "", "arg": "", "home": "yes"}
         return {"kind": kind, "id": rid, "name": " ".join(name.split())[:120],
                 "tool": ANSWER_TOOLS[kind], "arg": _ANSWER_ARG[kind]}
     except Exception:  # noqa: BLE001 — no report read: nothing armed, nothing said
@@ -401,6 +446,15 @@ NEEDS_CHAT_PAGE_WORDS = (
     "Changing it from here is not possible: changes to a {word} are made in the chat page of "
     "Iron Jarvis on the PC, where they are shown on a card with Undo. If the person asks to change "
     "it, say exactly that."
+)
+
+
+#: What either lane says about changing a record whose name stays on this
+#: PC (Local only work made it) from a chat that is not Local only.
+KEPT_HOME_WORDS = (
+    "Its name stays on this PC because Local only work made it, so it cannot be changed from this chat: "
+    "changes to it are made on the {page} page of Iron Jarvis on the PC. If the person asks to change it, "
+    "say exactly that."
 )
 
 
@@ -417,6 +471,17 @@ def answer_lines(answered: "dict[str, str] | None", *, can_ask: "bool | None") -
 
     kind = answered["kind"]
     word = REPORT_KIND_WORDS.get(kind, "task")
+    if answered.get("home"):
+        # H-1 (39-c review): its name stays on this PC: named by its kind
+        # alone, nothing armed, the page that changes it named instead.
+        head = (
+            "\n\n# The report being answered\n"
+            f"The person's newest message answers the report just above it, from one of their {word}s. "
+            f"When they say \"it\", \"this\" or \"that\", they mean that {word}."
+        )
+        if can_ask is None:
+            return head
+        return head + " " + KEPT_HOME_WORDS.format(word=word, page=_CHANGE_PAGE.get(kind, "Autonomy"))
     name = " ".join(str(answered.get("name") or "").replace("“", "").replace("”", "").split())
     head = (
         "\n\n# The report being answered\n"

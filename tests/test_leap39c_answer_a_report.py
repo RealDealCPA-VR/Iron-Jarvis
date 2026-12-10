@@ -287,3 +287,123 @@ def test_settings_ask_tools_adds_only_a_change_tool(env):
     assert "schedule_update" in got
     junk = CT.settings_ask_tools(d, "hello there", [], [], answering="shell_run")
     assert "shell_run" not in junk
+
+
+# --------------------------------------------------------------------------- #
+# H-1 (review 1): a record Local only work made is never named to a chat that
+# is not Local only, in either lane, for any kind of record.
+# --------------------------------------------------------------------------- #
+
+KEPT = "Quiet ledger sweep"
+
+
+def _kept_record(env, kind: str) -> str:
+    """A record of ``kind`` made by Local only work (H-1's marks), named KEPT."""
+    from iron_jarvis.goals.models import GoalContractRecord
+    from iron_jarvis.reflex.models import ReflexRule
+    from iron_jarvis.sentinels.models import SentinelRecord
+
+    if kind == "schedule":
+        env.platform.scheduler.add_task(KEPT, "0 9 * * 5", kind="task",
+                                        payload={"task": "look at the folder", "local_only": True})
+        return env.platform.scheduler.get(KEPT).id
+    row = {
+        "watcher": lambda: SentinelRecord(name=KEPT, kind="file", config_json=json.dumps({"path": "x"}),
+                                          enabled=True, local_only=True),
+        "goal": lambda: GoalContractRecord(name=KEPT, contract_text="Every file looked at.", local_only=True),
+        "rule": lambda: ReflexRule(name=KEPT, local_only=True),
+    }[kind]()
+    with session_scope(env.platform.engine) as db:
+        db.add(row)
+        db.commit()
+        db.refresh(row)
+        return row.id
+
+
+def _kept_line(kind: str, rid: str, *, named: bool = False) -> dict:
+    """The line its report left in an ordinary chat: no name (H-1's writers),
+    or (``named``) an older line that still names it."""
+    line = _report_line(kind, rid, KEPT if named else "", f"From your {kind}. It ran Local only.")
+    return line
+
+
+KINDS = ("schedule", "watcher", "goal", "rule")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", KINDS)
+@pytest.mark.parametrize("named", [False, True])
+async def test_the_stream_lane_never_names_a_record_local_only_work_made(env, kind, named):
+    rid = _kept_record(env, kind)
+    lines = [_kept_line(kind, rid, named=named)]
+    tid = _chat(env.platform, lines)
+    m = env.wire()
+    await _stream(env.platform, _body(tid, lines))
+    first = m.calls[0]
+    # The label the page sends names it only when the old line did; what the
+    # app ADDS never does.
+    added = first["system"].split("# The report being answered", 1)
+    assert KEPT not in (added[1] if len(added) > 1 else ""), first["system"]
+    if not named:
+        assert KEPT not in first["system"], first["system"]
+    assert not (CHANGE_TOOLS & set(first["tools"])), first["tools"]
+    if kind != "rule":
+        assert "# The report being answered" in first["system"]
+        assert "cannot be changed from this chat" in first["system"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", KINDS)
+async def test_the_post_lane_never_names_a_record_local_only_work_made(env, kind):
+    from tests.test_chat_turn_stop_v1241 import _asgi_post
+
+    rid = _kept_record(env, kind)
+    lines = [_kept_line(kind, rid)]
+    tid = _chat(env.platform, lines)
+    m = env.wire()
+    status, out = await _asgi_post(env.app, "/chat", _body(tid, lines).model_dump())
+    assert status == 200, out
+    first = m.calls[0]
+    assert KEPT not in first["system"], first["system"]
+    assert not (CHANGE_TOOLS & set(first["tools"])), first["tools"]
+    if kind != "rule":
+        assert "cannot be changed from this chat" in first["system"]
+
+
+def _local_only_chat(p, lines: list[dict]) -> str:
+    tid = _chat(p, lines)
+    with session_scope(p.engine) as db:
+        row = db.get(ChatThreadRecord, tid)
+        row.setup_json = json.dumps({"local_only": True})
+        db.add(row)
+        db.commit()
+    return tid
+
+
+@pytest.mark.parametrize("kind", ("schedule", "watcher", "goal"))
+def test_a_local_only_chat_may_name_it_and_a_read_that_fails_may_not(env, kind, monkeypatch):
+    from iron_jarvis.providers import egress
+
+    rid = _kept_record(env, kind)
+    lines = [_kept_line(kind, rid)]
+    tid = _local_only_chat(env.platform, lines)
+    msgs = [{"role": "user", "content": "hi"}, {"role": "assistant", "content": _sent(lines[0])},
+            {"role": "user", "content": MONDAYS}]
+    got = RS.answered_report(env.platform.engine, tid, msgs)
+    assert got and got["name"] == KEPT and got["tool"] == RS.ANSWER_TOOLS[kind], got
+    monkeypatch.setattr(egress, "thread_local_only_read", lambda *a, **k: None)
+    got = RS.answered_report(env.platform.engine, tid, msgs)
+    assert got and got["name"] == "" and got["tool"] == "" and got.get("home"), got
+    text = RS.answer_lines(got, can_ask=True)
+    assert KEPT not in text and "cannot be changed from this chat" in text
+
+
+def test_a_report_written_without_the_records_name_keeps_it_home(env):
+    """A writer that left the name out (whatever its reason) is followed."""
+    rec = env.platform.scheduler.get("Friday prices")
+    lines = [_report_line("schedule", rec.id, "")]
+    tid = _chat(env.platform, lines)
+    msgs = [{"role": "user", "content": "hi"}, {"role": "assistant", "content": _sent(lines[0])},
+            {"role": "user", "content": MONDAYS}]
+    got = RS.answered_report(env.platform.engine, tid, msgs)
+    assert got and got["name"] == "" and got.get("home"), got

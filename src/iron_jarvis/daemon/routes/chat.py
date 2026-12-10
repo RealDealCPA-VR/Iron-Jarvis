@@ -5177,11 +5177,15 @@ async def chat_stream(
         _report_shape.answered_report, d.platform.engine, getattr(body, "thread_id", ""), body.messages,
     )
     _answer_tool = ""
-    if _answered is not None and bool(getattr(body, "auto_tools", True)) and (
+    if _answered is not None and _answered.get("tool") and bool(getattr(body, "auto_tools", True)) and (
         d.platform.registry.get(_answered["tool"]) is not None
     ):
         _answer_tool = _answered["tool"]
-    _prompt.report(_report_shape.answer_lines(_answered, can_ask=True if _answer_tool else None))
+    # H-1 (39-c review): a record whose name stays on this PC arms nothing
+    # (its "tool" is empty) and is answered with the page that changes it.
+    _prompt.report(_report_shape.answer_lines(
+        _answered, can_ask=True if _answer_tool else (False if (_answered or {}).get("home") else None),
+    ))
 
     if (body.skill or "").strip():
         sk = _skill_early if _skill_early is not None else await _chat_turn.turn_skill_async(d.platform, body)
