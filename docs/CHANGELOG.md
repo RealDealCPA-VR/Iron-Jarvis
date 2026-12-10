@@ -32,7 +32,7 @@
 
 ## v1.710.0
 
-**Press a total to see how it was worked out.** A figure Iron Jarvis worked out in a chat is now a link too: a total it added up with its calculator, a cell of a workbook it followed down through the workbook's own formulas, or a sheet's sum, average or group total.
+**Compare with the last time you did it.** When you pick a folder for a new chat, its card now also says when you last did the same work, and what came of it: **Last time you did this (March 2025): 4 files, 2 decisions.** **Press a total to see how it was worked out.** A figure Iron Jarvis worked out in a chat is now a link too: a total it added up with its calculator, a cell of a workbook it followed down through the workbook's own formulas, or a sheet's sum, average or group total.
 
 ## v1.709.0
 
