@@ -12387,10 +12387,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
    *  own Continue picked, sent with this turn as `pick_up_item`.
    *  `opts.compareWith` (04-d): the earlier piece of work the card's Compare
    *  named, sent with this turn as `compare_with`. */
-  function send(
-    text: string,
-    opts: { cloudOnce?: string; title?: string; pickUpItem?: string; compareWith?: string } = {},
-  ) {
+  function send(text: string, opts: { cloudOnce?: string; title?: string; pickUpItem?: string; compareWith?: string } = {}) {
     const message = text.trim();
     // v1.275.0: a message can be a file alone ("here" + a PDF), and a send
     // pressed mid-upload is QUEUED — it fires with the box's text the moment
