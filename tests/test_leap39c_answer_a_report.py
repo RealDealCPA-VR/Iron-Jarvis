@@ -396,6 +396,8 @@ def test_a_local_only_chat_may_name_it_and_a_read_that_fails_may_not(env, kind, 
     assert got and got["name"] == "" and got["tool"] == "" and got.get("home"), got
     text = RS.answer_lines(got, can_ask=True)
     assert KEPT not in text and "cannot be changed from this chat" in text
+    page = {"schedule": "Schedules", "watcher": "Watchers", "goal": "Autonomy"}[kind]
+    assert f"on the {page} page" in text, text
 
 
 def test_a_report_written_without_the_records_name_keeps_it_home(env):

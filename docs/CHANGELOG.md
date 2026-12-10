@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.711.0
+
+**Reports you can shape and answer.** A schedule you set up from a chat writes each result back into that chat (see "Results come home to the chat that asked").
+
 ## v1.710.0
 
 **Press a total to see how it was worked out.** A figure Iron Jarvis worked out in a chat is now a link too: a total it added up with its calculator, a cell of a workbook it followed down through the workbook's own formulas, or a sheet's sum, average or group total.
@@ -77,7 +81,3 @@
 ## v1.693.0
 
 **A request that needs one of your extensions finds it.** When you ask for something only a connected extension can do, Iron Jarvis now finds that extension's tool from what you mean, not only from the words you used.
-
-## v1.692.0
-
-**Act from the board: tonight, or merge it.** On the **Board**'s **Coding** view you can now drag a card onto **Queued** to do that work tonight, or from **Ready to review** onto **Merged** to merge it; a card shows exactly what will happen before anything does.

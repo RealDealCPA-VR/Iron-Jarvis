@@ -332,7 +332,7 @@ def _record_name(db: Any, kind: str, record_id: str) -> str:
 
 
 #: Where a record whose name stays on this PC is changed (``answer_lines``).
-_CHANGE_PAGE: dict[str, str] = {"schedule": "Schedules", "watcher": "Autonomy", "goal": "Autonomy"}
+_CHANGE_PAGE: dict[str, str] = {"schedule": "Schedules", "watcher": "Watchers", "goal": "Autonomy"}
 
 
 def _name_kept_home(db: Any, kind: str, record_id: str, source: dict[str, Any]) -> bool:

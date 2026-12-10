@@ -158,25 +158,15 @@ reporting every time until you change them.
 me when something changed", "pause it until January". "It" means the
 schedule, watcher or goal that wrote the report just above your message. The
 change shows on the usual card, with **Undo**. This works on the Chat page.
-From your phone, Iron Jarvis tells you which schedule you mean and that
-changes are made in the chat on your PC.
+A schedule, watcher or goal that Local only work made is never named to the
+model of a chat that is not Local only, and nothing is offered to change it
+there: it is changed on its own page (**Schedules**, **Watchers**, or
+**Autonomy** for a goal).
 
-**Reports on your phone.** A schedule set up in a conversation you have with
-Iron Jarvis from Telegram, Slack or email reports into that conversation.
-The report is always kept in that chat in Iron Jarvis on your PC. The first
-time, your phone is asked once: "Send this schedule's reports to Telegram?"
-Reply **1** for Yes or **2** for No. After a Yes, each new report also goes
-to the phone (at most one a day for each schedule, as in the chat). After a
-No, they stay on your PC. After that, the destination's own settings decide:
-if you turn its chat off or remove yourself from its allowed people, nothing
-more is sent.
-
-- Nothing from a **Local only** chat or a Local only run ever goes to the
-  phone, and you are not asked.
-- Changing a schedule from the phone still is not possible: the phone
-  conversation cannot show the card with Undo, so it says to make the change
-  in the chat on your PC. A schedule can only be set up from the phone where
-  your phone is already allowed to start that kind of work.
+**Not yet: reports on Telegram, Slack or email.** Reports are written in
+chats in Iron Jarvis on your PC. Nothing in the app points a schedule,
+watcher or goal at a conversation you have with Iron Jarvis through
+Telegram, Slack or email yet, so no report is sent there.
 
 ---
 
