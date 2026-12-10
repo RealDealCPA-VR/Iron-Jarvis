@@ -264,7 +264,8 @@ def test_excel_query_marks_the_matching_rows_cells(tmp_path, platform):
     assert res.ok, res.error
     marks, _ = turn.snapshot()
     assert [m["locator"] for m in _by_key(marks, "48210.5")] == [{"sheet": "Summary", "cell": "C7"}]
-    # A smallest value IS a cell; a sum is worked out (30-b) and gets none.
+    # A smallest value IS a cell; a sum is worked out (30-b: a calculation
+    # made from its cells, tests/test_leap30b_calc_marks.py).
     turn2 = SourceTurn(engine=platform.engine)
     _invoke(platform, "excel_query", {"path": str(book), "sheet": "Summary", "op": "max",
                                       "column": "C"}, _ctx(tmp_path, platform, turn2))
@@ -273,7 +274,8 @@ def test_excel_query_marks_the_matching_rows_cells(tmp_path, platform):
     turn3 = SourceTurn(engine=platform.engine)
     _invoke(platform, "excel_query", {"path": str(book), "sheet": "Summary", "op": "sum",
                                       "column": "C"}, _ctx(tmp_path, platform, turn3))
-    assert turn3.snapshot() == ([], 0)
+    sums = [m for m in turn3.snapshot()[0] if m["kind"] == "calc"]
+    assert [m["key"] for m in sums] == ["49460.5"]
 
 
 def test_word_paragraph_and_table_cell(tmp_path, platform):

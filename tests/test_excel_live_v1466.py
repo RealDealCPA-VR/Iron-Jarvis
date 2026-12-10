@@ -608,7 +608,12 @@ async def test_the_post_lane_can_look_but_is_never_shown_the_change_tool(lane):
     look, _edit = _calls()
     model = lane.wire([look, "B4 holds the growth rate, 5%."])
     out = await run_chat_turn(lane.platform, BUILTIN_PERSONAS, _body("what is in the selected cells?"))
-    assert lane.excel.ops() == ["look"] and "5%" in out["reply"]
+    # v1.710.0 (30-b): a look at a range is a read of the workbook, so a
+    # figure found in nothing read (0.05 said as 5%) carries the faint "no
+    # record" line (D-30.1); its words are unchanged.
+    from iron_jarvis.documents.sources import without_figure_links
+
+    assert lane.excel.ops() == ["look"] and "5%" in without_figure_links(out["reply"])
     assert model.moves == []
 
 

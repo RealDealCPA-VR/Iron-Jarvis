@@ -377,8 +377,10 @@ def test_chat_arms_the_trace_with_a_spreadsheet_and_with_the_open_workbook(d, mo
 def test_a_cell_link_is_written_percent_encoded_and_reads_back():
     link = L.cell_link("Budget 2026.xlsx", "Q1 Sales", "B13")
     assert link == "#excel/Budget%202026.xlsx/Q1%20Sales/B13"
-    hint = L.link_hint("Budget 2026.xlsx", "Q1 Sales", "$B$13")
-    assert "[Q1 Sales!B13](#excel/Budget%202026.xlsx/Q1%20Sales/B13)" in hint and "shows that cell in Excel" in hint
+    # v1.710.0 (idea 30-b): the answers no longer tell the model how to
+    # write one; the chat draws it from the record of the cells read
+    # (tests/test_leap30b_live_cells.py).
+    assert not hasattr(L, "link_hint")
 
 
 @pytest.mark.parametrize(
@@ -455,12 +457,14 @@ def _look_fake(asked, goto_answer):
     return fake
 
 
-def test_a_look_says_how_to_link_a_cell_and_moves_excel_only_when_asked(tmp_path, monkeypatch):
+def test_a_look_records_its_cells_and_moves_excel_only_when_asked(tmp_path, monkeypatch):
     asked: list[dict] = []
     monkeypatch.setattr(L, "_ask_worker", _look_fake(asked, {"ok": True, "workbook": "Budget.xlsx", "sheet": "Data", "address": "A1:B2"}))
     tool = L.ExcelLiveLookTool()
     res = asyncio.run(tool.execute({"range": "A1:B2"}, _ctx(tmp_path)))
-    assert res.ok and "[Data!A1](#excel/Budget.xlsx/Data/A1)" in res.output
+    # v1.710.0 (30-b): no words on how to write a link; the cells go to the
+    # record (here none: 1 and 2 are not figures).
+    assert res.ok and "#excel/" not in res.output and "jump" not in res.output
     assert [r["op"] for r in asked] == ["look"], "a plain look never moves the user's Excel"
     res = asyncio.run(tool.execute({"range": "A1:B2", "show": True}, _ctx(tmp_path)))
     assert res.ok and "Excel now shows Data!A1:B2 selected." in res.output and res.data["shown"] is True
@@ -474,7 +478,7 @@ def test_a_look_that_could_not_move_excel_says_so(tmp_path, monkeypatch):
     assert res.ok and "Excel was NOT moved to that range: the sheet 'Data' is hidden" in res.output and res.data["shown"] is False
 
 
-def test_a_trace_of_the_open_workbook_says_how_to_link_and_a_file_does_not(book, tmp_path, monkeypatch):
+def test_a_trace_of_the_open_workbook_records_its_cells_and_says_nothing_of_links(book, tmp_path, monkeypatch):
     import shutil
 
     def fake(request, timeout):
@@ -485,8 +489,12 @@ def test_a_trace_of_the_open_workbook_says_how_to_link_and_a_file_does_not(book,
     monkeypatch.setattr(L, "_ask_worker", fake)
     live = _run(tmp_path, path="live:Client Budget.xlsx", cell="Monthly!E14")
     assert live.ok, live.error
-    assert "[Monthly!E14](#excel/Client%20Budget.xlsx/Monthly/E14)" in live.output
-    assert "#excel/" not in _run(tmp_path, cell="Monthly!E14").output, "a closed file has no cell to jump to"
+    # v1.710.0 (30-b): the open workbook's cells are recorded as its own
+    # (the chat links them); the answer says nothing of how to write a link.
+    assert "#excel/" not in live.output and "jump" not in live.output
+    smap = live.data["source_map"]
+    assert smap["kind"] == "calc" and smap["calcs"][0]["place"] == {"sheet": "Monthly", "cell": "E14"}
+    assert "#excel/" not in _run(tmp_path, cell="Monthly!E14").output
 
 
 def test_goal_seek_says_when_no_value_lands_on_the_goal(tmp_path):
