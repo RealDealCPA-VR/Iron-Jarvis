@@ -226,7 +226,12 @@ def write(engine: Any, event_bus: Any, thread_id: str, line: dict[str, Any], sou
         if not claimed:
             out["phone"] = "sent" if prev == SAID_YES and _send(ch, str(line.get("content") or ""), sender) else "waiting"
             return out
-        out["phone"] = "asked" if _ask(engine, store, thread_id, channel, sender, ch, source, key) else "not_sent"
+        if _ask(engine, store, thread_id, channel, sender, ch, source, key):
+            out["phone"] = "asked"
+        else:
+            # The question did not reach the phone: the next report asks again.
+            store.set_report_out(thread_id, key, "", only_from=(ASKED,))
+            out["phone"] = "not_sent"
         return out
     except Exception:  # noqa: BLE001 — the line is in the chat; nothing else is lost
         log.warning("a report could not reach the phone", exc_info=True)

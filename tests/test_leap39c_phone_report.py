@@ -244,3 +244,17 @@ def test_a_schedule_made_in_the_phone_chat_reports_there_and_start_doors_still_r
     assert s.p.scheduler.get("Phone prices").chat_thread_id == s.tid
     # Starting work in a chat (39-b) still takes a chat on the Chat page only.
     assert cd.stampable_chat(s.p.engine, s.tid) == ""
+
+
+def test_a_question_that_did_not_reach_the_phone_is_asked_again_next_time(phone, monkeypatch):
+    s = phone
+    real = RP._send
+    down = {"on": True}
+    monkeypatch.setattr(RP, "_send", lambda ch, words, sender: False if down["on"] else real(ch, words, sender))
+    _fire(s, monkeypatch, FRIDAY)
+    from iron_jarvis.comm.threads import CommThreadStore
+
+    assert CommThreadStore(s.p.engine).report_out(s.tid, f"schedule:{s.rid}") == ""
+    down["on"] = False
+    _fire(s, monkeypatch, FRIDAY + timedelta(days=7))
+    assert ASK in _sent(s)[-1]
