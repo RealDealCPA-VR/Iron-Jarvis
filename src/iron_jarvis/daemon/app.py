@@ -2612,6 +2612,18 @@ def create_app(project_root: str | None = None) -> FastAPI:
             _meaning_loop(_app.state.d, lambda ok, exc: _tick("meaning_search", ok, exc))
         )
 
+        # BY MONTH AND BY YEAR (next leaps 04-d, build-out plan R5.3): a
+        # confirmed client's month and year lines counted from the record
+        # (no model call), rewritten only when what they count changed. One
+        # look 300 s after start, then once a day, at most 20 clients a pass
+        # (60 s apart while more wait), paused while a chat reply is
+        # written, off the loop. Each pass reports on loop_health["rollups"].
+        from ..workmap.rollups import rollup_loop as _rollup_loop
+
+        bg_tasks["rollups"] = asyncio.create_task(
+            _rollup_loop(_app.state.d, lambda ok, exc: _tick("rollups", ok, exc))
+        )
+
         # YOUR OWN MODELS SET THEMSELVES UP (the intelligence plan, release 9):
         # a model of the user's own used for the first time is tried while the
         # PC is idle — one at a time, made-up text only, cut the moment the

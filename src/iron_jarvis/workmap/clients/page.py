@@ -444,7 +444,14 @@ def client_page(platform: Any, client_id: str) -> dict[str, Any]:
          projects:[{id,name,root}], told: str,
          where_things_stand: {folders:[{folder,name,label,door,last,open,
                               open_count,unreadable,words}], more,
-                              open_count, unreadable, words} | null}
+                              open_count, unreadable, words} | null,
+         rollups: {months:[{period,key,pieces,files,decisions,opened,closed,
+                   decided:[{text,entry_id}]}], years:[…], unreadable,
+                   words} | null}
+
+    By month and by year (next leaps 04-d, ``workmap/rollups.for_client``):
+    counted from the record with no model call; null unless the client is
+    CONFIRMED; the owner's screen only, never told.
 
     Where things stand (next leaps 04-c, ``workmap/standing.for_client``):
     each of its folders holding earlier work, as a new chat's card there
@@ -557,8 +564,14 @@ def client_page(platform: Any, client_id: str) -> dict[str, Any]:
 
     stand = standing.for_client(platform, cid, str(row.status or ""),
                                 [str(f.folder or f.folder_key) for f in live])
+    # Next leaps 04-d: a line per month and per year (the owner's screen
+    # only; never told). None unless the client is confirmed.
+    from .. import rollups
+
+    by_period = rollups.for_client(platform, cid, str(row.status or ""))
     return {
         "where_things_stand": stand,
+        "rollups": by_period,
         "told_for": told_for,
         "client": client,
         "folders": folders,

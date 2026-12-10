@@ -1,0 +1,371 @@
+"""Next leaps 04-d (build-out plan R5.3, idea 04 "Pick up where you left off"):
+compare with last time (``docs/next-leaps/01-comes-to-you-and-scroll-back.md``).
+
+The pick-up card says "Last time you did this (March 2025): 4 files, 2
+decisions." with a quiet Compare (``pick_up``'s ``last_time`` and
+``a_year_ago``, ``workmap/compare.same_job``). Compare sends ONE fixed
+sentence, "Compare this with the last time we did it.", with the chat body's
+``compare_with``; the work block then tells that one earlier piece, its line
+and its current recap (``compare.compare_part``). The owner may also ask in
+words ("compare this with last time"). Pinned here:
+
+* the same work is found by its title's words, months aside, at least 25
+  days older, newest first; a year ago is its own line;
+* THE WALL (D-04.2): the same folder, or the same CONFIRMED client's own
+  folders; never another client's, never another folder that is no one's;
+* Local only work is withheld from a card or a turn that leaves the network;
+* both chat lanes are told the earlier piece's recap beside the newer one's,
+  and nothing from any other client (the phase's "done when");
+* the sentence is taken out of the words the record matches on, and the
+  dashboard sends it word for word;
+* never on the phone.
+
+Made-up names and folders only; nothing is looked up on disk.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from datetime import timedelta
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from fastapi.testclient import TestClient
+
+from iron_jarvis.core.db import session_scope
+from iron_jarvis.core.ids import utcnow
+from iron_jarvis.core.models import ChatThreadRecord
+from iron_jarvis.daemon import chat_turn
+from iron_jarvis.daemon.schemas import ChatBody
+from iron_jarvis.workmap import block as B
+from iron_jarvis.workmap import compare as C
+from iron_jarvis.workmap import pickup
+from iron_jarvis.workmap import recap as R
+from iron_jarvis.workmap.clients import store
+from iron_jarvis.workmap.index import work_map
+from iron_jarvis.workmap.models import RECAP_KEPT, WorkRecap
+from tests._fakes.sent import with_beside
+
+GARDEN = r"D:\Work\Garden club"
+OTHER = r"D:\Work\Other things"
+HART_OLD = r"D:\Work\Hartleys 2025"
+HART_NEW = r"D:\Work\Hartleys 2026"
+SMITH = r"D:\Work\Smith"
+ROOT = Path(__file__).resolve().parents[1]
+
+
+@pytest.fixture()
+def scene(tmp_path, monkeypatch):
+    # The whole daemon (no port): its routes, its record and both chat lanes,
+    # with a router that only records what each turn was told.
+    from iron_jarvis.daemon.app import create_app
+    from iron_jarvis.providers.adapters.base import LLMResponse
+    from iron_jarvis.providers.router import RouteResult
+
+    monkeypatch.setattr(chat_turn, "GROUNDING_SOFT_S", 60.0)
+    monkeypatch.setitem(store._LOOP, "loop", None)
+    seen: list[str] = []
+
+    async def fake_complete(*, provider=None, model=None, system, messages, tools=None, task_class=None, **kw):
+        seen.append(with_beside(system, messages))
+        return RouteResult(LLMResponse(text="Done."), "mock", "mock")
+
+    async def fake_stream(*, provider=None, model=None, system, messages, tools=None, session_id=None,
+                          task_class=None, **kw):
+        seen.append(with_beside(system, messages))
+        yield {"type": "text", "text": "Done."}
+        yield {"type": "final", "response": LLMResponse(text="Done."), "provider": "mock", "model": "mock"}
+
+    with TestClient(create_app(str(tmp_path / "home"))) as client:
+        platform = client.app.state.platform
+        platform.router.complete = fake_complete
+        platform.router.stream = fake_stream
+        s = SimpleNamespace(client=client, platform=platform, engine=platform.engine, seen=seen)
+        s.wm = work_map(s.engine, platform.config.home)
+        yield s
+
+
+def _chat(s, folder, title, *, days_ago=1.0, local_only=False, archived=False, docs=()) -> str:
+    setup: dict = {"workspace_dir": folder}
+    if local_only:
+        setup["local_only"] = True
+    messages = [{"role": "user", "content": "please"},
+                {"role": "assistant", "content": "done", "documents": list(docs)}]
+    with session_scope(s.engine) as db:
+        rec = ChatThreadRecord(title=title, messages_json=json.dumps(messages), setup_json=json.dumps(setup),
+                               updated_at=utcnow() - timedelta(days=days_ago),
+                               archived_at=utcnow() if archived else None)
+        db.add(rec)
+        db.commit()
+        return rec.id
+
+
+def _recap(s, tid, *lines):
+    with session_scope(s.engine) as db:
+        rec = db.get(ChatThreadRecord, tid)
+        db.add(WorkRecap(id=f"chat:{tid}", kind="chat", ref=tid, state=RECAP_KEPT, text="\n".join(lines),
+                         source_updated=R.stamp_of(rec.updated_at), created_at=rec.updated_at))
+        db.commit()
+
+
+def _client(s, folder, name) -> str:
+    r = s.client.post("/clients", json={"folder": folder, "name": name})
+    assert r.status_code == 200, r.text
+    return r.json()["client"]["id"]
+
+
+def _card(s, folder, **kw):
+    s.wm.refresh(force=True)
+    return pickup.pick_up(s.platform, folder, **kw)
+
+
+def _block(s, folder, monkeypatch, *, local_ok=False, **kw) -> str:
+    s.wm.refresh(force=True)
+    monkeypatch.setattr(B, "_withhold_local_only", lambda: not local_ok)
+    return B.work_block(s.platform, folder=folder, **kw)
+
+
+def _newsletters(s):
+    """March's newsletter (40 days ago, two files, a recap with two
+    decisions) and April's (yesterday, with its own recap)."""
+    old = _chat(s, GARDEN, "Write the March newsletter", days_ago=40,
+                docs=[GARDEN + r"\march.docx", GARDEN + r"\photos.zip"])
+    _recap(s, old, "Done: Sent the March newsletter", "Decided: Print 40 copies",
+           "Decided: Put the plant swap on page one")
+    new = _chat(s, GARDEN, "Write the April newsletter", days_ago=1)
+    _recap(s, new, "Done: Drafted the April newsletter", "Decided: Print 50 copies")
+    return old, new
+
+
+# --------------------------------------------------------------------------- #
+# the card
+# --------------------------------------------------------------------------- #
+def test_the_card_says_last_time_you_did_this_with_its_files_and_decisions(scene):
+    old, new = _newsletters(scene)
+    card = _card(scene, GARDEN)
+    assert card["last"]["id"] == f"chat:{new}"
+    last = card["last_time"]
+    assert last["id"] == f"chat:{old}" and last["title"] == "Write the March newsletter"
+    assert last["files"] == 2 and last["decisions"] == 2
+    assert last["same_folder"] is True and last["folder_name"] == ""
+    assert last["link"] and last["at"]
+    assert card["a_year_ago"] is None
+
+
+def test_work_under_25_days_older_or_with_other_words_is_never_last_time(scene):
+    _chat(scene, GARDEN, "Write the May newsletter", days_ago=20)
+    _chat(scene, GARDEN, "Sort the seed packets", days_ago=60)
+    _chat(scene, GARDEN, "Write the June newsletter", days_ago=1)
+    assert _card(scene, GARDEN)["last_time"] is None
+    # 25 days is the edge: 26 is old enough.
+    older = _chat(scene, GARDEN, "Write the April newsletter", days_ago=27)
+    assert _card(scene, GARDEN)["last_time"]["id"] == f"chat:{older}"
+
+
+def test_a_year_ago_is_its_own_line_and_is_not_repeated(scene):
+    year = _chat(scene, GARDEN, "Write the April newsletter", days_ago=366)
+    month = _chat(scene, GARDEN, "Write the March newsletter", days_ago=31)
+    _chat(scene, GARDEN, "Write the April newsletter", days_ago=1)
+    card = _card(scene, GARDEN)
+    assert card["last_time"]["id"] == f"chat:{month}"
+    assert card["a_year_ago"]["id"] == f"chat:{year}"
+
+
+def test_a_year_ago_that_is_also_last_time_is_said_once(scene):
+    year = _chat(scene, GARDEN, "Write the April newsletter", days_ago=370)
+    _chat(scene, GARDEN, "Write the April newsletter", days_ago=1)
+    card = _card(scene, GARDEN)
+    assert card["last_time"]["id"] == f"chat:{year}"
+    assert card["a_year_ago"] is None
+
+
+def test_the_same_clients_other_folder_is_offered_and_another_clients_never(scene):
+    hid = _client(scene, HART_NEW, "Hartleys")
+    assert scene.client.post(f"/clients/{hid}/folders", json={"folder": HART_OLD}).status_code == 200
+    _client(scene, SMITH, "Smith")
+    last_year = _chat(scene, HART_OLD, "Prepare the yearly catalogue", days_ago=360)
+    _chat(scene, SMITH, "Prepare the yearly catalogue", days_ago=100)
+    _chat(scene, OTHER, "Prepare the yearly catalogue", days_ago=50)
+    _chat(scene, HART_NEW, "Prepare the yearly catalogue", days_ago=2)
+    card = _card(scene, HART_NEW)
+    assert card["last_time"]["id"] == f"chat:{last_year}"
+    assert card["last_time"]["same_folder"] is False
+    assert card["last_time"]["folder_name"] == "Hartleys 2025"
+    # A folder that is no client's: only its own folder's earlier times.
+    assert _card(scene, OTHER)["last_time"] is None
+
+
+def test_local_only_and_archived_work_is_withheld_from_a_card_that_leaves_the_network(scene):
+    kept = _chat(scene, GARDEN, "Write the March newsletter", days_ago=40, local_only=True)
+    _chat(scene, GARDEN, "Write the February newsletter", days_ago=70, archived=True)
+    _chat(scene, GARDEN, "Write the April newsletter", days_ago=1)
+    assert _card(scene, GARDEN)["last_time"] is None
+    assert _card(scene, GARDEN, local=True)["last_time"]["id"] == f"chat:{kept}"
+
+
+def test_a_deleted_source_is_never_last_time(scene):
+    old, _new = _newsletters(scene)
+    scene.wm.refresh(force=True)
+    with session_scope(scene.engine) as db:
+        db.delete(db.get(ChatThreadRecord, old))
+        db.commit()
+    # Asked again at its source, before the record is rebuilt.
+    assert pickup.pick_up(scene.platform, GARDEN)["last_time"] is None
+
+
+def test_an_unreadable_record_is_said_never_nothing(scene, monkeypatch):
+    _newsletters(scene)
+
+    def boom(*a, **k):
+        raise RuntimeError("the record could not be read")
+
+    monkeypatch.setattr(C, "same_job", boom)
+    with pytest.raises(pickup.Unreadable):
+        _card(scene, GARDEN)
+
+
+# --------------------------------------------------------------------------- #
+# what a turn is told
+# --------------------------------------------------------------------------- #
+def test_compare_tells_the_earlier_piece_and_its_recap_beside_the_newer_one(scene, monkeypatch):
+    old, new = _newsletters(scene)
+    text = _block(scene, GARDEN, monkeypatch, query=C.COMPARE_SENTENCE, compare_with=f"chat:{old}")
+    assert C.COMPARE_LEAD in text
+    lead_at = text.index(C.COMPARE_LEAD)
+    assert "Write the March newsletter" in text[lead_at:]
+    assert "Decided: Print 40 copies" in text[lead_at:] and "march.docx" in text[lead_at:]
+    # The newer one, with its own recap, is still told under "In this folder".
+    assert "Write the April newsletter" in text and "Decided: Print 50 copies" in text
+    # The earlier piece is told once.
+    assert text.count("Write the March newsletter") == 1
+
+
+def test_compare_with_another_clients_piece_or_a_no_ones_folder_is_refused_and_names_nothing(scene, monkeypatch):
+    hid = _client(scene, HART_NEW, "Hartleys")
+    assert scene.client.post(f"/clients/{hid}/folders", json={"folder": HART_OLD}).status_code == 200
+    _client(scene, SMITH, "Smith")
+    smith = _chat(scene, SMITH, "Smith spring catalogue", days_ago=100)
+    _recap(scene, smith, "Decided: Smith wants the green logo")
+    other = _chat(scene, OTHER, "Spring catalogue notes", days_ago=50)
+    _recap(scene, other, "Decided: Use the old printer")
+    mine = _chat(scene, HART_OLD, "Spring catalogue", days_ago=360)
+    _recap(scene, mine, "Decided: Hartleys keep the red cover")
+    _chat(scene, HART_NEW, "Spring catalogue", days_ago=2)
+    for bad, words in ((smith, "green logo"), (other, "old printer")):
+        text = _block(scene, HART_NEW, monkeypatch, query=C.COMPARE_SENTENCE, compare_with=f"chat:{bad}")
+        assert C.COMPARE_REFUSED in text
+        assert words not in text and C.COMPARE_LEAD not in text
+    # Another folder that is no client's, from a folder that is no client's.
+    text = _block(scene, GARDEN, monkeypatch, query=C.COMPARE_SENTENCE, compare_with=f"chat:{other}")
+    assert C.COMPARE_REFUSED in text and "old printer" not in text
+    # The same client's other folder is told, recap and all (D-04.2).
+    text = _block(scene, HART_NEW, monkeypatch, query=C.COMPARE_SENTENCE, compare_with=f"chat:{mine}")
+    assert C.COMPARE_LEAD in text and "Decided: Hartleys keep the red cover" in text
+    assert "green logo" not in text and "old printer" not in text
+
+
+def test_local_only_work_is_withheld_from_a_turn_that_leaves_the_network(scene, monkeypatch):
+    old = _chat(scene, GARDEN, "Write the March newsletter", days_ago=40, local_only=True)
+    _recap(scene, old, "Decided: Print 40 copies")
+    _chat(scene, GARDEN, "Write the April newsletter", days_ago=1)
+    text = _block(scene, GARDEN, monkeypatch, query=C.COMPARE_SENTENCE, compare_with=f"chat:{old}")
+    assert C.COMPARE_REFUSED in text and "Print 40 copies" not in text
+    text = _block(scene, GARDEN, monkeypatch, local_ok=True, query=C.COMPARE_SENTENCE,
+                  compare_with=f"chat:{old}")
+    assert C.COMPARE_LEAD in text and "Print 40 copies" in text
+
+
+def test_asked_in_words_finds_last_time_and_says_so_when_there_is_none(scene, monkeypatch):
+    old, _new = _newsletters(scene)
+    text = _block(scene, GARDEN, monkeypatch, query="compare this with last time please", compare=C.LAST_TIME)
+    assert C.COMPARE_LEAD in text and "Decided: Print 40 copies" in text
+    text = _block(scene, GARDEN, monkeypatch, query="compare it to a year ago", compare=C.A_YEAR_AGO)
+    assert C.COMPARE_NOTHING in text and "Print 40 copies" not in text.split(C.COMPARE_NOTHING)[1]
+
+
+def test_never_on_the_phone(scene, monkeypatch):
+    old, _new = _newsletters(scene)
+    monkeypatch.setattr(B, "_answers_the_phone", lambda: True)
+    text = _block(scene, GARDEN, monkeypatch, query=C.COMPARE_SENTENCE, compare_with=f"chat:{old}")
+    assert C.COMPARE_LEAD not in text and C.COMPARE_REFUSED not in text
+    assert "Print 40 copies" not in text
+
+
+def test_with_nothing_asked_the_block_is_what_it_was(scene, monkeypatch):
+    _newsletters(scene)
+    plain = _block(scene, GARDEN, monkeypatch, query="")
+    assert C.COMPARE_LEAD not in plain and C.COMPARE_REFUSED not in plain and C.COMPARE_NOTHING not in plain
+
+
+# --------------------------------------------------------------------------- #
+# the words
+# --------------------------------------------------------------------------- #
+def test_the_owners_ask_and_the_fixed_sentence_are_read_the_same_everywhere():
+    assert C.asked(C.COMPARE_SENTENCE) == C.LAST_TIME
+    assert C.asked("Could you compare this with last time?") == C.LAST_TIME
+    assert C.asked("compare it to a year ago") == C.A_YEAR_AGO
+    assert C.asked("compare against last year please") == C.A_YEAR_AGO
+    for no in ("compare these two files", "last time we spoke", "", "the time we compared notes"):
+        assert C.asked(no) == "", no
+    # The sentence points at the record, never at other work.
+    assert B.without_continue(C.COMPARE_SENTENCE).strip() == ""
+    assert B.COMPARE_SENTENCE == C.COMPARE_SENTENCE
+    src = (ROOT / "dashboard" / "lib" / "pickUp.ts").read_text(encoding="utf-8")
+    m = re.search(r'export const COMPARE_SENTENCE = "([^"]+)";', src)
+    assert m and m.group(1) == C.COMPARE_SENTENCE
+    # The row's calm note: never "job" on screen or in the sentence.
+    assert "job" not in C.COMPARE_SENTENCE.lower()
+
+
+def test_same_work_is_said_in_the_same_words_months_aside():
+    w = C.job_words
+    assert C.same_words(w("Write the March newsletter"), w("Write the April newsletter (continued)"))
+    assert C.same_words(w("Newsletter"), w("Write the newsletter"))
+    assert not C.same_words(w("Write the newsletter"), w("Sort the seed packets"))
+    assert not C.same_words(w("March"), w("April"))
+
+
+def test_compare_with_is_a_work_record_id_or_nothing():
+    assert ChatBody(messages=[], compare_with="chat:abc123").compare_with == "chat:abc123"
+    for bad in ("", "abc123", "chat:", "chat:has space", "job:abc", None, "chat:" + "x" * 300):
+        assert ChatBody(messages=[], compare_with=bad).compare_with == "", bad
+
+
+# --------------------------------------------------------------------------- #
+# both chat lanes, the real daemon
+# --------------------------------------------------------------------------- #
+def test_both_chat_lanes_are_told_both_recaps_and_nothing_from_another_client(scene):
+    hid = _client(scene, HART_NEW, "Hartleys")
+    assert scene.client.post(f"/clients/{hid}/folders", json={"folder": HART_OLD}).status_code == 200
+    _client(scene, SMITH, "Smith")
+    smith = _chat(scene, SMITH, "Prepare the yearly catalogue", days_ago=90)
+    _recap(scene, smith, "Decided: Smith wants the green logo")
+    old = _chat(scene, HART_OLD, "Prepare the yearly catalogue", days_ago=362)
+    _recap(scene, old, "Decided: Keep the red cover")
+    new = _chat(scene, HART_NEW, "Prepare the yearly catalogue", days_ago=1)
+    _recap(scene, new, "Decided: Try a blue cover")
+    scene.wm.refresh(force=True)
+    for path in ("/chat", "/chat/stream"):
+        body = {"messages": [{"role": "user", "content": C.COMPARE_SENTENCE}], "workspace_dir": HART_NEW,
+                "auto_tools": False, "compare_with": f"chat:{old}"}
+        r = scene.client.post(path, json=body)
+        assert r.status_code == 200, r.text
+        told = scene.seen[-1]
+        assert C.COMPARE_LEAD in told, path
+        assert "Decided: Keep the red cover" in told and "Decided: Try a blue cover" in told, path
+        assert "green logo" not in told, path
+        # Asked in words, with nothing in the body: the same earlier piece.
+        body.pop("compare_with")
+        body["messages"] = [{"role": "user", "content": "Compare this with last time, please."}]
+        assert scene.client.post(path, json=body).status_code == 200
+        told = scene.seen[-1]
+        assert C.COMPARE_LEAD in told and "Decided: Keep the red cover" in told, path
+        assert "green logo" not in told, path
+        # Another client's piece named in the body: refused, never told.
+        body["compare_with"] = f"chat:{smith}"
+        body["messages"] = [{"role": "user", "content": C.COMPARE_SENTENCE}]
+        assert scene.client.post(path, json=body).status_code == 200
+        told = scene.seen[-1]
+        assert C.COMPARE_REFUSED in told and "green logo" not in told, path

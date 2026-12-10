@@ -111,17 +111,21 @@ CONTINUE_SENTENCE = "Continue where we left off in this folder."
 #: (``lib/pickUp.ts`` ``PICK_ITEM_SENTENCE``; a test reads it there). Which
 #: item rides the chat body's ``pick_up_item``, and the block says it.
 PICK_ITEM_SENTENCE = "Continue with the open item I picked in this folder."
+#: What the card's Compare sends (next leaps 04-d; ``workmap/compare``,
+#: ``lib/pickUp.ts``), word for word.
+COMPARE_SENTENCE = "Compare this with the last time we did it."
 _CONTINUE_RX = re.compile(
-    r"continue\s+(?:where\s+we\s+left\s+off|with\s+the\s+open\s+item\s+i\s+picked)\s+in\s+this\s+folder\.?",
+    r"(?:continue\s+(?:where\s+we\s+left\s+off|with\s+the\s+open\s+item\s+i\s+picked)\s+in\s+this\s+folder"
+    r"|compare\s+this\s+with\s+the\s+last\s+time\s+we\s+did\s+it)\.?",
     re.IGNORECASE,
 )
 
 
 def without_continue(query: str) -> str:
-    """``query`` with every :data:`CONTINUE_SENTENCE` and
-    :data:`PICK_ITEM_SENTENCE` taken out (any case and spacing). Both point
-    at the turn's own folder and at nothing else; what else the owner wrote
-    still points."""
+    """``query`` with every :data:`CONTINUE_SENTENCE`,
+    :data:`PICK_ITEM_SENTENCE` and :data:`COMPARE_SENTENCE` (04-d) taken out
+    (any case and spacing). Each points at the record of the turn's own
+    folder and at nothing else; what else the owner wrote still points."""
     return _CONTINUE_RX.sub(" ", str(query or ""))
 
 #: Lines listed for the turn's own folder / for other folders.
@@ -559,7 +563,8 @@ def _client_rows(wm: Any, roots: Any, *, exclude_ref: str, limit: int) -> list[d
 def work_block(platform: Any, *, folder: str = "", query: str = "", exclude_ref: str = "",
                list_folder: bool = True, now: datetime | None = None, outside: bool = False,
                turn: Any = None, exclude_refs: "tuple[str, ...] | list[str]" = (),
-               chosen: str = "", named_folder: bool = False) -> str:
+               chosen: str = "", named_folder: bool = False, compare_with: str = "",
+               compare: str = "") -> str:
     """The block for one turn, or "". ``folder`` is the folder the turn works
     in ("" = none); ``list_folder`` False leaves the "In this folder" part to
     another block (a project's own recent activity) while still keeping that
@@ -604,7 +609,19 @@ def work_block(platform: Any, *, folder: str = "", query: str = "", exclude_ref:
     ``named_folder`` (next leaps 14-d): ``folder`` is the one a PHONE
     message named (``workmap/phone_folder``), not one the turn works in:
     the "In this folder" part leads with :data:`NAMED_HERE_LEAD`, the
-    folder's own name only. Left out: byte for byte as before."""
+    folder's own name only. Left out: byte for byte as before.
+
+    COMPARE (next leaps 04-d, ``workmap/compare``): ``compare_with`` (the
+    chat body's, the piece the card's Compare named) or ``compare`` (the
+    owner asked in words: ``compare.asked``) adds ONE earlier piece of the
+    same work, its line and its current recap, under
+    ``compare.COMPARE_LEAD``, worked out before "In this folder" (its room
+    kept, at most ``compare.COMPARE_CHARS``); that piece is not told twice.
+    Only a piece in exactly the folder or the turn's own confirmed client's
+    alone (D-04.2), asked again and walled; otherwise the turn is told
+    ``compare.COMPARE_REFUSED`` (it names nothing). Never on the phone, for
+    another app or for a folder a phone message named. Left out: byte for
+    byte as before."""
     query = without_continue(query)
     try:
         phone = not outside and _answers_the_phone()
@@ -657,7 +674,11 @@ def work_block(platform: Any, *, folder: str = "", query: str = "", exclude_ref:
                 if not keys.inside(keys.folder_key(keys.home_folder(r.get("folder") or "")),
                                    turn.folder_key)
             ][: CLIENT_OTHER_MAX * 3]
-        if not here_rows and not there_rows and not named_rows and not other_rows:
+        # 04-d: an ask to compare is answered even in a folder with nothing
+        # newer on record (the part then says what it can).
+        comparing = bool(folder and (compare_with or compare) and not phone and not outside
+                         and not named_folder)
+        if not here_rows and not there_rows and not named_rows and not other_rows and not comparing:
             return ""
         # Ask the sources again before anything is said.
         asked: dict[str, dict[str, Any]] = {}
@@ -708,11 +729,30 @@ def work_block(platform: Any, *, folder: str = "", query: str = "", exclude_ref:
         items_lines, items_used, items_told = open_part(reader, folder, now,
                                                         listed=bool(folder and list_folder),
                                                         exclude_refs=[exclude_ref, *skip], chosen=chosen)
+        # Next leaps 04-d: the earlier time the owner asked to compare with,
+        # its room kept next (after the open items), and never told twice.
+        cmp_lines: list[str] = []
+        cmp_used = 0
+        cmp_row: "dict[str, Any] | None" = None
+        cmp_recap: list[str] = []
+        if comparing:
+            from . import compare as _compare
+
+            cmp_lines, cmp_used, cmp_row, cmp_recap = _compare.compare_part(
+                reader, folder, now, compare_with=compare_with, ask=compare, words=query,
+                exclude_ref=exclude_ref, room=BLOCK_CHARS - items_used,
+            )
+            if cmp_row is not None:
+                gone = cmp_row["id"]
+                here_rows = [r for r in here_rows if r["id"] != gone]
+                other_kept = [r for r in other_kept if r["id"] != gone]
+                there_rows = [r for r in there_rows if r["id"] != gone]
+                named_kept = [(r, c) for r, c in named_kept if r["id"] != gone]
         told_here, n_groups = here_part(engine, folder, here_rows, now, phone=phone,
-                                        room=BLOCK_CHARS - items_used)
+                                        room=BLOCK_CHARS - items_used - cmp_used)
         here = [t["line"] for t in told_here]
-        used = items_used + sum(len(line) + 1 for line in here)
-        recapped = any(t["recap"] for t in told_here)
+        used = items_used + cmp_used + sum(len(line) + 1 for line in here)
+        recapped = any(t["recap"] for t in told_here) or bool(cmp_recap)
 
         lines: list[str] = []
         # Next leaps 15-a: the rows told, for the reply's ``used`` list
@@ -742,6 +782,10 @@ def work_block(platform: Any, *, folder: str = "", query: str = "", exclude_ref:
             if older > 0:
                 lines.append(f"(and {older} older in this folder)")
         lines += items_lines
+        lines += cmp_lines
+        if cmp_row is not None:
+            told_rows.append(({**cmp_row, "recap": list(cmp_recap)} if cmp_recap else cmp_row,
+                              bool(cmp_recap)))
         others: list[str] = []
         for row in other_kept:
             if len(others) >= CLIENT_OTHER_MAX:
@@ -842,7 +886,7 @@ def work_block_with_rows(platform: Any, **kw: Any) -> "tuple[str, list[dict[str,
 
 
 __all__ = [
-    "BLOCK_CHARS", "CLIENT_OTHER_MAX", "CONTINUE_SENTENCE", "ELSEWHERE_LEAD", "ELSEWHERE_MAX", "HEAD",
+    "BLOCK_CHARS", "CLIENT_OTHER_MAX", "COMPARE_SENTENCE", "CONTINUE_SENTENCE", "ELSEWHERE_LEAD", "ELSEWHERE_MAX", "HEAD",
     "HERE_LEAD", "HERE_MAX", "NAMED_HERE_LEAD", "NAMED_MAX", "PHONE_NOTE", "PICK_ITEM_SENTENCE", "RECAP_CHARS", "RECAP_NOTE",
     "WALL_NOTE", "date_words", "entry_line", "here_part", "open_part", "recap_lines", "without_continue",
     "work_block", "work_block_with_rows",

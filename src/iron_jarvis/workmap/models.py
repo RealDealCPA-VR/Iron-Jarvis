@@ -216,6 +216,52 @@ class WorkOpenItem(SQLModel, table=True):
     updated_at: datetime = Field(default_factory=utcnow)
 
 
+#: Next leaps 04-d: what a roll-up counts over (``WorkRollup.scope``).
+ROLLUP_CLIENT = "client"
+ROLLUP_FOLDER = "folder"
+#: ... and over what span (``WorkRollup.period``).
+ROLLUP_MONTH = "month"
+ROLLUP_YEAR = "year"
+
+
+class WorkRollup(SQLModel, table=True):
+    """One line of "by month and by year" (next leaps 04-d): the work on
+    record in one scope (a confirmed client's folders) over one month or one
+    year, COUNTED from the record with no model call
+    (``workmap/rollups``): pieces of work, files, decisions (the Decided
+    lines of current recaps), open items opened and closed. DERIVED: deleting
+    a row loses nothing; it is written again from the record. Rewritten only
+    when the scope's inputs change (``stamp``), and removed with the work it
+    counts (a forgotten folder, a source that is gone). The owner's screen
+    only: never told to a model."""
+
+    __tablename__ = "workrollup"
+
+    #: ``<scope>:<scope_key>:<period>:<period_key>``.
+    id: str = Field(primary_key=True)
+    #: :data:`ROLLUP_CLIENT` (:data:`ROLLUP_FOLDER` is kept for a folder's
+    #: own lines; nothing writes it yet).
+    scope: str = Field(default=ROLLUP_CLIENT, index=True)
+    #: The client's id (or a folder key).
+    scope_key: str = Field(default="", index=True)
+    #: :data:`ROLLUP_MONTH` | :data:`ROLLUP_YEAR`.
+    period: str = ROLLUP_MONTH
+    #: "2025-03" for a month, "2025" for a year (this PC's own calendar).
+    period_key: str = ""
+    pieces: int = 0
+    files: int = 0
+    decisions: int = 0
+    opened: int = 0
+    closed: int = 0
+    #: ``[{"text", "entry_id"}]``, newest first, at most
+    #: ``rollups.DECIDED_KEPT``: the Decided lines counted (masked).
+    decided_json: str = "[]"
+    #: A hash of everything the scope's lines were counted from: the rows
+    #: are rewritten only when it changes.
+    stamp: str = ""
+    updated_at: datetime = Field(default_factory=utcnow)
+
+
 class WorkForgotten(SQLModel, table=True):
     """A folder the user told Iron Jarvis to forget (v1.492.0): no work in it
     or under it is kept in the record, told to a chat, or recapped, until the
@@ -400,4 +446,5 @@ __all__ = [
     "CLOSED_BY_CHAT", "CLOSED_BY_CONVERSATION", "CLOSED_BY_YOU", "CLOSED_WITH_COPY", "OPEN_ITEM_DONE",
     "OPEN_ITEM_DROPPED",
     "OPEN_ITEM_OPEN", "OPEN_ITEM_SETTLED", "OPEN_ITEM_STATUSES", "WorkOpenItem",
+    "ROLLUP_CLIENT", "ROLLUP_FOLDER", "ROLLUP_MONTH", "ROLLUP_YEAR", "WorkRollup",
 ]

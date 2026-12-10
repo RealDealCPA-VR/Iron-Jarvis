@@ -14445,6 +14445,21 @@ async def _gather_grounding(
     # ``pick_up_item``), read HERE so both lanes get it from one place; the
     # block tells it, marked, when it is an open item of this very folder.
     _pick_item = str(getattr(body, "pick_up_item", "") or "").strip()
+    # Next leaps 04-d: compare with the last time. The card's Compare names
+    # the earlier piece (the body's ``compare_with``); otherwise the owner's
+    # OWN last message may ask for it in words ("compare this with last
+    # time"). Read HERE, so both lanes get it from one place; the block
+    # decides what may be told.
+    from ..workmap import compare as _compare_mod
+
+    _compare_with = str(getattr(body, "compare_with", "") or "").strip()
+    _compare_ask = "" if _compare_with else _compare_mod.asked(
+        _last_user_text(getattr(body, "messages", None)))
+    _compare_kw: dict[str, str] = {}
+    if _compare_with:
+        _compare_kw["compare_with"] = _compare_with
+    elif _compare_ask:
+        _compare_kw["compare"] = _compare_ask
 
     def _work() -> str:
         from ..workmap.block import work_block
@@ -14460,6 +14475,7 @@ async def _gather_grounding(
             exclude_ref=str(getattr(body, "thread_id", "") or ""),
             list_folder=resolved_proj is None,
             **({"chosen": _pick_item} if _pick_item else {}),
+            **_compare_kw,
         )
 
     # THE CLIENT BLOCK (v1.499.0, vision plan leap 3, Phase 3): the confirmed

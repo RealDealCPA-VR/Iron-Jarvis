@@ -56,6 +56,13 @@ export const CONTINUE_SENTENCE = "Continue where we left off in this folder.";
  *  nothing else, like CONTINUE_SENTENCE. */
 export const PICK_ITEM_SENTENCE = "Continue with the open item I picked in this folder.";
 
+/** What the card's Compare sends, word for word (next leaps 04-d). WHICH
+ *  earlier piece of work rides the chat body's `compare_with`; the daemon's
+ *  work block tells that piece and its recap (`workmap/compare.
+ *  COMPARE_SENTENCE`, a test reads it here). It points at the record and
+ *  nothing else, like CONTINUE_SENTENCE. */
+export const COMPARE_SENTENCE = "Compare this with the last time we did it.";
+
 /** What the name of a chat or session Continue starts ends with. */
 export const CONTINUED_MARK = " (continued)";
 /** The longest name of the work continued that is kept (a chat's own name

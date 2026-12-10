@@ -1,0 +1,414 @@
+"""Compare with last time (next leaps 04-d; build-out plan R5.3, idea 04 "Pick
+up where you left off"; ``docs/next-leaps/01-comes-to-you-and-scroll-back.md``).
+
+Two things, both read from the record with NO model call:
+
+* :func:`same_job`: the earlier time the same work was done. "The same work"
+  is a piece whose title says the same thing in the same words, months and
+  days of the week aside (:func:`job_words`, :func:`same_words`: "March
+  newsletter" and "April newsletter" are the same work, "Newsletter" and
+  "Garden photos" are not). It is looked for in EXACTLY the folder (a coding
+  session's own copy counts as its repository) and, when the folder is a
+  CONFIRMED client's, in that client's other folders (decision D-04.2: only
+  inside one confirmed client; a piece any other owner shares is never
+  offered). Only pieces at least :data:`MIN_DAYS` days older than the work
+  it is compared with. Every piece goes through the turn's ONE reader
+  (``lookup.Reader``): its source asked again, archived and excluded work
+  left out, Local only work only for a reader that may see it, and THE WALL
+  (``Reader.told``). ``last_time`` is the newest such piece; ``a_year_ago``
+  the one nearest a year before (within :data:`YEAR_SLACK_DAYS` days), and
+  None when it is ``last_time`` itself.
+* :func:`compare_part`: what a chat turn is told when the owner asks to
+  compare. The pick-up card's Compare sends ONE fixed sentence written in
+  code, :data:`COMPARE_SENTENCE` ("Compare this with the last time we did
+  it."), with the chat body's ``compare_with`` (the earlier piece's id). The
+  owner can also ASK in their own words (:func:`asked`: "compare this with
+  last time", "compare it to a year ago"); then the piece is the one
+  :func:`same_job` finds. The turn is told that ONE piece's line (its title,
+  when, its file names) and its current recap lines, under
+  :data:`COMPARE_LEAD`; the work it is compared with is already told under
+  "In this folder" (with its own recap). A piece that may not be told (gone,
+  archived, Local only for a turn that leaves the network, another client's,
+  another folder that is no client's) is NEVER told: the turn is told
+  :data:`COMPARE_REFUSED` instead, which names nothing, so the reply says so
+  rather than guess. Nothing found is :data:`COMPARE_NOTHING`. Never on the
+  phone, never to another app.
+
+The fixed sentence points at the record and at nothing else, so the block
+and the turn's recall query take it out of the owner's words before they
+match anything (``block.without_continue``), as Continue's.
+
+BLOCKING (SQLite). :func:`same_job` RAISES when the record cannot be read
+(the card says so in words); :func:`compare_part` never raises.
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+from datetime import datetime, timedelta, timezone
+from typing import Any
+
+from ..core.db import session_scope
+from . import keys
+
+log = logging.getLogger(__name__)
+
+#: What the pick-up card's Compare sends, word for word (``lib/pickUp.ts``
+#: ``COMPARE_SENTENCE``; a test reads it there). Which piece rides the chat
+#: body's ``compare_with``.
+COMPARE_SENTENCE = "Compare this with the last time we did it."
+#: The earlier time is at least this many days older than the work it is
+#: compared with (a monthly piece of work's last month counts; yesterday's
+#: retry does not).
+MIN_DAYS = 25
+#: "A year ago": the piece nearest this many days earlier ...
+YEAR_DAYS = 365
+#: ... and no further from it than this.
+YEAR_SLACK_DAYS = 45
+#: Earlier pieces read from the record, at most (newest first).
+CANDIDATES_READ = 400
+#: Of those, pieces asked again at their source, at most (the newest that
+#: say the same thing).
+MATCHES_ASKED = 40
+#: Rows of the folder read to find the work an ask in the owner's words
+#: compares with.
+JOB_ROWS_READ = 36
+
+#: What an ask is about.
+LAST_TIME = "last_time"
+A_YEAR_AGO = "a_year_ago"
+
+#: The part of the block (said once, above the one piece).
+COMPARE_LEAD = (
+    "The owner asked to compare this with an earlier time the same work was done. "
+    "That earlier time, from the record:"
+)
+#: Said when the piece asked for may not be told here. Names nothing.
+COMPARE_REFUSED = (
+    "(The owner asked to compare this with earlier work, but that work cannot be told in this chat: "
+    "it is gone, set aside, kept on this PC, or not this folder's or this client's. Say so plainly; "
+    "do not guess what it held.)"
+)
+#: Said when the owner asked in words and no earlier time is on record.
+COMPARE_NOTHING = (
+    "(The owner asked to compare this with an earlier time, but no earlier time of the same work is on "
+    f"record here, at least {MIN_DAYS} days before. Say so plainly; do not guess.)"
+)
+#: Room the part may take of the block (``block.BLOCK_CHARS``), at most.
+COMPARE_CHARS = 900
+
+_MONTHS = (
+    "january february march april may june july august september october november december "
+    "sept monday tuesday wednesday thursday friday saturday sunday weekly monthly yearly "
+    "annual quarterly daily"
+).split()
+#: Words that say WHEN, never WHICH work, plus the marks Iron Jarvis adds to
+#: a name ("… (continued)").
+IGNORED_WORDS = frozenset([*_MONTHS, "continued", "compare", "compared", "again", "time"])
+
+_COMPARE_RX = re.compile(r"compare\s+this\s+with\s+the\s+last\s+time\s+we\s+did\s+it\.?", re.IGNORECASE)
+#: The owner's own ask: "compare" and, a few words on, "with/to/against"
+#: last time, a year ago, last year, or the same time last year.
+_ASK_RX = re.compile(
+    r"\bcompar(?:e|ing)\b[^.?!\n]{0,60}?\b(?:with|to|against)\s+(?:the\s+)?"
+    r"(?:(last\s+time)|(a\s+year\s+ago|last\s+year|(?:the\s+)?same\s+time\s+last\s+year))\b",
+    re.IGNORECASE,
+)
+
+
+def asked(text: object) -> str:
+    """What the owner's own words ask to compare with: :data:`LAST_TIME`,
+    :data:`A_YEAR_AGO` or "". The fixed sentence is :data:`LAST_TIME`."""
+    words = " ".join(str(text or "")[:4000].split())
+    if _COMPARE_RX.search(words):
+        return LAST_TIME
+    m = _ASK_RX.search(words)
+    if not m:
+        return ""
+    return LAST_TIME if m.group(1) else A_YEAR_AGO
+
+
+def without_ask(text: object) -> str:
+    """``text`` with the fixed sentence and the owner's ask taken out (what
+    is left may say WHICH work)."""
+    return _ASK_RX.sub(" ", _COMPARE_RX.sub(" ", str(text or "")))
+
+
+def job_words(title: object) -> set[str]:
+    """The words of a title that say WHICH work (``keys.words``, months,
+    days and the "continued" mark left out)."""
+    return {w for w in keys.words(title) if w not in IGNORED_WORDS}
+
+
+def same_words(a: "set[str]", b: "set[str]") -> bool:
+    """Do two titles' :func:`job_words` say the same work? Equal; one the
+    other plus one word ("newsletter", "write newsletter"); or at least two
+    shared words that are at least half of all their words."""
+    if not a or not b:
+        return False
+    if a == b:
+        return True
+    small, large = (a, b) if len(a) <= len(b) else (b, a)
+    if small <= large and len(large) <= len(small) + 1:
+        return True
+    shared = a & b
+    return len(shared) >= 2 and len(shared) * 2 >= len(a | b)
+
+
+def _home_key(folder: object) -> str:
+    return keys.folder_key(keys.home_folder(str(folder or "")))
+
+
+def _when(value: Any) -> "datetime | None":
+    if not isinstance(value, datetime):
+        return None
+    return value if value.tzinfo is None else value.astimezone(timezone.utc).replace(tzinfo=None)
+
+
+def _client_id(reader: Any) -> str:
+    """The confirmed client whose folder the reader's turn is in ("" for
+    none, or when the client tables could not be read)."""
+    t = getattr(reader, "turn", None)
+    root = getattr(t, "client", None) if getattr(t, "ok", False) else None
+    return str(getattr(root, "client_id", "") or "") if root is not None else ""
+
+
+def may_compare(reader: Any, folder: str, row: dict[str, Any]) -> bool:
+    """May a turn in ``folder`` compare with ``row``? Work in EXACTLY the
+    folder (a coding session's own copy counts as its repository), or
+    (D-04.2) work that is the turn's own confirmed client's ALONE (a row any
+    other owner shares is never). Then the reader's own three questions:
+    ``allowed`` (archived, excluded, Local only) and THE WALL (``told``).
+    Never on the phone, never for another app. Never raises."""
+    try:
+        if getattr(reader, "phone", False) or getattr(reader, "outside", False):
+            return False
+        own = _home_key(folder)
+        if not own:
+            return False
+        if _home_key(row.get("folder")) != own:
+            cid = _client_id(reader)
+            if not cid:
+                return False
+            from .clients import wall
+
+            owners = wall.owners_of(reader.cmap, folder=row.get("folder") or "", title=row.get("title") or "",
+                                    files=[f["path"] for f in row.get("files") or []], waiting=True)
+            if owners != frozenset({"client:" + cid}):
+                return False
+        return bool(reader.allowed(row) and reader.told(row))
+    except Exception:  # noqa: BLE001 — unsure: never told
+        log.debug("compare: a piece of work could not be cleared; left out", exc_info=True)
+        return False
+
+
+def _places(reader: Any, folder: str) -> list[str]:
+    """The folders read for earlier times: the folder, and the turn's
+    confirmed client's own folders."""
+    out = [_home_key(folder)]
+    cid = _client_id(reader)
+    if cid:
+        try:
+            out += [str(r.key or keys.folder_key(r.folder)) for r in reader.cmap.roots_of(cid)]
+        except Exception:  # noqa: BLE001 — the folder alone
+            log.debug("compare: the client's folders could not be read", exc_info=True)
+    return list(dict.fromkeys(k for k in out if k))
+
+
+def same_job(reader: Any, folder: str, *, job: "dict[str, Any] | None" = None, words: str = "",
+             now: "datetime | None" = None, exclude_refs: "tuple[str, ...] | list[str]" = (),
+             distinct: bool = True) -> dict[str, "dict[str, Any] | None"]:
+    """``{"last_time": row | None, "a_year_ago": row | None}`` (see the module
+    docstring): earlier pieces of the same work as ``job`` (a row, as it is
+    now) or, when ``words`` say WHICH work, as those words. Measured from
+    ``job``'s last change (else ``now``). Rows are as they are NOW (asked
+    again). ``distinct`` False keeps ``a_year_ago`` when it is
+    ``last_time`` too (an ask for a year ago). RAISES when the record or the
+    sources cannot be read."""
+    wanted = job_words(without_ask(words)) or job_words((job or {}).get("title"))
+    none: dict[str, "dict[str, Any] | None"] = {LAST_TIME: None, A_YEAR_AGO: None}
+    if not wanted:
+        return none
+    since = (_when((job or {}).get("updated")) or _when(now)
+             or datetime.now(timezone.utc).replace(tzinfo=None))
+    cutoff = since - timedelta(days=MIN_DAYS)
+    places = _places(reader, folder)
+    if not places:
+        return none
+    skip = {str(r) for r in exclude_refs or () if str(r or "").strip()}
+    rows = reader.wm.between(before=cutoff, folder_keys=places, limit=CANDIDATES_READ)
+    matches: list[dict[str, Any]] = []
+    for r in rows:
+        if job is not None and r["id"] == job.get("id"):
+            continue
+        if str(r.get("ref") or "") in skip:
+            continue
+        if not same_words(wanted, job_words(r.get("title"))):
+            continue
+        matches.append(r)
+        if len(matches) >= MATCHES_ASKED:
+            break
+    if not matches:
+        return none
+    live = reader.live(matches)
+    found = [live[r["id"]] for r in matches if r["id"] in live and may_compare(reader, folder, live[r["id"]])]
+    # As it is now: a piece that moved on since the record was read may no
+    # longer be old enough.
+    found = [r for r in found if (_when(r.get("updated")) or since) <= cutoff]
+    if not found:
+        return none
+    found.sort(key=lambda r: (_when(r.get("updated")) or datetime.min, r["id"]), reverse=True)
+    last = found[0]
+    year = None
+    target = since - timedelta(days=YEAR_DAYS)
+    best = None
+    for r in found:
+        when = _when(r.get("updated"))
+        if when is None:
+            continue
+        off = abs((when - target).total_seconds())
+        if off <= YEAR_SLACK_DAYS * 86400 and (best is None or off < best):
+            best, year = off, r
+    if distinct and year is not None and year["id"] == last["id"]:
+        year = None
+    return {LAST_TIME: last, A_YEAR_AGO: year}
+
+
+def _recap_of(engine: Any, row: dict[str, Any]) -> list[str]:
+    """The piece's CURRENT recap lines, each masked and scanned, an Open line
+    whose item the owner closed left out ([] for none). RAISES."""
+    from . import block as _block
+    from . import open_items
+    from . import recap as _recap
+
+    with session_scope(engine) as db:
+        kept = _recap.recaps_for(db, [row["id"]])
+        got = kept.get(row["id"])
+        if not got or not _recap.current_for(got, row.get("live_updated") or row.get("updated")):
+            return []
+        closed = open_items.closed_keys(db, [row["id"]]).get(row["id"])
+    lines = open_items.without_closed(got.get("lines") or [], closed) if closed else got.get("lines") or []
+    return [ln.strip() for ln in _block.recap_lines({"lines": lines}) if ln.strip()]
+
+
+def describe(reader: Any, folder: str, row: "dict[str, Any] | None") -> "dict[str, Any] | None":
+    """One earlier time as the card answers it: ``{id, kind, title, at, link,
+    folder_name, same_folder, files, decisions}`` (``files`` the piece's file
+    count, ``decisions`` the Decided lines of its current recap), or None
+    when its title cannot be told. RAISES when its recap cannot be read."""
+    if row is None:
+        return None
+    from . import block as _block
+    from .index import _iso, link_for
+
+    title = _block._safe(_block._clip(row.get("title") or "", _block.TITLE_CHARS)).strip()
+    if not title:
+        return None
+    lines = _recap_of(reader.engine, row)
+    same = _home_key(row.get("folder")) == _home_key(folder)
+    return {
+        "id": row["id"], "kind": row["kind"], "title": title, "at": _iso(row.get("updated")),
+        "link": link_for(row["kind"], row["ref"]),
+        "folder_name": "" if same else keys.folder_name(keys.home_folder(row.get("folder") or "")),
+        "same_folder": same,
+        "files": int(row.get("files_total") or len(row.get("files") or [])),
+        "decisions": sum(1 for ln in lines if ln.startswith("Decided:")),
+    }
+
+
+def _row_by_id(reader: Any, entry_id: str) -> "dict[str, Any] | None":
+    from .index import _row
+    from .models import WorkEntry
+
+    with session_scope(reader.engine) as db:
+        e = db.get(WorkEntry, entry_id)
+        return _row(e) if e is not None else None
+
+
+def _job_of(reader: Any, folder: str, exclude_ref: str) -> "dict[str, Any] | None":
+    """The work an ask in the owner's words compares: the turn's own
+    conversation when it is on record in this folder, else the newest piece
+    in exactly the folder."""
+    own = _home_key(folder)
+    rows, _n = reader.wm.for_folder(folder, limit=JOB_ROWS_READ)
+    exact = [r for r in rows if _home_key(r.get("folder")) == own]
+    if exclude_ref:
+        mine = [r for r in exact if str(r.get("ref") or "") == exclude_ref]
+        if mine:
+            return mine[0]
+    others = [r for r in exact if str(r.get("ref") or "") != exclude_ref]
+    if not others:
+        return None
+    live = reader.live(others)
+    for r in others:
+        got = live.get(r["id"])
+        if got is not None and reader.allowed(got) and reader.told(got):
+            return got
+    return None
+
+
+def compare_part(reader: Any, folder: str, now: datetime, *, compare_with: str = "", ask: str = "",
+                 words: str = "", exclude_ref: str = "", room: int = COMPARE_CHARS
+                 ) -> "tuple[list[str], int, dict[str, Any] | None, list[str]]":
+    """THE COMPARE PART of a turn's block: ``(lines, chars used, the piece
+    told or None, its recap lines told)``. ``compare_with``: the piece the
+    card's Compare named (refused, in words, unless :func:`may_compare`);
+    else ``ask`` (:func:`asked` of the owner's words) finds it with
+    :func:`same_job`. Nothing asked: ``([], 0, None, [])``. Never raises: a
+    record that cannot be read says the piece cannot be told."""
+    from . import block as _block
+
+    if not (compare_with or ask) or not str(folder or "").strip():
+        return [], 0, None, []
+    if getattr(reader, "phone", False) or getattr(reader, "outside", False):
+        return [], 0, None, []
+    room = max(0, min(int(room), COMPARE_CHARS))
+
+    def said(line: str) -> "tuple[list[str], int, None, list[str]]":
+        return ([line], len(line) + 1, None, []) if len(line) + 1 <= room else ([], 0, None, [])
+
+    try:
+        row: "dict[str, Any] | None" = None
+        if compare_with:
+            got = _row_by_id(reader, str(compare_with))
+            if got is not None:
+                live = reader.live([got])
+                row = live.get(got["id"])
+            if row is None or not may_compare(reader, folder, row):
+                return said(COMPARE_REFUSED)
+        else:
+            job = _job_of(reader, folder, exclude_ref)
+            found = same_job(reader, folder, job=job, words=words, now=now,
+                             exclude_refs=[exclude_ref] if exclude_ref else (), distinct=False)
+            # Only the time asked for: "a year ago" is never answered with
+            # last month's.
+            row = found.get(A_YEAR_AGO if ask == A_YEAR_AGO else LAST_TIME)
+            if row is None:
+                return said(COMPARE_NOTHING)
+        same = _home_key(row.get("folder")) == _home_key(folder)
+        line = _block._safe(_block.entry_line(row, now, with_folder=not same, dated=True))
+        if not line:
+            return said(COMPARE_REFUSED)
+        head = [COMPARE_LEAD, line]
+        used = sum(len(x) + 1 for x in head)
+        if used > room:
+            return said(COMPARE_REFUSED)
+        told: list[str] = []
+        for ln in _recap_of(reader.engine, row):
+            text = "  " + ln
+            if used + len(text) + 1 > room:
+                break
+            told.append(text)
+            used += len(text) + 1
+        return [*head, *told], used, row, [t.strip() for t in told]
+    except Exception:  # noqa: BLE001 — the record is extra; said, never guessed
+        log.debug("compare: the earlier time could not be read", exc_info=True)
+        return said(COMPARE_REFUSED)
+
+
+__all__ = [
+    "A_YEAR_AGO", "COMPARE_CHARS", "COMPARE_LEAD", "COMPARE_NOTHING", "COMPARE_REFUSED", "COMPARE_SENTENCE",
+    "LAST_TIME", "MIN_DAYS", "YEAR_DAYS", "YEAR_SLACK_DAYS", "asked", "compare_part", "describe", "job_words",
+    "may_compare", "same_job", "same_words", "without_ask",
+]

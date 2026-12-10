@@ -236,15 +236,20 @@ class WorkMap:
                 self.pending = len(changed) - min(len(changed), start + _WRITE_CHUNK)
                 time.sleep(0.005)
         removed = 0
-        from . import open_items
+        from . import open_items, rollups
 
         for start in range(0, len(gone), 400):
             chunk = gone[start : start + 400]
-            with session_scope(self.engine) as db:
+            # Next leaps 04-d: under the roll-ups' lock, so a count read
+            # before this write is never written after it.
+            with rollups.ROLLUP_LOCK, session_scope(self.engine) as db:
                 db.exec(sa_delete(WorkEntry).where(WorkEntry.id.in_(chunk)))  # type: ignore[attr-defined]
                 # Work that is gone takes its recap and its open items with it.
                 db.exec(sa_delete(WorkRecap).where(WorkRecap.id.in_(chunk)))  # type: ignore[attr-defined]
                 open_items.drop_entries(db, chunk)
+                # 04-d: and every client's month and year lines (counted
+                # again from what is left).
+                rollups.drop_all(db)
                 db.commit()
             removed += len(chunk)
             self.version += 1
@@ -525,11 +530,16 @@ class WorkMap:
             W.folder_key.startswith(prefix, autoescape=True),
             W.folder_key.startswith(base + keys.WORKTREES_SUFFIX + "/", autoescape=True),
         )
-        from . import open_items
+        from . import open_items, rollups
 
-        with self._lock:
+        # Next leaps 04-d: under the roll-ups' lock too, so a count read
+        # before this write is never written after it.
+        with self._lock, rollups.ROLLUP_LOCK:
             with session_scope(self.engine) as db:
                 db.merge(WorkForgotten(folder_key=base, folder=shown))
+                # 04-d: every client's month and year lines go with it (they
+                # are counted again from what is left).
+                rollups.drop_all(db)
                 ids = [str(i) for i in db.exec(select(W.id).where(inside))]
                 for i in range(0, len(ids), 400):
                     chunk = ids[i : i + 400]

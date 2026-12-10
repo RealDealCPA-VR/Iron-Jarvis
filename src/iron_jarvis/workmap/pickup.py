@@ -65,8 +65,20 @@ settled by their own conversation), newest first, each with Reopen. The
 "In this folder" part gets the room the items leave (``block.here_part``'s
 ``room``), the way the block works it out.
 
-A record that cannot be read (no record, the rows, the sources, the recaps
-or the open items) RAISES :class:`Unreadable`: the route answers 503 in
+COMPARE WITH LAST TIME (next leaps 04-d, R5.3): ``last_time`` and
+``a_year_ago`` are the earlier times the card's last piece of work was done
+(``workmap/compare.same_job``: the same words in its title, months aside, at
+least ``compare.MIN_DAYS`` days older, in exactly this folder or this
+confirmed client's own folders, through the same reader), each ``{id, kind,
+title, at, link, folder_name, same_folder, files, decisions}`` or None;
+``a_year_ago`` is None when it is ``last_time``. The card's Compare sends
+``compare.COMPARE_SENTENCE`` with the piece's id in the chat body's
+``compare_with``; that turn is told the piece through the block
+(``compare.compare_part``), so the card never shows a piece the turn may not
+be told.
+
+A record that cannot be read (no record, the rows, the sources, the recaps,
+the open items or the earlier times) RAISES :class:`Unreadable`: the route answers 503 in
 words, never "nothing here". BLOCKING (SQLite); the route is a plain ``def``.
 """
 
@@ -79,6 +91,7 @@ from typing import Any
 
 from ..core.db import session_scope
 from . import block as _block
+from . import compare as _compare
 from . import keys
 from . import lookup as _lookup
 from . import open_items as _items
@@ -139,6 +152,7 @@ def _nothing(folder: str, client: "dict[str, str] | None", *, in_project: bool =
         "folder": folder, "name": keys.folder_name(folder), "client": client, "last": None,
         "done": [], "decided": [], "open": [], "closed_lately": [], "pieces": 0,
         "recap_pending": False, "full": False, "in_project": in_project,
+        "last_time": None, "a_year_ago": None,
         "words": IN_PROJECT_WORDS if in_project else NOTHING_WORDS,
     }
 
@@ -286,6 +300,14 @@ def pick_up(platform: Any, folder: str, now: "datetime | None" = None, *,
         # the newest of THEIR pieces of work heads the card.
         first = max(items.rows.values(), key=lambda r: (_when_naive(r.get("updated")) or datetime.min, r["id"]))
         title = _block._safe(_block._clip(first.get("title") or "", _block.TITLE_CHARS)).strip() or keys.folder_name(place)
+    # Next leaps 04-d: the earlier times the same work was done (this folder,
+    # or this confirmed client's own folders), through the same reader.
+    try:
+        found = _compare.same_job(reader, place, job=first, now=now)
+        last_time = _compare.describe(reader, place, found[_compare.LAST_TIME])
+        a_year_ago = _compare.describe(reader, place, found[_compare.A_YEAR_AGO])
+    except Exception as exc:  # noqa: BLE001
+        raise Unreadable("the earlier times could not be read") from exc
     when = _when_naive(first.get("updated"))
     fresh = when is not None and now - when <= timedelta(days=FRESH_DAYS)
     last = _last_of(first, title)
@@ -299,7 +321,7 @@ def pick_up(platform: Any, folder: str, now: "datetime | None" = None, *,
         "folder": place, "name": keys.folder_name(place), "client": client, "last": last,
         "done": done, "decided": decided, "open": still_open, "closed_lately": lately,
         "pieces": len(pieces), "recap_pending": pending, "full": bool(still_open) or fresh,
-        "in_project": False, "words": words,
+        "in_project": False, "last_time": last_time, "a_year_ago": a_year_ago, "words": words,
     }
 
 

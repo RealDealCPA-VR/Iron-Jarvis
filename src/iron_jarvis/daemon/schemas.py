@@ -804,6 +804,21 @@ class ChatBody(BaseModel):
     #: is not an open item of the turn's own folder marks nothing. It grants
     #: and arms nothing.
     pick_up_item: str = ""
+    #: Next leaps 04-d: the earlier piece of work the card's Compare named
+    #: (a work record id, ``<kind>:<ref>``; "" = none). Read ONLY in the
+    #: shared grounding gather (the work hop), so both lanes get it from one
+    #: place: the work block tells that piece's line and current recap when
+    #: it is in the turn's own folder or the turn's own confirmed client's
+    #: alone, and says it cannot be told otherwise. It grants and arms
+    #: nothing.
+    compare_with: str = ""
+
+    @field_validator("compare_with", mode="before")
+    @classmethod
+    def _compare_with_text(cls, v: Any) -> Any:
+        text = "" if v is None else str(v).strip()
+        return text if re.fullmatch(r"(?:chat|code|tool_code|run|outside|handed):[^\s]{1,200}",
+                                    text) else ""
 
     @field_validator("account", mode="before")
     @classmethod
