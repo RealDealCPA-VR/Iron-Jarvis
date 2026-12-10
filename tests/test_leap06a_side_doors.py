@@ -420,8 +420,17 @@ REVIEWED_DOORS: dict[tuple[str, str], tuple[int, str]] = {
             "endings: every one answers a message the phone sent, and code_start asks only the "
             "sender the poller proved (phone_code.set_asking), never a rehearsal's run"),
     ("comm/inbound.py", "handed_off"): (
-        1, "10-b: _send_files_now hands ch.send_files to a worker: the files back listed above, "
-           "only after the answer to the person's own phone message or on their Send"),
+        2, "10-b: _send_files_now hands ch.send_files to a worker: the files back listed above, "
+           "only after the answer to the person's own phone message or on their Send; 39-c: "
+           "_resolve_report_prompt hands report_phone.send_newest to a worker, only after the "
+           "person's own 1 (Yes) to \"Send this schedule's reports to Telegram?\""),
+    ("comm/report_phone.py", "direct_send"): (
+        6, "39-c: a report into a phone conversation going out to its destination (_send: "
+           "comm/prompts' _send_chunked_sync imported, then called; write's two sends after a Yes; "
+           "_ask's once-asked question; send_newest after the person's own Yes). write is reached "
+           "only through chat_delivery._write_report (a report's one writer), which a rehearsal's "
+           "run never reaches (its chat delivery is held, SIDE_DOORS chat_delivery, and a "
+           "rehearsal lists its report instead); never for Local only work"),
     ("comm/integrations.py", "http_client"): (
         3, "build_notifier's default transports (httpx_post, httpx_get): imported, then handed "
            "to the phone channels it builds when the caller passed none; sends nothing itself"),
