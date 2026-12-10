@@ -185,13 +185,81 @@ def chat_only_words(computer: str) -> str:
     )
 
 
+#: 43-c (fifth review): what this computer knows of a paired computer's
+#: "See and manage my models" for it, by what its last ask came to
+#: (``peers/library_door.manage_state``): on (it holds that computer's
+#: library), off (that computer answered 403), forgot (401: that computer no
+#: longer knows this pairing), older (404: it has no such door), no_token
+#: (this computer lost its token for it), not_known (no answer since this
+#: computer started, or none just now). Only ``off`` says the switch is off.
+MANAGE_ON, MANAGE_OFF, MANAGE_FORGOT, MANAGE_OLDER, MANAGE_NO_TOKEN, MANAGE_NOT_KNOWN = (
+    "on", "off", "forgot", "older", "no_token", "not_known")
+MANAGE_STATES = frozenset({MANAGE_ON, MANAGE_OFF, MANAGE_FORGOT, MANAGE_OLDER, MANAGE_NO_TOKEN, MANAGE_NOT_KNOWN})
+
+
+def forgot_words(computer: str) -> str:
+    """43-c (fifth review): that computer answered 401 (it no longer knows
+    this computer's pairing)."""
+    there = computer or "that computer"
+    return (
+        f"{there} no longer knows this computer's pairing, so it offers no download, load or removal here. "
+        f"Remove {there} on Your other computers and pair it again."
+    )
+
+
+def older_words(computer: str) -> str:
+    """43-c (fifth review): that computer answered 404 (no such door: an
+    Iron Jarvis older than this one)."""
+    there = computer or "that computer"
+    return (
+        f"{there} has no “{MANAGE_LABEL}” to ask (it answered as an older Iron Jarvis does), so it offers no "
+        "download, load or removal here."
+    )
+
+
+def lost_token_words(computer: str) -> str:
+    """43-c (fifth review): this computer lost its token for that one."""
+    there = computer or "that computer"
+    return (
+        f"This computer lost its token for {there}, so it cannot ask {there} about its models, and no download, "
+        f"load or removal is offered here. Remove {there} on Your other computers and pair it again."
+    )
+
+
+def not_known_words(computer: str) -> str:
+    """43-c (fifth review): nothing told this computer whether that one lets
+    it see and manage its models (no answer since this computer started, or
+    none just now): never said to be off."""
+    there = computer or "that computer"
+    return (
+        f"Whether {there} lets this computer see and manage its models is not known: {there} has not told "
+        "this computer since it started, or did not just now, so no download, load or removal is offered here. "
+        "Check on Your other computers asks it again."
+    )
+
+
+def manage_state_of(target: "Target") -> str:
+    """43-c (fifth review): the state *target* carries (``_paired_targets``);
+    one that carries none is not known, never off."""
+    remote = target.remote if isinstance(target.remote, dict) else {}
+    state = remote.get("manage_state")
+    if state in MANAGE_STATES:
+        return str(state)
+    return MANAGE_ON if remote.get("manage_on") is True else MANAGE_NOT_KNOWN
+
+
 def not_managed_words(target: "Target") -> str:
     """43-c (review): why a paired computer's server that this computer may
-    not manage has no press: the switch is off there, or (switch on) the
-    server is shared for chat only."""
-    if isinstance(target.remote, dict) and target.remote.get("manage_on") is True:
+    not manage has no press: (switch on) the server is shared for chat only,
+    or what the last ask of that computer came to (fifth review: "is off"
+    only when it answered 403)."""
+    state = manage_state_of(target)
+    if state == MANAGE_ON:
         return chat_only_words(target.computer)
-    return manage_off_words(target.computer)
+    if state == MANAGE_OFF:
+        return manage_off_words(target.computer)
+    return {MANAGE_FORGOT: forgot_words, MANAGE_OLDER: older_words,
+            MANAGE_NO_TOKEN: lost_token_words}.get(state, not_known_words)(target.computer)
 
 
 def unreached_words(computer: str, why: str) -> str:
@@ -935,8 +1003,11 @@ def _paired_targets(d: Any) -> list[Target]:
         peer_nodes = {str(n.id): n for n in fleet.peer_nodes()} if fleet is not None else {}
     except Exception:  # noqa: BLE001 — a double without paired computers
         peer_nodes = {}
-    libs = getattr(d, "peer_libraries", None)
-    libs = dict(libs) if isinstance(libs, dict) else {}
+    from ..peers import library_door as LD
+
+    # Fifth review: the libraries and what each last ask came to, read under
+    # one lock, so a server's words say what was known at one moment.
+    libs, marks = LD.held(d)
 
     def _listed(nid: str) -> tuple:
         try:
@@ -969,11 +1040,13 @@ def _paired_targets(d: Any) -> list[Target]:
         sid = base.rstrip("/").rsplit("/", 1)[-1] if "/peer/v1/models/" in base else ""
         # Shared for chat only: what can be done through "Use my models" is
         # chat, so its kind there is a plain OpenAI-compatible server.
-        # ``manage_on``: that computer's "See and manage my models" IS on for
-        # this one, but this server is not among those it lets it manage
-        # (its words say so, never "switched off": ``not_managed_words``).
+        # ``manage_state`` (fifth review): what this computer knows of that
+        # computer's "See and manage my models" for it (``MANAGE_*``): on
+        # (this server is not among those it lets it manage), or what its
+        # last ask came to; its words say only that (``not_managed_words``).
+        state = LD.manage_state_in(libs, marks, peer_id)
         server = {"id": sid, "label": str(getattr(node, "label", "") or nid), "kind": "openai-compat",
-                  "manage_on": lib.get("manage") is True}
+                  "manage_on": state == MANAGE_ON, "manage_state": state}
         out.append(remote_target(nid, computer, False, server, node=node, peer_id=peer_id, listed=_listed(nid)))
     return out
 
@@ -1045,11 +1118,14 @@ def summary_words(target: Target, hw: HW.Hardware, rows: list[dict[str, Any]], t
     drive Ollama uses. 7 of the 13 models below fit." Only what was read.
     A server at a plain address on another computer: "not known", why, and
     "Pair it"; a paired computer's that it does not let this one see: why,
-    and "switch it on there" (43-c)."""
+    and "switch it on there" (43-c), only when it answered 403 (fifth
+    review: ``manage_state_of``); any other state, what is known of it."""
     if target.computer:
-        if isinstance(target.remote, dict) and target.remote.get("manage_on") is True:
-            return "Free space: not known. " + chat_only_words(target.computer)
-        return paired_off_words(target.computer, this_name)
+        if target.manage is True:
+            return "Free space: not known."  # replaced by that computer's own line (library_door.view)
+        if manage_state_of(target) == MANAGE_OFF:
+            return paired_off_words(target.computer, this_name)
+        return "Free space: not known. " + not_managed_words(target)
     if not target.this_pc:
         return NOT_KNOWN_WORDS
     parts: list[str] = []
@@ -1358,8 +1434,10 @@ def actions_of(target: "Target") -> dict[str, Any]:
     ab = ABILITIES.get(target.kind, {})
     if target.computer:
         said = target.remote.get("actions") if isinstance(target.remote, dict) else None
-        if target.manage is not True or not isinstance(said, dict):
+        if target.manage is not True:
             return {a: False for a in ACTIONS} | {"why": not_managed_words(target)}
+        if not isinstance(said, dict):  # it did not say (never "off": it lets this one manage)
+            return {a: False for a in ACTIONS} | {"why": ""}
         acts = {a: said.get(a) is True and ab.get(a) in (True, "router") for a in ACTIONS}
         why = str(said.get("why") or "")[:400] if not all(acts.values()) else ""
         return acts | {"why": why}

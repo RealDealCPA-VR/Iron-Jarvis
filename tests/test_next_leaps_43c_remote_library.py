@@ -1020,12 +1020,17 @@ def test_a_server_shared_for_chat_only_says_so_while_see_and_manage_is_on(tmp_pa
     assert "is off" not in view["summary"] and "switch it on there" not in view["summary"]
     assert view["server"]["download_why"] == said and view["server"]["actions"]["why"] == said
     assert _press_set(view["server"]) == set() and view["server"]["manage"] is False
-    # Its switch really off there (desk lists nothing for this computer): says so.
-    d.peer_libraries = {}
+    # Its switch really off there (desk answered 403 when last asked): says so.
+    d.peer_libraries, d.peer_library_marks = {}, {"p1": ("refused", 0.0, 403)}
     view = L.library_view(d, "peer-0123456789")
     assert view["summary"].startswith("Free space: not known. “See and manage my models” is off for this computer on desk")
     assert view["server"]["download_why"] == L.manage_off_words("desk")
     assert view["server"]["actions"]["why"] == L.manage_off_words("desk")
+    # Nothing heard from desk since this computer started: not known, never "off".
+    d.peer_library_marks = {}
+    view = L.library_view(d, "peer-0123456789")
+    assert view["summary"] == "Free space: not known. " + L.not_known_words("desk")
+    assert view["server"]["download_why"] == L.not_known_words("desk") and _OFF not in view["summary"]
 
 
 # --------------------------------------------------------------------------- #
@@ -1539,6 +1544,145 @@ async def test_a_desk_whose_library_is_not_held_is_named_by_its_last_ask(tmp_pat
         clock[0] += LD.RETRY_S
     once = [f"GET {LD.HARDWARE_PATH}"] if answer != "no-token" else []
     assert asked == (once if came in ("refused", "unpaired") else once * 3)
+
+
+async def test_a_pairing_whose_state_could_not_be_placed_is_still_named(tmp_path, monkeypatch):
+    """`paired` names EVERY pairing by its id, one whose state is "" too: the
+    card takes a pairing it does not name as gone. "" comes from a pairing
+    store that could not be read, and from two reads at once just after a
+    start (the second finds the first's ask under way)."""
+    from iron_jarvis.peers import link as LK
+
+    d, LD, asked = _desk_answers(tmp_path, monkeypatch, [])
+    d.peer_libraries = {}
+
+    def unreadable(self, peer):
+        raise OSError("the pairing store could not be read")
+
+    with monkeypatch.context() as m:
+        m.setattr(_OnePeerStore, "out_token", unreadable)
+        rows, read, paired = await LD.downloads_read(d)
+    assert (rows, read, paired) == ([], {}, {"p1": ""}) and asked == []
+
+    d.peer_libraries, d.peer_library_marks = {}, {}
+    gate, reached = asyncio.Event(), asyncio.Event()
+    desk_server = {"id": "box", "label": "desk · Ollama", "kind": "ollama", "downloads": True,
+                   "actions": {"load": True, "unload": True, "remove": True, "why": ""}}
+
+    async def slow(method, url, **_kw):
+        path = urlsplit(url).path
+        asked.append(f"{method} {path}")
+        if path == LD.HARDWARE_PATH:
+            reached.set()
+            await gate.wait()
+            return 200, json.dumps({"servers": [desk_server]})
+        return 200, json.dumps({"downloads": []})
+
+    monkeypatch.setattr(LK, "_request", slow)
+    first = asyncio.create_task(LD.downloads_read(d))
+    await asyncio.wait_for(reached.wait(), 10)
+    rows, read, paired = await LD.downloads_read(d)
+    assert (rows, read, paired) == ([], {}, {"p1": ""})
+    gate.set()
+    rows, read, paired = await asyncio.wait_for(first, 10)
+    assert paired == {"p1": "answered"} and asked == [f"GET {LD.HARDWARE_PATH}", f"GET {LD.DOWNLOADS_PATH}"]
+
+
+# --------------------------------------------------------------------------- #
+# C19 (fifth review) a paired computer's "See and manage my models" is said to
+#     be OFF only when that computer said so (a 403); every other state is
+#     said as what it is, in the library's line, each server's why, and chat
+# --------------------------------------------------------------------------- #
+#: How "See and manage my models" is said to be off (``library.manage_off_words``).
+_OFF = "is off for this computer"
+
+
+def _desk_door(net, *, status: "int | None" = None, wrong_token: bool = False) -> None:
+    """The desk's library door as this computer meets it: an older desk
+    (404), one that fails (500), or a request whose token the desk does not
+    know (its REAL door then answers 401)."""
+    import httpx
+
+    from iron_jarvis.peers import library_door as LD
+
+    real = net.handle_async_request
+
+    async def handle(request):
+        if urlsplit(str(request.url)).path == LD.HARDWARE_PATH:
+            if status is not None:
+                net.calls.append({"method": request.method, "url": str(request.url), "auth": ""})
+                return httpx.Response(status, json={"detail": "Not Found" if status == 404 else "It failed."})
+            if wrong_token:
+                request.headers["authorization"] = "Bearer not-a-pairing-here"
+        return await real(request)
+
+    net.handle_async_request = handle
+
+
+@pytest.mark.parametrize("case", ["not-asked", "no-answer", "500", "401", "404", "403"])
+async def test_see_and_manage_is_said_off_only_when_that_computer_said_so(
+    tmp_path, lan, boxes, monkeypatch, case  # noqa: F811
+):
+    """Through the real pair: desk lets the laptop use AND see and manage its
+    models; then the laptop restarts (it holds nothing of desk's library) and
+    its next ask comes to *case*. The library's line, the "Use my models"
+    server's why, and chat's download, its card and the reader say what is
+    known: "is off ... switch it on there" ONLY after desk answered 403."""
+    import types as _types
+
+    from iron_jarvis.peers import library_door as LD
+
+    _desk_numbers(monkeypatch)
+    a, b, ca, cb = await _pair_up(tmp_path, lan, boxes("ollama"), manage=True, use=True)
+    pid = _peer_id(a)
+    servers = (await ca.get("/fleet/library")).json()["servers"]
+    assert {(s["computer"], s["manage"]) for s in servers if s["computer"]} == {("desk", True), ("desk", False)}
+    (shared,) = [s["id"] for s in servers if s["computer"] == "desk" and s["manage"] is False]
+    d = a.state.d
+    d.peer_libraries, d.peer_download_rows, d.peer_library_marks = {}, {}, {}
+    net = a.state.test_net
+    came = {"not-asked": None, "no-answer": "unanswered", "500": "unsent", "401": "refused", "404": "refused",
+            "403": "refused"}[case]
+    if case == "no-answer":
+        net.down.add(B_HOST)
+    elif case in ("500", "404"):
+        _desk_door(net, status=int(case))
+    elif case == "401":
+        _desk_door(net, wrong_token=True)
+    elif case == "403":
+        r = await cb.patch("/peers/laptop/allows", json={"may_manage_models": False})
+        assert r.status_code == 200, r.text
+        await R.drain_tells()
+        await MR.drain_syncs()
+    if came is not None:
+        listed = (await ca.get("/fleet/downloads")).json()
+        assert listed["paired"] == {pid: came}
+    why = {"not-asked": L.not_known_words, "no-answer": L.not_known_words, "500": L.not_known_words,
+           "401": L.forgot_words, "404": L.older_words, "403": L.manage_off_words}[case]("desk")
+    servers = (await ca.get("/fleet/library")).json()["servers"]
+    assert [s["id"] for s in servers if s["computer"]] == [shared]
+    view = (await ca.get("/fleet/library", params={"node": shared})).json()
+    assert view["server"]["download_why"] == why and view["server"]["actions"]["why"] == why
+    if case == "403":
+        assert view["summary"] == L.paired_off_words("desk", "laptop")
+    else:
+        assert view["summary"] == "Free space: not known. " + why
+    # Chat: the download, its card, the reader (last: it reads the downloads).
+    monkeypatch.setattr(LT, "_d", lambda platform: d)
+    ctx = _types.SimpleNamespace(thread_id="t1")
+    args = {"model": QWEN, "model_server": "desk"}
+    before = len(net.calls)
+    res = await LT.ModelDownloadTool(None).execute(args, ctx)
+    assert not res.ok and res.error == why
+    check = await LT.ModelDownloadTool(None).spend_check(args, ctx)
+    assert why in check.words
+    assert [c for c in net.calls[before:] if "/peer/v1/library" in c["url"]] == []
+    res = await LT.ModelLibraryTool(None).execute({"model_server": "desk"}, ctx)
+    assert res.ok and view["summary"] in res.output
+    for words in (view["summary"], why, res.output, check.words):
+        assert (_OFF in words) is (case == "403"), (case, words)
+    assert ("switch it on there" in view["summary"]) is (case == "403")
+    assert "switch it on there" not in why and "switch it on there" not in check.words
 
 
 async def test_every_held_library_is_asked_and_a_row_keeps_its_own_servers_id(tmp_path, monkeypatch):

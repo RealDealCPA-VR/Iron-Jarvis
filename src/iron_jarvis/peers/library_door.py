@@ -382,11 +382,13 @@ def forget(d: Any, peer_id: str) -> None:
 
 def _marks(d: Any) -> dict[str, Any]:
     """43-c (fourth review): what the last ask of each paired computer's
-    library (:func:`refresh`) came to, ``{pairing id: (READ_*, when)}``:
-    ``refused`` (it said no for good), ``unpaired`` (this computer lost its
-    token for it), ``unanswered``, ``unsent``, or ``""`` (it could not be
-    asked from here). Read only while this computer does not hold that
-    computer's library (:func:`downloads_read`). Under :data:`_LOCK`."""
+    library (:func:`refresh`) came to, ``{pairing id: (READ_*, when[,
+    status])}``: ``refused`` (it said no for good; fifth review: with the
+    status it answered, 401, 403 or 404), ``unpaired`` (this computer lost
+    its token for it), ``unanswered``, ``unsent``, or ``""`` (it could not
+    be asked from here). Read only while this computer does not hold that
+    computer's library (:func:`downloads_read`, :func:`manage_state_in`).
+    Under :data:`_LOCK`."""
     marks = getattr(d, "peer_library_marks", None)
     if not isinstance(marks, dict):
         marks = {}
@@ -413,13 +415,14 @@ def _mark(d: Any, peer_id: str, how: str) -> None:
         _marks(d)[str(peer_id)] = (how, _now())
 
 
-def _said_no(d: Any, peer_id: str, how: str) -> None:
-    """It said no for good (or cannot be asked: *how*): its library and kept
-    rows go, and the mark says why, in one step under :data:`_LOCK`."""
+def _said_no(d: Any, peer_id: str, how: str, status: "int | None" = None) -> None:
+    """It said no for good (or cannot be asked: *how*; *status*, what it
+    answered): its library and kept rows go, and the mark says why, in one
+    step under :data:`_LOCK`."""
     with _LOCK:
         _libs(d).pop(str(peer_id), None)
         _kept(d).pop(str(peer_id), None)
-        _marks(d)[str(peer_id)] = (how, _now())
+        _marks(d)[str(peer_id)] = (how, _now(), status)
 
 
 def _claim_retry(d: Any, peer_id: str) -> bool:
@@ -433,18 +436,47 @@ def _claim_retry(d: Any, peer_id: str) -> bool:
     with _LOCK:
         if pid in _libs(d):
             return False
-        how, at = _marks(d).get(pid, ("", None))
+        mark = tuple(_marks(d).get(pid, ("", None)))
+        how, at = mark[0], mark[1]
         if how in (READ_REFUSED, READ_UNPAIRED):
             return False
         if at is not None and now - at < RETRY_S:
             return False
-        _marks(d)[pid] = (how, now)
+        _marks(d)[pid] = (how, now, *mark[2:])
         return True
 
 
 def _mark_of(d: Any, peer_id: str) -> str:
     with _LOCK:
         return str(_marks(d).get(str(peer_id), ("", None))[0])
+
+
+def held(d: Any) -> "tuple[dict[str, Any], dict[str, Any]]":
+    """43-c (fifth review): the paired computers' libraries this computer
+    holds and what each last ask came to (:func:`_marks`), copied under one
+    :data:`_LOCK` (read together by ``library._paired_targets``)."""
+    with _LOCK:
+        return dict(_libs(d)), dict(_marks(d))
+
+
+def manage_state_in(libs: dict[str, Any], marks: dict[str, Any], peer_id: str) -> str:
+    """43-c (fifth review): what this computer knows of *peer_id*'s "See and
+    manage my models" for it (``library.MANAGE_*``), from :func:`held`. On
+    while it holds that computer's library; off ONLY when its last ask was
+    answered 403; 401 and 404 their own; this computer's token lost; any
+    other mark (unanswered, unsent, "") or none: not known."""
+    pid = str(peer_id)
+    lib = libs.get(pid)
+    if isinstance(lib, dict) and lib.get("manage"):
+        return L.MANAGE_ON
+    mark = tuple(marks.get(pid) or ("", None))
+    how = mark[0] if mark else ""
+    status = mark[2] if len(mark) > 2 else None
+    if how == READ_REFUSED:
+        return {403: L.MANAGE_OFF, 401: L.MANAGE_FORGOT, 404: L.MANAGE_OLDER}.get(status, L.MANAGE_NOT_KNOWN)
+    if how == READ_UNPAIRED:
+        return L.MANAGE_NO_TOKEN
+    return L.MANAGE_NOT_KNOWN
 
 
 #: 43-c (review): a paired computer that misses a read of its downloads keeps
@@ -686,7 +718,7 @@ async def refresh(d: Any, peer: Any, *, seconds: float = HARDWARE_TIMEOUT_S) -> 
         _mark(d, pid, READ_UNANSWERED)
         return "unreached"  # its last answer stays; showing a server says it did not answer
     if status in REFUSED:
-        _said_no(d, pid, READ_REFUSED)
+        _said_no(d, pid, READ_REFUSED, status)
         if status == 403:
             await asyncio.to_thread(_note, store, peer, False)
         return "refused"
