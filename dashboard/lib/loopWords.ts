@@ -137,6 +137,14 @@ const ROWS: Readonly<Record<string, Row>> = {
     problem: "Recaps of your finished work aren't being written",
     href: "/memory",
   },
+  // Next leaps 04-d: counts each client's work by month and by year for its
+  // page (no model; paused while a reply is written).
+  rollups: {
+    label: "Months and years on client pages",
+    problem: "Client pages' months and years aren't being counted",
+    href: "/clients",
+    still: "Each client's page still counts them when you open it.",
+  },
   // 17-a: the night review — inside the night window, while Iron Jarvis is
   // idle, it looks at yesterday's work and leaves suggestions in Improvements.
   night_review: {
