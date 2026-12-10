@@ -125,8 +125,12 @@ def test_yes_sends_the_newest_report_and_every_later_one(phone, monkeypatch):
     s = phone
     _fire(s, monkeypatch, FRIDAY)
     _answer(s, "1")
-    after_yes = _sent(s)[-1]
-    assert "come here from now on" in after_yes and WORDS[0] in after_yes
+    assert "come here from now on" in _sent(s)[-2]
+    assert WORDS[0] in _sent(s)[-1], "its newest report, by itself"
+    # The report stays a report in the chat: the reply never repeats it as
+    # Iron Jarvis's own words.
+    own = [m for m in _lines(s) if m.get("role") == "assistant" and not m.get("reportFrom")]
+    assert not any(WORDS[0] in str(m.get("content")) for m in own)
     _fire(s, monkeypatch, FRIDAY + timedelta(days=7))
     assert WORDS[1] in _sent(s)[-1]
     n = len(_sent(s))
@@ -258,3 +262,15 @@ def test_a_question_that_did_not_reach_the_phone_is_asked_again_next_time(phone,
     down["on"] = False
     _fire(s, monkeypatch, FRIDAY + timedelta(days=7))
     assert ASK in _sent(s)[-1]
+
+
+def test_yes_after_a_chat_turned_local_only_sends_nothing(phone, monkeypatch):
+    s = phone
+    _fire(s, monkeypatch, FRIDAY)
+    with session_scope(s.p.engine) as db:
+        row = db.get(ChatThreadRecord, s.tid)
+        row.setup_json = json.dumps({**json.loads(row.setup_json or "{}"), "local_only": True})
+        db.add(row)
+        db.commit()
+    _answer(s, "1")
+    assert not any(WORDS[0] in t for t in _sent(s))

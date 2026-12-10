@@ -284,9 +284,9 @@ def prompt_fresh(prompt: Any, now: Any = None) -> bool:
 def answer(engine: Any, prompt: Any, said: str, *, platform: Any = None) -> "tuple[str, str]":
     """The person's 1 or 2 to the question: ``(status, words)``. ``status``
     "usage" (neither), "gone" (the record no longer reports to this chat),
-    "yes" or "no". A Yes sends the record's newest report there (when the
-    destination's own settings still let it), and every later one. Written
-    compare-and-set from "asked". BLOCKING; never raises."""
+    "yes" or "no"; after a Yes every later report goes there, and the caller
+    sends its newest one (:func:`send_newest`). Written compare-and-set from
+    "asked". BLOCKING; never raises."""
     try:
         text = " ".join(str(said or "").split()).casefold()
         decision = SAID_YES if text in ("yes", "1") else SAID_NO if text in ("no", "2") else ""
@@ -304,16 +304,38 @@ def answer(engine: Any, prompt: Any, said: str, *, platform: Any = None) -> "tup
         store.set_report_out(thread_id, key, decision, only_from=(ASKED, SAID_YES, SAID_NO))
         if decision == SAID_NO:
             return "no", NO_WORDS.format(word=word)
-        words = YES_WORDS.format(word=word)
-        newest = store.newest_report(thread_id, kind, rid)
-        if newest is not None:
-            source = dict(newest.get("reportFrom") or {})
-            if not _local_only(engine, thread_id, newest, source):
-                words = f"{words}\n\n{newest.get('content') or ''}".rstrip()
-        return "yes", words
+        return "yes", YES_WORDS.format(word=word)
     except Exception:  # noqa: BLE001
         log.warning("a report question could not be answered", exc_info=True)
         return "usage", HINT_WORDS
+
+
+def send_newest(engine: Any, prompt: Any, *, platform: Any = None) -> bool:
+    """After a Yes: send the record's newest report in the phone chat to its
+    destination, by itself (it is already in the chat as a report, so it is
+    never written again as Iron Jarvis's own reply). The same rules as
+    :func:`write`: the answer still Yes, never Local only, only while the
+    destination's own settings let it. BLOCKING; never raises; True if sent."""
+    try:
+        key = str(getattr(prompt, "ref_id", "") or "")
+        kind, _, rid = key.partition(":")
+        thread_id = str(getattr(prompt, "thread_id", "") or "")
+        store = _store(engine)
+        if store.report_out(thread_id, key) != SAID_YES:
+            return False
+        newest = store.newest_report(thread_id, kind, rid)
+        if newest is None:
+            return False
+        if _local_only(engine, thread_id, newest, dict(newest.get("reportFrom") or {})):
+            return False
+        dest = _destination(platform, engine, thread_id)
+        if dest is None:
+            return False
+        _channel, sender, ch = dest
+        return _send(ch, str(newest.get("content") or ""), sender)
+    except Exception:  # noqa: BLE001
+        log.warning("the newest report could not reach the phone", exc_info=True)
+        return False
 
 
 def forget_answer(engine: Any, thread_id: str, kind: str, record_id: str) -> None:

@@ -61,8 +61,10 @@ from .models import InboundOffsetRecord
 from .threads import ADDRESSEE_KEY
 #: 10-a: the pending-prompt kind of "Use <service> for phone voice notes
 #: too?" (its ``ref_id`` is the kept recording).
-from .report_phone import PROMPT_KIND as _REPORT_SEND_KIND
 from .voice_note import ASK_KIND as _VOICE_ASK_KIND
+#: 39-c: the pending-prompt kind of "Send this schedule's reports to
+#: Telegram?" (its ``ref_id`` is ``<kind>:<record id>``).
+from .report_phone import PROMPT_KIND as _REPORT_SEND_KIND
 from .prompts import (
     ALREADY_ANSWERED_REPLY,
     ANSWER_USAGE_REPLY,
@@ -3692,11 +3694,16 @@ class InboundPoller:
                 name, ch, msg, display, chat_on, original_text, f"{PRESS_ANSWERED}.", "answer_superseded",
             )
         status, words = await asyncio.to_thread(_rp.answer, self.engine, prompt, said, platform=self.platform)
-        return await self._answer_reply(
+        out = await self._answer_reply(
             name, ch, msg, display, chat_on, original_text, words,
             "report_answered" if status in ("yes", "no") else "report_refused",
             prompt_id=prompt.id,
         )
+        if status == "yes":
+            # Its newest report, by itself (it is in the chat already, as a
+            # report: never written again as Iron Jarvis's own words).
+            await asyncio.to_thread(_rp.send_newest, self.engine, prompt, platform=self.platform)
+        return out
 
     async def _resolve_suggestion_prompt(
         self,
