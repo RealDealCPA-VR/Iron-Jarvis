@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.708.0
+
+**Review comments answered while you sleep.** When people comment on the pull request of a coding session (Chat › Code), the night shift can now answer them for you.
+
 ## v1.707.5
 
 **A helper that only wrote its command down no longer ends "Done".** When a helper, a teammate or an agent run replies with only the command it meant to run, written as text instead of run, Jarvis now tells it so, and if it does that again the run ends **Failed**, no longer **Done** with that text as its report.
@@ -77,7 +81,3 @@
 ## v1.690.0
 
 **Any coding session in the sealed room, with its page.** A **Chat › Code** session can now run in the **sealed room** too, not only a night task: its commands and the programs it keeps running (a dev server) run in a small machine on this PC that holds only the session's own copy of the folder, with no network and none of your other files.
-
-## v1.689.0
-
-**Iron Jarvis learns from requests that went wrong, and from how you ask.** Two new groups on **Improvements**, filled as you work.

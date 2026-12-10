@@ -1,7 +1,7 @@
 # Iron Jarvis — The Handbook
 
 *The user guide. What this app is, how to work it daily, and the rules it
-holds itself to. Current as of v1.707.6 (2026-11-19).*
+holds itself to. Current as of v1.708.0 (2026-11-19).*
 
 ---
 
@@ -129,7 +129,7 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
-## Review comments answered while you sleep (v1.707.0)
+## Review comments answered while you sleep (v1.708.0)
 
 When people comment on the pull request of a coding session (Chat › Code),
 the night shift can now answer them for you. In the morning the answers are
