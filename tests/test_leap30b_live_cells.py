@@ -201,6 +201,28 @@ def test_a_change_records_the_cells_as_they_are_now_and_is_not_a_read():
     assert [c[:3] for c in smap["cells"]] == [["Data", "B2", "1700.25"]]
 
 
+def test_the_change_tool_hands_its_changed_cells_to_the_record(tmp_path, monkeypatch):
+    from tests.test_excel_live_v1466 import EDIT, FakeExcel
+    from tests.test_excel_live_v1466 import _ctx as live_ctx
+
+    fake = FakeExcel()
+    fake.apply["changes"] = [{"sheet": "Data", "cell": "B4", "before": 0.05, "after": 0.08}]
+    monkeypatch.setattr(L, "_ask_worker", fake)
+    tool = L.ExcelLiveEditTool()
+    args = dict(EDIT)
+
+    async def go():
+        await tool.capture_undo(args, live_ctx(tmp_path))
+        return await tool.execute(args, live_ctx(tmp_path))
+
+    res = asyncio.run(go())
+    assert res.ok, res.error
+    assert "#excel/" not in res.output and "jump" not in res.output
+    smap = res.data["source_map"]
+    assert smap["kind"] == EXCEL and smap["read"] is False and smap["workbook"] == "Budget.xlsx"
+    assert [c[:3] for c in smap["cells"]] == [["Data", "B4", "0.08"]]
+
+
 def test_no_answer_says_how_to_write_a_cell_link():
     import inspect
 

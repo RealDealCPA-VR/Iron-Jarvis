@@ -166,6 +166,13 @@ def test_a_result_that_is_not_a_figure_gets_no_mark_and_a_failed_one_none():
     assert marks[0].locator["inputs"] == [{"name": "n", "shown": "", "ids": []}, {"shown": "1000", "ids": []}]
 
 
+def test_at_most_forty_inputs_are_kept_and_the_rest_counted():
+    expression = "=" + "+".join(f"{1000 + n}.5" for n in range(45))
+    marks, _p, _h = calc_marks(calc_record(run([expression])), [])
+    assert len(marks[0].locator["inputs"]) == S.MAX_CALC_INPUTS == 40
+    assert marks[0].locator["more"] == 5
+
+
 def test_the_kept_calculation_is_secret_masked():
     rows = run([{"label": "k", "expression": '=LEN("api_key=sk-livekeyvalue123456789")*100'}])
     marks, _p, _h = calc_marks(calc_record(rows), [])
@@ -190,6 +197,28 @@ def test_a_turn_that_read_a_file_still_dots_a_figure_found_nowhere():
     marks, _p, _h = calc_marks(_travel_plus_tax(), [])
     out = link_reply("Total 1,895.90; fee 9,999.", _rows(marks), read_any=True)
     assert out == f"Total [1,895.90](#source/{marks[2].mark_id}); fee [9,999](#source/{NO_RECORD})."
+
+
+def test_a_rounded_worked_out_figure_is_not_linked():
+    marks, _p, _h = calc_marks(_travel_plus_tax(), [])
+    assert link_reply("About 1.9k, or 1,896 rounded.", _rows(marks), read_any=False) == "About 1.9k, or 1,896 rounded."
+
+
+@pytest.mark.parametrize("args", [
+    {"mode": "what_if", "set": {"Expenses!B2": 2000}, "watch": ["Expenses!B4"]},
+    {"mode": "goal_seek", "cell": "Expenses!B4", "goal": 2500, "change": "Expenses!B2"},
+    {"mode": "affects", "cell": "Expenses!B2"},
+])
+def test_a_what_if_a_goal_seek_and_affects_record_no_figure(tmp_path, args):
+    """What a cell WOULD come to is not what the workbook holds: never a
+    record of a cell's value or of how it was built."""
+    from iron_jarvis.documents.excel_trace import ExcelTraceTool
+
+    book = _expenses(tmp_path / "expenses.xlsx")
+    ctx = ToolContext(workspace=tmp_path, session_id="s", agent_run_id="r", config=None, event_bus=None, engine=None)
+    res = asyncio.run(ExcelTraceTool().execute({"path": str(book), **args}, ctx))
+    assert res.ok, res.error
+    assert "source_map" not in res.data
 
 
 def test_a_turn_with_no_record_at_all_is_left_alone():

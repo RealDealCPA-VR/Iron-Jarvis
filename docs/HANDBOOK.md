@@ -129,6 +129,49 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## Press a total to see how it was worked out (v1.710.0)
+
+A figure Iron Jarvis worked out in a chat is now a link too: a total it
+added up with its calculator, a cell of a workbook it followed down through
+the workbook's own formulas, or a sheet's sum, average or group total.
+Press it and **How this was worked out** opens beside the chat (over the
+chat on a phone): the calculation ("total: =1655.80+120.05 = 1,775.85") and,
+under **Made from**, each input with where it came from. Press an input and
+its file opens at that page or cell; an input that is a cell of a workbook
+open in Excel is shown in Excel; an input Jarvis worked out itself says
+**Worked out too: show how** and opens its own calculation (**Back**
+returns). An input found in nothing Iron Jarvis read says **No record of
+where this number came from.** A figure that is one cell of a workbook says
+**Show this cell**.
+
+**A workbook open in Excel.** When Iron Jarvis looks at a workbook you have
+open in Excel (or reads, sums or traces it there), a figure in the reply
+that came from a cell shows that cell in Excel when you press it, and a cell
+named in the reply ("Data!B2", "'Q1 Sales'!B13") does the same. The cell is
+only selected and Excel brought forward: nothing is read or changed.
+
+**Where the links come from.** As with figures read from a file (v1.549.0),
+the record is written by Iron Jarvis when the work is done: the calculation
+it ran and the place of each input, matched by value to what that turn
+read. The model is no longer told how to write a cell's link, and a cell's
+link or a figure's link the model writes itself is turned back into plain
+words.
+
+**Good to know.**
+
+- A worked-out figure links only when the reply says it exactly as it was
+  worked out ("1,775.85"); a rounded one ("about 1.8k") does not.
+- A reply that only worked something out (and read no file) links what was
+  worked out and marks nothing else; the faint dotted line for a figure with
+  no record appears only in replies that read a file.
+- A what-if or a goal seek is never linked as a cell's value: it is not what
+  the workbook holds.
+- When the same value is both a cell and a calculation, pressing it offers
+  both.
+- An input past the first forty is counted ("and 12 more"), not listed.
+- Figures from an agent run and figures in a document Iron Jarvis writes are
+  not linked yet.
+
 ## Fix it tonight: a fix to Iron Jarvis runs at night on a branch of its own (v1.709.0)
 
 A fix under **Fixes to Iron Jarvis itself** on Improvements can now really
@@ -10048,9 +10091,11 @@ pick one.
   line by where it used to be (something else may sit there now).
 - In a CSV file the place is the row and column, as the file opens beside
   the chat (a cell that holds a line break is still one row).
-- The record stays on this PC and is deleted with its chat. A sum or an
-  average Iron Jarvis works out is not linked yet; a figure from an agent run
-  and the figures in a document Iron Jarvis writes are not linked yet.
+- The record stays on this PC and is deleted with its chat. Since v1.710.0
+  a sum or an average Iron Jarvis works out is linked to how it was worked
+  out (see "Press a total to see how it was worked out"); a figure from an
+  agent run and the figures in a document Iron Jarvis writes are not linked
+  yet.
 - **Copy message** copies the words without the links, and a reply sent to
   your phone has no links.
 - A scanned PDF that was only partly transcribed (its other pages kept their
