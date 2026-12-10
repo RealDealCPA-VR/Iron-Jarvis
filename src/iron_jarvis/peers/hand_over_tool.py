@@ -12,6 +12,7 @@ refused in words. It is kept away from a task another computer sent (not on
 
 from __future__ import annotations
 
+import functools
 from typing import Any
 
 from ..tools.base import Reversibility, RiskClass, SpendCheck, Tool, ToolContext, ToolResult
@@ -91,9 +92,33 @@ def card_detail(view: dict[str, Any]) -> "dict[str, Any] | None":
     return {"files": files, "more": int(code.get("more") or 0), "submodule_note": note}
 
 
-#: H-11: the card's mark (``view["code"]["seen"]``) by chat and computer,
-#: from the card to its Send; the newest few.
+#: H-11: the card's mark (``view["code"]["seen"]``), from the card to its
+#: Send; the newest few. H-16: kept for each CALL (:class:`_Card`).
 SEEN_KEPT = 64
+
+
+class _Card:
+    """H-16: one call's card, from its spend check to its run.
+
+    Kept by the call's own arguments (the dict the model's call carries):
+    every lane hands the SAME object to the spend check and to the run
+    (``tools/base.spend_checks_for`` takes ``tc.arguments``, and the stream
+    lane, the POST lane and the agent runtime invoke with it; the registry
+    passes it on as it is), so two calls of one round, to the same chat and
+    computer, each have a card of their own and each run checks the mark
+    ITS card was shown with. ``args`` holds that dict, so its ``id`` is never
+    another's while the card is kept. A run that finds no card of its own
+    (none made, pushed out by newer cards, its names no longer kept on this
+    PC, or already taken by its one Send) is refused with ``NOT_NAMED``:
+    never sent unchecked."""
+
+    __slots__ = ("args", "thread_id", "computer", "mark")
+
+    def __init__(self, args: Any, thread_id: str, computer: str, mark: str) -> None:
+        self.args = args
+        self.thread_id = thread_id
+        self.computer = computer
+        self.mark = mark
 
 
 class SendToComputerTool(Tool):
@@ -124,7 +149,28 @@ class SendToComputerTool(Tool):
     def __init__(self, platform: Any) -> None:
         self.platform = platform
         #: H-11: what each card named (its mark), so Send sends only that.
-        self._seen: dict[tuple[str, str], str] = {}
+        #: H-16: by the call (``id`` of its arguments), never by chat and
+        #: computer: two cards of one round each keep their own.
+        self._cards: dict[int, _Card] = {}
+
+    def _drop(self, key: int, card: _Card) -> None:
+        """H-16: forget ``card`` (its names are no longer kept on this PC,
+        ``tools/base.hold_pc_detail``), so its Send is refused."""
+        if self._cards.get(key) is card:
+            del self._cards[key]
+
+    def _take(self, args: Any, thread_id: str, computer: str) -> str:
+        """The mark of THIS call's own card, taken (its one Send), or
+        ``UNNAMED`` when it has none: never ""."""
+        from ..agents.hand_over_code import UNNAMED
+
+        card = self._cards.get(id(args))
+        if card is None or card.args is not args:
+            return UNNAMED
+        del self._cards[id(args)]
+        if card.thread_id != thread_id or card.computer != computer.lower():
+            return UNNAMED
+        return card.mark or UNNAMED
 
     async def spend_check(self, args: dict[str, Any], ctx: ToolContext) -> SpendCheck | None:
         """Every call asks ("Allow once" only), naming what goes; nobody
@@ -137,8 +183,9 @@ class SendToComputerTool(Tool):
         tid = str(getattr(ctx, "thread_id", "") or "")
         words = f"Send this chat to {name or 'another computer'}"
         detail = None
-        key = (tid, name.lower())
-        self._seen.pop(key, None)
+        dropped = None
+        key = id(args)
+        self._cards.pop(key, None)
         if name and tid:
             # H-11 review round 4: a card that says nothing of what goes (its
             # look refused or unreadable) keeps UNNAMED, so its Send never
@@ -153,12 +200,15 @@ class SendToComputerTool(Tool):
                     seen = str((view.get("code") or {}).get("seen") or "") or UNNAMED
             except Exception:  # noqa: BLE001 — the plain words then
                 pass
-            self._seen[key] = seen
-            while len(self._seen) > SEEN_KEPT:
-                self._seen.pop(next(iter(self._seen)))
+            card = _Card(args, tid, name.lower(), seen)
+            self._cards[key] = card
+            while len(self._cards) > SEEN_KEPT:
+                self._cards.pop(next(iter(self._cards)))
+            if detail is not None:
+                dropped = functools.partial(self._drop, key, card)
         return SpendCheck(
             ask=True, words=words, once_only=True, reason=ADDRESS_REASON,
-            dont_ask_skips=True, attended_only=True, pc_detail=detail,
+            dont_ask_skips=True, attended_only=True, pc_detail=detail, pc_dropped=dropped,
         )
 
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
@@ -172,8 +222,10 @@ class SendToComputerTool(Tool):
         if not tid:
             return ToolResult(ok=False, error=NO_CHAT)
         # H-11: only what the card named goes (its mark); a session that
-        # changed since is refused in words (``CHANGED_SINCE``).
-        seen = self._seen.pop((tid, name.lower()), "")
+        # changed since is refused in words (``CHANGED_SINCE``). H-16: the
+        # mark of THIS call's own card; with none, ``UNNAMED`` (refused
+        # ``NOT_NAMED`` for a coding session), never "" (unchecked).
+        seen = self._take(args, tid, name)
         out = await send_chat(self.platform, tid, name, own_turn=True, seen=seen)
         if not out.get("ok"):
             # H-11 review round 4: this answer leaves this PC's screen (the

@@ -365,6 +365,13 @@ export interface AskNames {
 /** The chat's tool whose ask card names a coding session's files. */
 export const SEND_TO_COMPUTER_TOOL = "send_to_computer";
 
+/** H-16: the chat's ask card whose names are no longer kept on this PC (a
+ *  newer card pushed them out, or Iron Jarvis restarted): its Send is refused
+ *  by the daemon too (the mark goes with the names: Allow once sends
+ *  nothing), so the card says so instead of a list it can no longer show. */
+export const NAMES_GONE =
+  "This card's list of changes is no longer kept on this PC, so allowing it sends nothing. Ask again for a new card that names them.";
+
 export function askNamesPath(askId: string): string {
   return `/peers/asks/${encodeURIComponent(askId)}/names`;
 }

@@ -178,6 +178,9 @@ export type SSEEvent =
       /** Next leaps 23-c: the council's start card, shown in full (decoded;
        *  absent on every other card and when it cannot be read). */
       start_card?: CouncilPlan;
+      /** H-16: this card names a coding session's changes on this PC's own
+       *  screen (`send_to_computer`); a real `true` only, never the names. */
+      names_on_pc?: boolean;
     }
   | {
       /** The pause above ended — by a click or by the timeout. */
@@ -864,6 +867,8 @@ export function sseEventFrom(
       // a card it cannot read is left out, and the words still say it).
       const startCard = data.start_card ? decodeCouncilPlan(data.start_card) : null;
       if (startCard) ev.start_card = startCard;
+      // H-16: a real `true` only (the names themselves never ride a frame).
+      if (data.names_on_pc === true) ev.names_on_pc = true;
       return ev;
     }
     case "approval_resolved": {
@@ -1623,6 +1628,10 @@ export interface PendingApproval {
    *  every seat, where it runs and what it costs). Absent on every other
    *  card. */
   startCard?: CouncilPlan;
+  /** H-16: this card names a coding session's changes on this PC's own
+   *  screen; when they are no longer kept, the card says so. Absent on
+   *  every other card. */
+  namesOnPc?: boolean;
 }
 
 /**
@@ -2310,6 +2319,7 @@ export function useChatStream(opts: UseChatStreamOptions = {}): UseChatStream {
                 ...(ev.quarantined === true ? { quarantined: true } : {}),
                 ...(ev.use_extension ? { useExtension: ev.use_extension } : {}),
                 ...(ev.start_card ? { startCard: ev.start_card } : {}),
+                ...(ev.names_on_pc === true ? { namesOnPc: true } : {}),
               };
               if (!replaying) setApproval(pending);
               break;

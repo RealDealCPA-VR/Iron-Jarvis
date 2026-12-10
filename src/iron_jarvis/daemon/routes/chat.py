@@ -7264,6 +7264,10 @@ async def chat_stream(
                 # Git's and Iron Jarvis's own files is dropped under "Don't
                 # ask" (tools/base.guarded_edit_check). MIRROR NOTE
                 # (lock-step): chat_turn's POST lane and the runtime pass theirs.
+                # H-16 (lock-step: chat_turn): a check may keep something for
+                # ITS call's run by the call's own arguments (the card mark of
+                # `send_to_computer`), so `_registry_invoke` passes the same
+                # `tc.arguments` dict this checks; a copy is refused there.
                 _spend = await spend_checks_for(
                     d.platform.registry, calls, ctx, _turn_tools,
                     approval_mode=approval_mode,
@@ -8103,7 +8107,13 @@ async def chat_stream(
                                 # runtime's card carries `words` only.
                                 from ...tools.base import hold_pc_detail as _hold_pc
 
-                                _hold_pc(_ap_id, _sc.pc_detail)
+                                # H-16: when the names are pushed out, the
+                                # card's mark goes with them (`pc_dropped`),
+                                # so its Send is refused; the frame says the
+                                # card names changes on this PC (no name), so
+                                # the page can say they are no longer kept.
+                                _hold_pc(_ap_id, _sc.pc_detail, getattr(_sc, "pc_dropped", None))
+                                _frame["names_on_pc"] = True
                             # v1.402.0 (the autonomy metrics): this card, for
                             # COUNTING ONLY — `interrupt.asked` now, and
                             # `interrupt.answered` (decision, who answered,

@@ -485,7 +485,8 @@ class HandOverBody(BaseModel):
     thread_id: str
     #: H-11: the mark of the coding-session card the user answered
     #: (``view["code"]["seen"]``); Send refuses when the session changed
-    #: since. "" = an older page, or not a coding session.
+    #: since. "" = an older page (H-16: a coding session is then refused,
+    #: ``OLDER_PAGE``), or not a coding session (not checked).
     seen: str = Field(default="", max_length=64)
 
 

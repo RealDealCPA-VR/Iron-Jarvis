@@ -24,7 +24,7 @@
  * stubbed.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import { readSrc } from "./helpers/dashGuard";
 
 const { getMock, postMock } = vi.hoisted(() => ({ getMock: vi.fn(), postMock: vi.fn() }));
@@ -57,6 +57,7 @@ vi.mock("@/lib/api", async (orig) => {
 import { ApiError } from "@/lib/api";
 import { ApprovalCard } from "@/components/chat/ApprovalCard";
 import { AskCodeNames, SendToComputer } from "@/components/chat/SendToComputer";
+import { useChatStream } from "@/lib/useChatStream";
 import {
   CODE_CARRIES_ON,
   CODE_HANDOFF_LINE,
@@ -483,6 +484,84 @@ describe("H-11: the card names the uncommitted changes", () => {
     await act(async () => {});
     expect(getMock).not.toHaveBeenCalled();
     expect(screen.queryByTestId("approval-code-names")).toBeNull();
+  });
+});
+
+// H-16: the chat's ask card whose names are no longer kept on this PC (a
+// newer card pushed them out, or Iron Jarvis restarted). Its words still say
+// the changes "are named on this card on your PC", so it says they are not,
+// and that allowing it sends nothing (the daemon drops the card's mark with
+// its names). The literal words: the vocabulary rule applies.
+const NAMES_GONE_WORDS =
+  "This card's list of changes is no longer kept on this PC, so allowing it sends nothing. Ask again for a new card that names them.";
+
+describe("H-16: a card whose names are no longer kept says so", () => {
+  it("says the list is no longer kept when the card names changes and the daemon answers 404", async () => {
+    getMock.mockRejectedValueOnce(new ApiError("This card names no files.", 404));
+    render(<AskCodeNames askId="ap_gone" namesOnPc />);
+    const gone = await screen.findByTestId("approval-code-names-gone");
+    expect(gone.textContent).toBe(NAMES_GONE_WORDS);
+    expect(getMock).toHaveBeenCalledWith(askNamesPath("ap_gone"));
+    expect(screen.queryByTestId("approval-code-names")).toBeNull();
+  });
+
+  it("says nothing for a card that names no change, or when the read failed another way", async () => {
+    for (const [namesOnPc, error] of [
+      [false, new ApiError("This card names no files.", 404)],
+      [true, new ApiError("refused", 403)],
+      [true, new Error("offline")],
+    ] as const) {
+      const refused = Promise.reject(error);
+      getMock.mockReturnValueOnce(refused);
+      render(<AskCodeNames askId="ap_x" namesOnPc={namesOnPc} />);
+      await refused.catch(() => {});
+      await act(async () => {});
+      expect(screen.queryByTestId("approval-code-names-gone")).toBeNull();
+      expect(screen.queryByTestId("approval-code-names")).toBeNull();
+      cleanup();
+    }
+  });
+
+  it("the real ask card says it inside the card", async () => {
+    getMock.mockRejectedValueOnce(new ApiError("This card names no files.", 404));
+    render(
+      <ApprovalCard
+        approval={{ id: "ap_3", callId: "c3", tool: "send_to_computer", args: { computer: "desk" }, timeoutS: 0, reversible: false, namesOnPc: true }}
+        scope="chat"
+      />,
+    );
+    const card = screen.getByTestId("chat-approval-card");
+    expect((await within(card).findByTestId("approval-code-names-gone")).textContent).toBe(NAMES_GONE_WORDS);
+  });
+
+  it("the stream hook puts the frame's names_on_pc on the pending card, a real true only", async () => {
+    const frame = { id: "apr_s1", call_id: "c0", tool: "send_to_computer", args: { computer: "desk" }, once_only: true };
+    async function approvalAfter(f: Record<string, unknown>) {
+      let close: () => void = () => {};
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode(`event: approval\ndata: ${JSON.stringify(f)}\n\n`));
+          close = () => controller.close();
+        },
+      });
+      vi.stubGlobal("fetch", vi.fn(async () => new Response(stream, { status: 200 })));
+      const { result } = renderHook(() => useChatStream());
+      let run: Promise<unknown> = Promise.resolve();
+      act(() => {
+        run = result.current.run({ messages: [] }).catch(() => null);
+      });
+      await vi.waitFor(() => expect(result.current.approval?.id).toBe("apr_s1"));
+      const seen = result.current.approval;
+      await act(async () => {
+        close();
+        await run;
+      });
+      vi.unstubAllGlobals();
+      return seen!;
+    }
+    expect((await approvalAfter({ ...frame, names_on_pc: true })).namesOnPc).toBe(true);
+    expect("namesOnPc" in (await approvalAfter(frame))).toBe(false);
+    expect("namesOnPc" in (await approvalAfter({ ...frame, names_on_pc: "yes" }))).toBe(false);
   });
 });
 

@@ -16,6 +16,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:  # avoid import cycles at runtime
+    from collections.abc import Callable
+
     from sqlalchemy import Engine
 
     from ..core.config import Config
@@ -191,28 +193,43 @@ class SpendCheck:
     #: reads it from ``GET /peers/asks/{id}/names``, a door the phone's
     #: refuses (``phone/allowed``, "computers"). None = nothing more.
     pc_detail: "dict[str, Any] | None" = None
+    #: H-16: called when :attr:`pc_detail` is no longer kept on this PC (a
+    #: newer card pushed it out of :data:`PC_DETAILS_KEPT`): the card's Send
+    #: can no longer go as what the card named (``send_to_computer`` drops
+    #: the card's mark, so its Send is refused). Passed by the stream lane to
+    #: :func:`hold_pc_detail`; None = nothing to tell.
+    pc_dropped: "Callable[[], None] | None" = None
 
 
-#: H-11: :attr:`SpendCheck.pc_detail` by the card's id, the newest few.
-_PC_DETAILS: "dict[str, dict[str, Any]]" = {}
+#: H-11: :attr:`SpendCheck.pc_detail` by the card's id, the newest few, each
+#: with what to tell when it goes (H-16, :attr:`SpendCheck.pc_dropped`).
+_PC_DETAILS: "dict[str, tuple[dict[str, Any], Callable[[], None] | None]]" = {}
 PC_DETAILS_KEPT = 32
 
 
-def hold_pc_detail(ask_id: str, detail: "dict[str, Any] | None") -> None:
+def hold_pc_detail(ask_id: str, detail: "dict[str, Any] | None",
+                   dropped: "Callable[[], None] | None" = None) -> None:
     """Keep ``detail`` for the card ``ask_id`` (the newest
-    :data:`PC_DETAILS_KEPT`; an older one goes). On the event loop only."""
+    :data:`PC_DETAILS_KEPT`; an older one goes, and its ``dropped`` is
+    called: H-16, the card's Send is refused once its names are gone). On
+    the event loop only."""
     if not ask_id or not isinstance(detail, dict):
         return
     _PC_DETAILS.pop(str(ask_id), None)
-    _PC_DETAILS[str(ask_id)] = dict(detail)
+    _PC_DETAILS[str(ask_id)] = (dict(detail), dropped)
     while len(_PC_DETAILS) > PC_DETAILS_KEPT:
-        _PC_DETAILS.pop(next(iter(_PC_DETAILS)))
+        _gone, tell = _PC_DETAILS.pop(next(iter(_PC_DETAILS)))
+        if tell is not None:
+            try:
+                tell()
+            except Exception:  # noqa: BLE001 — a card's own bookkeeping never stops a turn
+                pass
 
 
 def pc_detail_of(ask_id: str) -> "dict[str, Any] | None":
     """What :func:`hold_pc_detail` keeps for the card ``ask_id``, or None."""
     got = _PC_DETAILS.get(str(ask_id or ""))
-    return dict(got) if got is not None else None
+    return dict(got[0]) if got is not None else None
 
 
 @dataclass

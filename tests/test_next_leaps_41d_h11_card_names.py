@@ -674,17 +674,17 @@ async def test_the_chat_cards_send_goes_only_with_what_its_card_named(tmp_path, 
     ctx = SimpleNamespace(thread_id=tid)
     async with _client(A_HOST) as ca, _client(B_HOST) as cb:
         await _pair(ca, cb)
-        card = await tool.spend_check({"computer": "desk"}, ctx)
+        card = await tool.spend_check(send_args := {"computer": "desk"}, ctx)
         assert "and 4 uncommitted changes (" in card.words, card.words
         assert "later.txt" not in json.dumps(card.pc_detail)
         (repo / "later.txt").write_text("written after the card\n", encoding="utf-8", newline="\n")
-        out = await tool.execute({"computer": "desk"}, ctx)
+        out = await tool.execute(send_args, ctx)
         assert out.ok is False and out.error == HC.CHANGED_SINCE, out
         assert _hand_overs_sent(net) == [] and not any(c["method"] == "PUT" for c in net.calls)
-        again = await tool.spend_check({"computer": "desk"}, ctx)
+        again = await tool.spend_check(send_args := {"computer": "desk"}, ctx)
         assert "and 5 uncommitted changes (" in again.words, again.words
         assert {"path": "later.txt", "how": "new"} in again.pc_detail["files"], again.pc_detail
-        out = await tool.execute({"computer": "desk"}, ctx)
+        out = await tool.execute(send_args, ctx)
         assert out.ok is True and out.output == HC.sent_line("desk"), out
         await _settled(b)
     assert len(_hand_overs_sent(net)) == 1
@@ -883,8 +883,8 @@ async def test_a_send_refused_in_chat_counts_its_files_and_only_this_pcs_card_na
     ctx = SimpleNamespace(thread_id=tid)
     async with _client(A_HOST) as ca, _client(B_HOST) as cb:
         await _pair(ca, cb)
-        card = await tool.spend_check({"computer": "desk"}, ctx)
-        out = await tool.execute({"computer": "desk"}, ctx)
+        card = await tool.spend_check(send_args := {"computer": "desk"}, ctx)
+        out = await tool.execute(send_args, ctx)
         view = (await ca.get("/peers/desk/hand-over", params={"thread_id": tid})).json()
     # This PC's own card names them.
     assert view["refusal"] == named and names[0] in named, view
@@ -941,12 +941,12 @@ async def test_a_chat_card_that_named_nothing_never_sends_what_it_did_not_name(t
     assert HC.NOT_NAMED == not_named
     async with _client(A_HOST) as ca, _client(B_HOST) as cb:
         await _pair(ca, cb)
-        card = await tool.spend_check({"computer": "desk"}, ctx)
+        card = await tool.spend_check(send_args := {"computer": "desk"}, ctx)
         assert card.pc_detail is None and "uncommitted" not in card.words, card
         # The filter is mended while the card waits.
         (tmp_path / "clean_fails.py").write_text(
             "import sys\nsys.stdout.buffer.write(sys.stdin.buffer.read())\n", encoding="utf-8")
-        out = await tool.execute({"computer": "desk"}, ctx)
+        out = await tool.execute(send_args, ctx)
         assert out.ok is False and out.error == not_named, out
         assert _hand_overs_sent(net) == [] and not any(c["method"] == "PUT" for c in net.calls)
         # A card whose look could not be read names nothing either.
@@ -956,16 +956,16 @@ async def test_a_chat_card_that_named_nothing_never_sends_what_it_did_not_name(t
             raise RuntimeError("the card could not be read")
 
         monkeypatch.setattr(HO, "preview", unreadable)
-        card = await tool.spend_check({"computer": "desk"}, ctx)
+        card = await tool.spend_check(send_args := {"computer": "desk"}, ctx)
         assert card.words == "Send this chat to desk" and card.pc_detail is None, card
         monkeypatch.setattr(HO, "preview", real)
-        out = await tool.execute({"computer": "desk"}, ctx)
+        out = await tool.execute(send_args, ctx)
         assert out.ok is False and out.error == not_named, out
         assert _hand_overs_sent(net) == []
         # Read again, the card names the file, and its Send sends.
-        again = await tool.spend_check({"computer": "desk"}, ctx)
+        again = await tool.spend_check(send_args := {"computer": "desk"}, ctx)
         assert {"path": "keys.vault", "how": "new"} in again.pc_detail["files"], again.pc_detail
-        out = await tool.execute({"computer": "desk"}, ctx)
+        out = await tool.execute(send_args, ctx)
         assert out.ok is True and out.output == HC.sent_line("desk"), out
         await _settled(b)
     assert len(_hand_overs_sent(net)) == 1
@@ -1082,9 +1082,9 @@ async def test_a_coding_session_hears_the_other_computers_refusal_never_an_h11_c
         await _pair(ca, cb, hand_over=why != "switch_off")
         _their_refusal(a, tid, why)
         for _try in range(2):
-            card = await tool.spend_check({"computer": to}, ctx)
+            card = await tool.spend_check(send_args := {"computer": to}, ctx)
             assert card.words == f"Send this chat to {to}" and card.pc_detail is None, card
-            out = await tool.execute({"computer": to}, ctx)
+            out = await tool.execute(send_args, ctx)
             assert out.ok is False and out.error == said, (why, _try, out)
         r = await ca.post(f"/peers/{to}/hand-over", json={"thread_id": tid, "seen": "0" * 32})
         assert r.status_code == status and r.json()["detail"] == said, r.text
@@ -1093,8 +1093,8 @@ async def test_a_coding_session_hears_the_other_computers_refusal_never_an_h11_c
         assert view["refusal"] == said, view
         r = await ca.post(f"/peers/{to}/hand-over", json={"thread_id": tid})
         assert r.status_code == status and r.json()["detail"] == said, r.text
-        await tool.spend_check({"computer": to}, ctx)
-        out = await tool.execute({"computer": to}, ctx)
+        await tool.spend_check(send_args := {"computer": to}, ctx)
+        out = await tool.execute(send_args, ctx)
         assert out.ok is False and out.error == said, (why, "filter", out)
     assert _hand_overs_sent(net) == [] and not any(c["method"] == "PUT" for c in net.calls)
     assert all(b"PLAIN WORDS" not in (c["body"] or b"") for c in net.calls)
@@ -1124,9 +1124,9 @@ async def test_the_size_cap_is_said_before_every_h11_check(tmp_path, lan, monkey
         said = (await ca.get("/peers/desk/hand-over", params={"thread_id": tid})).json()["refusal"]
         assert said.startswith(_TOO_BIG) and said.endswith(" Nothing was sent."), said
         for _try in range(2):
-            card = await tool.spend_check({"computer": "desk"}, ctx)
+            card = await tool.spend_check(send_args := {"computer": "desk"}, ctx)
             assert card.words == "Send this chat to desk", card
-            out = await tool.execute({"computer": "desk"}, ctx)
+            out = await tool.execute(send_args, ctx)
             assert out.ok is False and out.error == said, out
         r = await ca.post("/peers/desk/hand-over", json={"thread_id": tid, "seen": "0" * 32})
         assert r.status_code == 409 and r.json()["detail"] == said, r.text
@@ -1135,8 +1135,8 @@ async def test_the_size_cap_is_said_before_every_h11_check(tmp_path, lan, monkey
         assert view["refusal"].startswith(_TOO_BIG), view
         r = await ca.post("/peers/desk/hand-over", json={"thread_id": tid})
         assert r.status_code == 409 and r.json()["detail"].startswith(_TOO_BIG), r.text
-        await tool.spend_check({"computer": "desk"}, ctx)
-        out = await tool.execute({"computer": "desk"}, ctx)
+        await tool.spend_check(send_args := {"computer": "desk"}, ctx)
+        out = await tool.execute(send_args, ctx)
         assert out.ok is False and out.error.startswith(_TOO_BIG), out
     assert _hand_overs_sent(net) == []
 

@@ -32,6 +32,9 @@
  * again (`readAgain`), so the card shows the new list and the new mark under
  * the daemon's words, and the next Send can go; before, the card kept its
  * old list and every press was refused the same way.
+ * H-16: the mark is a token of THIS card's read, taken by one Send: a second
+ * Send of the same read (or one the daemon no longer holds) is refused and
+ * the card reads the session again, so the next Send carries a new token.
  *
  * A SEND BELONGS TO THE CARD THAT MADE IT (41-c, last review): each press
  * takes its own token (`sendSeqRef`), moved when the card shows another chat
@@ -43,7 +46,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { Loader2 } from "lucide-react";
-import { get, post } from "@/lib/api";
+import { ApiError, get, post } from "@/lib/api";
 import { failureOf } from "@/lib/loadFailed";
 import {
   askNamesPath,
@@ -68,6 +71,7 @@ import {
   filesLine,
   handOverPath,
   mb,
+  NAMES_GONE,
   messagesLine,
   moreLine,
   NEW_MARK,
@@ -128,9 +132,14 @@ export function CodeNames({ files, more, submoduleNote }: { files: CodeFile[]; m
 
 /** H-11: the names on the chat's ask card for `send_to_computer`, read by
  *  the card's id from a path the phone's door refuses: on this PC's own
- *  screen only. Nothing (no line, no error) when the card names none. */
-export function AskCodeNames({ askId }: { askId: string }) {
-  const [names, setNames] = useState<{ id: string; names: AskNames } | null>(null);
+ *  screen only. Nothing (no line, no error) when the card names none.
+ *  H-16: a card whose frame said it names changes on this PC (`namesOnPc`)
+ *  and whose names are no longer kept (the daemon answers 404: a newer card
+ *  pushed them out, or Iron Jarvis restarted) says so, because its words
+ *  still say the changes "are named on this card on your PC"; the daemon
+ *  refuses its Send too, so the line says that. */
+export function AskCodeNames({ askId, namesOnPc = false }: { askId: string; namesOnPc?: boolean }) {
+  const [names, setNames] = useState<{ id: string; names: AskNames | "gone" } | null>(null);
   useEffect(() => {
     let live = true;
     if (!askId) return;
@@ -139,12 +148,21 @@ export function AskCodeNames({ askId }: { askId: string }) {
         const n = decodeAskNames(raw);
         if (live && n) setNames({ id: askId, names: n });
       })
-      .catch(() => {});
+      .catch((e: unknown) => {
+        if (live && namesOnPc && e instanceof ApiError && e.status === 404) setNames({ id: askId, names: "gone" });
+      });
     return () => {
       live = false;
     };
-  }, [askId]);
+  }, [askId, namesOnPc]);
   const got = names && names.id === askId ? names.names : null;
+  if (got === "gone") {
+    return (
+      <p data-testid="approval-code-names-gone" className="text-[12px] leading-relaxed text-zinc-400 [overflow-wrap:anywhere]">
+        {NAMES_GONE}
+      </p>
+    );
+  }
   if (!got) return null;
   return (
     <div className="min-w-0 space-y-1 text-[12px] text-zinc-400" data-testid="approval-code-names">

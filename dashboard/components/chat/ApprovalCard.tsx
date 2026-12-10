@@ -492,7 +492,7 @@ export function ApprovalCard({
         // H-11: a coding session's Send names its uncommitted files on THIS
         // PC's screen only (read by the card's id; the phone's door refuses
         // the path, and the card's own words only count them).
-        <AskCodeNames askId={approval.id} />
+        <AskCodeNames askId={approval.id} namesOnPc={approval.namesOnPc === true} />
       )}
 
       {approval.useExtension && (

@@ -149,6 +149,25 @@ _LOCK = threading.Lock()
 #: is settled as :data:`INTERRUPTED` (:func:`settle_left_sends`), never left
 #: to hold its chat "already with desk". Read and written under :data:`_LOCK`.
 _LIVE: set[str] = set()
+#: H-16: each coding-session card's mark, by the token the card carries
+#: (``view["code"]["seen"]``, made by :func:`preview`): the chat, the
+#: computer and what the card named (``Packed.seen()``). A Send takes its
+#: card's token ONCE (:func:`_send_package`), so a second Send of one card, a
+#: token pushed out of the newest :data:`MARKS_KEPT` or one never made is
+#: refused (``CARD_GONE``), never sent. On the event loop only.
+_MARKS: dict[str, tuple[str, str, str]] = {}
+MARKS_KEPT = 256
+
+
+def _hold_mark(thread_id: str, peer_name: str, named: str) -> str:
+    """A new card's token for what it named (:data:`_MARKS`)."""
+    import secrets
+
+    token = secrets.token_hex(16)
+    _MARKS[token] = (str(thread_id), str(peer_name).lower(), str(named))
+    while len(_MARKS) > MARKS_KEPT:
+        _MARKS.pop(next(iter(_MARKS)))
+    return token
 
 # --------------------------------------------------------------------------- #
 # words (VOCABULARY.md: "Send to", "Working on")
@@ -894,6 +913,12 @@ async def preview(platform: Any, thread_id: str, peer_name: str, *, own_turn: bo
     out = pkg.view()
     out["peer"] = str(getattr(peer, "name", "") or peer_name)
     out["refusal"] = why
+    code = out.get("code")
+    if isinstance(code, dict):
+        # H-16: the card carries a token of ITS OWN for what it named, taken
+        # by one Send; a card that may not go carries none (no Send).
+        code["seen"] = _hold_mark(pkg.thread_id, out["peer"], pkg.code_seen) \
+            if not why and pkg.code_seen else ""
     return out
 
 
@@ -973,7 +998,7 @@ async def _upload(peer: Any, token: str, hid: str, item: dict[str, Any], path: s
 
 
 async def send_chat(platform: Any, thread_id: str, peer_name: str, *, own_turn: bool = False,
-                    seen: str = "") -> dict[str, Any]:
+                    seen: str) -> dict[str, Any]:
     """Hand the saved chat ``thread_id`` to the paired computer ``peer_name``.
 
     Returns ``{ok, status, words, id?}``; never raises. Nothing starts on the
@@ -984,7 +1009,13 @@ async def send_chat(platform: Any, thread_id: str, peer_name: str, *, own_turn: 
     goes and the card is to be read again (:data:`hand_over_code.CHANGED_SINCE`);
     ``seen`` :data:`hand_over_code.UNNAMED` (the chat's card said nothing
     of what would go) refuses a coding session too (``NOT_NAMED``). Both
-    after every other refusal (:func:`_send_package`)."""
+    after every other refusal (:func:`_send_package`). H-16: ``seen`` has no
+    default; it is the token of ONE card (:func:`preview`), taken by one Send
+    of that chat to that computer, so a second Send of a card, a token pushed
+    out or never made is refused (``CARD_GONE``), and a coding session sent
+    with none (an older page) is refused too (``OLDER_PAGE``): only what a
+    card named can leave. A chat that is not a coding session is not checked
+    by it (41-c)."""
     from ..peers.store import store_for
 
     try:
@@ -1025,7 +1056,7 @@ def _drop_scratch(pkg: Package) -> None:
         pkg.scratch = ""
 
 
-async def _send_package(platform: Any, store: Any, peer: Any, pkg: Package, *, seen: str = "") -> dict[str, Any]:
+async def _send_package(platform: Any, store: Any, peer: Any, pkg: Package, *, seen: str) -> dict[str, Any]:
     status, why = await asyncio.to_thread(refusal_for, platform, pkg, peer)
     if status:
         return {"ok": False, "status": status, "words": why}
@@ -1034,11 +1065,14 @@ async def _send_package(platform: Any, store: Any, peer: Any, pkg: Package, *, s
     # never takes the place of one: a chat card whose look was refused keeps
     # UNNAMED, and asked again it gets the same card, so a check before them
     # hid their words for good.
-    if seen and pkg.code and pkg.code_seen != seen:
-        from .hand_over_code import CHANGED_SINCE, NOT_NAMED, UNNAMED
-
-        log.info("hand-over: the coding session is not what its card named; nothing sent")
-        return {"ok": False, "status": 409, "words": NOT_NAMED if seen == UNNAMED else CHANGED_SINCE}
+    # H-16: a coding session's Send with NO mark is refused, never sent
+    # unchecked (H-11 checked only `if seen`, so a chat card's lost mark and
+    # an older page's Send went with whatever was in the folder then).
+    # The mark is a token of the card (`preview`), taken once here.
+    words = _card_refusal(pkg, peer, seen) if pkg.code else ""
+    if words:
+        log.info("hand-over: the coding session is not what a card named; nothing sent")
+        return {"ok": False, "status": 409, "words": words}
     name = str(peer.name)
     settled: list = []
     rec_id = await asyncio.to_thread(functools.partial(claim_out, settled=settled), platform.engine, pkg, peer)
@@ -1053,6 +1087,29 @@ async def _send_package(platform: Any, store: Any, peer: Any, pkg: Package, *, s
         # SENDING now (a fault before it could be marked) is settled as
         # interrupted by the next pass, never left holding the chat.
         await asyncio.to_thread(_done_sending, rec_id)
+
+
+def _card_refusal(pkg: Package, peer: Any, seen: str) -> str:
+    """H-16: why a coding session's Send may not go as its card named it, or
+    "". No mark: ``OLDER_PAGE`` (a page opened before H-11); the chat card
+    that said nothing: ``NOT_NAMED``; a token this PC does not hold for this
+    chat and computer (already taken by the card's one Send, pushed out, or
+    never made): ``CARD_GONE``; the session no longer what the card named:
+    ``CHANGED_SINCE``. A token is taken only by a Send of its own chat and
+    computer. On the event loop only."""
+    from .hand_over_code import CARD_GONE, CHANGED_SINCE, NOT_NAMED, OLDER_PAGE, UNNAMED
+
+    if not seen:
+        return OLDER_PAGE
+    if seen == UNNAMED:
+        return NOT_NAMED
+    held = _MARKS.get(seen)
+    if held is None or held[0] != pkg.thread_id or held[1] != str(peer.name).lower():
+        return CARD_GONE
+    del _MARKS[seen]
+    if not pkg.code_seen or held[2] != pkg.code_seen:
+        return CHANGED_SINCE
+    return ""
 
 
 async def _send_claimed(platform: Any, store: Any, peer: Any, pkg: Package, rec_id: str) -> dict[str, Any]:

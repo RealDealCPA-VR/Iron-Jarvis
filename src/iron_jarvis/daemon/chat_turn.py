@@ -16970,6 +16970,11 @@ async def run_chat_turn(
             # and Iron Jarvis's own files is dropped under "Don't ask"; under
             # any other posture this lane, which cannot card, REFUSES it.
             # MIRROR NOTE (lock-step): the stream lane passes its own.
+            # H-16: a check may keep something for ITS call's run, by the
+            # call's own arguments (`send_to_computer`'s card mark): both
+            # lanes check `tc.arguments` and invoke with that same dict
+            # (`_low_trust_args` copies only `shell`'s). A copy made between
+            # the two finds no card and is refused, never run unchecked.
             _spend = await _spend_checks_for(
                 d.platform.registry, calls, ctx, _gate_now, approval_mode=_auto_mode,
             )

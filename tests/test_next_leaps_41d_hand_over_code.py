@@ -99,6 +99,13 @@ def _repo(tmp_path: Path, name: str = "seed-swap") -> Path:
     return repo
 
 
+async def _card_body(ca: Any, thread_id: str, to: str = "desk") -> dict[str, str]:
+    """The page's Send as the page makes it: the token of the card it shows
+    (H-16: a coding session's Send with none is refused)."""
+    view = (await ca.get(f"/peers/{to}/hand-over", params={"thread_id": thread_id})).json()
+    return {"thread_id": thread_id, "seen": str((view.get("code") or {}).get("seen") or "")}
+
+
 def _session(app, folder: Path, *, title: str = TITLE) -> str:
     """A saved Chat › Code session in ``folder`` with a question and a reply."""
     engine = app.state.platform.engine
@@ -163,7 +170,7 @@ async def test_a_repository_with_a_commit_and_an_unsaved_edit_arrives_on_the_des
         outgoing = Path(a.state.platform.config.home) / HO.HANDED_DIR / HC.OUTGOING_DIR
         assert not outgoing.exists() or list(outgoing.iterdir()) == [], "the card's look leaves nothing behind"
 
-        r = await ca.post("/peers/desk/hand-over", json={"thread_id": tid})
+        r = await ca.post("/peers/desk/hand-over", json=await _card_body(ca, tid))
         assert r.status_code == 200, r.text
         assert r.json()["words"] == HC.sent_line("desk")
         assert list(outgoing.iterdir()) == [], "the bundle and the patch made for the send are gone"
@@ -362,7 +369,7 @@ async def test_a_session_whose_folder_is_not_a_repository_is_refused_and_nothing
         await _pair(ca, cb)
         view = (await ca.get("/peers/desk/hand-over", params={"thread_id": tid})).json()
         assert view["refusal"] == HC.NOT_A_REPO
-        r = await ca.post("/peers/desk/hand-over", json={"thread_id": tid})
+        r = await ca.post("/peers/desk/hand-over", json=await _card_body(ca, tid))
         assert r.status_code == 409 and r.json()["detail"] == HC.NOT_A_REPO
         assert _hand_overs_sent(net) == [] and not any(c["method"] == "PUT" for c in net.calls)
         assert _records(a) == []
@@ -423,7 +430,7 @@ async def test_a_build_code_session_of_an_outside_tool_carries_on_in_chat_code_a
         assert view["code"]["tool_note"] == HC.card_tool_words("codex")
         assert "Codex" in view["code"]["tool_note"] and "Chat › Code" in view["code"]["tool_note"]
         assert view["code"]["changes"] == 4 and view["code"]["handoff"] is True
-        r = await ca.post("/peers/desk/hand-over", json={"thread_id": sid})
+        r = await ca.post("/peers/desk/hand-over", json=await _card_body(ca, sid))
         assert r.status_code == 200, r.text
         assert r.json()["words"] == HC.sent_line("desk")
         row = await _settled(b)
@@ -460,7 +467,7 @@ async def test_a_build_code_session_working_on_a_reply_is_not_sent(tmp_path, lan
     svc._live(HS.get(a.state.platform.engine, sid)).claim = "a reply"
     async with _client(A_HOST) as ca, _client(B_HOST) as cb:
         await _pair(ca, cb)
-        r = await ca.post("/peers/desk/hand-over", json={"thread_id": sid})
+        r = await ca.post("/peers/desk/hand-over", json=await _card_body(ca, sid))
         assert r.status_code == 409 and r.json()["detail"] == HC.RUNNING
         assert _hand_overs_sent(net) == []
 
@@ -483,7 +490,7 @@ async def test_a_note_that_arrives_with_no_fence_is_fenced_on_the_desk(tmp_path,
     tid = _session(a, _repo(tmp_path))
     async with _client(A_HOST) as ca, _client(B_HOST) as cb:
         await _pair(ca, cb)
-        r = await ca.post("/peers/desk/hand-over", json={"thread_id": tid})
+        r = await ca.post("/peers/desk/hand-over", json=await _card_body(ca, tid))
         assert r.status_code == 200, r.text
         row = await _settled(b)
     (dsess,) = _build_threads(b)
@@ -518,12 +525,12 @@ async def test_send_to_computer_in_a_coding_session_names_its_branch_and_sends_i
     tool = SendToComputerTool(a.state.platform)
     async with _client(A_HOST) as ca, _client(B_HOST) as cb:
         await _pair(ca, cb)
-        check = await tool.spend_check({"computer": "desk"}, SimpleNamespace(thread_id=tid))
+        check = await tool.spend_check(send_args := {"computer": "desk"}, SimpleNamespace(thread_id=tid))
         assert check.ask is True and check.once_only is True
         assert check.words.startswith(
             "Send this coding session to desk: the branch main with 1 commit and 4 uncommitted changes ("), check.words
         assert "a note of what was done" in check.words and "file" not in check.words
-        out = await tool.execute({"computer": "desk"}, SimpleNamespace(thread_id=tid))
+        out = await tool.execute(send_args, SimpleNamespace(thread_id=tid))
         assert out.ok is True and out.output == HC.sent_line("desk"), out
         (sent,) = _hand_overs_sent(net)
         assert sent["code"]["kind"] == HC.CODE_KIND
@@ -561,7 +568,7 @@ async def test_a_session_working_on_a_reply_is_not_sent(tmp_path, lan, monkeypat
     monkeypatch.setattr(HC, "session_running", lambda thread_id: thread_id == tid)
     async with _client(A_HOST) as ca, _client(B_HOST) as cb:
         await _pair(ca, cb)
-        r = await ca.post("/peers/desk/hand-over", json={"thread_id": tid})
+        r = await ca.post("/peers/desk/hand-over", json=await _card_body(ca, tid))
         assert r.status_code == 409 and r.json()["detail"] == HC.RUNNING
         assert _hand_overs_sent(net) == []
 
@@ -618,7 +625,7 @@ async def test_a_local_only_session_is_not_sent_off_the_network_and_its_packed_w
             peer.address = "http://203.0.113.7:8787"
             db.add(peer)
             db.commit()
-        r = await ca.post("/peers/desk/hand-over", json={"thread_id": tid})
+        r = await ca.post("/peers/desk/hand-over", json=await _card_body(ca, tid))
         assert r.status_code == 409 and r.json()["detail"] == HO.local_only_words("desk")
         assert _hand_overs_sent(net) == [] and not any(c["method"] == "PUT" for c in net.calls)
         assert _records(a) == []
@@ -744,7 +751,7 @@ async def test_a_session_too_large_to_carry_is_refused_by_its_sizes_in_its_own_w
     tid = _session(a, _repo(tmp_path))
     async with _client(A_HOST) as ca, _client(B_HOST) as cb:
         await _pair(ca, cb)
-        r = await ca.post("/peers/desk/hand-over", json={"thread_id": tid})
+        r = await ca.post("/peers/desk/hand-over", json=await _card_body(ca, tid))
         assert r.status_code == 409, r.text
         said = r.json()["detail"]
         assert said.startswith("This coding session's branch with its history is ") and "Nothing was sent." in said
@@ -846,7 +853,7 @@ async def test_an_arrival_refused_after_its_session_opened_leaves_nothing_behind
     tid = _session(a, _repo(tmp_path))
     async with _client(A_HOST) as ca, _client(B_HOST) as cb:
         await _pair(ca, cb)
-        r = await ca.post("/peers/desk/hand-over", json={"thread_id": tid})
+        r = await ca.post("/peers/desk/hand-over", json=await _card_body(ca, tid))
         assert r.status_code == 409 and "could not be put in place" in r.json()["detail"], r.text
     handed = Path(b.state.platform.config.home) / HO.HANDED_DIR
     assert list((handed / "laptop").iterdir()) == [], "the copy, its .git and its branches' folder go"
@@ -1092,7 +1099,7 @@ async def test_a_session_with_filtered_files_is_sent_and_opens_on_a_desk_whose_g
         view = (await ca.get("/peers/desk/hand-over", params={"thread_id": tid})).json()
         assert view["refusal"] == "", view
         assert view["code"]["filter_note"] == HC.filter_words(3, 2)
-        r = await ca.post("/peers/desk/hand-over", json={"thread_id": tid})
+        r = await ca.post("/peers/desk/hand-over", json=await _card_body(ca, tid))
         assert r.status_code == 200, r.text
         row = await _settled(b)
         assert row.status is SessionStatus.COMPLETED
@@ -1186,7 +1193,7 @@ async def test_a_local_only_session_stays_local_only_on_the_desk_and_its_run_nev
         await _pair(ca, cb)
         on = await ca.patch("/peers/desk/allows", json={A.ASK_BACK: True})
         assert on.status_code == 200 and on.json()["after"][A.ASK_BACK] is True, on.text
-        r = await ca.post("/peers/desk/hand-over", json={"thread_id": tid})
+        r = await ca.post("/peers/desk/hand-over", json=await _card_body(ca, tid))
         assert r.status_code == 200, r.text
         (sent,) = _hand_overs_sent(net)
         assert sent["local_only"] is True and sent.get("reply_token"), "the answer key went"
@@ -1211,7 +1218,7 @@ async def test_a_local_only_session_the_desk_would_answer_off_its_network_is_ref
     async with _client(A_HOST) as ca, _client(B_HOST) as cb:
         await _pair(ca, cb)
         b.state.platform.config.default_provider = "anthropic"
-        r = await ca.post("/peers/desk/hand-over", json={"thread_id": tid})
+        r = await ca.post("/peers/desk/hand-over", json=await _card_body(ca, tid))
         assert r.status_code == 409, r.text
         assert r.json()["detail"] == HO._their_words(409, HO.local_only_here_words(), "desk")
         (sent,) = _hand_overs_sent(net)
@@ -1243,7 +1250,7 @@ async def test_a_local_only_session_whose_desk_model_left_its_network_while_it_a
     S.update(a.state.platform.engine, tid, setup={"local_only": True})
     async with _client(A_HOST) as ca, _client(B_HOST) as cb:
         await _pair(ca, cb)
-        r = await ca.post("/peers/desk/hand-over", json={"thread_id": tid})
+        r = await ca.post("/peers/desk/hand-over", json=await _card_body(ca, tid))
         assert r.status_code == 409, r.text
         assert r.json()["detail"] == HO._their_words(409, HO.local_only_here_words(), "desk")
     assert _build_threads(b) == []
@@ -1268,7 +1275,7 @@ async def test_a_fault_after_the_desks_session_opened_leaves_nothing_half_made(t
     tid = _session(a, _repo(tmp_path))
     async with _client(A_HOST) as ca, _client(B_HOST) as cb:
         await _pair(ca, cb)
-        r = await ca.post("/peers/desk/hand-over", json={"thread_id": tid})
+        r = await ca.post("/peers/desk/hand-over", json=await _card_body(ca, tid))
         assert r.status_code == 409, r.text
         assert r.json()["detail"] == HO._their_words(409, HC.NOT_OPENED, "desk")
     assert _build_threads(b) == []
@@ -1502,7 +1509,7 @@ async def test_a_session_with_a_file_kept_encrypted_sends_nothing_plain_and_open
         assert view["code"]["filter_note"] == HC.filter_words(2, 0)
         _says_no_vault_words(json.dumps(view), "the page's card")
         _says_no_vault_words(card_words("desk", view), "the chat's card")
-        r = await ca.post("/peers/desk/hand-over", json={"thread_id": tid})
+        r = await ca.post("/peers/desk/hand-over", json=await _card_body(ca, tid))
         assert r.status_code == 200, r.text
         row = await _settled(b)
         assert row.status is SessionStatus.COMPLETED
@@ -1904,7 +1911,7 @@ async def test_a_patch_the_other_computer_could_not_apply_is_refused_before_anyt
         await _pair(ca, cb)
         view = (await ca.get("/peers/desk/hand-over", params={"thread_id": tid})).json()
         assert view["refusal"] == words, view
-        r = await ca.post("/peers/desk/hand-over", json={"thread_id": tid})
+        r = await ca.post("/peers/desk/hand-over", json=await _card_body(ca, tid))
         assert r.status_code == 409 and r.json()["detail"] == words, r.text
         assert _hand_overs_sent(net) == [] and not any(c["method"] == "PUT" for c in net.calls)
         assert _records(a) == [] and _build_threads(b) == []

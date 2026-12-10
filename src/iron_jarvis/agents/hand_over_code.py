@@ -293,6 +293,20 @@ NOT_NAMED = (
     "This coding session's card did not say what would go, so nothing was sent. Look at the card again, then "
     "send it."
 )
+#: H-16: a Send whose card this PC no longer holds: its one Send already
+#: went (or is going), newer cards pushed it out, Iron Jarvis restarted, or
+#: no card was read. Refused, never sent unchecked.
+CARD_GONE = (
+    "This card was already used to send, or is too old to send from, so nothing was sent. Look at the card "
+    "again, then send it."
+)
+#: H-16: the page's Send of a coding session with no mark at all: a page
+#: opened before H-11 (it posts none). Refused, never sent unchecked; a
+#: reload brings the card that names the changes and posts its mark.
+OLDER_PAGE = (
+    "This page was opened before Iron Jarvis was updated, so its card could not say what would go and nothing "
+    "was sent. Reload the page, then send it again."
+)
 
 
 def filter_words(filtered: int, stand_ins: int = 0) -> str:
