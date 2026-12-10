@@ -540,6 +540,10 @@
       "ok": "opened the Jarvis browser for you to sign in",
       "failed": "tried a Jarvis browser window and it failed"
     },
+    "jarvis_browser_site": {
+      "ok": "set what the Jarvis browser may do on a site",
+      "failed": "tried a Jarvis browser site and it failed"
+    },
     "jarvis_browser_status": {
       "ok": "checked the Jarvis browser",
       "failed": "tried a Jarvis browser check and it failed"

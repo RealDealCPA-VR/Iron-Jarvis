@@ -170,8 +170,9 @@ def register(app: FastAPI, d) -> None:
 
         try:
             browser = _unattended.check_value(body.browser)
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from None
+        except ValueError:
+            # Its one refusal, in Iron Jarvis's own words.
+            raise HTTPException(status_code=400, detail=_unattended.NOT_A_BROWSER) from None
         if browser and body.action != "session":
             raise HTTPException(status_code=400, detail="Only a rule that starts a session can use the Jarvis browser.")
         if browser and _unattended.off_refusal(d.platform):
