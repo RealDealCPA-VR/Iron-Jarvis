@@ -94,6 +94,12 @@ class Mark:
     shown: str
     key: str
     context: str
+    #: v1.710.0 (30-b): an id chosen before the write, so the marks of one
+    #: call can point at each other (a calculation at its inputs); "" = new.
+    mark_id: str = ""
+    #: v1.710.0 (30-b): this mark's own kind when it differs from the
+    #: read's (a calculation's ``calc`` beside the cells it was made from).
+    kind: str = ""
 
 
 # --------------------------------------------------------------------------- #
@@ -432,9 +438,13 @@ class SourceTurn:
                 if waiting and not self.thread_id:
                     self.thread_id = waiting
 
-    def took(self, rows: "list[dict]") -> None:
+    def took(self, rows: "list[dict]", *, read: bool = True) -> None:
+        """Add a call's marks. ``read`` False (v1.710.0, 30-b): the call read
+        no file (``calculate``, a change made in Excel), so a figure the
+        reply cannot place is still not called one with no record."""
         with self._lock:
-            self.reads += 1
+            if read:
+                self.reads += 1
             room = MAX_MARKS_PER_TURN - len(self.marks)
             if room > 0:
                 self.marks.extend(rows[:room])
@@ -478,12 +488,23 @@ def _write(engine: Any, turn: SourceTurn, marks: "list[Mark]", smap: dict, invoc
     from .source_store import write_marks
 
     path = str(smap.get("path") or "")
+    kind = _store_kind(smap)
+    hashed = True
+    if kind == "sheet":
+        # v1.710.0 (30-b): a sheet read through ``live:`` is a reading copy
+        # of a workbook OPEN in Excel (swept after ten minutes): its cells
+        # are recorded as that workbook's, so a figure jumps to the cell in
+        # Excel, never to a copy that is gone.
+        book, source = live_workbook(path)
+        if book:
+            marks = [_in_workbook(m, book) for m in marks]
+            path, kind, hashed = source, EXCEL, False
     rows = write_marks(
-        engine, marks, path=path, kind=_store_kind(smap),
+        engine, marks, path=path, kind=kind,
         thread_id=turn.chat(), turn_id=turn.turn_id, invocation_id=invocation_id,
-        file_sha256=file_hash(path) if marks else "",
+        file_sha256=file_hash(path) if marks and hashed and path else "",
     ) if marks else []
-    turn.took(rows)
+    turn.took(rows, read=smap.get("read") is not False)
     return len(rows)
 
 
@@ -491,12 +512,295 @@ def record_marks(ctx: Any, output: str, smap: "dict | None", invocation_id: str 
     """After a read's ledger row (``tools/registry._record``, on its worker
     thread): its marks, written and added to the turn. Only for a chat turn
     (``ctx.source_turn``); never from a model's argument (``smap`` is the
-    reader's own, its ``path`` the file the reader opened)."""
+    reader's own, its ``path`` the file the reader opened).
+
+    v1.710.0 (30-b): a call that worked figures out (``calculate``,
+    ``excel_trace``, an ``excel_query`` total) gives a ``calc`` map
+    (:func:`calc_map`), and a look at or a change in a workbook open in
+    Excel an ``excel`` map (:func:`excel_map`)."""
     turn = getattr(ctx, "source_turn", None)
-    if not isinstance(turn, SourceTurn) or not isinstance(smap, dict) or not smap.get("path"):
+    if not isinstance(turn, SourceTurn) or not isinstance(smap, dict):
+        return 0
+    kind = smap.get("kind")
+    if kind == CALC:
+        return _write_calc(ctx.engine, turn, smap, invocation_id)
+    if kind == EXCEL:
+        return _write_excel(ctx.engine, turn, smap, invocation_id)
+    if not smap.get("path"):
         return 0
     marks = marks_for_output(output or "", smap)
     return _write(ctx.engine, turn, marks, smap, invocation_id)
+
+
+# --------------------------------------------------------------------------- #
+# worked-out figures, and cells of a workbook open in Excel (v1.710.0, 30-b)
+# --------------------------------------------------------------------------- #
+#: A figure Iron Jarvis worked out: its locator holds the calculation and,
+#: for each input, the marks it was matched to.
+CALC = "calc"
+#: A cell of a workbook open in Excel: ``{workbook, sheet, cell}``.
+EXCEL = "excel"
+#: The address the chat draws as a press that shows a cell in Excel (twin of
+#: ``documents/excel_live.CELL_LINK_PREFIX``, pinned equal by the tests).
+EXCEL_LINK_PREFIX = "#excel/"
+#: Calculations recorded from one call, inputs kept for one calculation (the
+#: rest are counted), and how much of an expression is kept.
+MAX_CALCS = 60
+MAX_CALC_INPUTS = 40
+EXPRESSION_CHARS = 400
+#: Copies of open workbooks this process made, and the workbook each is of
+#: (``documents/excel_live.snapshot`` tells them; bounded, oldest first).
+_COPIES: "dict[str, tuple[str, str]]" = {}
+_COPIES_LOCK = threading.Lock()
+MAX_COPIES = 200
+
+#: A text in quotes inside an expression (never a figure).
+_EXPR_STRING_RX = re.compile(r'"(?:[^"]|"")*"')
+#: A number written in an expression: not part of a cell, a name or a
+#: function (``A1``, ``rate2``, ``LOG10(``), with a percent sign after it.
+_EXPR_NUMBER_RX = re.compile(r"(?<![\w.$:!'])(\d+(?:\.\d+)?|\.\d+)(?![\w.(:$!])([ \t]*%)?")
+#: A name in an expression (an earlier result's label), never a function.
+_EXPR_NAME_RX = re.compile(r"(?<![\w.$:!'\"])([A-Za-z_][A-Za-z0-9_]*)(?![\w(!:])")
+
+
+def remember_copy(path: "str | Path", workbook: str, source: str = "") -> None:
+    """``documents/excel_live.snapshot``: ``path`` is a reading copy of the
+    open workbook ``workbook`` (whose file is ``source``)."""
+    key = str(path or "")
+    if not key or not workbook:
+        return
+    with _COPIES_LOCK:
+        _COPIES.pop(key, None)
+        while len(_COPIES) >= MAX_COPIES:
+            _COPIES.pop(next(iter(_COPIES)))
+        _COPIES[key] = (str(workbook), str(source or ""))
+
+
+def live_workbook(path: "str | Path") -> "tuple[str, str]":
+    """``(workbook name, its file)`` when ``path`` is a reading copy of a
+    workbook open in Excel, else ``("", "")``. A copy this process did not
+    note is named as its file (the copy is named after the workbook)."""
+    key = str(path or "")
+    if not key:
+        return "", ""
+    with _COPIES_LOCK:
+        known = _COPIES.get(key)
+    if known:
+        return known
+    try:
+        from .excel_live import is_live_copy
+
+        if is_live_copy(key):
+            return Path(key).name, ""
+    except Exception:  # noqa: BLE001 — a place is never worth a failed read
+        pass
+    return "", ""
+
+
+def _in_workbook(mark: Mark, book: str) -> Mark:
+    return Mark({**mark.locator, "workbook": book}, mark.shown, mark.key, mark.context,
+                mark.mark_id, mark.kind)
+
+
+def cell_entry_at(sheet: str, cell: str, value: Any, *, label: str = "") -> "list | None":
+    """:func:`cell_entry` for a cell written as ``B13``."""
+    m = re.fullmatch(r"\$?([A-Za-z]{1,3})\$?(\d{1,7})", str(cell or "").strip())
+    if not m:
+        return None
+    col = 0
+    for ch in m.group(1).upper():
+        col = col * 26 + (ord(ch) - 64)
+    return cell_entry(sheet, int(m.group(2)), col, value, label=label)
+
+
+def excel_map(workbook: str, entries: "Iterable[list | None]", *, path: str = "",
+              read: bool = True) -> "dict | None":
+    """The ``source_map`` of a look at, or a change in, a workbook open in
+    Excel: ``entries`` from :func:`cell_entry`. ``path`` is the workbook's
+    file when it has one (the read policy is asked again when a figure is
+    pressed); ``read`` False for a change (it read nothing)."""
+    cells = [e for e in entries if e][:MAX_MARKS_PER_READ]
+    if not cells or not workbook:
+        return None
+    return {"kind": EXCEL, "path": str(path or ""), "workbook": str(workbook)[:260],
+            "cells": cells, "read": bool(read)}
+
+
+def _write_excel(engine: Any, turn: SourceTurn, smap: dict, invocation_id: str) -> int:
+    from .source_store import write_marks
+
+    book = str(smap.get("workbook") or "")
+    marks = [_in_workbook(m, book) for m in marks_for_output(" ", {**smap, "kind": "cells"})] if book else []
+    rows = write_marks(
+        engine, marks, path=str(smap.get("path") or ""), kind=EXCEL,
+        thread_id=turn.chat(), turn_id=turn.turn_id, invocation_id=invocation_id,
+    ) if marks else []
+    turn.took(rows, read=smap.get("read") is not False)
+    return len(rows)
+
+
+def expression_inputs(expression: str, names: "dict[str, str] | None" = None) -> "list[dict]":
+    """The inputs of a calculation as it is written, in order: each figure
+    (by the rule a file's figures are found by: a hundred or more, decimals,
+    or a percent sign), and each earlier result used by its label
+    (``names``: label, lower case → that result's ref). A text in quotes,
+    a cell (``A1``) and a function's name are not inputs."""
+    text = _EXPR_STRING_RX.sub(lambda m: " " * len(m.group(0)), str(expression or ""))
+    found: list[tuple[int, dict]] = []
+    keys: set[str] = set()
+    from ..core.numbers import worth_a_record
+
+    for m in _EXPR_NUMBER_RX.finditer(text):
+        digits = m.group(1)
+        if digits.startswith("."):
+            digits = "0" + digits
+        pct = bool(m.group(2))
+        if not worth_a_record(digits, scaled=False, money=False, percent=pct):
+            continue
+        key = number_key(digits)
+        if key in keys:
+            continue
+        keys.add(key)
+        found.append((m.start(), {"figure": digits + ("%" if pct else ""), "key": key}))
+    if names:
+        used: set[str] = set()
+        for m in _EXPR_NAME_RX.finditer(text):
+            low = m.group(1).lower()
+            ref = names.get(low)
+            if ref and low not in used:
+                used.add(low)
+                found.append((m.start(), {"name": m.group(1), "ref": ref}))
+    return [item for _at, item in sorted(found, key=lambda t: t[0])]
+
+
+def calc_map(calcs: "Iterable[dict]", *, path: str = "", workbook: str = "",
+             read: bool = False) -> "dict | None":
+    """The ``source_map`` of a call that worked figures out. Each calc:
+    ``ref`` (its name inside this call), ``label``, ``expression``,
+    ``shown`` (the result as the answer says it), optional ``place``
+    (``{sheet, cell}``: the cell it is), ``inputs`` (each ``{"figure":
+    "612.40"}``, matched by value among the marks of the turn so far;
+    ``{"name": "travel", "ref": "r1"}``, an earlier result of this call; or
+    ``{"sheet", "cell", "shown"}``, a cell of ``path`` recorded now) and
+    ``more`` (inputs left out). ``workbook``: the cells are of a workbook
+    open in Excel. ``read``: the call read a file."""
+    rows = [c for c in calcs if isinstance(c, dict)][:MAX_CALCS]
+    if not rows:
+        return None
+    return {"kind": CALC, "path": str(path or ""), "workbook": str(workbook or "")[:260],
+            "read": bool(read), "calcs": rows}
+
+
+def _first_figure(text: str) -> "Any | None":
+    found = figures(str(text or ""))
+    return found[0] if found else None
+
+
+def calc_marks(smap: dict, turn_marks: "list[dict]") -> "tuple[list[Mark], str, bool]":
+    """The marks of a ``calc`` map: the cells it was made from (new marks of
+    ``path`` or of the open workbook) and one ``calc`` mark per result worth
+    a record, its inputs pointing at their marks. Returns the marks, the
+    path to keep them under and whether the file may be fingerprinted.
+    Pure apart from the ids (``turn_marks``: the turn's marks so far)."""
+    from .source_store import new_mark_id
+
+    path = str(smap.get("path") or "")
+    book = str(smap.get("workbook") or "")
+    hashed = bool(path)
+    if not book and path:
+        book, source = live_workbook(path)
+        if book:
+            path, hashed = source, False
+    if book:
+        hashed = False
+    cell_kind = EXCEL if book else "sheet"
+    by_key = _places(turn_marks)
+    calcs = [c for c in (smap.get("calcs") or []) if isinstance(c, dict)][:MAX_CALCS]
+    # Ids first, so a result can name an earlier (or a later) one.
+    refs: dict[str, tuple[str, Any, str]] = {}
+    for c in calcs:
+        ref = str(c.get("ref") or "")
+        fig = _first_figure(c.get("shown"))
+        if ref and fig is not None and ref not in refs:
+            refs[ref] = (new_mark_id(), fig, str(c.get("shown") or ""))
+    out: list[Mark] = []
+    cells: dict[tuple[str, str], str] = {}
+
+    def where(sheet: str, cell: str) -> dict:
+        loc = {"sheet": sheet, "cell": cell}
+        if book:
+            loc["workbook"] = book
+        return loc
+
+    def cell_mark(sheet: str, cell: str, shown: str, context: str) -> str:
+        place = (sheet, cell)
+        if place in cells:
+            return cells[place]
+        fig = _first_figure(shown)
+        if fig is None or len(cells) >= MAX_MARKS_PER_READ:
+            return ""
+        mid = new_mark_id()
+        words = _mask(context or f"{sheet}!{cell}: {shown}")[:CONTEXT_CHARS]
+        out.append(Mark(where(sheet, cell), fig.raw, fig.key, words, mid, cell_kind))
+        cells[place] = mid
+        return mid
+
+    for c in calcs:
+        got = refs.get(str(c.get("ref") or ""))
+        if got is None:
+            continue
+        mid, fig, shown = got
+        inputs: list[dict] = []
+        more = max(0, int(c.get("more") or 0))
+        for inp in c.get("inputs") or []:
+            if not isinstance(inp, dict):
+                continue
+            if len(inputs) >= MAX_CALC_INPUTS:
+                more += 1
+                continue
+            if inp.get("cell"):
+                sheet = str(inp.get("sheet") or "")[:31]
+                cell = str(inp.get("cell") or "").replace("$", "").upper()[:12]
+                text = str(inp.get("shown") or "")[:80]
+                cid = cell_mark(sheet, cell, text, str(inp.get("context") or ""))
+                inputs.append({"shown": text, "sheet": sheet, "cell": cell, "ids": [cid] if cid else []})
+            elif inp.get("name"):
+                named = refs.get(str(inp.get("ref") or ""))
+                inputs.append({"name": _mask(str(inp["name"]))[:80],
+                               "shown": (named[2] if named else str(inp.get("shown") or ""))[:80],
+                               "ids": [named[0]] if named and named[0] != mid else []})
+            elif inp.get("figure"):
+                text = str(inp["figure"])[:40]
+                key = str(inp.get("key") or "") or mark_key(text)
+                inputs.append({"shown": text, "ids": list(by_key.get(key, []))[:MAX_IDS_PER_LINK]})
+        label = _mask(str(c.get("label") or "").strip())[:80]
+        expr = _mask(str(c.get("expression") or "").strip())[:EXPRESSION_CHARS]
+        loc: dict[str, Any] = {"expression": expr, "inputs": inputs}
+        if label:
+            loc["label"] = label
+        if more:
+            loc["more"] = more
+        place = c.get("place") if isinstance(c.get("place"), dict) else None
+        if place and place.get("cell"):
+            loc.update(where(str(place.get("sheet") or "")[:31],
+                             str(place.get("cell") or "").replace("$", "").upper()[:12]))
+        said = f"{label}: {expr} = {shown}" if label else f"{expr} = {shown}"
+        out.append(Mark(loc, fig.raw, fig.key, _clip(said, 0, 0), mid, CALC))
+    return out, path, hashed
+
+
+def _write_calc(engine: Any, turn: SourceTurn, smap: dict, invocation_id: str) -> int:
+    from .source_store import write_marks
+
+    so_far, _reads = turn.snapshot()
+    marks, path, hashed = calc_marks(smap, so_far)
+    rows = write_marks(
+        engine, marks, path=path, kind=CALC,
+        thread_id=turn.chat(), turn_id=turn.turn_id, invocation_id=invocation_id,
+        file_sha256=file_hash(path) if marks and hashed and path else "",
+    ) if marks else []
+    turn.took(rows, read=smap.get("read") is True)
+    return len(rows)
 
 
 def record_attachment(engine: Any, turn: "SourceTurn | None", text: str, smap: "dict | None", *,
@@ -577,7 +881,14 @@ def _address(dest: str) -> str:
 
 
 def _is_figure_address(dest: str) -> bool:
-    return _address(dest).lower().startswith(SOURCE_LINK_PREFIX)
+    """A figure's link, or (v1.710.0, 30-b) a cell of a workbook open in
+    Excel: only Iron Jarvis's own record makes either."""
+    address = _address(dest).lower()
+    return address.startswith(SOURCE_LINK_PREFIX) or address.startswith(EXCEL_LINK_PREFIX)
+
+
+def _has_place_link(text: str) -> bool:
+    return SOURCE_LINK_PREFIX in text or EXCEL_LINK_PREFIX in text
 
 
 def _label(text: str) -> str:
@@ -676,7 +987,10 @@ def _unlink(text: str, labels: "set[str]") -> str:
 
 def strip_model_links(text: str) -> str:
     """Every figure link in ``text`` turned back into its words: only Iron
-    Jarvis's own record makes one. By the address the page would RESOLVE,
+    Jarvis's own record makes one. v1.710.0 (30-b): a cell link
+    (``#excel/…``) too: the answers no longer tell the model how to write
+    one (``excel_live.link_hint`` is retired), a cell's link is drawn from
+    the record of what was read in Excel. By the address the page would RESOLVE,
     whatever way it is written: ``[x](#source/…)``, ``[x](<#source/…>)``,
     ``[x](\\#source/…)``, ``[x](&#35;source/…)``, link words with brackets
     inside or a line break, a line break before the address, and a
@@ -712,7 +1026,7 @@ def history_without_figure_links(messages: Any) -> list:
         for m in items:
             role = m.get("role") if isinstance(m, dict) else getattr(m, "role", None)
             content = m.get("content") if isinstance(m, dict) else getattr(m, "content", None)
-            if role != "assistant" or not isinstance(content, str) or SOURCE_LINK_PREFIX not in content:
+            if role != "assistant" or not isinstance(content, str) or not _has_place_link(content):
                 out.append(m)
                 continue
             plain = strip_model_links(content)
@@ -767,34 +1081,119 @@ def _blank_paths(scan: str) -> str:
         lambda m: "\x00" * (m.end() - m.start()) if _is_path_word(m.group(0)) else m.group(0), scan)
 
 
+def excel_cell_link(workbook: str, sheet: str, cell: str) -> str:
+    """``#excel/<workbook>/<sheet>/<cell>``, each part percent-encoded (the
+    same address as ``excel_live.cell_link``, pinned equal)."""
+    from urllib.parse import quote
+
+    return EXCEL_LINK_PREFIX + "/".join(quote(str(x), safe="") for x in (workbook, sheet, cell))
+
+
+def _live_cells(marks: "list[dict]") -> "dict[str, tuple[str, str, str]]":
+    """key → (workbook, sheet, cell) for a figure whose EVERY record is a cell
+    of a workbook open in Excel: drawn as the press that shows that cell. A
+    figure also read from a file or worked out keeps its ``#source/`` link
+    (its chooser offers the cell too)."""
+    first: dict[str, tuple[str, str, str]] = {}
+    other: set[str] = set()
+    for m in marks:
+        key = str(m.get("key") or "")
+        if not key:
+            continue
+        loc = m.get("locator") or {}
+        if m.get("kind") == EXCEL and loc.get("workbook") and loc.get("sheet") and loc.get("cell"):
+            first.setdefault(key, (str(loc["workbook"]), str(loc["sheet"]), str(loc["cell"])))
+        else:
+            other.add(key)
+    return {k: v for k, v in first.items() if k not in other}
+
+
+#: The most sheet names one reply's cell names are looked for by.
+MAX_LIVE_SHEETS = 64
+
+
+def _live_sheets(marks: "list[dict]") -> "dict[str, set[tuple[str, str]]]":
+    """sheet name (case folded) → {(workbook, sheet)} of the workbooks open
+    in Excel this turn read a cell of (or worked a cell out in)."""
+    out: dict[str, set[tuple[str, str]]] = {}
+    for m in marks:
+        loc = m.get("locator") or {}
+        book, sheet = str(loc.get("workbook") or ""), str(loc.get("sheet") or "")
+        if book and sheet and m.get("kind") in (EXCEL, CALC):
+            if sheet.casefold() not in out and len(out) >= MAX_LIVE_SHEETS:
+                continue
+            out.setdefault(sheet.casefold(), set()).add((book, sheet))
+    return out
+
+
+def _cell_ref_rx(sheets: "dict[str, set[tuple[str, str]]]") -> "re.Pattern[str] | None":
+    """A cell named in a reply on one of ``sheets``: ``Monthly!E14``,
+    ``'Q1 Sales'!B13`` (a quote doubled inside), ``$B$13``. The names are
+    tried longest first, so "My Notes!B1" is never read as "Notes!B1"."""
+    if not sheets:
+        return None
+    names = sorted({s for pairs in sheets.values() for _b, s in pairs}, key=len, reverse=True)
+    bare = "|".join(re.escape(n) for n in names)
+    return re.compile(
+        r"(?:'((?:[^'\n]|'')+)'|(?<![\w'.])(" + bare + r"))!\$?([A-Za-z]{1,3})\$?([0-9]{1,7})(?![\w:(!$])",
+        re.IGNORECASE,
+    )
+
+
 def _link_line(line: str, by_key: "dict[str, list[str]]", seen: "set[str] | None",
-               dot: bool = True) -> str:
+               dot: bool = True, cells: "dict[str, tuple[str, str, str]] | None" = None,
+               sheets: "dict[str, set[tuple[str, str]]] | None" = None,
+               cell_rx: "re.Pattern[str] | None" = None) -> str:
     # Protected stretches are blanked (same length) for the search, so every
     # position still points into the real line.
     scan = _PROTECTED_RX.sub(lambda m: "\x00" * (m.end() - m.start()), line)
     scan = _blank_paths(scan)
-    figs = figures(scan)
-    if not figs:
-        return line
-    out: list[str] = []
-    last = 0
-    for fig in figs:
+    spans: list[tuple[int, int, str]] = []
+    if cell_rx is not None and sheets and "!" in scan:
+        # v1.710.0 (30-b): a cell of a workbook open in Excel that this turn
+        # read, named in the reply, shows that cell when pressed.
+        for m in cell_rx.finditer(scan):
+            if "\x00" in scan[m.start():m.end()]:
+                continue
+            sheet = (m.group(1) or "").replace("''", "'") if m.group(1) is not None else m.group(2)
+            books = sheets.get(str(sheet).casefold()) or set()
+            if len(books) != 1:
+                continue  # no such sheet read, or two open workbooks have one
+            book, real = next(iter(books))
+            cell = (m.group(3) + m.group(4)).upper()
+            spans.append((m.start(), m.end(),
+                          f"[{line[m.start():m.end()]}]({excel_cell_link(book, real, cell)})"))
+    for fig in figures(scan):
         if "\x00" in scan[fig.start:fig.end]:
             continue
+        if any(fig.start < e and fig.end > s for s, e, _t in spans):
+            continue
         ids = by_key.get(fig.key)
-        if ids:
-            target = ",".join(ids)
+        live = (cells or {}).get(fig.key)
+        if live:
+            # v1.710.0 (30-b): read only from cells of a workbook open in
+            # Excel: the press shows the cell there.
+            address = excel_cell_link(*live)
+        elif ids:
+            address = SOURCE_LINK_PREFIX + ",".join(ids)
         elif (seen is not None and fig.key in seen) or not dot:
             # In something the model was given this turn (a page, an e-mail,
             # memory, the user's own words) but not at a recorded place:
             # left as it is, never called "worked out". (``dot`` False: the
-            # model was shown a picture, whose figures no text can tell.)
+            # model was shown a picture, whose figures no text can tell, or
+            # the turn read no file.)
             continue
         else:
-            target = NO_RECORD
-        out.append(line[last:fig.start])
-        out.append(f"[{line[fig.start:fig.end]}]({SOURCE_LINK_PREFIX}{target})")
-        last = fig.end
+            address = SOURCE_LINK_PREFIX + NO_RECORD
+        spans.append((fig.start, fig.end, f"[{line[fig.start:fig.end]}]({address})"))
+    if not spans:
+        return line
+    out: list[str] = []
+    last = 0
+    for start, end, linked in sorted(spans):
+        out.append(line[last:start])
+        out.append(linked)
+        last = end
     out.append(line[last:])
     return "".join(out)
 
@@ -811,7 +1210,7 @@ def given_figures(*texts: Any) -> "set[str]":
             if value:
                 # A saved reply's figure link: its words count, never the
                 # digits of the record's id.
-                out.update(figures_in(strip_model_links(value) if SOURCE_LINK_PREFIX in value else value))
+                out.update(figures_in(strip_model_links(value) if _has_place_link(value) else value))
         elif isinstance(value, dict):
             take(value.get("content"))
             take(value.get("text"))
@@ -853,13 +1252,20 @@ def link_reply(reply: str, marks: "list[dict]", *, read_any: bool = True,
     spaces or a tab after a blank line, outside a list). A nested list item
     or a list item's next line indented as deep is words, and linked."""
     text = strip_model_links(str(reply or ""))
-    if not read_any or not text:
+    if not text or (not read_any and not marks):
         return text
+    # v1.710.0 (30-b): a turn that read no file but worked a figure out (or
+    # changed a cell in Excel) links what it has a record of, and calls no
+    # figure one with no record (D-30.1: only in replies that read a file).
+    dot = dot and read_any
     by_key = _places(marks)
+    cells = _live_cells(marks)
+    sheets = _live_sheets(marks)
+    cell_rx = _cell_ref_rx(sheets)
     lines = text.split("\n")
     for i, kind in enumerate(_line_kinds(lines)):
         if kind == "prose":
-            lines[i] = _link_line(lines[i], by_key, seen, dot)
+            lines[i] = _link_line(lines[i], by_key, seen, dot, cells, sheets, cell_rx)
     return "\n".join(lines)
 
 
@@ -915,7 +1321,7 @@ async def link_turn_reply(head: str, turn: "SourceTurn | None", *, given: Any = 
     if not head:
         return head
     marks, reads = turn.snapshot() if isinstance(turn, SourceTurn) else ([], 0)
-    if not reads and "](" not in head and "]:" not in head:
+    if not reads and not marks and "](" not in head and "]:" not in head:
         # No read and no link of any kind: nothing a model could have minted.
         return head
     try:
@@ -945,7 +1351,10 @@ def mark_key(text: str) -> str:
 
 
 __all__ = [
-    "CONTEXT_CHARS", "MAX_IDS_PER_LINK", "MAX_MARKS_PER_READ", "MAX_MARKS_PER_TURN", "Mark",
+    "CALC", "CONTEXT_CHARS", "EXCEL", "EXCEL_LINK_PREFIX", "MAX_CALCS", "MAX_CALC_INPUTS",
+    "MAX_IDS_PER_LINK", "MAX_MARKS_PER_READ", "MAX_MARKS_PER_TURN", "Mark",
+    "calc_map", "calc_marks", "cell_entry_at", "excel_cell_link", "excel_map", "expression_inputs",
+    "live_workbook", "remember_copy",
     "NO_RECORD", "NO_RECORD_WORDS", "PAGE_LABEL_RX", "SOURCE_LINK_PREFIX", "SourceTurn",
     "cell_entry", "cells_map", "file_hash", "given_figures", "grid_entries", "link_live_turn",
     "history_without_figure_links", "link_reply", "link_turn_reply", "mark_key",

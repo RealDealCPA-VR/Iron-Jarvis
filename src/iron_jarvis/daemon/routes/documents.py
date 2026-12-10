@@ -797,24 +797,61 @@ def register(app: FastAPI, d) -> None:
         if not marks:
             raise HTTPException(status_code=404, detail="No record of where this came from.")
         hashes: dict[str, str] = {}
-        for m in marks:
-            m["name"] = Path(m["path"]).name
-            from ...core.fs_policy import is_protected_path
+        from ...core.fs_policy import is_protected_path
+        from ...documents.sources import CALC, EXCEL
 
-            ok, _why = fs_read_ok(m["path"]) if m["path"] else (False, "")
-            ok = bool(ok) and not is_protected_path(m["path"])
-            if not ok:
-                m["context"] = ""  # the read policy says no now: not even the line
-            present = bool(ok) and Path(m["path"]).is_file()
-            m["present"] = present
-            m["changed"] = None
-            if present and m.get("file_sha256"):
-                if m["path"] not in hashes:
-                    hashes[m["path"]] = file_hash(m["path"])
-                now = hashes[m["path"]]
-                m["changed"] = bool(now) and now != m["file_sha256"]
+        def told(m: dict[str, Any]) -> dict[str, Any]:
+            """One mark as the page is told it: the read policy asked NOW."""
+            kind = m.get("kind")
+            path = str(m.get("path") or "")
+            loc = m.get("locator") or {}
+            m["name"] = Path(path).name if path else ""
+            if kind == EXCEL and loc.get("workbook"):
+                # v1.710.0 (30-b): a cell of a workbook open in Excel: its
+                # press asks Excel, never opens a file.
+                m["name"] = str(loc["workbook"])
+            if not path or (kind == EXCEL and not Path(path).is_absolute()):
+                # A calculation Iron Jarvis made (no file), or a workbook
+                # never saved: nothing for the read policy to ask about.
+                m["present"] = kind in (CALC, EXCEL)
+                m["changed"] = None
+            else:
+                ok, _why = fs_read_ok(path)
+                ok = bool(ok) and not is_protected_path(path)
+                if not ok:
+                    m["context"] = ""  # the read policy says no now: not even the line
+                    if kind == CALC:
+                        loc["expression"] = ""
+                        for inp in loc.get("inputs") or []:
+                            if isinstance(inp, dict):
+                                inp["shown"] = ""
+                present = bool(ok) and Path(path).is_file()
+                m["present"] = present
+                m["changed"] = None
+                if present and m.get("file_sha256"):
+                    if path not in hashes:
+                        hashes[path] = file_hash(path)
+                    now = hashes[path]
+                    m["changed"] = bool(now) and now != m["file_sha256"]
             for private in ("file_sha256", "thread_id", "turn_id"):
                 m.pop(private, None)
+            return m
+
+        marks = [told(m) for m in marks]
+        # v1.710.0 (idea 30-b): a worked-out figure comes with the marks of
+        # its inputs (one level: an input worked out itself is asked for
+        # when it is pressed), so "How this was worked out" opens in one ask.
+        for m in marks:
+            if m.get("kind") != CALC:
+                continue
+            inputs = [i for i in ((m.get("locator") or {}).get("inputs") or []) if isinstance(i, dict)]
+            ids = [str(x) for i in inputs for x in (i.get("ids") or []) if _re.fullmatch(r"src_[0-9a-f]{8,32}", str(x))]
+            found = {r["id"]: told(r) for r in _marks.get_marks(d.platform.engine, ids, cap=_marks.MAX_INPUT_LOOKUP)} if ids else {}
+            m["inputs"] = [
+                {"name": str(i.get("name") or ""), "shown": str(i.get("shown") or ""),
+                 "marks": [found[x] for x in (i.get("ids") or []) if x in found]}
+                for i in inputs
+            ]
         return {"marks": marks}
 
     @app.post("/documents/open")

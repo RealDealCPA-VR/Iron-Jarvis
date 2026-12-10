@@ -646,6 +646,45 @@ def _query_cells(path: Path, sheet: str, headers: list[str], rows: "list[tuple[i
     return {"source_map": smap} if smap else {}
 
 
+def _cell_inputs(title: str, ci: int, rows: "list[tuple[int, list[Any]]]",
+                 header: str = "") -> "tuple[list[dict[str, Any]], int]":
+    """The cells a column figure was made from, as a calculation's inputs
+    (``documents/sources.calc_map``): at most ``MAX_CALC_INPUTS``, and how
+    many more there were."""
+    from openpyxl.utils import get_column_letter
+
+    from .sources import MAX_CALC_INPUTS
+
+    col = get_column_letter(ci + 1)
+    out: list[dict[str, Any]] = []
+    more = 0
+    for row_no, values in rows:
+        v = values[ci] if ci < len(values) else None
+        if _as_number(v) is None:
+            continue
+        if len(out) >= MAX_CALC_INPUTS:
+            more += 1
+            continue
+        text = repr(v) if isinstance(v, float) else str(v)
+        out.append({"sheet": title, "cell": f"{col}{row_no}", "shown": text,
+                    "context": f"{title}!{col}{row_no}" + (f" · {header}" if header else "") + f": {text}"})
+    return out, more
+
+
+def _query_calcs(path: Path, calcs: "list[dict[str, Any]]") -> dict[str, Any]:
+    """``{"source_map": …}`` for the figures an ``excel_query`` worked out
+    (v1.710.0, idea 30-b): a sum or an average opens "How this was worked
+    out", each cell it was made from linked. ``{}`` when there is none.
+    Never raises."""
+    try:
+        from .sources import calc_map
+
+        smap = calc_map(calcs, path=str(path), read=True)
+    except Exception:  # noqa: BLE001 — a record is never worth a failed query
+        return {}
+    return {"source_map": smap} if smap else {}
+
+
 def _shown(v: Any) -> str:
     """A worked-out result as it is reported back."""
     if isinstance(v, bool):
@@ -936,9 +975,11 @@ class ExcelQueryTool(Tool):
                 ci = _col_index(str(args.get("column", "")), headers) if agg != "count" else -1
                 groups: dict[str, list[float]] = {}
                 counts: dict[str, int] = {}
-                for r in rows:
+                members: dict[str, list[tuple[int, list[Any]]]] = {}
+                for row_no, r in zip(row_nos, rows):
                     key = _cell_str(r[gi] if gi < len(r) else None).strip() or "(blank)"
                     counts[key] = counts.get(key, 0) + 1
+                    members.setdefault(key, []).append((row_no, r))
                     if ci >= 0:
                         n = _as_number(r[ci] if ci < len(r) else None)
                         if n is not None:
@@ -958,6 +999,7 @@ class ExcelQueryTool(Tool):
                             if rest else "")
                     tail += f"\nAll {len(everything)} group(s): {sum(counts.values())} row(s)"
                     all_groups = len(everything)
+                    placed_groups: dict[str, Any] = {}
                 else:
                     scored = {
                         k: (sum(v) if agg == "sum" else sum(v) / len(v))
@@ -979,6 +1021,29 @@ class ExcelQueryTool(Tool):
                         tail += (f"\nTotal of all {len(everything2)} group(s): "
                                  f"{_fmt_num(sum(scored.values()))}")
                     all_groups = len(everything2)
+                    # v1.710.0 (30-b): each listed group's figure, and the
+                    # total of all, show how they were worked out.
+                    column = str(args.get("column") or "")
+                    by = str(args.get("group_by") or "")
+                    head = headers[ci] if 0 <= ci < len(headers) else column
+
+                    def group_calcs() -> dict[str, Any]:
+                        calcs: list[dict[str, Any]] = []
+                        for n, (k, v) in enumerate(ranked2):
+                            cells, more = _cell_inputs(title, ci, members.get(k, []), str(head or ""))
+                            calcs.append({"ref": f"g{n}", "label": f"{k}",
+                                          "expression": f"{agg.upper()} of {column} where {by} is {k}",
+                                          "shown": _fmt_num(v), "inputs": cells, "more": more})
+                        if agg == "sum" and scored:
+                            calcs.append({"ref": "all", "label": f"Total of all {len(everything2)} group(s)",
+                                          "expression": f"SUM of {column} by {by}",
+                                          "shown": _fmt_num(sum(scored.values())),
+                                          "inputs": [{"name": str(c["label"]), "ref": c["ref"], "shown": c["shown"]}
+                                                     for c in calcs],
+                                          "more": len(rest2)})
+                        return _query_calcs(path, calcs)
+
+                    placed_groups = await asyncio.to_thread(group_calcs)
                 out = f"{title}: {agg} by {args.get('group_by')} ({len(rows)} rows)\n{body}{tail}"
                 if worked:
                     out += FORMULAS_WORKED_OUT_NOTE.format(n=worked)
@@ -988,6 +1053,7 @@ class ExcelQueryTool(Tool):
                     "sheet": title, "groups": result, "rows_scanned": len(rows),
                     "groups_total": all_groups,
                     "scan_truncated": truncated,
+                    **placed_groups,
                 })
 
             # Column aggregates: sum / avg / min / max / count.
@@ -1033,6 +1099,22 @@ class ExcelQueryTool(Tool):
                 where = [(n, r) for n, r in zip(row_nos, rows)
                          if _as_number(r[ci] if ci < len(r) else None) == value][:5]
                 placed = _query_cells(path, title, headers, where, only_col=ci)
+            elif op in ("sum", "avg"):
+                # v1.710.0 (30-b): a worked-out total or average shows how
+                # it was built, each cell it was made from linked.
+                head = headers[ci] if ci < len(headers) else ""
+                said = f"{op.upper()} of {args.get('column')}"
+                count = len(nums)
+
+                def total_calc() -> dict[str, Any]:
+                    cells, more = _cell_inputs(title, ci, list(zip(row_nos, rows)), str(head or ""))
+                    return _query_calcs(path, [{
+                        "ref": "q", "label": said,
+                        "expression": f"{said} on {title} ({count} figures)",
+                        "shown": _fmt_num(value), "inputs": cells, "more": more,
+                    }])
+
+                placed = await asyncio.to_thread(total_calc)
             return ToolResult(ok=True, output=out, data={
                 "sheet": title, "op": op, "column": args.get("column"),
                 "value": value, "rows_considered": len(rows),

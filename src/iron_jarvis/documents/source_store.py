@@ -41,6 +41,9 @@ log = logging.getLogger(__name__)
 ORPHAN_DAYS = 2
 #: How many marks one request may ask for (a link's chooser holds at most 6).
 MAX_LOOKUP = 12
+#: How many marks a worked-out figure's inputs are read with (v1.710.0, 30-b:
+#: 40 inputs, each at most 6 places).
+MAX_INPUT_LOOKUP = 240
 
 
 def new_mark_id() -> str:
@@ -62,7 +65,10 @@ class SourceMark(SQLModel, table=True):
     path: str = ""
     #: The file's bytes when it was read ("" when it was too large to hash).
     file_sha256: str = ""
-    #: pdf | docx | text | csv | sheet | pptx
+    #: pdf | docx | text | csv | sheet | pptx; v1.710.0 (30-b): ``calc`` (a
+    #: figure Iron Jarvis worked out, its locator the calculation and the
+    #: marks of its inputs) and ``excel`` (a cell of a workbook open in Excel,
+    #: ``{workbook, sheet, cell}``).
     kind: str = ""
     #: ``{page, line}`` / ``{paragraph}`` / ``{table, row, col}`` / ``{line}``
     #: (``col`` too for a CSV) / ``{sheet, cell}``.
@@ -117,16 +123,19 @@ def write_marks(
     rows: list[dict[str, Any]] = []
     out: list[dict[str, Any]] = []
     for m in marks:
-        mid = new_mark_id()
+        # v1.710.0 (30-b): a mark may bring its own id (the marks of one
+        # calculation point at each other) and its own kind (``calc``).
+        mid = str(getattr(m, "mark_id", "") or "") or new_mark_id()
+        mkind = str(getattr(m, "kind", "") or "") or str(kind)
         rows.append(row_values(
             SourceMark,
             id=mid, thread_id=str(thread_id or ""), turn_id=str(turn_id or ""),
             invocation_id=str(invocation_id or ""), path=str(path),
-            file_sha256=str(file_sha256 or ""), kind=str(kind),
+            file_sha256=str(file_sha256 or ""), kind=mkind,
             locator_json=json.dumps(m.locator, sort_keys=True),
             shown=m.shown, key=m.key, context=m.context, kept=bool(kept),
         ))
-        out.append({"id": mid, "key": m.key, "path": str(path), "kind": str(kind),
+        out.append({"id": mid, "key": m.key, "path": str(path), "kind": mkind,
                     "locator": dict(m.locator)})
     if not ensure_table(engine):
         return []
@@ -158,9 +167,10 @@ def as_dict(row: SourceMark) -> dict[str, Any]:
     }
 
 
-def get_marks(engine: Any, ids: "list[str]") -> "list[dict[str, Any]]":
-    """The rows for ``ids``, in the order asked; unknown ids are left out."""
-    wanted = [i for i in dict.fromkeys(ids) if i][:MAX_LOOKUP]
+def get_marks(engine: Any, ids: "list[str]", *, cap: int = MAX_LOOKUP) -> "list[dict[str, Any]]":
+    """The rows for ``ids``, in the order asked; unknown ids are left out.
+    ``cap`` (v1.710.0): a calculation's inputs are read in one go."""
+    wanted = [i for i in dict.fromkeys(ids) if i][:max(1, int(cap))]
     if not wanted or not ensure_table(engine):
         return []
     with session_scope(engine) as db:
@@ -208,6 +218,6 @@ def home_turn(engine: Any, turn_id: str, thread_id: str) -> int:
 
 
 __all__ = [
-    "MAX_LOOKUP", "ORPHAN_DAYS", "SourceMark", "as_dict", "drop_kept_paths", "drop_thread", "ensure_table",
+    "MAX_INPUT_LOOKUP", "MAX_LOOKUP", "ORPHAN_DAYS", "SourceMark", "as_dict", "drop_kept_paths", "drop_thread", "ensure_table",
     "get_marks", "home_turn", "new_mark_id", "write_marks",
 ]

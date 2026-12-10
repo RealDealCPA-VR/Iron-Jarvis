@@ -262,8 +262,20 @@ def how(grid: Grid, sheet: str, col: int, row: int, depth: int = 3) -> dict:
     lines: list[str] = []
     inputs: dict[str, str] = {}
     seen: set[tuple[str, int, int]] = set()
+    # v1.710.0 (idea 30-b): the same walk as a record: every cell met, its
+    # value, its formula (None: typed in) and the cells it was made from,
+    # so a worked-out figure can show how it was built (``nodes``).
+    nodes: dict[str, dict] = {}
 
-    def cell_line(s: str, c: int, r: int, level: int, quiet: bool = False) -> None:
+    def node(s: str, c: int, r: int, value: Any, formula: "str | None", why: str, label: str) -> dict:
+        name = f"{s}!{_col_letters(c)}{r}"
+        got = nodes.get(name)
+        if got is None:
+            got = nodes[name] = {"sheet": s, "cell": f"{_col_letters(c)}{r}", "value": value,
+                                 "why": why, "formula": formula, "label": label, "from": [], "more": 0}
+        return got
+
+    def cell_line(s: str, c: int, r: int, level: int, quiet: bool = False, parent: "dict | None" = None) -> None:
         if not budget.spend():
             return
         value, why = _value(grid, s, c, r)
@@ -273,6 +285,10 @@ def how(grid: Grid, sheet: str, col: int, row: int, depth: int = 3) -> dict:
         tag = f" ({label})" if label else ""
         pad = "  " * level
         arr = _array(grid, s, c, r) if f is None else None
+        here = node(s, c, r, value, f if f is not None else (arr[2] if arr is not None and (arr[0], arr[1]) == (c, r) else None),
+                    why, label)
+        if parent is not None and name not in parent["from"]:
+            parent["from"].append(name)
         if f is None and arr is None:
             lines.append(f"{pad}{name}{tag} = {show(value)}  [typed in]")
             inputs.setdefault(name, f"{show(value)}{tag}")
@@ -298,14 +314,15 @@ def how(grid: Grid, sheet: str, col: int, row: int, depth: int = 3) -> dict:
         if level >= depth:
             if refs_of(f, s, grid) and not quiet:
                 lines.append(f"{pad}  (goes deeper; ask with a larger depth, or about this cell)")
+            here["deeper"] = True
             return
         for ref in refs_of(f, s, grid):
             if ref.single:
-                cell_line(ref.sheet, ref.c1, ref.r1, level + 1)
+                cell_line(ref.sheet, ref.c1, ref.r1, level + 1, parent=here)
             else:
-                range_lines(ref, level + 1)
+                range_lines(ref, level + 1, here)
 
-    def range_lines(ref: Ref, level: int) -> None:
+    def range_lines(ref: Ref, level: int, parent: "dict | None" = None) -> None:
         if not budget.spend():
             return
         pad = "  " * level
@@ -319,14 +336,47 @@ def how(grid: Grid, sheet: str, col: int, row: int, depth: int = 3) -> dict:
         lines.append(f"{pad}{ref.label()}  [{total} cells, {kind}{scope}]")
         at_edge = level + 1 >= depth
         for c, r in cells[:MAX_RANGE_SHOWN]:
-            cell_line(ref.sheet, c, r, level + 1, quiet=at_edge)
+            cell_line(ref.sheet, c, r, level + 1, quiet=at_edge, parent=parent)
         if total > MAX_RANGE_SHOWN:
             lines.append(f"{pad}  (+{total - MAX_RANGE_SHOWN} more cells in {ref.label()})")
+            if parent is not None:
+                parent["more"] += total - MAX_RANGE_SHOWN
         if at_edge and formulas:
             lines.append(f"{pad}  (these go deeper; ask about one of them, or with a larger depth)")
 
     cell_line(sheet, col, row, 0)
-    return {"lines": lines, "inputs": inputs, "cut": budget.cut}
+    return {"lines": lines, "inputs": inputs, "cut": budget.cut, "nodes": nodes}
+
+
+def how_calcs(nodes: "dict[str, dict]") -> "list[dict]":
+    """v1.710.0 (idea 30-b): a ``how`` walk as calculations for the record
+    (``documents/sources.calc_map``): each cell the walk opened whose value
+    a formula worked out is one calculation (its formula, its place), made
+    from the cells it reads: another worked-out cell by its ref, a typed-in
+    cell (or one the walk did not open) as a cell. The cell asked about
+    first. Pure."""
+    out: list[dict] = []
+    for name, n in nodes.items():
+        if n.get("formula") is None or n.get("why") or n.get("deeper") or not n.get("from") and not n.get("more"):
+            continue
+        inputs: list[dict] = []
+        for kid in n["from"]:
+            k = nodes.get(kid) or {}
+            opened = k.get("formula") is not None and not k.get("why") and not k.get("deeper") and (k.get("from") or k.get("more"))
+            if opened:
+                inputs.append({"name": kid, "ref": kid, "shown": show(k.get("value"))})
+            else:
+                inputs.append({"sheet": k.get("sheet", ""), "cell": k.get("cell", ""),
+                               "shown": show(k.get("value")),
+                               "context": f"{kid}" + (f" ({k['label']})" if k.get("label") else "") + f": {show(k.get('value'))}"})
+        formula = str(n["formula"])
+        out.append({
+            "ref": name, "label": name + (f" ({n['label']})" if n.get("label") else ""),
+            "expression": formula if formula.startswith("=") else f"={formula}",
+            "shown": show(n.get("value")), "place": {"sheet": n["sheet"], "cell": n["cell"]},
+            "inputs": inputs, "more": int(n.get("more") or 0),
+        })
+    return out
 
 
 def _all_formulas(grid: Grid) -> "tuple[list[tuple[str, int, int, str]], bool]":
@@ -960,34 +1010,18 @@ class ExcelTraceTool(Tool):
             except Exception as exc:  # noqa: BLE001
                 return ToolResult(ok=False, error=_open_error(exc, path))
             try:
-                res = _run(grid, path, mode, args)
-                if res.ok and str(args.get("path") or "").strip().lower().startswith("live:"):
-                    # The workbook is open in Excel: say how to write a cell
-                    # so the user can jump to it (documents/excel_live.py).
-                    from .excel_live import link_hint
-
-                    sheet, _, cell = _example_cell(res.data).partition("!")
-                    return ToolResult(ok=True, output=res.output + "\n" + link_hint(path.name, sheet, cell), data=res.data)
-                return res
+                # v1.710.0 (idea 30-b): a 'how' answer carries the record of
+                # how its figures were built (``source_map``, documents/
+                # sources.calc_map); a workbook open in Excel is recorded by
+                # its cells there, so a figure shows its cell in Excel with
+                # no link written by the model (``link_hint`` is retired).
+                return _run(grid, path, mode, args)
             except (ValueError, FormulaError) as exc:
                 return ToolResult(ok=False, error=str(exc))
             finally:
                 grid.close()
 
         return await asyncio.to_thread(work)
-
-
-def _example_cell(data: Any) -> str:
-    """One cell this answer is about, as Sheet!B13 ("" when it names none)."""
-    if not isinstance(data, dict):
-        return ""
-    for key in ("cell", "target"):
-        if isinstance(data.get(key), str) and "!" in data[key]:
-            return data[key]
-    for row in data.get("watch") or []:
-        if isinstance(row, dict) and "!" in str(row.get("cell") or ""):
-            return str(row["cell"])
-    return ""
 
 
 def _run(grid: Grid, path: Path, mode: str, args: dict[str, Any]) -> ToolResult:
@@ -1005,7 +1039,16 @@ def _run(grid: Grid, path: Path, mode: str, args: dict[str, Any]) -> ToolResult:
                 lines.append("typed-in inputs it rests on: " + "; ".join(f"{k} = {v}" for k, v in list(got["inputs"].items())[:30]))
             if got["cut"]:
                 lines.append("(cut: the chain is larger than one answer shows; ask about a cell further down)")
-            return ToolResult(ok=True, output="\n".join(lines), data={"cell": where, "inputs": got["inputs"], "cut": got["cut"]})
+            data: dict[str, Any] = {"cell": where, "inputs": got["inputs"], "cut": got["cut"]}
+            try:
+                from .sources import calc_map
+
+                smap = calc_map(how_calcs(got.get("nodes") or {}), path=str(path), read=True)
+            except Exception:  # noqa: BLE001 — a record is never worth a failed answer
+                smap = None
+            if smap:
+                data["source_map"] = smap
+            return ToolResult(ok=True, output="\n".join(lines), data=data)
         got = affects(grid, s, c, r, int(args.get("depth") or 3))
         head = f"Cells in {name} that use {where} ({got['count']}; indented lines use the one above):"
         if not got["count"]:

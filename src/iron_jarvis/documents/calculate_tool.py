@@ -157,5 +157,35 @@ class CalculateTool(Tool):
                 error="\n".join(lines) + f"\nFunctions it knows: {', '.join(SUPPORTED)}",
                 data={"results": rows},
             )
-        return ToolResult(ok=True, output="\n".join(lines),
-                          data={"results": rows, "failed": failed})
+        data: dict[str, Any] = {"results": rows, "failed": failed}
+        smap = calc_record(rows)
+        if smap:
+            data["source_map"] = smap
+        return ToolResult(ok=True, output="\n".join(lines), data=data)
+
+
+def calc_record(rows: "list[dict[str, Any]]") -> "dict[str, Any] | None":
+    """v1.710.0 (idea 30-b): the record of what this call worked out
+    (``documents/sources.calc_map``): each result as the answer says it,
+    its expression, and its inputs: each figure written in it (matched by
+    value to where the turn read it) and each earlier result used by its
+    label. A worked-out figure in the reply then opens "How this was worked
+    out". It reads no file. Never raises."""
+    try:
+        from .sources import calc_map, expression_inputs
+
+        names: dict[str, str] = {}
+        calcs = []
+        for i, r in enumerate(rows):
+            if "value" not in r:
+                continue
+            ref = f"r{i + 1}"
+            calcs.append({"ref": ref, "label": "" if str(r["label"]).startswith("#") else r["label"],
+                          "expression": r["expression"], "shown": shown(r["value"]),
+                          "inputs": expression_inputs(r["expression"], names)})
+            label = str(r.get("label") or "")
+            if _LABEL_RX.match(label):
+                names[label.lower()] = ref
+        return calc_map(calcs, read=False)
+    except Exception:  # noqa: BLE001 — a record is never worth a failed answer
+        return None

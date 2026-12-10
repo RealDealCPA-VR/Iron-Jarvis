@@ -61,12 +61,86 @@ export interface SourceMark {
   path: string;
   name: string;
   kind: string;
-  locator: Record<string, number | string>;
+  // A calculation's locator also holds its expression and inputs (30-b).
+  locator: Record<string, unknown>;
   shown: string;
   key: string;
   context: string;
   present: boolean;
   changed: boolean | null;
+  /** A worked-out figure's inputs, each with the marks it was matched to
+   *  (v1.710.0, idea 30-b; GET /sources answers them one level deep). */
+  inputs?: CalcInput[];
+}
+
+// --- A worked-out figure (v1.710.0, idea 30-b) ------------------------------
+// A total Jarvis worked out (`calculate`, a workbook's own formula traced, a
+// sheet's sum) is recorded as a calculation: pressing it opens "How this was
+// worked out" beside the chat, each input linked to its own page or cell. A
+// cell of a workbook open in Excel shows that cell in Excel. Twin of
+// documents/sources.py (CALC, EXCEL).
+export const CALC_KIND = "calc";
+export const EXCEL_KIND = "excel";
+/** The window event the chat page answers with "How this was worked out". */
+export const OPEN_WORKING_EVENT = "ij:open-working";
+export const MADE_FROM = "Made from";
+export const INPUT_NO_RECORD = "No record of where this number came from.";
+export const WORKED_OUT_TOO = "Worked out too: show how";
+export const WORKING_BACK = "Back";
+export const CLOSE_WORKING = "Close how this was worked out";
+export const SHOW_CELL = "Show this cell";
+
+export interface CalcInput {
+  /** An earlier result used by its name ("travel"), or "". */
+  name: string;
+  shown: string;
+  marks: SourceMark[];
+}
+
+/** A figure Jarvis worked out. */
+export function isCalc(mark: SourceMark | null | undefined): boolean {
+  return !!mark && mark.kind === CALC_KIND;
+}
+
+/** The cell a mark of a workbook open in Excel shows, or null. */
+export function excelTargetOf(mark: SourceMark | null | undefined): { workbook: string; sheet: string; cell: string } | null {
+  const loc = mark?.locator || {};
+  const { workbook, sheet, cell } = loc as Record<string, unknown>;
+  if (typeof workbook !== "string" || typeof sheet !== "string" || typeof cell !== "string") return null;
+  if (!workbook || !sheet || !cell) return null;
+  return { workbook, sheet, cell };
+}
+
+/** The calculation as the record keeps it. */
+export function calcOf(mark: SourceMark): { label: string; expression: string; more: number } {
+  const loc = (mark.locator || {}) as Record<string, unknown>;
+  return {
+    label: typeof loc.label === "string" ? loc.label : "",
+    expression: typeof loc.expression === "string" ? loc.expression : "",
+    more: Number(loc.more) > 0 ? Number(loc.more) : 0,
+  };
+}
+
+/** A worked-out figure in words, where the panel cannot open. */
+export function workingWords(mark: SourceMark): string {
+  const { label, expression } = calcOf(mark);
+  const sum = expression ? `${expression} = ${mark.shown}` : mark.shown;
+  return `${HOW_WORKED_OUT}: ${label ? `${label}: ` : ""}${sum}`;
+}
+
+/** Ask the chat page to show how a figure was worked out. True when it did. */
+export function openWorking(mark: SourceMark): boolean {
+  if (typeof window === "undefined") return false;
+  const ev = new CustomEvent(OPEN_WORKING_EVENT, { detail: { mark }, cancelable: true });
+  window.dispatchEvent(ev);
+  return ev.defaultPrevented;
+}
+
+/** Where a mark is, in words, for a chooser or an input: "cell B4 on Data of
+ *  budget.xlsx", "page 7, line 3 of statement.pdf". */
+export function markWhere(mark: SourceMark): string {
+  const at = atOf(mark);
+  return mark.name ? `${placeWords(at)} of ${mark.name}` : placeWords(at);
 }
 
 /** The figure link a reply carries, or null when the link is an ordinary one. */
@@ -82,7 +156,7 @@ export function parseSourceHref(href: string | undefined | null): SourceHref | n
 /** A mark's place, for the preview beside the chat. */
 export function atOf(mark: SourceMark): SourceAt {
   const at: SourceAt = { shown: mark.shown, context: mark.context, id: mark.id };
-  const loc = mark.locator || {};
+  const loc = (mark.locator || {}) as Record<string, unknown>;
   for (const k of ["page", "line", "col", "paragraph", "table", "row"] as const) {
     const v = Number(loc[k]);
     if (Number.isFinite(v) && v > 0) at[k] = v;
@@ -185,12 +259,14 @@ export function openPlace(path: string, at: SourceAt): boolean {
 
 // A figure link: its words (brackets may nest one level), then the address,
 // bare or in <…>. Twin of documents/sources.py (strip_model_links).
+// v1.710.0 (30-b): a cell's link ("#excel/…") too, which the record draws.
 const LINK_RX =
-  /!?\[((?:[^[\]\n\\]|\\.|\[(?:[^[\]\n\\]|\\.)*\])*)\]\(\s*<?#source\/[^)\n]*\)/g;
+  /!?\[((?:[^[\]\n\\]|\\.|\[(?:[^[\]\n\\]|\\.)*\])*)\]\(\s*<?#(?:source|excel)\/[^)\n]*\)/g;
 
-/** A reply's words without its figure links (Copy message keeps the words). */
+/** A reply's words without its figure and cell links (Copy message keeps
+ *  the words). */
 export function withoutPlaceLinks(text: string): string {
-  return text && text.includes(SOURCE_LINK_PREFIX) ? text.replace(LINK_RX, "$1") : text;
+  return text && (text.includes(SOURCE_LINK_PREFIX) || text.includes("#excel/")) ? text.replace(LINK_RX, "$1") : text;
 }
 
 /** A stable key for a place (the preview remounts when it changes). */

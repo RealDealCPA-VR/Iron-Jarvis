@@ -338,6 +338,11 @@ def snapshot(home: "str | Path", workbook: str) -> "tuple[Path | None, dict]":
     if bad:
         _unlink(path)
         return None, {"ok": False, "code": "not_readable", "error": bad}
+    # v1.710.0 (30-b): a figure read from this copy is recorded as the open
+    # workbook's cell (documents/sources.live_workbook).
+    from .sources import remember_copy  # noqa: PLC0415
+
+    remember_copy(path, str(out.get("workbook") or path.name), str(out.get("source") or ""))
     return path, out
 
 
@@ -495,8 +500,35 @@ def render_look(out: dict) -> str:
         if fl:
             lines.append("formulas:")
             lines.extend("  " + x for x in fl)
-        lines.append(link_hint(str(rng.get("workbook") or ""), str(rng.get("sheet") or ""), str(rng["address"]).split(":")[0]))
     return "\n".join(lines)
+
+
+def look_cells_map(rng: "dict | None", *, read: bool = True) -> "dict | None":
+    """v1.710.0 (idea 30-b): the figures of a range read from a workbook
+    open in Excel, each at its cell, for the chat's record of what was read
+    (``documents/sources.excel_map``): a figure in the reply then shows its
+    cell in Excel when pressed, with no link written by the model. None
+    when the range holds no figure. Never raises."""
+    if not isinstance(rng, dict) or not rng.get("address"):
+        return None
+    try:
+        from .sources import cell_entry, excel_map  # noqa: PLC0415
+
+        r1, c1 = _split_a1(str(rng["address"]).split(":")[0].replace("$", "").upper())
+        if not r1 or not c1:
+            return None
+        sheet = str(rng.get("sheet") or "")
+        entries = []
+        for i, row in enumerate(rng.get("rows") or []):
+            if not isinstance(row, (list, tuple)):
+                continue
+            label = next((v for v in row if isinstance(v, str) and v.strip()), "")
+            for j, value in enumerate(row):
+                entries.append(cell_entry(sheet, r1 + i, c1 + j, value,
+                                          label=label if label is not value else ""))
+        return excel_map(str(rng.get("workbook") or ""), entries, path=str(rng.get("path") or ""), read=read)
+    except Exception:  # noqa: BLE001 — a record is never worth a failed look
+        return None
 
 
 def _val(v: Any) -> str:
@@ -513,6 +545,20 @@ def render_changes(out: dict, limit: int = 40) -> "list[str]":
     if total > limit:
         lines.append(f"  (+{total - limit} more changed cell(s))")
     return lines
+
+
+def changed_cells_map(workbook: str, changes: "list[dict]", *, path: str = "") -> "dict | None":
+    """v1.710.0 (30-b): the record of the cells a change left, each with
+    its value now (``documents/sources.excel_map``, ``read`` False). Never
+    raises."""
+    try:
+        from .sources import cell_entry_at, excel_map  # noqa: PLC0415
+
+        entries = [cell_entry_at(str(c.get("sheet") or ""), str(c.get("cell") or ""), c.get("after"))
+                   for c in changes[:400] if isinstance(c, dict)]
+        return excel_map(workbook, entries, path=path, read=False)
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def change_summary(out: dict) -> str:
@@ -577,8 +623,14 @@ class ExcelLiveLookTool(Tool):
             if bad:
                 return ToolResult(ok=False, error=bad)
         await asyncio.to_thread(hide_unreadable, out)
+        # The record first: render and the data below drop no part of it,
+        # but ``hide_unreadable`` already left out a workbook Jarvis may not
+        # read (its range was refused above).
+        smap = look_cells_map(rng) if rng else None
         text = render_look(out)
         data = {k: out[k] for k in ("excel_open", "workbooks", "active", "range", "protected_view") if k in out}
+        if smap:
+            data["source_map"] = smap
         if args.get("show") and rng and str(getattr(ctx, "rehearsal_id", "") or ""):
             # Leap 06-a: a rehearsal LOOKS for real but never moves Excel. A
             # move brings Excel to the front and changes the user's workbook,
@@ -852,9 +904,6 @@ class ExcelLiveEditTool(Tool):
                          + (f" The workbook as it was before is kept as a copy at {out['copy']}." if out.get("copy") else ""))
         else:
             lines.append("The user can undo this whole call from the chat (Undo on the change line). " + CLEARS_CTRL_Z)
-        first = next(iter(out.get("changes") or []), None)
-        if first:
-            lines.append(link_hint(name, str(first.get("sheet") or ""), str(first.get("cell") or "")))
         card = {"title": "Excel changed", "key": f"excel:{name}", "label": name, "old": None,
                 "new": change_summary(out), "change_id": held["change_id"]}
         data = {
@@ -863,6 +912,11 @@ class ExcelLiveEditTool(Tool):
             "steps": [str(s.get("summary") or s.get("op")) for s in out.get("steps") or []],
             "copy": out.get("copy") or "", "excel_change": card,
         }
+        # v1.710.0 (30-b): the cells as they are now, so a figure the reply
+        # says of them shows its cell when pressed. A change reads no file.
+        smap = changed_cells_map(name, out.get("changes") or [], path=str(out.get("path") or ""))
+        if smap:
+            data["source_map"] = smap
         return ToolResult(ok=True, output="\n".join(lines), data=data)
 
 
@@ -961,7 +1015,10 @@ async def now_of_look(out: dict) -> dict:
 
 #: A CELL THE USER CAN JUMP TO (v1.467.0). A reply names a cell as a markdown
 #: link whose address is only a fragment, "#excel/<workbook>/<sheet>/<cell>"
-#: (each part percent-encoded). The chat draws it as a press that asks
+#: (each part percent-encoded). v1.710.0 (idea 30-b): the link is drawn by
+#: code from the record of the cells a turn read (``documents/sources``),
+#: never written by the model: the answers no longer say how (``link_hint``
+#: is retired), and a link the model writes is turned back into words. The chat draws it as a press that asks
 #: POST /excel/live/goto, which selects the cell in Excel and brings Excel
 #: forward. It reads and changes nothing. dashboard/lib/excelCellLink.ts is
 #: the twin of CELL_LINK_PREFIX and CELL_RX (pinned equal).
@@ -974,16 +1031,6 @@ def cell_link(workbook: str, sheet: str, cell: str) -> str:
     from urllib.parse import quote  # noqa: PLC0415
 
     return CELL_LINK_PREFIX + "/".join(quote(str(x), safe="") for x in (workbook, sheet, cell))
-
-
-def link_hint(workbook: str, sheet: str = "", cell: str = "") -> str:
-    """One line for a tool's answer: how to write a cell so the user can
-    jump to it."""
-    sheet, cell = sheet or "Sheet1", (cell or "A1").replace("$", "")
-    return (
-        f"To let the user jump to a cell, write it as a link like [{sheet}!{cell}]({cell_link(workbook, sheet, cell)}) "
-        "(a space in a name is %20): clicking it shows that cell in Excel."
-    )
 
 
 def clean_cell_target(workbook: Any, sheet: Any, cell: Any) -> "tuple[str, str, str] | None":

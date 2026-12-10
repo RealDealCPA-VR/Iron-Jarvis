@@ -1,21 +1,41 @@
 "use client";
 
 import { Children, isValidElement, useState, type ReactNode } from "react";
-import { get } from "@/lib/api";
+import { get, post } from "@/lib/api";
+import { EXCEL_SHOW_FAILED } from "@/lib/excelCellLink";
 import {
   atOf,
+  excelTargetOf,
   FILE_CHANGED,
   FILE_GONE,
+  HOW_WORKED_OUT,
+  isCalc,
   marksForFigure,
+  markWhere,
   NO_RECORD_WORDS,
   openPlace,
+  openWorking,
   PLACE_FAILED,
   placeWords,
   readFromWords,
   SHOW_PLACE_TITLE,
+  workingWords,
   type SourceHref,
   type SourceMark,
 } from "@/lib/sourceLink";
+
+/** v1.710.0 (30-b): show a cell of a workbook open in Excel. "" when it was
+ *  shown, else the words why not. */
+export async function showCellInExcel(mark: SourceMark): Promise<string> {
+  const target = excelTargetOf(mark);
+  if (!target) return EXCEL_SHOW_FAILED;
+  try {
+    await post("/excel/live/goto", target);
+    return "";
+  } catch (e) {
+    return e instanceof Error && e.message ? e.message : EXCEL_SHOW_FAILED;
+  }
+}
 
 /** The words a link shows (its children as text). */
 function textOf(node: ReactNode): string {
@@ -49,6 +69,20 @@ export function SourceLink({ target, children }: { target: SourceHref; children?
   const [choices, setChoices] = useState<SourceMark[]>([]);
 
   function show(mark: SourceMark) {
+    if (isCalc(mark)) {
+      // v1.710.0 (30-b): a figure Jarvis worked out opens "How this was
+      // worked out" beside the chat; elsewhere it is said in words.
+      setChoices([]);
+      setWords(openWorking(mark) ? "" : workingWords(mark));
+      return;
+    }
+    if (excelTargetOf(mark)) {
+      // A cell of a workbook open in Excel: shown there, nothing opens here.
+      setChoices([]);
+      setWords("");
+      void showCellInExcel(mark).then(setWords);
+      return;
+    }
     const at = atOf(mark);
     const note = !mark.present ? FILE_GONE : mark.changed ? FILE_CHANGED : "";
     const opened = mark.present && openPlace(mark.path, at);
@@ -125,7 +159,7 @@ export function SourceLink({ target, children }: { target: SourceHref; children?
               onClick={() => show(m)}
               className="text-accent-soft underline decoration-accent/30 underline-offset-2 hover:decoration-accent"
             >
-              {m.name}, {placeWords(atOf(m))}
+              {isCalc(m) ? HOW_WORKED_OUT : excelTargetOf(m) ? markWhere(m) : `${m.name}, ${placeWords(atOf(m))}`}
             </button>
           ))}
         </span>

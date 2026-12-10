@@ -132,7 +132,15 @@ import { type ReportFrom, reportRequestLabel } from "@/lib/reports";
 import { panelHistoryOf } from "@/lib/panelHistory";
 import type { RunResult } from "@/components/chat/RunResultCard";
 import { CopyIconButton, Markdown, MemoMarkdown } from "@/components/Markdown";
-import { OPEN_PLACE_EVENT, placeKey, withoutPlaceLinks, type SourceAt } from "@/lib/sourceLink";
+import {
+  OPEN_PLACE_EVENT,
+  OPEN_WORKING_EVENT,
+  placeKey,
+  withoutPlaceLinks,
+  type SourceAt,
+  type SourceMark,
+} from "@/lib/sourceLink";
+import { HowWorkedOut } from "@/components/chat/HowWorkedOut";
 import { AttachmentThumb, MediaGroup } from "@/components/MediaLightbox";
 import { isThumbImage } from "@/lib/mediaLightbox";
 import {
@@ -4570,6 +4578,9 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
   // v1.549.0 (idea 30-a): the place a pressed figure was read from, for the
   // file it belongs to (the preview opens there; any other open clears it).
   const [previewAt, setPreviewAt] = useState<{ path: string; at: SourceAt } | null>(null);
+  // v1.710.0 (idea 30-b): a worked-out figure that was pressed: the panel
+  // shows "How this was worked out" until a file opens or it is closed.
+  const [working, setWorking] = useState<SourceMark | null>(null);
   // The conversation's generated documents — persisted in the thread setup so
   // the preview chips survive leaving the page and restarts until dismissed.
   const [threadDocs, setThreadDocs] = useState<string[]>([]);
@@ -7856,6 +7867,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
     setFolderProblem(null);
     resetThreadSetup(); // until this thread's setup (if any) restores its own
     setPreviewPath(null); // the preview belongs to the previous conversation
+    setWorking(null); // and so does a worked-out figure's panel (30-b)
     // Clear the chip AND orphan any in-flight compaction fetch: a bare state
     // clear leaves compactionGenRef untouched, so a GET started for the
     // PREVIOUS thread would still pass the gen guard when it resolves after
@@ -10327,6 +10339,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
   /** Reopen a remembered document's preview (the chip's click). v1.549.0:
    *  `at` opens it at the place a figure was read from (idea 30-a). */
   function openDocPreview(path: string, at?: SourceAt) {
+    setWorking(null); // a file opened (an input's place, a chip) replaces it
     setPreviewAt(at ? { path, at } : null);
     setPreviewPath(path);
     showProjectPanel("user");
@@ -10347,6 +10360,24 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
     }
     window.addEventListener(OPEN_PLACE_EVENT, onPlace);
     return () => window.removeEventListener(OPEN_PLACE_EVENT, onPlace);
+  }, []);
+  // v1.710.0 (idea 30-b): a worked-out figure pressed in a reply opens "How
+  // this was worked out" in the same panel (over the chat on a phone).
+  // Never in Quick Ask's window: the figure then says it in words.
+  const openWorkingRef = useRef<(mark: SourceMark) => void>(() => {});
+  openWorkingRef.current = (mark: SourceMark) => {
+    setWorking(mark);
+    showProjectPanel("user");
+  };
+  useEffect(() => {
+    function onWorking(e: Event) {
+      const detail = (e as CustomEvent<{ mark?: SourceMark }>).detail;
+      if (!detail?.mark?.id || compactRef.current) return;
+      e.preventDefault();
+      openWorkingRef.current(detail.mark);
+    }
+    window.addEventListener(OPEN_WORKING_EVENT, onWorking);
+    return () => window.removeEventListener(OPEN_WORKING_EVENT, onWorking);
   }, []);
 
   /** Drag the rail's left edge: wider preview when wanted, default when not.
@@ -13093,6 +13124,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
     setLocalOnlyHeld([]);
     setLocalRefusal(null);
     setPreviewPath(null); // a fresh conversation starts without a preview
+    setWorking(null);
     setThreadDocs([]); // document chips belong to their conversation
     // The standing summary belongs to its thread — and clearing it must ALSO
     // invalidate any in-flight fetch (refreshCompaction bumps the gen before
@@ -17978,7 +18010,11 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
                   aria-labelledby={activeProject ? `project-panel-tab-${railTab}` : undefined}
                   className="flex min-h-0 flex-1 flex-col pt-3"
                 >
-                {previewPath && isCanvasFile(previewPath) && previewAt?.path !== previewPath ? (
+                {working ? (
+                  <div className="min-h-0 flex-1">
+                    <HowWorkedOut key={working.id} mark={working} onClose={() => setWorking(null)} />
+                  </div>
+                ) : previewPath && isCanvasFile(previewPath) && previewAt?.path !== previewPath ? (
                   // Next leaps 34-a: a Word document or a markdown file opens
                   // on the canvas, where a selected part can be changed; a
                   // figure's place (30-a), PDFs and pictures keep the preview.
