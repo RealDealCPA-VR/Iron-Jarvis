@@ -1063,8 +1063,9 @@ each time you ask. If the card could not say what would go and what stopped
 it has cleared since, or the card could not be read, nothing is sent: the
 answer asks you to look at the card again, and asking again brings a card
 that names the changes.
-Each card is good for one **Send**: only what a card you were
-shown named can leave. Asking twice at once gives two cards, and each checks
+Each card is good for one **Send**: only what its card named can
+leave. (With **Don't ask** on, a Send asked for in words shows no card: what
+goes is what the session held when the Send was asked for.) Asking twice at once gives two cards, and each checks
 its own. A second **Send** from the same card, a card too old to send from
 (many newer cards since, or Iron Jarvis restarted), or a **Send** from a page
 opened before Iron Jarvis was updated sends nothing and says so: look at the

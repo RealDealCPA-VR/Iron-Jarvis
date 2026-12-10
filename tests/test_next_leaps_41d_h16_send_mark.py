@@ -452,3 +452,85 @@ def test_a_cards_token_is_taken_only_by_a_send_of_its_own_chat_to_its_own_comput
     assert HO._card_refusal(pkg, desk, HC.UNNAMED) == HC.NOT_NAMED
     assert HC.CARD_GONE == ("This card was already used to send, or is too old to send from, so nothing was sent. "
                             "Look at the card again, then send it.")
+
+
+# --------------------------------------------------------------------------- #
+# D8 — an attended agent run (a run asked in a chat), the real runtime
+# --------------------------------------------------------------------------- #
+
+
+def _ledger_rows(platform: Any) -> list[Any]:
+    from sqlmodel import select
+
+    from iron_jarvis.core.db import session_scope
+    from iron_jarvis.core.models import ToolInvocation
+
+    with session_scope(platform.engine) as db:
+        rows = list(db.exec(select(ToolInvocation).where(ToolInvocation.tool == "send_to_computer")))
+        for r in rows:
+            db.expunge(r)
+        return rows
+
+
+@pytest.mark.parametrize("how", ["changed", "two_in_one_step", "evicted", "fresh"])
+async def test_an_agent_run_asked_in_a_coding_sessions_chat_checks_its_own_card(tmp_path, monkeypatch, how):
+    """The agent runtime is a door too: a run asked in a coding session's
+    chat (``chat_thread_id``, attended) is armed with ``send_to_computer``,
+    runs every spend check of a step (``spend_checks_for``) before its
+    pauses, then ``registry.invoke`` with the same call. Each Send checks
+    the card ITS pause was shown with: a file written while the card shows
+    is refused (``CHANGED_SINCE``), two Sends in one step each check their
+    own card, a card pushed out by newer cards is refused (``NOT_NAMED``),
+    and nothing leaves; a fresh card with nothing changed sends."""
+    from iron_jarvis.agents.orchestrator import Orchestrator
+    from iron_jarvis.agents.types import AgentDefinition
+    from iron_jarvis.core.events import EventType
+    from iron_jarvis.core.models import AgentType, SessionStatus
+    from iron_jarvis.peers.hand_over_tool import SEEN_KEPT
+    from iron_jarvis.providers.adapters.base import LLMResponse, ToolCall
+    from iron_jarvis.providers.adapters.mock import MockLLMAdapter
+
+    app, repo, tid, left = _stream_lane(tmp_path, monkeypatch)
+    p = app.state.platform
+    calls = [ToolCall(id="s1", name="send_to_computer", arguments={"computer": "desk"})]
+    if how == "two_in_one_step":
+        calls.append(ToolCall(id="s2", name="send_to_computer", arguments={"computer": "desk"}))
+    script = [LLMResponse(tool_calls=calls, finish_reason="tool_use"), LLMResponse(text="Done.", finish_reason="stop")]
+    p.providers.register("mock", lambda model=None: MockLLMAdapter(script=list(script)))
+    if how == "evicted":
+        tool = p.registry.get("send_to_computer")
+        real = tool.spend_check
+
+        async def then_newer_cards(args, ctx):
+            check = await real(args, ctx)
+            for i in range(SEEN_KEPT):
+                await real({"computer": "desk"}, SimpleNamespace(thread_id=f"chat_other_{i}"))
+            return check
+
+        monkeypatch.setattr(tool, "spend_check", then_newer_cards)
+    asked: list[dict] = []
+
+    def answer(e: Any) -> None:
+        if e.type == EventType.APPROVAL_REQUESTED:
+            asked.append(dict(e.payload))
+            if how != "fresh" and len(asked) == 1:
+                _write_later(repo)
+            p.approvals.resolve(e.payload["approval_id"], "once")
+
+    p.event_bus.add_handler(answer)
+    orch = Orchestrator(p)
+    s = await orch.create_session("send this session to my desk", AgentType.BUILDER,
+                                  chat_thread_id=tid, origin="chat")
+    defn = AgentDefinition(type=AgentType.BUILDER, system_prompt="t", tools=["send_to_computer"])
+    done = await asyncio.wait_for(orch.run_session(s.id, defn), timeout=60)
+    assert done.status is SessionStatus.COMPLETED
+    assert len(asked) == len(calls), asked
+    rows = _ledger_rows(p)
+    assert len(rows) == len(calls), rows
+    if how == "fresh":
+        assert [(r.ok, r.output) for r in rows] == [(True, HC.sent_line("desk"))], rows
+        assert left == [tid] and _rows_out(app) == 1
+        return
+    want = HC.NOT_NAMED if how == "evicted" else HC.CHANGED_SINCE
+    assert [(r.ok, r.output) for r in rows] == [(False, want)] * len(calls), [(r.ok, r.output) for r in rows]
+    assert left == [] and _rows_out(app) == 0
