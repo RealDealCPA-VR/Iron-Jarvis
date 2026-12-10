@@ -1,5 +1,11 @@
-"""Idea 39, phase 39-c: a chat you started from your phone gets its reports on
-the phone.
+"""Idea 39, phase 39-c: reports into a phone conversation (the mechanism).
+
+Review 1: no door in the app points a record at a phone conversation yet
+(the phone's own chat arms no ask-tier record tool, a run the phone started
+is low trust and carries no chat, the Chat page sends a phone conversation
+through that same lane, and the Reports to control offers no chooser), so
+these tests set the target through ``chat_delivery.set_report_target`` (the
+writer behind ``POST /reports/target``) and the Handbook promises none of it.
 
 A schedule that reports to a phone conversation (a daemon-owned chat with
 its destination) writes each report through the comm store, its one writer,
@@ -234,6 +240,8 @@ def test_an_answer_after_it_stopped_reporting_there_changes_nothing(phone, monke
 
 
 def test_a_schedule_made_in_the_phone_chat_reports_there_and_start_doors_still_refuse_it(phone, tmp_path):
+    """The tool itself, called with the phone chat as its chat: no turn in
+    the app reaches this today (see the module docstring)."""
     import asyncio
 
     from iron_jarvis.scheduling.tools import ScheduleCreateTool
@@ -274,3 +282,53 @@ def test_yes_after_a_chat_turned_local_only_sends_nothing(phone, monkeypatch):
         db.commit()
     _answer(s, "1")
     assert not any(WORDS[0] in t for t in _sent(s))
+
+
+def test_an_answer_to_a_question_forgotten_since_claims_no_change(phone, monkeypatch):
+    """Review 1: the record pointed away and back while the question was open
+    forgets its answer; a 1 then writes nothing, so it says nothing changed
+    and sends nothing."""
+    s = phone
+    _fire(s, monkeypatch, FRIDAY)
+    assert ASK in _sent(s)[-1]
+    assert cd.set_report_target(s.p.engine, "schedule", s.rid, "")["ok"]
+    assert cd.set_report_target(s.p.engine, "schedule", s.rid, s.tid)["ok"]
+    _answer(s, "1")
+    last = _sent(s)[-1]
+    assert "no longer open, so nothing changed" in last, last
+    assert "come here from now on" not in last
+    assert not any(WORDS[0] in t for t in _sent(s))
+    from iron_jarvis.comm.threads import CommThreadStore
+
+    assert CommThreadStore(s.p.engine).report_out(s.tid, f"schedule:{s.rid}") == ""
+
+
+def test_a_question_left_unanswered_past_a_day_is_asked_again(phone, monkeypatch):
+    """Review 1 (note 5): an expired question does not leave the record
+    waiting for good: its next report asks again, and a late answer to the old
+    one is not taken."""
+    from iron_jarvis.comm.models import PendingPromptRecord
+    from sqlmodel import select
+
+    s = phone
+    _fire(s, monkeypatch, FRIDAY)
+    n_asked = sum(ASK in t for t in _sent(s))
+    assert n_asked == 1
+    with session_scope(s.p.engine) as db:
+        rows = db.exec(select(PendingPromptRecord).where(PendingPromptRecord.kind == RP.PROMPT_KIND)).all()
+        assert len(rows) == 1
+        rows[0].created_at = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(hours=25)
+        db.add(rows[0])
+        db.commit()
+    _fire(s, monkeypatch, FRIDAY + timedelta(days=7))
+    assert sum(ASK in t for t in _sent(s)) == 2, _sent(s)
+    with session_scope(s.p.engine) as db:
+        rows = db.exec(select(PendingPromptRecord).where(PendingPromptRecord.kind == RP.PROMPT_KIND)).all()
+        assert sorted(r.status for r in rows) == ["expired", "open"], [r.status for r in rows]
+
+
+def test_a_question_still_open_is_not_asked_twice(phone, monkeypatch):
+    s = phone
+    _fire(s, monkeypatch, FRIDAY)
+    _fire(s, monkeypatch, FRIDAY + timedelta(days=7))
+    assert sum(ASK in t for t in _sent(s)) == 1, _sent(s)

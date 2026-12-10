@@ -51,6 +51,10 @@ ASK_HINT = "Reply 1 for Yes or 2 for No. Either way its reports are kept in this
 YES_WORDS = "→ Yes. This {word}'s reports come here from now on."
 NO_WORDS = "→ No. This {word}'s reports stay in this chat in Iron Jarvis on your PC."
 GONE_WORDS = "That {word} no longer reports to this chat, so nothing changed."
+#: The answer when the question is no longer the open one (the record was
+#: pointed here again since it was asked, so its answer was forgotten):
+#: nothing was written, so nothing is claimed (39-c review).
+STALE_WORDS = "That question is no longer open, so nothing changed. This {word}'s next report here asks again."
 HINT_WORDS = "Reply 1 for Yes or 2 for No."
 _NAME_CAP = 120
 
@@ -217,6 +221,11 @@ def write(engine: Any, event_bus: Any, thread_id: str, line: dict[str, Any], sou
         if answer == SAID_NO:
             out["phone"] = "said_no"
             return out
+        if answer == ASKED and _question_lapsed(engine, key, channel, sender):
+            # Review 1 (note 5): the question expired unanswered; forget it
+            # (compare-and-set from "asked") so this report asks again.
+            store.set_report_out(thread_id, key, "", only_from=(ASKED,))
+            answer = store.report_out(thread_id, key)
         if answer:
             out["phone"] = "waiting"
             return out
@@ -237,6 +246,25 @@ def write(engine: Any, event_bus: Any, thread_id: str, line: dict[str, Any], sou
         log.warning("a report could not reach the phone", exc_info=True)
         out["phone"] = "not_sent"
         return out
+
+
+def _question_lapsed(engine: Any, key: str, channel: str, sender: str) -> bool:
+    """Was this record's question asked and left unanswered past
+    :data:`PROMPT_TTL` (or is it no longer open)? The lapsed one is expired,
+    so a late 1 or 2 is not taken for the new question. Never raises (unsure:
+    not lapsed, nothing is asked twice)."""
+    try:
+        from .prompts import PendingPromptStore
+
+        prompts = PendingPromptStore(engine)
+        open_one = prompts.open_for_ref(PROMPT_KIND, key, channel, sender)
+        if open_one is not None and prompt_fresh(open_one):
+            return False
+        if open_one is not None:
+            prompts.expire(open_one.id, status="expired")
+        return True
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def ask_words(source: dict[str, Any], service: str) -> str:
@@ -284,9 +312,11 @@ def prompt_fresh(prompt: Any, now: Any = None) -> bool:
 def answer(engine: Any, prompt: Any, said: str, *, platform: Any = None) -> "tuple[str, str]":
     """The person's 1 or 2 to the question: ``(status, words)``. ``status``
     "usage" (neither), "gone" (the record no longer reports to this chat),
-    "yes" or "no"; after a Yes every later report goes there, and the caller
-    sends its newest one (:func:`send_newest`). Written compare-and-set from
-    "asked". BLOCKING; never raises."""
+    "stale" (the answer was not written: the question is no longer the open
+    one, :data:`STALE_WORDS`), "yes" or "no"; after a Yes every later report
+    goes there, and the caller sends its newest one (:func:`send_newest`).
+    Written compare-and-set from "asked" (or an earlier Yes or No); the words
+    claim a change only when it was written. BLOCKING; never raises."""
     try:
         text = " ".join(str(said or "").split()).casefold()
         decision = SAID_YES if text in ("yes", "1") else SAID_NO if text in ("no", "2") else ""
@@ -301,7 +331,9 @@ def answer(engine: Any, prompt: Any, said: str, *, platform: Any = None) -> "tup
         if report_target_of(engine, kind, rid) != thread_id:
             return "gone", GONE_WORDS.format(word=word)
         store = _store(engine)
-        store.set_report_out(thread_id, key, decision, only_from=(ASKED, SAID_YES, SAID_NO))
+        written, _prev = store.set_report_out(thread_id, key, decision, only_from=(ASKED, SAID_YES, SAID_NO))
+        if not written:
+            return "stale", STALE_WORDS.format(word=word)
         if decision == SAID_NO:
             return "no", NO_WORDS.format(word=word)
         return "yes", YES_WORDS.format(word=word)
