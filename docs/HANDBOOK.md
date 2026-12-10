@@ -468,22 +468,27 @@ controls, the way Windows lets screen readers use them, never with your mouse.
     does not start with a drive letter and a colon, then a backslash or a
     slash (like C:\), such as one that starts with two backslashes.
 
-  In a chat whose folder is on the network (a folder shared from another
-  computer, or a network drive), Jarvis does not yet type a file's path
-  into a Save or Open dialog, or save or open through one, and says so:
-  save or open the file yourself, or open the chat in a folder on this PC.
-  For now a folder reached by a path that starts with two backslashes is
-  refused the same way, with the same words, even when it is on this PC
-  (like a WSL folder): save or open the file yourself. A linked folder
-  inside the chat's folder is checked where it leads. A path that fails
+  In a chat whose folder is on the network (a shared folder, like
+  \\server\share, or a network drive), Jarvis does not yet type a file's
+  path into a Save or Open dialog, or save or open through one, and says
+  so: save or open the file yourself, or open the chat in a folder on this
+  PC. A chat whose folder is on this PC but reached through a share or a
+  device name (like \\localhost\C$\Work or \\?\C:\Work) is refused
+  too, and Jarvis says that is the reason, not the network: open the chat
+  in that folder by its drive letter (like C:\Work). A Linux folder (WSL)
+  is refused as a Linux folder. A folder beside the chat's folder whose
+  name only looks the same (a letter that looks like another, such as the
+  Kelvin sign for k) is not inside it. A linked folder inside the chat's
+  folder is checked where it leads. A path that fails
   any of this is refused before a single letter is typed, and the folders
   and the file are checked again as they are when Save is pressed. Save
   (or Open) is pressed
   only while the box still holds the path that was checked, read the way
-  Windows reads names for every letter in everyday use: other capitals or
-  slashes are the same path, a
-  look-alike letter (like ß for ss) is not (for Enter or Space, checked
-  again just before the key). When the box, as Jarvis last
+  Windows' disk compares names: other capitals or slashes are the same
+  path, a look-alike letter (like ß for ss) is not, and neither is a
+  letter past the everyday ones that the disk tells apart by its case
+  (like the Deseret letters) (for Enter or Space, checked again just
+  before the key). When the box, as Jarvis last
   saw it, holds anything else, Save is refused before you are asked
   anything. A path in the box that Jarvis did not type itself is used only
   when it names its file directly: one that reaches the file through a
@@ -529,7 +534,13 @@ controls, the way Windows lets screen readers use them, never with your mouse.
   in Notes"). Neither takes your mouse or your keyboard.
 - **You can stop it at any time.** A **Stop Jarvis** button sits beside the
   window, and the key **Ctrl+Alt+Esc** works anywhere (**Ctrl+Alt+F12** when
-  another app holds it); the chat's own Stop works too. Stop cuts the step
+  another app holds it); the chat's own Stop works too. The button and the
+  key come up whenever Jarvis acts, even when the border cannot be drawn
+  (the button then sits at the top right of the main screen). Jarvis acts
+  only once the Iron Jarvis app on this PC has shown them, so it needs the
+  app's window open (it may be minimized): in a chat in a web browser with
+  no app window open, it does nothing in the program's window and says so
+  in one sentence. Stop cuts the step
   under way off at once, and nothing more is done in any window in that
   reply, not even a step you then allow on a card that was still open. The
   button and the key stay about 15 seconds after the last step, so you can

@@ -111,13 +111,33 @@ def store(tmp: Path) -> Any:
 
 
 class Bus:
-    """An event bus that records what was published."""
+    """An event bus that records what was published. H-15: like the desktop
+    app, it says the Stop button and key are up for each action's start
+    frame (``acting.stop_shown``); ``stop_control=False`` is a chat with no
+    desktop app (a plain browser tab), which never says it."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, stop_control: bool = True) -> None:
         self.events: list[tuple[str, dict[str, Any]]] = []
+        self.stop_control = stop_control
 
     async def publish(self, type: str, payload: "dict[str, Any] | None" = None, session_id: Any = None) -> None:
         self.events.append((type, dict(payload or {})))
+        if self.stop_control:
+            _say_stop_is_up(type, payload or {})
+
+
+def _say_stop_is_up(type: str, payload: dict[str, Any]) -> None:
+    from iron_jarvis.desktop import acting
+
+    if type == acting.EVENT_ACTING and payload.get("state") == "start":
+        acting.stop_shown(str(payload.get("id") or ""))
+
+
+def stop_control(event_bus: Any) -> None:
+    """The desktop app's Stop control on a REAL event bus (H-15): each
+    action's start frame is answered as ``desktop/main.js`` answers it once
+    the Stop button and key are up."""
+    event_bus.add_handler(lambda ev: _say_stop_is_up(ev.type, dict(ev.payload or {})))
 
 
 class Answers:

@@ -8,8 +8,8 @@ dialog either; the refusal says so, and the user opens it themselves.
 
 The daemon (``desktop/acting.py``, on the window as Jarvis last read it) and
 the acting child (``desktop_act_worker.py``, on the window as it is when it
-acts) ask the same questions here. Pure and dependency-free: the child
-imports it.
+acts) ask the same questions here. Pure, and it needs only ``core/pathcase``
+(pure too): the child imports it.
 
 WHERE A FILE DIALOG IS. A Windows dialog box (window class ``#32770``) that
 holds a file name box (:func:`is_name_box`: a box named "File name", or by
@@ -109,6 +109,8 @@ from __future__ import annotations
 
 import os
 from typing import Any
+
+from ..core import pathcase
 
 #: The window class of a Windows dialog box.
 DIALOG_CLASS = "#32770"
@@ -427,16 +429,18 @@ def box_key(text: Any) -> str:
     ``recheck`` before the commit) both make. :func:`unquote`, then the
     folding that names no other place: a forward slash read as a backslash,
     ``.`` and ``..`` folded as written (as Windows folds them before it opens
-    anything), and the letter case as Windows itself compares names
-    (``os.path.normcase``, Windows' own lower case: one letter for one
+    anything), and the letter case as the disk compares names
+    (``core.pathcase.fold``: Windows' own lower case, one letter for one
     letter, so the sharp s (U+00DF) is not ``ss``, the ligature U+FB01 is
-    not ``fi``, the Kelvin sign (U+212A) is not ``k``; 35-b review round 10;
-    off Windows, where only the tests run, no case is folded). Nothing else:
+    not ``fi``, the Kelvin sign (U+212A) is not ``k``, 35-b review round 10;
+    and only below U+10000, where the disk's upcase table reaches, so the
+    40 Deseret pairs ``os.path.normcase`` merges stay two names, H-15; off
+    Windows, where only the tests run, no case is folded). Nothing else:
     a dot or a space at a name's end, a short 8.3 name and a link are NOT
     folded, so a box holding one is not the checked path. "" for no text.
     Pure."""
     s = unquote(text)
-    return os.path.normcase(os.path.normpath(s)) if s else ""
+    return pathcase.fold(os.path.normpath(s)) if s else ""
 
 
 def step(

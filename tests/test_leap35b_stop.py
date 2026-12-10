@@ -50,6 +50,7 @@ def app(tmp_path: Any) -> Any:
 
 def _wire(app: Any, monkeypatch: pytest.MonkeyPatch) -> tuple[Any, Any, Any]:
     platform = app.state.platform
+    H.stop_control(platform.event_bus)  # the desktop app shows the Stop control (H-15)
     monkeypatch.setattr(desktop_client, "ask", H.FakeChild([H.NOTES]))
     act = H.FakeAct()
     monkeypatch.setattr(desktop_client, "act", act)

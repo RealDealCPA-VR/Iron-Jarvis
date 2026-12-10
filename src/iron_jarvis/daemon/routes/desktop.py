@@ -16,6 +16,10 @@ Permissions & ledger › Programs.
   chat turn, or all of them) is cancelled, its helper killed, and every later
   desktop action of those turns is refused. The desktop app's Stop button and
   its hotkey call it; so does a chat's own Stop (``routes/chat.py``).
+* ``POST  /desktop/acting/shown`` ``{id}``: H-15. The desktop app's word that
+  the Stop button and the Stop key are up for the action ``id`` (it sends it
+  once it shows them for the action's start frame). Jarvis does nothing in
+  a program's window until it comes (``desktop/acting.stop_shown``).
 
 Registered from ``routes/browser.register`` so the app factory is unchanged.
 """
@@ -51,6 +55,12 @@ class StopBody(BaseModel):
     """``POST /desktop/stop``: one chat turn's desktop actions, or all."""
 
     turn: str = ""
+
+
+class ShownBody(BaseModel):
+    """``POST /desktop/acting/shown``: the action whose Stop control is up."""
+
+    id: str
 
 
 class NeverBody(BaseModel):
@@ -111,6 +121,13 @@ def register(app: FastAPI, d: Any) -> None:
         # On the loop, no I/O: each running action is cancelled at once.
         stopped = acting.stop(turn or None)
         return {"ok": True, "stopped": stopped}
+
+    @app.post("/desktop/acting/shown")
+    async def desktop_acting_shown(body: ShownBody) -> dict[str, Any]:
+        from ...desktop import acting  # noqa: PLC0415
+
+        # On the loop, no I/O: wakes the action waiting for its Stop control.
+        return {"ok": acting.stop_shown(str(body.id or "").strip()[:64])}
 
     @app.post("/desktop/never")
     async def desktop_never_add(body: NeverBody) -> dict[str, Any]:

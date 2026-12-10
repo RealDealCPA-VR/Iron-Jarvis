@@ -3515,13 +3515,25 @@ function openDesktopOverlay(payload) {
 // ended (a run between two steps can still be stopped), then go away, and the
 // key is registered only while they are up. Electron (42) has no accelerator
 // for the Break key, so the key ladder is Ctrl+Alt+Esc, then Ctrl+Alt+F12.
+// H-15: the Stop button and key come up for EVERY action, also when the
+// border cannot be placed (no rectangle that gives bounds), and once they are
+// up this app tells the daemon (POST /desktop/acting/shown {id}): the daemon
+// does nothing in the window until it hears that, so with no desktop app (a
+// chat in a plain browser tab) Jarvis does not act and says why.
 const DESKTOP_ACTING_STOP_LADDER = ["Control+Alt+Escape", "Control+Alt+F12"];
 const DESKTOP_ACTING_LINGER_MS = 15 * 1000;
 const DESKTOP_ACTING_STOPPED_MS = 3 * 1000; // "Stopped" stays this long, then the button goes
 const DESKTOP_ACTING_STOP_W = 260;
 const DESKTOP_ACTING_STOP_H = 48;
 const desktopActing = new Map(); // action id -> { win, timer }
-const actingStop = { win: null, accel: null, linger: null, near: null };
+const actingStop = { win: null, accel: null, linger: null, near: null, ready: false, waiting: [] };
+
+/** Tell the daemon the Stop button and key are up for the action `id`. */
+function tellActingShown(id) {
+  daemonRequest("POST", "/desktop/acting/shown", { id: String(id || "") }).catch((err) => {
+    desktopLog("warn", "[desktop] the Stop control's word did not reach the daemon:", err && err.message);
+  });
+}
 
 /** The pointer's place (`[x, y]` in the screen's own pixels) inside the
  *  border's rectangle, in the window system's units; null when it is not two
@@ -3577,6 +3589,8 @@ function closeActingStop() {
   const win = actingStop.win;
   actingStop.win = null;
   actingStop.near = null;
+  actingStop.ready = false;
+  actingStop.waiting = [];
   try {
     if (win && !win.isDestroyed()) win.destroy();
   } catch {
@@ -3596,13 +3610,17 @@ function lingerActingStop(ms = DESKTOP_ACTING_LINGER_MS) {
   if (typeof actingStop.linger.unref === "function") actingStop.linger.unref();
 }
 
-function openActingStop(near) {
+function openActingStop(near, id) {
   if (actingStop.linger) clearTimeout(actingStop.linger);
   actingStop.linger = null;
   if (!actingStop.accel) {
     actingStop.accel = registerLadder(DESKTOP_ACTING_STOP_LADDER, () => stopDesktopActing("key"));
   }
   if (actingStop.win && !actingStop.win.isDestroyed()) {
+    if (id) {
+      if (actingStop.ready) tellActingShown(id);
+      else actingStop.waiting.push(id);
+    }
     if (near && (!actingStop.near || near.x !== actingStop.near.x || near.y !== actingStop.near.y)) {
       actingStop.near = near;
       try {
@@ -3614,6 +3632,8 @@ function openActingStop(near) {
     return;
   }
   actingStop.near = near || null;
+  actingStop.ready = false;
+  actingStop.waiting = id ? [id] : [];
   const win = new BrowserWindow({
     ...desktopActingStopBounds(near),
     frame: false,
@@ -3641,13 +3661,21 @@ function openActingStop(near) {
   win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   const key = actingStop.accel ? String(actingStop.accel).replace("Control", "Ctrl").replace("Escape", "Esc") : "";
   win.loadFile(path.join(__dirname, "acting-stop.html"), { query: { key } }).catch(() => {});
+  actingStop.win = win;
   win.once("ready-to-show", () => {
-    if (!win.isDestroyed()) win.showInactive();
+    if (win.isDestroyed()) return;
+    win.showInactive();
+    if (actingStop.win !== win) return;
+    actingStop.ready = true;
+    for (const waiting of actingStop.waiting.splice(0)) tellActingShown(waiting);
   });
   win.on("closed", () => {
-    if (actingStop.win === win) actingStop.win = null;
+    if (actingStop.win === win) {
+      actingStop.win = null;
+      actingStop.ready = false;
+      actingStop.waiting = [];
+    }
   });
-  actingStop.win = win;
 }
 
 /** The Stop button or key: tell the daemon to stop every reply acting now or
@@ -3684,7 +3712,7 @@ function closeDesktopActing(id) {
   desktopActing.delete(key);
   clearTimeout(entry.timer);
   try {
-    if (!entry.win.isDestroyed()) entry.win.destroy();
+    if (entry.win && !entry.win.isDestroyed()) entry.win.destroy();
   } catch {
     /* already gone */
   }
@@ -3698,9 +3726,18 @@ function openDesktopActing(payload) {
   if (!id) return false;
   if (desktopActing.has(id)) return true; // two dashboard windows heard the same action
   const bounds = desktopOverlayBounds(p.rect);
-  if (!bounds) return false;
   if (desktopActing.size >= DESKTOP_OVERLAY_MAX) {
     closeDesktopActing(desktopActing.keys().next().value);
+  }
+  if (!bounds) {
+    // H-15: no border can be placed, but the Stop button and key still come
+    // up (on the main screen), kept like a border's and closed by its end or
+    // the same two-minute cap.
+    const timer = setTimeout(() => closeDesktopActing(id), DESKTOP_OVERLAY_MAX_MS);
+    if (typeof timer.unref === "function") timer.unref();
+    desktopActing.set(id, { win: null, timer });
+    openActingStop(null, id);
+    return true;
   }
   const win = new BrowserWindow({
     ...bounds,
@@ -3744,7 +3781,7 @@ function openDesktopActing(payload) {
     }
   });
   desktopActing.set(id, { win, timer });
-  openActingStop(bounds);
+  openActingStop(bounds, id);
   return true;
 }
 

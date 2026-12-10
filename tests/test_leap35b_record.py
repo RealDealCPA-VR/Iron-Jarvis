@@ -65,6 +65,7 @@ def _fresh(monkeypatch: pytest.MonkeyPatch) -> None:
 def platform(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
     app = create_app(str(tmp_path / "home"))
     p = app.state.platform
+    H.stop_control(p.event_bus)  # the desktop app shows the Stop control (H-15)
     monkeypatch.setattr(desktop_client, "ask", H.FakeChild([H.NOTES], [dict(n) for n in NODES]))
     p.desktop_programs.answer(H.NOTES["path"], name="Notes", publisher="Example Software", access="read",
                               expect=None)

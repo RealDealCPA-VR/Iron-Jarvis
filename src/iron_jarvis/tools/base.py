@@ -739,7 +739,13 @@ def safe_path(workspace: Path, rel: str) -> Path:
                     "files in the session workspace on this PC only"
                 )
     target = (root / rel).resolve()
-    if target != root and not target.is_relative_to(root):
+    # H-15: inside the workspace as the DISK reads names (core/pathcase):
+    # pathlib compares Windows paths with str.lower, which takes a look-alike
+    # sibling folder (a Kelvin sign for k, a Deseret capital for its small
+    # letter) for the workspace itself.
+    from ..core.pathcase import within
+
+    if not within(target, root):
         # v1.481.0: a task's scratch folder (outside the task folder, so a
         # helper script never lands in its input or output) is the one other
         # place a scoped turn's file tools may use.

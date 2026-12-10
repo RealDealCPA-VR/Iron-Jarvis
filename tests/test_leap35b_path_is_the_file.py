@@ -930,14 +930,15 @@ def test_a_checked_path_windows_gives_back_with_a_long_path_prefix_is_refused(
 ) -> None:
     # resolve() may give a long path back with \\?\ in front. The path Jarvis
     # types, and hands the child as checked, never starts with two
-    # backslashes: it is refused (NOT_AS_WRITTEN), never typed (round 9).
+    # backslashes: it is refused (its own words since H-15, LONG_FORM),
+    # never typed (round 9).
     from iron_jarvis.tools import base
 
     real = base.safe_path
     monkeypatch.setattr(base, "safe_path", lambda w, rel: Path("\\\\?\\" + str(real(w, rel))))
     for as_is in (False, True):
         path, why = acting.check_save_path(_ctx(ws), str(ws / "x.pdf"), as_is=as_is)
-        assert path == "" and AS_WRITTEN in why, (as_is, why)
+        assert path == "" and "a long form that starts with two backslashes" in why, (as_is, why)
 
 
 # ===================== every check, at a commit (round 9: each half named) ==
@@ -1138,6 +1139,10 @@ LOOK_ALIKES = [
     ("\uff41b", "\uff21B", True),                # ... and reads it as one with its own capital
     ("report", "REPORT", True),                  # another letter case: one name
     ("\u00e9t\u00e9", "\u00c9T\u00c9", True),
+    # H-15: past U+10000 the disk folds no case (its upcase table stops at
+    # U+FFFF), while Windows' own lower case reads these Deseret pairs as one.
+    ("\U00010400ork", "\U00010428ork", False),
+    ("\U00010427x", "\U0001044fx", False),
 ]
 SIBLINGS = [(other, one) for one, other, same in LOOK_ALIKES if not same]
 
@@ -1218,8 +1223,9 @@ async def test_save_is_not_pressed_when_the_box_turns_to_a_look_alike_folder_aft
 # It still fails closed, in words of its own (``acting.ON_THE_NETWORK``),
 # before anything is opened: no computer is connected to.
 
-SHARES = ["\\\\nas\\share\\clients", "//nas/share/clients", "\\\\?\\UNC\\nas\\share\\clients",
-          "\\\\localhost\\C$\\work"]
+# H-15: a share on THIS PC (``\\localhost\C$``) has its own words now
+# (``test_leap35b_h15.py``).
+SHARES = ["\\\\nas\\share\\clients", "//nas/share/clients", "\\\\?\\UNC\\nas\\share\\clients"]
 
 
 def _nothing_opened(monkeypatch: pytest.MonkeyPatch, *, drive: bool = True) -> None:
@@ -1314,7 +1320,7 @@ async def test_every_door_says_only_the_network_words_and_nothing_reaches_the_ch
     work = db_dir / "work"
     full = str(work / "x.pdf")
     state = {"net": door != "after its card"}
-    monkeypatch.setattr(acting, "_on_the_network", lambda folder: state["net"])
+    monkeypatch.setattr(acting, "_folder_kind", lambda folder: "network" if state["net"] else "")
     if door == "typing":
         res, act, _answers = await _type(db_dir, monkeypatch, full)
         sent: list[str] = []

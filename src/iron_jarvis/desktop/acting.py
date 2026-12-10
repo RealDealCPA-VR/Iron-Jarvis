@@ -94,6 +94,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+from ..core import pathcase
 from ..core import risk_door as _risk_door
 from ..core.ids import new_id
 from ..tools.base import Reversibility, RiskClass, Tool, ToolContext, ToolResult
@@ -182,16 +183,38 @@ FULL_PATH = (
     "folder inside {folder}, so Iron Jarvis can check where it goes before anything is saved or opened."
 )
 #: A chat whose folder is on the network: a share, a drive mapped to one, a
-#: link to one (:func:`_on_the_network`). Every path is refused, in these
-#: words and no others: nothing follows them (:func:`_then`; 35-b review
-#: round 10).
+#: link to one (:func:`_folder_kind` ``"network"``). Every path is refused,
+#: in these words and no others: nothing follows them (:func:`_then`; 35-b
+#: review round 10). H-15: no longer said of a folder on THIS PC reached by
+#: a share or a device name, or of a WSL folder (the two below), and true
+#: of a share whose computer Jarvis cannot tell is this one (by its address).
 ON_THE_NETWORK = (
-    "This chat's folder ({folder}) is on the network (a folder shared from another computer, or a network "
-    "drive), and Jarvis does not yet type a file's path into a Save or Open dialog, or save or open through "
-    "one, for a folder on the network. Nothing was typed or pressed. Save or open the file yourself, or open "
-    "the chat in a folder on this PC."
+    "This chat's folder ({folder}) is on the network (a folder shared over the network, like \\\\server\\share, "
+    "or a network drive), and Jarvis does not yet type a file's path into a Save or Open dialog, or save or "
+    "open through one, for a folder on the network. Nothing was typed or pressed. Save or open the file "
+    "yourself, or open the chat in a folder on this PC."
 )
-_AFTER_THE_FOLDER = ON_THE_NETWORK.split("{folder}", 1)[1]
+#: H-15: a chat whose folder reaches THIS PC itself through a share
+#: (``\\localhost\C$``, ``\\127.0.0.1\...``, ``\\<this PC's name>\...``) or a
+#: device name (``\\?\C:\``, ``\\.\C:\``, ``\??\C:\``, ``\\?\Volume{...}\``).
+THIS_PC_FOLDER = (
+    "This chat's folder ({folder}) reaches this PC itself through a share or a device name (like "
+    "\\\\localhost\\C$ or \\\\?\\C:\\), and Jarvis types a file's path into a Save or Open dialog, or saves or "
+    "opens through one, only for a chat whose folder is written the way it is on this PC, from its drive letter "
+    "(like C:\\Work). Nothing was typed or pressed. Open the chat in that folder by its drive letter (choose "
+    "the folder again), or save or open the file yourself."
+)
+#: H-15: a chat whose folder is a Linux folder (WSL: ``\\wsl$\...``,
+#: ``\\wsl.localhost\...``, or a drive mapped to one).
+LINUX_FOLDER = (
+    "This chat's folder ({folder}) is a Linux folder (WSL), and Jarvis does not type a file's path into a Save "
+    "or Open dialog, or save or open through one, for a Linux folder. Nothing was typed or pressed. Save or "
+    "open the file yourself, or open the chat in a folder on this PC's own drive (like C:\\Work)."
+)
+#: Each kind of chat folder :func:`check_save_path` refuses every path in,
+#: and its words (:func:`_folder_kind`).
+FOLDER_WORDS = {"network": ON_THE_NETWORK, "this_pc": THIS_PC_FOLDER, "linux": LINUX_FOLDER}
+_AFTER_THE_FOLDER = tuple(w.split("{folder}", 1)[1] for w in FOLDER_WORDS.values())
 #: A commit of box text that is not, letter for letter (but for the folding
 #: in ``dialogs.box_key``), the path that was checked (35-b review round 9).
 NOT_THE_CHECKED_PATH = (
@@ -239,6 +262,13 @@ NOT_AS_WRITTEN = (
     "Windows reads {path} as {other}, which is not the file the path names, so Jarvis does not use it. "
     "Name the file without a dot or a space at the end of a name, and not with a name Windows keeps for a "
     "device (like NUL)."
+)
+#: H-15: the path to type, as Windows gives it back, starts with two
+#: backslashes (``\\?\``: a long path); NOT_AS_WRITTEN's advice is not it.
+LONG_FORM = (
+    "Windows gives {path} back only as {other}, a long form that starts with two backslashes, which a Save or "
+    "Open dialog may not read as that file, so Jarvis does not use it. Name a file with a shorter path, or pick "
+    "it in the dialog yourself."
 )
 SETTING_NAME = (
     "{path} has a percent sign (%), which a Save or Open dialog can read as the start of a name it replaces "
@@ -318,11 +348,24 @@ STOPPED_MIDWAY = (
     "window (desktop_look) before doing it again."
 )
 LOOK_AGAIN = "The window may have changed: read it again (desktop_look) before the next step."
+#: H-15: the desktop app did not say its Stop button and Stop key are up
+#: (``POST /desktop/acting/shown``) within :data:`STOP_SHOWN_S` of the start
+#: frame: no desktop app (a chat in a plain browser tab, the app's window
+#: closed to the tray), or it could not show them. Nothing is done then.
+NO_STOP = (
+    "Nothing was done in {name}: Jarvis acts in a program's window only while the Iron Jarvis app on this PC "
+    "is open to show its Stop Jarvis button and Stop key, and they did not come up, so open the Iron Jarvis "
+    "app and ask again."
+)
+#: How long the start frame waits for the desktop app to say the Stop
+#: control is up (seconds; the tests' seam).
+STOP_SHOWN_S = 6.0
 #: Why the door to the child sent nothing, or cut the action off
 #: (:meth:`_ActTool._go`).
 _EMERGENCY = "emergency"
 _NOT_BEGUN = "not_begun"
 _CUT_OFF = "cut_off"
+_NO_STOP = "no_stop"
 
 
 # --------------------------------------------------------------------------- #
@@ -462,6 +505,42 @@ def running() -> list[str]:
         return sorted({live.turn for live in _RUNNING.values()})
 
 
+#: H-15: the actions whose start frame waits for the desktop app to say its
+#: Stop button and Stop key are up (:func:`stop_shown`).
+_SHOWN: dict[str, tuple[asyncio.Event, asyncio.AbstractEventLoop]] = {}
+
+
+def _await_shown(call_id: str) -> asyncio.Event:
+    """Register ``call_id``'s wait for the Stop control BEFORE its start
+    frame goes out, so an answer that comes at once is not lost."""
+    event = asyncio.Event()
+    with _STATE:
+        _SHOWN[call_id] = (event, asyncio.get_running_loop())
+    return event
+
+
+def stop_shown(call_id: str) -> bool:
+    """The desktop app's word that the Stop button and the Stop key are up
+    for the action ``call_id`` (``POST /desktop/acting/shown``, sent by
+    ``desktop/main.js`` once it shows them). Wakes the action's wait. Thread
+    safe, no I/O. False for an action not waiting (unknown, or over)."""
+    with _STATE:
+        hit = _SHOWN.get(str(call_id or ""))
+    if hit is None:
+        return False
+    event, loop = hit
+    try:
+        here = asyncio.get_running_loop()
+    except RuntimeError:
+        here = None
+    if here is loop:
+        event.set()
+    else:
+        with contextlib.suppress(RuntimeError):  # a loop that closed
+            loop.call_soon_threadsafe(event.set)
+    return True
+
+
 def _reset_for_tests() -> None:
     with _STATE:
         _LOOKS.clear()
@@ -469,6 +548,7 @@ def _reset_for_tests() -> None:
         _STOPPED.clear()
         _RECENT.clear()
         _TRACES.clear()
+        _SHOWN.clear()
 
 
 # --------------------------------------------------------------------------- #
@@ -760,7 +840,11 @@ def _type_refusal(text: str, name: str) -> str:
 
 
 def _within(path: Path, base: Path) -> bool:
-    return path == base or path.is_relative_to(base)
+    r"""``path`` is ``base`` or inside it, as the disk reads names
+    (``core.pathcase.within``, H-15: pathlib's ``str.lower`` took a
+    look-alike sibling folder, a Kelvin sign for ``k`` or a Deseret capital
+    for its small letter, for the folder itself)."""
+    return pathcase.within(path, base)
 
 
 def _resolved(path: Path) -> "Path | None":
@@ -868,6 +952,10 @@ def _last_part(text: str, target: Path) -> str:
         why = _type_refusal(text, name)
         if why:
             return why
+    # ``casefold`` here, not the disk's own fold (``core.pathcase``): it
+    # reads every two names the disk reads as one as one too, and more, so
+    # no entry the disk opens by the name is skipped (H-15, pinned by
+    # ``test_leap35b_h15.py``); a look-alike it also reads is checked too.
     keys = {n.casefold() for n in names}
     try:
         with os.scandir(target.parent) as entries:
@@ -930,8 +1018,12 @@ def _not_as_named(target: Path, root: Path, text: str = "", base: "Path | None" 
     if why:
         return why
     if os.name == "nt":
+        if typed.startswith(("\\\\", "//")):
+            # resolve() gave the path back in its long form (``\\?\``): its
+            # own words, not NOT_AS_WRITTEN's advice (H-15).
+            return LONG_FORM.format(path=text, other=typed)
         other = os.path.abspath(typed)
-        if typed.startswith(("\\\\", "//")) or os.path.normcase(other) != os.path.normcase(typed):
+        if pathcase.fold(other) != pathcase.fold(typed):
             return NOT_AS_WRITTEN.format(path=typed, other=other)
     why = _odd_character(typed)
     if why:
@@ -956,11 +1048,75 @@ def _from_a_drive(text: str) -> bool:
     return text.startswith("/") and not text.startswith("//")
 
 
-#: A folder shared from a computer, as Windows writes it: ``\\server\share``,
-#: ``//server/share``, ``\\?\UNC\server\share``. Not ``\\?\C:\`` or
-#: ``\\.\C:\``, which are this PC's own drives.
-_SHARE = re.compile(r"(?:[\\/]{2}[?.][\\/]UNC[\\/]|[\\/]{2}(?![?.][\\/]))[^\\/]+[\\/][^\\/]+", re.IGNORECASE)
+#: H-15: what a chat's folder written with two slashes (or the object
+#: prefix ``\??\``) reaches, BY ITS TEXT, so nothing is opened and no
+#: computer is connected to (:func:`_spelled_kind`). Each kind has its own
+#: words (:data:`FOLDER_WORDS`); 35-b's one ``_SHARE`` pattern called them
+#: all "on the network".
+_UNC_PREFIX = re.compile(r"\\\\[?.]\\UNC\\([^\\]*)|\\\?\?\\UNC\\([^\\]*)", re.IGNORECASE)
+_NETWORK_DEVICE = re.compile(r"\\\\[?.]\\GLOBALROOT\\Device\\(?:Mup|LanmanRedirector|WebDavRedirector)\\(.*)",
+                             re.IGNORECASE)
+_DEVICE_PREFIX = re.compile(r"\\\\[?.]\\|\\\?\?\\")
+_SERVER = re.compile(r"\\\\([^\\]*)")
+#: A share's computer names that are THIS PC whatever it is called.
+_THIS_PC_HOSTS = frozenset({"localhost", "localhost.localdomain", "::1", "[::1]", "0--1.ipv6-literal.net"})
+_LOOPBACK = re.compile(r"127(?:\.\d{1,3}){3}")
+#: WSL's own share names.
+_LINUX_HOSTS = frozenset({"wsl$", "wsl.localhost"})
 _DRIVE_REMOTE = 4  # GetDriveTypeW: a drive mapped to a folder on the network
+
+
+def _this_pc_names() -> set[str]:
+    """The names a share on THIS PC may be written with: ``localhost``, the
+    loopback addresses, this PC's own name (``COMPUTERNAME``, the host
+    name). Read from this PC alone: no name is looked up on the network.
+    The tests' seam."""
+    import socket  # noqa: PLC0415
+
+    names = set(_THIS_PC_HOSTS)
+    with contextlib.suppress(OSError):
+        names.add(socket.gethostname())
+    names.add(os.environ.get("COMPUTERNAME", ""))
+    return {n.casefold().rstrip(".") for n in names if n}
+
+
+def _host_kind(host: str) -> str:
+    """``"linux"`` for WSL's share, ``"this_pc"`` for a name of this PC,
+    else ``"network"`` (another computer, or one Jarvis cannot tell is this
+    one: a share is reached over the network either way). Pure but for
+    :func:`_this_pc_names`."""
+    name = host.split("@", 1)[0].casefold().rstrip(".")  # WebDAV: server@SSL@port
+    if name in _LINUX_HOSTS:
+        return "linux"
+    if name and (name in _this_pc_names() or _LOOPBACK.fullmatch(name)):
+        return "this_pc"
+    return "network"
+
+
+def _spelled_kind(text: str) -> str:
+    r"""What a path reaches by its text alone (H-15): ``"network"``,
+    ``"this_pc"`` or ``"linux"`` for a share (``\\server\share``,
+    ``//server/share``, ``\\?\UNC\server\share``, ``\??\UNC\...``, a
+    redirector's device path) by its computer's name (:func:`_host_kind`);
+    ``"device"`` for this PC reached by a device name (``\\?\C:\``,
+    ``\\.\C:\``, ``\??\C:\``, ``\\?\Volume{...}\``); "" for anything else
+    (a path from a drive letter). Opens nothing. Pure."""
+    t = str(text).replace("/", "\\")
+    m = _UNC_PREFIX.match(t)
+    if m:
+        return _host_kind(m.group(1) if m.group(1) is not None else m.group(2))
+    m = _NETWORK_DEVICE.match(t)
+    if m:
+        # A redirector's own device path: its computer is the first part
+        # that is not one of the redirector's ``;`` parts.
+        host = next((p for p in m.group(1).split("\\") if not p.startswith(";")), "")
+        return _host_kind(host)
+    if _DEVICE_PREFIX.match(t):
+        return "device"
+    m = _SERVER.match(t)
+    if m:
+        return _host_kind(m.group(1))
+    return ""
 
 
 def _drive_kind(drive: str) -> str:
@@ -979,22 +1135,56 @@ def _drive_kind(drive: str) -> str:
     return "network" if kind == _DRIVE_REMOTE else ""
 
 
-def _on_the_network(folder: Path) -> bool:
-    """Whether the chat's folder is on the network (35-b review round 10): as
-    written, a share (:data:`_SHARE`) or a drive letter mapped to one
-    (:func:`_drive_kind`); as resolved, a share (a link to one: ``resolve()``
-    gives the share). Every path in a Save or Open dialog is then refused in
-    its own words (:data:`ON_THE_NETWORK`). BLOCKING (resolves the folder, but
-    not one written as a share or on a network drive)."""
-    text = str(folder)
-    if _SHARE.match(text):
-        return True
-    if re.match(r"[A-Za-z]:", text) and _drive_kind(text[:2]) == "network":
-        return True
+def _drive_target(drive: str) -> str:
+    r"""The share a network drive ``drive`` (``Z:``) is mapped to
+    (``\\server\share``), as Windows keeps it (``WNetGetConnectionW``: reads
+    the mapping, connects to nothing); "" when it cannot tell, or off
+    Windows. The tests' seam (H-15)."""
+    if os.name != "nt":
+        return ""
     try:
-        return bool(_SHARE.match(str(folder.resolve())))
+        import ctypes  # noqa: PLC0415
+
+        size = ctypes.c_ulong(1024)
+        buf = ctypes.create_unicode_buffer(size.value)
+        rc = ctypes.windll.mpr.WNetGetConnectionW(drive, buf, ctypes.byref(size))  # type: ignore[attr-defined]
+    except (AttributeError, OSError):
+        return ""
+    return str(buf.value) if rc == 0 else ""
+
+
+def _folder_kind(folder: Path) -> str:
+    r"""Why no path in the chat's folder ``folder`` can be used in a Save or
+    Open dialog, as a key of :data:`FOLDER_WORDS`; "" when it can be checked.
+    As WRITTEN (nothing opened): a share by its computer (:func:`_spelled_kind`:
+    ``"network"``, ``"this_pc"`` for ``\\localhost\C$`` or this PC's own name,
+    ``"linux"`` for WSL), this PC by a device name (``"this_pc"``), a drive
+    letter mapped to a share (:func:`_drive_kind`, then the share it names,
+    :func:`_drive_target`, judged the same way: ``"network"`` when it cannot
+    tell). As RESOLVED (a link to a share: ``resolve()`` gives the share): a
+    share by its computer; a long form of this PC's own drive (``\\?\C:\``,
+    a long path) is not judged here (the path to type is, :data:`LONG_FORM`).
+    BLOCKING (resolves the folder, but not one written as a share, a device
+    name or on a network drive). H-15: 35-b's ``_on_the_network`` called each
+    kind "on the network"; every folder it refused is refused here too."""
+    text = str(folder)
+    kind = _spelled_kind(text)
+    if kind:
+        return "this_pc" if kind == "device" else kind
+    if re.match(r"[A-Za-z]:", text) and _drive_kind(text[:2]) == "network":
+        mapped = _spelled_kind(_drive_target(text[:2]))
+        return mapped if mapped in ("this_pc", "linux") else "network"
+    try:
+        resolved = str(folder.resolve())
     except OSError:
-        return False
+        return ""
+    kind = _spelled_kind(resolved)
+    return "" if kind == "device" else kind
+
+
+def _on_the_network(folder: Path) -> bool:
+    """Whether the chat's folder is on the network (:func:`_folder_kind`)."""
+    return _folder_kind(folder) == "network"
 
 
 def check_save_path(ctx: Any, raw: str, *, as_is: bool = False) -> tuple[str, str]:
@@ -1018,9 +1208,10 @@ def check_save_path(ctx: Any, raw: str, *, as_is: bool = False) -> tuple[str, st
     full path itself, compared as the child compares it
     (``dialogs.box_key``); a text that reaches its file through a link, a
     short name, or a dot or a space at a name's end is refused
-    (:data:`NOT_THE_CHECKED_PATH`). A chat whose folder is on the network
-    (:func:`_on_the_network`) has every path refused first, in its own words
-    (:data:`ON_THE_NETWORK`, 35-b review round 10). BLOCKING (resolves the
+    (:data:`NOT_THE_CHECKED_PATH`). A chat whose folder is on the network,
+    or reaches this PC by a share or a device name, or is a Linux folder
+    (:func:`_folder_kind`) has every path refused first, in the words of its
+    kind (:data:`FOLDER_WORDS`; 35-b review round 10, H-15). BLOCKING (resolves the
     path, reads the folders on the way and the registry)."""
     from ..core.fs_policy import is_protected_path  # noqa: PLC0415
     from ..core.model_cwd import remap  # noqa: PLC0415
@@ -1028,10 +1219,11 @@ def check_save_path(ctx: Any, raw: str, *, as_is: bool = False) -> tuple[str, st
 
     workspace = Path(getattr(ctx, "workspace", None) or ".")
     folder = str(workspace)
-    if _on_the_network(workspace):
-        # Fails closed, in its own words: no path can be one there (35-b
-        # review round 10).
-        return "", ON_THE_NETWORK.format(folder=folder)
+    kind = _folder_kind(workspace)
+    if kind:
+        # Fails closed, in the words of its kind: no path can be one there
+        # (35-b review round 10; H-15: each kind's true reason).
+        return "", FOLDER_WORDS[kind].format(folder=folder)
     text = D.unquote(raw)
     # No drive letter, a drive with no backslash, another computer, a
     # device, a long-path prefix: never one place (:data:`_FROM_A_DRIVE`).
@@ -1085,9 +1277,10 @@ def check_save_path(ctx: Any, raw: str, *, as_is: bool = False) -> tuple[str, st
 def _then(why: str, tail: str) -> str:
     """A path refusal from :func:`check_save_path` and what follows it:
     ``tail`` (:data:`NOT_TYPED` before typing, :data:`NOT_SAVED` before a
-    commit), but nothing after :data:`ON_THE_NETWORK`, which says itself
-    what was not done (typing the full path, which :data:`NOT_SAVED` asks
-    for, would be refused again). Used at every one of its callers. Pure."""
+    commit), but nothing after the words for a chat's folder no path can be
+    used in (:data:`FOLDER_WORDS`), which say themselves what was not done
+    (typing the full path, which :data:`NOT_SAVED` asks for, would be
+    refused again). Used at every one of its callers. Pure."""
     return why if why.endswith(_AFTER_THE_FOLDER) else why + tail
 
 
@@ -1292,6 +1485,10 @@ class _ActTool(Tool):
             out, how = await self._go(request, turn, target, node, name, doing)
         if how == _EMERGENCY:
             return _refused(EMERGENCY, program=name, outcome="not_done", risk=row)
+        if how == _NO_STOP:
+            # H-15: the desktop app did not show the Stop button and the Stop
+            # key, so nothing was sent (a chat in a plain browser tab).
+            return _refused(NO_STOP.format(name=name), program=name, outcome="not_done", risk=row, code="no_stop")
         if how == _NOT_BEGUN:
             # Stopped before it began (a Stop pressed while a card was open,
             # while the child answered about a Save box, or while the border
@@ -1461,9 +1658,19 @@ class _ActTool(Tool):
         child: asyncio.Future[Any] | None = None
         waiter: asyncio.Future[Any] | None = None
         outcome = "stopped"
+        shown = _await_shown(call_id)
         try:
             await self._publish({"state": "start", "id": call_id, "turn": turn, "program": name,
                                  "rect": target.get("rect"), "point": point, "words": doing})
+            # H-15: nothing is done until the desktop app says its Stop
+            # button and Stop key are up (a plain browser tab, or no app,
+            # never says it). Read with no await when it already did, so a
+            # Stop lands where it did before.
+            if not shown.is_set():
+                why = await self._stop_control(shown, live)
+                if why:
+                    outcome = "not_done" if why == _NO_STOP else "stopped"
+                    return None, why
             child = asyncio.ensure_future(self._send(request, live))
             waiter = asyncio.ensure_future(live.event.wait())
             done, _pending = await asyncio.wait({child, waiter}, return_when=asyncio.FIRST_COMPLETED)
@@ -1487,8 +1694,26 @@ class _ActTool(Tool):
         finally:
             if waiter is not None:
                 waiter.cancel()
+            with _STATE:
+                _SHOWN.pop(call_id, None)
             _end(call_id)
             await self._publish({"state": "end", "id": call_id, "turn": turn, "program": name, "outcome": outcome})
+
+    @staticmethod
+    async def _stop_control(shown: asyncio.Event, live: _Live) -> str:
+        """Wait, at most :data:`STOP_SHOWN_S`, for the desktop app's word
+        that the Stop control is up, raced against Stop: "" once it is up,
+        :data:`_NOT_BEGUN` for a Stop first, :data:`_NO_STOP` for no word."""
+        up = asyncio.ensure_future(shown.wait())
+        halt = asyncio.ensure_future(live.event.wait())
+        try:
+            await asyncio.wait({up, halt}, timeout=STOP_SHOWN_S, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            for f in (up, halt):
+                f.cancel()
+        if live.event.is_set() or stopped(live.turn):
+            return _NOT_BEGUN
+        return "" if shown.is_set() else _NO_STOP
 
     @staticmethod
     async def _send(request: dict[str, Any], live: _Live) -> dict[str, Any] | None:

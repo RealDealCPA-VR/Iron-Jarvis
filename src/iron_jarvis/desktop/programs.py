@@ -248,6 +248,9 @@ class DesktopPrograms:
             if (
                 rec is None
                 or not _same(now, expect)
+                # H-15: the card named the program by its name and file too.
+                or now.get("name") != (expect or {}).get("name")
+                or now.get("program_path") != (expect or {}).get("program_path")
                 or bool(now.get("act_asked")) != bool((expect or {}).get("act_asked"))
                 or now.get("access") != ACCESS_READ
             ):

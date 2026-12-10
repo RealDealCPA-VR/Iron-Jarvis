@@ -8,8 +8,10 @@ hand-driven clock, so this proves behaviour, not the presence of a string
 (the idiom of ``test_desktop_clipboard_image_v1194.py``):
 
 * the border window ignores the mouse and never takes the focus; the pointer
-  lands where the daemon said, inside the window; a bad rectangle draws
-  nothing;
+  lands where the daemon said, inside the window; a bad rectangle draws no
+  border, but the Stop button and key still come up (H-15);
+* once the Stop button and key are up for an action, the daemon is told
+  (``POST /desktop/acting/shown {id}``): it acts in no window before that;
 * the Stop button is its own window that takes clicks but never the focus,
   and the Stop key is registered (Ctrl+Alt+Esc, or Ctrl+Alt+F12 when another
   app holds it) only while an action runs or lingers, then unregistered;
@@ -139,10 +141,15 @@ const stopWin = () => windows.find((w) => w.loaded && w.loaded.file.endsWith("ac
   out.untrustedHide = handlers["desktopActing:hide"](DASH, "dact1");
   out.windowsAfterUntrusted = windows.length;
   trusted = true;
-  // 2. A bad rectangle draws nothing, and no key is taken.
-  out.badRect = handlers["desktopActing:show"](DASH, Object.assign({}, START, { rect: [1, 2, "x", 4] }));
+  // 2. A bad rectangle draws no border, but the Stop button and key come up
+  // (H-15), and the daemon is told they are; its end lets them linger.
+  out.badRect = handlers["desktopActing:show"](DASH, Object.assign({}, START, { id: "dact0", rect: [1, 2, "x", 4] }));
   out.windowsAfterBad = windows.length;
+  out.borderAfterBad = !!border();
+  out.stopAfterBad = !!stopWin();
   out.keysAfterBad = [...registeredKeys.keys()];
+  out.toldAfterBad = requests.filter((r) => r.apiPath === "/desktop/acting/shown").map((r) => r.body);
+  out.hiddenBad = handlers["desktopActing:hide"](DASH, "dact0");
   // 3. A real start: the border, the pointer, the words, the Stop button, the key.
   out.shown = handlers["desktopActing:show"](DASH, START);
   const b = border();
@@ -155,7 +162,9 @@ const stopWin = () => windows.find((w) => w.loaded && w.loaded.file.endsWith("ac
     focused: s.focused, sandbox: s.opts.webPreferences.sandbox, preload: s.opts.webPreferences.preload,
     query: s.loaded.query };
   out.keys = [...registeredKeys.keys()];
+  out.told = requests.filter((r) => r.apiPath === "/desktop/acting/shown").map((r) => r.body);
   out.again = handlers["desktopActing:show"](DASH, START);  // two dashboard windows heard it
+  out.toldAgain = requests.filter((r) => r.apiPath === "/desktop/acting/shown").length;
   out.windowsAfterAgain = windows.length;
   // 4. Its end takes the border away; the button and key linger, then go.
   out.hidden = handlers["desktopActing:hide"](DASH, "dact1");
@@ -171,7 +180,7 @@ const stopWin = () => windows.find((w) => w.loaded && w.loaded.file.endsWith("ac
   out.keysDuringStep = [...registeredKeys.keys()];
   // 6. The key stops it: POST /desktop/stop naming no reply, the border goes.
   registeredKeys.get("Control+Alt+Escape")();
-  out.requestsAfterKey = requests.slice();
+  out.requestsAfterKey = requests.filter((r) => r.apiPath === "/desktop/stop");
   out.borderAfterKey = !!border();
   await tick(); await tick();
   out.sentAfterKey = stopWin() ? stopWin().sent : null;
@@ -185,10 +194,11 @@ const stopWin = () => windows.find((w) => w.loaded && w.loaded.file.endsWith("ac
   const s3 = stopWin();
   handlers["desktopActing:stop"]({ sender: { id: "someone-else" } });
   handlers["desktopActing:stop"]({ sender: b3.webContents });
-  out.requestsFromOthers = requests.length;
+  const stops = () => requests.filter((r) => r.apiPath === "/desktop/stop");
+  out.requestsFromOthers = stops().length;
   out.borderAfterOthers = !b3.destroyed;
   handlers["desktopActing:stop"]({ sender: s3.webContents });
-  out.requestsFromButton = requests.slice();
+  out.requestsFromButton = stops();
   daemonAnswers = false;
   handlers["desktopActing:show"](DASH, Object.assign({}, START, { id: "dact4" }));
   handlers["desktopActing:stop"]({ sender: stopWin().webContents });
@@ -229,10 +239,23 @@ def run(tmp_path_factory: pytest.TempPathFactory) -> dict:
     return json.loads(proc.stdout.strip().splitlines()[-1])
 
 
-def test_only_the_dashboard_may_draw_it_and_a_bad_rectangle_draws_nothing(run: dict) -> None:
+def test_only_the_dashboard_may_draw_it(run: dict) -> None:
     assert run["untrusted"] is None and run["untrustedHide"] is None
     assert run["windowsAfterUntrusted"] == 0
-    assert run["badRect"] is False and run["windowsAfterBad"] == 0 and run["keysAfterBad"] == []
+
+
+def test_a_rectangle_that_gives_no_bounds_still_brings_up_the_stop_button_and_key(run: dict) -> None:
+    # H-15: Jarvis acting with no border it can place still has its Stop.
+    assert run["badRect"] is True
+    assert run["borderAfterBad"] is False and run["stopAfterBad"] is True and run["windowsAfterBad"] == 1
+    assert run["keysAfterBad"] == ["Control+Alt+Escape"]
+    assert run["toldAfterBad"] == [{"id": "dact0"}]
+    assert run["hiddenBad"] is True
+
+
+def test_the_daemon_is_told_once_the_stop_control_is_up_for_each_action(run: dict) -> None:
+    assert run["told"] == [{"id": "dact0"}, {"id": "dact1"}]
+    assert run["toldAgain"] == 2  # the same action heard twice is told once
 
 
 def test_the_border_ignores_the_mouse_never_takes_the_focus_and_points_where_jarvis_acts(run: dict) -> None:
