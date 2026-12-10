@@ -1,0 +1,450 @@
+"""Agents use the Jarvis browser on their own, inside a site's consent (next
+leaps 07-c, idea 07).
+
+A schedule, a rule or a goal may say it uses the Jarvis browser
+(``browser: "jarvis"``). Its runs then hold the browser tools, bound to the
+Jarvis browser and never to Your browser, and work there with nobody present:
+
+* **Reading** (opening a page, reading it, a picture of it) runs on a site the
+  Jarvis browser has a yes for: a row at ``read`` or ``act``
+  (``browser/jarvis_sites``). A site with no row, or one switched off, stops
+  the run.
+* **Acting** (a click, typing, a key, a scroll, a form) runs only on a site at
+  ``act`` that **may run with nobody there** (``unattended``, D-07.3: asked once
+  per site, by name). Anything less stops the run.
+* **Every risk-door flag** (paying, deleting, a password field, a flagged
+  page) stops the run too: nobody is there to say yes.
+* **A step budget**: at most ``policy.max_steps`` acting steps per run (the
+  computer-use budget, 20 by default); the next one stops the run.
+
+A stop is a refusal in words that begins with :data:`STOP_LEAD`, written by the
+registry's ledgered deny path (or by the tool itself, when the page moved
+under it), with :data:`STOP_MARK` in its data. The runtime ends the run there
+(``agents/runtime._jarvis_stop_of``) and the run's outcome is "Needs you"
+(``agents/outcome`` counts the ledger's rows that begin with the lead).
+
+ONE predicate, :func:`judge`, is read by the registry before its permission
+decision (``tools/registry.invoke``): a call the site's consent covers is
+lifted (no card: nobody is there to answer one), a call outside it is refused.
+The tools check the same consent again when they run
+(``browser/tools._ActingTool.execute``), so a lift is never the only check.
+The deny floor stands: a ``Deny`` on a browser tool is decided before any
+lift, and nothing here lifts a call outside a Jarvis browser run.
+
+Who may set the mark: only the doors, from the record the person set up
+(``scheduling/knobs``, ``reflex/router``, ``goals/engine``), on the run's OWN
+options (:data:`RUN_OPTION`); the runtime copies it to each call's
+``ToolContext.jarvis_run``. A model argument never sets it.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import threading
+from collections import OrderedDict
+from dataclasses import dataclass
+from typing import Any, Mapping
+
+#: The run's own option a door writes (never a model argument).
+RUN_OPTION = "jarvis_browser"
+#: The one word a schedule, a rule or a goal names it by.
+BROWSER_WORD = "jarvis"
+
+#: The tools a Jarvis browser run holds: the fourteen browser tools and the
+#: form tool. Never the replay (a recorded task runs from its schedule only),
+#: never the sign-in window (the person signs in themselves).
+RUN_TOOLS: tuple[str, ...] = (
+    "browser_get_status", "browser_list_tabs", "browser_get_active_tab",
+    "browser_read_page", "browser_get_elements", "browser_screenshot",
+    "browser_activate_tab", "browser_scroll", "browser_create_tab", "browser_close_tab",
+    "browser_click", "browser_type", "browser_press_key", "browser_navigate",
+    "browser_fill_form",
+)
+#: Reads that name no page's site (the tab list shows a site with no yes by
+#: its site only, ``browser/tools._jarvis_tab_rows``).
+NO_SITE_READS = frozenset({"browser_get_status", "browser_list_tabs", "browser_get_active_tab"})
+#: Reads of a page: its site needs a yes (``read`` or ``act``).
+PAGE_READS = frozenset({"browser_read_page", "browser_get_elements", "browser_screenshot"})
+#: Opening a page: its site needs a yes (``read`` or ``act``).
+OPENS = frozenset({"browser_navigate", "browser_create_tab"})
+#: Changing a page: its site needs ``act`` and "may run with nobody there".
+PAGE_ACTS = frozenset({"browser_click", "browser_type", "browser_press_key", "browser_scroll", "browser_fill_form"})
+#: Moving between the run's own tabs: no site.
+TAB_ACTS = frozenset({"browser_activate_tab", "browser_close_tab"})
+#: Every call that counts against the step budget.
+STEPS = OPENS | PAGE_ACTS | TAB_ACTS
+
+#: The data key of a refusal that ends the run (read by the runtime).
+STOP_MARK = "jarvis_stop"
+#: The words every stop begins with (read by ``agents/outcome``: such a run
+#: "Needs you").
+STOP_LEAD = "Stopped in the Jarvis browser."
+#: The registry's label for such a refusal.
+LABEL = "stopped in the Jarvis browser"
+
+NO_YES = (
+    STOP_LEAD + " It has no yes for {host} yet, so nothing was opened or read there. "
+    "To give it, ask in a chat to open {host} in the Jarvis browser (you are asked once, by name)."
+)
+SITE_OFF = (
+    STOP_LEAD + " {host} is switched off on the Jarvis browser card, so nothing was done there."
+)
+READ_ONLY_SITE = (
+    STOP_LEAD + " It may only read {host}, so nothing was done there."
+)
+NOT_NOBODY_THERE = (
+    STOP_LEAD + " {host} may not run with nobody there, so nothing was done there. To let it, "
+    "say in a chat: let the Jarvis browser act on {host} with nobody there."
+)
+OUT_OF_STEPS = (
+    STOP_LEAD + " This run used its {n} steps there, so it did nothing more."
+)
+RISKY = (
+    STOP_LEAD + " {reason}. That needs your OK, and nobody was there to give it, so nothing was done."
+)
+NEVER_YOURS = (
+    STOP_LEAD + " This work uses the Jarvis browser only, never Your browser, so nothing was done."
+)
+WEB_ONLY = (
+    STOP_LEAD + " It opens web pages only (addresses starting with http or https), so nothing was opened."
+)
+
+#: A schedule, rule or goal that names the Jarvis browser while it is off.
+OFF_REFUSAL = (
+    "The Jarvis browser is off, so this cannot use it. Switch it to Read pages only or Read and "
+    "act on the Jarvis browser card on the Browser page first."
+)
+#: …and anything but the one word.
+NOT_A_BROWSER = 'browser must be "jarvis" (the Jarvis browser); work with nobody there never uses Your browser.'
+
+
+@dataclass(frozen=True)
+class Verdict:
+    """:func:`judge`'s answer. ``lift``: the site's consent covers this call
+    (the registry asks nobody); ``refusal``: the words that stop the run.
+    Neither: the registry decides as it always has."""
+
+    lift: bool = False
+    refusal: str = ""
+
+
+_NOTHING = Verdict()
+_LIFT = Verdict(lift=True)
+
+
+# --------------------------------------------------------------------------- #
+# whose run is it
+# --------------------------------------------------------------------------- #
+
+
+def wanted(value: Any) -> bool:
+    """Whether a record's ``browser`` value names the Jarvis browser."""
+    return isinstance(value, str) and value.strip().lower() == BROWSER_WORD
+
+
+def check_value(value: Any) -> str:
+    """The one word a record may carry ("" or "jarvis"); raises ValueError
+    with words for anything else."""
+    if value is None or value == "":
+        return ""
+    if wanted(value):
+        return BROWSER_WORD
+    raise ValueError(NOT_A_BROWSER)
+
+
+def off_refusal(platform: Any) -> str:
+    """:data:`OFF_REFUSAL` while the Jarvis browser is off (or missing), else
+    "". Read where a record that names it is made or changed. Never raises."""
+    runtime = getattr(platform, "jarvis_browser", None)
+    if runtime is None:
+        return OFF_REFUSAL
+    try:
+        access = runtime.access()
+    except Exception:  # noqa: BLE001 — unreadable: off
+        return OFF_REFUSAL
+    return "" if access in ("read_only", "interactive") else OFF_REFUSAL
+
+
+def run_option_of(session: Any) -> bool:
+    """Whether a run's OWN options carry :data:`RUN_OPTION`. Pure."""
+    try:
+        from ..scheduling.knobs import session_options
+
+        return session_options(session).get(RUN_OPTION) is True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def in_run(ctx: Any) -> bool:
+    """Whether this call belongs to a Jarvis browser run (the runtime sets
+    ``ToolContext.jarvis_run`` from the run's own options)."""
+    return getattr(ctx, "jarvis_run", False) is True
+
+
+def stop_data(extra: "Mapping[str, Any] | None" = None) -> dict[str, Any]:
+    return {"status": "refused", STOP_MARK: True, **dict(extra or {})}
+
+
+def stop_result(words: str) -> Any:
+    """A refusal that ends a Jarvis browser run (the tool's own, when the page
+    moved after the registry's look)."""
+    from ..tools.base import ToolResult
+
+    return ToolResult(ok=False, error=words, output=words, data=stop_data())
+
+
+def is_stop(result: Any) -> bool:
+    """A FAILED call marked as a Jarvis browser stop. A result's data is data
+    (a connected app's tool puts the remote's reply there), so the runtime
+    reads this only in a Jarvis browser run, for a browser tool."""
+    data = getattr(result, "data", None)
+    return (
+        getattr(result, "ok", True) is False
+        and isinstance(data, dict)
+        and data.get(STOP_MARK) is True
+        and str(getattr(result, "error", "") or "").lstrip().startswith(STOP_LEAD)
+    )
+
+
+def risky(reason: str) -> str:
+    """:data:`RISKY` for the door's reason (its first letter raised, its
+    last full stop dropped)."""
+    text = " ".join(str(reason or "").split()).rstrip(".") or "This step needs a person"
+    return RISKY.format(reason=text[:1].upper() + text[1:])
+
+
+def run_specs(specs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The run's tool definitions with one line in front of each browser
+    tool's words: it works in the Jarvis browser, never the user's own."""
+    note = (
+        "In this run the browser tools work in the Jarvis browser (Iron Jarvis's own browser, "
+        "with the sign-ins the user made in it), never in the user's own browser. "
+    )
+    out: list[dict[str, Any]] = []
+    for spec in specs:
+        if isinstance(spec, dict) and spec.get("name") in RUN_TOOLS:
+            spec = {**spec, "description": note + str(spec.get("description") or "")}
+        out.append(spec)
+    return out
+
+
+# --------------------------------------------------------------------------- #
+# the step budget
+# --------------------------------------------------------------------------- #
+
+_STEPS_LOCK = threading.Lock()
+_STEPS_TAKEN: "OrderedDict[str, int]" = OrderedDict()
+_STEPS_KEPT = 512
+
+
+def _ledger_steps(engine: Any, session_id: str) -> int:
+    """The acting calls this run already made (a run resumed after a restart
+    keeps what it spent). BLOCKING."""
+    if engine is None or not session_id:
+        return 0
+    try:
+        from sqlmodel import Session, func, select
+
+        from ..core.models import ToolInvocation
+
+        with Session(engine) as db:
+            return int(db.exec(
+                select(func.count()).select_from(ToolInvocation).where(
+                    ToolInvocation.session_id == session_id,
+                    ToolInvocation.tool.in_(sorted(STEPS)),  # type: ignore[attr-defined]
+                )
+            ).one())
+    except Exception:  # noqa: BLE001 — unreadable: start from none
+        return 0
+
+
+def take_steps(engine: Any, session_id: str, n: int, limit: int) -> bool:
+    """Spend ``n`` acting steps of ``session_id``'s budget of ``limit``: the
+    check and the spend under ONE lock, so two calls of one step cannot both
+    take the last one. False (nothing spent) when they do not fit. BLOCKING
+    (the first look at a run reads its ledger)."""
+    want = max(1, int(n or 1))
+    cap = max(1, int(limit or 1))
+    with _STEPS_LOCK:
+        if session_id not in _STEPS_TAKEN:
+            _STEPS_TAKEN[session_id] = _ledger_steps(engine, session_id)
+        _STEPS_TAKEN.move_to_end(session_id)
+        if _STEPS_TAKEN[session_id] + want > cap:
+            return False
+        _STEPS_TAKEN[session_id] += want
+        while len(_STEPS_TAKEN) > _STEPS_KEPT:
+            _STEPS_TAKEN.popitem(last=False)
+        return True
+
+
+def forget_steps(session_id: str) -> None:
+    with _STEPS_LOCK:
+        _STEPS_TAKEN.pop(str(session_id or ""), None)
+
+
+def step_limit(runtime: Any) -> int:
+    """The computer-use step budget (``policy.max_steps``, 20 by default)."""
+    policy = getattr(runtime, "policy", None)
+    try:
+        value = int(getattr(policy, "max_steps", 20) or 20)
+    except (TypeError, ValueError):
+        value = 20
+    return max(1, value)
+
+
+def _steps_of(name: str, args: Mapping[str, Any]) -> int:
+    if name == "browser_fill_form":
+        steps = args.get("steps") if isinstance(args, Mapping) else None
+        return max(1, len(steps)) if isinstance(steps, list) else 1
+    return 1
+
+
+# --------------------------------------------------------------------------- #
+# the one predicate
+# --------------------------------------------------------------------------- #
+
+
+async def site_row(runtime: Any, host: str) -> "dict[str, Any] | None":
+    """The site's row, read off the loop; None when it has none (or cannot
+    be read: an unreadable row never allows)."""
+    sites = getattr(runtime, "sites", None)
+    if sites is None or not host:
+        return None
+    try:
+        return await asyncio.to_thread(sites.get, host)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def read_words(host: str, row: "Mapping[str, Any] | None") -> str:
+    """"" when the site may be opened and read with nobody there, else the
+    stop words."""
+    if row is None:
+        return NO_YES.format(host=host)
+    if row.get("access") in ("read", "act"):
+        return ""
+    return SITE_OFF.format(host=host)
+
+
+def act_words(host: str, row: "Mapping[str, Any] | None") -> str:
+    """"" when the site may be acted on with nobody there, else the stop
+    words."""
+    if row is None:
+        return NO_YES.format(host=host)
+    access = row.get("access")
+    if access == "act":
+        return "" if row.get("unattended") is True else NOT_NOBODY_THERE.format(host=host)
+    if access == "read":
+        return READ_ONLY_SITE.format(host=host)
+    return SITE_OFF.format(host=host)
+
+
+async def page_url(runtime: Any, tab_id: Any) -> "tuple[bool, str]":
+    """``(has_page, url)`` of the tab a call would use, read without starting
+    Edge (``ManagedBackend.peek_tab``). ``(False, "")`` when there is none to
+    judge (the tool then refuses in its own words)."""
+    peek = getattr(getattr(runtime, "backend", None), "peek_tab", None)
+    if not callable(peek):
+        return False, ""
+    try:
+        tab, url = await peek(tab_id)
+    except Exception:  # noqa: BLE001 — the tool's own look refuses it in words
+        return False, ""
+    return tab is not None, str(url or "")
+
+
+def _named_yours(args: Mapping[str, Any]) -> bool:
+    from .tools import BROWSER_ARG, YOURS, browser_of
+
+    raw = args.get(BROWSER_ARG) if isinstance(args, Mapping) else None
+    if raw is None or str(raw).strip() == "":
+        return False
+    return browser_of(args) != "jarvis" and (browser_of(args) in (YOURS, None))
+
+
+async def consent_words(name: str, runtime: Any, args: Mapping[str, Any]) -> str:
+    """The stop words for one call of a Jarvis browser run, judged on the
+    site's yes as it stands now (without starting Edge), or "" (inside it,
+    or nothing to judge: the tool then answers in its own words). Reads of a
+    page and pages opened need a yes (read or act); a page changed needs act
+    and "may run with nobody there". ONE rule for the registry's look
+    (:func:`judge`) and the tool's own before it starts anything."""
+    from .jarvis_sites import host_of
+
+    if name in PAGE_READS or name in PAGE_ACTS:
+        has_page, url = await page_url(runtime, args.get("tab_id"))
+        if not has_page or not url or url == "about:blank":
+            return ""
+        host = host_of(url)
+        if not host:
+            # A read of a page that is not on the web: the tool's own words.
+            return WEB_ONLY if name in PAGE_ACTS else ""
+        row = await site_row(runtime, host)
+        return read_words(host, row) if name in PAGE_READS else act_words(host, row)
+    if name in OPENS:
+        dest = str(args.get("url") or "").strip()
+        if not dest or dest == "about:blank":
+            return ""
+        host = host_of(dest)
+        if not host:
+            return WEB_ONLY
+        return read_words(host, await site_row(runtime, host))
+    return ""
+
+
+async def judge(tool: Any, name: str, args: Any, ctx: Any) -> Verdict:
+    """Next leaps 07-c: what a Jarvis browser run's call may do with nobody
+    there. Read by ``tools/registry.invoke`` before its permission decision,
+    for a call in a Jarvis browser run (:func:`in_run`) to one of
+    :data:`RUN_TOOLS`; anything else is :data:`_NOTHING` (the registry decides
+    as before). Never raises: a look that fails lifts nothing."""
+    if not in_run(ctx) or name not in RUN_TOOLS:
+        return _NOTHING
+    args = args if isinstance(args, Mapping) else {}
+    try:
+        if _named_yours(args):
+            return Verdict(refusal=NEVER_YOURS)
+        runtime = getattr(tool, "jarvis", None)
+        if runtime is None or name in NO_SITE_READS:
+            return _NOTHING
+        words = await consent_words(name, runtime, args)
+        if words:
+            return Verdict(refusal=words)
+        if name in PAGE_READS:
+            return _NOTHING
+        # Every call that changes something spends a step of the budget.
+        limit = step_limit(runtime)
+        took = await asyncio.to_thread(
+            take_steps, getattr(ctx, "engine", None), str(getattr(ctx, "session_id", "") or ""),
+            _steps_of(name, args), limit,
+        )
+        if not took:
+            return Verdict(refusal=OUT_OF_STEPS.format(n=limit))
+        return _LIFT
+    except Exception:  # noqa: BLE001 — a look that fails lifts nothing
+        return _NOTHING
+
+
+__all__ = [
+    "BROWSER_WORD",
+    "LABEL",
+    "RUN_OPTION",
+    "RUN_TOOLS",
+    "STOP_LEAD",
+    "STOP_MARK",
+    "Verdict",
+    "act_words",
+    "check_value",
+    "consent_words",
+    "in_run",
+    "is_stop",
+    "judge",
+    "off_refusal",
+    "read_words",
+    "risky",
+    "run_option_of",
+    "run_specs",
+    "stop_result",
+    "take_steps",
+    "wanted",
+]

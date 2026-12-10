@@ -122,6 +122,13 @@ class ToolContext:
     #: lanes (``chat_prefix.StableTurn.stayed_only``); empty everywhere else
     #: (agent runs, scripts, coding sessions), where nothing changes.
     stayed_only: "frozenset[str]" = frozenset()
+    #: Next leaps 07-c: this call belongs to a run a schedule, a rule or a
+    #: goal let use the Jarvis browser with nobody there (the run's OWN
+    #: options, ``browser/unattended.RUN_OPTION``, read by the agent runtime;
+    #: never a model argument). Its browser tools then work in the Jarvis
+    #: browser only, inside each site's consent (``browser/unattended``).
+    #: False everywhere else: nothing changes.
+    jarvis_run: bool = False
     #: An id of this context's own (the intelligence plan, release 1). Both
     #: chat lanes build ONE context per message, so for a chat call that names
     #: no chat and no turn (a script against the API) this is what its kept

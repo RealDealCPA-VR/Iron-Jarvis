@@ -2718,7 +2718,7 @@ def build_platform(
         so every call that would change something is held, the pre-run
         script NOT run (one rehearsed row says it would), no memory review
         recorded. Only a task schedule is rehearsed (``_rehearse_scheduled``)."""
-        if task.kind == "task" and ("browser" in payload or "replay" in payload):
+        if task.kind == "task" and "replay" in payload:
             # Next leaps 07-b: a RECORDED task run in the Jarvis browser by code
             # (``browser/replay.fire``), never a model and never Your browser.
             # It runs only with each site's "nobody there" yes and the
@@ -2946,6 +2946,13 @@ def build_platform(
                 from .tools.rehearsal import REHEARSAL_OPTION as _REHEARSAL_OPTION
 
                 fire_options[_REHEARSAL_OPTION] = rehearsal_id
+            from .browser import unattended as _unattended
+
+            if _unattended.wanted(payload.get("browser")):
+                # Next leaps 07-c: the schedule lets its agent use the Jarvis
+                # browser with nobody there, inside each site's consent (the
+                # run's OWN option, read by the runtime; never a model's).
+                fire_options[_unattended.RUN_OPTION] = True
             session = await platform.orchestrator.create_session(
                 prompt,
                 agent_type,

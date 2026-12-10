@@ -34,6 +34,8 @@ from sqlmodel import select
 from ..core.db import session_scope
 from ..core.events import EventType
 from ..core.models import AgentRun, EventRecord, Session, ToolInvocation, UndoJournal
+from ..browser.unattended import RUN_TOOLS as _JARVIS_RUN_TOOLS
+from ..browser.unattended import STOP_LEAD as _JARVIS_STOP_LEAD
 from ..deliverables.scope import LIMITS_LEAD as _LIMITS_LEAD
 from ..tools.base import Reversibility
 
@@ -151,6 +153,10 @@ def derive_outcome(
     if int(result.get("outside_limits") or 0) > 0:
         # Leap 05-c: it stopped at its rule's kept Limits; the person decides.
         return OUTCOME_NEEDS_YOU
+    if int(result.get("jarvis_stopped") or 0) > 0:
+        # Next leaps 07-c: it stopped in the Jarvis browser at a site's
+        # consent (or a flag nobody was there to answer); the person decides.
+        return OUTCOME_NEEDS_YOU
     if int(result.get("tools_failed_mutating") or 0) > 0:
         return OUTCOME_WITH_FAILURES
     if int(result.get("plan_steps_failed") or 0) > 0:
@@ -221,6 +227,17 @@ def _has_limits(session: Any) -> bool:
         return False
 
 
+def _jarvis_run(session: Any) -> bool:
+    """Next leaps 07-c: did this run use the Jarvis browser (its OWN options,
+    written by its door)? Pure; never raises."""
+    try:
+        from ..browser.unattended import run_option_of
+
+        return run_option_of(session)
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def _stopped_at_limits(session: Any) -> bool:
     """Leap 05-c: did this run STOP at its rule's kept Limits? Its OWN
     options carry the Limits (``reflex/limits.LIMITS_OPTION``, written by the
@@ -279,6 +296,10 @@ def run_ending(status_or_session: Any, outcome: Any = None) -> RunEnding:
                 # not even in a run with Limits that needs you for an ask).
                 said = " ".join(str(getattr(status_or_session, "summary", "") or "").split())
                 if said.startswith(LIMITS_STOP_LEAD) and _stopped_at_limits(status_or_session):
+                    reason = said[:400]
+                elif said.startswith(_JARVIS_STOP_LEAD) and _jarvis_run(status_or_session):
+                    # Next leaps 07-c: the stop's own words (by code), read
+                    # only for a run that used the Jarvis browser.
                     reason = said[:400]
             return RunEnding(status_value, verdict, False, _OUTCOME_WORDS[verdict], reason)
         return RunEnding(status_value, verdict, True, WORD_DONE, "")
@@ -798,6 +819,12 @@ def session_result(
             # them; in any other run a failed call whose words merely begin
             # so (an app's own error text is data) is an ordinary failure.
             has_limits = _has_limits(session)
+            # Next leaps 07-c: a run that used the Jarvis browser, and the
+            # browser calls it stopped at (the registry's or the tool's own
+            # words begin with the stop's lead). In any other run such words
+            # are an ordinary failure.
+            jarvis_run = _jarvis_run(session)
+            jarvis_stopped = 0
             # v1.465.0: whether the LAST call that changes something failed
             # (None = the run made no such call). A coding helper's verdict
             # reads this: see Orchestrator._settle_finished_run.
@@ -832,6 +859,12 @@ def session_result(
                     # registry's own words begin so): the job needs the user.
                     if has_limits and str(inv.output or "").startswith(_LIMITS_LEAD):
                         outside_limits += 1
+                    if (
+                        jarvis_run
+                        and name in _JARVIS_RUN_TOOLS
+                        and str(inv.output or "").lstrip().startswith(_JARVIS_STOP_LEAD)
+                    ):
+                        jarvis_stopped += 1
                     if len(errors) < _LIST_CAP:
                         errors.append(
                             {"tool": name, "error": (inv.output or "")[:_ERROR_CHARS]}
@@ -899,6 +932,9 @@ def session_result(
             if outside_limits:
                 # Leap 05-c: the key is there only for such a run.
                 out["outside_limits"] = outside_limits
+            if jarvis_stopped:
+                # Next leaps 07-c: the key is there only for such a run.
+                out["jarvis_stopped"] = jarvis_stopped
             out["ended_on_failed_change"] = last_change_ok is False
             # v1.503.0 (north-star 3.3): the steps of the run's kept PLAN
             # that were attempted and failed their check (a decomposed run;

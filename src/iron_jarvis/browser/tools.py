@@ -106,6 +106,7 @@ from ..computeruse.safety import defang_fence_markers, wrap_untrusted
 from ..core import risk_door as _risk_door
 from ..tools.base import Reversibility, RiskClass, Tool, ToolContext, ToolResult
 from . import protocol as P
+from . import unattended as _unattended
 from .errors import (
     ANSWER_LOST_CODES,
     PAGE_CHANGED_AFTER_WAIT_MESSAGE,
@@ -366,6 +367,16 @@ def _bound_execute(inner: Any) -> Any:
         if getattr(self, "_bound_to", None) is not None:
             return await inner(self, args, ctx)
         which = browser_of(args)
+        # Next leaps 07-c: a run a schedule, a rule or a goal let use the
+        # Jarvis browser (``ToolContext.jarvis_run``, from the run's OWN
+        # options) works there and only there: a call that names no browser
+        # is the Jarvis browser's, one that names Your browser stops the run.
+        jarvis_run = _unattended.in_run(ctx)
+        if jarvis_run:
+            raw = str((args or {}).get(BROWSER_ARG) or "").strip() if isinstance(args, Mapping) else ""
+            if raw and which != JARVIS:
+                return _unattended.stop_result(_unattended.NEVER_YOURS)
+            which = JARVIS
         if which is None:
             text = NOT_A_BROWSER.format(name=str((args or {}).get(BROWSER_ARG))[:40])
             return ToolResult(ok=False, error=text, output=text, data={"status": "invalid"})
@@ -373,9 +384,10 @@ def _bound_execute(inner: Any) -> Any:
         bound._bound_to = which
         if which == JARVIS:
             # 07-a review: only from a chat-page turn, where its cards can be
-            # answered (07-c brings agents and schedules), and never from a
-            # coding tool over the outward connection or another computer.
-            if _from_outside(ctx) or not _from_a_chat_page(ctx):
+            # answered, or (07-c) from a run a schedule, a rule or a goal let
+            # use it; never from a coding tool over the outward connection or
+            # another computer.
+            if _from_outside(ctx) or not (jarvis_run or _from_a_chat_page(ctx)):
                 return ToolResult(
                     ok=False, error=JARVIS_NOT_HERE, output=JARVIS_NOT_HERE, data={"status": "refused"}
                 )
@@ -388,6 +400,17 @@ def _bound_execute(inner: Any) -> Any:
                 words = _jarvis_refusal_now(bound.browser)
                 if words:
                     return ToolResult(ok=False, error=words, output=words, data={"status": "refused"})
+            if jarvis_run and bound.browser is not None:
+                # Next leaps 07-c: the site's consent, the registry's own
+                # rule, read again before the tool starts anything (a lift
+                # is never the only check). The acting tools read it a third
+                # time off the page their plan resolved.
+                words = await _unattended.consent_words(
+                    str(getattr(self, "name", "") or ""), bound.browser,
+                    args if isinstance(args, Mapping) else {},
+                )
+                if words:
+                    return _unattended.stop_result(words)
         return await inner(bound, args, ctx)
 
     execute._ij_bound = True  # type: ignore[attr-defined]
@@ -1551,10 +1574,24 @@ class _ActingTool(_BrowserTool):
         # to ask about; it never allows anything the door would have stopped.
         ask_site = ""
         if self._bound_to == JARVIS:
+            if _unattended.in_run(ctx):
+                # Next leaps 07-c: with nobody there no site is asked about
+                # (D-07.3: the yes is the person's, by name), a page is opened
+                # only on a site with a yes, and a page is changed only on a
+                # site at act that may run with nobody there, read again here
+                # off the page the plan resolved (the registry's look came
+                # before it, and the page may have moved since).
+                stop = await _run_site_stop(self, args, plan, params)
+                if stop is not None:
+                    shown, _none, cut = await self._site_only_view(plan)
+                    return self._with_ledger_context(stop, shown, {}, site_only=cut)
             gate = await _jarvis_site_gate(self, args, plan, params)
             if isinstance(gate, ToolResult):
                 return gate
             ask_site = gate
+            if ask_site and _unattended.in_run(ctx):
+                # Unreachable while the look above stands; never asked.
+                return _unattended.stop_result(_unattended.NO_YES.format(host=ask_site))
 
         decision = browser_risk_decision(
             self.risk_name(args),
@@ -1574,6 +1611,14 @@ class _ActingTool(_BrowserTool):
             # A site the Jarvis browser has no row for is asked about ONCE, by
             # name, on the same card as anything the door asks (one card).
             decision = _with_site_question(decision, ask_site)
+        if decision.requires_approval and _unattended.in_run(ctx):
+            # Next leaps 07-c: every flag of the door (paying, deleting, a
+            # password field, a flagged page, a page on this computer) stops
+            # a run with nobody there; nothing reaches the page and no card
+            # waits for an answer nobody can give.
+            shown, _none, cut = await self._site_only_view(plan)
+            words = _unattended.risky(_fence_label(decision.reason))
+            return self._with_ledger_context(_unattended.stop_result(words), shown, {}, site_only=cut)
         if decision.requires_approval:
             pending = await self._require_approval(ctx, args, plan, decision)
             if pending is not None:
@@ -2163,6 +2208,40 @@ async def _jarvis_site_gate(
             return _jarvis_refusal(JARVIS_TYPE_UNREAD)
         return await _jarvis_page_verdict(tool.browser, plan.page_url)
     return ""
+
+
+async def _run_site_stop(
+    tool: Any, args: Mapping[str, Any], plan: ActionTarget, params: Mapping[str, Any]
+) -> ToolResult | None:
+    """Next leaps 07-c: the consent of a run with nobody there, for one acting
+    call in the Jarvis browser, judged on what the plan resolved: a page
+    opened needs a site with a yes (read or act); a page changed needs a site
+    at act that may run with nobody there; a password or payment field is
+    never typed into. A stop (:func:`~iron_jarvis.browser.unattended.stop_result`)
+    or None (go on to the site gate and the door)."""
+    from .jarvis_sites import host_of
+
+    method = getattr(tool, "method", "")
+    runtime = tool.browser
+    if method in _JARVIS_OPEN_METHODS:
+        dest = str(params.get("url") or args.get("url") or "").strip()
+        if not dest or dest == "about:blank":
+            return None
+        host = host_of(dest)
+        if not host:
+            return _unattended.stop_result(_unattended.WEB_ONLY)
+        words = _unattended.read_words(host, await _unattended.site_row(runtime, host))
+        return _unattended.stop_result(words) if words else None
+    if method in _JARVIS_PAGE_METHODS:
+        host = host_of(plan.page_url)
+        if not host:
+            return _unattended.stop_result(_unattended.WEB_ONLY)
+        words = _unattended.act_words(host, await _unattended.site_row(runtime, host))
+        if words:
+            return _unattended.stop_result(words)
+        if method == P.METHOD_TYPE_TEXT and _sensitive_field(plan.element):
+            return _unattended.stop_result(_unattended.risky("This is a password or payment field"))
+    return None
 
 
 async def _jarvis_open_verdict(runtime: Any, dest: str) -> ToolResult | str:
@@ -3247,6 +3326,8 @@ class BrowserFillFormTool(_BrowserTool):
         lines: list[str] = []
         rows: list[dict[str, Any]] = []
         stopped = ""
+        #: Next leaps 07-c: a step that stopped a run with nobody there.
+        run_stop = ""
         navigated = False
         invalidated = False
         for n, step in enumerate(steps, 1):
@@ -3277,6 +3358,8 @@ class BrowserFillFormTool(_BrowserTool):
             lines.append(prefix + said)
             invalidated = invalidated or bool(data.get("snapshot_invalidated"))
             if not result.ok:
+                if _unattended.in_run(ctx) and _unattended.is_stop(result):
+                    run_stop = str(result.error or "")
                 stopped = (
                     f"step {n} is waiting for the user's approval"
                     if status == "waiting"
@@ -3317,11 +3400,15 @@ class BrowserFillFormTool(_BrowserTool):
                 "out of date - call browser_read_page before acting again."
             )
         text = "\n".join(out)
+        if run_stop:
+            # The run stops with the step's own words first (07-c).
+            text = f"{run_stop}\n{text}"
         return ToolResult(
             ok=not stopped,
             output=text,
             error="" if not stopped else text,
             data={
+                **({_unattended.STOP_MARK: True, "status": "refused"} if run_stop else {}),
                 "tab_id": tab_id,
                 "total": total,
                 "done": done,

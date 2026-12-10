@@ -151,6 +151,32 @@ def _limits_stop_of(results: object, scope: object = None) -> "tuple[str, str] |
     return None
 
 
+def _jarvis_run_of(session: object) -> bool:
+    """Next leaps 07-c: whether this run's OWN options say it uses the Jarvis
+    browser (``browser/unattended.RUN_OPTION``, written by a schedule's, a
+    rule's or a goal's door). Pure."""
+    from ..browser import unattended as _unattended
+
+    return _unattended.run_option_of(session)
+
+
+def _jarvis_stop_of(calls: object, results: object, ctx: object) -> str:
+    """Next leaps 07-c: the words of the first browser call of this step that
+    stopped a Jarvis browser run, else "". A result's data is data, so the
+    mark is read only in such a run (``ctx.jarvis_run``), for a browser tool,
+    on a FAILED call whose words begin with the stop's lead
+    (``unattended.is_stop``). Pure."""
+    if getattr(ctx, "jarvis_run", False) is not True:
+        return ""
+    from ..browser import unattended as _unattended
+
+    for tc, result in zip(calls if isinstance(calls, (list, tuple)) else (),
+                          results if isinstance(results, (list, tuple)) else ()):
+        if getattr(tc, "name", "") in _unattended.RUN_TOOLS and _unattended.is_stop(result):
+            return " ".join(str(getattr(result, "error", "") or "").split())
+    return ""
+
+
 def _ask_timeout_for(origin: str) -> float | None:
     """How long an ask from a run of ``origin`` waits (v1.247.0): no bound
     for an attended origin, SESSION_APPROVAL_TIMEOUT_S for the rest. Both
@@ -3855,7 +3881,20 @@ class AgentRuntime:
         armed_names = [n for n in armed_names if n != _remote_ask.ASK_SENDER]
         if _remote_ask.may_ask(session) and self.p.registry.get(_remote_ask.ASK_SENDER) is not None:
             armed_names.append(_remote_ask.ASK_SENDER)
+        # NEXT LEAPS 07-c: a run a schedule, a rule or a goal let use the
+        # Jarvis browser holds the browser tools (on no roster otherwise),
+        # bound to the Jarvis browser and judged by each site's consent
+        # (``browser/unattended``). Every other run: nothing changes.
+        _jarvis_tools = _jarvis_run_of(session) and not _rehearsal_of(session)
+        if _jarvis_tools:
+            from ..browser import unattended as _unattended
+
+            for _bt in _unattended.RUN_TOOLS:
+                if _bt not in armed_names and self.p.registry.get(_bt) is not None:
+                    armed_names.append(_bt)
         tool_specs = self.p.registry.specs(armed_names)
+        if _jarvis_tools:
+            tool_specs = _unattended.run_specs(tool_specs)
         # v1.377.0 (IJ harness part 2 Phase 6): a HELPER of a Build session
         # runs its commands with the user's own PATH and home folder
         # (``harness/command_env`` — keyed on the session), so its shell is
@@ -4736,6 +4775,15 @@ class AgentRuntime:
             else:
                 plan_granted = session_allow
             return "" if PLAN_APPROVAL_TOOL in plan_granted else PLAN_APPROVAL_TOOL
+        if _jarvis_run_of(session) and not _rehearsal_of(session):
+            from ..browser import unattended as _unattended
+
+            if tc.name in _unattended.RUN_TOOLS:
+                # NEXT LEAPS 07-c: a browser call of a Jarvis browser run
+                # never waits for a card nobody is there to answer: the
+                # registry lifts what the site's consent covers and stops the
+                # run at what it does not (``unattended.judge``).
+                return ""
         if tc.name in SAFE_HEADLESS_TOOLS:
             # The daemon's own resolver grants these with nobody present
             # (``delegate``/``spawn_agent`` never touch the host), so a
@@ -6615,6 +6663,10 @@ class AgentRuntime:
                 # folders they name (from the run's OWN options, written by
                 # the rule's door; None for every other run: unchanged).
                 task_scope=_rule_limits_scope(session, workspace, getattr(self.p, "config", None)),
+                # Next leaps 07-c: a run a schedule, a rule or a goal let use
+                # the Jarvis browser (from the run's OWN options, written by
+                # its door; never a model argument). A rehearsal never is one.
+                jarvis_run=_jarvis_run_of(session) and not _rehearsal_of(session),
             )
 
             # Leap 06-a: in a rehearsal a call the registry will HOLD never
@@ -7068,6 +7120,16 @@ class AgentRuntime:
                 return True, await asyncio.to_thread(
                     self._note_limits_stop, session, ctx, _stopped[0], _stopped[1]
                 )
+            # NEXT LEAPS 07-c: a Jarvis browser call outside its site's
+            # consent (or a flag of the risk door, or the step budget) was
+            # refused; with nobody there the run STOPS at it, names the site
+            # in its closing words and ends "Needs you" (``agents/outcome``).
+            _jstop = _jarvis_stop_of(resp.tool_calls, results, ctx)
+            if _jstop:
+                # The same run-stop map a rule's Limits use, so a run split
+                # into plan steps ends here too (``limits_stopped``).
+                self._limits_stops[session.id] = _jstop
+                return True, _jstop
         if transcript:
             # A CLOSING OFFER whose extra work ran out of steps (v1.402.0
             # review): the model had already FINISHED and answered; the nudge

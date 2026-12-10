@@ -1373,6 +1373,24 @@ class ToolRegistry:
                 if _no_ext:
                     deny_reason, deny_label = _no_ext, "not used in this chat"
             _waits_yes = _ext.waits_for_yes(ctx, name)
+        # NEXT LEAPS 07-c: a run a schedule, a rule or a goal let use the
+        # Jarvis browser (``ctx.jarvis_run``, from the run's own options).
+        # Nobody is there to answer a card, so the SITE'S CONSENT decides:
+        # a call inside it is lifted the way an armed name is (a Deny is
+        # still read first by the engine: the deny floor stands), a call
+        # outside it is refused here, in words that stop the run
+        # (``browser/unattended.judge``). Every other call: nothing changes.
+        _jarvis_stop = False
+        if not deny_reason and getattr(ctx, "jarvis_run", False) is True:
+            from ..browser import unattended as _unattended
+
+            if name in _unattended.RUN_TOOLS:
+                _verdict = await _unattended.judge(tool, name, run_args, ctx)
+                if _verdict.refusal:
+                    deny_reason, deny_label = _verdict.refusal, _unattended.LABEL
+                    _jarvis_stop = True
+                elif _verdict.lift:
+                    session_allow = {*(session_allow or ()), name, tool.perm_key()}
         if deny_reason:
             decision = PermissionDecision(False, PermissionMode.ASK, deny_reason)
         else:
@@ -1517,6 +1535,12 @@ class ToolRegistry:
                  "risk_class": risk, "kind": label},
                 session_id=ctx.session_id,
             )
+            if _jarvis_stop and decision.reason == deny_reason:
+                # 07-c: the stop's own words (they begin with its lead, which
+                # the run's outcome reads) and the mark the runtime ends on.
+                from ..browser import unattended as _unattended
+
+                return _unattended.stop_result(decision.reason)
             return ToolResult(ok=False, error=f"{label}: {decision.reason}")
 
         # THE SCHEMA IS CHECKED BEFORE THE TOOL RUNS (v1.228.0, T1/RT7). A call

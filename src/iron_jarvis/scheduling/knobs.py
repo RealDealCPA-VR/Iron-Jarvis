@@ -318,9 +318,13 @@ def validate_knobs(
                 "A schedule runs a recorded task only in the Jarvis browser (browser: \"jarvis\"), "
                 "never in Your browser."
             )
-        raw_replay = payload.get("replay")
-        if not isinstance(raw_replay, str) or not raw_replay.strip():
-            raise KnobError("replay must name the recorded task to run in the Jarvis browser")
+        if "replay" in payload:
+            raw_replay = payload.get("replay")
+            if not isinstance(raw_replay, str) or not raw_replay.strip():
+                raise KnobError("replay must name the recorded task to run in the Jarvis browser")
+        # Next leaps 07-c: ``browser: "jarvis"`` alone lets the schedule's
+        # agent use the Jarvis browser with nobody there, inside each site's
+        # consent (``browser/unattended``).
 
 
 def merge_payload(current: Any, payload_set: Any, payload_unset: Any) -> dict[str, Any]:

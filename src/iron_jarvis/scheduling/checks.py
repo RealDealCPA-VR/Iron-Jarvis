@@ -326,7 +326,16 @@ def check_payload(platform: Any, name: str, kind: str, payload: dict, *, from_us
         # asked each time (``browser/replay.check_schedule_knob``).
         from ..browser.replay import check_schedule_knob
 
-        try:
-            check_schedule_knob(platform, payload)
-        except knobs.KnobError as exc:
-            raise ScheduleRefused(status_code=exc.status, detail=exc.detail) from None
+        if "replay" in payload:
+            try:
+                check_schedule_knob(platform, payload)
+            except knobs.KnobError as exc:
+                raise ScheduleRefused(status_code=exc.status, detail=exc.detail) from None
+        else:
+            # Next leaps 07-c: an agent that uses the Jarvis browser with
+            # nobody there needs it on (Read pages only or Read and act).
+            from ..browser.unattended import off_refusal
+
+            words = off_refusal(platform)
+            if words:
+                raise ScheduleRefused(status_code=422, detail=words)
