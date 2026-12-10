@@ -24,7 +24,7 @@
 
 ## v1.707.0
 
-**Jarvis can act in a program's window you allowed, and you can stop it at any time.** In a chat in Iron Jarvis on Windows, Jarvis can now do things in another program's window, not only read it: press a button, type in a box, choose an item in a list, or press a key.
+**Jarvis can act in a program's window you allowed, and you can stop it at any time.** In a chat in Iron Jarvis on Windows, Jarvis can now do things in another program's window, not only read it: press a button, type in a box, choose an item in a list, or press a key. **Send a file to your phone, from chat, a schedule or a rule.** Say "send the March report to my phone" and it arrives on Telegram, Slack or email.
 
 ## v1.706.0
 
