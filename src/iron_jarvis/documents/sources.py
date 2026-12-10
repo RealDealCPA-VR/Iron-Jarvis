@@ -1128,8 +1128,9 @@ def _live_sheets(marks: "list[dict]") -> "dict[str, set[tuple[str, str]]]":
 
 def _cell_ref_rx(sheets: "dict[str, set[tuple[str, str]]]") -> "re.Pattern[str] | None":
     """A cell named in a reply on one of ``sheets``: ``Monthly!E14``,
-    ``'Q1 Sales'!B13`` (a quote doubled inside), ``$B$13``. The names are
-    tried longest first, so "My Notes!B1" is never read as "Notes!B1"."""
+    ``'Q1 Sales'!B13`` (a quote doubled inside), ``$B$13``. A name with a
+    space is read whole ("My Notes!B1" when "My Notes" was read: the match
+    starts at its first word)."""
     if not sheets:
         return None
     names = sorted({s for pairs in sheets.values() for _b, s in pairs}, key=len, reverse=True)

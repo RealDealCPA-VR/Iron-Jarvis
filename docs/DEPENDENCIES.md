@@ -398,7 +398,7 @@ path assembled from pieces, so search before you delete a route.
 | `/settings` | `daemon/routes/access_summary.py`, `daemon/routes/settings.py` | app/autonomy, app/chat, app/filesearch, app/fleet, app/help, app/self-dev, app/sentinels, components, components/browser, components/buildCode, components/chat, components/connections, components/harness, components/improvements, components/onboarding, components/overview, components/settings, lib |
 | `/shutdown` | `daemon/routes/system.py` | components/settings |
 | `/skills` | `daemon/routes/agents.py`, `daemon/routes/skill_learning.py`, `daemon/routes/skills_curator.py` | app/chat, app/creative, app/skills, app/terminals, components, components/harness, components/settings, components/skills, lib |
-| `/sources` | `daemon/routes/documents.py` | components |
+| `/sources` | `daemon/routes/documents.py` | components, components/chat |
 | `/starts` | `daemon/routes/triggers.py` | app/reflex, components/workflow |
 | `/system` | `daemon/routes/system.py` | none |
 | `/team` | `daemon/routes/fix_request.py`, `daemon/routes/team.py` | components/settings, components/team, lib |

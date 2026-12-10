@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.710.0
+
+**Press a total to see how it was worked out.** A figure Iron Jarvis worked out in a chat is now a link too: a total it added up with its calculator, a cell of a workbook it followed down through the workbook's own formulas, or a sheet's sum, average or group total.
+
 ## v1.709.0
 
 **Fix it tonight: a fix to Iron Jarvis runs at night on a branch of its own.** A fix under **Fixes to Iron Jarvis itself** on Improvements can now really be done for you.
@@ -77,7 +81,3 @@
 ## v1.692.0
 
 **Act from the board: tonight, or merge it.** On the **Board**'s **Coding** view you can now drag a card onto **Queued** to do that work tonight, or from **Ready to review** onto **Merged** to merge it; a card shows exactly what will happen before anything does.
-
-## v1.691.0
-
-**Your skills from the very first message in Chat › Code.** Type **/** in the box a new Chat › Code session starts from, and the same list a session shows opens: your skills, the skills of the folder you chose, and your Claude Code commands for it.

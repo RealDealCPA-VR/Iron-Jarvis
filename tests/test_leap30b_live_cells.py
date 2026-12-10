@@ -249,7 +249,7 @@ def test_a_figure_read_only_in_excel_shows_its_cell_and_a_cell_name_does_too():
     )
 
 
-def test_a_quoted_sheet_and_the_longest_name_win():
+def test_a_quoted_sheet_and_a_name_with_a_space_are_read_whole():
     marks = [{"id": "src_aaaa1111aaaa1111", "key": "400.5", "kind": EXCEL, "path": "",
               "locator": {"workbook": "Plan.xlsx", "sheet": "My Notes", "cell": "A1"}},
              {"id": "src_bbbb2222bbbb2222", "key": "250.25", "kind": EXCEL, "path": "",
