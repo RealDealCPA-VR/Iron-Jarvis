@@ -752,6 +752,13 @@ class GoalEngine:
         kept = _task_step.stored(getattr(goal, "understood_json", "") or "")
         if kept is not None:
             kw = {"options": {**dict(kw.get("options") or {}), _task_step.STEP_TOOLS_OPTION: kept}}
+        from ..browser import unattended as _unattended
+
+        if _unattended.wanted(getattr(goal, "browser", "")):
+            # Next leaps 07-c: every try may use the Jarvis browser with
+            # nobody there, inside each site's consent (the try's OWN option;
+            # a rehearsed try holds no browser tool).
+            kw = {"options": {**dict(kw.get("options") or {}), _unattended.RUN_OPTION: True}}
         return kw
 
     async def run_iteration(

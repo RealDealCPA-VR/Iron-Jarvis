@@ -687,6 +687,7 @@ _RUN_TOOL_WORDS: dict[str, tuple[str, str]] = {
     # Next leaps 07-a: the Jarvis browser's two chat tools.
     "jarvis_browser_status": ("checked the Jarvis browser", "Jarvis browser check"),
     "jarvis_browser_open": ("opened the Jarvis browser for you to sign in", "Jarvis browser window"),
+    "jarvis_browser_site": ("set what the Jarvis browser may do on a site", "Jarvis browser site"),
     # Next leaps 07-b: a recorded task run from its schedule. Twin: lib/runWords.ts.
     "browser_replay": ("ran a recorded task in the Jarvis browser", "recorded task run"),
     "webhook_add": ("added a webhook", "webhook addition"),

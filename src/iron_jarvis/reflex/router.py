@@ -1032,6 +1032,13 @@ class ReflexRouter:
                 options[LIMITS_OPTION] = kept
             if getattr(rule, "limits_stop_json", "") and getattr(self, "store", None) is not None:
                 await _off_loop(functools.partial(self.store.clear_stop, rule.id))
+        from ..browser import unattended as _unattended
+
+        if _unattended.wanted(getattr(rule, "browser", "")):
+            # Next leaps 07-c: the rule lets its run use the Jarvis browser
+            # with nobody there, inside each site's consent (the run's OWN
+            # option, read by the runtime; a rehearsal holds no browser tool).
+            options[_unattended.RUN_OPTION] = True
         if (rule.source == "run_ended" and str((context or {}).get("local_only") or "")) or rule_is_local_only(rule):
             # Leap 05-b (review): the task that ended was Local only, and its
             # words are in this task, so this run is Local only too (refused

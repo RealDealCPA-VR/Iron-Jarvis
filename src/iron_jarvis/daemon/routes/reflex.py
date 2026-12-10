@@ -165,6 +165,17 @@ def register(app: FastAPI, d) -> None:
             problem = _records.rule_agent_problem(d.platform, agent)
             if problem:
                 raise HTTPException(status_code=400, detail=problem)
+        # Next leaps 07-c: the chat tool's own checks (``reflex_create``).
+        from ...browser import unattended as _unattended
+
+        try:
+            browser = _unattended.check_value(body.browser)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
+        if browser and body.action != "session":
+            raise HTTPException(status_code=400, detail="Only a rule that starts a session can use the Jarvis browser.")
+        if browser and _unattended.off_refusal(d.platform):
+            raise HTTPException(status_code=400, detail=_unattended.off_refusal(d.platform))
         try:
             rule = d.platform.reflex.add(
                 name=body.name,
@@ -182,6 +193,7 @@ def register(app: FastAPI, d) -> None:
                 max_fires_per_hour=body.max_fires_per_hour,
                 # 10-c: "Send its files to my phone" (off unless ticked).
                 send_files=body.send_files is True,
+                browser=browser,
             )
         except SendFilesRefused as exc:
             # 10-c review 2: only a rule that runs an agent sends its files.

@@ -177,6 +177,10 @@ class ReflexRule(SQLModel, table=True):
     #: door (``comm/media.send_run_files``). Off unless ticked (G10).
     #: Additive; NULL on an older table reads as off.
     send_files: bool | None = Field(default=False)
+    #: Next leaps 07-c: "jarvis" when its runs may use the Jarvis browser with
+    #: nobody there, inside each site's consent (``browser/unattended``);
+    #: "" otherwise. Additive; NULL reads as "".
+    browser: str | None = Field(default="")
 
     def decoded_start(self) -> dict:
         """``start_json`` as a dict (junk reads ``{}``)."""

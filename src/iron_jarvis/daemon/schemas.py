@@ -1933,6 +1933,9 @@ class ReflexRuleBody(BaseModel):
     agent_name: str | None = None
     workspace_root: str | None = None
     max_fires_per_hour: int | None = None
+    #: Next leaps 07-c: "jarvis" when its runs use the Jarvis browser with
+    #: nobody there, inside each site's consent.
+    browser: str | None = None
     #: Leap 05-b: a "when another task fails" rule (``source`` run_ended):
     #: which kind of task, its name ("" = any of that kind) and how it ended.
     what: str | None = None

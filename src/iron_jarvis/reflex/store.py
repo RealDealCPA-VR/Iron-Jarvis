@@ -125,6 +125,7 @@ class ReflexStore:
         local_only: bool = False,
         mode: str = "live",
         send_files: bool = False,
+        browser: str = "",
     ) -> ReflexRule:
         """Leap 05-a: ``start`` (a file rule's folder, a download rule's site),
         ``agent_name``, ``workspace_root``, ``chat_thread_id`` and
@@ -157,6 +158,8 @@ class ReflexStore:
             local_only=local_only is True,
             mode=_mode_norm(mode),
             send_files=send_files is True,
+            # 07-c: only the one word ("jarvis") or nothing.
+            browser="jarvis" if str(browser or "").strip().lower() == "jarvis" else "",
         )
         with session_scope(self.engine) as db:
             db.add(rule)

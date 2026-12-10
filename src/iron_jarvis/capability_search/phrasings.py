@@ -796,6 +796,16 @@ PHRASINGS: dict[str, tuple[str, ...]] = {
         'log me into a website in the Jarvis browser',
         'open the browser Jarvis keeps for itself',
     ),
+    'jarvis_browser_site': (
+        'let the Jarvis browser read my bank site',
+        'allow the Jarvis browser to act on example.com with nobody there',
+        'let my schedule click on that site in the Jarvis browser',
+        'stop the Jarvis browser opening that site',
+        'may the Jarvis browser run on my supplier portal unattended',
+        'give the Jarvis browser a yes for this site',
+        'let the Jarvis browser only read news.example',
+        'take back the nobody there yes for a site',
+    ),
     'jarvis_browser_status': (
         'is the Jarvis browser running',
         'which sites can the Jarvis browser open',

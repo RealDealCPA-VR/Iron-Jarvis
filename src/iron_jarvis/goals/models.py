@@ -215,6 +215,10 @@ class GoalContractRecord(SQLModel, table=True):
     #: a try nobody asked for starts nothing until it is kept. Additive;
     #: NULL reads as live.
     mode: str | None = Field(default="live")
+    #: Next leaps 07-c: "jarvis" when its tries may use the Jarvis browser
+    #: with nobody there, inside each site's consent (``browser/unattended``);
+    #: "" otherwise. Additive; NULL reads as "".
+    browser: str | None = Field(default="")
     #: Intent-first release 5: what the understanding step named when the
     #: user described the goal (``capability_search/task_step``: ``{"tools",
     #: "record"}``, feature names only), kept for every try; the step is not

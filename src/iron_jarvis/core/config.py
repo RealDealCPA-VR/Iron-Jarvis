@@ -749,6 +749,9 @@ def default_permissions() -> dict[str, str]:
         # the user a window on their own PC (nothing is done in it).
         "jarvis_browser_status": "allow",
         "jarvis_browser_open": "allow",
+        # Next leaps 07-c: one site's yes, said in chat (its card asks every
+        # time; taking it back asks nothing, ``browser/jarvis_tools``).
+        "jarvis_browser_site": "ask",
         # 07-b: a recorded task run in the Jarvis browser from its schedule.
         # It runs only under the schedule's standing OK for the recording as
         # it is (``browser/replay.fire`` lowers any other setting to ask);

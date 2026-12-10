@@ -218,6 +218,15 @@ class GoalStartTool(Tool):
                     "without a rehearsal."
                 ),
             },
+            "browser": {
+                "type": "string",
+                "enum": ["jarvis"],
+                "description": (
+                    "\"jarvis\" when the work uses the Jarvis browser (Iron Jarvis's own browser, with the "
+                    "user's sign-ins): its tries read and act there with nobody there, only on sites the "
+                    "user allowed. Never the user's own browser."
+                ),
+            },
             "watch_page": {
                 "type": "string",
                 "description": (
@@ -326,6 +335,15 @@ class GoalStartTool(Tool):
 
         mode = RF.create_mode("goal", None, args.get("rehearse_first"))
         wake_on = wakes_of(args)
+        # Next leaps 07-c: a goal whose tries use the Jarvis browser.
+        from ..browser import unattended as _unattended
+
+        try:
+            browser = _unattended.check_value(args.get("browser"))
+        except ValueError as exc:
+            return ToolResult(ok=False, error=str(exc))
+        if browser and _unattended.off_refusal(self.platform):
+            return ToolResult(ok=False, error=_unattended.off_refusal(self.platform))
 
         def _plan() -> tuple[dict[str, Any], str, str]:
             if local_only:
@@ -376,6 +394,7 @@ class GoalStartTool(Tool):
                 mode=mode,
                 wake_on=wake_on,
                 tell=str(args.get("tell") or ""),
+                browser=browser,
             )
         except ValueError as exc:
             return ToolResult(ok=False, error=str(exc))

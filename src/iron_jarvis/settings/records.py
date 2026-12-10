@@ -5006,6 +5006,15 @@ class ReflexCreateTool(_ReflexTool):
                     "it live now without a rehearsal."
                 ),
             },
+            "browser": {
+                "type": "string",
+                "enum": ["jarvis"],
+                "description": (
+                    "\"jarvis\" when the work uses the Jarvis browser (Iron Jarvis's own browser, with "
+                    "the user's sign-ins): its runs read and act there with nobody there, only on "
+                    "sites the user allowed. Never the user's own browser."
+                ),
+            },
         },
         "required": ["source", "action"],
     }
@@ -5090,6 +5099,19 @@ class ReflexCreateTool(_ReflexTool):
             if problem:
                 return ToolResult(ok=False, error=problem)
         enabled = args.get("enabled") if isinstance(args.get("enabled"), bool) else True
+        # Next leaps 07-c: a rule whose runs use the Jarvis browser.
+        from ..browser import unattended as _unattended
+
+        try:
+            browser = _unattended.check_value(args.get("browser"))
+        except ValueError as exc:
+            return ToolResult(ok=False, error=str(exc))
+        if browser and action != "session":
+            return ToolResult(ok=False, error="Only a rule that starts a session can use the Jarvis browser.")
+        if browser:
+            off = _unattended.off_refusal(self.platform)
+            if off:
+                return ToolResult(ok=False, error=off)
         from ..agents.chat_delivery import report_chat_for, stamp_when_linked
 
         # Idea 39: made in a chat, each run reports there.
@@ -5126,6 +5148,7 @@ class ReflexCreateTool(_ReflexTool):
                 max_fires_per_hour=args.get("max_fires_per_hour"),
                 # 10-c: "Send its files to my phone" (only when asked for).
                 send_files=args.get("send_files") is True,
+                browser=browser,
             ))
         except SendFilesRefused as exc:
             # 10-c review 2: only a rule that runs an agent sends its files

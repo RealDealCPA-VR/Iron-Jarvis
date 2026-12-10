@@ -269,6 +269,7 @@ class GoalStore:
         understood_json: str = "",
         wake_on: "list[dict[str, Any]] | None" = None,
         tell: str = "",
+        browser: str = "",
     ) -> GoalContractRecord:
         """Validate + persist one goal (raises ``ValueError`` with the reason).
         ``chat_thread_id`` (idea 39, 39-a): the chat it was set up from, where
@@ -330,6 +331,8 @@ class GoalStore:
             understood_json=str(understood_json or "") if isinstance(understood_json, str) else "",
             wake_json=_wake.wake_record(wake_on),
             tell=_wake.norm_tell(tell) if str(tell or "").strip() else "",
+            # Next leaps 07-c: only the one word ("jarvis") or nothing.
+            browser="jarvis" if str(browser or "").strip().lower() == "jarvis" else "",
         )
         with session_scope(self.engine) as db:
             db.add(record)
