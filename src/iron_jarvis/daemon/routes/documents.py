@@ -821,10 +821,18 @@ def register(app: FastAPI, d) -> None:
                 if not ok:
                     m["context"] = ""  # the read policy says no now: not even the line
                     if kind == CALC:
+                        # Every word of a worked-out figure that came from
+                        # the file: its label (a group's key, a row's
+                        # words), its expression and each input's name and
+                        # figure as shown.
                         loc["expression"] = ""
+                        if "label" in loc:
+                            loc["label"] = ""
                         for inp in loc.get("inputs") or []:
                             if isinstance(inp, dict):
                                 inp["shown"] = ""
+                                if "name" in inp:
+                                    inp["name"] = ""
                 present = bool(ok) and Path(path).is_file()
                 m["present"] = present
                 m["changed"] = None

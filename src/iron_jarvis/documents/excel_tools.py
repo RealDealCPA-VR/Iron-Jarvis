@@ -1032,7 +1032,7 @@ class ExcelQueryTool(Tool):
                         for n, (k, v) in enumerate(ranked2):
                             cells, more = _cell_inputs(title, ci, members.get(k, []), str(head or ""))
                             calcs.append({"ref": f"g{n}", "label": f"{k}",
-                                          "expression": f"{agg.upper()} of {column} where {by} is {k}",
+                                          "expression": f"{_excel_word(agg)} of {column} where {by} is {k}",
                                           "shown": _fmt_num(v), "inputs": cells, "more": more})
                         if agg == "sum" and scored:
                             calcs.append({"ref": "all", "label": f"Total of all {len(everything2)} group(s)",
@@ -1103,7 +1103,7 @@ class ExcelQueryTool(Tool):
                 # v1.710.0 (30-b): a worked-out total or average shows how
                 # it was built, each cell it was made from linked.
                 head = headers[ci] if ci < len(headers) else ""
-                said = f"{op.upper()} of {args.get('column')}"
+                said = f"{_excel_word(op)} of {args.get('column')}"
                 count = len(nums)
 
                 def total_calc() -> dict[str, Any]:
@@ -1125,6 +1125,12 @@ class ExcelQueryTool(Tool):
             return ToolResult(ok=False, error=str(exc))
         except Exception as exc:  # noqa: BLE001 — real files must not crash the runtime
             return ToolResult(ok=False, error=_open_error(exc, path))
+
+
+def _excel_word(op: str) -> str:
+    """A worked-out figure's operation as Excel names it ("AVERAGE", never
+    the tool's own "avg"), for the words "How this was worked out" shows."""
+    return {"avg": "AVERAGE"}.get(str(op).lower(), str(op).upper())
 
 
 # --------------------------------------------------------------------------- #

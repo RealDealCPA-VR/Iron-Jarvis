@@ -887,8 +887,14 @@ def _is_figure_address(dest: str) -> bool:
     return address.startswith(SOURCE_LINK_PREFIX) or address.startswith(EXCEL_LINK_PREFIX)
 
 
-def _has_place_link(text: str) -> bool:
-    return SOURCE_LINK_PREFIX in text or EXCEL_LINK_PREFIX in text
+def has_figure_link(text: str) -> bool:
+    """``text`` holds a figure's link (``#source/``) or a cell's (``#excel/``):
+    the gate of every door that hands a saved reply on (an export, a
+    referenced chat, a panel agent, history search, a recap)."""
+    return SOURCE_LINK_PREFIX in str(text or "") or EXCEL_LINK_PREFIX in str(text or "")
+
+
+_has_place_link = has_figure_link
 
 
 def _label(text: str) -> str:
@@ -1090,11 +1096,12 @@ def excel_cell_link(workbook: str, sheet: str, cell: str) -> str:
 
 
 def _live_cells(marks: "list[dict]") -> "dict[str, tuple[str, str, str]]":
-    """key → (workbook, sheet, cell) for a figure whose EVERY record is a cell
-    of a workbook open in Excel: drawn as the press that shows that cell. A
-    figure also read from a file or worked out keeps its ``#source/`` link
-    (its chooser offers the cell too)."""
-    first: dict[str, tuple[str, str, str]] = {}
+    """key → (workbook, sheet, cell) for a figure whose EVERY record is ONE
+    cell of a workbook open in Excel: drawn as the press that shows that
+    cell. A figure also read from a file or worked out, or (as 30-a has it
+    for every place) one that sits in two or more cells, keeps its
+    ``#source/`` link: its chooser offers each cell."""
+    places: dict[str, set[tuple[str, str, str]]] = {}
     other: set[str] = set()
     for m in marks:
         key = str(m.get("key") or "")
@@ -1102,10 +1109,10 @@ def _live_cells(marks: "list[dict]") -> "dict[str, tuple[str, str, str]]":
             continue
         loc = m.get("locator") or {}
         if m.get("kind") == EXCEL and loc.get("workbook") and loc.get("sheet") and loc.get("cell"):
-            first.setdefault(key, (str(loc["workbook"]), str(loc["sheet"]), str(loc["cell"])))
+            places.setdefault(key, set()).add((str(loc["workbook"]), str(loc["sheet"]), str(loc["cell"])))
         else:
             other.add(key)
-    return {k: v for k, v in first.items() if k not in other}
+    return {k: next(iter(v)) for k, v in places.items() if k not in other and len(v) == 1}
 
 
 #: The most sheet names one reply's cell names are looked for by.
@@ -1358,7 +1365,7 @@ __all__ = [
     "live_workbook", "remember_copy",
     "NO_RECORD", "NO_RECORD_WORDS", "PAGE_LABEL_RX", "SOURCE_LINK_PREFIX", "SourceTurn",
     "cell_entry", "cells_map", "file_hash", "given_figures", "grid_entries", "link_live_turn",
-    "history_without_figure_links", "link_reply", "link_turn_reply", "mark_key",
+    "has_figure_link", "history_without_figure_links", "link_reply", "link_turn_reply", "mark_key",
     "marks_for_output", "marks_from_pages", "record_attachment", "record_marks",
     "shown_a_picture", "source_map_for", "strip_model_links", "with_linked_head",
     "without_figure_links",

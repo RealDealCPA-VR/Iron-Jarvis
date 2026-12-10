@@ -190,11 +190,12 @@ def _message_text(content: Any) -> str:
     """A stored message's text. A plain string, or the text parts of a
     multi-part list; anything else is not text."""
     if isinstance(content, str):
-        if "#source/" in content:
-            # v1.549.0 (30-a): an earlier chat's figure links reach the model
-            # as their words, never a record's id.
-            from ..documents.sources import without_figure_links
+        from ..documents.sources import has_figure_link, without_figure_links
 
+        if has_figure_link(content):
+            # v1.549.0 (30-a): an earlier chat's figure links reach the model
+            # as their words, never a record's id. v1.710.0 (30-b): a cell's
+            # link (``#excel/``) too.
             content = without_figure_links(content)
         return content.strip()
     if isinstance(content, list):

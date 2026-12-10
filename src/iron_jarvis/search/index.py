@@ -1063,12 +1063,13 @@ class SearchIndex:
             if body is None:
                 body = entry.get("text")
             body = str(body or "").strip()
-            if "#source/" in body:
+            from ..documents.sources import has_figure_link, without_figure_links
+
+            if has_figure_link(body):
                 # v1.549.0 (idea 30-a): a saved reply's figure links are kept
                 # as their words, so history search never hands a model (or
-                # the page) a record's id.
-                from ..documents.sources import without_figure_links
-
+                # the page) a record's id. v1.710.0 (30-b): nor a cell's
+                # address (``#excel/``).
                 body = without_figure_links(body).strip()
             if not body:
                 continue

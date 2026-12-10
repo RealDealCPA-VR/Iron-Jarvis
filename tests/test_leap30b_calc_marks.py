@@ -293,6 +293,9 @@ def test_a_sheets_sum_and_average_are_worked_out_from_their_cells(tmp_path, clie
     assert reads == 1
     (calc,) = _of(marks, CALC)
     assert calc["key"] == {"sum": "1775.85", "avg": "887.925"}[op]
+    # Excel's own word for the operation, never the tool's "avg".
+    word = {"sum": "SUM", "avg": "AVERAGE"}[op]
+    assert calc["locator"]["expression"].startswith(f"{word} of Amount on Expenses"), calc["locator"]
     cells = {m["id"]: m["locator"] for m in _of(marks, "sheet")}
     assert [cells[i["ids"][0]] for i in calc["locator"]["inputs"]] == [
         {"sheet": "Expenses", "cell": "B2"}, {"sheet": "Expenses", "cell": "B3"}]
@@ -425,6 +428,40 @@ def test_the_sources_route_hides_an_input_the_read_policy_refuses_now(client, tm
     assert got["context"] == "" and got["locator"]["expression"] == "" and got["present"] is False
     assert [i["shown"] for i in got["inputs"]] == ["", ""]
     assert all(m["context"] == "" and m["present"] is False for i in got["inputs"] for m in i["marks"])
+
+
+def test_the_sources_route_hides_a_groups_names_the_read_policy_refuses_now(client, tmp_path, monkeypatch):
+    """A group's key and an input's name are the file's words: the read
+    policy saying no now hides them with the line (30-a: not even the
+    line)."""
+    from openpyxl import Workbook
+
+    path = tmp_path / "trips.xlsx"
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Trips"
+    ws.append(("Team", "Cost"))
+    for team, cost in (("Northwind Blue", 410.5), ("Southgate Green", 300.75)):
+        ws.append((team, cost))
+    wb.save(str(path))
+    platform = client.app.state.platform
+    turn = SourceTurn(engine=platform.engine)
+    assert _invoke(platform, "excel_query", {"path": str(path), "op": "group", "group_by": "Team",
+                                             "column": "Cost", "agg": "sum"}, _ctx(tmp_path, platform, turn)).ok
+    calcs = {m["key"]: m for m in _of(turn.snapshot()[0], CALC)}
+    ids = ",".join(m["id"] for m in calcs.values())
+    seen = client.get(f"/sources/{ids}").json()["marks"]
+    # Allowed: the names are there (so the refusal below is what hides them).
+    assert any("Northwind Blue" in str(m["locator"]) for m in seen)
+    import iron_jarvis.daemon.routes.documents as D
+
+    monkeypatch.setattr(D, "fs_read_ok", lambda p: (False, "not a folder Jarvis may read"))
+    got = client.get(f"/sources/{ids}").json()["marks"]
+    assert len(got) == 3
+    for word in ("Northwind", "Southgate", "Team", "Cost"):
+        assert word not in str(got), (word, got)
+    assert all(not m["locator"].get("label") and not m["locator"]["expression"] for m in got)
+    assert all(i["name"] == "" and i["shown"] == "" for m in got for i in m["inputs"])
 
 
 def test_the_link_prefixes_are_the_dashboards():

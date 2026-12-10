@@ -1681,11 +1681,11 @@ class AgentThreads:
         if chat_history:
             # v1.549.0 (idea 30-a): a saved reply's figure links reach a panel
             # agent or another computer as their words, never a record's id.
-            from ..documents.sources import SOURCE_LINK_PREFIX, without_figure_links
+            from ..documents.sources import has_figure_link, without_figure_links
 
             chat_history = [
                 {**r, "content": without_figure_links(str(r.get("content") or ""))}
-                if isinstance(r, dict) and SOURCE_LINK_PREFIX in str(r.get("content") or "")
+                if isinstance(r, dict) and has_figure_link(str(r.get("content") or ""))
                 else r
                 for r in chat_history
             ]

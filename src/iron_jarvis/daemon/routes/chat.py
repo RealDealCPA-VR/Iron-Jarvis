@@ -1019,11 +1019,12 @@ def _share_transcript(title: str, persona: str, updated_at, msgs: list) -> str:
         who = "You" if m.get("role") == "user" else "Iron Jarvis"
         lines += ["", f"### {who}", ""]
         text = str(m.get("content") or "")
-        if m.get("role") == "assistant" and "#source/" in text:
+        from ...documents.sources import has_figure_link, without_figure_links
+
+        if m.get("role") == "assistant" and has_figure_link(text):
             # v1.549.0 (idea 30-a): a shared chat carries a figure's words; its
             # link to where it was read opens nothing outside the app.
-            from ...documents.sources import without_figure_links
-
+            # v1.710.0 (30-b): a cell's link (``#excel/``) neither.
             text = without_figure_links(text)
         lines.append(text.strip() or "_(empty message)_")
         extras = []

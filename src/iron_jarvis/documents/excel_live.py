@@ -512,20 +512,28 @@ def look_cells_map(rng: "dict | None", *, read: bool = True) -> "dict | None":
     if not isinstance(rng, dict) or not rng.get("address"):
         return None
     try:
-        from .sources import cell_entry, excel_map  # noqa: PLC0415
+        from .sources import MAX_MARKS_PER_READ, cell_entry, excel_map  # noqa: PLC0415
 
         r1, c1 = _split_a1(str(rng["address"]).split(":")[0].replace("$", "").upper())
         if not r1 or not c1:
             return None
         sheet = str(rng.get("sheet") or "")
-        entries = []
+        entries: list = []
+        # Built only up to the most a read keeps (a big range is not walked
+        # cell by cell on the loop for entries that would be dropped).
         for i, row in enumerate(rng.get("rows") or []):
+            if len(entries) >= MAX_MARKS_PER_READ:
+                break
             if not isinstance(row, (list, tuple)):
                 continue
             label = next((v for v in row if isinstance(v, str) and v.strip()), "")
             for j, value in enumerate(row):
-                entries.append(cell_entry(sheet, r1 + i, c1 + j, value,
-                                          label=label if label is not value else ""))
+                entry = cell_entry(sheet, r1 + i, c1 + j, value,
+                                   label=label if label is not value else "")
+                if entry:
+                    entries.append(entry)
+                    if len(entries) >= MAX_MARKS_PER_READ:
+                        break
         return excel_map(str(rng.get("workbook") or ""), entries, path=str(rng.get("path") or ""), read=read)
     except Exception:  # noqa: BLE001 — a record is never worth a failed look
         return None

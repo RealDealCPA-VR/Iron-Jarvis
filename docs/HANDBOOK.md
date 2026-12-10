@@ -166,8 +166,10 @@ words.
   no record appears only in replies that read a file.
 - A what-if or a goal seek is never linked as a cell's value: it is not what
   the workbook holds.
-- When the same value is both a cell and a calculation, pressing it offers
-  both.
+- When the same value is both a cell and a calculation, or sits in two
+  cells, pressing it offers each place.
+- Figures worked out in other ways (a column's statistics, a comparison of
+  two lists, a sum in a script) are not linked to how they were built yet.
 - An input past the first forty is counted ("and 12 more"), not listed.
 - Figures from an agent run and figures in a document Iron Jarvis writes are
   not linked yet.

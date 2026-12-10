@@ -290,12 +290,14 @@ def lines_of(messages: Any) -> list[dict[str, Any]]:
             if isinstance(m.get("documents"), list) else []
         if not content.strip() and not docs:
             continue
-        if role == "assistant" and "#source/" in content:
+        from ..documents.sources import has_figure_link, without_figure_links
+
+        if role == "assistant" and has_figure_link(content):
             # v1.549.0 (30-a): a figure's link to where it was read is read
             # as its words; the digits of the record's id are no number on
             # record (the recap check would accept an invented one).
-            from ..documents.sources import without_figure_links
-
+            # v1.710.0 (30-b): a cell's link (``#excel/<book>/<sheet>/B13``)
+            # too: its digits are no number on record either.
             content = without_figure_links(content)
         out.append({
             "role": role,
@@ -628,10 +630,11 @@ def check(answer: str, *, shown: str, known_paths: set[str] | None = None,
         return out
     known = set(known_paths or set())
     known_names = {keys.file_name(p).lower() for p in known if p}
-    if "#source/" in (shown or ""):
-        # v1.549.0 (30-a): a figure link's words, never its record's id.
-        from ..documents.sources import without_figure_links
+    from ..documents.sources import has_figure_link, without_figure_links
 
+    if has_figure_link(shown or ""):
+        # v1.549.0 (30-a): a figure link's words, never its record's id.
+        # v1.710.0 (30-b): a cell's link (``#excel/``) too.
         shown = without_figure_links(shown)
     known_figures = figures_in(shown) | counts_in_words(shown)
     seen: set[str] = set()

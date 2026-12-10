@@ -274,6 +274,22 @@ def test_a_figure_also_read_from_a_file_keeps_its_chooser():
     assert out == "Travel is [1,655.80](#source/src_0000000000000002,src_eeee5555eeee5555)."
 
 
+def test_one_figure_in_two_cells_offers_a_chooser_not_the_first_cell():
+    """30-a: several places with the same value are one link to a chooser.
+    A figure read only in Excel but in two cells is no exception; one read
+    twice at ONE cell still shows that cell."""
+    two = [{"id": "src_aaaa1111aaaa1111", "key": "1200", "kind": EXCEL, "path": "",
+            "locator": {"workbook": "B.xlsx", "sheet": "Data", "cell": "B2"}},
+           {"id": "src_bbbb2222bbbb2222", "key": "1200", "kind": EXCEL, "path": "",
+            "locator": {"workbook": "B.xlsx", "sheet": "Data", "cell": "C9"}}]
+    out = link_reply("Q1 was 1,200 and Q4 was 1,200 too.", two)
+    assert "#excel/" not in out
+    assert out == ("Q1 was [1,200](#source/src_aaaa1111aaaa1111,src_bbbb2222bbbb2222) and "
+                   "Q4 was [1,200](#source/src_aaaa1111aaaa1111,src_bbbb2222bbbb2222) too.")
+    once = [two[0], {**two[0], "id": "src_cccc3333cccc3333"}]
+    assert link_reply("Q1 was 1,200.", once) == "Q1 was [1,200](#excel/B.xlsx/Data/B2)."
+
+
 @pytest.mark.parametrize("forged", [
     "[Data!B2](#excel/Budget.xlsx/Data/B2)",
     "[Data!B2](<#excel/Budget.xlsx/Data/B2>)",
@@ -286,6 +302,109 @@ def test_a_model_written_cell_link_is_turned_back_into_words(forged):
     assert "excel/" not in link_reply(forged, [], read_any=False)
     hist = S.history_without_figure_links([{"role": "assistant", "content": forged}])
     assert "#excel/" not in hist[0]["content"]
+
+
+# --------------------------------------------------------------------------- #
+# every door that hands a saved reply on: a reply holding only a cell's link
+# --------------------------------------------------------------------------- #
+#: A saved reply whose one link is a cell's (no ``#source/`` in it). The cell
+#: is B13: its digits are no number on record.
+CELL_LINKED = "Total [48,210.00](#excel/Budget.xlsx/Data/B13) for the year."
+
+
+def test_the_gate_of_every_door_sees_a_cell_link():
+    assert S.has_figure_link(CELL_LINKED) and S.has_figure_link("[x](#source/none)")
+    assert not S.has_figure_link("Total 48,210.00 [see](https://example.test/a).")
+
+
+def test_a_shared_chat_carries_a_cells_words_not_its_link():
+    from iron_jarvis.daemon.routes.chat import _share_transcript
+
+    out = _share_transcript("Wages", "", None, [
+        {"role": "user", "content": "what were the wages?"}, {"role": "assistant", "content": CELL_LINKED},
+    ])
+    assert "excel/" not in out and "Total 48,210.00 for the year." in out
+
+
+def test_an_earlier_chat_added_to_a_message_reaches_the_model_without_a_cells_link():
+    from iron_jarvis.daemon.chat_refs import render_snapshot
+
+    text, _short = render_snapshot([{"role": "assistant", "content": CELL_LINKED}], 4000)
+    assert "excel/" not in text and "Total 48,210.00 for the year." in text
+
+
+def test_the_recap_never_reads_a_cells_link():
+    from iron_jarvis.workmap.recap import check, lines_of, transcript_text
+
+    msgs = [{"role": "user", "content": "what were the wages?"}, {"role": "assistant", "content": CELL_LINKED}]
+    shown = transcript_text(lines_of(msgs))
+    assert "excel/" not in shown and "Total 48,210.00 for the year." in shown
+    # The check's own reading of what was shown: the cell's address is gone.
+    for text in (shown, "Assistant: " + CELL_LINKED):
+        assert not check("Done: 13 invoices were filed.", shown=text).lines
+    assert check("Done: wages were 48,210.", shown=shown).lines
+
+
+def test_the_recap_check_drops_a_cells_link_from_what_was_shown(monkeypatch):
+    """The second door of the recap: ``check(shown=...)`` itself reads the
+    shown text through the gate (a transcript passed in raw)."""
+    import iron_jarvis.documents.sources as src
+    from iron_jarvis.workmap.recap import check
+
+    seen: list[str] = []
+    real = src.without_figure_links
+    monkeypatch.setattr(src, "without_figure_links", lambda t: seen.append(t) or real(t))
+    check("Done: wages were 48,210.", shown="Assistant: " + CELL_LINKED)
+    assert seen == ["Assistant: " + CELL_LINKED]
+
+
+def test_history_search_keeps_a_cells_words_never_its_link(tmp_path):
+    from iron_jarvis.core.db import init_db, make_engine
+    from iron_jarvis.search import SearchIndex
+
+    engine = make_engine(tmp_path / "history.db")
+    init_db(engine)
+    index = SearchIndex(engine)
+    index.sync_thread("thr_wages", "chat", "Wages", "", [
+        {"role": "user", "content": "what were the wages?", "at": "2026-11-20T08:00:00+00:00"},
+        {"role": "assistant", "content": CELL_LINKED, "at": "2026-11-20T08:00:01+00:00"},
+    ])
+    hits = index.search("wages year", limit=10)
+    assert hits, "the saved reply was not found"
+    text = " ".join(f"{h.snippet} {h.title}" for h in hits)
+    assert "excel/" not in text and "Budget.xlsx" not in text
+
+
+async def test_a_round_given_the_chat_carries_a_cells_words_not_its_link(tmp_path, monkeypatch):
+    import json
+    from types import SimpleNamespace
+
+    from iron_jarvis.agents.remote import RemoteAgentRegistry
+    from iron_jarvis.agents.threads import AgentThreads, clean_participants
+    from iron_jarvis.daemon.auth import TASK_DOOR_PATH
+
+    monkeypatch.delenv("IRONJARVIS_TOKEN", raising=False)
+    app = create_app(str(tmp_path / "laptop"))
+    platform = app.state.platform
+    RemoteAgentRegistry(platform.engine).upsert("desk", f"http://b-pc:8787{TASK_DOOR_PATH}", "http-task")
+    seen: list[dict] = []
+
+    async def fake_run(self, record, task, secret_get, **kw):
+        seen.append(kw)
+        return {"ok": True, "result": "noted"}
+
+    monkeypatch.setattr(RemoteAgentRegistry, "run", fake_run)
+    threads = AgentThreads(platform.engine)
+    room = threads.create("room", clean_participants([{"source": "remote", "name": "desk", "role": "participant"}]))
+    await threads.run_round(
+        room.id, "@desk go on", SimpleNamespace(platform=platform), directed=["desk"],
+        chat_history=[{"who": "user", "content": "what were the wages?"},
+                      {"who": "jarvis", "content": CELL_LINKED}],
+    )
+    assert seen, "the other computer was not asked"
+    sent = json.dumps(seen[-1].get("history"), default=str)
+    assert "48,210.00" in sent, sent
+    assert "excel/" not in sent and "Budget.xlsx" not in sent, sent
 
 
 # --------------------------------------------------------------------------- #
