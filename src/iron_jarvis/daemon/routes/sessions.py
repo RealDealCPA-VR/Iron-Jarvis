@@ -651,13 +651,18 @@ def register(app: FastAPI, d) -> None:
         chat = ""
         if (body.chat_thread_id or "").strip():
             from ...agents.chat_delivery import stampable_chat
-            from ...providers.egress import thread_local_only
+            from ...providers.egress import LOCAL_ONLY_UNREAD_START_WORDS, thread_local_only_read
 
             engine = d.platform.engine
             chat = await asyncio.to_thread(stampable_chat, engine, body.chat_thread_id)
             if not chat:
                 raise HTTPException(status_code=404, detail=_start.NO_CHAT_WORDS)
-            if await asyncio.to_thread(thread_local_only, engine, chat):
+            # H-14: read fail closed: a switch that cannot be read starts
+            # nothing (it used to start the run on the default model).
+            _lo = await asyncio.to_thread(thread_local_only_read, engine, chat)
+            if _lo is None:
+                raise HTTPException(status_code=503, detail=LOCAL_ONLY_UNREAD_START_WORDS)
+            if _lo:
                 raise HTTPException(status_code=409, detail=_start.LOCAL_ONLY_WORDS)
         request_turn = hand_off_guard.clean_turn(body.request_turn) if chat else ""
         guard = f"start:{request_turn}" if request_turn else ""

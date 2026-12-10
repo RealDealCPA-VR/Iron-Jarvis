@@ -238,7 +238,8 @@ def test_a_chat_made_local_only_midway_is_refused_by_the_real_transcribe_clip(tm
         return await real(d, **kw)  # refuses OpenAI under Local only, sending nothing
 
     monkeypatch.setattr(voice_routes, "transcribe_clip", first_then_real)
-    monkeypatch.setattr(egress, "thread_local_only", lambda engine, tid: local["on"])
+    # H-14: each piece reads the chat fail closed (``thread_local_only_or_unread``).
+    monkeypatch.setattr(egress, "thread_local_only_read", lambda engine, tid: local["on"])
     asyncio.run(J._run(job))
     assert calls == [False, True]
     assert job.state["status"] == J.STATUS_FAILED

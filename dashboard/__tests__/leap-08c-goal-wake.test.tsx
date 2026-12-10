@@ -94,6 +94,18 @@ describe("GoalWakeLine", () => {
     expect(screen.getAllByTestId("goal-wake-line-g7").map((n) => n.textContent)).toEqual([wake.counts_words]);
   });
 
+  it("a card whose quiet reason is unknown or empty shows no quiet line, never the nothing-new words (H-14)", () => {
+    // The daemon sends "" for a reason it does not know (`wake.QUIET_LINES`);
+    // the card draws what it is sent and adds no words of its own.
+    for (const [id, quiet] of [["g8", ""], ["g9", "   "], ["g10", undefined]] as const) {
+      render(<GoalWakeLine goalId={id} wake={{ ...wake, quiet_words: quiet }} reports />);
+      const lines = screen.getAllByTestId(`goal-wake-line-${id}`).map((n) => n.textContent);
+      expect(lines).toEqual([wake.counts_words]);
+      expect(screen.getByTestId(`goal-wake-${id}`).parentElement?.textContent ?? "").not.toContain("nothing new");
+      cleanup();
+    }
+  });
+
   it("a goal set to tell less offers the way back", () => {
     expect(tellPressLabel("less")).toBe(TELL_ME_CHANGES);
     render(<GoalWakeLine goalId="g2" wake={{ ...wake, tell: "less" }} reports />);

@@ -1284,7 +1284,8 @@ class InboundPoller:
             try:
                 from ..providers import egress as _egress
 
-                local_only = await asyncio.to_thread(_egress.thread_local_only, self.engine, tid)
+                # H-14: fail closed (``thread_local_only`` swallowed a failure as "no").
+                local_only = await asyncio.to_thread(_egress.thread_local_only_or_unread, self.engine, tid)
             except Exception:  # noqa: BLE001 — unreadable: the service is not reached
                 local_only = True
         try:
@@ -2957,7 +2958,8 @@ class InboundPoller:
             try:
                 from ..providers import egress as _egress
 
-                local_only = await asyncio.to_thread(_egress.thread_local_only, self.engine, tid)
+                # H-14: fail closed (``thread_local_only`` swallowed a failure as "no").
+                local_only = await asyncio.to_thread(_egress.thread_local_only_or_unread, self.engine, tid)
             except Exception:  # noqa: BLE001 — unreadable: never off the network
                 local_only = True
         # Every waiting recording, oldest first, in the order it was sent.

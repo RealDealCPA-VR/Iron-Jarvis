@@ -1169,6 +1169,29 @@ def thread_local_only_read(engine: Any, thread_id: Any) -> "bool | None":
         return None
 
 
+def thread_local_only_or_unread(engine: Any, thread_id: Any) -> bool:
+    """:func:`thread_local_only_read` as a yes or no, FAIL CLOSED (H-14):
+    True when the saved chat *thread_id* is Local only OR its switch could
+    not be read. For every caller where a wrong "not Local only" would let
+    something leave this PC or reach a model off this network (a voice note
+    or a recording sent to a speech service, an event's words to a webhook
+    or the phone, a run started on the default model). A missing id or a
+    missing row is False (no chat: nothing to keep home). Blocking (one row
+    read): call it off the loop. Never raises."""
+    try:
+        return thread_local_only_read(engine, thread_id) is not False
+    except Exception:  # noqa: BLE001 — unsure: kept home
+        return True
+
+
+#: H-14: a door that starts work FROM a chat (a coding session, a run, a
+#: goal) and could not read whether that chat is Local only starts nothing.
+LOCAL_ONLY_UNREAD_START_WORDS = (
+    "Whether this chat is Local only could not be read, so nothing was started and nothing was sent. "
+    "Try again in a moment."
+)
+
+
 def may_recall_local_only_chats() -> bool:
     """True only for work that itself stays on this network: the scope is on
     and the user has NOT allowed a model off it for this message (v1.332.0).
@@ -1262,4 +1285,7 @@ __all__ = [
     "stays_on_this_network",
     "take_pending_local_only",
     "thread_local_only",
+    "thread_local_only_or_unread",
+    "thread_local_only_read",
+    "LOCAL_ONLY_UNREAD_START_WORDS",
 ]

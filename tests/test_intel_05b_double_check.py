@@ -673,12 +673,14 @@ def test_a_chat_switched_to_local_only_after_the_reply_sends_nothing(client, mon
     _yes(client)
     client.log.hold_open = True
     turned: list[bool] = []
-    real = egress.thread_local_only
+    # H-14: the look just before the request reads fail closed
+    # (``egress.thread_local_only_read`` through ``checks/turn.sends_nothing_now``).
+    real = egress.thread_local_only_read
 
     def now_local(engine, thread_id):
-        return bool(turned) or real(engine, thread_id)
+        return True if turned else real(engine, thread_id)
 
-    monkeypatch.setattr(egress, "thread_local_only", now_local)
+    monkeypatch.setattr(egress, "thread_local_only_read", now_local)
     real_texts = S._file_texts
 
     def switch_then_read(docs):
@@ -786,7 +788,8 @@ async def test_a_run_whose_chat_turns_local_only_before_the_request_sends_nothin
     made.write_text("hello", encoding="utf-8")
     session = type("S", (), {"id": "ses-switch", "task": "t", "provider": "claude-cli", "model": "claude-sonnet-4-5"})()
     monkeypatch.setattr(T, "run_owner", lambda engine, s: {"thread_id": "chat_switch", "kept_home": False})
-    monkeypatch.setattr(T, "_is_local_only", lambda engine, chat: chat == "chat_switch")
+    # H-14: the look just before the request is ``sends_nothing_now`` (fail closed).
+    monkeypatch.setattr(T, "sends_nothing_now", lambda engine, chat: chat == "chat_switch")
     asked: list = []
 
     async def never(*a, **k):

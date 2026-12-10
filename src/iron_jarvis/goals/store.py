@@ -295,10 +295,12 @@ class GoalStore:
         from . import wake as _wake
 
         # Review 3: kept on this computer means made inside Local only work OR
-        # set up from a chat that is Local only now (``wake.kept_home``).
+        # set up from a chat that is Local only now (``wake.kept_home``); H-14:
+        # a chat whose switch could not be read sets no page (None: its words).
         problem = _wake.wakes_problem(
             wake_on,
-            local_only=local_only is True or (bool(wake_on) and _wake.chat_kept_home(self.engine, chat_thread_id)),
+            local_only=True if local_only is True else (
+                bool(wake_on) and _wake.chat_kept_home_read(self.engine, chat_thread_id)),
         )
         if problem:
             raise ValueError(problem)
@@ -810,8 +812,9 @@ class GoalStore:
             row = db.get(GoalContractRecord, goal_id)
             if row is None:
                 raise ValueError(f"no such goal: {goal_id}")
-            # Review 3: the goal's own flag OR its chat's Local only now.
-            problem = _wake.wakes_problem(wake_on, local_only=bool(wake_on) and _wake.kept_home(self.engine, row))
+            # Review 3: the goal's own flag OR its chat's Local only now (H-14:
+            # a switch that could not be read sets no page, in its own words).
+            problem = _wake.wakes_problem(wake_on, local_only=bool(wake_on) and _wake.kept_home_read(self.engine, row))
             if problem:
                 raise ValueError(problem)
             before = str(row.wake_json or "")

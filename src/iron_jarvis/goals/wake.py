@@ -139,11 +139,22 @@ QUIET_LINES: dict[str, str] = {
 LOCAL_ONLY_PAGE_WORDS = (
     "a goal kept on this computer (Local only) cannot watch a web page: reading one leaves this computer"
 )
+#: H-14: a page set while whether the goal's chat is Local only could not be
+#: read (fail closed: nothing is set, the read is tried again next time).
+LOCAL_ONLY_PAGE_UNREAD_WORDS = (
+    "whether its chat is Local only could not be read, so no web page was set. Try again in a moment"
+)
 #: The card's line for a goal whose chat is kept on this computer NOW (its
 #: page is not read until that changes).
 LOCAL_ONLY_PAGE_HELD_WORDS = (
     "Its chat is kept on this computer (Local only), so the watcher does not read its web page: "
     "reading one leaves this computer."
+)
+#: H-14: the card's line for a goal whose chat's Local only switch could not
+#: be read at the watcher's look: its page was NOT read (fail closed), and
+#: is read at a later look once the switch reads as off.
+LOCAL_ONLY_PAGE_UNREAD_HELD_WORDS = (
+    "Whether its chat is Local only could not be read, so the watcher did not read its web page."
 )
 #: Leap 08-c (review 3): the run option that marks a try a goal's OWN WAKE
 #: started (its value: the goal's id), and every helper run that try hands
@@ -233,10 +244,12 @@ def site_words(url: Any) -> str:
     return (host + path)[:120] or str(url or "")[:120]
 
 
-def wakes_problem(raw: Any, *, platform: Any = None, local_only: bool = False) -> "str | None":
+def wakes_problem(raw: Any, *, platform: Any = None, local_only: "bool | None" = False) -> "str | None":
     """Why ``raw`` (a list of ``{kind, match?, url?}``) may not wake a goal,
     or None. A page must be public (``web_fetch``'s own check); a goal kept
-    on this computer (Local only) watches no page; a kind nothing on this
+    on this computer (Local only) watches no page, nor one whose chat's
+    Local only switch could not be read (``local_only`` None, H-14: fail
+    closed, in its own words); a kind nothing on this
     computer hears is refused with the words that set it up (09-c's
     ``waits.listen_problem``). BLOCKING when ``platform`` is given (the
     reads that say what listens); never raises."""
@@ -257,6 +270,8 @@ def wakes_problem(raw: Any, *, platform: Any = None, local_only: bool = False) -
             url = str(item.get("url") or "").strip()
             if not url:
                 return "say which web page to watch (its address, starting with https://)"
+            if local_only is None:
+                return LOCAL_ONLY_PAGE_UNREAD_WORDS
             if local_only:
                 return LOCAL_ONLY_PAGE_WORDS
             from ..tools.webfetch import _refusal_reason, plain_refusal_words
@@ -686,31 +701,47 @@ def page_fingerprint(text: str) -> str:
     return hashlib.sha256(folded.encode("utf-8", "replace")).hexdigest()
 
 
-def chat_kept_home(db_engine: Any, chat_thread_id: Any) -> bool:
+def chat_kept_home_read(db_engine: Any, chat_thread_id: Any) -> "bool | None":
     """Is the chat ``chat_thread_id`` kept on this computer NOW (Local only
-    switched on, or held for an app it read: ``egress.thread_local_only``)?
-    BLOCKING (one row read); never raises (no chat, or a read that fails:
-    False, as ``thread_local_only`` reads it)."""
+    switched on, or held for an app it read)? Read FAIL CLOSED (H-14,
+    ``egress.thread_local_only_read``): None when the switch could not be
+    read (the row read failed, or its setup cannot be parsed); False for no
+    chat. BLOCKING (one row read); never raises."""
     chat = str(chat_thread_id or "").strip()
     if not chat:
         return False
     try:
-        from ..providers.egress import thread_local_only
+        from ..providers.egress import thread_local_only_read
 
-        return thread_local_only(db_engine, chat)
-    except Exception:  # noqa: BLE001
-        return False
+        return thread_local_only_read(db_engine, chat)
+    except Exception:  # noqa: BLE001 — unsure: the caller keeps the page home
+        return None
+
+
+def chat_kept_home(db_engine: Any, chat_thread_id: Any) -> bool:
+    """:func:`chat_kept_home_read` as a yes or no, FAIL CLOSED (H-14): a
+    switch that could not be read counts as kept on this computer (it used
+    to count as not, so a Local only chat's goal had its page fetched when
+    that one read failed). BLOCKING; never raises."""
+    return chat_kept_home_read(db_engine, chat_thread_id) is not False
+
+
+def kept_home_read(db_engine: Any, goal: Any) -> "bool | None":
+    """:func:`kept_home` with "could not be read" kept apart (None), for the
+    words that say which (the card, the doors). BLOCKING; never raises."""
+    if getattr(goal, "local_only", False) is True:
+        return True
+    return chat_kept_home_read(db_engine, getattr(goal, "chat_thread_id", ""))
 
 
 def kept_home(db_engine: Any, goal: Any) -> bool:
     """Review 3: is this goal's work kept on this computer NOW? Made inside
     Local only work (its own ``local_only``), OR its chat is Local only now
-    (its tries run Local only then: ``GoalEngine._report_options``). The ONE
-    test every page door and the page reader use: such a goal's page is not
-    read, and no page may be set for it. BLOCKING; never raises."""
-    if getattr(goal, "local_only", False) is True:
-        return True
-    return chat_kept_home(db_engine, getattr(goal, "chat_thread_id", ""))
+    (its tries run Local only then: ``GoalEngine._report_options``), OR
+    (H-14) whether its chat is Local only could not be read. The ONE test
+    every page door and the page reader use: such a goal's page is not read,
+    and no page may be set for it. BLOCKING; never raises."""
+    return kept_home_read(db_engine, goal) is not False
 
 
 def watched_pages(db_engine: Any) -> dict[str, list[str]]:
@@ -892,7 +923,11 @@ def page_problem_words(db_engine: Any, goal: Any) -> str:
     urls = [page_key(e.get("url")) for e in goal.decoded_wake()["on"] if e.get("kind") == "page_changed"]
     if not urls:
         return ""
-    if kept_home(db_engine, goal):
+    home = kept_home_read(db_engine, goal)
+    if home is None:
+        # H-14: whether its chat is Local only could not be read: not read.
+        return LOCAL_ONLY_PAGE_UNREAD_HELD_WORDS
+    if home:
         # Review 3: its chat is Local only now, so its page is not read.
         return LOCAL_ONLY_PAGE_HELD_WORDS
     try:

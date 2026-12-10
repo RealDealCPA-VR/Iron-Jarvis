@@ -587,9 +587,15 @@ def register(app: FastAPI, d) -> None:
             # its check with it, whatever becomes of that chat later (Stop
             # reporting, Local only turned off, the chat deleted). Read off
             # the loop; only ever turned ON.
-            from ...providers.egress import thread_local_only
+            from ...providers.egress import LOCAL_ONLY_UNREAD_START_WORDS, thread_local_only_read
 
-            if await asyncio.to_thread(thread_local_only, d.platform.engine, fields["chat_thread_id"]):
+            # H-14: read fail closed: a switch that cannot be read makes no
+            # goal (it used to make an ordinary one, and its understanding
+            # step sent the words to the default model).
+            _lo = await asyncio.to_thread(thread_local_only_read, d.platform.engine, fields["chat_thread_id"])
+            if _lo is None:
+                raise HTTPException(status_code=503, detail=LOCAL_ONLY_UNREAD_START_WORDS)
+            if _lo:
                 fields["local_only"] = True
                 # The same door goal_start keeps: a goal whose every try
                 # would be refused (its model leaves this network) is not

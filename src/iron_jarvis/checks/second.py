@@ -745,10 +745,11 @@ async def for_reply(platform: Any, *, turn: str, thread_id: str, ids: "list[str]
                     check = record.Check(record.DOUBLE_CHECK, record.NOT_CHECKED, WHY_BUSY, by=choice.model)
                 else:
                     def still_home() -> bool:
-                        from .turn import _is_local_only
+                        # H-14: fail closed (a switch that cannot be read sends nothing).
+                        from .turn import sends_nothing_now
 
                         chat = thread_id or (chat_of(turn) if chat_of is not None else "")
-                        return bool(chat) and _is_local_only(engine, chat)
+                        return bool(chat) and sends_nothing_now(engine, chat)
 
                     check = await double_check(platform, choice, request=request, reply=reply, docs=docs,
                                                local_only=local_only, thread_id=thread_id, clock=clock,
@@ -808,10 +809,11 @@ async def for_run(platform: Any, session: Any, docs: "Iterable[Any] | None", *, 
                     def still_home() -> bool:
                         # The run's chat switched Local only after the run
                         # finished: asked again just before the request.
-                        from .turn import _is_local_only
+                        # H-14: fail closed (a switch that cannot be read sends nothing).
+                        from .turn import sends_nothing_now
 
                         chat = str(owner.get("thread_id") or "")
-                        return bool(chat) and _is_local_only(engine, chat)
+                        return bool(chat) and sends_nothing_now(engine, chat)
 
                     check = await double_check(platform, choice, request=request, reply=reply, docs=made,
                                                local_only=bool(owner.get("kept_home")),

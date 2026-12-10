@@ -94,6 +94,75 @@ def test_the_folder_lock_is_taken_by_exactly_these_writers():
     assert _takers() == TAKERS
 
 
+#: H-14: the two helpers above that a Build › Code session's doors share
+#: (the file, the helper's name) are taken by READERS too, not writers alone
+#: (H-12's rules entry said "Nothing else takes it"): a look at the folder
+#: waits while a writer holds it. Each door that goes through one, by what it
+#: does: a GET route reads, a POST route writes.
+HELPERS = {
+    "daemon/routes/build_app_branch.py": "_lock",
+    "daemon/routes/build_app_git.py": "locked",
+}
+_APP = "/build/app/sessions/{sid}"
+READERS = {
+    # The rewind's preview ("what Rewind would put back").
+    ("GET", f"{_APP}/rewind/preview"),
+    # The git panel's reads: its status, its diff and its pull request.
+    ("GET", f"{_APP}/git"),
+    ("GET", f"{_APP}/git/diff"),
+    ("GET", f"{_APP}/git/pr"),
+}
+WRITERS = {
+    ("POST", f"{_APP}/rewind"),
+    ("POST", f"{_APP}/rewind/files"),
+    ("POST", f"{_APP}/rewind/undo"),
+    ("POST", f"{_APP}/git/commit"),
+    ("POST", f"{_APP}/git/push"),
+    ("POST", f"{_APP}/git/pr"),
+    ("POST", f"{_APP}/git/merge"),
+    ("POST", f"{_APP}/git/discard"),
+}
+
+
+def _helper_doors() -> tuple[set[tuple[str, str]], set[tuple[str, str]]]:
+    """Every route that uses one of :data:`HELPERS`, read from the code:
+    (readers, writers). A use outside any route is a door of its own kind,
+    listed as ``("?", the function it is in)`` among the writers, so a new
+    one is a red test."""
+    readers: set[tuple[str, str]] = set()
+    writers: set[tuple[str, str]] = set()
+    for rel, helper in HELPERS.items():
+        text = (SRC / rel).read_text(encoding="utf-8").replace("\r\n", "\n")
+
+        def route_of(fn: ast.AST) -> "tuple[str, str] | None":
+            for dec in getattr(fn, "decorator_list", []):
+                f = getattr(dec, "func", None)
+                if isinstance(f, ast.Attribute) and f.attr in ("get", "post", "put", "patch", "delete") and dec.args:
+                    return f.attr.upper(), str(getattr(dec.args[0], "value", ""))
+            return None
+
+        def walk(node: ast.AST, route: "tuple[str, str] | None", where: str) -> None:
+            for child in ast.iter_child_nodes(node):
+                if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    if child.name == helper:
+                        continue  # its own definition
+                    walk(child, route or route_of(child), where if route else child.name)
+                    continue
+                if isinstance(child, ast.Name) and child.id == helper:
+                    door = route or ("?", where)
+                    (readers if door[0] == "GET" else writers).add(door)
+                walk(child, route, where)
+
+        walk(ast.parse(text), None, "")
+    return readers, writers
+
+
+def test_the_shared_helpers_are_taken_by_exactly_these_readers_and_these_writers():
+    readers, writers = _helper_doors()
+    assert readers == READERS
+    assert writers == WRITERS
+
+
 def test_start_waits_two_minutes_for_the_folder_as_the_handbook_says():
     # "after two minutes of waiting it says the folder is busy" (23-c's
     # Handbook section): the lock's own bound.

@@ -709,9 +709,11 @@ def event_is_local_only(event: Any, engine: Any = None) -> bool:
             return True
         tid = str(payload.get("thread_id") or "").strip()
         if tid:
-            from ..providers.egress import thread_local_only
+            # H-14: the saved chat read FAIL CLOSED: a switch that cannot be
+            # read counts as Local only (no webhook, a title-only phone line).
+            from ..providers.egress import thread_local_only_or_unread
 
-            return bool(thread_local_only(engine, tid))
+            return bool(thread_local_only_or_unread(engine, tid))
         return False
     except Exception:  # noqa: BLE001
         return False

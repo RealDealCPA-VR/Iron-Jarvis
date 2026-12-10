@@ -927,7 +927,7 @@ async def _hear_by_service(job: Job, tr: R.Transcriber) -> "tuple[list[R.Line], 
                    "Nothing was sent.")
         return None
     from ..daemon.routes import voice as voice_routes
-    from ..providers.egress import thread_local_only
+    from ..providers.egress import thread_local_only_or_unread
 
     home = job.env.home
     folder = await asyncio.to_thread(lambda: Path(tempfile.mkdtemp(prefix=f"{job.id}-", dir=str(_tmp_root(home)))))
@@ -959,8 +959,9 @@ async def _hear_by_service(job: Job, tr: R.Transcriber) -> "tuple[list[R.Line], 
                 _fail(job, (f"The speech service chosen for voice changed while {job.state.get('source_name')} "
                             f"was being sent to {tr.who}, so nothing more was sent. Nothing was saved."))
                 return None
+            # H-14: read fail closed (a switch that cannot be read sends no piece).
             local_only = bool(job.state.get("local_only")) or await asyncio.to_thread(
-                thread_local_only, job.env.engine, job.state.get("thread_id") or "")
+                thread_local_only_or_unread, job.env.engine, job.state.get("thread_id") or "")
             data = await asyncio.to_thread(Path(str(piece.get("path"))).read_bytes)
             try:
                 got = await voice_routes.transcribe_clip(deps, data=data, mime="audio/wav", local_only=local_only)
@@ -1141,9 +1142,10 @@ async def _local_only_of(env: Env, state: "dict[str, Any]") -> bool:
     if not tid:
         return False
     try:
-        from ..providers.egress import thread_local_only
+        from ..providers.egress import thread_local_only_or_unread
 
-        return bool(await asyncio.to_thread(thread_local_only, env.engine, tid))
+        # H-14: fail closed (``thread_local_only`` swallowed a failure as "no").
+        return bool(await asyncio.to_thread(thread_local_only_or_unread, env.engine, tid))
     except Exception:  # noqa: BLE001 — unsure: Local only
         return True
 
@@ -1227,9 +1229,10 @@ async def notes_after_yes(env: Env, rid: str, *, provider: str, model: Any, thre
     lo = bool(local_only) or bool(state.get("local_only"))
     if not lo and tid:
         try:
-            from ..providers.egress import thread_local_only
+            from ..providers.egress import thread_local_only_or_unread
 
-            lo = bool(await asyncio.to_thread(thread_local_only, env.engine, tid))
+            # H-14: fail closed (``thread_local_only`` swallowed a failure as "no").
+            lo = bool(await asyncio.to_thread(thread_local_only_or_unread, env.engine, tid))
         except Exception:  # noqa: BLE001
             lo = True
     router = env.router()

@@ -677,7 +677,12 @@ that matters to it happens, and it tells you only when there is something new.
   only) cannot watch one, because reading it leaves this computer. The same
   holds for a goal whose chat is Local only now (you turned it on later, or
   the chat read an app): its page is not read and its card says so; once the
-  chat is no longer Local only, the page is read again.
+  chat is no longer Local only, the page is read again. When whether its chat
+  is Local only cannot be read, the page is not read that time either (nothing
+  counts as changed, and nothing wakes), and the card says "Whether its chat
+  is Local only could not be read, so the watcher did not read its web
+  page."; a goal is not set to watch a page then ("… could not be read, so no
+  web page was set. Try again in a moment").
 - **One try at a time, at least 15 minutes apart.** A start inside that time,
   or while a try is running, is kept (the newest one) and starts one try once
   the time has passed. Ten emails in a minute start one try at once and one
@@ -698,8 +703,9 @@ that matters to it happens, and it tells you only when there is something new.
   your Downloads folder woke runs at low trust, as a rule's run does, unless
   **Runs started from inbound messages** is set to **Full trust**.
 - **Quiet unless something is new.** A try that changed nothing, whose
-  check says what the last one said and that left you no question writes no
-  report in the chat; the goal's card says "Its last try found nothing new,
+  check says what the last one said, that left you no question and whose
+  record does not say it needs you (as a run stopped at its limits does)
+  writes no report in the chat; the goal's card says "Its last try found nothing new,
   so it did not tell you." At most three reports a day per goal ("It already
   told you 3 times today …"). Its finish always tells you, and so does a try
   you start with **Run now**; when its tries kept failing and it stopped, that
@@ -708,7 +714,10 @@ that matters to it happens, and it tells you only when there is something new.
   card says so; a try with something new puts it back, whether it told you or
   not. A try the goal woke for by itself sends nothing to your phone
   or to this PC's notifications and adds nothing to the bell, finished or
-  not: its report in the chat is the notice. The goal's finish, a pause
+  not: its report in the chat is the notice. The one exception is a chat you
+  archived: a report into it adds the one quiet "A report arrived" row to the
+  bell that any report into an archived chat adds, and the chat stays
+  archived; a try it keeps quiet adds nothing. The goal's finish, a pause
   because its tries kept failing, a question a try asks you, and a try that
   could not start still reach you as before. A goal you pressed **Stop
   reporting** on has no chat to report to, so it says nothing about a try it
@@ -727,8 +736,11 @@ that matters to it happens, and it tells you only when there is something new.
   model would leave this PC or your own network, or because whether its chat
   is Local only could not be read (then nothing is sent: "It did not try:
   whether its chat is Local only could not be read, so nothing was sent.").
-  A try that could not start is told in its own report, at most once a day
-  for each reason. A failed try it goes on from is not told. A try that
+  A try at its set time, or one you start with **Run now**, that could not
+  start because the goal is set to use a tool it may not run on its own, or
+  because it stopped after its tries kept failing, tells you why too; a try
+  the goal woke for by itself does not. A try that could not start is told
+  in its own report, at most once a day for each reason. A failed try it goes on from is not told. A try that
   changed something is not told either: its card says "You asked it to tell
   you less, so it did not tell you about its last try.", and such a try does
   not make the goal wait longer between tries. A try you

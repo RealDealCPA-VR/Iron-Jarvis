@@ -2544,12 +2544,15 @@ def build_platform(
             },
         }
         try:
-            from .providers.egress import thread_local_only
+            from .providers.egress import thread_local_only_or_unread
 
-            if thread_local_only(platform.engine, chat):
+            # H-14: fail closed: a switch that cannot be read runs this fire
+            # Local only (it used to run it as an ordinary chat's).
+            if thread_local_only_or_unread(platform.engine, chat):
                 out["local_only"] = True
-        except Exception:  # noqa: BLE001 — unreadable: the chat decides nothing
+        except Exception:  # noqa: BLE001 — unreadable: kept on this network
             _log.warning("could not read whether a schedule's chat is Local only", exc_info=True)
+            out["local_only"] = True
         return out
 
     async def _schedule_report(task, status: str, detail: str, fired: dict, fire_key: str) -> None:

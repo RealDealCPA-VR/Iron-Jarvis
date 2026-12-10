@@ -6105,7 +6105,7 @@ def register(app: FastAPI, d: Any) -> None:
         ``request_turn`` (two windows) gets the first session back."""
         from ...agents.chat_delivery import stampable_chat
         from ...agents.hand_off_guard import clean_turn, held
-        from ...providers.egress import thread_local_only
+        from ...providers.egress import LOCAL_ONLY_UNREAD_START_WORDS, thread_local_only_read
         from .. import start_here as _start
 
         first = (body.first_message or "").strip()
@@ -6119,7 +6119,12 @@ def register(app: FastAPI, d: Any) -> None:
                 raise HTTPException(status_code=404, detail=_start.NO_CHAT_WORDS)
             if not first:
                 raise HTTPException(status_code=400, detail="Write a message first.")
-            if await asyncio.to_thread(thread_local_only, engine, chat):
+            # H-14: read fail closed: a switch that cannot be read starts
+            # nothing (it used to start an ordinary session).
+            _lo = await asyncio.to_thread(thread_local_only_read, engine, chat)
+            if _lo is None:
+                raise HTTPException(status_code=503, detail=LOCAL_ONLY_UNREAD_START_WORDS)
+            if _lo:
                 body.local_only = True
         body.chat_thread_id = chat
         if body.sealed:

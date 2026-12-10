@@ -267,7 +267,9 @@ def reply_is_local_only(engine: Any, thread_id: str) -> bool:
 
         if bool(egress.current_scope().on):
             return True
-        return bool(thread_id) and bool(egress.thread_local_only(engine, thread_id))
+        # H-14: fail closed, as this docstring always said (``thread_local_only``
+        # swallowed a failure as "no", so the rows were not kept home).
+        return bool(thread_id) and bool(egress.thread_local_only_or_unread(engine, thread_id))
     except Exception:  # noqa: BLE001
         log.debug("a reply's Local only setting could not be read", exc_info=True)
         return True
@@ -429,6 +431,22 @@ def _keeps_home(engine: Any, session_id: str) -> bool:
             return bool(row is not None and chat_delivery.keeps_words_home(row))
     except Exception:  # noqa: BLE001
         log.debug("a run's own row could not be read", exc_info=True)
+        return True
+
+
+def sends_nothing_now(engine: Any, thread_id: str) -> bool:
+    """BLOCKING. Is the saved chat *thread_id* Local only NOW, read FAIL
+    CLOSED (H-14, ``egress.thread_local_only_or_unread``): True when it is,
+    or when its switch could not be read. For the one look a double-check
+    takes just before it sends the files' text to a second model (its
+    ``still_home``): :func:`_is_local_only` answers "no" in doubt, which is
+    right where "no" keeps words home and wrong there. Never raises."""
+    try:
+        from ..providers.egress import thread_local_only_or_unread
+
+        return bool(thread_id) and bool(thread_local_only_or_unread(engine, thread_id))
+    except Exception:  # noqa: BLE001
+        log.debug("a chat's Local only setting could not be read", exc_info=True)
         return True
 
 

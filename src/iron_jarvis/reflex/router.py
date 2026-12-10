@@ -1363,12 +1363,15 @@ def rule_report_options(platform: Any, rule: ReflexRule) -> dict[str, Any]:
     }
     engine = getattr(platform, "engine", None)
     try:
-        from ..providers.egress import thread_local_only
+        from ..providers.egress import thread_local_only_or_unread
 
-        if engine is not None and thread_local_only(engine, chat):
+        # H-14: fail closed: a switch that cannot be read runs this start
+        # Local only (it used to run it as an ordinary chat's).
+        if engine is not None and thread_local_only_or_unread(engine, chat):
             out["local_only"] = True
-    except Exception:  # noqa: BLE001 — unreadable: the chat decides nothing
+    except Exception:  # noqa: BLE001 — unreadable: kept on this network
         log.warning("could not read whether a rule's chat is Local only", exc_info=True)
+        out["local_only"] = True
     return out
 
 

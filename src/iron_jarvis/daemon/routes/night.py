@@ -539,14 +539,15 @@ def _mark_local_only(engine: Any, rows: list[dict[str, Any]]) -> list[dict[str, 
     """v1.399.0 review: a row whose session is Local only NOW (the user may
     turn it on after the task ended) is marked so too — the notice never
     carries its words. BLOCKING; never raises."""
-    from ...providers.egress import thread_local_only
+    from ...providers.egress import thread_local_only_or_unread
 
     out: list[dict[str, Any]] = []
     for r in rows:
         r = dict(r)
         if not r.get("local_only") and r.get("thread_id"):
             try:
-                if thread_local_only(engine, str(r["thread_id"])):
+                # H-14: fail closed (``thread_local_only`` swallowed a failure as "no").
+                if thread_local_only_or_unread(engine, str(r["thread_id"])):
                     r["local_only"] = True
             except Exception:  # noqa: BLE001 — unreadable: the safer reading
                 r["local_only"] = True
