@@ -639,6 +639,20 @@ def local_only_bypass() -> str:
     return ";".join(rules)
 
 
+def refusing_proxy() -> "tuple[Any, list[str]]":
+    """ONE refusing proxy for a Local only Edge (this agent browser's, and
+    the Jarvis browser's since next leaps 07-c): a 127.0.0.1 socket bound and
+    never listening (so every connection to it is refused), and the switches
+    that send everything outside :func:`local_only_bypass` to it. The caller
+    keeps the socket for Edge's life and closes it after Edge is gone."""
+    import socket
+
+    refuser = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    refuser.bind(("127.0.0.1", 0))  # bound, never listening: refuses
+    port = refuser.getsockname()[1]
+    return refuser, [f"--proxy-server=http://127.0.0.1:{port}", f"--proxy-bypass-list={local_only_bypass()}"]
+
+
 def _local_only_now() -> bool:
     """Whether the work in flight in THIS context is Local only (the turn's
     or the helper's scope). Unknown reads as Local only — the stricter."""
@@ -1078,13 +1092,8 @@ class EdgeBackend:
         answers. The proxy is Chromium's own setting, so it holds below
         anything a page can do; the address is passed as switches, not
         Playwright's ``proxy`` option (which also proxies loopback)."""
-        import socket
-
-        refuser = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        refuser.bind(("127.0.0.1", 0))  # bound, never listening: refuses
-        self._refuser = refuser
-        port = refuser.getsockname()[1]
-        return [f"--proxy-server=http://127.0.0.1:{port}", f"--proxy-bypass-list={local_only_bypass()}"]
+        self._refuser, args = refusing_proxy()
+        return args
 
     def _drop_refuser(self) -> None:
         refuser, self._refuser = self._refuser, None

@@ -26,7 +26,7 @@ from sqlmodel import select
 
 from iron_jarvis.browser import tools as T
 from iron_jarvis.browser.jarvis_sites import JarvisSites
-from iron_jarvis.browser.managed_backend import LOCAL_ONLY, cookie_domain_pattern, site_domains, site_origins
+from iron_jarvis.browser.managed_backend import LOCAL_ONLY_OPEN_FIRST, cookie_domain_pattern, site_domains, site_origins
 from iron_jarvis.core.config import Config
 from iron_jarvis.core.db import session_scope
 from iron_jarvis.core.models import ToolInvocation
@@ -243,7 +243,9 @@ def test_a_local_only_chat_opens_nothing_in_the_jarvis_browser(jarvis, tmp_path)
             egress.LOCAL_ONLY.reset(token)
 
     res = asyncio.run(go())
-    assert res.ok is False and LOCAL_ONLY.split(".")[0] in (res.output or "")
+    # 07-c: Local only work reads only a page from this PC or the network,
+    # in an Edge behind the refusing proxy; none is open, so nothing starts.
+    assert res.ok is False and res.output == LOCAL_ONLY_OPEN_FIRST, res.output
     assert host.started == 0
 
 

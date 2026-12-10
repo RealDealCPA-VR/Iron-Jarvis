@@ -245,8 +245,13 @@ def test_a_local_only_run_is_refused_by_the_jarvis_browser_too(jarvis, monkeypat
     monkeypatch.setattr(RP, "check_schedule_knob", lambda platform, payload: None)
     payload = {**jarvis.scheduler.get(SCHEDULE).decoded_payload(), "local_only": True}
     status, words, _row = asyncio.run(RP.fire(jarvis, SCHEDULE, payload))
-    assert status == RP.FAILED and words == LOCAL_ONLY
-    assert host.started == 0 and host.calls == []
+    # 07-c: Local only work opens only this PC and the network; the first
+    # step's public address is refused in those words before Edge starts.
+    # The recorded task's blank first tab may start Edge, behind the refusing
+    # proxy only; no page is opened.
+    assert status == RP.FAILED and LOCAL_ONLY in words, words
+    assert not [c for c in host.calls if c[0] == "goto"], host.calls
+    assert host.started == 0 or getattr(host, "local_only", None) is True
 
 
 def test_allowing_an_edited_recording_takes_the_old_ok_back(jarvis):

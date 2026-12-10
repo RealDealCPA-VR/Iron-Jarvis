@@ -42,10 +42,16 @@ future from it. A command that lost its answer (a time limit, Edge gone
 mid-action) raises ``ACTION_TIMEOUT``, which the acting tools report as an
 unknown outcome, never a retry (``docs/rules/browser.md``).
 
-LOCAL ONLY. In 07-a the Jarvis browser opens nothing in a Local only chat: every
-command made under a Local only scope is refused in words (:data:`LOCAL_ONLY`),
-so no page it holds can reach a model from such a chat. Opening only this PC and
-the user's network there is phase 07-c.
+LOCAL ONLY (next leaps 07-c). Local only work opens only this PC and the user's
+own network in the Jarvis browser: an address outside them is refused in words
+BEFORE Edge starts (:data:`LOCAL_ONLY`, judged by name, ``egress.private_host``),
+and Edge itself runs behind the refusing proxy that already holds the agent
+browser (``harness/page_browser.refusing_proxy``): everything outside this PC
+and the network goes to a port that refuses it, below anything a page can do
+(a link, a redirect, a script). Edge is restarted when the work's kind changes
+(Local only, then not, then Local only), and a page left open by work that was
+not Local only is never read or acted on from Local only work
+(:data:`LOCAL_ONLY_OPEN_FIRST`).
 """
 
 from __future__ import annotations
@@ -60,7 +66,8 @@ import shutil
 import threading
 import time
 from pathlib import Path
-from typing import Any, Awaitable, Callable
+from contextvars import ContextVar
+from typing import Any, Awaitable, Callable, Iterator
 
 from ..core.logging import get_logger
 from . import edge_host as EH
@@ -120,9 +127,32 @@ WINDOW_OPEN = (
     "finished signing in, close its window and ask again."
 )
 LOCAL_ONLY = (
-    "The Jarvis browser is not used in a Local only chat yet, so it opened nothing "
-    "and no page was read or sent anywhere."
+    "This is Local only work, so the Jarvis browser opens only pages on this PC and "
+    "your own network. It opened nothing, and no page was read or sent anywhere."
 )
+#: 07-c: Local only work, and the Jarvis browser is not open on pages from
+#: this PC and the network only (or not open at all).
+LOCAL_ONLY_OPEN_FIRST = (
+    "This is Local only work, and the Jarvis browser has no page from this PC or your "
+    "own network open, so nothing was read or done in it. Open such a page first."
+)
+#: The wire methods that open a page (judged by their address under Local only).
+OPEN_METHODS = frozenset({P.METHOD_NAVIGATE, P.METHOD_CREATE_TAB})
+
+#: 07-c: an open is in flight in this context (``browser/tools`` sets it
+#: around a navigate or a new tab whose address was judged): the commands it
+#: makes first (finding its tab) may start Edge of the kind the work needs.
+_OPENING: "ContextVar[bool]" = ContextVar("ironjarvis_jarvis_opening", default=False)
+
+
+@contextlib.contextmanager
+def opening() -> "Iterator[None]":
+    """Mark an open in flight in this context (see :data:`_OPENING`)."""
+    token = _OPENING.set(True)
+    try:
+        yield
+    finally:
+        _OPENING.reset(token)
 NO_EDGE = (
     "The Jarvis browser needs Microsoft Edge on this PC, and Edge was not found. "
     "Install Microsoft Edge to use it."
@@ -291,8 +321,12 @@ class EdgePageHost:
     def __init__(
         self, *, edge: str, profile: Path, reader: str, node: str = "",
         downloads: "Path | None" = None, on_download: "Callable[[dict[str, Any]], Any] | None" = None,
+        local_only: bool = False,
     ) -> None:
         self._edge = edge
+        #: 07-c: Edge behind the refusing proxy (Local only work).
+        self.local_only = bool(local_only)
+        self._refuser: Any = None
         self._profile = profile
         self._reader = reader
         self._node = node
@@ -317,6 +351,7 @@ class EdgePageHost:
             pw = await self._px.start_driver(temp=str(temp), node=self._node)
         except EH.NoJob:
             raise _refuse(NO_JOB) from None
+        self._px.after_kill = self._drop_refuser
         self._ctx = await pw.chromium.launch_persistent_context(
             str(self._profile),
             executable_path=self._edge,
@@ -329,7 +364,7 @@ class EdgePageHost:
             handle_sigint=False,
             handle_sigterm=False,
             handle_sighup=False,
-            args=list(EDGE_ARGS),
+            args=self.launch_args(),
             timeout=START_TIMEOUT_S * 1000,
         )
         self._ctx.on("close", lambda *_a: setattr(self, "_closed", True))
@@ -338,6 +373,26 @@ class EdgePageHost:
                 page.on("download", self._saved_download)
             self._ctx.on("page", lambda page: page.on("download", self._saved_download))
         self._px.remember(self._px.members())
+
+    def launch_args(self) -> list[str]:
+        """Edge's switches: :data:`EDGE_ARGS`, and for Local only work the
+        refusing proxy (``harness/page_browser.refusing_proxy``, ONE
+        definition of "this PC and your own network"), whose socket is kept
+        until Edge is gone."""
+        args = list(EDGE_ARGS)
+        if self.local_only:
+            from ..harness.page_browser import refusing_proxy
+
+            self._drop_refuser()
+            self._refuser, proxy = refusing_proxy()
+            args += proxy
+        return args
+
+    def _drop_refuser(self) -> None:
+        refuser, self._refuser = self._refuser, None
+        if refuser is not None:
+            with contextlib.suppress(Exception):
+                refuser.close()
 
     async def _saved_download(self, download: Any) -> None:
         """07-b: save one download into the card's folder under a name not
@@ -392,9 +447,13 @@ class EdgePageHost:
         finally:
             self._ctx = None
             await self._px.stop_playwright()
+            self._drop_refuser()
 
     def kill(self) -> list[int]:
-        return self._px.kill()
+        try:
+            return self._px.kill()
+        finally:
+            self._drop_refuser()
 
     def pids(self) -> list[int]:
         return self._px.pids()
@@ -592,6 +651,8 @@ class ManagedBackend:
         # Any-thread state.
         self._state = threading.Lock()
         self._running = False
+        #: 07-c: the running Edge sits behind the refusing proxy (Local only).
+        self._local_mode = False
         self._last_used = 0.0
         self._window: Any = None
         self._view: dict[str, Any] = {}
@@ -652,17 +713,45 @@ class ManagedBackend:
         await _maybe_await(bus.publish("browser.download_completed", published))
         return published
 
-    def refusal_now(self) -> str:
-        """The words that refuse every command right now, or "": the sign-in
-        window is open (:data:`WINDOW_OPEN`), or the work in flight is Local
-        only (:data:`LOCAL_ONLY`). The tools read this BEFORE any card or
-        site question (``browser/tools._bound_execute``); :meth:`command`
-        reads it again."""
+    def refusal_now(self, method: str = "", params: "dict[str, Any] | None" = None) -> str:
+        """The words that refuse this command right now, or "": the sign-in
+        window is open (:data:`WINDOW_OPEN`), or (07-c) the work in flight
+        is Local only and the command would reach past this PC and the
+        user's network (:meth:`local_refusal`). The tools read this BEFORE
+        any card or site question (``browser/tools._bound_execute``, with the
+        tool's method and arguments); :meth:`command` reads it again. A
+        caller that names no method is told only of the window."""
         if self.window_open():
             return WINDOW_OPEN
-        if _local_only_now():
-            return LOCAL_ONLY
+        if method and _local_only_now():
+            return self.local_refusal(method, params)
         return ""
+
+    def local_refusal(self, method: str, params: "dict[str, Any] | None" = None) -> str:
+        """07-c, for Local only work: an open of an address outside this PC
+        and the user's network (judged by NAME, never a DNS answer) is
+        :data:`LOCAL_ONLY`; any other command needs Edge running in Local
+        only mode, behind the refusing proxy (:data:`LOCAL_ONLY_OPEN_FIRST`
+        otherwise, so a page another kind of work left open is never read
+        from here). The status answers always. Never raises."""
+        if method == P.METHOD_STATUS:
+            return ""
+        if method in OPEN_METHODS:
+            url = str((params or {}).get("url") or "").strip()
+            if not url or url == "about:blank":
+                return ""
+            try:
+                from ..providers.egress import private_host
+
+                return "" if private_host(url) else LOCAL_ONLY
+            except Exception:  # noqa: BLE001 — cannot tell: refuse
+                return LOCAL_ONLY
+        if _OPENING.get():
+            # The open's own first steps (its address was judged above).
+            return ""
+        with self._state:
+            running, local = self._running, self._local_mode
+        return "" if running and local else LOCAL_ONLY_OPEN_FIRST
 
     # -- the transport ---------------------------------------------------------
 
@@ -679,19 +768,28 @@ class ManagedBackend:
             # What the card and browser_get_status read: never starts Edge,
             # and answers while the window is open or in a Local only chat.
             return self.status()
-        words = self.refusal_now()
+        words = self.refusal_now(method, params)
         if words:
             raise _refuse(words)
+        # 07-c: the kind of Edge this command needs, read HERE (the work's
+        # Local only scope lives in the caller's context, not on the browser
+        # thread): Local only work, Edge behind the refusing proxy; an open
+        # from other work, Edge without it; anything else, whichever runs.
+        opening_now = method in OPEN_METHODS or _OPENING.get()
+        want_local: "bool | None" = True if _local_only_now() else (False if opening_now else None)
         limit = float(timeout_s or (OPEN_TIMEOUT_S if method in (P.METHOD_NAVIGATE, P.METHOD_CREATE_TAB) else ACTION_TIMEOUT_S))
         try:
             return await asyncio.wait_for(
-                self._thread.run(self._command(method, dict(params or {}), limit)),
+                self._thread.run(self._command(method, dict(params or {}), limit, want_local, opening_now)),
                 START_TIMEOUT_S + limit + HARD_EXTRA_S,
             )
         except asyncio.TimeoutError:
             raise BrowserError(BrowserErrorCode.ACTION_TIMEOUT) from None
 
-    async def _command(self, method: str, params: dict[str, Any], limit: float) -> dict[str, Any]:
+    async def _command(
+        self, method: str, params: dict[str, Any], limit: float, want_local: "bool | None" = None,
+        opening_now: bool = False,
+    ) -> dict[str, Any]:
         if self._lock is None:
             self._lock = asyncio.Lock()
         try:
@@ -699,7 +797,14 @@ class ManagedBackend:
         except asyncio.TimeoutError:
             raise _refuse(BUSY) from None
         try:
-            await self._ensure_started()
+            if want_local is True and not opening_now:
+                # Read again under the lock: a command that is not an open
+                # never starts (or restarts) Edge for Local only work.
+                with self._state:
+                    ready = self._running and self._local_mode
+                if not ready:
+                    raise _refuse(LOCAL_ONLY_OPEN_FIRST)
+            await self._ensure_started(want_local)
             self._touch()
             try:
                 return await asyncio.wait_for(self._dispatch(method, params, limit), limit + 1.0)
@@ -726,13 +831,21 @@ class ManagedBackend:
 
     # -- life (browser thread) -------------------------------------------------
 
-    async def _ensure_started(self) -> None:
+    async def _ensure_started(self, want_local: "bool | None" = None) -> None:
+        """Edge running, of the kind asked for (07-c): ``True`` behind the
+        refusing proxy, ``False`` without it, ``None`` whichever runs (a new
+        one without it). A running Edge of the other kind is closed first
+        (its tabs go with it)."""
         host = self._host
         if host is not None and host.alive():
-            return
+            with self._state:
+                local_now = self._local_mode
+            if want_local is None or bool(want_local) == local_now:
+                return
         if host is not None:
             await self._drop_host()
-        host = await self._make_host()
+        local = bool(want_local)
+        host = await self._make_host(local)
         try:
             await asyncio.wait_for(host.start(), START_TIMEOUT_S)
         except BrowserError:
@@ -754,6 +867,7 @@ class ManagedBackend:
         self._front = None
         with self._state:
             self._running = True
+            self._local_mode = local
             self._last_used = self._clock()
         if not host.pages():
             await host.new_page()
@@ -761,9 +875,12 @@ class ManagedBackend:
         if self._watcher is None or self._watcher.done():
             self._watcher = asyncio.get_running_loop().create_task(self._watch_idle())
 
-    async def _make_host(self) -> Any:
+    async def _make_host(self, local: bool = False) -> Any:
         if self._factory is not None:
-            return self._factory()
+            host = self._factory()
+            with contextlib.suppress(Exception):
+                host.local_only = bool(local)
+            return host
         edge = await asyncio.to_thread(self._edge_finder)
         if not edge:
             raise _refuse(NO_EDGE)
@@ -780,12 +897,14 @@ class ManagedBackend:
         return EdgePageHost(
             edge=edge, profile=self.profile, reader=reader, node=node,
             downloads=self.downloads_dir, on_download=self.note_download,
+            local_only=local,
         )
 
     async def _drop_host(self) -> None:
         host, self._host = self._host, None
         with self._state:
             self._running = False
+            self._local_mode = False
         gone = list(self._ids)
         self._ids.clear()
         self._page_ids.clear()
@@ -1194,6 +1313,7 @@ __all__ = [
     "FOLDER",
     "IDLE_CLOSE_S",
     "LOCAL_ONLY",
+    "LOCAL_ONLY_OPEN_FIRST",
     "ManagedBackend",
     "NO_EDGE",
     "NO_READER",

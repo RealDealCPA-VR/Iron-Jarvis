@@ -117,6 +117,7 @@ from .errors import (
 )
 from .errors import remedy as _default_remedy
 from .managed_backend import NO_PASSWORDS as _JARVIS_NO_PASSWORDS
+from .managed_backend import opening as _jarvis_opening
 from .protocol import METHOD_ACTIVE_TAB, METHOD_LIST_TABS
 from .risk import (
     BASE_RISK,
@@ -323,16 +324,27 @@ def _from_a_chat_page(ctx: Any) -> bool:
     return _risk_door.has_turn(str(getattr(ctx, "turn_id", "") or ""))
 
 
-def _jarvis_refusal_now(runtime: Any) -> str:
-    """07-a review: the words that refuse EVERY Jarvis browser call right now
-    (the sign-in window is open, or the work is Local only), read before any
-    card or site question; "" when none."""
+def _jarvis_refusal_now(runtime: Any, tool: Any = None, args: Any = None) -> str:
+    """07-a review: the words that refuse this Jarvis browser call right now
+    (the sign-in window is open; 07-c: Local only work and an address
+    outside this PC and the user's network, or no page from them open), read
+    before any card or site question; "" when none. ``tool``: the call's
+    tool (its wire method, or a page read's), None for a look that names no
+    call (only the window is read)."""
     backend = getattr(runtime, "backend", None)
     check = getattr(backend, "refusal_now", None)
     if not callable(check):
         return ""
+    method = ""
+    if tool is not None:
+        name = str(getattr(tool, "name", "") or "")
+        method = P.METHOD_STATUS if name == "browser_get_status" else (
+            str(getattr(tool, "method", "") or "") or "page"
+        )
     try:
-        return str(check() or "")
+        if not method:
+            return str(check() or "")
+        return str(check(method, dict(args) if isinstance(args, Mapping) else {}) or "")
     except Exception:  # noqa: BLE001 — cannot tell: refuse
         return JARVIS_NOT_HERE
 
@@ -397,7 +409,7 @@ def _bound_execute(inner: Any) -> Any:
                 # anything else, so no site question or card is shown (and no
                 # site row written) for a call that cannot run. Status still
                 # answers.
-                words = _jarvis_refusal_now(bound.browser)
+                words = _jarvis_refusal_now(bound.browser, bound, args)
                 if words:
                     return ToolResult(ok=False, error=words, output=words, data={"status": "refused"})
             if jarvis_run and bound.browser is not None:
@@ -411,6 +423,12 @@ def _bound_execute(inner: Any) -> Any:
                 )
                 if words:
                     return _unattended.stop_result(words)
+            if getattr(bound, "method", "") in _JARVIS_OPEN_METHODS:
+                # 07-c: an open whose address was judged above; the steps it
+                # takes first (finding its tab) may start Edge of the kind
+                # the work needs (behind the refusing proxy under Local only).
+                with _jarvis_opening():
+                    return await inner(bound, args, ctx)
         return await inner(bound, args, ctx)
 
     execute._ij_bound = True  # type: ignore[attr-defined]
@@ -731,7 +749,7 @@ class _BrowserTool(Tool):
         refusal words), then the tool's own cheap checks
         (:meth:`_jarvis_precheck_more`)."""
         bound = self._jarvis_bound()
-        words = _jarvis_refusal_now(bound.browser)
+        words = _jarvis_refusal_now(bound.browser, bound, args)
         if words:
             return JarvisPrecheck(refusal=words)
         refusal = bound._refuse_if_unavailable()
