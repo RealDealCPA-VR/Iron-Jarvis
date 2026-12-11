@@ -151,7 +151,9 @@ in the Jarvis browser itself.
   lets it open and read that site. "Let the Jarvis browser act on
   mail.example with nobody there" lets it click and type there too, when it
   runs on its own. Each yes is asked on its own card, every time, only in a
-  chat on this PC; no run can give itself one. Taking a yes back asks
+  chat on this PC; no run can give itself one. From your phone a yes is
+  refused, with no card, and so is opening a site in the Jarvis browser that
+  has no yes yet (sites you allowed on your PC still open there). Taking a yes back asks
   nothing, and works from anywhere you talk to Jarvis, your phone too ("stop
   letting the Jarvis browser act on mail.example with nobody there"). On the
   Jarvis browser card the site shows **May run with nobody there** while it

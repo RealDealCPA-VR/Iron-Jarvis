@@ -2073,6 +2073,14 @@ JARVIS_CHECK_FAILED = (
     "jarvis_browser_status, then try again."
 )
 JARVIS_ASK_SITE = "Let the Jarvis browser open {host}?"
+#: 07-c review 4: a page on a site with no yes, opened from a paired phone. Its
+#: card's Allow would write the site's row, which lets work that runs with
+#: nobody there read that site (07-c), so the first yes for a site is given in
+#: a chat on the PC; from the phone it is refused in words, with no card.
+JARVIS_SITE_FROM_PHONE = (
+    "The Jarvis browser has not been allowed to use {host} yet, and a site's first yes is given in a chat "
+    "on your PC, not from your phone. Nothing was done. Open this on your PC."
+)
 #: 07-a review (round 3): what a tab list says of a tab on a site the user
 #: has not said yes to (a popup a page opened, a redirect): its site only.
 JARVIS_SITE_ONLY = (
@@ -2293,10 +2301,26 @@ async def _jarvis_open_verdict(runtime: Any, dest: str) -> ToolResult | str:
         return _jarvis_refusal(JARVIS_WEB_ONLY)
     access = await site_access_of(runtime, host)
     if access is None:
+        # 07-c review 4: never asked about from a paired phone (its Allow
+        # would write the row); refused in words, before any card.
+        if _from_a_phone():
+            return _jarvis_refusal(JARVIS_SITE_FROM_PHONE.format(host=host))
         return host
     if access == ACCESS_OFF:
         return _jarvis_refusal(JARVIS_SITE_OFF.format(host=host))
     return ""
+
+
+def _from_a_phone() -> bool:
+    """Whether this work came from a paired phone (``phone/context
+    .from_phone``). Never raises; a look that cannot tell counts as the
+    phone (fails closed)."""
+    try:
+        from ..phone.context import from_phone
+
+        return bool(from_phone())
+    except Exception:  # noqa: BLE001 — cannot tell: the phone
+        return True
 
 
 async def _jarvis_page_verdict(runtime: Any, page_url: str) -> ToolResult | str:
@@ -2349,6 +2373,11 @@ async def _allow_jarvis_site(runtime: Any, host: str) -> None:
 
     sites = getattr(runtime, "sites", None)
     if sites is None:
+        return
+    if _from_a_phone():
+        # 07-c review 4: a site's row is never written from a paired phone
+        # (the look before the card refuses that page there already).
+        logger.info("a Jarvis browser site's row was not written from a phone")
         return
     try:
         await asyncio.to_thread(sites.set_access, host, ACCESS_ACT)

@@ -17,7 +17,8 @@ risk door, the same approvals as Your browser.
   may run there with nobody there (a schedule, a rule or a goal). A yes is
   asked on its own card EVERY time, by the site's name, Allow once only, and
   only where the person is in front of it (``attended_only``; the tool itself
-  refuses a yes from anything that is not a chat-page turn). A change that
+  refuses a yes from anything that is not a chat-page turn, and from a paired
+  phone, where no card is shown for it: :data:`YES_ON_PC`). A change that
   only takes something back (off, read on a site that may act, "with nobody
   there" off) needs no card, from any work but a coding tool, another
   computer or a Jarvis browser run.
@@ -175,6 +176,27 @@ NOT_A_RUN = (
     "What the Jarvis browser may do on a site is said by you, in a chat in Iron Jarvis on this "
     "PC. Nothing was changed."
 )
+#: 07-c review 4: a yes asked for from a paired phone (a chat opened on the
+#: phone's page is a chat-page turn too). The site route refuses the phone
+#: (``phone/allowed.REFUSED`` "cards"); this tool refuses it the same way, and
+#: shows no card for it, so no Allow is offered that could not be kept.
+YES_ON_PC = (
+    "A site's yes for the Jarvis browser is given in a chat on your PC, not from your phone. Nothing was "
+    "changed. Open this on your PC."
+)
+
+
+def _from_phone() -> bool:
+    """Whether this work came from a paired phone. Never raises; a look that
+    cannot tell counts as the phone (fails closed)."""
+    try:
+        from ..phone.context import from_phone
+
+        return bool(from_phone())
+    except Exception:  # noqa: BLE001 — cannot tell: the phone
+        return True
+
+
 #: Review 3: a chat's call whose site row changed between its check and the
 #: write (the card it showed, or that it showed none, was for another row).
 SITE_CHANGED = (
@@ -298,6 +320,13 @@ class JarvisBrowserSiteTool(Tool):
             # with the write; a yes there is refused).
             _note_card(key, None)
             return None
+        if _from_phone():
+            # 07-c review 4: a yes is never given from a paired phone. No
+            # card (an Allow pressed there could not be kept): the call runs
+            # and :meth:`execute` refuses it in :data:`YES_ON_PC`, writing
+            # nothing.
+            _note_card(key, None)
+            return SpendCheck(ask=False, cost_note="a site's yes is given on your PC")
         _note_card(key, after)
         return SpendCheck(
             ask=True, once_only=True, attended_only=True, reason="page",
@@ -311,9 +340,11 @@ class JarvisBrowserSiteTool(Tool):
         # Never a coding tool's or another computer's, nor a Jarvis browser
         # run's. A yes is the person's, in a chat on this PC, on THIS call's
         # card (the row it named, :data:`_CARDS`): judged with the write,
-        # under one lock (``JarvisSites.change``). Taking something back is
-        # allowed from any other work too (a phone message, an agent run).
+        # under one lock (``JarvisSites.change``), and never from a paired
+        # phone (07-c review 4). Taking something back is allowed from any
+        # other work too (a phone message, an agent run).
         asked, card = _take_card(_card_key(ctx, host, may, nobody))
+        phone = _from_phone()
         if _outside(ctx) or _unattended.in_run(ctx):
             return ToolResult(ok=False, error=NOT_A_RUN, output=NOT_A_RUN)
         sites = getattr(self.runtime, "sites", None)
@@ -326,9 +357,14 @@ class JarvisBrowserSiteTool(Tool):
             return ToolResult(ok=False, error=text, output=text)
         try:
             row, _widened = await asyncio.to_thread(
-                sites.change, host, may, nobody, may_widen=_from_a_chat_page(ctx), card=card
+                sites.change, host, may, nobody,
+                may_widen=_from_a_chat_page(ctx) and not phone, card=card,
             )
         except PermissionError:
+            if phone:
+                # 07-c review 4: a yes asked for from a paired phone (a chat
+                # on the phone's page is a chat-page turn too).
+                return ToolResult(ok=False, error=YES_ON_PC, output=YES_ON_PC)
             if asked and _from_a_chat_page(ctx):
                 # Review 3: this chat's own check ran, but the site's row
                 # changed before the write (its card, or no card, was for
