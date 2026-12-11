@@ -193,7 +193,7 @@ def count_words(n: int, *, over: bool = False, other: bool = False) -> str:
     return f"1 {word}" if n == 1 else f"{n} {word}s"
 
 
-def _stays(n: int, over: bool) -> str:
+def _where_they_are(n: int, over: bool) -> str:
     return "it is" if n == 1 and not over else "they are"
 
 
@@ -205,7 +205,7 @@ def others_line(n: int, where: str, *, over: bool = False) -> str:
     if n <= 0:
         return ""
     count = count_words(n, over=over, other=True)
-    return f"{count[:1].upper()}{count[1:]} it made could not be sent to {where}; {_stays(n, over)} on this PC."
+    return f"{count[:1].upper()}{count[1:]} it made could not be sent to {where}; {_where_they_are(n, over)} on this PC."
 
 
 @dataclass(frozen=True)
@@ -337,11 +337,13 @@ def merge_refs(older: list[str], files: list[str], left: list[tuple[str, str]],
     the OS compares it): a file two questions wait on is waited on once
     (where the newest put it); a file left out by two runs is left out once
     (its first why); a file left out once and waited on later is waited on,
-    never also counted as left out; and a file past the :data:`MAX_WAITING`
+    never also counted as left out; a file waited on and then left out by
+    the NEWEST run is left out, no longer waited on (review 7: the newest
+    verdict wins); and a file past the :data:`MAX_WAITING`
     newest is left out (:data:`WAITED_TOO_LONG`), never dropped unsaid.
     Returns ``(files, left, local_only, once, over)``; ``over``: a count
     past :data:`MAX_LEFT_KEPT` (said "more than"). Pure."""
-    from ..agents.reply_files import LeftOut, distinct_left, file_key
+    from ..agents.reply_files import LeftOut, distinct_left, file_key, left_key
 
     chain: list[str] = []
     gone: list[tuple[str, str]] = []
@@ -353,6 +355,11 @@ def merge_refs(older: list[str], files: list[str], left: list[tuple[str, str]],
         local_only = local_only or was_local
         once = once or ref_once(ref)
         over = over or ref_left_over(ref)
+    # 10-c review 7, the newest verdict wins: a file the NEW run left out
+    # leaves the older questions' chain (it is counted once, as left out);
+    # a file an older run left out that the new run picks is still waited on.
+    now_left = {left_key(item) for item in left} - {file_key(p) for p in files}
+    chain = [p for p in chain if file_key(p) not in now_left]
     chain.extend(str(p) for p in files)
     gone.extend(left)
     # Each file once, where it was waited on last (the newest question's order).
@@ -479,7 +486,7 @@ def not_sent_line(left: list[tuple[str, str]], failed: list[tuple[str, str]], wh
         if not n:
             return ""
         count = count_words(n, over=over)
-        return f"{count[:1].upper()}{count[1:]} could not be sent to {where}; {_stays(n, over)} on this PC."
+        return f"{count[:1].upper()}{count[1:]} could not be sent to {where}; {_where_they_are(n, over)} on this PC."
     lines = [f"I couldn't send {name} to {where}: {why}." for name, why in failed]
     if left:
         named = "; ".join(f"{name} ({why})" for name, why in left[:MAX_WAITING])

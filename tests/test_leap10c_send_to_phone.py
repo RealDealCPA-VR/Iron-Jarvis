@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import types
 from pathlib import Path
 
@@ -788,6 +789,61 @@ def test_a_file_left_out_once_and_then_sent_is_never_also_counted_as_stayed(plat
     after = "\n".join(fake.texts[before:])
     assert "could not be sent" not in after and "on this PC" not in after, after
     assert fake.edits()[-1] == "Sent", fake.edits()
+
+
+def test_the_same_file_written_two_ways_is_one_file_left_out():
+    """Review 7's note: a file is keyed by its path as the OS compares it
+    (``normpath``, and ``normcase`` on Windows), so the same file given two
+    ways is counted once."""
+    from iron_jarvis.agents.reply_files import LeftOut, distinct_left, file_key
+
+    why = "it is over 20 MB"
+    two = [LeftOut("a.xlsx", why, file_key("work/a.xlsx")), LeftOut("a.xlsx", why, file_key("work/./x/../a.xlsx"))]
+    assert len(distinct_left(two)) == 1
+    if os.name == "nt":
+        assert file_key("Work\\A.xlsx") == file_key("work/a.xlsx")
+
+
+def test_a_file_waited_on_then_left_out_by_the_next_run_is_counted_the_same_by_the_question_and_the_reply(
+        platform, tmp_path):
+    """The reviewer's probe (review 7): a file a Local only question waits on
+    grows past 20 MB, and the next run (with one more small file) leaves it
+    out before an answer. The newest run's verdict wins: the merged question
+    waits on the small file only and counts the big one as staying, ONCE,
+    as the reply to its Send does."""
+    fake = FakeTelegramBack([])
+    ch = _wire(platform, fake)
+    CommThreadStore(platform.engine).resolve("tg", str(ME), "Val")
+    work = tmp_path / "work"
+    work.mkdir()
+    grows = work / "grows.xlsx"
+    grows.write_bytes(SHEET)
+    asyncio.run(media.send_to_phone(
+        platform, [str(grows)], origin=media.ORIGIN_SCHEDULE, folders=[work], local_only=True,
+        say_missing=True))
+    with grows.open("wb") as f:
+        f.truncate(21 * 1024 * 1024)
+    later = work / "later.xlsx"
+    later.write_bytes(SHEET)
+
+    out = asyncio.run(media.send_to_phone(
+        platform, [str(grows), str(later)], origin=media.ORIGIN_SCHEDULE, folders=[work], local_only=True,
+        say_missing=True))
+
+    assert out.status == "asked", out
+    assert _questions(fake)[-1].startswith(
+        "Iron Jarvis: This schedule is Local only, so the 1 spreadsheet (2 KB) it made was not sent. "
+        "1 other file it made could not be sent to Telegram; it is on this PC."), _questions(fake)[-1]
+    (rec,) = _open_prompts(platform)
+    paths, _lo, left = files_back.read_ref(rec.ref_id)
+    assert [Path(p).name for p in paths] == ["later.xlsx"] and len(left) == 1, (paths, left)
+
+    reply = _press_send(platform, ch, fake)
+
+    assert [u["name"] for u in fake.uploads] == ["later.xlsx"]
+    assert reply == ("Iron Jarvis: → Sent 1 spreadsheet (2 KB) to Telegram.\n"
+                     "1 file could not be sent to Telegram; it is on this PC."), reply
+    _no_name_no_token(_said_on_the_phone(fake))
 
 
 def test_seventeen_files_count_twelve_stayed_in_the_question_and_in_the_reply(platform, tmp_path):
