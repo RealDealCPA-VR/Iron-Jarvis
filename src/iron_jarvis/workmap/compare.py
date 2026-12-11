@@ -32,7 +32,7 @@ Two things, both read from the record with NO model call:
   another folder that is no client's) is NEVER told: the turn is told
   :data:`COMPARE_REFUSED` instead, which names nothing, so the reply says so
   rather than guess. Nothing found is :data:`COMPARE_NOTHING`; words inside
-  the ask that share no word with the work's name and find no piece are
+  the ask with any word outside the work's name that find no piece are
   :data:`COMPARE_WHICH` (ask which work), never this work's earlier time.
   Never on the phone, never to another app.
 
@@ -97,14 +97,15 @@ COMPARE_NOTHING = (
     "(The owner asked to compare this with an earlier time, but no earlier time of the same work is on "
     f"record here, at least {MIN_DAYS} days before. Say so plainly; do not guess.)"
 )
-#: Said when the words INSIDE the owner's ask share no word with the work's
-#: name and no piece on record goes by them (review 4 of 04-d): they may name
-#: other work, so the work's own earlier time is never told in their place.
-#: Names nothing.
+#: Said when the words INSIDE the owner's ask hold a word outside the work's
+#: name and found no piece (reviews 4 and 5 of 04-d): they may name other
+#: work, so the work's own earlier time is never told in their place. The
+#: work they name may still be on record (one word is held to a whole name),
+#: so this claims nothing about what is on record, and names nothing.
 COMPARE_WHICH = (
-    "(The owner asked to compare with an earlier time of the work their words name, but no piece of work "
-    f"on record here, at least {MIN_DAYS} days before, goes by those words. Say so plainly and ask which "
-    "work they mean; do not guess, and do not take other work for it.)"
+    "(The owner asked to compare with an earlier time of the work their words name, but Iron Jarvis "
+    "could not tell for sure which earlier work that is. Ask which work they mean; do not guess, and do "
+    "not take other work for it.)"
 )
 #: Room the part may take of the block (``block.BLOCK_CHARS``), at most.
 COMPARE_CHARS = 900
@@ -255,18 +256,20 @@ def _places(reader: Any, folder: str) -> list[str]:
 
 
 def _wanted(words: object, title: object) -> "list[tuple[set[str], bool]]":
-    """The ways of saying WHICH work, in the order they are tried, each with
+    """The way of saying WHICH work (a list of one, or none), with
     whether only a piece named EXACTLY so may answer: the words INSIDE the
     owner's ask (:func:`ask_words` of ``words``, the owner's own last
     message: never the rest of it, never an earlier message) and the work's
     own name.
 
-    * Words that share a word with the name speak of the same work, so the
-      name (whole) goes first, those words second.
-    * Words that share none (:func:`names_other_work`) are tried ALONE,
-      never the name after them: they may name other work, and this work's
-      earlier time is never told as the time of the work they name (review
-      4 of 04-d). Two words or more are matched as names are
+    * Words that are ALL in the name ("the newsletter" for "Write the April
+      newsletter") speak of this work: the name alone.
+    * Words with ANY word outside the name (:func:`names_other_work`),
+      whether they share a word with it ("the garden budget" for "Sort the
+      garden photos", review 5 of 04-d) or none (review 4), are tried
+      ALONE, never the name after them: they may name other work, and this
+      work's earlier time is never told as the time of the work they name.
+      Two words or more are matched as names are
       (:func:`same_words`); ONE word ("the results", "the newsletter") only
       by a piece whose name is that word alone ("Results"), never "Survey
       results" (review 3). What they do not find is :data:`COMPARE_WHICH`.
@@ -275,10 +278,8 @@ def _wanted(words: object, title: object) -> "list[tuple[set[str], bool]]":
       never picks other work."""
     said = job_words(ask_words(words))
     name = job_words(title)
-    if said and not (said & name):
+    if said - name:
         order = [(said, len(said) < 2)]
-    elif said:
-        order = [(name, False), (said, False)]
     else:
         order = [(name, False)]
     out: "list[tuple[set[str], bool]]" = []
@@ -290,10 +291,10 @@ def _wanted(words: object, title: object) -> "list[tuple[set[str], bool]]":
 
 def names_other_work(words: object, title: object) -> bool:
     """Do the words INSIDE the owner's ask (:func:`ask_words` of ``words``)
-    share no word with the work's name ``title``, so that they may name
-    other work? Then only they choose the work (:func:`_wanted`)."""
-    said = job_words(ask_words(words))
-    return bool(said) and not (said & job_words(title))
+    hold any word outside the work's name ``title`` (sharing one word with
+    it or none), so that they may name other work? Then only they choose
+    the work (:func:`_wanted`)."""
+    return bool(job_words(ask_words(words)) - job_words(title))
 
 
 def _earlier(reader: Any, folder: str, rows: "list[dict[str, Any]]", wanted: "set[str]", *,
@@ -334,9 +335,9 @@ def same_job(reader: Any, folder: str, *, job: "dict[str, Any] | None" = None, w
     ``job``'s last change (else ``now``). Rows are as they are NOW (asked
     again). ``distinct`` False keeps ``a_year_ago`` when it is
     ``last_time`` too (an ask for a year ago). ``need``: the time the caller
-    answers with; the ways of saying which work (:func:`_wanted`: the
-    owner's words, the work's own name only when those words share a word
-    with it or there are none) are tried until one finds it. RAISES when the record or the
+    answers with; the way of saying which work (:func:`_wanted`: the
+    owner's words when any of them is outside the work's name, else the
+    work's own name) is tried. RAISES when the record or the
     sources cannot be read."""
     none: dict[str, "dict[str, Any] | None"] = {LAST_TIME: None, A_YEAR_AGO: None}
     wants = _wanted(words, (job or {}).get("title"))
@@ -351,9 +352,9 @@ def same_job(reader: Any, folder: str, *, job: "dict[str, Any] | None" = None, w
     skip = {str(r) for r in exclude_refs or () if str(r or "").strip()}
     rows = reader.wm.between(before=cutoff, folder_keys=places, limit=CANDIDATES_READ)
     first = none
-    # Each way of saying WHICH work in turn (``_wanted``): the first that
-    # finds the time ``need`` names wins. Words that find nothing never hide
-    # what the work's own name finds.
+    # The way of saying WHICH work (``_wanted``, one at most since review 5
+    # of 04-d): words inside the ask that find nothing never fall back to
+    # the work's own name.
     for wanted, exact in wants:
         got = _pick(_earlier(reader, folder, rows, wanted, job=job, skip=skip, since=since, cutoff=cutoff,
                              exact=exact),
@@ -499,8 +500,9 @@ def compare_part(reader: Any, folder: str, now: datetime, *, compare_with: str =
             # last month's.
             row = found.get(A_YEAR_AGO if ask == A_YEAR_AGO else LAST_TIME)
             if row is None:
-                # Words inside the ask that may name other work and found
-                # no piece at all: ask which work (review 4 of 04-d).
+                # Words inside the ask with a word outside the work's name
+                # (they may name other work) found no piece at all: ask
+                # which work (reviews 4 and 5 of 04-d).
                 if (found.get(LAST_TIME) is None and found.get(A_YEAR_AGO) is None
                         and names_other_work(words, (job or {}).get("title"))):
                     return said(COMPARE_WHICH)

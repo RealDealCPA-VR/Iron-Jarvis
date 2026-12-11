@@ -438,13 +438,90 @@ def test_a_plain_word_inside_the_ask_finds_a_piece_named_exactly_so(scene, monke
     assert "Decided: Rank by score" in part and "Print 40 copies" not in part
 
 
+def _garden_and_budget(s, folder, *, budget: bool):
+    """The newest work is the garden photos, with an earlier time 45 days
+    ago; "Plan the garden budget" (40 days ago) only with ``budget``."""
+    old = _chat(s, folder, "Sort the garden photos", days_ago=45)
+    _recap(s, old, "Decided: GARDEN OLD LINE")
+    year = _chat(s, folder, "Sort the garden photos", days_ago=365)
+    _recap(s, year, "Decided: GARDEN YEAR LINE")
+    if budget:
+        plan = _chat(s, folder, "Plan the garden budget", days_ago=40)
+        _recap(s, plan, "Decided: BUDGET LINE")
+    _chat(s, folder, "Sort the garden photos", days_ago=0.1)
+
+
+def _sales_and_expenses(s, folder, *, expenses: bool):
+    """The newest work is the weekly sales report, with an earlier time 40
+    days ago; "Expenses report" (35 days ago) only with ``expenses``."""
+    old = _chat(s, folder, "Weekly sales report", days_ago=40)
+    _recap(s, old, "Decided: SALES OLD LINE")
+    if expenses:
+        exp = _chat(s, folder, "Expenses report", days_ago=35)
+        _recap(s, exp, "Decided: EXPENSES LINE")
+    _chat(s, folder, "Weekly sales report", days_ago=0.1)
+
+
+@pytest.mark.parametrize("scene_of,ask,want,never", [
+    (_garden_and_budget, "Compare the garden budget with last time", "BUDGET LINE", "GARDEN OLD LINE"),
+    (_sales_and_expenses, "Compare the expenses report with last time", "EXPENSES LINE", "SALES OLD LINE"),
+])
+def test_words_inside_the_ask_with_a_word_outside_the_name_find_the_work_they_name(
+        scene, monkeypatch, scene_of, ask, want, never):
+    # Review 5 of 04-d: words inside the ask that share ONE word with the
+    # work's name ("garden", "report") but hold a word outside it name OTHER
+    # work: that work is told, never this work's own earlier time.
+    scene_of(scene, GARDEN, **{"budget" if scene_of is _garden_and_budget else "expenses": True})
+    text = _block(scene, GARDEN, monkeypatch, query=ask, compare=C.LAST_TIME, compare_words=ask)
+    assert C.COMPARE_LEAD in text
+    part = _part(text)
+    assert f"Decided: {want}" in part and never not in part
+
+
+@pytest.mark.parametrize("scene_of,ask,need", [
+    (_garden_and_budget, "Compare the garden budget with last time", C.LAST_TIME),
+    (_garden_and_budget, "Compare the garden budget with a year ago", C.A_YEAR_AGO),
+    (_sales_and_expenses, "Compare the expenses report with last time", C.LAST_TIME),
+])
+def test_words_inside_the_ask_with_a_word_outside_the_name_that_find_nothing_ask_which_work(
+        scene, monkeypatch, scene_of, ask, need):
+    # Review 5 of 04-d: the work those words name is not on record. This
+    # work's own earlier time (which shares a word with them) is never told
+    # in its place: the turn is told to ask which work.
+    scene_of(scene, GARDEN, **{"budget" if scene_of is _garden_and_budget else "expenses": False})
+    text = _block(scene, GARDEN, monkeypatch, query=ask, compare=need, compare_words=ask)
+    assert C.COMPARE_LEAD not in text
+    assert C.COMPARE_WHICH in text and C.COMPARE_NOTHING not in text
+
+
+def test_which_work_claims_nothing_about_what_is_on_record():
+    # Review 5 of 04-d: COMPARE_WHICH is said when work the words may name
+    # can be on record and was only held back, so it never says there is
+    # none; and it names nothing.
+    low = C.COMPARE_WHICH.lower()
+    assert "no piece" not in low and "on record" not in low
+    assert "could not tell for sure which earlier work" in low
+    for word in ("garden", "newsletter", "budget", "report"):
+        assert word not in low
+
+
 def test_only_the_words_inside_the_ask_and_the_works_name_are_tried():
-    # Words inside the ask that share a word with the name: the name first.
-    # Words inside it that share none: those words ALONE, never the name
-    # (review 4 of 04-d). Words OUTSIDE the ask are never tried (review 2).
+    # Words inside the ask that are ALL in the work's name: the name alone.
+    # Words inside it with any word outside the name (sharing one or none):
+    # those words ALONE, never the name (reviews 4 and 5 of 04-d). Words
+    # OUTSIDE the ask are never tried (review 2).
     assert C._wanted("compare the newsletter draft with last time and what changed",
-                     "Write the April newsletter") == [({"write", "newsletter"}, False),
-                                                       ({"newsletter", "draft"}, False)]
+                     "Write the April newsletter") == [({"newsletter", "draft"}, False)]
+    assert C._wanted("Compare the garden budget with last time", "Sort the garden photos") == [
+        ({"garden", "budget"}, False)]
+    assert C._wanted("Compare the expenses report with last time", "Weekly sales report") == [
+        ({"expenses", "report"}, False)]
+    assert C._wanted("Compare the garden photos with last time", "Sort the garden photos") == [
+        ({"sort", "garden", "photos"}, False)]
+    assert C._wanted("Compare the March newsletter with last time", "Write the April newsletter") == [
+        ({"write", "newsletter"}, False)]
+    assert C.names_other_work("Compare the garden budget with last time", "Sort the garden photos")
+    assert not C.names_other_work("Compare the garden photos with last time", "Sort the garden photos")
     assert C._wanted("compare the garden photos with last time", "Write the April newsletter") == [
         ({"garden", "photos"}, False)]
     # ONE word inside the ask that shares none with the name: only a piece
@@ -649,3 +726,43 @@ def test_both_chat_lanes_are_told_both_recaps_and_nothing_from_another_client(sc
         assert scene.client.post(path, json=body).status_code == 200
         told = scene.seen[-1]
         assert C.COMPARE_REFUSED in told and "green logo" not in told, path
+
+
+def test_both_chat_lanes_tell_the_work_words_sharing_one_word_with_the_name_name(scene):
+    # Review 5 of 04-d, through the real daemon: words inside the ask that
+    # share ONE word with the work's name but hold a word outside it are told
+    # the work they name, never this work's own earlier time; with that work
+    # not on record, the turn is told to ask which work.
+    garden, allot = r"D:\Work\Garden club", r"D:\Work\Allotment"
+    shop, stall = r"D:\Work\Shop", r"D:\Work\Market stall"
+    _garden_and_budget(scene, garden, budget=True)
+    _garden_and_budget(scene, allot, budget=False)
+    _sales_and_expenses(scene, shop, expenses=True)
+    _sales_and_expenses(scene, stall, expenses=False)
+    scene.wm.refresh(force=True)
+    cases = [
+        (garden, "Compare the garden budget with last time.", "Decided: BUDGET LINE"),
+        (shop, "Compare the expenses report with last time.", "Decided: EXPENSES LINE"),
+        (allot, "Compare the garden budget with last time.", None),
+        (stall, "Compare the expenses report with last time.", None),
+    ]
+    for path in ("/chat", "/chat/stream"):
+        for folder, ask, want in cases:
+            body = {"messages": [{"role": "user", "content": ask}], "workspace_dir": folder, "auto_tools": False}
+            r = scene.client.post(path, json=body)
+            assert r.status_code == 200, r.text
+            told = scene.seen[-1]
+            if want:
+                assert C.COMPARE_LEAD in told, (path, folder)
+                part = _part(told)
+                assert want in part and "OLD LINE" not in part, (path, folder)
+            else:
+                # (The folder's own earlier pieces stay listed "In this
+                # folder", as before; none is told as the time compared.)
+                assert C.COMPARE_LEAD not in told and C.COMPARE_WHICH in told, (path, folder)
+        # Kept: words all in the name still speak of this work.
+        body = {"messages": [{"role": "user", "content": "Compare the garden photos with last time."}],
+                "workspace_dir": garden, "auto_tools": False}
+        assert scene.client.post(path, json=body).status_code == 200
+        part = _part(scene.seen[-1])
+        assert "Decided: GARDEN OLD LINE" in part and "BUDGET LINE" not in part, path
