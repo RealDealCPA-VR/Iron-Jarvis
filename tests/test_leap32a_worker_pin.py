@@ -11,6 +11,9 @@
   line. The live check asks for NO app, so it never looks into a Word the
   developer has open.
 * ``office-live`` is left out of backups, and the doctor asks the child.
+* 32-b: the one save the child may make is PowerPoint's ``SaveCopyAs``, and
+  only inside ``_keep_copy`` (the copy of a deck kept before a slide is
+  removed). It never saves the deck itself.
 """
 
 from __future__ import annotations
@@ -49,13 +52,25 @@ _NEVER_CALLED = {"DispatchEx", "EnsureDispatch", "Save", "SaveAs", "SaveAs2", "S
 _NEVER_SET = {"TrackRevisions", "Saved", "Visible", "DisplayAlerts", "ScreenUpdating"}
 
 
+def _copies_kept_in(tree: ast.AST) -> "list[str]":
+    """The functions that call ``SaveCopyAs`` (32-b: only ``_keep_copy``)."""
+    return sorted(
+        fn.name for fn in ast.walk(tree) if isinstance(fn, ast.FunctionDef)
+        for n in ast.walk(fn)
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "SaveCopyAs"
+    )
+
+
 def test_the_child_never_starts_opens_saves_or_closes_and_never_switches_track_changes():
     tree = ast.parse(_text(SRC / "office_worker.py"))
+    assert _copies_kept_in(tree) == ["_keep_copy"], "a copy is saved in one place only, before a removal"
     called: set[str] = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Call):
             f = node.func
             name = f.attr if isinstance(f, ast.Attribute) else f.id if isinstance(f, ast.Name) else ""
+            if name == "SaveCopyAs":
+                continue  # the one place, pinned above
             called.add(name)
             if name == "Dispatch":
                 assert node.args and not isinstance(node.args[0], ast.Constant), "Dispatch(<a program's name>) would start it"
@@ -107,6 +122,8 @@ def test_the_kept_folder_is_left_out_of_backups_and_the_doctor_asks_the_child():
     assert 'office_live_dir = (home / "office-live").resolve()' in m and "or office_live_dir in rp.parents" in m
     doc = _text(SRC / "onboarding" / "doctor.py")
     assert "    check_live_word,\n" in doc and '_ask_worker({"op": "now", "apps": ["word"]}, 20)' in doc
+    # 32-b: and one for PowerPoint, which asks the child about PowerPoint.
+    assert "    check_live_powerpoint,\n" in doc and '"apps": ["powerpoint"]}, 20)' in doc
     assert O.DIRNAME == "office-live"
 
 
@@ -120,7 +137,9 @@ def test_the_routes_answer_in_front_and_undo_by_the_kind():
 
 
 @pytest.mark.parametrize("op", ["look", "plan", "apply", "restore"])
-def test_powerpoint_is_not_worked_in_yet(op):
+def test_a_program_that_is_not_word_or_powerpoint_is_refused(op):
+    """32-b: PowerPoint is worked in; any other program is still refused."""
     from iron_jarvis import office_worker as W
 
-    assert W.answer({"op": op, "app": "powerpoint"})["code"] == "bad_request"
+    assert W.answer({"op": op, "app": "keynote"})["code"] == "bad_request"
+    assert W.answer({"op": op, "app": "powerpoint"})["code"] != "bad_request" or op == "restore"

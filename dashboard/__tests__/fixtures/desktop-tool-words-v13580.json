@@ -434,6 +434,12 @@
       "desktop": "change a document that is open in Word"
     },
     {
+      "tool": "slides_live_edit",
+      "kind": "table",
+      "card": "change a deck that is open in PowerPoint",
+      "desktop": "change a deck that is open in PowerPoint"
+    },
+    {
       "tool": "stack_apply",
       "kind": "table",
       "card": "save the documents sorted from a scan",

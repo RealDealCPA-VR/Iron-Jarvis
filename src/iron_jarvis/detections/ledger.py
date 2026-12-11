@@ -144,6 +144,7 @@ FILE_WRITE_TOOLS = frozenset(
         # (``ToolInvocation.wrote``): the call may give a bare name, a
         # relative path, a download's id, or nothing ("the one in front").
         "word_live_edit",
+        "slides_live_edit",  # idea 32-b: the deck open in PowerPoint
         "excel_live_edit",
         "restore_document_version",
         "download_manage",

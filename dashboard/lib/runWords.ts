@@ -174,6 +174,9 @@ const AGENT_TOOLS: Readonly<Record<string, AgentToolWords>> = {
   // Idea 32-a (twin: agents/mission.py _RUN_TOOL_WORDS).
   word_live_look: { did: "Looked at the document open in Word", noun: "look at Word", nouns: "looks at Word" },
   word_live_edit: { did: "Changed the document open in Word", noun: "change in Word", nouns: "changes in Word" },
+  // Idea 32-b (twin: agents/mission.py _RUN_TOOL_WORDS).
+  slides_live_look: { did: "Looked at the deck open in PowerPoint", noun: "look at PowerPoint", nouns: "looks at PowerPoint" },
+  slides_live_edit: { did: "Changed the deck open in PowerPoint", noun: "change in PowerPoint", nouns: "changes in PowerPoint" },
   excel_sheet_spec: { did: "Captured a sheet's layout", noun: "sheet layout capture" },
   goal_add: { did: "Added a goal", noun: "goal addition" },
   // Leap 08-a. Twin: agents/mission._RUN_TOOL_WORDS.

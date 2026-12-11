@@ -273,6 +273,8 @@
     "skill_load",
     "skill_search",
     "skill_update",
+    "slides_live_edit",
+    "slides_live_look",
     "spawn_agent",
     "stack_apply",
     "stack_plan",
@@ -588,6 +590,8 @@
     "skill_load": "load a skill",
     "skill_search": "look for a skill",
     "skill_update": "change a skill",
+    "slides_live_edit": "change a deck that is open in PowerPoint",
+    "slides_live_look": "look at the deck open in PowerPoint",
     "spawn_agent": "start a helper agent",
     "stack_apply": "save the documents sorted from a scan",
     "stack_plan": "make a sorting plan",
@@ -1519,6 +1523,14 @@
       "Changed a skill",
       "Changing a skill"
     ],
+    "slides_live_edit": [
+      "Changed the deck open in PowerPoint",
+      "Changing the deck open in PowerPoint"
+    ],
+    "slides_live_look": [
+      "Looked at the deck open in PowerPoint",
+      "Looking at the deck open in PowerPoint"
+    ],
     "spawn_agent": [
       "Started a helper agent",
       "Starting a helper agent"
@@ -1937,6 +1949,8 @@
     "skill_load": "",
     "skill_search": "",
     "skill_update": "",
+    "slides_live_edit": "",
+    "slides_live_look": "",
     "spawn_agent": "",
     "stack_apply": "",
     "stack_plan": "",

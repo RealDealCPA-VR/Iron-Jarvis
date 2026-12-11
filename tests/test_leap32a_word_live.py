@@ -95,7 +95,7 @@ def test_the_undo_file_reads_back_in_the_order_made_and_survives_a_cut_line(tmp_
 
 def test_the_child_never_raises_and_refuses_what_it_does_not_know():
     assert W.answer(None)["code"] == "bad_request" and W.answer({"op": "save"})["code"] == "bad_request"
-    assert W.answer({"op": "look", "app": "powerpoint"})["code"] == "bad_request", "PowerPoint is 32-b"
+    assert W.answer({"op": "look", "app": "keynote"})["code"] == "bad_request", "only Word and PowerPoint"
 
 
 # ------------------------------------------- the child's logic, on a stand-in --

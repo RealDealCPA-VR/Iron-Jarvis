@@ -5654,6 +5654,17 @@ async def chat_stream(
                 and d.platform.registry.get("word_live_edit") is not None
             ):
                 ask_armed.append("word_live_edit")
+            # LIVE POWERPOINT (idea 32-b): the same for the deck open in
+            # PowerPoint. VISIBLE, never granted (the tool's own check cards a
+            # removal every time, and words in more than three shapes). THIS
+            # LANE ONLY.
+            if (
+                "slides_live_look" in armed
+                and "slides_live_edit" not in armed
+                and "slides_live_edit" not in ask_armed
+                and d.platform.registry.get("slides_live_edit") is not None
+            ):
+                ask_armed.append("slides_live_edit")
             # A BATCH OF CHANGES (v1.473.0): a turn that has the script tool
             # AND a file tool a batch may hold (rename, write, edit…) can ask
             # to make many changes at once. VISIBLE, never granted: ONE card

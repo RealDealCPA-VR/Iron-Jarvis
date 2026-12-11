@@ -3730,6 +3730,61 @@ def wants_live_word(text: str, word_open: bool, has_files: bool = False) -> bool
     return bool(_DOC_TALK_RX.search(msg))
 
 
+#: LIVE POWERPOINT (idea 32-b). Words that mean "the deck I have open in
+#: PowerPoint", said outright: these arm ``slides_live_look`` whether or not
+#: PowerPoint is running (the tool then says PowerPoint is not open).
+_LIVE_SLIDES_RX = re.compile(
+    r"(?i)\b(?:"
+    r"open\s+in\s+(?:ms\s+|microsoft\s+)?power\s?point|in\s+my\s+(?:open\s+)?power\s?point\b|live\s+power\s?point"
+    r"|power\s?point\s+(?:window|right\s+now)"
+    r"|(?:open|active|current)\s+(?:power\s?point\s+)?(?:deck|presentation|slide\s?show|slide\s+deck)"
+    r"|(?:deck|presentation|slides|slide\s?show)\s+(?:i|we)(?:\s+have|'ve\s+got|\s+got)\s+open"
+    r"|(?:deck|presentation|slides)\s+(?:that\s+is|that's|which\s+is|i\s+have)\s+open\s+in\s+power\s?point"
+    r"|(?:selected|highlighted)\s+(?:text|words|shapes?|slides?|box)\s+in\s+power\s?point"
+    r")\b"
+)
+#: Slide talk that means the open deck only WHILE PowerPoint is running and
+#: the message brings no file of its own.
+_SLIDE_TALK_RX = re.compile(
+    r"(?i)\b(?:"
+    r"(?:this|that|the\s+current|the\s+selected|the\s+next|the\s+previous|the\s+last|the\s+first)\s+slides?"
+    r"|slides?\s+\d{1,3}"
+    r"|the\s+slide\s+i(?:'m|\s+am)\s+on"
+    r"|(?:speaker|slide)\s+notes"
+    r"|(?:add|insert|duplicate|copy|remove|delete|move)\s+(?:a|another|this|the|that)\s+(?:new\s+)?slide"
+    r"|my\s+(?:deck|presentation|slides)"
+    r"|this\s+(?:deck|presentation)"
+    r"|in\s+power\s?point"
+    r"|power\s?point\s+(?:deck|presentation|file)"
+    r")\b"
+)
+_NAMES_A_DECK_RX = re.compile(r"(?i)\.(?:pptx|pptm|ppt|potx|ppsx|odp|pdf|key)\b")
+#: A request for a NEW deck is the file tools' work (write_document makes one),
+#: never the open one's.
+_NEW_DECK_RX = re.compile(
+    r"(?i)\b(?:"
+    r"(?:make|create|build|generate|write|draft|prepare|start|give)\s+(?:me\s+|us\s+)?(?:an?|one|another|some)\s+"
+    r"(?:new\s+|blank\s+|fresh\s+|quick\s+|short\s+|simple\s+|separate\s+)?(?:power\s?point\s+)?"
+    r"(?:deck|presentation|slides?|slide\s?show|pptx)"
+    r"|(?:export|convert|save|download|turn)\s+(?:\S+\s+){0,6}?(?:to|as|into)\s+(?:an?\s+)?(?:new\s+)?"
+    r"(?:power\s?point|pptx|deck|presentation|slides)"
+    r")\b"
+)
+
+
+def wants_live_slides(text: str, powerpoint_open: bool, has_files: bool = False) -> bool:
+    """True when the message is about a deck the user has OPEN in PowerPoint
+    (idea 32-b): it says so outright, or PowerPoint is running, the message
+    talks about a slide, its notes or the deck, and it brings no file of its
+    own (an attached or named file is what a file tool reads). Pure, linear."""
+    msg = (text or "")[:4000]
+    if _LIVE_SLIDES_RX.search(msg):
+        return True
+    if not powerpoint_open or has_files or _NAMES_A_DECK_RX.search(msg) or _NEW_DECK_RX.search(msg):
+        return False
+    return bool(_SLIDE_TALK_RX.search(msg))
+
+
 #: HANDS FOR ANY WINDOW (next leaps 35-a). A program on this PC named with a
 #: window, screen or dialog of it, or a question about which programs or
 #: windows are open. Arms ``desktop_windows`` and ``desktop_look`` (the tools

@@ -157,7 +157,8 @@ WEB_ONLY = {
 #: v1.466.0: the one tool that "looks" at a desktop program. It reads the
 #: workbook open in Excel through Excel itself (no mouse, no keyboard, no
 #: screen), and the desktop line says that way in.
-EXCEL_ITSELF = {"excel_live_look", "word_live_look"}  # idea 32-a: Word, through Word itself
+#: Idea 32-a: Word, through Word itself; idea 32-b: PowerPoint, through PowerPoint itself.
+EXCEL_ITSELF = {"excel_live_look", "word_live_look", "slides_live_look"}
 #: Next leaps 35-a (moved on purpose): the tools that READ another program's
 #: window through Windows, once the user allowed that program, and the list
 #: of programs. None presses or types (tests/test_leap35a_worker_pin.py reads

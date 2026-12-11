@@ -152,7 +152,7 @@ def test_every_registered_tool_that_writes_a_file_is_recorded_as_one_or_named_wi
                if n not in L.FILE_WRITE_TOOLS and n not in L.COMMAND_TOOLS and n not in EXEMPT}
     assert missing == {}, f"tools that write a file and are not recorded as a file change: {missing}"
     # The walk sees what it is about (it is not reading nothing).
-    for name in ("word_live_edit", "restore_document_version", "write_file", "excel_live_edit"):
+    for name in ("word_live_edit", "slides_live_edit", "restore_document_version", "write_file", "excel_live_edit"):
         assert name in writers and name in L.FILE_WRITE_TOOLS, name
     stale = sorted(n for n in EXEMPT if registry.get(n) is not None and n not in writers)
     assert stale == [], f"an exemption for a tool that no longer says it writes a file: {stale}"

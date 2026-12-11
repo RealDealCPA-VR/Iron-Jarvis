@@ -149,7 +149,7 @@ NOT_FROM_A_SCRIPT: frozenset[str] = frozenset({
     "phone_send",
     "plan_update",
     "page_open", "page_read", "page_screenshot", "web_look", "pane_wait",
-    "view_image", "excel_live_look", "word_live_look",
+    "view_image", "excel_live_look", "word_live_look", "slides_live_look",
     # Next leaps 35-a: another program's window asks the user about its
     # program on a card, and is read only in a chat-page turn of its own.
     "desktop_windows", "desktop_look",

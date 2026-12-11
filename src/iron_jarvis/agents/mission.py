@@ -310,6 +310,8 @@ ASK_WORDS: dict[str, str] = {
     "excel_live_edit": "change a workbook that is open in Excel",
     # Idea 32-a: a change to the document open in Word.
     "word_live_edit": "change a document that is open in Word",
+    # Idea 32-b: a change to the deck open in PowerPoint.
+    "slides_live_edit": "change a deck that is open in PowerPoint",
     # v1.564.0 (idea 31-a): the card's Confirm answers this ask.
     "stack_apply": "save the documents sorted from a scan",
     # Idea 31-b: a folder's plan, carried out; the card's Confirm answers it.
@@ -632,6 +634,9 @@ _RUN_TOOL_WORDS: dict[str, tuple[str, str]] = {
     # Idea 32-a: the document open in Word.
     "word_live_look": ("looked at the document open in Word", "look at Word"),
     "word_live_edit": ("changed the document open in Word", "change in Word"),
+    # Idea 32-b: the deck open in PowerPoint.
+    "slides_live_look": ("looked at the deck open in PowerPoint", "look at PowerPoint"),
+    "slides_live_edit": ("changed the deck open in PowerPoint", "change in PowerPoint"),
     "excel_sheet_spec": ("captured a sheet's layout", "sheet layout capture"),
     "goal_add": ("added a goal", "goal addition"),
     # Leap 08-a. Twin: lib/runWords.ts AGENT_TOOLS.

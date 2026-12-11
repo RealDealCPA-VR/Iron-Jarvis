@@ -753,6 +753,51 @@ def check_live_word() -> dict:
     )
 
 
+_LIVE_SLIDES_OK: dict = {}
+
+
+def check_live_powerpoint() -> dict:
+    """Jarvis can work in a deck that is open in PowerPoint (idea 32-b).
+
+    RECOMMENDED, and only where PowerPoint is installed. It really asks the
+    Office child whether PowerPoint is running, names only, so a packaged
+    build missing the Windows bridge, or a child that cannot dispatch to
+    PowerPoint, shows here. A good answer is remembered for the process; it
+    never starts PowerPoint."""
+    import sys as _sys
+
+    name = "live_powerpoint"
+    if _sys.platform != "win32":
+        return _result(name, True, "Working in an open PowerPoint deck is for Windows only.", level=RECOMMENDED)
+    try:
+        import winreg
+
+        winreg.CloseKey(winreg.OpenKey(winreg.HKEY_CLASSES_ROOT, "PowerPoint.Application"))
+    except OSError:
+        return _result(name, True, "PowerPoint is not installed on this PC (it is only needed to work in an open deck).",
+                       level=RECOMMENDED)
+    if _LIVE_SLIDES_OK.get("ok"):
+        return _result(name, True, _LIVE_SLIDES_OK["words"], level=RECOMMENDED)
+    import os as _os
+
+    from ..documents.office_live import OFF_ENV, _ask_worker
+
+    if _os.environ.get(OFF_ENV) == "off":
+        return _result(name, True, "Working in an open PowerPoint deck is turned off here.", level=RECOMMENDED)
+    out = _ask_worker({"op": "now", "app": "powerpoint", "apps": ["powerpoint"]}, 20)
+    if out.get("ok"):
+        words = "Jarvis can work in a deck that is open in PowerPoint."
+        _LIVE_SLIDES_OK.update(ok=True, words=words)
+        return _result(name, True, words, level=RECOMMENDED)
+    return _result(
+        name, False,
+        f"Jarvis cannot reach PowerPoint on this PC ({out.get('error') or 'no answer'}).",
+        fix="Close any dialog box that is open in PowerPoint and try again. If this is the packaged app and "
+        "it keeps failing, its Windows bridge is missing from the build.",
+        level=RECOMMENDED,
+    )
+
+
 _DESKTOP_READ_OK: dict = {}
 
 
@@ -1061,6 +1106,7 @@ CHECKS = [
     check_search_model,
     check_live_excel,
     check_live_word,
+    check_live_powerpoint,
     check_desktop_read,
     check_legacy_office,
     check_guide_docs,

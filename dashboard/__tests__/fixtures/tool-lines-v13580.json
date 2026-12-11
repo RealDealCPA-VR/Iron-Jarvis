@@ -980,6 +980,14 @@
       "ok": "changed a skill",
       "failed": "tried a skill change and it failed"
     },
+    "slides_live_edit": {
+      "ok": "changed the deck open in PowerPoint",
+      "failed": "tried a change in PowerPoint and it failed"
+    },
+    "slides_live_look": {
+      "ok": "looked at the deck open in PowerPoint",
+      "failed": "tried a look at PowerPoint and it failed"
+    },
     "some_new_tool": {
       "ok": "used some new tool",
       "failed": "tried some new tool and it failed"

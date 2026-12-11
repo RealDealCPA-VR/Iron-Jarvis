@@ -1703,24 +1703,30 @@ def _look_differs(was: dict, now: dict) -> "list[str]":
     return out
 
 
+def _whole(v: Any) -> Any:
+    """A number read back as a float (``_read``) given to PowerPoint as the
+    whole number it was, where it was one (a yes/no, a colour)."""
+    return int(v) if isinstance(v, float) and v.is_integer() else v
+
+
 def _set_font(font: Any, look: dict) -> None:
     for key in PPT_FONT_KEYS:
         v = look.get(key)
         if v is None or v == "":
             continue
         try:
-            setattr(font, key, v)
+            setattr(font, key, _whole(v))
         except Exception:  # noqa: BLE001
             continue
     color = look.get("color")
     if isinstance(color, list) and len(color) == 4:
         kind, rgb, theme, bright = color
         try:
-            if theme not in (None, 0, 0.0):
+            if theme not in (None, 0, 0.0) and theme > 0:
                 font.Color.ObjectThemeColor = int(theme)
                 if bright is not None:
                     font.Color.Brightness = bright
-            elif rgb is not None:
+            elif rgb is not None and rgb >= 0:
                 font.Color.RGB = int(rgb)
         except Exception:  # noqa: BLE001
             pass
@@ -1735,7 +1741,7 @@ def _put_look(tr: Any, look: dict) -> None:
         if length <= 0:
             continue
         part = tr.Characters(start, length)
-        if para.get("IndentLevel") not in (None, ""):
+        if para.get("IndentLevel") not in (None, "") and para["IndentLevel"] >= 1:
             try:
                 part.IndentLevel = int(para["IndentLevel"])
             except Exception:  # noqa: BLE001
@@ -1745,14 +1751,14 @@ def _put_look(tr: Any, look: dict) -> None:
             for key in PPT_PARA_KEYS:
                 if para.get(key) is not None:
                     try:
-                        setattr(pf, key, para[key])
+                        setattr(pf, key, _whole(para[key]))
                     except Exception:  # noqa: BLE001
                         continue
             bullet = para.get("bullet")
             if isinstance(bullet, list) and bullet[0] is not None:
-                pf.Bullet.Visible = bullet[0]
+                pf.Bullet.Visible = _whole(bullet[0])
                 if bullet[1] not in (None, 0, 0.0) and _tri(bullet[0]):
-                    pf.Bullet.Type = bullet[1]
+                    pf.Bullet.Type = _whole(bullet[1])
         except Exception:  # noqa: BLE001
             pass
     for start, length, font in look.get("runs") or []:

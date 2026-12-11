@@ -1066,7 +1066,8 @@ NOT_OFFERED: tuple[NotOffered, ...] = (
         # excel_live_edit): "type the totals in the Excel app" matches the
         # desktop rules, so the line must say that way in, or the model would
         # refuse a tool it holds. Idea 32-a: and the document open in Word
-        # (word_live_look / word_live_edit), through Word itself. Next leaps
+        # (word_live_look / word_live_edit), through Word itself; idea 32-b:
+        # the deck open in PowerPoint (slides_live_look / slides_live_edit). Next leaps
         # 35-a: it READS another program's window through Windows
         # (desktop_look), once the user allowed that program. Next leaps 35-b:
         # and it acts there through the program's own controls (desktop_press,
@@ -1084,7 +1085,9 @@ NOT_OFFERED: tuple[NotOffered, ...] = (
         "Word and Excel files), in a workbook that is open in Excel (it reads and changes cells through Excel "
         "itself when the tools for the open workbook are in your list, never by clicking or typing in Excel's "
         "window), in a document that is open in Word (the same way, through Word itself when the tools for "
-        "the open document are in your list), and through connected apps' own tools; the user can paste a "
+        "the open document are in your list), in a deck that is open in PowerPoint (the same way, through "
+        "PowerPoint itself when the tools for the open deck are in your list), and through connected apps' "
+        "own tools; the user can paste a "
         "screenshot into "
         "the chat for it to read. For anything else on the desktop, say so plainly; never pretend to act "
         "there.",

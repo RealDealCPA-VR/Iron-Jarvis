@@ -403,6 +403,11 @@ def default_permissions() -> dict[str, str]:
         "desktop_look": "allow",
         "desktop_programs": "allow",
         "word_live_edit": "ask",
+        # Idea 32-b: the deck open in PowerPoint. Looking reads the slides and
+        # their words; a change asks (all or nothing, listed, one Undo, never
+        # saved), and a removal asks every time (the tool's own check).
+        "slides_live_look": "allow",
+        "slides_live_edit": "ask",
         "excel_trace": "allow",  # v1.467.0: reads and works out; changes nothing
         # v1.469.0: reads two lists; writes only a NEW result file in the
         # workspace when asked to (like convert_document).

@@ -5638,6 +5638,8 @@ const TOOL_WORDS = {
   excel_live_edit: "change a workbook that is open in Excel",
   // Idea 32-a: a change to the document open in Word.
   word_live_edit: "change a document that is open in Word",
+  // Idea 32-b: a change to the deck open in PowerPoint (lib/toolWords twin).
+  slides_live_edit: "change a deck that is open in PowerPoint",
   // v1.564.0 (idea 31-a): the sorting plan's Confirm (lib/toolWords twin).
   stack_apply: "save the documents sorted from a scan",
   // Idea 31-b: a folder's sorting plan, carried out (lib/toolWords twin).
@@ -5746,6 +5748,7 @@ const TOOL_WORDS_MANY = {
   excel_edit: "edit {n} workbooks",
   excel_live_edit: "make {n} changes in a workbook that is open in Excel",
   word_live_edit: "make {n} changes in a document that is open in Word",
+  slides_live_edit: "make {n} changes in a deck that is open in PowerPoint",
   shell: "run {n} commands",
   approve_plan: "follow {n} plans",
 };
@@ -6049,6 +6052,8 @@ const TOOL_WORDS_BUILTIN = {
   skill_load: "load a skill",
   skill_search: "look for a skill",
   skill_update: "change a skill",
+  slides_live_edit: "change a deck that is open in PowerPoint",
+  slides_live_look: "look at the deck open in PowerPoint",
   spawn_agent: "start a helper agent",
   stack_apply: "save the documents sorted from a scan",
   stack_plan: "make a sorting plan",

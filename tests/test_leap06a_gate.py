@@ -312,6 +312,9 @@ LETS_RUN: dict[str, str] = {
     # Idea 32-a: reads what is selected in Word; it never moves Word, selects
     # nothing and types nothing (its child never changes a document).
     "word_live_look": "looks at Word as it is open on this PC: what is selected and around it; it changes nothing",
+    # Idea 32-b: reads the deck open in PowerPoint; it never moves PowerPoint
+    # to a slide, selects nothing and types nothing.
+    "slides_live_look": "looks at PowerPoint as it is open on this PC: the slides, their words and notes; it changes nothing",
     "excel_query": _DOCS,
     "excel_read": _DOCS,
     "excel_sheet_spec": _DOCS,

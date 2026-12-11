@@ -5966,7 +5966,8 @@ _READS_ONLY_TOOLS: frozenset[str] = frozenset({
     "list_folder", "file_search", "memory_search", "memory_read", "ltm_search", "recall", "recall_lessons",
     "guide_search", "guide_read", "app_search", "app_status", "app_health", "grep", "glob", "code_search",
     "image_info", "view_image", "extract_pdf", "excel_read", "excel_query", "excel_profile", "excel_trace",
-    "excel_formula_check", "excel_live_look", "word_live_look", "compare_documents", "pdf_form_fields", "redact_scan",
+    "excel_formula_check", "excel_live_look", "word_live_look", "slides_live_look", "compare_documents", "pdf_form_fields",
+    "redact_scan",
     "desktop_windows", "desktop_look", "desktop_programs",
     "document_versions",
     "find_capability", "config_list", "schedule_list", "workflow_list", "goal_list", "night_task_list",
@@ -7584,6 +7585,22 @@ def _resolve_armed_tools(
 
         if _word_on or wants_live_word(last_user, word_seen(), bool(getattr(body, "attachments", None))):
             auto.append("word_live_look")
+    # LIVE POWERPOINT (idea 32-b): the READ tool for the deck the user has open
+    # in PowerPoint, in the same place and under the same ceiling as Word's,
+    # armed by the words (no switch carries a deck's name yet). The change
+    # tool is ask-armed beside it by the stream lane only (routes/chat.py).
+    if (
+        getattr(body, "auto_tools", False)
+        and (_ceiling >= _MAX_ARMED_TOOLS or len(explicit) + len(auto) < _ceiling)
+        and "slides_live_look" not in explicit
+        and "slides_live_look" not in auto
+        and d.platform.registry.get("slides_live_look") is not None
+    ):
+        from ..documents.office_live import slides_seen
+        from ..tools.autoselect import wants_live_slides
+
+        if wants_live_slides(last_user, slides_seen(), bool(getattr(body, "attachments", None))):
+            auto.append("slides_live_look")
     # HANDS FOR ANY WINDOW (next leaps 35-a): another program's window on this
     # PC, read through Windows. BOTH lanes arm the list and the look here; the
     # tools themselves run only in a chat-page turn (the POST lane's call is
@@ -9044,6 +9061,14 @@ def config_cards_from_result(name: str, result: Any) -> list[dict[str, Any]]:
         if isinstance(wc, dict) and wc.get("key") and wc.get("change_id"):
             out.append(
                 {"kind": "change", "restart": False, **{k: wc.get(k) for k in ("title", "key", "label", "old", "new", "change_id")}}
+            )
+        # Idea 32-b: a change made in a deck open in PowerPoint ("PowerPoint
+        # changed Deck.pptx: words changed in 1 shape [Undo]"). A removal
+        # carries no card: it has no Undo.
+        sc = data.get("slides_change") if name == "slides_live_edit" else None
+        if isinstance(sc, dict) and sc.get("key") and sc.get("change_id"):
+            out.append(
+                {"kind": "change", "restart": False, **{k: sc.get(k) for k in ("title", "key", "label", "old", "new", "change_id")}}
             )
         # Next leaps 43-a: a model download started from chat ("Downloading
         # Qwen3 8B · 5.2 GB [Cancel]"); the page reads its progress live.
@@ -11887,6 +11912,8 @@ _CHANGES_A_FILE_UNNAMED = frozenset(
         "excel_live_edit",
         # Idea 32-a: the same for a document open in Word.
         "word_live_edit",
+        # Idea 32-b: and for a deck open in PowerPoint.
+        "slides_live_edit",
         # Next leaps 35-b: a press, a value or a key in another program's
         # window (an Export or a Save there writes a file).
         "desktop_press",

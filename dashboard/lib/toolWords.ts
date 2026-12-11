@@ -113,6 +113,8 @@ const WORDS: Record<string, string> = {
   excel_live_edit: "change a workbook that is open in Excel",
   // Idea 32-a: a change to the document open in Word.
   word_live_edit: "change a document that is open in Word",
+  // Idea 32-b: a change to the deck open in PowerPoint.
+  slides_live_edit: "change a deck that is open in PowerPoint",
   // v1.564.0 (idea 31-a): the plan card's Confirm answers this ask.
   stack_apply: "save the documents sorted from a scan",
   files_move: "move several files at once",
