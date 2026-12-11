@@ -9,16 +9,20 @@ check, and the morning's row has the council's card and its suggestion.
 
 What is different at night, and only at night:
 
-* **The seats** (:func:`night_tool_seat`, D-23.3): a coding tool runs only
-  on the user's plan or locally — a tool billed per use, or one that signs
-  in by itself (Iron Jarvis cannot tell whether that is a plan or pay per
-  use), does not start; neither does a tool under Local only. A tool on
-  its plan may still sign in with an API key, billed per use
-  (:func:`sign_in_refusal`): Claude Code with an API key in this PC's
-  environment, and Codex signed in with an API key or not read yet, do not
-  start; and a Claude Code that says at its start it runs on an API key
-  (its helper or a Console key) is stopped at once (
-  read by ``council.run_tool`` every second, :func:`per_use_said`). Models keep
+* **The seats** (:func:`night_tool_seat`, D-23.3): a coding tool starts
+  only when Iron Jarvis reads it on the user's plan or local — a tool
+  billed per use, or one that signs in by itself (Iron Jarvis cannot tell
+  whether that is a plan or pay per use), does not start; neither does a
+  tool under Local only. A tool on its plan may still be billed per use
+  (:func:`sign_in_refusal`): Claude Code with an API key, a gateway's
+  address or a switch to another cloud in this PC's environment, and Codex
+  with its own key or token there, signed in with an API key, or not read
+  yet, do not start (:func:`env_names`, from the repository's own lists);
+  and a Claude Code that says at its start it runs on an API key (its
+  helper or a Console key) is stopped at once (read by
+  ``council.run_tool`` every second, :func:`per_use_said`). NOT seen: a
+  tool's own settings file choosing a key or another cloud (Claude Code is
+  stopped only if it then says so; Codex says nothing). Models keep
   the night's own pay-per-use limit (``attempts.check_target(...,
   every_pick=True)``, default $0).
 * **The mode** (:func:`night_mode`): the night's allow-list
@@ -104,10 +108,33 @@ NIGHT_NEAR_LIMIT = (
     "{floor} or more.{reset} Nothing started."
 )
 #: D-23.3: a tool on its plan that would still be billed per use, by the
-#: credential's NAME (never its value).
+#: credential's NAME (never its value). "Can use": a seat on one of the
+#: user's accounts has Claude Code's two key names removed by that account
+#: (``pane_accounts.PANE_OWN_KEYS``), so on this PC's own login it would, on
+#: an account it would not; it is refused either way (the safe side).
 NIGHT_ENV_KEY = (
-    "{label} would use the API key in this PC's environment ({name}), which is billed per use, and at night "
-    "the council works only on your plans and on models on this PC or your network. Nothing started."
+    "{label} can use the API key in this PC's environment ({name}) instead of your plan, which is billed per "
+    "use, and at night the council works only on your plans and on models on this PC or your network. "
+    "Nothing started."
+)
+#: ...a switch in this PC's environment that sends it to another cloud
+#: (Amazon, Google, Microsoft), which bills per use.
+NIGHT_OTHER_CLOUD = (
+    "{label} would run on another cloud ({name} is set in this PC's environment), which is billed per use, "
+    "and at night the council works only on your plans and on models on this PC or your network. "
+    "Nothing started."
+)
+#: ...an address of its own in this PC's environment (a gateway).
+NIGHT_ENV_ADDRESS = (
+    "{label} would send its work to the address in this PC's environment ({name}), so Iron Jarvis cannot "
+    "tell whether it is on your plan or pay per use, and at night the council works only on your plans and "
+    "on models on this PC or your network. Nothing started."
+)
+#: ...a sign-in of its own in this PC's environment that is not named a key.
+NIGHT_ENV_TOKEN = (
+    "{label} would sign in with the token in this PC's environment ({name}) ahead of your plan's sign-in, so "
+    "Iron Jarvis cannot tell whether it is on your plan or pay per use, and at night the council works only "
+    "on your plans and on models on this PC or your network. Nothing started."
 )
 NIGHT_API_KEY = (
     "{label} is signed in with an API key, which is billed per use, and at night the council works only on "
@@ -120,7 +147,14 @@ NIGHT_SIGN_IN_UNKNOWN = (
 )
 #: The environment names that put Claude Code on an API key (its own
 #: ``apiKeySource`` "ANTHROPIC_API_KEY"; a token for a gateway is billed too).
+#: The switches that send it to another cloud are NOT copied here: they are
+#: read from ``claude_native.transport.BACKEND_SWITCHES`` (the list every
+#: other ``claude`` child Iron Jarvis starts strips), and Codex's own sign-in
+#: names from ``codex_native.adapter._AUTH_ENV`` (:func:`env_names`).
 CLAUDE_KEY_ENV = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")
+#: ...and the one that sends its work to another address (a gateway; read
+#: as "cannot tell", never as a plan).
+CLAUDE_ADDRESS_ENV = ("ANTHROPIC_BASE_URL",)
 #: A night tool attempt stopped because its tool said it runs on an API key
 #: (``council.run_tool``; the attempt's words are "Stopped: " and this).
 PER_USE_STATUS = "per_use"
@@ -184,8 +218,9 @@ def night_tool_seat(platform: Any, svc: Any, want: str, *, rows: list[dict[str, 
     """One tool seat of a night council, or :class:`council.CouncilRefused`
     in words. The day's rules (installed, signed in, its account in the
     session's account group) plus the night's: Local only refuses any tool,
-    its mode is :func:`night_mode`, and it runs only on a plan or locally
-    (D-23.3). BLOCKING (cached reads only)."""
+    its mode is :func:`night_mode`, and it starts only when it is read on a
+    plan or local (D-23.3, :func:`sign_in_refusal`). BLOCKING (cached reads
+    only)."""
     from ..hosted import words as W
 
     label = W.label(want)
@@ -277,28 +312,91 @@ def _night_rules(platform: Any, want: str, rows: list[dict[str, Any]], *, local_
     return mode
 
 
+#: How :func:`env_names` reads a name: set when not blank; an on/off switch
+#: (``claude_native.transport.overrides``' own rule: anything but blank, 0,
+#: false, no, off is on); an address other than the vendor's own
+#: (``claude_native.transport.DEFAULT_UPSTREAM``).
+ENV_SET, ENV_SWITCH, ENV_ADDRESS = "set", "switch", "address"
+
+
+def env_names(want: str) -> list[tuple[str, str, str]]:
+    """Every name in this PC's environment that moves a coding tool off its
+    plan, in the order read: ``(name, words, how)`` (``how``: ``ENV_SET``,
+    ``ENV_SWITCH`` or ``ENV_ADDRESS``). THE KIND, from the repository's own
+    lists (never copied): Claude Code's key names (``CLAUDE_KEY_ENV``), its
+    address (``CLAUDE_ADDRESS_ENV``) and the switches that send it to
+    another cloud (``claude_native.transport.BACKEND_SWITCHES``); Codex's
+    own ways to sign in, which come ahead of its ChatGPT sign-in
+    (``codex_native.adapter._AUTH_ENV``; a name with ``API_KEY`` in it is a
+    key, any other a token). ``OPENAI_API_KEY`` is not one: Codex does not
+    sign in with it (``codex_native.adapter``'s reading of Codex's source),
+    and a seat on an account has it removed. Other tools: none (each one
+    that can pass the night's other rules is listed here)."""
+    if want == "claude-code":
+        from ..providers.adapters.claude_native.transport import BACKEND_SWITCHES
+
+        return ([(n, NIGHT_ENV_KEY, ENV_SET) for n in CLAUDE_KEY_ENV]
+                + [(n, NIGHT_ENV_ADDRESS, ENV_ADDRESS) for n in CLAUDE_ADDRESS_ENV]
+                + [(n, NIGHT_OTHER_CLOUD, ENV_SWITCH) for n in BACKEND_SWITCHES])
+    if want == "codex":
+        from ..providers.adapters.codex_native.adapter import _AUTH_ENV
+
+        return [(n, NIGHT_ENV_KEY if "API_KEY" in n.upper() else NIGHT_ENV_TOKEN, ENV_SET) for n in _AUTH_ENV]
+    return []
+
+
+def _is_on(env: Any, name: str, how: str) -> bool:
+    """Whether ``name`` in ``env`` moves the tool off its plan, read ``how``."""
+    raw = str(env.get(name) or "").strip()
+    if not raw:
+        return False
+    if how == ENV_SWITCH:
+        from ..providers.adapters.claude_native.transport import overrides
+
+        return name in overrides({name: raw})
+    if how == ENV_ADDRESS:
+        from ..providers.adapters.claude_native.transport import DEFAULT_UPSTREAM
+
+        return raw.rstrip("/").lower() != DEFAULT_UPSTREAM.rstrip("/").lower()
+    return True
+
+
+def _env_refusal(want: str, label: str, env: Any) -> str:
+    """The first name of :func:`env_names` that is on in ``env``, in its
+    words ("" = none). Said by NAME, never its value."""
+    for name, words, how in env_names(want):
+        if _is_on(env, name, how):
+            return words.format(label=label, name=name)
+    return ""
+
+
 def sign_in_refusal(want: str, environ: Any = None) -> str:
     """Why a tool on its plan would still be billed per use at night, in
-    words ("" = it would not). Claude Code: an API key (or a gateway token)
-    in this PC's environment, which it uses before the signed-in account.
-    Codex: its own ``codex login status`` as last read (cached, never a
-    probe here): "using ChatGPT" is the plan, "using an API key" is pay per
-    use, and anything else — not read yet, or words it does not know — is
-    "cannot tell", so it does not start (a fresh read is started in the
-    background). Never raises."""
+    words ("" = it would not). First this PC's environment
+    (:func:`env_names`: Claude Code's API key, gateway token, address or a
+    switch to another cloud; Codex's own key or token), which the tool
+    reads before the signed-in account. Then, for Codex, its own ``codex
+    login status`` as last read (cached, never a probe here): "using
+    ChatGPT" is the plan, "using an API key" is pay per use, and anything
+    else — not read yet, or words it does not know — is "cannot tell", so
+    it does not start (a fresh read is started in the background). NOT
+    read: a tool's own settings file (Claude Code's or Codex's own settings
+    choosing a key or another cloud) — Claude Code is stopped if it then
+    says it runs on an API key (:func:`per_use_said`); Codex says nothing.
+    Never raises."""
     import os
 
     from ..hosted import words as W
 
     label = W.label(want) if want in W.LABELS else want[:60]
     env = os.environ if environ is None else environ
-    if want == "claude-code":
-        for name in CLAUDE_KEY_ENV:
-            if str(env.get(name) or "").strip():
-                return NIGHT_ENV_KEY.format(label=label, name=name)
-        return ""
-    if want != "codex":
-        return ""
+    try:
+        said = _env_refusal(want, label, env)
+    except Exception:  # noqa: BLE001 — unsure: it does not start
+        log.debug("could not read a coding tool's environment", exc_info=True)
+        return NIGHT_SIGN_IN_UNKNOWN.format(label=label) if want in ("claude-code", "codex") else ""
+    if said or want != "codex":
+        return said
     try:
         from ..providers.cli_auth import DEFAULT_PROBE, cached_verdicts
 
@@ -581,8 +679,8 @@ def _suppress() -> Any:
 
 __all__ = [
     "ACTOR", "ASK_QUESTION", "ASK_TOOL", "NEEDS_YOU_WHY", "NEEDS_YOU_WORDS", "NIGHT_CLOCK", "NIGHT_LEVEL",
-    "NIGHT_API_KEY", "NIGHT_ENV_KEY", "NIGHT_LOCAL_ONLY", "NIGHT_NO_MODE", "NIGHT_OWN", "NIGHT_PAY",
-    "NIGHT_SIGN_IN_UNKNOWN", "NONE_STARTED", "NO_CONFIRMED_PICK", "NightCards", "PER_USE_STATUS", "TOOL_UNKNOWN",
-    "ask_words", "night_mode", "night_tool_seat", "per_use_said", "prepare_night", "queue_problem",
-    "sign_in_refusal", "tool_picks",
+    "NIGHT_API_KEY", "NIGHT_ENV_ADDRESS", "NIGHT_ENV_KEY", "NIGHT_ENV_TOKEN", "NIGHT_LOCAL_ONLY", "NIGHT_NO_MODE",
+    "NIGHT_OTHER_CLOUD", "NIGHT_OWN", "NIGHT_PAY", "NIGHT_SIGN_IN_UNKNOWN", "NONE_STARTED", "NO_CONFIRMED_PICK",
+    "NightCards", "PER_USE_STATUS", "TOOL_UNKNOWN", "ask_words", "env_names", "night_mode", "night_tool_seat",
+    "per_use_said", "prepare_night", "queue_problem", "sign_in_refusal", "tool_picks",
 ]

@@ -48,6 +48,8 @@ from iron_jarvis.hosted import store
 from iron_jarvis.hosted.claude import PER_USE_KEY_WORDS
 from iron_jarvis.hosted.driver import Ask
 from iron_jarvis.providers import cli_auth
+from iron_jarvis.providers.adapters.claude_native.transport import BACKEND_SWITCHES
+from iron_jarvis.providers.adapters.codex_native.adapter import _AUTH_ENV as CODEX_AUTH_ENV
 from tests.test_build_accounts_v1368 import isolate
 from tests.test_build_attempts_v1397 import CODEX, FIXED, LOCAL, TEST_CMD, WRONG, World, make_calc_repo, wire_models
 from tests.test_build_git_v1375 import no_real_gh
@@ -91,6 +93,11 @@ def _isolated(tmp_path, monkeypatch):
     READS.clear()
     monkeypatch.setattr(cli_auth.DEFAULT_PROBE, "_start", READS.append)
     _codex_sign_in(monkeypatch, "Logged in using ChatGPT")
+    # None of the names that move a tool off its plan comes in from the
+    # shell that runs the tests (a run started inside a coding tool has its
+    # address set): each test sets the one it means.
+    for _want, name, _value, _words in ENV_CASES:
+        monkeypatch.delenv(name, raising=False)
     yield from isolate(tmp_path, monkeypatch)
 
 
@@ -721,11 +728,11 @@ async def test_a_tool_that_would_be_billed_per_use_by_its_sign_in_is_refused_que
         status, out = await _queue(app, repo, TOOLS2)
         assert status == 409, (name, out)
         assert out["detail"].startswith(
-            f"Claude Code would use the API key in this PC's environment ({name}), which is billed per use, "
-            "and at night the council works only on your plans"), out
+            f"Claude Code can use the API key in this PC's environment ({name}) instead of your plan, which is "
+            "billed per use, and at night the council works only on your plans"), out
         assert out["detail"].endswith("so the task was not queued.") and PLACEHOLDER not in out["detail"], out
         row = await listed("claude-code")
-        assert row["night"] is False and row["why"].startswith("Claude Code would use the API key"), row
+        assert row["night"] is False and row["why"].startswith("Claude Code can use the API key"), row
         assert PLACEHOLDER not in row["why"], row
         monkeypatch.delenv(name)
     # Codex signed in with an API key (its own words, masked by Codex).
@@ -768,9 +775,133 @@ async def test_at_night_a_tool_whose_sign_in_became_per_use_never_starts_and_the
     items = {i["tool"]: i for i in _card(app, ended)["items"]}
     assert [b["harness"] for b in svc.created] == ["codex"], svc.created
     assert items["claude-code"]["words"].startswith(
-        "Did not start: Claude Code would use the API key in this PC's environment (IJ_TEST_CLAUDE_KEY)"), items
+        "Did not start: Claude Code can use the API key in this PC's environment (IJ_TEST_CLAUDE_KEY)"), items
     assert PLACEHOLDER not in items["claude-code"]["words"]
     assert items["codex"]["why"] == "finished", items["codex"]
+
+
+# --------------------------------------------------------------------------- #
+# third review: THE KIND — every name in this PC's environment that moves a
+# tool off its plan, read from the repository's own lists (a name added
+# there is a case here): Claude Code's keys, its address and the switches to
+# another cloud; Codex's own key and token, which come ahead of ChatGPT
+# --------------------------------------------------------------------------- #
+
+#: A switch's "on" value; an address on this machine that nothing answers.
+SWITCH_ON = "1"
+LOCAL_ADDRESS = "http://127.0.0.1:9"
+
+
+def _env_cases() -> list[tuple[str, str, str, str]]:
+    """``(tool, name, value, the words' start)`` for EVERY name: Claude
+    Code's key names (pinned by name), its address, the backend switches of
+    ``claude_native.transport`` and Codex's ``codex_native.adapter._AUTH_ENV``
+    — read from those modules, never from ``council_night``."""
+    out = [("claude-code", n, PLACEHOLDER,
+            f"Claude Code can use the API key in this PC's environment ({n}) instead of your plan, which is "
+            "billed per use, and at night the council works only on your plans")
+           for n in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")]
+    out.append(("claude-code", "ANTHROPIC_BASE_URL", LOCAL_ADDRESS,
+                "Claude Code would send its work to the address in this PC's environment (ANTHROPIC_BASE_URL), "
+                "so Iron Jarvis cannot tell whether it is on your plan or pay per use"))
+    out += [("claude-code", n, SWITCH_ON,
+             f"Claude Code would run on another cloud ({n} is set in this PC's environment), which is billed "
+             "per use, and at night the council works only on your plans")
+            for n in BACKEND_SWITCHES]
+    for n in CODEX_AUTH_ENV:
+        out.append(("codex", n, PLACEHOLDER,
+                    f"Codex can use the API key in this PC's environment ({n}) instead of your plan, which is "
+                    "billed per use" if "API_KEY" in n else
+                    f"Codex would sign in with the token in this PC's environment ({n}) ahead of your plan's "
+                    "sign-in, so Iron Jarvis cannot tell whether it is on your plan or pay per use"))
+    return out
+
+
+ENV_CASES = _env_cases()
+
+
+def test_the_repositorys_own_lists_are_read_and_none_is_empty():
+    # The lists the cases come from hold what the repository says they do,
+    # so the cases below are never silently none.
+    assert set(BACKEND_SWITCHES) >= {"CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"}
+    assert set(CODEX_AUTH_ENV) >= {"CODEX_API_KEY", "CODEX_ACCESS_TOKEN"}
+    assert {(t, n) for t, n, _v, _w in ENV_CASES} == {(t, n) for t in ("claude-code", "codex")
+                                                      for n, _w, _s in CN.env_names(t)}
+    # Every other tool that can pass the night's other rules has none.
+    assert CN.env_names("grok") == [] and CN.env_names("pi") == []
+
+
+@pytest.mark.parametrize(("want", "name", "value", "words"), ENV_CASES, ids=[c[1] for c in ENV_CASES])
+def test_every_name_in_the_environment_that_moves_a_tool_off_its_plan_refuses_it_by_name(want, name, value, words):
+    said = CN.sign_in_refusal(want, {name: value})
+    assert said.startswith(words) and said.endswith("Nothing started."), said
+    assert value not in said or value == SWITCH_ON, said
+    # Blank is not set; the OTHER tool does not read it.
+    assert CN.sign_in_refusal(want, {name: "  "}) == ""
+    other = "codex" if want == "claude-code" else "claude-code"
+    assert CN.sign_in_refusal(other, {name: value}) == ""
+
+
+def test_the_vendors_own_address_is_not_a_gateway():
+    for own in ("https://api.anthropic.com", "https://api.anthropic.com/", "HTTPS://API.ANTHROPIC.COM"):
+        assert CN.sign_in_refusal("claude-code", {"ANTHROPIC_BASE_URL": own}) == "", own
+    assert CN.sign_in_refusal("claude-code", {"ANTHROPIC_BASE_URL": "https://gateway.example/anthropic"}) \
+        .startswith("Claude Code would send its work to the address in this PC's environment")
+
+
+@pytest.mark.parametrize("name", list(BACKEND_SWITCHES))
+def test_a_switch_set_off_is_off_by_the_transports_own_rule(name):
+    for off in ("0", "false", "no", "off", "FALSE"):
+        assert CN.sign_in_refusal("claude-code", {name: off}) == "", (name, off)
+    for on in ("1", "true", "yes"):
+        assert CN.sign_in_refusal("claude-code", {name: on}).startswith("Claude Code would run on another cloud")
+
+
+@pytest.mark.parametrize(("want", "name", "value", "words"), ENV_CASES, ids=[c[1] for c in ENV_CASES])
+async def test_each_such_name_greys_the_tool_out_and_refuses_the_queue(tmp_path, monkeypatch, want, name, value,
+                                                                       words):
+    repo = make_calc_repo(tmp_path / "proj")
+    app = _app(tmp_path, monkeypatch)
+    _costs(monkeypatch)
+    svc = _tools(app)
+    monkeypatch.setenv(name, value)
+    status, out = await _queue(app, repo, TOOLS2)
+    assert status == 409, out
+    assert out["detail"].startswith(words) and out["detail"].endswith("so the task was not queued."), out
+    assert PLACEHOLDER not in out["detail"], out
+    status, listed = await asgi(app, "GET", "/build/night/council-tools")
+    assert status == 200, listed
+    rows = {t["id"]: t for t in listed["tools"]}
+    assert rows[want]["night"] is False and rows[want]["why"].startswith(words), rows[want]
+    other = "codex" if want == "claude-code" else "claude-code"
+    assert rows[other]["night"] is True, rows[other]
+    assert N.list_tasks(app.state.platform.engine) == [] and svc.created == []
+
+
+#: At the night's start: every name but Claude Code's two keys (pinned with a
+#: stand-in name above: with the real one set, a test night reached for the
+#: vendor's address).
+START_CASES = [c for c in ENV_CASES if c[1] not in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")]
+
+
+@pytest.mark.parametrize(("want", "name", "value", "words"), START_CASES, ids=[c[1] for c in START_CASES])
+async def test_at_night_each_such_name_set_since_the_queue_keeps_that_tool_from_starting(tmp_path, monkeypatch,
+                                                                                       want, name, value, words):
+    repo = make_calc_repo(tmp_path / "proj")
+    app = _app(tmp_path, monkeypatch)
+    _costs(monkeypatch)
+    svc = _tools(app)
+    status, task = await _queue(app, repo, TOOLS2)
+    assert status == 201, task
+    monkeypatch.setenv(name, value)  # set by night
+    await night_routes.night_pass(app.state.d)
+    ended = await _ended(app, task["id"], 120)
+    items = {i["tool"]: i for i in _card(app, ended)["items"]}
+    other = "codex" if want == "claude-code" else "claude-code"
+    assert [b["harness"] for b in svc.created] == [other], svc.created
+    assert items[want]["words"].startswith(f"Did not start: {words}"), items[want]
+    assert PLACEHOLDER not in items[want]["words"], items[want]
+    assert items[other]["state"] == "done", items[other]
 
 
 def test_what_a_running_tool_says_about_being_billed_per_use_is_read_from_each_signal():
@@ -832,6 +963,35 @@ async def test_at_night_a_tool_whose_reply_ended_billed_per_use_is_never_suggest
                                              "council works only on your plans, so its work is not suggested."), items
     assert card["suggestion"]["pick"] == items["codex"]["id"], card["suggestion"]
     assert len(svc.created) == 2
+
+
+async def test_in_the_day_a_tool_that_says_it_runs_on_an_api_key_is_not_stopped(tmp_path, monkeypatch):
+    """The per-use stop is the NIGHT's (D-23.3): in the day the start card
+    showed each seat's cost and the user pressed Start, so a Claude Code
+    that says it runs on its key helper works to the end."""
+    from tests.test_build_accounts_v1368 import enable, make_fake
+    from tests.test_build_attempts_v1397 import new_session
+    from tests.test_council_tools_v1 import plan_card, run_council
+
+    fake = make_fake(tmp_path)
+    try:
+        app = create_app(str(tmp_path / "home"))
+        await enable(app)
+        wire_models(app, monkeypatch, World({}))
+        svc = _tools(app, {"claude-code": {"calc.py": FIXED}, "codex": SCRIPTS["codex"]},
+                     per_use={"claude-code": "driver"})
+        repo = make_calc_repo(tmp_path / "proj")
+        view = await new_session(app, repo)
+        status, card = await plan_card(app, view["id"], seats=TOOLS2)
+        assert status == 200, card
+        frames = await run_council(app, view["id"], card["plan_id"], "cn-day")
+        items = {i["tool"]: i for i in dict(frames)["done"][A.LINE_KEY]["items"]}
+        claude = items["claude-code"]
+        assert claude["state"] == "done" and claude["why"] == "finished", claude
+        assert claude["session"] not in svc.interrupted, svc.interrupted
+        assert "Stopped" not in str(claude.get("words") or ""), claude
+    finally:
+        fake.stop()
 
 
 # --------------------------------------------------------------------------- #
