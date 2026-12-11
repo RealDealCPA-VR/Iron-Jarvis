@@ -439,6 +439,162 @@ async def test_what_the_check_wrote_while_the_tool_printed_cannot_be_told_apart_
         app.state.platform.terminals.kill(tid)
 
 
+# --------------------------------------------------------------------------- #
+# Review round 3: a check that never ran its tests never moves the baseline,
+# and a line goes as soon as the folder changes, whatever the tool is doing
+# --------------------------------------------------------------------------- #
+@pytest.mark.parametrize("how", ["stop", "emergency", "start", "timeout"])
+async def test_a_check_that_never_ran_its_tests_leaves_the_change_offered(app, repo, tools, _clean, monkeypatch,
+                                                                          how):
+    """Every way a pressed check ends without its tests running (the side
+    line's Stop and Emergency stop while it runs, a command that could not
+    start, a run that hit its time limit): the changes it never checked are
+    still changes, so the press is offered again on the next quiet read (the
+    "Not checked" line stays beside it), and still after × and a quiet redraw
+    of the prompt. Nothing runs by itself."""
+    from iron_jarvis.agents.orchestrator import Orchestrator
+
+    if how == "start":
+        def boom(*_a, **_k):
+            raise OSError("the command could not start")
+
+        monkeypatch.setattr(PROOF, "run_checks", boom)
+    elif how == "timeout":
+        monkeypatch.setattr(PROOF, "run_checks", lambda *_a, **_k: PROOF.RunResult(started=True, timed_out=True))
+    keep(app, repo, command(tools, "sleep"))
+    async with client(app) as c:
+        tid = await open_terminal(c, repo)
+        s = app.state.platform.terminals.get(tid)
+        feed(s, WORKING)
+        assert not offered(await activity_check(c, tid))  # the first look
+        change(repo)
+        feed(s, IDLE)
+        _clean.t += FC.READ_EVERY_S + 1
+        assert offered(await activity_check(c, tid))
+        assert (await c.post(f"/terminals/{tid}/check")).json()["check"]["state"] == "checking"
+        if how in ("stop", "emergency"):
+            await until(lambda: (tools / "started.txt").exists(), timeout=WAIT_S)
+            if how == "stop":
+                assert (await c.post(f"/terminals/{tid}/check/stop")).json()["stopped"] is True
+            else:
+                await asyncio.to_thread(Orchestrator(app.state.platform).stop_unattended)
+        got = await done(c, tid)
+        assert got["tests"] == "not_run", got
+        assert got["line"].startswith("Not checked:"), got
+        line = got["line"]
+        _clean.t += FC.READ_EVERY_S + 1
+        again = await activity_check(c, tid)
+        assert offered(again), f"never-checked change not offered again: {again}"
+        assert again.get("state") == "done" and again.get("line") == line, again
+        assert (await c.post(f"/terminals/{tid}/check/dismiss")).status_code == 200
+        for _ in range(2):
+            feed(s, "\n> ")  # the quiet tool redraws its prompt
+            _clean.t += FC.READ_EVERY_S + 1
+            after = await activity_check(c, tid)
+            assert offered(after) and after.get("state") is None, after
+        assert not (tools / "finished.txt").exists()
+        assert runs(tools) == (1 if how in ("stop", "emergency") else 0)
+        app.state.platform.terminals.kill(tid)
+
+
+async def _checked_line(app, repo, tools, c, _clean, cli: "str | None" = "claude"):
+    """A finished check whose line stands (the tool printed nothing while it
+    ran). ``cli`` None: a plain shell, opened without a coding tool."""
+    keep(app, repo, command(tools))
+    body = {"cwd": str(repo), **({"agent_cli": cli} if cli else {})}
+    r = await c.post("/terminals", json=body)
+    assert r.status_code == 200, r.text
+    tid = r.json()["id"]
+    s = app.state.platform.terminals.get(tid)
+    if cli:
+        feed(s, WORKING)
+        assert not offered(await activity_check(c, tid))  # the first look
+        change(repo)
+        feed(s, IDLE)
+        _clean.t += FC.READ_EVERY_S + 1
+        assert offered(await activity_check(c, tid))
+    assert (await c.post(f"/terminals/{tid}/check")).json()["check"]["state"] == "checking"
+    got = await done(c, tid)
+    assert got["line"].startswith("Checked by Iron Jarvis: 1 test ran, 0 passed."), got
+    return tid, s, got
+
+
+@pytest.mark.parametrize("tail,cli", [(WORKING, "claude"), (BLOCKED, "claude"), (UNKNOWN, "claude"),
+                                      ("$ vim app.py\n", None)])
+async def test_a_change_made_while_the_tool_is_not_quiet_takes_the_line_away(app, repo, tools, _clean, tail, cli):
+    """After a check, the tool works again (or waits for an answer, or cannot
+    be told, or the terminal is a plain shell) and changes the folder: the old
+    line goes on the next paced read, without waiting for the tool to go
+    quiet, and nothing is offered until it does. Chat no longer repeats the
+    old line as the folder's check."""
+    from iron_jarvis.settings.records_build import terminal_check_answer
+
+    async with client(app) as c:
+        tid, s, got = await _checked_line(app, repo, tools, c, _clean, cli)
+        feed(s, "\n" * 30 + tail)
+        assert s.activity().state.value not in FC.QUIET
+        (repo / "app.py").write_text("x = 3\n", encoding="utf-8")
+        (repo / "more.py").write_text("y = 1\n", encoding="utf-8")
+        _clean.t += FC.READ_EVERY_S + 1
+        after = await activity_check(c, tid)
+        assert not (after or {}).get("state"), f"STALE line while not quiet: {after}"
+        assert not offered(after)
+        said = await asyncio.to_thread(terminal_check_answer, app.state.platform, "any")
+        assert got["line"] not in said.output, said.output
+        assert "has no check of this terminal's folder as it is now" in said.output, said.output
+        if cli:
+            feed(s, WORKING + IDLE)  # the tool carries on, then goes quiet
+            assert s.activity().state.value in FC.QUIET
+            _clean.t += FC.READ_EVERY_S + 1
+            assert offered(await activity_check(c, tid))
+        assert runs(tools) == 1
+        app.state.platform.terminals.kill(tid)
+
+
+async def test_a_tool_that_works_without_changing_the_folder_keeps_the_line(app, repo, tools, _clean,
+                                                                           monkeypatch):
+    """The other side: the tool prints while working but changes nothing, so
+    the line stays (one paced git read per print, none while nothing prints)."""
+    async with client(app) as c:
+        tid, s, got = await _checked_line(app, repo, tools, c, _clean)
+        calls = []
+        real = FC.snapshot
+
+        def counted(folder):
+            calls.append(folder)
+            return real(folder)
+
+        monkeypatch.setattr(FC, "snapshot", counted)
+        feed(s, WORKING)
+        _clean.t += FC.READ_EVERY_S + 1
+        after = await activity_check(c, tid)
+        assert after and after.get("state") == "done" and after.get("line") == got["line"], after
+        assert len(calls) == 1
+        for _ in range(3):  # nothing printed: no git read at all
+            _clean.t += FC.READ_EVERY_S + 1
+            assert (await activity_check(c, tid)).get("line") == got["line"]
+        assert len(calls) == 1
+        app.state.platform.terminals.kill(tid)
+
+
+async def test_chat_says_the_folder_changed_since_the_check_before_any_read(app, repo, tools, _clean):
+    """Chat looks at the folder itself (one bounded git read) rather than
+    trusting the side line: a change made after the check, before anything
+    read the terminals, is said, and the line is never given as the folder's
+    state now."""
+    from iron_jarvis.settings.records_build import terminal_check_answer
+
+    async with client(app) as c:
+        tid, s, got = await _checked_line(app, repo, tools, c, _clean)
+        same = await asyncio.to_thread(terminal_check_answer, app.state.platform, "any")
+        assert got["line"] in same.output and "changed since" not in same.output, same.output
+        (repo / "app.py").write_text("x = 4\n", encoding="utf-8")
+        said = await asyncio.to_thread(terminal_check_answer, app.state.platform, "any")
+        assert got["line"] in said.output and FC.CHANGED_SINCE_WORDS in said.output, said.output
+        assert said.data["check"]["changed_since"] is True
+        app.state.platform.terminals.kill(tid)
+
+
 async def test_a_terminal_opened_during_a_slow_activity_read_keeps_its_check(app, repo, _clean, monkeypatch):
     """The activity read forgets only terminals that are closed WHEN IT
     PRUNES, never ones missing from the list it took at its start: a
@@ -662,7 +818,8 @@ async def test_chat_reads_a_terminals_check_from_iron_jarviss_own_record(app, re
         await c.patch(f"/terminals/{tid}", json={"name": "builder"})
         before = await tool.execute({"terminal": "builder"}, None)
         assert before.ok and before.data["check"] is None
-        assert "has not checked this terminal's folder" in before.output and "Check this folder" in before.output
+        assert "has no check of this terminal's folder as it is now" in before.output
+        assert "Check this folder" in before.output
         assert runs(tools) == 0
         await c.post(f"/terminals/{tid}/check")
         got = await done(c, tid)

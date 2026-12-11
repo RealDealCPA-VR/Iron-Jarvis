@@ -2773,12 +2773,17 @@ def terminal_check_answer(platform: Any, ref: str) -> ToolResult:
     views = [(r, FC.state_of(str(r.get("id") or ""))) for r in rows]
     checked = [(r, v) for r, v in views if v and v.get("state")]
     row, view = max(checked, key=lambda rv: str(rv[1].get("at") or "~")) if checked else views[0]
+    # Review round 3: the folder itself is looked at (one bounded git read)
+    # before a line is given, so a change made since that check is said.
+    view = FC.for_chat(str(row.get("id") or ""))
     name = str(row.get("name") or row.get("shell") or "terminal")
     head = f"Build terminal \"{name[:80]}\" in {row.get('cwd') or 'no folder'}:"
     data = {"terminal": row.get("id"), "check": view}
     state = (view or {}).get("state")
     if state == "done":
         said = f"{view.get('line')} (Iron Jarvis's own record, written {view.get('at')}.)"
+        if view.get("changed_since"):
+            said = f"{said} {FC.CHANGED_SINCE_WORDS}"
     elif state == "checking":
         said = f"{view.get('line')}"
     elif state == "ask":
@@ -2788,7 +2793,7 @@ def terminal_check_answer(platform: Any, ref: str) -> ToolResult:
         said = ("Its folder changed since Iron Jarvis last looked, and Check this folder is offered in the "
                 "terminal's header on Build. Nothing was checked yet.")
     else:
-        said = f"Iron Jarvis has not checked this terminal's folder. {TERMINAL_PRESS_WORDS}"
+        said = f"Iron Jarvis has no check of this terminal's folder as it is now. {TERMINAL_PRESS_WORDS}"
     return ToolResult(ok=True, output=f"{head} {said}", data=data)
 
 

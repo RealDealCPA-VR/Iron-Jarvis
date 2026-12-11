@@ -91,6 +91,8 @@ NOT_SHOWN_IN_FULL = (
     "That command is too long to show in full here, so it does not run from a press. Ask in chat: "
     "\"run tests after replies in <folder> with <command>\"."
 )
+#: Chat's words when the folder changed after the check its line describes.
+CHANGED_SINCE_WORDS = "The folder changed after that check, so it does not cover what changed since."
 #: The terminal-only reasons a check did not run (the rest are 22-a's words).
 WHY_NOT_GIT = "not_git"
 WORDS = {
@@ -138,6 +140,15 @@ _PANES: "dict[str, _Pane]" = {}
 def _now() -> float:
     """The clock (a seam: tests move it, never sleep)."""
     return time.monotonic()
+
+
+def _ran(rec: "dict[str, Any] | None") -> bool:
+    """The record is of a check whose tests RAN (passed, failed, or ran and
+    found none): its line describes the folder as it was. A "Not checked"
+    record describes no folder."""
+    from ..hosted import proof as PROOF
+
+    return bool(rec) and rec.get("tests") in (PROOF.TESTS_PASSED, PROOF.TESTS_FAILED, PROOF.TESTS_NONE)
 
 
 def _key(folder: str) -> str:
@@ -262,12 +273,20 @@ def _row_for(session: Any, activity: Any) -> "dict[str, Any] | None":
         if not quiet:
             # Working, blocked, unknown, a plain shell: nothing is offered.
             p.offer = False
-        if cli and alive and p.run is None and not p.reading and _now() - p.read_at >= READ_EVERY_S:
+        if alive and p.run is None and not p.reading and _now() - p.read_at >= READ_EVERY_S:
             if p.baseline is None:
-                need = "baseline"
-            elif (quiet and p.baseline is not NOT_GIT and seq > p.baseline_seq
-                  and (seq, state) != p.read_key):
-                need = "offer"
+                if cli:
+                    need = "baseline"
+            elif p.baseline is not NOT_GIT and seq > p.baseline_seq and (seq, state) != p.read_key:
+                if quiet:
+                    need = "offer"
+                elif _ran(p.result):
+                    # Review round 3: the tool works again (or waits for an
+                    # answer, or cannot be told, or the terminal is a plain
+                    # shell) while a check's line stands: the folder is read
+                    # too, so a change takes the line away now. Nothing is
+                    # offered until the tool is quiet.
+                    need = "stale"
         if need:
             p.reading = True
             gen = p.gen
@@ -285,9 +304,13 @@ def _row_for(session: Any, activity: Any) -> "dict[str, Any] | None":
                             p.baseline, p.baseline_seq = snap, seq
                     elif snap is not None and p.baseline is not None:
                         p.read_key = (seq, state)
-                        p.offer = snap.digest != p.baseline.digest
-                        if p.offer:
+                        moved = snap.digest != p.baseline.digest
+                        if need == "offer":
+                            p.offer = moved
+                        if moved and _ran(p.result):
                             # The last check's line describes an older folder.
+                            # (A "Not checked" line describes none: it stays
+                            # beside the offer.)
                             p.result = None
     with _LOCK:
         p = _PANES.get(pid)
@@ -326,6 +349,29 @@ def state_of(pid: str) -> "dict[str, Any] | None":
             return None
         view = _view(p, True)
     return view
+
+
+def for_chat(pid: str) -> "dict[str, Any] | None":
+    """BLOCKING (at most one bounded git read): the terminal's side line for
+    chat, with ``changed_since`` True when its line is of a check whose tests
+    ran and the folder differs from the folder that check covered. Chat never
+    gives a line as the folder's state now without this look. Never raises."""
+    try:
+        with _LOCK:
+            p = _PANES.get(str(pid or ""))
+            if p is None:
+                return None
+            view = _view(p, True)
+            base, folder = p.baseline, p.folder
+            look = bool(view) and view.get("state") == "done" and _ran(p.result)
+        if look and base is not None and base is not NOT_GIT:
+            snap = snapshot(folder)
+            if snap is not None and snap is not NOT_GIT and snap.digest != base.digest:
+                view["changed_since"] = True
+        return view
+    except Exception:  # noqa: BLE001 — chat says what the record holds
+        log.debug("a terminal's check could not be read for chat", exc_info=True)
+        return state_of(pid)
 
 
 # --------------------------------------------------------------------------- #
@@ -494,8 +540,14 @@ async def _drive(platform: Any, session: Any, p: _Pane, run: Any, folder: str, c
                 p.result = rec
                 p.offer = False
                 p.read_key = None
-                # The next baseline. When the terminal printed NOTHING while
-                # the check ran, the folder as the check LEFT it: what the
+                # Review round 3: a check whose tests did NOT run (Stop,
+                # Emergency stop, a command that could not start, the time
+                # limit, Iron Jarvis closing) checked nothing, so the changes
+                # it was pressed for are still changes: the old baseline
+                # stays and the next quiet read offers the press again.
+                # When the tests ran, the next baseline: when the terminal
+                # printed NOTHING while the check ran, the folder as the
+                # check LEFT it: what the
                 # test command itself wrote there (a snapshot file, a coverage
                 # folder, a cache git does not ignore) is not a change by the
                 # coding tool, so it never takes the line away. When the
@@ -506,7 +558,7 @@ async def _drive(platform: Any, session: Any, p: _Pane, run: Any, folder: str, c
                 # lock, after the last git read.
                 printed = int(getattr(session, "output_seq", 0) or 0) != seq
                 base_now = snap if printed or after is None else after
-                if base_now is not None:
+                if base_now is not None and _ran(rec):
                     p.baseline, p.baseline_seq = base_now, seq
 
 
@@ -589,6 +641,6 @@ def reset() -> None:
 
 __all__ = [
     "ASK_WORDS", "CHECKING_WORDS", "NOT_GIT", "QUIET", "READ_EVERY_S", "Refused", "Snapshot", "dismiss",
-    "forget", "line_for", "parse_status", "press", "prune", "row_for", "snapshot", "state_of", "stop",
+    "for_chat", "forget", "line_for", "parse_status", "press", "prune", "row_for", "snapshot", "state_of", "stop",
     "stop_all",
 ]
