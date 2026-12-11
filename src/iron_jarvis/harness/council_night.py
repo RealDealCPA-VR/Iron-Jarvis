@@ -148,8 +148,9 @@ NIGHT_SIGN_IN_UNKNOWN = (
 #: The environment names that put Claude Code on an API key (its own
 #: ``apiKeySource`` "ANTHROPIC_API_KEY"; a token for a gateway is billed too).
 #: The switches that send it to another cloud are NOT copied here: they are
-#: read from ``claude_native.transport.BACKEND_SWITCHES`` (the list every
-#: other ``claude`` child Iron Jarvis starts strips), and Codex's own sign-in
+#: read from ``claude_native.transport.BACKEND_SWITCHES`` (the switches the
+#: shared login environment, ``claude_models.child_env``, strips from chat's
+#: ``claude`` child; a Build › Code child keeps them), and Codex's own sign-in
 #: names from ``codex_native.adapter._AUTH_ENV`` (:func:`env_names`).
 CLAUDE_KEY_ENV = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")
 #: ...and the one that sends its work to another address (a gateway; read
