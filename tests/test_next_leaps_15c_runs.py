@@ -172,15 +172,71 @@ async def test_a_finished_run_keeps_the_work_record_lines_it_was_given_on_its_pa
         assert got["used_more"] == 0
 
 
-async def test_a_kept_preference_told_to_a_run_is_listed_with_its_fixes(world):
+async def test_a_kept_preference_told_to_a_run_is_listed_with_its_fixes(world, monkeypatch):
     from iron_jarvis.agents.runtime import run_used
 
+    # The fabric may recall the same preference; with it saying nothing, only
+    # the lessons hop can list it (so this pins that hop's own collector).
+    monkeypatch.setattr(world.p.fabric, "ground", lambda *a, **k: "")
     pref = world.p.learning.note_preference(PREF)
     row = await _run(world, "write the spring price list", world.elsewhere)
     assert PREF in world.systems[0]
     used, _more = run_used(row)
     item = next(i for i in used if i["kind"] == "preference")
     assert item["id"] == pref.id and item["label"] == PREF and item["fix"] == ["correct", "forget"]
+
+
+async def test_a_clients_preference_told_to_a_run_in_its_folder_is_listed_with_its_client(world):
+    from iron_jarvis.agents.runtime import run_used
+    from iron_jarvis.workmap.clients import store as client_store
+
+    folder = world.tmp / "Clients" / "Hartleys"
+    folder.mkdir(parents=True)
+    cid = client_store.create(world.p, folder=str(folder), name="Hartleys")["client"]["id"]
+    kept = client_store.keep_preference(world.p, cid, "Send the invoices on Fridays.", origin="typed")
+    row = await _run(world, "send this week's invoices", folder)
+    assert "Send the invoices on Fridays." in world.systems[0]
+    cps = [i for i in run_used(row)[0] if i["kind"] == "client_preference"]
+    assert [c["id"] for c in cps] == [kept["preference"]["id"]]
+    assert cps[0]["client"] == cid and cps[0]["fix"] == ["correct", "forget"]
+
+
+async def test_what_the_memory_fabric_told_a_run_is_listed_by_its_own_row(world):
+    from iron_jarvis.agents.runtime import run_used
+
+    layers = world.p.memory
+    layers.write("user", "office", "The office address is 1 Old Road")
+    entry = layers.find("user", "office")
+    row = await _run(world, "what is the office address", world.elsewhere)
+    assert "1 Old Road" in world.systems[0]
+    mem = [i for i in run_used(row)[0] if i["kind"] == "memory"]
+    assert [i["id"] for i in mem] == [entry.id] and mem[0]["fix"] == ["correct", "forget"]
+
+
+async def test_a_projects_knowledge_told_to_a_run_is_listed(world, monkeypatch):
+    from iron_jarvis.agents.orchestrator import Orchestrator
+    from iron_jarvis.agents.runtime import AgentRuntime, run_used
+    from iron_jarvis.agents.types import get_agent_definition
+    from iron_jarvis.core.models import Project
+    from iron_jarvis.projects.knowledge import add_knowledge
+
+    with session_scope(world.engine) as db:
+        proj = Project(name="Spring catalogue", root=str(world.elsewhere))
+        db.add(proj)
+        db.commit()
+        pid = proj.id
+    know = add_knowledge(world.p, pid, "Catalogue style", "Every price ends in .99 in the catalogue.")
+    # The fabric may recall the same knowledge; with it saying nothing, only
+    # the project hop can list it.
+    monkeypatch.setattr(world.p.fabric, "ground", lambda *a, **k: "")
+    world.systems.clear()
+    session = await Orchestrator(world.p).create_session(
+        "price the catalogue", AgentType.BUILDER, workspace_root=str(world.elsewhere), project_id=pid,
+    )
+    await AgentRuntime(world.p).run(session, get_agent_definition(AgentType.BUILDER))
+    assert "ends in .99" in world.systems[0]
+    items = [i for i in run_used(_row(world.engine, session.id))[0] if i["kind"] == "project"]
+    assert [i["id"] for i in items] == [know.id] and items[0]["fix"] == ["correct", "exclude"]
 
 
 async def test_shaped_is_measured_on_the_runs_result_never_on_its_task(world):

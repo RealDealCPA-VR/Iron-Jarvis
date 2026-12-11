@@ -14,7 +14,7 @@
  * (run-page-where-v13601's).
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 
 const api = vi.hoisted(() => {
   class FakeApiError extends Error {
@@ -184,5 +184,35 @@ describe("the run page lists what the run was given", () => {
     expect(startedWith({ told: ["toString", "__proto__", "constructor"] })).toEqual([]);
     expect(startedWith(null)).toEqual([]);
     expect(startedWith({})).toEqual([]);
+  });
+
+  it("15-c: a finished run's page shows From memory, and its pop-up lists the work-record lines it was given", async () => {
+    setRun({
+      told: ["work"],
+      used: [
+        { kind: "recap", id: "chat:t9", label: "Monday price list", when: "", href: "/chat?thread=t9",
+          fix: ["correct", "forget"], shaped: false, lines: ["DONE: priced the spring list"] },
+      ],
+      used_more: 0,
+    });
+    open();
+    const row = await screen.findByTestId("run-memory");
+    const line = row.querySelector('[data-testid="memory-used-line"]') as HTMLElement;
+    expect(line.textContent).toBe("From memory: 1");
+    expect(screen.queryByTestId("memory-used-popup")).toBeNull();
+    fireEvent.click(line);
+    const pop = screen.getByTestId("memory-used-popup");
+    expect(pop.textContent).toContain("What Iron Jarvis was given for this run.");
+    expect(pop.textContent).toContain("Recap of earlier work: Monday price list");
+  });
+
+  it("15-c: a run given nothing from memory, or an older daemon, has no From memory line", async () => {
+    for (const used of [[], undefined, "junk"]) {
+      cleanup();
+      setRun(used === undefined ? {} : { used });
+      open();
+      await waitFor(() => expect(screen.getByText("Folder", { selector: "div" })).toBeTruthy());
+      expect(screen.queryByTestId("run-memory")).toBeNull();
+    }
   });
 });

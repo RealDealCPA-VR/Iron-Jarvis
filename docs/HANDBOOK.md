@@ -129,6 +129,28 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## See what memory gave an agent run or a coding reply (v1.714.0)
+
+The **From memory: 3** line you know from chat replies now sits on agent
+runs and coding replies too:
+
+- **An agent run**: on its page (under **Started with**) and on its card in
+  the chat that started it. Press it to see what Iron Jarvis was given from
+  memory for that run: your preferences, a client's, earlier work in the
+  folder and its recap, project knowledge, notes. The box says **What Iron
+  Jarvis was given for this run.**
+- **A coding reply** in Chat › Code: beside the reply, as in chat.
+
+On a run or a coding reply the box opens only when you press the line.
+**That's wrong** works there as it does in chat, and only on items that run
+or reply was really given. A task sent from your other computer lists
+nothing here.
+
+On your phone, ask "what did you use?" and the answer comes as plain lines,
+one per item, without links.
+
+---
+
 ## Manage the models on your other computer (v1.713.0)
 
 The model library now works for the model servers on your other computer
