@@ -156,6 +156,15 @@ NEEDS_GIT_PLAIN = (
     "Pick them with Council… instead: there each attempt works on a plain copy of the folder. "
     "Nothing started."
 )
+#: Review 2 of 23-d: the same typed words on a PC without Git (Git cannot
+#: read the folder here, so it is never called "not a git repository").
+NEEDS_GIT_NO_GIT = (
+    "Trying on several models by typed words needs Git, and Git is not installed on this PC. "
+    "Pick them with Council… instead: there each attempt works on a plain copy of the folder. "
+    "Nothing started."
+)
+#: ... and anything else that needs a branch, on a PC without Git.
+NO_GIT_HERE = "Trying on several models needs Git, and Git is not installed on this PC, so nothing started."
 TOO_MANY = "At most three attempts run at once. Name up to three models; nothing started."
 NO_TASK = (
     "Say what to try, for example: “Try this with Claude and Codex: fix the failing test.” "
@@ -1198,8 +1207,9 @@ def start_point(row: Any, *, plain_ok: bool = False) -> StartPoint:
     Next leaps 23-d: ``plain_ok`` (a COUNCIL only): a session with no branch
     of its own in a folder that is not in a repository (or on a PC without
     git) starts from plain copies (:func:`_plain_start`). Without it (typed
-    "Try this with …") that folder is refused with :data:`NEEDS_GIT_PLAIN`,
-    which points to the council's own chip."""
+    "Try this with …") that folder is refused with :data:`NEEDS_GIT_PLAIN`
+    (:data:`NEEDS_GIT_NO_GIT` on a PC without Git, review 2), which points
+    to the council's own chip."""
     from . import branches as B
     from . import sessions as S
 
@@ -1209,8 +1219,8 @@ def start_point(row: Any, *, plain_ok: bool = False) -> StartPoint:
         if facts is None and folder:
             if plain_ok:
                 return _plain_start(row, folder)
-            raise AttemptsRefused(NEEDS_GIT_PLAIN, 409)
-        raise AttemptsRefused(NEEDS_GIT, 409)
+            raise AttemptsRefused(NEEDS_GIT_NO_GIT, 409)
+        raise AttemptsRefused(NO_GIT_HERE, 409)
     if facts is not None:
         wt = Path(facts.get("worktree", ""))
         if facts.get("removed_at") or not wt.is_dir():
@@ -3081,6 +3091,8 @@ UNDO_FROM_ITS_SESSION = (
 )
 UNDO_SAID = "Undid Keep of the attempt on {label}: every file it wrote or removed is back as it was."
 UNDO_NOT_KEPT = "Nothing was kept from these attempts, so there is nothing to undo."
+#: Review 2 of 23-d: Undo Keep while the council's own message still runs.
+UNDO_RUNNING = "Undo Keep waits until every attempt has ended. Nothing was changed."
 
 
 def _plain_what(written: int, removed: int) -> str:
@@ -3501,7 +3513,7 @@ def rewind_facts(messages: list[dict[str, Any]], turns: list[str], row: Any) -> 
 
 __all__ = [
     "Attempt", "AttemptsRefused", "EVENT", "EXCLUDED_TOOLS", "FINAL_STATES", "LINE_KEY",
-    "MAX_ATTEMPTS", "Menu", "NEEDS_GIT", "NEEDS_GIT_PLAIN", "Plan", "Request", "StartPoint", "Target", "TOO_MANY",
+    "MAX_ATTEMPTS", "Menu", "NEEDS_GIT", "NEEDS_GIT_NO_GIT", "NO_GIT_HERE", "NEEDS_GIT_PLAIN", "Plan", "Request", "StartPoint", "Target", "TOO_MANY",
     "attempt_sid", "card_from_frames", "card_of", "ceiling_for", "changed_files", "check_target", "keep",
     "make_worktrees", "parse_request", "resolve", "run_attempts", "running_for", "saved_card",
     "start_point", "summary_words", "thread_of_attempt",

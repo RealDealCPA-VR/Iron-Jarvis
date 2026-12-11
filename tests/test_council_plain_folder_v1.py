@@ -404,6 +404,38 @@ async def test_typed_try_on_words_in_a_plain_folder_point_to_the_council_and_not
     assert not (home_of(app) / "workspaces" / "council").exists() and svc.created == []
 
 
+async def test_on_a_pc_without_git_nothing_claims_the_folder_is_not_a_repository(
+    app, fake, tmp_path, monkeypatch,
+):
+    """Review 2: without Git the folder may BE a repository Git cannot read
+    here. The start card says Git is not installed and offers no press that
+    could only fail; typed words and picks say the same."""
+    from iron_jarvis.harness import branches as B
+    from tests.test_build_sessions_v1367 import open_turn
+
+    await enable(app)
+    wire_models(app, monkeypatch, World({}))
+    svc = tools(app)
+    folder = make_plain(tmp_path / "plain")
+    view = await new_session(app, folder)
+    monkeypatch.setattr(B, "git_path", lambda: None)
+    status, card = await plan_card(app, view["id"], seats=SEATS, task=TASK)
+    assert status == 200, card
+    assert card["plain"] == {"lead": FC.NO_GIT_LEAD, "offer": "", "words": FC.PLAIN_WORDS,
+                             "folder": str(folder)}
+    status, raw = await open_turn(app, view["id"], {"text": "Try this with Claude and Codex: fix calc.py",
+                                                    "turn_id": "pf-ng"}, timeout=60.0)
+    assert status == 409 and json.loads(raw)["detail"] == A.NEEDS_GIT_NO_GIT, raw
+    status, raw = await open_turn(app, view["id"], {
+        "text": "fix calc.py", "turn_id": "pf-ng2",
+        "try_on": [{"provider": "codex-cli", "model": "gpt-5.5"}, {"provider": "claude-cli",
+                                                                  "model": "claude-sonnet-4-5"}]}, timeout=60.0)
+    assert status == 409 and json.loads(raw)["detail"] == A.NO_GIT_HERE, raw
+    for said in (FC.NO_GIT_LEAD, A.NEEDS_GIT_NO_GIT, A.NO_GIT_HERE):
+        assert "not a" not in said and "repository" not in said, said
+    assert not (home_of(app) / "workspaces" / "council").exists() and svc.created == []
+
+
 # --------------------------------------------------------------------------- #
 # Build › Code: the same copies, Keep and Undo through the session's routes
 # --------------------------------------------------------------------------- #
@@ -439,6 +471,29 @@ async def test_a_council_from_a_build_code_session_in_a_plain_folder_keeps_and_u
     assert (folder / "calc.py").read_text(encoding="utf-8") == FIXED and not (folder / "notes.txt").exists()
     status, body = await asgi(app, "POST", f"/build/sessions/{host}/attempts/undo-keep", {"turn_id": turn})
     assert status == 409 and body["detail"] == A.UNDO_FROM_ITS_SESSION
+    assert (folder / "calc.py").read_text(encoding="utf-8") == FIXED
+    # Review 2: Undo Keep refused while the session's tool starts a reply says
+    # Undo's own words, never Keep's.
+    svc.live[sid].starting = True
+    status, body = await asgi(app, "POST", f"/build/app/sessions/{sid}/council/undo-keep",
+                              {"thread": host, "turn_id": turn})
+    svc.live[sid].starting = False
+    assert status == 409 and body["detail"] == H.UNDO_WHILE_RUNNING.format(tool=H.tool_label(row)), body
+    # ... and while the council's own message runs on the host.
+    from iron_jarvis.daemon.routes import chat as CHAT
+
+    class _Running:
+        thread_id, turn_id = host, turn
+
+    class _Logs:
+        def running(self):
+            return [_Running()]
+
+    with monkeypatch.context() as m:
+        m.setattr(CHAT, "_turn_logs", lambda _d: _Logs())
+        status, body = await asgi(app, "POST", f"/build/app/sessions/{sid}/council/undo-keep",
+                                  {"thread": host, "turn_id": turn})
+    assert status == 409 and body["detail"] == A.UNDO_RUNNING, body
     assert (folder / "calc.py").read_text(encoding="utf-8") == FIXED
     status, body = await asgi(app, "POST", f"/build/app/sessions/{sid}/council/undo-keep",
                               {"thread": host, "turn_id": turn})
@@ -477,6 +532,48 @@ def test_a_folder_too_big_to_copy_is_refused_and_nothing_is_left(tmp_path, monke
         FC.make_all(tmp_path / "home", str(folder), "c2", 2)
     assert str(got.value) == FC.TOO_BIG.format(what="more than 2 files")
     assert not any((tmp_path / "home").rglob("*.py"))
+
+
+def _left_under(home: Path, copy_id: str) -> list[str]:
+    top = home.joinpath(*FC.ROOT, copy_id)
+    return sorted(p.relative_to(top).as_posix() for p in top.rglob("*")) if top.exists() else []
+
+
+def test_a_copy_that_passes_the_size_limit_partway_leaves_nothing(tmp_path, monkeypatch):
+    """Review 2: the 1 GB limit passed AFTER a file was copied: the half-made
+    copy and its manifest are taken back (nothing of the user's is left in
+    the council's folder, where no card would ever move it to the trash)."""
+    folder = tmp_path / "plain"
+    folder.mkdir()
+    (folder / "a.txt").write_bytes(b"a" * 10)
+    (folder / "b.txt").write_bytes(b"b" * 10)
+    monkeypatch.setattr(FC, "MAX_BYTES", 15)
+    written: list[str] = []
+    real = Path.write_bytes
+
+    def counting(self, data):
+        written.append(self.name)
+        return real(self, data)
+
+    monkeypatch.setattr(Path, "write_bytes", counting)
+    with pytest.raises(FC.CopyRefused) as got:
+        FC.make(tmp_path / "home", str(folder), "c9", 1)
+    assert str(got.value) == FC.TOO_BIG.format(what="more than 1 GB of files")
+    assert written == ["a.txt"]  # partway: one file was copied first
+    assert _left_under(tmp_path / "home", "c9") == []
+
+
+def test_a_later_attempts_copy_that_fails_takes_back_the_copies_made(tmp_path):
+    """Review 2: make_all is all or nothing: copy 2 fails after copy 1 was
+    made, and copy 1 with its manifest is taken back."""
+    home = tmp_path / "home"
+    folder = make_plain(tmp_path / "plain")
+    # Something already holds copy 2's name (not Iron Jarvis's copy: kept).
+    home.joinpath(*FC.ROOT, "c10", "2").mkdir(parents=True)
+    with pytest.raises(FC.CopyRefused) as got:
+        FC.make_all(home, str(folder), "c10", 3)
+    assert str(got.value) == FC.NOT_MADE.format(why="a copy with that name is there already")
+    assert _left_under(home, "c10") == ["2"]
 
 
 def test_a_changed_manifest_is_refused_and_keep_writes_nothing(tmp_path):
@@ -704,6 +801,63 @@ def test_keep_refuses_a_new_file_the_copy_left_out_with_its_own_reason(tmp_path,
     with pytest.raises(FC.CopyRefused) as refused:
         FC.keep(home, facts, "Codex")
     assert str(refused.value) == FC.CHANGED_SINCE.format(names="calc.py")
+
+
+def _kept(tmp_path: Path, copy_id: str) -> "tuple[Path, Path, dict[str, str], dict[str, str]]":
+    """A Keep that ran: ``(home, folder, kept facts, folder after Keep)``."""
+    home, folder, facts = _kept_copy(tmp_path, copy_id)
+    got = FC.keep(home, facts, "Codex")
+    kept = FC.clean_keep(got)
+    assert kept is not None and (folder / "docs" / "new.txt").exists()
+    return home, folder, kept, snapshot(folder)
+
+
+def _undo_refused(home: Path, kept: dict[str, str], folder: Path) -> str:
+    with pytest.raises(FC.CopyRefused) as got:
+        FC.undo(home, kept, str(folder))
+    said = str(got.value)
+    # Keep HAS run: no Undo refusal may say nothing was kept.
+    assert "nothing was kept" not in said.lower(), said
+    return said
+
+
+def test_undo_with_keeps_whole_trash_folder_gone_says_its_record_is_gone(tmp_path):
+    import shutil
+
+    home, folder, kept, after = _kept(tmp_path, "c11")
+    shutil.rmtree(kept["trash"])
+    assert _undo_refused(home, kept, folder) == FC.UNDO_RECORD_GONE
+    assert snapshot(folder) == after
+
+
+def test_undo_with_keeps_record_changed_says_it_cannot_trust_it(tmp_path):
+    home, folder, kept, after = _kept(tmp_path, "c12")
+    rec = Path(kept["record"])
+    rec.write_bytes(rec.read_bytes() + b" ")
+    assert _undo_refused(home, kept, folder) == FC.UNDO_TAMPERED
+    # A record that points outside the trash: the same words.
+    assert _undo_refused(home, {**kept, "record": str(tmp_path / "keep.json")}, folder) == FC.UNDO_TAMPERED
+    assert snapshot(folder) == after
+
+
+def test_undo_with_the_folder_gone_says_undo_cannot_put_files_back(tmp_path):
+    home, folder, kept, after = _kept(tmp_path, "c13")
+    moved = folder.rename(tmp_path / "moved")
+    assert _undo_refused(home, kept, folder) == FC.UNDO_FOLDER_GONE
+    assert snapshot(moved) == after
+
+
+def test_undo_never_writes_outside_the_folder_and_says_so_in_its_own_words(tmp_path):
+    import shutil
+
+    home, folder, kept, _after = _kept(tmp_path, "c14")
+    # The folder Keep made for docs/new.txt is now a file: the file would land
+    # somewhere other than where Keep wrote it.
+    shutil.rmtree(folder / "docs")
+    (folder / "docs").write_bytes(b"a file now\n")
+    before = snapshot(folder)
+    assert _undo_refused(home, kept, folder) == FC.UNDO_OUTSIDE.format(name="docs/new.txt")
+    assert snapshot(folder) == before
 
 
 async def test_undo_with_keeps_copies_gone_from_the_trash_is_refused_and_nothing_changes(

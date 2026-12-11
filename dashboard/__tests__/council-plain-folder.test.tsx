@@ -318,6 +318,21 @@ describe("the start card inside chat's approval card", () => {
     expect(screen.getByTestId("council-plain-words")).toHaveTextContent(PLAIN.words);
   });
 
+  it("review 2: on a PC without Git the card claims nothing about the folder and offers no press", () => {
+    const noGit = { ...PLAIN, lead: "Git is not installed on this PC.", offer: "" };
+    const plan = decodeCouncilPlan({ ...PLAIN_PLAN, plain: noGit })!;
+    expect(plan.plain).toEqual(noGit);
+    for (const onRepoMade of [undefined, () => {}]) {
+      const { unmount } = render(<CouncilStartCard plan={plan} onRepoMade={onRepoMade} />);
+      expect(screen.queryByTestId("council-make-repo")).toBeNull();
+      const card = screen.getByTestId("council-plain");
+      expect(card).toHaveTextContent("Git is not installed on this PC.");
+      expect(card.textContent).not.toMatch(/not a repository|Make this folder|start anyway/);
+      expect(screen.getByTestId("council-plain-words")).toHaveTextContent(PLAIN.words);
+      unmount();
+    }
+  });
+
   it("a card with no plain line, or a plain line with no folder, draws none", () => {
     expect(decodeCouncilPlan(PLAN)!.plain).toBeNull();
     expect(decodeCouncilPlan({ ...PLAIN_PLAN, plain: { ...PLAIN, folder: "" } })!.plain).toBeNull();

@@ -150,7 +150,8 @@ function decodePlain(raw: unknown): CouncilPlain | null {
   if (!p || !words || !folder) return null;
   return {
     lead: str(p.lead, 200) || "This folder is not a repository.",
-    offer: str(p.offer, 80) || "Make this folder a repository",
+    // Review 2 of 23-d: "" = no offer (Git is not installed on this PC).
+    offer: p.offer === "" ? "" : str(p.offer, 80) || "Make this folder a repository",
     words,
     folder,
   };

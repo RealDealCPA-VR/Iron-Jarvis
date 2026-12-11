@@ -347,11 +347,12 @@ async def maybe_start(d: Any, thread_id: str, text: str, turn_id: str, body: Any
                 start, made = await asyncio.to_thread(copy_lock, make)
         except A.AttemptsRefused as exc:
             said = str(exc)
-            if said == A.NEEDS_GIT_PLAIN and (night or getattr(req, "picks", None)):
+            if said in (A.NEEDS_GIT_PLAIN, A.NEEDS_GIT_NO_GIT) and (night or getattr(req, "picks", None)):
                 # The plain-folder sentence is about TYPED words (it points to
                 # the council's chip). A night task's picks and picks a screen
-                # sent are not typed: they get the git-folder sentence.
-                said = A.NEEDS_GIT
+                # sent are not typed: they get the git-folder sentence (on a
+                # PC without Git, that Git is not installed: review 2).
+                said = A.NEEDS_GIT if said == A.NEEDS_GIT_PLAIN else A.NO_GIT_HERE
             raise HTTPException(status_code=exc.status, detail=said) from None
 
         attempts: list[A.Attempt] = []

@@ -155,7 +155,8 @@ def register(app: FastAPI, d: Any) -> None:
     def svc() -> Any:
         return SV.service_for(d.platform)
 
-    def host_busy(thread: str, *, turn_id: str = "", start: bool = False, keep: bool = True) -> str:
+    def host_busy(thread: str, *, turn_id: str = "", start: bool = False, keep: bool = True,
+                  undo: bool = False) -> str:
         """REVIEW 2 OF 23-c: why the council's HOST is busy, in the
         council's own words ("" = it is not): never Chat › Code's "This
         session is still answering" — the Build › Code session is not (its
@@ -172,6 +173,8 @@ def register(app: FastAPI, d: Any) -> None:
             return H.COUNCIL_HOST_BUSY.format(nothing=nothing)
         running = _running_turn(d, thread)
         if not start and running and running == turn_id:
+            if undo:
+                return A.UNDO_RUNNING
             return A.KEEP_RUNNING if keep else H.DISCARD_RUNNING
         if thread in _STARTING or running:
             return H.COUNCIL_WORKING.format(nothing=nothing)
@@ -328,8 +331,8 @@ def register(app: FastAPI, d: Any) -> None:
             lg = None
         return await asyncio.to_thread(card_view, d.platform.engine, row, turn, lg)
 
-    def _busy(thread: str, turn_id: str, *, keep: bool) -> "JSONResponse | None":
-        said = host_busy(thread, turn_id=turn_id, keep=keep)
+    def _busy(thread: str, turn_id: str, *, keep: bool, undo: bool = False) -> "JSONResponse | None":
+        said = host_busy(thread, turn_id=turn_id, keep=keep, undo=undo)
         return _no(said) if said else None
 
     def _git_answer(exc: Exception) -> JSONResponse:
@@ -398,14 +401,14 @@ def register(app: FastAPI, d: Any) -> None:
         host = await asyncio.to_thread(_host_row, d.platform.engine, sid, body.thread)
         if host is None:
             return _no(H.NOT_HOSTED, 404)
-        refused = _busy(host.id, body.turn_id, keep=True)
+        refused = _busy(host.id, body.turn_id, keep=True, undo=True)
         if refused is not None:
             return refused
         live = service._live(row)  # noqa: SLF001
         try:
             service._claim(live, CLAIM_KEEP)  # noqa: SLF001
         except SV.Refused:
-            return _no(H.held_words(live, H.tool_label(row), keep=True))
+            return _no(H.held_words(live, H.tool_label(row), keep=True, undo=True))
         _STARTING.add(host.id)
         _GIT_ACTING.add(host.id)
         try:

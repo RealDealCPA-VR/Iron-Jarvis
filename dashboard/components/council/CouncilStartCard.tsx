@@ -134,9 +134,9 @@ export function CouncilStartCard({
         <div data-testid="council-plain" className="mt-1.5 min-w-0 rounded-lg bg-black/20 px-2 py-1.5 text-[12px] leading-5">
           <p className="break-words text-zinc-300">
             {plan.plain.lead}
-            {onRepoMade ? null : ` ${plan.plain.offer} first, or start anyway.`}
+            {onRepoMade || !plan.plain.offer ? null : ` ${plan.plain.offer} first, or start anyway.`}
           </p>
-          {onRepoMade ? (
+          {onRepoMade && plan.plain.offer ? (
             <button
               type="button"
               data-testid="council-make-repo"
@@ -149,7 +149,9 @@ export function CouncilStartCard({
             </button>
           ) : null}
           <p data-testid="council-plain-words" className="mt-1 break-words text-zinc-400">
-            {onRepoMade ? `Or start anyway: ${plan.plain.words.charAt(0).toLowerCase()}${plan.plain.words.slice(1)}` : plan.plain.words}
+            {onRepoMade && plan.plain.offer
+              ? `Or start anyway: ${plan.plain.words.charAt(0).toLowerCase()}${plan.plain.words.slice(1)}`
+              : plan.plain.words}
           </p>
           {made ? (
             <p

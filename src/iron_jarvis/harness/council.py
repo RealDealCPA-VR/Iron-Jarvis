@@ -510,6 +510,9 @@ class Prepared:
     #: "Make this folder a repository" press makes THAT folder one).
     copies: str = COPIES_GIT
     folder: str = ""
+    #: Review 2 of 23-d: plain copies because Git is not on this PC (the card
+    #: then neither says the folder is not a repository nor offers to make it one).
+    no_git: bool = False
 
     def fingerprint(self) -> str:
         body = json.dumps({"seats": [s.facts() for s in self.seats],
@@ -555,8 +558,12 @@ class Prepared:
             # the plain copies work if the user starts anyway.
             from . import folder_copies as FC
 
-            out["plain"] = {"lead": FC.NOT_A_REPO, "offer": FC.MAKE_REPO, "words": FC.PLAIN_WORDS,
-                            "folder": self.folder}
+            if self.no_git:
+                out["plain"] = {"lead": FC.NO_GIT_LEAD, "offer": "", "words": FC.PLAIN_WORDS,
+                                "folder": self.folder}
+            else:
+                out["plain"] = {"lead": FC.NOT_A_REPO, "offer": FC.MAKE_REPO, "words": FC.PLAIN_WORDS,
+                                "folder": self.folder}
         return out
 
 
@@ -688,6 +695,11 @@ async def prepare(d: Any, thread_id: str, task: str, seats: list[Any], *, row: A
     if not task:
         raise CouncilRefused(NO_TASK)
     copies = await asyncio.to_thread(_can_copy, row)
+    no_git = False
+    if copies == COPIES_PLAIN:
+        from . import branches as B
+
+        no_git = not await asyncio.to_thread(B.git_path)
     if not copies:
         from . import folder_copies as FC
 
@@ -773,7 +785,7 @@ async def prepare(d: Any, thread_id: str, task: str, seats: list[Any], *, row: A
         )
     return Prepared(thread_id=thread_id, task=task, seats_in=cleaned, seats=out_seats, targets=targets,
                     check=check, history=history, reviewer=reviewer, reviewer_note=reviewer_note,
-                    copies=copies, folder=S.folder_of(row) if copies == COPIES_PLAIN else "")
+                    copies=copies, folder=S.folder_of(row) if copies == COPIES_PLAIN else "", no_git=no_git)
 
 
 def _can_copy(row: Any) -> str:

@@ -87,6 +87,10 @@ PLAIN_WORDS = (
 MAKE_REPO = "Make this folder a repository"
 #: The lead of the start card's plain-folder offer.
 NOT_A_REPO = "This folder is not a repository."
+#: Review 2 of 23-d: the lead on a PC without Git. Git cannot read the folder
+#: here, so the card never claims it is not a repository, and offers no
+#: press that could only fail.
+NO_GIT_LEAD = "Git is not installed on this PC."
 
 TOO_BIG = (
     "This folder holds too much to copy for each attempt ({what}). Pick the project's own folder, or make "
@@ -129,6 +133,23 @@ UNDO_CHANGED = (
 )
 UNDO_LOST = "The copies Keep made of your files are not in the trash any more ({names}), so nothing was changed."
 UNDO_FAILED = "Undo could not put every file back ({why}). {back}"
+# Review 2 of 23-d: Undo's OWN refusals. Keep's say "nothing was kept", which
+# is false once Keep has run; none of these says it.
+#: Keep's record (``trash/<stamp>/council/keep.json``) is not there any more.
+UNDO_RECORD_GONE = (
+    "Keep's record of the files it wrote is not in the trash any more, so Undo cannot tell what to put "
+    "back. Nothing was changed."
+)
+#: Keep's record is there but is not what Iron Jarvis wrote.
+UNDO_TAMPERED = (
+    "Keep's record of the files it wrote does not match what Iron Jarvis wrote, so Undo cannot trust it. "
+    "Nothing was changed."
+)
+UNDO_FOLDER_GONE = "Your folder is not there any more, so Undo cannot put its files back. Nothing was changed."
+UNDO_OUTSIDE = (
+    "A file Keep wrote would now land outside your folder ({name}), so Undo did not touch it. Nothing was "
+    "changed."
+)
 
 
 class CopyRefused(Exception):
@@ -959,16 +980,23 @@ def undo(home: Path, kept: "dict[str, str] | None", folder: str) -> dict[str, An
     rec_path = Path(kept["record"])
     trash_root = Path(home) / "trash"
     if not _under(rec_path, trash_root) or not _under(trash, trash_root) or rec_path.parent != trash:
-        raise CopyRefused(TAMPERED)
+        raise CopyRefused(UNDO_TAMPERED)
+    if not os.path.lexists(rec_path):
+        raise CopyRefused(UNDO_RECORD_GONE)
     rec = _read_json(rec_path, kept["record_sha"])
     if rec is None or not isinstance(rec.get("files"), list) or str(rec.get("folder") or "") != str(folder):
-        raise CopyRefused(TAMPERED)
+        raise CopyRefused(UNDO_TAMPERED)
     where = Path(folder)
     if not where.is_dir():
-        raise CopyRefused(FOLDER_GONE)
+        raise CopyRefused(UNDO_FOLDER_GONE)
     files_dir = trash / "files"
     rows = [r for r in rec["files"] if isinstance(r, dict) and isinstance(r.get("path"), str)]
-    targets = {r["path"]: _target(where, r["path"]) for r in rows}
+    targets: dict[str, Path] = {}
+    for r in rows:
+        try:
+            targets[r["path"]] = _target(where, r["path"])
+        except CopyRefused:
+            raise CopyRefused(UNDO_OUTSIDE.format(name=r["path"])) from None
     moved_on = [r["path"] for r in rows if _now_hash(targets[r["path"]]) != r.get("after")]
     if moved_on:
         raise CopyRefused(UNDO_CHANGED.format(names=_names(sorted(moved_on))))
@@ -1065,8 +1093,9 @@ def trash_copy(home: Path, facts: "dict[str, str] | None") -> str:
 
 
 __all__ = [
-    "CHANGED_SINCE", "CopyRefused", "GONE", "MAKE_REPO", "MAX_BYTES", "MAX_FILES", "NOT_A_REPO", "PLAIN_WORDS",
-    "TAMPERED", "TOO_BIG", "UNDO_CHANGED", "UNDO_LOST", "UNDO_NONE", "can_copy", "change_text", "changed_lines",
+    "CHANGED_SINCE", "CopyRefused", "GONE", "MAKE_REPO", "MAX_BYTES", "MAX_FILES", "NO_GIT_LEAD", "NOT_A_REPO", "PLAIN_WORDS",
+    "TAMPERED", "TOO_BIG", "UNDO_CHANGED", "UNDO_FOLDER_GONE", "UNDO_LOST", "UNDO_NONE", "UNDO_OUTSIDE",
+    "UNDO_RECORD_GONE", "UNDO_TAMPERED", "can_copy", "change_text", "changed_lines",
     "changed_names", "changes", "clean", "clean_keep", "fits", "is_live", "keep", "make", "make_all",
     "plain_problem", "screened",
     "skipped", "skipped_dir", "trash_copy", "undo",

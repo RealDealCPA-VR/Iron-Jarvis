@@ -66,6 +66,11 @@ KEEP_WHILE_RUNNING = (
     "Keep waits until {tool}'s reply in its session has ended: the kept files go into the folder it works "
     "in. Nothing was changed."
 )
+#: Review 2 of 23-d: Undo Keep pressed while that reply runs (its own words).
+UNDO_WHILE_RUNNING = (
+    "Undo Keep waits until {tool}'s reply in its session has ended: the files go back in the folder it "
+    "works in. Nothing was changed."
+)
 #: Said after the folder's busy rule when the council's start waits for it.
 NOTHING_STARTED = "The council did not start."
 #: Review 2 of 23-c: the HOST is busy — said in the council's own words,
@@ -899,7 +904,7 @@ def branched_line(ev: "dict[str, Any]") -> "dict[str, Any]":
     return {"type": "notice", "at": str(ev.get("at") or "") or now_iso(), "text": BRANCHED}
 
 
-def held_words(live: Any, tool: str, *, keep: bool) -> str:
+def held_words(live: Any, tool: str, *, keep: bool, undo: bool = False) -> str:
     """WHY THE BUILD › CODE SESSION COULD NOT BE HELD for its council's Start
     (``keep=False``) or Keep (``keep=True``), in the council's words — read
     right after ``service._claim`` refused, in the order that function
@@ -912,7 +917,8 @@ def held_words(live: Any, tool: str, *, keep: bool) -> str:
       (:data:`HELD`: "This session is being rewound right now. …");
     * else its tool's reply runs or is starting (``live.turn`` /
       ``live.starting`` / ``live.opening``): :data:`RUNNING` (Start) or
-      :data:`KEEP_WHILE_RUNNING` (Keep).
+      :data:`KEEP_WHILE_RUNNING` (Keep), :data:`UNDO_WHILE_RUNNING` (Undo
+      Keep, ``undo``).
 
     Every ``_claim`` refusal of ``routes/build_app_council`` is said by this
     one function. Pure."""
@@ -924,6 +930,8 @@ def held_words(live: Any, tool: str, *, keep: bool) -> str:
         return COUNCIL_ACTING.format(nothing=nothing)
     if claim:
         return HELD.format(what=claim, nothing=nothing)
+    if keep and undo:
+        return UNDO_WHILE_RUNNING.format(tool=tool)
     return (KEEP_WHILE_RUNNING if keep else RUNNING).format(tool=tool)
 
 
@@ -1044,7 +1052,7 @@ __all__ = [
     "sweep_orphans",
     "COUNCIL_STARTING", "COUNCIL_WORKING", "CopyRefused", "DISCARD_RUNNING", "DeleteHold", "NOT_DELETED",
     "NOT_DELETED_TAIL", "clear_for_delete", "copy_locked", "drop_hosts", "hold_for_delete",
-    "EVENT", "FOLDER_UNSURE", "HELD", "HOST_KEY", "HostRefused", "KEEP_WHILE_RUNNING", "KIND_BUILD_CODE",
+    "EVENT", "FOLDER_UNSURE", "HELD", "HOST_KEY", "HostRefused", "KEEP_WHILE_RUNNING", "UNDO_WHILE_RUNNING", "KIND_BUILD_CODE",
     "MESSAGE_ON_HOST", "NOTHING_CHANGED_TAIL", "NOTHING_STARTED", "NOTHING_STARTED_TAIL", "NOT_HOSTED", "NO_FOLDER",
     "OTHER_SESSION_BUSY", "PLANNING", "RUNNING", "account_title", "address_of", "addresses", "card_words",
     "chat_code_busy_words", "clean_host", "host_for", "host_of", "hosted_handoff", "hosted_row_of", "is_hidden", "keep_refusal",
