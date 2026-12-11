@@ -229,3 +229,14 @@ form (the browser sends its own Origin), lands on the real chat with no
 sideways pan, sends a message the demo model answers through the door, makes
 no request to the daemon's own port and sends no token; then the PC switches
 it off, the next request is refused and the door's page says why.
+
+`e2e/palette-do-it-fit.spec.ts` (next leaps 38-b) opens Ctrl K › Do it here
+on Schedules at 390 × 844 and 1440 × 900. The real scratch daemon says
+whether the words read as a change and keeps the day's From search chat.
+Only the press's stream is served from a loopback server: first a question
+card, held open, then the reply with its change card. Nothing is answered or
+undone. At each size the card is inside the box and the window, a click
+outside and an early Esc leave the question card on screen, the change card
+and its Undo fit, and the page never pans sideways.
+`IJ_PALETTE_DO_OUT=<folder>` writes the measurements and a screenshot per
+stage.
