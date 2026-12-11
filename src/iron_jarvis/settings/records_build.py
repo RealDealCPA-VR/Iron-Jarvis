@@ -2712,7 +2712,14 @@ class CodingReplyCheckTool(Tool):
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         if str(args.get("terminal") or "").strip():
             # 22-d (R5.13): a Build terminal's check ("Check this folder"),
-            # from Iron Jarvis's own record of it.
+            # from Iron Jarvis's own record of it. Terminals are the PC's
+            # only: a paired phone gets the words every /terminals route
+            # gives it (phone/allowed.py), and no terminal's name or folder.
+            from ..phone.allowed import TERMINALS_PC_ONLY
+            from ..phone.context import from_phone
+
+            if from_phone():
+                return ToolResult(ok=False, error=TERMINALS_PC_ONLY)
             return await asyncio.to_thread(terminal_check_answer, self.platform, str(args.get("terminal")))
         got = await asyncio.to_thread(newest_check, self.platform, str(args.get("session") or ""))
         if got is None:

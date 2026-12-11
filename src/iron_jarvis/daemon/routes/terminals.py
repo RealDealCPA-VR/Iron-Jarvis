@@ -1008,7 +1008,10 @@ def register(app: FastAPI, d) -> None:
             panes.append(row)
         from ...terminals import folder_check as _folder_check
 
-        _folder_check.prune({str(p["id"]) for p in panes})
+        # Asked of the manager at prune time, never of this request's opening
+        # list (its git reads can take seconds; a terminal opened meanwhile
+        # keeps its check).
+        _folder_check.prune(lambda pid: d.platform.terminals.get(pid) is not None)
         return {"panes": panes}
 
     @app.post("/terminals")

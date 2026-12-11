@@ -47,6 +47,10 @@ import pathlib, sys, time
 here = pathlib.Path(__file__).resolve().parent
 with (here / "runs.txt").open("a", encoding="utf-8") as fh:
     fh.write("run\\n")
+if len(sys.argv) > 1 and sys.argv[1] == "artifact":
+    # What a test command leaves IN the folder it runs in (a snapshot file
+    # git does not ignore): not a change by the coding tool.
+    (pathlib.Path.cwd() / "artifact.snap").write_text("snap " + str(time.time()), encoding="utf-8")
 if len(sys.argv) > 1 and sys.argv[1] == "sleep":
     (here / "started.txt").write_text("started", encoding="utf-8")
     time.sleep(60)
@@ -330,6 +334,75 @@ async def test_a_press_in_a_scratch_terminal_shows_the_count_line(app, repo, too
         app.state.platform.terminals.kill(tid)
 
 
+async def test_what_the_check_itself_writes_in_the_folder_never_takes_its_line_away(app, repo, tools, _clean):
+    """The test command writes an untracked file INTO the folder: the folder
+    as the check left it is the new baseline, so a quiet redraw of the prompt
+    keeps the line and offers nothing; a real change by the tool afterwards
+    still offers the press."""
+    keep(app, repo, command(tools, "artifact"))
+    async with client(app) as c:
+        tid = await open_terminal(c, repo)
+        s = app.state.platform.terminals.get(tid)
+        feed(s, WORKING)
+        assert not offered(await activity_check(c, tid))  # the first look
+        change(repo)
+        feed(s, IDLE)
+        _clean.t += FC.READ_EVERY_S + 1
+        assert offered(await activity_check(c, tid))
+        assert (await c.post(f"/terminals/{tid}/check")).json()["check"]["state"] == "checking"
+        got = await done(c, tid)
+        assert (repo / "artifact.snap").exists() and runs(tools) == 1
+        line = got["line"]
+        assert line.startswith("Checked by Iron Jarvis: 1 test ran, 0 passed.")
+        for _ in range(2):
+            feed(s, "\n> ")  # the quiet tool redraws its prompt
+            _clean.t += FC.READ_EVERY_S + 1
+            after = await activity_check(c, tid)
+            assert after and after.get("state") == "done" and after.get("line") == line, after
+            assert not offered(after)
+        # The coding tool changes the folder again: offered, the old line goes.
+        (repo / "app.py").write_text("x = 3\n", encoding="utf-8")
+        feed(s, IDLE)
+        _clean.t += FC.READ_EVERY_S + 1
+        again = await activity_check(c, tid)
+        assert offered(again) and again.get("state") is None, again
+        assert runs(tools) == 1
+        app.state.platform.terminals.kill(tid)
+
+
+async def test_a_terminal_opened_during_a_slow_activity_read_keeps_its_check(app, repo, _clean, monkeypatch):
+    """The activity read forgets only terminals that are closed WHEN IT
+    PRUNES, never ones missing from the list it took at its start: a
+    terminal opened and pressed while another terminal's folder was being
+    read keeps its state and its running check."""
+    real = FC.snapshot
+    born: dict = {}
+
+    def slow(folder):
+        if not born:
+            # While this read runs, another terminal is opened and pressed.
+            born["s"] = s2 = app.state.platform.terminals.create(cwd=str(repo), backend=FakeBackend(),
+                                                                 agent_cli="claude")
+            with FC._LOCK:
+                FC._pane(s2.id, str(repo)).ask = "a question on the new terminal"
+        return real(folder)
+
+    async with client(app) as c:
+        tid = await open_terminal(c, repo)
+        monkeypatch.setattr(FC, "snapshot", slow)
+        await activity_check(c, tid)  # the first look reads the folder (slow)
+        s2 = born["s"]
+        assert s2.id in FC._PANES, "the new terminal's check state was forgotten"
+        assert FC.state_of(s2.id)["state"] == "ask"
+        # A terminal that is not open is still forgotten by the next read.
+        with FC._LOCK:
+            FC._pane("term_closed00000", str(repo))
+        await activity_check(c, tid)
+        assert "term_closed00000" not in FC._PANES and s2.id in FC._PANES
+        app.state.platform.terminals.kill(s2.id)
+        app.state.platform.terminals.kill(tid)
+
+
 async def test_a_proposed_command_is_shown_first_and_runs_only_on_its_yes(app, repo, tools, _clean):
     hdir = repo / ".ironjarvis" / "harness"
     hdir.mkdir(parents=True)
@@ -530,4 +603,38 @@ async def test_chat_reads_a_terminals_check_from_iron_jarviss_own_record(app, re
                                 f"written {got['at']}.)")
         missing = await tool.execute({"terminal": "no such terminal"}, None)
         assert not missing.ok and missing.error == "There is no open Build terminal that matches."
+        # Chat cannot press it, so its answer opens THAT terminal on Build
+        # (where the press and the line are): before a check and after one.
+        from iron_jarvis.daemon.doors import door_for
+
+        want = {"href": f"/terminals?focus={tid}", "label": "Open the terminal on Build"}
+        assert door_for("coding_reply_check", before) == want
+        assert door_for("coding_reply_check", after) == want
+        # From a paired phone: the words every /terminals route gives it,
+        # and no terminal's name or folder.
+        from iron_jarvis.phone.allowed import TERMINALS_PC_ONLY
+        from iron_jarvis.phone.context import as_phone
+
+        with as_phone("phone_test1", "Test phone", True):
+            phoned = await tool.execute({"terminal": "builder"}, None)
+        assert not phoned.ok and phoned.error == TERMINALS_PC_ONLY
+        assert "builder" not in str(phoned.output or "") and str(repo) not in str(phoned.output or "")
+        assert door_for("coding_reply_check", phoned) is None
         p.terminals.kill(tid)
+
+
+def test_a_terminal_door_is_built_from_a_terminal_id_only():
+    """The door is built from the terminal's id alone (``term_<hex>``); any
+    other text, or a Build › Code answer (no terminal), opens no door."""
+    from iron_jarvis.daemon.doors import door_for
+
+    def res(data):
+        return SimpleNamespace(ok=True, data=data, output="")
+
+    assert door_for("coding_reply_check", res({"terminal": "term_0123abcd4567"}))["href"] == (
+        "/terminals?focus=term_0123abcd4567")
+    for bad in ("term_x/../settings", "/settings", "term_", "chat_abcd1234", "", None, 7,
+                "term_abcd&focus=other"):
+        assert door_for("coding_reply_check", res({"terminal": bad})) is None, bad
+    assert door_for("coding_reply_check", res({"session": "chat_abcd1234", "tests": "passed"})) is None
+    assert door_for("coding_reply_check", res(None)) is None

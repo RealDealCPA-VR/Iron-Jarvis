@@ -134,7 +134,8 @@ job waiting for an answer — one quiet line appears above the chat box, with
 When you run Claude Code, Codex or another coding tool yourself in a Build
 terminal, Iron Jarvis can now check its work the way it checks a Build ›
 Code reply. When the tool goes quiet at its prompt after changing files in
-the terminal's folder, the terminal's header offers **Check this folder**.
+the folder the terminal was opened in, the terminal's header offers **Check
+this folder**.
 Press it, and Iron Jarvis runs the folder's own tests itself and writes one
 line under the header:
 
@@ -144,7 +145,9 @@ line under the header:
 terminal ends, so it only offers. Nothing is offered while the tool is
 working, while it waits for your answer, or when Iron Jarvis cannot tell
 what it is doing. The folder has to be a git repository: that is how Iron
-Jarvis tells that it changed.
+Jarvis tells that it changed. What the tests themselves leave in the folder
+does not count as a change, so the line stays until the tool changes the
+folder again. A `cd` typed inside the terminal is not followed.
 
 **The command is shown first.** Iron Jarvis uses the test command you
 already said yes to for that folder in Build › Code. Otherwise the line asks
@@ -160,7 +163,9 @@ terminal, Emergency stop and closing Iron Jarvis end it too.
 
 **Ask in chat.** "Did the tests pass in my Claude Code terminal?" is
 answered from Iron Jarvis's own record of the check. Chat does not start a
-check: the press in the terminal does.
+check: the press in the terminal does, so chat's answer has a button that
+opens that terminal on Build. From a paired phone, chat says that terminals
+open on your PC only.
 
 ---
 

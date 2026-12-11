@@ -90,14 +90,17 @@ _SECRETS = (
     "Settings › Connections."
 )
 
+#: The phone's refusal of anything about Build terminals: the routes below,
+#: and chat's ``coding_reply_check`` asked about a terminal (22-d).
+TERMINALS_PC_ONLY = "Terminals open on your PC only. Open this on your PC: Build."
+
 #: Matched against the route's TEMPLATE (``/comm/channels/{name}``), never a
 #: path the phone typed. First match wins.
 REFUSED: tuple[Refusal, ...] = (
     _r("secrets", ANY, r"^/(secrets|vault)(/|$)", _SECRETS, _CONNECTIONS),
     _r("secrets", {"POST"}, r"^/config/secret$", _SECRETS, _CONNECTIONS),
     _r("secrets", {"POST"}, r"^/connections/\{provider\}/key$", _SECRETS, _CONNECTIONS),
-    _r("terminals", ANY, r"^/terminals(/|$)",
-       "Terminals open on your PC only. Open this on your PC: Build.", "/terminals"),
+    _r("terminals", ANY, r"^/terminals(/|$)", TERMINALS_PC_ONLY, "/terminals"),
     _r("destinations", {"POST"}, r"^/comm/channels$",
        "Destinations are added on your PC. Open this on your PC: Settings › Connections.", _CONNECTIONS),
     _r("destinations", {"DELETE"}, r"^/comm/channels/\{name\}$",

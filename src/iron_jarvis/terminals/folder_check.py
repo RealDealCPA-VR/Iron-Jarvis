@@ -30,11 +30,16 @@ run by itself:
   terminal's row of ``GET /terminals/activity``). Nothing is sent to the
   coding tool and nothing is written to the folder.
 
-PACING. The offer is worked out only when the Build page reads the
-terminals (its poll runs only while the Terminal view is on screen) and git
-is read at most once per terminal every :data:`READ_EVERY_S`, only when the
-terminal printed since the last read while its tool is quiet. A quiet
-terminal that prints nothing costs no git read at all.
+PACING. The offer is worked out whenever something reads the terminals'
+activity (``GET /terminals/activity``: the Build page while its Terminal
+view is on screen, the bell every 15 s, Chat › Code while it is shown, and
+the desktop app), and git is read at most once per terminal every
+:data:`READ_EVERY_S`, only when the terminal printed since the last read
+while its tool is quiet. A quiet terminal that prints nothing costs no git
+read at all, however often it is read.
+
+THE FOLDER is the one the terminal was opened in (``session.cwd``); a ``cd``
+typed inside the shell is not followed.
 
 STOPS. A running check ends on the side line's Stop, when its terminal
 closes (``TerminalManager.kill`` calls :func:`forget`), on Emergency stop
@@ -471,6 +476,15 @@ async def _drive(platform: Any, pid: str, p: _Pane, run: Any, folder: str, comma
                                         timeout_s=timeout_s, **files)
         rec = dict(proof.record)
         rec["line"] = line_for(rec)
+        # The folder as the check LEFT it is the next baseline: what the test
+        # command itself wrote there (a snapshot file, a coverage folder, a
+        # cache git does not ignore) is not a change by the coding tool, so it
+        # never takes the line away or offers the press again. (The tool is
+        # quiet while it checks; a git read that cannot say keeps the folder
+        # as it was when the check began.)
+        after = await asyncio.to_thread(snapshot, folder)
+        if after is not None:
+            snap = after
     except asyncio.CancelledError:
         _stop(run, PROOF.WHY_CLOSING)
         rec = _record(check_id, PROOF.TESTS_NOT_RUN, PROOF.WHY_CLOSING, command=command)
@@ -486,8 +500,8 @@ async def _drive(platform: Any, pid: str, p: _Pane, run: Any, folder: str, comma
                 p.offer = False
                 p.read_key = None
                 if snap is not None:
-                    # The folder as it was when the check began: the next
-                    # offer needs a change after it.
+                    # The folder as the check left it (or as it was when the
+                    # check began): the next offer needs a change after it.
                     p.baseline, p.baseline_seq = snap, seq
 
 
@@ -544,13 +558,21 @@ def stop_all(why: str = "emergency") -> list[str]:
     return out
 
 
-def prune(live: "set[str]") -> None:
-    """Forget every terminal that is no longer listed (a backstop to
-    :func:`forget`)."""
+def prune(is_open: Any) -> None:
+    """Forget every terminal that is no longer open (a backstop to
+    :func:`forget`). ``is_open(pid)`` is asked AT PRUNE TIME, one terminal at
+    a time (never a list taken earlier: a terminal opened and pressed while a
+    slow activity read ran is open and keeps its check). A terminal whose
+    state cannot be told is kept. Never raises."""
     with _LOCK:
-        gone = [pid for pid in _PANES if pid not in live]
-    for pid in gone:
-        forget(pid)
+        pids = list(_PANES)
+    for pid in pids:
+        try:
+            gone = not is_open(pid)
+        except Exception:  # noqa: BLE001 — cannot tell: kept (forget() still runs on close)
+            continue
+        if gone:
+            forget(pid)
 
 
 def reset() -> None:

@@ -210,6 +210,9 @@ _NOTICE_DOOR = re.compile(r"/chat\?new=1&folder=[A-Za-z0-9%._~-]{1,1200}")
 _NOTICE_ASK_DOOR = re.compile(r"/chat\?new=1&ask=[A-Za-z0-9%._~-]{1,3600}")
 #: Next leaps 23-c: a Chat › Code session's id (the council's door).
 _SESSION_ID = re.compile(r"chat_[A-Za-z0-9]{4,40}")
+#: 22-d: a Build terminal's id (``core/ids.new_id("term")``), the one shape a
+#: terminal door is built from.
+_TERMINAL_ID = re.compile(r"term_[A-Za-z0-9]{4,40}")
 
 
 def door_for(tool_name: str, result: Any) -> dict[str, str] | None:
@@ -249,6 +252,20 @@ def door_for(tool_name: str, result: Any) -> dict[str, str] | None:
             sid = str(data.get("session_id") or "") if isinstance(data, dict) else ""
             if _SESSION_ID.fullmatch(sid):
                 return {"href": f"/chat?view=code&session={sid}", "label": "Open the council's session"}
+        except Exception:  # noqa: BLE001 — no door beats no reply
+            pass
+        return None
+    if tool_name == "coding_reply_check":
+        # 22-d (R5.13): chat answered about a Build terminal's check (it never
+        # starts one: the press is on the terminal), so the door opens THAT
+        # terminal on Build, where Check this folder and its line are. Built
+        # from the terminal's id only, never the tool's text; a Build › Code
+        # answer has no door.
+        try:
+            data = getattr(result, "data", None)
+            tid = str(data.get("terminal") or "") if isinstance(data, dict) else ""
+            if _TERMINAL_ID.fullmatch(tid):
+                return {"href": f"/terminals?focus={tid}", "label": "Open the terminal on Build"}
         except Exception:  # noqa: BLE001 — no door beats no reply
             pass
         return None
