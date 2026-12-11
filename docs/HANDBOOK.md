@@ -129,6 +129,43 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## The council works in a folder that is not a repository (v1.720.0)
+
+The council (*The council: one task, several coding tools* below) used to
+need a folder that is a repository. Now it works in any folder you pick.
+
+**The start card asks first.** In a folder that is not a repository the
+start card says **This folder is not a repository.** and offers **Make this
+folder a repository** (the same press as before: a first saved copy of the
+folder's files). Press it and the card is read again, with each attempt on
+its own branch as usual. Or press **Start** anyway: "Each attempt works on a
+plain copy. Keep copies its changed files into your folder, and your
+replaced files go to the trash first." The council's chip in the new-session
+box says the same, and picking only models works here too: they start from
+the same card.
+
+**What a plain copy leaves out.** Each attempt gets its own copy of the
+folder in Iron Jarvis's own folder (up to 10,000 files and 1 GB). Files that
+look like secrets (such as `.env`) and dependency folders (such as
+`node_modules`) are never copied; the card names what was left out.
+
+**Keep.** Keep copies the kept attempt's changed, new and removed files into
+your folder, and nothing else. Every file it replaces or removes is copied to
+the trash first. If you changed one of those files in your folder after the
+council started, Keep stops, says which, and writes nothing. A new file that
+looks like a secret is never written; the card says so. Every attempt's copy
+then goes to the trash.
+
+**Undo Keep.** A kept card offers **Undo Keep** (press it twice). It puts
+every file back as it was before Keep, as long as each one is still exactly
+as Keep left it; if you changed one since, it says which and changes
+nothing. What Keep had written goes to the trash, never deleted. Undo works
+once.
+
+**Discard all** moves every copy to the trash; your folder is not changed.
+
+---
+
 ## Schedules, rules and goals can browse in the Jarvis browser on their own (v1.719.0)
 
 A schedule, a rule or a goal can now use the **Jarvis browser** with nobody
