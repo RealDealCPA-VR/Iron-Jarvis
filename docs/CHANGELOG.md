@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.719.0
+
+**Schedules, rules and goals can browse in the Jarvis browser on their own.** A schedule, a rule or a goal can now use the **Jarvis browser** with nobody there, without a recording.
+
 ## v1.718.0
 
 **Compare with the last time you did it.** When you pick a folder for a new chat, its card now also says when you last did the same work, and what came of it: **Last time you did this (March 2025): 4 files, 2 decisions.**
@@ -12,7 +16,7 @@
 
 ## v1.716.0
 
-**Schedules, rules and goals can browse in the Jarvis browser on their own.** A schedule, a rule or a goal can now use the **Jarvis browser** with nobody there, without a recording. **Sort a messy folder into folders and clear names.** A folder full of mixed files (a Downloads folder, a desktop, a folder of scans and bills) can be sorted the same way a scanned pile is: after you check the plan, with one press, and with one Undo that puts everything back.
+**Sort a messy folder into folders and clear names.** A folder full of mixed files (a Downloads folder, a desktop, a folder of scans and bills) can be sorted the same way a scanned pile is: after you check the plan, with one press, and with one Undo that puts everything back.
 
 ## v1.715.0
 
@@ -77,7 +81,3 @@
 ## v1.701.0
 
 **Ask the council from Build › Code, or in any chat.** The council (*The council: one task, several coding tools* below) is no longer only in Chat › Code.
-
-## v1.700.0
-
-**A reply at work shows one line, not a list.** While Iron Jarvis works on a reply in chat, you now see one quiet line where there used to be a growing list of steps.

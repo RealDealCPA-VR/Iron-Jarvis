@@ -1,7 +1,7 @@
 # Iron Jarvis — The Handbook
 
 *The user guide. What this app is, how to work it daily, and the rules it
-holds itself to. Current as of v1.718.0 (2026-11-19).*
+holds itself to. Current as of v1.719.0 (2026-11-19).*
 
 ---
 
@@ -129,7 +129,7 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
-## Schedules, rules and goals can browse in the Jarvis browser on their own (v1.718.0)
+## Schedules, rules and goals can browse in the Jarvis browser on their own (v1.719.0)
 
 A schedule, a rule or a goal can now use the **Jarvis browser** with nobody
 there, without a recording. It reads pages on sites you allowed, and clicks
