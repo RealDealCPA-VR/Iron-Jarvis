@@ -83,3 +83,75 @@ def test_no_run_gives_itself_a_yes(site_tool):
     finally:
         close_chat_turn()
     assert platform.jarvis_browser.sites.get("mail.example") is None
+
+
+# --------------------------------------------------------------------------- #
+# 07-c review: taking something back is not a yes
+# --------------------------------------------------------------------------- #
+
+
+def test_a_take_back_asks_nothing_and_works_from_other_work(site_tool):
+    """"stop letting the Jarvis browser run on mail.example with nobody there",
+    said on the phone (no chat-page turn): no card, and it is written.
+    MUTATION (red): treat every 'act' as a yes in ``JarvisSites.widens`` (or
+    refuse anything but a chat page in ``execute``) -> a card, then
+    NOT_A_RUN."""
+    platform, tool = site_tool
+    sites = platform.jarvis_browser.sites
+    sites.set_unattended("mail.example", True)
+    ctx = _ctx(platform)  # no chat-page turn is open
+    back = {"site": "mail.example", "may": "act", "nobody_there": False}
+    assert asyncio.run(tool.spend_check(back, ctx)) is None
+    res = asyncio.run(tool.execute(back, ctx))
+    assert res.ok, res.output
+    assert sites.get("mail.example") == {**sites.get("mail.example"), "access": "act", "unattended": False}
+    # Narrower still: read only, then off. No card, written.
+    for may in ("read", "off"):
+        args = {"site": "mail.example", "may": may}
+        assert asyncio.run(tool.spend_check(args, ctx)) is None
+        assert asyncio.run(tool.execute(args, ctx)).ok
+        assert sites.get("mail.example")["access"] == may
+
+
+def test_the_card_says_what_the_row_will_be(site_tool):
+    """'act' on a site that may already run with nobody there changes
+    nothing and asks nothing; 'act' on a read-only site asks "(each action
+    asks)"; nobody_there true asks with those words. MUTATION (red): build
+    the card from the arguments alone (drop the row's look) -> 'act' on the
+    row at act + nobody there shows a card."""
+    platform, tool = site_tool
+    sites = platform.jarvis_browser.sites
+    ctx = _ctx(platform)
+    sites.set_unattended("a.example", True)
+    assert asyncio.run(tool.spend_check({"site": "a.example", "may": "act"}, ctx)) is None
+    open_chat_turn(lambda req: True)
+    try:
+        res = asyncio.run(tool.execute({"site": "a.example", "may": "act"}, _ctx(platform)))
+    finally:
+        close_chat_turn()
+    assert res.ok and sites.get("a.example")["unattended"] is True
+    assert "with nobody there" in res.output and "each action asks" not in res.output
+    sites.set_access("b.example", "read")
+    card = asyncio.run(tool.spend_check({"site": "b.example", "may": "act"}, ctx))
+    assert card is not None and card.words.endswith("(each action asks)"), card
+    sites.set_access("c.example", "act")
+    card = asyncio.run(tool.spend_check({"site": "c.example", "may": "act", "nobody_there": True}, ctx))
+    assert card is not None and "with nobody there" in card.words
+
+
+def test_a_take_back_that_became_a_yes_is_judged_at_the_write(site_tool):
+    """The look and the write are one step (``JarvisSites.change``): 'read'
+    judged with no card on a site that could act; its row is forgotten
+    before the write; from other work the write is now a yes and is refused,
+    nothing written. MUTATION (red): pass ``may_widen=True`` -> the row is
+    made."""
+    platform, tool = site_tool
+    sites = platform.jarvis_browser.sites
+    sites.set_access("mail.example", "act")
+    ctx = _ctx(platform)
+    args = {"site": "mail.example", "may": "read"}
+    assert asyncio.run(tool.spend_check(args, ctx)) is None
+    sites.delete("mail.example")
+    res = asyncio.run(tool.execute(args, ctx))
+    assert not res.ok and res.output == JT.NOT_A_RUN
+    assert sites.get("mail.example") is None

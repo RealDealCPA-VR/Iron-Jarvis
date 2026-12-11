@@ -22,6 +22,7 @@ Every method here is BLOCKING (SQLite): call it through ``asyncio.to_thread``.
 
 from __future__ import annotations
 
+import threading
 from datetime import datetime
 from typing import Any
 from urllib.parse import urlsplit
@@ -154,6 +155,60 @@ class JarvisSites:
             db.commit()
             db.refresh(rec)
             return _row(rec)
+
+    #: One lock for :meth:`change`: its look at the row and its write.
+    _CHANGE_LOCK = threading.Lock()
+
+    @staticmethod
+    def resulting(before: "dict[str, Any] | None", access: str, nobody_there: "bool | None") -> tuple[str, bool]:
+        """The ``(access, unattended)`` a change leaves (07-c): ``act`` keeps
+        "may run with nobody there" as it was unless ``nobody_there`` says
+        otherwise; anything but ``act`` turns it off. Pure."""
+        if access != ACCESS_ACT:
+            return access, False
+        if nobody_there is None:
+            kept = bool(before) and before.get("access") == ACCESS_ACT and bool(before.get("unattended"))
+            return ACCESS_ACT, kept
+        return ACCESS_ACT, bool(nobody_there)
+
+    @staticmethod
+    def widens(before: "dict[str, Any] | None", after: tuple[str, bool]) -> bool:
+        """Whether a change lets the Jarvis browser do MORE on the site than
+        its row does now (a yes), rather than the same or less (taking it
+        back). Pure."""
+        rank = {ACCESS_OFF: 0, ACCESS_READ: 1, ACCESS_ACT: 2}
+        old_access = str((before or {}).get("access") or ACCESS_OFF)
+        old_nobody = bool((before or {}).get("unattended")) and old_access == ACCESS_ACT
+        return rank.get(after[0], 0) > rank.get(old_access, 0) or (after[1] and not old_nobody)
+
+    def change(
+        self, host: str, access: str, nobody_there: "bool | None", *, may_widen: bool
+    ) -> tuple[dict[str, Any], bool]:
+        """07-c: set what the Jarvis browser may do on ``host`` as said in
+        chat. The look at the row and the write are under ONE lock and one
+        transaction, so a change judged as taking a yes back cannot become a
+        yes in between. Returns ``(row, widened)``; raises
+        :class:`PermissionError` (nothing written) when it would widen and
+        ``may_widen`` is False. BLOCKING."""
+        key = clean_host(host)
+        if not key:
+            raise ValueError("a site needs a host name, like example.com")
+        if access not in SITE_ACCESS:
+            raise ValueError("access must be off, read or act")
+        with self._CHANGE_LOCK, Session(self._engine) as db:
+            rec = db.get(JarvisBrowserSite, key)
+            before = _row(rec) if rec is not None else None
+            after = self.resulting(before, access, nobody_there)
+            widened = self.widens(before, after)
+            if widened and not may_widen:
+                raise PermissionError(key)
+            if rec is None:
+                rec = JarvisBrowserSite(host=key, access=after[0])
+            rec.access, rec.unattended = after[0], after[1]
+            db.add(rec)
+            db.commit()
+            db.refresh(rec)
+            return _row(rec), widened
 
     def unattended_ok(self, host: str) -> bool:
         """``act`` AND ``unattended`` on ``host``. Never raises."""

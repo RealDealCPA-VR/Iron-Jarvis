@@ -17,8 +17,10 @@ risk door, the same approvals as Your browser.
   may run there with nobody there (a schedule, a rule or a goal). A yes is
   asked on its own card EVERY time, by the site's name, Allow once only, and
   only where the person is in front of it (``attended_only``; the tool itself
-  refuses anything that is not a chat-page turn). Switching a site off, or
-  taking "with nobody there" back, needs no card.
+  refuses a yes from anything that is not a chat-page turn). A change that
+  only takes something back (off, read on a site that may act, "with nobody
+  there" off) needs no card, from any work but a coding tool, another
+  computer or a Jarvis browser run.
 
 No tool here takes a password or any other secret. Both refuse a coding tool
 over the outward connection (``mcp:`` sessions) and another computer's task
@@ -168,8 +170,10 @@ NOT_A_RUN = (
 )
 
 
-def _site_card_words(host: str, may: str, nobody_there: bool) -> str:
-    if may == "read":
+def _site_card_words(host: str, after: "tuple[str, bool]") -> str:
+    """The card's words for the row the change leaves (``after``)."""
+    access, nobody_there = after
+    if access == "read":
         return f"Let the Jarvis browser open and read {host}"
     if nobody_there:
         return (
@@ -188,8 +192,8 @@ class JarvisBrowserSiteTool(Tool):
         "read its pages), 'act' (read, click and type; each action asks), or 'off'. With "
         "nobody_there true (only with 'act') a schedule, a rule or a goal may act there with "
         "nobody there; paying, deleting and passwords still stop. Granting asks the user on a "
-        "card every time; 'off' or nobody_there false takes it back with no card. Use it only "
-        "when the user asked for that site."
+        "card every time; a change that only takes something back ('off', 'read' on a site that "
+        "may act, nobody_there false) needs no card. Use it only when the user asked for that site."
     )
     permission_key = "jarvis_browser_site"
     input_schema = {
@@ -212,36 +216,48 @@ class JarvisBrowserSiteTool(Tool):
         self.runtime = runtime
 
     @staticmethod
-    def _read(args: dict[str, Any]) -> "tuple[str, str, bool]":
+    def _read(args: dict[str, Any]) -> "tuple[str, str, bool | None]":
         from .jarvis_sites import clean_host
 
         host = clean_host(str((args or {}).get("site") or ""))
         may = str((args or {}).get("may") or "").strip().lower()
-        nobody = (args or {}).get("nobody_there") is True and may == "act"
+        raw = (args or {}).get("nobody_there")
+        nobody = raw if isinstance(raw, bool) and may == "act" else None
         return host, may, nobody
 
     async def spend_check(self, args: dict[str, Any], ctx: ToolContext) -> "SpendCheck | None":
-        """A yes asks on its own card EVERY time, by the site's name: Allow
-        once only, never lifted by an earlier yes or by Auto, and refused in
-        words where nobody can be asked (D-07.3). Taking it back asks
+        """A yes (a change that lets the Jarvis browser do MORE on the site
+        than its row does now) asks on its own card EVERY time, by the site's
+        name, in words for the row it leaves: Allow once only, never lifted
+        by an earlier yes or by Auto, and refused in words where nobody can
+        be asked (D-07.3). A change that only takes something back asks
         nothing."""
         host, may, nobody = self._read(args)
-        if not host or may not in ("read", "act"):
+        sites = getattr(self.runtime, "sites", None)
+        if not host or may not in SITE_MAY or sites is None:
+            return None
+        try:
+            before = await asyncio.to_thread(sites.get, host)
+        except Exception:  # noqa: BLE001 — unreadable: treat as a yes (it asks)
+            before = None
+        after = sites.resulting(before, may, nobody)
+        if not sites.widens(before, after):
             return None
         return SpendCheck(
             ask=True, once_only=True, attended_only=True, reason="page",
-            words=_site_card_words(host, may, nobody), cost_note="asks every time",
+            words=_site_card_words(host, after), cost_note="asks every time",
         )
 
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         from . import unattended as _unattended
 
         host, may, nobody = self._read(args)
-        granting = may in ("read", "act")
-        # A yes is the person's, in a chat on this PC (its card was answered
-        # there); never an agent run's, a phone message's, a coding tool's or
-        # another computer's. Taking a yes back is refused only from outside.
-        if _outside(ctx) or _unattended.in_run(ctx) or (granting and not _from_a_chat_page(ctx)):
+        # Never a coding tool's or another computer's, nor a Jarvis browser
+        # run's. A yes is the person's, in a chat on this PC (its card was
+        # answered there): judged with the write, under one lock
+        # (``JarvisSites.change``). Taking something back is allowed from any
+        # other work too (a phone message, an agent run).
+        if _outside(ctx) or _unattended.in_run(ctx):
             return ToolResult(ok=False, error=NOT_A_RUN, output=NOT_A_RUN)
         sites = getattr(self.runtime, "sites", None)
         if sites is None:
@@ -251,15 +267,15 @@ class JarvisBrowserSiteTool(Tool):
         if may not in SITE_MAY:
             text = "may must be off, read or act. Nothing was changed."
             return ToolResult(ok=False, error=text, output=text)
-        if may == "act" and nobody:
-            row = await asyncio.to_thread(sites.set_unattended, host, True)
-        else:
-            row = await asyncio.to_thread(sites.set_access, host, may)
-            if may == "act" and (args or {}).get("nobody_there") is False:
-                row = await asyncio.to_thread(sites.set_unattended, host, False)
-        if may == "off":
+        try:
+            row, _widened = await asyncio.to_thread(
+                sites.change, host, may, nobody, may_widen=_from_a_chat_page(ctx)
+            )
+        except PermissionError:
+            return ToolResult(ok=False, error=NOT_A_RUN, output=NOT_A_RUN)
+        if row.get("access") == "off":
             text = f"The Jarvis browser will not open {host} now."
-        elif may == "read":
+        elif row.get("access") == "read":
             text = f"The Jarvis browser may now open and read {host}; it does not click or type there."
         elif row.get("unattended"):
             text = (
