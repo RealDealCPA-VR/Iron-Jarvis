@@ -50,7 +50,11 @@ class ScheduleCreateTool(Tool):
         "and details then, so they need not be asked for first. To run a skill "
         "the user recorded in the browser, by itself in the Jarvis browser, give "
         "`task` plus `payload` {\"browser\": \"jarvis\", \"replay\": <the "
-        "recording's name>}; the user then presses Allow on its row. Otherwise "
+        "recording's name>}; the user then presses Allow on its row. For a task "
+        "that must use a website with nobody there (read a page, or click and type "
+        "where the user allowed it), give `browser` \"jarvis\" (no replay): the "
+        "task's agent then works in the Jarvis browser, inside each site's yes; a "
+        "site without one stops the run and the user is told what to say. Otherwise "
         "`kind` is 'workflow' (default — `payload` is a workflow definition) or "
         "'event' (`payload` carries the event to publish). A task schedule is rehearsed on its "
         "NEXT fire (nothing changes; the report comes to this chat) and runs for real only once "
@@ -86,6 +90,14 @@ class ScheduleCreateTool(Tool):
                 ),
             },
             "report_when": {"type": "string", "enum": ["always", "changed", "changed_brief"]},
+            "browser": {
+                "type": "string",
+                "enum": ["jarvis"],
+                "description": (
+                    "A task schedule only: \"jarvis\" lets the task's agent use the Jarvis browser "
+                    "with nobody there, inside each site's yes. Leave it out otherwise."
+                ),
+            },
         },
         "required": ["name"],
     }
@@ -162,6 +174,11 @@ class ScheduleCreateTool(Tool):
             payload = dict(payload or {})
             if task:
                 payload["task"] = task
+            if args.get("browser") is not None:
+                # Next leaps 07-c: the run's browser, checked with the other
+                # knobs below (refused while the Jarvis browser is off, and
+                # anything but "jarvis").
+                payload["browser"] = args.get("browser")
             # Intent-first release 5: a kept list is written only by the
             # understanding step, never by the model's payload. What this
             # chat reply's own step read in the USER's message is kept with
@@ -192,6 +209,8 @@ class ScheduleCreateTool(Tool):
         elif task:
             return ToolResult(ok=False, error=(
                 f"`task` makes a task schedule; leave `kind` out, or set it to 'task' (not {kind!r})"))
+        elif args.get("browser") is not None:
+            return ToolResult(ok=False, error="`browser` is for a task schedule (give `task`).")
         if report_when != _shape.REPORT_WHEN_ALWAYS and kind != "task":
             return ToolResult(ok=False, error=_shape.NOT_A_TASK_WORDS)
         # THE SCRIPT KNOB IS THE USER'S (v1.299.0): a pre-run command runs on
