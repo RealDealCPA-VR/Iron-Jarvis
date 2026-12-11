@@ -1,10 +1,11 @@
 """That's wrong for every kind of memory — the routes (next leaps 15-b, R3.20).
 
-* ``POST /memory/used/fix {turn_id, kind, item_id, action, text?, thread_id?, line?}``
+* ``POST /memory/used/fix {turn_id, kind, item_id, action, text?, thread_id?, line?, session_id?}``
   → ``{ok, state, summary, action_id, kept}``: one item of a reply's ``used``
   list fixed where it is kept (``memory/fix.apply``). The item must be in THAT
   reply's list (the list this process kept for ``turn_id``, else the reply
-  saved in chat ``thread_id`` with that ``turnId``) and offer ``action``;
+  saved in chat ``thread_id`` with that ``turnId``; 15-c: with
+  ``session_id``, the list agent run ``session_id`` kept on its row) and offer ``action``;
   anything else is refused and nothing changes. On a recap, ``line`` is the
   ONE line that is wrong (``memory/fix.pick_line``). ``action_id`` is the ledger
   row whose ``POST /undo/{id}`` puts it back ("" when there was nothing to
@@ -36,6 +37,9 @@ class FixBody(BaseModel):
     thread_id: str = ""
     #: A recap: the one line that is wrong, as the reply carried it.
     line: str | None = None
+    #: Next leaps 15-c: an agent run's item: the run (its session id) whose
+    #: own kept list must hold it, in place of a chat reply's turn.
+    session_id: str = ""
 
 
 def register(app: FastAPI, d) -> None:
@@ -47,12 +51,17 @@ def register(app: FastAPI, d) -> None:
         from ...memory import fix as F
 
         def _do() -> dict[str, Any]:
-            items = F.turn_list(d.platform, body.turn_id[:200], body.thread_id[:200])
+            of_run = bool(body.session_id.strip())
+            if of_run:
+                # 15-c: an agent run's From memory line: ITS kept list.
+                items = F.run_items(d.platform, body.session_id[:200])
+            else:
+                items = F.turn_list(d.platform, body.turn_id[:200], body.thread_id[:200])
             if items is None:
-                raise F.FixRefused(F.REPLY_GONE, 404)
+                raise F.FixRefused(F.RUN_GONE if of_run else F.REPLY_GONE, 404)
             item = F.find_item(items, body.kind[:40], body.item_id[:200])
             if item is None:
-                raise F.FixRefused(F.NOT_IN_REPLY, 404)
+                raise F.FixRefused(F.NOT_IN_RUN if of_run else F.NOT_IN_REPLY, 404)
             fixed = F.apply(d.platform, item, body.action[:20], body.text, (body.line or "")[:800])
             action_id = F.journal(d.platform, item, fixed)
             return {"ok": True, "state": fixed.state, "summary": fixed.summary, "action_id": action_id,

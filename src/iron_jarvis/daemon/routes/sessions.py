@@ -1352,9 +1352,12 @@ def register(app: FastAPI, d) -> None:
         row["failure_detail"] = str(getattr(session, "failure_detail", "") or "")
         # v1.554.0 (next leaps 14-a): what the run's prompt carried that its
         # page lists among what it was given ("work": earlier work on record).
-        from ...agents.runtime import told_parts
+        from ...agents.runtime import run_used, told_parts
 
         row["told"] = told_parts(session)
+        # Next leaps 15-c: what the run was given from memory, for the run
+        # page's "From memory: N" line and its pop-up ([] and 0 when none).
+        row["used"], row["used_more"] = run_used(session)
         return {
             "session": row,
             "transcript": d.orchestrator.transcript(session_id) if transcript else None,
@@ -1384,17 +1387,19 @@ def register(app: FastAPI, d) -> None:
         )
         if not result.get("found"):
             raise HTTPException(status_code=404, detail="session not found")
-        if result.get("checked") is not None:
+        if result.get("checked") is not None or result.get("used"):
             # What Iron Jarvis checked names the run's files, sheets and
-            # figures. A chat's page draws the run's card from this answer
-            # and saves it on the chat, so the rule of the delivered card
-            # holds here too (``checks/turn.line_stays_home``): a run that
-            # keeps its words on this PC shows its line only where its own
-            # chat is Local only now. (A sync route: off the loop.)
+            # figures, and what memory gave it (15-c, ``used``) names what
+            # memory held. A chat's page draws the run's card from this
+            # answer and saves it on the chat, so the rule of the delivered
+            # card holds here too (``checks/turn.line_stays_home``): a run
+            # that keeps its words on this PC shows those lines only where
+            # its own chat is Local only now. (A sync route: off the loop.)
+            from ...agents.outcome import without_home_lines
             from ...checks.turn import line_stays_home
 
             if line_stays_home(d.platform.engine, session_id):
-                result = {k: v for k, v in result.items() if k != "checked"}
+                result = without_home_lines(result)
         return result
 
     @app.get("/sessions/{session_id}/plan")

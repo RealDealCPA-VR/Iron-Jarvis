@@ -282,14 +282,20 @@ def deliver_session_line(
             from ..providers.egress import thread_local_only
 
             chat_local_only = thread_local_only(engine, thread_id)
-        if isinstance(result, dict) and result.get("checked") is not None and keeps_words_home(session):
+        if (
+            isinstance(result, dict)
+            and (result.get("checked") is not None or result.get("used"))
+            and keeps_words_home(session)
+        ):
             # What Iron Jarvis checked names the run's files, sheets and
-            # figures: on a card in a chat that is not Local only it is left
-            # off (a read that fails is "not Local only").
+            # figures, and what memory gave it (15-c, ``used``) names what
+            # memory held: on a card in a chat that is not Local only they
+            # are left off (a read that fails is "not Local only").
             from ..providers.egress import thread_local_only as _local_only
+            from .outcome import without_home_lines
 
             if not (chat_local_only or _local_only(engine, thread_id)):
-                result = {k: v for k, v in result.items() if k != "checked"}
+                result = without_home_lines(result)
         line = line_for_session(session, result, who, chat_local_only=chat_local_only)
         if source is not None:
             # Idea 39 (39-a, review): Stop reporting pressed while this run was

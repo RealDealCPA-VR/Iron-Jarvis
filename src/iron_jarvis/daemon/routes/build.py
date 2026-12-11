@@ -1609,6 +1609,11 @@ class _ReplyWatch:
             refs = [r for r in (done.get("thread_refs") or []) if isinstance(r, dict)]
             if refs:
                 line["threadRefs"] = refs
+            # Next leaps 15-c: what the reply was given from memory (the
+            # lane's done frame, ``chat_turn.memory_used_receipt``), the
+            # chat's ``durable_turns.reply_line`` rule: only a non-empty
+            # list, and ``usedMore`` only above 0 beside it.
+            line.update(_durable.used_fields(done))
             # v1.414.0: a repeated correction, asked about under the reply
             # (learning/preferences). The line keeps the question; the
             # session's view reads its CURRENT answer from the row

@@ -446,6 +446,26 @@ def _meaning_offer_in(data: dict[str, Any]) -> bool:
         return False
 
 
+
+def used_fields(done: Any) -> dict[str, Any]:
+    """The reply line's ``used`` and ``usedMore`` from a done frame (next
+    leaps 15-a; 15-c: the coding session's reply line takes the same,
+    ``routes/build._ReplyWatch.lines``): ``used`` only when the list holds
+    an item (its dicts, at most 24), ``usedMore`` only above 0 beside it;
+    ``{}`` otherwise, so every other line is as before. Pure."""
+    out: dict[str, Any] = {}
+    used = (done or {}).get("used") if isinstance(done, dict) else None
+    if isinstance(used, list) and used:
+        items = [u for u in used if isinstance(u, dict)][:24]
+        if not items:
+            return out
+        out["used"] = items
+        # ... and how many more it was given than the list names.
+        more = done.get("used_more")
+        if isinstance(more, int) and not isinstance(more, bool) and more > 0:
+            out["usedMore"] = more
+    return out
+
 def reply_line(turn_id: str, frames: Any, status: str, *,
                handed_to: "str | None" = None) -> "dict[str, Any] | None":
     """The chat line a turn's stored frames make (third plan G6): what the
@@ -514,13 +534,7 @@ def reply_line(turn_id: str, frames: Any, status: str, *,
             # Next leaps 15-a: what the reply was given from memory, so a
             # reopened chat shows its "From memory" line (only when there is
             # something: every other line is as before).
-            used = (done or {}).get("used")
-            if isinstance(used, list) and used:
-                line["used"] = [u for u in used if isinstance(u, dict)][:24]
-                # ... and how many more it was given than the list names.
-                more = (done or {}).get("used_more")
-                if isinstance(more, int) and not isinstance(more, bool) and more > 0:
-                    line["usedMore"] = more
+            line.update(used_fields(done))
             # The intelligence plan, release 5: what Iron Jarvis checked on
             # the files the reply made, so a reply written home by the daemon
             # (and a reopened chat) shows its "Checked by Iron Jarvis" line

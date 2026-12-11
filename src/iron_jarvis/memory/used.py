@@ -23,8 +23,12 @@ the text, at the point they put it there, through :func:`note`:
 
 A note is kept only while a collector is open (:func:`run_collecting`, which
 ``chat_turn._gather_grounding`` wraps around EACH hop on its own thread), so
-an agent run, terminal help or another app that calls the same functions
-records nothing. Because the list is built where the text is built, it never
+terminal help or another app that calls the same functions records nothing.
+15-c: an AGENT RUN opens one around each of its own grounding hops
+(:func:`collect`, ``agents.runtime``: the lessons, the client block, the
+work block, the project's knowledge, the memory fabric) and keeps the list
+on its row (:func:`run_record`, ``Session.used_json``); a coding session's
+turn is a chat turn, so it already carries the chat's list. Because the list is built where the text is built, it never
 says more than the turn was told: what the client wall, the Local only rule
 or the injection scanner kept out was never noted. A hop that missed the
 soft deadline was not in the prompt, so its items are dropped with it. The
@@ -79,13 +83,15 @@ Text only, no I/O. Never raises out of :func:`note`, :func:`merge` or
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 import threading
 from collections import OrderedDict
+from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import datetime, timezone
-from typing import Any, Callable, Iterable
+from typing import Any, Callable, Iterable, Iterator
 
 log = logging.getLogger(__name__)
 
@@ -133,6 +139,10 @@ class Told(list):
     a hop's collector, and :func:`merge`'s answer. A plain list counts 0."""
 
     dropped: int = 0
+    #: 15-c: set when the collector that owns it was closed
+    #: (:func:`collect`): a hop still running after its caller moved on (a
+    #: wait that timed out) adds nothing more to it.
+    closed: bool = False
 
 
 _SINK: "ContextVar[Told | None]" = ContextVar("ij_memory_used_sink", default=None)
@@ -287,7 +297,7 @@ def note(kind: str, ref: object, label: object, **kw: Any) -> None:
     collector is open on this thread (:func:`run_collecting`); otherwise do
     nothing. Never raises: a fault leaves the item out, never the text."""
     sink = _SINK.get()
-    if sink is None:
+    if sink is None or sink.closed:
         return
     try:
         item = make(kind, ref, label, **kw)
@@ -306,7 +316,8 @@ def note(kind: str, ref: object, label: object, **kw: Any) -> None:
 
 def collecting() -> bool:
     """Is a collector open here? (A caller may skip building an item.)"""
-    return _SINK.get() is not None
+    sink = _SINK.get()
+    return sink is not None and not sink.closed
 
 
 def run_collecting(fn: Callable[[], Any]) -> "tuple[Any, Told]":
@@ -321,7 +332,25 @@ def run_collecting(fn: Callable[[], Any]) -> "tuple[Any, Told]":
         _SINK.reset(token)
 
 
-def merge(parts: Iterable[Iterable[dict[str, Any]]], *, own_chat: str = "") -> Told:
+@contextmanager
+def collect() -> Iterator[Told]:
+    """Next leaps 15-c: a collector opened around AWAITED work (an agent
+    run's grounding hop: its own ``asyncio.to_thread`` and wait copy this
+    context, so the hop's thread notes into it). Yields the hop's own
+    :class:`Told`; on the way out the collector is reset AND closed, so a
+    thread the caller stopped waiting for (a timed-out hop, whose text was
+    not in the prompt) can add nothing more. A hop whose text was left out
+    is dropped by its caller. Exceptions propagate unchanged."""
+    sink = Told()
+    token = _SINK.set(sink)
+    try:
+        yield sink
+    finally:
+        sink.closed = True
+        _SINK.reset(token)
+
+
+def merge(parts: Iterable[Iterable[dict[str, Any]]], *, own_chat: str = "", own_run: str = "") -> Told:
     """The hops' items in hop order, one per ``(kind, id)`` (the first one
     wins: a preference told by the lessons hop keeps its fixes when the
     memory fabric told it too). NOT capped here: :func:`finish_with_more`
@@ -335,10 +364,16 @@ def merge(parts: Iterable[Iterable[dict[str, Any]]], *, own_chat: str = "") -> T
     remembered from elsewhere: a ``chat`` item for it is left out (and not
     counted), or the box would open by itself under almost every follow-up
     and call the chat on screen an "Earlier chat" (D-15.1). The work block
-    already leaves the same chat out (``work_block(exclude_ref=…)``)."""
+    already leaves the same chat out (``work_block(exclude_ref=…)``).
+
+    ``own_run`` (15-c) is the same rule for an agent run: the session the
+    run IS. The fabric recalls past runs by their task, so a run's own row
+    comes back as a "past run"; it is the run itself, not memory, and a
+    ``run`` item for it is left out (and not counted)."""
     out = Told()
     seen: set[tuple[str, str]] = set()
     own = str(own_chat or "").strip()
+    own_r = str(own_run or "").strip()
     try:
         for part in parts or ():
             out.dropped += max(0, int(getattr(part, "dropped", 0) or 0))
@@ -347,6 +382,8 @@ def merge(parts: Iterable[Iterable[dict[str, Any]]], *, own_chat: str = "") -> T
                     continue
                 key = (str(item.get("kind") or ""), str(item.get("id") or ""))
                 if own and key == ("chat", own):
+                    continue
+                if own_r and key == ("run", own_r):
                     continue
                 if key in seen:
                     continue
@@ -472,6 +509,45 @@ def left_out(items: Iterable[dict[str, Any]]) -> int:
 
 
 # --------------------------------------------------------------------------- #
+# an agent run's list (next leaps 15-c)
+# --------------------------------------------------------------------------- #
+def run_record(used: Iterable[dict[str, Any]], more: object = 0) -> str:
+    """The JSON an agent run's row keeps (``Session.used_json``): its
+    finished ``used`` list (at most :data:`MAX_ITEMS`) and ``more``, the
+    count the cap left out. "" when nothing was given (the column's empty
+    value: an older row reads the same). Never raises ("" on a fault)."""
+    try:
+        items = [dict(i) for i in list(used or ()) if isinstance(i, dict)][:MAX_ITEMS]
+        if not items:
+            return ""
+        return json.dumps({"used": items, "more": max(0, int(more or 0))}, default=str)
+    except Exception:  # noqa: BLE001
+        log.debug("memory used: a run's list could not be kept", exc_info=True)
+        return ""
+
+
+def run_list(raw: object) -> "tuple[list[dict[str, Any]], int]":
+    """``(used, more)`` read back from :func:`run_record`'s JSON: only
+    items of a known kind with an id and a label, at most
+    :data:`MAX_ITEMS`, ``more`` 0 unless the list holds an item. ([], 0)
+    for "", NULL, an older row or anything unreadable. Never raises."""
+    try:
+        data = json.loads(str(raw or "") or "{}")
+        if not isinstance(data, dict):
+            return [], 0
+        items = [
+            dict(i) for i in (data.get("used") or [])
+            if isinstance(i, dict) and i.get("kind") in KINDS and str(i.get("id") or "").strip()
+            and str(i.get("label") or "").strip()
+        ][:MAX_ITEMS]
+        more = data.get("more")
+        more = int(more) if isinstance(more, int) and not isinstance(more, bool) and more > 0 else 0
+        return items, (more if items else 0)
+    except Exception:  # noqa: BLE001
+        return [], 0
+
+
+# --------------------------------------------------------------------------- #
 # the turns (next leaps 15-b)
 # --------------------------------------------------------------------------- #
 #: How many chat turns' lists this process keeps.
@@ -553,7 +629,7 @@ def forget_turns() -> None:
 __all__ = [
     "CHANGE_FIXES", "CONVERSATION_CHARS", "EXCLUDE_FIXES", "FIXES", "FIX_CORRECT", "FIX_EXCLUDE",
     "FIX_FORGET", "HOP_ITEMS", "KINDS", "LABEL_CHARS", "MAX_ITEMS", "PER_CHAT", "PREFERENCES_HREF",
-    "TURNS_KEPT", "Told", "collecting", "conversation", "finish", "finish_with_more", "forget_turns",
-    "item_ref", "last_items", "left_out", "make", "merge", "note", "remember_turn", "run_collecting",
+    "TURNS_KEPT", "Told", "collect", "collecting", "conversation", "finish", "finish_with_more", "forget_turns",
+    "item_ref", "last_items", "left_out", "make", "merge", "note", "remember_turn", "run_collecting", "run_list", "run_record",
     "stems", "turn_items", "where_of",
 ]

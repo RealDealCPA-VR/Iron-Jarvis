@@ -112,6 +112,10 @@ LINE_KEYS: tuple[str, ...] = (
     # preference and the earlier chats read.
     "adapted", "remembered", "threadRefs",
     "folderRules",
+    # Next leaps 15-c: what the reply was given from memory (the chat lane's
+    # ``used`` list, and ``usedMore``: how many more than it names), so a
+    # coding reply keeps its "From memory: N" line after a reload.
+    "used", "usedMore",
     # v1.414.0: a repeated correction offered as a standing preference
     # (learning/preferences — the chat's own Keep line).
     "suggestion",

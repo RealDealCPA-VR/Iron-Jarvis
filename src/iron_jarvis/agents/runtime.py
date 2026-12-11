@@ -58,6 +58,7 @@ from ..tools.rehearsal import holds as _rehearsal_holds
 from ..tools.rehearsal import rehearsal_of as _rehearsal_of
 from ..tools.reversible import call_reversible_flag
 from ..eval import reply_facts as _reply_facts
+from ..memory import used as _used
 from . import chat_delivery as _chat_delivery
 from . import decompose as _decompose
 from . import remote_ask as _remote_ask
@@ -1009,6 +1010,11 @@ RUN_STORY: "contextvars.ContextVar[RunStory | None]" = contextvars.ContextVar(
     "iron_jarvis_run_story", default=None
 )
 
+#: Next leaps 15-c: how many runs' From memory lists one runtime holds
+#: between the end of their prompt and their end (a run that never ends
+#: cannot grow it past this).
+USED_RUNS_KEPT = 64
+
 #: The part of a run's prompt its page names (``Session.told_json``):
 #: "Earlier work on record".
 TOLD_WORK = "work"
@@ -1267,6 +1273,52 @@ def note_told(engine, session, parts: Iterable[str]) -> None:
         logging.getLogger("iron_jarvis.agents.runtime").debug(
             "what a run was told could not be kept", exc_info=True,
         )
+
+
+def note_used(engine, session, value: str) -> None:
+    """Keep on the run's row what it was given from memory
+    (``Session.used_json``, next leaps 15-c; ``value`` is
+    ``memory.used.run_record``'s JSON): the object in hand (every finalizer
+    merges it) and the stored row (a page read while the run works), like
+    :func:`note_told`. BLOCKING; never raises."""
+    try:
+        session.used_json = value
+    except Exception:  # noqa: BLE001 — a stand-in without the column
+        pass
+    sid = str(getattr(session, "id", "") or "")
+    if engine is None or not sid:
+        return
+    try:
+        with session_scope(engine) as db:
+            row = db.get(Session, sid)
+            if row is None:
+                return
+            row.used_json = value
+            db.add(row)
+            db.commit()
+    except Exception:  # noqa: BLE001 — the run's From memory line is extra
+        logging.getLogger("iron_jarvis.agents.runtime").debug(
+            "what a run was given from memory could not be kept", exc_info=True,
+        )
+
+
+def run_used(session) -> "tuple[list[dict[str, Any]], int]":
+    """``(used, used_more)`` of a run's row (``Session.used_json``, next
+    leaps 15-c), for its page and its card. ([], 0) for none, an older row,
+    anything unreadable, and ALWAYS for a task from another computer (it is
+    told none of this computer's memory, and what this computer remembers
+    never leaves with its answer: ``core.trust.REMOTE_RUN_DENY``). Never
+    raises."""
+    try:
+        from .task_door import is_remote_task_origin
+
+        if is_remote_task_origin(getattr(session, "origin", "")):
+            return [], 0
+    except Exception:  # noqa: BLE001 — unsure: nothing is said
+        return [], 0
+    from ..memory.used import run_list
+
+    return run_list(getattr(session, "used_json", "") or "")
 
 
 #: Cap on tool output fed into the MODEL CONTEXT (the full output still lands in the
@@ -2224,6 +2276,11 @@ _BRAIN_WRITER_ROLES = frozenset({
 class AgentRuntime:
     def __init__(self, platform) -> None:
         self.p = platform
+        #: Next leaps 15-c: run id -> (its session, what its grounding hops
+        #: told it, :class:`memory.used.Told`), from the end of its prompt to
+        #: its end, when ``shaped`` is measured on its result
+        #: (:meth:`_settle_used`). Bounded (:data:`USED_RUNS_KEPT`).
+        self._run_used: "OrderedDict[str, tuple[Any, Any]]" = OrderedDict()
         #: run id -> how many of its tool calls are parked on an approval
         #: (v1.227.0, A4). Parallel asks share ONE WAITING state: the first
         #: pause flips the run to WAITING, the last one to return flips it
@@ -3038,6 +3095,59 @@ class AgentRuntime:
         )
         return "\n".join(lines)
 
+    async def _keep_used(self, run: AgentRun, session: Session, hops: list[Any]) -> None:
+        """Next leaps 15-c: keep what the run's grounding hops told it (the
+        hops' :class:`memory.used.Told` lists, in hop order) on its row, as
+        its "From memory" list: one item per ``(kind, id)``, the run's OWN
+        row (recalled by the fabric as a past run) left out, capped LAST at
+        ``MAX_ITEMS`` with what the cap left out counted (``used_more``), the
+        same rules as a chat reply's (``memory.used.merge`` /
+        ``finish_with_more``). ``shaped`` is measured against the task now
+        and again on the result at the run's end. Nothing told: nothing is
+        kept, and the row is written only to clear an earlier run's list.
+        Never raises."""
+        try:
+            told = _used.merge(hops, own_run=str(getattr(session, "id", "") or ""))
+            task = str(getattr(session, "task", "") or "")
+            used, more = _used.finish_with_more(told, reply="", question=task) if told else ([], 0)
+            value = _used.run_record(used, more)
+            if value:
+                self._run_used[run.id] = (session, told)
+                self._run_used.move_to_end(run.id)
+                while len(self._run_used) > USED_RUNS_KEPT:
+                    self._run_used.popitem(last=False)
+            elif not str(getattr(session, "used_json", "") or ""):
+                return  # nothing given, nothing on the row: nothing written
+            # A run on a row that an earlier run of the same session filled
+            # clears it when it was given nothing: the line is this run's.
+            await asyncio.to_thread(note_used, getattr(self.p, "engine", None), session, value)
+        except Exception:  # noqa: BLE001 — the From memory line never breaks a run
+            logging.getLogger("iron_jarvis.agents.runtime").debug(
+                "a run's From memory list could not be kept", exc_info=True,
+            )
+
+    async def _settle_used(self, run: AgentRun) -> None:
+        """Next leaps 15-c: at the run's end, its list again with ``shaped``
+        measured on its RESULT (the words the run ended on that came from an
+        item and not from its task: the chat rule, ``finish_with_more``).
+        Once per run (the kept list is taken). Never raises."""
+        try:
+            kept = self._run_used.pop(run.id, None)
+            if kept is None:
+                return
+            session, told = kept
+            task = str(getattr(session, "task", "") or "")
+            used, more = _used.finish_with_more(
+                told, reply=str(getattr(run, "result", "") or ""), question=task,
+            )
+            value = _used.run_record(used, more)
+            if value:
+                await asyncio.to_thread(note_used, getattr(self.p, "engine", None), session, value)
+        except Exception:  # noqa: BLE001
+            logging.getLogger("iron_jarvis.agents.runtime").debug(
+                "a run's From memory list could not be settled", exc_info=True,
+            )
+
     async def _set_state(
         self, run: AgentRun, state: AgentState, session_id: str
     ) -> None:
@@ -3048,6 +3158,9 @@ class AgentRuntime:
             # Release 6: the run's own facts, whole (``run_facts.settle``),
             # written by the save below.
             _run_facts.settle(run, _reply_facts.current())
+            # 15-c: the run's From memory list, its ``shaped`` measured on
+            # the result it ended with.
+            await self._settle_used(run)
         await asyncio.to_thread(self._save, run)  # v1.226.0: SQLite write off the loop
         await self.p.event_bus.publish(
             EventType.AGENT_STATE_CHANGED,
@@ -3960,15 +4073,23 @@ class AgentRuntime:
         _sent_parts.skip(system_prompt)  # the lines above are instructions
         # Self-correction: fold accumulated lessons + user preferences into the
         # system prompt so every run is a little smarter than the last.
+        # NEXT LEAPS 15-c: each memory hop below runs inside its OWN
+        # collector (``memory.used.collect``), so the run's "From memory"
+        # list is what each hop put into the text, where it put it; a hop
+        # whose text was left out (an error, a timeout, nothing found) adds
+        # nothing. Recording only looks: the prompt is byte for byte the same.
+        _told_hops: list[Any] = []
         learning = getattr(self.p, "learning", None)
         if learning is not None and not skip_memory:  # skip_memory: v1.299.0
             try:
                 # v1.298.0: the seam scans each lesson (promptguard) — off
                 # the loop, like the two skill injections above.
-                system_prompt = await asyncio.to_thread(
-                    learning.apply_to_prompt,
-                    system_prompt, event_bus=self.p.event_bus, session_id=session.id,
-                )
+                with _used.collect() as _hop:
+                    system_prompt = await asyncio.to_thread(
+                        learning.apply_to_prompt,
+                        system_prompt, event_bus=self.p.event_bus, session_id=session.id,
+                    )
+                _told_hops.append(_hop)
             except Exception:  # never block a run on the learning layer
                 pass
         _sent_parts.claim("memory", system_prompt)
@@ -3980,9 +4101,11 @@ class AgentRuntime:
         # folder no confirmed client claims (byte-identical). Off the loop,
         # bounded, never raises.
         if not skip_memory:
-            _client_text = await run_client_block(self.p, session)
+            with _used.collect() as _hop:
+                _client_text = await run_client_block(self.p, session)
             if _client_text:
                 system_prompt += "\n\n" + _client_text
+                _told_hops.append(_hop)
             # THE STORY (v1.554.0, next leaps 14-a, "Every worker starts with
             # the full story"): "Earlier work on record", the block a chat in
             # this folder is told, right after the client block, behind the
@@ -3995,9 +4118,11 @@ class AgentRuntime:
             # planner prices the prompt. The run's page lists it among what
             # it was given.
             if not remote_run:
-                _work_text = await run_work_block(self.p, session)
+                with _used.collect() as _hop:
+                    _work_text = await run_work_block(self.p, session)
                 if _work_text:
                     system_prompt += "\n\n" + _work_text
+                    _told_hops.append(_hop)
                     await asyncio.to_thread(
                         note_told, getattr(self.p, "engine", None), session, (TOLD_WORK,)
                     )
@@ -4133,7 +4258,13 @@ class AgentRuntime:
         if session.project_id:
             try:
                 # v1.226.0: DB reads + a knowledge embed round-trip — off the loop.
-                system_prompt += await asyncio.to_thread(self._project_context, session)
+                # 15-c: the project's knowledge items it told (only those
+                # whose heading survived its clamp) join the run's list.
+                with _used.collect() as _hop:
+                    _project_text = await asyncio.to_thread(self._project_context, session)
+                system_prompt += _project_text
+                if _project_text:
+                    _told_hops.append(_hop)
             except Exception:  # noqa: BLE001 — the spine must never break a run
                 pass
         _sent_parts.claim("project", system_prompt)
@@ -4238,15 +4369,23 @@ class AgentRuntime:
                 # v1.226.0: the v1.173.0 chat-lane offload never reached this
                 # lane — fabric.ground does DB + remote (RAG/MCP) reads.
                 # v1.298.0: the fabric scans each recalled entry (promptguard).
-                grounding = await asyncio.to_thread(
-                    fabric.ground, session.task, project_id=session.project_id,
-                    event_bus=self.p.event_bus, session_id=session.id,
-                )
+                with _used.collect() as _hop:
+                    grounding = await asyncio.to_thread(
+                        fabric.ground, session.task, project_id=session.project_id,
+                        event_bus=self.p.event_bus, session_id=session.id,
+                    )
                 if grounding:
                     system_prompt += grounding
+                    _told_hops.append(_hop)
             except Exception:  # noqa: BLE001 — grounding must never break a run
                 pass
         _sent_parts.claim("memory", system_prompt)
+        # 15-c: the run's "From memory" list, kept on its row now (its page
+        # reads it while the run works) and again at its end, when what the
+        # result says is known (``shaped``, :meth:`_settle_used`). Never for
+        # a task from another computer. Nothing given: nothing written.
+        if not remote_run:
+            await self._keep_used(run, session, _told_hops)
         # The named parts go with the run (memory only; measured on its first
         # step, ``run_facts.note_step``).
         _run_facts.note_prompt(_reply_facts.current(), _sent_parts, run)

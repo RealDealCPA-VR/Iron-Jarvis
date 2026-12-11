@@ -76,6 +76,9 @@ STATE_EXCLUDED = "excluded"
 
 NOT_IN_REPLY = "That was not in what this reply was given, so nothing was changed."
 REPLY_GONE = "That reply is no longer on record here, so nothing was changed. Fix it on the Memory page."
+#: Next leaps 15-c: the same two refusals for an agent run's list.
+NOT_IN_RUN = "That was not in what this run was given, so nothing was changed."
+RUN_GONE = "That run is no longer on record here, so nothing was changed. Fix it on the Memory page."
 CANT_THAT = "That fix does not fit this item, so nothing was changed."
 NO_WORDS = "Write what is right first."
 
@@ -155,6 +158,26 @@ def turn_list(platform: Any, turn_id: str, thread_id: str = "") -> "list[dict[st
         if isinstance(m, dict) and m.get("role") == "assistant" and str(m.get("turnId") or "") == turn:
             return _used_of(m)
     return None
+
+
+def run_items(platform: Any, session_id: str) -> "list[dict[str, Any]] | None":
+    """Next leaps 15-c: the ``used`` list agent run ``session_id`` kept on
+    its own row (``agents.runtime.run_used``: never a task from another
+    computer's), or None for no such run. BLOCKING."""
+    from ..core.db import session_scope
+    from ..core.models import Session
+
+    sid = str(session_id or "").strip()
+    engine = getattr(platform, "engine", None)
+    if not sid or engine is None:
+        return None
+    from ..agents.runtime import run_used
+
+    with session_scope(engine) as db:
+        row = db.get(Session, sid)
+        if row is None:
+            return None
+        return run_used(row)[0]
 
 
 def last_list(platform: Any, thread_id: str) -> "tuple[str, list[dict[str, Any]]] | None":

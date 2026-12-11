@@ -275,6 +275,14 @@ class Session(SQLModel, table=True):
     #: Never inherited by a continue or rerun (a new row). Additive column
     #: (auto-reconciled; NULL on older rows).
     told_json: str = "[]"
+    #: WHAT THE RUN WAS GIVEN FROM MEMORY (next leaps 15-c): the run's
+    #: "From memory" list, ``{"used": [...], "more": n}`` as
+    #: ``memory.used.run_record`` writes it, noted where each grounding hop
+    #: built its text (``agents.runtime``); "" when it was given nothing.
+    #: Served as ``used`` / ``used_more`` by ``GET /sessions/{id}`` and the
+    #: receipt read. Never inherited by a continue or rerun (a new row).
+    #: Additive column (auto-reconciled; NULL on older rows).
+    used_json: str = ""
     created_at: datetime = Field(default_factory=utcnow)
     finished_at: datetime | None = None
 

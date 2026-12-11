@@ -627,6 +627,19 @@ def _fill_receipt(out: dict[str, Any], db, session: Session, manager: Any, confi
         out["activity"] = []
 
 
+#: Next leaps 15-c: the receipt's keys that name what a run read or was
+#: given (what Iron Jarvis checked; what memory gave it), left off a card
+#: read from outside a run that keeps its words on this PC unless its own
+#: chat is Local only now (``checks.turn.line_stays_home``,
+#: ``chat_delivery.deliver_session_line``).
+HOME_LINE_KEYS: tuple[str, ...] = ("checked", "used", "used_more")
+
+
+def without_home_lines(result: dict[str, Any]) -> dict[str, Any]:
+    """``result`` without :data:`HOME_LINE_KEYS` (a new dict). Pure."""
+    return {k: v for k, v in result.items() if k not in HOME_LINE_KEYS}
+
+
 def session_result(
     engine,
     session_id: str,
@@ -702,6 +715,10 @@ def session_result(
         out["on_this_network"] = None
         out["reached_a_model"] = False
         out["activity"] = []
+        # Next leaps 15-c: what the run was given from memory (its card's
+        # "From memory: N" line), from its own row; [] and 0 when none.
+        out["used"] = []
+        out["used_more"] = 0
     try:
         with session_scope(engine) as db:
             session = db.get(Session, session_id)
@@ -718,6 +735,12 @@ def session_result(
             out["agent_type"] = str(getattr(agent_type, "value", agent_type) or "")
             if receipt:
                 _fill_receipt(out, db, session, manager, config)
+                try:
+                    from .runtime import run_used
+
+                    out["used"], out["used_more"] = run_used(session)
+                except Exception:  # noqa: BLE001 — the line is extra, never the result
+                    out["used"], out["used_more"] = [], 0
             out["trust"] = (
                 "low" if str(getattr(session, "trust", "") or "").lower() == "low" else "full"
             )
