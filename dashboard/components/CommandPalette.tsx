@@ -867,7 +867,27 @@ const getAbortable = get as unknown as AbortableGet;
 
 export function CommandPalette() {
   const router = useRouter();
-  const [open, setOpen] = useState(false);
+  const [open, setOpenState] = useState(false);
+  // 38-b review 1: while a question card waits in the box (a press of Do it
+  // here asked for your OK), NO door closes the box: Esc that reaches the
+  // window (before the card arms its keys), a click outside, Ctrl K. Every
+  // close goes through this one setter, so a new door cannot skip it. The
+  // card's own No (or Esc once it has focus) answers it; then the box closes
+  // as before. Chat beside's rule (ChatBesidePanel: Esc only with no card).
+  const askingRef = useRef(false);
+  const setOpen = useCallback((next: boolean | ((o: boolean) => boolean)) => {
+    setOpenState((o) => {
+      const v = typeof next === "function" ? next(o) : next;
+      return !v && askingRef.current ? o : v;
+    });
+  }, []);
+  /** A question card arrived (or was answered). One that arrives while the
+   *  box is closed (closed while the press worked) opens it again: a turn
+   *  waiting on the user is never left where nobody sees it. */
+  const onDoAsking = useCallback((a: boolean) => {
+    askingRef.current = a;
+    if (a) setOpenState(true);
+  }, []);
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -1439,6 +1459,7 @@ export function CommandPalette() {
           text={doing.text}
           slot={open ? doSlot : null}
           onBusy={onDoBusy}
+          onAsking={onDoAsking}
           onOpenChat={openChatFromDo}
         />
       )}

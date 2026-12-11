@@ -153,9 +153,11 @@ From search chat you made Local only keeps every later request of the day on
 this PC.
 
 **Closing the box does not stop it.** Press Esc or click outside the box
-while it works and it carries on; press Ctrl K again to see it. (When a card
-in the box is asking you and has the focus, Esc answers it No, as on the Chat
-page.) Once it is done, closing the box puts it
+while it works and it carries on; press Ctrl K again to see it. While a card
+in the box is asking you, the box stays open until you answer (Esc on the
+card answers it No, as on the Chat page), and a card that comes while the box
+is closed opens it again, so a request never waits for you unseen. Once it is
+done, closing the box puts it
 away (it stays in the From search chat). Typing new words after it is done
 goes back to searching.
 

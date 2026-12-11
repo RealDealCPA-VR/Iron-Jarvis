@@ -18,7 +18,10 @@
  *    chat keeps every press on this PC; when a new chat would start Local
  *    only and the kept one is not, the press starts a new chat;
  *  - closing the box while the press works never stops it: the next Ctrl K
- *    shows it again; a finished press is put away with the box.
+ *    shows it again; a finished press is put away with the box;
+ *  - a question card waiting is never left unseen: no door closes the box
+ *    while it waits (a click outside, an early Esc, Ctrl K), and one that
+ *    arrives while the box is closed opens it again.
  */
 
 import { readFileSync } from "node:fs";
@@ -101,13 +104,25 @@ const S = vi.hoisted(() => ({
   gate: null as null | { release: () => void },
   approval: null as null | Record<string, unknown>,
   aborted: 0,
+  /** Each mounted stream re-renders on these (a card arriving later). */
+  renders: new Set<() => void>(),
 }));
-vi.mock("@/lib/useChatStream", () => ({
+vi.mock("@/lib/useChatStream", async () => {
+  const React = await import("react");
+  return {
   useLiveText: (s: { text?: string }) => s?.text ?? "",
   StreamError: class StreamError extends Error {
     partial = "";
   },
-  useChatStream: () => ({
+  useChatStream: () => {
+    const [, force] = React.useReducer((x: number) => x + 1, 0);
+    React.useEffect(() => {
+      S.renders.add(force);
+      return () => {
+        S.renders.delete(force);
+      };
+    }, []);
+    return {
     streaming: false,
     text: "",
     tools: [],
@@ -120,8 +135,18 @@ vi.mock("@/lib/useChatStream", () => ({
     abort: () => {
       S.aborted += 1;
     },
-  }),
-}));
+  };
+  },
+  };
+});
+
+/** A question card arrives (or goes) on the running stream. */
+async function setApproval(a: null | Record<string, unknown>) {
+  await act(async () => {
+    S.approval = a;
+    for (const f of [...S.renders]) f();
+  });
+}
 vi.mock("@/lib/useEvents", () => ({ useEvents: () => ({ events: [], connected: false }) }));
 vi.mock("react-markdown", () => ({ default: ({ children }: { children?: string }) => <div>{children}</div> }));
 vi.mock("remark-gfm", () => ({ default: () => {} }));
@@ -405,6 +430,54 @@ describe("the press", () => {
       expect(H.posts.some((p) => p.path === "/chat/approvals/ap_1" && (p.body as { decision?: string }).decision === "deny")).toBe(true),
     );
     expect(screen.getByRole("dialog")).toBeInTheDocument();
+    await act(async () => S.gate?.release());
+  });
+
+  it("a question card waiting keeps the box open: a click outside, an early Esc, Ctrl K", async () => {
+    S.approval = { id: "ap_2", call_id: "c2", tool: "schedule_update", args: { name: "backup", enabled: false } };
+    S.gate = { release: () => {} };
+    render(<CommandPalette />);
+    await open();
+    await type("pause the backup schedule");
+    await waitFor(() => expect(doRow()).not.toBeNull());
+    await press();
+    await waitFor(() => expect(screen.getByTestId("pane-ask")).toBeInTheDocument());
+    // A click outside the box.
+    fireEvent.click(screen.getByRole("dialog").parentElement!);
+    expect(screen.getByRole("dialog").contains(screen.getByTestId("pane-ask"))).toBe(true);
+    // Esc before the card arms its keys reaches the window.
+    await escape();
+    expect(screen.getByRole("dialog").contains(screen.getByTestId("pane-ask"))).toBe(true);
+    // Ctrl K, which otherwise toggles the box shut.
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "k", ctrlKey: true }));
+    });
+    expect(screen.getByRole("dialog").contains(screen.getByTestId("pane-ask"))).toBe(true);
+    // Nothing was answered for the user, nothing stopped.
+    expect(H.posts.some((p) => p.path === "/chat/approvals/ap_2")).toBe(false);
+    expect(S.aborted).toBe(0);
+    // Answered: the box closes again as before.
+    await setApproval(null);
+    await escape();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await act(async () => S.gate?.release());
+  });
+
+  it("a question card that arrives while the box is closed opens it again", async () => {
+    S.gate = { release: () => {} };
+    render(<CommandPalette />);
+    await open();
+    await type("pause the backup schedule");
+    await waitFor(() => expect(doRow()).not.toBeNull());
+    await press();
+    await waitFor(() => expect(screen.getByTestId("palette-do-stop")).toBeInTheDocument());
+    // Closed while it works (it goes on).
+    await escape();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await setApproval({ id: "ap_3", call_id: "c3", tool: "schedule_update", args: { name: "backup", enabled: false } });
+    await waitFor(() => expect(screen.getByRole("dialog").contains(screen.getByTestId("pane-ask"))).toBe(true));
+    expect(H.posts.some((p) => p.path === "/chat/approvals/ap_3")).toBe(false);
+    await setApproval(null);
     await act(async () => S.gate?.release());
   });
 

@@ -95,6 +95,7 @@ export function PaletteDoIt({
   text,
   slot,
   onBusy,
+  onAsking,
   onOpenChat,
 }: {
   /** The words typed in the box. */
@@ -104,6 +105,9 @@ export function PaletteDoIt({
   slot: HTMLElement | null;
   /** True while the turn works (the box keeps this press when closed). */
   onBusy: (busy: boolean) => void;
+  /** True while a question card waits for the user's answer: the box stays
+   *  open then, and opens again if it was closed (never waiting unseen). */
+  onAsking?: (asking: boolean) => void;
   /** "Continue in Chat": open the day's chat on the chat page. */
   onOpenChat: (href: string) => void;
 }) {
@@ -124,6 +128,12 @@ export function PaletteDoIt({
     onBusy(busy);
   }, [busy, onBusy]);
   useEffect(() => () => onBusy(false), [onBusy]);
+  // 38-b review 1: a question card waiting is never left unseen.
+  const asking = !!stream.approval;
+  useEffect(() => {
+    onAsking?.(asking);
+  }, [asking, onAsking]);
+  useEffect(() => () => onAsking?.(false), [onAsking]);
 
   /** Save this press's messages into its chat: a new "From search" chat on
    *  the first save, else the chat as the daemon has it with ours put in,
@@ -261,7 +271,6 @@ export function PaletteDoIt({
 
   if (!slot) return null;
   const cards = reply?.configCards ?? [];
-  const asking = !!stream.approval;
   const dialog = slot.closest('[role="dialog"]');
   const view = (
     <div
