@@ -488,12 +488,104 @@ def test_a_live_window_that_moved_keeps_every_message_findable(hist):
     # The two oldest leave the live window (chat_append.keep_older): they
     # become older messages, and every live message's position moves.
     msgs = [{"role": "user" if i % 2 == 0 else "assistant", "content": t} for i, t in enumerate(lines)]
+    asked = len(s.model.calls)
     s.index.add_older(tid, "chat", "Long", "", msgs[:2], first=0)
     s.index.sync_thread(tid, "chat", "Long", "", msgs[2:])
-    assert _drain(s.p) == 4  # the two moved ones, and the two live ones on new positions
+    # Their text did not change: their vectors move with them (also from the
+    # two positions that no longer exist), and the model is asked nothing.
+    assert _drain(s.p) == 0 and len(s.model.calls) == asked
     _rows_match_their_text(s.engine)
+    assert {(r.seq, r.sig) for r in _vectors(s.engine)} == {
+        (-1, MH.sig_of(BREAD)), (-2, MH.sig_of("Sounds good to me.")),
+        (0, MH.sig_of(ANGRY)), (1, MH.sig_of("I am sorry to hear that."))}
     hits = [h for h in s.fabric.recall(QUERY, k=5, sources=["chats"]) if h.ref == tid]
     assert hits and hits[0].snippet.startswith("Customer furious"), [(h.ref, h.snippet) for h in hits]
+
+
+def _long_chat(n: int) -> list[str]:
+    return [ANGRY if i == 50 else f"Line {i}: notes on the garden shed plan." for i in range(n)]
+
+
+def test_a_long_chat_after_one_more_exchange_asks_the_model_only_for_the_new_messages(hist):
+    """A chat past its live window: every exchange moves all 200 live
+    messages one place. Only the two new texts go to the model."""
+    s = hist
+    lines = _long_chat(200)
+    tid = _thread(s, "Long", lines)
+    assert _drain(s.p) == 200
+    asked = len(s.model.calls)
+    lines += ["Bake bread with flour this weekend, please.", "Happy to bake the bread with you."]
+    msgs = [{"role": "user" if i % 2 == 0 else "assistant", "content": t} for i, t in enumerate(lines)]
+    s.index.add_older(tid, "chat", "Long", "", msgs[:2], first=0)
+    s.index.sync_thread(tid, "chat", "Long", "", msgs[2:])
+    got = MH.history_pass(s.p, pause=lambda: False)
+    assert got == {"embedded": 2, "more": False, "moved": 200}, got
+    assert sorted(s.model.calls[asked:]) == sorted(lines[200:])
+    _rows_match_their_text(s.engine)
+    assert len(_vectors(s.engine)) == 202
+    hits = [h for h in s.fabric.recall(QUERY, k=5, sources=["chats"]) if h.ref == tid]
+    assert hits and hits[0].snippet.startswith("Customer furious"), [(h.ref, h.snippet) for h in hits]
+
+
+def test_messages_that_trade_places_keep_both_vectors(hist):
+    """Each position's old row is the source of the other's move: every
+    vector is read before any row is replaced, so neither is lost."""
+    s = hist
+    lines = [BREAD, ANGRY]
+    msgs = [{"role": "user", "content": t} for t in lines]
+    tid = _thread(s, "Swap", lines)
+    assert _drain(s.p) == 2
+    asked = len(s.model.calls)
+    s.index.sync_thread(tid, "chat", "Swap", "", msgs[::-1])
+    got = MH.history_pass(s.p, pause=lambda: False)
+    assert got == {"embedded": 0, "more": False, "moved": 2}, got
+    assert len(s.model.calls) == asked
+    _rows_match_their_text(s.engine)
+    assert {(r.seq, r.sig, r.dim) for r in _vectors(s.engine)} == {(0, MH.sig_of(ANGRY), 8), (1, MH.sig_of(BREAD), 8)}
+
+
+def test_moves_are_bounded_and_nothing_is_sent_to_the_model_while_moves_wait(hist, monkeypatch):
+    """At most MOVE_REFS chats a call; while more wait, the pass asks the
+    model for nothing (a moved message would be read again otherwise)."""
+    s = hist
+    monkeypatch.setattr(MH, "MOVE_REFS", 1)
+    chats = {}
+    for title in ("One", "Two"):
+        lines = [f"{title}: bake bread with flour today.", f"{title}: the parcel came late again."]
+        chats[title] = (_thread(s, title, lines), lines)
+    assert _drain(s.p) == 4
+    asked = len(s.model.calls)
+    for title, (tid, lines) in chats.items():
+        s.index.sync_thread(tid, "chat", title, "", [{"role": "user", "content": t} for t in lines[::-1]])
+    first = MH.history_pass(s.p, pause=lambda: False)
+    assert first == {"embedded": 0, "more": True, "moved": 2}, first
+    second = MH.history_pass(s.p, pause=lambda: False)
+    assert second == {"embedded": 0, "more": False, "moved": 2}, second
+    assert len(s.model.calls) == asked
+    _rows_match_their_text(s.engine)
+
+
+def test_the_loops_own_pass_moves_vectors_before_it_sweeps_gone_positions(tmp_path):
+    """The loop sweeps gone sources FIRST on every pass: a position that no
+    longer exists still lends its vector to the message that moved."""
+    from iron_jarvis.daemon.app import create_app
+
+    app = create_app(str(tmp_path / "home"))
+    d, p = app.state.d, app.state.platform
+    lines = [BREAD, "Sounds good to me.", ANGRY, "I am sorry to hear that."]
+    msgs = [{"role": "user" if i % 2 == 0 else "assistant", "content": t} for i, t in enumerate(lines)]
+    d.search_index.sync_thread("t-long", "chat", "Long", "", msgs)
+    model = Meaningful()
+    M.switch_of(p).switch(model)
+    assert MH.history_pass(p, pause=lambda: False)["embedded"] == 4
+    d.search_index.add_older("t-long", "chat", "Long", "", msgs[:2], first=0)
+    d.search_index.sync_thread("t-long", "chat", "Long", "", msgs[2:])
+    asked = [c for c in model.calls if c in lines]
+    out = M.one_pass(d)
+    assert [c for c in model.calls if c in lines] == asked, out
+    assert out["history"]["embedded"] == 0
+    _rows_match_their_text(p.engine)
+    assert len(_vectors(p.engine)) == 4
 
 
 def test_a_doc_written_twice_under_one_position_is_embedded_once(hist):

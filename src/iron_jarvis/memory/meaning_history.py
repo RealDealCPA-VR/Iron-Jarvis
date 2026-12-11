@@ -20,9 +20,13 @@ THE RULES (pinned in ``tests/test_next_leaps_16c_history.py``):
   ON ITS OWN, with no search in between: its to-do list is every source with
   no row for the live model WHOSE HASH IS THE SOURCE'S TEXT NOW (SQLite
   computes :func:`sig_of` itself, :data:`SIG_SQL`), and storing the new row
-  replaces the stale one in the same transaction. A regenerated reply, a
-  retitled piece of work, and a long chat whose live messages all moved one
-  place when the oldest left the window are all made again. Two docs under
+  replaces the stale one in the same transaction. A regenerated reply and a
+  retitled piece of work are made again. A message whose TEXT did not change
+  but whose position did (a long chat's live messages all move when the
+  oldest leave the window; those become older messages) is never sent to the
+  model again: :func:`move_vectors` copies the vector made from that same
+  text, of the same chat and model, to its new position, before any sweep
+  can drop it. Two docs under
   one position: the newest (highest ``n``) is the one, for the pass and the
   reader alike.
 * **Only while search by meaning is on, and only with a model on this PC or
@@ -76,7 +80,7 @@ from dataclasses import replace
 from datetime import datetime, timezone
 from typing import Any, Callable, Iterable, Sequence
 
-from sqlalchemy import Column, LargeBinary, UniqueConstraint
+from sqlalchemy import Column, Index, LargeBinary, UniqueConstraint
 from sqlmodel import Field, SQLModel
 
 from ..core.ids import utcnow
@@ -103,6 +107,9 @@ HISTORY_MAX = 10_000
 WORK_MAX = 3_000
 #: Rows swept a pass, at most, per kind of sweep.
 SWEEP_MAX = 500
+#: Chats (or runs) whose moved messages get their vectors moved a pass, at
+#: most (every moved message of each, in one transaction).
+MOVE_REFS = 50
 #: How much nearer the query than the plain sentences a match must be.
 MARGIN = 0.08
 #: Above the threshold by this much (cosine) is the top of the band.
@@ -139,6 +146,8 @@ class MeaningVector(SQLModel, table=True):
     __tablename__ = "meaningvector"
     __table_args__ = (
         UniqueConstraint("kind", "ref", "seq", "model", name="uq_meaningvector_source"),
+        # move_vectors: the row made from this same text, of this chat.
+        Index("ix_meaningvector_text", "kind", "ref", "sig"),
         {"sqlite_autoincrement": True},
     )
 
@@ -642,13 +651,100 @@ def _gone_sql() -> "list[tuple[str, dict[str, Any]]]":
     ]
 
 
+def _moved_refs(db: Any, hist: str, params: dict[str, Any], n: int) -> list[tuple[str, str]]:
+    """``(kind, ref)`` of at most *n* chats or runs with a message whose
+    position has no row made from its text, while another position of the
+    same chat has one (of any model)."""
+    from sqlalchemy import text as sa_text
+
+    return [(str(r[0]), str(r[1])) for r in db.execute(sa_text(
+        "SELECT DISTINCT d.kind, d.ref FROM searchdocrecord d "
+        f"JOIN meaningvector m2 ON m2.kind = d.kind AND m2.ref = d.ref AND m2.sig = {SIG_SQL}(d.text) "
+        f"AND m2.seq != d.seq WHERE d.kind IN ({hist}) AND length(trim(d.text)) >= :minc "
+        "AND NOT EXISTS (SELECT 1 FROM meaningvector m WHERE m.kind = d.kind AND m.ref = d.ref "
+        "AND m.seq = d.seq AND m.model = m2.model AND m.sig = m2.sig) "
+        "AND NOT EXISTS (SELECT 1 FROM searchdocrecord d3 WHERE d3.ref = d.ref AND d3.seq = d.seq "
+        "AND d3.kind = d.kind AND d3.n > d.n) LIMIT :lim"),
+        {**params, "minc": MIN_CHARS, "lim": n}).all()]
+
+
+def move_vectors(engine: Any, *, refs: "int | None" = None) -> tuple[int, bool]:
+    """A message whose position moved but whose TEXT did not gets the vector
+    already made from that text (same chat or run, same model) at its new
+    position, with no model call: ``(rows moved, more)``. A long chat's live
+    messages all move one place when the oldest leave the window; without
+    this every one would be sent to the model again.
+
+    Each chat is done whole in ONE transaction: every vector it needs is read
+    BEFORE any row is replaced, so a row that is the source of one move and
+    the stale row of another is never lost. At most *refs*
+    (:data:`MOVE_REFS`) chats a call; ``more`` says others wait. Runs before
+    every sweep of gone sources (:func:`sweep_gone`, ``history_pass``), so a
+    position that no longer exists still lends its vector first. Embeds
+    nothing; any model. BLOCKING. Raises on a real fault."""
+    if engine is None:
+        return 0, False
+    from sqlalchemy import text as sa_text
+
+    from ..core.db import session_scope
+
+    cap = MOVE_REFS if refs is None else int(refs)
+    hist, params = _kind_clause(HISTORY_KINDS)
+    moved = 0
+    with session_scope(engine) as db:
+        _with_sig(db)
+        chats = _moved_refs(db, hist, params, cap + 1)
+        for kind, ref in chats[:cap]:
+            key = {"kind": kind, "ref": ref}
+            made: set[tuple[str, str]] = set()  # (model, sig) a row of this chat was made from
+            at_pos: dict[tuple[int, str], str] = {}
+            for row in db.execute(sa_text(
+                    "SELECT seq, model, sig FROM meaningvector WHERE kind = :kind AND ref = :ref"), key).all():
+                made.add((str(row[1]), str(row[2])))
+                at_pos[(int(row[0] or 0), str(row[1]))] = str(row[2])
+            newest: dict[int, tuple[str, Any]] = {}
+            for row in db.execute(sa_text(
+                    "SELECT seq, text, at FROM searchdocrecord WHERE kind = :kind AND ref = :ref ORDER BY n"),
+                    key).all():
+                newest[int(row[0] or 0)] = (str(row[1] or ""), row[2])  # the newest doc of a position
+            models = {m for m, _s in made}
+            todo = [(seq, model, sig_of(text), at) for seq, (text, at) in newest.items()
+                    if len(text.strip(" ")) >= MIN_CHARS for model in models]
+            todo = [t for t in todo if at_pos.get((t[0], t[1])) != t[2] and (t[1], t[2]) in made]
+            # Every vector these moves need, read BEFORE any row is replaced.
+            vecs: dict[tuple[str, str], tuple[int, bytes]] = {}
+            for _seq, model, sig, _at in todo:
+                if (model, sig) not in vecs:
+                    row = db.execute(sa_text(
+                        "SELECT dim, v FROM meaningvector WHERE kind = :kind AND ref = :ref AND model = :model "
+                        "AND sig = :sig ORDER BY n DESC LIMIT 1"), {**key, "model": model, "sig": sig}).one()
+                    vecs[(model, sig)] = (int(row[0] or 0), bytes(row[1] or b""))
+            for seq, model, sig, at in todo:
+                dim, blob = vecs[(model, sig)]
+                db.execute(sa_text(
+                    "DELETE FROM meaningvector WHERE kind = :kind AND ref = :ref AND seq = :seq "
+                    "AND model = :model"), {**key, "seq": seq, "model": model})
+                db.execute(sa_text(
+                    "INSERT INTO meaningvector (kind, ref, seq, model, dim, v, sig, at) "
+                    "VALUES (:kind, :ref, :seq, :model, :dim, :v, :sig, :at)"),
+                    {**key, "seq": seq, "model": model, "dim": dim, "v": blob, "sig": sig, "at": _stamp(at)})
+                moved += 1
+        db.commit()
+    return moved, len(chats) > cap
+
+
 def sweep_gone(engine: Any) -> int:
     """Drop the rows whose source is gone, of any model, :data:`SWEEP_MAX`
     at a time each, also while search by meaning is off (the meaning loop's
-    pass calls it then): a deleted chat leaves no vector behind. Embeds
-    nothing. BLOCKING. Never raises."""
+    pass calls it then): a deleted chat leaves no vector behind. Moved
+    messages lend their vectors to their new positions FIRST
+    (:func:`move_vectors`). Embeds nothing. BLOCKING. Never raises."""
     if engine is None:
         return 0
+    try:
+        move_vectors(engine)
+    except Exception:  # noqa: BLE001 — the next pass tries again
+        log.debug("search by meaning: moved messages could not keep their vectors", exc_info=True)
     try:
         from sqlalchemy import text as sa_text
 
@@ -782,6 +878,14 @@ def history_pass(platform: Any, *, limit: int = PASS_BATCH,
         return {"skipped": "not on this network", "embedded": 0, "more": False}
     _base, model = got
     out: dict[str, Any] = {"embedded": 0, "more": False}
+    # Moved messages keep their vectors BEFORE the sweep drops positions
+    # that no longer exist, and before anything is sent to the model.
+    moved, more_moves = move_vectors(engine)
+    if moved:
+        out["moved"] = moved
+    if more_moves:
+        out["more"] = True
+        return out
     swept = _sweep(engine, model)
     if swept:
         out["swept"] = swept
@@ -824,6 +928,6 @@ def history_pass(platform: Any, *, limit: int = PASS_BATCH,
 
 __all__ = [
     "BASELINE_TEXTS", "BOTH_BONUS", "HISTORY_KINDS", "HISTORY_MAX", "KIND_RECAP", "KIND_WORK", "MARGIN",
-    "MIN_CHARS", "MeaningVector", "PASS_BATCH", "SIG_SQL", "SWEEP_MAX", "TEXT_MAX", "WORK_MAX", "blend",
-    "history_hits", "history_pass", "live", "sig_of", "similar_history", "work_matches",
+    "MIN_CHARS", "MOVE_REFS", "MeaningVector", "PASS_BATCH", "SIG_SQL", "SWEEP_MAX", "TEXT_MAX", "WORK_MAX", "blend",
+    "history_hits", "history_pass", "live", "move_vectors", "sig_of", "similar_history", "work_matches",
 ]

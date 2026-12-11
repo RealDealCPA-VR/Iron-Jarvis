@@ -159,6 +159,7 @@ was furious that a parcel came late, though it shares no word with it.
   used to say, and is found by what it says now once it has been read again
   in the background; a chat you delete is dropped from this within the hour,
   also while search by meaning is off or your search model is not answering.
+  A long chat that grows is not read again: only its new messages are.
 
 ---
 
