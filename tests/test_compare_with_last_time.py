@@ -356,19 +356,62 @@ def test_words_that_name_other_work_in_the_folder_find_that_work(scene, monkeypa
     assert "Decided: One folder per month" in _part(text) and "Print 40 copies" not in _part(text)
 
 
+@pytest.mark.parametrize("ask,decoy", [
+    ("Compare the results with last time", "Survey results"),
+    ("Compare the numbers with last time", "Check the numbers"),
+    ("Compare our progress with last time", "Progress report"),
+    ("compare the results with a year ago", "Survey results"),
+])
+def test_a_plain_word_inside_the_ask_never_picks_other_work(scene, monkeypatch, ask, decoy):
+    # Review 3 of 04-d: one everyday word inside the ask ("the results")
+    # names no other work. A piece one word longer ("Survey results") is
+    # never told as "an earlier time the same work was done".
+    bad = _chat(scene, GARDEN, decoy, days_ago=35)
+    _recap(scene, bad, "Decided: DECOY LINE")
+    if "year" in ask:
+        year = _chat(scene, GARDEN, "Write the April newsletter", days_ago=366)
+        _recap(scene, year, "Decided: Print 30 copies")
+        far = _chat(scene, GARDEN, decoy, days_ago=370)
+        _recap(scene, far, "Decided: DECOY LINE")
+    _newsletters(scene)
+    need = C.A_YEAR_AGO if "year" in ask else C.LAST_TIME
+    text = _block(scene, GARDEN, monkeypatch, query=ask, compare=need, compare_words=ask)
+    assert C.COMPARE_LEAD in text
+    part = _part(text)
+    assert "DECOY LINE" not in part and decoy not in part
+    assert ("Print 30 copies" if need == C.A_YEAR_AGO else "Decided: Print 40 copies") in part
+
+
+def test_a_plain_word_inside_the_ask_finds_a_piece_named_exactly_so(scene, monkeypatch):
+    # One word that IS a piece's whole name still names that work.
+    res = _chat(scene, GARDEN, "Results", days_ago=45)
+    _recap(scene, res, "Decided: Rank by score")
+    _chat(scene, GARDEN, "Survey results", days_ago=35)
+    _newsletters(scene)
+    ask = "Compare the results with last time"
+    text = _block(scene, GARDEN, monkeypatch, query=ask, compare=C.LAST_TIME, compare_words=ask)
+    part = _part(text)
+    assert "Decided: Rank by score" in part and "Print 40 copies" not in part
+
+
 def test_only_the_words_inside_the_ask_and_the_works_name_are_tried():
     # Words inside the ask that share a word with the name: the name first.
     # Words inside it that share none: those words first, the name second.
     # Words OUTSIDE the ask are never tried (review 2 of 04-d).
     assert C._wanted("compare the newsletter draft with last time and what changed",
-                     "Write the April newsletter") == [{"write", "newsletter"}, {"newsletter", "draft"}]
+                     "Write the April newsletter") == [({"write", "newsletter"}, False),
+                                                       ({"newsletter", "draft"}, False)]
     assert C._wanted("compare the garden photos with last time", "Write the April newsletter") == [
-        {"garden", "photos"}, {"write", "newsletter"}]
+        ({"garden", "photos"}, False), ({"write", "newsletter"}, False)]
+    # ONE word inside the ask that shares none with the name: only a piece
+    # named exactly so answers it (review 3 of 04-d).
+    assert C._wanted("Compare the results with last time", "Write the April newsletter") == [
+        ({"results"}, True), ({"write", "newsletter"}, False)]
     assert C._wanted("Compare this with last time and send me a summary", "Write the April newsletter") == [
-        {"write", "newsletter"}]
-    assert C._wanted("Compare this with last time, what changed?", "April newsletter") == [{"newsletter"}]
-    assert C._wanted("Compare this with last time.", "April newsletter") == [{"newsletter"}]
-    assert C._wanted(C.COMPARE_SENTENCE + " Send me a summary.", "April newsletter") == [{"newsletter"}]
+        ({"write", "newsletter"}, False)]
+    assert C._wanted("Compare this with last time, what changed?", "April newsletter") == [({"newsletter"}, False)]
+    assert C._wanted("Compare this with last time.", "April newsletter") == [({"newsletter"}, False)]
+    assert C._wanted(C.COMPARE_SENTENCE + " Send me a summary.", "April newsletter") == [({"newsletter"}, False)]
     assert C.ask_words("Sort the club photos. Compare it to a year ago and send a summary") == "it"
     assert C.ask_words("Compare the garden photos with last time") == "the garden photos"
     assert C.ask_words("Send me a summary") == ""
@@ -490,6 +533,9 @@ def test_both_chat_lanes_are_told_both_recaps_and_nothing_from_another_client(sc
     # the catalogue of a year ago, in the same client's own folder).
     decoy = _chat(scene, HART_NEW, "Weekly summary", days_ago=40)
     _recap(scene, decoy, "Decided: Use two columns")
+    # A decoy one plain word inside the ask would match (review 3).
+    survey = _chat(scene, HART_NEW, "Survey results", days_ago=45)
+    _recap(scene, survey, "Decided: SURVEY DECOY")
     new = _chat(scene, HART_NEW, "Prepare the yearly catalogue", days_ago=1)
     _recap(scene, new, "Decided: Try a blue cover")
     scene.wm.refresh(force=True)
@@ -534,6 +580,12 @@ def test_both_chat_lanes_are_told_both_recaps_and_nothing_from_another_client(sc
             part = _part(told)
             assert "Decided: Keep the red cover" in part, path
             assert "two columns" not in part and "green logo" not in told, path
+        # One plain word inside the ask ("the results") names no other
+        # work: the catalogue, never "Survey results" (review 3).
+        body["messages"] = [{"role": "user", "content": "Compare the results with last time."}]
+        assert scene.client.post(path, json=body).status_code == 200
+        part = _part(scene.seen[-1])
+        assert "Decided: Keep the red cover" in part and "SURVEY DECOY" not in part, path
         # Work named INSIDE the ask reaches the block from both lanes.
         body["messages"] = [{"role": "user", "content": "Compare the weekly summary with last time."}]
         assert scene.client.post(path, json=body).status_code == 200

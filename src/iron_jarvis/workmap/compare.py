@@ -243,40 +243,54 @@ def _places(reader: Any, folder: str) -> list[str]:
     return list(dict.fromkeys(k for k in out if k))
 
 
-def _wanted(words: object, title: object) -> "list[set[str]]":
-    """The ways of saying WHICH work, in the order they are tried: the words
-    INSIDE the owner's ask (:func:`ask_words` of ``words``, the owner's own
-    last message: never the rest of it, never an earlier message) and the
-    work's own name. Words that share a word with the name speak of the
-    same work, so the name (whole) goes first; words that share none name
-    other work, so they go first and the name second. An ask that names no
-    work ("compare this with last time ...") is the name alone, so a word
-    outside the ask ("... and send me a summary") never picks other work;
-    and as the name is always tried, a word inside the ask never turns a
-    time on record into "nothing on record"."""
+def _wanted(words: object, title: object) -> "list[tuple[set[str], bool]]":
+    """The ways of saying WHICH work, in the order they are tried, each with
+    whether only a piece named EXACTLY so may answer: the words INSIDE the
+    owner's ask (:func:`ask_words` of ``words``, the owner's own last
+    message: never the rest of it, never an earlier message) and the work's
+    own name.
+
+    * Words that share a word with the name speak of the same work, so the
+      name (whole) goes first, those words second.
+    * Words that share none name other work only when they name a piece as
+      a whole: two words or more go first, matched as names are
+      (:func:`same_words`); ONE word ("the results", "the numbers", "our
+      progress") goes first too, but only a piece whose name is that word
+      alone ("Results") answers it, never "Survey results" (review 3 of
+      04-d: a plain noun inside the ask is not the name of other work).
+    * An ask that names no work ("compare this with last time ...") is the
+      name alone, so a word outside the ask ("... and send me a summary")
+      never picks other work; and as the name is always tried, a word
+      inside the ask never turns a time on record into "nothing on
+      record"."""
     said = job_words(ask_words(words))
     name = job_words(title)
-    order = [name, said] if (name and said & name) else [said, name]
-    out: list[set[str]] = []
-    for w in order:
-        if w and w not in out:
-            out.append(w)
+    if name and said & name:
+        order = [(name, False), (said, False)]
+    else:
+        order = [(said, len(said) < 2), (name, False)]
+    out: "list[tuple[set[str], bool]]" = []
+    for w, exact in order:
+        if w and all(w != seen for seen, _ in out):
+            out.append((w, exact))
     return out
 
 
 def _earlier(reader: Any, folder: str, rows: "list[dict[str, Any]]", wanted: "set[str]", *,
              job: "dict[str, Any] | None", skip: "set[str]", since: datetime,
-             cutoff: datetime) -> "list[dict[str, Any]]":
-    """The earlier pieces among ``rows`` whose names say ``wanted``, asked
-    again, cleared (:func:`may_compare`) and still old enough AS THEY ARE
-    NOW. RAISES when the sources cannot be read."""
+             cutoff: datetime, exact: bool = False) -> "list[dict[str, Any]]":
+    """The earlier pieces among ``rows`` whose names say ``wanted`` (with
+    ``exact``, whose name words ARE ``wanted``), asked again, cleared
+    (:func:`may_compare`) and still old enough AS THEY ARE NOW. RAISES when
+    the sources cannot be read."""
     matches: list[dict[str, Any]] = []
     for r in rows:
         if job is not None and r["id"] == job.get("id"):
             continue
         if str(r.get("ref") or "") in skip:
             continue
-        if not same_words(wanted, job_words(r.get("title"))):
+        have = job_words(r.get("title"))
+        if not (have == wanted if exact else same_words(wanted, have)):
             continue
         matches.append(r)
         if len(matches) >= MATCHES_ASKED:
@@ -319,8 +333,9 @@ def same_job(reader: Any, folder: str, *, job: "dict[str, Any] | None" = None, w
     # Each way of saying WHICH work in turn (``_wanted``): the first that
     # finds the time ``need`` names wins. Words that find nothing never hide
     # what the work's own name finds.
-    for wanted in wants:
-        got = _pick(_earlier(reader, folder, rows, wanted, job=job, skip=skip, since=since, cutoff=cutoff),
+    for wanted, exact in wants:
+        got = _pick(_earlier(reader, folder, rows, wanted, job=job, skip=skip, since=since, cutoff=cutoff,
+                             exact=exact),
                     since, distinct=distinct)
         if got[need] is not None:
             return got
