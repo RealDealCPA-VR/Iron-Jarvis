@@ -597,10 +597,12 @@ def _ask_phone_first(
                 # 10-c review 6: the files that stay are counted off the
                 # MERGED question (each once), the count its Send's reply says.
                 got = files_back.ask_merged(
-                    store, name, sender, tid, list(files), left, local_only=True, once=True,
-                    words=lambda fs, _lo, _on, st: files_back.local_only_question(
+                    store, name, sender, tid, list(files), left, local_only=True, once=True, of=of,
+                    # H-18: what is Local only, off every part's own record
+                    # (an older question's part may be another kind).
+                    words=lambda fs, _lo, _on, st, whose: files_back.local_only_question(
                         files_back.what_words(fs[:PHONE_CAPS.count]), where,
-                        len(fs[:PHONE_CAPS.count]), of=of, others=st.n if say_left else 0,
+                        len(fs[:PHONE_CAPS.count]), of=whose, others=st.n if say_left else 0,
                         over=st.over and say_left))
                 if got is None:
                     continue

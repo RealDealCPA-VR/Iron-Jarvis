@@ -982,6 +982,40 @@ def setup_local_only_or_unread(setup_json: Any) -> bool:
     return setup_local_only_read(setup_json) is not False
 
 
+#: H-18: what a saved setup that cannot be read (not JSON, or not an object)
+#: reads as for a reader that acts on it or writes it back: Local only.
+UNREAD_SETUP_READS_AS: dict[str, Any] = {"local_only": True}
+
+
+def setup_unread(setup_json: Any) -> bool:
+    """H-18: is there a saved setup that cannot be read as one (not JSON, or
+    not an object)? An empty one can be (it is ``{}``). Never raises."""
+    import json
+
+    if setup_json is None or not str(setup_json).strip():
+        return False
+    try:
+        return not isinstance(json.loads(setup_json), dict)
+    except Exception:  # noqa: BLE001 — cannot be parsed
+        return True
+
+
+def setup_or_local_only(setup_json: Any) -> dict[str, Any]:
+    """A saved setup (a chat's or a coding session's ``setup_json``) as a
+    dict, FAIL CLOSED (H-18): ``{}`` for an empty one, and for one that
+    cannot be read :data:`UNREAD_SETUP_READS_AS` (Local only), never ``{}``.
+    So a reader that sends on what it reads keeps the work home, and a
+    writer that merges into it and saves never turns such a chat or session
+    into an ordinary one. Never raises; a fresh dict every call."""
+    import json
+
+    if setup_unread(setup_json):
+        return dict(UNREAD_SETUP_READS_AS)
+    if setup_json is None or not str(setup_json).strip():
+        return {}
+    return json.loads(setup_json)
+
+
 def setup_says_local_only(setup_json: Any) -> bool:
     """True when a saved thread's ``setup_json`` carries ``local_only: true``,
     or holds the chat local for an app it read (v1.428.0, :data:`HOLDS_KEY`)."""
@@ -1335,6 +1369,8 @@ __all__ = [
     "current_scope",
     "effective_local_only",
     "effective_local_only_read",
+    "setup_or_local_only",
+    "setup_unread",
     "egress_ok",
     "endpoint_url",
     "friendly_name",

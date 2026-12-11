@@ -1931,6 +1931,34 @@ def _setup_local_only(setup_json: Any) -> bool:
         return False
 
 
+def _setup_unread(setup_json: Any) -> bool:
+    """H-18: a stored setup that is there but cannot be read as a setup (not
+    JSON, or not an object): ``egress.setup_unread``. Such a chat is served
+    and kept Local only."""
+    from ...providers.egress import setup_unread
+
+    return setup_unread(setup_json)
+
+
+#: H-18: what ``GET /chat/threads/{id}`` serves for a setup that cannot be
+#: read: Local only, marked so the page can say why.
+UNREAD_SETUP: dict[str, Any] = {"local_only": True, "local_only_unread": True}
+
+
+def _kept_local_only(new_setup: str) -> str:
+    """H-18: ``new_setup`` (``_clean_setup``'s JSON, or "") with Local only
+    on: written over a setup that could not be read unless the person
+    turned Local only off."""
+    try:
+        data = json.loads(new_setup) if new_setup else {}
+    except (ValueError, TypeError):
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+    data["local_only"] = True
+    return json.dumps(data)
+
+
 def register(app: FastAPI, d) -> None:
     """Attach these routes to *app*; ``d`` is the create_app deps object."""
 
@@ -2394,11 +2422,13 @@ def register(app: FastAPI, d) -> None:
         except Exception:  # noqa: BLE001
             msgs = []
         setup: dict[str, Any] = {}
-        if r.setup_json:
-            try:
-                setup = json.loads(r.setup_json)
-            except Exception:  # noqa: BLE001
-                setup = {}
+        if _setup_unread(r.setup_json):
+            # H-18: a setup that cannot be read is served as Local only (it
+            # used to be served as {}: the page showed Local only off, and
+            # its next save of the setup made the chat an ordinary one).
+            setup = dict(UNREAD_SETUP)
+        elif str(r.setup_json or "").strip():
+            setup = json.loads(r.setup_json)
         # Threads from before v1.91.0 recorded no generated documents — derive
         # them from the transcript (existence-checked) so their preview chips
         # appear too. Recorded documents always win; derivation never blocks.
@@ -2820,6 +2850,13 @@ def register(app: FastAPI, d) -> None:
                     # Local only here (fail closed): the phone's save never
                     # makes such a chat an ordinary one.
                     raise HTTPException(status_code=403, detail=PHONE_LOCAL_ONLY_WORDS)
+                turned_off = isinstance(body.get("setup"), dict) and body["setup"].get("local_only_turned_off") is True
+                if _setup_unread(r.setup_json) and not _setup_local_only(new_setup) and not turned_off:
+                    # H-18: a setup that could not be read stays Local only
+                    # (the page was served it so) unless the person turned
+                    # Local only off on the page; a save of anything else in
+                    # that chat's setup, or a clear, never makes it ordinary.
+                    new_setup = _kept_local_only(new_setup)
                 r.setup_json = new_setup
             kept: list = []
             if not daemon_owned:

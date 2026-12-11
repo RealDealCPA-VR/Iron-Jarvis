@@ -30,7 +30,6 @@ runs it (stats, small reads, registry reads).
 
 from __future__ import annotations
 
-import json
 import logging
 from types import SimpleNamespace
 from typing import Any
@@ -50,11 +49,10 @@ SHOW_FAILED = "The instructions could not be put together just now. Try again in
 
 
 def _setup(row: Any) -> dict[str, Any]:
-    try:
-        data = json.loads(getattr(row, "setup_json", "") or "{}")
-    except (TypeError, ValueError):
-        data = {}
-    return data if isinstance(data, dict) else {}
+    """FAIL CLOSED (H-18): ``harness/sessions._setup``."""
+    from ...harness.sessions import _setup as setup_of
+
+    return setup_of(row)
 
 
 def instructions_view(platform: Any, row: Any) -> dict[str, Any]:

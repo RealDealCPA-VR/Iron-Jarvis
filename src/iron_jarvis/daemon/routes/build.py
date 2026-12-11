@@ -522,11 +522,9 @@ class BuildAnswerBody(BaseModel):
 
 
 def _setup_of(row: Any) -> dict[str, Any]:
-    try:
-        data = json.loads(getattr(row, "setup_json", "") or "{}")
-    except (TypeError, ValueError):
-        data = {}
-    return data if isinstance(data, dict) else {}
+    """The session's saved setup, FAIL CLOSED (H-18): the one reader
+    ``harness/sessions._setup`` (a setup that cannot be read is Local only)."""
+    return S._setup(row)  # noqa: SLF001
 
 
 def _running_turn(d: Any, thread_id: str) -> str:

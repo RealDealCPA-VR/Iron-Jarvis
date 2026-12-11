@@ -578,7 +578,7 @@ import {
   LOCAL_ONLY_MENU_ROW,
   LOCAL_ONLY_MODEL_MENU_LINE,
   LOCAL_ONLY_TITLE_OFF,
-  LOCAL_ONLY_TITLE_ON,
+  localOnlyOnTitle,
   localOnlyHeldTitle,
   localOnlyHolds,
   cloudAskFor,
@@ -1711,6 +1711,13 @@ interface ThreadSetup {
    *  user's OK for that one message. The daemon stores `true` only (absent =
    *  off) and enforces it for every later turn of a saved chat. */
   local_only?: boolean;
+  /** H-18: the daemon could not read this chat's saved setup and serves it
+   *  Local only (read only; never saved). */
+  local_only_unread?: boolean;
+  /** H-18: sent when the person turned Local only off on this page, so a
+   *  save over a setup the daemon could not read may make the chat ordinary
+   *  (without it the daemon keeps Local only on). Never stored. */
+  local_only_turned_off?: boolean;
   /** v1.424.0 (D6): the Iron-Proxy account this chat runs on (absent = none:
    *  Iron-Proxy's normal pick) and its name for the chip. */
   account?: string;
@@ -4817,6 +4824,10 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
   // closures); `setLocalOnlyNow` writes both.
   const [localOnly, setLocalOnly] = useState(false);
   const localOnlyRef = useRef(false);
+  // H-18: the saved setup could not be read (the daemon serves it Local
+  // only), and whether the person turned Local only off in this chat.
+  const [localOnlyUnread, setLocalOnlyUnread] = useState(false);
+  const localOnlyOffPressedRef = useRef(false);
   function setLocalOnlyNow(on: boolean) {
     localOnlyRef.current = on;
     setLocalOnly(on);
@@ -7248,6 +7259,9 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
       // v1.332.0: "Local only", via the ref (a turn's end save runs in its
       // start closure). The daemon stores true only; false reads as absent.
       local_only: localOnlyRef.current,
+      // H-18: only the person's own press turns off a chat whose saved setup
+      // the daemon could not read.
+      ...(!localOnlyRef.current && localOnlyOffPressedRef.current ? { local_only_turned_off: true } : {}),
       approval_mode: approvalMode,
       reasoning,
       // v1.424.0 (D6): the chat's account (absent = none), via the ref.
@@ -7276,6 +7290,8 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
     // Local only (the daemon keeps it on whatever is saved).
     if (!on && localOnlyHeldRef.current.length > 0) return;
     localOnlyTouchedRef.current = true; // v1.435.0: a late setting read never overrides it
+    localOnlyOffPressedRef.current = !on; // H-18: the person's own press
+    setLocalOnlyUnread(false);
     setLocalOnlyNow(on);
     writeLocalOnlyDefault(on);
     if (!on) setCloudAsk(null);
@@ -7669,6 +7685,8 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
     // new chats start local only (v1.435.0, setting chat_new_local_only).
     setLocalOnlyNow(newChatLocalOnly(readLocalOnlyDefault(), newChatsLocalRef.current));
     localOnlyTouchedRef.current = false;
+    localOnlyOffPressedRef.current = false;
+    setLocalOnlyUnread(false);
     setLocalOnlyHeld([]);
     threadDocsRef.current = [];
     setThreadDocs([]);
@@ -7686,6 +7704,8 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
    *  (the paint's) that this copy no longer carries goes back to the reset. */
   function applyThreadSetup(t: ThreadDetail, hadSetup = false) {
     setPersonaEditorOpen(false); // never carry a stale draft into another thread
+    localOnlyOffPressedRef.current = false; // H-18: a press is this chat's only
+    setLocalOnlyUnread(false);
     // A known name selects normally; an unlisted name / free-text instructions
     // are tolerated by the select (and sent verbatim, which the server treats
     // as free text). LOCAL selection only — a round-tripped persona (possibly
@@ -7724,6 +7744,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
       // v1.332.0: the chat comes back local only exactly when it was saved so
       // (the daemon stores true only; absent = off).
       setLocalOnlyNow(setup.local_only === true);
+      setLocalOnlyUnread(setup.local_only_unread === true);
       setLocalOnlyHeld(localOnlyHolds(setup));
       // Thread-local restore: the panel points at this conversation's folder
       // without touching the localStorage default (New chat returns to it).
@@ -13121,6 +13142,8 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
     // — or when new chats start local only (v1.435.0, chat_new_local_only).
     setLocalOnlyNow(newChatLocalOnly(readLocalOnlyDefault(), newChatsLocalRef.current));
     localOnlyTouchedRef.current = false;
+    localOnlyOffPressedRef.current = false;
+    setLocalOnlyUnread(false);
     setLocalOnlyHeld([]);
     setLocalRefusal(null);
     setPreviewPath(null); // a fresh conversation starts without a preview
@@ -13683,7 +13706,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
                 data-testid="chat-more-local-only"
                 aria-pressed={localOnly}
                 onClick={() => toggleLocalOnly()}
-                title={localOnly ? LOCAL_ONLY_TITLE_ON : LOCAL_ONLY_TITLE_OFF}
+                title={localOnly ? localOnlyOnTitle(localOnlyUnread) : LOCAL_ONLY_TITLE_OFF}
                 className={menuRow}
               >
                 <House
@@ -17302,9 +17325,9 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
                             localOnlyHeld.length > 0
                               ? localOnlyHeldTitle(localOnlyHeld)
                               : fitOn("local")
-                                ? iconOnlyTitle("Local only", localOnly ? LOCAL_ONLY_TITLE_ON : LOCAL_ONLY_TITLE_OFF)
+                                ? iconOnlyTitle("Local only", localOnly ? localOnlyOnTitle(localOnlyUnread) : LOCAL_ONLY_TITLE_OFF)
                                 : localOnly
-                                  ? LOCAL_ONLY_TITLE_ON
+                                  ? localOnlyOnTitle(localOnlyUnread)
                                   : LOCAL_ONLY_TITLE_OFF
                           }
                           onClick={() => toggleLocalOnly()}

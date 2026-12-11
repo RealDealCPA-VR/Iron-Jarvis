@@ -391,12 +391,11 @@ class CommThreadStore:
                 r = db.get(ChatThreadRecord, thread_id)
                 if r is None:
                     return False, ""
-                try:
-                    setup = json.loads(r.setup_json or "{}")
-                except Exception:  # noqa: BLE001
-                    setup = {}
-                if not isinstance(setup, dict):
-                    setup = {}
+                # H-18: a saved setup that cannot be read is kept Local only
+                # (never written back as an ordinary chat's).
+                from ..providers.egress import setup_or_local_only
+
+                setup = setup_or_local_only(r.setup_json)
                 answers = setup.get(self.REPORT_OUT_KEY)
                 answers = dict(answers) if isinstance(answers, dict) else {}
                 prev = answers.get(key)
@@ -673,12 +672,11 @@ class CommThreadStore:
                 r = db.get(ChatThreadRecord, thread_id)
                 if r is None:
                     return False
-                try:
-                    setup = json.loads(r.setup_json or "{}")
-                except Exception:  # noqa: BLE001
-                    setup = {}
-                if not isinstance(setup, dict):
-                    setup = {}
+                # H-18: a saved setup that cannot be read is kept Local only
+                # (never written back as an ordinary chat's).
+                from ..providers.egress import setup_or_local_only
+
+                setup = setup_or_local_only(r.setup_json)
                 if value:
                     setup[key] = value
                 else:

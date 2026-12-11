@@ -285,9 +285,9 @@ def test_one_question_per_person_two_askers_at_once_leave_one(platform, tmp_path
 
     def ask(store, path):
         return files_back.ask_merged(store, "tg", str(ME), "", [str(path)], [], local_only=True, once=True,
-                                     words=lambda fs, _lo, _on, _st: f"Send {len(fs)}?")
+                                     of="schedule", words=lambda fs, _lo, _on, _st, _of: f"Send {len(fs)}?")
 
-    def words_while_the_other_asks(fs, _lo, _on, _st):
+    def words_while_the_other_asks(fs, _lo, _on, _st, _of):
         # The question is built under the lock that also closes and keeps.
         assert P._REPLACE_LOCK.locked()
         other = threading.Thread(target=lambda: second_done.append(ask(second, b)))
@@ -298,7 +298,7 @@ def test_one_question_per_person_two_askers_at_once_leave_one(platform, tmp_path
         return f"Send {len(fs)}?"
 
     got = files_back.ask_merged(first, "tg", str(ME), "", [str(a)], [], local_only=True, once=True,
-                                words=words_while_the_other_asks)
+                                of="schedule", words=words_while_the_other_asks)
     words_while_the_other_asks.other.join(timeout=30)
 
     assert got is not None and second_done and second_done[0] is not None
@@ -1005,7 +1005,7 @@ def test_more_left_out_than_a_question_keeps_is_said_as_more_than(platform, tmp_
     seen: list = []
     got = files_back.ask_merged(
         PendingPromptStore(platform.engine), "tg", str(ME), "", keep, left, local_only=True, once=True,
-        words=lambda fs, _lo, _on, st: seen.append(st) or files_back.local_only_question(
+        of="schedule", words=lambda fs, _lo, _on, st, _of: seen.append(st) or files_back.local_only_question(
             "1 spreadsheet (2 KB)", "Telegram", 1, of="schedule", others=st.n, over=st.over))
     assert got is not None and seen[-1].over is True
     assert "More than 1000 other files it made could not be sent to Telegram; they are on this PC." in got.question
@@ -1019,7 +1019,7 @@ def test_more_left_out_than_a_question_keeps_is_said_as_more_than(platform, tmp_
     # A later question joins it: still "more than" (the older one's mark is carried).
     again = files_back.ask_merged(
         PendingPromptStore(platform.engine), "tg", str(ME), "", keep, [], local_only=True, once=True,
-        words=lambda fs, _lo, _on, st: files_back.local_only_question(
+        of="schedule", words=lambda fs, _lo, _on, st, _of: files_back.local_only_question(
             "1 spreadsheet (2 KB)", "Telegram", 1, of="schedule", others=st.n, over=st.over))
     assert "More than 1000 other files" in again.question, again.question
     assert files_back.ref_left_over(again.rec.ref_id) is True
@@ -1053,9 +1053,10 @@ def test_the_phones_own_card_counts_an_older_questions_files_that_stay(platform,
     card = phone_card(platform, who, extra)
 
     assert card.ok, card.words
+    # H-18: the older question is a Local only SCHEDULE's, so each part is said truly.
     assert card.words == (
-        "This chat is Local only, so the 2 spreadsheets (4 KB) it made were not sent. 1 other file it made "
-        "could not be sent to Telegram; it is on this PC. Send them through Telegram?"), card.words
+        "These files come from a Local only chat and a Local only schedule, so the 2 spreadsheets (4 KB) were "
+        "not sent. 1 other file could not be sent to Telegram; it is on this PC. Send them through Telegram?"), card.words
 
 
 # --------------------------------------------------------------------------- #

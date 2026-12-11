@@ -203,11 +203,10 @@ class SidebarChat:
 
 
 def _without_open(setup_json: str) -> str:
-    try:
-        setup = json.loads(setup_json or "{}") if setup_json else {}
-    except Exception:  # noqa: BLE001
-        setup = {}
-    if not isinstance(setup, dict):
-        setup = {}
+    # H-18: a saved setup that cannot be read is kept Local only (never
+    # written back as an ordinary chat's).
+    from ..providers.egress import setup_or_local_only
+
+    setup = setup_or_local_only(setup_json)
     setup.pop(OPEN_KEY, None)
     return json.dumps(setup) if setup else ""

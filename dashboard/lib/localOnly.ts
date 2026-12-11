@@ -39,6 +39,15 @@ export const LOCAL_ONLY_KEY = "ij.chat.localOnly";
  *  a Tailscale tailnet), so "this PC" alone was a promise it never made. */
 export const LOCAL_ONLY_TITLE_ON = "Nothing in this chat leaves this PC or your own network without asking you.";
 export const LOCAL_ONLY_TITLE_OFF = "Keep this chat on this PC or your own network.";
+/** H-18: a chat whose saved setup could not be read is served Local only
+ *  (`local_only_unread`), and its switch says why. */
+export const LOCAL_ONLY_TITLE_UNREAD =
+  "Whether this chat is Local only could not be read, so it is kept Local only: nothing leaves this PC or your own network without asking you.";
+
+/** H-18: the switch's tooltip when on: why, when the saved setup could not be read. */
+export function localOnlyOnTitle(unread: boolean): string {
+  return unread ? LOCAL_ONLY_TITLE_UNREAD : LOCAL_ONLY_TITLE_ON;
+}
 
 /** v1.428.0: the saved setup key naming the apps that hold a chat Local only
  *  (the daemon writes it when the chat uses an app kept on the user's own

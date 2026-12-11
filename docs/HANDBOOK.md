@@ -364,7 +364,12 @@ email. A schedule or a rule can send the files each of its runs makes, too.
   destination's Allowed senders list is asked. When nobody can be asked
   (two-way chat is off, nobody on that list has written to Iron Jarvis there
   yet, or the question could not reach the phone), they stay on this PC and
-  the row says why, and counts the others too.
+  the row says why, and counts the others too. A question that joins
+  another says what is really Local only: when a file you asked for in an
+  ordinary phone chat joins a Local only schedule's waiting question, it says
+  "Some files here come from a Local only schedule, so the 2 files (6 KB)
+  were not sent. Send them through Telegram?", never that the chat is Local
+  only.
 - **Not yet.** A Local only chat on your phone does not offer this (the
   files its answers make are still asked about, as before). A rule that runs
   a workflow or another computer's agent cannot send its files.
@@ -1045,7 +1050,14 @@ that matters to it happens, and it tells you only when there is something new.
   recap's reason says why; when you name it with @ in
   another chat, its text stays on this PC; it is left out of what Jarvis
   recalls and suggests from your chats; and from your phone it cannot be
-  switched off Local only.
+  switched off Local only. On this PC such a chat opens with Local only on,
+  and its switch says why ("Whether this chat is Local only could not be
+  read, so it is kept Local only: ..."); whatever else you change in it,
+  it stays Local only until you turn the switch off yourself. A coding
+  session in Chat › Code whose saved settings are damaged counts as Local
+  only the same way: its reviewer, its suggested follow-ups, a council's
+  reviewer and what its team learns are kept on this PC or your own
+  network, and it stays Local only until you turn it off in its ⋯ menu.
 - **One try at a time, at least 15 minutes apart.** A start inside that time,
   or while a try is running, is kept (the newest one) and starts one try once
   the time has passed. Ten emails in a minute start one try at once and one

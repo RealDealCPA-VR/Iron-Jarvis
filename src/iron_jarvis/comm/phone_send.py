@@ -142,13 +142,16 @@ def phone_card(platform: Any, who: Any, path: Path) -> Any:
     ch = notifier.get(who.channel) if notifier is not None else None
     where = files_back.destination_words(ch, who.channel)
 
-    def words(files: list[str], local_only: bool, _once: bool, stayed: Any) -> str:
+    def words(files: list[str], local_only: bool, _once: bool, stayed: Any, whose: Any) -> str:
         going = files[:PHONE_CAPS.count]
         if local_only:
             # 10-c review 6: an older Local only question's files that stay
             # are counted here too, each once (the reply to Send's count).
+            # H-18: what is Local only, off every part's own record (an
+            # older Local only schedule's question beside this ordinary chat
+            # never says "This chat is Local only").
             return files_back.local_only_question(files_back.what_words(going), where, len(going),
-                                                  others=stayed.n, over=stayed.over)
+                                                  of=whose, others=stayed.n, over=stayed.over)
         if len(going) == 1:
             return files_back.once_question(file_words(going[0]), where)
         return files_back.once_question(files_back.what_words(going), where)
@@ -158,7 +161,7 @@ def phone_card(platform: Any, who: Any, path: Path) -> Any:
     got = files_back.ask_merged(
         store, who.channel, str(who.sender_id), str(getattr(who, "thread_id", "") or ""),
         [str(picked.files[0])], [], local_only=bool(getattr(who, "local_only", False)), once=True,
-        words=words)
+        of="chat", words=words)
     if got is None:
         return Card(ok=False, words=NOT_KEPT)
     return Card(ok=True, words=got.question, prompt_id=got.rec.id, kind=FILE_SEND_KIND,

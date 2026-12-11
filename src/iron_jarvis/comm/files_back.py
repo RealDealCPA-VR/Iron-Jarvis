@@ -197,15 +197,18 @@ def _where_they_are(n: int, over: bool) -> str:
     return "it is" if n == 1 and not over else "they are"
 
 
-def others_line(n: int, where: str, *, over: bool = False) -> str:
+def others_line(n: int, where: str, *, over: bool = False, made: bool = True) -> str:
     """10-c review 5: the files a Local only run made that cannot go at all
     (past the caps, outside its folder), BY COUNT, never a name, said beside
     the files that may. 10-c review 6: ``n`` counts DISTINCT files (each
-    once, however many runs left it out). "" for none."""
+    once, however many runs left it out). H-18: ``made`` False (a question
+    whose parts differ: no one "it" made them all) leaves "it made" out.
+    "" for none."""
     if n <= 0:
         return ""
     count = count_words(n, over=over, other=True)
-    return f"{count[:1].upper()}{count[1:]} it made could not be sent to {where}; {_where_they_are(n, over)} on this PC."
+    return (f"{count[:1].upper()}{count[1:]}{' it made' if made else ''} could not be sent to {where}; "
+            f"{_where_they_are(n, over)} on this PC.")
 
 
 @dataclass(frozen=True)
@@ -218,19 +221,74 @@ class Stayed:
     over: bool = False
 
 
-def local_only_question(what: str, where: str, n: int, *, of: str = "chat", others: int = 0,
+#: H-18: what a question's Local only part can be ("" or "work": not known,
+#: a question kept before H-18, or a run of another kind).
+LOCAL_ONLY_KINDS = ("chat", "schedule", "rule")
+
+
+@dataclass(frozen=True)
+class LocalOnlyOf:
+    """H-18: what in a (merged) question is Local only, read off the
+    question's own record, never assumed. ``kinds``: the Local only parts'
+    kinds, each once (``chat``, ``schedule``, ``rule``; ``""`` when a part's
+    kind is not known); ``plain``: a part that is NOT Local only joined it
+    (an ordinary phone chat's file asked while a Local only schedule's
+    question waited)."""
+
+    kinds: tuple[str, ...] = ()
+    plain: bool = False
+
+
+def _kind_of(of: Any) -> str:
+    kind = str(of or "").strip().lower()
+    return kind if kind in LOCAL_ONLY_KINDS else ""
+
+
+def local_only_of(of: "str | LocalOnlyOf") -> LocalOnlyOf:
+    """A kind (``"chat"``) or a :class:`LocalOnlyOf` as one :class:`LocalOnlyOf`."""
+    if isinstance(of, LocalOnlyOf):
+        return of
+    return LocalOnlyOf((_kind_of(of),))
+
+
+def _sources_words(kinds: tuple[str, ...]) -> str:
+    """"a Local only schedule", "a Local only schedule and a Local only chat",
+    or "Local only work" when any part's kind is not known."""
+    if not kinds or "" in kinds:
+        return "Local only work"
+    named = [f"a Local only {k}" for k in kinds]
+    return named[0] if len(named) == 1 else ", ".join(named[:-1]) + f" and {named[-1]}"
+
+
+def local_only_question(what: str, where: str, n: int, *, of: "str | LocalOnlyOf", others: int = 0,
                         over: bool = False) -> str:
     """D-10.3: a Local only chat's files are not sent until the user says so;
     the question names how many, their kind and size, never a name. ``of``
-    (10-c): what is Local only, "chat", "schedule" or "rule". ``others``
-    (10-c review 5): how many other files it made cannot go at all, said
-    by count (:func:`others_line`) before the question; 10-c review 6:
-    distinct files, a merged question's included."""
-    verb = "it made was" if n == 1 else "it made were"
+    (10-c): what is Local only, "chat", "schedule" or "rule"; H-18: no
+    default, and a merged question passes the :class:`LocalOnlyOf` read off
+    its own record (:func:`ask_merged`), so its words are true of every part:
+    one Local only kind alone says "This schedule is Local only, so the ...
+    it made"; parts that differ (an ordinary chat's file beside a Local only
+    schedule's, or two kinds) or a part whose kind is not known say where the
+    files come from ("Some files here come from a Local only schedule, ..."),
+    never "it made". ``others`` (10-c review 5): how many other files it made
+    cannot go at all, said by count (:func:`others_line`) before the
+    question; 10-c review 6: distinct files, a merged question's included."""
+    whose = local_only_of(of)
+    order = (*LOCAL_ONLY_KINDS, "")
+    kinds = tuple(sorted({_kind_of(k) for k in whose.kinds}, key=order.index)) or ("",)
     pronoun = "it" if n == 1 else "them"
-    also = others_line(others, where, over=over)
-    return (f"This {of} is Local only, so the {what} {verb} not sent. {also + ' ' if also else ''}"
-            f"Send {pronoun} through {where}?")
+    one = len(kinds) == 1 and bool(kinds[0]) and not whose.plain
+    also = others_line(others, where, over=over, made=one)
+    if one:
+        verb = "it made was" if n == 1 else "it made were"
+        head = f"This {kinds[0]} is Local only, so the {what} {verb} not sent."
+    else:
+        sources = _sources_words(kinds)
+        lead = (("A file here comes from" if n == 1 else "Some files here come from") if whose.plain
+                else "This file comes from" if n == 1 else "These files come from")
+        head = f"{lead} {sources}, so the {what} {'was' if n == 1 else 'were'} not sent."
+    return f"{head} {also + ' ' if also else ''}Send {pronoun} through {where}?"
 
 
 def once_question(what: str, where: str) -> str:
@@ -272,7 +330,7 @@ def answer_hint(n: int) -> str:
 
 
 def ref_for(paths: list[str], *, local_only: bool, left: list[tuple[str, str]] | None = None,
-            once: bool = False, over: bool = False) -> str:
+            once: bool = False, over: bool = False, of: "LocalOnlyOf | None" = None) -> str:
     """The prompt's ``ref_id`` (kept on this PC only): the files' absolute
     paths, whether the chat is Local only, and what was left out and why.
     10-c review 5: Local only too, so the reply to its Send says the files
@@ -284,7 +342,9 @@ def ref_for(paths: list[str], *, local_only: bool, left: list[tuple[str, str]] |
     one the question waits on); each is kept with its key (a digest, never
     said), up to :data:`MAX_LEFT_KEPT` of them; past that, or when an older
     question was past it (``over``), ``left_over`` (the count is then said
-    "more than")."""
+    "more than"). H-18: ``of`` (:class:`LocalOnlyOf`), what in it is Local
+    only, kept as ``of`` (its kinds) and ``plain`` (a part that is not), so a
+    later question that joins it says each part truly."""
     from ..agents.reply_files import left_key
 
     waits = [str(p) for p in paths][:MAX_WAITING]
@@ -298,7 +358,31 @@ def ref_for(paths: list[str], *, local_only: bool, left: list[tuple[str, str]] |
         data["once"] = True
     if over or len(gone) > MAX_LEFT_KEPT:
         data["left_over"] = True
+    if of is not None:
+        if local_only:
+            data["of"] = [_kind_of(k) for k in of.kinds]
+        if of.plain:
+            data["plain"] = True
     return json.dumps(data)
+
+
+def ref_of(ref: Any) -> LocalOnlyOf:
+    """H-18: what in a kept question is Local only (:class:`LocalOnlyOf`),
+    off its own record. A Local only question kept before H-18 (no ``of``)
+    or one that cannot be read has a kind not known (``""``: its words then
+    say "Local only work"); a question that is not Local only is ``plain``.
+    Never raises."""
+    try:
+        data = json.loads(str(ref or ""))
+        if not isinstance(data, dict):
+            return LocalOnlyOf(("",))
+        if data.get("local_only") is False:
+            return LocalOnlyOf((), True)
+        kinds = data.get("of")
+        kinds = tuple(_kind_of(k) for k in kinds) if isinstance(kinds, list) and kinds else ("",)
+        return LocalOnlyOf(kinds, data.get("plain") is True)
+    except Exception:  # noqa: BLE001 — a doubt names no kind
+        return LocalOnlyOf(("",))
 
 
 def ref_left_over(ref: Any) -> bool:
@@ -327,7 +411,8 @@ WAITED_TOO_LONG = f"at most {MAX_WAITING} files wait on one question"
 
 
 def merge_refs(older: list[str], files: list[str], left: list[tuple[str, str]],
-               *, local_only: bool, once: bool) -> tuple[list[str], list[tuple[str, str]], bool, bool, bool]:
+               *, local_only: bool, once: bool, of: str = "",
+               ) -> tuple[list[str], list[tuple[str, str]], bool, bool, bool, LocalOnlyOf]:
     """10-c: what the older unanswered questions (their ``ref_id``s, oldest
     first) waited on, carried into the new one, at most :data:`MAX_WAITING`:
     the new one is Local only when any was (it then names no file) and asked
@@ -341,14 +426,22 @@ def merge_refs(older: list[str], files: list[str], left: list[tuple[str, str]],
     the NEWEST run is left out, no longer waited on (review 7: the newest
     verdict wins); and a file past the :data:`MAX_WAITING`
     newest is left out (:data:`WAITED_TOO_LONG`), never dropped unsaid.
-    Returns ``(files, left, local_only, once, over)``; ``over``: a count
-    past :data:`MAX_LEFT_KEPT` (said "more than"). Pure."""
+    Returns ``(files, left, local_only, once, over, whose)``; ``over``: a count
+    past :data:`MAX_LEFT_KEPT` (said "more than"); ``whose`` (H-18): what in
+    the merged question is Local only (:class:`LocalOnlyOf`), each older
+    question's own record (:func:`ref_of`) and the new part (``of`` when
+    ``local_only``, else plain), so the words say each part truly. Pure."""
     from ..agents.reply_files import LeftOut, distinct_left, file_key, left_key
 
     chain: list[str] = []
     gone: list[tuple[str, str]] = []
     over = False
+    kinds: list[str] = [_kind_of(of)] if local_only else []
+    plain = not local_only
     for ref in older:
+        part = ref_of(ref)
+        kinds.extend(part.kinds)
+        plain = plain or part.plain
         was, was_local, was_left = read_ref(ref)
         chain.extend(was)
         gone.extend(was_left)
@@ -368,7 +461,8 @@ def merge_refs(older: list[str], files: list[str], left: list[tuple[str, str]],
     kept, dropped = waiting[-MAX_WAITING:], waiting[:-MAX_WAITING]
     gone.extend(LeftOut(PurePath(p).name or p, WAITED_TOO_LONG, file_key(p)) for p in dropped)
     stayed = distinct_left(gone, {file_key(p) for p in kept})
-    return kept, stayed, local_only, once, over
+    whose = LocalOnlyOf(tuple(dict.fromkeys(kinds)), plain)
+    return kept, stayed, local_only, once, over, whose
 
 
 @dataclass
@@ -384,11 +478,13 @@ class Asked:
     question: str
     #: 10-c review 6: the distinct files its Send will not send.
     stayed: "Stayed | None" = None
+    #: H-18: what in it is Local only.
+    whose: "LocalOnlyOf | None" = None
 
 
 def ask_merged(store: Any, channel: str, sender: str, thread_id: str, files: list[str],
-               left: list[tuple[str, str]], *, local_only: bool, once: bool,
-               words: Callable[[list[str], bool, bool, "Stayed"], str]) -> "Asked | None":
+               left: list[tuple[str, str]], *, local_only: bool, once: bool, of: str,
+               words: Callable[[list[str], bool, bool, "Stayed", LocalOnlyOf], str]) -> "Asked | None":
     """10-c: ONE question to answer per sender. This sender's older
     unanswered ``file_send`` question on ``channel`` is closed, its files
     join the new one (:func:`merge_refs`) and the new one is registered in
@@ -399,6 +495,10 @@ def ask_merged(store: Any, channel: str, sender: str, thread_id: str, files: lis
     counts the DISTINCT files its Send will not send, read off the MERGED
     question (its left-out files, an older question's included, and its
     files past the phone's count cap), the count the reply to Send says.
+    H-18: ``of`` is what the asker's own part is when ``local_only``
+    ("chat", "schedule", "rule"), and ``words`` gets a fifth argument, the
+    merged question's :class:`LocalOnlyOf` (every part's, off its record),
+    to pass to :func:`local_only_question` as ``of``.
     BLOCKING. None when nothing was asked. Never raises."""
     from ..agents.reply_files import PHONE_CAPS
     from .prompts import FILE_SEND_KIND, FILE_SEND_OPTIONS
@@ -406,13 +506,13 @@ def ask_merged(store: Any, channel: str, sender: str, thread_id: str, files: lis
     got: dict[str, Any] = {}
 
     def make(older: list[str]) -> tuple[str, str]:
-        fs, lf, lo, on, over = merge_refs(older, files, left, local_only=local_only, once=once)
+        fs, lf, lo, on, over, whose = merge_refs(older, files, left, local_only=local_only, once=once, of=of)
         kept = lf[:MAX_LEFT_KEPT]
         over = over or len(lf) > MAX_LEFT_KEPT
         stayed = Stayed(len(kept) + max(0, len(fs) - PHONE_CAPS.count), over)
-        question = words(fs, lo, on, stayed)
-        got.update(files=fs, left=kept, local_only=lo, once=on, question=question, stayed=stayed)
-        return ref_for(fs, local_only=lo, left=kept, once=on, over=over), question
+        question = words(fs, lo, on, stayed, whose)
+        got.update(files=fs, left=kept, local_only=lo, once=on, question=question, stayed=stayed, whose=whose)
+        return ref_for(fs, local_only=lo, left=kept, once=on, over=over, of=whose), question
 
     try:
         rec = store.replace_kind(FILE_SEND_KIND, channel, sender, thread_id, make, FILE_SEND_OPTIONS)

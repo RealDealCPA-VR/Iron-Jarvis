@@ -356,6 +356,86 @@ describe("the Local only chip", () => {
   });
 });
 
+/* ====== H-18: a chat whose saved setup could not be read stays Local only */
+
+describe("a chat whose saved setup could not be read (H-18)", () => {
+  const UNREAD =
+    "Whether this chat is Local only could not be read, so it is kept Local only: nothing leaves this PC or your own network without asking you.";
+
+  function unreadThread(id: string): void {
+    // What GET /chat/threads/{id} serves for a setup it could not read.
+    H.api.responses[`/chat/threads/${id}`] = {
+      id,
+      title: "Budget talk",
+      messages: [
+        { role: "user", content: "the figures" },
+        { role: "assistant", content: `unread reply ${id}` },
+      ],
+      setup: { local_only: true, local_only_unread: true },
+    };
+    window.history.replaceState({}, "", `/chat?thread=${id}`);
+  }
+
+  function setupsSaved(id: string): Record<string, unknown>[] {
+    return H.api.puts
+      .filter((p) => p.path === `/chat/threads/${id}` && p.body.setup)
+      .map((p) => p.body.setup as Record<string, unknown>);
+  }
+
+  it("opens on, says why, and its saves keep Local only on and never say it was turned off", async () => {
+    unreadThread("u1");
+    render(<ChatPage />);
+    await screen.findByText("unread reply u1");
+    await waitFor(async () => expect((await chip()).getAttribute("aria-pressed")).toBe("true"));
+    expect((await chip()).getAttribute("title")).toBe(UNREAD);
+    const body = await send("next question");
+    expect(body.local_only).toBe(true);
+    await waitFor(() => expect(setupsSaved("u1").length).toBeGreaterThan(0));
+    for (const setup of setupsSaved("u1")) {
+      expect(setup.local_only).toBe(true);
+      expect("local_only_turned_off" in setup).toBe(false);
+      expect("local_only_unread" in setup).toBe(false);
+    }
+  });
+
+  it("the person's own press off is said on the save, so the daemon may make it ordinary", async () => {
+    unreadThread("u2");
+    render(<ChatPage />);
+    await screen.findByText("unread reply u2");
+    await waitFor(async () => expect((await chip()).getAttribute("aria-pressed")).toBe("true"));
+    fireEvent.click(await chip());
+    await waitFor(async () => expect((await chip()).getAttribute("aria-pressed")).toBe("false"));
+    await waitFor(() =>
+      expect(setupsSaved("u2").some((s) => s.local_only === false && s.local_only_turned_off === true)).toBe(true),
+    );
+    // Turned on again: the words of a plain Local only chat.
+    fireEvent.click(await chip());
+    await waitFor(async () => expect((await chip()).getAttribute("aria-pressed")).toBe("true"));
+    expect((await chip()).getAttribute("title")).toBe(
+      "Nothing in this chat leaves this PC or your own network without asking you.",
+    );
+  });
+
+  it("CONTROL: a readable Local only chat opens with the plain words", async () => {
+    H.api.responses["/chat/threads/u3"] = {
+      id: "u3",
+      title: "Payroll",
+      messages: [
+        { role: "user", content: "earlier" },
+        { role: "assistant", content: "readable reply" },
+      ],
+      setup: { local_only: true },
+    };
+    window.history.replaceState({}, "", "/chat?thread=u3");
+    render(<ChatPage />);
+    await screen.findByText("readable reply");
+    await waitFor(async () => expect((await chip()).getAttribute("aria-pressed")).toBe("true"));
+    expect((await chip()).getAttribute("title")).toBe(
+      "Nothing in this chat leaves this PC or your own network without asking you.",
+    );
+  });
+});
+
 /* ============ v1.428.0: a chat that used Microsoft 365 stays Local only */
 
 describe("a chat that used an app kept on your own models stays Local only (v1.428.0)", () => {

@@ -3364,12 +3364,14 @@ class InboundPoller:
 
         where = files_back.destination_words(ch, name)
 
-        def words(fs: list[str], lo: bool, once: bool, stayed: Any) -> str:
+        def words(fs: list[str], lo: bool, once: bool, stayed: Any, whose: Any) -> str:
             going = fs[:PHONE_CAPS.count]
             what = files_back.what_words(going)
             # 10-c review 6: a Local only question counts, by number, the
             # distinct files its Send will not send (the reply's count).
-            return (files_back.local_only_question(what, where, len(going), others=stayed.n, over=stayed.over)
+            # H-18: what is Local only, off every part's own record.
+            return (files_back.local_only_question(what, where, len(going), of=whose, others=stayed.n,
+                                                   over=stayed.over)
                     if lo
                     else files_back.once_question(what, where) if once
                     else files_back.first_time_question(what, where, len(going)))
@@ -3380,7 +3382,7 @@ class InboundPoller:
         # asked once when any was, so its answer keeps no choice.
         got = await asyncio.to_thread(
             files_back.ask_merged, self.prompt_store, name, sender, tid, files, left,
-            local_only=local_only, once=False, words=words)
+            local_only=local_only, once=False, of="chat", words=words)
         if got is None:
             return False
         rec, question, going = got.rec, got.question, got.files[:PHONE_CAPS.count]

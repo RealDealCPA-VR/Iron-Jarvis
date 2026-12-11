@@ -393,11 +393,14 @@ def rename_folder(engine: Any, path: str, name: str) -> dict[str, Any]:
 
 
 def _setup(row: Any) -> dict[str, Any]:
-    try:
-        data = json.loads(getattr(row, "setup_json", "") or "{}")
-    except (TypeError, ValueError):
-        data = {}
-    return data if isinstance(data, dict) else {}
+    """The session's saved setup, FAIL CLOSED (H-18): one that cannot be
+    read reads as Local only (``egress.setup_or_local_only``), never as
+    ``{}``, so every reader that sends on it (a cloud reviewer, a summary, a
+    proposal) keeps a Local only session home, and a write that merges into
+    it keeps the session Local only until the person turns it off."""
+    from ..providers.egress import setup_or_local_only
+
+    return setup_or_local_only(getattr(row, "setup_json", "") or "")
 
 
 def _messages(row: Any) -> list[dict[str, Any]]:
