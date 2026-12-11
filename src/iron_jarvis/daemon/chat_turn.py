@@ -7009,6 +7009,31 @@ def stack_turn(d, body) -> bool:
         return False
 
 
+def folder_sort_turn(d, body) -> bool:
+    """This turn asks to sort a messy FOLDER (idea 31-b): Auto tools is on,
+    ``stack_plan`` is registered and not set to Never run, and the words ask
+    for it (``autoselect.wants_folder_sort``). ONE answer for both lanes
+    (``_resolve_armed_tools``). Unlike :func:`stack_turn` it holds back no
+    attachment: a folder's plan reads the folder, not what is attached.
+    Never raises."""
+    try:
+        if not getattr(body, "auto_tools", False):
+            return False
+        platform = getattr(d, "platform", None)
+        tool = platform.registry.get("stack_plan") if platform is not None else None
+        if tool is None:
+            return False
+        perms = getattr(platform, "permissions", None)
+        if perms is not None and getattr(perms.mode_for(tool.perm_key()), "value", "deny") == "deny":
+            return False
+        from ..tools.autoselect import wants_folder_sort
+
+        last_user = next((m.content or "" for m in reversed(body.messages) if m.role == "user"), "")
+        return wants_folder_sort(str(last_user))
+    except Exception:  # noqa: BLE001 — a matcher fault arms nothing and changes nothing
+        return False
+
+
 def recording_turn(d, body) -> bool:
     """A recording (audio, or a video's sound) is handed to this turn, now or
     earlier in the chat (idea 33-a): Auto tools is on and
@@ -7445,10 +7470,13 @@ def _resolve_armed_tools(
     # like the settings tools: it is the one tool such a request needs, and
     # `_prepare_attachments` holds the scan's pages back for it on the same
     # answer, so a full menu must never leave the scan held and unread.
+    # Idea 31-b: "sort my Downloads folder" arms the same plan for a FOLDER
+    # (`folder_sort_turn`); Confirm on its card moves the files through
+    # `files_move`, which no lane arms for the model either.
     if (
         "stack_plan" not in explicit
         and "stack_plan" not in auto
-        and stack_turn(d, body)
+        and (stack_turn(d, body) or folder_sort_turn(d, body))
     ):
         auto.append("stack_plan")
     # A RECORDING HANDED TO THE CHAT, IN ITS OWN PLACE (idea 33-a). An
@@ -8998,7 +9026,8 @@ def config_cards_from_result(name: str, result: Any) -> list[dict[str, Any]]:
         # read them). Built by the tool from its own plan, never from the
         # model's words; Confirm on it writes through `stack_apply`.
         sc = data.get("stack_plan") if name == "stack_plan" else None
-        if isinstance(sc, dict) and sc.get("kind") == "stack" and sc.get("plan_id"):
+        # Idea 31-b: a FOLDER's plan rides the same key (``folder_sort``).
+        if isinstance(sc, dict) and sc.get("kind") in ("stack", "folder_sort") and sc.get("plan_id"):
             out.append(dict(sc))
         # Idea 33-a: a recording's card (how far it is, then the notes with
         # their times), built by the job from its own record; it reads the

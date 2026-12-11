@@ -256,6 +256,28 @@ ONE_FILE_KINDS: dict[str, str] = {
 INTERRUPTED_KEY = "interrupted"
 
 
+#: Idea 31-b: the journal kind of a ``files_move`` call (``documents/
+#: files_move``): a list of moves, each undone by moving the file back.
+MOVES_UNDO_KIND = "files_rename"
+
+
+def _moves_untouched(undo: dict[str, Any]) -> bool:
+    """True when every file of a :data:`MOVES_UNDO_KIND` envelope is where it
+    started and none is where it was going. Blocking."""
+    import os
+
+    moves = read_envelope(undo).get("moves")
+    if not isinstance(moves, list) or not moves:
+        return True
+    for m in moves:
+        if not isinstance(m, dict):
+            return False
+        src, dst = str(m.get("from") or ""), str(m.get("to") or "")
+        if not src or not dst or not os.path.isfile(src) or os.path.lexists(dst):
+            return False
+    return True
+
+
 def drop_preimages(home: str | Path, undo: "dict[str, Any] | None") -> None:
     """Remove every before-copy blob *undo* refers to (its ``pre_ref`` and a
     ``files_patch`` envelope's per-file refs). For an inverse no row will
@@ -333,6 +355,14 @@ def settle_unfinished(
     kind = str(undo.get("kind") or "")
     if kind == PATCH_UNDO_KIND and undo.get("reversible", True):
         return _settle_patch(undo, workspace=workspace, home=home, finished=finished, reclaim=reclaim)
+    if kind == MOVES_UNDO_KIND and undo.get("reversible", True):
+        # Idea 31-b: a ``files_move`` call that failed or was cut off may
+        # have moved some files (its own roll-back can fail too). Its list of
+        # moves is KEPT, so Undo can put them back, unless every file is
+        # provably where it started (nothing to undo). Cut off: kept.
+        if not finished:
+            return _with_meta(undo, **{INTERRUPTED_KEY: True})
+        return None if _moves_untouched(undo) else undo
     if kind not in ONE_FILE_KINDS or not undo.get("reversible", True):
         if reclaim:
             drop_preimages(home, undo)

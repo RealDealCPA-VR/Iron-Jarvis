@@ -2623,6 +2623,15 @@ class StackApplyBody(BaseModel):
     thread_id: str = ""
 
 
+class StackMoveBody(BaseModel):
+    """``POST /documents/stack/{plan_id}/move`` (idea 31-b): the user pressed
+    Confirm on a FOLDER's sorting plan. ``rows`` are the rows the user changed
+    (``[{from, to, trash}]``, by ``from``); left out, the plan's own move."""
+
+    rows: list[dict[str, Any]] | None = None
+    thread_id: str = ""
+
+
 class StackReadMoreBody(BaseModel):
     """``POST /documents/stack/{plan_id}/read-more`` (v1.564.0): the user
     pressed "Read N more pages with <model>?". ``provider`` is the model the

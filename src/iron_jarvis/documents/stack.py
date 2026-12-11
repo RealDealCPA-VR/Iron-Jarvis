@@ -862,9 +862,12 @@ def outline_words(plan: "dict[str, Any]") -> str:
 # --------------------------------------------------------------------------- #
 # making the plan (the tool, and a second plan after more pages were read)
 # --------------------------------------------------------------------------- #
-async def _ask_model(router: Any, config: Any, prompt: str) -> str:
+async def _ask_model(router: Any, config: Any, prompt: str, *, system: str = "",
+                     what: str = "the documents") -> str:
     """ONE bounded planning call through the router, on the extracting
-    role's model when one is set. The demo model never plans a real file."""
+    role's model when one is set. The demo model never plans a real file.
+    ``system`` / ``what``: a folder's plan (31-b, ``documents/folder_sort``)
+    asks with its own instructions and says "the files" in its refusals."""
     from ..providers.adapters.base import LLMMessage
 
     kwargs: dict[str, Any] = {}
@@ -880,13 +883,13 @@ async def _ask_model(router: Any, config: Any, prompt: str) -> str:
             kwargs = {}
     try:
         route = await asyncio.wait_for(
-            router.complete(system=PLAN_SYSTEM, messages=[LLMMessage(role="user", content=prompt)],
+            router.complete(system=system or PLAN_SYSTEM, messages=[LLMMessage(role="user", content=prompt)],
                             tools=[], task_class="extract", **kwargs),
             timeout=PLAN_CALL_TIMEOUT_S,
         )
     except asyncio.TimeoutError as exc:
         raise StackError(
-            f"The model that plans the documents did not answer within {int(PLAN_CALL_TIMEOUT_S)} seconds. "
+            f"The model that plans {what} did not answer within {int(PLAN_CALL_TIMEOUT_S)} seconds. "
             "Nothing was written."
         ) from exc
     except StackError:
@@ -898,7 +901,7 @@ async def _ask_model(router: Any, config: Any, prompt: str) -> str:
         if refused is not None:
             name = friendly_name(refused.provider, getattr(router, "manager", None))
             raise StackError(
-                f"This chat is Local only, and planning the documents needs {name}, which is not on this PC "
+                f"This chat is Local only, and planning {what} needs {name}, which is not on this PC "
                 "or your network. Nothing was sent."
             ) from exc
         who = friendly_name(str(kwargs.get("provider") or ""), getattr(router, "manager", None)) if kwargs else ""

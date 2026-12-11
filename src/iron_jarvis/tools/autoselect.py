@@ -4171,6 +4171,50 @@ def _sorts_a_pile(msg: str, m: "re.Match[str]") -> bool:
     return not _STACK_ORDER_RX.search(clause)
 
 
+#: SORTING A MESSY FOLDER (idea 31-b): "sort my Downloads folder", "tidy up
+#: this folder", "organize the files in my desktop", "sort these files into
+#: folders". Never "sort the files in this folder by date" or "list my
+#: downloads alphabetically" (those ORDER a listing; they move nothing).
+_FOLDER_VERB = r"(?:sort(?:\s+out|\s+through)?|organi[sz]e|tidy(?:\s+up)?|clean\s+up|declutter)"
+_FOLDER_NOUN = r"(?:folders?|director(?:y|ies)|downloads|desktop)"
+_FOLDER_SORT_RX = re.compile(
+    r"(?i)\b" + _FOLDER_VERB + r"\s+"
+    r"(?:(?:all\s+)?(?:the\s+)?(?:files|stuff|things|mess)\s+(?:in|on)\s+)?"
+    r"(?:(?:this|that|the|my|our)\s+)?(?:[\w'-]+\s+){0,2}?" + _FOLDER_NOUN + r"\b"
+)
+_FOLDER_INTO_RX = re.compile(
+    r"(?i)\b" + _FOLDER_VERB + r"\s+(?:(?:this|these|the|my|our|all(?:\s+the)?|all\s+of\s+the)\s+)?"
+    r"(?:files|stuff|documents|docs|downloads)\s+into\s+(?:(?:separate|sub|new|their\s+own|proper)[\s-]*)?folders\b"
+)
+#: An ordering cue after the folder: by date/name/size, alphabetically,
+#: ascending, newest first. "By type" or "by year" groups into folders, so it
+#: is a sort of the folder and stays.
+_FOLDER_ORDER_RX = re.compile(
+    r"(?i)\b(?:by\s+(?:the\s+)?(?:date|dates|name|names|size|sizes|time|modified|created|newest|oldest|length)"
+    r"|alphabetical(?:ly)?|chronological(?:ly)?|ascending|descending|in\s+(?:reverse\s+)?order"
+    r"|(?:newest|oldest|largest|smallest|biggest)\s+(?:first|on\s+top|to)|list(?:ing)?)\b"
+)
+
+
+def wants_folder_sort(text: str) -> bool:
+    """True when the message asks to sort a messy FOLDER into tidy
+    sub-folders (idea 31-b). It arms ``stack_plan``, which only reads and
+    shows a plan; nothing is moved until the user confirms the card. Pure,
+    linear."""
+    msg = (text or "")[:4000]
+    if _STACK_NOT_RX.search(msg):
+        return False
+    if _FOLDER_INTO_RX.search(msg):
+        return True
+    for m in _FOLDER_SORT_RX.finditer(msg):
+        rest = msg[m.end():m.end() + _STACK_CLAUSE_CHARS]
+        end = _STACK_CLAUSE_END_RX.search(rest)
+        clause = msg[m.start():m.end()] + " " + (rest[:end.start()] if end else rest)
+        if not _FOLDER_ORDER_RX.search(clause):
+            return True
+    return False
+
+
 _SCRIPT_WORD = re.compile(r"[a-z0-9']+")
 #: "each client", "every workbook", "all of the invoices", "across the files".
 _SCRIPT_MANY = frozenset({"each", "every", "all", "across", "batch", "bulk"})

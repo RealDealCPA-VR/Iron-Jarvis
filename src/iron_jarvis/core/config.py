@@ -365,6 +365,10 @@ def default_permissions() -> dict[str, str]:
         # card's Confirm is the answer), and its one Undo removes the files.
         "stack_plan": "allow",
         "stack_apply": "ask",
+        # Idea 31-b: many files moved in one call (a folder's sorting plan);
+        # it asks (the card's Confirm is the answer), and one Undo puts every
+        # file back.
+        "files_move": "ask",
         # Idea 33-a: a recording handed to a chat becomes a transcript and
         # notes — NEW files in the chat's folder, journaled, one Undo.
         "transcribe_recording": "allow",

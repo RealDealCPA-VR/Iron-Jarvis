@@ -1,0 +1,576 @@
+"""``files_move``: many files moved in ONE call, with ONE Undo (idea 31-b).
+
+A folder of 40 files sorted one ``rename_file`` at a time was 40 cards and 40
+Undos. This tool makes every move of a sorting plan (or any list of moves the
+user approves) in one call:
+
+* ask, REVERSIBLE. Each move stays inside the chat's folder, or, for a copy
+  set aside (``"trash": true``), goes into Iron Jarvis's own trash folder
+  (``<home>/trash/<stamp>/moved/...``): a file is never deleted.
+* EVERY move is checked before ANY is made: the file is there and is a
+  plain file, the new name is free (nothing is ever written over), no two
+  moves end on the same name, no move starts where another ends, and no move
+  touches a hidden file or Git's or Iron Jarvis's own files. One problem and
+  nothing is moved.
+* All or nothing while it runs: a move that fails puts back the ones made
+  before it, and the words say what (if anything) could not be put back.
+* ONE journal row, kind ``files_rename``: the list of every move, the inverse
+  of each being the ``file_rename`` one (move it back). Its Undo puts each
+  file back only when it is still where the move left it AND nothing has
+  taken its old name since; every file it cannot put back is NAMED, and the
+  rest are put back all the same (``undo_words``). The folders the moves
+  made are removed again when they are empty.
+* Checks and writes run under ONE lock (:data:`MOVES_LOCK`), and so does a
+  sorting plan's "written" mark, so two presses of Confirm never move twice.
+
+Paths are absolute, or relative to the chat's folder.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import errno
+import json
+import os
+import shutil
+import threading
+import uuid
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from ..tools.base import Reversibility, RiskClass, Tool, ToolContext, ToolResult, safe_path
+# UNDO_KIND ("files_rename"): the journal kind of a ``files_move`` call, a
+# list of moves each undone by moving it back (``tools/undo.settle_unfinished``
+# keeps it after a failure unless every file is provably where it started).
+from ..tools.undo import MOVES_UNDO_KIND as UNDO_KIND
+from ..tools.undo import read_envelope
+
+#: One lock for every check-then-move this tool makes (a call, its Undo, and
+#: a sorting plan's "written" mark).
+MOVES_LOCK = threading.Lock()
+MAX_MOVES = 500
+
+
+class MoveRefused(ValueError):
+    """A list of moves that cannot be made, in words the user reads."""
+
+
+@dataclass
+class Move:
+    src: Path
+    dst: Path
+    trash: bool = False
+
+
+@dataclass
+class MovePlan:
+    moves: "list[Move]" = field(default_factory=list)
+    #: Folders that do not exist yet and will be made (absolute), deepest last.
+    dirs: "list[str]" = field(default_factory=list)
+
+
+def trash_base(home: "str | Path", stamp: str) -> Path:
+    return Path(home) / "trash" / stamp / "moved"
+
+
+def new_stamp() -> str:
+    from ..maintenance import trash_stamp
+
+    return f"{trash_stamp()}-{uuid.uuid4().hex[:6]}"
+
+
+def _shown(p: Path, ws: Path) -> str:
+    try:
+        return p.resolve().relative_to(ws.resolve()).as_posix()
+    except ValueError:
+        return str(p)
+
+
+def _sensitive(value: str, ws: Path) -> str:
+    """Words when ``value`` names a hidden file, or Git's or Iron Jarvis's own
+    files (``core/auto_approve.sensitive_kind``), else ""."""
+    parts = [x for x in str(value).replace("\\", "/").split("/") if x not in ("", ".")]
+    try:
+        rel_parts = Path(value).resolve().relative_to(ws.resolve()).parts if Path(value).is_absolute() else parts
+    except ValueError:
+        rel_parts = parts
+    if any(str(x).startswith(".") and x != ".." for x in rel_parts):
+        return f"{value} is a hidden file or inside a hidden folder, and files_move leaves those alone."
+    try:
+        from ..core.auto_approve import sensitive_kind
+
+        if sensitive_kind(value, ws):
+            return f"{value} is one of Git's or Iron Jarvis's own files, and files_move leaves those alone."
+    except Exception:  # noqa: BLE001 — the hidden-name rule above still holds
+        pass
+    return ""
+
+
+def plan_moves(args: dict[str, Any], ctx: ToolContext, stamp: str, *, check_state: bool = True) -> MovePlan:
+    """Every move resolved and checked BEFORE any is made. Raises
+    :class:`MoveRefused` in words. ``check_state`` False tests only WHERE the
+    paths point (a rehearsal after a held change). BLOCKING."""
+    raw = args.get("moves") if isinstance(args, dict) else None
+    if not isinstance(raw, list) or not raw:
+        raise MoveRefused("Say which files to move.")
+    if len(raw) > MAX_MOVES:
+        raise MoveRefused(f"That is {len(raw)} moves; one call makes at most {MAX_MOVES}. Split the list.")
+    ws = Path(ctx.workspace)
+    base = trash_base(ctx.config.home, stamp)
+    plan = MovePlan()
+    seen_src: dict[str, str] = {}
+    seen_dst: dict[str, str] = {}
+    for item in raw:
+        if not isinstance(item, dict):
+            raise MoveRefused("Each move needs a file (from) and where it goes (to).")
+        src_raw = str(item.get("from") or "").strip()
+        if not src_raw:
+            raise MoveRefused("A move has no file (from).")
+        trash = item.get("trash") is True
+        dst_raw = "" if trash else str(item.get("to") or "").strip()
+        if not trash and not dst_raw:
+            raise MoveRefused(f"Say where {src_raw} goes (to), or set it aside (trash).")
+        for value in (src_raw, dst_raw):
+            if value:
+                why = _sensitive(value, ws)
+                if why:
+                    raise MoveRefused(why)
+        try:
+            src = safe_path(ws, src_raw)
+        except Exception as exc:  # noqa: BLE001 — words, never a crash
+            raise MoveRefused(f"{src_raw} is outside this chat's folder ({ws}): {exc}") from exc
+        if trash:
+            dst = base / Path(*[p for p in _shown(src, ws).split("/") if p not in ("", ".", "..")] or [src.name])
+        else:
+            try:
+                # A bare name keeps the file's folder, as rename_file does.
+                dst = safe_path(ws, str(Path(src_raw).parent / dst_raw)) if not Path(dst_raw).parent.parts \
+                    else safe_path(ws, dst_raw)
+            except Exception as exc:  # noqa: BLE001
+                raise MoveRefused(f"{dst_raw} is outside this chat's folder ({ws}): {exc}") from exc
+        key_src = os.path.normcase(str(src))
+        key_dst = os.path.normcase(str(dst))
+        if key_src in seen_src:
+            raise MoveRefused(f"{_shown(src, ws)} is moved twice. Each file is moved once.")
+        if key_dst in seen_dst:
+            raise MoveRefused(f"Two files would end up as {_shown(dst, ws)}. Give one of them another name.")
+        if key_dst == key_src:
+            raise MoveRefused(f"{_shown(src, ws)} would keep its place and name; leave it out of the list.")
+        seen_src[key_src] = src_raw
+        seen_dst[key_dst] = dst_raw
+        plan.moves.append(Move(src=src, dst=dst, trash=trash))
+    for m in plan.moves:
+        if os.path.normcase(str(m.dst)) in seen_src:
+            raise MoveRefused(f"{_shown(m.dst, ws)} is moved away in the same list; move it in a call of its own first.")
+    if check_state:
+        for m in plan.moves:
+            if os.path.islink(m.src) or not m.src.is_file():
+                raise MoveRefused(f"There is no file at {m.src}. Nothing was moved.")
+            if os.path.lexists(m.dst):
+                raise MoveRefused(f"{_shown(m.dst, ws)} already exists, and files_move never writes over a file. "
+                                  "Nothing was moved.")
+            parent = m.dst.parent
+            while not parent.exists():
+                parent = parent.parent
+            if not parent.is_dir():
+                raise MoveRefused(f"{_shown(parent, ws)} is a file, so nothing can go inside it. Nothing was moved.")
+    made: list[str] = []
+    for m in plan.moves:
+        chain: list[Path] = []
+        parent = m.dst.parent
+        while not parent.exists() and parent != parent.parent:
+            chain.append(parent)
+            parent = parent.parent
+        for d in reversed(chain):
+            if str(d) not in made:
+                made.append(str(d))
+    plan.dirs = made
+    return plan
+
+
+def _move_one(src: Path, dst: Path) -> None:
+    """Move ONE file, never over another: a rename on the same drive (on
+    Windows ``os.rename`` refuses an existing name; elsewhere a hard link then
+    unlink, which refuses it too); a copy into a NEW file then removal of the
+    original across drives."""
+    if os.path.lexists(dst):
+        raise FileExistsError(errno.EEXIST, "already exists", str(dst))
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        if os.name == "nt":
+            os.rename(src, dst)
+        else:
+            try:
+                os.link(src, dst)
+            except OSError as exc:
+                if exc.errno in (errno.EXDEV, errno.EEXIST):
+                    raise
+                # A file system without links: a plain rename, the name checked above.
+                os.rename(src, dst)
+                return
+            os.unlink(src)
+        return
+    except OSError as exc:
+        cross = exc.errno == errno.EXDEV or getattr(exc, "winerror", None) == 17
+        if not cross:
+            raise
+    try:
+        with open(src, "rb") as fi, open(dst, "xb") as fo:
+            shutil.copyfileobj(fi, fo, 1024 * 1024)
+        shutil.copystat(src, dst)
+    except BaseException:
+        try:
+            if os.path.lexists(dst):
+                os.unlink(dst)
+        except OSError:
+            pass
+        raise
+    os.unlink(src)
+
+
+def _remove_empty(dirs: "list[str]") -> int:
+    removed = 0
+    for d in sorted(dirs, key=len, reverse=True):
+        try:
+            p = Path(d)
+            if p.is_dir() and not any(p.iterdir()):
+                p.rmdir()
+                removed += 1
+        except OSError:
+            continue
+    return removed
+
+
+@dataclass
+class Done:
+    moved: "list[Move]" = field(default_factory=list)
+    #: Moves that could not be put back when a later one failed.
+    stuck: "list[str]" = field(default_factory=list)
+    error: str = ""
+
+
+def run_moves(plan: MovePlan, ws: Path) -> Done:
+    """Make every move in order; on a failure put back the ones already made
+    (newest first), and say which could not be. BLOCKING; call under
+    :data:`MOVES_LOCK`."""
+    done = Done()
+    for m in plan.moves:
+        try:
+            _move_one(m.src, m.dst)
+        except OSError as exc:
+            done.error = f"{_shown(m.src, ws)} could not be moved ({type(exc).__name__}: {exc})"
+            for back in reversed(done.moved):
+                try:
+                    _move_one(back.dst, back.src)
+                except OSError:
+                    done.stuck.append(f"{_shown(back.src, ws)} is still at {back.dst}")
+            _remove_empty(plan.dirs)
+            return done
+        done.moved.append(m)
+    return done
+
+
+def envelope(plan: MovePlan, ws: Path, *, plan_id: str = "", root: str = "", stamp: str = "") -> "dict[str, Any]":
+    meta = {
+        "moves": [{"from": str(m.src), "to": str(m.dst), "trash": m.trash} for m in plan.moves],
+        "dirs": list(plan.dirs),
+        "workspace": str(ws),
+        "plan_id": plan_id,
+        "root": root,
+        "stamp": stamp,
+    }
+    return {
+        "kind": UNDO_KIND,
+        "reversible": True,
+        "pre_ref": None,
+        "pre_inline": json.dumps(meta),
+        "pre_sha256": None,
+        "post_sha256": None,
+    }
+
+
+@dataclass
+class PutBack:
+    back: int = 0
+    trash_back: int = 0
+    already: int = 0
+    #: Each file it could not put back, named, with why.
+    left: "list[str]" = field(default_factory=list)
+    folders: int = 0
+
+
+def put_back(meta: "dict[str, Any]", ws: Path, home: "str | Path") -> PutBack:
+    """The Undo of one call: every move undone, newest first, each only when
+    the file is still where the move left it and its old name is free. A move
+    whose path is outside the folder (or the trash) it was made in is refused
+    for that file and named. BLOCKING; call under :data:`MOVES_LOCK`."""
+    out = PutBack()
+    trash_root = (Path(home) / "trash").resolve()
+    moves = meta.get("moves") if isinstance(meta.get("moves"), list) else []
+    for m in reversed(moves):
+        if not isinstance(m, dict):
+            continue
+        try:
+            src = safe_path(ws, str(m.get("from") or ""))
+            dst = Path(str(m.get("to") or ""))
+            if m.get("trash"):
+                dst.resolve().relative_to(trash_root)
+            else:
+                dst = safe_path(ws, str(dst))
+        except Exception:  # noqa: BLE001 — never put a file outside where it was moved
+            out.left.append(f"{m.get('from')}: its recorded place is outside this folder, so it was left alone")
+            continue
+        here, there = os.path.lexists(src), os.path.lexists(dst)
+        name = _shown(src, ws)
+        if there and not here:
+            try:
+                _move_one(dst, src)
+            except OSError as exc:
+                out.left.append(f"{name}: could not be moved back from {dst} ({type(exc).__name__})")
+                continue
+            if m.get("trash"):
+                out.trash_back += 1
+            else:
+                out.back += 1
+        elif here and not there:
+            out.already += 1
+        elif here and there:
+            out.left.append(f"{name}: something else has that name now, so the moved file stays at {dst}")
+        else:
+            out.left.append(f"{name}: it is no longer at {dst} (moved, renamed or removed since)")
+    dirs = meta.get("dirs") if isinstance(meta.get("dirs"), list) else []
+    safe_dirs: list[str] = []
+    for d in dirs:
+        try:
+            safe_dirs.append(str(safe_path(ws, str(d))))
+        except Exception:  # noqa: BLE001 — a folder outside is never removed
+            continue
+    out.folders = _remove_empty(safe_dirs)
+    return out
+
+
+def undo_words(res: PutBack, root_name: str = "") -> str:
+    where = f" in {root_name}" if root_name else ""
+    total = res.back + res.trash_back
+    bits = [f"Put back {total} file{'' if total == 1 else 's'} where {'it was' if total == 1 else 'they were'}{where}."]
+    if res.trash_back:
+        bits.append(f"{res.trash_back} cop{'y' if res.trash_back == 1 else 'ies'} came back from Iron Jarvis's trash.")
+    if res.already:
+        bits.append(f"{res.already} {'was' if res.already == 1 else 'were'} already in {'its' if res.already == 1 else 'their'} old place.")
+    if res.folders:
+        bits.append(f"Removed {res.folders} empty folder{'' if res.folders == 1 else 's'} the sort had made.")
+    if res.left:
+        bits.append(f"Could not put back {len(res.left)}: " + "; ".join(res.left[:20])
+                    + (f"; and {len(res.left) - 20} more" if len(res.left) > 20 else "") + ".")
+    return " ".join(bits)
+
+
+def rows_as_done(plan: "dict[str, Any]", moves: MovePlan) -> "list[dict[str, Any]]":
+    """A folder plan's rows as the moves really left them (the card after
+    Confirm shows what was done, never what was first proposed): a row whose
+    file was moved gets its new place, a copy set aside is ``trash``, every
+    other row stays where it is."""
+    root = Path(str(plan.get("root") or ""))
+    by_src = {os.path.normcase(str(m.src)): m for m in moves.moves}
+    out: list[dict[str, Any]] = []
+    for r in plan.get("rows") or []:
+        row = dict(r)
+        m = by_src.get(os.path.normcase(str(root / str(r.get("from") or ""))))
+        if m is None:
+            row.update(to=row.get("from"), trash=False)
+        elif m.trash:
+            row.update(to="", trash=True)
+        else:
+            try:
+                row.update(to=m.dst.relative_to(root).as_posix(), trash=False)
+            except ValueError:
+                row.update(to=str(m.dst), trash=False)
+        out.append(row)
+    return out
+
+
+def _turn_of(ctx: ToolContext) -> str:
+    turn = getattr(ctx, "source_turn", None)
+    return str(getattr(turn, "turn_id", "") or getattr(ctx, "turn_id", "") or "")
+
+
+class FilesMoveTool(Tool):
+    name = "files_move"
+    reversibility = Reversibility.REVERSIBLE
+    risk_class = RiskClass.PAGE_ACTION
+    description = (
+        "Move or rename MANY files inside the chat's folder in ONE call, with ONE Undo that puts "
+        "every file back. Give `moves`: a list of {from, to} (absolute, or relative to the chat's "
+        "folder; a bare name keeps the file's folder). A copy to set aside gets {from, trash: true} "
+        "and goes to Iron Jarvis's trash folder, never deleted. Every move is checked first and "
+        "nothing is written over: one problem and nothing moves. Use it for a sort or tidy-up of "
+        "several files; one file is rename_file."
+    )
+    input_schema = {
+        "type": "object",
+        "properties": {
+            "moves": {
+                "type": "array",
+                "description": "Every move: {from, to} or {from, trash: true}.",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "from": {"type": "string"},
+                        "to": {"type": "string"},
+                        "trash": {"type": "boolean"},
+                    },
+                    "required": ["from"],
+                },
+            },
+            "plan_id": {"type": "string", "description": "The folder sorting plan these moves write (optional)."},
+        },
+        "required": ["moves"],
+    }
+    preflight_state_tests = (
+        "every file is where its move starts, and nothing has its new name yet",
+        "the sorting plan named is there, belongs to this folder and is not written yet",
+    )
+
+    def __init__(self) -> None:
+        # capture_undo → execute hand-off (the registry calls both with the
+        # SAME args object): the trash stamp, so both resolve the same moves.
+        self._pending: dict[int, "tuple[str, dict[str, Any]]"] = {}
+
+    def rehearsal_preflight(self, args: dict[str, Any], ctx: ToolContext, *, after_held: bool = False) -> str:
+        try:
+            plan_moves(args, ctx, "rehearsal", check_state=not after_held)
+            if not after_held and str(args.get("plan_id") or "").strip():
+                self._plan_problem(str(args.get("plan_id")).strip(), ctx, check_turn=False)
+        except MoveRefused as exc:
+            return str(exc)
+        except Exception:  # noqa: BLE001 — a check that cannot run says nothing
+            return ""
+        return ""
+
+    @staticmethod
+    def _plan_problem(plan_id: str, ctx: ToolContext, *, check_turn: bool = True) -> "dict[str, Any]":
+        """The folder plan these moves write, or :class:`MoveRefused`."""
+        from . import folder_sort as F
+        from . import stack as S
+
+        try:
+            plan = S.load_plan(ctx.config.home, plan_id)
+        except S.StackError as exc:
+            raise MoveRefused(str(exc)) from exc
+        if not F.is_folder_plan(plan):
+            raise MoveRefused("That plan sorts a scan, not a folder. Nothing was moved.")
+        if Path(str(plan.get("workspace") or "")).resolve() != Path(ctx.workspace).resolve():
+            raise MoveRefused(f"This plan belongs to another folder ({plan.get('workspace')}). Nothing was moved.")
+        if plan.get("applied"):
+            raise MoveRefused("This plan was already carried out. Undo on its card puts the files back first.")
+        made_in = str(plan.get("turn_id") or "")
+        if check_turn and made_in and made_in == _turn_of(ctx):
+            raise MoveRefused("The plan was made in this reply, so the user has not seen it yet. It is on a card "
+                              "under the reply, where they confirm it. Nothing was moved.")
+        return plan
+
+    async def capture_undo(self, args: dict[str, Any], ctx: ToolContext) -> "dict[str, Any] | None":
+        stamp = new_stamp()
+
+        def _capture() -> "dict[str, Any] | None":
+            try:
+                plan = plan_moves(args, ctx, stamp)
+            except MoveRefused:
+                return None
+            return envelope(plan, Path(ctx.workspace), plan_id=str(args.get("plan_id") or ""), stamp=stamp)
+
+        desc = await asyncio.to_thread(_capture)
+        if desc is not None:
+            self._pending[id(args)] = (stamp, desc)
+        return desc
+
+    async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+        pending = self._pending.pop(id(args), None)
+        stamp, desc = pending if pending else (new_stamp(), None)
+        ws = Path(ctx.workspace)
+        plan_id = str(args.get("plan_id") or "").strip()
+
+        def _run() -> ToolResult:
+            from . import folder_sort as F
+            from . import stack as S
+
+            with MOVES_LOCK:
+                try:
+                    plan = self._plan_problem(plan_id, ctx) if plan_id else None
+                    moves = plan_moves(args, ctx, stamp)
+                except MoveRefused as exc:
+                    return ToolResult(ok=False, error=str(exc))
+                if desc is not None:
+                    # What the journal keeps is exactly what is about to run.
+                    desc["pre_inline"] = envelope(moves, ws, plan_id=plan_id,
+                                                  root=str((plan or {}).get("root") or ""), stamp=stamp)["pre_inline"]
+                done = run_moves(moves, ws)
+                if done.error:
+                    words = f"Nothing was moved: {done.error}."
+                    if done.stuck:
+                        words = (f"The moves stopped: {done.error}. Could not put back {len(done.stuck)}: "
+                                 + "; ".join(done.stuck[:20]) + ". Undo on this change puts them back.")
+                    return ToolResult(ok=False, error=words)
+                trash_dir = str(trash_base(ctx.config.home, stamp)) if any(m.trash for m in moves.moves) else ""
+                if plan is not None:
+                    try:
+                        plan["rows"] = rows_as_done(plan, moves)
+                        plan["applied"] = {"moves": len(moves.moves), "trash_dir": trash_dir}
+                        S.save_plan(ctx.config.home, plan)
+                    except Exception as exc:  # noqa: BLE001 — all or nothing: the moves go back
+                        again = run_moves(MovePlan(moves=[Move(src=m.dst, dst=m.src, trash=m.trash)
+                                                          for m in reversed(moves.moves)]), ws)
+                        _remove_empty(moves.dirs)
+                        extra = f" Could not put back: {again.error}." if again.error else ""
+                        return ToolResult(ok=False, error=(
+                            f"The files were moved, but the plan could not be kept ({type(exc).__name__}), "
+                            f"so they were moved back.{extra}"))
+                root_name = Path(str((plan or {}).get("root") or ws)).name
+                moved = [m for m in moves.moves if not m.trash]
+                aside = [m for m in moves.moves if m.trash]
+                head = f"Moved {len(moved)} file(s)"
+                if aside:
+                    head += f" and set aside {len(aside)} cop{'y' if len(aside) == 1 else 'ies'} in Iron Jarvis's trash ({trash_dir})"
+                lines = [head + f" in {root_name}. One Undo puts every file back where it was:"]
+                lines += [f"- {m.src} -> {m.dst}" for m in moves.moves[:MAX_MOVES]]
+                return ToolResult(
+                    ok=True,
+                    output="\n".join(lines),
+                    data={"files_moved": {
+                        "plan_id": plan_id, "trash_dir": trash_dir,
+                        "moved": [{"from": str(m.src), "to": str(m.dst), "trash": m.trash} for m in moves.moves],
+                    }},
+                )
+
+        return await asyncio.to_thread(_run)
+
+    async def revert(self, undo: dict[str, Any], ctx: ToolContext) -> ToolResult:
+        """Put every file back (``put_back``), naming each it could not; the
+        sorting plan, when there is one, may be confirmed again after."""
+        meta = read_envelope(undo)
+        ws = Path(str(meta.get("workspace") or ctx.workspace))
+
+        def _undo() -> ToolResult:
+            from . import stack as S
+
+            with MOVES_LOCK:
+                res = put_back(meta, ws, ctx.config.home)
+                plan_id = str(meta.get("plan_id") or "")
+                root_name = Path(str(meta.get("root") or ws)).name
+                if S.valid_plan_id(plan_id) and (res.back or res.trash_back or res.already):
+                    try:
+                        plan = S.load_plan(ctx.config.home, plan_id)
+                        plan["applied"] = None
+                        S.save_plan(ctx.config.home, plan)
+                    except Exception:  # noqa: BLE001 — the plan may be gone; the files are what matter
+                        pass
+            words = undo_words(res, root_name)
+            if res.left and not (res.back or res.trash_back or res.already):
+                return ToolResult(ok=False, error=words)
+            return ToolResult(ok=True, output=words)
+
+        return await asyncio.to_thread(_undo)
+
+
+__all__ = ["FilesMoveTool", "MOVES_LOCK", "MoveRefused", "UNDO_KIND", "plan_moves", "put_back"]

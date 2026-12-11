@@ -68,16 +68,21 @@ class StackPlanTool(Tool):
         "Plan how to sort ONE scanned PDF that holds several documents (a pile of "
         "statements, bills and letters scanned together) into separate named "
         "documents: where each starts and ends, a name like '2026-03 Bank "
-        "statement.pdf', and a folder. Every page is read on this PC first. The "
-        "plan is shown to the user on a card where they can move pages, rename, "
-        "pick folders and confirm; NOTHING is written by this tool, and the scan "
-        "is never changed. Use it when the user asks to sort, split or separate a "
-        "scan into its documents."
+        "statement.pdf', and a folder. Every page is read on this PC first. Give a "
+        "FOLDER instead (the chat's folder or one inside it, like a messy Downloads "
+        "folder) to plan where each of its files goes: a new name and folder for "
+        "each, identical copies set aside, and a total. The plan is shown to the "
+        "user on a card where they can change it and confirm; NOTHING is written "
+        "or moved by this tool, and the scan is never changed. Use it when the "
+        "user asks to sort, split or separate a scan into its documents, or to "
+        "sort, organize or tidy a folder."
     )
     input_schema = {
         "type": "object",
         "properties": {
-            "path": {"type": "string", "description": "The scanned PDF (absolute, or in the chat's folder)."},
+            "path": {"type": "string", "description": (
+                "The scanned PDF, or the folder to sort (absolute, or in the chat's folder; "
+                "\".\" is the chat's folder itself).")},
         },
         "required": ["path"],
     }
@@ -90,13 +95,15 @@ class StackPlanTool(Tool):
         if not raw:
             return ToolResult(ok=False, error="Say which PDF to sort.")
 
-        def _gate() -> "tuple[Path, tuple[bool, str], bool]":
+        def _gate() -> "tuple[Path, tuple[bool, str], bool, bool]":
             p = _resolve_read_path(raw, ctx)
-            return p, fs_read_ok(p), p.is_file()
+            return p, fs_read_ok(p), p.is_file(), p.is_dir()
 
-        path, (allowed, reason), exists = await asyncio.to_thread(_gate)
+        path, (allowed, reason), exists, is_dir = await asyncio.to_thread(_gate)
         if not allowed:
             return ToolResult(ok=False, error=reason)
+        if is_dir:
+            return await self._plan_folder(path, ctx)
         if not exists:
             return ToolResult(ok=False, error=f"There is no file at {path}.")
         if path.suffix.lower() != ".pdf":
@@ -171,6 +178,82 @@ class StackPlanTool(Tool):
             lines.append("No connected model can read pictures, so those pages stay in \"Not sure\" unless the "
                          "user moves them.")
         return ToolResult(ok=True, output="\n".join(lines), data={"stack_plan": card, "plan_id": plan["id"]})
+
+
+    async def _plan_folder(self, path: Path, ctx: ToolContext) -> ToolResult:
+        """Idea 31-b: a messy folder sorted the same way. Its files are read
+        on this PC, ONE model call proposes a new name and folder for each,
+        the safety step runs by code (``documents/folder_sort``), and the plan
+        is shown on a card. Nothing is moved here: Confirm on the card moves
+        every file through ONE ``files_move`` call."""
+        from . import folder_sort as F
+
+        ws = Path(ctx.workspace).resolve()
+        root = await asyncio.to_thread(path.resolve)
+        if root != ws and ws not in root.parents:
+            return ToolResult(ok=False, error=(
+                f"Sorting a folder moves its files, so it works on this chat's folder ({ws}) or a folder "
+                f"inside it, and {root} is not. Start a chat in {root.name or root} and ask again. "
+                "Nothing was planned or moved."
+            ))
+        if _answers_the_phone():
+            return ToolResult(ok=False, error=folder_phone_words(root.name or str(root)))
+        router = self._router_resolver() if callable(self._router_resolver) else None
+        if router is None:
+            return ToolResult(ok=False, error="No model is set up to plan where the files go.")
+        try:
+            prep = await asyncio.to_thread(lambda: F.prepare(root, ctx.config, home=getattr(ctx.config, "home", None)))
+            if not prep.entries:
+                left = "; ".join(f"{s['rel']}: {s['reason']}" for s in prep.skipped[:5])
+                return ToolResult(ok=False, error=(
+                    f"There are no files to sort in {root}." + (f" Left as they are: {left}." if left else "")
+                ))
+            rows = await F.plan_folder_async(prep, folder_name=root.name or str(root), router=router,
+                                             config=ctx.config)
+        except S.StackError as exc:
+            return ToolResult(ok=False, error=str(exc))
+        except Exception as exc:  # noqa: BLE001 — a folder that breaks the reader is said, never a crash
+            return ToolResult(ok=False, error=f"{root.name or root} could not be read: {type(exc).__name__}: {exc}")
+        from ..providers.egress import current_scope
+
+        plan = F.new_plan(
+            root=root, rows=rows, skipped=prep.skipped, offers=prep.offers, workspace=ws,
+            thread_id=getattr(ctx, "thread_id", ""), turn_id=_turn_of(ctx), local_only=current_scope().on,
+        )
+        await asyncio.to_thread(S.save_plan, ctx.config.home, plan)
+        card = F.card_of(plan)
+        t = F.totals(rows)
+        read_here = sum(1 for e in prep.entries if e.head.how == F.READ_THIS_PC)
+        lines = [
+            f"Plan made for the folder {root}: {t['total']} file(s); {t['moves']} to move or rename, "
+            f"{t['duplicates']} identical copies to set aside in Iron Jarvis's trash folder, {t['stays']} "
+            "staying where they are"
+            + (f"; {read_here} read on this PC by Windows' OCR" if read_here else "")
+            + (f"; {card['not_read']} could not be read on this PC, so they keep their names" if card["not_read"] else "")
+            + (f"; {card['skipped']} left as they are (hidden, still downloading, too deep or too many)"
+               if card["skipped"] else "")
+            + ".",
+            "The plan is shown to the user on a card under your reply. There they can change a name or a "
+            "folder, keep a copy, leave a file where it is, and press Confirm, which moves every file in one "
+            "step that one Undo puts back. Nothing is moved until they press Confirm, and nothing is deleted. "
+            "Do not move the files yourself; tell the user the plan is on the card.",
+            F.outline_words(plan),
+        ]
+        if prep.offers:
+            names = ", ".join(f"{o['rel']} ({o['pages']} pages)" for o in prep.offers)
+            lines.append(f"These PDFs may hold several documents each: {names}. The card offers to sort each "
+                         "into its own documents; that is stack_plan with the file's path, when the user asks.")
+        return ToolResult(ok=True, output="\n".join(lines), data={"stack_plan": card, "plan_id": plan["id"]})
+
+
+def folder_phone_words(name: str) -> str:
+    """Why a folder's plan is not made for the phone, and what to do instead."""
+    return (
+        f"Sorting the folder {name} is done on a card in Iron Jarvis on this PC, where the user checks the "
+        "plan and presses Confirm, and this conversation cannot show that card. Nothing was planned or "
+        f"moved. Tell the user: in Iron Jarvis on this PC, start a chat in {name} and say \"sort this "
+        "folder\". Do not move the files yourself."
+    )
 
 
 class StackApplyTool(Tool):
@@ -286,6 +369,9 @@ class StackApplyTool(Tool):
             plan = await asyncio.to_thread(S.load_plan, ctx.config.home, plan_id)
         except S.StackError as exc:
             return ToolResult(ok=False, error=str(exc))
+        if plan.get("kind") == "folder":
+            # Idea 31-b: a folder's plan moves files (files_move); it writes no document.
+            return ToolResult(ok=False, error="That plan sorts a folder: its Confirm moves the files. Nothing was written.")
         made_in = str(plan.get("turn_id") or "")
         if made_in and made_in == _turn_of(ctx):
             return ToolResult(ok=False, error=(
@@ -429,7 +515,11 @@ class StackApplyTool(Tool):
 
 
 def stack_tools(router_resolver: "Any | None" = None) -> "list[Tool]":
-    return [StackPlanTool(router_resolver), StackApplyTool()]
+    from .files_move import FilesMoveTool
+
+    # Idea 31-b: ``files_move`` carries out a folder's plan (and any list of
+    # moves the user approves) in one call with one Undo.
+    return [StackPlanTool(router_resolver), StackApplyTool(), FilesMoveTool()]
 
 
 __all__ = ["StackApplyTool", "StackPlanTool", "stack_tools"]

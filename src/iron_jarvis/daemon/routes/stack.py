@@ -1,6 +1,9 @@
 """The sorting plan's card (v1.564.0, idea 31-a, "Sort this stack").
 
 * ``GET  /documents/stack/{plan_id}`` — the card as it is now.
+* ``POST /documents/stack/{plan_id}/move`` — Confirm on a FOLDER's plan
+  (idea 31-b): every move in ONE ``registry.invoke("files_move")`` call, the
+  press answering its ask for that call only; one journal row, one Undo.
 * ``POST /documents/stack/{plan_id}/apply`` — Confirm: writes the plan as the
   user left it, THROUGH ``registry.invoke("stack_apply")`` with the real
   permission engine (the ledger row, the undo journal, the roster gate). The
@@ -37,8 +40,13 @@ from fastapi import FastAPI, HTTPException
 from sqlmodel import select
 
 from ...core.db import session_scope
+from ...documents import folder_sort as F
 from ...documents import stack as S
-from ..schemas import StackApplyBody, StackReadMoreBody
+from ..schemas import StackApplyBody, StackMoveBody, StackReadMoreBody
+
+#: The tools that carry out a plan: a scan's (``stack_apply``) and a
+#: folder's (``files_move``, idea 31-b). The card's Undo finds either.
+_PLAN_WRITERS = ("stack_apply", "files_move")
 
 
 def _apply_action(engine: Any, plan_id: str) -> str:
@@ -50,7 +58,7 @@ def _apply_action(engine: Any, plan_id: str) -> str:
     with session_scope(engine) as db:
         rows = db.exec(
             select(ToolInvocation)
-            .where(ToolInvocation.tool == "stack_apply", ToolInvocation.ok == True)  # noqa: E712
+            .where(ToolInvocation.tool.in_(_PLAN_WRITERS), ToolInvocation.ok == True)  # noqa: E712
             .where(ToolInvocation.undone_at == None)  # noqa: E711 — SQL, not Python
             .where(ToolInvocation.args_json.contains(needle))
             .order_by(ToolInvocation.created_at.desc())
@@ -100,16 +108,70 @@ def register(app: FastAPI, d) -> None:
             return None
         return await _choice(await plan_local_only(d.platform.engine, plan, local_only, thread_id))
 
+    def _card(plan: "dict[str, Any] | None", offer: "dict[str, Any] | None" = None) -> "dict[str, Any] | None":
+        if plan is None:
+            return None
+        return F.card_of(plan) if F.is_folder_plan(plan) else S.card_of(plan, offer=offer)
+
     @app.get("/documents/stack/{plan_id}")
     async def stack_plan_card(plan_id: str, thread_id: str = "", local_only: bool = False) -> dict[str, Any]:
         plan = await asyncio.to_thread(_plan, plan_id)
+        if F.is_folder_plan(plan):
+            return {"card": F.card_of(plan)}
         return {"card": S.card_of(plan, offer=await _offer(plan, thread_id, local_only))}
+
+    @app.post("/documents/stack/{plan_id}/move")
+    async def stack_folder_move(plan_id: str, body: StackMoveBody) -> dict[str, Any]:
+        """Idea 31-b: Confirm on a FOLDER's plan. Every move in ONE
+        ``files_move`` call through the registry (the press answers its ask
+        for this one call), so one journal row and one Undo."""
+        from ...tools.base import ToolContext
+
+        plan = await asyncio.to_thread(_plan, plan_id)
+        if not F.is_folder_plan(plan):
+            raise HTTPException(status_code=409, detail="That plan sorts a scan; confirm it on its own card.")
+        if d.platform.registry.get("files_move") is None:
+            raise HTTPException(status_code=501, detail="Moving files is not available here.")
+        try:
+            rows = await asyncio.to_thread(F.edited_rows, plan, body.rows)
+        except S.StackError as exc:
+            raise HTTPException(status_code=409, detail=str(exc))
+        moves = F.moves_of(plan, rows)
+        if not moves:
+            raise HTTPException(status_code=409, detail="Every file stays where it is, so there is nothing to move.")
+        ctx = ToolContext(
+            workspace=Path(str(plan.get("workspace") or "")),
+            session_id="chat",
+            agent_run_id="chat",
+            config=d.platform.config,
+            event_bus=d.platform.event_bus,
+            engine=d.platform.engine,
+            thread_id=str(plan.get("thread_id") or body.thread_id or ""),
+        )
+        result = await d.platform.registry.invoke(
+            "files_move", {"plan_id": plan_id, "moves": moves}, ctx, d.platform.permissions, None,
+            session_allow={"files_move"}, allowed_names={"files_move"},
+        )
+        if not result.ok:
+            raise HTTPException(status_code=409, detail=result.error or "The files were not moved.")
+        action_id = await asyncio.to_thread(_apply_action, d.platform.engine, plan_id)
+        # The plan now holds what was really done (``files_move`` wrote it
+        # under its lock, with the "carried out" mark).
+        fresh = await asyncio.to_thread(_plan, plan_id)
+        return {
+            "output": result.output,
+            "moved": ((result.data or {}).get("files_moved") or {}).get("moved") or [],
+            "action_id": action_id,
+            "card": F.card_of(fresh),
+        }
 
     @app.post("/documents/stack/{plan_id}/apply")
     async def stack_plan_apply(plan_id: str, body: StackApplyBody) -> dict[str, Any]:
         from ...tools.base import ToolContext
 
         plan = await asyncio.to_thread(_plan, plan_id)
+        if F.is_folder_plan(plan):
+            raise HTTPException(status_code=409, detail="That plan sorts a folder; its Confirm moves the files.")
         if d.platform.registry.get("stack_apply") is None:
             raise HTTPException(status_code=501, detail="Writing a sorting plan is not available here.")
         ctx = ToolContext(
@@ -157,7 +219,7 @@ def register(app: FastAPI, d) -> None:
         fresh = await asyncio.to_thread(_plan_or_none, plan_id)
         return {
             "output": out.get("output", "") if isinstance(out, dict) else "",
-            "card": S.card_of(fresh) if fresh is not None else None,
+            "card": _card(fresh),
         }
 
     @app.post("/documents/stack/{plan_id}/read-more")
@@ -165,6 +227,8 @@ def register(app: FastAPI, d) -> None:
         from ...providers import egress as _egress
 
         plan = await asyncio.to_thread(_plan, plan_id)
+        if F.is_folder_plan(plan):
+            raise HTTPException(status_code=409, detail="That plan sorts a folder; it sends no page to any model.")
         if plan.get("applied"):
             raise HTTPException(status_code=409, detail="This plan was already written. Undo it first to change it.")
         router = getattr(d.platform, "router", None)
