@@ -33,7 +33,9 @@ import { SealedRoomCard } from "@/components/harness/SealedRoomCard";
 import { TonightIssues } from "@/components/harness/TonightIssues";
 import { fromIssueWords } from "@/lib/nightIssues";
 import { runsItselfWords, sealedWords } from "@/lib/sealedRoom";
-import { MAX_ATTEMPTS, type TryOnPick } from "@/lib/buildAttempts";
+import { MAX_ATTEMPTS, togglePick, type TryOnPick } from "@/lib/buildAttempts";
+import { toolLabel } from "@/lib/buildApp";
+import { councilTools, toolPick, type CouncilTool } from "@/lib/council";
 import { modelPickWords } from "@/lib/onboarding";
 import { pickEntry, tryOnGroups } from "@/lib/tryOnMenu";
 import { useModels } from "@/lib/useModels";
@@ -76,7 +78,20 @@ function errorWords(e: unknown): string {
 }
 
 function pickKey(p: NightPick): string {
-  return `${p.provider}::${p.model}`;
+  return p.tool ? `tool::${p.tool}` : `${p.provider}::${p.model}`;
+}
+
+/** Next leaps 23-e: the council's list, said where it is picked. At night a
+ *  coding tool works only on your plan, in its own copy, and what it asks
+ *  for besides changing files there is declined (harness/council_night). */
+export const COUNCIL_LEGEND = `Pick 2 or ${MAX_ATTEMPTS}: your coding tools or models. Each works in its own copy of the folder; in the morning you keep one.`;
+export const COUNCIL_NIGHT_LINE =
+  "At night a coding tool works only on your plan. It changes files in its own copy without asking; anything else it asks for is declined, and its attempt waits for you.";
+
+/** A pick's name: a coding tool's, or the model menu's. */
+function pickName(p: NightPick, models: readonly ModelOption[], tools?: readonly CouncilTool[]): string {
+  if (p.tool) return tools?.find((t) => t.id === p.tool)?.label ?? toolLabel(p.tool);
+  return modelPickWords(p, models);
 }
 
 type How = "default" | "team" | "try" | `model:${string}`;
@@ -139,6 +154,19 @@ function TaskForm({
   const [words, setWords] = useState(initial.words);
   const [how, setHow] = useState<How>(howOf(initial));
   const [tryOn, setTryOn] = useState<NightPick[]>(initial.tryOn ?? []);
+  // 23-e: the coding tools the council may ask (installed and signed in),
+  // read when the council is picked.
+  const [tools, setTools] = useState<CouncilTool[]>([]);
+  useEffect(() => {
+    if (how !== "try") return;
+    let live = true;
+    void councilTools().then((t) => {
+      if (live) setTools(t);
+    });
+    return () => {
+      live = false;
+    };
+  }, [how]);
   // v1.424.0 (D6): the account its session runs on ("" = its vendor's Default).
   const [account, setAccount] = useState(initial.account ?? "");
   const [busy, setBusy] = useState(false);
@@ -183,9 +211,16 @@ function TaskForm({
   // The picks in the list's own words; a pick saved before the list changed
   // (no group lists it) keeps the model menu's words and can be removed.
   const picked = useMemo<TryOnPick[]>(
-    () => tryOn.map((p) => ({ ...p, label: pickEntry(groups, p)?.model.label ?? modelPickWords(p, models) })),
-    [tryOn, groups, models],
+    () =>
+      tryOn.map((p) =>
+        p.tool
+          ? { provider: "", model: "", tool: p.tool, label: pickName(p, models, tools) }
+          : { ...p, label: pickEntry(groups, p)?.model.label ?? modelPickWords(p, models) },
+      ),
+    [tryOn, groups, models, tools],
   );
+  const setPicks = (next: readonly TryOnPick[]) =>
+    setTryOn(next.map(({ provider, model, tool }) => (tool ? { provider: "", model: "", tool } : { provider, model })));
 
   async function submit() {
     if (busy) return;
@@ -307,7 +342,7 @@ function TaskForm({
             </option>
           ))}
           <option value="team">Your model team</option>
-          {oneModel && how !== "try" ? null : <option value="try">Try it on several models</option>}
+          {oneModel && how !== "try" ? null : <option value="try">Ask the council</option>}
         </select>
       </label>
       {how.startsWith("model:") ? (
@@ -322,13 +357,45 @@ function TaskForm({
       ) : null}
       {how === "try" ? (
         <fieldset data-testid="tonight-try-on" className="space-y-1">
-          <legend className="text-[12px] text-zinc-400">
-            Pick 2 or {MAX_ATTEMPTS} models; each tries it on its own branch.
-          </legend>
+          <legend className="text-[12px] text-zinc-400">{COUNCIL_LEGEND}</legend>
+          <p data-testid="tonight-council-night" className="text-[12px] text-zinc-500">
+            {COUNCIL_NIGHT_LINE}
+          </p>
+          {tools.length ? (
+            <div data-testid="tonight-council-tools" role="group" aria-label="Coding tools" className="px-1">
+              <p className="pb-0.5 text-[11px] uppercase tracking-wide text-zinc-500">Coding tools</p>
+              <ul className="grid gap-0.5">
+                {tools.map((t) => {
+                  const on = picked.some((p) => p.tool === t.id);
+                  const full = !on && picked.length >= MAX_ATTEMPTS;
+                  return (
+                    <li key={t.id}>
+                      <label
+                        data-testid="tonight-council-tool"
+                        data-tool={t.id}
+                        title={full ? `At most ${MAX_ATTEMPTS} attempts` : undefined}
+                        className={`flex min-h-8 min-w-0 cursor-pointer items-center gap-2 rounded-lg px-1.5 py-1 text-[12px] text-zinc-200 hover:bg-white/[0.05] ${full ? "opacity-50" : ""}`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={on}
+                          disabled={full}
+                          onChange={() => setPicks(togglePick(picked, toolPick(t)))}
+                          className="h-3.5 w-3.5 shrink-0 accent-[var(--accent)]"
+                        />
+                        <span className="min-w-0 truncate">{t.label}</span>
+                      </label>
+                    </li>
+                  );
+                })}
+              </ul>
+              <p className="pt-1 text-[11px] uppercase tracking-wide text-zinc-500">Models</p>
+            </div>
+          ) : null}
           <TryOnModels
             groups={groups}
             picks={picked}
-            onChange={(next) => setTryOn(next.map(({ provider, model }) => ({ provider, model })))}
+            onChange={setPicks}
             localOnly={false}
             layout="inline"
             className="rounded-xl border border-white/[0.06] p-1"
@@ -379,7 +446,7 @@ function TaskRow({
   const [editing, setEditing] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const words = nightStateWords(task.state);
-  const nameOf = (p: NightPick) => modelPickWords(p, models);
+  const nameOf = (p: NightPick) => pickName(p, models);
 
   async function act(fn: () => Promise<unknown>) {
     setProblem(null);

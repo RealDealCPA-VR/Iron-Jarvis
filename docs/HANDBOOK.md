@@ -129,6 +129,46 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## The council at night (v1.721.0)
+
+On **Coding sessions › Tonight**, the "Runs on" choice that read "Try it on
+several models" is now **Ask the council**. Its list has your **Coding
+tools** (Claude Code, Codex and the other ones installed and signed in on
+this PC) above the **Models**. Pick 2 or 3. Inside the night window each one
+works on the task in its own copy of the folder, the same check is run in
+every copy, and in the morning the task's row on **Last night** has the
+council's card, what each attempt did and Iron Jarvis's suggestion. You keep
+one, as you would in the day.
+
+**What a coding tool may do at night.** A coding tool works only on your
+plan. It runs in the mode that changes files in its own copy without asking
+and asks before anything else. Anything else it asks for (a command, the
+web) waits the night's wait (15 minutes unless you changed it), and is then
+declined. That attempt then reads "Needs you: Claude Code asked to use Bash
+at night, and nobody was there to say yes, so it was declined", the task
+says **Needs you**, and that attempt is never the suggestion. Nothing is
+allowed on your behalf.
+
+**What never starts at night.** A coding tool that is pay per use, one that
+signs itself in (so Iron Jarvis cannot tell whether it is on your plan), one
+with no mode that changes files without asking (Codex on Windows, Grok, Pi),
+and any coding tool in a task that runs Local only. You are told when you
+queue the task, and the task is not queued. If something changed by night
+(say a tool moved to pay per use), that attempt's row says "Did not start"
+and why, and the others run. A model billed per use keeps your
+pay-per-use limit (Settings › Models › Model team, $0 unless you raised it).
+
+**The check at night.** The check runs only if you have already said yes to
+it in that folder. If you have not, it is not run, and the card says "No
+suggestion: you have not said yes to this folder's check yet, and nobody is
+there at night to say it, so Iron Jarvis did not run it and cannot tell
+which attempt works."
+
+**Emergency stop** stops every seat of a night council: each coding tool's
+session is stopped and the task reads **Stopped**.
+
+---
+
 ## Change the deck open in PowerPoint, slide by slide (v1.722.0)
 
 With a deck open in PowerPoint, say "tighten the words on this slide" or "add

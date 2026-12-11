@@ -23,6 +23,9 @@ export const NIGHT_STATES: readonly NightState[] = ["queued", "running", "done",
 export interface NightPick {
   provider: string;
   model: string;
+  /** Next leaps 23-e: one of the user's coding tools in the council (its id;
+   *  provider and model are then ""). */
+  tool?: string;
 }
 
 export interface NightNote {
@@ -177,8 +180,15 @@ function num(v: unknown, fallback: number): number {
 
 function decodePick(raw: unknown): NightPick | null {
   const r = rec(raw);
+  const tool = str(r?.tool, 40).trim();
+  if (tool) return { provider: "", model: "", tool };
   const provider = str(r?.provider, 120).trim();
   return provider ? { provider, model: str(r?.model, 300).trim() } : null;
+}
+
+/** One council pick as the daemon takes it: a coding tool, or a model. */
+export function pickBody(p: NightPick): Record<string, string> {
+  return p.tool ? { tool: p.tool } : { provider: p.provider, model: p.model };
 }
 
 function decodeNote(raw: unknown): NightNote | null {
@@ -268,7 +278,7 @@ function draftBody(d: NightDraft, edit = false): Record<string, unknown> {
     provider: d.provider ?? "",
     model: d.model ?? "",
     team: !!d.team,
-    try_on: (d.tryOn ?? []).map((p) => ({ provider: p.provider, model: p.model })),
+    try_on: (d.tryOn ?? []).map(pickBody),
     // v1.424.0 (D6): an account rides when one is chosen; an edit also sends
     // "" (a cleared choice), a new task none at all (the body an older Iron
     // Jarvis already took).
@@ -338,7 +348,8 @@ export const EMERGENCY_LINE =
  *  "Try on 2 models"). `nameOf` names a model pick the way the model menu does. */
 export function howItRunsWords(t: Pick<NightTask, "provider" | "model" | "team" | "tryOn">,
                                nameOf: (p: NightPick) => string): string {
-  if (t.tryOn.length) return `Try on ${t.tryOn.map(nameOf).join(", ")}`;
+  // Next leaps 23-e (D-23.1): trying it on several is the council.
+  if (t.tryOn.length) return `Ask the council: ${t.tryOn.map(nameOf).join(", ")}`;
   if (t.team) return "Your model team";
   if (t.provider) return nameOf({ provider: t.provider, model: t.model });
   return "Your default model";

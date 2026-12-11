@@ -142,6 +142,24 @@ def night_tool_seat(platform: Any, svc: Any, want: str, *, rows: list[dict[str, 
     from ..hosted import words as W
 
     label = W.label(want)
+    mode = _night_rules(platform, want, rows, local_only=local_only)
+    seat = C.tool_seat(platform, svc, want, rows=rows, local_only=False, approval_mode=NIGHT_LEVEL,
+                       caller_pin=caller_pin, parent=parent)
+    # The seat as it will run: read again, never looser than what was said.
+    if seat.mode != mode or seat.cost not in ("plan", "free"):
+        raise C.CouncilRefused(NIGHT_PAY.format(label=label) if seat.cost not in ("plan", "free")
+                               else NIGHT_NO_MODE.format(label=label))
+    return seat
+
+
+def _night_rules(platform: Any, want: str, rows: list[dict[str, Any]], *, local_only: bool) -> str:
+    """The night's rules for one tool, in order (the queue and the start read
+    the SAME ones): installed, signed in, never under Local only, the night's
+    mode, and on a plan or local. Returns its mode; raises
+    :class:`council.CouncilRefused` with the words. BLOCKING (cached reads)."""
+    from ..hosted import words as W
+
+    label = W.label(want)
     row = next((r for r in rows if r.get("id") == want), None)
     if row is None or not row.get("installed"):
         raise C.CouncilRefused(C.TOOL_NOT_INSTALLED.format(label=label))
@@ -156,13 +174,7 @@ def night_tool_seat(platform: Any, svc: Any, want: str, *, rows: list[dict[str, 
         raise C.CouncilRefused(NIGHT_OWN.format(label=label))
     if cost not in ("plan", "free"):
         raise C.CouncilRefused(NIGHT_PAY.format(label=label))
-    seat = C.tool_seat(platform, svc, want, rows=rows, local_only=False, approval_mode=NIGHT_LEVEL,
-                       caller_pin=caller_pin, parent=parent)
-    # The seat as it will run: read again, never looser than what was said.
-    if seat.mode != mode or seat.cost not in ("plan", "free"):
-        raise C.CouncilRefused(NIGHT_PAY.format(label=label) if seat.cost not in ("plan", "free")
-                               else NIGHT_NO_MODE.format(label=label))
-    return seat
+    return mode
 
 
 def tool_picks(picks: Any) -> list[str]:
@@ -193,21 +205,7 @@ def queue_problem(platform: Any, picks: list[dict[str, str]], *, local_only: boo
         return NO_TOOLS_READ
     for want in wants:
         try:
-            label = W.label(want)
-            row = next((r for r in rows if r.get("id") == want), None)
-            if row is None or not row.get("installed"):
-                raise C.CouncilRefused(C.TOOL_NOT_INSTALLED.format(label=label))
-            if row.get("signed_in") is False:
-                raise C.CouncilRefused(C.TOOL_SIGNED_OUT.format(label=label))
-            if local_only:
-                raise C.CouncilRefused(NIGHT_LOCAL_ONLY.format(label=label) if want in C.CLOUD_TOOLS
-                                       else C.TOOL_LOCAL_UNSURE.format(label=label))
-            night_mode(want)
-            cost = _night_cost(platform, want)
-            if cost == "own":
-                raise C.CouncilRefused(NIGHT_OWN.format(label=label))
-            if cost not in ("plan", "free"):
-                raise C.CouncilRefused(NIGHT_PAY.format(label=label))
+            _night_rules(platform, want, rows, local_only=local_only)
         except C.CouncilRefused as exc:
             from .attempts import pick_refusal_words
 
