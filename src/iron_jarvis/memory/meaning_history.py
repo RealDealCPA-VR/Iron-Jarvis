@@ -455,13 +455,31 @@ def _resolve(engine: Any, mx: _Matrix, qv: Any, threshold: float, want: set[str]
                 # ORDER BY n: two docs under one position, the newest is the
                 # one (as the pass's to-do list takes it).
                 docs[(str(row[0]), str(row[1]), int(row[3] or 0))] = row
+
+    def holds_its_text(i: int) -> bool:
+        row = docs.get((mx.kinds[i], mx.refs[i], mx.seqs[i]))
+        return row is not None and sig_of(row[5]) == mx.sigs[i]
+
+    misses = [(mx.refs[i], mx.sigs[i]) for i in picked if not holds_its_text(i)]
+    moved = _moved_docs(engine, misses) if misses else {}
     hits: list[Any] = []
     stale: list[tuple[int, str]] = []
+    seen: set[tuple[str, str, int]] = set()
     for i in picked:
         row = docs.get((mx.kinds[i], mx.refs[i], mx.seqs[i]))
-        if row is None or sig_of(row[5]) != mx.sigs[i]:
-            stale.append((mx.ns[i], mx.sigs[i]))
+        if not holds_its_text(i):
+            # The position holds other text. The message the row was made
+            # from may only have MOVED (a long chat shifts every exchange):
+            # answer with it, and leave the row for the pass to move. Only
+            # a row whose text no current message of its chat has is gone.
+            row = moved.get((mx.kinds[i], mx.refs[i], mx.sigs[i]))
+            if row is None:
+                stale.append((mx.ns[i], mx.sigs[i]))
+                continue
+        pos = (str(row[0]), str(row[1]), int(row[3] or 0))
+        if pos in seen:
             continue
+        seen.add(pos)
         when = _aware(_coerce_dt(row[7]))
         if pid and str(row[6] or "") != pid:
             continue
@@ -480,6 +498,33 @@ def _resolve(engine: Any, mx: _Matrix, qv: Any, threshold: float, want: set[str]
             break
     _forget_stale(engine, stale)
     return hits
+
+
+def _moved_docs(engine: Any, wanted: "list[tuple[str, str]]") -> "dict[tuple[str, str, str], Any]":
+    """The CURRENT doc (the newest of its position) of each chat or run in
+    *wanted* (``(ref, sig)``) whose text has that sig, keyed ``(kind, ref,
+    sig)``; of two, the newest. Reads only those chats, through their
+    ``ref``."""
+    from sqlalchemy import text as sa_text
+
+    from ..core.db import session_scope
+
+    refs = sorted({r for r, _s in wanted})
+    sigs = sorted({g for _r, g in wanted})
+    out: dict[tuple[str, str, str], Any] = {}
+    with session_scope(engine) as db:
+        _with_sig(db)
+        gmarks = {f"g{j}": g for j, g in enumerate(sigs)}
+        for at in range(0, len(refs), 400):
+            marks = {f"r{j}": r for j, r in enumerate(refs[at:at + 400])}
+            for row in db.execute(sa_text(
+                "SELECT d.kind, d.ref, d.thread_id, d.seq, d.role, d.text, d.project_id, d.at, d.title "
+                f"FROM searchdocrecord d WHERE d.ref IN ({', '.join(':' + k for k in marks)}) "
+                f"AND {SIG_SQL}(d.text) IN ({', '.join(':' + k for k in gmarks)}) AND NOT EXISTS "
+                "(SELECT 1 FROM searchdocrecord d2 WHERE d2.ref = d.ref AND d2.seq = d.seq "
+                "AND +d2.kind = d.kind AND d2.n > d.n) ORDER BY d.n"), {**marks, **gmarks}).all():
+                out[(str(row[0]), str(row[1]), sig_of(row[5]))] = row
+    return out
 
 
 def blend(keyword: list[Any], meaning: list[Any], limit: "int | None" = None) -> list[Any]:
@@ -636,13 +681,31 @@ def _store(engine: Any, kind: str, ref: str, seq: int, model: str, vec: "list[fl
     return bool(getattr(got, "rowcount", 0) or 0)
 
 
+#: Every lookup of ``searchdocrecord`` in this module writes its kind term as
+#: ``+kind``, so a probe for one message never goes through
+#: ``ix_searchdocrecord_kind``. With no statistics the planner picks between
+#: the one-column indexes on ``kind`` and ``ref`` by their order in the
+#: schema, which differs from one database to the next; through ``kind``
+#: every probe walks every message of that kind, so a pass costs the square
+#: of the history. Through ``ref`` a probe reads one chat. Pinned by
+#: ``test_every_probe_of_the_history_goes_through_the_ref_index``.
+
+
+def _no_vectors(db: Any) -> bool:
+    """True when ``meaningvector`` has no row at all (search by meaning was
+    never on, or everything was swept): nothing to move or sweep."""
+    from sqlalchemy import text as sa_text
+
+    return db.execute(sa_text("SELECT 1 FROM meaningvector LIMIT 1")).first() is None
+
+
 def _gone_sql() -> "list[tuple[str, dict[str, Any]]]":
     """The rows (of ANY model) whose source is gone: a deleted chat, run,
     piece of work or recap."""
     hist, hparams = _kind_clause(HISTORY_KINDS)
     return [
         (f"SELECT m.n FROM meaningvector m WHERE m.kind IN ({hist}) AND NOT EXISTS "
-         "(SELECT 1 FROM searchdocrecord d WHERE d.ref = m.ref AND d.seq = m.seq AND d.kind = m.kind) "
+         "(SELECT 1 FROM searchdocrecord d WHERE d.ref = m.ref AND d.seq = m.seq AND +d.kind = m.kind) "
          "LIMIT :k", hparams),
         ("SELECT m.n FROM meaningvector m WHERE m.kind = 'work' AND NOT EXISTS "
          "(SELECT 1 FROM workentry e WHERE e.id = m.ref) LIMIT :k", {}),
@@ -660,11 +723,11 @@ def _moved_refs(db: Any, hist: str, params: dict[str, Any], n: int) -> list[tupl
     return [(str(r[0]), str(r[1])) for r in db.execute(sa_text(
         "SELECT DISTINCT d.kind, d.ref FROM searchdocrecord d "
         f"JOIN meaningvector m2 ON m2.kind = d.kind AND m2.ref = d.ref AND m2.sig = {SIG_SQL}(d.text) "
-        f"AND m2.seq != d.seq WHERE d.kind IN ({hist}) AND length(trim(d.text)) >= :minc "
+        f"AND m2.seq != d.seq WHERE +d.kind IN ({hist}) AND length(trim(d.text)) >= :minc "
         "AND NOT EXISTS (SELECT 1 FROM meaningvector m WHERE m.kind = d.kind AND m.ref = d.ref "
         "AND m.seq = d.seq AND m.model = m2.model AND m.sig = m2.sig) "
         "AND NOT EXISTS (SELECT 1 FROM searchdocrecord d3 WHERE d3.ref = d.ref AND d3.seq = d.seq "
-        "AND d3.kind = d.kind AND d3.n > d.n) LIMIT :lim"),
+        "AND +d3.kind = d.kind AND d3.n > d.n) LIMIT :lim"),
         {**params, "minc": MIN_CHARS, "lim": n}).all()]
 
 
@@ -675,9 +738,12 @@ def move_vectors(engine: Any, *, refs: "int | None" = None) -> tuple[int, bool]:
     messages all move one place when the oldest leave the window; without
     this every one would be sent to the model again.
 
-    Each chat is done whole in ONE transaction: every vector it needs is read
-    BEFORE any row is replaced, so a row that is the source of one move and
-    the stale row of another is never lost. At most *refs*
+    Every vector a chat needs is read BEFORE any of its rows is replaced, and
+    the writes are committed together, so a row that is the source of one
+    move and the stale row of another is never lost. (The reads come before
+    the write transaction starts; a message changed in between is put right
+    by the to-do list and the sweep, as every row keeps the hash of the text
+    it was made from.) At most *refs*
     (:data:`MOVE_REFS`) chats a call; ``more`` says others wait. Runs before
     every sweep of gone sources (:func:`sweep_gone`, ``history_pass``), so a
     position that no longer exists still lends its vector first. Embeds
@@ -692,6 +758,8 @@ def move_vectors(engine: Any, *, refs: "int | None" = None) -> tuple[int, bool]:
     hist, params = _kind_clause(HISTORY_KINDS)
     moved = 0
     with session_scope(engine) as db:
+        if _no_vectors(db):
+            return 0, False
         _with_sig(db)
         chats = _moved_refs(db, hist, params, cap + 1)
         for kind, ref in chats[:cap]:
@@ -704,7 +772,7 @@ def move_vectors(engine: Any, *, refs: "int | None" = None) -> tuple[int, bool]:
                 at_pos[(int(row[0] or 0), str(row[1]))] = str(row[2])
             newest: dict[int, tuple[str, Any]] = {}
             for row in db.execute(sa_text(
-                    "SELECT seq, text, at FROM searchdocrecord WHERE kind = :kind AND ref = :ref ORDER BY n"),
+                    "SELECT seq, text, at FROM searchdocrecord WHERE +kind = :kind AND ref = :ref ORDER BY n"),
                     key).all():
                 newest[int(row[0] or 0)] = (str(row[1] or ""), row[2])  # the newest doc of a position
             models = {m for m, _s in made}
@@ -738,18 +806,26 @@ def sweep_gone(engine: Any) -> int:
     at a time each, also while search by meaning is off (the meaning loop's
     pass calls it then): a deleted chat leaves no vector behind. Moved
     messages lend their vectors to their new positions FIRST
-    (:func:`move_vectors`). Embeds nothing. BLOCKING. Never raises."""
+    (:func:`move_vectors`). With no vector at all (search by meaning never
+    on) it reads nothing else. Embeds nothing. BLOCKING. Never raises."""
     if engine is None:
+        return 0
+    try:
+        from sqlalchemy import text as sa_text
+
+        from ..core.db import session_scope
+
+        with session_scope(engine) as db:
+            if _no_vectors(db):
+                return 0
+    except Exception:  # noqa: BLE001 — the next pass tries again
+        log.debug("search by meaning: the vectors could not be counted", exc_info=True)
         return 0
     try:
         move_vectors(engine)
     except Exception:  # noqa: BLE001 — the next pass tries again
         log.debug("search by meaning: moved messages could not keep their vectors", exc_info=True)
     try:
-        from sqlalchemy import text as sa_text
-
-        from ..core.db import session_scope
-
         gone = 0
         with session_scope(engine) as db:
             for select_sql, params in _gone_sql():
@@ -816,10 +892,10 @@ def _history_todo(engine: Any, model: str, n: int) -> list[tuple[str, str, int, 
         _with_sig(db)
         rows = db.execute(sa_text(
             "SELECT d.kind, d.ref, d.seq, d.text, d.at FROM searchdocrecord d "
-            f"WHERE d.kind IN ({hist}) AND length(trim(d.text)) >= :minc{_room('d.at', hist)} AND NOT EXISTS "
+            f"WHERE +d.kind IN ({hist}) AND length(trim(d.text)) >= :minc{_room('d.at', hist)} AND NOT EXISTS "
             "(SELECT 1 FROM meaningvector m WHERE m.kind = d.kind AND m.ref = d.ref AND m.seq = d.seq "
             f"AND m.model = :m AND m.sig = {SIG_SQL}(d.text)) AND NOT EXISTS "
-            "(SELECT 1 FROM searchdocrecord d2 WHERE d2.ref = d.ref AND d2.seq = d.seq AND d2.kind = d.kind "
+            "(SELECT 1 FROM searchdocrecord d2 WHERE d2.ref = d.ref AND d2.seq = d.seq AND +d2.kind = d.kind "
             "AND d2.n > d.n) ORDER BY d.at DESC, d.n DESC LIMIT :lim"),
             {**params, "m": model, "minc": MIN_CHARS, "lim": n, "cap": HISTORY_MAX}).all()
     return [(str(r[0]), str(r[1]), int(r[2] or 0), str(r[3] or ""), r[4]) for r in rows]

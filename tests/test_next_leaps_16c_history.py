@@ -22,7 +22,6 @@ leaves the test (no network, no provider key).
 
 from __future__ import annotations
 
-import asyncio
 import json
 import os
 import re
@@ -914,3 +913,149 @@ def test_a_deleted_chat_leaves_no_vector_while_search_by_meaning_is_off(tmp_path
     out = M.one_pass(d)
     assert out["swept"] == 1 and "history" not in out
     assert {r.ref for r in _vectors(p.engine)} == {"t-kept"}  # nothing embedded, nothing else dropped
+
+
+# ---- review 3: a shifted chat between two passes, and the cost of a pass ----
+def _shift(s, tid: str, lines: list[str], title: str = "Long") -> None:
+    """One more exchange in a chat past its live window: the two oldest
+    become older messages and every live position moves by two."""
+    msgs = [{"role": "user" if i % 2 == 0 else "assistant", "content": t} for i, t in enumerate(lines)]
+    s.index.add_older(tid, "chat", title, "", msgs[:2], first=0)
+    s.index.sync_thread(tid, "chat", title, "", msgs[2:])
+
+
+def test_a_long_chat_just_shifted_is_found_before_the_pass_which_asks_only_for_the_new_text(hist):
+    """Between one more exchange and the next pass (up to an hour away), a
+    search still finds the moved message, answers with where it is NOW and
+    deletes no row; the pass then asks the model for the two new texts only."""
+    s = hist
+    lines = _long_chat(200)
+    tid = _thread(s, "Long", lines)
+    assert _drain(s.p) == 200
+    lines += ["Bake bread with flour this weekend, please.", "Happy to bake the bread with you."]
+    _shift(s, tid, lines)
+    hits = [h for h in s.fabric.recall(QUERY, k=5, sources=["chats"]) if h.ref == tid]
+    assert hits and hits[0].snippet.startswith("Customer furious"), [(h.ref, h.snippet) for h in hits]
+    found = [h for h in MH.similar_history(s.engine, s.emb, QUERY) if h.ref == tid]
+    assert found[0].seq == 48 and found[0].snippet.startswith("Customer furious")  # where it is NOW
+    assert len(_vectors(s.engine)) == 200  # the reader dropped nothing
+    asked = len(s.model.calls)
+    got = MH.history_pass(s.p, pause=lambda: False)
+    assert got == {"embedded": 2, "more": False, "moved": 200}, got
+    assert len(s.model.calls) - asked == 2
+    assert sorted(s.model.calls[asked:]) == sorted(lines[200:])
+    _rows_match_their_text(s.engine)
+
+
+def test_a_message_whose_text_is_nowhere_in_its_chat_is_still_dropped_by_the_reader(hist):
+    """The other side of the move: a row whose text no current message of its
+    chat has is gone, and the reader deletes it."""
+    s = hist
+    t = _seed(s)
+    _drain(s.p)
+    s.index.sync_thread(t["angry"], "chat", "Monday", "",
+                        [{"role": "user", "content": "I am sorry to hear that."},
+                         {"role": "assistant", "content": "Bake rye loaves with spelt flour tonight."}])
+    assert t["angry"] not in _chat_refs(s.fabric.recall(QUERY, k=5, sources=["chats"]))
+    assert MH.sig_of(ANGRY) not in {r.sig for r in _vectors(s.engine)}
+    # The reply moved to position 0: the reader keeps its row for the pass.
+    assert MH.sig_of("I am sorry to hear that.") in {r.sig for r in _vectors(s.engine)}
+
+
+def _statements(engine, run) -> list[tuple[str, tuple]]:
+    """Every statement *run* sends to the database, with its parameters."""
+    from sqlalchemy import event
+
+    seen: list[tuple[str, tuple]] = []
+
+    def grab(conn, cursor, statement, parameters, context, executemany):  # noqa: ARG001
+        seen.append((statement, tuple(parameters or ())))
+
+    event.listen(engine, "before_cursor_execute", grab)
+    try:
+        run()
+    finally:
+        event.remove(engine, "before_cursor_execute", grab)
+    return seen
+
+
+def _probes_off_the_ref_index(plan: list[tuple]) -> list[str]:
+    """The plan lines that look up history messages other than through the
+    ``ref`` index: a SEARCH of ``searchdocrecord`` by another index, or a
+    SCAN of it inside a subquery (run once per outer row)."""
+    alias = re.compile(r"^(SEARCH|SCAN) (d|d2|d3|searchdocrecord)\b")
+    detail = {int(r[0]): str(r[3]) for r in plan}
+    parent = {int(r[0]): int(r[1]) for r in plan}
+    bad = []
+    for node, line in detail.items():
+        m = alias.match(line)
+        if not m:
+            continue
+        if m.group(1) == "SEARCH" and "ix_searchdocrecord_ref" not in line:
+            bad.append(line)
+            continue
+        up = parent.get(node, 0)
+        while m.group(1) == "SCAN" and up:
+            if "SUBQUERY" in detail.get(up, ""):
+                bad.append(line)
+                break
+            up = parent.get(up, 0)
+    return bad
+
+
+def test_every_probe_of_the_history_goes_through_the_ref_index(hist):
+    """With no statistics SQLite picks between the one-column ``kind`` and
+    ``ref`` indexes of ``searchdocrecord`` by their order in the schema, which
+    differs from one database to the next. Through ``kind`` every probe walks
+    every message of that kind: a pass grows with the square of the history.
+    Every statement the module runs on the history (the reader and its
+    moved-message lookup, the move, the gone sweep, the to-do list) is
+    EXPLAINed with the kind index created last, then the ref index."""
+    import sqlite3
+
+    s = hist
+    lines = _long_chat(60)  # the angry message at 50
+    tid = _thread(s, "Long", lines)
+    gone = _thread(s, "Gone", [BREAD, "Sounds good to me."])
+    assert _drain(s.p) == 62
+    s.index.drop_thread(gone)
+    _shift(s, tid, lines + ["Bake bread with flour this weekend.", "Happy to bake the bread."])
+    got = _statements(s.engine, lambda: (
+        MH.similar_history(s.engine, s.emb, QUERY),
+        MH.sweep_gone(s.engine),
+        MH.history_pass(s.p, pause=lambda: False),
+    ))
+    history = [(q, p) for q, p in got if "searchdocrecord" in q.lower()]
+    # Each kind of lookup was really run (never a pass over nothing).
+    for needle in ("JOIN meaningvector m2", "searchdocrecord d3", "ref = ? ORDER BY n",
+                   "IN (SELECT m.n FROM meaningvector m WHERE m.kind IN", "searchdocrecord d2",
+                   "ij_meaning_sig(d.text) IN"):
+        assert any(needle in q for q, _p in history), needle
+    path = str(s.engine.url.database)
+    for last in ("kind", "ref"):
+        con = sqlite3.connect(path)
+        try:
+            con.create_function(MH.SIG_SQL, 1, MH.sig_of, deterministic=True)
+            con.execute(f"DROP INDEX ix_searchdocrecord_{last}")
+            con.execute(f"CREATE INDEX ix_searchdocrecord_{last} ON searchdocrecord ({last})")
+            con.commit()
+            plans = {q: con.execute("EXPLAIN QUERY PLAN " + q, p).fetchall() for q, p in history}
+        finally:
+            con.close()
+        bad = {q: _probes_off_the_ref_index(plan) for q, plan in plans.items()}
+        bad = {q: lines for q, lines in bad.items() if lines}
+        assert not bad, (last, bad)
+        assert sum("ix_searchdocrecord_ref" in str(r[3]) for plan in plans.values() for r in plan) >= 5
+
+
+def test_with_no_vector_the_loops_sweep_reads_no_history(hist):
+    """Search by meaning never turned on: the loop's sweep (every pass, also
+    while off) and the move read one row of ``meaningvector`` and nothing of
+    the history."""
+    s = hist
+    _seed(s)
+    _thread(s, "Long", _long_chat(40))
+    assert _vectors(s.engine) == []
+    got = _statements(s.engine, lambda: (MH.sweep_gone(s.engine), MH.move_vectors(s.engine)))
+    assert [q for q, _p in got if "searchdocrecord" in q.lower()] == []
+    assert [q for q, _p in got if "meaningvector" in q.lower()] == ["SELECT 1 FROM meaningvector LIMIT 1"] * 2
