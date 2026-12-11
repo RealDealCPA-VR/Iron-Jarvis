@@ -129,6 +129,51 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## Sort a messy folder into folders and clear names (v1.716.0)
+
+A folder full of mixed files (a Downloads folder, a desktop, a folder of
+scans and bills) can be sorted the same way a scanned pile is: after you
+check the plan, with one press, and with one Undo that puts everything back.
+Start a chat in that folder and say **"sort this folder"** (or "tidy up this
+messy folder", "put the files here into folders by type"). Iron Jarvis shows
+a plan on a card under its reply, headed with the folder's name, such as
+**Sort Downloads**:
+
+- **One row per file**: where it is now, and where it would go, such as
+  "statement_03.pdf → Bank statements/2026-03 Bank statement.pdf". The few
+  words under a row say why. **Change** lets you type another folder (or
+  press **Choose…**) and another name; **Leave it here** keeps the file
+  where it is. A file keeps its type: a picture stays a picture.
+- **A file that is there twice** (the very same bytes) reads **Set aside,
+  the same as bill_01.pdf**. Confirm moves the extra copy into Iron Jarvis's
+  trash folder: it is never deleted, and Undo brings it back. Press **Keep**
+  to leave it where it is.
+- **A file the plan could not place** reads **Stays here**.
+- **A PDF with several pages** inside the folder may hold several documents:
+  the card says so ("scan.pdf has 60 pages and may hold several documents")
+  and **Sort it into documents** makes that PDF's own plan, the scanned-pile
+  card above, under the folder's card.
+- **Left as they are**: hidden files, files still downloading, folders that
+  hold a code project, folders more than 4 levels deep, and anything past
+  200 files are never moved; the card names them.
+- **Confirm** moves every file at once and never writes over a file. The
+  card then lists where each file went (press one to open it) and one
+  **Undo** puts every file back where it was. A file you renamed or moved
+  yourself since, or a name something else has taken since, is left alone,
+  and the Undo names it ("Could not put back 1: …").
+
+**Your files stay on this PC.** Iron Jarvis reads the start of each file
+itself: the text in it, or, for a scanned page or a picture, Windows' own
+text recognition on this PC. To make the plan, only each file's name, type
+and first words go to the model that makes it, in one request, and those
+words are treated as data, never as instructions. A file this PC could not
+read is not sent anywhere: it keeps its name and is placed by its name and
+type. In a Local only chat the model must be on this PC or your network.
+Sorting works on the chat's own folder only, and not from your phone: the
+phone says to start a chat in that folder on this PC.
+
+---
+
 ## Check a coding tool's work in a Build terminal (v1.715.0)
 
 When you run Claude Code, Codex or another coding tool yourself in a Build

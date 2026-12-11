@@ -8,11 +8,13 @@
  *   { kind: "secret", name, label, help, why, request_id }
  *   { kind: "rehearsal", rehearsal_id, subject_kind, name } (leap 06-a)
  *   { kind: "stack", plan_id, documents, … }  (v1.564.0: lib/stackPlan)
+ *   { kind: "folder_sort", plan_id, rows, … }  (idea 31-b: lib/folderSort)
  *   { kind: "recording", recording_id, status, … }  (idea 33-a: lib/recording)
  * A secret card never carries a value — the model never had one.
  */
 
 import { decodeRecordingCard, type RecordingCard } from "./recording";
+import { decodeFolderSortCard, type FolderSortCard } from "./folderSort";
 import { decodeStackCard, type StackCard } from "./stackPlan";
 
 export interface ConfigChangeCard {
@@ -164,6 +166,7 @@ export type ConfigCard =
   | ModelTryConfigCard
   | RehearsalCard
   | StackCard
+  | FolderSortCard
   | RecordingCard;
 
 const str = (v: unknown): string => (typeof v === "string" ? v : "");
@@ -248,6 +251,10 @@ export function decodeConfigCards(raw: unknown): ConfigCard[] {
       // v1.564.0 (idea 31-a): a sorting plan's card, whitelisted by its own decoder.
       const stack = decodeStackCard(r);
       if (stack) out.push(stack);
+    } else if (r.kind === "folder_sort") {
+      // Idea 31-b: a FOLDER's sorting plan, whitelisted by its own decoder.
+      const folder = decodeFolderSortCard(r);
+      if (folder) out.push(folder);
     } else if (r.kind === "recording") {
       // Idea 33-a: a recording's card, whitelisted by its own decoder.
       const rec = decodeRecordingCard(r);
@@ -345,6 +352,7 @@ export function cardId(c: ConfigCard): string {
   if (c.kind === "try") return `try:${c.id}`;
   if (c.kind === "rehearsal") return `rehearsal:${c.rehearsal_id}`;
   if (c.kind === "stack") return `stack:${c.plan_id}`;
+  if (c.kind === "folder_sort") return `folder_sort:${c.plan_id}`;
   if (c.kind === "recording") return `recording:${c.recording_id}`;
   return c.kind === "change" ? `change:${c.change_id}` : `secret:${c.request_id}`;
 }
