@@ -440,6 +440,12 @@
       "desktop": "save the documents sorted from a scan"
     },
     {
+      "tool": "files_move",
+      "kind": "table",
+      "card": "move several files at once",
+      "desktop": "move several files at once"
+    },
+    {
       "tool": "generate_media",
       "kind": "table",
       "card": "make an image, video or sound",

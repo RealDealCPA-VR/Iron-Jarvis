@@ -146,7 +146,9 @@ const AGENT_TOOLS: Readonly<Record<string, AgentToolWords>> = {
   excel_trace: { did: "Traced how a number is built", noun: "number trace" },
   excel_reconcile: { did: "Matched two lists of transactions", noun: "transaction match" },
   // v1.564.0 (idea 31-a; twin: agents/mission.py _RUN_TOOL_WORDS).
-  stack_plan: { did: "Made a plan to sort a scan", noun: "sorting plan" },
+  stack_plan: { did: "Made a sorting plan", noun: "sorting plan" },
+  // Idea 31-b (twin: agents/mission.py _RUN_TOOL_WORDS).
+  files_move: { did: "Moved several files at once", noun: "move of several files", nouns: "moves of several files" },
   stack_apply: { did: "Saved the documents sorted from a scan", noun: "save of sorted documents", nouns: "saves of sorted documents" },
   // Idea 33-a (twin: agents/mission.py _RUN_TOOL_WORDS).
   transcribe_recording: { did: "Made a transcript and notes from a recording", noun: "recording transcript" },

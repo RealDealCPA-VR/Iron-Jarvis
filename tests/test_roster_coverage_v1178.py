@@ -497,6 +497,10 @@ _OFF_ROSTER_BY_DESIGN = {
     # arms the plan (`autoselect.wants_stack`). An agent run has no card to
     # show it on. Pinned by tests/test_leap31a_boundaries.py and _apply.py.
     "stack_plan", "stack_apply",
+    # Idea 31-b: a FOLDER's plan is confirmed on its card too, and the press
+    # answers `files_move`'s ask (one call, one Undo); no lane arms it for a
+    # model. Pinned by tests/test_leap31b_files_move.py.
+    "files_move",
     # Idea 33-a: a recording handed to a CHAT: its card shows how far it is
     # and asks the one yes the notes may need (D-33.1); chat arms it by the
     # file's type (`chat_turn.recording_turn`). Recordings reaching agent

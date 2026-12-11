@@ -128,6 +128,7 @@
     "exit_plan_mode",
     "extract_pdf",
     "file_search",
+    "files_move",
     "find_capability",
     "generate_media",
     "git_read",
@@ -441,6 +442,7 @@
     "exit_plan_mode": "start working on this plan",
     "extract_pdf": "read a file",
     "file_search": "search your drives",
+    "files_move": "move several files at once",
     "find_capability": "look up what Iron Jarvis can do",
     "generate_media": "make an image, video or sound",
     "git_read": "look something up in git",
@@ -586,7 +588,7 @@
     "skill_update": "change a skill",
     "spawn_agent": "start a helper agent",
     "stack_apply": "save the documents sorted from a scan",
-    "stack_plan": "make a plan to sort a scan",
+    "stack_plan": "make a sorting plan",
     "start_list": "list what runs on its own",
     "suggestion_answer": "answer a suggestion on the Improvements page",
     "suggestion_list": "list the waiting suggestions",
@@ -1042,6 +1044,10 @@
     "file_search": [
       "Searched your drives",
       "Searching your drives"
+    ],
+    "files_move": [
+      "Moved several files at once",
+      "Moving several files at once"
     ],
     "find_capability": [
       "Looked up what Iron Jarvis can do",
@@ -1516,8 +1522,8 @@
       "Saving the documents sorted from a scan"
     ],
     "stack_plan": [
-      "Made a plan to sort a scan",
-      "Making a plan to sort a scan"
+      "Made a sorting plan",
+      "Making a sorting plan"
     ],
     "start_list": [
       "Listed what runs on its own",
@@ -1780,6 +1786,7 @@
     "exit_plan_mode": "",
     "extract_pdf": "read",
     "file_search": "",
+    "files_move": "",
     "find_capability": "",
     "generate_media": "",
     "git_read": "",

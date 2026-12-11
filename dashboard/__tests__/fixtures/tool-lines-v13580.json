@@ -460,6 +460,10 @@
       "ok": "presented its plan for approval",
       "failed": "tried a plan for approval and it failed"
     },
+    "files_move": {
+      "ok": "moved several files at once",
+      "failed": "tried a move of several files and it failed"
+    },
     "find_capability": {
       "ok": "looked up what Iron Jarvis can do",
       "failed": "tried a capability lookup and it failed"
@@ -985,7 +989,7 @@
       "failed": "tried a save of sorted documents and it failed"
     },
     "stack_plan": {
-      "ok": "made a plan to sort a scan",
+      "ok": "made a sorting plan",
       "failed": "tried a sorting plan and it failed"
     },
     "start_list": {

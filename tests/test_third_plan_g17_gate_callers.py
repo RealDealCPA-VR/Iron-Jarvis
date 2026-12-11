@@ -218,6 +218,13 @@ SITES: dict[tuple[str, str], Site] = {
         (CANNOT_REACH,), why="the one tool name stack_apply, written in the call and its roster",
         cards=(NOT_HELD,),
     ),
+    # Idea 31-b: a FOLDER's sorting plan, confirmed on its card. The press
+    # answers that one call's ask (`session_allow={"files_move"}`); the
+    # roster holds that one name (proved below).
+    ("daemon/routes/stack.py", "register.stack_folder_move"): Site(
+        (CANNOT_REACH,), why="the one tool name files_move, written in the call and its roster",
+        cards=(NOT_HELD,),
+    ),
     # The MCP server for coding tools: the capability families only.
     ("mcpserver/server.py", "_call_tool"): Site(
         (CANNOT_REACH,),
@@ -316,8 +323,9 @@ def test_every_registry_invoke_is_in_the_table_and_no_entry_is_stale():
     # 11 at v1.520.0; 12 since group 19's refusal-only call in the stream lane;
     # 13 since MS8's refusal-only call at the MCP door (fourth fix plan);
     # 14 since the sorting plan's Confirm (v1.564.0, idea 31-a); 15 since a
-    # schedule's recorded task (next leaps 07-b, ``browser/replay.fire``).
-    assert sum(registry_sites.values()) == 15
+    # schedule's recorded task (next leaps 07-b, ``browser/replay.fire``);
+    # 16 since a folder plan's Confirm (idea 31-b).
+    assert sum(registry_sites.values()) == 16
 
 
 @pytest.mark.parametrize("key", sorted(SITES), ids=lambda k: f"{k[0]}::{k[1]}")
@@ -413,6 +421,41 @@ def test_finish_invoke_reaches_only_process_read_and_process_stop(platform):
     for name in reached:
         assert platform.registry.get(name) is not None, name
         assert _can_ask(platform.registry, name) == ""
+
+
+def test_a_folder_plans_confirm_reaches_only_files_move(platform, tmp_path):
+    """Idea 31-b: the card's Confirm names one tool, grants that one name for
+    that one call and hands the gate a roster of that one name. `files_move`
+    has no check of its own and is no file edit the guard for Git's and Iron
+    Jarvis's own files reads, so it refuses those files ITSELF (and every
+    hidden one): proved here through its own refusal, and the plan's folders
+    lose a leading dot."""
+    import asyncio
+
+    from iron_jarvis.documents import folder_sort as F
+    from iron_jarvis.tools.base import ToolContext
+
+    (call,) = [c for f, c, r in _invoke_calls(_tree("daemon/routes/stack.py")) if f == "register.stack_folder_move"]
+    assert isinstance(call.args[0], ast.Constant) and call.args[0].value == "files_move"
+    kw = {k.arg: k.value for k in call.keywords if k.arg}
+    for name in ("allowed_names", "session_allow"):
+        assert isinstance(kw.get(name), ast.Set), name
+        assert [ast.literal_eval(e) for e in kw[name].elts] == ["files_move"], name
+    assert platform.registry.get("files_move") is not None
+    assert _can_ask(platform.registry, "files_move") == ""
+    assert F.clean_folder(".git") == "git" and F.clean_folder("a/.ironjarvis/b") == "a/ironjarvis/b"
+    ws = tmp_path / "ws"
+    (ws / ".git").mkdir(parents=True)
+    (ws / "a.txt").write_text("x", encoding="utf-8")
+    (ws / ".git" / "config").write_text("[core]", encoding="utf-8")
+    ctx = ToolContext(workspace=ws, session_id="chat", agent_run_id="chat", config=platform.config,
+                      event_bus=platform.event_bus, engine=platform.engine)
+    tool = platform.registry.get("files_move")
+    for moves in ([{"from": "a.txt", "to": ".git/hooks/pre-commit"}], [{"from": ".git/config", "to": "b.txt"}],
+                  [{"from": "a.txt", "to": "CLAUDE.md"}]):
+        r = asyncio.run(tool.execute({"moves": moves}, ctx))
+        assert not r.ok and "leaves those alone" in (r.error or ""), (moves, r.error)
+    assert (ws / "a.txt").is_file() and (ws / ".git" / "config").is_file()
 
 
 def test_the_documents_batch_reaches_only_batch_documents(platform):
@@ -652,6 +695,14 @@ def _stack_apply_reach() -> "set[str]":
     return {ast.literal_eval(e) for e in roster.elts}
 
 
+def _files_move_reach() -> "set[str]":
+    """Idea 31-b: a folder plan's Confirm hands the gate a literal roster."""
+    (call,) = [c for f, c, r in _invoke_calls(_tree("daemon/routes/stack.py")) if f == "register.stack_folder_move"]
+    (roster,) = [k.value for k in call.keywords if k.arg == "allowed_names"]
+    assert isinstance(roster, ast.Set), ast.unparse(roster)
+    return {ast.literal_eval(e) for e in roster.elts}
+
+
 #: NOT_HELD, proved: the names each such call can reach.
 NOT_HELD_PROOFS: "dict[tuple[str, str], Callable[[object], set[str]]]" = {
     ("daemon/chat_turn.py", "harness_check_runner.invoke"): _check_runner_reach,
@@ -659,6 +710,7 @@ NOT_HELD_PROOFS: "dict[tuple[str, str], Callable[[object], set[str]]]" = {
     ("mcpserver/server.py", "_call_tool"): _mcp_server_reach,
     ("tools/apply_changes.py", "ApplyChangesTool.execute"): _batch_reach,
     ("daemon/routes/stack.py", "register.stack_plan_apply"): lambda platform: _stack_apply_reach(),
+    ("daemon/routes/stack.py", "register.stack_folder_move"): lambda platform: _files_move_reach(),
 }
 
 

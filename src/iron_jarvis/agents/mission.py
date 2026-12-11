@@ -312,6 +312,8 @@ ASK_WORDS: dict[str, str] = {
     "word_live_edit": "change a document that is open in Word",
     # v1.564.0 (idea 31-a): the card's Confirm answers this ask.
     "stack_apply": "save the documents sorted from a scan",
+    # Idea 31-b: a folder's plan, carried out; the card's Confirm answers it.
+    "files_move": "move several files at once",
     "generate_media": "make an image, video or sound",
     # v1.364.0 (IJ harness Phase 1): the two that ask (a program that keeps
     # running, typing into it) and the resource read a local-only turn cards.
@@ -619,8 +621,10 @@ _RUN_TOOL_WORDS: dict[str, tuple[str, str]] = {
     "excel_trace": ("traced how a number is built", "number trace"),
     "excel_reconcile": ("matched two lists of transactions", "transaction match"),
     # v1.564.0 (idea 31-a): a scanned pile becomes named documents.
-    "stack_plan": ("made a plan to sort a scan", "sorting plan"),
+    # Idea 31-b: the plan sorts a scan or a folder, so it says neither.
+    "stack_plan": ("made a sorting plan", "sorting plan"),
     "stack_apply": ("saved the documents sorted from a scan", "save of sorted documents"),
+    "files_move": ("moved several files at once", "move of several files"),
     # Idea 33-a: a recording becomes a transcript and checked notes.
     "transcribe_recording": ("made a transcript and notes from a recording", "recording transcript"),
     "excel_live_look": ("looked at the workbook open in Excel", "look at Excel"),
@@ -1177,6 +1181,8 @@ _ING: dict[str, str] = {
     "answered": "answering", "backed": "backing",
     # The intelligence plan, release 11.
     "put": "putting",
+    # Idea 31-b: files_move.
+    "moved": "moving",
     "acted": "acting", "captured": "capturing", "connected": "connecting",
     "created": "creating", "dropped": "dropping", "published": "publishing",
     "queued": "queuing", "removed": "removing", "restarted": "restarting",

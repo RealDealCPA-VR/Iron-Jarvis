@@ -115,6 +115,7 @@ const WORDS: Record<string, string> = {
   word_live_edit: "change a document that is open in Word",
   // v1.564.0 (idea 31-a): the plan card's Confirm answers this ask.
   stack_apply: "save the documents sorted from a scan",
+  files_move: "move several files at once",
   generate_media: "make an image, video or sound",
   // v1.364.0 (IJ harness Phase 1): the two that ask (a long-running program
   // and typing into it), and an app's resource read, which a local-only turn

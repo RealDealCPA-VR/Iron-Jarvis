@@ -5640,6 +5640,8 @@ const TOOL_WORDS = {
   word_live_edit: "change a document that is open in Word",
   // v1.564.0 (idea 31-a): the sorting plan's Confirm (lib/toolWords twin).
   stack_apply: "save the documents sorted from a scan",
+  // Idea 31-b: a folder's sorting plan, carried out (lib/toolWords twin).
+  files_move: "move several files at once",
   generate_media: "make an image, video or sound",
   process_start: "start a program that keeps running",
   process_write: "type into a running program",
@@ -5902,6 +5904,7 @@ const TOOL_WORDS_BUILTIN = {
   exit_plan_mode: "start working on this plan",
   extract_pdf: "read a file",
   file_search: "search your drives",
+  files_move: "move several files at once",
   find_capability: "look up what Iron Jarvis can do",
   generate_media: "make an image, video or sound",
   git_read: "look something up in git",
@@ -6047,7 +6050,7 @@ const TOOL_WORDS_BUILTIN = {
   skill_update: "change a skill",
   spawn_agent: "start a helper agent",
   stack_apply: "save the documents sorted from a scan",
-  stack_plan: "make a plan to sort a scan",
+  stack_plan: "make a sorting plan",
   start_list: "list what runs on its own",
   suggestion_answer: "answer a suggestion on the Improvements page",
   suggestion_list: "list the waiting suggestions",
