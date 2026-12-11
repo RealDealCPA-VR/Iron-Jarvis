@@ -109,6 +109,12 @@ NEVER_YOURS = (
 WEB_ONLY = (
     STOP_LEAD + " It opens web pages only (addresses starting with http or https), so nothing was opened."
 )
+#: D-07.4: the site signed the Jarvis browser out (a sign-in page where the
+#: run was sent). It never fills a password and never presses Sign in.
+SIGNED_OUT = (
+    STOP_LEAD + " Needs you: sign in to {host}. The Jarvis browser is signed out there, so nothing "
+    "more was done. Press Open on the Jarvis browser card on the Browser page and sign in."
+)
 
 #: A schedule, rule or goal that names the Jarvis browser while it is off.
 OFF_REFUSAL = (
@@ -191,7 +197,9 @@ def stop_result(words: str) -> Any:
     moved after the registry's look)."""
     from ..tools.base import ToolResult
 
-    return ToolResult(ok=False, error=words, output=words, data=stop_data())
+    # The words once: a failed call's error and output are both handed on
+    # (``tools/registry.compose_failure_text``), so the output stays empty.
+    return ToolResult(ok=False, error=words, output="", data=stop_data())
 
 
 def is_stop(result: Any) -> bool:
@@ -281,6 +289,90 @@ def take_steps(engine: Any, session_id: str, n: int, limit: int) -> bool:
 def forget_steps(session_id: str) -> None:
     with _STEPS_LOCK:
         _STEPS_TAKEN.pop(str(session_id or ""), None)
+        _SENT_TO.pop(str(session_id or ""), None)
+
+
+# --------------------------------------------------------------------------- #
+# D-07.4: signed out
+# --------------------------------------------------------------------------- #
+
+#: The site each run was last sent to (the address it opened, before any
+#: redirect), so a sign-in page on another site (an identity provider) is
+#: told as "sign in to <the site the run was sent to>".
+_SENT_TO: "OrderedDict[str, str]" = OrderedDict()
+
+#: The calls after which the page is looked at for a sign-in page: the page
+#: a run opened, read, or changed (a click or a key may move to a sign-in
+#: page). A scroll and the tab moves change no address.
+SIGN_IN_CHECKED = OPENS | PAGE_READS | frozenset(
+    {"browser_click", "browser_type", "browser_press_key", "browser_fill_form"}
+)
+
+
+def note_sent_to(session_id: str, host: str) -> None:
+    sid = str(session_id or "")
+    if not sid or not host:
+        return
+    with _STEPS_LOCK:
+        _SENT_TO[sid] = host
+        _SENT_TO.move_to_end(sid)
+        while len(_SENT_TO) > _STEPS_KEPT:
+            _SENT_TO.popitem(last=False)
+
+
+def sent_to(session_id: str) -> str:
+    with _STEPS_LOCK:
+        return _SENT_TO.get(str(session_id or ""), "")
+
+
+def signed_out(session_id: str, url: str) -> str:
+    """:data:`SIGNED_OUT` naming the site the run was sent to (else the
+    page's own)."""
+    from .jarvis_sites import host_of
+
+    return SIGNED_OUT.format(host=sent_to(session_id) or host_of(url) or "that site")
+
+
+def _sign_in(url: str, elements: Any = ()) -> bool:
+    from .replay import sign_in_page
+
+    rows = elements if isinstance(elements, (list, tuple)) else ()
+    return bool(url) and sign_in_page(url, rows)
+
+
+async def after_call(
+    name: str, runtime: Any, args: Mapping[str, Any], result: Any, session_id: str
+) -> Any:
+    """D-07.4 for a run with nobody there: after a page was opened, read or
+    changed, a sign-in page where the run was sent (its address names
+    signing in, or it holds a password field) ends the run "Needs you: sign
+    in to <site>" (:data:`SIGNED_OUT`) instead of handing the model a login
+    form as if it were the page. ``result`` unchanged otherwise. Never
+    raises."""
+    try:
+        from .jarvis_sites import host_of
+
+        if name in OPENS and getattr(result, "ok", False):
+            dest = host_of(str((args or {}).get("url") or ""))
+            if dest:
+                note_sent_to(session_id, dest)
+        if name not in SIGN_IN_CHECKED or getattr(result, "ok", False) is not True:
+            return result
+        data = getattr(result, "data", None)
+        data = data if isinstance(data, dict) else {}
+        # The page as it is now (a redirect may have moved it after the
+        # reply was written); the reply's own address when it cannot be read.
+        url = str(data.get("url") or "")
+        tab = data.get("tab_id", (args or {}).get("tab_id"))
+        has_page, now = await page_url(runtime, tab)
+        if has_page and now:
+            url = now
+        elements = data.get("elements") if name in PAGE_READS else ()
+        if _sign_in(url, elements):
+            return stop_result(signed_out(session_id, url))
+        return result
+    except Exception:  # noqa: BLE001 — the look failed: the result stands
+        return result
 
 
 def step_limit(runtime: Any) -> int:
@@ -363,7 +455,9 @@ def _named_yours(args: Mapping[str, Any]) -> bool:
     return browser_of(args) != "jarvis" and (browser_of(args) in (YOURS, None))
 
 
-async def consent_words(name: str, runtime: Any, args: Mapping[str, Any]) -> str:
+async def consent_words(
+    name: str, runtime: Any, args: Mapping[str, Any], session_id: str = ""
+) -> str:
     """The stop words for one call of a Jarvis browser run, judged on the
     site's yes as it stands now (without starting Edge), or "" (inside it,
     or nothing to judge: the tool then answers in its own words). Reads of a
@@ -381,6 +475,10 @@ async def consent_words(name: str, runtime: Any, args: Mapping[str, Any]) -> str
             # A read of a page that is not on the web: the tool's own words.
             return WEB_ONLY if name in PAGE_ACTS else ""
         row = await site_row(runtime, host)
+        if (row is None or row.get("access") not in ("read", "act")) and _sign_in(url):
+            # D-07.4: the site sent the browser to sign in on a site with no
+            # yes (an identity provider): the person signs in, no yes asked.
+            return signed_out(session_id, url)
         return read_words(host, row) if name in PAGE_READS else act_words(host, row)
     if name in OPENS:
         dest = str(args.get("url") or "").strip()
@@ -408,7 +506,7 @@ async def judge(tool: Any, name: str, args: Any, ctx: Any) -> Verdict:
         runtime = getattr(tool, "jarvis", None)
         if runtime is None or name in NO_SITE_READS:
             return _NOTHING
-        words = await consent_words(name, runtime, args)
+        words = await consent_words(name, runtime, args, str(getattr(ctx, "session_id", "") or ""))
         if words:
             return Verdict(refusal=words)
         if name in PAGE_READS:
@@ -434,7 +532,9 @@ __all__ = [
     "STOP_LEAD",
     "STOP_MARK",
     "Verdict",
+    "SIGNED_OUT",
     "act_words",
+    "after_call",
     "check_value",
     "consent_words",
     "in_run",

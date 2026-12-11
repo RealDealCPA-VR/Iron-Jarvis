@@ -420,6 +420,7 @@ def _bound_execute(inner: Any) -> Any:
                 words = await _unattended.consent_words(
                     str(getattr(self, "name", "") or ""), bound.browser,
                     args if isinstance(args, Mapping) else {},
+                    str(getattr(ctx, "session_id", "") or ""),
                 )
                 if words:
                     return _unattended.stop_result(words)
@@ -428,7 +429,18 @@ def _bound_execute(inner: Any) -> Any:
                 # takes first (finding its tab) may start Edge of the kind
                 # the work needs (behind the refusing proxy under Local only).
                 with _jarvis_opening():
-                    return await inner(bound, args, ctx)
+                    result = await inner(bound, args, ctx)
+            else:
+                result = await inner(bound, args, ctx)
+            if jarvis_run and bound.browser is not None:
+                # D-07.4: a sign-in page where the run was sent ends the run
+                # "Needs you: sign in to <site>".
+                result = await _unattended.after_call(
+                    str(getattr(self, "name", "") or ""), bound.browser,
+                    args if isinstance(args, Mapping) else {}, result,
+                    str(getattr(ctx, "session_id", "") or ""),
+                )
+            return result
         return await inner(bound, args, ctx)
 
     execute._ij_bound = True  # type: ignore[attr-defined]
