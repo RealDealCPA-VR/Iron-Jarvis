@@ -93,6 +93,8 @@ NOT_SHOWN_IN_FULL = (
 )
 #: Chat's words when the folder changed after the check its line describes.
 CHANGED_SINCE_WORDS = "The folder changed after that check, so it does not cover what changed since."
+#: Chat's words beside a "Not checked" line when the press is offered again.
+OFFERED_AGAIN_WORDS = "Check this folder is offered again in the terminal's header on Build."
 #: The terminal-only reasons a check did not run (the rest are 22-a's words).
 WHY_NOT_GIT = "not_git"
 WORDS = {
@@ -485,6 +487,8 @@ async def press(platform: Any, session: Any, command: "str | None" = None) -> "d
 
 def _finish_now(pid: str, folder: str, tests: str, why: str) -> "dict[str, Any] | None":
     """A press that runs nothing: its line, at once."""
+    from ..hosted import proof as PROOF
+
     with _LOCK:
         p = _pane(pid, folder)
         if p.run is not None:
@@ -492,6 +496,14 @@ def _finish_now(pid: str, folder: str, tests: str, why: str) -> "dict[str, Any] 
         p.runs += 1
         p.ask, p.offer = "", False
         p.result = _record(f"terminal-check-{p.runs}", tests, why)
+        if tests == PROOF.TESTS_NOT_RUN:
+            # Review round 4: Emergency stop already on at the press, or no
+            # test command: the tests did not run, so (as in _drive's not-run
+            # end) the baseline stays and the next quiet read offers the
+            # press again, with nothing printed meanwhile. A folder whose own
+            # finish.toml turns checks off (TESTS_OFF) is not re-offered until
+            # the terminal prints again: a press there can only say so again.
+            p.read_key = None
         return _view(p, False)
 
 

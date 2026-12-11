@@ -2784,6 +2784,10 @@ def terminal_check_answer(platform: Any, ref: str) -> ToolResult:
         said = f"{view.get('line')} (Iron Jarvis's own record, written {view.get('at')}.)"
         if view.get("changed_since"):
             said = f"{said} {FC.CHANGED_SINCE_WORDS}"
+        elif view.get("offer"):
+            # Review round 4: a "Not checked" line with the press offered
+            # again for the changes it never checked.
+            said = f"{said} {FC.OFFERED_AGAIN_WORDS}"
     elif state == "checking":
         said = f"{view.get('line')}"
     elif state == "ask":

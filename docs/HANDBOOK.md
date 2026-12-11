@@ -154,9 +154,9 @@ goes and the press is offered again: a change the check never covered is
 not called checked. The line also goes when the tool changes the folder
 after the check, even while it is still working; the press comes back when
 the tool is quiet again. A check whose tests did not run (you stopped it,
-Emergency stop, the command could not start or ran out of time) keeps its
-"Not checked" line, and the press stays offered for the changes it never
-checked. A `cd` typed inside the terminal is not followed.
+Emergency stop, the command could not start or ran out of time, or Iron
+Jarvis found no test command) keeps its "Not checked" line, and the press
+stays offered for the changes it never checked. A `cd` typed inside the terminal is not followed.
 
 **The command is shown first.** Iron Jarvis uses the test command you
 already said yes to for that folder in Build › Code. Otherwise the line asks

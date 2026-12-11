@@ -443,15 +443,16 @@ async def test_what_the_check_wrote_while_the_tool_printed_cannot_be_told_apart_
 # Review round 3: a check that never ran its tests never moves the baseline,
 # and a line goes as soon as the folder changes, whatever the tool is doing
 # --------------------------------------------------------------------------- #
-@pytest.mark.parametrize("how", ["stop", "emergency", "start", "timeout"])
+@pytest.mark.parametrize("how", ["stop", "emergency", "start", "timeout", "emergency_at_press", "no_command"])
 async def test_a_check_that_never_ran_its_tests_leaves_the_change_offered(app, repo, tools, _clean, monkeypatch,
                                                                           how):
     """Every way a pressed check ends without its tests running (the side
     line's Stop and Emergency stop while it runs, a command that could not
-    start, a run that hit its time limit): the changes it never checked are
-    still changes, so the press is offered again on the next quiet read (the
-    "Not checked" line stays beside it), and still after × and a quiet redraw
-    of the prompt. Nothing runs by itself."""
+    start, a run that hit its time limit, Emergency stop already on at the
+    press, a folder with no test command): the changes it never checked are
+    still changes, so the press is offered again on the next quiet read with
+    nothing printed meanwhile (the "Not checked" line stays beside it), and
+    still after × and a quiet redraw of the prompt. Nothing runs by itself."""
     from iron_jarvis.agents.orchestrator import Orchestrator
 
     if how == "start":
@@ -461,7 +462,8 @@ async def test_a_check_that_never_ran_its_tests_leaves_the_change_offered(app, r
         monkeypatch.setattr(PROOF, "run_checks", boom)
     elif how == "timeout":
         monkeypatch.setattr(PROOF, "run_checks", lambda *_a, **_k: PROOF.RunResult(started=True, timed_out=True))
-    keep(app, repo, command(tools, "sleep"))
+    if how != "no_command":
+        keep(app, repo, command(tools, "sleep"))
     async with client(app) as c:
         tid = await open_terminal(c, repo)
         s = app.state.platform.terminals.get(tid)
@@ -471,7 +473,15 @@ async def test_a_check_that_never_ran_its_tests_leaves_the_change_offered(app, r
         feed(s, IDLE)
         _clean.t += FC.READ_EVERY_S + 1
         assert offered(await activity_check(c, tid))
-        assert (await c.post(f"/terminals/{tid}/check")).json()["check"]["state"] == "checking"
+        if how == "emergency_at_press":
+            app.state.platform.config.autonomy_kill_switch = True
+        pressed = (await c.post(f"/terminals/{tid}/check")).json()["check"]
+        if how in ("emergency_at_press", "no_command"):
+            # A press that runs nothing: its line at once.
+            assert pressed["state"] == "done", pressed
+            app.state.platform.config.autonomy_kill_switch = False
+        else:
+            assert pressed["state"] == "checking", pressed
         if how in ("stop", "emergency"):
             await until(lambda: (tools / "started.txt").exists(), timeout=WAIT_S)
             if how == "stop":
@@ -486,6 +496,10 @@ async def test_a_check_that_never_ran_its_tests_leaves_the_change_offered(app, r
         again = await activity_check(c, tid)
         assert offered(again), f"never-checked change not offered again: {again}"
         assert again.get("state") == "done" and again.get("line") == line, again
+        from iron_jarvis.settings.records_build import terminal_check_answer
+
+        said = await asyncio.to_thread(terminal_check_answer, app.state.platform, "any")
+        assert line in said.output and FC.OFFERED_AGAIN_WORDS in said.output, said.output
         assert (await c.post(f"/terminals/{tid}/check/dismiss")).status_code == 200
         for _ in range(2):
             feed(s, "\n> ")  # the quiet tool redraws its prompt
@@ -684,6 +698,36 @@ async def test_the_folders_own_finish_file_turns_it_off(app, repo, tools, _clean
         view = (await c.post(f"/terminals/{tid}/check")).json()["check"]
         assert view["state"] == "done" and view["tests"] == "off"
         assert view["line"].startswith("Not checked: this folder's own finish.toml")
+        assert runs(tools) == 0
+        app.state.platform.terminals.kill(tid)
+
+
+async def test_a_folder_that_turns_checks_off_is_offered_again_only_after_the_tool_prints(app, repo, tools,
+                                                                                         _clean):
+    """A press in a folder whose own finish.toml turns checks off can only
+    say so again, so the press is not offered again while nothing is printed;
+    it comes back once the tool works and goes quiet again."""
+    keep(app, repo, command(tools))
+    hdir = repo / ".ironjarvis" / "harness"
+    hdir.mkdir(parents=True)
+    (hdir / "finish.toml").write_text("enabled = false\n", encoding="utf-8")
+    async with client(app) as c:
+        tid = await open_terminal(c, repo)
+        s = app.state.platform.terminals.get(tid)
+        feed(s, WORKING)
+        assert not offered(await activity_check(c, tid))  # the first look
+        change(repo)
+        feed(s, IDLE)
+        _clean.t += FC.READ_EVERY_S + 1
+        assert offered(await activity_check(c, tid))
+        assert (await c.post(f"/terminals/{tid}/check")).json()["check"]["tests"] == "off"
+        _clean.t += FC.READ_EVERY_S + 1
+        assert not offered(await activity_check(c, tid))
+        feed(s, WORKING)
+        await activity_check(c, tid)
+        feed(s, IDLE)
+        _clean.t += FC.READ_EVERY_S + 1
+        assert offered(await activity_check(c, tid))
         assert runs(tools) == 0
         app.state.platform.terminals.kill(tid)
 
