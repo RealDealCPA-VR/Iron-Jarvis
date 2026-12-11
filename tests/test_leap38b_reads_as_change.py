@@ -18,7 +18,6 @@ words read as a CHANGE (``GET /chat/reads-as-change``,
 from __future__ import annotations
 
 import asyncio
-import threading
 from types import SimpleNamespace
 
 import pytest
@@ -73,12 +72,20 @@ def test_a_question_a_search_or_plain_words_do_not(env, q):
     assert _ask(env, q) == {"change": False}
 
 
-def test_a_question_that_arms_a_reader_is_not_a_change(env):
-    # The stream lane's matcher arms the READER for this question; the box
-    # never offers to carry out a read.
-    names = CT.settings_ask_tools(env.d, "what schedules do I have?", [], [])
+@pytest.mark.parametrize("q", ["should I pause the backup schedule?", "did the backup schedule run?"])
+def test_a_question_that_arms_a_reader_is_not_a_change(env, q):
+    # The stream lane's matcher arms only the READER for these questions,
+    # though each holds a verb that asks for a change; the box never offers
+    # to carry out a read.
+    names = CT.settings_ask_tools(env.d, q, [], [])
     assert names == ["schedule_list"], names
-    assert CT.reads_as_change(env.d, "what schedules do I have?") is False
+    assert asks_for_change(q) is True
+    assert CT.reads_as_change(env.d, q) is False
+    assert _ask(env, q) == {"change": False}
+
+
+def test_a_polite_request_shaped_as_a_question_is_a_change(env):
+    assert _ask(env, "can you pause the backup schedule?") == {"change": True}
 
 
 def test_a_record_named_without_a_verb_is_not_a_change_though_the_lane_arms_writers(env):
@@ -109,11 +116,16 @@ def test_the_verdict_never_takes_a_pages_tools(env, monkeypatch):
     assert r.json() == {"change": False}
 
 
-def test_words_longer_than_a_simple_request_are_not_offered(env):
+def test_words_longer_than_a_simple_request_are_not_offered(env, monkeypatch):
     long = "turn on dark mode " + "and please also " * 30
     assert len(long) > CT.READS_AS_CHANGE_CHARS
     assert CT.reads_as_change(env.d, long) is False
     assert _ask(env, long) == {"change": False}
+    # The route answers no without starting the matcher at all.
+    called: list[str] = []
+    monkeypatch.setattr(CT, "reads_as_change", lambda d, text: called.append(text) or True)
+    assert _ask(env, long) == {"change": False}
+    assert called == []
     # At the bound it still reads.
     edge = "turn on dark mode".ljust(CT.READS_AS_CHANGE_CHARS)
     assert CT.reads_as_change(env.d, edge) is True
@@ -130,16 +142,21 @@ def test_a_matcher_fault_reads_as_no(env, monkeypatch):
 
 
 def test_the_matcher_runs_off_the_loop_and_a_late_answer_is_no(env, monkeypatch):
-    where: list[str] = []
+    where: list[bool] = []
     real = CT.reads_as_change
 
     def spy(d, text):
-        where.append(threading.current_thread().name)
+        # Off the loop = no event loop runs in this thread.
+        try:
+            asyncio.get_running_loop()
+            where.append(True)
+        except RuntimeError:
+            where.append(False)
         return real(d, text)
 
     monkeypatch.setattr(CT, "reads_as_change", spy)
     assert _ask(env, "turn on dark mode") == {"change": True}
-    assert where and where[0] != threading.main_thread().name, where
+    assert where == [False], where
 
     async def late(fut, timeout):
         fut.close()
