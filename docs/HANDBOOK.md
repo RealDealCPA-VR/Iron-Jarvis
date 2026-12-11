@@ -955,9 +955,9 @@ that matters to it happens, and it tells you only when there is something new.
   only could not be read, so nothing was sent to …. Try again in a moment."),
   and work started from it (Start it here, a coding session, a goal) does not
   start ("… so nothing was started and nothing was sent. Try again in a
-  moment."). The same holds when the chat's saved settings are damaged and
-  cannot be read at all: the chat counts as Local only. A model try does not
-  start, in those words; sending the chat to another computer off your own
+  moment."). When the chat's saved settings are damaged and cannot be read
+  at all, the chat counts as Local only for each of these: a model try does
+  not start, in those words; sending the chat to another computer off your own
   network is refused ("Whether this chat is Local only could not be read,
   and … is not on your own network, so it was not sent. Nothing left this
   computer."); no recap is written by a model off your network, and the
