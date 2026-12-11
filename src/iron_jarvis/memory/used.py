@@ -619,6 +619,59 @@ def last_items(thread_id: object) -> "tuple[str, list[dict[str, Any]]] | None":
         return None
 
 
+#: Next leaps 15-c: the mark an agent run handed over from a chat leaves in
+#: that chat's newest turns (:func:`remember_run`), so ``memory_used`` and
+#: ``memory_fix`` can tell a run newer than the chat's last reply.
+RUN_MARK = "@run:"
+
+
+def remember_run(thread_id: object, session_id: object) -> None:
+    """Next leaps 15-c: agent run ``session_id``, handed over from chat
+    ``thread_id``, was given something from memory: it takes its place in
+    that chat's newest turns (once: the place it took when it was first
+    given something; a later note of the same run never moves it past a
+    newer reply). Process memory only, bounded with the turns. Never raises."""
+    try:
+        chat = str(thread_id or "").strip()[:200]
+        sid = str(session_id or "").strip()[:200]
+        if not chat or not sid:
+            return
+        key = RUN_MARK + sid
+        with _TURNS_LOCK:
+            turns = _CHATS.get(chat, [])
+            if key in turns:
+                return
+            _CHATS[chat] = (turns + [key])[-PER_CHAT:]
+            _CHATS.move_to_end(chat)
+            while len(_CHATS) > TURNS_KEPT:
+                _CHATS.popitem(last=False)
+    except Exception:  # noqa: BLE001 — the mark is extra; the run is not
+        log.debug("memory used: a run's place in its chat could not be kept", exc_info=True)
+
+
+def chat_order(thread_id: object) -> "list[tuple[str, str, list[dict[str, Any]]]]":
+    """Next leaps 15-c: chat ``thread_id``'s newest turns as this process
+    kept them, NEWEST FIRST: ``("turn", turn id, its list)`` for a reply
+    ("" for a turn with no id) and ``("run", session id, [])`` for an agent
+    run handed over from it (:func:`remember_run`; its list is on its row).
+    [] when nothing is kept. Never raises."""
+    try:
+        chat = str(thread_id or "").strip()
+        if not chat:
+            return []
+        out: list[tuple[str, str, list[dict[str, Any]]]] = []
+        with _TURNS_LOCK:
+            for key in reversed(_CHATS.get(chat, [])):
+                got = _TURNS.get(key)
+                if got is not None:
+                    out.append(("turn", "" if key.startswith("~") else key, [dict(i) for i in got[1]]))
+                elif key.startswith(RUN_MARK):
+                    out.append(("run", key[len(RUN_MARK):], []))
+        return out
+    except Exception:  # noqa: BLE001
+        return []
+
+
 def forget_turns() -> None:
     """Drop every kept turn (tests). Never raises."""
     with _TURNS_LOCK:
@@ -629,7 +682,7 @@ def forget_turns() -> None:
 __all__ = [
     "CHANGE_FIXES", "CONVERSATION_CHARS", "EXCLUDE_FIXES", "FIXES", "FIX_CORRECT", "FIX_EXCLUDE",
     "FIX_FORGET", "HOP_ITEMS", "KINDS", "LABEL_CHARS", "MAX_ITEMS", "PER_CHAT", "PREFERENCES_HREF",
-    "TURNS_KEPT", "Told", "collect", "collecting", "conversation", "finish", "finish_with_more", "forget_turns",
-    "item_ref", "last_items", "left_out", "make", "merge", "note", "remember_turn", "run_collecting", "run_list", "run_record",
+    "RUN_MARK", "TURNS_KEPT", "Told", "chat_order", "collect", "collecting", "conversation", "finish", "finish_with_more", "forget_turns",
+    "item_ref", "last_items", "left_out", "make", "merge", "note", "remember_run", "remember_turn", "run_collecting", "run_list", "run_record",
     "stems", "turn_items", "where_of",
 ]

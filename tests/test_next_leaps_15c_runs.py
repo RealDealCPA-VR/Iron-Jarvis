@@ -533,3 +533,126 @@ def test_on_the_phone_memory_used_answers_in_plain_lines(world):
         {"kind": "recap", "line": "- Recap of earlier work: Tidy old images"},
         {"kind": "preference", "line": f"- Your preference: {PREF}"},
     ]
+
+
+# --------------------------------------------------------------------------- #
+# 7. chat reaches a run's list: memory_used and memory_fix, desk and phone
+# --------------------------------------------------------------------------- #
+OLDER = "An older chat about invoices"
+
+
+def _older_reply(world, chat: str) -> dict:
+    """An earlier reply in ``chat`` that was given an earlier chat (a kind
+    no run here is told)."""
+    item = U.finish([U.make("chat", "chat-older", OLDER, fix=U.EXCLUDE_FIXES)])[0]
+    U.remember_turn("t-older", chat, [item])
+    return item
+
+
+def _thread_lines(engine, tid: str, lines: list) -> None:
+    with session_scope(engine) as db:
+        rec = db.get(ChatThreadRecord, tid)
+        rec.messages_json = json.dumps(json.loads(rec.messages_json or "[]") + lines)
+        db.add(rec)
+        db.commit()
+
+
+async def test_what_did_you_use_after_a_hand_off_answers_from_the_run_and_fixes_its_item(world):
+    from iron_jarvis.memory import fix as F
+    from iron_jarvis.settings import records_memory as RM
+
+    tid = _priced_folder(world)
+    chat = _chat(world.engine, "Hand it over", None)
+    older = _older_reply(world, chat)
+    row = await _run(world, "update the price list", world.prices, options={"chat_thread_id": chat})
+    run_items = F.run_items(world.p, row.id)
+    assert any(i["kind"] == "recap" for i in run_items)
+    assert F.last_source(world.p, chat)[:2] == (F.SOURCE_RUN, row.id)
+
+    used = world.p.registry.get("memory_used")
+    out = await used.execute({}, _tool_ctx(world.p, chat))
+    assert out.output.startswith(RM.RUN_LEAD)
+    assert "Recap of earlier work" in out.output and OLDER not in out.output, "the run's list, not the older reply's"
+    assert out.data["session_id"] == row.id and "turn" not in out.data
+    assert {i["id"] for i in out.data["items"]} == {i["id"] for i in run_items}
+
+    fix = world.p.registry.get("memory_fix")
+    wrong = await fix.execute({"item": f"chat:{older['id']}", "action": "exclude"}, _tool_ctx(world.p, chat))
+    assert not wrong.ok and wrong.error == F.NOT_IN_RUN, "the older reply's item is not this run's"
+    recap = next(i for i in run_items if i["kind"] == "recap")
+    line = next(x for x in recap["lines"] if "euros" in x)
+    done = await fix.execute({"item": f"recap:{recap['id']}", "action": "forget", "line": line},
+                             _tool_ctx(world.p, chat))
+    assert done.ok, done.error
+    with session_scope(world.engine) as db:
+        kept = db.get(WorkRecap, f"chat:{tid}")
+        assert "euros" not in kept.text and "priced the spring list" in kept.text
+
+    # A newer reply given something is the newest thing again.
+    newer = U.finish([U.make("chat", "chat-z", "A newer chat", fix=U.EXCLUDE_FIXES)])[0]
+    U.remember_turn("t-newer", chat, [newer])
+    assert F.last_source(world.p, chat) == (F.SOURCE_REPLY, "t-newer", [newer])
+
+
+async def test_on_the_phone_a_hand_off_is_answered_from_the_run_in_plain_lines(world):
+    from iron_jarvis.providers import failure_words as FW
+    from iron_jarvis.settings import records_memory as RM
+
+    _priced_folder(world)
+    chat = _chat(world.engine, "Hand it over", None)
+    _older_reply(world, chat)
+    row = await _run(world, "update the price list", world.prices, options={"chat_thread_id": chat})
+    used = world.p.registry.get("memory_used")
+    with FW.phone_surface():
+        phone = await used.execute({}, _tool_ctx(world.p, chat))
+    out = phone.output
+    assert out.startswith(RM.PHONE_RUN_LEAD), out
+    assert "- Recap of earlier work: Monday price list" in out
+    assert OLDER not in out
+    assert "[" not in out.split("\n", 1)[1] and "line:" not in out and row.id not in out
+    assert phone.data["run"] is True
+
+
+async def test_after_a_restart_the_chats_saved_lines_say_whether_the_run_is_newest(world):
+    from iron_jarvis.memory import fix as F
+
+    _priced_folder(world)
+    chat = _chat(world.engine, "Hand it over", None)
+    item = U.finish([U.make("chat", "chat-older", OLDER, fix=U.EXCLUDE_FIXES)])[0]
+    row = await _run(world, "update the price list", world.prices, options={"chat_thread_id": chat})
+    U.forget_turns()  # a restart: only what the chat saved is left
+    _thread_lines(world.engine, chat, [
+        {"role": "assistant", "content": "Prices.", "turnId": "t-old", "used": [item]},
+        {"role": "assistant", "content": "Updated.", "sessionId": row.id, "receipt": {"found": True}},
+    ])
+    got = F.last_source(world.p, chat)
+    assert got[:2] == (F.SOURCE_RUN, row.id) and got[2] == F.run_items(world.p, row.id)
+    _thread_lines(world.engine, chat, [{"role": "assistant", "content": "Euros.", "turnId": "t-new", "used": [item]}])
+    assert F.last_source(world.p, chat) == (F.SOURCE_REPLY, "t-new", [item])
+
+
+async def test_a_run_given_nothing_or_from_another_computer_is_passed_over(world):
+    from iron_jarvis.memory import fix as F
+
+    chat = _chat(world.engine, "Hand it over", None)
+    older = _older_reply(world, chat)
+    U.remember_run(chat, "sess_never_on_record")
+    row = await _run(world, "say hello", None, options={"chat_thread_id": chat})
+    U.remember_run(chat, row.id)
+    assert F.run_items(world.p, row.id) == []
+    assert F.last_source(world.p, chat) == (F.SOURCE_REPLY, "t-older", [older])
+    # A task from another computer serves nothing, even with a list on its row.
+    remote = await _run(world, "update the price list", world.prices, origin="remote:desk",
+                        options={"chat_thread_id": chat})
+    with session_scope(world.engine) as db:
+        r = db.get(Session, remote.id)
+        r.used_json = U.run_record([older])
+        db.add(r)
+        db.commit()
+    U.remember_run(chat, remote.id)
+    assert F.run_items(world.p, remote.id) == []
+    assert F.last_source(world.p, chat) == (F.SOURCE_REPLY, "t-older", [older])
+    # A run's mark keeps the place it took first: a later note never moves it.
+    U.remember_turn("t-mid", chat, [older])
+    U.remember_run(chat, "sess_never_on_record")
+    assert [k for k, _r, _i in U.chat_order(chat)][:2] == ["turn", "run"]

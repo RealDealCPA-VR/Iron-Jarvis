@@ -198,6 +198,63 @@ def last_list(platform: Any, thread_id: str) -> "tuple[str, list[dict[str, Any]]
     return None
 
 
+#: Next leaps 15-c: what :func:`last_source` names: a chat reply, or an
+#: agent run handed over from the chat.
+SOURCE_REPLY = "reply"
+SOURCE_RUN = "run"
+#: The keys a chat line names its agent run by: the daemon's delivered line
+#: (``agents.chat_delivery``) and the page's hand-off reply.
+_RUN_KEYS = ("sessionId", "fromSession")
+
+
+def _run_of(message: Any) -> str:
+    if not isinstance(message, dict):
+        return ""
+    for key in _RUN_KEYS:
+        sid = message.get(key)
+        if isinstance(sid, str) and sid.strip():
+            return sid.strip()[:200]
+    return ""
+
+
+def last_source(platform: Any, thread_id: str) -> "tuple[str, str, list[dict[str, Any]]] | None":
+    """Next leaps 15-c: the NEWEST thing in chat ``thread_id`` that was given
+    something from memory: ``(SOURCE_REPLY, turn id, list)`` for a chat
+    reply, ``(SOURCE_RUN, session id, list)`` for an agent run handed over
+    from it (its list read from its OWN row, ``run_items``: [] for a task
+    from another computer, so such a run is passed over like a reply given
+    nothing). The order is the chat's as this process kept it
+    (``used.chat_order``: replies and the runs handed over from it), else as
+    the chat saved it (a reply's ``used``; a line naming its run by
+    ``sessionId`` / ``fromSession``). None when there is none. BLOCKING."""
+    chat = str(thread_id or "").strip()
+    if not chat:
+        return None
+    looked: set[str] = set()
+    for kind, ref, items in _used.chat_order(chat):
+        if kind == "turn":
+            if items:
+                return SOURCE_REPLY, ref, items
+        elif ref not in looked:
+            looked.add(ref)
+            got = run_items(platform, ref)
+            if got:
+                return SOURCE_RUN, ref, got
+    for m in reversed(_thread_messages(getattr(platform, "engine", None), chat)):
+        if not isinstance(m, dict) or m.get("role") != "assistant":
+            continue
+        used = _used_of(m)
+        if used:
+            return SOURCE_REPLY, str(m.get("turnId") or ""), used
+        sid = _run_of(m)
+        if sid and sid not in looked:
+            looked.add(sid)
+            got = run_items(platform, sid)
+            if got:
+                return SOURCE_RUN, sid, got
+    return None
+
+
 # --------------------------------------------------------------------------- #
 # the fix
 # --------------------------------------------------------------------------- #
@@ -548,5 +605,5 @@ def restore(platform: Any, name: str, prior: Any, desc: dict[str, Any]) -> str:
 __all__ = [
     "CANT_THAT", "EXCLUDE_KINDS", "LINE_GONE", "WHICH_LINE", "FixRefused", "Fixed", "NOT_IN_REPLY", "PAGE_TOOL", "RECORD", "REPLY_GONE",
     "STATE_EXCLUDED", "STATE_FIXED", "STATE_FORGOTTEN", "STATE_WITHDRAWN", "apply", "find_item", "journal",
-    "last_list", "pick_line", "restore", "turn_list", "use_again",
+    "SOURCE_REPLY", "SOURCE_RUN", "last_list", "last_source", "pick_line", "restore", "turn_list", "use_again",
 ]

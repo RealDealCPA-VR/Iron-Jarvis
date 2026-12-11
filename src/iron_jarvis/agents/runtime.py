@@ -1286,6 +1286,17 @@ def note_used(engine, session, value: str) -> None:
     except Exception:  # noqa: BLE001 — a stand-in without the column
         pass
     sid = str(getattr(session, "id", "") or "")
+    try:
+        # 15-c: a run handed over from a chat, given something, takes its
+        # place in that chat's newest turns, so "what did you use?" asked
+        # there answers from THIS run while it is the newest thing in it.
+        from ..memory.used import remember_run, run_list
+        from .chat_delivery import chat_thread_of
+
+        if sid and run_list(value)[0]:
+            remember_run(chat_thread_of(session), sid)
+    except Exception:  # noqa: BLE001 — the mark is extra
+        pass
     if engine is None or not sid:
         return
     try:

@@ -146,8 +146,14 @@ On a run or a coding reply the box opens only when you press the line.
 or reply was really given. A task sent from your other computer lists
 nothing here.
 
-On your phone, ask "what did you use?" and the answer comes as plain lines,
-one per item, without links.
+On a run the box lists every item the run carries (up to 24; past that it
+counts the rest); scroll it when the list is long.
+
+Ask "what did you use?" in the chat that handed work to an agent run, and
+when that run is the newest thing there that was given something, the answer
+is what the run was given. **That's wrong** from chat then fixes that run's
+items. On your phone the answer comes as plain lines, one per item, without
+links.
 
 ---
 
