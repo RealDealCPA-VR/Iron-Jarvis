@@ -137,6 +137,19 @@ def without_ask(text: object) -> str:
     return _ASK_RX.sub(lambda m: " " + m.group("work") + " ", _COMPARE_RX.sub(" ", str(text or "")))
 
 
+def ask_words(text: object) -> str:
+    """The words INSIDE the owner's ask that say WHICH work ("compare the
+    garden photos with last time": "the garden photos"), or "" (the fixed
+    sentence, "compare this/it with ...", or no ask). Only these: words
+    elsewhere in the message ("... and send me a summary") or in earlier
+    messages never say which work is compared (review 2 of 04-d)."""
+    words = " ".join(str(text or "")[:4000].split())
+    if _COMPARE_RX.search(words):
+        return ""
+    m = _ASK_RX.search(words)
+    return m.group("work").strip() if m else ""
+
+
 def job_words(title: object) -> set[str]:
     """The words of a title that say WHICH work (``keys.words``, months,
     days and the "continued" mark left out)."""
@@ -231,14 +244,17 @@ def _places(reader: Any, folder: str) -> list[str]:
 
 
 def _wanted(words: object, title: object) -> "list[set[str]]":
-    """The ways of saying WHICH work, in the order they are tried: the
-    owner's own words (the ask taken out) and the work's own name. Words
-    that share a word with the name speak of the same work, so the name
-    (whole) goes first; words that share none may name other work, so they
-    go first and the name second. Either way BOTH are tried: one extra word
-    ("… and list what changed", an earlier message the recall query carries)
-    never turns a time on record into "nothing on record"."""
-    said = job_words(without_ask(words))
+    """The ways of saying WHICH work, in the order they are tried: the words
+    INSIDE the owner's ask (:func:`ask_words` of ``words``, the owner's own
+    last message: never the rest of it, never an earlier message) and the
+    work's own name. Words that share a word with the name speak of the
+    same work, so the name (whole) goes first; words that share none name
+    other work, so they go first and the name second. An ask that names no
+    work ("compare this with last time ...") is the name alone, so a word
+    outside the ask ("... and send me a summary") never picks other work;
+    and as the name is always tried, a word inside the ask never turns a
+    time on record into "nothing on record"."""
+    said = job_words(ask_words(words))
     name = job_words(title)
     order = [name, said] if (name and said & name) else [said, name]
     out: list[set[str]] = []
@@ -279,7 +295,8 @@ def same_job(reader: Any, folder: str, *, job: "dict[str, Any] | None" = None, w
              distinct: bool = True, need: str = LAST_TIME) -> dict[str, "dict[str, Any] | None"]:
     """``{"last_time": row | None, "a_year_ago": row | None}`` (see the module
     docstring): earlier pieces of the same work as ``job`` (a row, as it is
-    now) or, when ``words`` say WHICH work, as those words. Measured from
+    now) or, when the owner's ask in ``words`` (their own last message)
+    names WHICH work inside it (:func:`ask_words`), as those words. Measured from
     ``job``'s last change (else ``now``). Rows are as they are NOW (asked
     again). ``distinct`` False keeps ``a_year_ago`` when it is
     ``last_time`` too (an ask for a year ago). ``need``: the time the caller
@@ -414,7 +431,8 @@ def compare_part(reader: Any, folder: str, now: datetime, *, compare_with: str =
     told or None, its recap lines told)``. ``compare_with``: the piece the
     card's Compare named (refused, in words, unless :func:`may_compare`);
     else ``ask`` (:func:`asked` of the owner's words) finds it with
-    :func:`same_job`. Nothing asked: ``([], 0, None, [])``. Never raises: a
+    :func:`same_job`; ``words`` is the owner's OWN LAST MESSAGE, and only
+    the words inside its ask may say which work (:func:`_wanted`). Nothing asked: ``([], 0, None, [])``. Never raises: a
     record that cannot be read says the piece cannot be told."""
     from . import block as _block
 
@@ -470,5 +488,5 @@ def compare_part(reader: Any, folder: str, now: datetime, *, compare_with: str =
 __all__ = [
     "A_YEAR_AGO", "COMPARE_CHARS", "COMPARE_LEAD", "COMPARE_NOTHING", "COMPARE_REFUSED", "COMPARE_SENTENCE",
     "LAST_TIME", "MIN_DAYS", "YEAR_DAYS", "YEAR_SLACK_DAYS", "asked", "compare_part", "describe", "job_words",
-    "may_compare", "same_job", "same_words", "without_ask",
+    "ask_words", "may_compare", "same_job", "same_words", "without_ask",
 ]

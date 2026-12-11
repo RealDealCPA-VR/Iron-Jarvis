@@ -393,6 +393,30 @@ def test_the_pass_takes_a_fixed_number_of_clients_and_removes_ones_no_longer_con
     assert rollups.one_pass(scene.platform, limit=5)["rebuilt"] == 0
 
 
+def test_a_reply_that_starts_mid_pass_stops_the_pass_before_the_next_client(scene):
+    # Review 2 of 04-d: the pass asks before EVERY client, not only before
+    # it starts. A reply that starts after the first client stops it there;
+    # the next pass goes on at the second.
+    names_ = ["Ashford", "Brookes", "Carver"]
+    for n in names_:
+        _client(scene, rf"D:\Work\{n}", n)
+        _chat(scene, rf"D:\Work\{n}", "Plan the catalogue", _at(2025, 3, 5))
+    scene.wm.refresh(force=True)
+    rollups._NEXT["at"] = 0
+    asks: list[int] = []
+
+    def busy():
+        asks.append(1)
+        return len(asks) > 1  # free for the first client, then a reply
+
+    got = rollups.one_pass(scene.platform, limit=3, busy=busy)
+    assert got == {"looked": 1, "rebuilt": 1, "more": True}
+    assert len({r.scope_key for r in _stored(scene)}) == 1
+    got = rollups.one_pass(scene.platform, limit=3, busy=lambda: False)
+    assert got == {"looked": 2, "rebuilt": 2, "more": False}
+    assert len({r.scope_key for r in _stored(scene)}) == 3
+
+
 def test_the_loop_waits_first_once_a_day_and_never_while_a_reply_is_written():
     naps: list[float] = []
     passes: list[int] = []
@@ -406,7 +430,8 @@ def test_the_loop_waits_first_once_a_day_and_never_while_a_reply_is_written():
         if sum(naps) >= rollups.LOOP_FIRST_S + 3 * rollups.LOOP_IDLE_S:
             raise Stop()
 
-    def fake_pass(platform):
+    def fake_pass(platform, **kw):
+        assert kw.get("busy") is not None  # the pass asks again per client
         passes.append(1)
         return {"looked": 1, "rebuilt": 0, "more": False}
 

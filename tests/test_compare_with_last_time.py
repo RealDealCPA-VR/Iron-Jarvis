@@ -127,6 +127,18 @@ def _block(s, folder, monkeypatch, *, local_ok=False, **kw) -> str:
     return B.work_block(s.platform, folder=folder, **kw)
 
 
+def _part(text: str) -> str:
+    """The compare part alone: the line under ``COMPARE_LEAD`` and its
+    indented recap lines (what follows belongs to other parts)."""
+    after = text.split(C.COMPARE_LEAD, 1)[1].split("\n")[1:]
+    out = after[:1]
+    for ln in after[1:]:
+        if not ln.startswith("  "):
+            break
+        out.append(ln)
+    return "\n".join(out)
+
+
 def _newsletters(s):
     """March's newsletter (40 days ago, two files, a recap with two
     decisions) and April's (yesterday, with its own recap)."""
@@ -279,25 +291,39 @@ def test_local_only_work_is_withheld_from_a_turn_that_leaves_the_network(scene, 
 
 def test_asked_in_words_finds_last_time_and_says_so_when_there_is_none(scene, monkeypatch):
     old, _new = _newsletters(scene)
-    text = _block(scene, GARDEN, monkeypatch, query="compare this with last time please", compare=C.LAST_TIME)
+    ask = "compare this with last time please"
+    text = _block(scene, GARDEN, monkeypatch, query=ask, compare=C.LAST_TIME, compare_words=ask)
     assert C.COMPARE_LEAD in text and "Decided: Print 40 copies" in text
-    text = _block(scene, GARDEN, monkeypatch, query="compare it to a year ago", compare=C.A_YEAR_AGO)
+    ask = "compare it to a year ago"
+    text = _block(scene, GARDEN, monkeypatch, query=ask, compare=C.A_YEAR_AGO, compare_words=ask)
     assert C.COMPARE_NOTHING in text and "Print 40 copies" not in text.split(C.COMPARE_NOTHING)[1]
 
 
-@pytest.mark.parametrize("query", [
-    "Can you compare this with last time? I want to see what changed.",
-    "Compare this with last time and list the differences",
-    # The recall query can carry an earlier message of the owner's too.
-    "Sort the club photos into folders. Compare this with last time, what changed?",
+@pytest.mark.parametrize("earlier,last", [
+    ("", "Can you compare this with last time? I want to see what changed."),
+    ("", "Compare this with last time and list the differences"),
+    ("", "Compare this with last time and send me a summary"),
+    ("", "Sort the club photos into folders. Compare this with last time."),
+    # The recall query carries an earlier message of the owner's too.
+    ("Sort the club photos into folders.", "Compare this with last time, what changed?"),
+    ("Send me a summary of the plant swap.", "Compare this with last time."),
 ])
-def test_asked_in_everyday_words_with_more_words_still_finds_last_time(scene, monkeypatch, query):
-    # Words beyond the ask that name no earlier work never turn a time on
-    # record into "nothing on record": the work's own name is tried too.
+def test_words_outside_the_ask_never_pick_other_work(scene, monkeypatch, earlier, last):
+    # Review 2 of 04-d: a word outside the ask (in the same message or an
+    # earlier one) never says WHICH work. Each case has a decoy older piece
+    # those words would match: "Weekly summary" and "Sort the club photos".
+    weekly = _chat(scene, GARDEN, "Weekly summary", days_ago=35)
+    _recap(scene, weekly, "Decided: Keep the summary to one page")
+    club = _chat(scene, GARDEN, "Sort the club photos", days_ago=45)
+    _recap(scene, club, "Decided: One folder per member")
     _newsletters(scene)
-    text = _block(scene, GARDEN, monkeypatch, query=query, compare=C.LAST_TIME)
+    query = f"{earlier} {last}".strip()
+    text = _block(scene, GARDEN, monkeypatch, query=query, compare=C.LAST_TIME, compare_words=last)
     assert C.COMPARE_NOTHING not in text
-    assert C.COMPARE_LEAD in text and "Decided: Print 40 copies" in text
+    assert C.COMPARE_LEAD in text
+    part = _part(text)
+    assert "Decided: Print 40 copies" in part
+    assert "one page" not in part and "One folder per member" not in part
 
 
 def test_a_year_ago_asked_with_more_words_finds_the_year_and_never_last_month(scene, monkeypatch):
@@ -308,8 +334,8 @@ def test_a_year_ago_asked_with_more_words_finds_the_year_and_never_last_month(sc
     # A piece the extra word names, last month only: never answers "a year ago".
     _chat(scene, GARDEN, "Note what changed", days_ago=40)
     _chat(scene, GARDEN, "Write the April newsletter", days_ago=1)
-    text = _block(scene, GARDEN, monkeypatch, query="compare it with a year ago and show what changed",
-                  compare=C.A_YEAR_AGO)
+    ask = "compare it with a year ago and show what changed"
+    text = _block(scene, GARDEN, monkeypatch, query=ask, compare=C.A_YEAR_AGO, compare_words=ask)
     assert C.COMPARE_LEAD in text and "Decided: Print 30 copies" in text
     assert "Print 45 copies" not in text.split(C.COMPARE_LEAD)[1]
 
@@ -319,20 +345,33 @@ def test_words_that_name_other_work_in_the_folder_find_that_work(scene, monkeypa
     photos = _chat(scene, GARDEN, "Sort the garden photos", days_ago=50)
     _recap(scene, photos, "Decided: One folder per month")
     _newsletters(scene)
-    text = _block(scene, GARDEN, monkeypatch, query="compare the garden photos with last time",
-                  compare=C.LAST_TIME)
+    ask = "compare the garden photos with last time"
+    text = _block(scene, GARDEN, monkeypatch, query=ask, compare=C.LAST_TIME, compare_words=ask)
     assert C.COMPARE_LEAD in text and "Decided: One folder per month" in text
     assert "Print 40 copies" not in text.split(C.COMPARE_LEAD)[1]
+    # Named inside the ask, with a word outside it that names the newsletter:
+    # the words inside the ask decide.
+    ask = "Compare the garden photos with last time, then the newsletter"
+    text = _block(scene, GARDEN, monkeypatch, query=ask, compare=C.LAST_TIME, compare_words=ask)
+    assert "Decided: One folder per month" in _part(text) and "Print 40 copies" not in _part(text)
 
 
-def test_the_owners_words_and_the_works_name_are_both_tried():
-    # Words that share a word with the name: the name first. Words that
-    # share none: the words first, the name second. Never the words alone.
-    assert C._wanted("compare the newsletter with last time and what changed", "April newsletter") == [
-        {"newsletter"}, {"newsletter", "changed"}]
-    assert C._wanted("Compare this with last time, what changed?", "April newsletter") == [
-        {"changed"}, {"newsletter"}]
+def test_only_the_words_inside_the_ask_and_the_works_name_are_tried():
+    # Words inside the ask that share a word with the name: the name first.
+    # Words inside it that share none: those words first, the name second.
+    # Words OUTSIDE the ask are never tried (review 2 of 04-d).
+    assert C._wanted("compare the newsletter draft with last time and what changed",
+                     "Write the April newsletter") == [{"write", "newsletter"}, {"newsletter", "draft"}]
+    assert C._wanted("compare the garden photos with last time", "Write the April newsletter") == [
+        {"garden", "photos"}, {"write", "newsletter"}]
+    assert C._wanted("Compare this with last time and send me a summary", "Write the April newsletter") == [
+        {"write", "newsletter"}]
+    assert C._wanted("Compare this with last time, what changed?", "April newsletter") == [{"newsletter"}]
     assert C._wanted("Compare this with last time.", "April newsletter") == [{"newsletter"}]
+    assert C._wanted(C.COMPARE_SENTENCE + " Send me a summary.", "April newsletter") == [{"newsletter"}]
+    assert C.ask_words("Sort the club photos. Compare it to a year ago and send a summary") == "it"
+    assert C.ask_words("Compare the garden photos with last time") == "the garden photos"
+    assert C.ask_words("Send me a summary") == ""
 
 
 def test_never_on_the_phone(scene, monkeypatch):
@@ -447,6 +486,10 @@ def test_both_chat_lanes_are_told_both_recaps_and_nothing_from_another_client(sc
     _recap(scene, smith, "Decided: Smith wants the green logo")
     old = _chat(scene, HART_OLD, "Prepare the yearly catalogue", days_ago=362)
     _recap(scene, old, "Decided: Keep the red cover")
+    # A decoy the stray words "send me a summary" would match (newer than
+    # the catalogue of a year ago, in the same client's own folder).
+    decoy = _chat(scene, HART_NEW, "Weekly summary", days_ago=40)
+    _recap(scene, decoy, "Decided: Use two columns")
     new = _chat(scene, HART_NEW, "Prepare the yearly catalogue", days_ago=1)
     _recap(scene, new, "Decided: Try a blue cover")
     scene.wm.refresh(force=True)
@@ -476,6 +519,26 @@ def test_both_chat_lanes_are_told_both_recaps_and_nothing_from_another_client(sc
         assert C.COMPARE_NOTHING not in told, path
         assert C.COMPARE_LEAD in told and "Decided: Keep the red cover" in told, path
         assert "green logo" not in told, path
+        # Review 2 of 04-d: words outside the ask (an earlier message, or
+        # the rest of this one) never pick other work, though decoys match.
+        for msgs in (
+            [{"role": "user", "content": "Compare this with last time and send me a summary"}],
+            [{"role": "user", "content": "Send me a summary of the cover choices."},
+             {"role": "assistant", "content": "Sent."},
+             {"role": "user", "content": "Compare this with last time."}],
+        ):
+            body["messages"] = msgs
+            assert scene.client.post(path, json=body).status_code == 200
+            told = scene.seen[-1]
+            assert C.COMPARE_LEAD in told, path
+            part = _part(told)
+            assert "Decided: Keep the red cover" in part, path
+            assert "two columns" not in part and "green logo" not in told, path
+        # Work named INSIDE the ask reaches the block from both lanes.
+        body["messages"] = [{"role": "user", "content": "Compare the weekly summary with last time."}]
+        assert scene.client.post(path, json=body).status_code == 200
+        part = _part(scene.seen[-1])
+        assert "Decided: Use two columns" in part and "red cover" not in part, path
         # Another client's piece named in the body: refused, never told.
         body["compare_with"] = f"chat:{smith}"
         body["messages"] = [{"role": "user", "content": C.COMPARE_SENTENCE}]

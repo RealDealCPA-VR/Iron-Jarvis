@@ -564,7 +564,7 @@ def work_block(platform: Any, *, folder: str = "", query: str = "", exclude_ref:
                list_folder: bool = True, now: datetime | None = None, outside: bool = False,
                turn: Any = None, exclude_refs: "tuple[str, ...] | list[str]" = (),
                chosen: str = "", named_folder: bool = False, compare_with: str = "",
-               compare: str = "") -> str:
+               compare: str = "", compare_words: str = "") -> str:
     """The block for one turn, or "". ``folder`` is the folder the turn works
     in ("" = none); ``list_folder`` False leaves the "In this folder" part to
     another block (a project's own recent activity) while still keeping that
@@ -617,6 +617,9 @@ def work_block(platform: Any, *, folder: str = "", query: str = "", exclude_ref:
     same work, its line and its current recap, under
     ``compare.COMPARE_LEAD``, worked out before "In this folder" (its room
     kept, at most ``compare.COMPARE_CHARS``); that piece is not told twice.
+    ``compare_words``: the owner's own LAST message; only the words inside
+    its ask say which work (``compare.ask_words``), never ``query`` (which
+    carries earlier messages too).
     Only a piece in exactly the folder or the turn's own confirmed client's
     alone (D-04.2), asked again and walled; otherwise the turn is told
     ``compare.COMPARE_REFUSED`` (it names nothing). Never on the phone, for
@@ -739,7 +742,7 @@ def work_block(platform: Any, *, folder: str = "", query: str = "", exclude_ref:
             from . import compare as _compare
 
             cmp_lines, cmp_used, cmp_row, cmp_recap = _compare.compare_part(
-                reader, folder, now, compare_with=compare_with, ask=compare, words=query,
+                reader, folder, now, compare_with=compare_with, ask=compare, words=compare_words,
                 exclude_ref=exclude_ref, room=BLOCK_CHARS - items_used,
             )
             if cmp_row is not None:

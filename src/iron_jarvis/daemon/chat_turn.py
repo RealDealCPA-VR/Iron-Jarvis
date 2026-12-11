@@ -14453,13 +14453,16 @@ async def _gather_grounding(
     from ..workmap import compare as _compare_mod
 
     _compare_with = str(getattr(body, "compare_with", "") or "").strip()
-    _compare_ask = "" if _compare_with else _compare_mod.asked(
-        _last_user_text(getattr(body, "messages", None)))
+    _compare_last = _last_user_text(getattr(body, "messages", None))
+    _compare_ask = "" if _compare_with else _compare_mod.asked(_compare_last)
     _compare_kw: dict[str, str] = {}
     if _compare_with:
         _compare_kw["compare_with"] = _compare_with
     elif _compare_ask:
+        # Which work: only the words inside the ask of THIS message
+        # (``compare.ask_words``), never the recall query's earlier messages.
         _compare_kw["compare"] = _compare_ask
+        _compare_kw["compare_words"] = str(_compare_last or "")
 
     def _work() -> str:
         from ..workmap.block import work_block

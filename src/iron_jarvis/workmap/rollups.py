@@ -355,11 +355,14 @@ def for_client(platform: Any, client_id: str, status: str) -> "dict[str, Any] | 
 _NEXT = {"at": 0}
 
 
-def one_pass(platform: Any, *, limit: int = PASS_CLIENTS) -> dict[str, Any]:
+def one_pass(platform: Any, *, limit: int = PASS_CLIENTS,
+             busy: "Callable[[], bool] | None" = None) -> dict[str, Any]:
     """Count at most ``limit`` confirmed clients again (each only when its
     inputs changed), and remove the lines of every client that is no longer
-    confirmed. ``{"looked", "rebuilt", "more"}``. BLOCKING; RAISES on a real
-    fault."""
+    confirmed. ``{"looked", "rebuilt", "more"}``. ``busy`` (default
+    :func:`replying`) is asked again BEFORE EVERY client: while a reply is
+    being written the pass stops there with ``more`` (the next pass starts
+    at that client). BLOCKING; RAISES on a real fault."""
     from .clients import store as _store
 
     engine = getattr(platform, "engine", None)
@@ -372,19 +375,26 @@ def one_pass(platform: Any, *, limit: int = PASS_CLIENTS) -> dict[str, Any]:
         for cid in kept - set(ids):
             drop_client(db, cid)
         db.commit()
+    is_busy = busy or replying
     start = _NEXT["at"] if _NEXT["at"] < len(ids) else 0
     batch = ids[start : start + max(1, int(limit))]
     rebuilt = 0
+    looked = 0
     for cid in batch:
+        if is_busy():
+            # A reply started mid-pass: stop here, go on at this client next.
+            _NEXT["at"] = start + looked
+            return {"looked": looked, "rebuilt": rebuilt, "more": True}
+        looked += 1
         try:
             rebuilt += 1 if refresh_client(engine, cmap, cid) else 0
         except Exception:  # noqa: BLE001 — one client never stops the rest
             log.info("by month and by year: one client could not be counted", exc_info=True)
-    _NEXT["at"] = start + len(batch)
+    _NEXT["at"] = start + looked
     more = _NEXT["at"] < len(ids)
     if not more:
         _NEXT["at"] = 0
-    return {"looked": len(batch), "rebuilt": rebuilt, "more": more}
+    return {"looked": looked, "rebuilt": rebuilt, "more": more}
 
 
 #: First look after start (never competes with boot).
@@ -420,7 +430,8 @@ async def rollup_loop(
 ) -> None:
     """The daily pass (see the module docstring): ``first_s`` after start,
     then ``pace_s`` while clients wait, else ``idle_s``. A pass due while a
-    chat reply is written waits ``pace_s``. Off the loop
+    chat reply is written waits ``pace_s``, and a pass asks again before
+    every client (``one_pass``'s ``busy``). Off the loop
     (``asyncio.to_thread``); a fault is reported on its health row and the
     loop goes on. Never raises (but cancellation)."""
     import asyncio
@@ -434,7 +445,7 @@ async def rollup_loop(
             if is_busy():
                 wait_s = pace_s
             else:
-                got = await asyncio.to_thread(one_pass, d.platform)
+                got = await asyncio.to_thread(one_pass, d.platform, busy=is_busy)
                 tick(True, None)
                 if got.get("more"):
                     wait_s = pace_s
