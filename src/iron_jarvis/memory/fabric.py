@@ -319,9 +319,15 @@ class MemoryFabric:
         sources: "list[str] | None" = None,
         min_score: float = 0.0,
         session_id: "str | None" = None,
+        meaning: bool = True,
     ) -> list[FabricHit]:
         """Top-``k`` hits across the selected stores, ranked by score desc and
         de-duplicated by (source, ref) and near-identical snippet.
+
+        ``meaning`` (next leaps 16-c): past conversations and past runs are
+        also found by what they were about (``memory/meaning_history``), while
+        search by meaning is on; :meth:`ground_with_hits` (the block pushed
+        into a prompt unasked) passes False and keeps the strict word rule.
 
         ``session_id`` (v1.501.0, north-star 1.2): the turn's own session as
         ``memory_write`` keys it (``memory.origin.session_tag``); a ``session``
@@ -357,9 +363,9 @@ class MemoryFabric:
         if "lessons" in wanted:
             jobs.append(("lessons", lambda: self._lessons(per_source, qtokens)))
         if "sessions" in wanted:
-            jobs.append(("sessions", lambda: self._sessions(query, per_source, qtokens)))
+            jobs.append(("sessions", lambda: self._sessions(query, per_source, qtokens, meaning=meaning)))
         if "chats" in wanted:
-            jobs.append(("chats", lambda: self._chats(query, per_source)))
+            jobs.append(("chats", lambda: self._chats(query, per_source, meaning=meaning)))
         if "sessions" in wanted or "chats" in wanted:
             # Resolve (and cache) the shared history index HERE, on the calling
             # thread, so the two jobs that read it never race its lazy first
@@ -464,9 +470,12 @@ class MemoryFabric:
         (past the budget, or replaced by the scanner's placeholder). Never
         raises."""
         try:
+            # 16-c: what is pushed into a prompt unasked keeps the strict
+            # word rule: never a past chat or run found only by meaning.
             hits = self.recall(
                 query, k=k, project_id=project_id, sources=sources, min_score=0.05,
                 session_id=memory_session if memory_session is not None else session_id,
+                meaning=False,
             )
         except Exception:  # noqa: BLE001 — grounding must never break a run
             return "", []
@@ -850,7 +859,7 @@ class MemoryFabric:
         out.sort(key=lambda h: h.score, reverse=True)
         return out[:k]
 
-    def _sessions(self, query: str, k: int, qtokens: set[str]) -> list[FabricHit]:
+    def _sessions(self, query: str, k: int, qtokens: set[str], *, meaning: bool = False) -> list[FabricHit]:
         """Past agent runs, ranked.
 
         Index first (real BM25 ranking + stemming), the historical lexical scan
@@ -860,7 +869,7 @@ class MemoryFabric:
         ``ref`` = the bare ``Session.id``, a title, a snippet, a ``[0,1]``
         score, and ``status`` in ``extra``.
         """
-        indexed = self._sessions_indexed(query, k)
+        indexed = self._sessions_indexed(query, k, meaning=meaning)
         hits = indexed if indexed else self._sessions_lexical(k, qtokens)
         if not hits:
             return hits
@@ -921,7 +930,7 @@ class MemoryFabric:
                 out.append(les)
         return out
 
-    def _sessions_indexed(self, query: str, k: int) -> list[FabricHit]:
+    def _sessions_indexed(self, query: str, k: int, *, meaning: bool = False) -> list[FabricHit]:
         """Session hits from the history index, enriched with live status.
 
         A hit whose ``Session`` row has since disappeared is DROPPED rather
@@ -933,6 +942,10 @@ class MemoryFabric:
         if index is None or engine is None:
             return []
         raw = self._index_search(index, query, ["session"], max(k, 4))
+        if meaning:
+            # 16-c: past runs found by what they were about, merged BEFORE the
+            # status check and the client wall, which every hit still passes.
+            raw = self._by_meaning(raw, query, ["session"], max(k, 4))
         if not raw:
             return []
         status = self._session_status([h.ref for h in raw])
@@ -1059,7 +1072,7 @@ class MemoryFabric:
         out.sort(key=lambda h: h.score, reverse=True)
         return out[:k]
 
-    def _chats(self, query: str, k: int) -> list[FabricHit]:
+    def _chats(self, query: str, k: int, *, meaning: bool = False) -> list[FabricHit]:
         """The conversations themselves — desktop chat, phone/comm, and round
         tables — from the history index.
 
@@ -1096,6 +1109,10 @@ class MemoryFabric:
         raw = self._index_search(
             index, query, list(_CHAT_KINDS), max(k, 4) * _CHAT_OVERSCAN
         )
+        if meaning:
+            # 16-c: conversations found by what they were about, merged
+            # BEFORE the Local only rule and the client wall below.
+            raw = self._by_meaning(raw, query, list(_CHAT_KINDS), max(k, 4) * _CHAT_OVERSCAN)
         picked: list[tuple[str, Any]] = []
         seen: set[str] = set()
         for h in raw:
@@ -1146,6 +1163,19 @@ class MemoryFabric:
                 break
         self._place_chat_hits(out)
         return out
+
+    def _by_meaning(self, raw: list, query: str, kinds: list[str], limit: int) -> list:
+        """16-c: ``raw`` (history index hits) with the hits search by meaning
+        finds blended in (``meaning_history``); ``raw`` itself when meaning
+        is off or finds nothing. Never raises."""
+        try:
+            from .meaning_history import blend, similar_history
+
+            extra = similar_history(self.engine, self.embedder, query, kinds, limit=limit)
+            return blend(raw, extra, limit) if extra else raw
+        except Exception:  # noqa: BLE001 — meaning is extra; the words still answer
+            log.debug("memory fabric: search by meaning failed", exc_info=True)
+            return raw
 
     def _place_chat_hits(self, hits: list[FabricHit]) -> None:
         """48-c: give each conversation hit a ``position`` in ``extra``: where

@@ -1,0 +1,630 @@
+"""Next leaps 16-c (build-out plan R5.9, idea 16): search by meaning reaches
+past chats and past work.
+
+What must hold (docs/next-leaps/04-a-memory-that-compounds.md, phase 16-c):
+
+* recall, Ctrl K (``/search/history`` and ``/search/all``), the
+  ``history_search`` tool and "ask the record" (``work_history``) find an old
+  chat, run or piece of work by what it was about, with no shared word;
+* a hit found by meaning still passes the client wall and the Local only
+  rule after it is found;
+* the pass is bounded, pauses while a reply is written and carries on after
+  a restart where it stopped;
+* with search by meaning off nothing is embedded and every answer equals
+  today's; the block pushed into a prompt unasked keeps its strict word rule;
+* a vector whose source changed or is gone is never used;
+* done: "the angry email about shipping" returns the right saved chat on a
+  seeded history, with the REAL search model that comes with Iron Jarvis.
+
+The stand-in search model below maps words to what they are about; nothing
+leaves the test (no network, no provider key).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import re
+from datetime import timedelta
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlmodel import select
+
+from iron_jarvis.core.db import init_db, make_engine, search_index, session_scope
+from iron_jarvis.core.ids import utcnow
+from iron_jarvis.core.models import ChatThreadRecord
+from iron_jarvis.memory import meaning as M
+from iron_jarvis.memory import meaning_history as MH
+from iron_jarvis.memory.embeddings import CachingEmbedder, MockEmbedder, SwitchableEmbedder
+from iron_jarvis.memory.fabric import MemoryFabric
+from iron_jarvis.providers import egress
+from iron_jarvis.search.tools import HistorySearchTool
+from iron_jarvis.workmap import keys
+from iron_jarvis.workmap import recap as R
+from iron_jarvis.workmap import tools as WT
+from iron_jarvis.workmap.clients import ClientRoot, names, store, wall
+from iron_jarvis.workmap.index import work_map
+from iron_jarvis.workmap.models import RECAP_KEPT, WorkRecap
+
+pytestmark = [pytest.mark.usefixtures("no_network"), pytest.mark.timeout(240)]
+
+WHERE = "http://127.0.0.1:11434"
+MODEL = "nomic-embed-text:latest"
+QUERY = "the angry email about shipping"
+ANGRY = "Customer furious: parcel delivery late again."
+BREAD = "Bake bread with flour and water for the weekend."
+AGENDA = "Please email the agenda for the Monday meeting."
+ROOT = Path(__file__).resolve().parents[1]
+
+A_ID = "client_00000000000a"
+B_ID = "client_00000000000b"
+A_DIR = r"D:\Work\Northwind"
+B_DIR = r"D:\Work\Contoso"
+PLAIN = r"C:\Users\Owner\Documents\Notes"
+
+
+class Meaningful:
+    """A stand-in SEARCH MODEL: words land by what they are about, so two
+    texts that share no word but mean the same land together."""
+
+    CONCEPTS = {
+        "angry": 0, "furious": 0, "upset": 0, "rage": 0,
+        "shipping": 1, "parcel": 1, "delivery": 1, "courier": 1, "package": 1,
+        "late": 2, "delayed": 2,
+        "bread": 3, "flour": 3, "bake": 3,
+        "party": 4, "birthday": 4,
+    }
+
+    def __init__(self, model: str = MODEL, where: str = WHERE) -> None:
+        self.model = model
+        self.base_url = where
+        self.calls: list[str] = []
+
+    def embed(self, text: str) -> list[float]:
+        self.calls.append(text)
+        v = [0.0] * 8
+        for w in re.findall(r"[a-z]+", text.lower()):
+            if w in self.CONCEPTS:
+                v[self.CONCEPTS[w]] += 1.0
+        v[7] = 0.001  # never a zero vector
+        return v
+
+
+def _k(folder: str) -> str:
+    return keys.folder_key(keys.home_folder(folder))
+
+
+def _map() -> store.ClientMap:
+    confirmed = [(A_ID, "Northwind", [A_DIR]), (B_ID, "Contoso", [B_DIR])]
+    roots = tuple(ClientRoot(cid, name, _k(f), f) for cid, name, folders in confirmed for f in folders)
+    return store.ClientMap(
+        version=1, confirmed=roots, waiting=(),
+        names={cid: (name, names.signature(name), ()) for cid, name, _f in confirmed},
+        waiting_names={},
+    )
+
+
+@pytest.fixture()
+def hist(tmp_path, monkeypatch):
+    """A record with a search index, a fabric and the live search model,
+    as the daemon wires them (the cache over the switch)."""
+    MH._QUERIES.clear()
+    MH._BASELINES.clear()
+    MH._MATRICES.clear()
+    engine = make_engine(tmp_path / "record.db")
+    init_db(engine)
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setattr(store, "load_map", lambda engine: _map())
+    model = Meaningful()
+    sw = SwitchableEmbedder(model)
+    emb = CachingEmbedder(sw, engine)
+    index = search_index(engine)
+    index.available()
+    fabric = MemoryFabric(engine=engine, embedder=emb, search=index)
+    platform = SimpleNamespace(engine=engine, embedder=emb,
+                               config=SimpleNamespace(home=home, embedder_provider="auto"))
+    s = SimpleNamespace(engine=engine, home=home, model=model, sw=sw, emb=emb, index=index, fabric=fabric,
+                        p=platform, tmp=tmp_path)
+    yield s
+    engine.dispose()
+
+
+def _thread(s, title: str, lines: list[str], *, folder: str = "", local_only: bool = False,
+            hours_ago: float = 1.0) -> str:
+    """A saved chat (its record, for the wall and Local only) and its
+    messages in the history index (what search reads)."""
+    setup: dict = {"workspace_dir": folder} if folder else {}
+    if local_only:
+        setup["local_only"] = True
+    messages = [{"role": "user" if i % 2 == 0 else "assistant", "content": t} for i, t in enumerate(lines)]
+    with session_scope(s.engine) as db:
+        rec = ChatThreadRecord(title=title, messages_json=json.dumps(messages),
+                               setup_json=json.dumps(setup) if setup else "",
+                               updated_at=utcnow() - timedelta(hours=hours_ago))
+        db.add(rec)
+        db.commit()
+        tid = rec.id
+    s.index.sync_thread(tid, "chat", title, "", messages)
+    return tid
+
+
+def _seed(s) -> dict[str, str]:
+    return {
+        "angry": _thread(s, "Monday", [ANGRY, "I am sorry to hear that."], hours_ago=5),
+        "bread": _thread(s, "Weekend", [BREAD, "Sounds good."], hours_ago=3),
+        "agenda": _thread(s, "Agenda", [AGENDA, "Sent it over."], hours_ago=1),
+    }
+
+
+def _drain(platform, **kw) -> int:
+    done = 0
+    for _ in range(20):
+        got = MH.history_pass(platform, pause=lambda: False, **kw)
+        done += got.get("embedded", 0)
+        if not got.get("more"):
+            return done
+    raise AssertionError("the pass never finished")
+
+
+def _vectors(engine) -> list[MH.MeaningVector]:
+    with session_scope(engine) as db:
+        return list(db.exec(select(MH.MeaningVector)))
+
+
+def _chat_refs(hits) -> list[str]:
+    return [h.ref for h in hits if h.source == "chats"]
+
+
+# ---- 1. found with no shared word -------------------------------------------
+def test_a_chat_is_found_with_no_shared_word(hist):
+    s = hist
+    t = _seed(s)
+    assert not set(re.findall(r"[a-z]+", QUERY)) & set(re.findall(r"[a-z]+", ANGRY.lower()))
+    before = s.fabric.recall(QUERY, k=5, sources=["chats"])
+    assert t["angry"] not in _chat_refs(before)  # by words alone it is never found
+    assert _drain(s.p) == 6
+    after = s.fabric.recall(QUERY, k=5, sources=["chats"])
+    assert _chat_refs(after)[0] == t["angry"], [(h.ref, h.score) for h in after]
+    top = after[0]
+    assert top.snippet.startswith("Customer furious") and 0.35 <= top.score <= 0.99
+    assert t["bread"] not in _chat_refs(after)  # about something else: never "found by meaning"
+    # The vectors are in their own table, never the 50,000-row cache.
+    from iron_jarvis.memory.embedding_cache import EmbeddingRecord
+
+    with session_scope(s.engine) as db:
+        cached = {r.model for r in db.exec(select(EmbeddingRecord))}
+    rows = _vectors(s.engine)
+    assert len(rows) == 6 and {r.model for r in rows} == {MODEL} and all(r.dim == 8 for r in rows)
+    assert ANGRY not in {r.sig for r in rows} and MH.sig_of(ANGRY) in {r.sig for r in rows}
+    assert MODEL not in cached  # the pass never wrote the cache
+
+
+def test_a_past_run_is_found_by_meaning_too(hist):
+    from iron_jarvis.core.models import Session, SessionStatus
+
+    s = hist
+    with session_scope(s.engine) as db:
+        run = Session(task="Answer the complaint from the courier company", status=SessionStatus.COMPLETED,
+                      summary="Wrote back: the package was delayed by the storm.")
+        other = Session(task="Plan the birthday party", status=SessionStatus.COMPLETED, summary="Booked a hall.")
+        db.add(run)
+        db.add(other)
+        db.commit()
+        db.refresh(run)
+        db.refresh(other)
+        s.index.sync_session(run)
+        s.index.sync_session(other)
+        rid, oid = run.id, other.id
+    query = "that upset shipping thing"
+    assert rid not in [h.ref for h in s.fabric.recall(query, k=5, sources=["sessions"])]
+    _drain(s.p)
+    got = [h.ref for h in s.fabric.recall(query, k=5, sources=["sessions"])]
+    assert got and got[0] == rid and oid not in got
+
+
+async def test_the_history_tool_finds_it_by_meaning(hist):
+    s = hist
+    t = _seed(s)
+    tool = HistorySearchTool(s.index, s.emb)
+    ctx = SimpleNamespace(session_id="chat", thread_id="")
+    first = await tool.execute({"query": QUERY}, ctx)
+    assert t["angry"] not in [h["ref"] for h in first.data["hits"]]
+    _drain(s.p)
+    got = await tool.execute({"query": QUERY}, ctx)
+    assert got.ok and got.data["hits"][0]["ref"] == t["angry"], got.data["hits"]
+    assert "Customer furious" in got.output
+
+
+def test_ctrl_k_and_the_search_lanes_find_it_by_meaning(tmp_path):
+    from iron_jarvis.daemon.app import create_app
+
+    MH._MATRICES.clear()
+    app = create_app(str(tmp_path / "home"))
+    d, p = app.state.d, app.state.platform
+    client = TestClient(app)
+    index = d.search_index
+    tid = "thread-angry"
+    index.sync_thread(tid, "chat", "Monday", "", [{"role": "user", "content": ANGRY}])
+    index.sync_thread("thread-bread", "chat", "Weekend", "", [{"role": "user", "content": BREAD}])
+    words = client.get("/search/history", params={"q": QUERY}).json()
+    assert tid not in [h["ref"] for h in words["hits"]]
+    M.switch_of(p).switch(Meaningful())  # the owner's search model is live
+    assert MH.history_pass(p, pause=lambda: False)["embedded"] == 2
+    got = client.get("/search/history", params={"q": QUERY}).json()
+    assert got["hits"] and got["hits"][0]["ref"] == tid and got["count"] == len(got["hits"])
+    assert "position" in got["hits"][0]  # opens the chat at the message, like a keyword hit
+    lane = client.get("/search/all", params={"q": QUERY}).json()
+    assert lane["history"] and lane["history"][0]["ref"] == tid
+    # Filters apply to a meaning hit as to any other.
+    assert client.get("/search/history", params={"q": QUERY, "kind": "session"}).json()["hits"] == []
+    assert client.get("/search/history", params={"q": QUERY, "project_id": "p-x"}).json()["hits"] == []
+
+
+# ---- 2. found by meaning, still walled --------------------------------------
+def test_a_local_only_chat_found_by_meaning_is_still_withheld(hist):
+    s = hist
+    private = _thread(s, "Private", [ANGRY], local_only=True)
+    _drain(s.p)  # embedded by the model on this PC, as every chat is
+    assert {r.ref for r in _vectors(s.engine)} == {private}
+    assert private not in _chat_refs(s.fabric.recall(QUERY, k=5, sources=["chats"]))
+    with egress.local_only_scope(True):
+        assert private in _chat_refs(s.fabric.recall(QUERY, k=5, sources=["chats"]))  # the control
+    with egress.local_only_scope(True, allowed_once="anthropic"):
+        assert private not in _chat_refs(s.fabric.recall(QUERY, k=5, sources=["chats"]))
+
+
+async def test_a_local_only_chat_is_withheld_from_the_history_tool_too(hist):
+    s = hist
+    private = _thread(s, "Private", [ANGRY], local_only=True)
+    _drain(s.p)
+    tool = HistorySearchTool(s.index, s.emb)
+    ctx = SimpleNamespace(session_id="chat", thread_id="")
+    got = await tool.execute({"query": QUERY}, ctx)
+    assert private not in [h["ref"] for h in got.data["hits"]]
+    with egress.local_only_scope(True):
+        kept = await tool.execute({"query": QUERY}, ctx)
+    assert private in [h["ref"] for h in kept.data["hits"]]
+
+
+def test_another_clients_chat_found_by_meaning_is_still_withheld(hist):
+    s = hist
+    theirs = _thread(s, "Complaint", [ANGRY], folder=A_DIR)
+    _drain(s.p)
+    with wall.turn_scope(wall.turn_wall(s.engine, B_DIR, "what did we say about that?")):
+        assert theirs not in _chat_refs(s.fabric.recall(QUERY, k=5, sources=["chats"]))
+    with wall.turn_scope(wall.turn_wall(s.engine, A_DIR, "what did we say about that?")):
+        assert theirs in _chat_refs(s.fabric.recall(QUERY, k=5, sources=["chats"]))  # the control
+
+
+# ---- 3. the pass: bounded, paused, carries on after a restart ---------------
+def test_the_pass_is_bounded_and_carries_on_after_a_restart(tmp_path):
+    from iron_jarvis.daemon.app import create_app
+
+    home = str(tmp_path / "home")
+    app = create_app(home)
+    p, index = app.state.platform, app.state.d.search_index
+    for n in range(250):
+        index.sync_thread(f"t{n:03d}", "chat", f"Chat {n}", "",
+                          [{"role": "user", "content": f"message number {n} about a late parcel"}])
+    first_model = Meaningful()
+    M.switch_of(p).switch(first_model)
+    got = MH.history_pass(p, pause=lambda: False)
+    assert got == {"embedded": 200, "more": True}
+    seen = set(first_model.calls) - set(MH.BASELINE_TEXTS)
+    assert len(seen) == 200
+    p.engine.dispose()
+    # A restart: a new daemon on the same home, the same model live again.
+    app2 = create_app(home)
+    p2 = app2.state.platform
+    second_model = Meaningful()
+    M.switch_of(p2).switch(second_model)
+    assert MH.history_pass(p2, pause=lambda: False) == {"embedded": 50, "more": False}
+    again = set(second_model.calls)
+    assert len(again) == 50 and not again & seen  # nothing read twice
+    assert MH.history_pass(p2, pause=lambda: False) == {"embedded": 0, "more": False}
+
+
+def test_the_pass_stops_the_moment_a_reply_is_written(hist):
+    s = hist
+    _seed(s)
+    stopped = MH.history_pass(s.p, pause=lambda: True)
+    assert stopped == {"embedded": 0, "more": True, "skipped": M.REPLY_PAUSE}
+    assert _vectors(s.engine) == []
+    asks = iter([False, False, True])
+    part = MH.history_pass(s.p, pause=lambda: next(asks))
+    assert part["embedded"] == 2 and part["more"] is True and part["skipped"] == M.REPLY_PAUSE
+
+
+def test_the_loops_own_pass_runs_it_and_waits_while_a_reply_is_written(tmp_path, monkeypatch):
+    from iron_jarvis.daemon.app import create_app
+
+    app = create_app(str(tmp_path / "home"))
+    d, p = app.state.d, app.state.platform
+    d.search_index.sync_thread("t1", "chat", "Monday", "", [{"role": "user", "content": ANGRY}])
+    M.switch_of(p).switch(Meaningful())
+    monkeypatch.setattr(M, "replying", lambda: True)
+    out = M.one_pass(d)
+    assert _vectors(p.engine) == [] and out.get("history", {}).get("embedded", 0) == 0
+    monkeypatch.setattr(M, "replying", lambda: False)
+    out = M.one_pass(d)
+    assert out["history"]["embedded"] == 1 and len(_vectors(p.engine)) == 1
+
+
+def test_a_model_off_this_network_or_the_stand_in_embeds_nothing(hist):
+    s = hist
+    _seed(s)
+    s.sw.switch(MockEmbedder())
+    assert MH.history_pass(s.p, pause=lambda: False)["skipped"] == "off"
+    s.sw.switch(Meaningful(MODEL, "https://far.example.com"))
+    assert MH.history_pass(s.p, pause=lambda: False)["skipped"] in ("off", "not on this network")
+    assert _vectors(s.engine) == []
+    # A far model is never asked for a query either.
+    far = s.sw.current()
+    assert MH.similar_history(s.engine, s.emb, QUERY) == [] and far.calls == []
+
+
+def test_a_refused_text_is_kept_empty_and_never_asked_again(hist):
+    s = hist
+
+    class Picky(Meaningful):
+        def embed(self, text):
+            if "furious" in text.lower():
+                from iron_jarvis.memory.embeddings import EmbedderError
+
+                raise EmbedderError("refused")
+            return super().embed(text)
+
+    model = Picky()
+    s.sw.switch(model)
+    _seed(s)
+    got = MH.history_pass(s.p, pause=lambda: False)
+    assert got["refused"] == 1 and got["embedded"] == 5 and got["more"] is False
+    asked = len(model.calls)
+    assert MH.history_pass(s.p, pause=lambda: False) == {"embedded": 0, "more": False}
+    assert len(model.calls) == asked
+    assert sorted(r.dim for r in _vectors(s.engine))[0] == 0
+
+
+def test_a_model_that_does_not_answer_ends_the_pass(hist):
+    s = hist
+
+    class Down(Meaningful):
+        def embed(self, text):
+            from iron_jarvis.memory.embeddings import EmbedderError
+
+            raise EmbedderError("connection refused")
+
+    s.sw.switch(Down())
+    _seed(s)
+    assert MH.history_pass(s.p, pause=lambda: False) == {"embedded": 0, "more": False,
+                                                        "skipped": M.NO_ANSWER}
+    assert _vectors(s.engine) == []
+
+
+# ---- 4. off: nothing embedded, answers as today -----------------------------
+def _as_rows(hits) -> list[tuple]:
+    return [(h.source, h.ref, round(h.score, 4), h.snippet) for h in hits]
+
+
+def test_with_search_by_meaning_off_nothing_is_embedded_and_answers_are_todays(hist):
+    s = hist
+    _seed(s)
+    s.sw.switch(MockEmbedder())
+    for q in (QUERY, "agenda", "bread for the weekend"):
+        assert _as_rows(s.fabric.recall(q, k=5)) == _as_rows(s.fabric.recall(q, k=5, meaning=False))
+    assert MH.history_pass(s.p, pause=lambda: False)["skipped"] == "off"
+    assert _vectors(s.engine) == []
+    # Turned on, then off again: the vectors are there, and never used.
+    s.sw.switch(Meaningful())
+    _drain(s.p)
+    assert _vectors(s.engine)
+    s.sw.switch(MockEmbedder())
+    for q in (QUERY, "agenda"):
+        assert _as_rows(s.fabric.recall(q, k=5)) == _as_rows(s.fabric.recall(q, k=5, meaning=False))
+    keyword = s.index.search(QUERY, limit=20)
+    assert MH.blend(keyword, MH.similar_history(s.engine, s.emb, QUERY)) is keyword
+
+
+def test_the_block_pushed_unasked_keeps_its_strict_word_rule(hist):
+    s = hist
+    t = _seed(s)
+    _drain(s.p)
+    assert t["angry"] in _chat_refs(s.fabric.recall(QUERY, k=5, sources=["chats"]))
+    text, told = s.fabric.ground_with_hits(QUERY, k=5, sources=["chats"])
+    assert "Customer furious" not in text and t["angry"] not in [h.ref for h, _ in told]
+
+
+# ---- 5. a vector whose source changed or is gone is never used --------------
+def test_a_changed_message_is_never_found_by_its_old_meaning(hist):
+    s = hist
+    t = _seed(s)
+    _drain(s.p)
+    s.index.sync_thread(t["angry"], "chat", "Monday",
+                        "", [{"role": "user", "content": "Bake rye loaves with spelt flour tonight."},
+                             {"role": "assistant", "content": "Sounds good."}])
+    assert t["angry"] not in _chat_refs(s.fabric.recall(QUERY, k=5, sources=["chats"]))
+    # The stale row is gone, so the pass reads the message as it is now.
+    assert _drain(s.p) == 1
+    assert t["angry"] in _chat_refs(s.fabric.recall("baking flour", k=5, sources=["chats"]))
+
+
+def test_a_deleted_chat_leaves_no_vector_after_the_next_pass(hist):
+    s = hist
+    t = _seed(s)
+    _drain(s.p)
+    s.index.drop_thread(t["angry"])
+    got = MH.history_pass(s.p, pause=lambda: False)
+    assert got["swept"] == 2
+    assert t["angry"] not in {r.ref for r in _vectors(s.engine)}
+
+
+def test_vectors_of_a_model_switched_away_from_are_swept(hist):
+    s = hist
+    _seed(s)
+    _drain(s.p)
+    s.sw.switch(Meaningful("mxbai-embed-large"))
+    got = MH.history_pass(s.p, pause=lambda: False)
+    assert got["swept"] == 6 and got["embedded"] == 6
+    assert {r.model for r in _vectors(s.engine)} == {"mxbai-embed-large"}
+
+
+def test_the_caps_keep_the_newest(hist, monkeypatch):
+    s = hist
+    monkeypatch.setattr(MH, "HISTORY_MAX", 4)
+    _seed(s)  # 6 messages; 4 kept, the newest
+    _drain(s.p)
+    MH.history_pass(s.p, pause=lambda: False)
+    rows = _vectors(s.engine)
+    assert len(rows) == 4
+    with session_scope(s.engine) as db:
+        from iron_jarvis.search.models import SearchDocRecord
+
+        newest = sorted(db.exec(select(SearchDocRecord)), key=lambda r: r.at, reverse=True)[:4]
+    assert {(r.ref, r.seq) for r in rows} == {(d.ref, d.seq) for d in newest}
+
+
+# ---- 6. ask the record ------------------------------------------------------
+@pytest.fixture()
+def record(hist):
+    s = hist
+    s.wm = work_map(s.engine, s.home)
+    s.tool = WT.WorkHistoryTool(s.p)
+    return s
+
+
+def _work_chat(s, title: str, folder: str, *, hours_ago: float = 1.0) -> str:
+    setup = {"workspace_dir": folder}
+    messages = [{"role": "user", "content": "hi"}, {"role": "assistant", "content": "done"}]
+    with session_scope(s.engine) as db:
+        rec = ChatThreadRecord(title=title, messages_json=json.dumps(messages), setup_json=json.dumps(setup),
+                               updated_at=utcnow() - timedelta(hours=hours_ago))
+        db.add(rec)
+        db.commit()
+        return rec.id
+
+
+async def _ask(s, *, folder: str = PLAIN, words: str = "what did we do?", args=None):
+    s.wm.refresh(force=True)
+    with wall.turn_scope(wall.turn_wall(s.engine, folder, words)):
+        return await s.tool.execute(dict(args or {}), SimpleNamespace(thread_id="", session_id="chat"))
+
+
+def _titles(result) -> list[str]:
+    return [r["title"] for r in (result.data or {}).get("rows", [])]
+
+
+async def test_ask_the_record_finds_work_by_what_it_was_about(record):
+    s = record
+    _work_chat(s, "Reply to the furious courier complaint", PLAIN, hours_ago=3)
+    _work_chat(s, "Weekend bread recipe", PLAIN, hours_ago=1)
+    s.wm.refresh(force=True)
+    before = await _ask(s, args={"query": "upset shipping"})
+    assert _titles(before) == []  # no shared word
+    _drain(s.p)
+    got = await _ask(s, args={"query": "upset shipping"})
+    assert _titles(got) == ["Reply to the furious courier complaint"]
+
+
+async def test_a_recap_found_by_meaning_counts_only_where_the_turn_may_read_it(record):
+    s = record
+    tid = _work_chat(s, "Monday follow ups", PLAIN)
+    with session_scope(s.engine) as db:
+        rec = db.get(ChatThreadRecord, tid)
+        db.add(WorkRecap(id=f"chat:{tid}", kind="chat", ref=tid, state=RECAP_KEPT,
+                         text="DONE: answered the furious courier about the delayed package",
+                         source_updated=R.stamp_of(rec.updated_at)))
+        db.commit()
+    s.wm.refresh(force=True)
+    _drain(s.p)
+    assert {r.kind for r in _vectors(s.engine)} >= {"work", "recap"}
+    here = await _ask(s, folder=PLAIN, args={"query": "upset shipping"})
+    assert _titles(here) == ["Monday follow ups"]
+    there = await _ask(s, folder=r"C:\Users\Owner\Downloads", args={"query": "upset shipping"})
+    assert _titles(there) == []  # its recap is not this turn's to read: no match by it
+
+
+async def test_local_only_work_found_by_meaning_is_still_withheld(record):
+    s = record
+    with session_scope(s.engine) as db:
+        rec = ChatThreadRecord(title="Answer the furious courier", messages_json=json.dumps(
+            [{"role": "user", "content": "hi"}, {"role": "assistant", "content": "done"}]),
+                               setup_json=json.dumps({"workspace_dir": PLAIN, "local_only": True}))
+        db.add(rec)
+        db.commit()
+    s.wm.refresh(force=True)
+    _drain(s.p)
+    got = await _ask(s, args={"query": "upset shipping"})
+    assert _titles(got) == []
+    with egress.local_only_scope(True):
+        kept = await _ask(s, args={"query": "upset shipping"})
+    assert _titles(kept) == ["Answer the furious courier"]  # the control
+
+
+async def test_another_clients_work_found_by_meaning_is_still_withheld(record):
+    s = record
+    _work_chat(s, "Answer the furious courier", A_DIR)
+    s.wm.refresh(force=True)
+    _drain(s.p)
+    got = await _ask(s, folder=B_DIR, words="what did we do?", args={"query": "upset shipping"})
+    assert _titles(got) == [] and got.data["held_back"] >= 1
+    mine = await _ask(s, folder=A_DIR, words="what did we do?", args={"query": "upset shipping"})
+    assert _titles(mine) == ["Answer the furious courier"]  # the control
+
+
+async def test_a_retitled_piece_is_never_found_by_its_old_title(record):
+    s = record
+    tid = _work_chat(s, "Answer the furious courier", PLAIN)
+    s.wm.refresh(force=True)
+    _drain(s.p)
+    with session_scope(s.engine) as db:
+        rec = db.get(ChatThreadRecord, tid)
+        rec.title = "Weekend bread recipe"
+        rec.updated_at = utcnow()
+        db.add(rec)
+        db.commit()
+    got = await _ask(s, args={"query": "upset shipping"})
+    assert _titles(got) == []
+    assert all(r.sig != MH.sig_of("Answer the furious courier") for r in _vectors(s.engine))
+
+
+# ---- 7. done: the real search model, a seeded history -----------------------
+def _real_model_dir() -> "Path | None":
+    from iron_jarvis import meaning_model as mm
+
+    for raw in (os.environ.get(mm.ENV), str(ROOT / "desktop" / "resources" / "meaning-model")):
+        if raw and mm.present(raw):
+            return Path(raw)
+    return None
+
+
+def test_done_the_angry_email_about_shipping_finds_the_saved_chat(hist):
+    from iron_jarvis import meaning_model as mm
+    from iron_jarvis.memory.builtin_embedder import BuiltinEmbedder
+
+    found = _real_model_dir()
+    if found is None:
+        if os.environ.get("CI"):
+            pytest.fail("the search model that comes with Iron Jarvis was not fetched before the suite")
+        pytest.skip("not fetched on this PC: uv run python scripts/fetch_meaning_model.py")
+    assert mm.verify(found)
+    s = hist
+    s.sw.switch(BuiltinEmbedder(found, watch=False))
+    t = {
+        "angry": _thread(s, "Monday", [ANGRY], hours_ago=9),
+        "party": _thread(s, "Saturday", ["Let's plan the birthday party for Saturday."], hours_ago=8),
+        "tests": _thread(s, "Parser", ["Can you fix the failing unit test in the parser?"], hours_ago=7),
+        "slides": _thread(s, "Slides", ["Please send the slides to Sam by Friday."], hours_ago=6),
+        "heater": _thread(s, "Heater", ["Write a polite reply to the landlord about the broken heater."],
+                          hours_ago=5),
+        "short": _thread(s, "Short", ["ok", "thanks, that works"], hours_ago=4),
+    }
+    assert t["angry"] not in _chat_refs(s.fabric.recall(QUERY, k=5, sources=["chats"]))
+    _drain(s.p)
+    got = _chat_refs(s.fabric.recall(QUERY, k=5, sources=["chats"]))
+    assert got and got[0] == t["angry"], got
+    assert not {t["party"], t["tests"], t["short"]} & set(got)

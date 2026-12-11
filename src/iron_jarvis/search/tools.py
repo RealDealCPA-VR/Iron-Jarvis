@@ -213,8 +213,10 @@ class HistorySearchTool(Tool):
         "required": ["query"],
     }
 
-    def __init__(self, index: SearchIndex) -> None:
+    def __init__(self, index: SearchIndex, embedder: Any = None) -> None:
         self.index = index
+        #: 16-c: the live search model (``memory/meaning_history``), or None.
+        self.embedder = embedder
 
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         query = str(args.get("query") or "").strip()
@@ -232,6 +234,20 @@ class HistorySearchTool(Tool):
                 limit=_int(args.get("limit"), 20),
             )
             mode = self.index.mode
+            # 16-c: a conversation is also found by what it was about, while
+            # search by meaning is on; merged BEFORE the Local only rule and
+            # the client wall below, which every hit still passes.
+            from ..memory.meaning_history import blend, similar_history
+
+            want = _int(args.get("limit"), 20)
+            extra = await asyncio.to_thread(
+                similar_history, getattr(self.index, "engine", None), self.embedder, query,
+                _kinds(args.get("kind")),
+                project_id=(str(args.get("project_id") or "").strip() or None),
+                after=(args.get("after") or None), before=(args.get("before") or None), limit=want,
+            )
+            if extra:
+                hits = blend(hits, extra, max(1, min(MAX_LIMIT, want)))
         except Exception as exc:  # noqa: BLE001 — a search must never crash a run
             return ToolResult(ok=False, error=f"{type(exc).__name__}: {exc}")
         # LOCAL ONLY (v1.332.0): a chat switched to local only is found only
@@ -283,6 +299,7 @@ class HistorySearchTool(Tool):
         return ToolResult(ok=True, output="\n".join(lines), data=data)
 
 
-def history_search_tools(index: SearchIndex) -> list[Tool]:
-    """Build the history-search tool bound to the shared :class:`SearchIndex`."""
-    return [HistorySearchTool(index)]
+def history_search_tools(index: SearchIndex, embedder: Any = None) -> list[Tool]:
+    """Build the history-search tool bound to the shared :class:`SearchIndex`
+    (and, 16-c, the live search model)."""
+    return [HistorySearchTool(index, embedder)]

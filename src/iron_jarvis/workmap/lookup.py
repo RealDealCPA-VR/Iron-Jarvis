@@ -46,6 +46,10 @@ The rules, each pinned (``tests/test_next_leaps_13a_work_history.py``):
   stays strict for what is pushed unasked): any query word in the title, a
   file name, the folder's name or a recap line this turn may be told, over
   the newest ``index.LIGHT_MAX`` rows; more words matched first, then newer.
+  Next leaps 16-c: while search by meaning is on, a row whose title (or
+  whose kept recap, only where ``recap_ok``) MEANS what the query means
+  counts as one more match (``memory/meaning_history.work_matches``); the
+  block's strict rule never uses it.
 
 BY DATE, BY KIND, BY CLIENT (next leaps 13-b, master plan R2.10):
 
@@ -628,6 +632,26 @@ def _kept_recaps(engine: Any, ids: list[str]) -> dict[str, dict[str, Any]]:
         return {}
 
 
+def _meaning_matches(platform: Any, reader: "Reader", query: str, rows: list[dict[str, Any]],
+                     kept: dict[str, dict[str, Any]]) -> "set[str]":
+    """16-c: the ids among ``rows`` whose title, or whose kept recap in
+    ``kept`` (only the recaps this turn may be told), means what ``query``
+    means, by the live search model (``meaning_history.work_matches``). An
+    empty set while search by meaning is off. Never raises."""
+    if not rows or not str(query or "").strip():
+        return set()
+    try:
+        from ..memory.meaning_history import work_matches
+
+        titles = {str(r["id"]): str(r.get("title") or "") for r in rows}
+        recaps = {str(i): str(got.get("text") or "") for i, got in kept.items() if i in titles}
+        return set(work_matches(reader.engine, getattr(platform, "embedder", None), str(query)[:4000],
+                                titles, recaps))
+    except Exception:  # noqa: BLE001 — meaning is extra; the words still choose
+        log.debug("work lookup: search by meaning failed", exc_info=True)
+        return set()
+
+
 def _newest(r: dict[str, Any]) -> datetime:
     got = r.get("updated")
     return got if isinstance(got, datetime) else datetime.min
@@ -746,13 +770,19 @@ def lookup(platform: Any, *, turn: Any = None, cmap: Any = None, folder: str = "
                 own and keys.folder_key(keys.home_folder(r.get("folder") or "")) == own)]
             may_recap = [r for r in pool[:RECAP_SCAN_MAX] if reader.recap_ok(r)]
             kept = _kept_recaps(reader.engine, [r["id"] for r in may_recap])
+            # 16-c: a THIRD way a row matches the query: its title, or its kept
+            # recap where this turn may be told it (the same ``kept``), means
+            # what the query means (``memory/meaning_history``; nothing while
+            # search by meaning is off). It only chooses among the rows the
+            # reads brought back; every row is still asked again and walled.
+            near = _meaning_matches(platform, reader, query, rows, kept)
             scored: list[tuple[int, datetime, dict[str, Any]]] = []
             for r in rows:
                 have = _match_words(r)
                 got = kept.get(r["id"])
                 if got:
                     have |= keys.words(" ".join(got.get("lines") or []))
-                hits = len(words & have) + (2 if r["id"] in bonus else 0)
+                hits = len(words & have) + (2 if r["id"] in bonus else 0) + (1 if r["id"] in near else 0)
                 if hits:
                     scored.append((hits, _newest(r), r))
             scored.sort(key=lambda t: (t[0], t[1]), reverse=True)

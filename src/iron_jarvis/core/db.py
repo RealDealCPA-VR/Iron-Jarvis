@@ -354,6 +354,7 @@ _LATE_MODEL_MODULES = (
     "..desktop.programs",  # DesktopApp + DesktopNever — the programs Jarvis may read (next leaps 35-a)
     "..browser.replay",  # JarvisReplayRun — a recorded task's runs in the Jarvis browser (next leaps 07-b)
     "..phone.models",         # PhoneDevice — a phone paired with this PC (next leaps 11-a)
+    "..memory.meaning_history",  # MeaningVector — past chats and past work found by meaning (next leaps 16-c)
 )
 
 

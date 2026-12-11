@@ -1859,7 +1859,7 @@ def build_platform(
     search_index: "SearchIndex | None" = shared_search_index(engine)
     if search_index is not None:
         search_index.available()
-        for tool in history_search_tools(search_index):
+        for tool in history_search_tools(search_index, embedder):
             registry.register(tool)
 
     # MCP auto-approve: a server the user explicitly marked trusted lets the

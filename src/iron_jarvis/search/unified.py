@@ -167,12 +167,19 @@ def find_memory(platform: Any, q: str, project_id: str = "") -> list[dict]:
     return out
 
 
-def find_history(index: Any, q: str, project_id: str = "") -> list[dict]:
+def find_history(index: Any, q: str, project_id: str = "", platform: Any = None) -> list[dict]:
     """The conversation lane (the palette already shows this one; other
-    callers get it here too)."""
+    callers get it here too). 16-c: with ``platform``, a conversation is also
+    found by what it was about while search by meaning is on."""
     if index is None:
         return []
-    rows = [h.as_dict() for h in index.search(q, limit=LANE_LIMIT)]
+    if platform is not None:
+        from ..memory.meaning_history import history_hits
+
+        found = history_hits(platform, index, q, limit=LANE_LIMIT)
+    else:
+        found = index.search(q, limit=LANE_LIMIT)
+    rows = [h.as_dict() for h in found]
     if project_id:
         rows.sort(key=lambda r: r.get("project_id") != project_id)
     return rows
@@ -199,7 +206,7 @@ async def search_all(platform: Any, index: Any, q: str, project_id: str = "") ->
     results = await asyncio.gather(
         lane("files", find_files, platform, query_words(q), pid),
         lane("memory", find_memory, platform, q, pid),
-        lane("history", find_history, index, q, pid),
+        lane("history", find_history, index, q, pid, platform),
     )
     for name, value, timed_out in results:
         if timed_out:

@@ -1492,6 +1492,8 @@ def one_pass(d: Any) -> dict[str, Any]:
     * a chosen model held at start (it did not answer, or needs its key):
       try it again (:func:`reattach`);
     * on: read again at most :data:`REREAD_BATCH` rows the old model wrote;
+      16-c: then give at most ``meaning_history.PASS_BATCH`` past chats, runs
+      and work their own vectors (``meaning_history.history_pass``);
     * never answered: look for search models (and measure the first) at most
       once a day, so the offer can wait on Improvements with its cost;
     * 16-b: never answered, and the search model that comes with Iron Jarvis
@@ -1504,6 +1506,15 @@ def one_pass(d: Any) -> dict[str, Any]:
     if st == ON:
         remember_live(platform)
         out.update(reread_pass(platform))
+        if out.get("skipped") not in (REPLY_PAUSE, NO_ANSWER, "the search model changed"):
+            # 16-c: past chats, runs and work get their own vectors, in the
+            # same paced pass, a fixed number a pass, paused while a reply
+            # is written (``meaning_history.history_pass``).
+            from .meaning_history import history_pass
+
+            past = history_pass(platform)
+            out["history"] = past
+            out["more"] = bool(out.get("more")) or bool(past.get("more"))
     elif st in (OFF, OFFERED):
         if look_is_due(read(platform.config.home), FIND_DAILY_S):
             look(d, pause=replying)

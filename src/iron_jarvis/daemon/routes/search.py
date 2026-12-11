@@ -74,8 +74,15 @@ def register(app: FastAPI, d) -> None:
         if index is None:  # pragma: no cover — always built by build_platform
             return {"hits": [], "mode": "basic", "count": 0}
         kinds = [k.strip() for k in (kind or "").split(",") if k.strip()] or None
+        # 16-c: a conversation is also found by what it was about, while
+        # search by meaning is on (``memory/meaning_history.history_hits``:
+        # the index's own hits, unchanged when meaning finds nothing).
+        from ...memory.meaning_history import history_hits
+
         with wall.owner_screen():
-            hits = index.search(
+            hits = history_hits(
+                d.platform,
+                index,
                 q or "",
                 kinds=kinds,
                 project_id=(project_id or "").strip() or None,
