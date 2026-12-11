@@ -1,7 +1,7 @@
 # Iron Jarvis — The Handbook
 
 *The user guide. What this app is, how to work it daily, and the rules it
-holds itself to. Current as of v1.711.1 (2026-11-19).*
+holds itself to. Current as of v1.712.0 (2026-11-19).*
 
 ---
 
@@ -129,7 +129,7 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
-## Send a file to your phone, from chat, a schedule or a rule (v1.708.0)
+## Send a file to your phone, from chat, a schedule or a rule (v1.712.0)
 
 Say "send the March report to my phone" and it arrives on Telegram, Slack or
 email. A schedule or a rule can send the files each of its runs makes, too.

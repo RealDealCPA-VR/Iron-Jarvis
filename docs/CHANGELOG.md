@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.712.0
+
+**Send a file to your phone, from chat, a schedule or a rule.** Say "send the March report to my phone" and it arrives on Telegram, Slack or email.
+
 ## v1.711.0
 
 **Reports you can shape and answer.** A schedule you set up from a chat writes each result back into that chat (see "Results come home to the chat that asked").
@@ -16,7 +20,7 @@
 
 ## v1.708.0
 
-**Send a file to your phone, from chat, a schedule or a rule.** Say "send the March report to my phone" and it arrives on Telegram, Slack or email. **Review comments answered while you sleep.** When people comment on the pull request of a coding session (Chat › Code), the night shift can now answer them for you.
+**Review comments answered while you sleep.** When people comment on the pull request of a coding session (Chat › Code), the night shift can now answer them for you.
 
 ## v1.707.5
 
@@ -77,7 +81,3 @@
 ## v1.694.0
 
 **Send a whole chat to your other computer.** A chat you started on your laptop can now go to your desk, history, files and all, and carry on there by itself.
-
-## v1.693.0
-
-**A request that needs one of your extensions finds it.** When you ask for something only a connected extension can do, Iron Jarvis now finds that extension's tool from what you mean, not only from the words you used.
