@@ -202,7 +202,9 @@ class SelfFixRecord(SQLModel, table=True):
     * ``source``: ``fix_request`` (a problem Iron Jarvis's coding sessions
       ran into, ``agents/fix_request``), ``tool_failures`` (a tool that kept
       failing in chats and agent runs, from the daily scan) or ``missing``
-      (20-c, later).
+      (20-c: "Build it tonight" on a kept note for the next version,
+      ``self_fix.build_from_note``; made already queued, its key
+      ``missing:<group id>``).
     * ``key``: what makes it ONE problem (``tool:<tool>``, or the fix
       request's kind and shape); one per key per week.
     * ``count``: the failures the report holds (Local only and low-trust

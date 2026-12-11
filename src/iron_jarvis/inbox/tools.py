@@ -59,11 +59,20 @@ or running: :func:`waits_for_nothing`) is in no count of ``suggestion_list``,
 as on the page and in the daemon's ``total``: the header is that total, "The
 other N" counts only the waiting items not shown, ``from_last_night`` counts
 the same way, and those items follow under :data:`STANDING_HEAD`.
+
+20-c (``capability_search/misses.note_text``): the notes kept for the next
+version are listed last, under :data:`NOTED_HEAD` (they wait for nothing);
+``suggestion_list`` with ``note`` (its id) gives one's note for the makers,
+the text the page's "Copy for the makers" copies (Local only ways only to a
+turn that stays on this network). ``suggestion_answer`` accept on one is
+Build it tonight, through the note's own route, on a card every time
+(:meth:`SuggestionAnswerTool._build_card`); a note has no decline.
 """
 
 from __future__ import annotations
 
 import asyncio
+import functools
 import logging
 import re
 from collections import OrderedDict
@@ -109,6 +118,20 @@ REPORT_LEAD = "The problem report of “{}”, the same text Copy the report giv
 REPORT_GONE = ("No fix to Iron Jarvis itself {!r} is waiting now (it may have been answered), so it has no report "
                "to copy. Call suggestion_list.")
 REPORT_UNREADABLE = "The problem report could not be read just now."
+#: 20-c: the kept notes for the next version, and "Copy for the makers".
+NOTED_HEAD = ("Notes for the next version: things the user asked for that Iron Jarvis can't do yet, kept on this "
+              "PC (nothing to answer; the user copies one for the makers and sends it themselves):")
+NOTE_LEAD = ("The note for the makers, the same text Copy for the makers gives on the Improvements page. Show it "
+             "to the user whole, in one block they can copy: the user sends it themselves, Iron Jarvis sends "
+             "nothing.")
+NOTE_GONE = "No note for the next version {!r} is on the list now, so there is nothing to copy."
+NOTE_HOME_ONLY = (
+    "Every way this request was put was said only in Local only chats, names someone or repeats the user's own "
+    "words, so it cannot be given here. Copy for the makers on the Improvements page gives it to the user."
+)
+NOTE_NO_DECLINE = ("{} is a note the user kept for the next version: it has no Not needed. Its one answer is "
+                   "accept (Build it tonight).")
+NOTE_NOTHING_TO_BUILD = "Nothing to build now."
 #: 21-b review: a fix whose press is no longer the one its card named.
 FIX_CHANGED = (
     "This fix changed while the card waited, so nothing was done: call suggestion_list to see what it offers now."
@@ -218,6 +241,8 @@ def _line(n: int, it: dict[str, Any], label: str) -> str:
         # the Directory's own step, never chat's.
         bits.append(f"({'; '.join(names)} in the Directory can do it: each is connected there, not from chat)")
     acc, dec = it.get("accept"), it.get("decline")
+    if it.get("kind") == "missing_note":
+        return " ".join(bits + [_note_options(it)])
     fix_extra = (it.get("extra") or {}) if it.get("kind") == "self_fix" else {}
     if fix_extra.get("waits_for_nothing"):
         # 21-b: a fix queued for tonight (or running) waits for nothing.
@@ -253,6 +278,24 @@ def _line(n: int, it: dict[str, Any], label: str) -> str:
             opts.append(f"copy the report = suggestion_list with report {it.get('id')}")
         bits.append("— " + "; ".join(opts) + ".")
     return " ".join(bits)
+
+
+def _note_options(it: dict[str, Any]) -> str:
+    """20-c: a kept note's options in chat: Copy for the makers (the list's
+    ``note``), and Build it tonight (accept), why it waits, or where its
+    build stands."""
+    extra = it.get("extra") if isinstance(it.get("extra"), dict) else {}
+    opts = [f"copy for the makers = suggestion_list with note {it.get('id')}"]
+    acc = it.get("accept")
+    if isinstance(acc, dict):
+        word = str(acc.get("label") or "Build it tonight")
+        if acc.get("blocked"):
+            word += f" (cannot right now: {acc['blocked']})"
+        elif acc.get("note"):
+            word += f" ({acc['note']})"
+        opts.append(f"accept = {word}")
+    tail = str(extra.get("build_words") or extra.get("no_build") or "").strip()
+    return "— " + "; ".join(opts) + "." + (f" {tail}" if tail else "")
 
 
 #: 03-d: the heading of the kinds of suggestion the user stopped.
@@ -297,7 +340,10 @@ class SuggestionListTool(Tool):
         "only what last night's review made, each with why it was made (\"what did you find last "
         "night?\"). `report` with the id of a fix to Iron Jarvis itself gives that fix's problem report "
         "instead (Copy the report: masked, for a coding agent; show it to the user whole, in one block they "
-        "can copy). Reads only."
+        "can copy). The notes the user kept for the next version (things Iron Jarvis can't do yet) are listed "
+        "last; `note` with one's id gives its note for the makers (Copy for the makers: the request, how often "
+        "it was asked and the words Iron Jarvis looked it up with; the user sends it, Iron Jarvis sends "
+        "nothing). Reads only."
     )
     input_schema = {
         "type": "object",
@@ -310,6 +356,11 @@ class SuggestionListTool(Tool):
                 "type": "string",
                 "description": "The id of a fix to Iron Jarvis itself (\"self_fix:…\", as the list shows it): "
                                "give its problem report (Copy the report) instead of the list.",
+            },
+            "note": {
+                "type": "string",
+                "description": "The id of a note for the next version (\"missing_note:…\", as the list shows "
+                               "it): give its note for the makers (Copy for the makers) instead of the list.",
             },
         },
     }
@@ -327,13 +378,18 @@ class SuggestionListTool(Tool):
             return ToolResult(ok=False, error=NO_ROUTE)
         from .collect import LABELS
 
-        from .collect import QUIET_KINDS
+        from .collect import KIND_ASKED, KIND_NOTED, QUIET_KINDS
 
         everything = list(got.get("items") or [])
         # Intent-first release 6: the ways the user asked that did the job
         # wait for nothing; they are listed under their own heading below.
+        # 20-c: so do the notes kept for the next version, under theirs.
         items = [i for i in everything if str(i.get("kind") or "") not in QUIET_KINDS]
-        asked = [i for i in everything if str(i.get("kind") or "") in QUIET_KINDS]
+        asked = [i for i in everything if str(i.get("kind") or "") == KIND_ASKED]
+        notes = [i for i in everything if str(i.get("kind") or "") == KIND_NOTED]
+        nid = str((args or {}).get("note") or "").strip()
+        if nid:
+            return await self._note(notes, nid)
         await asyncio.to_thread(wall_noticed, self.platform, items)
         unreadable = [str(u.get("label") or "") for u in got.get("unreadable") or [] if isinstance(u, dict)]
         rid = str((args or {}).get("report") or "").strip()
@@ -389,9 +445,13 @@ class SuggestionListTool(Tool):
             lines.append("")
             lines.append(ASKED_HEAD)
             lines += [_line(n, it, "Kept") for n, it in enumerate(asked[:LIST_MAX], 1)]
+        if notes:
+            lines.append("")
+            lines.append(NOTED_HEAD)
+            lines += [_line(n, it, "Note") for n, it in enumerate(notes[:LIST_MAX], 1)]
         rows = [
             {"id": it.get("id"), "kind": it.get("kind"), "title": chat_title(it)}
-            for it in (asks[:LIST_MAX] + standing[:LIST_MAX] + asked[:LIST_MAX])
+            for it in (asks[:LIST_MAX] + standing[:LIST_MAX] + asked[:LIST_MAX] + notes[:LIST_MAX])
         ]
         return ToolResult(ok=True, output="\n".join(lines), data={"suggestions": rows, "total": got.get("total", 0)})
 
@@ -442,6 +502,34 @@ class SuggestionListTool(Tool):
                 for it in asks[:LIST_MAX] + standing[:LIST_MAX]]
         return ToolResult(ok=True, output="\n".join(lines),
                           data={"suggestions": rows, "total": len(asks), "night": night})
+
+    async def _note(self, notes: list[dict[str, Any]], nid: str) -> ToolResult:
+        """20-c: "Copy for the makers" in chat (and so from the phone): ONE
+        kept note's text (``misses.note_text``: the request, its count and the
+        lookup's own words; never the user's own words, a name or a secret).
+        A way said only in Local only chats is given only to a turn that
+        stays on this network (``egress.may_recall_local_only_chats``)."""
+        it = next((i for i in notes if str(i.get("id") or "") == nid), None)
+        if it is None:
+            return ToolResult(ok=False, error=NOTE_GONE.format(nid), data={"door": HREF})
+        from ..capability_search import misses as M
+
+        try:
+            from ..providers.egress import may_recall_local_only_chats
+
+            home = bool(may_recall_local_only_chats())
+        except Exception:  # noqa: BLE001 — unsure: the Local only ways stay home
+            home = False
+        try:
+            text = await asyncio.to_thread(functools.partial(
+                M.note_text, self.platform.engine, str(it.get("ref") or ""), local_only_ok=home))
+        except M.NothingToCopy:
+            return ToolResult(ok=False, error=M.NOTHING_TO_COPY if home else NOTE_HOME_ONLY, data={"door": HREF})
+        except (M.NotFound, M.NotNoted):
+            return ToolResult(ok=False, error=NOTE_GONE.format(nid), data={"door": HREF})
+        except Exception:  # noqa: BLE001 — never a note given unchecked
+            return ToolResult(ok=False, error=M.NOTE_NOT_CHECKED, data={"door": HREF})
+        return ToolResult(ok=True, output=NOTE_LEAD + "\n\n" + text, data={"suggestion": nid, "note_chars": len(text)})
 
     async def _report(self, items: list[dict[str, Any]], rid: str) -> ToolResult:
         """21-a: "Copy the report" in chat (and so from the phone): the masked
@@ -778,6 +866,8 @@ class SuggestionAnswerTool(Tool):
         args = args if isinstance(args, dict) else {}
         sid = str(args.get("id") or "").strip()
         answer = str(args.get("answer") or "").strip().lower()
+        if sid.startswith("missing_note:") and answer == "accept" and args.get("stop_kind") is not True:
+            return await self._build_card(sid)
         if not sid.startswith("self_fix:") or answer not in ANSWERS or args.get("stop_kind") is True:
             return None
         from ..improve import self_fix as SF
@@ -804,6 +894,40 @@ class SuggestionAnswerTool(Tool):
         if press == SF.PRESS_THROW:
             return SpendCheck(ask=True, words=words, dont_ask_skips=True)
         return SpendCheck(ask=True, words=words, dont_ask_skips=True, auto_skips=True)
+
+    async def _build_card(self, sid: str) -> "SpendCheck | None":
+        """20-c: Build it tonight on a kept note (a night task in the source
+        folder, the night shift's model and plan usage, the note sent to it)
+        cards EVERY time and only where someone can be asked, as Fix it
+        tonight does; "Don't ask" drops it. No card where it would not be
+        pressed (no folder named, its build on the list or kept, no such
+        note): execute refuses in words."""
+        from ..capability_search import misses as M
+        from ..improve import self_fix as SF
+
+        gid = sid.split(":", 1)[1]
+
+        def read() -> "dict[str, Any] | None":
+            view = M.noted_view(self.platform.engine, gid)
+            config = getattr(self.platform, "config", None)
+            if view is None or not str(getattr(config, "self_dev_root", "") or "").strip():
+                return None
+            return view if SF.note_builds_again(SF.note_fixes(self.platform.engine, [gid]).get(gid)) else None
+
+        try:
+            view = await asyncio.to_thread(read)
+        except Exception:  # noqa: BLE001 — not read: the card still asks
+            log.warning("suggestion_answer: the note %s could not be read for its card", sid, exc_info=True)
+            view = {"title": "", "local_only": True}
+        if view is None:
+            return None
+        title = " ".join(str(view.get("title") or "").split())[:120]
+        if view.get("local_only") or not title:
+            named = " on a note for the next version"
+        else:
+            named = f" on “{title}”"
+        return SpendCheck(ask=True, words=f"{SF.BUILD_LABEL}{named}: {SF.BUILD_SAYS}", dont_ask_skips=True,
+                          attended_only=True)
 
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         sid = str(args.get("id") or "").strip()
@@ -837,6 +961,16 @@ class SuggestionAnswerTool(Tool):
                 return ToolResult(ok=False, error="Only a suggestion Iron Jarvis noticed in your work can "
                                                   "stop its kind, with the answer decline.", data={"door": HREF})
             press = it["stop"]
+        if it.get("kind") == "missing_note" and not isinstance(press, dict):
+            # 20-c: a kept note has no Not needed; with no Build it tonight it
+            # says why (no source folder named) or where its build stands.
+            note_extra = it.get("extra") if isinstance(it.get("extra"), dict) else {}
+            if answer == "decline":
+                return ToolResult(ok=False, error=NOTE_NO_DECLINE.format(sid), data={"door": HREF})
+            if note_extra.get("no_build"):
+                return ToolResult(ok=False, error=str(note_extra["no_build"]), data={"door": HREF})
+            return ToolResult(ok=False, error=f"{NOTE_NOTHING_TO_BUILD} {note_extra.get('build_words') or ''}".strip(),
+                              data={"door": HREF})
         fix_extra = (it.get("extra") or {}) if it.get("kind") == "self_fix" else {}
         if not isinstance(press, dict) and fix_extra.get("waits_for_nothing"):
             # 21-b: a fix queued for tonight or running has no answer: say
@@ -1133,6 +1267,25 @@ _ASKED_LIST_WORDS = re.compile(
 )
 
 
+#: Next leaps 20-c: "show me the notes for the next version", "copy the fax
+#: one for the makers", "what's not in Iron Jarvis yet?": the kept notes and
+#: one's note for the makers (the list only, a reader).
+_NOTED_WORDS = re.compile(
+    r"\bnotes?\s+(?:you\s+kept\s+)?for\s+(?:the\s+)?(?:next\s+version|makers)\b"
+    r"|\bfor\s+the\s+makers\b"
+    r"|\bnot\s+in\s+(?:iron\s+)?jarvis\s+yet\b"
+    r"|\bnext\s+version\b[^.!?\n]{0,24}?\bnotes?\b",
+    re.IGNORECASE,
+)
+#: 20-c: "build it tonight", "build that note tonight": Build it tonight on a
+#: kept note (the list, then its answer, on a card every time).
+_BUILD_NOTE_WORDS = re.compile(
+    r"\bbuild\s+(?:it|that|this)(?:\s+(?:note|one|request))?\s+tonight\b"
+    r"|\bbuild\s+(?:the|that|this)\s+(?:note|request)\b[^.!?\n]{0,30}?\btonight\b",
+    re.IGNORECASE,
+)
+
+
 def suggestion_tools_for(text: str) -> list[str]:
     """The suggestion tools a chat message asks for (linear: each pattern's
     gaps are bounded). A question keeps the readers only."""
@@ -1149,6 +1302,12 @@ def suggestion_tools_for(text: str) -> list[str]:
     if _SELF_FIX_WORDS.search(t) and LIST not in out:
         # 21-a: the fixes to Iron Jarvis itself, and a fix's report.
         out.append(LIST)
+    if _NOTED_WORDS.search(t) and LIST not in out:
+        # 20-c: the notes for the next version, and one's note for the makers.
+        out.append(LIST)
+    if _BUILD_NOTE_WORDS.search(t):
+        # 20-c: Build it tonight on a kept note (asked on a card).
+        out += [n for n in (LIST, ANSWER) if n not in out]
     if _ANSWER_WORDS.search(t):
         out += [n for n in (LIST, ANSWER) if n not in out]
     if _RESULT_WORDS.search(t):
@@ -1173,4 +1332,5 @@ def suggestion_tools_for(text: str) -> list[str]:
 READERS = (LIST, RESULTS)
 
 ALL_PATTERNS = (_SUGGESTION_WORDS, _ANSWER_WORDS, _RESULT_WORDS, _MISSING_WORDS, _LAST_NIGHT_WORDS,
-                _RUN_REVIEW_WORDS, _RESULT_ANSWER_WORDS, _SELF_FIX_WORDS, _FORGET_ASKED_WORDS, _ASKED_LIST_WORDS)
+                _RUN_REVIEW_WORDS, _RESULT_ANSWER_WORDS, _SELF_FIX_WORDS, _FORGET_ASKED_WORDS, _ASKED_LIST_WORDS,
+                _NOTED_WORDS, _BUILD_NOTE_WORDS)
