@@ -1242,6 +1242,14 @@ def test_a_pass_over_one_settled_chat_of_one_repeated_text_stays_linear(hist):
     _long_settled_chat(s, 1, text=lambda seq: REPEATED, ref="chat_two_models",
                        models=(MODEL, "other-model:latest"))
     assert sum(r.sig == MH.sig_of(REPEATED) for r in _vectors(s.engine)) == LONG_CHAT * 9 // 10 + 2
+    # A settled chat is never one that needs a move: copies of one text are
+    # each at a position that already holds a row of it (else every pass
+    # would read such chats again, and with more than MOVE_REFS of them the
+    # pass would wait for moves forever).
+    with session_scope(s.engine) as db:
+        MH._with_sig(db)
+        kinds, params = MH._kind_clause(MH.HISTORY_KINDS)
+        assert MH._moved_refs(db, kinds, params, 10) == []
     asked = len(s.model.calls)
     out: dict = {}
 
