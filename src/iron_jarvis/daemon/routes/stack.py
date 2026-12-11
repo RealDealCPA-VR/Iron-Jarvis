@@ -132,8 +132,23 @@ def register(app: FastAPI, d) -> None:
             raise HTTPException(status_code=409, detail="That plan sorts a scan; confirm it on its own card.")
         if d.platform.registry.get("files_move") is None:
             raise HTTPException(status_code=501, detail="Moving files is not available here.")
+        def _rows() -> "list[dict[str, Any]]":
+            from ...documents.files_move import MOVES_LOCK
+
+            got = F.edited_rows(plan, body.rows)
+            # The disk as it is NOW, and the folders the walk left alone, in
+            # the card's own words, under the moves' lock so a press that
+            # raced another reads the plan as that press left it (files_move
+            # checks every move again under the same lock).
+            with MOVES_LOCK:
+                now = S.load_plan(d.platform.config.home, plan_id)
+                if now.get("applied"):
+                    raise S.StackError("This plan was already carried out. Undo on its card puts the files back first.")
+                F.check_targets(now, got)
+            return got
+
         try:
-            rows = await asyncio.to_thread(F.edited_rows, plan, body.rows)
+            rows = await asyncio.to_thread(_rows)
         except S.StackError as exc:
             raise HTTPException(status_code=409, detail=str(exc))
         moves = F.moves_of(plan, rows)

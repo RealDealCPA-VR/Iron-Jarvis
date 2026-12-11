@@ -461,7 +461,7 @@ def test_a_folder_plans_confirm_reaches_only_files_move(platform, tmp_path):
     for moves in ([{"from": "a.txt", "to": ".git/hooks/pre-commit"}], [{"from": ".git/config", "to": "b.txt"}],
                   [{"from": "a.txt", "to": "CLAUDE.md"}]):
         r = asyncio.run(tool.execute({"moves": moves}, ctx))
-        assert not r.ok and "leaves those alone" in (r.error or ""), (moves, r.error)
+        assert not r.ok and "those are left alone" in (r.error or ""), (moves, r.error)
     assert (ws / "a.txt").is_file() and (ws / ".git" / "config").is_file()
 
 

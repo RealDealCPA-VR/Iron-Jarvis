@@ -108,9 +108,13 @@ class Walked:
     files: "list[Found]" = field(default_factory=list)
     #: ``{"rel", "reason"}`` for everything left where it is.
     skipped: "list[dict[str, str]]" = field(default_factory=list)
-    #: Every file name the walk saw (casefolded rel), planned or not: no move
-    #: may take one of these names.
+    #: Every file and folder name the walk saw (casefolded rel), planned or
+    #: not: no move may take one of these names.
     taken: "set[str]" = field(default_factory=set)
+    #: Every folder the walk LEFT ALONE (casefolded rel): a code project, one
+    #: too deep, a link, a hidden folder, one that could not be opened or was
+    #: not looked at. No move may put a file into one (``target_problem``).
+    blocked: "set[str]" = field(default_factory=set)
 
 
 def _is_link(entry: "os.DirEntry[str]") -> bool:
@@ -140,6 +144,7 @@ def walk(root: "str | Path") -> Walked:
             entries = sorted(os.scandir(folder), key=lambda e: (e.name.casefold(), e.name))
         except OSError as exc:
             out.skipped.append({"rel": _rel(base, folder) or ".", "reason": f"could not be opened ({type(exc).__name__})"})
+            out.blocked.add(_rel(base, folder).casefold())
             continue
         subfolders: list[tuple[Path, int]] = []
         for entry in entries:
@@ -147,28 +152,37 @@ def walk(root: "str | Path") -> Walked:
             if visited > MAX_VISITED:
                 out.skipped.append({"rel": _rel(base, folder) or ".",
                                     "reason": f"more than {MAX_VISITED:,} entries; the rest were not looked at"})
+                # What was not looked at may hold any name: nothing goes there.
+                out.blocked.add(_rel(base, folder).casefold())
+                out.blocked.update(_rel(base, f).casefold() for f, _d in stack + subfolders)
                 stack.clear()
+                subfolders = []
                 break
             p = Path(entry.path)
             rel = _rel(base, p)
             name = entry.name
             if name.startswith(".") or name.lower() in _SYSTEM_NAMES:
-                if not entry.is_dir(follow_symlinks=False):
-                    out.taken.add(rel.casefold())
+                out.taken.add(rel.casefold())
+                if entry.is_dir(follow_symlinks=False):
+                    out.blocked.add(rel.casefold())
                 continue  # hidden and system entries are never part of the plan
             if _is_link(entry):
                 out.skipped.append({"rel": rel, "reason": "a link to another place, left as it is"})
                 out.taken.add(rel.casefold())
+                out.blocked.add(rel.casefold())
                 continue
             try:
                 is_dir = entry.is_dir(follow_symlinks=False)
             except OSError:
                 is_dir = False
             if is_dir:
+                out.taken.add(rel.casefold())
                 if any((p / m).exists() for m in _PROJECT_MARKERS):
                     out.skipped.append({"rel": rel + "/", "reason": "a code project, left as it is"})
+                    out.blocked.add(rel.casefold())
                 elif depth + 1 > MAX_DEPTH:
                     out.skipped.append({"rel": rel + "/", "reason": f"more than {MAX_DEPTH} folders deep, left as it is"})
+                    out.blocked.add(rel.casefold())
                 else:
                     subfolders.append((p, depth + 1))
                 continue
@@ -532,8 +546,45 @@ def clean_file_name(raw: Any, original: str) -> str:
     return f"{cleaned}{suffix}" if cleaned else original
 
 
+def _is_link_path(p: Path) -> bool:
+    try:
+        if os.path.islink(p):
+            return True
+        isjunction = getattr(os.path, "isjunction", None)
+        return bool(isjunction and isjunction(p))
+    except OSError:
+        return True
+
+
+def target_problem(rel_to: str, blocked: "Iterable[str]" = (), root: "Path | None" = None) -> str:
+    """Words when a file may NOT go to ``rel_to`` (relative to the sorted
+    folder), else "". Its folder, or a folder above it, is one the walk left
+    alone (``blocked``: a code project, too deep, a link, hidden, not looked
+    at); and, with ``root`` (BLOCKING), a folder on its way is a file or a
+    link, or something already has that name on disk."""
+    parts = [x for x in str(rel_to).replace("\\", "/").split("/") if x]
+    left_alone = {str(b).casefold() for b in blocked}
+    for i in range(1, len(parts)):
+        prefix = "/".join(parts[:i])
+        if prefix.casefold() in left_alone:
+            return f"{prefix} is left as it is, so nothing is put into it"
+    if root is None:
+        return ""
+    for i in range(1, len(parts)):
+        p = root.joinpath(*parts[:i])
+        if os.path.lexists(p) and (_is_link_path(p) or not p.is_dir()):
+            return f"{'/'.join(parts[:i])} is a file or a link, so nothing can go inside it"
+    if parts and os.path.lexists(root.joinpath(*parts)):
+        return f"something is already called {'/'.join(parts)}, and a file is never written over"
+    return ""
+
+
+def _blocked_reason(problem: str) -> str:
+    return f"Its new place is not free ({problem}), so it stays where it is."
+
+
 def safe_rows(answer: "dict[int, dict[str, Any]]", entries: "list[Entry]", dups: "dict[str, str]",
-              taken: "Iterable[str]" = ()) -> "list[dict[str, Any]]":
+              taken: "Iterable[str]" = (), blocked: "Iterable[str]" = ()) -> "list[dict[str, Any]]":
     """The plan's rows as they will be shown, whatever the model wrote: one
     row per file, in the walk's order.
 
@@ -545,9 +596,12 @@ def safe_rows(answer: "dict[int, dict[str, Any]]", entries: "list[Entry]", dups:
       (:func:`clean_folder`: inside the sorted folder, at most three deep);
     * no row takes a name a walked file has now (``taken``: planned or not)
       or another row takes: a clash becomes "name (2).ext", and the search is
-      bounded.
+      bounded;
+    * no row goes into a folder the walk left alone (``blocked``, see
+      :func:`target_problem`): it stays where it is, and says why.
     """
     occupied = {t.casefold() for t in taken} | {e.rel.casefold() for e in entries}
+    blocked = {b.casefold() for b in blocked}
     claimed: set[str] = set()
     rows: list[dict[str, Any]] = []
     for i, e in enumerate(entries, start=1):
@@ -565,6 +619,10 @@ def safe_rows(answer: "dict[int, dict[str, Any]]", entries: "list[Entry]", dups:
             row["reason"] = _reason(raw.get("reason")) or "Sorted by what it is."
         elif raw is not None:
             row["reason"] = _reason(raw.get("reason")) or "Left where it is."
+        problem = target_problem(row["to"], blocked) if row["to"].casefold() != e.rel.casefold() else ""
+        if problem:
+            row["to"] = e.rel
+            row["reason"] = _blocked_reason(problem)
         if row["to"].casefold() == e.rel.casefold():
             row["to"] = e.rel  # a change of case only is not a move here
         else:
@@ -584,6 +642,21 @@ def safe_rows(answer: "dict[int, dict[str, Any]]", entries: "list[Entry]", dups:
     return rows
 
 
+def rows_on_disk(rows: "list[dict[str, Any]]", root: Path, blocked: "Iterable[str]" = ()) -> "list[dict[str, Any]]":
+    """The rows checked against the disk as it is now (BLOCKING): a row whose
+    new place is taken since the walk (or was never looked at), or whose
+    folder is a file or a link, stays where it is and says why. Confirm
+    checks again (:func:`check_targets`)."""
+    for row in rows:
+        if row.get("trash") or row.get("to") == row.get("from"):
+            continue
+        problem = target_problem(str(row.get("to") or ""), blocked, root)
+        if problem:
+            row["to"] = row["from"]
+            row["reason"] = _blocked_reason(problem)
+    return rows
+
+
 def _reason(raw: Any) -> str:
     text = " ".join(S._masked(str(raw or "")).split())[:120]  # noqa: SLF001 — the same mask as a scan's words
     return text
@@ -596,13 +669,18 @@ def check_rows(rows: "list[dict[str, Any]]") -> "list[dict[str, Any]]":
     out: list[dict[str, Any]] = []
     seen_from: set[str] = set()
     claimed: set[str] = set()
+    places = {str(r.get("from") or "").strip().replace("\\", "/").casefold(): str(r.get("from") or "")
+              for r in rows}
     for raw in rows:
         src = str(raw.get("from") or "").strip().replace("\\", "/")
         if not src or src.casefold() in seen_from:
             raise S.StackError(f"The file {src or '(no name)'} is in the plan twice. Each file goes once.")
         seen_from.add(src.casefold())
         if raw.get("trash"):
-            out.append({"from": src, "to": "", "trash": True})
+            same_as = str(raw.get("same_as") or "").strip().replace("\\", "/")
+            if not same_as:
+                raise S.StackError(f"{src} is not a copy of another file, so it is not set aside.")
+            out.append({"from": src, "to": "", "trash": True, "same_as": same_as})
             continue
         to = str(raw.get("to") or src).strip().replace("\\", "/")
         folder, _, name = to.rpartition("/")
@@ -613,6 +691,9 @@ def check_rows(rows: "list[dict[str, Any]]") -> "list[dict[str, Any]]":
         if clean_to.casefold() != src.casefold():
             if clean_to.casefold() in claimed:
                 raise S.StackError(f"Two files would be called {clean_to}. Give one of them another name.")
+            if clean_to.casefold() in places:
+                raise S.StackError(f"{places[clean_to.casefold()]} is already called that in this folder, "
+                                   f"so {src} cannot be. Give it another name.")
             claimed.add(clean_to.casefold())
         else:
             clean_to = src
@@ -620,12 +701,28 @@ def check_rows(rows: "list[dict[str, Any]]") -> "list[dict[str, Any]]":
     return out
 
 
+def check_targets(plan: "dict[str, Any]", rows: "list[dict[str, Any]]") -> None:
+    """At Confirm, the rows (from :func:`check_rows`) against the disk as it
+    is NOW and the folders the walk left alone. Raises
+    :class:`stack.StackError` in words for the first row that cannot move.
+    BLOCKING."""
+    root = Path(str(plan.get("root") or ""))
+    blocked = [str(b) for b in plan.get("blocked") or []]
+    for r in rows:
+        if r.get("trash") or not r.get("to") or r["to"] == r["from"]:
+            continue
+        problem = target_problem(r["to"], blocked, root)
+        if problem:
+            raise S.StackError(f"{r['from']} cannot go to {r['to']}: {problem}. Give it another place, or "
+                               "press Leave it here. Nothing was moved.")
+
+
 # --------------------------------------------------------------------------- #
 # the plan record and its card
 # --------------------------------------------------------------------------- #
 def new_plan(*, root: Path, rows: "list[dict[str, Any]]", skipped: "list[dict[str, str]]",
              offers: "list[dict[str, Any]]", workspace: Path, thread_id: str = "", turn_id: str = "",
-             local_only: bool = False) -> "dict[str, Any]":
+             local_only: bool = False, blocked: "Iterable[str]" = ()) -> "dict[str, Any]":
     return {
         "id": S.new_plan_id(),
         "kind": "folder",
@@ -640,6 +737,8 @@ def new_plan(*, root: Path, rows: "list[dict[str, Any]]", skipped: "list[dict[st
         "rows": rows,
         "skipped": skipped[:500],
         "skipped_count": len(skipped),
+        #: The folders the walk left alone: Confirm puts nothing into them.
+        "blocked": sorted({str(b).casefold() for b in blocked}),
         "offers": offers,
         "applied": None,
     }
@@ -703,7 +802,9 @@ def moves_of(plan: "dict[str, Any]", rows: "list[dict[str, Any]]") -> "list[dict
     out: list[dict[str, Any]] = []
     for r in rows:
         if r.get("trash"):
-            out.append({"from": str(root / r["from"]), "trash": True})
+            # The file it is the same as goes too: Confirm compares the two
+            # again, so "the same as" is still true when the copy is set aside.
+            out.append({"from": str(root / r["from"]), "trash": True, "same_as": str(root / r["same_as"])})
         elif r.get("to") and r["to"] != r["from"]:
             out.append({"from": str(root / r["from"]), "to": str(root / r["to"])})
     return out
@@ -748,6 +849,8 @@ class Prepared:
     skipped: "list[dict[str, str]]"
     taken: "set[str]"
     offers: "list[dict[str, Any]]"
+    blocked: "set[str]" = field(default_factory=set)
+    root: "Path | None" = None
 
 
 def prepare(root: Path, config: Any = None, *, home: Any = None) -> Prepared:
@@ -755,7 +858,11 @@ def prepare(root: Path, config: Any = None, *, home: Any = None) -> Prepared:
     walked = walk(root)
     entries = read_heads(walked, config, home=home)
     return Prepared(entries=entries, dups=duplicates(entries), skipped=walked.skipped,
-                    taken=walked.taken, offers=pile_offers(root, entries))
+                    taken=walked.taken, offers=pile_offers(root, entries), blocked=walked.blocked, root=root)
+
+
+def _settled(rows: "list[dict[str, Any]]", prep: Prepared) -> "list[dict[str, Any]]":
+    return rows_on_disk(rows, prep.root, prep.blocked) if prep.root is not None else rows
 
 
 async def plan_folder_async(prep: Prepared, *, folder_name: str, router: Any, config: Any) -> "list[dict[str, Any]]":
@@ -766,16 +873,17 @@ async def plan_folder_async(prep: Prepared, *, folder_name: str, router: Any, co
     if not prep.entries:
         return []
     if all(e.rel in prep.dups for e in prep.entries):
-        return safe_rows({}, prep.entries, prep.dups, prep.taken)
+        return safe_rows({}, prep.entries, prep.dups, prep.taken, prep.blocked)
     text = await asyncio.to_thread(digest, prep.entries, prep.dups)
     answer = await S._ask_model(router, config, plan_prompt(folder_name, len(prep.entries), text),  # noqa: SLF001
                                 system=PLAN_SYSTEM, what="the files")
     parsed = await asyncio.to_thread(parse_answer, answer)
-    return await asyncio.to_thread(safe_rows, parsed, prep.entries, prep.dups, prep.taken)
+    rows = await asyncio.to_thread(safe_rows, parsed, prep.entries, prep.dups, prep.taken, prep.blocked)
+    return await asyncio.to_thread(_settled, rows, prep)
 
 
 __all__ = [
-    "MAX_FILES", "MAX_MOVES", "Prepared", "card_of", "check_rows", "duplicates", "edited_rows",
-    "is_folder_plan", "moves_of", "new_plan", "outline_words", "plan_folder_async", "prepare",
-    "read_heads", "safe_rows", "totals", "walk",
+    "MAX_FILES", "MAX_MOVES", "Prepared", "card_of", "check_rows", "check_targets", "duplicates",
+    "edited_rows", "is_folder_plan", "moves_of", "new_plan", "outline_words", "plan_folder_async",
+    "prepare", "read_heads", "rows_on_disk", "safe_rows", "target_problem", "totals", "walk",
 ]

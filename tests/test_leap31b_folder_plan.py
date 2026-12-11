@@ -23,6 +23,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
+import re
 from pathlib import Path
 
 import pytest
@@ -419,3 +421,158 @@ def test_a_pdf_the_folder_card_offers_is_sorted_into_documents_on_the_press(plat
     other = client.post(f"/documents/stack/{card['plan_id']}/pile", json={"path": str(ws / "notes.md")})
     assert other.status_code == 409 and "not one this plan offers" in other.json()["detail"]
     assert calls == [F.PLAN_SYSTEM, S.PLAN_SYSTEM], "a file the plan did not offer asks no model"
+
+
+# --------------------------------------------------------------------------- #
+# review 1: nothing goes into a folder the walk left alone
+# --------------------------------------------------------------------------- #
+def _left_alone(root: Path, kind: str) -> str:
+    """A folder the walk leaves alone, of each kind; its name."""
+    if kind == "project":
+        (root / "my-site" / ".git").mkdir(parents=True)
+        (root / "my-site" / "README.md").write_text("# my site\n", encoding="utf-8")
+        return "my-site"
+    target = root / "elsewhere"
+    target.mkdir()
+    (target / "README.md").write_text("linked\n", encoding="utf-8")
+    try:
+        os.symlink(target, root / "linked", target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("this PC cannot make a link without more rights")
+    return "linked"
+
+
+@pytest.mark.parametrize("kind", ["project", "link"])
+def test_no_file_is_planned_into_a_folder_the_walk_left_alone(tmp_path, kind):
+    """The walk leaves a code project and a link as they are, and never lists
+    what is inside: so a plan that put a file in one could be refused at
+    Confirm for a name it never saw, or add files to somebody's project. Such
+    a row stays where it is, and says why. (A folder too deep or hidden cannot
+    be named at all: a plan's folders are at most ``stack.FOLDER_DEPTH_MAX``
+    deep, and a leading dot is cleaned away.)"""
+    root = tmp_path / "Messy"
+    root.mkdir()
+    name = _left_alone(root, kind)
+    (root / "README.md").write_text("# the folder's own readme\n", encoding="utf-8")
+    (root / "page.html").write_text("<p>hello</p>\n", encoding="utf-8")
+    walked = F.walk(root)
+    assert name.casefold() in walked.blocked, walked.blocked
+    entries = F.read_heads(walked)
+    assert {"page.html", "README.md"} <= {e.rel for e in entries}
+    answer = {i: {"folder": name, "name": Path(e.rel).stem, "reason": "web files"}
+              for i, e in enumerate(entries, start=1)}
+    rows = F.safe_rows(answer, entries, {}, walked.taken, walked.blocked)
+    for r in rows:
+        assert r["to"] == r["from"], rows
+        assert r["reason"].startswith("Its new place is not free (") and "left as it is" in r["reason"], r
+    # One level deeper still counts as inside it.
+    rows = F.safe_rows({1: {"folder": f"{name}/sub", "name": "x"}}, entries[:1], {}, walked.taken, walked.blocked)
+    assert rows[0]["to"] == rows[0]["from"]
+    # A sibling whose name only starts the same is not inside it.
+    rows = F.safe_rows({1: {"folder": f"{name}-notes", "name": "x"}}, entries[:1], {}, walked.taken, walked.blocked)
+    assert rows[0]["to"].startswith(f"{name}-notes/")
+
+
+def test_a_folder_plan_never_points_into_a_code_project_and_confirm_moves_the_rest(platform, tmp_path, monkeypatch):
+    """The reviewer's case, end to end: a model that sends the folder's files
+    into a Git project. Those rows stay; Confirm moves the others, and a
+    card edit into the project is refused in the card's words."""
+    p, client = platform
+    ws = tmp_path / "Site"
+    ws.mkdir()
+    _left_alone(ws, "project")
+    (ws / "README.md").write_text("# outer\n", encoding="utf-8")
+    (ws / "page.html").write_text("<p>hello</p>\n", encoding="utf-8")
+    (ws / "notes.txt").write_text("plain notes to file away\n", encoding="utf-8")
+
+    async def complete(*, system="", messages=None, **kw):
+        from iron_jarvis.providers.adapters.base import LLMResponse
+        from iron_jarvis.providers.router import RouteResult
+
+        rows = [{"n": int(n), "folder": "Notes" if rel == "notes.txt" else "my-site", "name": rel.rsplit(".", 1)[0]}
+                for n, rel in re.findall(r"^\[(\d+)\] (.+?) \(", messages[0].content, re.M)]
+        return RouteResult(LLMResponse(text=json.dumps({"files": rows})), "anthropic", "planner-model")
+
+    monkeypatch.setattr(p.router, "complete", complete)
+    r = _invoke(p, "stack_plan", {"path": str(ws)}, _ctx(p, ws))
+    assert r.ok, r.error
+    card = r.data["stack_plan"]
+    shown = {row["from"]: row for row in card["rows"]}
+    assert shown["page.html"]["to"] == "page.html" and shown["README.md"]["to"] == "README.md"
+    assert shown["notes.txt"]["to"] == "Notes/notes.txt"
+    plan = S.load_plan(p.config.home, card["plan_id"])
+    assert plan["blocked"] == ["my-site"]
+    edit = client.post(f"/documents/stack/{card['plan_id']}/move",
+                       json={"rows": [{"from": "page.html", "to": "my-site/page.html"}]})
+    assert edit.status_code == 409, edit.text
+    assert edit.json()["detail"] == ("page.html cannot go to my-site/page.html: my-site is left as it is, so nothing "
+                                     "is put into it. Give it another place, or press Leave it here. Nothing was moved.")
+    res = client.post(f"/documents/stack/{card['plan_id']}/move", json={})
+    assert res.status_code == 200, res.text
+    assert (ws / "Notes" / "notes.txt").exists() and (ws / "page.html").exists()
+    assert sorted(x.name for x in (ws / "my-site").iterdir()) == [".git", "README.md"], "the project is untouched"
+
+
+def test_a_place_taken_on_disk_that_the_walk_never_saw_keeps_the_file_where_it_is(tmp_path):
+    """Past the walk's bounds a name can be taken that the walk never listed;
+    the plan checks the disk before it is shown, and such a row stays."""
+    root = tmp_path / "Messy"
+    (root / "Bills").mkdir(parents=True)
+    (root / "Bills" / "March.txt").write_text("already here\n", encoding="utf-8")
+    (root / "Photos").write_text("a file called Photos\n", encoding="utf-8")
+    rows = [
+        {"from": "a.txt", "to": "Bills/March.txt", "trash": False, "same_as": "", "reason": "x"},
+        {"from": "b.png", "to": "Photos/b.png", "trash": False, "same_as": "", "reason": "x"},
+        {"from": "c.txt", "to": "Letters/c.txt", "trash": False, "same_as": "", "reason": "x"},
+    ]
+    out = F.rows_on_disk(rows, root)
+    assert [r["to"] for r in out] == ["a.txt", "b.png", "Letters/c.txt"]
+    assert "something is already called Bills/March.txt" in out[0]["reason"]
+    assert "Photos is a file or a link" in out[1]["reason"]
+
+
+# --------------------------------------------------------------------------- #
+# review 1: Local only holds for the folder's plan and for "Sort it into documents"
+# --------------------------------------------------------------------------- #
+def test_local_only_holds_for_the_folders_plan_and_its_sort_it_into_documents_press(platform, tmp_path, monkeypatch):
+    """A folder plan made in a Local only chat keeps that verdict, and the
+    card's "Sort it into documents" press plans the PDF under Local only too:
+    a cloud planner is refused BY NAME and nothing is sent."""
+    from iron_jarvis.providers import egress
+    from iron_jarvis.providers.adapters.base import LLMResponse
+    from iron_jarvis.providers.router import RouteResult
+
+    p, client = platform
+    ws = tmp_path / "Downloads"
+    ws.mkdir()
+    make_messy(ws)
+    make_stack(ws / "scanned pile.pdf")
+    folder_planner = FolderPlanner()
+    seen: list = []
+    sent: list = []
+
+    async def complete(**kw):
+        on = egress.current_scope().on
+        seen.append((kw.get("system"), on))
+        if kw.get("system") == S.PLAN_SYSTEM:
+            if on:  # what the router does for a cloud model in a Local only chat
+                raise egress.LocalOnlyRefused("anthropic")
+            sent.append("scan")
+            return RouteResult(LLMResponse(text=json.dumps({"documents": []})), "anthropic", "planner-model")
+        sent.append("folder")
+        return await folder_planner.complete(**kw)
+
+    monkeypatch.setattr(p.router, "complete", complete)
+    with egress.local_only_scope(True):
+        r = _invoke(p, "stack_plan", {"path": str(ws)}, _ctx(p, ws))
+    assert r.ok, r.error
+    card = r.data["stack_plan"]
+    assert S.load_plan(p.config.home, card["plan_id"])["local_only"] is True
+    assert seen == [(F.PLAN_SYSTEM, True)], "the folder's one planning call ran Local only"
+    (offer,) = card["offers"]
+    res = client.post(f"/documents/stack/{card['plan_id']}/pile", json={"path": offer["path"]})
+    assert res.status_code == 409, res.text
+    detail = res.json()["detail"]
+    assert "Local only" in detail and "Nothing was sent" in detail, detail
+    assert seen[1:] == [(S.PLAN_SYSTEM, True)], "the press planned the PDF under Local only"
+    assert sent == ["folder"], "no page went to the cloud planner"

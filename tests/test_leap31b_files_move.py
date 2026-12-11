@@ -79,6 +79,9 @@ def make_messy(root: Path) -> "dict[str, bytes]":
     return files
 
 
+#: Words the card must never show (VOCABULARY.md: a tool's name, "a call").
+ENGINE_WORDS = re.compile(r"files_move|\bcalls?\b")
+
 _LINE_RX = re.compile(r"^\[(\d+)\] (.+?) \(", re.M)
 
 
@@ -285,7 +288,7 @@ def test_every_move_is_checked_before_any_is_made_and_nothing_is_written_over(de
         "files_move", {"moves": moves}, _ctx(p, ws, "turn-x"), p.permissions, None,
         session_allow={"files_move"}, allowed_names={"files_move"},
     ))
-    assert not r.ok and "notes.md already exists" in (r.error or "") and "never writes over" in r.error
+    assert not r.ok and "notes.md already exists" in (r.error or "") and "never written over" in r.error
     assert _state(ws) == before and not (ws / "Sorted").exists()
 
 
@@ -300,6 +303,14 @@ def test_every_move_is_checked_before_any_is_made_and_nothing_is_written_over(de
     ([{"from": "missing.txt", "to": "a.txt"}], "no file at"),
     ([{"from": "todo.txt"}], "Say where todo.txt goes"),
     ([{"from": "todo.txt", "to": "notes.md/inside.txt"}], "is a file"),
+    ([{"from": "todo.txt", "to": "notes.md"}], "already exists, and a file is never written over"),
+    ([{"from": "bill_02 copy.txt", "trash": True}], "Say which file bill_02 copy.txt is the same as"),
+    ([{"from": "bill_02 copy.txt", "trash": True, "same_as": "bill_02 copy.txt"}], "a copy of itself"),
+    ([{"from": "bill_02 copy.txt", "trash": True, "same_as": "bill_02.txt"},
+      {"from": "bill_02.txt", "trash": True, "same_as": "bill_02 copy.txt"}], "is set aside too"),
+    ([{"from": "todo.txt", "trash": True, "same_as": "notes.md"}], "is no longer the same as notes.md"),
+    ([{"from": "bill_02 copy.txt", "trash": True, "same_as": "gone.txt"}], "gone.txt is gone"),
+    ([{"from": f"f{i}.txt", "to": f"g{i}.txt"} for i in range(FM.MAX_MOVES + 1)], "Split the list"),
 ])
 def test_a_list_of_moves_that_cannot_be_made_moves_nothing(desk, moves, words):
     p, _client, ws, files, _planner = desk
@@ -309,6 +320,8 @@ def test_a_list_of_moves_that_cannot_be_made_moves_nothing(desk, moves, words):
         session_allow={"files_move"}, allowed_names={"files_move"},
     ))
     assert not r.ok and words in (r.error or ""), r.error
+    # The card shows these words as they are: no engine word reaches it.
+    assert not ENGINE_WORDS.search(r.error), r.error
     assert _state(ws) == before
     assert not (Path(p.config.home) / "trash").exists() or not any((Path(p.config.home) / "trash").rglob("*.txt"))
 
@@ -397,6 +410,9 @@ def test_the_users_changes_on_the_card_are_what_is_moved(desk):
     ([{"from": "nothere.txt", "to": "x.txt"}], "not in this plan"),
     ([{"from": "todo.txt", "trash": True}], "not a copy"),
     ([{"from": "todo.txt", "to": "Same.txt"}, {"from": "bill_01.txt", "to": "same.txt"}], "Two files would be called"),
+    # A name a staying file has now, and the name a moving file has now.
+    ([{"from": "bill_01.txt", "to": "todo.txt"}], "todo.txt is already called that in this folder"),
+    ([{"from": "bill_01.txt", "to": "statement_04.txt"}], "statement_04.txt is already called that in this folder"),
 ])
 def test_a_change_on_the_card_that_cannot_be_made_moves_nothing(desk, edits, words):
     p, client, ws, files, _planner = desk
@@ -404,6 +420,7 @@ def test_a_change_on_the_card_that_cannot_be_made_moves_nothing(desk, edits, wor
     card = _plan(p, ws)
     res = client.post(f"/documents/stack/{card['plan_id']}/move", json={"rows": edits})
     assert res.status_code == 409 and words in res.json()["detail"], res.text
+    assert not ENGINE_WORDS.search(res.json()["detail"]), res.json()["detail"]
     assert _state(ws) == before
 
 
@@ -532,3 +549,118 @@ def test_a_second_press_waits_for_the_first_and_then_finds_it_done(desk, monkeyp
     assert inside[:2] == ["in", "out"], f"the two presses moved files at the same time: {inside}"
     assert codes == {"first": 200, "second": 409}
     assert len([r for r in _rows("files_move", p) if r.ok]) == 1
+
+
+def test_a_name_taken_on_disk_since_the_plan_is_refused_in_the_cards_words(desk):
+    """The plan was made; then a file appears where a row is going. Confirm
+    says so in the card's words (``folder_sort.check_targets``) and moves
+    nothing."""
+    p, client, ws, files, _planner = desk
+    card = _plan(p, ws)
+    (ws / "Bank statements").mkdir()
+    (ws / "Bank statements" / "2026-03 Bank statement.txt").write_text("made since", encoding="utf-8")
+    before = _state(ws)
+    res = client.post(f"/documents/stack/{card['plan_id']}/move", json={})
+    detail = res.json()["detail"]
+    assert res.status_code == 409, res.text
+    assert detail.startswith("statement_03.txt cannot go to Bank statements/2026-03 Bank statement.txt: "
+                             "something is already called"), detail
+    assert not ENGINE_WORDS.search(detail), detail
+    assert _state(ws) == before
+    assert not _rows("files_move", p), "the press stops before the move is asked for"
+
+
+@pytest.mark.parametrize("change", ["edit", "delete"])
+def test_a_copy_changed_or_left_alone_since_the_plan_is_never_set_aside(desk, change):
+    """A plan can sit on its card for hours. At Confirm the copy and the file
+    it is the same as are compared again, under the lock: an edited copy, or
+    a kept file that is gone, means the copy is NOT set aside, and nothing
+    moves."""
+    p, client, ws, files, _planner = desk
+    card = _plan(p, ws)
+    edits: list = []
+    if change == "edit":
+        (ws / "statement_01 (1).txt").write_bytes(files["statement_01.txt"] + b"my own note\n")
+        words = "statement_01 (1).txt is no longer the same as statement_01.txt"
+    else:
+        # The kept file was to stay where it is, and the user removed it since.
+        edits = [{"from": "statement_01.txt", "to": "statement_01.txt"}]
+        (ws / "statement_01.txt").unlink()
+        words = "statement_01.txt is gone, so statement_01 (1).txt may be the only one left"
+    before = _state(ws)
+    res = client.post(f"/documents/stack/{card['plan_id']}/move", json={"rows": edits})
+    assert res.status_code == 409 and words in res.json()["detail"], res.text
+    assert "Press Keep on its row" in res.json()["detail"]
+    assert _state(ws) == before
+    trash = Path(p.config.home) / "trash"
+    assert not trash.exists() or not [x for x in trash.rglob("*") if x.is_file()]
+    # Keep on that row, and the rest is carried out.
+    res = client.post(f"/documents/stack/{card['plan_id']}/move",
+                      json={"rows": edits + [{"from": "statement_01 (1).txt", "trash": False}]})
+    assert res.status_code == 200, res.text
+    assert (ws / "statement_01 (1).txt").exists()
+
+
+def test_a_refused_second_press_leaves_no_undo(desk, monkeypatch):
+    """A second call takes its Undo record BEFORE the moves' lock, while the
+    files are still where they started; the first press then moves them and
+    the second is refused under the lock. The refused call must leave no
+    Undo: its Undo would move the first press's files back. (The card's
+    route checks under the lock first, so here the second call comes through
+    the registry, as any caller's would.)"""
+    from iron_jarvis.documents import files_move as FM
+
+    p, client, ws, files, _planner = desk
+    card = _plan(p, ws)
+    plan = S.load_plan(p.config.home, card["plan_id"])
+    moves = F.moves_of(plan, F.edited_rows(plan, None))
+    tool = p.registry.get("files_move")
+    real_capture = tool.capture_undo
+    captured: list[bool] = []
+    second_captured = threading.Event()
+
+    async def capture_undo(args, ctx):
+        desc = await real_capture(args, ctx)
+        captured.append(desc is not None and bool(json.loads(desc["pre_inline"])["moves"]))
+        if len(captured) == 2:
+            second_captured.set()
+        return desc
+
+    monkeypatch.setattr(tool, "capture_undo", capture_undo)
+    real_run = FM.run_moves
+    first_in = threading.Event()
+
+    def run_moves(plan, root):
+        if not first_in.is_set():
+            first_in.set()
+            second_captured.wait(60)
+        return real_run(plan, root)
+
+    monkeypatch.setattr(FM, "run_moves", run_moves)
+    out: dict = {}
+
+    def first():
+        out["first"] = client.post(f"/documents/stack/{card['plan_id']}/move", json={}).status_code
+
+    def second():
+        out["second"] = asyncio.run(p.registry.invoke(
+            "files_move", {"plan_id": card["plan_id"], "moves": moves}, _ctx(p, ws, "turn-later"), p.permissions,
+            None, session_allow={"files_move"}, allowed_names={"files_move"},
+        ))
+
+    a = threading.Thread(target=first)
+    a.start()
+    assert first_in.wait(60)
+    b = threading.Thread(target=second)
+    b.start()
+    a.join(120)
+    b.join(120)
+    assert out["first"] == 200
+    assert not out["second"].ok and "already carried out" in (out["second"].error or "")
+    assert captured == [True, True], "both took a full Undo record before the lock"
+    rows = _rows("files_move", p)
+    (failed,) = [r for r in rows if not r.ok]
+    (done,) = [r for r in rows if r.ok]
+    with session_scope(p.engine) as db:
+        assert db.get(UndoJournal, failed.id) is None, "the refused call offers no Undo"
+        assert db.get(UndoJournal, done.id) is not None

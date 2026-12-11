@@ -10,8 +10,10 @@ user approves) in one call:
 * EVERY move is checked before ANY is made: the file is there and is a
   plain file, the new name is free (nothing is ever written over), no two
   moves end on the same name, no move starts where another ends, and no move
-  touches a hidden file or Git's or Iron Jarvis's own files. One problem and
-  nothing is moved.
+  touches a hidden file or Git's or Iron Jarvis's own files. A copy set
+  aside names the file it is the same as (``same_as``), and the two are
+  compared byte for byte under the lock: a copy changed since its plan, or
+  whose twin is gone, is never set aside. One problem and nothing is moved.
 * All or nothing while it runs: a move that fails puts back the ones made
   before it, and the words say what (if anything) could not be put back.
 * ONE journal row, kind ``files_rename``: the list of every move, the inverse
@@ -96,31 +98,47 @@ def _sensitive(value: str, ws: Path) -> str:
     except ValueError:
         rel_parts = parts
     if any(str(x).startswith(".") and x != ".." for x in rel_parts):
-        return f"{value} is a hidden file or inside a hidden folder, and files_move leaves those alone."
+        return f"{value} is a hidden file or inside a hidden folder, and those are left alone."
     try:
         from ..core.auto_approve import sensitive_kind
 
         if sensitive_kind(value, ws):
-            return f"{value} is one of Git's or Iron Jarvis's own files, and files_move leaves those alone."
+            return f"{value} is one of Git's or Iron Jarvis's own files, and those are left alone."
     except Exception:  # noqa: BLE001 — the hidden-name rule above still holds
         pass
     return ""
 
 
-def plan_moves(args: dict[str, Any], ctx: ToolContext, stamp: str, *, check_state: bool = True) -> MovePlan:
+def _same_bytes(a: Path, b: Path) -> bool:
+    """True when the two files hold the very same bytes (sizes, then SHA-256)."""
+    from .folder_sort import file_hash
+
+    try:
+        return a.stat().st_size == b.stat().st_size and file_hash(a) == file_hash(b)
+    except OSError:
+        return False
+
+
+def plan_moves(args: dict[str, Any], ctx: ToolContext, stamp: str, *, check_state: bool = True,
+               check_copies: bool = True) -> MovePlan:
     """Every move resolved and checked BEFORE any is made. Raises
     :class:`MoveRefused` in words. ``check_state`` False tests only WHERE the
-    paths point (a rehearsal after a held change). BLOCKING."""
+    paths point (a rehearsal after a held change). ``check_copies`` False
+    skips comparing each copy set aside with the file it is the same as
+    (the Undo capture; the call itself compares them under the lock).
+    BLOCKING."""
     raw = args.get("moves") if isinstance(args, dict) else None
     if not isinstance(raw, list) or not raw:
         raise MoveRefused("Say which files to move.")
     if len(raw) > MAX_MOVES:
-        raise MoveRefused(f"That is {len(raw)} moves; one call makes at most {MAX_MOVES}. Split the list.")
+        raise MoveRefused(f"That is {len(raw)} files; at most {MAX_MOVES} are moved at once. Split the list.")
     ws = Path(ctx.workspace)
     base = trash_base(ctx.config.home, stamp)
     plan = MovePlan()
     seen_src: dict[str, str] = {}
     seen_dst: dict[str, str] = {}
+    #: A copy set aside -> the file it is the same as (absolute).
+    same_as: dict[str, Path] = {}
     for item in raw:
         if not isinstance(item, dict):
             raise MoveRefused("Each move needs a file (from) and where it goes (to).")
@@ -131,7 +149,10 @@ def plan_moves(args: dict[str, Any], ctx: ToolContext, stamp: str, *, check_stat
         dst_raw = "" if trash else str(item.get("to") or "").strip()
         if not trash and not dst_raw:
             raise MoveRefused(f"Say where {src_raw} goes (to), or set it aside (trash).")
-        for value in (src_raw, dst_raw):
+        twin_raw = str(item.get("same_as") or "").strip() if trash else ""
+        if trash and not twin_raw:
+            raise MoveRefused(f"Say which file {src_raw} is the same as (same_as); only a copy is set aside.")
+        for value in (src_raw, dst_raw, twin_raw):
             if value:
                 why = _sensitive(value, ws)
                 if why:
@@ -141,6 +162,13 @@ def plan_moves(args: dict[str, Any], ctx: ToolContext, stamp: str, *, check_stat
         except Exception as exc:  # noqa: BLE001 — words, never a crash
             raise MoveRefused(f"{src_raw} is outside this chat's folder ({ws}): {exc}") from exc
         if trash:
+            try:
+                twin = safe_path(ws, twin_raw)
+            except Exception as exc:  # noqa: BLE001
+                raise MoveRefused(f"{twin_raw} is outside this chat's folder ({ws}): {exc}") from exc
+            if os.path.normcase(str(twin)) == os.path.normcase(str(src)):
+                raise MoveRefused(f"{_shown(src, ws)} cannot be a copy of itself. Nothing was moved.")
+            same_as[os.path.normcase(str(src))] = twin
             dst = base / Path(*[p for p in _shown(src, ws).split("/") if p not in ("", ".", "..")] or [src.name])
         else:
             try:
@@ -162,19 +190,40 @@ def plan_moves(args: dict[str, Any], ctx: ToolContext, stamp: str, *, check_stat
         plan.moves.append(Move(src=src, dst=dst, trash=trash))
     for m in plan.moves:
         if os.path.normcase(str(m.dst)) in seen_src:
-            raise MoveRefused(f"{_shown(m.dst, ws)} is moved away in the same list; move it in a call of its own first.")
+            raise MoveRefused(f"{_shown(m.dst, ws)} is moved away in the same list, so nothing can take its name "
+                              "yet. Give it another name.")
+    trashed = {os.path.normcase(str(m.src)) for m in plan.moves if m.trash}
+    for key, twin in same_as.items():
+        if os.path.normcase(str(twin)) in trashed:
+            raise MoveRefused(f"{_shown(twin, ws)} is set aside too, so {_shown(Path(key), ws)} would be the only "
+                              "one left. Keep one of them. Nothing was moved.")
     if check_state:
         for m in plan.moves:
             if os.path.islink(m.src) or not m.src.is_file():
                 raise MoveRefused(f"There is no file at {m.src}. Nothing was moved.")
             if os.path.lexists(m.dst):
-                raise MoveRefused(f"{_shown(m.dst, ws)} already exists, and files_move never writes over a file. "
+                raise MoveRefused(f"{_shown(m.dst, ws)} already exists, and a file is never written over. "
                                   "Nothing was moved.")
             parent = m.dst.parent
             while not parent.exists():
                 parent = parent.parent
             if not parent.is_dir():
                 raise MoveRefused(f"{_shown(parent, ws)} is a file, so nothing can go inside it. Nothing was moved.")
+        if check_copies:
+            # "The same as" must still be true NOW: a plan can sit on its card
+            # for hours, and a copy set aside must never be the last version.
+            for m in plan.moves:
+                if not m.trash:
+                    continue
+                twin = same_as[os.path.normcase(str(m.src))]
+                if os.path.islink(twin) or not twin.is_file():
+                    raise MoveRefused(f"{_shown(twin, ws)} is gone, so {_shown(m.src, ws)} may be the only one left; "
+                                      "it was not set aside. Nothing was moved. Press Keep on its row, or ask for "
+                                      "a new plan.")
+                if not _same_bytes(m.src, twin):
+                    raise MoveRefused(f"{_shown(m.src, ws)} is no longer the same as {_shown(twin, ws)} (one of them "
+                                      "changed since the plan was made), so it was not set aside. Nothing was "
+                                      "moved. Press Keep on its row, or ask for a new plan.")
     made: list[str] = []
     for m in plan.moves:
         chain: list[Path] = []
@@ -402,8 +451,9 @@ class FilesMoveTool(Tool):
     description = (
         "Move or rename MANY files inside the chat's folder in ONE call, with ONE Undo that puts "
         "every file back. Give `moves`: a list of {from, to} (absolute, or relative to the chat's "
-        "folder; a bare name keeps the file's folder). A copy to set aside gets {from, trash: true} "
-        "and goes to Iron Jarvis's trash folder, never deleted. Every move is checked first and "
+        "folder; a bare name keeps the file's folder). A copy to set aside gets {from, trash: true, "
+        "same_as: the file it is the same as}; it goes to Iron Jarvis's trash folder, never deleted, "
+        "and only while the two hold the very same bytes. Every move is checked first and "
         "nothing is written over: one problem and nothing moves. Use it for a sort or tidy-up of "
         "several files; one file is rename_file."
     )
@@ -412,13 +462,14 @@ class FilesMoveTool(Tool):
         "properties": {
             "moves": {
                 "type": "array",
-                "description": "Every move: {from, to} or {from, trash: true}.",
+                "description": "Every move: {from, to} or {from, trash: true, same_as}.",
                 "items": {
                     "type": "object",
                     "properties": {
                         "from": {"type": "string"},
                         "to": {"type": "string"},
                         "trash": {"type": "boolean"},
+                        "same_as": {"type": "string"},
                     },
                     "required": ["from"],
                 },
@@ -430,6 +481,7 @@ class FilesMoveTool(Tool):
     preflight_state_tests = (
         "every file is where its move starts, and nothing has its new name yet",
         "the sorting plan named is there, belongs to this folder and is not written yet",
+        "each copy set aside still holds the very same bytes as the file it is the same as",
     )
 
     def __init__(self) -> None:
@@ -475,7 +527,7 @@ class FilesMoveTool(Tool):
 
         def _capture() -> "dict[str, Any] | None":
             try:
-                plan = plan_moves(args, ctx, stamp)
+                plan = plan_moves(args, ctx, stamp, check_copies=False)
             except MoveRefused:
                 return None
             return envelope(plan, Path(ctx.workspace), plan_id=str(args.get("plan_id") or ""), stamp=stamp)
@@ -492,7 +544,6 @@ class FilesMoveTool(Tool):
         plan_id = str(args.get("plan_id") or "").strip()
 
         def _run() -> ToolResult:
-            from . import folder_sort as F
             from . import stack as S
 
             with MOVES_LOCK:
@@ -500,6 +551,13 @@ class FilesMoveTool(Tool):
                     plan = self._plan_problem(plan_id, ctx) if plan_id else None
                     moves = plan_moves(args, ctx, stamp)
                 except MoveRefused as exc:
+                    if desc is not None:
+                        # Refused before ANY move: this call moved nothing, so
+                        # its Undo must hold nothing either. (Its capture ran
+                        # outside the lock and may list files another press
+                        # moved meanwhile; an empty list is dropped when the
+                        # failed call is settled.)
+                        desc["pre_inline"] = envelope(MovePlan(), ws, plan_id=plan_id, stamp=stamp)["pre_inline"]
                     return ToolResult(ok=False, error=str(exc))
                 if desc is not None:
                     # What the journal keeps is exactly what is about to run.

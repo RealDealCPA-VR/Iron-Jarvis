@@ -219,6 +219,7 @@ class StackPlanTool(Tool):
         plan = F.new_plan(
             root=root, rows=rows, skipped=prep.skipped, offers=prep.offers, workspace=ws,
             thread_id=getattr(ctx, "thread_id", ""), turn_id=_turn_of(ctx), local_only=current_scope().on,
+            blocked=prep.blocked,
         )
         await asyncio.to_thread(S.save_plan, ctx.config.home, plan)
         card = F.card_of(plan)

@@ -147,15 +147,18 @@ a plan on a card under its reply, headed with the folder's name, such as
 - **A file that is there twice** (the very same bytes) reads **Set aside,
   the same as bill_01.pdf**. Confirm moves the extra copy into Iron Jarvis's
   trash folder: it is never deleted, and Undo brings it back. Press **Keep**
-  to leave it where it is.
+  to leave it where it is. Confirm compares the two files again first: if
+  either has changed since the plan was made, or the file it matches is
+  gone, nothing is moved and the card says which row needs **Keep**.
 - **A file the plan could not place** reads **Stays here**.
 - **A PDF with several pages** inside the folder may hold several documents:
   the card says so ("scan.pdf has 60 pages and may hold several documents")
   and **Sort it into documents** makes that PDF's own plan, the scanned-pile
   card above, under the folder's card.
 - **Left as they are**: hidden files, files still downloading, folders that
-  hold a code project, folders more than 4 levels deep, and anything past
-  200 files are never moved; the card names them.
+  hold a code project, folders more than 4 levels deep, links, and anything
+  past 200 files are never moved, and nothing is put into those folders;
+  the card names them. A file whose new place is taken stays where it is.
 - **Confirm** moves every file at once and never writes over a file. The
   card then lists where each file went (press one to open it) and one
   **Undo** puts every file back where it was. A file you renamed or moved
