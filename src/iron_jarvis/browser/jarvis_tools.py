@@ -80,6 +80,11 @@ async def jarvis_status(runtime: Any) -> dict[str, Any]:
         "sites": sites,
         # 07-b: the folder its downloads are saved in (the card names it).
         "downloads": str(getattr(backend, "downloads_dir", "") or ""),
+        # 07-c: a task being recorded in it (its steps so far), or one that
+        # ended by itself and waits for Stop to hand it over.
+        "recording": bool(view.get("recording")),
+        "recorded_steps": int(view.get("recorded_steps") or 0),
+        "recording_ended": str(view.get("recording_ended") or ""),
     }
 
 

@@ -51,6 +51,13 @@ class FakePageHost:
         #: 07-b: clicking the element with this id opens this address (a
         #: button that leads to the next page of a recorded task).
         self.click_goes: dict[str, str] = {}
+        #: 07-c: a window the person sees (recording a task).
+        self.visible = False
+        #: 07-c: the recorder: each page's binding sink, the steps with no
+        #: binding (taken by ``record_take``), and the recorder's idle stop.
+        self._record_sinks: dict[int, Any] = {}
+        self._record_queue: list[dict[str, Any]] = []
+        self.record_idle = False
 
     # -- life --------------------------------------------------------------
     async def start(self) -> None:
@@ -107,6 +114,40 @@ class FakePageHost:
 
     async def clear_site(self, host: str) -> None:
         self.cleared.append(host)
+
+    # -- 07-c: the recorder (``EdgePageHost.record_pump`` / ``record_stop``) --
+    async def record_pump(self, page: FakePage, on_step: Any) -> dict[str, Any]:
+        self.calls.append(("record_pump", page.url))
+        self._record_sinks[id(page)] = on_step
+        taken, self._record_queue = self._record_queue, []
+        return {"steps": taken, "url": page.url, "idle": self.record_idle}
+
+    async def record_stop(self, page: FakePage) -> list[dict[str, Any]]:
+        self.calls.append(("record_stop", page.url))
+        taken, self._record_queue = self._record_queue, []
+        return taken
+
+    def person(self, step: dict[str, Any], *, binding: bool = True, page: "FakePage | None" = None) -> None:
+        """The person takes ``step`` in the recording window: sent through the
+        binding as it happens (or, with ``binding`` False, kept for the next
+        ``record_take``), with the page it was taken on."""
+        import json as _json
+
+        page = page or self._pages[0]
+        sent = {"step": step, "url": page.url}
+        sink = self._record_sinks.get(id(page))
+        if binding and sink is not None:
+            sink(_json.dumps(sent))
+        else:
+            self._record_queue.append(sent)
+
+    def person_goes(self, url: str, page: "FakePage | None" = None) -> None:
+        """The window moves to ``url`` (an address typed, or a click's result)."""
+        page = page or self._pages[0]
+        title, text, elements = self.sites.get(url, (f"Page at {url}", "", []))
+        page.url, page.title, page.text = url, title, text
+        page.elements = [dict(e) for e in elements]
+        page.version += 1
 
     # -- the page reader ---------------------------------------------------
     def _element(self, page: FakePage, params: dict[str, Any]) -> dict[str, Any]:

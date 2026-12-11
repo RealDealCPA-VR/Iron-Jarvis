@@ -157,6 +157,24 @@ export function stepForKey(key: string, el: Element | null, at = Date.now()): Re
   return step;
 }
 
+// --- where the steps go ---------------------------------------------------------
+
+/** Next leaps 07-c: where a step goes. The add-on's worker by default
+ *  (`chrome.runtime.sendMessage`); the Jarvis browser's page reader
+ *  (`content/managed.ts`) sends them to Iron Jarvis instead, as each happens. */
+export type StepSink = (step: RecordedStep) => void;
+export type IdleSink = () => void;
+
+let stepSink: StepSink | null = null;
+let idleSink: IdleSink | null = null;
+
+/** Send steps (and the idle stop) somewhere other than the add-on's worker;
+ *  `null` puts the worker back. */
+export function setRecordingSinks(step: StepSink | null, idle: IdleSink | null = null): void {
+  stepSink = step;
+  idleSink = idle;
+}
+
 // --- the live recording -------------------------------------------------------
 
 let active = false;
@@ -179,7 +197,11 @@ function armIdle(): void {
     }
     stopRecording();
     try {
-      void chrome.runtime.sendMessage({ kind: RECORD_IDLE_KIND }).catch(() => {});
+      if (idleSink) {
+        idleSink();
+      } else {
+        void chrome.runtime.sendMessage({ kind: RECORD_IDLE_KIND }).catch(() => {});
+      }
     } catch {
       // Nobody to tell.
     }
@@ -193,7 +215,11 @@ function send(step: RecordedStep | null): void {
   }
   armIdle();
   try {
-    void chrome.runtime.sendMessage({ kind: RECORDED_STEP_KIND, step }).catch(() => {});
+    if (stepSink) {
+      stepSink(step);
+    } else {
+      void chrome.runtime.sendMessage({ kind: RECORDED_STEP_KIND, step }).catch(() => {});
+    }
   } catch {
     // The add-on was reloaded under this page: nobody to tell.
   }

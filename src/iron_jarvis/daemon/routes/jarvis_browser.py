@@ -19,6 +19,12 @@
   its standing OK for the recording as it is now is live.
 * ``POST /browser/jarvis/replays/{schedule}/allow`` 07-b: the person's yes,
   naming every site (``browser/replay.allow_schedule``).
+* ``POST /browser/jarvis/record/start``  07-c: record a task in the Jarvis
+  browser itself: its window opens for the person, with the recorder in every
+  page; nothing else is done in it until Stop.
+* ``POST /browser/jarvis/record/stop``   07-c: end it; answers ``{steps,
+  dropped, ended}`` for the review on the card. Saved through
+  ``POST /browser/recordings``, as a recording made in the sidebar is.
 * ``GET  /browser/jarvis/view``          the latest picture of the tab in front
   and its SITE only (scheme and host). The card asks for it only while it is
   on screen; it never starts Edge and never counts as use.
@@ -47,6 +53,11 @@ NEVER_UNATTENDED = (
     "Nothing was changed."
 )
 
+
+#: 07-c: recording needs the Jarvis browser switched on.
+RECORD_OFF = (
+    "The Jarvis browser is off. Switch it to Read pages only or Read and act on its card first."
+)
 
 #: 07-b: the yes could not be written; nothing of it was kept.
 ALLOW_FAILED = "Running with nobody there could not be allowed just now. Nothing was changed."
@@ -93,6 +104,28 @@ def register(app: FastAPI, d: Any) -> None:
             raise HTTPException(status_code=404, detail=NO_BROWSER)
         try:
             return dict(await runtime.backend.open_window())
+        except BrowserError as exc:
+            raise HTTPException(status_code=409, detail=exc.message) from exc
+
+    @app.post("/browser/jarvis/record/start")
+    async def jarvis_browser_record_start() -> dict[str, Any]:
+        runtime = _jarvis(d)
+        if runtime is None:
+            raise HTTPException(status_code=404, detail=NO_BROWSER)
+        if runtime.access() == "off":
+            raise HTTPException(status_code=409, detail=RECORD_OFF)
+        try:
+            return dict(await runtime.backend.start_recording())
+        except BrowserError as exc:
+            raise HTTPException(status_code=409, detail=exc.message) from exc
+
+    @app.post("/browser/jarvis/record/stop")
+    async def jarvis_browser_record_stop() -> dict[str, Any]:
+        runtime = _jarvis(d)
+        if runtime is None:
+            raise HTTPException(status_code=404, detail=NO_BROWSER)
+        try:
+            return dict(await runtime.backend.stop_recording())
         except BrowserError as exc:
             raise HTTPException(status_code=409, detail=exc.message) from exc
 

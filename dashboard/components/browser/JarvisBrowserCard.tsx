@@ -32,6 +32,7 @@ import { ApiError, del, get, patch, post, put } from "@/lib/api";
 import { useApi } from "@/lib/useApi";
 import { Button, Card, ConfirmButton } from "@/components/ui";
 import { LoadFailedLine } from "@/components/LoadFailedLine";
+import { JarvisRecorder } from "@/components/browser/JarvisRecorder";
 
 /** The setting's key; pinned equal to settings/schema.py. */
 export const JARVIS_BROWSER_KEY = "jarvis_browser_access";
@@ -74,6 +75,11 @@ export interface JarvisState {
   sites: JarvisSite[];
   /** 07-b: the folder its downloads are saved in (absolute). */
   downloads?: string;
+  /** 07-c: a task being recorded in it, its steps so far, and why a
+   *  recording ended by itself ("" when it did not). */
+  recording?: boolean;
+  recorded_steps?: number;
+  recording_ended?: string;
 }
 
 interface JarvisView {
@@ -202,7 +208,7 @@ export function JarvisBrowserCard() {
                 variant="primary"
                 size="sm"
                 data-testid="jarvis-browser-open"
-                disabled={Boolean(busy) || windowOpen}
+                disabled={Boolean(busy) || windowOpen || Boolean(data?.recording)}
                 onClick={() =>
                   void act(
                     "open",
@@ -256,6 +262,15 @@ export function JarvisBrowserCard() {
                 </select>
               </label>
             </div>
+            {/* Next leaps 07-c: record a task in the Jarvis browser itself. */}
+            <JarvisRecorder
+              access={access}
+              windowOpen={windowOpen}
+              recording={Boolean(data?.recording)}
+              recordedSteps={Number(data?.recorded_steps || 0)}
+              recordingEnded={String(data?.recording_ended || "")}
+              onChanged={reload}
+            />
             {windowOpen && (
               <p className="text-[12px] text-zinc-400" data-testid="jarvis-browser-window-note">
                 You have the Jarvis browser open. Jarvis does nothing in it until you close it.

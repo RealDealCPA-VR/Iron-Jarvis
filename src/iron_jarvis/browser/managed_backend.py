@@ -126,6 +126,18 @@ WINDOW_OPEN = (
     "You have the Jarvis browser open. Nothing was done in it. When you have "
     "finished signing in, close its window and ask again."
 )
+#: 07-c: a task is being recorded in the Jarvis browser itself (the person
+#: is using its window): nothing else is done in it until they stop.
+RECORDING_OPEN = (
+    "You are recording a task in the Jarvis browser. Nothing else was done in it. "
+    "Stop the recording on the Jarvis browser card first."
+)
+#: 07-c: the binding the page reader sends each recorded step through
+#: (``content/managed.ts``'s ``RECORD_BINDING``).
+RECORD_BINDING = "__ironJarvisRecordStep"
+#: 07-c: how often the recording window's pages are looked at (a new page
+#: gets the recorder; steps with no binding are taken).
+RECORD_POLL_S = 0.5
 LOCAL_ONLY = (
     "This is Local only work, so the Jarvis browser opens only pages on this PC and "
     "your own network. It opened nothing, and no page was read or sent anywhere."
@@ -321,9 +333,13 @@ class EdgePageHost:
     def __init__(
         self, *, edge: str, profile: Path, reader: str, node: str = "",
         downloads: "Path | None" = None, on_download: "Callable[[dict[str, Any]], Any] | None" = None,
-        local_only: bool = False,
+        local_only: bool = False, visible: bool = False,
     ) -> None:
         self._edge = edge
+        #: 07-c: a window the person sees (recording a task); headless otherwise.
+        self.visible = bool(visible)
+        #: 07-c: the CDP sessions the record binding was added on.
+        self._armed: set[int] = set()
         #: 07-c: Edge behind the refusing proxy (Local only work).
         self.local_only = bool(local_only)
         self._refuser: Any = None
@@ -355,7 +371,7 @@ class EdgePageHost:
         self._ctx = await pw.chromium.launch_persistent_context(
             str(self._profile),
             executable_path=self._edge,
-            headless=True,
+            headless=not self.visible,
             viewport=dict(VIEWPORT),
             # 07-b: a download is accepted and saved into the folder the card
             # names, then goes through the same verified list as Your
@@ -530,6 +546,43 @@ class EdgePageHost:
         self._worlds[id(page)] = (page, session, frame_id, loader, context_id)
         return session, context_id
 
+    async def record_pump(self, page: Any, on_step: "Callable[[str], None]") -> dict[str, Any]:
+        """07-c: the recorder in ``page``'s document: the binding the page
+        reader sends each step through (added once per CDP session; the world
+        is made afresh after it so the binding is in it), then
+        ``record_start`` (idempotent per document) and ``record_take`` (steps
+        that had no binding to go to). ``on_step`` gets each binding call's
+        payload. ``{"steps": [...], "url": str, "idle": bool}``."""
+        session, _ctx = await self._world(page)
+        if id(session) not in self._armed:
+            self._armed.add(id(session))
+
+            def _called(event: Any) -> None:
+                if isinstance(event, dict) and event.get("name") == RECORD_BINDING:
+                    on_step(str(event.get("payload") or ""))
+
+            session.on("Runtime.bindingCalled", _called)
+            await session.send("Runtime.enable")
+            await session.send(
+                "Runtime.addBinding", {"name": RECORD_BINDING, "executionContextName": WORLD_NAME}
+            )
+            await self._world(page, fresh=True)
+        await self.page_call(page, "record_start", {})
+        taken = await self.page_call(page, "record_take", {})
+        result = dict(taken.get("result") or {}) if taken.get("ok") else {}
+        return {
+            "steps": list(result.get("steps") or []),
+            "url": self.page_url(page),
+            "idle": result.get("idle") is True,
+        }
+
+    async def record_stop(self, page: Any) -> list[Any]:
+        """07-c: stop the recorder in ``page``'s document; the steps it still
+        held."""
+        reply = await self.page_call(page, "record_stop", {})
+        result = dict(reply.get("result") or {}) if reply.get("ok") else {}
+        return list(result.get("steps") or [])
+
     async def page_call(self, page: Any, op: str, params: dict[str, Any]) -> dict[str, Any]:
         """Run one of the six page operations in the page's isolated world."""
         expression = f"globalThis.{READER_ENTRY}({json.dumps(op)}, {json.dumps(params)})"
@@ -656,6 +709,13 @@ class ManagedBackend:
         self._last_used = 0.0
         self._window: Any = None
         self._view: dict[str, Any] = {}
+        #: 07-c: a task being recorded in the Jarvis browser itself, until
+        #: Stop takes it (``recording()`` is False once it ended by itself).
+        self._recording: Any = None
+        self._record_task: "asyncio.Task[None] | None" = None
+        #: What the recording pump awaits between two looks (tests pass a
+        #: waiter they release).
+        self.record_wait: "Callable[[float], Awaitable[Any]]" = asyncio.sleep
 
     # -- what the card and the status read (never start anything) ------------
 
@@ -679,15 +739,28 @@ class ManagedBackend:
         self._window_gone(proc)
         return False
 
+    def recording(self) -> bool:
+        """07-c: whether a task is being recorded in the Jarvis browser now
+        (its window is the person's until they stop)."""
+        with self._state:
+            rec = self._recording
+        return rec is not None and not rec.ended
+
     def status(self) -> dict[str, Any]:
         with self._state:
             running, tabs = self._running, len(self._ids)
+            rec = self._recording
         return {
             "connected": running,
             "browser_name": "Jarvis browser",
             "tab_count": tabs if running else 0,
             "window_open": self.window_open(),
             "host_permission": True,
+            # 07-c: recording a task in it (how many steps so far), and
+            # whether a recording that ended by itself waits to be taken.
+            "recording": rec is not None and not rec.ended,
+            "recorded_steps": rec.count() if rec is not None else 0,
+            "recording_ended": str(rec.ended) if rec is not None else "",
         }
 
     def last_used(self) -> float:
@@ -723,6 +796,8 @@ class ManagedBackend:
         caller that names no method is told only of the window."""
         if self.window_open():
             return WINDOW_OPEN
+        if self.recording():
+            return RECORDING_OPEN
         if method and _local_only_now():
             return self.local_refusal(method, params)
         return ""
@@ -797,6 +872,9 @@ class ManagedBackend:
         except asyncio.TimeoutError:
             raise _refuse(BUSY) from None
         try:
+            if self.recording():
+                # 07-c: read again under the lock a recording starts under.
+                raise _refuse(RECORDING_OPEN)
             if want_local is True and not opening_now:
                 # Read again under the lock: a command that is not an open
                 # never starts (or restarts) Edge for Local only work.
@@ -831,7 +909,7 @@ class ManagedBackend:
 
     # -- life (browser thread) -------------------------------------------------
 
-    async def _ensure_started(self, want_local: "bool | None" = None) -> None:
+    async def _ensure_started(self, want_local: "bool | None" = None, visible: bool = False) -> None:
         """Edge running, of the kind asked for (07-c): ``True`` behind the
         refusing proxy, ``False`` without it, ``None`` whichever runs (a new
         one without it). A running Edge of the other kind is closed first
@@ -845,7 +923,7 @@ class ManagedBackend:
         if host is not None:
             await self._drop_host()
         local = bool(want_local)
-        host = await self._make_host(local)
+        host = await self._make_host(local, visible)
         try:
             await asyncio.wait_for(host.start(), START_TIMEOUT_S)
         except BrowserError:
@@ -875,11 +953,13 @@ class ManagedBackend:
         if self._watcher is None or self._watcher.done():
             self._watcher = asyncio.get_running_loop().create_task(self._watch_idle())
 
-    async def _make_host(self, local: bool = False) -> Any:
+    async def _make_host(self, local: bool = False, visible: bool = False) -> Any:
         if self._factory is not None:
             host = self._factory()
             with contextlib.suppress(Exception):
                 host.local_only = bool(local)
+            with contextlib.suppress(Exception):
+                host.visible = bool(visible)
             return host
         edge = await asyncio.to_thread(self._edge_finder)
         if not edge:
@@ -897,7 +977,7 @@ class ManagedBackend:
         return EdgePageHost(
             edge=edge, profile=self.profile, reader=reader, node=node,
             downloads=self.downloads_dir, on_download=self.note_download,
-            local_only=local,
+            local_only=local, visible=visible,
         )
 
     async def _drop_host(self) -> None:
@@ -927,6 +1007,9 @@ class ManagedBackend:
         an action in progress is never idle."""
         with self._state:
             if not self._running:
+                return False
+            if self._recording is not None and not self._recording.ended:
+                # 07-c: the person is recording in it: never closed under them.
                 return False
             moment = self._clock() if now is None else float(now)
             return moment - self._last_used >= self.idle_s
@@ -990,6 +1073,8 @@ class ManagedBackend:
         visible Edge window for the user. Returns ``{opened, already}``."""
         if self.window_open():
             return {"opened": True, "already": True}
+        if self.recording():
+            raise _refuse(RECORDING_OPEN)
         if self._thread.running():
             try:
                 await asyncio.wait_for(self._thread.run(self._drop_for_window()), LOCK_WAIT_S + 15.0)
@@ -1042,6 +1127,150 @@ class ManagedBackend:
         await asyncio.to_thread(self._window_ender, proc)
         self._window_gone(proc)
         return True
+
+    # -- 07-c: recording a task in the Jarvis browser itself --------------------
+
+    async def start_recording(self) -> dict[str, Any]:
+        """Open the Jarvis browser in a window the person sees, with the
+        recorder in every page (``content/recorder.ts`` in the page reader's
+        isolated world). Nothing else is done in it until :meth:`stop_recording`
+        (every command is refused with :data:`RECORDING_OPEN`). Refused while
+        the sign-in window is open and in Local only work. Returns
+        ``{recording, already}``."""
+        if self.window_open():
+            raise _refuse(WINDOW_OPEN)
+        if _local_only_now():
+            raise _refuse(LOCAL_ONLY)
+        try:
+            return await asyncio.wait_for(
+                self._thread.run(self._start_recording()), START_TIMEOUT_S + LOCK_WAIT_S + HARD_EXTRA_S
+            )
+        except asyncio.TimeoutError:
+            raise _refuse(BUSY) from None
+
+    async def _start_recording(self) -> dict[str, Any]:
+        from .jarvis_recorder import JarvisRecording
+
+        if self._lock is None:
+            self._lock = asyncio.Lock()
+        try:
+            await asyncio.wait_for(self._lock.acquire(), LOCK_WAIT_S)
+        except asyncio.TimeoutError:
+            raise _refuse(BUSY) from None
+        try:
+            # Checked and set under the lock every command takes.
+            if self.recording():
+                return {"recording": True, "already": True}
+            if self._host is not None:
+                await self._drop_host()
+            await self._ensure_started(False, visible=True)
+            rec = JarvisRecording(self._clock())
+            with self._state:
+                self._recording = rec
+            await self.pump_recording()
+            self._record_task = asyncio.get_running_loop().create_task(self._record_loop(rec))
+            return {"recording": True, "already": False}
+        finally:
+            self._lock.release()
+
+    def _on_recorded(self, rec: Any, payload: str) -> None:
+        """One step from the binding: ``{"step", "url"}`` as JSON (untrusted:
+        :class:`~iron_jarvis.browser.jarvis_recorder.JarvisRecording` keeps
+        only a step's shape). Never raises."""
+        try:
+            sent = json.loads(payload)
+        except (TypeError, ValueError):
+            return
+        if isinstance(sent, dict) and rec is self._recording and not rec.ended:
+            rec.add_step(sent.get("step"), self._clock(), sent.get("url") or "")
+
+    async def pump_recording(self) -> None:
+        """BROWSER THREAD: one look at every page of the recording window:
+        the recorder started in a new page, the page each shows, the steps
+        that had no binding to go to. A window the person closed ends the
+        recording ("The recording window was closed.")."""
+        from .jarvis_recorder import ENDED_IDLE, ENDED_WINDOW
+
+        with self._state:
+            rec = self._recording
+        if rec is None or rec.ended:
+            return
+        host = self._host
+        if host is None or not host.alive() or not host.pages():
+            rec.end(ENDED_WINDOW)
+            if host is not None:
+                await self._drop_host()
+            return
+        for page in list(host.pages()):
+            try:
+                got = await asyncio.wait_for(
+                    host.record_pump(page, lambda payload, r=rec: self._on_recorded(r, payload)),
+                    ACTION_TIMEOUT_S,
+                )
+            except Exception:  # noqa: BLE001 — a page mid-load: the next look
+                continue
+            now = self._clock()
+            rec.add_page(got.get("url") or "", now)
+            for sent in got.get("steps") or ():
+                if isinstance(sent, dict):
+                    rec.add_step(sent.get("step"), now, sent.get("url") or "")
+            if got.get("idle"):
+                rec.end(ENDED_IDLE)
+        if rec.ended:
+            # Ended by itself: the window the person saw goes (the steps stay
+            # for Stop to take); the next task starts a browser of its own.
+            await self._drop_host()
+
+    async def _record_loop(self, rec: Any) -> None:
+        try:
+            while self._recording is rec and not rec.ended:
+                await self.record_wait(RECORD_POLL_S)
+                if self._recording is not rec or rec.ended:
+                    return
+                await self.pump_recording()
+        except asyncio.CancelledError:
+            return
+        except Exception:  # noqa: BLE001 — the recording stays; Stop takes it
+            logger.warning("the Jarvis browser's recording pump stopped", exc_info=True)
+
+    async def stop_recording(self) -> dict[str, Any]:
+        """End the recording: the last steps taken, the recorder stopped, the
+        window closed. Returns ``{steps, dropped, ended}`` for the person's
+        review (nothing is saved here), or ``{steps: [], none: True}`` when
+        no recording was there."""
+        if not self._thread.running():
+            with self._state:
+                rec, self._recording = self._recording, None
+            return rec.result() if rec is not None else {"steps": [], "dropped": 0, "ended": "", "none": True}
+        try:
+            return await asyncio.wait_for(self._thread.run(self._stop_recording()), LOCK_WAIT_S + 30.0)
+        except asyncio.TimeoutError:
+            raise _refuse(BUSY) from None
+
+    async def _stop_recording(self) -> dict[str, Any]:
+        with self._state:
+            rec = self._recording
+        if rec is None:
+            return {"steps": [], "dropped": 0, "ended": "", "none": True}
+        task, self._record_task = self._record_task, None
+        if task is not None:
+            task.cancel()
+        host = self._host
+        if not rec.ended and host is not None and host.alive():
+            await self.pump_recording()
+            for page in list(host.pages()):
+                try:
+                    left = await asyncio.wait_for(host.record_stop(page), ACTION_TIMEOUT_S)
+                except Exception:  # noqa: BLE001
+                    continue
+                now = self._clock()
+                for sent in left or ():
+                    if isinstance(sent, dict):
+                        rec.add_step(sent.get("step"), now, sent.get("url") or "")
+        with self._state:
+            self._recording = None
+        await self._drop_host()
+        return rec.result()
 
     # -- the live view (never starts the browser) ------------------------------
 
