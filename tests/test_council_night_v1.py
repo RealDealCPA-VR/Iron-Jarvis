@@ -26,6 +26,7 @@ tool — and the night clock and the card-wait clock are injected.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import itertools
 from datetime import datetime
 from pathlib import Path
@@ -44,7 +45,9 @@ from iron_jarvis.harness import night_morning as M
 from iron_jarvis.hosted import proof as PROOF
 from iron_jarvis.hosted import service as hosted_service
 from iron_jarvis.hosted import store
+from iron_jarvis.hosted.claude import PER_USE_KEY_WORDS
 from iron_jarvis.hosted.driver import Ask
+from iron_jarvis.providers import cli_auth
 from tests.test_build_accounts_v1368 import isolate
 from tests.test_build_attempts_v1397 import CODEX, FIXED, LOCAL, TEST_CMD, WRONG, World, make_calc_repo, wire_models
 from tests.test_build_git_v1375 import no_real_gh
@@ -67,9 +70,27 @@ SCRIPTS = {
 }
 
 
+#: The sign-in reads the night started meanwhile (``codex login status``), by
+#: program: never a real one in a test.
+READS: list[str] = []
+
+
+def _codex_sign_in(monkeypatch, detail: "str | None") -> None:
+    """Codex's own ``codex login status`` as last read (None = not read yet)."""
+    probe = cli_auth.DEFAULT_PROBE
+    if detail is None:
+        monkeypatch.delitem(probe._cache, "codex", raising=False)  # noqa: SLF001
+        return
+    monkeypatch.setitem(probe._cache, "codex",  # noqa: SLF001
+                        cli_auth.CliAuthStatus("codex", True, True, detail, probe._clock()))  # noqa: SLF001
+
+
 @pytest.fixture(autouse=True)
 def _isolated(tmp_path, monkeypatch):
     no_real_gh(monkeypatch)
+    READS.clear()
+    monkeypatch.setattr(cli_auth.DEFAULT_PROBE, "_start", READS.append)
+    _codex_sign_in(monkeypatch, "Logged in using ChatGPT")
     yield from isolate(tmp_path, monkeypatch)
 
 
@@ -81,6 +102,7 @@ def _isolated(tmp_path, monkeypatch):
 class _Live:
     def __init__(self) -> None:
         self.asks: dict[str, Ask] = {}
+        self.driver: Any = None
 
 
 class NightTools(StandInTools):
@@ -88,9 +110,14 @@ class NightTools(StandInTools):
     card: a tool in ``asks`` raises ONE card (``Bash``) before it works and
     waits for its answer (a deny lets it carry on, as a real tool does)."""
 
-    def __init__(self, app, scripts, *, asks: tuple[str, ...] = (), **kw) -> None:
+    def __init__(self, app, scripts, *, asks: tuple[str, ...] = (), per_use: "dict[str, str] | None" = None,
+                 **kw) -> None:
         super().__init__(app, scripts, **kw)
         self.asks = asks
+        #: A tool that says it runs on an API key, and how: "driver" (its
+        #: start frame, kept on the live driver), "notice" (its words in the
+        #: reply) or "usage" (a cost marked per use) — then works 3 s.
+        self.per_use = per_use or {}
         self.answers: list[tuple[str, str, str, str, str]] = []
         self._answered: dict[str, asyncio.Event] = {}
 
@@ -100,6 +127,21 @@ class NightTools(StandInTools):
                  "own_sign_in": True}]
 
     async def _work(self, row: Any, turn: Any) -> None:
+        how = self.per_use.get(row.harness)
+        if how == "driver":
+            from types import SimpleNamespace
+
+            self.live.setdefault(row.id, _Live()).driver = SimpleNamespace(_per_use_key="apiKeyHelper")
+        elif how == "notice":
+            turn.events.append({"type": "notice", "text": PER_USE_KEY_WORDS["ANTHROPIC_API_KEY"], "turn": turn.id})
+        elif how == "usage":
+            turn.events.append({"type": "usage", "input": 10, "output": 5, "cost_usd": 0.01, "per_use": True,
+                                "turn": turn.id})
+        if how in ("driver", "notice"):
+            with contextlib.suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(turn.finished.wait(), timeout=3.0)
+            if turn.finished.is_set():
+                return
         if row.harness in self.asks:
             live = self.live.setdefault(row.id, _Live())
             ask = Ask(id=f"ask_{row.harness}", kind="approval", tool="Bash")
@@ -648,3 +690,145 @@ async def test_chats_night_card_names_the_council_and_its_tools(tmp_path, monkey
     # No council: no council words.
     check = await tool.spend_check({"words": TASK, "folder": str(repo)}, ctx)
     assert "council" not in check.words, check.words
+
+
+# --------------------------------------------------------------------------- #
+# second review: a tool on its plan that is still billed per use never works
+# at night (D-23.3) — its environment's key, Codex's own sign-in, and what
+# the tool itself says when it starts
+# --------------------------------------------------------------------------- #
+
+#: Not shaped like any real credential: only its NAME may ever be said.
+PLACEHOLDER = "placeholder-value-for-a-test"
+
+
+async def test_a_tool_that_would_be_billed_per_use_by_its_sign_in_is_refused_queued_and_greyed(
+    tmp_path, monkeypatch,
+):
+    repo = make_calc_repo(tmp_path / "proj")
+    app = _app(tmp_path, monkeypatch)
+    _costs(monkeypatch)
+    svc = _tools(app)
+
+    async def listed(want: str) -> dict:
+        status, out = await asgi(app, "GET", "/build/night/council-tools")
+        assert status == 200, out
+        return {t["id"]: t for t in out["tools"]}[want]
+
+    # Claude Code with a key in this PC's environment: each name it reads.
+    for name in CN.CLAUDE_KEY_ENV:
+        monkeypatch.setenv(name, PLACEHOLDER)
+        status, out = await _queue(app, repo, TOOLS2)
+        assert status == 409, (name, out)
+        assert out["detail"].startswith(
+            f"Claude Code would use the API key in this PC's environment ({name}), which is billed per use, "
+            "and at night the council works only on your plans"), out
+        assert out["detail"].endswith("so the task was not queued.") and PLACEHOLDER not in out["detail"], out
+        row = await listed("claude-code")
+        assert row["night"] is False and row["why"].startswith("Claude Code would use the API key"), row
+        assert PLACEHOLDER not in row["why"], row
+        monkeypatch.delenv(name)
+    # Codex signed in with an API key (its own words, masked by Codex).
+    _codex_sign_in(monkeypatch, "Logged in using an API key - (masked)")
+    status, out = await _queue(app, repo, TOOLS2)
+    assert status == 409 and out["detail"].startswith(
+        "Codex is signed in with an API key, which is billed per use, and at night"), out
+    assert (await listed("codex"))["why"].startswith("Codex is signed in with an API key"), out
+    # Not read yet: cannot tell, so it is not queued — and a read starts.
+    _codex_sign_in(monkeypatch, None)
+    status, out = await _queue(app, repo, TOOLS2)
+    assert status == 409 and out["detail"].startswith(
+        "Iron Jarvis cannot tell yet whether Codex is signed in with your plan or with an API key"), out
+    assert "codex" in READS, READS
+    # Words it does not know: cannot tell either.
+    _codex_sign_in(monkeypatch, "Logged in some new way")
+    status, out = await _queue(app, repo, TOOLS2)
+    assert status == 409 and out["detail"].startswith("Iron Jarvis cannot tell yet whether Codex"), out
+    assert N.list_tasks(app.state.platform.engine) == [] and svc.created == []
+    # On ChatGPT and no key in the environment: queued.
+    _codex_sign_in(monkeypatch, "Logged in using ChatGPT")
+    status, out = await _queue(app, repo, TOOLS2)
+    assert status == 201, out
+    assert (await listed("claude-code"))["night"] is True and (await listed("codex"))["night"] is True
+
+
+async def test_at_night_a_tool_whose_sign_in_became_per_use_never_starts_and_the_others_run(tmp_path, monkeypatch):
+    repo = make_calc_repo(tmp_path / "proj")
+    app = _app(tmp_path, monkeypatch)
+    _costs(monkeypatch)
+    svc = _tools(app)
+    status, task = await _queue(app, repo, TOOLS2)
+    assert status == 201, task
+    # Set by night. (A stand-in name: with the real one set, the rest of the
+    # night would see an Anthropic key too; the names are pinned above.)
+    monkeypatch.setattr(CN, "CLAUDE_KEY_ENV", ("IJ_TEST_CLAUDE_KEY", *CN.CLAUDE_KEY_ENV))
+    monkeypatch.setenv("IJ_TEST_CLAUDE_KEY", PLACEHOLDER)
+    await night_routes.night_pass(app.state.d)
+    ended = await _ended(app, task["id"], 120)
+    items = {i["tool"]: i for i in _card(app, ended)["items"]}
+    assert [b["harness"] for b in svc.created] == ["codex"], svc.created
+    assert items["claude-code"]["words"].startswith(
+        "Did not start: Claude Code would use the API key in this PC's environment (IJ_TEST_CLAUDE_KEY)"), items
+    assert PLACEHOLDER not in items["claude-code"]["words"]
+    assert items["codex"]["why"] == "finished", items["codex"]
+
+
+def test_what_a_running_tool_says_about_being_billed_per_use_is_read_from_each_signal():
+    from types import SimpleNamespace
+
+    assert CN.per_use_said("Claude Code", SimpleNamespace(driver=SimpleNamespace(_per_use_key="/login managed key")),
+                           []) == PER_USE_KEY_WORDS["/login managed key"]
+    assert CN.per_use_said("Claude Code", None, [{"type": "notice", "text": PER_USE_KEY_WORDS["apiKeyHelper"]}]) \
+        == PER_USE_KEY_WORDS["apiKeyHelper"]
+    assert CN.per_use_said("Claude Code", None, [{"type": "usage", "per_use": True}]) == \
+        "Claude Code reported a cost billed per use."
+    # A subscription (``apiKeySource`` "none"), another notice, a list-price cost: nothing.
+    assert CN.per_use_said("Claude Code", SimpleNamespace(driver=SimpleNamespace(_per_use_key="")),
+                           [{"type": "notice", "text": "Starting Claude Code…"},
+                            {"type": "usage", "cost_usd": 0.2, "list_price": True}]) == ""
+
+
+@pytest.mark.parametrize("how", ["driver", "notice"])
+async def test_at_night_a_tool_that_says_it_runs_on_an_api_key_is_stopped_at_once_and_never_suggested(
+    tmp_path, monkeypatch, how,
+):
+    repo = make_calc_repo(tmp_path / "proj")
+    app = _app(tmp_path, monkeypatch)
+    _costs(monkeypatch)
+    svc = _tools(app, {"claude-code": {"calc.py": FIXED}, "codex": SCRIPTS["codex"]}, per_use={"claude-code": how})
+    say_yes_to_the_check(app, repo)
+    status, task = await _queue(app, repo, TOOLS2)
+    assert status == 201, task
+    await night_routes.night_pass(app.state.d)
+    ended = await _ended(app, task["id"], 120)
+    card = _card(app, ended)
+    items = {i["tool"]: i for i in card["items"]}
+    claude = items["claude-code"]
+    said = PER_USE_KEY_WORDS["apiKeyHelper" if how == "driver" else "ANTHROPIC_API_KEY"]
+    assert claude["words"] == f"Stopped: {said} At night the council works only on your plans, so it was stopped " \
+        "at once.", claude
+    assert claude["session"] in svc.interrupted, (claude, svc.interrupted)
+    # It changed nothing in its copy (it was stopped before it worked).
+    assert card["suggestion"]["pick"] == items["codex"]["id"], card["suggestion"]
+    assert claude["id"] not in [r.get("id") if isinstance(r, dict) else r for r in card["suggestion"]["ranked"]]
+
+
+async def test_at_night_a_tool_whose_reply_ended_billed_per_use_is_never_suggested(tmp_path, monkeypatch):
+    repo = make_calc_repo(tmp_path / "proj")
+    app = _app(tmp_path, monkeypatch)
+    _costs(monkeypatch)
+    # Claude Code's change PASSES the check and is the smaller one: only the
+    # per-use reading keeps it from being suggested.
+    svc = _tools(app, {"claude-code": {"calc.py": FIXED}, "codex": SCRIPTS["codex"]},
+                 per_use={"claude-code": "usage"})
+    say_yes_to_the_check(app, repo)
+    status, task = await _queue(app, repo, TOOLS2)
+    assert status == 201, task
+    await night_routes.night_pass(app.state.d)
+    ended = await _ended(app, task["id"], 120)
+    card = _card(app, ended)
+    items = {i["tool"]: i for i in card["items"]}
+    assert items["claude-code"]["words"] == ("Stopped: Claude Code reported a cost billed per use. At night the "
+                                             "council works only on your plans, so its work is not suggested."), items
+    assert card["suggestion"]["pick"] == items["codex"]["id"], card["suggestion"]
+    assert len(svc.created) == 2

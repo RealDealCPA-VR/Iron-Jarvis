@@ -12,7 +12,13 @@ What is different at night, and only at night:
 * **The seats** (:func:`night_tool_seat`, D-23.3): a coding tool runs only
   on the user's plan or locally — a tool billed per use, or one that signs
   in by itself (Iron Jarvis cannot tell whether that is a plan or pay per
-  use), does not start; neither does a tool under Local only. Models keep
+  use), does not start; neither does a tool under Local only. A tool on
+  its plan may still sign in with an API key, billed per use
+  (:func:`sign_in_refusal`): Claude Code with an API key in this PC's
+  environment, and Codex signed in with an API key or not read yet, do not
+  start; and a Claude Code that says at its start it runs on an API key
+  (its helper or a Console key) is stopped at once (
+  read by ``council.run_tool`` every second, :func:`per_use_said`). Models keep
   the night's own pay-per-use limit (``attempts.check_target(...,
   every_pick=True)``, default $0).
 * **The mode** (:func:`night_mode`): the night's allow-list
@@ -97,6 +103,31 @@ NIGHT_NEAR_LIMIT = (
     "{label} would run on {name}, which is at {percent}% {where} — nothing new starts on an account at "
     "{floor} or more.{reset} Nothing started."
 )
+#: D-23.3: a tool on its plan that would still be billed per use, by the
+#: credential's NAME (never its value).
+NIGHT_ENV_KEY = (
+    "{label} would use the API key in this PC's environment ({name}), which is billed per use, and at night "
+    "the council works only on your plans and on models on this PC or your network. Nothing started."
+)
+NIGHT_API_KEY = (
+    "{label} is signed in with an API key, which is billed per use, and at night the council works only on "
+    "your plans and on models on this PC or your network. Nothing started."
+)
+NIGHT_SIGN_IN_UNKNOWN = (
+    "Iron Jarvis cannot tell yet whether {label} is signed in with your plan or with an API key (billed per "
+    "use), and at night the council works only on your plans and on models on this PC or your network; try "
+    "again in a minute. Nothing started."
+)
+#: The environment names that put Claude Code on an API key (its own
+#: ``apiKeySource`` "ANTHROPIC_API_KEY"; a token for a gateway is billed too).
+CLAUDE_KEY_ENV = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")
+#: A night tool attempt stopped because its tool said it runs on an API key
+#: (``council.run_tool``; the attempt's words are "Stopped: " and this).
+PER_USE_STATUS = "per_use"
+PER_USE_STOPPED = "{said} At night the council works only on your plans, so it was stopped at once."
+#: ...and when its reply had already ended by the time it was read.
+PER_USE_ENDED = "{said} At night the council works only on your plans, so its work is not suggested."
+PER_USE_USAGE = "{label} reported a cost billed per use."
 TOOL_UNKNOWN = "“{name}” is not one of your coding tools. Pick from the list."
 NO_TOOLS_READ = "Iron Jarvis could not read which coding tools are on this PC, so the task was not queued; try again."
 NO_TOOLS_READ_LIST = "Iron Jarvis could not read which coding tools are on this PC; try again."
@@ -240,7 +271,76 @@ def _night_rules(platform: Any, want: str, rows: list[dict[str, Any]], *, local_
         raise C.CouncilRefused(NIGHT_OWN.format(label=label))
     if cost not in ("plan", "free"):
         raise C.CouncilRefused(NIGHT_PAY.format(label=label))
+    said = sign_in_refusal(want)
+    if said:
+        raise C.CouncilRefused(said)
     return mode
+
+
+def sign_in_refusal(want: str, environ: Any = None) -> str:
+    """Why a tool on its plan would still be billed per use at night, in
+    words ("" = it would not). Claude Code: an API key (or a gateway token)
+    in this PC's environment, which it uses before the signed-in account.
+    Codex: its own ``codex login status`` as last read (cached, never a
+    probe here): "using ChatGPT" is the plan, "using an API key" is pay per
+    use, and anything else — not read yet, or words it does not know — is
+    "cannot tell", so it does not start (a fresh read is started in the
+    background). Never raises."""
+    import os
+
+    from ..hosted import words as W
+
+    label = W.label(want) if want in W.LABELS else want[:60]
+    env = os.environ if environ is None else environ
+    if want == "claude-code":
+        for name in CLAUDE_KEY_ENV:
+            if str(env.get(name) or "").strip():
+                return NIGHT_ENV_KEY.format(label=label, name=name)
+        return ""
+    if want != "codex":
+        return ""
+    try:
+        from ..providers.cli_auth import DEFAULT_PROBE, cached_verdicts
+
+        cli = W.CLI.get(want, want)
+        st = DEFAULT_PROBE.status(cli)
+        if st is not None and st.signed_in is True:
+            low = str(st.detail or "").lower()
+            if "chatgpt" in low:
+                return ""
+            if "api key" in low:
+                return NIGHT_API_KEY.format(label=label)
+        else:
+            with cached_verdicts():
+                DEFAULT_PROBE.verdict(cli)  # a fresh read in the background, never a wait
+    except Exception:  # noqa: BLE001 — unsure: it does not start
+        log.debug("could not read how a coding tool signs in", exc_info=True)
+    return NIGHT_SIGN_IN_UNKNOWN.format(label=label)
+
+
+def per_use_said(label: str, live: Any, events: Any) -> str:
+    """What a running night tool said about being billed per use ("" = it
+    has not): Claude Code's own start frame names an API key
+    (``hosted/claude.PER_USE_KEY_WORDS``: this PC's environment, its key
+    helper or a Console key), seen on its live driver or as its notice in
+    the reply, or a usage row marked ``per_use``. Pure; never raises."""
+    try:
+        from ..hosted.claude import PER_USE_KEY_WORDS
+
+        key = str(getattr(getattr(live, "driver", None), "_per_use_key", "") or "")
+        if key in PER_USE_KEY_WORDS:
+            return PER_USE_KEY_WORDS[key]
+        said = set(PER_USE_KEY_WORDS.values())
+        for ev in list(events or []):
+            if not isinstance(ev, dict):
+                continue
+            if ev.get("type") == "notice" and ev.get("text") in said:
+                return str(ev["text"])
+            if ev.get("type") == "usage" and ev.get("per_use") is True:
+                return PER_USE_USAGE.format(label=label)
+    except Exception:  # noqa: BLE001
+        log.debug("could not read whether a night tool is billed per use", exc_info=True)
+    return ""
 
 
 #: A night refusal's tail, left out where the list says why a tool is not offered.
@@ -481,7 +581,8 @@ def _suppress() -> Any:
 
 __all__ = [
     "ACTOR", "ASK_QUESTION", "ASK_TOOL", "NEEDS_YOU_WHY", "NEEDS_YOU_WORDS", "NIGHT_CLOCK", "NIGHT_LEVEL",
-    "NIGHT_LOCAL_ONLY", "NIGHT_NO_MODE", "NIGHT_OWN", "NIGHT_PAY", "NONE_STARTED", "NO_CONFIRMED_PICK",
-    "NightCards", "TOOL_UNKNOWN", "ask_words", "night_mode", "night_tool_seat", "prepare_night", "queue_problem",
-    "tool_picks",
+    "NIGHT_API_KEY", "NIGHT_ENV_KEY", "NIGHT_LOCAL_ONLY", "NIGHT_NO_MODE", "NIGHT_OWN", "NIGHT_PAY",
+    "NIGHT_SIGN_IN_UNKNOWN", "NONE_STARTED", "NO_CONFIRMED_PICK", "NightCards", "PER_USE_STATUS", "TOOL_UNKNOWN",
+    "ask_words", "night_mode", "night_tool_seat", "per_use_said", "prepare_night", "queue_problem",
+    "sign_in_refusal", "tool_picks",
 ]

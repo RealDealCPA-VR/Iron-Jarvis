@@ -1727,6 +1727,12 @@ class Attempt:
             if not self.t0:
                 # Third plan NA7: Stop reached it while it waited its turn.
                 self.words = STOPPED_BEFORE_START
+        elif self.target.kind == "tool" and self.tool_status == "per_use":
+            # Next leaps 23-e (D-23.3): at night its tool said it runs on an
+            # API key (billed per use): stopped, never "Finished", never
+            # suggested (``council_night.PER_USE_STATUS``).
+            self.state, self.why = "stopped", "stopped"
+            self.words = _short(f"{WHY_WORDS['stopped']}: {self.error}" if self.error else WHY_WORDS["stopped"], 600)
         elif self.target.kind == "tool" and self.declined:
             # Next leaps 23-e: a card it raised at night was declined after
             # the night's wait — it skipped a step, so it needs the user,

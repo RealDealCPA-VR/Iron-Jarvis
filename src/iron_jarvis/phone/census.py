@@ -169,6 +169,7 @@ ALLOWED: frozenset[tuple[str, str]] = frozenset({
     ('GET', '/build/night'),
     ('POST', '/build/night'),
     ('POST', '/build/night/comments'),
+    ('GET', '/build/night/council-tools'),
     ('POST', '/build/night/issues'),
     ('POST', '/build/night/issues/offer'),
     ('GET', '/build/night/land/{record_id}'),

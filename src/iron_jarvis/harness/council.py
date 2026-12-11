@@ -1054,6 +1054,16 @@ async def run_tool(platform: Any, plan: Any, a: Any, queue: "asyncio.Queue") -> 
                 await asyncio.wait_for(turn.finished.wait(), timeout=LOOK_S)
             if turn.finished.is_set():
                 break
+            paid = night_paid(run, svc, sid, a, turn)
+            if paid:
+                # Next leaps 23-e (D-23.3): at night a tool that says it runs
+                # on an API key (billed per use) is stopped at once.
+                with contextlib.suppress(Exception):
+                    await asyncio.wait_for(svc.interrupt(sid), timeout=STOP_WAIT_S)
+                with contextlib.suppress(asyncio.TimeoutError):
+                    await asyncio.wait_for(turn.finished.wait(), timeout=STOP_WAIT_S)
+                queue.put_nowait(night_paid_frame(a, turn, paid, ended=False))
+                return
             if watch is not None:
                 level, want, stop = level_step(watch, await asyncio.to_thread(watch.read), level, mode, tool)
                 if want != mode and not stop:
@@ -1101,6 +1111,11 @@ async def run_tool(platform: Any, plan: Any, a: Any, queue: "asyncio.Queue") -> 
                     "status": "time_limit", "usage": _turn_usage(list(turn.events), turn.id, a.cost),
                     "steps": steps})))
                 return
+        paid = night_paid(run, svc, sid, a, turn)
+        if paid:
+            # ...and one whose reply ended first is never suggested.
+            queue.put_nowait(night_paid_frame(a, turn, paid, ended=True))
+            return
         events = list(turn.events)
         got = summarize(events, turn.id)
         status = str(turn.status or got.get("status") or "")
@@ -1120,6 +1135,32 @@ async def run_tool(platform: Any, plan: Any, a: Any, queue: "asyncio.Queue") -> 
 
         queue.put_nowait(("frame", a.id, "error", json.dumps({
             "detail": plain_failure("The attempt stopped on an internal error.", exc)})))
+
+
+def night_paid(run: Any, svc: Any, sid: str, a: Any, turn: Any) -> str:
+    """Next leaps 23-e (D-23.3): at night, what a tool attempt's tool said
+    about being billed per use ("" = nothing, or not a night council's).
+    Pure (the live session and the reply's events as they are now)."""
+    if not getattr(run, "night", False):
+        return ""
+    from .council_night import per_use_said
+
+    return per_use_said(a.target.label, svc.live.get(sid), list(turn.events))
+
+
+def night_paid_frame(a: Any, turn: Any, said: str, *, ended: bool) -> tuple[Any, ...]:
+    """The ``EV_DONE`` frame of a night tool attempt stopped (or, when its
+    reply had ended, not suggested) because it runs on an API key."""
+    from ..hosted.handoff import summarize
+
+    from . import council_night as CN
+
+    events = list(turn.events)
+    return ("frame", a.id, EV_DONE, json.dumps({
+        "status": CN.PER_USE_STATUS,
+        "error": (CN.PER_USE_ENDED if ended else CN.PER_USE_STOPPED).format(said=said),
+        "usage": _turn_usage(events, turn.id, a.cost),
+        "steps": summarize(events, turn.id).get("steps", 0)}))
 
 
 async def check_copy(platform: Any, plan: Any, a: Any, queue: "asyncio.Queue") -> None:
