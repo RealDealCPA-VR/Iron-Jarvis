@@ -484,15 +484,51 @@ def _with_number(rel: str, n: int) -> str:
     return _join("" if parent == "." else parent, f"{cut}{tag}{suffix}")
 
 
+def clean_part(raw: Any, *, cap: int) -> str:
+    """One Windows-safe name part, the scans' rule (``stack.clean_part``)
+    except that an underscore STAYS: a file or folder already called
+    "setup_3.exe" or "old_stuff" keeps its name when it is kept. "" when
+    nothing is left."""
+    text = S._BAD_CHARS_RX.sub(" ", str(raw or ""))  # noqa: SLF001 — the one set of bad characters
+    text = re.sub(r"\s+", " ", text).strip(" .")
+    if len(text) > cap:
+        text = text[:cap].rstrip(" .")
+    if not text or text.lower() in S._RESERVED or text.split(".")[0].lower() in S._RESERVED:  # noqa: SLF001
+        return ""
+    return text
+
+
+def clean_folder(raw: Any) -> str:
+    """A folder INSIDE the sorted folder, as ``a/b`` (``stack.clean_folder``'s
+    rule with :func:`clean_part`): "" for the sorted folder itself, and for a
+    drive, a share, ``..`` or an absolute path."""
+    text = str(raw or "").strip().replace("\\", "/")
+    if not text or text.startswith("/") or re.match(r"^[A-Za-z]:", text):
+        return ""
+    parts = []
+    for part in text.split("/"):
+        part = part.strip()
+        if part in ("", "."):
+            continue
+        if part == "..":
+            return ""
+        cleaned = clean_part(part, cap=S.FOLDER_PART_MAX)
+        if cleaned:
+            parts.append(cleaned)
+    return "/".join(parts[: S.FOLDER_DEPTH_MAX])
+
+
 def clean_file_name(raw: Any, original: str) -> str:
-    """A file's new name: the model's (or the user's) stem cleaned by the
-    scans' rules (``stack.clean_part``), ALWAYS with the original's type. The
-    original name when nothing usable is left."""
+    """A file's new name: the model's (or the user's) stem cleaned
+    (:func:`clean_part`), ALWAYS with the original's type. The original name
+    when it is given back unchanged, or when nothing usable is left."""
+    if str(raw or "").strip() == original:
+        return original
     suffix = Path(original).suffix
     stem = str(raw or "").strip()
     if suffix and stem.lower().endswith(suffix.lower()):
         stem = stem[: -len(suffix)]
-    cleaned = S.clean_part(stem, cap=S.NAME_MAX)
+    cleaned = clean_part(stem, cap=S.NAME_MAX)
     return f"{cleaned}{suffix}" if cleaned else original
 
 
@@ -506,7 +542,7 @@ def safe_rows(answer: "dict[int, dict[str, Any]]", entries: "list[Entry]", dups:
     * a file the answer left out, or asked to leave: ``to == from``;
     * a file this PC could not read keeps its name (it may move by its type);
     * a new name always keeps the file's type; folders are cleaned
-      (``stack.clean_folder``: inside the sorted folder, at most three deep);
+      (:func:`clean_folder`: inside the sorted folder, at most three deep);
     * no row takes a name a walked file has now (``taken``: planned or not)
       or another row takes: a clash becomes "name (2).ext", and the search is
       bounded.
@@ -523,7 +559,7 @@ def safe_rows(answer: "dict[int, dict[str, Any]]", entries: "list[Entry]", dups:
         raw = answer.get(i)
         row = {"from": e.rel, "to": e.rel, "trash": False, "same_as": "", "reason": STAY_REASON, "read": e.head.how}
         if raw is not None and not raw.get("stay"):
-            folder = S.clean_folder(raw.get("folder"))
+            folder = clean_folder(raw.get("folder"))
             new_name = name if e.head.how == READ_NAME else clean_file_name(raw.get("name"), name)
             row["to"] = _join(folder, new_name)
             row["reason"] = _reason(raw.get("reason")) or "Sorted by what it is."
@@ -573,7 +609,7 @@ def check_rows(rows: "list[dict[str, Any]]") -> "list[dict[str, Any]]":
         problem = S.folder_problem(folder) if folder else ""
         if problem:
             raise S.StackError(problem)
-        clean_to = _join(S.clean_folder(folder), clean_file_name(name, Path(src).name))
+        clean_to = _join(clean_folder(folder), clean_file_name(name, Path(src).name))
         if clean_to.casefold() != src.casefold():
             if clean_to.casefold() in claimed:
                 raise S.StackError(f"Two files would be called {clean_to}. Give one of them another name.")
