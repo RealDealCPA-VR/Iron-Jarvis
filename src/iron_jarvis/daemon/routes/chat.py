@@ -6071,6 +6071,12 @@ async def chat_stream(
     from ...browser.tools import jarvis_here as _jarvis_here
     from ...browser.tools import jarvis_precheck as _jarvis_precheck
 
+    def _was_answered_away(_reg: Any, _id: str) -> bool:
+        # A registry with no record of who answered (an older stand-in)
+        # answers "not away"; the card's kind still refuses the phone.
+        _look = getattr(_reg, "answered_away", None)
+        return bool(_look(_id)) if callable(_look) else False
+
     _JARVIS_NO_PRE = _JarvisPrecheck()
 
     _conv_grants = {
@@ -6251,7 +6257,7 @@ async def chat_stream(
         finally:
             _ractor = _settled_actor(_rapr, _rid, "stopped" if _rstopped else _rdecision)
             # 07-c review 5: who answered, before the registry forgets it.
-            _raway = _rapr.answered_away(_rid)
+            _raway = _was_answered_away(_rapr, _rid)
             if not _rnormal:
                 _rnote.answered("stopped", "app")
             _rapr.pop(_rid)
@@ -8375,7 +8381,7 @@ async def chat_stream(
                                 )
                                 # 07-c review 5: answered away from this PC
                                 # (a phone's press, a destination's reply).
-                                _m_away = _apr.answered_away(_ap_id)
+                                _m_away = _was_answered_away(_apr, _ap_id)
                                 if not _m_normal:
                                     _inote.answered("stopped", "app")
                                 _unwatch_session_ask(_sg_turn, _ap_id)
@@ -8749,16 +8755,7 @@ async def chat_stream(
                     review 5: a call whose card was answered away from this
                     PC runs marked so (`phone/context.answered_away`); every
                     other call is the plain awaitable, as before."""
-                    if _p.get("card_away"):
-                        return _away_invoke(_registry_invoke_now(tc, _p, _low_kw, _deny_reason, _deny_label))
-                    return _registry_invoke_now(tc, _p, _low_kw, _deny_reason, _deny_label)
-
-                async def _away_invoke(_aw):
-                    with _answered_away(True):
-                        return await _aw
-
-                def _registry_invoke_now(tc, _p, _low_kw, _deny_reason, _deny_label):
-                    return d.platform.registry.invoke(
+                    _aw = d.platform.registry.invoke(
                         tc.name,
                         # ``shell`` isolates under low trust (v1.298.0)
                         # — lock-step with chat_turn.
@@ -8816,6 +8813,16 @@ async def chat_stream(
                             else {}
                         ),
                     )
+                    if _p.get("card_away"):
+                        return _away_invoke(_aw)
+                    return _aw
+
+                async def _away_invoke(_aw):
+                    # 07-c review 5: the call runs (its body starts when
+                    # awaited) inside the mark that its card was answered
+                    # away from this PC.
+                    with _answered_away(True):
+                        return await _aw
 
                 async def _settle(i: int, outcome: tuple[Any, str]) -> None:
                     tc = calls[i]
