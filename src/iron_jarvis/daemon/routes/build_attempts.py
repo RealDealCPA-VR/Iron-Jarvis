@@ -31,7 +31,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import functools
+from functools import partial as _partial
 import logging
 from types import SimpleNamespace
 from typing import Any
@@ -337,8 +337,8 @@ async def maybe_start(d: Any, thread_id: str, text: str, turn_id: str, body: Any
             plain_ok = council is not None
             home = getattr(getattr(platform, "config", None), "home", None)
             if copy_lock is None:
-                start = await asyncio.to_thread(functools.partial(A.start_point, row, plain_ok=plain_ok))
-                made = await asyncio.to_thread(functools.partial(A.make_worktrees, start, made_for, home=home))
+                start = await asyncio.to_thread(_partial(A.start_point, row, plain_ok=plain_ok))
+                made = await asyncio.to_thread(_partial(A.make_worktrees, start, made_for, home=home))
             else:
                 def make() -> "tuple[A.StartPoint, list[dict[str, Any]]]":
                     at = A.start_point(row, plain_ok=plain_ok)
