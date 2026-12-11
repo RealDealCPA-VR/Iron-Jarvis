@@ -129,7 +129,7 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
-## Schedules, rules and goals can browse in the Jarvis browser on their own (v1.716.0)
+## Schedules, rules and goals can browse in the Jarvis browser on their own (v1.717.0)
 
 A schedule, a rule or a goal can now use the **Jarvis browser** with nobody
 there, without a recording. It reads pages on sites you allowed, and clicks
