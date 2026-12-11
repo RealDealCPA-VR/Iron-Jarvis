@@ -4150,6 +4150,27 @@ def register(app: FastAPI, d) -> None:
 
         return {"replies": rows + _code_rows(d.platform)}
 
+    @app.get("/chat/reads-as-change")
+    async def chat_reads_as_change(q: str = "") -> dict[str, Any]:
+        """Next leaps 38-b (R4.41): do the words typed in Ctrl K ask for a
+        change the stream lane would show on a card
+        (``chat_turn.reads_as_change``)? ``{"change": bool}``. The search box
+        offers "Do it here" only on a yes. Reads words, writes nothing; the
+        matcher runs OFF THE LOOP and is given
+        ``chat_turn.READS_AS_CHANGE_WAIT_S`` (a late or failed answer is
+        no)."""
+        text = str(q or "")
+        if not text.strip() or len(text) > _chat_turn.READS_AS_CHANGE_CHARS:
+            return {"change": False}
+        try:
+            change = await asyncio.wait_for(
+                asyncio.to_thread(_chat_turn.reads_as_change, d, text),
+                timeout=_chat_turn.READS_AS_CHANGE_WAIT_S,
+            )
+        except Exception:  # noqa: BLE001 — late or failed: no offer
+            change = False
+        return {"change": change is True}
+
     @app.get("/chat/turns/{turn_id}")
     async def chat_turn_state(turn_id: str) -> dict[str, Any]:
         """ONE turn by its name (third plan CS10): ``{turn_id, status,

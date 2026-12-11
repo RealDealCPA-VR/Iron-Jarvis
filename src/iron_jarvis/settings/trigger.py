@@ -855,3 +855,32 @@ def settings_tools_for(text: str, *, auto_tools: bool) -> list[str]:
     if not (auto_tools and ask.writers):
         return ["config_list"]
     return ["config_list", "config_set", "config_secret"]
+
+
+#: Next leaps 38-b (Ctrl K's "Do it here"): the verbs that ASK for a change to
+#: a record or a thing (a schedule, a watcher, a rule, a workflow, a phone, a
+#: model…). The record matchers arm their writers for any words that name the
+#: record ("schedules" alone arms ``schedule_update``: harmless in a chat
+#: turn, where the tools are only shown), so the search box asks for one of
+#: these verbs too before it offers to carry the words out. Words that only
+#: look ("show", "open", "read", "go to") are not here: a look is a search or
+#: a question, and those still open chat.
+_DO_VERB = re.compile(
+    r"\b(?:pause[ds]?|paus(?:e|ing)|resume[ds]?|unpause[ds]?|stop|start|"
+    r"turn(?:ed|s)?\s+(?:[\w'-]+\s+){0,3}?(?:on|off)|switch(?:es)?|enable|disable|"
+    r"delete|remove|rename|create|add|make|set(?:\s+up)?|change|edit|update|move|"
+    r"cancel|run|send|forget|archive|mark|reopen|keep|put|download|install|"
+    r"connect|disconnect|block|allow|clear|reset|restore|undo|use|give|limit|"
+    r"raise|lower|mute|unmute|share|save|remind|skip|drop|replace)\b",
+    re.IGNORECASE,
+)
+
+
+def asks_for_change(text: str) -> bool:
+    """Do these words carry a verb that asks for a change (:data:`_DO_VERB`)?
+    Pure; never raises. The search box's "Do it here" needs one beside a
+    writer the stream lane would arm (``chat_turn.reads_as_change``)."""
+    try:
+        return _DO_VERB.search(str(text or "")[:4000]) is not None
+    except Exception:  # noqa: BLE001 — a fault offers nothing
+        return False

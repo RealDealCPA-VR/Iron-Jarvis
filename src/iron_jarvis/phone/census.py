@@ -263,6 +263,7 @@ ALLOWED: frozenset[tuple[str, str]] = frozenset({
     ('POST', '/chat/panel/{round_id}/stop'),
     ('GET', '/chat/personas'),
     ('POST', '/chat/personas'),
+    ('GET', '/chat/reads-as-change'),
     ('DELETE', '/chat/personas/{name}'),
     ('PUT', '/chat/personas/{name}'),
     ('POST', '/chat/stream'),

@@ -6859,6 +6859,52 @@ def post_record_tools(
     return out
 
 
+#: Next leaps 38-b: words longer than this are not a simple request; the
+#: search box offers only "Ask Iron Jarvis" for them.
+READS_AS_CHANGE_CHARS = 300
+#: How long the search box's question may take before it reads as "no".
+READS_AS_CHANGE_WAIT_S = 2.0
+
+
+def reads_as_change(d, text: str) -> bool:
+    """Next leaps 38-b (Ctrl K's "Do it here"): do these words ask for a
+    CHANGE the stream lane would show on a card? True when the settings
+    matcher reads a change (``settings.trigger.settings_ask(...).writers``,
+    its own cue rules), or when the very matcher the stream lane arms its
+    change tools from (:func:`settings_ask_tools`, with the saved workflows'
+    names when a run verb is there and the live clients, like the lane; never
+    a page's tools: on Schedules every word would read as a change) gives a
+    tool that does more than read, AND the words carry a verb that asks for a
+    change (``settings.trigger.asks_for_change``: "schedules" alone names the
+    record, "pause the backup schedule" asks). A question keeps only readers
+    (each matcher's own guard), so it never reads as a change. Words over
+    :data:`READS_AS_CHANGE_CHARS` are not a simple request: False. BLOCKING
+    (the matcher may read the saved workflows', clients' and pairings'
+    names): call it off the loop. Never raises (a fault reads as False)."""
+    try:
+        t = str(text or "")
+        if not t.strip() or len(t) > READS_AS_CHANGE_CHARS:
+            return False
+        from ..capability_search.join import _reads
+        from ..settings.records import saved_workflow_names, wants_workflow_names
+        from ..settings.trigger import asks_for_change, settings_ask
+
+        if settings_ask(t).writers:
+            return True
+        if not asks_for_change(t):
+            return False
+        names = saved_workflow_names(d.platform) if wants_workflow_names(t) else []
+        reg = d.platform.registry
+        for name in settings_ask_tools(d, t, [], [], workflow_names=names, **client_arming_kw(d.platform)):
+            tool = reg.get(name)
+            if tool is not None and not _reads(tool, name):
+                return True
+        return False
+    except Exception:  # noqa: BLE001 — a fault offers nothing new
+        log.debug("reads_as_change failed", exc_info=True)
+        return False
+
+
 def harness_asked_tools(body, *, plan_mode: bool = False) -> "list[str]":
     """The settings tools a HARNESS turn (a coding session, Chat › Code /
     Build › Code's own chat) adds to its coding set for the user's newest
