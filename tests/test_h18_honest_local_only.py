@@ -539,3 +539,38 @@ def test_a_rule_posted_without_send_its_files_to_my_phone_is_stored_off(chat_app
     assert made.json()["send_files"] is False
     with session_scope(engine) as db:
         assert db.get(ReflexRule, made.json()["id"]).send_files is False
+
+
+async def test_the_phone_cannot_say_it_turned_off_a_chat_whose_setup_is_not_a_setup(chat_app):
+    """A saved setup that is JSON but not an object (``[1]``) reads as not
+    Local only to H-17's phone guard; the phone's word that it turned Local
+    only off is never taken (11-a: turned off on the PC only)."""
+    import httpx
+
+    from iron_jarvis.phone.context import as_phone
+
+    engine, c = chat_app
+    tid = _damaged_chat(engine, "[1]")
+    body = {"messages": [{"role": "user", "content": "x"}],
+            "setup": {"provider": "claude-cli", "local_only": False, "local_only_turned_off": True}}
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=c.app), base_url="http://testserver") as ac:
+        with as_phone("phone-1", "Pocket", True):
+            r = await ac.put(f"/chat/threads/{tid}", json=body)
+
+    assert r.status_code in (200, 403), r.text
+    stored = _stored_setup(engine, tid)
+    assert stored == "[1]" or json.loads(stored)["local_only"] is True, stored
+
+
+def test_the_strict_reader_takes_json_that_is_not_a_setup_as_unread():
+    """H-18: one meaning of 'cannot be read' everywhere: JSON that is not an
+    object is no setup, so H-14's and H-17's readers fail closed on it too."""
+    from iron_jarvis.providers import egress
+
+    for raw in ("[1]", "5", '"x"', "null", DAMAGED):
+        assert egress.setup_unread(raw) is True, raw
+        assert egress.setup_local_only_read(raw) is None, raw
+        assert egress.setup_local_only_or_unread(raw) is True, raw
+    for raw in ("", None, "{}", '{"model": "m"}'):
+        assert egress.setup_unread(raw) is False
+        assert egress.setup_local_only_read(raw) is False

@@ -953,11 +953,11 @@ def clean_holds(raw: Any) -> list[str]:
 def setup_says_local_only_strict(setup_json: Any) -> bool:
     """:func:`setup_says_local_only` for a reader that must FAIL CLOSED
     (H-14 review): a saved setup that cannot be parsed RAISES (ValueError),
-    never reads as "not Local only". An empty setup is not Local only."""
-    import json
-
-    if setup_json is not None and str(setup_json).strip():
-        json.loads(setup_json)  # raises on a setup that cannot be parsed
+    never reads as "not Local only". An empty setup is not Local only.
+    H-18: JSON that is not an object (``[1]``) is not a setup either: it
+    raises too (:func:`setup_unread`)."""
+    if setup_unread(setup_json):
+        raise ValueError("the saved setup cannot be read")
     return setup_says_local_only(setup_json)
 
 

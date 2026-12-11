@@ -2850,7 +2850,10 @@ def register(app: FastAPI, d) -> None:
                     # Local only here (fail closed): the phone's save never
                     # makes such a chat an ordinary one.
                     raise HTTPException(status_code=403, detail=PHONE_LOCAL_ONLY_WORDS)
-                turned_off = isinstance(body.get("setup"), dict) and body["setup"].get("local_only_turned_off") is True
+                # Only the PC's page says the person turned it off (11-a: never
+                # from a paired phone, whatever its body says).
+                turned_off = (isinstance(body.get("setup"), dict)
+                              and body["setup"].get("local_only_turned_off") is True and not from_phone())
                 if _setup_unread(r.setup_json) and not _setup_local_only(new_setup) and not turned_off:
                     # H-18: a setup that could not be read stays Local only
                     # (the page was served it so) unless the person turned
