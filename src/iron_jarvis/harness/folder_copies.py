@@ -861,9 +861,12 @@ def _left_out_names(man: dict[str, Any]) -> list[str]:
 def _was_left_out(rel: str, names: list[str]) -> bool:
     """Was ``rel`` left out of the copy (named itself, or under a folder the
     copy left out)? Case is ignored where the PC ignores it."""
-    want = os.path.normcase(rel)
+    # Lower case where the PC ignores case (``os.path.normcase`` would turn
+    # "/" into "\\" on Windows and lose a folder's trailing "/").
+    fold = str.lower if os.name == "nt" else str
+    want = fold(rel)
     for n in names:
-        n = os.path.normcase(n)
+        n = fold(n)
         if want == n or (n.endswith("/") and want.startswith(n)):
             return True
     return False

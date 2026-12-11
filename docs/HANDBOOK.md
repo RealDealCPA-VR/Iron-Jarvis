@@ -142,24 +142,30 @@ its own branch as usual. Or press **Start** anyway: "Each attempt works on a
 plain copy. Keep copies its changed files into your folder, and your
 replaced files go to the trash first." The council's chip in the new-session
 box says the same, and picking only models works here too: they start from
-the same card.
+the same card. Typing "try this with …" in such a folder starts nothing and
+says to pick the models with **Council…** instead.
 
 **What a plain copy leaves out.** Each attempt gets its own copy of the
-folder in Iron Jarvis's own folder (up to 10,000 files and 1 GB). Files that
-look like secrets (such as `.env`) and dependency folders (such as
-`node_modules`) are never copied; the card names what was left out.
+folder in Iron Jarvis's own folder (up to 10,000 files and 1 GB; a bigger
+folder is said on the start card, before Start). Files that look like
+secrets (such as `.env`) and dependency folders (such as `node_modules`) are
+never copied; the card names what was left out.
 
 **Keep.** Keep copies the kept attempt's changed, new and removed files into
 your folder, and nothing else. Every file it replaces or removes is copied to
 the trash first. If you changed one of those files in your folder after the
 council started, Keep stops, says which, and writes nothing. A new file that
-looks like a secret is never written; the card says so. Every attempt's copy
-then goes to the trash.
+looks like a secret is never written; the card says so. If a file cannot be
+written partway through, Keep puts back every file it had already written
+and says so (or names any it could not, and where their copies are). Every
+attempt's copy then goes to the trash.
 
 **Undo Keep.** A kept card offers **Undo Keep** (press it twice). It puts
 every file back as it was before Keep, as long as each one is still exactly
 as Keep left it; if you changed one since, it says which and changes
-nothing. What Keep had written goes to the trash, never deleted. Undo works
+nothing. What Keep had written goes to the trash, never deleted, and a
+folder Keep made for a new file goes too while it is empty. If the copies
+Keep put in the trash are gone, Undo says so and changes nothing. Undo works
 once.
 
 **Discard all** moves every copy to the trash; your folder is not changed.
