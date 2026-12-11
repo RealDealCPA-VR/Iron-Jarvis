@@ -172,8 +172,8 @@ and first words go to the model that makes it, in one request, and those
 words are treated as data, never as instructions. A file this PC could not
 read is not sent anywhere: it keeps its name and is placed by its name and
 type. In a Local only chat the model must be on this PC or your network.
-Sorting works on the chat's own folder only, and not from your phone: the
-phone says to start a chat in that folder on this PC.
+Sorting works on the chat's own folder, or a folder inside it, and not from
+your phone: the phone says to start a chat in that folder on this PC.
 
 ---
 
