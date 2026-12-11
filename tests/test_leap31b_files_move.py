@@ -25,6 +25,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import os
 import re
 import threading
 from pathlib import Path
@@ -456,3 +457,78 @@ def test_the_undo_words_for_each_case():
     assert words == ("Put back 5 files where they were in Downloads. 2 copies came back from Iron Jarvis's trash. "
                      "1 was already in its old place. Removed 2 empty folders the sort had made. "
                      "Could not put back 1: a.txt: it is no longer at X.")
+
+
+def test_a_scans_plan_never_moves_files(desk):
+    """files_move carries out a FOLDER's plan only: a scan's plan id moves
+    nothing, whatever moves come with it."""
+    p, _client, ws, files, _planner = desk
+    before = _state(ws)
+    plan = {"id": S.new_plan_id(), "kind": "stack", "workspace": str(ws), "turn_id": "turn-old", "documents": []}
+    S.save_plan(p.config.home, plan)
+    r = asyncio.run(p.registry.invoke(
+        "files_move", {"plan_id": plan["id"], "moves": [{"from": "todo.txt", "to": "Notes/todo.txt"}]},
+        _ctx(p, ws, "turn-later"), p.permissions, None,
+        session_allow={"files_move"}, allowed_names={"files_move"},
+    ))
+    assert not r.ok and "sorts a scan, not a folder" in (r.error or ""), r.error
+    assert _state(ws) == before
+
+
+def test_one_move_never_writes_over_a_file_even_where_a_rename_would(tmp_path, monkeypatch):
+    """On some file systems a rename replaces a file that has the new name;
+    the move checks the name itself, so a file is never written over."""
+    from iron_jarvis.documents import files_move as FM
+
+    a, b = tmp_path / "a.txt", tmp_path / "b.txt"
+    a.write_text("moved", encoding="utf-8")
+    b.write_text("already here", encoding="utf-8")
+    monkeypatch.setattr(FM.os, "rename", os.replace)
+    monkeypatch.setattr(FM.os, "link", lambda s, d: os.replace(s, d))
+    with pytest.raises(FileExistsError):
+        FM._move_one(a, b)
+    assert b.read_text(encoding="utf-8") == "already here" and a.read_text(encoding="utf-8") == "moved"
+
+
+def test_a_second_press_waits_for_the_first_and_then_finds_it_done(desk, monkeypatch):
+    """The plan check and the moves run under ONE lock: while the first
+    press moves files, the second never starts moving; when it gets its
+    turn the plan is already carried out. (Bounded wait: with the lock the
+    second press can never enter, whatever the timing.)"""
+    from iron_jarvis.documents import files_move as FM
+
+    p, client, ws, files, _planner = desk
+    card = _plan(p, ws)
+    real = FM.run_moves
+    inside: list[str] = []
+    second_in = threading.Event()
+    first_in = threading.Event()
+
+    def run_moves(plan, root):
+        inside.append("in")
+        if len(inside) == 1:
+            first_in.set()
+            second_in.wait(5)  # the second press must NOT get here meanwhile
+        else:
+            second_in.set()
+        try:
+            return real(plan, root)
+        finally:
+            inside.append("out")
+
+    monkeypatch.setattr(FM, "run_moves", run_moves)
+    codes: dict[str, int] = {}
+
+    def press(name: str):
+        codes[name] = client.post(f"/documents/stack/{card['plan_id']}/move", json={}).status_code
+
+    a = threading.Thread(target=press, args=("first",))
+    a.start()
+    assert first_in.wait(60)
+    b = threading.Thread(target=press, args=("second",))
+    b.start()
+    a.join(120)
+    b.join(120)
+    assert inside[:2] == ["in", "out"], f"the two presses moved files at the same time: {inside}"
+    assert codes == {"first": 200, "second": 409}
+    assert len([r for r in _rows("files_move", p) if r.ok]) == 1

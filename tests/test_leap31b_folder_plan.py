@@ -105,6 +105,10 @@ def test_each_file_is_read_on_this_pc_once_and_kept_by_its_bytes(tmp_path, monke
     assert by["setup_2.exe"].head.how == F.READ_NAME, "a file this PC cannot read goes by its name"
     assert by["photo_2.png"].head.how == F.READ_NAME, "Windows' OCR is off in tests: the picture is not read"
     assert by["statement_04.txt"].sha256 and (F.reads_dir(home) / f"{by['statement_04.txt'].sha256}.json").is_file()
+    assert by["setup_2.exe"].sha256, "hashed, so a copy of it is found"
+    assert not (F.reads_dir(home) / f"{by['setup_2.exe'].sha256}.json").exists(), (
+        "a file read by its name only is never kept as read: a later plan tries it again"
+    )
 
     seen: list[str] = []
     real = F.read_head
