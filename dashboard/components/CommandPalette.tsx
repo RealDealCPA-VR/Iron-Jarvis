@@ -1,7 +1,8 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
+import dynamic from "next/dynamic";
 // v1.250.0 (S-08): `m` + the layout's LazyMotion. Import-and-tag switch only —
 // the markup below is untouched.
 import { AnimatePresence, m } from "framer-motion";
@@ -36,6 +37,7 @@ import {
   PanelRight,
   Keyboard,
   CalendarDays,
+  Wand2,
   type LucideIcon,
 } from "lucide-react";
 import { EVERYTHING_TAB_EVENT, SURFACES } from "@/lib/surfaces";
@@ -59,8 +61,14 @@ import {
   isChatSurface,
   stashPageContext,
 } from "@/lib/pageContext";
-import { CHAT_BESIDE_WORDS, setChatBesideOpen } from "@/lib/chatBeside";
+import { CHAT_BESIDE_WORDS, besideAutoTools, setChatBesideOpen } from "@/lib/chatBeside";
+import { DO_IT_HERE_BLURB, DO_IT_HERE_WORDS, DO_MAX_CHARS, DO_MIN_CHARS } from "@/lib/paletteDo";
 import { isPopoutWindow } from "@/lib/desktopShell";
+
+/** Next leaps 38-b: the press's code (the chat stream, its cards) loads only
+ *  when "Do it here" is pressed, never on the server (38-a's rule for the
+ *  layout: the chat modules' `useId`s disagreed with the server's). */
+const PaletteDoIt = dynamic(() => import("@/components/PaletteDoIt"), { ssr: false });
 
 /**
  * THE FRONT DOOR (v1.111.0).
@@ -892,6 +900,23 @@ export function CommandPalette() {
   const foundOffRef = useRef(false);
   /** The file a row asked to preview, or null. Survives the palette closing. */
   const [previewPath, setPreviewPath] = useState<string | null>(null);
+  // Next leaps 38-b: "Do it here". `doFor` is the query the daemon said reads
+  // as a change (the row shows only while the box holds exactly those
+  // words: an answer about older words never shows). `doing` is the press
+  // working or shown in the box; it outlives a close while it works.
+  const [doFor, setDoFor] = useState<string | null>(null);
+  const doGenRef = useRef(0);
+  const doOffRef = useRef(false);
+  const [doing, setDoing] = useState<{ id: number; text: string } | null>(null);
+  const doingRef = useRef(doing);
+  doingRef.current = doing;
+  const [doSlot, setDoSlot] = useState<HTMLElement | null>(null);
+  const doBusyRef = useRef(false);
+  const [doBusy, setDoBusy] = useState(false);
+  const onDoBusy = useCallback((b: boolean) => {
+    doBusyRef.current = b;
+    setDoBusy(b);
+  }, []);
   /** Results favour the project you are working in (never filter to it). */
   const activeProject = useDaemon().health?.active_project?.id ?? "";
   /** A 404 means an older daemon with no index at all. Asking again on every
@@ -1025,8 +1050,16 @@ export function CommandPalette() {
       setQuery("");
       setActive(0);
       ensureLive();
-      requestAnimationFrame(() => inputRef.current?.focus());
+      requestAnimationFrame(() => {
+        // 38-b: a question card shown again in the box keeps the focus it
+        // took; anything else, the box's own field.
+        const ae = document.activeElement;
+        if (!(ae && ae.closest?.('[role="dialog"][aria-label="Search Iron Jarvis"]'))) inputRef.current?.focus();
+      });
     } else {
+      // 38-b: a press that finished is put away with the box; one still
+      // working stays (the turn goes on) and the next Ctrl K shows it.
+      if (!doBusyRef.current) setDoing(null);
       prevFocusRef.current?.focus?.();
     }
     // ensureLive is stable enough for this effect's purpose (it self-gates on a
@@ -1194,6 +1227,48 @@ export function CommandPalette() {
     };
   }, [open, query, activeProject]);
 
+  /** Next leaps 38-b: do these words read as a change (GET
+   *  /chat/reads-as-change)? The lanes' three guards (debounce, abort,
+   *  generation; a 404/405 turns it off for the session). Never asked with
+   *  the device's Auto tools off (the turn could not make the change), while
+   *  a press is in the box, or for words too short or too long to be a
+   *  simple request. */
+  useEffect(() => {
+    const gen = ++doGenRef.current;
+    const needle = open && !doing ? query.trim() : "";
+    if (
+      !needle ||
+      needle.length < DO_MIN_CHARS ||
+      needle.length > DO_MAX_CHARS ||
+      doOffRef.current ||
+      !besideAutoTools()
+    ) {
+      setDoFor(null);
+      return;
+    }
+    let ctrl: AbortController | null = null;
+    const timer = setTimeout(() => {
+      ctrl = new AbortController();
+      getAbortable<{ change?: unknown }>(`/chat/reads-as-change?q=${encodeURIComponent(needle)}`, {
+        signal: ctrl.signal,
+      })
+        .then((d) => {
+          if (gen !== doGenRef.current) return;
+          setDoFor(d?.change === true ? needle : null);
+        })
+        .catch((err: unknown) => {
+          const status = (err as { status?: number } | null)?.status;
+          if (status === 404 || status === 405) doOffRef.current = true;
+          if (gen !== doGenRef.current) return;
+          setDoFor(null);
+        });
+    }, HISTORY_DEBOUNCE_MS);
+    return () => {
+      clearTimeout(timer);
+      ctrl?.abort();
+    };
+  }, [open, query, doing]);
+
   const allItems = useMemo(
     () => [
       ...PAGE_ITEMS,
@@ -1281,8 +1356,11 @@ export function CommandPalette() {
     // query, matches or not: "no results" is where a search tells you to go
     // away, and the one thing this app can always do with a sentence is answer
     // it. Always last so it never steals the top slot from a real destination.
-    return { rows: [...matched, ...lane, ...found, askRow(q)], headers: h };
-  }, [q, allItems, byId, threadItems, historyItems, foundItems, titleItems]);
+    // 38-b: "Do it here" under the ask row, only while the daemon's yes is
+    // about exactly these words.
+    const tail = doFor !== null && doFor === q ? [askRow(q), doRow()] : [askRow(q)];
+    return { rows: [...matched, ...lane, ...found, ...tail], headers: h };
+  }, [q, allItems, byId, threadItems, historyItems, foundItems, titleItems, doFor]);
 
   // Clamp rather than trust: live results can arrive after the user has already
   // arrowed down, and an out-of-range index would silently Enter into nothing.
@@ -1295,6 +1373,12 @@ export function CommandPalette() {
     // wired straight to an index — so the one thing that must never happen is
     // an exception out of a keystroke.
     if (!row) return;
+    if (row.id === DO_ID) {
+      // 38-b: the request is carried out IN the box: it stays open.
+      setDoing({ id: Date.now(), text: q });
+      setDoFor(null);
+      return;
+    }
     setOpen(false);
     // Clear HERE, not only on the next open. The open effect also resets, but
     // it runs a commit later: for one frame the reopened palette would render
@@ -1338,8 +1422,28 @@ export function CommandPalette() {
     }
   }
 
+  /** 38-b: "Continue in Chat" from a press: the day's chat on the chat page
+   *  (the same doors a chat row uses while Chat is open). */
+  function openChatFromDo(href: string) {
+    setOpen(false);
+    setDoing(null);
+    router.push(href);
+    announceChatThreadLink(href);
+  }
+
   return (
     <>
+      {doing && (
+        // Mounted while a press is in the box, open or closed: closing the box
+        // only takes its slot away, the turn goes on.
+        <PaletteDoIt
+          key={doing.id}
+          text={doing.text}
+          slot={open ? doSlot : null}
+          onBusy={onDoBusy}
+          onOpenChat={openChatFromDo}
+        />
+      )}
       {previewPath && (
         <div
           data-testid="palette-preview"
@@ -1362,6 +1466,8 @@ export function CommandPalette() {
             role="dialog"
             aria-modal="true"
             aria-label="Search Iron Jarvis"
+            // Never part of the page a turn reads (lib/pageContext skips it).
+            data-no-page-context=""
             initial={{ opacity: 0, y: -10, scale: 0.98 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: -10, scale: 0.98 }}
@@ -1372,6 +1478,22 @@ export function CommandPalette() {
               // Trap Tab within the dialog (the input is the only tab-stop; results
               // are arrow-key navigated) so focus can't slip behind the overlay.
               if (e.key === "Tab") {
+                if (doing) {
+                  // 38-b: a card in the box has buttons: Tab goes round the
+                  // box's own controls, never behind the overlay.
+                  const all = Array.from(
+                    e.currentTarget.querySelectorAll<HTMLElement>(
+                      'button:not([disabled]), a[href], input, textarea, [tabindex]:not([tabindex="-1"])',
+                    ),
+                  );
+                  if (all.length) {
+                    const at = all.indexOf(document.activeElement as HTMLElement);
+                    const next = e.shiftKey ? (at <= 0 ? all.length - 1 : at - 1) : at === all.length - 1 ? 0 : at + 1;
+                    e.preventDefault();
+                    all[next]?.focus();
+                    return;
+                  }
+                }
                 e.preventDefault();
                 inputRef.current?.focus();
               }
@@ -1381,8 +1503,15 @@ export function CommandPalette() {
               <Search size={16} aria-hidden="true" className="text-accent-soft/80" />
               <input
                 ref={inputRef}
-                value={query}
+                value={doing ? doing.text : query}
+                readOnly={!!doing && doBusy}
                 onChange={(e) => {
+                  // 38-b: typing again after a press goes back to searching
+                  // (never while it works: the field is read-only then).
+                  if (doing) {
+                    if (doBusy) return;
+                    setDoing(null);
+                  }
                   // Reset the highlight IN THE SAME EVENT as the query, not in
                   // an effect keyed on it. A `useEffect(() => setActive(0),
                   // [query])` lands one commit LATE, so every keystroke that
@@ -1398,8 +1527,13 @@ export function CommandPalette() {
                 aria-controls="ij-palette-list"
                 aria-autocomplete="list"
                 aria-label="Search pages, skills, chats and projects"
-                aria-activedescendant={rows.length ? `ij-palette-row-${activeIdx}` : undefined}
+                aria-activedescendant={!doing && rows.length ? `ij-palette-row-${activeIdx}` : undefined}
                 onKeyDown={(e) => {
+                  if (doing) {
+                    // The press is in the box: no row to move to or run.
+                    if (e.key === "ArrowDown" || e.key === "ArrowUp" || e.key === "Enter") e.preventDefault();
+                    return;
+                  }
                   // FLAT keyboard model: one index across every kind of row,
                   // including the ask row. Section headers are skipped by
                   // construction (they aren't rows), so Down never lands on a
@@ -1422,6 +1556,10 @@ export function CommandPalette() {
                 esc
               </kbd>
             </div>
+            {doing ? (
+              // 38-b: where the press draws itself (components/PaletteDoIt).
+              <div ref={setDoSlot} id="ij-palette-do" data-testid="palette-do-slot" />
+            ) : (
             <div
               id="ij-palette-list"
               role="listbox"
@@ -1432,6 +1570,7 @@ export function CommandPalette() {
                 const Icon = row.icon;
                 const on = i === activeIdx;
                 const isAsk = row.id === ASK_ID;
+                const isDo = row.id === DO_ID;
                 return (
                   // role="presentation" keeps the wrapper out of the a11y tree
                   // so the listbox still sees options as its direct children.
@@ -1487,7 +1626,7 @@ export function CommandPalette() {
                       {row.when && (
                         <span className="shrink-0 text-[10px] text-zinc-600">{row.when}</span>
                       )}
-                      {!isAsk && (
+                      {!isAsk && !isDo && (
                         <span className="shrink-0 text-[10px] uppercase tracking-wide text-zinc-600">
                           {row.badge ?? KIND_LABEL[row.kind]}
                         </span>
@@ -1498,6 +1637,7 @@ export function CommandPalette() {
                 );
               })}
             </div>
+            )}
           </m.div>
         </m.div>
         )}
@@ -1520,6 +1660,22 @@ function askRow(query: string): PaletteRow {
     blurb: "Open a chat with this as your first message.",
     href: `/chat?ask=${encodeURIComponent(query)}`,
     icon: Bot,
+  };
+}
+
+/** Next leaps 38-b: the "Do it here" row's stable id. */
+const DO_ID = "do:iron-jarvis";
+
+/** "Do it here", right under the ask row, only when the daemon said the
+ *  words read as a change. Pressing it keeps the box open and carries the
+ *  request out there (components/PaletteDoIt). */
+function doRow(): PaletteRow {
+  return {
+    id: DO_ID,
+    kind: "action",
+    label: DO_IT_HERE_WORDS,
+    blurb: DO_IT_HERE_BLURB,
+    icon: Wand2,
   };
 }
 
