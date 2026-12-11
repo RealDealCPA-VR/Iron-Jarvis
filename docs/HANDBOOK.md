@@ -149,9 +149,14 @@ Jarvis tells that it changed. When the tool stays quiet while the check
 runs, what the tests themselves leave in the folder does not count as a
 change, so the line stays until the tool changes the folder again. When the
 tool prints while the check runs, Iron Jarvis cannot tell its changes from
-the tests' own, so the line goes and the press is offered again: a change
-the check never covered is not called checked. A `cd` typed inside the
-terminal is not followed.
+the tests' own, so if anything in the folder changed meanwhile, the line
+goes and the press is offered again: a change the check never covered is
+not called checked. The line also goes when the tool changes the folder
+after the check, even while it is still working; the press comes back when
+the tool is quiet again. A check whose tests did not run (you stopped it,
+Emergency stop, the command could not start or ran out of time) keeps its
+"Not checked" line, and the press stays offered for the changes it never
+checked. A `cd` typed inside the terminal is not followed.
 
 **The command is shown first.** Iron Jarvis uses the test command you
 already said yes to for that folder in Build › Code. Otherwise the line asks
@@ -166,7 +171,8 @@ tool is not told. **Stop** on the line ends a running check; closing the
 terminal, Emergency stop and closing Iron Jarvis end it too.
 
 **Ask in chat.** "Did the tests pass in my Claude Code terminal?" is
-answered from Iron Jarvis's own record of the check. Chat does not start a
+answered from Iron Jarvis's own record of the check, and chat says so when
+the folder changed after that check. Chat does not start a
 check: the press in the terminal does, so chat's answer has a button that
 opens that terminal on Build. From a paired phone, chat says that terminals
 open on your PC only.
