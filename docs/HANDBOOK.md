@@ -129,6 +129,40 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## Ctrl K can do a simple request right in the search box (v1.714.0)
+
+Press Ctrl K and type a change in plain words, such as "turn on dark mode"
+or "pause the backup schedule". When the words ask for a change, a second
+row, **Do it here**, appears under "Ask Iron Jarvis". Press it and the
+request is carried out inside the search box: the usual card shows there,
+you confirm, and its Undo stays there. The page behind does not move; when
+the change is to something listed on it, the page updates in place.
+
+**Questions still open chat.** "What theme am I using?" gets only the "Ask
+Iron Jarvis" row. When the reply has no card (Jarvis asks which schedule you
+meant, or just answers), the box shows its first lines and **Continue in
+Chat**, which opens the conversation on the Chat page.
+
+**One chat a day.** Every Do it here of a day on this computer goes to one
+chat in your chat list, called **From search**; the next day starts a new
+one. Each request is sent on its own, with the page you are on. Local only
+works as for a new chat: when "Start new chats local only" is on, or you last
+chose Local only for a new chat, the request stays on this PC; if that day's
+From search chat is not Local only by then, a new one is started for it. A
+From search chat you made Local only keeps every later request of the day on
+this PC.
+
+**Closing the box does not stop it.** Press Esc while it works and it carries
+on; press Ctrl K again to see it. Once it is done, closing the box puts it
+away (it stays in the From search chat). Typing new words after it is done
+goes back to searching.
+
+The row does not appear when Auto tools is turned off for chat on this
+computer, for very long text, or for words that only name a page or a
+thing ("schedules"): type what you want done to it.
+
+---
+
 ## Sort a messy folder into folders and clear names (v1.716.0)
 
 A folder full of mixed files (a Downloads folder, a desktop, a folder of

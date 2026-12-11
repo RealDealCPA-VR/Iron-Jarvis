@@ -164,6 +164,7 @@ import {
 } from "@/lib/paletteDo";
 import { BESIDE_AUTO_TOOLS_KEY } from "@/lib/chatBeside";
 import { LOCAL_ONLY_KEY } from "@/lib/localOnly";
+import { RECORD_KEY_PREFIXES, __resetRecordChanged, useRecordChanged } from "@/lib/recordChanged";
 
 const DASH = join(__dirname, "..");
 // CI's Windows runners check out with CRLF: normalise at the reader.
@@ -187,6 +188,12 @@ function Page() {
       <input aria-label="name" defaultValue="TYPED-IN-A-BOX" />
     </div>
   );
+}
+
+/** A page that lists schedules reads them again on this. */
+function SchedulesListener({ onHit }: { onHit: () => void }) {
+  useRecordChanged(RECORD_KEY_PREFIXES.schedules, onHit);
+  return null;
 }
 
 const box = () => screen.getByRole("combobox") as HTMLInputElement;
@@ -221,6 +228,7 @@ async function escape() {
 
 beforeEach(() => {
   window.localStorage.clear();
+  __resetRecordChanged();
   H.gets = [];
   H.posts = [];
   H.puts = [];
@@ -355,6 +363,27 @@ describe("the press", () => {
     expect(screen.getByRole("dialog")).toBeInTheDocument();
     // No way onward needed: the card is the answer.
     expect(screen.queryByText(CONTINUE_IN_CHAT_WORDS)).toBeNull();
+  });
+
+  it("a change to a listed record makes the page behind read it again, and again on Undo", async () => {
+    const reread = vi.fn();
+    S.result = {
+      reply: "Paused.",
+      configCards: [{ ...CARD, title: "Schedule paused", key: "schedule.backup", label: "Schedule “backup”", change_id: "rec_7" }],
+    };
+    render(
+      <>
+        <SchedulesListener onHit={reread} />
+        <CommandPalette />
+      </>,
+    );
+    await open();
+    await type("pause the backup schedule");
+    await waitFor(() => expect(doRow()).not.toBeNull());
+    await press();
+    await waitFor(() => expect(reread).toHaveBeenCalledTimes(1));
+    fireEvent.click(screen.getByText("Undo"));
+    await waitFor(() => expect(reread).toHaveBeenCalledTimes(2));
   });
 
   it("a question card takes the box", async () => {
