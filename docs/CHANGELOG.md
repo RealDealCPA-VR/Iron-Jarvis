@@ -12,7 +12,7 @@
 
 ## v1.716.0
 
-**Sort a messy folder into folders and clear names.** A folder full of mixed files (a Downloads folder, a desktop, a folder of scans and bills) can be sorted the same way a scanned pile is: after you check the plan, with one press, and with one Undo that puts everything back.
+**Schedules, rules and goals can browse in the Jarvis browser on their own.** A schedule, a rule or a goal can now use the **Jarvis browser** with nobody there, without a recording. **Sort a messy folder into folders and clear names.** A folder full of mixed files (a Downloads folder, a desktop, a folder of scans and bills) can be sorted the same way a scanned pile is: after you check the plan, with one press, and with one Undo that puts everything back.
 
 ## v1.715.0
 
@@ -20,7 +20,7 @@
 
 ## v1.714.0
 
-**Schedules, rules and goals can browse in the Jarvis browser on their own.** A schedule, a rule or a goal can now use the **Jarvis browser** with nobody there, without a recording. **See what memory gave an agent run or a coding reply.** The **From memory: 3** line you know from chat replies now sits on agent runs and coding replies too, so you can see what Iron Jarvis was given for them and correct it with **That's wrong**.
+**See what memory gave an agent run or a coding reply.** The **From memory: 3** line you know from chat replies now sits on agent runs and coding replies too, so you can see what Iron Jarvis was given for them and correct it with **That's wrong**.
 
 ## v1.713.0
 
