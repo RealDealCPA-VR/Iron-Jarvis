@@ -1,7 +1,7 @@
 # Iron Jarvis — The Handbook
 
 *The user guide. What this app is, how to work it daily, and the rules it
-holds itself to. Current as of v1.720.0 (2026-11-19).*
+holds itself to. Current as of v1.721.0 (2026-11-19).*
 
 ---
 
@@ -129,7 +129,7 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
-## Search by meaning finds past chats and past work too (v1.717.0)
+## Search by meaning finds past chats and past work too (v1.721.0)
 
 With **search by meaning** on, Iron Jarvis now finds an old conversation, an
 agent run or a piece of work by what it was about, not only by its words.

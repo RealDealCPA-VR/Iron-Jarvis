@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.721.0
+
+**Search by meaning finds past chats and past work too.** With **search by meaning** on, Iron Jarvis now finds an old conversation, an agent run or a piece of work by what it was about, not only by its words.
+
 ## v1.720.0
 
 **The council works in a folder that is not a repository.** The council (*The council: one task, several coding tools* below) used to need a folder that is a repository.
@@ -16,7 +20,7 @@
 
 ## v1.717.0
 
-**Search by meaning finds past chats and past work too.** With **search by meaning** on, Iron Jarvis now finds an old conversation, an agent run or a piece of work by what it was about, not only by its words. **Ctrl K can do a simple request right in the search box.** Press Ctrl K and type a change in plain words, such as "turn on dark mode" or "pause the backup schedule".
+**Ctrl K can do a simple request right in the search box.** Press Ctrl K and type a change in plain words, such as "turn on dark mode" or "pause the backup schedule".
 
 ## v1.716.0
 
@@ -77,7 +81,3 @@
 ## v1.703.0
 
 **Moving a coding session to Grok just works.** A coding session ran out of usage on one account and was moved to Grok.
-
-## v1.702.0
-
-**A goal wakes when something relevant happens, and stays quiet otherwise.** A goal you set in chat ("keep at it until every supplier quote is in") no longer works only on its timetable.
