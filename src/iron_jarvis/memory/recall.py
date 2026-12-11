@@ -84,8 +84,16 @@ class RecallTool(Tool):
                 fabric.ltm = _egress.local_ltm(getattr(self.fabric, "ltm", None))
             # v1.501.0 (north-star 1.2): this turn's own ``session`` memory
             # entries, keyed as ``memory_write`` keys them.
-            hits = fabric.recall(query, k=k, project_id=project_id, sources=sources,
-                                 session_id=session_tag(ctx) or None)
+            # 16-c: recall may now embed the query and read the vectors of
+            # past chats and work (``memory/meaning_history``): BLOCKING, so
+            # off the event loop. ``to_thread`` carries this turn's context
+            # (its Local only scope and its client wall) into the thread.
+            import asyncio
+
+            hits = await asyncio.to_thread(
+                fabric.recall, query, k=k, project_id=project_id, sources=sources,
+                session_id=session_tag(ctx) or None,
+            )
         except Exception as exc:  # a recall must never crash the runtime
             return ToolResult(ok=False, error=f"{type(exc).__name__}: {exc}")
 

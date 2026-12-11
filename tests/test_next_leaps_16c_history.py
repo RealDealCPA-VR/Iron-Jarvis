@@ -664,3 +664,34 @@ def test_a_message_too_short_to_mean_anything_is_never_embedded(hist):
     assert _drain(s.p) == 1
     assert [r.seq for r in _vectors(s.engine)] == [2]
     assert not {"ok", "thanks!"} & set(s.model.calls)
+
+
+async def test_the_tools_ask_by_meaning_off_the_event_loop(hist, monkeypatch):
+    """Recall and history_search may embed the query and read the vectors:
+    never on the event loop."""
+    import threading
+
+    from iron_jarvis.memory.recall import RecallTool
+
+    s = hist
+    loop_thread = threading.get_ident()
+    seen: dict[str, int] = {}
+    real = s.fabric.recall
+
+    def recall(*a, **k):
+        seen["recall"] = threading.get_ident()
+        return real(*a, **k)
+
+    s.fabric.recall = recall
+    ctx = SimpleNamespace(session_id="chat", thread_id="", agent_run_id="chat")
+    got = await RecallTool(s.fabric).execute({"query": QUERY}, ctx)
+    assert got.ok and seen["recall"] != loop_thread
+    real_similar = MH.similar_history
+
+    def similar(*a, **k):
+        seen["similar"] = threading.get_ident()
+        return real_similar(*a, **k)
+
+    monkeypatch.setattr(MH, "similar_history", similar)
+    await HistorySearchTool(s.index, s.emb).execute({"query": QUERY}, ctx)
+    assert seen["similar"] != loop_thread
