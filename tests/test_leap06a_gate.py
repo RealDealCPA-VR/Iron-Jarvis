@@ -289,7 +289,7 @@ LETS_RUN: dict[str, str] = {
     ),
     "coding_reply_check": (
         "reads Iron Jarvis's own record of a Build › Code reply's test check and the folder's "
-        "check setting (22-a); runs no test and writes nothing"
+        "check setting (22-a), or of a Build terminal's (22-d); runs no test and writes nothing"
     ),
     "compare_documents": _DOCS,
     "document_versions": _RECORDS,

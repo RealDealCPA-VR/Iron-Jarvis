@@ -129,6 +129,41 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## Check a coding tool's work in a Build terminal (v1.714.0)
+
+When you run Claude Code, Codex or another coding tool yourself in a Build
+terminal, Iron Jarvis can now check its work the way it checks a Build ›
+Code reply. When the tool goes quiet at its prompt after changing files in
+the terminal's folder, the terminal's header offers **Check this folder**.
+Press it, and Iron Jarvis runs the folder's own tests itself and writes one
+line under the header:
+
+> Checked by Iron Jarvis: 14 tests ran, 14 passed. 2 new files: `api/limits.py`, `tests/test_limits.py`.
+
+**It never runs by itself.** Iron Jarvis cannot see where a reply in a
+terminal ends, so it only offers. Nothing is offered while the tool is
+working, while it waits for your answer, or when Iron Jarvis cannot tell
+what it is doing. The folder has to be a git repository: that is how Iron
+Jarvis tells that it changed.
+
+**The command is shown first.** Iron Jarvis uses the test command you
+already said yes to for that folder in Build › Code. Otherwise the line asks
+*Run `npm test` in this folder?* with **Run** and **Not now**. Run runs
+exactly that command, and Iron Jarvis remembers that yes for that terminal.
+It does not turn on checks after each Build › Code reply in that folder:
+Build › Code still asks its own question. A folder whose own finish.toml
+turns checks off is not checked, and the line says so.
+
+**The line is for you.** Nothing is typed into the terminal and the coding
+tool is not told. **Stop** on the line ends a running check; closing the
+terminal, Emergency stop and closing Iron Jarvis end it too.
+
+**Ask in chat.** "Did the tests pass in my Claude Code terminal?" is
+answered from Iron Jarvis's own record of the check. Chat does not start a
+check: the press in the terminal does.
+
+---
+
 ## See what memory gave an agent run or a coding reply (v1.714.0)
 
 The **From memory: 3** line you know from chat replies now sits on agent

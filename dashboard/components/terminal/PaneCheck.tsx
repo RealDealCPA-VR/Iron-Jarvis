@@ -109,10 +109,13 @@ export function CheckFolderButton({ paneId, busy, onPress }: { paneId: string; b
         e.stopPropagation();
         onPress();
       }}
-      className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-1.5 py-0.5 text-[11px] text-accent-soft transition-colors hover:bg-accent/10 disabled:opacity-60"
+      title={CHECK_FOLDER_WORDS}
+      // At 390 px the header's tools give way first; this press keeps its
+      // check mark and gives way last (its words are cut, never wrapped).
+      className="inline-flex min-w-[1.5rem] shrink-[0.25] items-center gap-1 whitespace-nowrap rounded-md px-1.5 py-0.5 text-[11px] text-accent-soft transition-colors hover:bg-accent/10 disabled:opacity-60"
     >
-      <CheckCircle2 size={12} />
-      {CHECK_FOLDER_WORDS}
+      <CheckCircle2 size={12} className="shrink-0" />
+      <span className="min-w-0 truncate">{CHECK_FOLDER_WORDS}</span>
     </button>
   );
 }
