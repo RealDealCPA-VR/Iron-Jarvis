@@ -2,9 +2,13 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.715.0
+
+**Check a coding tool's work in a Build terminal.** When you run Claude Code, Codex or another coding tool yourself in a Build terminal, Iron Jarvis can now check its work the way it checks a Build › Code reply.
+
 ## v1.714.0
 
-**Check a coding tool's work in a Build terminal.** When you run Claude Code, Codex or another coding tool yourself in a Build terminal, Iron Jarvis can now check its work the way it checks a Build › Code reply. **See what memory gave an agent run or a coding reply.** The **From memory: 3** line you know from chat replies now sits on agent runs and coding replies too, so you can see what Iron Jarvis was given for them and correct it with **That's wrong**.
+**See what memory gave an agent run or a coding reply.** The **From memory: 3** line you know from chat replies now sits on agent runs and coding replies too, so you can see what Iron Jarvis was given for them and correct it with **That's wrong**.
 
 ## v1.713.0
 
@@ -77,7 +81,3 @@
 ## v1.697.0
 
 **Talk to Iron Jarvis from any program with the talk key.** With your hands in another program, press the talk key, say what you want and pause.
-
-## v1.696.0
-
-**Send a coding session to your other computer.** A coding session in **Chat › Code** or **Build › Code** can now go to your desk the way a chat can: its branch with all its commits, the changes you have not committed yet in the session's folder, and a note of what was done so far.

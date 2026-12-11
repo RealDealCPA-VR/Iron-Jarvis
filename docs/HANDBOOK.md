@@ -1,7 +1,7 @@
 # Iron Jarvis — The Handbook
 
 *The user guide. What this app is, how to work it daily, and the rules it
-holds itself to. Current as of v1.714.1 (2026-11-19).*
+holds itself to. Current as of v1.715.0 (2026-11-19).*
 
 ---
 
@@ -129,7 +129,7 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
-## Check a coding tool's work in a Build terminal (v1.714.0)
+## Check a coding tool's work in a Build terminal (v1.715.0)
 
 When you run Claude Code, Codex or another coding tool yourself in a Build
 terminal, Iron Jarvis can now check its work the way it checks a Build ›
