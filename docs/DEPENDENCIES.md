@@ -160,7 +160,7 @@ function runs.
 | `learning` | memory | 9 | **15**: agents, coach, daemon, hosted, improve, improvement, inbox, memory, onboarding, platform, profile, scheduling, settings, skills, workmap | core, tools | agents, assignments, detections, eval, goals, harness, history, hosted, improve, memory, profile, providers, scheduling, settings, skills, templates, workmap |
 | `sandbox` | tools | 11 | **15**: agents, daemon, harness, hosted, improve, iron_proxy, mcp, onboarding, platform, providers, repl, scheduling, settings, skills, tools | core, tools | detections, git, harness, skills |
 | `comm` | messaging | 17 | **14**: agents, browser, daemon, documents, harness, motivation, onboarding, peers, platform, providers, reflex, settings, triggers, workflows | context, core, tools | agents, daemon, detections, documents, harness, improve, motivation, peers, phone, providers, scheduling, settings, triggers, webhooks, workflows, workmap |
-| `documents` | documents | 44 | **14**: agents, checks, comm, daemon, filesearch, fleet, hosted, ltm, onboarding, platform, search, skills, tools, workmap | core, tools | agents, comm, computeruse, daemon, detections, excel_worker, fleet, providers, voice |
+| `documents` | documents | 46 | **14**: agents, checks, comm, daemon, filesearch, fleet, hosted, ltm, onboarding, platform, search, skills, tools, workmap | core, tools | agents, comm, computeruse, daemon, detections, excel_worker, fleet, maintenance, providers, voice |
 | `eval` | providers | 12 | **14**: agents, checks, daemon, fleet, goals, harness, harness_bench, improve, learning, mcp, platform, providers, settings, tools | core, providers | agents, daemon, goals, harness, tools, workmap |
 | `hosted` | build | 47 | **14**: agents, codehost, daemon, harness, iron_proxy, learning, mcp, mcpserver, platform, projects, providers, settings, terminals, workmap | __init__, codehost, core, detections, harness, providers, tools | agents, browser, checks, computeruse, context, daemon, documents, git, history, iron_proxy, learning, mcp, mcpserver, phone, projects, sandbox, terminals, workmap |
 | `mcp` | connections | 16 | **14**: agents, capability_search, connectors, daemon, harness, hosted, ltm, mcpserver, onboarding, platform, providers, settings, tools, workflows | connectors, core, detections, tools | capability_search, context, eval, hosted, projects, providers, sandbox, terminals |
@@ -188,10 +188,10 @@ function runs.
 | `assignments` | agents | 7 | **6**: agents, daemon, learning, platform, projects, settings | core, tools | agents, detections, iron_proxy, peers, providers |
 | `history` | tools | 5 | **6**: daemon, hosted, learning, settings, skills, workmap | none | providers |
 | `improve` | memory | 13 | **6**: comm, daemon, improvement, inbox, learning, platform | core, harness, tools | __init__, agents, capability_search, coach, daemon, eval, goals, improvement, iron_proxy, learning, memory, motivation, providers, sandbox, scheduling, settings, skills, workmap |
+| `maintenance` | daemon | 1 | **6**: agents, daemon, documents, harness, onboarding, settings | core | browser, iron_proxy |
 | `coach` | agents | 5 | **5**: agents, daemon, improve, inbox, platform | agents, core, detections, goals, improvement, learning | iron_proxy, providers, tools |
 | `desktop` | browser | 7 | **5**: daemon, desktop_act_worker, desktop_worker, onboarding, platform | core, tools | agents, browser, computeruse, deliverables |
 | `improvement` | agents | 3 | **5**: coach, improve, inbox, platform, skills | core, harness, learning | agents, goals, improve, providers |
-| `maintenance` | daemon | 1 | **5**: agents, daemon, harness, onboarding, settings | core | browser, iron_proxy |
 | `sentinels` | automations | 5 | **5**: agents, daemon, motivation, platform, settings | core, tools | agents, harness, motivation, providers, scheduling, settings |
 | `templates` | agents | 1 | **5**: daemon, learning, platform, scheduling, skills | core | goals |
 | `blackboard` | agents | 4 | **4**: agents, daemon, platform, worklist | core, tools | none |

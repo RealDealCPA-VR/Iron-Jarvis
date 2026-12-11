@@ -1043,6 +1043,8 @@ _PRESENT: dict[str, str] = {
     "answered": "answer", "backed": "back",
     # The intelligence plan, release 11: "put an earlier version … back".
     "put": "put",
+    # Idea 31-b: files_move.
+    "moved": "move",
     # v1.359.0 integrate: the verbs of the built-ins worded above.
     "acted": "act",
     "captured": "capture",

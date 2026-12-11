@@ -389,6 +389,8 @@ ALLOWED: frozenset[tuple[str, str]] = frozenset({
     ('GET', '/documents/siblings'),
     ('GET', '/documents/stack/{plan_id}'),
     ('POST', '/documents/stack/{plan_id}/apply'),
+    ('POST', '/documents/stack/{plan_id}/move'),
+    ('POST', '/documents/stack/{plan_id}/pile'),
     ('POST', '/documents/stack/{plan_id}/read-more'),
     ('POST', '/documents/stack/{plan_id}/undo'),
     ('POST', '/documents/upload'),
