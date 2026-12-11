@@ -448,9 +448,117 @@ def test_a_changed_message_is_never_found_by_its_old_meaning(hist):
                         "", [{"role": "user", "content": "Bake rye loaves with spelt flour tonight."},
                              {"role": "assistant", "content": "Sounds good."}])
     assert t["angry"] not in _chat_refs(s.fabric.recall(QUERY, k=5, sources=["chats"]))
-    # The stale row is gone, so the pass reads the message as it is now.
-    assert _drain(s.p) == 1
+    # The pass reads both messages as they are now (the reply changed too:
+    # "Sounds good." in place of "I am sorry to hear that.").
+    assert _drain(s.p) == 2
+    _rows_match_their_text(s.engine)
     assert t["angry"] in _chat_refs(s.fabric.recall("baking flour", k=5, sources=["chats"]))
+
+
+def _rows_match_their_text(engine) -> None:
+    """Every history row was made from the text its message has NOW."""
+    from iron_jarvis.search.models import SearchDocRecord
+
+    with session_scope(engine) as db:
+        now = {(d.kind, d.ref, d.seq): MH.sig_of(d.text) for d in db.exec(select(SearchDocRecord))}
+    rows = [r for r in _vectors(engine) if r.kind in MH.HISTORY_KINDS]
+    stale = [(r.ref, r.seq) for r in rows if now.get((r.kind, r.ref, r.seq)) != r.sig]
+    assert not stale, stale
+
+
+def test_a_changed_reply_is_embedded_again_with_no_search_between(hist):
+    s = hist
+    t = _seed(s)
+    _drain(s.p)
+    assert t["bread"] not in _chat_refs(s.fabric.recall(QUERY, k=5, sources=["chats"]))
+    # The reply is written again; NOTHING asks before the next pass.
+    s.index.sync_thread(t["bread"], "chat", "Weekend", "",
+                        [{"role": "user", "content": BREAD},
+                         {"role": "assistant", "content": "The customer is upset: the courier package is delayed."}])
+    assert _drain(s.p) == 1
+    _rows_match_their_text(s.engine)
+    assert t["bread"] in _chat_refs(s.fabric.recall(QUERY, k=5, sources=["chats"]))
+
+
+def test_a_live_window_that_moved_keeps_every_message_findable(hist):
+    s = hist
+    lines = [BREAD, "Sounds good to me.", ANGRY, "I am sorry to hear that."]
+    tid = _thread(s, "Long", lines)
+    _drain(s.p)
+    # The two oldest leave the live window (chat_append.keep_older): they
+    # become older messages, and every live message's position moves.
+    msgs = [{"role": "user" if i % 2 == 0 else "assistant", "content": t} for i, t in enumerate(lines)]
+    s.index.add_older(tid, "chat", "Long", "", msgs[:2], first=0)
+    s.index.sync_thread(tid, "chat", "Long", "", msgs[2:])
+    assert _drain(s.p) == 4  # the two moved ones, and the two live ones on new positions
+    _rows_match_their_text(s.engine)
+    hits = [h for h in s.fabric.recall(QUERY, k=5, sources=["chats"]) if h.ref == tid]
+    assert hits and hits[0].snippet.startswith("Customer furious"), [(h.ref, h.snippet) for h in hits]
+
+
+def test_a_doc_written_twice_under_one_position_is_embedded_once(hist):
+    """Two docs under one (kind, ref, seq): the pass and the reader both take
+    the newest, so the pass never embeds them in turn forever."""
+    from iron_jarvis.search.models import SearchDocRecord
+
+    s = hist
+    with session_scope(s.engine) as db:
+        for text in (BREAD, ANGRY):
+            db.add(SearchDocRecord(kind="comm", thread_id="c1", ref="c1", seq=0, role="user", text=text,
+                                   title="Phone", at=utcnow()))
+        db.commit()
+    assert _drain(s.p) == 1
+    assert _drain(s.p) == 0
+    assert [r.sig for r in _vectors(s.engine)] == [MH.sig_of(ANGRY)]
+    assert [h.ref for h in MH.similar_history(s.engine, s.emb, QUERY)] == ["c1"]
+    assert [r.sig for r in _vectors(s.engine)] == [MH.sig_of(ANGRY)]  # the reader dropped nothing
+
+
+async def test_a_retitled_piece_and_a_changed_recap_are_embedded_again_with_no_search_between(record):
+    s = record
+    tid = _work_chat(s, "Weekend bread recipe", PLAIN)
+    with session_scope(s.engine) as db:
+        rec = db.get(ChatThreadRecord, tid)
+        db.add(WorkRecap(id=f"chat:{tid}", kind="chat", ref=tid, state=RECAP_KEPT,
+                         text="DONE: baked two loaves with rye flour",
+                         source_updated=R.stamp_of(rec.updated_at)))
+        db.commit()
+    s.wm.refresh(force=True)
+    _drain(s.p)
+    with session_scope(s.engine) as db:
+        rec = db.get(ChatThreadRecord, tid)
+        rec.title = "Answer the furious courier"
+        rec.updated_at = utcnow()
+        db.add(rec)
+        recap = db.get(WorkRecap, f"chat:{tid}")
+        recap.text = "DONE: answered the upset customer about the delayed package"
+        db.add(recap)
+        db.commit()
+    s.wm.refresh(force=True)
+    assert _drain(s.p) == 2
+    sigs = {r.kind: r.sig for r in _vectors(s.engine) if r.kind in MH.WORK_KINDS}
+    assert sigs == {"work": MH.sig_of("Answer the furious courier"),
+                    "recap": MH.sig_of("DONE: answered the upset customer about the delayed package")}
+
+
+def test_a_deleted_chat_leaves_no_vector_while_the_model_does_not_answer(tmp_path, monkeypatch):
+    """ON, the chosen model is down and memory rows wait to be read again
+    (``reread_pass`` stops with NO_ANSWER, so the history pass is skipped):
+    the deleted chat's vectors still go."""
+    from iron_jarvis.daemon.app import create_app
+
+    app = create_app(str(tmp_path / "home"))
+    d, p = app.state.d, app.state.platform
+    d.search_index.sync_thread("t-gone", "chat", "Monday", "", [{"role": "user", "content": ANGRY}])
+    d.search_index.sync_thread("t-kept", "chat", "Weekend", "", [{"role": "user", "content": BREAD}])
+    M.switch_of(p).switch(Meaningful())
+    assert MH.history_pass(p, pause=lambda: False)["embedded"] == 2
+    assert M.state(p) == M.ON
+    monkeypatch.setattr(M, "reread_pass", lambda _p: {"skipped": M.NO_ANSWER, "more": False})
+    d.search_index.drop_thread("t-gone")
+    out = M.one_pass(d)
+    assert "history" not in out and out["swept"] == 1
+    assert {r.ref for r in _vectors(p.engine)} == {"t-kept"}
 
 
 def test_a_deleted_chat_leaves_no_vector_after_the_next_pass(hist):

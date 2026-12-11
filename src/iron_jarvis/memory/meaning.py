@@ -1502,6 +1502,15 @@ def one_pass(d: Any) -> dict[str, Any]:
       which the loop publishes."""
     platform = d.platform
     out: dict[str, Any] = {"reattached": reattach(d)}
+    # 16-c: a deleted chat or piece of work leaves no vector behind on EVERY
+    # pass, whatever the state and whatever the read-again pass answers (also
+    # while search by meaning is off, and while the chosen model does not
+    # answer). Embeds nothing; bounded (``meaning_history.SWEEP_MAX``).
+    from .meaning_history import sweep_gone
+
+    swept = sweep_gone(getattr(platform, "engine", None))
+    if swept:
+        out["swept"] = swept
     st = state(platform)
     if st == ON:
         remember_live(platform)
@@ -1515,14 +1524,6 @@ def one_pass(d: Any) -> dict[str, Any]:
             past = history_pass(platform)
             out["history"] = past
             out["more"] = bool(out.get("more")) or bool(past.get("more"))
-    else:
-        # 16-c: a deleted chat or piece of work leaves no vector behind,
-        # also while search by meaning is off (nothing is embedded here).
-        from .meaning_history import sweep_gone
-
-        swept = sweep_gone(getattr(platform, "engine", None))
-        if swept:
-            out["swept"] = swept
     if st in (OFF, OFFERED):
         if look_is_due(read(platform.config.home), FIND_DAILY_S):
             look(d, pause=replying)

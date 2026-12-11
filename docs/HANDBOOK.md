@@ -155,9 +155,10 @@ was furious that a parcel came late, though it shares no word with it.
 - **What is asked for, not what is offered.** The memory Iron Jarvis adds
   to a reply by itself still matches words only. Meaning is used when you,
   or Iron Jarvis on your behalf, search.
-- **It keeps up.** A message that was changed is found by what it says now;
-  a chat you delete is dropped from this within the hour, also while search
-  by meaning is off.
+- **It keeps up.** A message that was changed is never found by what it
+  used to say, and is found by what it says now once it has been read again
+  in the background; a chat you delete is dropped from this within the hour,
+  also while search by meaning is off or your search model is not answering.
 
 ---
 

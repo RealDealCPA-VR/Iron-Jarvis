@@ -16,8 +16,15 @@ THE RULES (pinned in ``tests/test_next_leaps_16c_history.py``):
   at)``: never the 50,000-row embedding cache, which they would push out.
   Each row names the model that made it; only the LIVE model's rows are ever
   read. ``sig`` is a hash of the text it was made from: a row whose source
-  text changed (or is gone) is never used, and is deleted so the pass makes
-  it again.
+  text changed (or is gone) is never used. The pass finds a changed source
+  ON ITS OWN, with no search in between: its to-do list is every source with
+  no row for the live model WHOSE HASH IS THE SOURCE'S TEXT NOW (SQLite
+  computes :func:`sig_of` itself, :data:`SIG_SQL`), and storing the new row
+  replaces the stale one in the same transaction. A regenerated reply, a
+  retitled piece of work, and a long chat whose live messages all moved one
+  place when the oldest left the window are all made again. Two docs under
+  one position: the newest (highest ``n``) is the one, for the pass and the
+  reader alike.
 * **Only while search by meaning is on, and only with a model on this PC or
   the owner's network** (:func:`live`, the gate of ``meaning.reread_pass``):
   nothing is embedded with the stand-in, and a Local only chat's messages are
@@ -152,6 +159,18 @@ class MeaningVector(SQLModel, table=True):
 def sig_of(text: Any) -> str:
     """The hash a row keeps of the text it was made from."""
     return hashlib.sha1(str(text or "").encode("utf-8", "replace")).hexdigest()[:20]
+
+
+#: The SQL name of :func:`sig_of` on the pass's own connection.
+SIG_SQL = "ij_meaning_sig"
+
+
+def _with_sig(db: Any) -> None:
+    """Let SQLite compute :func:`sig_of` (the same hash) in this session's
+    queries, so the to-do list can tell a changed source by itself."""
+    raw = db.connection().connection
+    conn = getattr(raw, "driver_connection", None) or raw
+    conn.create_function(SIG_SQL, 1, sig_of, deterministic=True)
 
 
 def _aware(value: Any) -> "datetime | None":
@@ -422,7 +441,10 @@ def _resolve(engine: Any, mx: _Matrix, qv: Any, threshold: float, want: set[str]
             seq_sql = f" AND seq IN ({', '.join(':' + k for k in smarks)})" if len(seqs) <= 400 else ""
             for row in db.execute(sa_text(
                 "SELECT kind, ref, thread_id, seq, role, text, project_id, at, title FROM searchdocrecord "
-                f"WHERE ref IN ({', '.join(':' + k for k in marks)}){seq_sql}"), {**marks, **smarks}).all():
+                f"WHERE ref IN ({', '.join(':' + k for k in marks)}){seq_sql} ORDER BY n"),
+                {**marks, **smarks}).all():
+                # ORDER BY n: two docs under one position, the newest is the
+                # one (as the pass's to-do list takes it).
                 docs[(str(row[0]), str(row[1]), int(row[3] or 0))] = row
     hits: list[Any] = []
     stale: list[tuple[int, str]] = []
@@ -580,23 +602,29 @@ def _stamp(at: Any) -> str:
 
 
 def _store(engine: Any, kind: str, ref: str, seq: int, model: str, vec: "list[float] | None",
-           sig: str, at: Any) -> None:
-    """Insert one row; a row that already exists for this source and model is
-    kept (one statement: the check and the write are one)."""
+           sig: str, at: Any) -> bool:
+    """Insert one row, in ONE transaction: a row this source and model have
+    that was made from OTHER text is deleted first (the source changed); a
+    row made from this same text is kept (the insert does nothing). True
+    when a row was written."""
     from ..core._numpy import np
     from sqlalchemy import text as sa_text
 
     from ..core.db import session_scope
 
     blob = np.asarray(vec, dtype=np.float32).tobytes() if vec else b""
+    key = {"kind": kind, "ref": ref, "seq": int(seq), "model": model, "sig": sig}
     with session_scope(engine) as db:
         db.execute(sa_text(
+            "DELETE FROM meaningvector WHERE kind = :kind AND ref = :ref AND seq = :seq "
+            "AND model = :model AND sig != :sig"), key)
+        got = db.execute(sa_text(
             "INSERT INTO meaningvector (kind, ref, seq, model, dim, v, sig, at) "
             "VALUES (:kind, :ref, :seq, :model, :dim, :v, :sig, :at) "
             "ON CONFLICT (kind, ref, seq, model) DO NOTHING"),
-            {"kind": kind, "ref": ref, "seq": int(seq), "model": model, "dim": len(vec) if vec else 0,
-             "v": blob, "sig": sig, "at": _stamp(at)})
+            {**key, "dim": len(vec) if vec else 0, "v": blob, "at": _stamp(at)})
         db.commit()
+    return bool(getattr(got, "rowcount", 0) or 0)
 
 
 def _gone_sql() -> "list[tuple[str, dict[str, Any]]]":
@@ -679,41 +707,49 @@ def _room(col: str, kinds: str) -> str:
 
 
 def _history_todo(engine: Any, model: str, n: int) -> list[tuple[str, str, int, str, Any]]:
-    """The newest history docs with no row for *model* (``kind, ref, seq,
-    text, at``), at most *n*."""
+    """The newest history docs with no row for *model* made from the text
+    they have NOW (``kind, ref, seq, text, at``), at most *n*: a doc never
+    embedded, and a doc whose text changed under its row. Of two docs under
+    one position, only the newest."""
     from sqlalchemy import text as sa_text
 
     from ..core.db import session_scope
 
     hist, params = _kind_clause(HISTORY_KINDS)
     with session_scope(engine) as db:
+        _with_sig(db)
         rows = db.execute(sa_text(
             "SELECT d.kind, d.ref, d.seq, d.text, d.at FROM searchdocrecord d "
             f"WHERE d.kind IN ({hist}) AND length(trim(d.text)) >= :minc{_room('d.at', hist)} AND NOT EXISTS "
             "(SELECT 1 FROM meaningvector m WHERE m.kind = d.kind AND m.ref = d.ref AND m.seq = d.seq "
-            "AND m.model = :m) ORDER BY d.at DESC, d.n DESC LIMIT :lim"),
+            f"AND m.model = :m AND m.sig = {SIG_SQL}(d.text)) AND NOT EXISTS "
+            "(SELECT 1 FROM searchdocrecord d2 WHERE d2.ref = d.ref AND d2.seq = d.seq AND d2.kind = d.kind "
+            "AND d2.n > d.n) ORDER BY d.at DESC, d.n DESC LIMIT :lim"),
             {**params, "m": model, "minc": MIN_CHARS, "lim": n, "cap": HISTORY_MAX}).all()
     return [(str(r[0]), str(r[1]), int(r[2] or 0), str(r[3] or ""), r[4]) for r in rows]
 
 
 def _work_todo(engine: Any, model: str, n: int) -> list[tuple[str, str, int, str, Any]]:
-    """The newest work titles, then kept recaps, with no row for *model*."""
+    """The newest work titles, then kept recaps, with no row for *model*
+    made from the title or recap they have NOW."""
     from sqlalchemy import text as sa_text
 
     from ..core.db import session_scope
 
     out: list[tuple[str, str, int, str, Any]] = []
     with session_scope(engine) as db:
+        _with_sig(db)
         for kind, sql in (
             (KIND_WORK, "SELECT e.id, e.title, e.updated_at FROM workentry e WHERE length(trim(e.title)) > 0"
                         + _room("e.updated_at", ":kk")
                         + " AND NOT EXISTS (SELECT 1 FROM meaningvector m WHERE m.kind = 'work' "
-                        "AND m.ref = e.id AND m.seq = 0 AND m.model = :m) "
+                        f"AND m.ref = e.id AND m.seq = 0 AND m.model = :m AND m.sig = {SIG_SQL}(e.title)) "
                         "ORDER BY e.updated_at DESC, e.id LIMIT :lim"),
             (KIND_RECAP, "SELECT r.id, r.text, r.created_at FROM workrecap r WHERE r.state = 'kept' "
                          "AND length(trim(r.text)) > 0" + _room("r.created_at", ":kk")
                          + " AND NOT EXISTS (SELECT 1 FROM meaningvector m "
-                         "WHERE m.kind = 'recap' AND m.ref = r.id AND m.seq = 0 AND m.model = :m) "
+                         "WHERE m.kind = 'recap' AND m.ref = r.id AND m.seq = 0 AND m.model = :m "
+                         f"AND m.sig = {SIG_SQL}(r.text)) "
                          "ORDER BY r.created_at DESC, r.id LIMIT :lim"),
         ):
             left = n - len(out)
@@ -769,18 +805,15 @@ def history_pass(platform: Any, *, limit: int = PASS_BATCH,
                 out.update({"skipped": M.NO_ANSWER, "more": False})
                 break
             # Refused while it still answers: an empty row, never asked again.
-            _store(engine, kind, ref, seq, model, None, sig_of(text), at)
-            refused += 1
+            refused += _store(engine, kind, ref, seq, model, None, sig_of(text), at)
             continue
         if made_by != model:
             out.update({"skipped": "the search model changed", "more": True})
             break
         if not vec:
-            _store(engine, kind, ref, seq, model, None, sig_of(text), at)
-            refused += 1
+            refused += _store(engine, kind, ref, seq, model, None, sig_of(text), at)
             continue
-        _store(engine, kind, ref, seq, model, vec, sig_of(text), at)
-        done += 1
+        done += _store(engine, kind, ref, seq, model, vec, sig_of(text), at)
     else:
         out["more"] = len(todo) > limit
     out["embedded"] = done
@@ -791,6 +824,6 @@ def history_pass(platform: Any, *, limit: int = PASS_BATCH,
 
 __all__ = [
     "BASELINE_TEXTS", "BOTH_BONUS", "HISTORY_KINDS", "HISTORY_MAX", "KIND_RECAP", "KIND_WORK", "MARGIN",
-    "MIN_CHARS", "MeaningVector", "PASS_BATCH", "SWEEP_MAX", "TEXT_MAX", "WORK_MAX", "blend",
+    "MIN_CHARS", "MeaningVector", "PASS_BATCH", "SIG_SQL", "SWEEP_MAX", "TEXT_MAX", "WORK_MAX", "blend",
     "history_hits", "history_pass", "live", "sig_of", "similar_history", "work_matches",
 ]
