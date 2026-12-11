@@ -35,7 +35,7 @@ import { fromIssueWords } from "@/lib/nightIssues";
 import { runsItselfWords, sealedWords } from "@/lib/sealedRoom";
 import { MAX_ATTEMPTS, togglePick, type TryOnPick } from "@/lib/buildAttempts";
 import { toolLabel } from "@/lib/buildApp";
-import { councilTools, toolPick, type CouncilTool } from "@/lib/council";
+import { toolPick, type CouncilTool } from "@/lib/council";
 import { modelPickWords } from "@/lib/onboarding";
 import { pickEntry, tryOnGroups } from "@/lib/tryOnMenu";
 import { useModels } from "@/lib/useModels";
@@ -59,11 +59,13 @@ import {
   listNight,
   mainChangedWords,
   moveNight,
+  nightCouncilTools,
   nightLimitsLine,
   nightRulesLine,
   nightStateWords,
   removeNight,
   taskTitle,
+  type NightCouncilTool,
   type NightDraft,
   type NightList,
   type NightPick,
@@ -155,12 +157,13 @@ function TaskForm({
   const [how, setHow] = useState<How>(howOf(initial));
   const [tryOn, setTryOn] = useState<NightPick[]>(initial.tryOn ?? []);
   // 23-e: the coding tools the council may ask (installed and signed in),
-  // read when the council is picked.
-  const [tools, setTools] = useState<CouncilTool[]>([]);
+  // read when the council is picked; one the night's rules refuse is shown
+  // unpickable with the daemon's reason (review: never a pick that can only fail).
+  const [tools, setTools] = useState<NightCouncilTool[]>([]);
   useEffect(() => {
     if (how !== "try") return;
     let live = true;
-    void councilTools().then((t) => {
+    void nightCouncilTools().then((t) => {
       if (live) setTools(t);
     });
     return () => {
@@ -368,22 +371,32 @@ function TaskForm({
                 {tools.map((t) => {
                   const on = picked.some((p) => p.tool === t.id);
                   const full = !on && picked.length >= MAX_ATTEMPTS;
+                  // Not at night: unpickable, said why (an old pick can still be unticked).
+                  const off = !on && !t.night;
                   return (
                     <li key={t.id}>
                       <label
                         data-testid="tonight-council-tool"
                         data-tool={t.id}
-                        title={full ? `At most ${MAX_ATTEMPTS} attempts` : undefined}
-                        className={`flex min-h-8 min-w-0 cursor-pointer items-center gap-2 rounded-lg px-1.5 py-1 text-[12px] text-zinc-200 hover:bg-white/[0.05] ${full ? "opacity-50" : ""}`}
+                        data-night={t.night ? "yes" : "no"}
+                        title={full ? `At most ${MAX_ATTEMPTS} attempts` : off ? t.why : undefined}
+                        className={`flex min-h-8 min-w-0 items-center gap-2 rounded-lg px-1.5 py-1 text-[12px] text-zinc-200 ${off ? "cursor-default" : "cursor-pointer hover:bg-white/[0.05]"} ${full || off ? "opacity-50" : ""}`}
                       >
                         <input
                           type="checkbox"
                           checked={on}
-                          disabled={full}
+                          disabled={full || off}
                           onChange={() => setPicks(togglePick(picked, toolPick(t)))}
                           className="h-3.5 w-3.5 shrink-0 accent-[var(--accent)]"
                         />
-                        <span className="min-w-0 truncate">{t.label}</span>
+                        <span className="min-w-0">
+                          <span className="block truncate">{t.label}</span>
+                          {t.night ? null : (
+                            <span data-testid="tonight-council-tool-why" className="block text-[11px] text-zinc-500">
+                              {t.why}
+                            </span>
+                          )}
+                        </span>
                       </label>
                     </li>
                   );

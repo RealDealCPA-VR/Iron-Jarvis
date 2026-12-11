@@ -259,6 +259,40 @@ export async function listNight(): Promise<NightList> {
   return decodeList(await get<unknown>("/build/night"));
 }
 
+/** Next leaps 23-e review: one coding tool as Tonight's council lists it —
+ *  `night` false when the night's rules do not let it work at night, and
+ *  `why` says why (harness/council_night.night_tools). */
+export interface NightCouncilTool {
+  id: string;
+  label: string;
+  night: boolean;
+  why: string;
+}
+
+export function decodeNightCouncilTools(raw: unknown): NightCouncilTool[] {
+  const list = rec(raw)?.tools;
+  if (!Array.isArray(list)) return [];
+  const out: NightCouncilTool[] = [];
+  for (const item of list) {
+    const r = rec(item);
+    const id = str(r?.id, 40).trim();
+    if (!id) continue;
+    const night = r?.night === true;
+    out.push({ id, label: str(r?.label, 80).trim() || id, night, why: night ? "" : str(r?.why, 400).trim() });
+  }
+  return out;
+}
+
+/** GET /build/night/council-tools (cached reads only). Never throws: an
+ *  unread list is no tools (the daemon's queue still says what is wrong). */
+export async function nightCouncilTools(): Promise<NightCouncilTool[]> {
+  try {
+    return decodeNightCouncilTools(await get<unknown>("/build/night/council-tools"));
+  } catch {
+    return [];
+  }
+}
+
 export interface NightDraft {
   folder: string;
   words: string;

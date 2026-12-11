@@ -3,7 +3,8 @@
  * (components/harness/TonightList, lib/nightShift).
  *
  *  - "Try it on several models" is "Ask the council" (D-23.1), with the
- *    user's coding tools (installed and signed in) listed above the models;
+ *    user's coding tools (the daemon's night list) above the models; a tool
+ *    the night's rules refuse is shown unpickable with the daemon's reason;
  *  - a tool pick goes to the daemon as `{tool}`, a model as `{provider, model}`;
  *    at most three in all;
  *  - what a coding tool may do at night is said where it is picked;
@@ -30,7 +31,7 @@ vi.mock("@/lib/api", () => {
     get: (p: string) => {
       api.calls.push(["GET", p, undefined]);
       if (p === "/build/night") return Promise.resolve(api.list);
-      if (p === "/build/app/harnesses") return Promise.resolve({ harnesses: api.tools });
+      if (p === "/build/night/council-tools") return Promise.resolve({ tools: api.tools });
       return Promise.reject(new ApiError(`unmocked ${p}`));
     },
     post: (p: string, b?: unknown) => {
@@ -53,7 +54,7 @@ vi.mock("@/lib/useModels", () => {
 vi.mock("@/components/terminal/DirectoryTree", () => ({ DirectoryTree: () => null }));
 
 import { COUNCIL_LEGEND, COUNCIL_NIGHT_LINE, TonightList } from "@/components/harness/TonightList";
-import { decodeList, howItRunsWords } from "@/lib/nightShift";
+import { decodeList, decodeNightCouncilTools, howItRunsWords } from "@/lib/nightShift";
 
 function listOf(tasks: unknown[]) {
   return {
@@ -64,11 +65,12 @@ function listOf(tasks: unknown[]) {
   };
 }
 
+const GROK_WHY =
+  "Grok has no mode that changes files in its own copy without asking and asks before anything else, so it cannot work for the council at night.";
 const TOOLS = [
-  { id: "claude-code", label: "Claude Code", installed: true, signed_in: true },
-  { id: "codex", label: "Codex", installed: true, signed_in: true },
-  { id: "opencode", label: "OpenCode", installed: false },
-  { id: "pi", label: "Pi", installed: true, signed_in: false },
+  { id: "claude-code", label: "Claude Code", night: true, why: "" },
+  { id: "codex", label: "Codex", night: true, why: "" },
+  { id: "grok", label: "Grok", night: false, why: GROK_WHY },
 ];
 
 beforeEach(() => {
@@ -90,15 +92,15 @@ async function councilForm() {
   expect(Array.from(how.options).some((o) => /several models/.test(o.textContent ?? ""))).toBe(false);
   fireEvent.change(how, { target: { value: "try" } });
   const box = screen.getByTestId("tonight-try-on");
-  await waitFor(() => expect(within(box).getAllByTestId("tonight-council-tool")).toHaveLength(2));
+  await waitFor(() => expect(within(box).getAllByTestId("tonight-council-tool")).toHaveLength(3));
   return box;
 }
 
 describe("Tonight's council", () => {
   it("lists the coding tools above the models and sends a tool as {tool}", async () => {
     const box = await councilForm();
-    // Only tools that are installed and signed in; models below them.
-    expect(within(box).getAllByTestId("tonight-council-tool").map((t) => t.dataset.tool)).toEqual(["claude-code", "codex"]);
+    // The daemon's night list; models below them.
+    expect(within(box).getAllByTestId("tonight-council-tool").map((t) => t.dataset.tool)).toEqual(["claude-code", "codex", "grok"]);
     expect(within(box).getByText(COUNCIL_LEGEND)).toBeTruthy();
     expect(within(box).getByTestId("tonight-council-night").textContent).toBe(COUNCIL_NIGHT_LINE);
     const tick = (id: string) =>
@@ -123,6 +125,26 @@ describe("Tonight's council", () => {
     await waitFor(() => expect(api.calls.some(([m, p]) => m === "POST" && p === "/build/night")).toBe(true));
     const body = api.calls.find(([m, p]) => m === "POST" && p === "/build/night")![2] as { try_on: unknown[] };
     expect(body.try_on).toEqual([{ tool: "claude-code" }, { tool: "codex" }, { provider: "ollama", model: "qwen3" }]);
+  });
+
+  it("a tool the night's rules refuse cannot be picked, and says why", async () => {
+    const box = await councilForm();
+    const row = (id: string) => within(box).getAllByTestId("tonight-council-tool").find((t) => t.dataset.tool === id)!;
+    const grok = row("grok");
+    expect(grok.dataset.night).toBe("no");
+    expect((grok.querySelector("input") as HTMLInputElement).disabled).toBe(true);
+    expect(within(grok).getByTestId("tonight-council-tool-why").textContent).toBe(GROK_WHY);
+    // The tools that may work at night are pickable and carry no reason.
+    for (const id of ["claude-code", "codex"]) {
+      expect((row(id).querySelector("input") as HTMLInputElement).disabled).toBe(false);
+      expect(within(row(id)).queryByTestId("tonight-council-tool-why")).toBeNull();
+    }
+    // The list is the daemon's, never the plain installed list.
+    expect(api.calls.some(([m, p]) => m === "GET" && p === "/build/night/council-tools")).toBe(true);
+    expect(api.calls.some(([m, p]) => m === "GET" && p === "/build/app/harnesses")).toBe(false);
+    // A row that does not say night: true is not offered as one.
+    expect(decodeNightCouncilTools({ tools: [{ id: "codex", label: "Codex", night: "yes", why: "x" }, { label: "?" }] }))
+      .toEqual([{ id: "codex", label: "Codex", night: false, why: "x" }]);
   });
 
   it("unticking a tool takes it out of the council", async () => {

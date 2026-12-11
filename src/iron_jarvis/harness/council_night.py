@@ -31,6 +31,12 @@ What is different at night, and only at night:
   said yes to in this folder runs at night; one not said yes to yet is not
   run (nobody pressed Start on a card that showed it), and the suggestion
   says so.
+* **The account** (:func:`window_refusal`): a tool seat whose account is at
+  its usage limit, or at or past ``build_accounts.TAKEOVER_MAX_PERCENT`` of a
+  window, when the night starts it does not start (the same floor as a model
+  seat's ``model_team.floor_refusal``) — nobody sees the percent at night.
+* **The list** (:func:`night_tools`): Tonight lists only the tools the
+  night's rules let work, and says why for the others.
 * **The start**: queued on Tonight (or from chat), it starts inside the
   night's limits (the window, "Night tasks at once", each task's minutes)
   with no start card — :func:`queue_problem` refuses at queue time what the
@@ -82,8 +88,18 @@ NIGHT_LOCAL_ONLY = (
     "This task runs Local only, so nothing may leave your network, and {label} works in the cloud. "
     "Nothing started."
 )
+#: A tool seat whose account is at its usage limit, or at or past
+#: ``build_accounts.TAKEOVER_MAX_PERCENT`` of a window, when the night starts
+#: it (the same floor and words as ``model_team.floor_refusal`` for a model
+#: seat): nobody is there at night to see the start card's percent.
+NIGHT_AT_LIMIT = "{label} would run on {name}, which is at its usage limit{until} — nothing new starts there. Nothing started."
+NIGHT_NEAR_LIMIT = (
+    "{label} would run on {name}, which is at {percent}% {where} — nothing new starts on an account at "
+    "{floor} or more.{reset} Nothing started."
+)
 TOOL_UNKNOWN = "“{name}” is not one of your coding tools. Pick from the list."
 NO_TOOLS_READ = "Iron Jarvis could not read which coding tools are on this PC, so the task was not queued; try again."
+NO_TOOLS_READ_LIST = "Iron Jarvis could not read which coding tools are on this PC; try again."
 NONE_STARTED = "None of the council's attempts could start: {each}"
 #: What a tool asked for, in the card's own words (the bell lists names,
 #: never arguments).
@@ -149,7 +165,57 @@ def night_tool_seat(platform: Any, svc: Any, want: str, *, rows: list[dict[str, 
     if seat.mode != mode or seat.cost not in ("plan", "free"):
         raise C.CouncilRefused(NIGHT_PAY.format(label=label) if seat.cost not in ("plan", "free")
                                else NIGHT_NO_MODE.format(label=label))
+    floor = window_refusal(platform, want, seat.account)
+    if floor:
+        raise C.CouncilRefused(floor)
     return seat
+
+
+def window_refusal(platform: Any, want: str, account: str, now: Any = None) -> str:
+    """The sentence when the account a night tool seat would run on is at its
+    usage limit, or at or past ``build_accounts.TAKEOVER_MAX_PERCENT`` of a
+    usage window (D-23.3 "inside the night's limits", G7 "stops near account
+    limits"); "" otherwise — including when the account or its numbers are not
+    known (the same rule as ``model_team.floor_refusal`` for a model seat).
+    The account is the seat's own, else the Default of the tool's vendor (the
+    one a new session starts on, as ``night_forecast.planned_account`` reads
+    it). Cached reads only; never raises."""
+    try:
+        from ..agents import model_team as MT
+        from ..hosted import words as W
+        from . import build_accounts as BA
+
+        provider = W.PROVIDERS.get(want, "")
+        vendor = BA.vendor_of(platform, provider) if provider else ""
+        if not vendor:
+            return ""
+        svc = getattr(platform, "iron_proxy", None)
+        snap = BA.snapshot(svc)
+        if snap is None:
+            return ""
+        row = BA.find(svc, account) if account else BA.default_for(svc, vendor)
+        if row is None:
+            return ""
+        label = W.label(want)
+        vendor_label = BA.VENDORS.get(str(row.get("vendor") or ""), {}).get("label") or "its account"
+        name = f"{vendor_label} ({row.get('name')})" if row.get("name") else vendor_label
+        if row.get("status") == BA.LIMIT:
+            when = MT._reset_words(row.get("resets_at"))  # noqa: SLF001
+            return NIGHT_AT_LIMIT.format(label=label, name=name, until=f" until {when}" if when else "")
+        state = BA._state_of(snap, str(row.get("id") or ""))  # noqa: SLF001
+        peak = BA.peak_percent(state, now)
+        if peak is None or peak < BA.TAKEOVER_MAX_PERCENT:
+            return ""
+        usage = BA.peak_usage(state, now) or {}
+        adj = MT._window_adjective(usage.get("window_mins"))  # noqa: SLF001
+        when = MT._reset_words(usage.get("resets_at"))  # noqa: SLF001
+        return NIGHT_NEAR_LIMIT.format(
+            label=label, name=name, percent=int(round(peak)),
+            where=f"of its {adj} window" if adj else "of a usage window",
+            floor=MT._floor_words(), reset=f" It resets at {when}." if when else "")  # noqa: SLF001
+    except Exception:  # noqa: BLE001 — unsure: the account's own limit decides
+        log.debug("night tool seat usage read failed", exc_info=True)
+        return ""
 
 
 def _night_rules(platform: Any, want: str, rows: list[dict[str, Any]], *, local_only: bool) -> str:
@@ -175,6 +241,35 @@ def _night_rules(platform: Any, want: str, rows: list[dict[str, Any]], *, local_
     if cost not in ("plan", "free"):
         raise C.CouncilRefused(NIGHT_PAY.format(label=label))
     return mode
+
+
+#: A night refusal's tail, left out where the list says why a tool is not offered.
+_NOT_STARTED_TAIL = " Nothing started."
+
+
+def night_tools(platform: Any) -> list[dict[str, Any]]:
+    """Tonight's council list of coding tools (``GET /build/night/council-tools``):
+    each tool that is installed and not signed out, ``{id, label, night,
+    why}`` — ``night`` True when the night's own rules (:func:`_night_rules`,
+    the SAME ones the queue and the start read) let it work at night, else
+    ``why`` says why in words. Raises what ``service.harnesses`` raises (the
+    route says it could not read them). BLOCKING (the tool list, cached reads)."""
+    from ..hosted import words as W
+    from ..hosted.service import service_for
+
+    rows = service_for(platform).harnesses()
+    out: list[dict[str, Any]] = []
+    for row in rows:
+        want = str(row.get("id") or "")
+        if want not in W.LABELS or not row.get("installed") or row.get("signed_in") is False:
+            continue
+        why = ""
+        try:
+            _night_rules(platform, want, rows, local_only=False)
+        except C.CouncilRefused as exc:
+            why = str(exc).removesuffix(_NOT_STARTED_TAIL)
+        out.append({"id": want, "label": W.label(want), "night": not why, "why": why})
+    return out
 
 
 def tool_picks(picks: Any) -> list[str]:

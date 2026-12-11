@@ -2108,6 +2108,18 @@ def register(app: FastAPI, d: Any) -> None:
         ended ones of the last days; the window in words; the limits."""
         return list_view(d)
 
+    @app.get("/build/night/council-tools")
+    async def night_council_tools() -> dict[str, Any]:
+        """23-e: the coding tools Tonight's council lists, each with whether
+        the night's rules let it work at night and, if not, why in words."""
+        from ...harness import council_night as CN
+
+        try:
+            return {"tools": await asyncio.to_thread(CN.night_tools, d.platform)}
+        except Exception:  # noqa: BLE001 — said, never a guess
+            log.debug("could not read the coding tools for Tonight's council", exc_info=True)
+            raise HTTPException(status_code=503, detail=CN.NO_TOOLS_READ_LIST) from None
+
     @app.get("/build/night/summaries")
     def night_summaries() -> dict[str, Any]:
         """v1.399.0 (N2): the Last night view — each night's summary, newest

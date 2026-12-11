@@ -1199,6 +1199,37 @@ def _issue_number(raw: Any) -> int:
     return int(m.group(1)) if m and int(m.group(1)) > 0 else 0
 
 
+#: Next leaps 23-e review: a night council's card names who is asked, as the
+#: Tonight row says it, and that the coding tools work on the user's plan.
+COUNCIL_CARD = " Ask the council: {names}."
+COUNCIL_CARD_TOOLS = " The coding tools run on your plan, each in its own copy of the folder."
+
+
+def _council_card_words(args: dict[str, Any]) -> str:
+    """" Ask the council: Claude Code, Codex. The coding tools run on your
+    plan, …" for a night task with ``try_on`` (tools by name, models as
+    "provider · model"); "" without one."""
+    from ..hosted import words as W
+
+    names: list[str] = []
+    tools = False
+    for p in args.get("try_on") or []:
+        if not isinstance(p, dict):
+            continue
+        tool = str(p.get("tool") or "").strip()
+        if tool:
+            tools = True
+            names.append(W.label(tool) if tool in W.LABELS else tool[:60])
+            continue
+        provider = str(p.get("provider") or "").strip()
+        model = str(p.get("model") or "").strip()
+        if provider:
+            names.append(f"{provider} · {model}" if model else provider)
+    if not names:
+        return ""
+    return COUNCIL_CARD.format(names=", ".join(names)) + (COUNCIL_CARD_TOOLS if tools else "")
+
+
 class NightTaskAddTool(_BuildTool):
     name = "night_task_add"
     RECORD = "night_task"
@@ -1262,7 +1293,7 @@ class NightTaskAddTool(_BuildTool):
         what = f"GitHub issue #{number}" if number else _q(args.get("words"))
         words = (
             f"Queue {what} for the night shift: it runs on its own {when} in {folder}, "
-            f"on a branch of its own.{now}"
+            f"on a branch of its own.{now}{_council_card_words(args)}"
         )
         return SpendCheck(ask=True, words=words, dont_ask_skips=True, attended_only=True)
 

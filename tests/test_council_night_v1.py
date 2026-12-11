@@ -503,3 +503,141 @@ async def test_chat_queues_a_night_council_of_coding_tools_and_a_local_only_chat
     _costs(monkeypatch, **{"codex-cli": "pay"})
     out = await tool.execute({**args, "words": "another task"}, ctx)
     assert not out.ok and "Codex is pay per use" in (out.error or ""), out
+
+
+# --------------------------------------------------------------------------- #
+# review: a tool seat never starts at night on an account at its limit or at
+# or past the 95% floor (D-23.3 "inside the night's limits", G7)
+# --------------------------------------------------------------------------- #
+
+
+def _accounts(monkeypatch, *, claude_used: float = 96.0, claude_parked: bool = False) -> None:
+    """A stand-in for the account manager's cached snapshot: one Claude Code
+    account ("Main", ``claude_used``% of its 7-day window, or parked at its
+    limit) and one Codex account at 20%. No real account manager runs."""
+    from datetime import timedelta, timezone
+
+    from iron_jarvis.harness import build_accounts as BA
+
+    later = (datetime.now(timezone.utc) + timedelta(days=2)).isoformat()
+    profiles = [{"id": "c-main", "provider": "anthropic", "title": "Main", "order": 0},
+                {"id": "x-main", "provider": "openai", "title": "Plus", "order": 0}]
+    states: dict[str, Any] = {
+        "c-main": {"windows": [{"kind": "7d", "usedPercent": claude_used, "windowMins": 10080, "resetsAt": later}]},
+        "x-main": {"windows": [{"kind": "5h", "usedPercent": 20, "windowMins": 300, "resetsAt": later}]},
+    }
+    if claude_parked:
+        states["c-main"] = {"status": "parked", "parkedUntil": later, "parkedReason": {"kind": "quota-exhausted"}}
+    monkeypatch.setattr(BA, "snapshot", lambda svc: (profiles, states))
+
+
+def test_a_tool_seats_account_at_its_limit_or_the_floor_is_refused_in_words(tmp_path, monkeypatch):
+    app = _app(tmp_path, monkeypatch)
+    p = app.state.platform
+    _accounts(monkeypatch, claude_used=96.0)
+    got = CN.window_refusal(p, "claude-code", "")
+    assert got.startswith("Claude Code would run on Claude Code (Main), which is at 96% of its 7-day window"), got
+    assert "nothing new starts on an account at 95% or more." in got and got.endswith("Nothing started."), got
+    # The account named on the seat is the one read.
+    assert CN.window_refusal(p, "claude-code", "c-main") == got
+    assert CN.window_refusal(p, "codex", "x-main") == "" and CN.window_refusal(p, "codex", "") == ""
+    # Under the floor: it starts.
+    _accounts(monkeypatch, claude_used=94.0)
+    assert CN.window_refusal(p, "claude-code", "") == ""
+    # At its usage limit (parked).
+    _accounts(monkeypatch, claude_parked=True)
+    got = CN.window_refusal(p, "claude-code", "")
+    assert got.startswith("Claude Code would run on Claude Code (Main), which is at its usage limit until"), got
+    # Not known (no account manager): the account's own limit decides.
+    from iron_jarvis.harness import build_accounts as BA
+
+    monkeypatch.setattr(BA, "snapshot", lambda svc: None)
+    assert CN.window_refusal(p, "claude-code", "") == ""
+
+
+async def test_at_night_a_tool_on_an_account_at_96_percent_never_starts_and_the_others_run(tmp_path, monkeypatch):
+    """Queued while its account had room: by night Claude Code's account is at
+    96% of its 7-day window. Nobody sees a start card at night, so it does
+    not start — its row says why; Codex still runs."""
+    repo = make_calc_repo(tmp_path / "proj")
+    app = _app(tmp_path, monkeypatch)
+    _costs(monkeypatch)
+    svc = _tools(app)
+    _accounts(monkeypatch, claude_used=96.0)
+    task = N.add_task(app.state.platform.engine, folder=str(repo), words=TASK, try_on=TOOLS2)
+    await night_routes.night_pass(app.state.d)
+    ended = await _ended(app, task["id"], 120)
+    items = {i["id"]: i for i in _card(app, ended)["items"]}
+    assert [b["harness"] for b in svc.created] == ["codex"], svc.created
+    assert items["try1"]["words"].startswith("Did not start: Claude Code would run on Claude Code (Main), which is at 96%"), \
+        items["try1"]
+    assert items["try2"]["why"] == "finished", items["try2"]
+
+
+# --------------------------------------------------------------------------- #
+# review: Tonight lists only the tools the night lets work, and says why
+# --------------------------------------------------------------------------- #
+
+
+async def test_tonights_council_list_says_which_tools_may_work_at_night_and_why_not(tmp_path, monkeypatch):
+    app = _app(tmp_path, monkeypatch, codex_edits=False)
+    _costs(monkeypatch)
+    svc = _tools(app)
+    svc.signed_out = ("grok",)
+    status, out = await asgi(app, "GET", "/build/night/council-tools")
+    assert status == 200, out
+    tools = {t["id"]: t for t in out["tools"]}
+    # Installed and not signed out only (Grok is signed out here).
+    assert list(tools) == ["claude-code", "codex", "pi", "antigravity"], out
+    assert tools["claude-code"] == {"id": "claude-code", "label": "Claude Code", "night": True, "why": ""}
+    assert tools["codex"]["night"] is False and tools["codex"]["why"].startswith(
+        "Codex has no mode that changes files in its own copy without asking"), tools["codex"]
+    assert tools["pi"]["night"] is False and tools["pi"]["why"].startswith("Pi has no mode"), tools["pi"]
+    assert tools["antigravity"]["night"] is False and tools["antigravity"]["why"].startswith(
+        "Antigravity signs in by itself"), tools["antigravity"]
+    for t in tools.values():
+        assert not t["why"].endswith("Nothing started."), t
+    # Each tool the list refuses, the queue refuses with the same words.
+    repo = make_calc_repo(tmp_path / "proj")
+    for want in ("codex", "pi", "antigravity"):
+        status, got = await _queue(app, repo, [{"tool": "claude-code"}, {"tool": want}])
+        assert status == 409 and got["detail"].startswith(tools[want]["why"].rstrip(".")), (want, got)
+    # Where Codex has its "Auto edits" mode, it is offered.
+    monkeypatch.setattr(hosted_service, "CODEX_MODES", CODEX_WITH_EDITS)
+    status, out = await asgi(app, "GET", "/build/night/council-tools")
+    assert {t["id"]: t["night"] for t in out["tools"]}["codex"] is True, out
+    # An unreadable list is said, never guessed.
+    svc.harnesses = lambda: (_ for _ in ()).throw(RuntimeError("x"))  # type: ignore[method-assign]
+    status, out = await asgi(app, "GET", "/build/night/council-tools")
+    assert status == 503 and out["detail"] == CN.NO_TOOLS_READ_LIST, out
+
+
+# --------------------------------------------------------------------------- #
+# review: chat's card names the council and says the tools run on your plan
+# --------------------------------------------------------------------------- #
+
+
+async def test_chats_night_card_names_the_council_and_its_tools(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from iron_jarvis.settings import records_build as RB
+
+    repo = make_calc_repo(tmp_path / "proj")
+    app = _app(tmp_path, monkeypatch)
+    _costs(monkeypatch)
+    _tools(app)
+    tool = app.state.platform.registry.get("night_task_add")
+    ctx = SimpleNamespace(project_id=None, session_id="chat", workspace=None)
+    check = await tool.spend_check({"words": TASK, "folder": str(repo), "try_on": TOOLS2}, ctx)
+    assert check is not None and check.ask, check
+    assert " Ask the council: Claude Code, Codex." in check.words, check.words
+    assert check.words.endswith(RB.COUNCIL_CARD_TOOLS), check.words
+    # Models alone: named, and no word about coding tools.
+    check = await tool.spend_check({"words": TASK, "folder": str(repo),
+                                    "try_on": [{"provider": "ollama", "model": "qwen3"},
+                                               {"provider": "custom", "model": "glm"}]}, ctx)
+    assert " Ask the council: ollama · qwen3, custom · glm." in check.words, check.words
+    assert RB.COUNCIL_CARD_TOOLS not in check.words, check.words
+    # No council: no council words.
+    check = await tool.spend_check({"words": TASK, "folder": str(repo)}, ctx)
+    assert "council" not in check.words, check.words

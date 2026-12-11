@@ -134,7 +134,8 @@ job waiting for an answer — one quiet line appears above the chat box, with
 On **Coding sessions › Tonight**, the "Runs on" choice that read "Try it on
 several models" is now **Ask the council**. Its list has your **Coding
 tools** (Claude Code, Codex and the other ones installed and signed in on
-this PC) above the **Models**. Pick 2 or 3. Inside the night window each one
+this PC) above the **Models**. A coding tool that cannot work at night is
+shown greyed out, with the reason under its name. Pick 2 or 3. Inside the night window each one
 works on the task in its own copy of the folder, the same check is run in
 every copy, and in the morning the task's row on **Last night** has the
 council's card, what each attempt did and Iron Jarvis's suggestion. You keep
@@ -157,6 +158,18 @@ queue the task, and the task is not queued. If something changed by night
 (say a tool moved to pay per use), that attempt's row says "Did not start"
 and why, and the others run. A model billed per use keeps your
 pay-per-use limit (Settings › Models › Model team, $0 unless you raised it).
+
+**Near your plan's limit.** When the night starts the task, a coding tool
+whose account is at its usage limit, or at 95% or more of a usage window,
+does not start: its row says "Did not start" with the account and the
+percent, and the others run. Nobody is there at night to see the percent,
+so Iron Jarvis does not spend the rest of your window for you.
+
+**Asked in chat.** Say "ask the council tonight" (with the tools or models
+you want). The card you approve names who is asked, as the Tonight row
+does ("Ask the council: Claude Code, Codex"), and says the coding tools run
+on your plan. The same rules hold: a tool that cannot work at night is not
+queued, and you are told why.
 
 **The check at night.** The check runs only if you have already said yes to
 it in that folder. If you have not, it is not run, and the card says "No
