@@ -129,7 +129,7 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
-## Ctrl K can do a simple request right in the search box (v1.714.0)
+## Ctrl K can do a simple request right in the search box (v1.715.0)
 
 Press Ctrl K and type a change in plain words, such as "turn on dark mode"
 or "pause the backup schedule". When the words ask for a change, a second
