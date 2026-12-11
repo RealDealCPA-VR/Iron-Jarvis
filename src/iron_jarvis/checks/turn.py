@@ -634,14 +634,16 @@ def run_payload(engine: Any, session_id: str, documents: "Iterable[Any] | None" 
         return None
 
 
-def line_stays_home(engine: Any, session_id: str) -> bool:
+def line_stays_home(engine: Any, session_id: str, asked_in: str = "") -> bool:
     """BLOCKING. Must a run's line be left off a result that is read from
     OUTSIDE the run (``GET /sessions/{id}/result``: a chat's page draws the
     run's card from it and saves it on the chat)? The rule of the delivered
     card and of the tool: a run that keeps its words on this PC
     (``agents/chat_delivery.keeps_words_home``) shows its line only in a
     chat that is Local only itself, asked NOW; with no chat, or when any of
-    it cannot be read, the line stays home (True)."""
+    it cannot be read, the line stays home (True). ``asked_in``: the chat
+    that asks for it when that may be another chat (``memory/fix.last_source``:
+    "what did you use?"), which must be Local only too."""
     try:
         from ..agents import chat_delivery
         from ..core.db import session_scope
@@ -654,6 +656,9 @@ def line_stays_home(engine: Any, session_id: str) -> bool:
             chat = str(chat_delivery.chat_thread_of(row) or "")
     except Exception:  # noqa: BLE001
         log.debug("a run's own row could not be read", exc_info=True)
+        return True
+    asked = str(asked_in or "").strip()
+    if asked and asked != chat and not _is_local_only(engine, asked):
         return True
     return not (chat and _is_local_only(engine, chat))
 

@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.714.0
+
+**See what memory gave an agent run or a coding reply.** The **From memory: 3** line you know from chat replies now sits on agent runs and coding replies too, so you can see what Iron Jarvis was given for them and correct it with **That's wrong**.
+
 ## v1.713.0
 
 **Manage the models on your other computer.** The model library now works for the model servers on your other computer too: see how much room it has, download a model into it, load, unload and remove, from this computer.
@@ -77,7 +81,3 @@
 ## v1.696.0
 
 **Send a coding session to your other computer.** A coding session in **Chat › Code** or **Build › Code** can now go to your desk the way a chat can: its branch with all its commits, the changes you have not committed yet in the session's folder, and a note of what was done so far.
-
-## v1.695.0
-
-**A workflow can wait until something happens.** A workflow step can now be a **Wait until**: the run stops at that step and carries on by itself when the thing it waits for happens.

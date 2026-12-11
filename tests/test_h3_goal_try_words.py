@@ -310,6 +310,11 @@ RAW_READS: dict[tuple[str, str], tuple[str, ...]] = {
         _MODEL + " (memory recalled for it)",
     ),
     ("agents/runtime.py", "run_story"): (_MODEL,),
+    # Next leaps 15-c: the run's From memory list measures ``shaped`` against
+    # the REAL task words (an item's words that are not the task's); the task
+    # itself is never shown.
+    ("agents/runtime.py", "_keep_used"): (_MATCH + " (what memory gave beyond the task)",),
+    ("agents/runtime.py", "_settle_used"): (_MATCH + " (what memory gave beyond the task)",),
     ("agents/runtime.py", "run_story_wall"): (_MATCH + " (the client wall)",),
     ("assignments/dispatcher.py", "_start"): (_NOT_A_RUN,),
     # Next leaps 46-b review: an agent's QUEUED task (not a run) named on the

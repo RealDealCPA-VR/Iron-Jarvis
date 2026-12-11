@@ -132,7 +132,8 @@ job waiting for an answer — one quiet line appears above the chat box, with
 ## See what memory gave an agent run or a coding reply (v1.714.0)
 
 The **From memory: 3** line you know from chat replies now sits on agent
-runs and coding replies too:
+runs and coding replies too, so you can see what Iron Jarvis was given
+for them and correct it with **That's wrong**. Where it shows:
 
 - **An agent run**: on its page (under **Started with**) and on its card in
   the chat that started it. Press it to see what Iron Jarvis was given from

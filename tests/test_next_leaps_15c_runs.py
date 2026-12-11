@@ -420,6 +420,45 @@ def test_a_run_that_keeps_its_words_home_shows_its_list_on_a_card_only_in_a_loca
     assert [i["id"] for i in delivered2[-1]["receipt"]["used"]] == ["chat-x"]
 
 
+async def test_a_run_that_keeps_its_words_home_gives_its_list_to_chat_only_in_a_local_only_chat(world):
+    """The chat door to a run's list (memory_used, memory_fix, through
+    ``memory/fix.last_source``) keeps the card's rule: a run that keeps its
+    words on this PC is passed over in a chat that is not Local only."""
+    from iron_jarvis.agents.chat_delivery import deliver_session_line
+    from iron_jarvis.memory import fix as F
+    from iron_jarvis.settings import records_memory as RM
+
+    used = world.p.registry.get("memory_used")
+    fix = world.p.registry.get("memory_fix")
+
+    sid, tid = _home_run(world, chat_local_only=False)
+    deliver_session_line(world.engine, _row(world.engine, sid))
+    assert F.last_source(world.p, tid) is None
+    out = await used.execute({}, _tool_ctx(world.p, tid))
+    assert out.output == RM.NOTHING and out.data["items"] == [], out.output
+    assert "An old chat" not in out.output and "chat-x" not in out.output
+    refused = await fix.execute({"item": "chat:chat-x", "action": "exclude"}, _tool_ctx(world.p, tid))
+    assert not refused.ok and refused.error.startswith(RM.NOTHING), refused.error
+    # The fix route from the run's own page (the owner's screen) still reaches it.
+    assert [i["id"] for i in F.run_items(world.p, sid)] == ["chat-x"]
+
+    sid2, tid2 = _home_run(world, chat_local_only=True)
+    deliver_session_line(world.engine, _row(world.engine, sid2))
+    assert F.last_source(world.p, tid2)[:2] == (F.SOURCE_RUN, sid2)
+    out2 = await used.execute({}, _tool_ctx(world.p, tid2))
+    assert out2.output.startswith(RM.RUN_LEAD) and "[chat:chat-x]" in out2.output, out2.output
+
+    # Named from ANOTHER chat that is not Local only: passed over there too.
+    other = _chat(world.engine, "Another chat", world.elsewhere, local_only=False)
+    _thread_lines(world.engine, other, [{"role": "assistant", "content": "Handed over.", "fromSession": sid2}])
+    assert F.last_source(world.p, other) is None
+    out3 = await used.execute({}, _tool_ctx(world.p, other))
+    assert "An old chat" not in out3.output, out3.output
+
+    done = await fix.execute({"item": "chat:chat-x", "action": "exclude"}, _tool_ctx(world.p, tid2))
+    assert done.ok, done.error
+
+
 # --------------------------------------------------------------------------- #
 # 4. That's wrong on a run's item: the one door, against THAT run's list
 # --------------------------------------------------------------------------- #
