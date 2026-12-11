@@ -177,9 +177,10 @@ def test_ground_forwards_sources_to_recall_none_means_all():
     seen: dict = {}
 
     def fake_recall(query, k=6, *, project_id=None, sources=None, min_score=0.0,
-                    session_id=None):
+                    session_id=None, meaning=True):
         seen["sources"] = sources
         seen["session_id"] = session_id
+        seen["meaning"] = meaning
         return []
 
     fab.recall = fake_recall  # type: ignore[method-assign]
@@ -189,6 +190,9 @@ def test_ground_forwards_sources_to_recall_none_means_all():
     assert seen["sources"] is None  # existing callers: all stores, unchanged
     # v1.501.0 (north-star 1.2): the run's session reaches the memory store.
     assert fab.ground("q", session_id="sess-1") == "" and seen["session_id"] == "sess-1"
+    # Next leaps 16-c: the block pushed into a prompt unasked keeps the strict
+    # word rule: never a past chat or run found only by meaning.
+    assert seen["meaning"] is False
 
 
 def test_ground_sources_filter_shapes_the_block(tmp_path):

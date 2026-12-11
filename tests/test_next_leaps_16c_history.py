@@ -628,3 +628,39 @@ def test_done_the_angry_email_about_shipping_finds_the_saved_chat(hist):
     got = _chat_refs(s.fabric.recall(QUERY, k=5, sources=["chats"]))
     assert got and got[0] == t["angry"], got
     assert not {t["party"], t["tests"], t["short"]} & set(got)
+
+
+# ---- 8. every door that asks by meaning is a known one ----------------------
+SRC = ROOT / "src" / "iron_jarvis"
+#: Who reads past chats and work by meaning, and how its hits are kept in
+#: bounds after they are found.
+MEANING_DOORS = {
+    "memory/fabric.py": "the turn's Local only rule and client wall (recall, the Memory page)",
+    "search/tools.py": "the turn's Local only rule and client wall (history_search)",
+    "daemon/routes/search.py": "the owner's own screen (Ctrl K)",
+    "search/unified.py": "the owner's own screen (/search/all)",
+    "workmap/lookup.py": "the one reader's wall, asked again (work_history)",
+}
+
+
+def test_every_door_that_asks_by_meaning_is_a_known_one():
+    rx = re.compile(r"\b(?:similar_history|history_hits|work_matches)\b")
+    found = set()
+    for path in SRC.rglob("*.py"):
+        rel = path.relative_to(SRC).as_posix()
+        if rel == "memory/meaning_history.py":
+            continue  # the definitions
+        if rx.search(path.read_text(encoding="utf-8").replace("\r\n", "\n")):
+            found.add(rel)
+    assert found == set(MEANING_DOORS), found
+    # The block pushed into a prompt unasked never reads by meaning.
+    for rel in ("workmap/block.py", "daemon/chat_turn.py", "agents/runtime.py"):
+        assert "meaning_history" not in (SRC / rel).read_text(encoding="utf-8"), rel
+
+
+def test_a_message_too_short_to_mean_anything_is_never_embedded(hist):
+    s = hist
+    _thread(s, "Short", ["ok", "thanks!", ANGRY])
+    assert _drain(s.p) == 1
+    assert [r.seq for r in _vectors(s.engine)] == [2]
+    assert not {"ok", "thanks!"} & set(s.model.calls)

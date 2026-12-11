@@ -37,12 +37,12 @@ THE RULES (pinned in ``tests/test_next_leaps_16c_history.py``):
   :data:`HISTORY_MAX` history rows and :data:`WORK_MAX` work rows a model
   (the newest; the oldest are dropped first), and rows of another model or
   of a source that is gone are swept, :data:`SWEEP_MAX` a pass.
-* **What asks by meaning**: recall (``fabric.recall``: the ``recall`` tool and
+* **What asks by meaning**: recall (``MemoryFabric.recall``: the ``recall`` tool and
   the Memory page), Ctrl K (``GET /search/history``, and ``/search/all``'s
   conversation lane), the ``history_search`` tool, and "ask the record"
   (``workmap/lookup``, the ``work_history`` tool: a vector match is a third
   way a row can match the tool's ``query``). What is pushed into a prompt
-  unasked keeps its strict word rule: ``fabric.ground`` (the automatic
+  unasked keeps its strict word rule: ``MemoryFabric.ground`` (the automatic
   memory block) and ``workmap.block`` never use these vectors.
 * **A meaning match only FINDS.** Every hit then passes the same Local only
   rule and client wall a keyword hit passes, after it is found: the callers
