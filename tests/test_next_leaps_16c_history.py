@@ -1045,7 +1045,7 @@ def test_every_probe_of_the_history_goes_through_the_ref_index(hist):
     ))
     history = [(q, p) for q, p in got if "searchdocrecord" in q.lower()]
     # Each kind of lookup was really run (never a pass over nothing).
-    for needle in ("JOIN meaningvector m2", "searchdocrecord d3", "ref = ? ORDER BY n",
+    for needle in ("EXISTS (SELECT 1 FROM meaningvector m2", "searchdocrecord d3", "ref = ? ORDER BY n",
                    "IN (SELECT m.n FROM meaningvector m WHERE m.kind IN", "searchdocrecord d2",
                    "ij_meaning_sig(d.text) IN"):
         assert any(needle in q for q, _p in history), needle
@@ -1105,7 +1105,8 @@ def _vm_steps(engine, run) -> int:
     return ticks[0]
 
 
-def _long_settled_chat(s, n: int) -> str:
+def _long_settled_chat(s, n: int, text=lambda seq: f"Line {seq}: notes on the garden shed plan.",
+                       ref: str = "chat_long_settled", models: tuple[str, ...] = (MODEL,)) -> str:
     """One chat of *n* messages (200 live, the rest older, as ``add_older``
     keeps them) where every message already has its vector: nothing moved,
     nothing gone. Written straight to the tables, as a long-used record holds
@@ -1114,19 +1115,18 @@ def _long_settled_chat(s, n: int) -> str:
 
     from iron_jarvis.core._numpy import np
 
-    ref = "chat_long_settled"
     at = "2026-12-01 10:00:00.000000"
     blob = np.asarray([0.0] * 7 + [1.0], dtype=np.float32).tobytes()
-    texts = [(seq, f"Line {seq}: notes on the garden shed plan.") for seq in range(200 - n, 200)]
+    texts = [(seq, text(seq)) for seq in range(200 - n, 200)]
     con = sqlite3.connect(str(s.engine.url.database))
     try:
         con.executemany(
             "INSERT INTO searchdocrecord (id, kind, thread_id, ref, seq, role, text, project_id, at, title) "
             "VALUES (?, 'chat', ?, ?, ?, 'user', ?, '', ?, 'Long')",
-            [(f"sdoc_long_{seq}", ref, ref, seq, t, at) for seq, t in texts])
+            [(f"sdoc_{ref}_{seq}", ref, ref, seq, t, at) for seq, t in texts])
         con.executemany(
             "INSERT INTO meaningvector (kind, ref, seq, model, dim, v, sig, at) VALUES ('chat', ?, ?, ?, 8, ?, ?, ?)",
-            [(ref, seq, MODEL, blob, MH.sig_of(t), at) for seq, t in texts])
+            [(ref, seq, model, blob, MH.sig_of(t), at) for seq, t in texts for model in models])
         con.commit()
     finally:
         con.close()
@@ -1224,3 +1224,36 @@ def test_two_rows_of_one_text_in_a_shifted_chat_give_one_hit(hist):
     seqs = [h.seq for h in found]
     assert len(seqs) == len(set(seqs)), seqs
     assert len(_vectors(s.engine)) == 200  # the reader dropped nothing
+
+
+# ---- review 5: one text repeated thousands of times in one chat ----
+REPEATED = "Notice: the nightly copy of the folder finished on time."
+
+
+def test_a_pass_over_one_settled_chat_of_one_repeated_text_stays_linear(hist):
+    """A phone or automation thread keeps every older message under one
+    ``ref``, and the same notice can come thousands of times. Nothing moved,
+    so the move must tell that from each message's own position, never by
+    pairing every copy of the text with every other copy (the square of the
+    copies). A second model's row in another chat must not make the move walk
+    this chat's copies of the first model either."""
+    s = hist
+    _long_settled_chat(s, LONG_CHAT, text=lambda seq: REPEATED if seq % 10 else f"Line {seq}: the garden shed plan.")
+    _long_settled_chat(s, 1, text=lambda seq: REPEATED, ref="chat_two_models",
+                       models=(MODEL, "other-model:latest"))
+    assert sum(r.sig == MH.sig_of(REPEATED) for r in _vectors(s.engine)) == LONG_CHAT * 9 // 10 + 2
+    asked = len(s.model.calls)
+    out: dict = {}
+
+    def one_pass() -> None:
+        out["gone"] = MH.sweep_gone(s.engine)
+        out["moved"] = MH.move_vectors(s.engine)
+        out["todo"] = MH._history_todo(s.engine, MODEL, 200)
+        out["pass"] = MH.history_pass(s.p, pause=lambda: False)
+
+    steps = _vm_steps(s.engine, one_pass)
+    assert out["gone"] == 0 and out["moved"] == (0, False) and out["todo"] == [], out
+    assert out["pass"].get("embedded", 0) == 0, out
+    assert len(s.model.calls) == asked  # nothing was asked of the model
+    assert len(_vectors(s.engine)) == LONG_CHAT + 1  # the pass drops only the other model's row
+    assert steps < STEP_BUDGET, steps

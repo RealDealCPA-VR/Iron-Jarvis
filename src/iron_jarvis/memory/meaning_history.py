@@ -146,8 +146,10 @@ class MeaningVector(SQLModel, table=True):
     __tablename__ = "meaningvector"
     __table_args__ = (
         UniqueConstraint("kind", "ref", "seq", "model", name="uq_meaningvector_source"),
-        # move_vectors: the row made from this same text, of this chat.
-        Index("ix_meaningvector_text", "kind", "ref", "sig"),
+        # move_vectors: the row made from this same text, of this chat, by
+        # this model (``model`` and ``seq`` too, so "one other row of this
+        # text" stops at the first: never a walk over every copy of a text).
+        Index("ix_meaningvector_text", "kind", "ref", "sig", "model", "seq"),
         {"sqlite_autoincrement": True},
     )
 
@@ -742,18 +744,37 @@ def _gone_sql() -> "list[tuple[str, dict[str, Any]]]":
 def _moved_refs(db: Any, hist: str, params: dict[str, Any], n: int) -> list[tuple[str, str]]:
     """``(kind, ref)`` of at most *n* chats or runs with a message whose
     position has no row made from its text, while another position of the
-    same chat has one (of any model)."""
+    same chat has one (of the same model).
+
+    Asked once per model (models are few), and per message in the order
+    that fails fast for a settled one: first its OWN position (one look-up
+    through the unique key), and only when that holds no row of its text,
+    one other row of that text (``ix_meaningvector_text``, which stops at
+    the first). Never a pairing of every copy of a text with every other
+    copy: a chat where one notice came 3,000 times costs what a chat of
+    3,000 different messages costs
+    (``test_a_pass_over_one_settled_chat_of_one_repeated_text_stays_linear``)."""
     from sqlalchemy import text as sa_text
 
-    return [(str(r[0]), str(r[1])) for r in db.execute(sa_text(
-        "SELECT DISTINCT d.kind, d.ref FROM searchdocrecord d "
-        f"JOIN meaningvector m2 ON m2.kind = d.kind AND m2.ref = d.ref AND m2.sig = {SIG_SQL}(d.text) "
-        f"AND m2.seq != d.seq WHERE +d.kind IN ({hist}) AND length(trim(d.text)) >= :minc "
-        "AND NOT EXISTS (SELECT 1 FROM meaningvector m WHERE m.kind = d.kind AND m.ref = d.ref "
-        "AND m.seq = d.seq AND m.model = m2.model AND m.sig = m2.sig) "
-        "AND NOT EXISTS (SELECT 1 FROM searchdocrecord d3 WHERE d3.ref = d.ref AND d3.seq = d.seq "
-        "AND +d3.kind = d.kind AND d3.n > d.n) LIMIT :lim"),
-        {**params, "minc": MIN_CHARS, "lim": n}).all()]
+    models = [str(r[0]) for r in db.execute(sa_text("SELECT DISTINCT model FROM meaningvector")).all()]
+    out: list[tuple[str, str]] = []
+    for model in models:
+        if len(out) >= n:
+            break
+        for r in db.execute(sa_text(
+            "SELECT DISTINCT d.kind, d.ref FROM searchdocrecord d "
+            f"WHERE +d.kind IN ({hist}) AND length(trim(d.text)) >= :minc "
+            "AND NOT EXISTS (SELECT 1 FROM meaningvector m WHERE m.kind = d.kind AND m.ref = d.ref "
+            f"AND m.seq = d.seq AND m.model = :mod AND m.sig = {SIG_SQL}(d.text)) "
+            "AND EXISTS (SELECT 1 FROM meaningvector m2 WHERE m2.kind = d.kind AND m2.ref = d.ref "
+            f"AND m2.sig = {SIG_SQL}(d.text) AND m2.model = :mod AND m2.seq != d.seq) "
+            "AND NOT EXISTS (SELECT 1 FROM searchdocrecord d3 WHERE d3.ref = d.ref AND d3.seq = d.seq "
+            "AND +d3.kind = d.kind AND d3.n > d.n) LIMIT :lim"),
+                {**params, "minc": MIN_CHARS, "lim": n, "mod": model}).all():
+            got = (str(r[0]), str(r[1]))
+            if got not in out:
+                out.append(got)
+    return out[:n]
 
 
 def move_vectors(engine: Any, *, refs: "int | None" = None) -> tuple[int, bool]:
