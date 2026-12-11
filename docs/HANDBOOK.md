@@ -143,20 +143,21 @@ was furious that a parcel came late, though it shares no word with it.
 - **Nothing to set up.** It follows the setting you already have: Settings ›
   Memory & you › **Search by meaning**. While it is on, Iron Jarvis quietly
   reads your past messages, runs, work titles and kept recaps with your
-  search model, a few hundred at a time when the PC is idle, and never while
+  search model, a few hundred at a time in the background, and never while
   it is writing a reply. Messages of a word or two ("ok") are skipped. While
   it is off, nothing is read and searches match words, as before.
 - **It stays where it was.** It uses only the search model you chose, on
   this PC or your own network, so a Local only chat's words never leave
   your network. A chat or piece of work found this way is shown only where
   the same chat found by its words would be: a Local only chat only in work
-  that stays on your network, and a client's work only in that client's
-  folders.
+  that stays on your network, and a client's work behind the same client
+  wall as before.
 - **What is asked for, not what is offered.** The memory Iron Jarvis adds
   to a reply by itself still matches words only. Meaning is used when you,
   or Iron Jarvis on your behalf, search.
 - **It keeps up.** A message that was changed is found by what it says now;
-  a chat you delete is dropped from this at the next idle pass.
+  a chat you delete is dropped from this within the hour, also while search
+  by meaning is off.
 
 ---
 
