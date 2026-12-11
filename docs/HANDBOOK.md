@@ -141,8 +141,9 @@ every copy, and in the morning the task's row on **Last night** has the
 council's card, what each attempt did and Iron Jarvis's suggestion. You keep
 one, as you would in the day.
 
-**What a coding tool may do at night.** A coding tool works only on your
-plan. It runs in the mode that changes files in its own copy without asking
+**What a coding tool may do at night.** A coding tool starts only if Iron
+Jarvis can tell it is on your plan (below: what it reads, and what it cannot
+see). It runs in the mode that changes files in its own copy without asking
 and asks before anything else. Anything else it asks for (a command, the
 web) waits the night's wait (15 minutes unless you changed it), and is then
 declined. That attempt then reads "Needs you: Claude Code asked to use Bash
@@ -159,16 +160,29 @@ queue the task, and the task is not queued. If something changed by night
 and why, and the others run. A model billed per use keeps your
 pay-per-use limit (Settings › Models › Model team, $0 unless you raised it).
 
-**Signed in with an API key.** A coding tool on an API key is billed per
-use even when it also has a plan, so it does not start at night either:
-Claude Code when this PC's environment has an Anthropic key
-(`ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN`), and Codex when it says it
-is signed in with an API key, or when Iron Jarvis has not read yet how it
-is signed in (try again in a minute). If Claude Code says as it starts that
-it is using an API key (from its key helper or a Console sign-in), it is
-stopped at once and its row reads "Stopped: Claude Code is using an API
-key …". Iron Jarvis learns that from Claude Code's first words, so its
-first request may already have been billed.
+**Signed in with an API key, or sent elsewhere.** A coding tool on an API
+key, or sent to another cloud, is billed per use even when it also has a
+plan, so it does not start at night either. Iron Jarvis reads this PC's
+environment for each setting that does that. For Claude Code: an Anthropic
+key or token (`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`), an address other
+than Anthropic's own (`ANTHROPIC_BASE_URL`: Iron Jarvis cannot tell what
+bills it), or a switch that sends it to Amazon, Google or Microsoft
+(`CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_USE_VERTEX`,
+`CLAUDE_CODE_USE_FOUNDRY`). For Codex: its own key or token
+(`CODEX_API_KEY`, `CODEX_ACCESS_TOKEN`), which it uses ahead of your
+ChatGPT sign-in. Codex also does not start when it says it is signed in
+with an API key, or when Iron Jarvis has not read yet how it is signed in
+(try again in a minute). If Claude Code says as it starts that it is using
+an API key (from its key helper or a Console sign-in), it is stopped at
+once and its row reads "Stopped: Claude Code is using an API key …". Iron
+Jarvis learns that from Claude Code's first words, so its first request may
+already have been billed.
+
+**What Iron Jarvis cannot see.** A choice made inside a coding tool's own
+settings file (say Claude Code's own settings sending it to another cloud,
+or Codex's own settings choosing another provider) is not read before the
+tool starts. Claude Code is stopped if it then says it is using an API key;
+Codex says nothing about it while it works, so it is not stopped.
 
 **Near your plan's limit.** When the night starts the task, a coding tool
 whose account is at its usage limit, or at 95% or more of a usage window,

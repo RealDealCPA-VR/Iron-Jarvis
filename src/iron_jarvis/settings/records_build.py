@@ -1202,7 +1202,10 @@ def _issue_number(raw: Any) -> int:
 #: Next leaps 23-e review: a night council's card names who is asked, as the
 #: Tonight row says it, and that the coding tools work on the user's plan.
 COUNCIL_CARD = " Ask the council: {names}."
-COUNCIL_CARD_TOOLS = " The coding tools run on your plan, each in its own copy of the folder."
+COUNCIL_CARD_TOOLS = (
+    " The coding tools start only if Iron Jarvis can tell they are on your plan, each in its own copy of the "
+    "folder."
+)
 
 
 def _council_card_words(args: dict[str, Any], manager: Any = None) -> str:

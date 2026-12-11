@@ -84,11 +84,13 @@ function pickKey(p: NightPick): string {
 }
 
 /** Next leaps 23-e: the council's list, said where it is picked. At night a
- *  coding tool works only on your plan, in its own copy, and what it asks
- *  for besides changing files there is declined (harness/council_night). */
+ *  coding tool starts only if Iron Jarvis can tell it is on your plan
+ *  (harness/council_night.sign_in_refusal: not its own settings file), works
+ *  in its own copy, and what it asks for besides changing files there is
+ *  declined. */
 export const COUNCIL_LEGEND = `Pick 2 or ${MAX_ATTEMPTS}: your coding tools or models. Each works in its own copy of the folder; in the morning you keep one.`;
 export const COUNCIL_NIGHT_LINE =
-  "At night a coding tool works only on your plan. It changes files in its own copy without asking; anything else it asks for is declined, and its attempt waits for you.";
+  "At night a coding tool starts only if Iron Jarvis can tell it is on your plan. It changes files in its own copy without asking; anything else it asks for is declined, and its attempt waits for you.";
 
 /** A pick's name: a coding tool's, or the model menu's. */
 function pickName(p: NightPick, models: readonly ModelOption[], tools?: readonly CouncilTool[]): string {

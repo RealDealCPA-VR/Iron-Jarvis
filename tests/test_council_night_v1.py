@@ -5,7 +5,7 @@ task asked of the council is done by the user's coding tools and models,
 each in its own copy of the folder, judged by the same check; the morning's
 row carries the council's card and its suggestion. At night (D-23.3):
 
-* a tool runs only on a plan or locally, in the mode that changes files in
+* a tool starts only when it is read on a plan or locally, in the mode that changes files in
   its own copy WITHOUT asking and asks before anything else; a tool billed
   per use, one that signs in by itself, or one with no such mode never
   starts (refused when queued, and a "Did not start" row if it changed
