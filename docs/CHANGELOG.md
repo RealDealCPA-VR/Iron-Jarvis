@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.717.0
+
+**Ctrl K can do a simple request right in the search box.** Press Ctrl K and type a change in plain words, such as "turn on dark mode" or "pause the backup schedule".
+
 ## v1.716.0
 
 **Sort a messy folder into folders and clear names.** A folder full of mixed files (a Downloads folder, a desktop, a folder of scans and bills) can be sorted the same way a scanned pile is: after you check the plan, with one press, and with one Undo that puts everything back.
@@ -12,7 +16,7 @@
 
 ## v1.714.0
 
-**Ctrl K can do a simple request right in the search box.** Press Ctrl K and type a change in plain words, such as "turn on dark mode" or "pause the backup schedule". **See what memory gave an agent run or a coding reply.** The **From memory: 3** line you know from chat replies now sits on agent runs and coding replies too, so you can see what Iron Jarvis was given for them and correct it with **That's wrong**.
+**See what memory gave an agent run or a coding reply.** The **From memory: 3** line you know from chat replies now sits on agent runs and coding replies too, so you can see what Iron Jarvis was given for them and correct it with **That's wrong**.
 
 ## v1.713.0
 
@@ -77,7 +81,3 @@
 ## v1.699.0
 
 **A reply on your own model, or on your plan, works until it is done.** A chat reply used to get a fixed number of steps: 6 for a plain reply, 12 for work on documents and 24 in the browser, with one more helping for the last two.
-
-## v1.698.0
-
-**Follow, stop or carry on coding work from your phone.** Coding work you start from your phone (`/code website: fix the contact form`) can now be followed, stopped and carried on from the phone too.
