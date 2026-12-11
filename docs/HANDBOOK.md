@@ -136,7 +136,7 @@ agent run or a piece of work by what it was about, not only by its words.
 Searching "the angry email about shipping" finds the chat where a customer
 was furious that a parcel came late, though it shares no word with it.
 
-- **Where you notice it.** The search box (**Ctrl K**), asking Iron Jarvis
+- **Where you notice it.** Searching with **Ctrl K**, asking Iron Jarvis
   to recall something, and asking in chat about earlier work ("what did we
   do about that courier complaint?"). A result found this way sits in the
   same list as the others, with the same Open link.
