@@ -325,6 +325,12 @@ jobs:
           grep -q '"ok": true' probe.out && grep -q '"dim": 384' probe.out
       - name: Build the dashboard
         working-directory: dashboard
+        # `next build` checks types in a worker that inherits NODE_OPTIONS. On
+        # this runner Node's own heap cap is about 2 GB (Windows gives 4 GB),
+        # and v1.714.0's type check ran out of it (run 48742782519): give it
+        # the 4 GB the Windows build already has.
+        env:
+          NODE_OPTIONS: --max-old-space-size=4096
         run: |
           pnpm install --frozen-lockfile
           pnpm build

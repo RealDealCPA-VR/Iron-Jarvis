@@ -191,6 +191,16 @@ def test_each_file_is_built_alone_proven_and_started_the_way_a_person_would():
         assert said in check, said
 
 
+def test_the_dashboard_build_gets_the_heap_the_windows_build_has():
+    """v1.714.1: ``next build``'s type check ran out of Node's ~2 GB Linux heap
+    (Linux release 48742782519). Its worker keeps NODE_OPTIONS, so the step sets it."""
+    step = next(s for s in _doc()["jobs"]["build"]["steps"] if s.get("name") == "Build the dashboard")
+    assert "pnpm build" in str(step.get("run", ""))
+    opts = str((step.get("env") or {}).get("NODE_OPTIONS", ""))
+    size = re.search(r"--max-old-space-size=(\d+)", opts)
+    assert size and int(size.group(1)) >= 4096, opts
+
+
 def test_the_rehearsal_updates_the_previous_version_both_ways_from_this_machine_only():
     rehearsal = _steps("rehearsal")
     assert 'linux_update_rehearsal.sh "old/$APPIMAGE" new quit' in rehearsal
