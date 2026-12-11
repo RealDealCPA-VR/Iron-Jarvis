@@ -158,9 +158,9 @@ reporting every time until you change them.
 me when something changed", "pause it until January". "It" means the
 schedule, watcher or goal that wrote the report just above your message. The
 change shows on the usual card, with **Undo**. This works on the Chat page.
-A schedule, watcher or goal that Local only work made is never named to the
-model of a chat that is not Local only, and nothing is offered to change it
-there: it is changed on its own page (**Schedules**, **Watchers**, or
+When a schedule, watcher or goal was made by Local only work and the chat
+is not Local only, Iron Jarvis does not tell the model its name, and nothing
+is offered to change it there: it is changed on its own page (**Schedules**, **Watchers**, or
 **Autonomy** for a goal).
 
 **Not yet: reports on Telegram, Slack or email.** Reports are written in
