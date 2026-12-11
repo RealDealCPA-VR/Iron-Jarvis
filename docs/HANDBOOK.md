@@ -614,9 +614,11 @@ in the Jarvis browser itself.
 - **Ask for it in chat**, for example "every morning at 7, look at my inbox
   on mail.example in the Jarvis browser and tell me what is new". The
   schedule, rule or goal is made to use the Jarvis browser, never Your
-  browser. It is refused while the Jarvis browser is off. Its row then says
+  browser. It is refused while the Jarvis browser is off, and from your
+  phone: work is given the Jarvis browser on your PC. Its row then says
   **Uses the Jarvis browser with nobody there**; on a rule or a goal,
-  **Turn off** stops that (with **Undo**).
+  **Turn off** stops that (with **Undo**). Turn off works from your phone
+  too; Undo does not.
 - **Say yes per site, by name.** "Let the Jarvis browser read mail.example"
   lets it open and read that site. "Let the Jarvis browser act on
   mail.example with nobody there" lets it click and type there too, when it
@@ -633,7 +635,9 @@ in the Jarvis browser itself.
   any step that would pay, delete or type into a password field, and the run
   stops after 20 steps that change something (the computer-use step limit).
   Nothing waits for an answer nobody is there to give. If clicking in the
-  browser is set to **Deny**, it stays denied.
+  browser is set to **Deny**, it stays denied. If the Jarvis browser is off,
+  its window is open, or you are recording a task in it, the run stops at
+  its first step, **Needs you**, saying what to do.
 - **Signed out?** When a site has signed the Jarvis browser out (it lands on
   a sign-in page, on that site or the one it signs in through), the run stops
   with **Needs you: sign in to mail.example**, naming the site it was sent
@@ -645,7 +649,8 @@ in the Jarvis browser itself.
   shows it worked?** and **Save**. It is saved as a recorded task, the same
   as one recorded in Your browser's sidebar. What you type is never kept: a
   typed step asks for its value each time. Jarvis does nothing else in the
-  Jarvis browser while you record.
+  Jarvis browser while you record. Recording is started and stopped on your
+  PC, not from your phone.
 - **Local only.** In Local only work the Jarvis browser opens only pages on
   this PC and your own network. Any other address is refused before the
   browser starts, and the browser itself runs behind a stop that refuses
