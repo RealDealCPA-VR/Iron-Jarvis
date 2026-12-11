@@ -178,7 +178,7 @@ function runs.
 | `motivation` | automations | 8 | **8**: comm, daemon, improve, inbox, platform, sentinels, settings, workmap | agents, core, tools | comm, computeruse, daemon, providers, sentinels, settings, triggers, workmap |
 | `projects` | memory | 7 | **8**: agents, daemon, harness, hosted, mcp, mcpserver, scheduling, workmap | core | agents, assignments, goals, harness, hosted, memory, providers, tools, workmap |
 | `connectors` | connections | 7 | **7**: capability_search, daemon, mcp, onboarding, settings, terminals, tools | core, mcp | daemon, detections, ltm, providers, tools |
-| `deliverables` | chat | 5 | **7**: agents, checks, daemon, desktop, harness, reflex, tools | none | core, detections |
+| `deliverables` | chat | 5 | **7**: agents, checks, daemon, desktop, harness, reflex, tools | core | detections |
 | `ltm` | memory | 16 | **7**: brain, connectors, daemon, memory, platform, providers, settings | core, documents, tools | detections, mcp, providers |
 | `mcpserver` | connections | 7 | **7**: agents, daemon, hosted, onboarding, platform, settings, workmap | __init__, core, hosted, mcp, tools, workmap | agents, browser, computeruse, daemon, detections, platform, projects |
 | `personas` | memory | 5 | **7**: agents, daemon, fleet, guide, harness_bench, platform, settings | core | none |

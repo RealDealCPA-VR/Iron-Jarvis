@@ -791,3 +791,13 @@ def test_no_daemon_module_imports_the_acting_child() -> None:
     assert "from ..desktop_act_worker import main as desktop_act_main" in cli
     client_src = (SRC / "desktop" / "client.py").read_text(encoding="utf-8")
     assert "desktop_act_worker" in client_src and "procs.run_async(" in client_src
+
+
+def test_the_this_pc_and_no_stop_words_are_true_in_the_cases_review_2_named() -> None:
+    """Review 2's notes: a ``\\\\?\\Volume{...}`` folder may have no drive letter,
+    and the Stop control may come up too late although the app is open."""
+    assert "by the folder it is mounted in" in acting.THIS_PC_FOLDER
+    no_stop = acting.NO_STOP.format(name="Notes")
+    assert "did not come up in time" in no_stop
+    assert "make sure the Iron Jarvis app is open" in no_stop
+    assert "so open the Iron Jarvis app" not in no_stop

@@ -475,7 +475,8 @@ controls, the way Windows lets screen readers use them, never with your mouse.
   PC. A chat whose folder is on this PC but reached through a share or a
   device name (like \\localhost\C$\Work or \\?\C:\Work) is refused
   too, and Jarvis says that is the reason, not the network: open the chat
-  in that folder by its drive letter (like C:\Work). A chat whose folder
+  in that folder by its drive letter (like C:\Work), or, for a drive
+  with no letter, by the folder it is mounted in. A chat whose folder
   has a drive letter but leads to a folder on this PC through a share (a
   network drive, or a linked folder, that leads to \\localhost\C$) is
   refused in its own words: open the chat in the folder it leads to,
@@ -544,8 +545,8 @@ controls, the way Windows lets screen readers use them, never with your mouse.
   (the button then sits at the top right of the main screen). Jarvis acts
   only once the Iron Jarvis app on this PC has shown them, so it needs the
   app's window open (it may be minimized): in a chat in a web browser with
-  no app window open, it does nothing in the program's window and says so
-  in one sentence. Emergency stop switched on while the button is still
+  no app window open, or when the app is too slow to show them, it does
+  nothing in the program's window and says so in one sentence. Emergency stop switched on while the button is still
   coming up stops the action before anything is done. Stop cuts the step
   under way off at once, and nothing more is done in any window in that
   reply, not even a step you then allow on a card that was still open. The

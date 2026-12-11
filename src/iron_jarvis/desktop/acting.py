@@ -202,7 +202,8 @@ THIS_PC_FOLDER = (
     "\\\\localhost\\C$ or \\\\?\\C:\\), and Jarvis types a file's path into a Save or Open dialog, or saves or "
     "opens through one, only for a chat whose folder is written the way it is on this PC, from its drive letter "
     "(like C:\\Work). Nothing was typed or pressed. Open the chat in that folder by its drive letter (choose "
-    "the folder again), or save or open the file yourself."
+    "the folder again; for a drive with no letter, by the folder it is mounted in), or save or open the file "
+    "yourself."
 )
 #: H-15 review: a chat whose folder is WRITTEN from a drive letter but leads
 #: to this PC's own folder through a share: a network drive mapped to
@@ -369,8 +370,8 @@ LOOK_AGAIN = "The window may have changed: read it again (desktop_look) before t
 #: closed to the tray), or it could not show them. Nothing is done then.
 NO_STOP = (
     "Nothing was done in {name}: Jarvis acts in a program's window only while the Iron Jarvis app on this PC "
-    "is open to show its Stop Jarvis button and Stop key, and they did not come up, so open the Iron Jarvis "
-    "app and ask again."
+    "is open to show its Stop Jarvis button and Stop key, and they did not come up in time, so make sure the "
+    "Iron Jarvis app is open and ask again."
 )
 #: How long the start frame waits for the desktop app to say the Stop
 #: control is up (seconds; the tests' seam).
