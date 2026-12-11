@@ -145,9 +145,13 @@ line under the header:
 terminal ends, so it only offers. Nothing is offered while the tool is
 working, while it waits for your answer, or when Iron Jarvis cannot tell
 what it is doing. The folder has to be a git repository: that is how Iron
-Jarvis tells that it changed. What the tests themselves leave in the folder
-does not count as a change, so the line stays until the tool changes the
-folder again. A `cd` typed inside the terminal is not followed.
+Jarvis tells that it changed. When the tool stays quiet while the check
+runs, what the tests themselves leave in the folder does not count as a
+change, so the line stays until the tool changes the folder again. When the
+tool prints while the check runs, Iron Jarvis cannot tell its changes from
+the tests' own, so the line goes and the press is offered again: a change
+the check never covered is not called checked. A `cd` typed inside the
+terminal is not followed.
 
 **The command is shown first.** Iron Jarvis uses the test command you
 already said yes to for that folder in Build › Code. Otherwise the line asks

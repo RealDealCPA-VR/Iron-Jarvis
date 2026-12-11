@@ -47,10 +47,16 @@ import pathlib, sys, time
 here = pathlib.Path(__file__).resolve().parent
 with (here / "runs.txt").open("a", encoding="utf-8") as fh:
     fh.write("run\\n")
-if len(sys.argv) > 1 and sys.argv[1] == "artifact":
+if "artifact" in sys.argv[1:]:
     # What a test command leaves IN the folder it runs in (a snapshot file
     # git does not ignore): not a change by the coding tool.
     (pathlib.Path.cwd() / "artifact.snap").write_text("snap " + str(time.time()), encoding="utf-8")
+if len(sys.argv) > 1 and sys.argv[1] == "gate":
+    # Runs until the test lets it end (a bounded wait, never a speed claim).
+    (here / "started.txt").write_text("started", encoding="utf-8")
+    end = time.time() + 60
+    while not (here / "release.txt").exists() and time.time() < end:
+        time.sleep(0.05)
 if len(sys.argv) > 1 and sys.argv[1] == "sleep":
     (here / "started.txt").write_text("started", encoding="utf-8")
     time.sleep(60)
@@ -367,6 +373,69 @@ async def test_what_the_check_itself_writes_in_the_folder_never_takes_its_line_a
         again = await activity_check(c, tid)
         assert offered(again) and again.get("state") is None, again
         assert runs(tools) == 1
+        app.state.platform.terminals.kill(tid)
+
+
+async def _tool_prints_during_a_check(app, repo, tools, c, _clean, change_folder: bool, artifact: bool = False):
+    """A check that runs until released (and leaves a file in the folder when
+    ``artifact``); while it runs the coding tool works (and changes the folder
+    when ``change_folder``) and goes quiet again."""
+    keep(app, repo, command(tools, "gate", *(["artifact"] if artifact else [])))
+    tid = await open_terminal(c, repo)
+    s = app.state.platform.terminals.get(tid)
+    feed(s, WORKING)
+    assert not offered(await activity_check(c, tid))  # the first look
+    change(repo)
+    feed(s, IDLE)
+    _clean.t += FC.READ_EVERY_S + 1
+    assert offered(await activity_check(c, tid))
+    assert (await c.post(f"/terminals/{tid}/check")).json()["check"]["state"] == "checking"
+    await until(lambda: (tools / "started.txt").exists(), timeout=WAIT_S)
+    feed(s, WORKING)
+    if change_folder:
+        (repo / "app.py").write_text("x = 3\n", encoding="utf-8")
+        (repo / "later.py").write_text("y = 1\n", encoding="utf-8")
+    feed(s, IDLE)
+    (tools / "release.txt").write_text("go", encoding="utf-8")
+    got = await done(c, tid)
+    assert got["line"].startswith("Checked by Iron Jarvis: 1 test ran, 0 passed."), got
+    assert runs(tools) == 1
+    feed(s, "\n> ")  # the quiet tool redraws its prompt
+    _clean.t += FC.READ_EVERY_S + 1
+    return tid, got, await activity_check(c, tid)
+
+
+async def test_a_change_the_tool_makes_while_the_check_runs_takes_the_line_away(app, repo, tools, _clean):
+    """The check covered the folder as it was when it began: a change the
+    coding tool makes WHILE it runs is not called checked. After a quiet
+    redraw the press is offered again and the old line is gone."""
+    async with client(app) as c:
+        tid, _got, after = await _tool_prints_during_a_check(app, repo, tools, c, _clean, change_folder=True)
+        assert offered(after) and after.get("state") is None, after
+        assert runs(tools) == 1  # offered, never run by itself
+        app.state.platform.terminals.kill(tid)
+
+
+async def test_a_tool_that_printed_during_the_check_but_changed_nothing_keeps_the_line(app, repo, tools, _clean):
+    """The other side of the same rule: printing alone is not a change, so the
+    line stays and nothing is offered."""
+    async with client(app) as c:
+        tid, got, after = await _tool_prints_during_a_check(app, repo, tools, c, _clean, change_folder=False)
+        assert after and after.get("state") == "done" and after.get("line") == got["line"], after
+        assert not offered(after)
+        app.state.platform.terminals.kill(tid)
+
+
+async def test_what_the_check_wrote_while_the_tool_printed_cannot_be_told_apart_so_the_line_goes(
+        app, repo, tools, _clean):
+    """The tool printed while the check ran and the test command left a file:
+    Iron Jarvis cannot tell the tool's changes from the check's own, so it
+    says less (the press again), never more."""
+    async with client(app) as c:
+        tid, _got, after = await _tool_prints_during_a_check(app, repo, tools, c, _clean, change_folder=False,
+                                                              artifact=True)
+        assert (repo / "artifact.snap").exists()
+        assert offered(after) and after.get("state") is None, after
         app.state.platform.terminals.kill(tid)
 
 

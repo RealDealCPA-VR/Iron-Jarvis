@@ -432,7 +432,7 @@ async def press(platform: Any, session: Any, command: "str | None" = None) -> "d
         check_id = f"terminal-check-{p.runs}"
         base = p.baseline
         task = asyncio.ensure_future(
-            _drive(platform, pid, p, run, folder, kept or proposed, timeout_s, check_id, base, seq))
+            _drive(platform, session, p, run, folder, kept or proposed, timeout_s, check_id, base, seq))
         run.task = task  # type: ignore[attr-defined]
         return _view(p, False)
 
@@ -449,12 +449,14 @@ def _finish_now(pid: str, folder: str, tests: str, why: str) -> "dict[str, Any] 
         return _view(p, False)
 
 
-async def _drive(platform: Any, pid: str, p: _Pane, run: Any, folder: str, command: str, timeout_s: float,
+async def _drive(platform: Any, session: Any, p: _Pane, run: Any, folder: str, command: str, timeout_s: float,
                  check_id: str, base: "Snapshot | None", seq: int) -> None:
     from ..hosted import proof as PROOF
 
+    pid = str(session.id)
     rec: "dict[str, Any] | None" = None
     snap: "Snapshot | None" = None
+    after: "Snapshot | None" = None
     try:
         snap = await asyncio.to_thread(snapshot, folder)
         new_files: list[str] = []
@@ -476,15 +478,8 @@ async def _drive(platform: Any, pid: str, p: _Pane, run: Any, folder: str, comma
                                         timeout_s=timeout_s, **files)
         rec = dict(proof.record)
         rec["line"] = line_for(rec)
-        # The folder as the check LEFT it is the next baseline: what the test
-        # command itself wrote there (a snapshot file, a coverage folder, a
-        # cache git does not ignore) is not a change by the coding tool, so it
-        # never takes the line away or offers the press again. (The tool is
-        # quiet while it checks; a git read that cannot say keeps the folder
-        # as it was when the check began.)
+        # The folder as the check LEFT it, for the next baseline (see below).
         after = await asyncio.to_thread(snapshot, folder)
-        if after is not None:
-            snap = after
     except asyncio.CancelledError:
         _stop(run, PROOF.WHY_CLOSING)
         rec = _record(check_id, PROOF.TESTS_NOT_RUN, PROOF.WHY_CLOSING, command=command)
@@ -499,10 +494,20 @@ async def _drive(platform: Any, pid: str, p: _Pane, run: Any, folder: str, comma
                 p.result = rec
                 p.offer = False
                 p.read_key = None
-                if snap is not None:
-                    # The folder as the check left it (or as it was when the
-                    # check began): the next offer needs a change after it.
-                    p.baseline, p.baseline_seq = snap, seq
+                # The next baseline. When the terminal printed NOTHING while
+                # the check ran, the folder as the check LEFT it: what the
+                # test command itself wrote there (a snapshot file, a coverage
+                # folder, a cache git does not ignore) is not a change by the
+                # coding tool, so it never takes the line away. When the
+                # terminal DID print (the tool may have changed the folder
+                # meanwhile), the folder as it was when the check BEGAN, so a
+                # change the check never covered offers the press again and
+                # the line goes (never more than was proved). Read under the
+                # lock, after the last git read.
+                printed = int(getattr(session, "output_seq", 0) or 0) != seq
+                base_now = snap if printed or after is None else after
+                if base_now is not None:
+                    p.baseline, p.baseline_seq = base_now, seq
 
 
 # --------------------------------------------------------------------------- #
