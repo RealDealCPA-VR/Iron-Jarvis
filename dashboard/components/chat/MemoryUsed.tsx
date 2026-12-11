@@ -424,7 +424,9 @@ export function MemoryUsed({
   }
 
   if (!items.length) return null;
-  const listed = popupItems(items);
+  // 15-c: a run's page and card have no reply's details, so its box lists
+  // every item it carries (it scrolls) and never points elsewhere.
+  const listed = popupItems(items, !!sessionId);
   const more = items.length - listed.length;
   const extra = Math.max(0, notListed);
 

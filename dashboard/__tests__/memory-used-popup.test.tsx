@@ -330,6 +330,10 @@ describe("the rules (lib/memoryUsed)", () => {
     const many = Array.from({ length: 8 }, (_, i) => ({ ...WORK, id: `w${i}` }));
     const listed = popupItems(items(...many, PREF));
     expect(listed).toHaveLength(5);
+    // 15-c: a run's box (no reply's details) lists them all, shaped first.
+    const all = popupItems(items(...many, PREF), true);
+    expect(all).toHaveLength(9);
+    expect(all[0].id).toBe("lesson_ab12");
     expect(listed[0].id).toBe("lesson_ab12");
     expect(fixPath(items(PREF)[0])).toBe("/memory/preferences/lesson_ab12");
     const cp = items({ kind: "client_preference", id: "cpref_000000000001", label: "Cash basis", fix: ["correct"], client: "client_0123456789ab" });
@@ -1056,6 +1060,35 @@ describe("15-c: an agent run's card (components/chat/RunResultCard)", () => {
       expect.stringContaining("Earlier work: March reconciliation"),
     ]);
     expect(within(pop).getByTestId("memory-used-more").textContent).toContain("2 more");
+  });
+
+  it("a run given more than five lists every item in its box (the sixth, its earlier work, too), never 'the reply's details'", () => {
+    const prefs = Array.from({ length: 5 }, (_, i) => ({ ...PREF, id: `lesson_p${i}`, label: `Kept rule ${i}` }));
+    render(<RunResultCard result={runResult({ used: [...prefs, RECAP, EARLIER] })} />);
+    const line = screen.getByTestId("memory-used-line");
+    expect(line.textContent).toBe("From memory: 7");
+    fireEvent.click(line);
+    const pop = screen.getByTestId("memory-used-popup");
+    const rows = within(pop).getAllByTestId("memory-used-item").map((li) => li.textContent ?? "");
+    expect(rows).toHaveLength(7);
+    expect(rows[5]).toContain("Recap of earlier work: Monday price list");
+    expect(rows[6]).toContain("Earlier work: March reconciliation");
+    expect(pop.textContent).not.toContain("reply's details");
+    expect(within(pop).queryByTestId("memory-used-more")).toBeNull();
+    // Past the cap a run still counts the rest, in words that point nowhere else.
+    cleanup();
+    render(<RunResultCard result={runResult({ used: [...prefs, RECAP, EARLIER], used_more: 3 })} />);
+    fireEvent.click(screen.getByTestId("memory-used-line"));
+    const pop2 = screen.getByTestId("memory-used-popup");
+    expect(within(pop2).getAllByTestId("memory-used-item")).toHaveLength(7);
+    expect(within(pop2).getByTestId("memory-used-more").textContent).toBe("and 3 more not listed here");
+    // A chat reply with the same seven still lists five and points to its details.
+    cleanup();
+    render(<MemoryUsed items={items(...prefs, RECAP, EARLIER)} />);
+    fireEvent.click(screen.getByTestId("memory-used-line"));
+    const pop3 = screen.getByTestId("memory-used-popup");
+    expect(within(pop3).getAllByTestId("memory-used-item")).toHaveLength(5);
+    expect(within(pop3).getByTestId("memory-used-more").textContent).toBe("and 2 more in the reply's details");
   });
 
   it("never opens by itself: a run's line waits for a press", () => {

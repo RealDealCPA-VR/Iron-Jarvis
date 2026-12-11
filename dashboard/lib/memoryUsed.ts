@@ -35,7 +35,8 @@ import { clientPrefPath, isClientPrefId } from "@/lib/clients";
 
 /** How long the pop-up stays when nothing holds it (about eight seconds). */
 export const SHOW_MS = 8000;
-/** How many items the pop-up lists; the rest are in the reply's details. */
+/** How many items a reply's pop-up lists; the rest are in the reply's
+ *  details. (15-c: a run's box lists every item, see {@link popupItems}.) */
 export const SHOWN_MAX = 5;
 /** The most items one reply carries (the daemon's cap; what it was given
  *  past it is COUNTED as `used_more`, never dropped without a word). */
@@ -288,10 +289,12 @@ export function opensByItself(
 }
 
 /** The items the pop-up lists: those memory shaped the reply with first,
- *  then the rest, at most {@link SHOWN_MAX}. */
-export function popupItems(used: readonly MemoryUsedItem[]): MemoryUsedItem[] {
+ *  then the rest, at most {@link SHOWN_MAX}. With `all` (15-c: an agent
+ *  run's page and card, which have no reply's details to hold the rest),
+ *  every item the run carries: the box scrolls. */
+export function popupItems(used: readonly MemoryUsedItem[], all = false): MemoryUsedItem[] {
   const ordered = [...used.filter((u) => u.shaped), ...used.filter((u) => !u.shaped)];
-  return ordered.slice(0, SHOWN_MAX);
+  return all ? ordered : ordered.slice(0, SHOWN_MAX);
 }
 
 /** Does this item go through its store's OWN routes (15-a: a kept

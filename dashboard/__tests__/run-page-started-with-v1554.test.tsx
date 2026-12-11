@@ -206,6 +206,31 @@ describe("the run page lists what the run was given", () => {
     expect(pop.textContent).toContain("Recap of earlier work: Monday price list");
   });
 
+  it("15-c: a run given more than five: its page's box lists every item, the sixth (its recap) too", async () => {
+    const prefs = Array.from({ length: 5 }, (_, i) => ({
+      kind: "preference", id: `lesson_p${i}`, label: `Kept rule ${i}`, when: "", href: "/memory#prefs-kept",
+      fix: ["correct", "forget"], shaped: true,
+    }));
+    setRun({
+      used: [
+        ...prefs,
+        { kind: "recap", id: "chat:t9", label: "Monday price list", when: "", href: "/chat?thread=t9",
+          fix: ["correct", "forget"], shaped: false, lines: ["DONE: priced the spring list"] },
+      ],
+      used_more: 0,
+    });
+    open();
+    const row = await screen.findByTestId("run-memory");
+    const line = row.querySelector('[data-testid="memory-used-line"]') as HTMLElement;
+    expect(line.textContent).toBe("From memory: 6");
+    fireEvent.click(line);
+    const pop = screen.getByTestId("memory-used-popup");
+    const rows = Array.from(pop.querySelectorAll('[data-testid="memory-used-item"]')).map((li) => li.textContent ?? "");
+    expect(rows).toHaveLength(6);
+    expect(rows[5]).toContain("Recap of earlier work: Monday price list");
+    expect(pop.textContent).not.toContain("reply's details");
+  });
+
   it("15-c: a run given nothing from memory, or an older daemon, has no From memory line", async () => {
     for (const used of [[], undefined, "junk"]) {
       cleanup();
