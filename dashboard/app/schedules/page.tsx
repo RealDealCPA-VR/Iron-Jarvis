@@ -46,6 +46,7 @@ import type { Schedule, ScheduleScript } from "@/lib/types";
 import { Modal } from "@/components/Modal";
 import { HeldOks } from "@/components/workflow/HeldOks";
 import { RecordedTaskRow } from "@/components/schedules/RecordedTaskRow";
+import { JarvisBrowserUse } from "@/components/browser/JarvisBrowserUse";
 import { ReportsTo } from "@/components/ReportsTo";
 import { CHOOSE_FOLDER_WORDS, useFolderPicker } from "@/components/folders/FolderChip";
 import {
@@ -1244,6 +1245,9 @@ export default function SchedulesPage() {
                                   proof={s.proof}
                                   onChanged={reload}
                                 />
+                                {/* Next leaps 07-c: its agent uses the Jarvis
+                                    browser with nobody there. */}
+                                <JarvisBrowserUse kind="schedule" id={s.name} browser={s.browser} replay={s.replay} />
                                 {/* Idea 39 (39-a): made in a chat, it reports there. */}
                                 {s.id ? (
                                   <ReportsTo kind="schedule" id={s.id} to={s.reports_to}

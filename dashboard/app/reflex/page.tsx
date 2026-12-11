@@ -49,6 +49,7 @@ import { RehearsalReport, decodeRehearsal, type RehearsalView } from "@/componen
 import { HeldOks } from "@/components/workflow/HeldOks";
 import { RowMenu } from "@/components/RowMenu";
 import { ReportsTo } from "@/components/ReportsTo";
+import { JarvisBrowserUse } from "@/components/browser/JarvisBrowserUse";
 import { RuleLines } from "@/components/RuleLines";
 import type { ReportsTo as ReportsToRow } from "@/lib/reports";
 import {
@@ -86,6 +87,8 @@ import { SEND_FILES_HELP, SEND_FILES_LABEL, SENDS_FILES_WORDS } from "@/lib/phon
 
 interface ReflexRule {
   id: string;
+  /** Next leaps 07-c: "jarvis" when its runs use the Jarvis browser. */
+  browser?: string;
   name: string;
   source: ReflexSource;
   match: string;
@@ -849,6 +852,9 @@ export default function ReflexPage() {
               {lines ? <RuleLines lines={lines} testId={`reflex-lines-${r.id}`} /> : <RuleSentence r={r} />}
             </div>
             <ReportsTo kind="rule" id={r.id} to={r.reports_to} onChanged={reload} />
+            {/* Next leaps 07-c: its runs use the Jarvis browser with nobody
+                there; Turn off, with Undo. */}
+            <JarvisBrowserUse kind="rule" id={r.id} browser={r.browser} onChanged={reload} />
             {/* Leap 05-c: what it may do without asking (kept after its
                 rehearsal, or "Always for this rule"), each with Remove. */}
             <HeldOks grants={r.standing_grants} place="rule" name={r.name || r.id} onRemoved={reload} />

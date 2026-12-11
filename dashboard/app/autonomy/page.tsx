@@ -79,6 +79,7 @@ import {
 } from "@/components/GoalsStrip";
 import { GoalBudgetAdd } from "@/components/GoalBudgetAdd";
 import { GoalMarkDone } from "@/components/GoalMarkDone";
+import { JarvisBrowserUse } from "@/components/browser/JarvisBrowserUse";
 
 /* -------------------------------------------------------------------------- */
 /*  Local types (mirror the daemon's motivation endpoints)                     */
@@ -1448,6 +1449,9 @@ function GoalsSection() {
                     ) : null}
                     {/* Idea 39 (39-a): set up in a chat, each try reports there. */}
                     <ReportsTo kind="goal" id={g.id} to={g.reports_to} onChanged={goals.reload} />
+                    {/* Next leaps 07-c: its tries use the Jarvis browser with
+                        nobody there; Turn off, with Undo. */}
+                    <JarvisBrowserUse kind="goal" id={g.id} browser={g.browser} onChanged={goals.reload} />
                     {g.state === "tripped" && (
                       // The breaker reason VERBATIM — approving a resume you
                       // cannot read is not a decision.

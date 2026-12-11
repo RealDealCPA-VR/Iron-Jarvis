@@ -1948,6 +1948,13 @@ class ReflexRuleBody(BaseModel):
     send_files: bool = False
 
 
+class JarvisBrowserUseBody(BaseModel):
+    """Next leaps 07-c review: a rule's or a goal's use of the Jarvis browser
+    from its row: ``""`` turns it off, ``"jarvis"`` back on (its Undo)."""
+
+    browser: str = ""
+
+
 class ReflexToggleBody(BaseModel):
     """Partial update. ``enabled`` flips the rule; ``project_id`` re-grounds it.
 

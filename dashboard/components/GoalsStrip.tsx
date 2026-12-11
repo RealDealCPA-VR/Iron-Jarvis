@@ -87,6 +87,8 @@ export interface GoalVerifier {
 
 export interface GoalRecord {
   id: string;
+  /** Next leaps 07-c: "jarvis" when its tries use the Jarvis browser. */
+  browser?: string;
   /** Leap 06-c: what it waits for, and "Changed since rehearsal". */
   rehearse?: unknown;
   name: string;

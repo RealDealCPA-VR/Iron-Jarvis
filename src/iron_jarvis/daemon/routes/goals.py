@@ -65,7 +65,7 @@ from ...core.failures import plain_failure
 from ...core.logging import get_logger
 from ...goals.models import GOAL_STATES, GoalContractRecord, grants_violation
 from ...goals.store import goal_view
-from ..schemas import GoalBudgetPatch, GoalContractCreate, GoalGrantsPatch, GoalTellPatch
+from ..schemas import GoalBudgetPatch, GoalContractCreate, GoalGrantsPatch, GoalTellPatch, JarvisBrowserUseBody
 
 log = get_logger("daemon.goals")
 
@@ -460,6 +460,25 @@ def register(app: FastAPI, d) -> None:
         module docstring — and (leap 08-b) its list's items by kind."""
         record = _record_or_404(goal_id)
         return {"goal": _payload(record, include_stats=True, list_items=True)}
+
+    @app.post("/goals/{goal_id}/browser")
+    def set_goal_browser(goal_id: str, body: JarvisBrowserUseBody) -> dict[str, Any]:
+        """Next leaps 07-c review: the row's Turn off (``""``) and its Undo
+        (``"jarvis"``, refused while the Jarvis browser is off). Its next try
+        reads it."""
+        from ...browser import unattended as _unattended
+
+        _record_or_404(goal_id)
+        try:
+            value = _unattended.check_value(body.browser)
+        except ValueError:
+            raise HTTPException(status_code=400, detail=_unattended.NOT_A_BROWSER) from None
+        if value and _unattended.off_refusal(d.platform):
+            raise HTTPException(status_code=400, detail=_unattended.off_refusal(d.platform))
+        record = _engine().store.set_browser(goal_id, value)
+        if record is None:
+            raise HTTPException(status_code=404, detail="goal not found")
+        return {"goal": _payload(record)}
 
     @app.patch("/goals/{goal_id}/grants")
     def patch_goal_grants(goal_id: str, body: GoalGrantsPatch) -> dict[str, Any]:

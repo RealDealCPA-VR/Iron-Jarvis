@@ -379,6 +379,24 @@ class GoalStore:
         except Exception:  # noqa: BLE001
             log.exception("could not undo goal row %s after a schedule refusal", goal_id)
 
+    def set_browser(self, goal_id: str, browser: str) -> GoalContractRecord | None:
+        """Next leaps 07-c review: whether the goal's tries use the Jarvis
+        browser ("jarvis") or not (""), turned off (or back on, its Undo)
+        from its row; the next try reads it. One transaction. None when the
+        goal is gone; ``ValueError`` for any other word. BLOCKING."""
+        value = "jarvis" if str(browser or "").strip().lower() == "jarvis" else ""
+        if value == "" and str(browser or "").strip():
+            raise ValueError('browser must be "jarvis" or ""')
+        with session_scope(self.engine) as db:
+            row = db.get(GoalContractRecord, goal_id)
+            if row is None:
+                return None
+            row.browser = value
+            db.add(row)
+            db.commit()
+            db.refresh(row)
+            return row
+
     def get(self, goal_id: str) -> GoalContractRecord | None:
         try:
             with session_scope(self.engine) as db:
@@ -947,6 +965,9 @@ def goal_view(record: GoalContractRecord) -> dict[str, Any]:
         "agent_name": str(getattr(record, "agent_name", "") or ""),
         "done_when": str(getattr(record, "done_when", "") or ""),
         "local_only": bool(getattr(record, "local_only", False)),
+        # Next leaps 07-c: "jarvis" when its tries use the Jarvis browser
+        # with nobody there, else "".
+        "browser": "jarvis" if str(getattr(record, "browser", "") or "") == "jarvis" else "",
         # Leap 06-c: "live", or "rehearse_first" while it waits to be kept.
         "mode": "live" if str(getattr(record, "mode", None) or "live") == "live" else "rehearse_first",
         "paused_reason": paused_reason,

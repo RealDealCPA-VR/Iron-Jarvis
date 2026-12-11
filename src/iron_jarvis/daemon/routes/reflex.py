@@ -23,7 +23,7 @@ from typing import Any
 
 from fastapi import FastAPI, HTTPException
 
-from ..schemas import ReflexRuleBody, ReflexToggleBody
+from ..schemas import JarvisBrowserUseBody, ReflexRuleBody, ReflexToggleBody
 from ...reflex.models import REFLEX_ACTIONS, REFLEX_SOURCES, SendFilesRefused, sends_files
 
 
@@ -306,6 +306,27 @@ def register(app: FastAPI, d) -> None:
             rule = d.platform.reflex.set_project(rule_id, body.project_id) or rule
         if rule.source == "file" or "start_json" in edits:
             _records.rearm_folder_watching(d.platform)
+        return _one(rule_id)
+
+    @app.post("/reflex/rules/{rule_id}/browser")
+    def set_reflex_rule_browser(rule_id: str, body: JarvisBrowserUseBody) -> dict[str, Any]:
+        """Next leaps 07-c review: the row's Turn off (``""``) and its Undo
+        (``"jarvis"``, refused while the Jarvis browser is off). Its next run
+        reads it."""
+        from ...browser import unattended as _unattended
+
+        try:
+            value = _unattended.check_value(body.browser)
+        except ValueError:
+            raise HTTPException(status_code=400, detail=_unattended.NOT_A_BROWSER) from None
+        if value and _unattended.off_refusal(d.platform):
+            raise HTTPException(status_code=400, detail=_unattended.off_refusal(d.platform))
+        try:
+            rule = d.platform.reflex.set_browser(rule_id, value)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
+        if rule is None:
+            raise HTTPException(status_code=404, detail="no such reflex rule")
         return _one(rule_id)
 
     @app.post("/reflex/rules/{rule_id}/resume")

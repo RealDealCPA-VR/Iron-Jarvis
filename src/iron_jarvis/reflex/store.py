@@ -312,6 +312,28 @@ class ReflexStore:
             db.refresh(row)
         return row
 
+    def set_browser(self, rule_id: str, browser: str) -> ReflexRule | None:
+        """Next leaps 07-c review: whether the rule's runs use the Jarvis
+        browser ("jarvis") or not (""), turned off (or back on, its Undo)
+        from its row. The look at the rule (only a rule that starts a session
+        may use it) and the write are one transaction. None when the rule is
+        gone; ``ValueError`` (nothing written) for a rule that does not start
+        a session, or any other word. BLOCKING."""
+        value = "jarvis" if str(browser or "").strip().lower() == "jarvis" else ""
+        if value == "" and str(browser or "").strip():
+            raise ValueError('browser must be "jarvis" or ""')
+        with session_scope(self.engine) as db:
+            row = db.get(ReflexRule, rule_id)
+            if row is None:
+                return None
+            if value and row.action != "session":
+                raise ValueError("Only a rule that starts a session can use the Jarvis browser.")
+            row.browser = value
+            db.add(row)
+            db.commit()
+            db.refresh(row)
+        return row
+
     def set_enabled(self, rule_id: str, enabled: bool) -> ReflexRule | None:
         with session_scope(self.engine) as db:
             row = db.get(ReflexRule, rule_id)
