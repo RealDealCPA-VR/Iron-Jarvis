@@ -2851,7 +2851,10 @@ def register(app: FastAPI, d) -> None:
                     # makes such a chat an ordinary one.
                     raise HTTPException(status_code=403, detail=PHONE_LOCAL_ONLY_WORDS)
                 # Only the PC's page says the person turned it off (11-a: never
-                # from a paired phone, whatever its body says).
+                # from a paired phone, whatever its body says). A second guard:
+                # H-17's 403 above already refuses every phone save that would
+                # turn a setup that cannot be read off, so this term decides
+                # nothing today and no test can see it alone.
                 turned_off = (isinstance(body.get("setup"), dict)
                               and body["setup"].get("local_only_turned_off") is True and not from_phone())
                 if _setup_unread(r.setup_json) and not _setup_local_only(new_setup) and not turned_off:

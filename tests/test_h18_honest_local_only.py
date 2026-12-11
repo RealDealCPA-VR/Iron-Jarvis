@@ -542,9 +542,10 @@ def test_a_rule_posted_without_send_its_files_to_my_phone_is_stored_off(chat_app
 
 
 async def test_the_phone_cannot_say_it_turned_off_a_chat_whose_setup_is_not_a_setup(chat_app):
-    """A saved setup that is JSON but not an object (``[1]``) reads as not
-    Local only to H-17's phone guard; the phone's word that it turned Local
-    only off is never taken (11-a: turned off on the PC only)."""
+    """A saved setup that is JSON but not an object (``[1]``) cannot be read,
+    so H-17's phone guard refuses the phone's save that would make the chat
+    ordinary (403) and the stored row is left as it was, whatever the phone
+    says it turned off (11-a: turned off on the PC only)."""
     import httpx
 
     from iron_jarvis.phone.context import as_phone
@@ -557,9 +558,27 @@ async def test_the_phone_cannot_say_it_turned_off_a_chat_whose_setup_is_not_a_se
         with as_phone("phone-1", "Pocket", True):
             r = await ac.put(f"/chat/threads/{tid}", json=body)
 
-    assert r.status_code in (200, 403), r.text
-    stored = _stored_setup(engine, tid)
-    assert stored == "[1]" or json.loads(stored)["local_only"] is True, stored
+    assert r.status_code == 403, r.text
+    assert _stored_setup(engine, tid) == "[1]"
+
+
+def test_the_local_only_set_holds_a_chat_whose_setup_is_json_but_not_a_setup(chat_app):
+    """H-18 review: one meaning of 'cannot be read' in the Local only set
+    too. A saved setup that is valid JSON but not an object (``[1]``,
+    ``null``) is IN ``egress.local_only_thread_ids`` (it used to pass the SQL
+    ``json_valid`` filter and be left out), so every caller keeps it home."""
+    from iron_jarvis.providers import egress
+
+    engine, _c = chat_app
+    odd = {raw: _damaged_chat(engine, raw) for raw in ("[1]", "null", "5", '"x"', "  [1, 2]")}
+    plain = _damaged_chat(engine, '{"provider": "ollama"}')
+    empty = _damaged_chat(engine, "")
+
+    got = egress.local_only_thread_ids(engine)
+
+    assert got is not None
+    assert set(odd.values()) <= got, {raw: tid in got for raw, tid in odd.items()}
+    assert plain not in got and empty not in got
 
 
 def test_the_strict_reader_takes_json_that_is_not_a_setup_as_unread():

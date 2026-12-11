@@ -1317,7 +1317,12 @@ def local_only_thread_ids(engine: Any) -> "frozenset[str] | None":
                     T.setup_json.contains("local_only"),  # type: ignore[union-attr]
                     # H-17: a setup that is not empty and is not JSON (cut
                     # off, damaged) may have lost its "local_only": read it.
-                    (func.length(func.trim(T.setup_json)) > 0) & (func.json_valid(T.setup_json) == 0),
+                    # H-18: nor one that is JSON but not an object ("[1]"):
+                    # every saved object starts with "{"; the read below
+                    # decides, so a wider pick here only costs a parse.
+                    (func.length(func.trim(T.setup_json)) > 0) & (
+                        (func.json_valid(T.setup_json) == 0)
+                        | (func.substr(func.trim(T.setup_json), 1, 1) != "{")),
                 ))
             ))
         return frozenset(tid for tid, setup in rows if setup_local_only_or_unread(setup))
