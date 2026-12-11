@@ -127,6 +127,7 @@ PC_ONLY_ROUTE_CLASSES: dict[str, str] = {
     "restore": "a backup restored replaces what is on this PC",
     "updates": "an update or quitting changes the app the PC runs",
     "cards": "computer use and the Jarvis browser's standing allows act on this PC unasked",
+    "recorder": "a task is recorded in the Jarvis browser's own window, which opens on this PC (07-c)",
     "sealed_room": "off lets a coding session's commands reach your files and the network (29-b)",
     "board_merge": "a branch is merged where its merge card is shown in full (24-b)",
     "developer": "the developer pages list every route; they are not for the phone",
@@ -298,6 +299,9 @@ PC_ONLY_ROUTES: dict[tuple[str, str], str] = {
     ('POST', '/computeruse/approvals/{approval_id}/approve'): 'cards',
     ('POST', '/computeruse/approvals/{approval_id}/deny'): 'cards',
     ('POST', '/computeruse/enable'): 'cards',
+    # recorder
+    ('POST', '/browser/jarvis/record/start'): 'recorder',
+    ('POST', '/browser/jarvis/record/stop'): 'recorder',
     # sealed_room
     ('POST', '/build/sessions/{thread_id}/sealed'): 'sealed_room',
     # board_merge

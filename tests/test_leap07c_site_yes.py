@@ -179,7 +179,9 @@ def test_a_take_back_that_became_a_yes_in_a_chat_is_still_refused(site_tool):
         res = asyncio.run(tool.execute(args, _ctx(platform)))
     finally:
         close_chat_turn()
-    assert not res.ok and res.output == JT.NOT_A_RUN, res.output
+    # Review 3: said in this chat, so it says the row changed (not where a
+    # yes is given). MUTATION (red): map every PermissionError to NOT_A_RUN.
+    assert not res.ok and res.output == JT.SITE_CHANGED.format(host="mail.example"), res.output
     assert sites.get("mail.example") is None
 
 

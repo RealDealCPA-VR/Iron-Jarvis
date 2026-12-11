@@ -148,6 +148,15 @@ FROM_PHONE_REFUSAL = (
     "Work that runs with nobody there is given the Jarvis browser on your PC, not from your phone, "
     "so nothing was changed. Open this on your PC."
 )
+#: 07-c review 3: …and, once a phone has been paired here, never from other
+#: work no person at this PC started either (a destination's message such as
+#: Slack or email, another computer's or app's door, a schedule, rule or goal
+#: running on its own): the same decision as ``phone/allowed._held``. Said
+#: after ``phone/allowed.away_words`` (where that work came from).
+AWAY_REFUSAL = (
+    "Work that runs with nobody there is given the Jarvis browser on your PC, so nothing was changed. "
+    "Open this on your PC."
+)
 #: …and anything but the one word.
 NOT_A_BROWSER ='browser must be "jarvis" (the Jarvis browser); work with nobody there never uses Your browser.'
 
@@ -199,32 +208,51 @@ def off_refusal(platform: Any) -> str:
     return "" if access in ("read_only", "interactive") else OFF_REFUSAL
 
 
-def from_phone_refusal() -> str:
-    """:data:`FROM_PHONE_REFUSAL` when the work being done came from a paired
-    phone (a request through its door, or a chat turn or run started there;
-    ``phone/context.from_phone``, which answers a phone when it cannot tell),
-    else "". Never raises."""
-    try:
-        from ..phone.context import from_phone
+def away_refusal(platform: Any) -> str:
+    """The words that refuse turning a schedule's, rule's or goal's use of
+    the Jarvis browser ON from where the work being done came from, else "".
+    The same decision as ``phone/allowed._held``:
 
-        return FROM_PHONE_REFUSAL if from_phone() else ""
-    except Exception:  # noqa: BLE001 — cannot tell: a phone (fails closed)
+    * from a paired phone (``phone/context.from_phone``): :data:`FROM_PHONE_REFUSAL`;
+    * started by a person at this PC (``phone/context.pc_started``): "";
+    * any other work (a destination's message, another computer's or app's
+      door, work running on its own) once a phone has ever been paired here
+      (``phone/allowed.paired_for_now``): ``away_words()`` and
+      :data:`AWAY_REFUSAL`; before any phone was paired nothing changes.
+
+    Never raises; a look that raises refuses (fails closed)."""
+    try:
+        from ..phone.context import from_phone, pc_started
+
+        if from_phone():
+            return FROM_PHONE_REFUSAL
+        if pc_started():
+            return ""
+        engine = getattr(platform, "engine", None)
+        if engine is None:
+            return ""
+        from ..phone.allowed import away_words, paired_for_now
+
+        return away_words() + AWAY_REFUSAL if paired_for_now(engine) else ""
+    except Exception:  # noqa: BLE001 — cannot tell: refused (fails closed)
         return FROM_PHONE_REFUSAL
 
 
 def turn_on_refusal(platform: Any) -> str:
     """The words that refuse turning a schedule's, rule's or goal's use of
-    the Jarvis browser ON right now: from a paired phone
-    (:func:`from_phone_refusal`), or while it is off (:func:`off_refusal`);
-    "" when it may. The one look every door that turns it on asks (the
-    rule, goal and schedule routes and chat tools). Never raises."""
-    return from_phone_refusal() or off_refusal(platform)
+    the Jarvis browser ON right now: from a paired phone or other work no
+    person at this PC started (:func:`away_refusal`), or while it is off
+    (:func:`off_refusal`); "" when it may. The one look every door that
+    turns it on asks (the rule, goal and schedule routes and chat tools; the
+    schedule's add-time check asks :func:`away_refusal` itself). Never raises."""
+    return away_refusal(platform) or off_refusal(platform)
 
 
 def refusal_status(words: str) -> int:
     """The HTTP status a route refuses :func:`turn_on_refusal`'s words with:
-    403 from a phone (as every phone refusal past the door), else 400."""
-    return 403 if words == FROM_PHONE_REFUSAL else 400
+    400 while the Jarvis browser is off, else 403 (where the work came from,
+    as every phone refusal past the door)."""
+    return 400 if words == OFF_REFUSAL else 403
 
 
 def run_option_of(session: Any) -> bool:
@@ -639,7 +667,8 @@ __all__ = [
     "in_run",
     "is_stop",
     "judge",
-    "from_phone_refusal",
+    "away_refusal",
+    "AWAY_REFUSAL",
     "held_stop",
     "off_refusal",
     "refusal_status",

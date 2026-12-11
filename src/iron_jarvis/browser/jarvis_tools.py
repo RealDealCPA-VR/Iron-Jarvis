@@ -175,6 +175,12 @@ NOT_A_RUN = (
     "What the Jarvis browser may do on a site is said by you, in a chat in Iron Jarvis on this "
     "PC. Nothing was changed."
 )
+#: Review 3: a chat's call whose site row changed between its check and the
+#: write (the card it showed, or that it showed none, was for another row).
+SITE_CHANGED = (
+    "What the Jarvis browser may do on {host} changed while this was being asked, so nothing was "
+    "changed. Ask again in this chat."
+)
 
 
 def _site_card_words(host: str, after: "tuple[str, bool]") -> str:
@@ -219,9 +225,13 @@ def _note_card(key: tuple, named: "tuple[str, bool] | None") -> None:
             _CARDS.popitem(last=False)
 
 
-def _take_card(key: tuple) -> "tuple[str, bool] | None":
+def _take_card(key: tuple) -> "tuple[bool, tuple[str, bool] | None]":
+    """``(asked, named)``: whether this call's own spend check ran, and the
+    row its card named (None when it showed no card)."""
     with _CARDS_LOCK:
-        return _CARDS.pop(key, None)
+        if key not in _CARDS:
+            return False, None
+        return True, _CARDS.pop(key)
 
 
 class JarvisBrowserSiteTool(Tool):
@@ -303,7 +313,7 @@ class JarvisBrowserSiteTool(Tool):
         # card (the row it named, :data:`_CARDS`): judged with the write,
         # under one lock (``JarvisSites.change``). Taking something back is
         # allowed from any other work too (a phone message, an agent run).
-        card = _take_card(_card_key(ctx, host, may, nobody))
+        asked, card = _take_card(_card_key(ctx, host, may, nobody))
         if _outside(ctx) or _unattended.in_run(ctx):
             return ToolResult(ok=False, error=NOT_A_RUN, output=NOT_A_RUN)
         sites = getattr(self.runtime, "sites", None)
@@ -319,6 +329,12 @@ class JarvisBrowserSiteTool(Tool):
                 sites.change, host, may, nobody, may_widen=_from_a_chat_page(ctx), card=card
             )
         except PermissionError:
+            if asked and _from_a_chat_page(ctx):
+                # Review 3: this chat's own check ran, but the site's row
+                # changed before the write (its card, or no card, was for
+                # another row). Say that, not where a yes is given.
+                text = SITE_CHANGED.format(host=host)
+                return ToolResult(ok=False, error=text, output=text)
             return ToolResult(ok=False, error=NOT_A_RUN, output=NOT_A_RUN)
         if row.get("access") == "off":
             text = f"The Jarvis browser will not open {host} now."

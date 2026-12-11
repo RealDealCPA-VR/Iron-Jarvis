@@ -1,9 +1,11 @@
 """Next leaps 07-c review: the Jarvis browser is given to work that runs with
-nobody there on the PC, never from a paired phone.
+nobody there on the PC, never from a paired phone (review 3: nor, once a
+phone has been paired, from other work no person at this PC started: a
+destination's message, another computer's or app's door, work on its own).
 
 Every door that turns a schedule's, rule's or goal's use of the Jarvis
 browser ON asks ``unattended.turn_on_refusal`` (the schedule's add-time
-check asks ``from_phone_refusal`` when the payload turns it on). From the
+check asks ``away_refusal`` when the payload turns it on). From the
 phone each is refused in the same words and nothing is written; turning it
 OFF (a row's Turn off) still works there, and so does an edit of a schedule
 that already used it (a new time). A task is recorded in the Jarvis browser
@@ -140,7 +142,7 @@ def test_a_rule_made_from_the_phone_cannot_use_it(setup):
 
 
 def test_a_schedule_is_given_it_on_the_pc_and_a_new_time_still_works_from_the_phone(setup):
-    """MUTATION (red): drop the ``from_phone_refusal`` look in
+    """MUTATION (red): drop the ``away_refusal`` look in
     ``check_payload`` -> the phone's schedule is made; make
     ``_browsed_with_nobody_there`` answer False -> the phone's new time on a
     schedule that already used it is refused."""
@@ -231,3 +233,81 @@ def test_a_recording_is_started_and_stopped_on_the_pc_only(setup):
             assert r.json()["code"] == A.CODE
 
     asyncio.run(go())
+
+
+def _calls(tag: str) -> dict[str, dict]:
+    return {
+        "reflex_create": {"name": f"Look {tag}", "source": "webhook", "match": "look", "action": "session",
+                          "task_template": "Look at my inbox", "browser": "jarvis"},
+        "goal_start": {"text": f"Keep my inbox at zero {tag}", "budget": 1, "browser": "jarvis",
+                       "rehearse_first": False},
+        "schedule_create": {"name": f"chat-made-{tag}", "cron": "0 7 * * *", "kind": "task",
+                            "task": "Look at my inbox", "browser": "jarvis"},
+    }
+
+
+def _run_marked(p, marks: tuple, name: str, args: dict):
+    from iron_jarvis.phone.context import set_marks
+
+    async def one():
+        set_marks(marks)
+        return await p.registry.get(name).execute(dict(args), _ctx(p))
+
+    return asyncio.run(one())
+
+
+def _goal_count(p) -> int:
+    from iron_jarvis.goals.models import GoalContractRecord
+
+    with session_scope(p.engine) as db:
+        return len(list(db.exec(select(GoalContractRecord))))
+
+
+def test_other_work_nobody_at_the_pc_started_cannot_give_it_once_a_phone_is_paired(setup):
+    """Review 3: the same decision as ``phone/allowed._held``. A chat turn
+    from a destination's message (Slack, email), work through another
+    computer's or app's door, and work running on its own are refused in
+    ``away_words()`` + ``AWAY_REFUSAL`` once a phone has been paired; a
+    person at the PC is not; before any pairing nothing changes. MUTATION
+    (red): make ``away_refusal`` look at ``from_phone`` only -> the Slack
+    turn's rule, goal and schedule are made."""
+    from iron_jarvis.phone.context import FROM_DESTINATION, FROM_DOOR
+
+    _app, p, door = setup
+    # Before any phone was paired: a destination's turn may (nothing changes).
+    for name, args in _calls("before").items():
+        res = _run_marked(p, ("", False, FROM_DESTINATION), name, args)
+        assert res.ok, (name, res.error, res.output)
+
+    async def pair():
+        c = await paired(door)
+        await c.aclose()
+
+    asyncio.run(pair())
+    assert A.paired_for_now(p.engine) is True
+    rules, goals = len(p.reflex.list()), _goal_count(p)
+    for marks, lead in (
+        (("", False, FROM_DESTINATION), A.FROM_A_DESTINATION),
+        (("", False, FROM_DOOR), A.FROM_ANOTHER_DOOR),
+        (("", False, ""), A.ON_ITS_OWN),
+    ):
+        for name, args in _calls(f"after-{marks[2] or 'own'}").items():
+            res = _run_marked(p, marks, name, args)
+            said = str(res.error or res.output)
+            assert not res.ok and (lead + U.AWAY_REFUSAL) in said, (marks, name, said)
+        assert p.scheduler.get(f"chat-made-after-{marks[2] or 'own'}") is None
+    assert len(p.reflex.list()) == rules and _goal_count(p) == goals
+    # A person at this PC still may.
+    for name, args in _calls("pc").items():
+        res = _run_marked(p, ("", True, ""), name, args)
+        assert res.ok, (name, res.error, res.output)
+    # The schedule's own check (PATCH, Accept on an offer) asks the same.
+    from iron_jarvis.phone.context import run_with_marks
+
+    with pytest.raises(ScheduleRefused) as got:
+        run_with_marks(("", False, FROM_DESTINATION), check_payload, p, "new-one", "task",
+                       {"task": "Look at my inbox", "browser": "jarvis"})
+    assert got.value.status_code == 403
+    assert got.value.detail == A.FROM_A_DESTINATION + U.AWAY_REFUSAL
+    assert U.refusal_status(A.FROM_A_DESTINATION + U.AWAY_REFUSAL) == 403
+    assert U.refusal_status(U.OFF_REFUSAL) == 400

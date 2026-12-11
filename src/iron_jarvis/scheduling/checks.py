@@ -354,10 +354,12 @@ def check_payload(platform: Any, name: str, kind: str, payload: dict, *, from_us
             # paired phone: refused there only when this payload turns it on
             # (the stored schedule did not already browse with nobody
             # there), so a pause or a new time still works from the phone.
-            from ..browser.unattended import FROM_PHONE_REFUSAL, from_phone_refusal, off_refusal
+            # 07-c review 3: and never from other work no person at this PC
+            # started once a phone has been paired (``away_refusal``).
+            from ..browser.unattended import OFF_REFUSAL, away_refusal, off_refusal
 
             words = off_refusal(platform)
             if not words and not _browsed_with_nobody_there(platform, name):
-                words = from_phone_refusal()
+                words = away_refusal(platform)
             if words:
-                raise ScheduleRefused(status_code=403 if words == FROM_PHONE_REFUSAL else 422, detail=words)
+                raise ScheduleRefused(status_code=422 if words == OFF_REFUSAL else 403, detail=words)

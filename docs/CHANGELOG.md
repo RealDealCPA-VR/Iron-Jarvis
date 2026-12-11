@@ -20,7 +20,7 @@
 
 ## v1.714.0
 
-**See what memory gave an agent run or a coding reply.** The **From memory: 3** line you know from chat replies now sits on agent runs and coding replies too, so you can see what Iron Jarvis was given for them and correct it with **That's wrong**.
+**Schedules, rules and goals can browse in the Jarvis browser on their own.** A schedule, a rule or a goal can now use the **Jarvis browser** with nobody there, without a recording. **See what memory gave an agent run or a coding reply.** The **From memory: 3** line you know from chat replies now sits on agent runs and coding replies too, so you can see what Iron Jarvis was given for them and correct it with **That's wrong**.
 
 ## v1.713.0
 
