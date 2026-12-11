@@ -206,7 +206,7 @@ _BASELINES: dict[tuple[str, int], Any] = {}
 
 
 def _unit(vec: Any) -> Any:
-    import numpy as np
+    from ..core._numpy import np
 
     arr = np.asarray(vec, dtype=np.float32)
     norm = float(np.linalg.norm(arr))
@@ -217,7 +217,7 @@ def _query(base: Any, model: str, query: str) -> "tuple[Any, float] | None":
     """The query's unit vector and its threshold on this model (the nearest
     plain sentence plus :data:`MARGIN`), or None when the model cannot embed
     it. A few recent queries are kept (one recall asks for chats and runs)."""
-    import numpy as np
+    from ..core._numpy import np
 
     key = (model, query)
     with _Q_LOCK:
@@ -283,7 +283,7 @@ def _kind_clause(kinds: Sequence[str], prefix: str = "k") -> tuple[str, dict[str
 def _matrix(engine: Any, model: str) -> "_Matrix | None":
     """Every history vector of *model* (unit rows), read again only when the
     table changed (its count or its highest ``n``)."""
-    import numpy as np
+    from ..core._numpy import np
     from sqlalchemy import text as sa_text
 
     from ..core.db import session_scope
@@ -395,7 +395,7 @@ def similar_history(
 
 def _resolve(engine: Any, mx: _Matrix, qv: Any, threshold: float, want: set[str],
              project_id: "str | None", after: Any, before: Any, limit: int) -> list[Any]:
-    import numpy as np
+    from ..core._numpy import np
     from sqlalchemy import text as sa_text
 
     from ..core.db import session_scope
@@ -506,7 +506,7 @@ def work_matches(engine: Any, embedder: Any, query: str, titles: "dict[str, str]
     never used (and is dropped). {} whenever meaning cannot answer. BLOCKING.
     Never raises."""
     try:
-        import numpy as np
+        from ..core._numpy import np
         from sqlalchemy import text as sa_text
 
         from ..core.db import session_scope
@@ -583,7 +583,7 @@ def _store(engine: Any, kind: str, ref: str, seq: int, model: str, vec: "list[fl
            sig: str, at: Any) -> None:
     """Insert one row; a row that already exists for this source and model is
     kept (one statement: the check and the write are one)."""
-    import numpy as np
+    from ..core._numpy import np
     from sqlalchemy import text as sa_text
 
     from ..core.db import session_scope

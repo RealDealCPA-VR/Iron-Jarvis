@@ -268,7 +268,7 @@ its `packaging/ironjarvis.spec` entry checked on the frozen build.
 | httpx | `httpx>=0.27` | agents, backgrounds, brain, comm, connections, core, daemon, envelope, fleet, improve, integrations, iron_proxy, ltm, mcp, media, memory, onboarding, peers, phone, platform, providers, skills, tools |
 | mammoth | `mammoth>=1.12.0` | daemon |
 | markitdown | `markitdown[pdf]>=0.1.6` | documents |
-| numpy | `numpy>=2.5.0` | core, memory |
+| numpy | `numpy>=2.5.0` | core |
 | onnxruntime | `onnxruntime>=1.20` | meaning_model, tts_worker |
 | openpyxl | `openpyxl>=3.1.5` | checks, daemon, deliverables, documents, skills |
 | paramiko | `paramiko>=3.4` | ltm |
