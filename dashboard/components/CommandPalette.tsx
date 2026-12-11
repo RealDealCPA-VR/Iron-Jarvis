@@ -908,8 +908,6 @@ export function CommandPalette() {
   const doGenRef = useRef(0);
   const doOffRef = useRef(false);
   const [doing, setDoing] = useState<{ id: number; text: string } | null>(null);
-  const doingRef = useRef(doing);
-  doingRef.current = doing;
   const [doSlot, setDoSlot] = useState<HTMLElement | null>(null);
   const doBusyRef = useRef(false);
   const [doBusy, setDoBusy] = useState(false);
