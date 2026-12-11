@@ -16,10 +16,7 @@
 
 ## v1.708.0
 
-**Review comments answered while you sleep.** When people comment on the pull request of a coding session (Chat › Code), the night shift can now answer them for you.
-## v1.708.0
-
-**Send a file to your phone, from chat, a schedule or a rule.** Say "send the March report to my phone" and it arrives on Telegram, Slack or email.
+**Send a file to your phone, from chat, a schedule or a rule.** Say "send the March report to my phone" and it arrives on Telegram, Slack or email. **Review comments answered while you sleep.** When people comment on the pull request of a coding session (Chat › Code), the night shift can now answer them for you.
 
 ## v1.707.5
 
@@ -84,15 +81,3 @@
 ## v1.693.0
 
 **A request that needs one of your extensions finds it.** When you ask for something only a connected extension can do, Iron Jarvis now finds that extension's tool from what you mean, not only from the words you used.
-
-## v1.692.0
-
-**Act from the board: tonight, or merge it.** On the **Board**'s **Coding** view you can now drag a card onto **Queued** to do that work tonight, or from **Ready to review** onto **Merged** to merge it; a card shows exactly what will happen before anything does.
-
-## v1.691.0
-
-**Your skills from the very first message in Chat › Code.** Type **/** in the box a new Chat › Code session starts from, and the same list a session shows opens: your skills, the skills of the folder you chose, and your Claude Code commands for it.
-
-## v1.690.0
-
-**Any coding session in the sealed room, with its page.** A **Chat › Code** session can now run in the **sealed room** too, not only a night task: its commands and the programs it keeps running (a dev server) run in a small machine on this PC that holds only the session's own copy of the folder, with no network and none of your other files.
