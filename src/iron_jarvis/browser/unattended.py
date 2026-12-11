@@ -109,6 +109,8 @@ NEVER_YOURS = (
 WEB_ONLY = (
     STOP_LEAD + " It opens web pages only (addresses starting with http or https), so nothing was opened."
 )
+#: The reason a password or payment field stops a run (:func:`risky`).
+PASSWORD_FIELD = "This is a password or payment field"
 #: D-07.4: the site signed the Jarvis browser out (a sign-in page where the
 #: run was sent). It never fills a password and never presses Sign in.
 SIGNED_OUT = (
@@ -356,6 +358,17 @@ async def after_call(
             dest = host_of(str((args or {}).get("url") or ""))
             if dest:
                 note_sent_to(session_id, dest)
+        if getattr(result, "ok", True) is False and not is_stop(result):
+            # Every refusal of a password or payment field in the Jarvis
+            # browser (the read field, the field the plan resolved, the page
+            # reader's own look at a field named by css) stops a run with
+            # nobody there: nobody can type it, and the model is not left to
+            # work around it.
+            from .managed_backend import NO_PASSWORDS
+
+            if NO_PASSWORDS in str(getattr(result, "error", "") or ""):
+                return stop_result(risky(PASSWORD_FIELD))
+            return result
         if name not in SIGN_IN_CHECKED or getattr(result, "ok", False) is not True:
             return result
         data = getattr(result, "data", None)

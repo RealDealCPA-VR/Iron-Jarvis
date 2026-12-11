@@ -2246,8 +2246,7 @@ async def _run_site_stop(
     """Next leaps 07-c: the consent of a run with nobody there, for one acting
     call in the Jarvis browser, judged on what the plan resolved: a page
     opened needs a site with a yes (read or act); a page changed needs a site
-    at act that may run with nobody there; a password or payment field is
-    never typed into. A stop (:func:`~iron_jarvis.browser.unattended.stop_result`)
+    at act that may run with nobody there. A stop (:func:`~iron_jarvis.browser.unattended.stop_result`)
     or None (go on to the site gate and the door)."""
     from .jarvis_sites import host_of
 
@@ -2269,8 +2268,9 @@ async def _run_site_stop(
         words = _unattended.act_words(host, await _unattended.site_row(runtime, host))
         if words:
             return _unattended.stop_result(words)
-        if method == P.METHOD_TYPE_TEXT and _sensitive_field(plan.element):
-            return _unattended.stop_result(_unattended.risky("This is a password or payment field"))
+    # A password or payment field is refused before this (``_jarvis_look``,
+    # on the field the read saw) and by the page reader itself; in a run
+    # every such refusal is a stop (``unattended.after_call``).
     return None
 
 
