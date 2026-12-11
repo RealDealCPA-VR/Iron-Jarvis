@@ -1159,8 +1159,9 @@ def _has_position_index(s) -> bool:
 LONG_CHAT = 3000
 #: Thousands of SQLite steps a whole settled pass may take over the
 #: 3,000-message chat: linear in the chat (one look-up of each position).
-#: Measured: about 0.3 per message with the position index, and more than
-#: 30 per message (growing with the chat) through ``ref`` alone.
+#: Measured: 0.28 per message with the position index (825 in all, at
+#: 1,500 and 3,000 messages alike); through ``ref`` alone 23 per message at
+#: 1,500 and 45 at 3,000 (135,714 in all), growing with the chat.
 STEP_BUDGET = 5 * LONG_CHAT
 
 
