@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.716.0
+
+**Sort a messy folder into folders and clear names.** A folder full of mixed files (a Downloads folder, a desktop, a folder of scans and bills) can be sorted the same way a scanned pile is: after you check the plan, with one press, and with one Undo that puts everything back.
+
 ## v1.715.0
 
 **Check a coding tool's work in a Build terminal.** When you run Claude Code, Codex or another coding tool yourself in a Build terminal, Iron Jarvis can now check its work the way it checks a Build › Code reply.
@@ -77,7 +81,3 @@
 ## v1.698.0
 
 **Follow, stop or carry on coding work from your phone.** Coding work you start from your phone (`/code website: fix the contact form`) can now be followed, stopped and carried on from the phone too.
-
-## v1.697.0
-
-**Talk to Iron Jarvis from any program with the talk key.** With your hands in another program, press the talk key, say what you want and pause.
