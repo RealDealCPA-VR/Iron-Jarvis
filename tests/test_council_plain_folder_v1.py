@@ -521,3 +521,56 @@ def test_a_plain_start_point_is_offered_to_the_council_only(tmp_path):
     assert str(got.value) == A.NEEDS_GIT
     start = A.start_point(row, plain_ok=True)
     assert start.plain is True and start.folder == str(folder) and start.adopt is False and start.copy_id
+
+
+# --------------------------------------------------------------------------- #
+# the folder's lock: Keep and Undo Keep of plain copies write under it
+# --------------------------------------------------------------------------- #
+
+
+async def test_chat_codes_keep_and_undo_of_plain_copies_wait_for_the_folders_lock(app, tmp_path, monkeypatch):
+    from iron_jarvis.daemon.routes import build_git as BG
+    from tests.test_h12_folder_lock_writers import Held
+
+    folder = make_plain(tmp_path / "plain")
+    view = await new_session(app, folder)
+    wrote: list[str] = []
+
+    def keep(platform, thread_id, turn_id, attempt, **kw):
+        return kw["folder_lock"](str(folder), lambda: wrote.append("keep") or {"kept": attempt})
+
+    def undo(platform, thread_id, turn_id, **kw):
+        return kw["folder_lock"](str(folder), lambda: wrote.append("undo") or {"undone": "try1"})
+
+    monkeypatch.setattr(A, "keep", keep)
+    monkeypatch.setattr(A, "undo_keep", undo)
+    monkeypatch.setattr(BG, "GIT_LOCK_WAIT_S", 0.3)
+    for path, body in ((f"/build/sessions/{view['id']}/attempts/keep", {"turn_id": "t", "attempt": "try1"}),
+                       (f"/build/sessions/{view['id']}/attempts/undo-keep", {"turn_id": "t"})):
+        with Held(str(folder)):
+            status, said = await asgi(app, "POST", path, body)
+        assert status == 409 and wrote == [], (path, said)
+        # The control: the folder free, it writes.
+        status, said = await asgi(app, "POST", path, body)
+        assert status == 200 and len(wrote) == 1, said
+        wrote.clear()
+
+
+async def test_build_codes_undo_keep_waits_for_the_folders_lock(app, tmp_path, monkeypatch):
+    from iron_jarvis.daemon.routes import build_git as BG
+    from tests.test_h12_folder_lock_writers import Held
+
+    svc = tools(app, HostTools)
+    folder = make_plain(tmp_path / "plain")
+    row = codex_session(app, svc, folder)
+    host = H.host_for(app.state.platform.engine, row)
+    undone: list[tuple] = []
+    monkeypatch.setattr(A, "undo_keep", lambda *a, **k: undone.append(a) or {"undone": "try1"})
+    monkeypatch.setattr(BG, "GIT_LOCK_WAIT_S", 0.3)
+    body = {"thread": host.id, "turn_id": "bt_pf"}
+    with Held(str(folder)):
+        status, said = await asgi(app, "POST", f"/build/app/sessions/{row.id}/council/undo-keep", body)
+    assert status == 409 and undone == [], said
+    assert svc.live[row.id].claim == ""
+    status, said = await asgi(app, "POST", f"/build/app/sessions/{row.id}/council/undo-keep", body)
+    assert status == 200 and len(undone) == 1, said

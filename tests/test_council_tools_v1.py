@@ -642,12 +642,23 @@ async def test_a_folder_with_no_copies_is_said_on_the_card(app, fake, tmp_path, 
     await enable(app)
     wire_models(app, monkeypatch, World({}))
     svc = tools(app, SCRIPTS)
-    plain = tmp_path / "plain"
-    plain.mkdir()
-    view = await new_session(app, plain)
+    # A repository that cannot branch yet (no first commit): no copies.
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    git("init", "-q", "-b", "main", cwd=empty)
+    view = await new_session(app, empty)
     status, body = await plan_card(app, view["id"])
     assert status == 409, body
     assert body["detail"] == C.NO_COPIES
+    assert svc.created == []
+    # Next leaps 23-d: a folder that is NOT a repository gets plain copies
+    # (tests/test_council_plain_folder_v1.py): its card says so.
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    view = await new_session(app, plain)
+    status, card = await plan_card(app, view["id"])
+    assert status == 200, card
+    assert card["plain"]["offer"] == "Make this folder a repository"
     assert svc.created == []
 
 

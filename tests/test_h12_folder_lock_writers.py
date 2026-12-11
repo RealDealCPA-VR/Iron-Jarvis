@@ -63,6 +63,11 @@ TAKERS = {
     ("hosted/service.py", "HostedService._move_own_copy"),
     # The council's Start making its copies: the one that waits for the rest.
     ("harness/council_hosts.py", "copy_locked"),
+    # 23-d: its council's Undo Keep of plain copies, and Chat › Code's Keep
+    # and Undo Keep of a council on plain copies (both pinned in
+    # tests/test_council_plain_folder_v1.py).
+    ("daemon/routes/build_app_council.py", "register.code_council_undo_keep"),
+    ("daemon/routes/build_attempts.py", "_folder_lock"),
 }
 
 
