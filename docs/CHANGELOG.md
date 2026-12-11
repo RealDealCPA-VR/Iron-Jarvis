@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.718.0
+
+**Compare with the last time you did it.** When you pick a folder for a new chat, its card now also says when you last did the same work, and what came of it: **Last time you did this (March 2025): 4 files, 2 decisions.**
+
 ## v1.717.0
 
 **Ctrl K can do a simple request right in the search box.** Press Ctrl K and type a change in plain words, such as "turn on dark mode" or "pause the backup schedule".
@@ -24,7 +28,7 @@
 
 ## v1.712.0
 
-**Send a file to your phone, from chat, a schedule or a rule.** Say "send the March report to my phone" and it arrives on Telegram, Slack or email. **Compare with the last time you did it.** When you pick a folder for a new chat, its card now also says when you last did the same work, and what came of it: **Last time you did this (March 2025): 4 files, 2 decisions.**
+**Send a file to your phone, from chat, a schedule or a rule.** Say "send the March report to my phone" and it arrives on Telegram, Slack or email.
 
 ## v1.711.0
 
@@ -77,7 +81,3 @@
 ## v1.700.0
 
 **A reply at work shows one line, not a list.** While Iron Jarvis works on a reply in chat, you now see one quiet line where there used to be a growing list of steps.
-
-## v1.699.0
-
-**A reply on your own model, or on your plan, works until it is done.** A chat reply used to get a fixed number of steps: 6 for a plain reply, 12 for work on documents and 24 in the browser, with one more helping for the last two.

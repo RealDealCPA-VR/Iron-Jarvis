@@ -129,6 +129,60 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## Compare with the last time you did it (v1.718.0)
+
+When you pick a folder for a new chat, its card now also says when you last
+did the same work, and what came of it: **Last time you did this (March
+2025): 4 files, 2 decisions.** When there is also a time about a year before,
+it says **A year ago (…)** too. When the folder's last work is more than 30
+days old and nothing is still open, the card stays one quiet **Last here**
+line, as before; press it and the earlier time is there. A client's page now
+counts its work **By month and by year**. You do nothing different.
+
+- **What counts as the same work.** Earlier work whose name has the same
+  words as the work the card shows (months, days and words like "monthly"
+  aside), at least 25 days older, in the same folder, or in another folder of
+  the same client once you have said it is a client (the line then names
+  that folder). Never another client's work, never work you set aside or
+  told Iron Jarvis to forget.
+- **One quiet press.** In a new chat, **Compare with last time** sends
+  "Compare this with the last time we did it." The reply is told that
+  earlier work and its recap beside this time's, and nothing from any other
+  client. In Chat › Code and Build › Code the card shows the line, with no
+  press.
+- **From chat too.** Ask "compare this with last time" (or "with a year
+  ago") in a chat that has a folder, in your own words ("Can you compare
+  this with last time? I want to see what changed."): the reply is told the
+  same. Words inside the ask speak of this work only when every one of
+  them is in its name ("the garden photos" when this is "Sort the garden
+  photos"). Words with any other word name other work ("compare the garden
+  budget with last time" while you sort the garden photos) and compare
+  that work instead. One word ("compare the newsletter with last time") is
+  taken as other work only when it is that work's whole name
+  ("Newsletter"), so a "Survey results" chat is never taken for "the
+  results". When those words do not find the work they name, the reply is
+  told to ask you which work you mean, without saying there is none, never
+  an earlier time of other work in its place. Words outside the ask ("…
+  and send me a summary", or an earlier message) never choose the work.
+- **Local only stays Local only.** Work kept Local only is told only to a
+  Local only chat; otherwise the reply says it cannot be told, without
+  guessing what it held. A message from your phone or another app never
+  compares.
+- **By month and by year.** On a client's page: a line per month (the last
+  12) and per year (the last 10) with how many pieces of work, files,
+  decisions, and open items opened and closed. A line with decisions opens
+  to list them. It is counted from the record on this PC, with no model, and
+  only for a client you said yes to. It is counted again only when its work
+  changed: when you open the page, and in the background at most 20 clients
+  at a time, stopping before the next client whenever a reply is being
+  written. It is your screen only;
+  no chat is told these counts. A count that could not be made says so
+  (**The months and years could not be counted just now. Nothing was
+  changed.**). Forgetting a folder, or saying a client is not a client,
+  removes its lines at once.
+
+---
+
 ## Ctrl K can do a simple request right in the search box (v1.717.0)
 
 Press Ctrl K and type a change in plain words, such as "turn on dark mode"
@@ -459,57 +513,6 @@ email. A schedule or a rule can send the files each of its runs makes, too.
 - **Not yet.** A Local only chat on your phone does not offer this (the
   files its answers make are still asked about, as before). A rule that runs
   a workflow or another computer's agent cannot send its files.
-
----
-
-## Compare with the last time you did it (v1.712.0)
-
-When you pick a folder for a new chat, its card now also says when you last
-did the same work, and what came of it: **Last time you did this (March
-2025): 4 files, 2 decisions.** When there is also a time about a year before,
-it says **A year ago (…)** too. When the folder's last work is more than 30
-days old and nothing is still open, the card stays one quiet **Last here**
-line, as before; press it and the earlier time is there. A client's page now
-counts its work **By month and by year**. You do nothing different.
-
-- **What counts as the same work.** Earlier work whose name has the same
-  words as the work the card shows (months, days and words like "monthly"
-  aside), at least 25 days older, in the same folder, or in another folder of
-  the same client once you have said it is a client (the line then names
-  that folder). Never another client's work, never work you set aside or
-  told Iron Jarvis to forget.
-- **One quiet press.** In a new chat, **Compare with last time** sends
-  "Compare this with the last time we did it." The reply is told that
-  earlier work and its recap beside this time's, and nothing from any other
-  client. In Chat › Code and Build › Code the card shows the line, with no
-  press.
-- **From chat too.** Ask "compare this with last time" (or "with a year
-  ago") in a chat that has a folder, in your own words ("Can you compare
-  this with last time? I want to see what changed."): the reply is told the
-  same. Words inside the ask that name other work ("compare the garden
-  photos with last time") compare that work instead. One word ("compare
-  the newsletter with last time") is taken as other work only when it is
-  that work's whole name ("Newsletter"), so a "Survey results" chat is
-  never taken for "the results". When the words inside the ask match no
-  work on record, the reply is told to ask you which work you mean, never
-  an earlier time of other work in its place. Words outside the ask ("…
-  and send me a summary", or an earlier message) never choose the work.
-- **Local only stays Local only.** Work kept Local only is told only to a
-  Local only chat; otherwise the reply says it cannot be told, without
-  guessing what it held. A message from your phone or another app never
-  compares.
-- **By month and by year.** On a client's page: a line per month (the last
-  12) and per year (the last 10) with how many pieces of work, files,
-  decisions, and open items opened and closed. A line with decisions opens
-  to list them. It is counted from the record on this PC, with no model, and
-  only for a client you said yes to. It is counted again only when its work
-  changed: when you open the page, and in the background at most 20 clients
-  at a time, stopping before the next client whenever a reply is being
-  written. It is your screen only;
-  no chat is told these counts. A count that could not be made says so
-  (**The months and years could not be counted just now. Nothing was
-  changed.**). Forgetting a folder, or saying a client is not a client,
-  removes its lines at once.
 
 ---
 
