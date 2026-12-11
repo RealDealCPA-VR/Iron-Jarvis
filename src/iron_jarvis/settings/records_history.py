@@ -1097,6 +1097,11 @@ def _chat_state(platform: Any, thread_id: str, turn_id: str) -> dict[str, Any]:
                 if row is not None:
                     out["saved"] = True
                     out["build"] = bool(is_build_thread(row))
+                    # H-18 review: a setup that cannot be read (not JSON, or
+                    # not an object) is Local only, as on every other door,
+                    # so the tool never says "not Local only" over it and an
+                    # Undo of a turn-on never writes it off.
+                    out["local_only"] = egress.setup_unread(row.setup_json)
                     setup = json.loads(row.setup_json or "{}")
                     if isinstance(setup, dict):
                         out["local_only"] = egress.setup_says_local_only(row.setup_json)

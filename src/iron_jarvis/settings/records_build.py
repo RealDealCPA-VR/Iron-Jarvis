@@ -3374,13 +3374,15 @@ class PrCommentsListTool(Tool):
 
 
 def _local_only_session(row: Any) -> bool:
-    """The coding session runs Local only (``setup.local_only``); unreadable
-    reads as Local only (fail closed)."""
+    """The coding session runs Local only (``setup.local_only``); a setup
+    that cannot be read (not JSON, or JSON that is not an object) reads as
+    Local only (fail closed, H-18: ``egress.setup_local_only_or_unread``)."""
     try:
-        setup = json.loads(getattr(row, "setup_json", "") or "{}")
-    except (TypeError, ValueError):
+        from ..providers.egress import setup_local_only_or_unread
+
+        return setup_local_only_or_unread(getattr(row, "setup_json", None))
+    except Exception:  # noqa: BLE001 — unsure: keep it home (fail closed)
         return True
-    return isinstance(setup, dict) and setup.get("local_only") is True
 
 
 def _withhold_local_only() -> bool:

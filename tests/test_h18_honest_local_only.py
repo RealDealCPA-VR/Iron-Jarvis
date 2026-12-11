@@ -593,3 +593,46 @@ def test_the_strict_reader_takes_json_that_is_not_a_setup_as_unread():
     for raw in ("", None, "{}", '{"model": "m"}'):
         assert egress.setup_unread(raw) is False
         assert egress.setup_local_only_read(raw) is False
+
+
+@pytest.mark.parametrize("raw", [DAMAGED_SESSION, "[1]", "null", "nonsense", '{"local_only": true}'])
+def test_the_records_reader_of_a_sessions_setup_reads_one_that_cannot_be_read_as_local_only(raw):
+    """``settings/records_build._local_only_session`` decides whether a Local
+    only session's title goes into a turn that may reach a cloud model (the
+    no-match list, the spend card, the sealed-room reply). JSON that is not a
+    setup (``[1]``, ``null``) read as NOT Local only there (H-18 review)."""
+    from iron_jarvis.settings import records_build as RB
+
+    assert RB._local_only_session(types.SimpleNamespace(setup_json=raw)) is True  # noqa: SLF001
+    for ordinary in ("", None, "{}", '{"local_only": false}', '{"model": "m"}'):
+        assert RB._local_only_session(types.SimpleNamespace(setup_json=ordinary)) is False, ordinary  # noqa: SLF001
+
+
+@pytest.mark.parametrize("raw", [DAMAGED, "[1]"])
+async def test_the_chat_tool_and_its_undo_read_a_chat_whose_setup_cannot_be_read_as_local_only(tmp_path, raw):
+    """``records_history._chat_state`` read a damaged chat as NOT Local only
+    (H-18 review): the chat tool said "This chat is not Local only." (untrue
+    on every other door), "turn it on" snapped the state before as off, and
+    its Undo then wrote Local only off: an ordinary chat through an Undo of a
+    turn-on."""
+    from iron_jarvis.daemon.app import create_app
+    from iron_jarvis.providers import egress
+    from iron_jarvis.settings import records_history as H
+    from iron_jarvis.tools.base import ToolContext
+
+    p = create_app(str(tmp_path / "home")).state.platform
+    tid = _damaged_chat(p.engine, raw)
+    tool = H.ChatLocalOnlyTool(p)
+    ctx = ToolContext(workspace=tmp_path, session_id="chat", agent_run_id="chat",
+                      config=p.config, event_bus=p.event_bus, engine=p.engine, thread_id=tid)
+
+    on = await tool.execute({"on": True}, ctx)
+    off = await tool.execute({"on": False}, ctx)  # no card was shown: nothing may turn it off
+    prior = H.snap_chat_local_only(p, tid)
+    said = H.restore_chat_local_only(p, tid, prior)
+
+    assert on.ok is False and on.error == "This chat is already Local only.", on
+    assert off.ok is False and "needs the user's OK on a card" in off.error, off
+    assert prior == {"local_only": True}
+    assert said == "undo: Local only is on for this chat again"
+    assert egress.setup_local_only_or_unread(_stored_setup(p.engine, tid)) is True
