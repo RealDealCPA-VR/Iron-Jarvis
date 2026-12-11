@@ -979,19 +979,37 @@ def _statements(engine, run) -> list[tuple[str, tuple]]:
     return seen
 
 
+#: What a probe for ONE position must read: that position, by ref AND seq.
+ONE_POSITION = MH.PROBE_INDEX + " (ref=? AND seq=?"
+
+
 def _probes_off_the_ref_index(plan: list[tuple]) -> list[str]:
     """The plan lines that look up history messages other than through the
-    ``ref`` index: a SEARCH of ``searchdocrecord`` by another index, or a
-    SCAN of it inside a subquery (run once per outer row)."""
+    ``ref`` index: a SEARCH of ``searchdocrecord`` by another index, a
+    SEARCH inside a correlated subquery (run once per outer row) that does
+    not bind both ``ref`` and ``seq`` (it would read the whole chat), or a
+    SCAN of it inside a subquery."""
     alias = re.compile(r"^(SEARCH|SCAN) (d|d2|d3|searchdocrecord)\b")
     detail = {int(r[0]): str(r[3]) for r in plan}
     parent = {int(r[0]): int(r[1]) for r in plan}
+
+    def correlated(node: int) -> bool:
+        up = parent.get(node, 0)
+        while up:
+            if "CORRELATED" in detail.get(up, ""):
+                return True
+            up = parent.get(up, 0)
+        return False
+
     bad = []
     for node, line in detail.items():
         m = alias.match(line)
         if not m:
             continue
         if m.group(1) == "SEARCH" and "ix_searchdocrecord_ref" not in line:
+            bad.append(line)
+            continue
+        if m.group(1) == "SEARCH" and correlated(node) and ONE_POSITION not in line:
             bad.append(line)
             continue
         up = parent.get(node, 0)
@@ -1032,12 +1050,12 @@ def test_every_probe_of_the_history_goes_through_the_ref_index(hist):
                    "ij_meaning_sig(d.text) IN"):
         assert any(needle in q for q, _p in history), needle
     path = str(s.engine.url.database)
-    for last in ("kind", "ref"):
+    for last, cols in (("kind", "kind"), ("ref", "ref"), ("ref_seq", "ref, seq")):
         con = sqlite3.connect(path)
         try:
             con.create_function(MH.SIG_SQL, 1, MH.sig_of, deterministic=True)
             con.execute(f"DROP INDEX ix_searchdocrecord_{last}")
-            con.execute(f"CREATE INDEX ix_searchdocrecord_{last} ON searchdocrecord ({last})")
+            con.execute(f"CREATE INDEX ix_searchdocrecord_{last} ON searchdocrecord ({cols})")
             con.commit()
             plans = {q: con.execute("EXPLAIN QUERY PLAN " + q, p).fetchall() for q, p in history}
         finally:
@@ -1046,6 +1064,9 @@ def test_every_probe_of_the_history_goes_through_the_ref_index(hist):
         bad = {q: lines for q, lines in bad.items() if lines}
         assert not bad, (last, bad)
         assert sum("ix_searchdocrecord_ref" in str(r[3]) for plan in plans.values() for r in plan) >= 5
+        # The four per-row probes (_gone_sql, _moved_refs, _history_todo,
+        # _moved_docs) each read one position.
+        assert sum(ONE_POSITION in str(r[3]) for plan in plans.values() for r in plan) >= 4, plans
 
 
 def test_with_no_vector_the_loops_sweep_reads_no_history(hist):
@@ -1059,3 +1080,146 @@ def test_with_no_vector_the_loops_sweep_reads_no_history(hist):
     got = _statements(s.engine, lambda: (MH.sweep_gone(s.engine), MH.move_vectors(s.engine)))
     assert [q for q, _p in got if "searchdocrecord" in q.lower()] == []
     assert [q for q, _p in got if "meaningvector" in q.lower()] == ["SELECT 1 FROM meaningvector LIMIT 1"] * 2
+
+
+# ---- review 4: one very long chat, and two rows of one text ----
+def _vm_steps(engine, run) -> int:
+    """SQLite's own work for every statement *run* sends, in thousands of
+    virtual-machine steps (a measure of rows read that no clock can skew)."""
+    from sqlalchemy import event
+
+    ticks = [0]
+
+    def tick() -> int:
+        ticks[0] += 1
+        return 0
+
+    def grab(conn, cursor, statement, parameters, context, executemany):  # noqa: ARG001
+        cursor.connection.set_progress_handler(tick, 1000)
+
+    event.listen(engine, "before_cursor_execute", grab)
+    try:
+        run()
+    finally:
+        event.remove(engine, "before_cursor_execute", grab)
+    return ticks[0]
+
+
+def _long_settled_chat(s, n: int) -> str:
+    """One chat of *n* messages (200 live, the rest older, as ``add_older``
+    keeps them) where every message already has its vector: nothing moved,
+    nothing gone. Written straight to the tables, as a long-used record holds
+    them."""
+    import sqlite3
+
+    from iron_jarvis.core._numpy import np
+
+    ref = "chat_long_settled"
+    at = "2026-12-01 10:00:00.000000"
+    blob = np.asarray([0.0] * 7 + [1.0], dtype=np.float32).tobytes()
+    texts = [(seq, f"Line {seq}: notes on the garden shed plan.") for seq in range(200 - n, 200)]
+    con = sqlite3.connect(str(s.engine.url.database))
+    try:
+        con.executemany(
+            "INSERT INTO searchdocrecord (id, kind, thread_id, ref, seq, role, text, project_id, at, title) "
+            "VALUES (?, 'chat', ?, ?, ?, 'user', ?, '', ?, 'Long')",
+            [(f"sdoc_long_{seq}", ref, ref, seq, t, at) for seq, t in texts])
+        con.executemany(
+            "INSERT INTO meaningvector (kind, ref, seq, model, dim, v, sig, at) VALUES ('chat', ?, ?, ?, 8, ?, ?, ?)",
+            [(ref, seq, MODEL, blob, MH.sig_of(t), at) for seq, t in texts])
+        con.commit()
+    finally:
+        con.close()
+    return ref
+
+
+def _drop_position_index(s) -> None:
+    """The table as a record made before 16-c has it: no position index."""
+    import sqlite3
+
+    con = sqlite3.connect(str(s.engine.url.database))
+    try:
+        con.execute(f"DROP INDEX IF EXISTS {MH.PROBE_INDEX}")
+        con.commit()
+    finally:
+        con.close()
+
+
+def _has_position_index(s) -> bool:
+    import sqlite3
+
+    con = sqlite3.connect(str(s.engine.url.database))
+    try:
+        return con.execute("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?",
+                           (MH.PROBE_INDEX,)).fetchone() is not None
+    finally:
+        con.close()
+
+
+LONG_CHAT = 3000
+#: Thousands of SQLite steps a whole settled pass may take over the
+#: 3,000-message chat: linear in the chat (one look-up of each position).
+#: Measured: about 0.3 per message with the position index, and more than
+#: 30 per message (growing with the chat) through ``ref`` alone.
+STEP_BUDGET = 5 * LONG_CHAT
+
+
+def test_a_pass_over_one_very_long_settled_chat_stays_linear(hist):
+    """A chat's older messages are never capped: one long-running chat holds
+    thousands of positions under one ``ref``. A pass where nothing changed
+    (the loop's sweep on every pass, the move, the to-do list, the pass's own
+    sweep) reads each position once, never the whole chat for each one. The
+    record is an older one (no position index): the first pass builds it."""
+    s = hist
+    _drop_position_index(s)
+    _long_settled_chat(s, LONG_CHAT)
+    assert len(_vectors(s.engine)) == LONG_CHAT
+    asked = len(s.model.calls)
+    out: dict = {}
+
+    def one_pass() -> None:
+        out["gone"] = MH.sweep_gone(s.engine)
+        out["moved"] = MH.move_vectors(s.engine)
+        out["todo"] = MH._history_todo(s.engine, MODEL, 200)
+        out["pass"] = MH.history_pass(s.p, pause=lambda: False)
+
+    steps = _vm_steps(s.engine, one_pass)
+    assert out["gone"] == 0 and out["moved"] == (0, False) and out["todo"] == [], out
+    assert out["pass"].get("embedded", 0) == 0, out
+    assert len(s.model.calls) == asked  # nothing was asked of the model
+    assert len(_vectors(s.engine)) == LONG_CHAT
+    assert _has_position_index(s)  # the pass built it for the older table
+    assert steps < STEP_BUDGET, steps
+
+
+def test_a_new_record_has_the_position_index_and_a_record_with_no_vector_never_builds_it(hist):
+    """A new record gets the position index from the model. An older record
+    whose owner never turned search by meaning on (no vector) never has its
+    history read to build it: the loop's sweep stops at the empty table."""
+    s = hist
+    assert _has_position_index(s)
+    _drop_position_index(s)
+    _seed(s)
+    assert MH.sweep_gone(s.engine) == 0
+    assert MH.move_vectors(s.engine) == (0, False)
+    assert not _has_position_index(s)
+
+
+def test_two_rows_of_one_text_in_a_shifted_chat_give_one_hit(hist):
+    """The same text twice in a long chat, then one more exchange, and a
+    search before the pass: both rows resolve to the same current message,
+    which is answered once (a second copy would push another result out of
+    the limit)."""
+    s = hist
+    lines = [ANGRY if i in (50, 100) else f"Line {i}: notes on the garden shed plan." for i in range(200)]
+    tid = _thread(s, "Long", lines)
+    _drain(s.p)
+    assert sum(r.sig == MH.sig_of(ANGRY) for r in _vectors(s.engine)) == 2
+    _shift(s, tid, lines + ["Bake bread with flour this weekend, please.", "Happy to bake the bread with you."])
+    found = [h for h in MH.similar_history(s.engine, s.emb, QUERY) if h.ref == tid]
+    angry = [h for h in found if h.snippet.startswith("Customer furious")]
+    assert len(angry) == 1, [(h.seq, h.snippet) for h in found]
+    assert angry[0].seq in (48, 98)  # where it is NOW
+    seqs = [h.seq for h in found]
+    assert len(seqs) == len(set(seqs)), seqs
+    assert len(_vectors(s.engine)) == 200  # the reader dropped nothing

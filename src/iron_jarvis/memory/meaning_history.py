@@ -513,6 +513,7 @@ def _moved_docs(engine: Any, wanted: "list[tuple[str, str]]") -> "dict[tuple[str
     sigs = sorted({g for _r, g in wanted})
     out: dict[tuple[str, str, str], Any] = {}
     with session_scope(engine) as db:
+        _probe_index(db)
         _with_sig(db)
         gmarks = {f"g{j}": g for j, g in enumerate(sigs)}
         for at in range(0, len(refs), 400):
@@ -687,8 +688,32 @@ def _store(engine: Any, kind: str, ref: str, seq: int, model: str, vec: "list[fl
 #: the one-column indexes on ``kind`` and ``ref`` by their order in the
 #: schema, which differs from one database to the next; through ``kind``
 #: every probe walks every message of that kind, so a pass costs the square
-#: of the history. Through ``ref`` a probe reads one chat. Pinned by
-#: ``test_every_probe_of_the_history_goes_through_the_ref_index``.
+#: of the history. Through ``ref`` alone a probe still reads its whole chat,
+#: and a chat's older messages are never capped, so a pass would cost the
+#: square of the longest chat. Every probe for one position goes through
+#: :data:`PROBE_INDEX` (``ref`` AND ``seq``): it reads that position only.
+#: Pinned by ``test_every_probe_of_the_history_goes_through_the_ref_index``
+#: and ``test_a_pass_over_one_very_long_settled_chat_stays_linear``.
+PROBE_INDEX = "ix_searchdocrecord_ref_seq"
+
+
+def _probe_index(db: Any) -> None:
+    """Build :data:`PROBE_INDEX` when this database has none (a table made
+    before 16-c; a new one gets it from the model). Called by every function
+    here that probes positions, only while search by meaning is on or a
+    vector exists (never on: never built), so the one read of the table it
+    takes runs on a worker thread, never in start-up. Never raises: without
+    it the probes are only slower."""
+    from sqlalchemy import text as sa_text
+
+    try:
+        if db.execute(sa_text("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = :n"),
+                      {"n": PROBE_INDEX}).first() is None:
+            db.execute(sa_text(f"CREATE INDEX IF NOT EXISTS {PROBE_INDEX} ON searchdocrecord (ref, seq)"))
+            db.commit()
+    except Exception:  # noqa: BLE001 — the probes still work through ``ref``
+        db.rollback()
+        log.debug("search by meaning: the position index could not be built", exc_info=True)
 
 
 def _no_vectors(db: Any) -> bool:
@@ -760,6 +785,7 @@ def move_vectors(engine: Any, *, refs: "int | None" = None) -> tuple[int, bool]:
     with session_scope(engine) as db:
         if _no_vectors(db):
             return 0, False
+        _probe_index(db)
         _with_sig(db)
         chats = _moved_refs(db, hist, params, cap + 1)
         for kind, ref in chats[:cap]:
@@ -828,6 +854,7 @@ def sweep_gone(engine: Any) -> int:
     try:
         gone = 0
         with session_scope(engine) as db:
+            _probe_index(db)
             for select_sql, params in _gone_sql():
                 got = db.execute(sa_text(f"DELETE FROM meaningvector WHERE n IN ({select_sql})"),
                                  {"k": SWEEP_MAX, **params})
@@ -849,6 +876,7 @@ def _sweep(engine: Any, model: str) -> int:
     hist, hparams = _kind_clause(HISTORY_KINDS)
     gone = 0
     with session_scope(engine) as db:
+        _probe_index(db)
         stmts: list[tuple[str, dict[str, Any]]] = [
             ("SELECT n FROM meaningvector WHERE model != :m LIMIT :k", {}),
             *_gone_sql(),
@@ -889,6 +917,7 @@ def _history_todo(engine: Any, model: str, n: int) -> list[tuple[str, str, int, 
 
     hist, params = _kind_clause(HISTORY_KINDS)
     with session_scope(engine) as db:
+        _probe_index(db)
         _with_sig(db)
         rows = db.execute(sa_text(
             "SELECT d.kind, d.ref, d.seq, d.text, d.at FROM searchdocrecord d "

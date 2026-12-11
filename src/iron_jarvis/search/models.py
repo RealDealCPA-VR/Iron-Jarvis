@@ -22,6 +22,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
+from sqlalchemy import Index
 from sqlmodel import Field, SQLModel
 
 from ..core.ids import new_id, utcnow
@@ -52,6 +53,12 @@ class SearchDocRecord(SQLModel, table=True):
     — it keeps the mapped row and its FTS5 shadow row in the same transaction.
     A bulk ``DELETE`` issued anywhere else would orphan an FTS row.
     """
+
+    #: One message by its position (``ref`` + ``seq``): search by meaning
+    #: (``memory/meaning_history``) looks a position up once per vector, so
+    #: through ``ref`` alone each look-up would read the whole chat. An older
+    #: table gets it from that module's pass (``_probe_index``), off start-up.
+    __table_args__ = (Index("ix_searchdocrecord_ref_seq", "ref", "seq"),)
 
     #: INTEGER PRIMARY KEY → SQLite rowid alias → the FTS5 ``rowid``. Never set
     #: by hand; SQLite assigns it and the index reads it back after ``flush()``.
