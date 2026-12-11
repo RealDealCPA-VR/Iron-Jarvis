@@ -65,6 +65,11 @@ def test_only_a_rule_that_starts_a_session_can_use_it(desk):
     rule = p.reflex.add(name="Note", source="webhook", match="note", action="notify", target="x")
     res = c.post(f"/reflex/rules/{rule.id}/browser", json={"browser": "jarvis"})
     assert res.status_code == 400, res.text
+    # The store's own fixed sentence (07-c review: never a caught
+    # exception's text, ``test_north_star_plain_failures_v1506``).
+    from iron_jarvis.reflex.store import ONLY_A_SESSION
+
+    assert res.json()["detail"] == ONLY_A_SESSION
     assert p.reflex.get(rule.id).browser == ""
 
 

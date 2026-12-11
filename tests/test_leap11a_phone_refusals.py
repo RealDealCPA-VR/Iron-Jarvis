@@ -127,6 +127,7 @@ SAMPLES: list[tuple[str, str, str, dict | None]] = [
     ("model_servers", "POST", "/api/fleet/nodes/local/models/remove", {"model": "x"}),
     ("sealed_room", "POST", "/api/build/sessions/s1/sealed", {"on": False, "confirm": True}),
     ("board_merge", "POST", "/api/board/coding/merge", {"card": "code:s1", "preview_id": "lp_x"}),
+    ("recorder", "POST", "/api/browser/jarvis/record/start", {}),
 ]
 
 

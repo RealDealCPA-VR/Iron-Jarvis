@@ -182,14 +182,17 @@ class JarvisSites:
         return rank.get(after[0], 0) > rank.get(old_access, 0) or (after[1] and not old_nobody)
 
     def change(
-        self, host: str, access: str, nobody_there: "bool | None", *, may_widen: bool
+        self, host: str, access: str, nobody_there: "bool | None", *, may_widen: bool,
+        card: "tuple[str, bool] | None" = None,
     ) -> tuple[dict[str, Any], bool]:
         """07-c: set what the Jarvis browser may do on ``host`` as said in
         chat. The look at the row and the write are under ONE lock and one
         transaction, so a change judged as taking a yes back cannot become a
-        yes in between. Returns ``(row, widened)``; raises
-        :class:`PermissionError` (nothing written) when it would widen and
-        ``may_widen`` is False. BLOCKING."""
+        yes in between. ``card``: the ``(access, unattended)`` row this
+        call's own card named (None: no card was shown). Returns ``(row,
+        widened)``; raises :class:`PermissionError` (nothing written) when it
+        would widen and either ``may_widen`` is False or the row it would
+        leave is not the one its card named. BLOCKING."""
         key = clean_host(host)
         if not key:
             raise ValueError("a site needs a host name, like example.com")
@@ -200,7 +203,7 @@ class JarvisSites:
             before = _row(rec) if rec is not None else None
             after = self.resulting(before, access, nobody_there)
             widened = self.widens(before, after)
-            if widened and not may_widen:
+            if widened and (not may_widen or card is None or tuple(card) != tuple(after)):
                 raise PermissionError(key)
             if rec is None:
                 rec = JarvisBrowserSite(host=key, access=after[0])

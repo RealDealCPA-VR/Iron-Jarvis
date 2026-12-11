@@ -473,8 +473,12 @@ def register(app: FastAPI, d) -> None:
             value = _unattended.check_value(body.browser)
         except ValueError:
             raise HTTPException(status_code=400, detail=_unattended.NOT_A_BROWSER) from None
-        if value and _unattended.off_refusal(d.platform):
-            raise HTTPException(status_code=400, detail=_unattended.off_refusal(d.platform))
+        if value:
+            # 07-c review: the Undo turns it back ON: never from a paired
+            # phone (its Turn off is allowed there), never while it is off.
+            words = _unattended.turn_on_refusal(d.platform)
+            if words:
+                raise HTTPException(status_code=_unattended.refusal_status(words), detail=words)
         record = _engine().store.set_browser(goal_id, value)
         if record is None:
             raise HTTPException(status_code=404, detail="goal not found")

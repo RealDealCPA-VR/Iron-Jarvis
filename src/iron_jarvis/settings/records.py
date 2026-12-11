@@ -5107,9 +5107,12 @@ class ReflexCreateTool(_ReflexTool):
         except ValueError as exc:
             return ToolResult(ok=False, error=str(exc))
         if browser and action != "session":
-            return ToolResult(ok=False, error="Only a rule that starts a session can use the Jarvis browser.")
+            from ..reflex.store import ONLY_A_SESSION
+
+            return ToolResult(ok=False, error=ONLY_A_SESSION)
         if browser:
-            off = _unattended.off_refusal(self.platform)
+            # 07-c review: never from a paired phone, never while it is off.
+            off = _unattended.turn_on_refusal(self.platform)
             if off:
                 return ToolResult(ok=False, error=off)
         from ..agents.chat_delivery import report_chat_for, stamp_when_linked

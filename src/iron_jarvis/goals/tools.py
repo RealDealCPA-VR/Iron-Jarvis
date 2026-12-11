@@ -342,8 +342,10 @@ class GoalStartTool(Tool):
             browser = _unattended.check_value(args.get("browser"))
         except ValueError as exc:
             return ToolResult(ok=False, error=str(exc))
-        if browser and _unattended.off_refusal(self.platform):
-            return ToolResult(ok=False, error=_unattended.off_refusal(self.platform))
+        refused = _unattended.turn_on_refusal(self.platform) if browser else ""
+        if refused:
+            # 07-c review: never from a paired phone, never while it is off.
+            return ToolResult(ok=False, error=refused)
 
         def _plan() -> tuple[dict[str, Any], str, str]:
             if local_only:

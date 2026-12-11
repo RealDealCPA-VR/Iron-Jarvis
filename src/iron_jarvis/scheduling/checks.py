@@ -181,6 +181,22 @@ def _shown_model(platform: Any, provider: str, model: str) -> str:
     return f"{name} ({model})" if model else name
 
 
+def _browsed_with_nobody_there(platform: Any, name: str) -> bool:
+    """07-c review: whether the stored schedule ``name`` already uses the
+    Jarvis browser with nobody there (``browser`` "jarvis", no recording to
+    replay). False for a new name, and when it cannot be read (the phone's
+    refusal then holds: fails closed). BLOCKING (one SQLite read)."""
+    from ..browser.unattended import wanted
+
+    sched = getattr(platform, "scheduler", None)
+    try:
+        row = sched.get(name) if sched is not None and name else None
+        stored = row.decoded_payload() if row is not None else {}
+    except Exception:  # noqa: BLE001 — unreadable: not already on
+        return False
+    return isinstance(stored, dict) and wanted(stored.get("browser")) and not stored.get("replay")
+
+
 def check_payload(platform: Any, name: str, kind: str, payload: dict, *, from_user: bool = True) -> None:
     """The add-time rules, shared by POST and PATCH (v1.299.0) so an edit
     can never land a payload the add would have refused. Fail NOW, not at
@@ -334,8 +350,14 @@ def check_payload(platform: Any, name: str, kind: str, payload: dict, *, from_us
         else:
             # Next leaps 07-c: an agent that uses the Jarvis browser with
             # nobody there needs it on (Read pages only or Read and act).
-            from ..browser.unattended import off_refusal
+            # 07-c review: and it is given that on the PC, never from a
+            # paired phone: refused there only when this payload turns it on
+            # (the stored schedule did not already browse with nobody
+            # there), so a pause or a new time still works from the phone.
+            from ..browser.unattended import FROM_PHONE_REFUSAL, from_phone_refusal, off_refusal
 
             words = off_refusal(platform)
+            if not words and not _browsed_with_nobody_there(platform, name):
+                words = from_phone_refusal()
             if words:
-                raise ScheduleRefused(status_code=422, detail=words)
+                raise ScheduleRefused(status_code=403 if words == FROM_PHONE_REFUSAL else 422, detail=words)

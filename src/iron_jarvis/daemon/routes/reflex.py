@@ -25,6 +25,7 @@ from fastapi import FastAPI, HTTPException
 
 from ..schemas import JarvisBrowserUseBody, ReflexRuleBody, ReflexToggleBody
 from ...reflex.models import REFLEX_ACTIONS, REFLEX_SOURCES, SendFilesRefused, sends_files
+from ...reflex.store import ONLY_A_SESSION, RuleBrowserRefused
 
 
 #: The fields an edit may change (v1.449.0, Wave D item 34) — the store's own
@@ -174,9 +175,12 @@ def register(app: FastAPI, d) -> None:
             # Its one refusal, in Iron Jarvis's own words.
             raise HTTPException(status_code=400, detail=_unattended.NOT_A_BROWSER) from None
         if browser and body.action != "session":
-            raise HTTPException(status_code=400, detail="Only a rule that starts a session can use the Jarvis browser.")
-        if browser and _unattended.off_refusal(d.platform):
-            raise HTTPException(status_code=400, detail=_unattended.off_refusal(d.platform))
+            raise HTTPException(status_code=400, detail=ONLY_A_SESSION)
+        if browser:
+            # 07-c review: never from a paired phone, never while it is off.
+            words = _unattended.turn_on_refusal(d.platform)
+            if words:
+                raise HTTPException(status_code=_unattended.refusal_status(words), detail=words)
         try:
             rule = d.platform.reflex.add(
                 name=body.name,
@@ -319,11 +323,17 @@ def register(app: FastAPI, d) -> None:
             value = _unattended.check_value(body.browser)
         except ValueError:
             raise HTTPException(status_code=400, detail=_unattended.NOT_A_BROWSER) from None
-        if value and _unattended.off_refusal(d.platform):
-            raise HTTPException(status_code=400, detail=_unattended.off_refusal(d.platform))
+        if value:
+            # 07-c review: the Undo turns it back ON: never from a paired
+            # phone (its Turn off is allowed there), never while it is off.
+            words = _unattended.turn_on_refusal(d.platform)
+            if words:
+                raise HTTPException(status_code=_unattended.refusal_status(words), detail=words)
         try:
             rule = d.platform.reflex.set_browser(rule_id, value)
-        except ValueError as exc:
+        except RuleBrowserRefused as exc:
+            # One of the store's fixed sentences (``reflex/store
+            # .ONLY_A_SESSION``), never another exception's text.
             raise HTTPException(status_code=400, detail=str(exc)) from None
         if rule is None:
             raise HTTPException(status_code=404, detail="no such reflex rule")

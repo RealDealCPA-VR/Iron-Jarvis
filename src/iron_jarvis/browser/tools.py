@@ -411,6 +411,11 @@ def _bound_execute(inner: Any) -> Any:
                 # answers.
                 words = _jarvis_refusal_now(bound.browser, bound, args)
                 if words:
+                    held = _unattended.held_stop(words) if jarvis_run else ""
+                    if held:
+                        # 07-c review: a run with nobody there stops here
+                        # (its window open, a recording in it), "Needs you".
+                        return _unattended.stop_result(held)
                     return ToolResult(ok=False, error=words, output=words, data={"status": "refused"})
             if jarvis_run and bound.browser is not None:
                 # Next leaps 07-c: the site's consent, the registry's own

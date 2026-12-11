@@ -118,13 +118,38 @@ SIGNED_OUT = (
     "more was done. Press Open on the Jarvis browser card on the Browser page and sign in."
 )
 
+#: 07-c review: a run with nobody there that finds the Jarvis browser
+#: unusable right now (its sign-in window open, a task being recorded in it,
+#: or switched off) stops there, "Needs you", instead of spending its turns on
+#: refusals (:func:`held_stop`).
+WINDOW_STOP = (
+    STOP_LEAD + " Needs you: its window is open on this PC, so nothing was done in it. "
+    "Close the window, then run this again."
+)
+RECORDING_STOP = (
+    STOP_LEAD + " Needs you: a task is being recorded in it, so nothing was done. Stop the "
+    "recording on the Jarvis browser card on the Browser page, then run this again."
+)
+OFF_STOP = (
+    STOP_LEAD + " Needs you: it is off, so nothing was done. Switch it to Read pages only or Read "
+    "and act on the Jarvis browser card on the Browser page, then run this again."
+)
+
 #: A schedule, rule or goal that names the Jarvis browser while it is off.
 OFF_REFUSAL = (
     "The Jarvis browser is off, so this cannot use it. Switch it to Read pages only or Read and "
     "act on the Jarvis browser card on the Browser page first."
 )
+#: 07-c review: a schedule, rule or goal is given the Jarvis browser with
+#: nobody there on the PC, never from a paired phone (turning it off is
+#: allowed there). Said by every door that turns it on
+#: (:func:`turn_on_refusal`).
+FROM_PHONE_REFUSAL = (
+    "Work that runs with nobody there is given the Jarvis browser on your PC, not from your phone, "
+    "so nothing was changed. Open this on your PC."
+)
 #: …and anything but the one word.
-NOT_A_BROWSER = 'browser must be "jarvis" (the Jarvis browser); work with nobody there never uses Your browser.'
+NOT_A_BROWSER ='browser must be "jarvis" (the Jarvis browser); work with nobody there never uses Your browser.'
 
 
 @dataclass(frozen=True)
@@ -174,6 +199,34 @@ def off_refusal(platform: Any) -> str:
     return "" if access in ("read_only", "interactive") else OFF_REFUSAL
 
 
+def from_phone_refusal() -> str:
+    """:data:`FROM_PHONE_REFUSAL` when the work being done came from a paired
+    phone (a request through its door, or a chat turn or run started there;
+    ``phone/context.from_phone``, which answers a phone when it cannot tell),
+    else "". Never raises."""
+    try:
+        from ..phone.context import from_phone
+
+        return FROM_PHONE_REFUSAL if from_phone() else ""
+    except Exception:  # noqa: BLE001 — cannot tell: a phone (fails closed)
+        return FROM_PHONE_REFUSAL
+
+
+def turn_on_refusal(platform: Any) -> str:
+    """The words that refuse turning a schedule's, rule's or goal's use of
+    the Jarvis browser ON right now: from a paired phone
+    (:func:`from_phone_refusal`), or while it is off (:func:`off_refusal`);
+    "" when it may. The one look every door that turns it on asks (the
+    rule, goal and schedule routes and chat tools). Never raises."""
+    return from_phone_refusal() or off_refusal(platform)
+
+
+def refusal_status(words: str) -> int:
+    """The HTTP status a route refuses :func:`turn_on_refusal`'s words with:
+    403 from a phone (as every phone refusal past the door), else 400."""
+    return 403 if words == FROM_PHONE_REFUSAL else 400
+
+
 def run_option_of(session: Any) -> bool:
     """Whether a run's OWN options carry :data:`RUN_OPTION`. Pure."""
     try:
@@ -202,6 +255,33 @@ def stop_result(words: str) -> Any:
     # The words once: a failed call's error and output are both handed on
     # (``tools/registry.compose_failure_text``), so the output stays empty.
     return ToolResult(ok=False, error=words, output="", data=stop_data())
+
+
+def held_stop(result: Any) -> str:
+    """07-c review: the stop words for a refusal that means the Jarvis
+    browser cannot be used right now at all (:data:`WINDOW_STOP`,
+    :data:`RECORDING_STOP`, :data:`OFF_STOP`), "" for any other result.
+    ``result``: a refusal's words or a ``ToolResult``. Never raises."""
+    try:
+        from .managed_backend import RECORDING_OPEN, WINDOW_OPEN
+
+        if isinstance(result, str):
+            text, code = result, ""
+        else:
+            if getattr(result, "ok", True) is not False:
+                return ""
+            text = str(getattr(result, "error", "") or getattr(result, "output", "") or "")
+            data = getattr(result, "data", None)
+            code = str(data.get("code") or "") if isinstance(data, dict) else ""
+        if WINDOW_OPEN in text:
+            return WINDOW_STOP
+        if RECORDING_OPEN in text:
+            return RECORDING_STOP
+        if code == "BROWSER_ACCESS_OFF" or text.startswith("BROWSER_ACCESS_OFF"):
+            return OFF_STOP
+    except Exception:  # noqa: BLE001 — unreadable: not a stop
+        return ""
+    return ""
 
 
 def is_stop(result: Any) -> bool:
@@ -359,6 +439,11 @@ async def after_call(
             if dest:
                 note_sent_to(session_id, dest)
         if getattr(result, "ok", True) is False and not is_stop(result):
+            # 07-c review: the Jarvis browser off (or its window open, or a
+            # recording in it) stops the run at the first refusal.
+            held = held_stop(result)
+            if held:
+                return stop_result(held)
             # Every refusal of a password or payment field in the Jarvis
             # browser (the read field, the field the plan resolved, the page
             # reader's own look at a field named by css) stops a run with
@@ -548,12 +633,17 @@ __all__ = [
     "SIGNED_OUT",
     "act_words",
     "after_call",
+    "FROM_PHONE_REFUSAL",
     "check_value",
     "consent_words",
     "in_run",
     "is_stop",
     "judge",
+    "from_phone_refusal",
+    "held_stop",
     "off_refusal",
+    "refusal_status",
+    "turn_on_refusal",
     "read_words",
     "risky",
     "run_option_of",

@@ -185,6 +185,12 @@ REFUSED: tuple[Refusal, ...] = (
        "This card is answered on your PC: open Iron Jarvis there.", "/computeruse"),
     _r("cards", WRITES, r"^/browser/jarvis/(replays/\{schedule\}/allow|sites/\{host\})$",
        "This is answered on your PC: open Iron Jarvis there.", "/settings"),
+    # 07-c review: a task is recorded in the Jarvis browser's own window, which
+    # opens on the PC for the person there; never started or stopped from a
+    # phone.
+    _r("recorder", WRITES, r"^/browser/jarvis/record/(start|stop)$",
+       "A task is recorded in the Jarvis browser on your PC, where its window opens. Open this on your PC: "
+       "the Jarvis browser card on the Browser page.", "/settings?section=connections-browser"),
     # 29-b: a coding session's sealed room is turned on and off on the PC
     # (off lets the session's commands reach your files and the network).
     _r("sealed_room", WRITES, r"^/build/sessions/\{thread_id\}/sealed$", _SEALED_ROOM_WORDS, "/chat?view=code"),

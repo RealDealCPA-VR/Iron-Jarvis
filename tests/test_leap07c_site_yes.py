@@ -52,10 +52,14 @@ def test_a_yes_asks_every_time_by_name_and_only_where_someone_is_there(site_tool
 
 
 def test_from_a_chat_page_it_writes_the_row(site_tool):
+    """The yes is written after its own card (the spend check, which every
+    lane runs before the call)."""
     platform, tool = site_tool
     open_chat_turn(lambda req: True)
     try:
-        res = asyncio.run(tool.execute({"site": "mail.example", "may": "act", "nobody_there": True}, _ctx(platform)))
+        yes = {"site": "mail.example", "may": "act", "nobody_there": True}
+        assert asyncio.run(tool.spend_check(yes, _ctx(platform))) is not None
+        res = asyncio.run(tool.execute(yes, _ctx(platform)))
         assert res.ok, res.error
         row = platform.jarvis_browser.sites.get("mail.example")
         assert row["access"] == "act" and row["unattended"] is True
@@ -155,3 +159,44 @@ def test_a_take_back_that_became_a_yes_is_judged_at_the_write(site_tool):
     res = asyncio.run(tool.execute(args, ctx))
     assert not res.ok and res.output == JT.NOT_A_RUN
     assert sites.get("mail.example") is None
+
+
+def test_a_take_back_that_became_a_yes_in_a_chat_is_still_refused(site_tool):
+    """The reviewer's case: in a chat, "only let it read mail.example" on a
+    site at act shows no card; the row is forgotten before the write, so
+    'read' is now a yes. The chat page alone never writes it: only a call
+    whose own card named that row does. MUTATION (red): pass ``card=after``
+    whatever the spend check saw (or drop ``card is None`` in
+    ``JarvisSites.change``) -> a read row is written with no card."""
+    platform, tool = site_tool
+    sites = platform.jarvis_browser.sites
+    sites.set_access("mail.example", "act")
+    args = {"site": "mail.example", "may": "read"}
+    open_chat_turn(lambda req: True)
+    try:
+        assert asyncio.run(tool.spend_check(args, _ctx(platform))) is None
+        sites.delete("mail.example")
+        res = asyncio.run(tool.execute(args, _ctx(platform)))
+    finally:
+        close_chat_turn()
+    assert not res.ok and res.output == JT.NOT_A_RUN, res.output
+    assert sites.get("mail.example") is None
+
+
+def test_a_yes_with_no_card_of_its_own_is_refused(site_tool):
+    """A chat-page call whose own spend check never ran writes no yes, and a
+    card shown in another chat does not cover it. MUTATION (red): drop
+    ``card is None`` in ``JarvisSites.change`` -> the first call writes."""
+    platform, tool = site_tool
+    sites = platform.jarvis_browser.sites
+    yes = {"site": "x.example", "may": "act", "nobody_there": True}
+    open_chat_turn(lambda req: True)
+    try:
+        no_card = asyncio.run(tool.execute(yes, _ctx(platform)))
+        assert not no_card.ok and no_card.output == JT.NOT_A_RUN
+        assert asyncio.run(tool.spend_check(yes, _ctx(platform, thread_id="another-chat"))) is not None
+        other = asyncio.run(tool.execute(yes, _ctx(platform, thread_id="this-chat")))
+        assert not other.ok and other.output == JT.NOT_A_RUN
+    finally:
+        close_chat_turn()
+    assert sites.get("x.example") is None

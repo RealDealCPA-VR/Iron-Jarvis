@@ -22,6 +22,19 @@ from ..core.ids import utcnow
 from ..core.logging import get_logger
 from .models import MAX_FIRES_PER_HOUR, RUN_ENDED_DEFAULT_OUTCOME, ReflexRule
 
+#: Next leaps 07-c: the words a rule that does not start a session is refused
+#: the Jarvis browser in (the route, the chat tool and :meth:`ReflexStore
+#: .set_browser` say the same sentence).
+ONLY_A_SESSION = "Only a rule that starts a session can use the Jarvis browser."
+#: ... and any browser word but "" or "jarvis".
+NOT_A_BROWSER_WORD = 'browser must be "jarvis" or ""'
+
+
+class RuleBrowserRefused(ValueError):
+    """07-c review: :meth:`ReflexStore.set_browser`'s refusal, always one of
+    the fixed sentences above (never a caught exception's text), so a route
+    may show it as it is."""
+
 log = get_logger("reflex.store")
 
 #: Leap 05-a: what must go WITH a removed rule, per database (the platform
@@ -317,17 +330,17 @@ class ReflexStore:
         browser ("jarvis") or not (""), turned off (or back on, its Undo)
         from its row. The look at the rule (only a rule that starts a session
         may use it) and the write are one transaction. None when the rule is
-        gone; ``ValueError`` (nothing written) for a rule that does not start
-        a session, or any other word. BLOCKING."""
+        gone; :class:`RuleBrowserRefused` (nothing written) for a rule that does
+        not start a session, or any other word. BLOCKING."""
         value = "jarvis" if str(browser or "").strip().lower() == "jarvis" else ""
         if value == "" and str(browser or "").strip():
-            raise ValueError('browser must be "jarvis" or ""')
+            raise RuleBrowserRefused(NOT_A_BROWSER_WORD)
         with session_scope(self.engine) as db:
             row = db.get(ReflexRule, rule_id)
             if row is None:
                 return None
             if value and row.action != "session":
-                raise ValueError("Only a rule that starts a session can use the Jarvis browser.")
+                raise RuleBrowserRefused(ONLY_A_SESSION)
             row.browser = value
             db.add(row)
             db.commit()

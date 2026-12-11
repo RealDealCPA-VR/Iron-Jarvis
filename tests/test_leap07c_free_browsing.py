@@ -323,6 +323,42 @@ def test_a_schedule_without_the_word_holds_no_browser_tool(jarvis):
     assert host.calls == []
 
 
+@pytest.mark.parametrize(("why", "stop"), [
+    ("off", U.OFF_STOP), ("window", U.WINDOW_STOP), ("recording", U.RECORDING_STOP),
+])
+def test_a_jarvis_browser_it_cannot_use_now_stops_the_run_at_once(jarvis, monkeypatch, why, stop):
+    """07-c review (the reviewer's note): fired while the Jarvis browser is
+    off, its sign-in window is open or a task is being recorded in it, the
+    run stops at the first refusal, "Needs you", in words that say what to
+    do; the model gets no second turn. MUTATION (red): drop the
+    ``held_stop`` look in ``unattended.after_call`` (off) or in
+    ``browser/tools`` before the refusal (window, recording) -> the run goes
+    on and reads Done."""
+    platform, host = jarvis
+    platform.jarvis_browser.sites.set_unattended("mail.example", True)
+    name = _schedule(platform)
+    backend = platform.jarvis_browser.backend
+    if why == "off":
+        platform.config.jarvis_browser_access = "off"
+    elif why == "window":
+        monkeypatch.setattr(backend, "window_open", lambda: True)
+    else:
+        monkeypatch.setattr(backend, "recording", lambda: True)
+    turns: list = []
+    row = run(platform, name, [
+        [_call("n1", "browser_navigate", url=INBOX)],
+        [_call("r1", "browser_read_page")],
+    ], turns)
+    rows = ledger(platform, row.id)
+    assert [(r.tool, r.ok) for r in rows] == [("browser_navigate", False)], [
+        (r.tool, r.ok, r.output[:160]) for r in rows]
+    assert rows[0].output == stop, rows[0].output
+    assert len(turns) == 1, turns
+    assert row.outcome == "needs_you", row.outcome
+    assert host.calls == []
+    assert asks(platform, row.id) == 0
+
+
 def test_the_word_is_refused_while_the_jarvis_browser_is_off(jarvis):
     platform, _host = jarvis
     platform.config.jarvis_browser_access = "off"

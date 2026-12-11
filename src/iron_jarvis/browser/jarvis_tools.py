@@ -34,6 +34,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import threading
+from collections import OrderedDict
 from typing import Any
 
 from ..tools.base import Reversibility, RiskClass, SpendCheck, Tool, ToolContext, ToolResult
@@ -188,6 +190,40 @@ def _site_card_words(host: str, after: "tuple[str, bool]") -> str:
     return f"Let the Jarvis browser read, click and type on {host} (each action asks)"
 
 
+#: 07-c review: what each call's own card named (the ``(access, unattended)``
+#: row it said the site would be left with), or None when the call's spend
+#: check showed no card (a take-back, judged on the row it read then). Keyed
+#: by the call's work and arguments (an adapter may send "" for every call
+#: id, and the registry may copy the arguments); taken by :meth:`execute`,
+#: which may write a yes ONLY when the row under the lock leaves exactly what
+#: this call's card named (``JarvisSites.change``). A call whose spend check
+#: never ran has no entry: no yes.
+_CARDS: "OrderedDict[tuple, tuple[str, bool] | None]" = OrderedDict()
+_CARDS_LOCK = threading.Lock()
+_CARDS_KEPT = 256
+
+
+def _card_key(ctx: Any, host: str, may: str, nobody: "bool | None") -> tuple:
+    return (
+        str(getattr(ctx, "session_id", "") or ""), str(getattr(ctx, "agent_run_id", "") or ""),
+        str(getattr(ctx, "thread_id", "") or ""), str(getattr(ctx, "turn_id", "") or ""),
+        host, may, nobody,
+    )
+
+
+def _note_card(key: tuple, named: "tuple[str, bool] | None") -> None:
+    with _CARDS_LOCK:
+        _CARDS[key] = named
+        _CARDS.move_to_end(key)
+        while len(_CARDS) > _CARDS_KEPT:
+            _CARDS.popitem(last=False)
+
+
+def _take_card(key: tuple) -> "tuple[str, bool] | None":
+    with _CARDS_LOCK:
+        return _CARDS.pop(key, None)
+
+
 class JarvisBrowserSiteTool(Tool):
     """Next leaps 07-c: one site's yes, given (or taken back) in chat."""
 
@@ -246,8 +282,13 @@ class JarvisBrowserSiteTool(Tool):
         except Exception:  # noqa: BLE001 — unreadable: treat as a yes (it asks)
             before = None
         after = sites.resulting(before, may, nobody)
+        key = _card_key(ctx, host, may, nobody)
         if not sites.widens(before, after):
+            # No card: this call may only take something back (judged again
+            # with the write; a yes there is refused).
+            _note_card(key, None)
             return None
+        _note_card(key, after)
         return SpendCheck(
             ask=True, once_only=True, attended_only=True, reason="page",
             words=_site_card_words(host, after), cost_note="asks every time",
@@ -258,10 +299,11 @@ class JarvisBrowserSiteTool(Tool):
 
         host, may, nobody = self._read(args)
         # Never a coding tool's or another computer's, nor a Jarvis browser
-        # run's. A yes is the person's, in a chat on this PC (its card was
-        # answered there): judged with the write, under one lock
-        # (``JarvisSites.change``). Taking something back is allowed from any
-        # other work too (a phone message, an agent run).
+        # run's. A yes is the person's, in a chat on this PC, on THIS call's
+        # card (the row it named, :data:`_CARDS`): judged with the write,
+        # under one lock (``JarvisSites.change``). Taking something back is
+        # allowed from any other work too (a phone message, an agent run).
+        card = _take_card(_card_key(ctx, host, may, nobody))
         if _outside(ctx) or _unattended.in_run(ctx):
             return ToolResult(ok=False, error=NOT_A_RUN, output=NOT_A_RUN)
         sites = getattr(self.runtime, "sites", None)
@@ -274,7 +316,7 @@ class JarvisBrowserSiteTool(Tool):
             return ToolResult(ok=False, error=text, output=text)
         try:
             row, _widened = await asyncio.to_thread(
-                sites.change, host, may, nobody, may_widen=_from_a_chat_page(ctx)
+                sites.change, host, may, nobody, may_widen=_from_a_chat_page(ctx), card=card
             )
         except PermissionError:
             return ToolResult(ok=False, error=NOT_A_RUN, output=NOT_A_RUN)
