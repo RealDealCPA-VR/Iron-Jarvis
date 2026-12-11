@@ -159,6 +159,17 @@ queue the task, and the task is not queued. If something changed by night
 and why, and the others run. A model billed per use keeps your
 pay-per-use limit (Settings › Models › Model team, $0 unless you raised it).
 
+**Signed in with an API key.** A coding tool on an API key is billed per
+use even when it also has a plan, so it does not start at night either:
+Claude Code when this PC's environment has an Anthropic key
+(`ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN`), and Codex when it says it
+is signed in with an API key, or when Iron Jarvis has not read yet how it
+is signed in (try again in a minute). If Claude Code says as it starts that
+it is using an API key (from its key helper or a Console sign-in), it is
+stopped at once and its row reads "Stopped: Claude Code is using an API
+key …". Iron Jarvis learns that from Claude Code's first words, so its
+first request may already have been billed.
+
 **Near your plan's limit.** When the night starts the task, a coding tool
 whose account is at its usage limit, or at 95% or more of a usage window,
 does not start: its row says "Did not start" with the account and the

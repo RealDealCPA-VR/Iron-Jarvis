@@ -911,6 +911,10 @@ MAKER_FOR = {
     "app_disconnect": "app_connect",
     "app_switch": "app_connect",
     "skill_update": "skill_create",
+    # Next leaps 23-e: the council starts NOW; asked for tonight ("ask the
+    # council tonight") it is queued by night_task_add with ``try_on``, whose
+    # words the lookup ranks below the council's own.
+    "council_start": "night_task_add",
 }
 _COMPANIONS = frozenset(READER_FOR.values()) | frozenset(MAKER_FOR.values())
 

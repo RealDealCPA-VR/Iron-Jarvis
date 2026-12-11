@@ -1242,8 +1242,9 @@ class NightTaskAddTool(_BuildTool):
     name = "night_task_add"
     RECORD = "night_task"
     description = (
-        "Queue a coding task for tonight's night shift (Coding sessions › Tonight): `words` is what the "
-        "task should do; `folder` the full location of the repository it works in (leave it out when "
+        "Queue a coding task for tonight's night shift (Coding sessions › Tonight), done by one "
+        "model or asked of the council (\"ask the council tonight\": the user's coding tools (Claude "
+        "Code, Codex …) and models each try it tonight, with `try_on`). `words` is what the task should do; `folder` the full location of the repository it works in (leave it out when "
         "the user did not give its full location: the folder of the project this chat is in is used, "
         "else the user is asked which folder; never guess one). It runs on its own, unattended, inside the night window from Settings, on a branch of "
         "its own. Optional: `provider` and `model` (as the model list names them), `account` (an account "
@@ -3166,7 +3167,8 @@ class CouncilStartTool(Tool):
     name = "council_start"
     description = (
         "Ask the council: the user's coding tools (Claude Code, Codex, …) and Jarvis on a model each do ONE "
-        "coding task in their own copy of a folder, then the user keeps one. `folder` the folder's full "
+        "coding task in their own copy of a folder, then the user keeps one. It starts now; for the night "
+        "shift use night_task_add with `try_on` instead. `folder` the folder's full "
         "location (empty = this chat's project folder), `task` EXACTLY what the user asked the council to do "
         "(their own words), `seats` the coding tools and models the user named (at most 3; empty = their "
         "signed-in coding tools). The user sees the start card (each seat, where it runs and what it costs) "

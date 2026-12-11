@@ -716,7 +716,7 @@ async def test_a_tool_that_would_be_billed_per_use_by_its_sign_in_is_refused_que
         return {t["id"]: t for t in out["tools"]}[want]
 
     # Claude Code with a key in this PC's environment: each name it reads.
-    for name in CN.CLAUDE_KEY_ENV:
+    for name in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"):
         monkeypatch.setenv(name, PLACEHOLDER)
         status, out = await _queue(app, repo, TOOLS2)
         assert status == 409, (name, out)
@@ -832,3 +832,32 @@ async def test_at_night_a_tool_whose_reply_ended_billed_per_use_is_never_suggest
                                              "council works only on your plans, so its work is not suggested."), items
     assert card["suggestion"]["pick"] == items["codex"]["id"], card["suggestion"]
     assert len(svc.created) == 2
+
+
+# --------------------------------------------------------------------------- #
+# second review (note): "ask the council tonight" in chat reaches the night's
+# queue, not only the council that starts now
+# --------------------------------------------------------------------------- #
+
+
+def test_a_council_asked_for_in_chat_brings_tonights_queue_and_each_says_which_is_which(tmp_path):
+    from iron_jarvis.capability_search import index as CI
+    from iron_jarvis.capability_search import join as J
+    from iron_jarvis.settings import records_build as RB
+
+    # The lookup ranks the council's own words first for a night council ...
+    platform = create_app(str(tmp_path / "home")).state.platform
+    idx = CI.build(platform)
+    for asked in ("ask the council tonight to fix the login bug in my shop folder",
+                  "tonight, have Claude Code and Codex both try to fix the failing test"):
+        assert "council_start" in [e.id for _s, e in idx.search(asked, 3)], asked
+    # ... so the council brings tonight's queue along, right after it.
+    assert J._wanted([{"kind": "tool", "tool": "council_start", "id": "council_start"}]) == [  # noqa: SLF001
+        "council_start", "night_task_add"]
+    # And each one's words say which is which (read by the model, and in the
+    # 700 characters the lookup reads).
+    start = platform.registry.get("council_start").description
+    night = platform.registry.get("night_task_add").description
+    assert "It starts now; for the night shift use night_task_add with `try_on` instead." in start[:700], start
+    assert '"ask the council tonight"' in night[:700] and "`try_on`" in night[:700], night
+    assert RB.NightTaskAddTool.description == night
