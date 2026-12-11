@@ -152,8 +152,10 @@ From search chat is not Local only by then, a new one is started for it. A
 From search chat you made Local only keeps every later request of the day on
 this PC.
 
-**Closing the box does not stop it.** Press Esc while it works and it carries
-on; press Ctrl K again to see it. Once it is done, closing the box puts it
+**Closing the box does not stop it.** Press Esc or click outside the box
+while it works and it carries on; press Ctrl K again to see it. (When a card
+in the box is asking you and has the focus, Esc answers it No, as on the Chat
+page.) Once it is done, closing the box puts it
 away (it stays in the From search chat). Typing new words after it is done
 goes back to searching.
 

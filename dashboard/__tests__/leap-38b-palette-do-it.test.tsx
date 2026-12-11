@@ -396,6 +396,15 @@ describe("the press", () => {
     await press();
     await waitFor(() => expect(screen.getByTestId("pane-ask")).toBeInTheDocument());
     expect(screen.getByRole("dialog").contains(screen.getByTestId("pane-ask"))).toBe(true);
+    // Esc on the card answers it No (the chat page's rule) and the box stays.
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 450));
+    });
+    fireEvent.keyDown(screen.getByTestId("pane-ask"), { key: "Escape" });
+    await waitFor(() =>
+      expect(H.posts.some((p) => p.path === "/chat/approvals/ap_1" && (p.body as { decision?: string }).decision === "deny")).toBe(true),
+    );
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
     await act(async () => S.gate?.release());
   });
 
@@ -542,6 +551,13 @@ describe("closing the box", () => {
     await waitFor(() => expect(screen.getByTestId("palette-do-stop")).toBeInTheDocument());
     // The field is read-only while it works.
     expect(box().readOnly).toBe(true);
+    // A click outside the box closes it; the press goes on.
+    fireEvent.click(screen.getByRole("dialog").parentElement!);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(S.aborted).toBe(0);
+    // Open and closed again with Esc while it still works: still going.
+    await open();
+    expect(screen.getByTestId("palette-do-stop")).toBeInTheDocument();
     await escape();
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(S.aborted).toBe(0);
