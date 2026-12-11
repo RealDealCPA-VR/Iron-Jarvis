@@ -20,6 +20,8 @@ import { HarnessFailureLine } from "@/components/harness/HarnessFailure";
 import { continueOffered, retryOffered } from "@/lib/buildRetry";
 import { CONTINUED_LINE, RESUMED_LINE, continuedFrom, resumedFrom } from "@/lib/buildResume";
 import { receiptFacts } from "@/lib/receiptFacts";
+import { MemoryUsed } from "@/components/chat/MemoryUsed";
+import { decodeMemoryUsed, decodeUsedMore } from "@/lib/memoryUsed";
 import { answeredModelName } from "@/lib/answeredModel";
 import type { ModelOption } from "@/lib/types";
 import { MemoMarkdown } from "@/components/Markdown";
@@ -319,6 +321,10 @@ function HarnessMessageRowImpl({
     [m],
   );
   const lineParts = useMemo(() => (m.role === "assistant" ? replyLineParts(m) : []), [m]);
+  // Next leaps 15-c: what the reply was given from memory (the chat lane's
+  // `used`, kept on the session's line), decoded the chat page's way.
+  const memoryUsed = useMemo(() => (m.role === "assistant" ? decodeMemoryUsed(m.used) : []), [m]);
+  const memoryMore = memoryUsed.length ? decodeUsedMore(m.usedMore) : 0;
   const sentComments = useMemo(() => (m.role === "user" ? decodeComments(m.comments) : []), [m]);
   // v1.405.0: the reply's changes window (the user message before it, its
   // own timing and documents) — read once per message, never per render.
@@ -578,8 +584,24 @@ function HarnessMessageRowImpl({
           )}
           after={
             <>
+          {/* Next leaps 15-c: "From memory: N", the chat reply's own line
+              (components/chat/MemoryUsed), beside the receipt; it opens
+              when pressed, and That's wrong is checked against THIS reply's
+              list (its turn, in this session's saved lines). */}
+          {memoryUsed.length > 0 ? (
+            <MemoryUsed
+              items={memoryUsed}
+              more={memoryMore}
+              busy={busy}
+              readOnly={readOnly || archived}
+              turnId={m.turnId}
+              threadId={threadId}
+            />
+          ) : null}
           <TurnReceipt
             inline
+            memoryUsed={memoryUsed}
+            memoryMore={memoryMore}
             modelName={answeredModelName(m.route, models)}
             route={m.route}
             toolsUsed={m.toolsUsed}

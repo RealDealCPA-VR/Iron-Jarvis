@@ -27,6 +27,8 @@
         "trust": "full",
         "trust_reason": "",
         "unchecked_steps": null,
+        "used": [],
+        "used_more": 0,
         "waiting_on": null,
         "workspace_path": ""
       },
@@ -99,7 +101,9 @@
       "trust": "full",
       "trust_reason": "",
       "unanswered_asks": 0,
-      "unchecked_steps": []
+      "unchecked_steps": [],
+      "used": [],
+      "used_more": 0
     }
   },
   "refused": {
@@ -129,6 +133,8 @@
         "trust": "full",
         "trust_reason": "",
         "unchecked_steps": null,
+        "used": [],
+        "used_more": 0,
         "waiting_on": null,
         "workspace_path": ""
       },
@@ -201,7 +207,9 @@
       "trust": "full",
       "trust_reason": "",
       "unanswered_asks": 0,
-      "unchecked_steps": []
+      "unchecked_steps": [],
+      "used": [],
+      "used_more": 0
     }
   }
 }

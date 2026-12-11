@@ -50,6 +50,7 @@ import {
   FIX_ROUTE,
   HEADING,
   HEADING_NOTE,
+  HEADING_NOTE_RUN,
   KEPT_AS_PREFERENCE,
   LINE_STAYS_OUT,
   NOT_EDITED,
@@ -223,6 +224,7 @@ export function MemoryUsed({
   readOnly = false,
   turnId = "",
   threadId = "",
+  sessionId = "",
   onShown,
   onClosed,
 }: {
@@ -232,6 +234,10 @@ export function MemoryUsed({
    *  preference and a client's preference (their own routes) can be fixed. */
   turnId?: string;
   threadId?: string;
+  /** 15-c: on an agent run's page and card, the run (its session id): the
+   *  box then speaks of "this run", and a fix through the daemon's one door
+   *  is checked against what THAT run was given. */
+  sessionId?: string;
   /** How many more the reply was given than `items` names (the daemon's
    *  `used_more`, past its cap of 24): counted on the line and said in the
    *  pop-up, never dropped without a word. */
@@ -265,6 +271,7 @@ export function MemoryUsed({
   const closedRef = useRef(onClosed);
   closedRef.current = onClosed;
   const hidden = useContext(MemoryUsedHidden);
+  const note = sessionId ? HEADING_NOTE_RUN : HEADING_NOTE;
 
   const show = useCallback(() => {
     remaining.current = SHOW_MS;
@@ -383,7 +390,7 @@ export function MemoryUsed({
         const path = fixPath(it);
         res = how === "correct" ? await patch<unknown>(path, { text }) : await del<unknown>(path);
       } else {
-        res = await post<unknown>(FIX_ROUTE, fixBody(it, how, turnId, threadId, text, line));
+        res = await post<unknown>(FIX_ROUTE, fixBody(it, how, turnId, threadId, text, line, sessionId));
       }
       // The owner's right words are kept as a preference wherever the item's
       // own store cannot hold them (everything but a memory entry).
@@ -458,7 +465,7 @@ export function MemoryUsed({
               <BookOpen size={12} aria-hidden="true" className="mt-0.5 shrink-0 text-accent-soft" />
               <div className="min-w-0 flex-1">
                 <p className="font-medium text-zinc-200">{HEADING}</p>
-                <p className="text-[11px] text-zinc-500">{HEADING_NOTE}</p>
+                <p className="text-[11px] text-zinc-500">{note}</p>
               </div>
               <button
                 type="button"
@@ -499,7 +506,7 @@ export function MemoryUsed({
                           {OPEN_WHERE}
                         </a>
                       )}
-                      {!readOnly && canFix(it, turnId) && !d && !editing && (
+                      {!readOnly && canFix(it, turnId, sessionId) && !d && !editing && (
                         <button
                           type="button"
                           data-testid="memory-used-wrong"
@@ -640,7 +647,7 @@ export function MemoryUsed({
         aria-expanded={open}
         aria-controls={open ? popId : undefined}
         onClick={() => (open ? close() : show())}
-        title={HEADING_NOTE}
+        title={note}
         className={QUIET_BTN}
       >
         <BookOpen size={11} aria-hidden="true" className="shrink-0" />

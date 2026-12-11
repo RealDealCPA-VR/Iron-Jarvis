@@ -262,6 +262,10 @@ export type BuildMessage = PaneMessage & {
   error?: string;
   truncated?: boolean;
   folderRules?: string[];
+  /** Next leaps 15-c: what the reply was given from memory (the chat lane's
+   *  `used`, raw; decoded by lib/memoryUsed) and how many more it names. */
+  used?: unknown;
+  usedMore?: unknown;
   /** Phase 5: the daemon's own "carry on" question (Resume when ready,
    *  Choose account) — not shown, like the chat's hidden Continue turn. */
   continuation?: boolean;
@@ -510,6 +514,9 @@ const LINE_KEYS = [
   "remembered",
   "threadRefs",
   "folderRules",
+  // Next leaps 15-c: what the reply was given from memory.
+  "used",
+  "usedMore",
   "approved",
   "refit",
   "doors",

@@ -108,6 +108,8 @@ export const KIND_WORDS: Record<MemoryKind, string> = {
 
 export const HEADING = "From memory";
 export const HEADING_NOTE = "What Iron Jarvis was given for this reply.";
+/** 15-c: the same line on an agent run's page and card. */
+export const HEADING_NOTE_RUN = "What Iron Jarvis was given for this run.";
 export const CLOSE_WORDS = "Close";
 export const WRONG = "That's wrong";
 export const RIGHT_PLACEHOLDER = "The right preference";
@@ -299,12 +301,13 @@ export function ownRoute(it: MemoryUsedItem): boolean {
 }
 
 /** Can this item be fixed from the pop-up? It offers a fix, and either its
- *  store has its own routes (15-a) or the reply names its turn, so the
- *  daemon can check the item was really given to it (15-b). */
-export function canFix(it: MemoryUsedItem, turnId = ""): boolean {
+ *  store has its own routes (15-a) or the reply names its turn (15-b), or
+ *  15-c the agent run names its session, so the daemon can check the item
+ *  was really given to it. */
+export function canFix(it: MemoryUsedItem, turnId = "", sessionId = ""): boolean {
   if (!it.fix.length) return false;
   if (it.kind === "client_preference" && !it.client) return false;
-  return ownRoute(it) || !!turnId;
+  return ownRoute(it) || !!turnId || !!sessionId;
 }
 
 /** The route a fix calls: the EXISTING routes of the store it is kept in. */
@@ -325,9 +328,12 @@ export function fixBody(
   threadId = "",
   text = "",
   line = "",
+  sessionId = "",
 ): Record<string, string> {
   const body: Record<string, string> = { turn_id: turnId, kind: it.kind, item_id: it.id, action };
   if (threadId) body.thread_id = threadId;
+  // 15-c: an agent run's item is checked against THAT run's own list.
+  if (sessionId) body.session_id = sessionId;
   if (action === "correct") body.text = text;
   if (it.kind === "recap" && line) body.line = line;
   return body;

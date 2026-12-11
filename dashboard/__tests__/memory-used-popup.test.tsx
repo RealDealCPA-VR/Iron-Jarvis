@@ -14,6 +14,10 @@
  *   composer.
  * - That's wrong on a kept preference calls the EXISTING routes, then says
  *   "Fixed." with Undo (the journal's own `POST /undo/{id}`).
+ * - 15-c: an agent run's card (components/chat/RunResultCard, both its full
+ *   card and its quiet lines under a hand-off row) carries the same line
+ *   and pop-up from the receipt's `used`: "for this run", opened by a
+ *   press only, its fixes checked against THAT run (`session_id`).
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -171,6 +175,7 @@ import {
   placeBeside,
 } from "@/components/chat/MemoryUsed";
 import { TurnReceipt } from "@/components/chat/TurnReceipt";
+import { RunResultCard, type RunResult } from "@/components/chat/RunResultCard";
 import {
   SHOW_MS,
   decodeMemoryUsed,
@@ -998,5 +1003,108 @@ describe("the chat page (both lanes)", () => {
     render(<ChatPage />);
     await send("hello", "Reply 1.");
     expect(screen.queryByTestId("memory-used-line")).toBeNull();
+  });
+});
+
+// ---------------------------------------------------------------- 15-c: runs
+
+const RECAP = {
+  kind: "recap",
+  id: "chat:t9",
+  label: "Monday price list",
+  when: "",
+  href: "/chat?thread=t9",
+  fix: ["correct", "forget"],
+  shaped: false,
+  lines: ["DONE: priced the spring list", "DECIDED: this project reports prices in euros"],
+};
+const EARLIER = { ...WORK, fix: ["correct", "exclude"] };
+
+function runResult(over: Partial<RunResult> = {}): RunResult {
+  return {
+    found: true,
+    session_id: "sess_run1",
+    status: "completed",
+    task: "update the price list",
+    summary: "Updated.",
+    steps: 2,
+    tools_used: [{ tool: "write_file", count: 1 }],
+    tools_failed: [],
+    files_created: [],
+    files_changed: [],
+    errors: [],
+    revertable: 0,
+    duration_s: 4,
+    outcome: "completed",
+    ...over,
+  } as RunResult;
+}
+
+describe("15-c: an agent run's card (components/chat/RunResultCard)", () => {
+  it("a finished run's card shows the line, and its pop-up lists the work-record lines it was given", async () => {
+    render(<RunResultCard result={runResult({ used: [RECAP, EARLIER], used_more: 2 })} />);
+    const line = screen.getByTestId("memory-used-line");
+    expect(line.textContent).toBe("From memory: 4");
+    expect(line.getAttribute("title")).toBe("What Iron Jarvis was given for this run.");
+    expect(screen.queryByTestId("memory-used-popup")).toBeNull();
+    fireEvent.click(line);
+    const pop = screen.getByTestId("memory-used-popup");
+    expect(pop.textContent).toContain("What Iron Jarvis was given for this run.");
+    expect(pop.textContent).not.toContain("for this reply");
+    expect(within(pop).getAllByTestId("memory-used-item").map((li) => li.textContent)).toEqual([
+      expect.stringContaining("Recap of earlier work: Monday price list"),
+      expect.stringContaining("Earlier work: March reconciliation"),
+    ]);
+    expect(within(pop).getByTestId("memory-used-more").textContent).toContain("2 more");
+  });
+
+  it("never opens by itself: a run's line waits for a press", () => {
+    vi.useFakeTimers();
+    render(<RunResultCard result={runResult({ used: [{ ...RECAP, shaped: true }] })} />);
+    act(() => {
+      vi.advanceTimersByTime(SHOW_MS);
+    });
+    expect(screen.queryByTestId("memory-used-popup")).toBeNull();
+    expect(screen.getByTestId("memory-used-line")).toBeTruthy();
+  });
+
+  it("That's wrong on a run's item goes through the one door with the run's session id", async () => {
+    H.api.postResponses["/memory/used/fix"] = { ok: true, state: "excluded", action_id: "tool_9" };
+    render(<RunResultCard result={runResult({ used: [EARLIER] })} />);
+    fireEvent.click(screen.getByTestId("memory-used-line"));
+    fireEvent.click(screen.getByTestId("memory-used-wrong"));
+    fireEvent.click(screen.getByTestId("memory-used-forget"));
+    const done = await screen.findByTestId("memory-used-done");
+    expect(done.getAttribute("data-state")).toBe("excluded");
+    expect(H.api.posts).toEqual([
+      {
+        path: "/memory/used/fix",
+        body: { turn_id: "", kind: "work", item_id: "chat:t7", action: "exclude", session_id: "sess_run1" },
+      },
+    ]);
+  });
+
+  it("under a hand-off row the quiet lines carry it too; an earlier message lists it with no fix", () => {
+    render(<RunResultCard withRow result={runResult({ used: [EARLIER] })} />);
+    expect(screen.getByTestId("run-result-rest")).toBeTruthy();
+    expect(within(screen.getByTestId("run-result-memory")).getByTestId("memory-used-line").textContent).toBe(
+      "From memory: 1",
+    );
+    cleanup();
+    render(<RunResultCard readOnly result={runResult({ used: [EARLIER] })} />);
+    fireEvent.click(screen.getByTestId("memory-used-line"));
+    expect(screen.getByTestId("memory-used-popup")).toBeTruthy();
+    expect(screen.queryByTestId("memory-used-wrong")).toBeNull();
+  });
+
+  it("a run given nothing, or a card from an older daemon, has no line", () => {
+    render(<RunResultCard result={runResult()} />);
+    expect(screen.queryByTestId("memory-used-line")).toBeNull();
+    cleanup();
+    render(<RunResultCard result={runResult({ used: [], used_more: 3 })} />);
+    expect(screen.queryByTestId("memory-used-line")).toBeNull();
+    cleanup();
+    render(<RunResultCard withRow result={runResult({ used: "junk" })} />);
+    expect(screen.queryByTestId("run-result-memory")).toBeNull();
   });
 });

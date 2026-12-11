@@ -64,6 +64,8 @@ import { PlanChecklist, useLivePlan } from "@/components/chat/PlanChecklist";
 import { LiveToolRows } from "@/components/chat/WorkLine";
 import { withoutRuntimeNotes } from "@/lib/stepDetail";
 import { secondsText } from "@/components/chat/TurnReceipt";
+import { MemoryUsed } from "@/components/chat/MemoryUsed";
+import { decodeMemoryUsed, decodeUsedMore } from "@/lib/memoryUsed";
 import { SessionFeedback } from "@/components/SessionFeedback";
 import { TimeTravelFeed } from "@/components/TimeTravelFeed";
 import { InterruptedJobActions, CONTINUE_AFTER_RESTART } from "@/components/InterruptedJobs";
@@ -186,6 +188,12 @@ export default function SessionDetailPage({
   // v1.554.0 (next leaps 14-a): what the run was given before it started
   // ("Earlier work on record"), read off GET /sessions/{id} only.
   const told = startedWith(session as (SessionView & { told?: unknown }) | undefined);
+  // Next leaps 15-c: what the run was given from memory, the chat reply's
+  // own "From memory: N" line and pop-up, read off GET /sessions/{id} only.
+  const memoryUsed = decodeMemoryUsed((session as (SessionView & { used?: unknown }) | undefined)?.used);
+  const memoryMore = memoryUsed.length
+    ? decodeUsedMore((session as (SessionView & { used_more?: unknown }) | undefined)?.used_more)
+    : 0;
 
   /* ---- The receipt's words (v1.354.0, G20) -------------------------------
    * The task's first line is the title (the id sits behind a copy button);
@@ -772,6 +780,13 @@ export default function SessionDetailPage({
                   />
                 )}
               </div>
+              {/* Next leaps 15-c: "From memory: N", quiet, under what the run
+                  started with; a press opens what it was given. */}
+              {memoryUsed.length > 0 && session && (
+                <div data-testid="run-memory" className="-ml-1.5 mt-2 flex flex-wrap items-center">
+                  <MemoryUsed items={memoryUsed} more={memoryMore} sessionId={session.id} />
+                </div>
+              )}
               {(inTok > 0 || outTok > 0) && (
                 <div className="mt-4 flex flex-wrap items-center gap-2">
                   <span className="text-[11px] font-medium uppercase tracking-[0.1em] text-zinc-400">

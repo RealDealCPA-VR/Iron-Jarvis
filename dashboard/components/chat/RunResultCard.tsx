@@ -57,6 +57,8 @@ import { answeredModelName } from "@/lib/answeredModel";
 import { useModels } from "@/lib/useModels";
 import { providerDisplay } from "@/lib/onboarding";
 import { replyWhere, secondsText } from "@/components/chat/TurnReceipt";
+import { MemoryUsed } from "@/components/chat/MemoryUsed";
+import { decodeMemoryUsed, decodeUsedMore } from "@/lib/memoryUsed";
 
 export interface RunResult {
   found: boolean;
@@ -119,6 +121,12 @@ export interface RunResult {
    *  the files this run made (`checks/turn.run_payload`: the daemon's line
    *  and list, decoded by lib/checked). Absent when the run made no file. */
   checked?: unknown;
+  /** Next leaps 15-c: what the run was given from memory (the run's own
+   *  row, `agents.runtime.run_used`; decoded by lib/memoryUsed) and how many
+   *  more than it names. Absent on an older daemon; left off by the daemon
+   *  where the run's words stay on this PC. */
+  used?: unknown;
+  used_more?: unknown;
 }
 
 /**
@@ -441,6 +449,15 @@ export function RunResultCard({
   // v1.352.0 integrate (G18 -> G19): what it did, step by step, in the
   // mission screen's words (the receipt's `activity`), folded.
   const activity = runActivity(result);
+  // Next leaps 15-c: the run's "From memory: N" line, the chat reply's own
+  // (components/chat/MemoryUsed): opened by a press, fixed against THIS
+  // run's own list (its session id). Nothing when it was given nothing.
+  const memoryUsed = decodeMemoryUsed(result.used);
+  const memoryMore = memoryUsed.length ? decodeUsedMore(result.used_more) : 0;
+  const memoryLine =
+    memoryUsed.length > 0 ? (
+      <MemoryUsed items={memoryUsed} more={memoryMore} readOnly={readOnly} sessionId={result.session_id} />
+    ) : null;
 
   async function revert() {
     setBusy("revert");
@@ -589,6 +606,11 @@ export function RunResultCard({
         {err && (
           <div role="alert" className="text-[12px] text-tone-danger">
             {err}
+          </div>
+        )}
+        {memoryLine && (
+          <div data-testid="run-result-memory" className="-ml-1.5 flex flex-wrap items-center">
+            {memoryLine}
           </div>
         )}
         {hasActions && (
@@ -862,6 +884,11 @@ export function RunResultCard({
           >
             <Ban size={12} /> Stop
           </button>
+        )}
+        {memoryLine && (
+          <span data-testid="run-result-memory" className="inline-flex">
+            {memoryLine}
+          </span>
         )}
         {/* v1.358.0 (lane 8C): the settled row's words for the same link. */}
         <a
