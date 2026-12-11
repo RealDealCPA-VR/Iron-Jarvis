@@ -143,7 +143,9 @@ plain copy. Keep copies its changed files into your folder, and your
 replaced files go to the trash first." The council's chip in the new-session
 box says the same, and picking only models works here too: they start from
 the same card. Typing "try this with …" in such a folder starts nothing and
-says to pick the models with **Council…** instead.
+says to pick the models with **Council…** instead. On a PC without Git the
+card says **Git is not installed on this PC.** instead, with no offer, and
+each attempt works on a plain copy.
 
 **What a plain copy leaves out.** Each attempt gets its own copy of the
 folder in Iron Jarvis's own folder (up to 10,000 files and 1 GB; a bigger
@@ -165,7 +167,8 @@ every file back as it was before Keep, as long as each one is still exactly
 as Keep left it; if you changed one since, it says which and changes
 nothing. What Keep had written goes to the trash, never deleted, and a
 folder Keep made for a new file goes too while it is empty. If the copies
-Keep put in the trash are gone, Undo says so and changes nothing. Undo works
+Keep put in the trash, or its record of them, are gone or changed, or your
+folder is gone, Undo says which and changes nothing. Undo works
 once.
 
 **Discard all** moves every copy to the trash; your folder is not changed.

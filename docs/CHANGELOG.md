@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.720.0
+
+**The council works in a folder that is not a repository.** The council (*The council: one task, several coding tools* below) used to need a folder that is a repository.
+
 ## v1.719.0
 
 **Schedules, rules and goals can browse in the Jarvis browser on their own.** A schedule, a rule or a goal can now use the **Jarvis browser** with nobody there, without a recording.
@@ -77,7 +81,3 @@
 ## v1.702.0
 
 **A goal wakes when something relevant happens, and stays quiet otherwise.** A goal you set in chat ("keep at it until every supplier quote is in") no longer works only on its timetable.
-
-## v1.701.0
-
-**Ask the council from Build › Code, or in any chat.** The council (*The council: one task, several coding tools* below) is no longer only in Chat › Code.
