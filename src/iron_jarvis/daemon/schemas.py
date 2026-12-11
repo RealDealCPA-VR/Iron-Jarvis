@@ -2632,6 +2632,16 @@ class StackMoveBody(BaseModel):
     thread_id: str = ""
 
 
+class StackPileBody(BaseModel):
+    """``POST /documents/stack/{plan_id}/pile`` (idea 31-b): on a FOLDER's
+    plan, "Sort it into documents" for one of the PDFs the card offers
+    (``path``, as the card gave it). Makes that PDF's own plan (31-a)."""
+
+    path: str
+    thread_id: str = ""
+    local_only: bool | None = None
+
+
 class StackReadMoreBody(BaseModel):
     """``POST /documents/stack/{plan_id}/read-more`` (v1.564.0): the user
     pressed "Read N more pages with <model>?". ``provider`` is the model the

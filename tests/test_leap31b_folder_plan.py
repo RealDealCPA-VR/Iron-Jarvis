@@ -378,3 +378,40 @@ def test_the_card_carries_no_file_words(platform, tmp_path, monkeypatch):
 
 def test_png_bytes_are_a_picture():
     assert PNG.startswith(b"\x89PNG") and folder_answer("[1] photo_1.png (.png, 1 KB)")["files"][0]["folder"] == "Photos"
+
+
+def test_a_pdf_the_folder_card_offers_is_sorted_into_documents_on_the_press(platform, tmp_path, monkeypatch):
+    """A multi-page PDF inside the folder offers 31-a: the press makes THAT
+    PDF's own plan (its card, read on this PC), and only for a PDF the plan
+    offered."""
+    from tests.test_leap31a_boundaries import model_plan
+
+    p, client = platform
+    ws = tmp_path / "Downloads"
+    ws.mkdir()
+    make_messy(ws)
+    make_stack(ws / "scanned pile.pdf")
+    folder_planner = FolderPlanner()
+    scan_answer = json.dumps(model_plan())
+    calls: list[str] = []
+
+    async def complete(**kw):
+        calls.append(kw.get("system") or "")
+        if kw.get("system") == S.PLAN_SYSTEM:
+            from iron_jarvis.providers.adapters.base import LLMResponse
+            from iron_jarvis.providers.router import RouteResult
+
+            return RouteResult(LLMResponse(text=scan_answer), "anthropic", "planner-model")
+        return await folder_planner.complete(**kw)
+
+    monkeypatch.setattr(p.router, "complete", complete)
+    card = _invoke(p, "stack_plan", {"path": str(ws)}, _ctx(p, ws)).data["stack_plan"]
+    (offer,) = card["offers"]
+    res = client.post(f"/documents/stack/{card['plan_id']}/pile", json={"path": offer["path"]})
+    assert res.status_code == 200, res.text
+    pile = res.json()["card"]
+    assert pile["kind"] == "stack" and pile["page_count"] == 60 and len(pile["documents"]) >= 8
+    assert calls == [F.PLAN_SYSTEM, S.PLAN_SYSTEM]
+    other = client.post(f"/documents/stack/{card['plan_id']}/pile", json={"path": str(ws / "notes.md")})
+    assert other.status_code == 409 and "not one this plan offers" in other.json()["detail"]
+    assert calls == [F.PLAN_SYSTEM, S.PLAN_SYSTEM], "a file the plan did not offer asks no model"

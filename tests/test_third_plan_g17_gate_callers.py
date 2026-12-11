@@ -225,6 +225,12 @@ SITES: dict[tuple[str, str], Site] = {
         (CANNOT_REACH,), why="the one tool name files_move, written in the call and its roster",
         cards=(NOT_HELD,),
     ),
+    # Idea 31-b: "Sort it into documents" for a PDF a folder's plan offers:
+    # the read-only plan of that PDF, its one name granted for that call.
+    ("daemon/routes/stack.py", "register.stack_folder_pile"): Site(
+        (CANNOT_REACH,), why="the one tool name stack_plan, written in the call and its roster",
+        cards=(NOT_HELD,),
+    ),
     # The MCP server for coding tools: the capability families only.
     ("mcpserver/server.py", "_call_tool"): Site(
         (CANNOT_REACH,),
@@ -324,8 +330,9 @@ def test_every_registry_invoke_is_in_the_table_and_no_entry_is_stale():
     # 13 since MS8's refusal-only call at the MCP door (fourth fix plan);
     # 14 since the sorting plan's Confirm (v1.564.0, idea 31-a); 15 since a
     # schedule's recorded task (next leaps 07-b, ``browser/replay.fire``);
-    # 16 since a folder plan's Confirm (idea 31-b).
-    assert sum(registry_sites.values()) == 16
+    # 16 and 17 since a folder plan's Confirm and its "Sort it into
+    # documents" (idea 31-b).
+    assert sum(registry_sites.values()) == 17
 
 
 @pytest.mark.parametrize("key", sorted(SITES), ids=lambda k: f"{k[0]}::{k[1]}")
@@ -703,6 +710,15 @@ def _files_move_reach() -> "set[str]":
     return {ast.literal_eval(e) for e in roster.elts}
 
 
+def _pile_reach() -> "set[str]":
+    """Idea 31-b: a folder plan's "Sort it into documents" hands the gate a
+    literal roster of the read-only plan tool."""
+    (call,) = [c for f, c, r in _invoke_calls(_tree("daemon/routes/stack.py")) if f == "register.stack_folder_pile"]
+    (roster,) = [k.value for k in call.keywords if k.arg == "allowed_names"]
+    assert isinstance(roster, ast.Set), ast.unparse(roster)
+    return {ast.literal_eval(e) for e in roster.elts}
+
+
 #: NOT_HELD, proved: the names each such call can reach.
 NOT_HELD_PROOFS: "dict[tuple[str, str], Callable[[object], set[str]]]" = {
     ("daemon/chat_turn.py", "harness_check_runner.invoke"): _check_runner_reach,
@@ -711,6 +727,7 @@ NOT_HELD_PROOFS: "dict[tuple[str, str], Callable[[object], set[str]]]" = {
     ("tools/apply_changes.py", "ApplyChangesTool.execute"): _batch_reach,
     ("daemon/routes/stack.py", "register.stack_plan_apply"): lambda platform: _stack_apply_reach(),
     ("daemon/routes/stack.py", "register.stack_folder_move"): lambda platform: _files_move_reach(),
+    ("daemon/routes/stack.py", "register.stack_folder_pile"): lambda platform: _pile_reach(),
 }
 
 

@@ -42,7 +42,7 @@ from sqlmodel import select
 from ...core.db import session_scope
 from ...documents import folder_sort as F
 from ...documents import stack as S
-from ..schemas import StackApplyBody, StackMoveBody, StackReadMoreBody
+from ..schemas import StackApplyBody, StackMoveBody, StackPileBody, StackReadMoreBody
 
 #: The tools that carry out a plan: a scan's (``stack_apply``) and a
 #: folder's (``files_move``, idea 31-b). The card's Undo finds either.
@@ -164,6 +164,44 @@ def register(app: FastAPI, d) -> None:
             "action_id": action_id,
             "card": F.card_of(fresh),
         }
+
+    @app.post("/documents/stack/{plan_id}/pile")
+    async def stack_folder_pile(plan_id: str, body: StackPileBody) -> dict[str, Any]:
+        """Idea 31-b: a multi-page PDF inside a sorted folder may hold several
+        documents; "Sort it into documents" on the folder's card makes THAT
+        PDF's plan (31-a: read on this PC, one planning call, its own card)
+        through ``registry.invoke("stack_plan")``. Only a PDF the folder's
+        card offers; the chat's Local only setting holds for the call."""
+        from ...providers import egress as _egress
+        from ...tools.base import ToolContext
+
+        plan = await asyncio.to_thread(_plan, plan_id)
+        if not F.is_folder_plan(plan):
+            raise HTTPException(status_code=409, detail="That plan sorts a scan already.")
+        offered = {str(o.get("path") or ""): o for o in plan.get("offers") or [] if isinstance(o, dict)}
+        if body.path not in offered:
+            raise HTTPException(status_code=409, detail="That file is not one this plan offers to sort.")
+        if d.platform.registry.get("stack_plan") is None:
+            raise HTTPException(status_code=501, detail="Sorting a scan is not available here.")
+        lo = await plan_local_only(d.platform.engine, plan, body.local_only, body.thread_id)
+        ctx = ToolContext(
+            workspace=Path(str(plan.get("workspace") or "")),
+            session_id="chat",
+            agent_run_id="chat",
+            config=d.platform.config,
+            event_bus=d.platform.event_bus,
+            engine=d.platform.engine,
+            thread_id=str(plan.get("thread_id") or body.thread_id or ""),
+        )
+        with _egress.local_only_scope(lo):
+            result = await d.platform.registry.invoke(
+                "stack_plan", {"path": body.path}, ctx, d.platform.permissions, None,
+                session_allow={"stack_plan"}, allowed_names={"stack_plan"},
+            )
+        card = (result.data or {}).get("stack_plan") if result.ok else None
+        if not isinstance(card, dict) or card.get("kind") != "stack":
+            raise HTTPException(status_code=409, detail=result.error or "No plan was made for that file.")
+        return {"card": card}
 
     @app.post("/documents/stack/{plan_id}/apply")
     async def stack_plan_apply(plan_id: str, body: StackApplyBody) -> dict[str, Any]:
