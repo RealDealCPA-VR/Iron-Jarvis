@@ -166,7 +166,7 @@ function runs.
 | `hosted` | build | 47 | **14**: agents, codehost, daemon, harness, iron_proxy, learning, mcp, mcpserver, platform, projects, providers, settings, terminals, workmap | __init__, codehost, core, detections, harness, providers, tools | agents, browser, checks, computeruse, context, daemon, documents, git, history, iron_proxy, learning, mcp, mcpserver, phone, projects, sandbox, terminals, workmap |
 | `mcp` | connections | 16 | **14**: agents, capability_search, connectors, daemon, harness, hosted, ltm, mcpserver, onboarding, platform, providers, settings, tools, workflows | connectors, core, detections, tools | capability_search, context, eval, hosted, projects, providers, sandbox, terminals |
 | `context` | context | 9 | **13**: agents, capability_search, comm, computeruse, daemon, fleet, harness, hosted, mcp, memory, providers, skills, tools | core | agents, computeruse |
-| `memory` | memory | 23 | **12**: agents, daemon, filesearch, fleet, improve, inbox, learning, onboarding, platform, projects, settings, workmap | __init__, computeruse, core, ltm, meaning_model, search, tools | agents, checks, context, detections, fleet, goals, learning, profile, providers, settings, workmap |
+| `memory` | memory | 24 | **13**: agents, daemon, filesearch, fleet, improve, inbox, learning, onboarding, platform, projects, search, settings, workmap | __init__, computeruse, core, ltm, meaning_model, search, tools | agents, checks, context, detections, fleet, goals, learning, profile, providers, settings, workmap |
 | `skills` | memory | 18 | **12**: agents, brain, browser, daemon, guide, improve, inbox, learning, platform, sandbox, scheduling, tools | core, improvement, tools | agents, computeruse, context, detections, documents, goals, harness, history, learning, providers, sandbox, settings, templates, workmap |
 | `capability_search` | chat | 14 | **11**: agents, daemon, goals, guide, improve, inbox, mcp, platform, scheduling, settings, tools | core, tools | agents, connectors, context, daemon, harness, mcp, providers, scheduling, settings, workmap |
 | `fleet` | providers | 17 | **11**: agents, daemon, documents, envelope, harness, memory, onboarding, peers, platform, providers, settings | core, providers | agents, context, daemon, documents, eval, memory, peers, personas |
@@ -200,7 +200,7 @@ function runs.
 | `envelope` | providers | 10 | **4**: agents, daemon, providers, settings | none | core, fleet |
 | `git` | build | 3 | **4**: agents, harness, hosted, sandbox | core | none |
 | `guide` | memory | 3 | **4**: agents, daemon, onboarding, platform | tools | __init__, agents, capability_search, core, goals, personas, reflex, settings, skills, triggers, workflows |
-| `search` | chat | 5 | **4**: core, daemon, memory, platform | core, tools | agents, documents, goals, providers, workmap |
+| `search` | chat | 5 | **4**: core, daemon, memory, platform | core, tools | agents, documents, goals, memory, providers, workmap |
 | `voice_model` | chat | 1 | **4**: daemon, onboarding, tts_worker, voice_speak | none | none |
 | `worklist` | agents | 4 | **4**: agents, daemon, goals, platform | blackboard, core, tools | agents, goals |
 | `artifacts` | agents | 3 | **3**: creative, daemon, platform | core | none |
@@ -268,7 +268,7 @@ its `packaging/ironjarvis.spec` entry checked on the frozen build.
 | httpx | `httpx>=0.27` | agents, backgrounds, brain, comm, connections, core, daemon, envelope, fleet, improve, integrations, iron_proxy, ltm, mcp, media, memory, onboarding, peers, phone, platform, providers, skills, tools |
 | mammoth | `mammoth>=1.12.0` | daemon |
 | markitdown | `markitdown[pdf]>=0.1.6` | documents |
-| numpy | `numpy>=2.5.0` | core |
+| numpy | `numpy>=2.5.0` | core, memory |
 | onnxruntime | `onnxruntime>=1.20` | meaning_model, tts_worker |
 | openpyxl | `openpyxl>=3.1.5` | checks, daemon, deliverables, documents, skills |
 | paramiko | `paramiko>=3.4` | ltm |

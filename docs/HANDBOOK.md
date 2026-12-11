@@ -129,6 +129,37 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## Search by meaning finds past chats and past work too (v1.717.0)
+
+With **search by meaning** on, Iron Jarvis now finds an old conversation, an
+agent run or a piece of work by what it was about, not only by its words.
+Searching "the angry email about shipping" finds the chat where a customer
+was furious that a parcel came late, though it shares no word with it.
+
+- **Where you notice it.** The search box (**Ctrl K**), asking Iron Jarvis
+  to recall something, and asking in chat about earlier work ("what did we
+  do about that courier complaint?"). A result found this way sits in the
+  same list as the others, with the same Open link.
+- **Nothing to set up.** It follows the setting you already have: Settings ›
+  Memory & you › **Search by meaning**. While it is on, Iron Jarvis quietly
+  reads your past messages, runs, work titles and kept recaps with your
+  search model, a few hundred at a time when the PC is idle, and never while
+  it is writing a reply. Messages of a word or two ("ok") are skipped. While
+  it is off, nothing is read and searches match words, as before.
+- **It stays where it was.** It uses only the search model you chose, on
+  this PC or your own network, so a Local only chat's words never leave
+  your network. A chat or piece of work found this way is shown only where
+  the same chat found by its words would be: a Local only chat only in work
+  that stays on your network, and a client's work only in that client's
+  folders.
+- **What is asked for, not what is offered.** The memory Iron Jarvis adds
+  to a reply by itself still matches words only. Meaning is used when you,
+  or Iron Jarvis on your behalf, search.
+- **It keeps up.** A message that was changed is found by what it says now;
+  a chat you delete is dropped from this at the next idle pass.
+
+---
+
 ## The council works in a folder that is not a repository (v1.720.0)
 
 The council (*The council: one task, several coding tools* below) used to

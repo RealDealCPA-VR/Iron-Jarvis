@@ -1308,7 +1308,8 @@ SETTINGS: tuple[SettingDef, ...] = (
     # its own routes (/memory/meaning/*), so the generic PUT /settings skips
     # it, and every change goes through the writer (Undo).
     S("meaning_search", "Search by meaning", "memory", "string",
-      "Finds notes, files and memories by what they are about, not only by their words, with a "
+      "Finds notes, files, memories, past chats and past work by what they are about, not only by "
+      "their words, with a "
       "search model on this PC or your own network (never one outside it). Before you choose one, "
       "Iron Jarvis measures what it costs here: the memory it uses while it works and the disk it "
       "takes. Turning it on, off or to another search model takes effect at once. Off: searches "
