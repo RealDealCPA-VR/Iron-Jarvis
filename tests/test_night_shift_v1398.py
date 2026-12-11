@@ -721,17 +721,24 @@ async def test_the_team_rides_the_models_message_and_try_on_starts_attempts(app,
     assert N.get_task(engine, team["id"])["state"] != N.RUNNING, "the team task never ended"
 
     # Try on: the attempts' own start, as Iron Jarvis's (started_by night).
+    # Next leaps 23-e (D-23.1): it is the COUNCIL at night now — its seats
+    # read in the new session and handed over as the council's plan.
     seen: list = []
 
-    async def fake_maybe_start(d, thread_id, text, turn_id, body, *, started_by="person"):
-        seen.append((thread_id, text, [(p.provider, p.model) for p in body.try_on], started_by))
+    async def fake_maybe_start(d, thread_id, text, turn_id, body, *, started_by="person", council=None):
+        seen.append((thread_id, text, [(t.provider, t.model) for t in council.targets], started_by,
+                     council.night))
         return SimpleNamespace(turn_id=turn_id, task=None)
 
     monkeypatch.setattr(build_attempts, "maybe_start", fake_maybe_start)
+    monkeypatch.setattr(build_attempts, "menu_rows", lambda d: [
+        {"provider": "anthropic", "model": "a", "available": True},
+        {"provider": "openai", "model": "b", "available": True},
+    ])
     repo2 = make_repo(repo.parent / "proj2")
     tried = N.add_task(engine, folder=str(repo2), words="TRY: fix it",
                        try_on=[{"provider": "anthropic", "model": "a"}, {"provider": "openai", "model": "b"}])
     out = await night_routes.night_pass(app.state.d)
     assert tried["id"] in out["started"]
     assert seen and seen[0][1] == "TRY: fix it" and seen[0][2] == [("anthropic", "a"), ("openai", "b")]
-    assert seen[0][3] == "night"
+    assert seen[0][3] == "night" and seen[0][4] is True

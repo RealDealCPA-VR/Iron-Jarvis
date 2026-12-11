@@ -2954,6 +2954,8 @@ def test_every_reading_of_cost_or_place_asks_the_gone_check_or_says_why_it_need_
         ("harness/attempts.py", "_auto_pick.add"): "the menu's rows; a paired computer's never picked by itself",
         ("harness/change_read.py", "ChangeRead._pick"): "a choice of reviewer (None: the helper's review stands)",
         ("harness/council.py", "tool_seat"): "coding tools' own providers (W.PROVIDERS)",
+        # Next leaps 23-e: the night council's tool seat, the same providers.
+        ("harness/council_night.py", "_night_cost"): "coding tools' own providers (W.PROVIDERS)",
         ("workmap/recap.py", "_next_tool_job"): "coding tools' own providers (recap.TOOL_PROVIDERS, "
                                                 "checked below): never a paired computer's",
         ("harness/council.py", "model_seat"): "its caller ran attempts.check_target first, which asks",
