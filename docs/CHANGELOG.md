@@ -4,7 +4,7 @@
 
 ## v1.712.0
 
-**Send a file to your phone, from chat, a schedule or a rule.** Say "send the March report to my phone" and it arrives on Telegram, Slack or email.
+**Manage the models on your other computer.** The model library now works for the model servers on your other computer too: see how much room it has, download a model into it, load, unload and remove, from this computer.
 
 ## v1.711.0
 

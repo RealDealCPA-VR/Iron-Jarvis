@@ -129,7 +129,7 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
-## Manage the models on your other computer (v1.707.0)
+## Manage the models on your other computer (v1.712.0)
 
 The model library now works for the model servers on your other computer
 too: see how much room it has, download a model into it, load, unload and
