@@ -289,6 +289,12 @@ async def maybe_start(d: Any, thread_id: str, text: str, turn_id: str, body: Any
                     # caller compared them): it runs on its tool's own
                     # account, never an Iron Jarvis pin.
                     pins.append(None)
+                    said = (getattr(council, "night_refused", None) or {}).get(n) if council is not None else None
+                    if said:
+                        # Next leaps 23-e: a tool the night may not run
+                        # (``council_night.prepare_night``) is its own "Did
+                        # not start" row; the others run.
+                        refused[n] = str(said)
                     continue
                 try:
                     pins.append(await asyncio.to_thread(
@@ -305,11 +311,17 @@ async def maybe_start(d: Any, thread_id: str, text: str, turn_id: str, body: Any
                     refused[n] = str(exc)
             if night and len(refused) == len(targets):
                 # None may run: the night task ends "Failed" with each reason.
-                raise A.AttemptsRefused(
-                    "None of the models to try it on could start: "
-                    + " ".join(A.pick_refusal_words(refused[n]) for n in range(len(targets))),
-                    409,
-                )
+                each = " ".join(A.pick_refusal_words(refused[n]) for n in range(len(targets)))
+                if council is not None and any(t.kind == "tool" for t in targets):
+                    # Next leaps 23-e: a council's attempts are tools and models.
+                    from ...harness.council_night import NONE_STARTED
+
+                    raise A.AttemptsRefused(NONE_STARTED.format(each=each), 409)
+                raise A.AttemptsRefused("None of the models to try it on could start: " + each, 409)
+            if refused and not night:
+                # A night refusal list only (never by day: every refusal there
+                # is one sentence before anything starts).
+                raise A.AttemptsRefused(next(iter(refused.values())), 409)
             room = None
             if night:
                 # Decision G11: the attempts billed per use share what is
@@ -368,7 +380,9 @@ async def maybe_start(d: Any, thread_id: str, text: str, turn_id: str, body: Any
                 gone = peer_gone_name(target.provider, getattr(platform, "providers", None))
                 attempts.append(A.not_started(
                     aid, target, refused[n - 1], thread_id=thread_id, turn_id=turn_id,
-                    cost="" if gone else _mt.cost_type(platform, target.provider, target.model),
+                    # 23-e: a tool that did not start says no cost of its own.
+                    cost="" if gone or target.kind == "tool" else _mt.cost_type(platform, target.provider,
+                                                                                target.model),
                 ))
                 continue
             got = next(made_iter)
@@ -434,6 +448,9 @@ async def maybe_start(d: Any, thread_id: str, text: str, turn_id: str, body: Any
                 seats={a.id: council.seats[i] for i, a in enumerate(attempts)},
                 # Next leaps 23-b: the reviewer the start card showed.
                 reviewer=getattr(council, "reviewer", None),
+                # Next leaps 23-e: a night council (its own check rule and
+                # its tools' cards declined after the night's wait).
+                night=bool(getattr(council, "night", False)),
             )
         question: dict[str, Any] = {"role": "user", "content": text or task, "turnId": turn_id}
         from ...providers import egress as _egress

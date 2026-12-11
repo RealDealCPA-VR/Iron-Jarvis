@@ -1,0 +1,473 @@
+"""Next leaps 23-e (R5.15) — THE COUNCIL AT NIGHT (``harness/council_night``).
+
+Tonight's "Try it on several models" is "Ask the council" (D-23.1): a night
+task asked of the council is done by the user's coding tools and models,
+each in its own copy of the folder, judged by the same check; the morning's
+row carries the council's card and its suggestion. At night (D-23.3):
+
+* a tool runs only on a plan or locally, in the mode that changes files in
+  its own copy WITHOUT asking and asks before anything else; a tool billed
+  per use, one that signs in by itself, or one with no such mode never
+  starts (refused when queued, and a "Did not start" row if it changed
+  since);
+* a tool's card waits the night's card wait, then is DECLINED, and its
+  attempt ends "Needs you" (never "Finished", never suggested);
+* a check the user has not said yes to is not run at night;
+* Emergency stop stops every seat.
+
+Driven through the REAL night loop (``routes/night.night_pass``), the real
+night start (``council_night.prepare_night`` → ``build_attempts.
+maybe_start``), the real attempts driver, the real check runner and REAL git
+in ``tmp_path``. The coding tools are STAND-INS (``StandInTools`` of the 23-a
+suite, the Build › Code service's own calls) — no test starts a real coding
+tool — and the night clock and the card-wait clock are injected.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import itertools
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from iron_jarvis.agents import model_team as MT
+from iron_jarvis.daemon.app import create_app
+from iron_jarvis.daemon.routes import night as night_routes
+from iron_jarvis.harness import attempts as A
+from iron_jarvis.harness import council as C
+from iron_jarvis.harness import council_night as CN
+from iron_jarvis.harness import night as N
+from iron_jarvis.harness import night_morning as M
+from iron_jarvis.hosted import proof as PROOF
+from iron_jarvis.hosted import service as hosted_service
+from iron_jarvis.hosted import store
+from iron_jarvis.hosted.driver import Ask
+from tests.test_build_accounts_v1368 import isolate
+from tests.test_build_attempts_v1397 import CODEX, FIXED, LOCAL, TEST_CMD, WRONG, World, make_calc_repo, wire_models
+from tests.test_build_git_v1375 import no_real_gh
+from tests.test_build_sessions_v1367 import asgi, messages_of, until
+from tests.test_council_tools_v1 import GIT, StandInTools, say_yes_to_the_check
+from tests.test_night_shift_review_v1398 import _ended
+
+pytestmark = [pytest.mark.usefixtures("no_network"),
+              pytest.mark.skipif(GIT is None, reason="git is not installed")]
+
+#: Codex's modes where it has "Auto edits" (off Windows), and where it does not.
+CODEX_WITH_EDITS = {"ask": ("untrusted", "workspace-write"), "edits": ("on-request", "workspace-write"),
+                    "plan": ("untrusted", "workspace-write"), "full": ("never", "danger-full-access")}
+CODEX_WITHOUT_EDITS = {"ask": ("untrusted", "danger-full-access"), "plan": ("untrusted", "danger-full-access"),
+                       "full": ("never", "danger-full-access")}
+TASK = "fix the add function in calc.py so the tests pass"
+SCRIPTS = {
+    "claude-code": {"calc.py": WRONG, "claude_notes.txt": "claude was here\n"},
+    "codex": {"calc.py": FIXED, "codex_notes.txt": "codex was here\n"},
+}
+
+
+@pytest.fixture(autouse=True)
+def _isolated(tmp_path, monkeypatch):
+    no_real_gh(monkeypatch)
+    yield from isolate(tmp_path, monkeypatch)
+
+
+# --------------------------------------------------------------------------- #
+# the stand-ins
+# --------------------------------------------------------------------------- #
+
+
+class _Live:
+    def __init__(self) -> None:
+        self.asks: dict[str, Ask] = {}
+
+
+class NightTools(StandInTools):
+    """The 23-a stand-in tools, plus Antigravity (signs in by itself) and a
+    card: a tool in ``asks`` raises ONE card (``Bash``) before it works and
+    waits for its answer (a deny lets it carry on, as a real tool does)."""
+
+    def __init__(self, app, scripts, *, asks: tuple[str, ...] = (), **kw) -> None:
+        super().__init__(app, scripts, **kw)
+        self.asks = asks
+        self.answers: list[tuple[str, str, str, str, str]] = []
+        self._answered: dict[str, asyncio.Event] = {}
+
+    def harnesses(self) -> list[dict[str, Any]]:
+        return [*super().harnesses(),
+                {"id": "antigravity", "label": "Antigravity", "installed": True, "signed_in": None,
+                 "own_sign_in": True}]
+
+    async def _work(self, row: Any, turn: Any) -> None:
+        if row.harness in self.asks:
+            live = self.live.setdefault(row.id, _Live())
+            ask = Ask(id=f"ask_{row.harness}", kind="approval", tool="Bash")
+            live.asks[ask.id] = ask
+            ev = self._answered.setdefault(ask.id, asyncio.Event())
+            await ev.wait()
+        await super()._work(row, turn)
+
+    async def answer(self, sid: str, request_id: str, decision: str, message: str = "", answers: Any = None,
+                     *, actor: str = "app") -> dict[str, Any]:
+        live = self.live.get(sid)
+        if live is None or request_id not in live.asks:
+            from iron_jarvis.hosted.service import Refused
+
+            raise Refused("No such question is waiting (it was answered, or the session stopped).", 404)
+        live.asks.pop(request_id)
+        self.answers.append((sid, request_id, decision, message, actor))
+        self._answered.setdefault(request_id, asyncio.Event()).set()
+        return {"ok": True, "request_id": request_id, "decision": decision}
+
+
+def _night_clock(monkeypatch) -> None:
+    monkeypatch.setattr(N, "CLOCK", lambda: datetime(2026, 10, 26, 23, 30).astimezone())
+
+
+def _costs(monkeypatch, **by_provider: str) -> None:
+    """The tools' vendors' cost (a subscription CLI is "your plan" unless said);
+    every other provider as the real table says."""
+    real = MT.cost_type
+    table = {"claude-cli": "plan", "codex-cli": "plan", "grok-cli": "plan", **by_provider}
+
+    def cost(platform, provider, model=""):  # noqa: ANN001
+        return table[provider] if provider in table else real(platform, provider, model)
+
+    monkeypatch.setattr(MT, "cost_type", cost)
+
+
+def _app(tmp_path, monkeypatch, *, codex_edits: bool = True):
+    _night_clock(monkeypatch)
+    monkeypatch.setattr(hosted_service, "CODEX_MODES", CODEX_WITH_EDITS if codex_edits else CODEX_WITHOUT_EDITS)
+    app = create_app(str(tmp_path / "home"))
+    cfg = app.state.platform.config
+    cfg.default_provider, cfg.default_model = LOCAL
+    return app
+
+
+def _tools(app, scripts=None, **kw) -> NightTools:
+    svc = NightTools(app, scripts if scripts is not None else SCRIPTS, **kw)
+    app.state.platform.hosted = svc
+    return svc
+
+
+async def _queue(app, repo: Path, picks: list[dict[str, str]], words: str = TASK) -> tuple[int, dict]:
+    return await asgi(app, "POST", "/build/night", {"folder": str(repo), "words": words, "try_on": picks})
+
+
+def _card(app, task: dict) -> dict:
+    line = N.last_reply_line(messages_of(app, task["thread_id"]))
+    assert line is not None and isinstance(line.get(A.LINE_KEY), dict), line
+    return line[A.LINE_KEY]
+
+
+def _row(app, task_id: str) -> dict:
+    nights = M.list_summaries(app.state.platform.engine)
+    return next(r for n in nights for r in n["rows"] if r["id"] == task_id)
+
+
+TOOLS2 = [{"tool": "claude-code"}, {"tool": "codex"}]
+
+
+# --------------------------------------------------------------------------- #
+# DONE WHEN: a night council of two stand-in tools is on the morning row
+# with its suggestion
+# --------------------------------------------------------------------------- #
+
+
+async def test_a_night_council_of_two_tools_is_on_the_morning_row_with_its_card_and_suggestion(
+    tmp_path, monkeypatch,
+):
+    repo = make_calc_repo(tmp_path / "proj")
+    app = _app(tmp_path, monkeypatch)
+    _costs(monkeypatch)
+    svc = _tools(app)
+    say_yes_to_the_check(app, repo)
+    status, task = await _queue(app, repo, TOOLS2)
+    assert status == 201, task
+    assert task["try_on"] == TOOLS2, task["try_on"]
+
+    out = await night_routes.night_pass(app.state.d)
+    assert out["started"] == [task["id"]], out
+    ended = await _ended(app, task["id"], 120)
+    card = _card(app, ended)
+    assert card["council"] is True and card["check"], card
+    items = {i["id"]: i for i in card["items"]}
+    claude, codex = items["try1"], items["try2"]
+    assert (claude["kind"], claude["tool"], codex["tool"]) == ("tool", "claude-code", "codex")
+    # Each tool worked in its OWN copy, in the night's mode: changes files
+    # without asking, asks before anything else — never looser.
+    assert [b["mode"] for b in svc.created] == ["edits", "edits"], svc.created
+    assert len({b["folder"] for b in svc.created}) == 2
+    for b in svc.created:
+        assert Path(b["folder"]) != repo
+    for it in (claude, codex):
+        assert store.get(app.state.platform.engine, it["session"]).council_of.startswith(ended["thread_id"] + ":")
+    # The SAME check judged both: Codex passed, Claude Code failed.
+    assert codex["proof"]["tests"] == "passed" and claude["proof"]["tests"] == "failed", (codex, claude)
+    # The suggestion, from the card's own record.
+    assert card["suggestion"]["pick"] == "try2", card["suggestion"]
+    assert card["suggestion"]["words"].startswith("Suggested: Codex."), card["suggestion"]
+    # Never "done": the user picks one in the morning.
+    assert ended["state"] == N.NEEDS_YOU, (ended["state"], ended["notes"])
+    said = [n["text"] for n in ended["notes"] if n["kind"] == "attempts"]
+    assert said and said[-1].startswith("The council made 2 attempts and all 2 finished."), said
+    assert "Suggested: Codex." in said[-1], said
+
+    # THE MORNING: the task's row has the council's words and suggestion.
+    await night_routes.morning_pass(app.state.d, [task["id"]])
+    row = _row(app, task["id"])
+    assert row["state"] == N.NEEDS_YOU and row["try_on"] == 2, row
+    assert any("Suggested: Codex." in n for n in row["needs"]), row["needs"]
+    assert M.TRY_ON_NOTE in row["commit_note"], row["commit_note"]
+    # The user's own folder is untouched until they keep one.
+    assert (repo / "calc.py").read_bytes().startswith(b"def add(a, b):\n    return a - b")
+
+
+# --------------------------------------------------------------------------- #
+# a tool's card at night: declined after the night's wait, "needs you"
+# --------------------------------------------------------------------------- #
+
+
+async def test_a_tools_card_is_declined_after_the_nights_wait_and_its_attempt_needs_you(tmp_path, monkeypatch):
+    repo = make_calc_repo(tmp_path / "proj")
+    app = _app(tmp_path, monkeypatch)
+    _costs(monkeypatch)
+    svc = _tools(app, asks=("claude-code",))
+    say_yes_to_the_check(app, repo)
+    # The card-wait clock: every look is an hour later (the night's wait is
+    # 15 minutes by default) — measured, never slept.
+    ticks = itertools.count(0, 3600)
+    monkeypatch.setattr(CN, "NIGHT_CLOCK", lambda: float(next(ticks)))
+    status, task = await _queue(app, repo, TOOLS2)
+    assert status == 201, task
+    await night_routes.night_pass(app.state.d)
+    ended = await _ended(app, task["id"], 120)
+    N.flush_notes()
+    card = _card(app, ended)
+    claude = next(i for i in card["items"] if i.get("tool") == "claude-code")
+    codex = next(i for i in card["items"] if i.get("tool") == "codex")
+
+    # Declined through the service's own answer, as a timeout, with the
+    # night's words to the tool — never allowed.
+    assert len(svc.answers) == 1, svc.answers
+    sid, rid, decision, message, actor = svc.answers[0]
+    assert (sid, rid, decision, actor) == (claude["session"], "ask_claude-code", "deny", CN.ACTOR)
+    assert "left for the user" in message and "Claude Code asked to use Bash" in message, message
+    # Its attempt needs the user: never "Finished", never suggested.
+    assert claude["why"] == CN.NEEDS_YOU_WHY and claude["state"] == "stopped", claude
+    assert claude["words"].startswith("Needs you: Claude Code asked to use Bash at night"), claude["words"]
+    assert card["suggestion"]["pick"] == "try2", card["suggestion"]
+    assert codex["why"] == "finished"
+    # The task: "needs you", with what was declined kept for the morning.
+    task_now = N.get_task(app.state.platform.engine, task["id"])
+    assert task_now["state"] == N.NEEDS_YOU, task_now
+    declined = [n["text"] for n in task_now["notes"] if n["kind"] == "declined"]
+    assert declined and declined[0].startswith("Needs your OK: Claude Code asked to use Bash"), task_now["notes"]
+    words = next(n["text"] for n in task_now["notes"] if n["kind"] == "attempts")
+    assert "1 finished and 1 needs you" in words, words
+
+
+async def test_a_card_is_never_declined_before_the_nights_wait(monkeypatch):
+    """The wait is the night's ``night_card_wait_minutes``: a card younger
+    than that is left for the bell and the phone."""
+    now = [1000.0]
+    monkeypatch.setattr(CN, "NIGHT_CLOCK", lambda: now[0])
+
+    class Svc:
+        answered: list[str] = []
+
+        async def answer(self, sid, rid, decision, message="", answers=None, *, actor="app"):  # noqa: ANN001
+            self.answered.append(rid)
+            return {"ok": True}
+
+    live = _Live()
+    live.asks["a1"] = Ask(id="a1", kind="approval", tool="Bash")
+    turn = N.NightTurn(task_id="t", card_wait_s=900.0)
+    cards = CN.NightCards(turn, "Codex")
+    q: asyncio.Queue = asyncio.Queue()
+    svc = Svc()
+    assert await cards.look(svc, "s1", live, "try1", q) == 0
+    now[0] += 899.0
+    assert await cards.look(svc, "s1", live, "try1", q) == 0 and svc.answered == []
+    now[0] += 1.0
+    assert await cards.look(svc, "s1", live, "try1", q) == 1 and svc.answered == ["a1"]
+    kind, aid, event, _data = q.get_nowait()
+    assert (kind, aid, event) == ("frame", "try1", C.EV_DECLINED)
+
+
+def test_a_question_card_is_said_as_a_question_and_a_tool_card_by_its_tool_name_only():
+    assert CN.ask_words("Codex", Ask(id="1", kind="question", tool="ask_user")) == "Codex asked you a question"
+    ask = Ask(id="2", kind="approval", tool="Bash", data={"input": {"command": "rm -rf /"}})
+    assert CN.ask_words("Codex", ask) == "Codex asked to use Bash"
+
+
+# --------------------------------------------------------------------------- #
+# nothing pay-per-use starts; no tool works looser than the night's mode
+# --------------------------------------------------------------------------- #
+
+
+async def test_a_pay_per_use_tool_or_one_that_signs_in_by_itself_is_refused_when_queued(tmp_path, monkeypatch):
+    repo = make_calc_repo(tmp_path / "proj")
+    app = _app(tmp_path, monkeypatch)
+    _costs(monkeypatch, **{"codex-cli": "pay"})
+    app.state.platform.config.team_paid_cap_usd = 50.0  # even with room under the limit
+    svc = _tools(app)
+    status, out = await _queue(app, repo, TOOLS2)
+    assert status == 409, out
+    assert out["detail"].startswith("Codex is pay per use, and at night the council works only on your plans"), out
+    assert out["detail"].endswith("so the task was not queued."), out
+    status, out = await _queue(app, repo, [{"tool": "claude-code"}, {"tool": "antigravity"}])
+    assert status == 409 and out["detail"].startswith("Antigravity signs in by itself"), out
+    assert N.list_tasks(app.state.platform.engine) == [] and svc.created == []
+
+
+async def test_at_night_a_tool_that_became_pay_per_use_and_a_pay_model_never_start_and_the_others_run(
+    tmp_path, monkeypatch,
+):
+    """A task queued while its tools were on a plan: by night Codex bills per
+    use. Its row says "Did not start" and why; so does a model billed per
+    use at the $0 limit; Claude Code still runs."""
+    repo = make_calc_repo(tmp_path / "proj")
+    app = _app(tmp_path, monkeypatch)
+    world = wire_models(app, monkeypatch, World({}))
+    _costs(monkeypatch, **{"codex-cli": "pay"})
+    svc = _tools(app)
+    engine = app.state.platform.engine
+    task = N.add_task(engine, folder=str(repo), words=TASK,
+                      try_on=[{"tool": "claude-code"}, {"tool": "codex"},
+                              {"provider": CODEX[0], "model": CODEX[1]}])
+    await night_routes.night_pass(app.state.d)
+    ended = await _ended(app, task["id"], 120)
+    card = _card(app, ended)
+    items = {i["id"]: i for i in card["items"]}
+    assert [b["harness"] for b in svc.created] == ["claude-code"], svc.created
+    assert not [c for c in world.calls if c["provider"] == CODEX[0]], "a pay-per-use model ran at night"
+    assert items["try2"]["words"].startswith("Did not start: Codex is pay per use"), items["try2"]
+    assert items["try3"]["words"].startswith(A.NOT_STARTED), items["try3"]
+    assert items["try1"]["why"] == "finished", items["try1"]
+    assert ended["state"] == N.NEEDS_YOU, ended
+
+
+async def test_a_tool_with_no_mode_that_edits_without_asking_does_not_run_at_night(tmp_path, monkeypatch):
+    """Codex where it has no "Auto edits" (Windows), Grok and Pi: at night
+    every change they asked for would wait for nobody (or Pi would ask
+    nothing at all) — refused when queued, in words."""
+    for want in ("codex", "grok", "pi"):
+        with pytest.raises(C.CouncilRefused) as got:
+            monkeypatch.setattr(hosted_service, "CODEX_MODES", CODEX_WITHOUT_EDITS)
+            CN.night_mode(want)
+        assert "has no mode that changes files in its own copy without asking" in str(got.value), want
+    monkeypatch.setattr(hosted_service, "CODEX_MODES", CODEX_WITH_EDITS)
+    assert {w: CN.night_mode(w) for w in ("claude-code", "codex", "opencode", "antigravity")} == {
+        "claude-code": "edits", "codex": "edits", "opencode": "edits", "antigravity": "edits"}
+
+    repo = make_calc_repo(tmp_path / "proj")
+    app = _app(tmp_path, monkeypatch, codex_edits=False)
+    _costs(monkeypatch)
+    _tools(app)
+    status, out = await _queue(app, repo, TOOLS2)
+    assert status == 409 and out["detail"].startswith("Codex has no mode that changes files"), out
+
+
+async def test_queue_refusals_say_what_is_wrong_in_words(tmp_path, monkeypatch):
+    repo = make_calc_repo(tmp_path / "proj")
+    app = _app(tmp_path, monkeypatch)
+    _costs(monkeypatch)
+    _tools(app)
+    status, out = await _queue(app, repo, [{"tool": "claude-code"}])
+    assert status == 400 and out["detail"] == night_routes.COUNCIL_COUNT.format(n=1), out
+    status, out = await _queue(app, repo, [{"tool": "claude-code"}, {"tool": "claude-code"}])
+    assert status == 400 and out["detail"].startswith("Claude Code is picked twice"), out
+    status, out = await _queue(app, repo, [{"tool": "claude-code"}, {"tool": "vim"}])
+    assert status == 409 and "“vim” is not one of your coding tools" in out["detail"], out
+    status, out = await _queue(app, repo, [{"tool": "claude-code", "provider": "ollama"}, {"tool": "codex"}])
+    assert status == 400 and out["detail"] == night_routes.PICK_EMPTY, out
+    status, out = await _queue(app, repo, [{"tool": "claude-code"}, {}])
+    assert status == 400 and out["detail"] == night_routes.PICK_EMPTY, out
+    # A tool not signed in is said now, not in the morning.
+    app.state.platform.hosted.signed_out = ("codex",)
+    status, out = await _queue(app, repo, TOOLS2)
+    assert status == 409 and out["detail"].startswith("Codex is not signed in"), out
+    assert N.list_tasks(app.state.platform.engine) == []
+
+
+async def test_a_local_only_task_never_asks_a_coding_tool(tmp_path, monkeypatch):
+    repo = make_calc_repo(tmp_path / "proj")
+    app = _app(tmp_path, monkeypatch)
+    _costs(monkeypatch)
+    svc = _tools(app)
+    from iron_jarvis.daemon.routes.night import NightTaskBody, TryOnBody, add_night_task
+
+    body = NightTaskBody(folder=str(repo), words=TASK, try_on=[TryOnBody(tool="claude-code"), TryOnBody(tool="codex")])
+    with pytest.raises(N.NightRefused) as got:
+        await add_night_task(app.state.d, body, local_only=True)
+    assert "Local only" in str(got.value) and "Claude Code works in the cloud" in str(got.value)
+    # Queued before, and Local only by night: its rows say so; nothing starts.
+    task = N.add_task(app.state.platform.engine, folder=str(repo), words=TASK, try_on=TOOLS2, local_only=True)
+    await night_routes.night_pass(app.state.d)
+    ended = await _ended(app, task["id"], 120)
+    assert svc.created == [] and ended["state"] == N.FAILED, ended
+    err = next(n["text"] for n in ended["notes"] if n["kind"] == "error")
+    assert err.startswith(CN.NONE_STARTED.split(":")[0]) and "Local only" in err, err
+
+
+# --------------------------------------------------------------------------- #
+# the check at night: only one the user said yes to runs
+# --------------------------------------------------------------------------- #
+
+
+async def test_a_check_not_said_yes_to_is_not_run_at_night_and_the_suggestion_says_why(tmp_path, monkeypatch):
+    repo = make_calc_repo(tmp_path / "proj")
+    app = _app(tmp_path, monkeypatch)
+    _costs(monkeypatch)
+    _tools(app)
+    ran: list[str] = []
+    real = PROOF.run_checks
+
+    def run_checks(folder, command, *a, **kw):  # noqa: ANN001
+        ran.append(command)
+        return real(folder, command, *a, **kw)
+
+    monkeypatch.setattr(PROOF, "run_checks", run_checks)
+    # The folder proposes a check the user never said yes to (22-a's "ask").
+    monkeypatch.setattr(C, "the_check", lambda engine, row: {"state": "ask", "command": TEST_CMD})
+    status, task = await _queue(app, repo, TOOLS2)
+    assert status == 201, task
+    await night_routes.night_pass(app.state.d)
+    ended = await _ended(app, task["id"], 120)
+    card = _card(app, ended)
+    assert ran == [], "a check nobody said yes to ran at night"
+    assert all(i["proof"]["tests"] == "ask" and i["proof"]["command"] == TEST_CMD for i in card["items"]), \
+        [i.get("proof") for i in card["items"]]
+    assert card["suggestion"]["pick"] == "" and card["suggestion"]["words"] == C.NO_CONFIRMED_PICK, card
+    assert "review" not in card, "a reviewer was seated with no check to pass"
+
+
+# --------------------------------------------------------------------------- #
+# Emergency stop stops every seat
+# --------------------------------------------------------------------------- #
+
+
+async def test_emergency_stop_stops_every_seat_of_a_night_council(tmp_path, monkeypatch):
+    repo = make_calc_repo(tmp_path / "proj")
+    app = _app(tmp_path, monkeypatch)
+    _costs(monkeypatch)
+    svc = _tools(app, hang=("claude-code", "codex"))
+    app.state.platform.config.night_max_at_once = 2
+    status, task = await _queue(app, repo, TOOLS2)
+    assert status == 201, task
+    await night_routes.night_pass(app.state.d)
+    assert await until(lambda: len(svc.created) == 2 and len(svc.turns) == 2, 60), svc.created
+    started = N.get_task(app.state.platform.engine, task["id"])
+    app.state.platform.config.autonomy_kill_switch = True
+    stopped = await asyncio.to_thread(app.state.platform.orchestrator.stop_unattended)
+    assert f"turn:{started['turn_id']}" in stopped, stopped
+    ended = await _ended(app, task["id"], 60)
+    assert ended["state"] == N.STOPPED, ended
+    sessions = {r.id for r in store.list_rows(app.state.platform.engine) if getattr(r, "council_of", "")}
+    assert len(sessions) == 2 and sessions <= set(svc.interrupted), (sessions, svc.interrupted)
+    assert all(not t.running for t in svc.turns.values())
+    card = _card(app, ended)
+    assert [i["state"] for i in card["items"]] == ["stopped", "stopped"], card["items"]

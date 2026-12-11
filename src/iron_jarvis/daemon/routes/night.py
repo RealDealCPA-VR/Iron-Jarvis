@@ -79,6 +79,9 @@ NOT_A_REPO_NIGHT = (
 )
 MODEL_UNKNOWN = "That model is not in your model menu: {name}."
 TRY_ON_COUNT = "Try it on 2 or 3 models (you picked {n})."
+#: Next leaps 23-e: "Ask the council" with a coding tool in it.
+COUNCIL_COUNT = "Ask the council for 2 or 3 attempts (you picked {n})."
+PICK_EMPTY = "Each attempt is a coding tool or a model from the list."
 NO_TEAM = "You have no model team yet. Add members in Settings › Models › Model team first."
 MODEL_AND_TRY_ON = "Pick one model, or try it on several, not both."
 TEAM_AND_TRY_ON = "Use the team, or try it on several models, not both."
@@ -1315,14 +1318,21 @@ async def start_task(d: Any, task: dict[str, Any], plan: Any = None) -> bool:
             sealed = await _seal_or_say(d, task, row.id, git)
             picks = task.get("try_on") or []
             if picks:
+                # Next leaps 23-e (D-23.1, D-23.3): "Ask the council" at night —
+                # its seats, its check and its reviewer read NOW in the new
+                # session (``council_night.prepare_night``); a seat the night
+                # may not run is its own "Did not start" row.
+                from ...harness import council as _council
+                from ...harness import council_night as CN
                 from . import build_attempts as BA_routes
-                from .build import TryOnPick
 
-                body = SimpleNamespace(
-                    try_on=[TryOnPick(provider=p["provider"], model=p.get("model") or "") for p in picks],
-                    attachments=[], files=[], skill="", folder_skill="", command="",
-                )
-                lg = await BA_routes.maybe_start(d, row.id, task["words"], turn_id, body, started_by=N.BY_NIGHT)
+                try:
+                    prep = await CN.prepare_night(d, row.id, task["words"], picks)
+                except _council.CouncilRefused as exc:
+                    raise CreateRefused(str(exc)) from None
+                body = SimpleNamespace(try_on=[], attachments=[], files=[], skill="", folder_skill="", command="")
+                lg = await BA_routes.maybe_start(d, row.id, task["words"], turn_id, body, started_by=N.BY_NIGHT,
+                                                 council=prep)
                 if lg is None:
                     raise CreateRefused("The models to try it on could not be found in your model menu.")
             else:
@@ -1718,8 +1728,11 @@ async def night_loop(d: Any, on_tick: Any) -> None:
 
 
 class TryOnBody(BaseModel):
-    provider: str = Field(min_length=1, max_length=120)
+    #: A model from the menu — or (next leaps 23-e, "Ask the council") a
+    #: coding tool, ``tool`` (``hosted/words.LABELS``); one of the two.
+    provider: str = Field(default="", max_length=120)
     model: str = Field(default="", max_length=300)
+    tool: str = Field(default="", max_length=40)
 
 
 class NightTaskBody(BaseModel):
@@ -1827,13 +1840,30 @@ def _menu_pairs(d: Any) -> "set[tuple[str, str]] | None":
     return {(str(r.get("provider") or ""), str(r.get("model") or "")) for r in rows}
 
 
-async def _check_models(d: Any, provider: str, model: str, team: bool, picks: list[dict[str, str]]) -> None:
+async def _check_models(d: Any, provider: str, model: str, team: bool, picks: list[dict[str, str]],
+                        *, local_only: bool = False) -> None:
+    from ...harness import council_night as CN
+
+    tools = CN.tool_picks(picks)
     if picks and (provider or model):
         raise N.NightRefused(MODEL_AND_TRY_ON)
     if picks and team:
         raise N.NightRefused(TEAM_AND_TRY_ON)
     if picks and not 2 <= len(picks) <= 3:
-        raise N.NightRefused(TRY_ON_COUNT.format(n=len(picks)))
+        raise N.NightRefused((COUNCIL_COUNT if tools else TRY_ON_COUNT).format(n=len(picks)))
+    if tools:
+        # Next leaps 23-e (D-23.3): what the night would refuse a coding tool
+        # is said NOW, not in the morning: one of the user's tools, installed,
+        # signed in, with the night's mode, on a plan or local.
+        twice = next((t for n, t in enumerate(tools) if t in tools[:n]), "")
+        if twice:
+            from ...hosted import words as W
+
+            raise N.NightRefused(f"{W.label(twice)} is picked twice. Pick each tool or model once.")
+        why = await asyncio.to_thread(CN.queue_problem, d.platform, picks, local_only=local_only)
+        if why:
+            raise N.NightRefused(why, 409)
+        picks = [p for p in picks if not p.get("tool")]
     if model and not provider:
         raise N.NightRefused("Pick the model from the model menu (its provider is missing).")
     if team:
@@ -1856,7 +1886,20 @@ async def _check_models(d: Any, provider: str, model: str, team: bool, picks: li
 
 
 def _picks(raw: "list[TryOnBody] | None") -> list[dict[str, str]]:
-    return [{"provider": p.provider.strip(), "model": (p.model or "").strip()} for p in (raw or [])]
+    out: list[dict[str, str]] = []
+    for p in raw or []:
+        tool = (p.tool or "").strip()
+        if tool:
+            # Next leaps 23-e: a coding tool of the council (a model's fields
+            # with it would be a second, different pick: refused).
+            if (p.provider or "").strip() or (p.model or "").strip():
+                raise N.NightRefused(PICK_EMPTY)
+            out.append({"tool": tool})
+        elif (p.provider or "").strip():
+            out.append({"provider": p.provider.strip(), "model": (p.model or "").strip()})
+        else:
+            raise N.NightRefused(PICK_EMPTY)
+    return out
 
 
 async def add_night_task(d: Any, body: NightTaskBody, *, local_only: bool = False) -> dict[str, Any]:
@@ -1877,7 +1920,8 @@ async def add_night_task(d: Any, body: NightTaskBody, *, local_only: bool = Fals
     picks = _picks(body.try_on)
     if body.issue and picks:
         raise N.NightRefused(ISSUE_AND_TRY_ON)
-    await _check_models(d, body.provider.strip(), body.model.strip(), body.team, picks)
+    await _check_models(d, body.provider.strip(), body.model.strip(), body.team, picks,
+                        local_only=local_only is True)
     account = await _check_account(d, body.account, body.provider.strip(), body.model.strip(), picks)
     if body.issue:
         # 26-c: the issue is read NOW through the user's own gh (it must be
@@ -2113,7 +2157,8 @@ def register(app: FastAPI, d: Any) -> None:
             team = changes.get("team", current["team"])
             picks = changes.get("try_on", current["try_on"])
             if any(k in changes for k in ("provider", "model", "team", "try_on")):
-                await _check_models(d, provider, model, bool(team), list(picks or []))
+                await _check_models(d, provider, model, bool(team), list(picks or []),
+                                    local_only=current.get("local_only") is True)
             if "account" in fields and body.account is not None:
                 changes["account"] = body.account
             account = changes.get("account", current.get("account", ""))

@@ -217,10 +217,12 @@ NOTHING_CHANGED = "Nothing changed, so nothing was committed."
 EMERGENCY_NOT_COMMITTED = (
     "Emergency stop was on, so Iron Jarvis did not commit its work; it is still in its branch folder."
 )
-TRY_ON_NOTE = "It was tried on several models, each on its own branch: open the session to keep one."
+#: Next leaps 23-e (D-23.1): a night task asked of the council (Tonight's
+#: "Ask the council", once "Try it on several models").
+TRY_ON_NOTE = "The council's attempts each worked on a branch of their own: open the session to keep one."
 #: Third plan NA1: the same task when none of its attempts finished (its
 #: reason is the row's failure line, ``attempts.card_reading``).
-TRY_ON_NONE_NOTE = "It was tried on several models, each on its own branch; none finished."
+TRY_ON_NONE_NOTE = "The council's attempts each worked on a branch of their own; none finished."
 
 
 def commit_note_words(branch: str, sha: str) -> str:

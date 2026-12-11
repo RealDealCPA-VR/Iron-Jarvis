@@ -167,7 +167,9 @@ class NightTaskRecord(SQLModel, table=True):
     #: it starts (``iron_proxy.choice``); additive — NULL on an older table
     #: reads as "".
     account: str = ""
-    #: "Try on" (v1.397.0 attempts): ``[{provider, model}]``, 2 or 3.
+    #: "Try on" (v1.397.0 attempts): ``[{provider, model}]``, 2 or 3. Next
+    #: leaps 23-e ("Ask the council"): a pick may be a coding tool,
+    #: ``{tool}`` (``hosted/words.LABELS``).
     try_on_json: str = ""
     #: The order queued tasks start in (smallest first).
     position: int = Field(default=0, index=True)
@@ -325,7 +327,10 @@ def try_on_of(row: Any) -> list[dict[str, str]]:
         return []
     out: list[dict[str, str]] = []
     for p in raw if isinstance(raw, list) else []:
-        if isinstance(p, dict) and str(p.get("provider") or "").strip():
+        if isinstance(p, dict) and str(p.get("tool") or "").strip():
+            # Next leaps 23-e: a coding tool of the council.
+            out.append({"tool": str(p["tool"]).strip()[:40]})
+        elif isinstance(p, dict) and str(p.get("provider") or "").strip():
             out.append({"provider": str(p["provider"]).strip(), "model": str(p.get("model") or "").strip()})
     return out
 

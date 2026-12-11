@@ -1118,6 +1118,15 @@ LOCAL_ONLY_NIGHT_TEAM = (
 )
 
 
+#: Next leaps 23-e: a coding tool of the council works on its own vendor's
+#: service (or signs in by itself), which a Local only chat cannot vouch for.
+LOCAL_ONLY_NIGHT_TOOL = (
+    "This chat is Local only, so a night task queued from it cannot ask a coding tool to do it (a coding tool "
+    "works in the cloud, or Iron Jarvis cannot tell where). Ask the council with models on this PC or your "
+    "network instead, or queue it from a chat that is not Local only."
+)
+
+
 #: 24-b: a board card's work runs on its session's own model, which a Local
 #: only chat cannot vouch for.
 LOCAL_ONLY_NIGHT_CARD = (
@@ -1144,6 +1153,8 @@ def _local_only_night_problem(platform: Any, args: dict[str, Any]) -> str:
     manager = getattr(platform, "providers", None)
     pairs: list[tuple[str, str]] = []
     picks = [p for p in (args.get("try_on") or []) if isinstance(p, dict)]
+    if any(str(p.get("tool") or "").strip() for p in picks):
+        return LOCAL_ONLY_NIGHT_TOOL
     if picks:
         pairs = [(str(p.get("provider") or "").strip(), str(p.get("model") or "").strip()) for p in picks]
     else:
@@ -1198,7 +1209,7 @@ class NightTaskAddTool(_BuildTool):
         "else the user is asked which folder; never guess one). It runs on its own, unattended, inside the night window from Settings, on a branch of "
         "its own. Optional: `provider` and `model` (as the model list names them), `account` (an account "
         "of that model's vendor), `team` true to let the model hand pieces to the user's model team, or "
-        "`try_on` [{provider, model}] (2 or 3) to try it on several models. `issue` (a number) queues a "
+        "`try_on` (2 or 3 of [{provider, model}] or [{tool}]: claude-code, codex …) to ask the council, which does it several ways at once and suggests one. `issue` (a number) queues a "
         "GitHub issue of the folder's own repository instead (\"queue issue 12 for tonight\"): its words are "
         "then Iron Jarvis's own, so leave `words` out unless the user said more. `card` (a card id from "
         "coding_board, like code:… or tool:…) queues that board card's work instead (\"do the cart fix "
@@ -1217,7 +1228,8 @@ class NightTaskAddTool(_BuildTool):
             "team": {"type": "boolean"},
             "try_on": {
                 "type": "array",
-                "items": {"type": "object", "properties": {"provider": {"type": "string"}, "model": {"type": "string"}}},
+                "items": {"type": "object", "properties": {"provider": {"type": "string"}, "model": {"type": "string"},
+                                                           "tool": {"type": "string"}}},
             },
             "issue": {"type": "integer"},
             "card": {"type": "string"},
@@ -1315,7 +1327,9 @@ class NightTaskAddTool(_BuildTool):
         if local_problem:
             return ToolResult(ok=False, error=local_problem)
         try:
-            picks = [TryOnBody(provider=str(p.get("provider") or ""), model=str(p.get("model") or ""))
+            # Next leaps 23-e: a pick may be a coding tool of the council ({tool}).
+            picks = [TryOnBody(provider=str(p.get("provider") or ""), model=str(p.get("model") or ""),
+                               tool=str(p.get("tool") or ""))
                      for p in (args.get("try_on") or []) if isinstance(p, dict)]
             if args.get("issue") not in (None, "", 0) and not _issue_number(args.get("issue")):
                 return ToolResult(ok=False, error="Say which GitHub issue by its number, for example 12.")

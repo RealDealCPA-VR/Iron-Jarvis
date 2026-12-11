@@ -513,6 +513,11 @@ class Prepared:
     #: Review 2 of 23-d: plain copies because Git is not on this PC (the card
     #: then neither says the folder is not a repository nor offers to make it one).
     no_git: bool = False
+    #: Next leaps 23-e: a NIGHT council (``council_night.prepare_night``, no
+    #: start card): the seats the night refused, by index, each a "Did not
+    #: start" row while the others run.
+    night_refused: dict[int, str] = field(default_factory=dict)
+    night: bool = False
 
     def fingerprint(self) -> str:
         body = json.dumps({"seats": [s.facts() for s in self.seats],
@@ -862,10 +867,15 @@ class Run:
     #: and the card's ``review`` record once it read (or did not).
     reviewer: "ReviewerSeat | None" = None
     review: "dict[str, Any] | None" = None
+    #: Next leaps 23-e: a night council — a check the user has not said yes
+    #: to is not run (nobody pressed Start on a card that showed it), and a
+    #: tool's cards are declined after the night's card wait.
+    night: bool = False
 
     @property
     def command(self) -> str:
-        if self.check.get("state") in ("run", "ask"):
+        state = self.check.get("state")
+        if state == "run" or (state == "ask" and not self.night):
             return str(self.check.get("command") or "")
         return ""
 
@@ -913,6 +923,8 @@ EV_SESSION = "council_session"
 EV_STATE = "council_state"
 EV_DONE = "council_done"
 EV_PROOF = "council_proof"
+#: Next leaps 23-e: a tool's card declined at night (``council_night.NightCards``).
+EV_DECLINED = "council_declined"
 
 #: A Build › Code reply's ending as an attempt's.
 _TURN_DONE = {"done", "completed"}
@@ -1026,6 +1038,17 @@ async def run_tool(platform: Any, plan: Any, a: Any, queue: "asyncio.Queue") -> 
 
         level = normalize_approval_mode(getattr(watch, "level", "")) if watch is not None else ""
         mode = str(seat.mode if seat else "")
+        # Next leaps 23-e: at night (the night task's ``NightTurn`` is armed in
+        # this lane's context) its cards wait the night's card wait, then are
+        # declined — never answered yes, never left waiting till morning.
+        from . import night as _night
+
+        night_turn = _night.current() if getattr(run, "night", False) else None
+        cards = None
+        if night_turn is not None:
+            from .council_night import NightCards
+
+            cards = NightCards(night_turn, a.target.label)
         while not turn.finished.is_set():
             with contextlib.suppress(asyncio.TimeoutError):
                 await asyncio.wait_for(turn.finished.wait(), timeout=LOOK_S)
@@ -1060,6 +1083,8 @@ async def run_tool(platform: Any, plan: Any, a: Any, queue: "asyncio.Queue") -> 
                         "steps": summarize(events, turn.id).get("steps", 0)})))
                     return
             live = svc.live.get(sid)
+            if cards is not None and live is not None:
+                await cards.look(svc, sid, live, a.id, queue)
             waiting = bool(live is not None and getattr(live, "asks", None))
             steps = sum(1 for e in list(turn.events) if e.get("type") == "tool" and e.get("status") == "done"
                         and not e.get("parent"))
@@ -1107,6 +1132,13 @@ async def check_copy(platform: Any, plan: Any, a: Any, queue: "asyncio.Queue") -
     run: Run = plan.council
     command = run.command
     turn_key = f"{plan.turn_id}.{a.id}"
+    if not command and run.night and run.check.get("state") == "ask" and run.check.get("command"):
+        # Next leaps 23-e: at night a command the user has not said yes to in
+        # this folder is not run (said on the row; the suggestion says why).
+        rec = PROOF._record(turn_key, PROOF.TESTS_ASK, PROOF.WHY_ASK,  # noqa: SLF001
+                            command=str(run.check.get("command") or ""))
+        queue.put_nowait(("frame", a.id, EV_PROOF, json.dumps(slim_proof(rec))))
+        return
     if not command:
         why = PROOF.WHY_FOLDER_FILE if run.check.get("state") == "off" and run.check.get("why") != "you" \
             else PROOF.WHY_YOU if run.check.get("state") == "off" else PROOF.WHY_NO_COMMAND
@@ -1254,6 +1286,12 @@ def not_archived_notes(items: list[dict[str, Any]], left: Any) -> list[str]:
 NO_PICK = "No suggestion: no attempt passed its tests."
 #: No attempt was checked (the folder has no check): nothing to pass.
 NO_CHECK_PICK = "No suggestion: there was no check to pass, so Iron Jarvis cannot tell which attempt works."
+#: Next leaps 23-e: at night the folder's check was not run because the user
+#: has not said yes to it yet.
+NO_CONFIRMED_PICK = (
+    "No suggestion: you have not said yes to this folder's check yet, and nobody is there at night to say it, "
+    "so Iron Jarvis did not run it and cannot tell which attempt works."
+)
 #: The reviewer's verdicts as the card keeps them.
 APPROVE = "approve"
 CHANGES = "changes"
@@ -1433,7 +1471,9 @@ def suggest(items: list[dict[str, Any]], review: "dict[str, Any] | None" = None)
     if not ranked:
         checked = any(isinstance(it.get("proof"), dict) and it["proof"].get("tests") in ("passed", "failed")
                       for it in rows)
-        words = NO_PICK if checked else NO_CHECK_PICK
+        not_confirmed = any(isinstance(it.get("proof"), dict) and it["proof"].get("tests") == "ask"
+                            for it in rows)
+        words = NO_PICK if checked else NO_CONFIRMED_PICK if not_confirmed else NO_CHECK_PICK
         summary = " ".join(_short_line(it) + "." for it in rows)
         return {"pick": "", "label": "", "reason": "", "words": words,
                 "summary": (summary + " " + words).strip(), "ranked": []}
@@ -2213,7 +2253,7 @@ def saved_suggestion(raw: Any) -> "dict[str, Any] | None":
 
 
 __all__ = [
-    "CouncilRefused", "KIND_MODEL", "KIND_TOOL", "NO_CHECK_PICK", "NO_PICK", "PLAN_CHANGED", "PLAN_GONE",
+    "CouncilRefused", "EV_DECLINED", "KIND_MODEL", "KIND_TOOL", "NO_CHECK_PICK", "NO_CONFIRMED_PICK", "NO_PICK", "PLAN_CHANGED", "PLAN_GONE",
     "Prepared", "REVIEWER", "ReviewEntry", "ReviewJob", "ReviewResult", "ReviewerSeat", "Run", "Seat",
     "TITLE", "archiver", "attempt_change", "changed", "changed_lines", "check_copy", "check_words",
     "eligible", "first_message", "handoff_text", "keep_plan", "level_step", "member_sessions",

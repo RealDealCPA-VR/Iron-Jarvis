@@ -1484,6 +1484,10 @@ class Attempt:
     #: repository (``folder_copies``: ``{copy, manifest, manifest_sha,
     #: folder}``); empty for an attempt on its own branch.
     copy: dict[str, str] = field(default_factory=dict)
+    #: Next leaps 23-e: what a tool attempt asked for at night that was
+    #: declined after the night's card wait (``council_night.NightCards``):
+    #: it then ends "Needs you", never "Finished".
+    declined: list[str] = field(default_factory=list)
 
     def metered_usd(self) -> float:
         """The METERED dollars this attempt spent (a subscription's list-price
@@ -1660,8 +1664,13 @@ class Attempt:
         """Next leaps 23-a: a council lane's own side frames — a tool
         attempt's session, its state while its tool works, how its reply
         ended, and the ONE check of its copy (any attempt of a council)."""
-        from .council import EV_DONE, EV_PROOF, EV_SESSION, EV_STATE, slim_proof
+        from .council import EV_DECLINED, EV_DONE, EV_PROOF, EV_SESSION, EV_STATE, slim_proof
 
+        if event == EV_DECLINED:
+            what = " ".join(str(data.get("what") or "").split())[:200]
+            if what and len(self.declined) < 20:
+                self.declined.append(what)
+            return True
         if event == EV_PROOF:
             self.proof = slim_proof(data)
             return True
@@ -1718,6 +1727,14 @@ class Attempt:
             if not self.t0:
                 # Third plan NA7: Stop reached it while it waited its turn.
                 self.words = STOPPED_BEFORE_START
+        elif self.target.kind == "tool" and self.declined:
+            # Next leaps 23-e: a card it raised at night was declined after
+            # the night's wait — it skipped a step, so it needs the user,
+            # whatever its own reply said (never "Finished", never suggested).
+            from .council_night import NEEDS_YOU_WHY, NEEDS_YOU_WORDS
+
+            self.state, self.why = "stopped", NEEDS_YOU_WHY
+            self.words = _short(NEEDS_YOU_WORDS.format(what=self.declined[0]), 600)
         elif self.target.kind == "tool" and not self.done and self.tool_status in _TOOL_ENDINGS:
             # Next leaps 23-a: how the tool's own reply ended in its session.
             self.state, self.why, self.words = _TOOL_ENDINGS[self.tool_status]
@@ -1763,7 +1780,8 @@ class Attempt:
 
 
 #: Next leaps 23-a: the side frames of a council's lanes (``council.EV_*``).
-_COUNCIL_EVENTS = frozenset({"council_session", "council_state", "council_done", "council_proof"})
+_COUNCIL_EVENTS = frozenset({"council_session", "council_state", "council_done", "council_proof",
+                             "council_declined"})
 #: How a tool attempt's reply ended in its own session, when it did not
 #: finish: (state, why, words).
 _TOOL_ENDINGS = {
@@ -2787,6 +2805,8 @@ def card_reading(raw: Any) -> "dict[str, Any] | None":
             "id": str(it.get("id") or ""),
             "label": str(it.get("label") or it.get("model") or it.get("provider") or "a model"),
             "finished": it.get("state") == "done",
+            # Next leaps 23-e: a tool attempt whose card was declined at night.
+            "needs_you": it.get("why") == "needs_you",
             "ended": _item_ended(it),
             "usage": dict(usage),
             "account": str(it.get("account_name") or ""),
@@ -2794,10 +2814,24 @@ def card_reading(raw: Any) -> "dict[str, Any] | None":
             "model": str(it.get("served_model") or it.get("model") or ""),
         })
     done = sum(1 for i in items if i["finished"])
+    needs = sum(1 for i in items if i["needs_you"])
     total = len(items)
     rest = total - done
     tried = f"It was tried on {total} model{'s' if total != 1 else ''}"
-    if done:
+    if card.get("council") is True:
+        # Next leaps 23-e (D-23.1): a council's attempts are tools and models.
+        tried = f"The council made {total} attempt{'s' if total != 1 else ''}"
+    if needs:
+        # Next leaps 23-e: a tool's card declined at night — the task needs
+        # the user (choose one, or finish what it skipped), never "failed"
+        # and never "done".
+        did_not = rest - needs
+        parts = ([f"{done} finished"] if done else []) + [f"{needs} {'needs' if needs == 1 else 'need'} you"] + \
+            ([f"{did_not} did not finish"] if did_not else [])
+        said = (f"{tried}: " + ", ".join(parts[:-1]) + (" and " if len(parts) > 1 else "") + parts[-1] +
+                ". Open the session to see what each asked for and keep the one you want.")
+        state = READ_NEEDS_YOU
+    elif done:
         if rest:
             said = (f"{tried}: {done} finished and {rest} did not. Choose one: open the session "
                     "and keep the one you want.")
@@ -2809,6 +2843,11 @@ def card_reading(raw: Any) -> "dict[str, Any] | None":
         each = "; ".join(f"{i['label']}: {i['ended'].rstrip('.')}" for i in items)
         said = f"{tried} and none finished ({each})."
         state = READ_FAILED
+    suggestion = card.get("suggestion") if isinstance(card.get("suggestion"), dict) else None
+    if state == READ_NEEDS_YOU and suggestion is not None and str(suggestion.get("words") or "").strip():
+        # Next leaps 23-e: the council's own suggestion (Iron Jarvis's words,
+        # from the card's record) reaches the morning's row and its notice.
+        said = f"{said} {str(suggestion['words']).strip()}"
     return {"state": state, "words": said, "finished": done, "ended": rest, "items": items}
 
 
