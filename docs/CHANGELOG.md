@@ -16,7 +16,7 @@
 
 ## v1.717.0
 
-**Ctrl K can do a simple request right in the search box.** Press Ctrl K and type a change in plain words, such as "turn on dark mode" or "pause the backup schedule".
+**Search by meaning finds past chats and past work too.** With **search by meaning** on, Iron Jarvis now finds an old conversation, an agent run or a piece of work by what it was about, not only by its words. **Ctrl K can do a simple request right in the search box.** Press Ctrl K and type a change in plain words, such as "turn on dark mode" or "pause the backup schedule".
 
 ## v1.716.0
 
