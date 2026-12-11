@@ -2173,6 +2173,13 @@ class Orchestrator:
             stopped.extend(_stop_checks(self.p))
         except Exception:  # noqa: BLE001 — the rest of the stop still happened
             log.exception("Emergency stop could not stop the Code-view checks")
+        # 22-d: and a check of a Build terminal's folder ("Check this folder").
+        try:
+            from ..terminals.folder_check import stop_all as _stop_terminal_checks
+
+            stopped.extend(_stop_terminal_checks())
+        except Exception:  # noqa: BLE001 — the rest of the stop still happened
+            log.exception("Emergency stop could not stop the terminals' checks")
         # 07-b: a recorded task running in the Jarvis browser from its
         # schedule has no Session row: it stops before its next step, and its
         # run row says Emergency stop stopped it.

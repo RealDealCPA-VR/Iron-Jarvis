@@ -1,0 +1,470 @@
+"""22-d (R5.13): a terminal's coding tool can be checked too
+(``terminals/folder_check``).
+
+When the coding tool in a Build terminal goes QUIET at its prompt after the
+terminal printed and its folder changed, the terminal's row offers "Check this
+folder"; the press runs the SAME check as Build › Code (``hosted/proof``) and
+the terminal's own side line shows the same line. It never runs by itself:
+working, blocked and unknown offer nothing, and reading the terminals never
+starts a check.
+
+Terminals are real ``TerminalSession`` objects on the in-process
+``FakeBackend`` (never a real shell or coding tool, ``docs/rules/ci.md``); the
+recorded tails are fed through the session's own ``_ingest``; the folders are
+real git repositories; the check runs a REAL command through ``core/procs``.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import subprocess
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from iron_jarvis.daemon.app import create_app
+from iron_jarvis.harness import folder_defaults as FD
+from iron_jarvis.hosted import proof as PROOF
+from iron_jarvis.terminals import TerminalManager
+from iron_jarvis.terminals import folder_check as FC
+from iron_jarvis.terminals.backend import FakeBackend
+
+from ._build_app_helpers_v1409 import client, until
+
+#: A FAILURE bound for a wait on a real check run, never a speed claim.
+WAIT_S = 120.0
+
+#: Recorded tails (``tests/test_build_panes_v1217.py``'s captures).
+WORKING = "Thinking…\n· Editing src/app.py…\n  esc to interrupt\n"
+IDLE = "Updated src/app.py and added test_new.py.\nAll set — the tests pass.\n> "
+BLOCKED = "Edit src/app.py?\n  1. Yes\n  2. No\n"
+UNKNOWN = "compiled 3 modules\nwrote build/out.js\nsize 12 kB\ngzip 4 kB\n"
+
+CHECK_SCRIPT = '''\
+import pathlib, sys, time
+here = pathlib.Path(__file__).resolve().parent
+with (here / "runs.txt").open("a", encoding="utf-8") as fh:
+    fh.write("run\\n")
+if len(sys.argv) > 1 and sys.argv[1] == "sleep":
+    (here / "started.txt").write_text("started", encoding="utf-8")
+    time.sleep(60)
+    (here / "finished.txt").write_text("finished", encoding="utf-8")
+    sys.exit(0)
+print("F")
+print("=========================== 1 failed in 0.01s ===========================")
+sys.exit(1)
+'''
+
+
+@pytest.fixture(autouse=True)
+def _clean(monkeypatch):
+    """No real shells, a clock the test moves, and no state between tests."""
+    monkeypatch.setattr("iron_jarvis.terminals.session.default_backend", lambda: FakeBackend())
+    clock = SimpleNamespace(t=1000.0)
+    monkeypatch.setattr(FC, "_now", lambda: clock.t)
+    FC.reset()
+    yield clock
+    FC.reset()
+
+
+def git(folder: Path, *args: str) -> None:
+    subprocess.run(["git", "-c", "user.email=t@example.invalid", "-c", "user.name=T", *args], cwd=folder,
+                   check=True, capture_output=True)
+
+
+@pytest.fixture
+def repo(tmp_path):
+    folder = tmp_path / "work"
+    folder.mkdir()
+    git(folder, "init", "-q")
+    (folder / "app.py").write_text("x = 1\n", encoding="utf-8")
+    git(folder, "add", "-A")
+    git(folder, "commit", "-q", "-m", "start")
+    return folder
+
+
+@pytest.fixture
+def tools(tmp_path):
+    """The check script and its run counter live OUTSIDE the terminal's folder."""
+    d = tmp_path / "tools"
+    d.mkdir()
+    (d / "check.py").write_text(CHECK_SCRIPT, encoding="utf-8")
+    return d
+
+
+def command(tools: Path, *extra: str) -> str:
+    return " ".join(f'"{p}"' for p in [sys.executable, str(tools / "check.py"), *extra])
+
+
+def runs(tools: Path) -> int:
+    f = tools / "runs.txt"
+    return len(f.read_text(encoding="utf-8").splitlines()) if f.exists() else 0
+
+
+def terminal(folder: Path, cli: "str | None" = "claude"):
+    m = TerminalManager()
+    return m, m.create(cwd=str(folder), backend=FakeBackend(), agent_cli=cli)
+
+
+def read(session):
+    return FC.row_for(session, session.activity())
+
+
+def feed(session, text: str) -> None:
+    session._ingest(text.encode("utf-8"))
+
+
+def change(folder: Path) -> None:
+    (folder / "app.py").write_text("x = 2\n", encoding="utf-8")
+    (folder / "test_new.py").write_text("def test_x():\n    assert True\n", encoding="utf-8")
+
+
+def offered(view) -> bool:
+    return bool(view and view.get("offer"))
+
+
+def quiet_after_work(session, folder: Path, clock) -> None:
+    """The tool worked (the first read takes the folder's state), changed the
+    folder, and went quiet at its prompt."""
+    feed(session, WORKING)
+    assert not offered(read(session))
+    change(folder)
+    feed(session, IDLE)
+    clock.t += FC.READ_EVERY_S + 1
+
+
+# --------------------------------------------------------------------------- #
+# The offer
+# --------------------------------------------------------------------------- #
+def test_a_recorded_tail_that_reads_idle_offers_the_press(repo, _clean):
+    _m, s = terminal(repo)
+    quiet_after_work(s, repo, _clean)
+    assert s.activity().state.value == "idle"
+    view = read(s)
+    assert offered(view), view
+
+
+def test_unknown_offers_nothing(repo, _clean):
+    """An unknown state does not prove the work ended (``agent_state``)."""
+    _m, s = terminal(repo)
+    feed(s, WORKING)
+    read(s)
+    change(repo)
+    feed(s, "\n" * 30 + UNKNOWN)
+    _clean.t += FC.READ_EVERY_S + 1
+    assert s.activity().state.value == "unknown"
+    assert not offered(read(s))
+
+
+@pytest.mark.parametrize("tail", [WORKING, BLOCKED])
+def test_working_or_blocked_offers_nothing_and_takes_the_offer_away(repo, _clean, tail):
+    _m, s = terminal(repo)
+    quiet_after_work(s, repo, _clean)
+    assert offered(read(s))
+    feed(s, "\n" * 30 + tail)
+    _clean.t += FC.READ_EVERY_S + 1
+    assert s.activity().state.value in ("working", "blocked")
+    assert not offered(read(s))
+
+
+def test_a_folder_that_did_not_change_offers_nothing(repo, _clean):
+    _m, s = terminal(repo)
+    feed(s, WORKING)
+    read(s)
+    feed(s, IDLE)
+    _clean.t += FC.READ_EVERY_S + 1
+    assert not offered(read(s))
+
+
+def test_quiet_with_nothing_printed_since_the_first_look_offers_nothing(repo, _clean):
+    """The folder changed while the terminal printed nothing (the user's
+    editor): not the tool's work."""
+    _m, s = terminal(repo)
+    feed(s, IDLE)
+    read(s)
+    change(repo)
+    _clean.t += FC.READ_EVERY_S + 1
+    assert not offered(read(s))
+
+
+def test_a_folder_that_is_not_a_repository_is_never_offered(tmp_path, _clean):
+    folder = tmp_path / "plain"
+    folder.mkdir()
+    _m, s = terminal(folder)
+    quiet_after_work(s, folder, _clean)
+    assert not offered(read(s))
+
+
+def test_a_plain_shell_is_never_offered(repo, _clean):
+    _m, s = terminal(repo, cli=None)
+    feed(s, "PS C:\\work> ")
+    read(s)
+    change(repo)
+    feed(s, "PS C:\\work> \n")
+    _clean.t += FC.READ_EVERY_S + 1
+    assert not offered(read(s))
+
+
+def test_reading_is_paced_and_a_quiet_terminal_costs_no_git_read(repo, _clean, monkeypatch):
+    calls: list[str] = []
+    real = FC.snapshot
+
+    def counted(folder):
+        calls.append(folder)
+        return real(folder)
+
+    monkeypatch.setattr(FC, "snapshot", counted)
+    _m, s = terminal(repo)
+    quiet_after_work(s, repo, _clean)
+    assert offered(read(s))
+    assert len(calls) == 2  # the first look, then the quiet one
+    for _ in range(5):  # quiet, nothing printed: no git read at all
+        _clean.t += FC.READ_EVERY_S + 1
+        read(s)
+    assert len(calls) == 2
+    feed(s, "\n> ")  # it printed while quiet: one read
+    read(s)
+    assert len(calls) == 3
+    feed(s, "\n> ")  # it printed again, moments after that read: none
+    _clean.t += 1
+    read(s)
+    assert len(calls) == 3
+    _clean.t += FC.READ_EVERY_S
+    read(s)
+    assert len(calls) == 4
+
+
+def test_reading_the_terminals_never_starts_a_check(repo, _clean, monkeypatch):
+    def refuse(*_a, **_k):
+        raise AssertionError("a check ran by itself")
+
+    monkeypatch.setattr(PROOF, "run_checks", refuse)
+    _m, s = terminal(repo)
+    quiet_after_work(s, repo, _clean)
+    for _ in range(3):
+        assert offered(read(s))
+        _clean.t += FC.READ_EVERY_S + 1
+    assert (FC.state_of(s.id) or {}).get("state") is None
+
+
+def test_the_status_reader_reads_renames_and_new_files():
+    out = "\0".join([
+        "# branch.oid 0123abcd", "# branch.head main",
+        "1 .M N... 100644 100644 100644 aaa bbb src/a b.py",
+        "2 R. N... 100644 100644 100644 aaa bbb R100 new name.py", "old name.py",
+        "? notes/new.txt", "u UU N... 100644 100644 100644 100644 a b c clash.py", "",
+    ])
+    head, entries = FC.parse_status(out)
+    assert head == "0123abcd"
+    assert entries == [(".M", "src/a b.py"), ("R.", "new name.py"), ("?", "notes/new.txt"), ("u", "clash.py")]
+
+
+# --------------------------------------------------------------------------- #
+# The press (through the real routes)
+# --------------------------------------------------------------------------- #
+@pytest.fixture
+def app(tmp_path):
+    return create_app(str(tmp_path / "home"))
+
+
+def keep(app, folder: Path, cmd: str) -> None:
+    FD.save_checks(app.state.platform.engine, str(folder), {
+        "command": cmd, "confirmed_at": "2026-12-10T10:00:00Z", "source": "chat"})
+
+
+async def open_terminal(c, folder: Path) -> str:
+    r = await c.post("/terminals", json={"cwd": str(folder), "agent_cli": "claude"})
+    assert r.status_code == 200, r.text
+    return r.json()["id"]
+
+
+async def activity_check(c, tid: str):
+    r = await c.get("/terminals/activity")
+    assert r.status_code == 200, r.text
+    return next((p.get("check") for p in r.json()["panes"] if p["id"] == tid), None)
+
+
+async def done(c, tid: str):
+    async def ready():
+        got = await activity_check(c, tid)
+        return got if got and got.get("state") == "done" else None
+
+    return await until(ready, timeout=WAIT_S)
+
+
+async def test_a_press_in_a_scratch_terminal_shows_the_count_line(app, repo, tools, _clean):
+    keep(app, repo, command(tools))
+    async with client(app) as c:
+        tid = await open_terminal(c, repo)
+        s = app.state.platform.terminals.get(tid)
+        feed(s, WORKING)
+        assert not offered(await activity_check(c, tid))  # the first look
+        change(repo)
+        feed(s, IDLE)
+        _clean.t += FC.READ_EVERY_S + 1
+        assert offered(await activity_check(c, tid))
+        r = await c.post(f"/terminals/{tid}/check")
+        assert r.status_code == 200, r.text
+        assert r.json()["check"]["state"] == "checking"
+        got = await done(c, tid)
+        assert got["line"] == "Checked by Iron Jarvis: 1 test ran, 0 passed. 1 new file: `test_new.py`."
+        assert got["tests"] == "failed" and got["ran"] == 1 and got["passed"] == 0
+        assert not got.get("offer")  # the folder as it was at the check is the new baseline
+        assert runs(tools) == 1
+        # Nothing was sent to the terminal (the coding tool is never told).
+        assert "Iron Jarvis" not in s.output_tail()
+        app.state.platform.terminals.kill(tid)
+
+
+async def test_a_proposed_command_is_shown_first_and_runs_only_on_its_yes(app, repo, tools, _clean):
+    hdir = repo / ".ironjarvis" / "harness"
+    hdir.mkdir(parents=True)
+    cmd = command(tools)
+    (hdir / "plugins.toml").write_text(f"[[checks]]\ncommand = '{cmd}'\n", encoding="utf-8")
+    async with client(app) as c:
+        tid = await open_terminal(c, repo)
+        r = await c.post(f"/terminals/{tid}/check")
+        view = r.json()["check"]
+        assert view["state"] == "ask" and view["command"] == cmd
+        assert view["line"] == f"Run `{cmd}` in this folder?"
+        assert runs(tools) == 0
+        bad = await c.post(f"/terminals/{tid}/check", json={"command": cmd + " --other"})
+        assert bad.status_code == 409 and bad.json()["detail"] == FC.COMMAND_CHANGED
+        assert runs(tools) == 0
+        ok = await c.post(f"/terminals/{tid}/check", json={"command": cmd})
+        assert ok.status_code == 200 and ok.json()["check"]["state"] == "checking"
+        await done(c, tid)
+        assert runs(tools) == 1
+        # The yes is this terminal's only: Build › Code still asks its own question.
+        assert FD.read_checks(app.state.platform.engine, str(repo)) is None
+        # A second press in the same terminal runs the command it said yes to.
+        again = await c.post(f"/terminals/{tid}/check")
+        assert again.json()["check"]["state"] == "checking"
+
+        async def two():
+            return runs(tools) == 2 and ((await activity_check(c, tid)) or {}).get("state") == "done"
+
+        await until(two, timeout=WAIT_S)
+        app.state.platform.terminals.kill(tid)
+
+
+async def test_not_now_takes_the_question_away_and_runs_nothing(app, repo, tools, _clean):
+    hdir = repo / ".ironjarvis" / "harness"
+    hdir.mkdir(parents=True)
+    (hdir / "plugins.toml").write_text(f"[[checks]]\ncommand = '{command(tools)}'\n", encoding="utf-8")
+    async with client(app) as c:
+        tid = await open_terminal(c, repo)
+        await c.post(f"/terminals/{tid}/check")
+        r = await c.post(f"/terminals/{tid}/check/dismiss")
+        assert r.json()["check"] is None
+        assert await activity_check(c, tid) is None
+        assert runs(tools) == 0
+        app.state.platform.terminals.kill(tid)
+
+
+async def test_the_folders_own_finish_file_turns_it_off(app, repo, tools, _clean):
+    keep(app, repo, command(tools))
+    hdir = repo / ".ironjarvis" / "harness"
+    hdir.mkdir(parents=True)
+    (hdir / "finish.toml").write_text("enabled = false\n", encoding="utf-8")
+    async with client(app) as c:
+        tid = await open_terminal(c, repo)
+        view = (await c.post(f"/terminals/{tid}/check")).json()["check"]
+        assert view["state"] == "done" and view["tests"] == "off"
+        assert view["line"].startswith("Not checked: this folder's own finish.toml")
+        assert runs(tools) == 0
+        app.state.platform.terminals.kill(tid)
+
+
+async def test_a_folder_with_no_test_command_says_so(app, repo, _clean):
+    async with client(app) as c:
+        tid = await open_terminal(c, repo)
+        view = (await c.post(f"/terminals/{tid}/check")).json()["check"]
+        assert view["line"] == "Not checked: Iron Jarvis found no test command for this folder."
+        app.state.platform.terminals.kill(tid)
+
+
+async def _long(app, repo, tools, c) -> str:
+    keep(app, repo, command(tools, "sleep"))
+    tid = await open_terminal(c, repo)
+    r = await c.post(f"/terminals/{tid}/check")
+    assert r.json()["check"]["state"] == "checking"
+    await until(lambda: (tools / "started.txt").exists(), timeout=WAIT_S)
+    return tid
+
+
+async def test_emergency_stop_ends_a_running_check(app, repo, tools, _clean):
+    from iron_jarvis.agents.orchestrator import Orchestrator
+
+    async with client(app) as c:
+        tid = await _long(app, repo, tools, c)
+        stopped = await asyncio.to_thread(Orchestrator(app.state.platform).stop_unattended)
+        assert f"terminal_check:{tid}" in stopped
+        got = await done(c, tid)
+        assert got["tests"] == "not_run" and got["why"] == "emergency"
+        assert got["line"] == "Not checked: Emergency stop is on."
+        assert not (tools / "finished.txt").exists()
+        app.state.platform.terminals.kill(tid)
+
+
+async def test_a_press_under_emergency_stop_runs_nothing(app, repo, tools, _clean):
+    keep(app, repo, command(tools))
+    app.state.platform.config.autonomy_kill_switch = True
+    async with client(app) as c:
+        tid = await open_terminal(c, repo)
+        view = (await c.post(f"/terminals/{tid}/check")).json()["check"]
+        assert view["line"] == "Not checked: Emergency stop is on."
+        assert runs(tools) == 0
+        app.state.platform.terminals.kill(tid)
+
+
+async def test_the_stop_press_ends_a_running_check(app, repo, tools, _clean):
+    async with client(app) as c:
+        tid = await _long(app, repo, tools, c)
+        r = await c.post(f"/terminals/{tid}/check/stop")
+        assert r.json()["stopped"] is True
+        got = await done(c, tid)
+        assert got["why"] == "stopped" and got["line"] == "Not checked: you stopped the check."
+        assert not (tools / "finished.txt").exists()
+        app.state.platform.terminals.kill(tid)
+
+
+async def test_closing_the_terminal_stops_its_check(app, repo, tools, _clean):
+    async with client(app) as c:
+        tid = await _long(app, repo, tools, c)
+        run = FC._PANES[tid].run
+        r = await c.delete(f"/terminals/{tid}")
+        assert r.json()["killed"] is True
+        assert run.stop.is_set() and run.why == "gone"
+        assert tid not in FC._PANES
+        await until(lambda: getattr(run, "task", None) is not None and run.task.done(), timeout=WAIT_S)
+        assert not (tools / "finished.txt").exists()
+
+
+async def test_iron_jarvis_closing_stops_a_running_check(app, repo, tools, _clean):
+    async with client(app) as c:
+        tid = await _long(app, repo, tools, c)
+        run = FC._PANES[tid].run
+        app.state.platform.terminals.kill_all()
+        assert run.stop.is_set() and run.why == "closing"
+        await until(lambda: run.task.done(), timeout=WAIT_S)
+        assert not (tools / "finished.txt").exists()
+
+
+async def test_two_presses_start_one_check(app, repo, tools, _clean):
+    keep(app, repo, command(tools))
+    async with client(app) as c:
+        tid = await open_terminal(c, repo)
+        a, b = await asyncio.gather(c.post(f"/terminals/{tid}/check"), c.post(f"/terminals/{tid}/check"))
+        assert a.json()["check"]["state"] == "checking" and b.json()["check"]["state"] == "checking"
+        await done(c, tid)
+        assert runs(tools) == 1
+        app.state.platform.terminals.kill(tid)
+
+
+async def test_a_press_on_a_terminal_that_is_not_open_is_refused(app, _clean):
+    async with client(app) as c:
+        r = await c.post("/terminals/nope/check")
+        assert r.status_code == 404 and r.json()["detail"] == "That terminal is not open."

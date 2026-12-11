@@ -1034,6 +1034,11 @@ class TerminalManager:
         if session is None:
             return False
         session.kill()
+        # 22-d: a check of this terminal's folder stops with it, and its side
+        # line goes (``folder_check``).
+        from .folder_check import forget as _forget_check
+
+        _forget_check(id)
         # CHOKEPOINT 1 of 3, and named explicitly rather than left to the
         # purge_dead() call below: closing a pane must revoke its credential
         # even if the retention policy later changes and this session is still
@@ -1070,6 +1075,13 @@ class TerminalManager:
                 session.kill()
             except Exception:  # pragma: no cover - defensive
                 pass
+        # 22-d: a running check of a terminal's folder ends with Iron Jarvis.
+        try:
+            from .folder_check import stop_all as _stop_checks
+
+            _stop_checks("closing")
+        except Exception:  # noqa: BLE001 — shutdown never raises
+            log.debug("could not stop the terminals' checks", exc_info=True)
         # CHOKEPOINT 3 of 3. Shutdown: nothing survives, so nothing is spared —
         # revoke_all rather than a loop, so a pane whose kill() raised above
         # still loses its token.

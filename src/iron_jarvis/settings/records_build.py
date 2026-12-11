@@ -2700,15 +2700,20 @@ class CodingReplyCheckTool(Tool):
         "OpenCode, Grok or Antigravity): Iron Jarvis runs the folder's tests itself after a reply that "
         "changes files and keeps what happened. Reads that record only, never the tool's own words. "
         "`session` is a session's id, a word of its title or its tool (\"Codex\"); leave it out for the "
-        "newest session."
+        "newest session. For a coding tool in a Build terminal give `terminal` instead (the terminal's name "
+        "or id, or \"any\"): a terminal's folder is checked only when the user presses Check this folder on it."
     )
-    input_schema = {"type": "object", "properties": {"session": {"type": "string"}}}
+    input_schema = {"type": "object", "properties": {"session": {"type": "string"}, "terminal": {"type": "string"}}}
     reversibility = Reversibility.READONLY
 
     def __init__(self, platform: Any) -> None:
         self.platform = platform
 
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+        if str(args.get("terminal") or "").strip():
+            # 22-d (R5.13): a Build terminal's check ("Check this folder"),
+            # from Iron Jarvis's own record of it.
+            return await asyncio.to_thread(terminal_check_answer, self.platform, str(args.get("terminal")))
         got = await asyncio.to_thread(newest_check, self.platform, str(args.get("session") or ""))
         if got is None:
             return ToolResult(ok=False, error="There is no Build › Code session that matches.")
@@ -2734,6 +2739,50 @@ class CodingReplyCheckTool(Tool):
             said.append(f"Its last check was of an earlier reply (Iron Jarvis's own record, written {when}): "
                         f"{rec.get('line')}")
         return ToolResult(ok=True, output=" ".join(said), data=data)
+
+
+#: 22-d: where a terminal's check is started (the press is the only way).
+TERMINAL_PRESS_WORDS = (
+    "Iron Jarvis checks a terminal's folder only when you press Check this folder in the terminal's header "
+    "on Build (offered when its coding tool goes quiet after changing the folder)."
+)
+
+
+def terminal_check_answer(platform: Any, ref: str) -> ToolResult:
+    """BLOCKING: 22-d's answer for a Build terminal (``ref``: its name or id,
+    or "any"/"terminal"): its check's line from Iron Jarvis's own record
+    (``terminals/folder_check``), or where the press is. Read only."""
+    from ..terminals import folder_check as FC
+
+    terminals = getattr(platform, "terminals", None)
+    rows = list(terminals.list()) if terminals is not None else []
+    want = " ".join(str(ref or "").split()).lower()
+    if want not in ("", "any", "terminal", "a terminal", "my terminal", "the terminal"):
+        rows = [r for r in rows if str(r.get("id") or "") == ref.strip()
+                or str(r.get("name") or "").strip().lower() == want] or [
+            r for r in rows if want in str(r.get("name") or "").lower()]
+    if not rows:
+        return ToolResult(ok=False, error="There is no open Build terminal that matches.")
+    views = [(r, FC.state_of(str(r.get("id") or ""))) for r in rows]
+    checked = [(r, v) for r, v in views if v and v.get("state")]
+    row, view = max(checked, key=lambda rv: str(rv[1].get("at") or "~")) if checked else views[0]
+    name = str(row.get("name") or row.get("shell") or "terminal")
+    head = f"Build terminal \"{name[:80]}\" in {row.get('cwd') or 'no folder'}:"
+    data = {"terminal": row.get("id"), "check": view}
+    state = (view or {}).get("state")
+    if state == "done":
+        said = f"{view.get('line')} (Iron Jarvis's own record, written {view.get('at')}.)"
+    elif state == "checking":
+        said = f"{view.get('line')}"
+    elif state == "ask":
+        said = (f"Iron Jarvis is asking on the terminal whether to run `{view.get('command')}` in this folder; "
+                "it runs only after Run is pressed there.")
+    elif (view or {}).get("offer"):
+        said = ("Its folder changed since Iron Jarvis last looked, and Check this folder is offered in the "
+                "terminal's header on Build. Nothing was checked yet.")
+    else:
+        said = f"Iron Jarvis has not checked this terminal's folder. {TERMINAL_PRESS_WORDS}"
+    return ToolResult(ok=True, output=f"{head} {said}", data=data)
 
 
 def _unchecked_words(facts: dict[str, Any], any_check: bool) -> str:

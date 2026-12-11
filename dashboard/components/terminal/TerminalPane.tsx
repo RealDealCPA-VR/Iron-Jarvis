@@ -49,6 +49,12 @@ import { useDaemon } from "@/lib/daemon";
 import type { AiCli, BrowserStatus, ModelOption, Skill, TerminalInfo } from "@/lib/types";
 import { PANE_CAPABILITIES, capabilityStatus } from "@/components/terminal/PaneRail";
 import { PaneStateChip, type PaneState } from "@/components/terminal/PaneState";
+import {
+  CheckFolderButton,
+  PaneCheckLine,
+  usePaneCheck,
+  type PaneCheck,
+} from "@/components/terminal/PaneCheck";
 import { usePolledApi } from "@/lib/useApi";
 import { terminalsHref } from "@/lib/ironProxy";
 import {
@@ -757,6 +763,7 @@ export function TerminalPane({
   paneState,
   agentCli,
   paneStateLine,
+  paneCheck,
   onFocus,
   onClose,
   onWriterReady,
@@ -813,6 +820,9 @@ export function TerminalPane({
   /** Which coding CLI Build believes occupies this pane. */
   agentCli?: string | null;
   paneStateLine?: string | null;
+  /** 22-d: the activity row's `check` — "Check this folder" offered, the
+   *  check running, its question, or its line (`components/terminal/PaneCheck`). */
+  paneCheck?: PaneCheck | null;
   onFocus: () => void;
   onClose: () => void;
   /** v1.207.0: receives this pane's "type into the live shell" writer on
@@ -854,6 +864,7 @@ export function TerminalPane({
   otherTerminals?: { id: string; shell: string; cwd: string }[];
 }) {
   const router = useRouter();
+  const folderCheck = usePaneCheck(info.id, paneCheck);
   const holderRef = useRef<HTMLDivElement | null>(null);
   // The live xterm instance, so we can refocus it after typing a launch command.
   const termRef = useRef<{ focus: () => void } | null>(null);
@@ -1845,6 +1856,11 @@ export function TerminalPane({
         {paneState && (
           <PaneStateChip state={paneState} cli={agentCli} line={paneStateLine} />
         )}
+        {/* 22-d: offered while the coding tool sits quiet after changing the
+            folder; never runs by itself. */}
+        {folderCheck.view?.offer ? (
+          <CheckFolderButton paneId={info.id} busy={folderCheck.busy} onPress={folderCheck.press} />
+        ) : null}
         <PaneAccountChip paneId={info.id} accounts={paneAccounts} agentCli={agentCli || paneCli} />
         <span
           className="min-w-0 flex-1 truncate font-mono text-[11px] text-zinc-500"
@@ -2120,6 +2136,15 @@ export function TerminalPane({
         />
       )}
       <PaneToolsNote paneId={info.id} lines={paneToolsLines(info)} />
+      <PaneCheckLine
+        paneId={info.id}
+        view={folderCheck.view}
+        busy={folderCheck.busy}
+        error={folderCheck.error}
+        onRun={folderCheck.run}
+        onStop={folderCheck.stop}
+        onDismiss={folderCheck.dismiss}
+      />
       {showResume && (
         <ResumeStrip
           cliLabel={resumeLabel}

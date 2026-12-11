@@ -1233,8 +1233,8 @@ PHRASINGS: dict[str, tuple[str, ...]] = {
         'were the tests green on the last answer',
         'show me the test result for that change',
         'did my coding session pass its tests',
-        'check whether the last fix worked',
-        'what did the test run say',
+        'did the tests pass in my Claude Code terminal',
+        'what did the folder check in my terminal say',
     ),
     'comm_trust': (
         'Let my texts start tasks on my PC',

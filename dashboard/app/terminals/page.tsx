@@ -72,6 +72,7 @@ import {
   type PaneActivity,
   type PaneState,
 } from "@/components/terminal/PaneState";
+import { paneCheckOf } from "@/components/terminal/PaneCheck";
 import { BUILD_TERMINAL_EVENT, CODE_VIEW_LINK, addressMove, codeHrefForOldBuildSearch, sessionOfEvent } from "@/lib/buildLinks";
 import { CODING_SESSION, CODING_SESSIONS_LIST, CODING_SESSIONS_PLACE } from "@/lib/buildWords";
 // v1.409.0: Build's Code | Terminal switch (the chat page's own switch,
@@ -1232,6 +1233,7 @@ export default function TerminalsPage() {
         paneState={paneState}
         agentCli={paneOverrides[t.id]?.cli ?? act?.agent_cli}
         paneStateLine={act?.state_line}
+        paneCheck={paneCheckOf(act)}
         onRenamed={(name) => notePaneOverride(t.id, { name: name || undefined })}
         onLaunched={(cli) => notePaneOverride(t.id, { cli })}
         onLaunchWithCapabilities={(cli, tools, account) => launchWithTools(t, cli, tools, account)}

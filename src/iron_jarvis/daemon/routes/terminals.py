@@ -960,6 +960,17 @@ def register(app: FastAPI, d) -> None:
             if info.get("limit"):
                 row["limit"] = info["limit"]
             _code_view_flag(d.platform, info, row)
+            # 22-d (R5.13): "Check this folder" — offered while the coding
+            # tool sits quiet after the folder changed, and the check's line
+            # (terminals/folder_check; a bounded git read at most every 10 s
+            # per terminal, never a check started from here).
+            from ...terminals import folder_check as _folder_check
+
+            _session = d.platform.terminals.get(info["id"])
+            if _session is not None:
+                _check = _folder_check.row_for(_session, _session.activity())
+                if _check:
+                    row["check"] = _check
             # v1.303.2: a pane "continue on the next account" opened — did
             # that account refuse the conversation it was handed (or is it
             # signed out)? The carried file is read here, on the threadpool
@@ -995,6 +1006,9 @@ def register(app: FastAPI, d) -> None:
             if info.get("accounts"):
                 row["accounts"] = pane_row(d.platform, info)["accounts"]
             panes.append(row)
+        from ...terminals import folder_check as _folder_check
+
+        _folder_check.prune({str(p["id"]) for p in panes})
         return {"panes": panes}
 
     @app.post("/terminals")

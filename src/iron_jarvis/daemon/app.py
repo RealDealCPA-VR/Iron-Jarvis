@@ -5213,6 +5213,10 @@ def create_app(project_root: str | None = None) -> FastAPI:
     from .routes import build_app_proof as _build_app_proof_routes
 
     _build_app_proof_routes.register(app, d)
+    # 22-d (R5.13): "Check this folder" on a Build terminal (terminals/folder_check).
+    from .routes import terminal_check as _terminal_check_routes
+
+    _terminal_check_routes.register(app, d)
     # 22-b (R3.4): Build › Code's Commit and Open a pull request, and a
     # session's own branch (hosted/session_git).
     from .routes import build_app_git as _build_app_git_routes
