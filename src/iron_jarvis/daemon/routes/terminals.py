@@ -968,7 +968,7 @@ def register(app: FastAPI, d) -> None:
 
             _session = d.platform.terminals.get(info["id"])
             if _session is not None:
-                _check = _folder_check.row_for(_session, _session.activity())
+                _check = _folder_check.row_for(_session)
                 if _check:
                     row["check"] = _check
             # v1.303.2: a pane "continue on the next account" opened — did

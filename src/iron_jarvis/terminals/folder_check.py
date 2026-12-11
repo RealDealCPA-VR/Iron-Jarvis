@@ -227,11 +227,14 @@ def _pane(pid: str, folder: str) -> _Pane:
     return p
 
 
-def row_for(session: Any, activity: Any) -> "dict[str, Any] | None":
+def row_for(session: Any, activity: Any = None) -> "dict[str, Any] | None":
     """BLOCKING: the ``check`` of one terminal's activity row, or None.
+    ``activity``: the session's ``activity()`` (read here when not given).
     Works out the offer (see the module) and NEVER starts a check. Never
     raises."""
     try:
+        if activity is None:
+            activity = session.activity()
         return _row_for(session, activity)
     except Exception:  # noqa: BLE001 — the activity row never fails on this
         log.debug("a terminal's check could not be read", exc_info=True)
