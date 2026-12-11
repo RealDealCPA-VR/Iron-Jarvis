@@ -29,6 +29,7 @@ import { MaintenanceTools } from "@/components/settings/MaintenanceTools";
 import { DaemonTokenCard } from "@/components/settings/DaemonTokenCard";
 import { useDaemon } from "@/lib/daemon";
 import { RESTART_WORDS } from "@/lib/restartWords";
+import { useWaitWhileMounted } from "@/lib/useWaitWhileMounted";
 import { isDesktopShell, requestTidyRestart } from "@/lib/desktopShell";
 import { PageGrid } from "@/components/PageGrid";
 import { ThemeSwitcher } from "@/components/ThemeSwitcher";
@@ -930,6 +931,8 @@ export default function SettingsPage() {
   // line under it re-reads the outcome of the copy that backup just made.
   const [backupsVersion, setBackupsVersion] = useState(0);
   const [restarting, setRestarting] = useState(false);
+  // H-17: a restart's wait that ends with the form (no state set after it).
+  const waitWhileMounted = useWaitWhileMounted();
   // v1.433.0: the desktop app restarts Iron Jarvis; a browser tab only stops
   // it. Read after mount so the server render and the hydrated one agree.
   const [restartDesktop, setRestartDesktop] = useState(false);
@@ -1139,8 +1142,9 @@ export default function SettingsPage() {
       }
     }
     // The desktop app relaunches the daemon within ~2s; give it a beat, then
-    // let the shared /health poll pick the new process back up.
-    await new Promise((r) => setTimeout(r, 2500));
+    // let the shared /health poll pick the new process back up. H-17: the
+    // wait ends with the form, so nothing is set after it is gone.
+    if (!(await waitWhileMounted(2500))) return;
     refresh();
     setRestarting(false);
     setMaintOk(
@@ -1154,7 +1158,7 @@ export default function SettingsPage() {
     setMaintOk(null);
     setMaintErr(null);
     setRestarting(true);
-    await new Promise((r) => setTimeout(r, 2500));
+    if (!(await waitWhileMounted(2500))) return;
     refresh();
     setRestarting(false);
     setMaintOk(note);

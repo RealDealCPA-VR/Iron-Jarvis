@@ -226,6 +226,8 @@ WHY_LOW_TRUST = "it read content that was flagged, so no recap is written"
 WHY_NO_MODEL = "no record of which model answered"
 WHY_DEMO = "the demo model writes no recaps"
 WHY_LOCAL_ONLY = "it is Local only and its model is not on this network"
+#: H-17: its saved setup cannot be parsed, so it is kept as Local only.
+WHY_LOCAL_ONLY_UNREAD = "whether it is Local only could not be read, and its model is not on this network"
 WHY_PAY = "its model bills per use, so no recap is written"
 WHY_NONE = "the model found nothing to record"
 WHY_UNSUPPORTED = "nothing the model wrote was supported by the record"
@@ -240,7 +242,7 @@ WHY_OWN_LOGIN = (
 )
 #: Reasons that come from a SETTING, not from the conversation's lines: the
 #: same lines can earn a recap once the setting changes.
-SETUP_REASONS = frozenset({WHY_LOCAL_ONLY, WHY_PAY, WHY_TOOL, WHY_OWN_LOGIN})
+SETUP_REASONS = frozenset({WHY_LOCAL_ONLY, WHY_LOCAL_ONLY_UNREAD, WHY_PAY, WHY_TOOL, WHY_OWN_LOGIN})
 
 # Reasons to wait (nothing stored).
 WAIT_RUNNING = "a reply is running"
@@ -1361,9 +1363,11 @@ def _next_chat_job(platform: Any, *, now: datetime) -> "tuple[Job | None, dict[s
             stats["waiting"].append(WAIT_PROVIDER)
             _wait(wid)
             continue
-        local_only = bool(_egress.setup_says_local_only(setup_json))
+        # H-17: a saved setup that cannot be parsed is Local only (fail closed).
+        lo_read = _egress.setup_local_only_read(setup_json)
+        local_only = lo_read is not False
         if local_only and not _egress.stays_on_this_network(provider, manager, config, model):
-            none(WHY_LOCAL_ONLY)
+            none(WHY_LOCAL_ONLY_UNREAD if lo_read is None else WHY_LOCAL_ONLY)
             continue
         if _bills_per_use(platform, provider, model):
             none(WHY_PAY)
@@ -2211,7 +2215,8 @@ def _allowed(platform: Any, job: Job) -> bool:
 def _still_ready(platform: Any, job: Job) -> str:
     """Asked right before anything is sent: "" = send; ``"local"`` = the
     conversation is Local only now and this model leaves the network (never
-    sent); anything else = wait. BLOCKING."""
+    sent); ``"unread"`` = the same for a conversation whose saved setup
+    cannot be parsed (H-17: fail closed); anything else = wait. BLOCKING."""
     from ..providers import egress as _egress
 
     if job.kind == KIND_RUN:
@@ -2237,11 +2242,12 @@ def _still_ready(platform: Any, job: Job) -> str:
         # 42-a review round 7: asked FIRST: its model went since the pick
         # (a paired computer stopped sharing): wait, never "local", never sent.
         return WAIT_PROVIDER
-    if _egress.setup_says_local_only(setup_json or "") and not job.local_only:
+    lo_read = _egress.setup_local_only_read(setup_json or "")
+    if lo_read is not False and not job.local_only:
         if not _egress.stays_on_this_network(
             job.provider, getattr(platform, "providers", None), getattr(platform, "config", None), job.model
         ):
-            return "local"
+            return "unread" if lo_read is None else "local"
         job.local_only = True
     return ""
 
@@ -2279,6 +2285,8 @@ async def write_one(platform: Any, job: Job) -> dict[str, Any]:
     ready = await asyncio.to_thread(_still_ready, platform, job)
     if ready == "local":
         return await asyncio.to_thread(keep_none, WHY_LOCAL_ONLY, asked=False)
+    if ready == "unread":
+        return await asyncio.to_thread(keep_none, WHY_LOCAL_ONLY_UNREAD, asked=False)
     if ready:
         return {"state": "", "reason": ready}
     await asyncio.to_thread(note_call, home)

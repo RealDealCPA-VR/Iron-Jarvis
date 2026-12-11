@@ -24,7 +24,10 @@ Every door that can send a coding session, through the real door:
   D2 the stream lane (Chat › Code's own reply; the chat page's): the same,
      with the real tool, the real ``send_chat`` and a stub only where the
      bytes would leave (``_send_claimed``);
-  D3 the POST lane (the phone, a script): the call is refused in words;
+  D3 the POST lane (the phone, a script; H-17: through ``router.complete``):
+     not armed by the caller, it never runs; armed under any approval level
+     but Don't ask, refused in words; armed under Don't ask, it sends what
+     the session held when it was asked for, and nothing that changed since;
   D4 the page's Send (``POST /peers/{name}/hand-over``: Chat › Code's and
      Build › Code's ⋯ menus): no mark (an older page), ``UNNAMED``, a mark
      the session never had; a second Send of one card while the first is
@@ -291,31 +294,115 @@ def test_a_card_that_names_nothing_on_this_pc_says_so_in_its_frame(tmp_path, mon
 
 
 # --------------------------------------------------------------------------- #
-# D3 — the POST lane (the phone, a script): refused in words
+# D3 — the POST lane (the phone, a script). H-17: driven through the POST
+# lane's OWN model call (``router.complete``; H-16's test patched
+# ``router.stream``, which this lane never calls, so it fell to the demo model
+# and stayed green with the lane's guard removed). The POST lane shows no
+# card: a Send runs only when the CALLER armed the tool, and then only under
+# Don't ask, with what the session held when it was asked for.
 # --------------------------------------------------------------------------- #
 
 
-def test_the_post_lane_never_sends_a_coding_session(tmp_path, monkeypatch):
+class _PostModel:
+    """The POST lane's model, a stand-in: round one asks ``send_to_computer``
+    once, round two answers. Counts its calls (the turn really reached it)."""
+
+    def __init__(self) -> None:
+        self.asked = 0
+
+    async def complete(self, **kw):
+        from iron_jarvis.providers.adapters.base import LLMResponse, ToolCall
+        from iron_jarvis.providers.router import RouteResult
+
+        self.asked += 1
+        if self.asked == 1:
+            call = ToolCall(id="s1", name="send_to_computer", arguments={"computer": "desk"})
+            return RouteResult(LLMResponse(text="", tool_calls=[call], usage={}), "mock", "mock")
+        return RouteResult(LLMResponse(text="Done.", tool_calls=[], usage={}), "mock", "mock")
+
+
+def _post_turn(tmp_path, monkeypatch, *, mode: str, armed: bool, after_check=None, others=()):
+    """One POST-lane turn in the coding session, the model asking for the
+    Send. ``after_check`` runs right after the call's own spend check (the
+    moment the Send is asked for). Returns ``(app, repo, tid, left, ran, model)``."""
     from iron_jarvis.daemon.chat_turn import run_chat_turn
     from iron_jarvis.daemon.schemas import ChatBody
-    from iron_jarvis.providers.adapters.base import ToolCall
-    from tests.test_generate_media_tool_v1346 import _body, _script
 
     app, repo, tid, left = _stream_lane(tmp_path, monkeypatch)
+    p = app.state.platform
+    model = _PostModel()
+    monkeypatch.setattr(p.router, "complete", model.complete)
+    tool = p.registry.get("send_to_computer")
     ran: list[dict] = []
-    tool = app.state.platform.registry.get("send_to_computer")
-    real_execute = tool.execute
+    real_execute, real_check = tool.execute, tool.spend_check
 
     async def execute(args, ctx):
         ran.append(dict(args))
         return await real_execute(args, ctx)
 
+    async def spend_check(args, ctx):
+        check = await real_check(args, ctx)
+        if after_check is not None:
+            after_check(repo)
+        return check
+
     monkeypatch.setattr(tool, "execute", execute)
-    _script(app, [ToolCall(id="s1", name="send_to_computer", arguments={"computer": "desk"})])
-    _write_later(repo)
-    asyncio.run(run_chat_turn(app.state.platform, {}, ChatBody(**_body("send this session to my desk",
-                                                                        thread_id=tid))))
-    assert ran == [], "refused before it runs: nobody there to answer its card"
+    monkeypatch.setattr(tool, "spend_check", spend_check)
+    body = ChatBody(messages=[{"role": "user", "content": "send this session to my desk"}], thread_id=tid,
+                    auto_tools=True, tools=[*others, *(["send_to_computer"] if armed else [])],
+                    approval_mode=mode)
+    asyncio.run(run_chat_turn(p, {}, body))
+    assert model.asked == 2, "the turn reached the POST lane's own model call, and its answer"
+    return app, repo, tid, left, ran, model
+
+
+@pytest.mark.parametrize("others", [(), ("read_file",)], ids=["nothing_armed", "another_tool_armed"])
+@pytest.mark.parametrize("mode", ["approve_for_me", "yolo"])
+def test_the_post_lane_never_runs_a_send_its_caller_did_not_arm(tmp_path, monkeypatch, mode, others):
+    """Not armed by the caller (the words alone arm it only in the stream
+    lane, as a card): the model's call is refused before the tool runs, at
+    every approval level, Don't ask included, with nothing armed or with
+    another tool armed (the registry's armed gate); nothing leaves."""
+    app, repo, tid, left, ran, _m = _post_turn(tmp_path, monkeypatch, mode=mode, armed=False, others=others)
+    assert ran == [], "the tool never ran"
+    assert not any(r.ok for r in _ledger_rows(app.state.platform))
+    assert left == [] and _rows_out(app) == 0
+
+
+@pytest.mark.parametrize("mode", ["approve_for_me", "always_ask", "accept_edits", "auto"])
+def test_the_post_lane_refuses_an_armed_send_in_words_unless_dont_ask(tmp_path, monkeypatch, mode):
+    """Armed by the caller, under any approval level but Don't ask: the
+    call asks every time and this lane shows no card, so it is refused in
+    words through the ledger's deny path; the tool never runs."""
+    from iron_jarvis.daemon.chat_turn import ONCE_NOT_ASKED_TAIL
+
+    app, repo, tid, left, ran, _m = _post_turn(tmp_path, monkeypatch, mode=mode, armed=True)
+    assert ran == [], "refused before it runs"
+    (row,) = _ledger_rows(app.state.platform)
+    assert row.ok is False and ONCE_NOT_ASKED_TAIL in (row.output or ""), row.output
+    assert "Send this coding session to desk" in (row.output or ""), row.output
+    assert left == [] and _rows_out(app) == 0
+
+
+def test_under_dont_ask_an_armed_post_lane_send_goes_with_what_the_session_held_when_asked(tmp_path, monkeypatch):
+    """Armed by the caller under Don't ask (the owner's standing choice: no
+    asks): no card, and the Send goes, with what the session held when the
+    Send was asked for (the call's own check keeps that mark)."""
+    app, repo, tid, left, ran, _m = _post_turn(tmp_path, monkeypatch, mode="yolo", armed=True)
+    assert len(ran) == 1
+    (row,) = _ledger_rows(app.state.platform)
+    assert (row.ok, row.output) == (True, HC.sent_line("desk")), (row.ok, row.output)
+    assert left == [tid] and _rows_out(app) == 1
+
+
+def test_under_dont_ask_a_post_lane_send_refuses_what_changed_after_it_was_asked_for(tmp_path, monkeypatch):
+    """The same, with a file written right after the Send was asked for: the
+    session no longer holds what it held then, so nothing goes."""
+    app, repo, tid, left, ran, _m = _post_turn(tmp_path, monkeypatch, mode="yolo", armed=True,
+                                               after_check=_write_later)
+    assert len(ran) == 1
+    (row,) = _ledger_rows(app.state.platform)
+    assert (row.ok, row.output) == (False, HC.CHANGED_SINCE), (row.ok, row.output)
     assert left == [] and _rows_out(app) == 0
 
 

@@ -294,7 +294,8 @@ async def settle(d: Any, night: str, task_id: str, sid: str) -> Any:
     if no is not None:
         return no
     # 26-d review round 5: a reply of the session still to be carried on
-    # comes first — refused before the hold, the claim or any git (the run
+    # comes first — refused before the hold, the claim or anything is written
+    # (H-17: the preview's read-only `git merge-tree` has run above; the run
     # looks again under the hold before its merge; the start refuses it too).
     if await _reply_waits(d, thread_id):
         return JSONResponse(status_code=409, content={"detail": REPLY_WAITS_WORDS.format(title=title)})

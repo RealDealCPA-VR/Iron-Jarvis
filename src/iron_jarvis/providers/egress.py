@@ -961,6 +961,27 @@ def setup_says_local_only_strict(setup_json: Any) -> bool:
     return setup_says_local_only(setup_json)
 
 
+def setup_local_only_read(setup_json: Any) -> "bool | None":
+    """A saved setup's Local only for a reader that must FAIL CLOSED and
+    still say why (H-17): True (the switch, or an app's hold), False (an
+    empty setup, or one that says not), None (a setup that cannot be parsed,
+    or the read itself failed). Never raises."""
+    try:
+        return bool(setup_says_local_only_strict(setup_json))
+    except Exception:  # noqa: BLE001 — cannot be parsed: unsure
+        return None
+
+
+def setup_local_only_or_unread(setup_json: Any) -> bool:
+    """:func:`setup_local_only_read` as a yes or no, FAIL CLOSED (H-17):
+    True when the saved setup says Local only OR cannot be parsed. Every
+    reader where a wrong "not Local only" would let a chat's words leave
+    this PC or reach a model off this network reads this one (or
+    :func:`setup_local_only_read`); ``tests/test_h17_unparsed_setup_kept_home.py``
+    lists them. Never raises."""
+    return setup_local_only_read(setup_json) is not False
+
+
 def setup_says_local_only(setup_json: Any) -> bool:
     """True when a saved thread's ``setup_json`` carries ``local_only: true``,
     or holds the chat local for an app it read (v1.428.0, :data:`HOLDS_KEY`)."""
@@ -1244,10 +1265,13 @@ def may_recall_local_only_chats() -> bool:
 def local_only_thread_ids(engine: Any) -> "frozenset[str] | None":
     """The ids of every saved chat switched to local only (v1.332.0), or
     ``None`` when the store cannot be read (the caller then leaves past chats
-    out entirely: fail closed). Blocking: one indexed read, off the loop."""
+    out entirely: fail closed). A chat whose saved setup cannot be parsed is
+    IN the set (H-17: fail closed; every caller keeps the set's chats home).
+    Blocking: one indexed read, off the loop."""
     if engine is None:
         return None
     try:
+        from sqlalchemy import func, or_
         from sqlmodel import select
 
         from ..core.db import session_scope
@@ -1255,11 +1279,14 @@ def local_only_thread_ids(engine: Any) -> "frozenset[str] | None":
 
         with session_scope(engine) as db:
             rows = list(db.exec(
-                select(T.id, T.setup_json).where(
-                    T.setup_json.contains("local_only")  # type: ignore[union-attr]
-                )
+                select(T.id, T.setup_json).where(or_(
+                    T.setup_json.contains("local_only"),  # type: ignore[union-attr]
+                    # H-17: a setup that is not empty and is not JSON (cut
+                    # off, damaged) may have lost its "local_only": read it.
+                    (func.length(func.trim(T.setup_json)) > 0) & (func.json_valid(T.setup_json) == 0),
+                ))
             ))
-        return frozenset(tid for tid, setup in rows if setup_says_local_only(setup))
+        return frozenset(tid for tid, setup in rows if setup_local_only_or_unread(setup))
     except Exception:  # noqa: BLE001 — unreadable: the caller fails closed
         return None
 
@@ -1333,6 +1360,8 @@ __all__ = [
     "set_thread_local_only",
     "setup_says_local_only",
     "setup_says_local_only_strict",
+    "setup_local_only_or_unread",
+    "setup_local_only_read",
     "stays_on_this_network",
     "take_pending_local_only",
     "thread_local_only",

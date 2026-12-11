@@ -226,7 +226,7 @@ def thread_candidates(db: Any, roots: dict[str, str],
     its bound (a row past it is then removed only once its source is gone)."""
     from ..harness.council_hosts import is_hidden
     from ..harness.sessions import NEW_SESSION_TITLE, checkout_of, folder_of
-    from ..providers.egress import setup_says_local_only
+    from ..providers.egress import setup_local_only_or_unread
 
     T = ChatThreadRecord
     stmt = (
@@ -255,7 +255,9 @@ def thread_candidates(db: Any, roots: dict[str, str],
         folder = str(folder or "").strip()
         if not folder:
             continue
-        local = bool(setup_says_local_only(setup_json or ""))
+        # H-17: a saved setup that cannot be parsed is Local only (fail
+        # closed): its title and recap are never told to work off this PC.
+        local = bool(setup_local_only_or_unread(setup_json or ""))
         kind = KIND_CODE if build_thread else KIND_CHAT
         ref = str(tid)
         is_archived = archived is not None
@@ -694,8 +696,9 @@ def live_state(db: Any, rows: "list[tuple[str, str]]") -> dict[tuple[str, str], 
     that is gone is simply absent. Read by primary key, so a chat deleted or
     switched to Local only a moment ago is never told to another chat from a
     work row that has not been rebuilt yet. Raises when a source cannot be
-    read (the caller then shows nothing)."""
-    from ..providers.egress import setup_says_local_only
+    read (the caller then shows nothing). H-17: a saved setup that cannot
+    be parsed is Local only (fail closed)."""
+    from ..providers.egress import setup_local_only_or_unread
 
     out: dict[tuple[str, str], dict[str, Any]] = {}
     by_kind = _split(rows)
@@ -710,7 +713,7 @@ def live_state(db: Any, rows: "list[tuple[str, str]]") -> dict[tuple[str, str], 
             )
             for tid, setup_json, archived, updated in db.exec(stmt):
                 out[(kind, str(tid))] = {
-                    "local_only": bool(setup_says_local_only(setup_json or "")),
+                    "local_only": bool(setup_local_only_or_unread(setup_json or "")),
                     "archived": archived is not None,
                     "updated": _iso(updated),
                 }

@@ -18,6 +18,10 @@ import { Card, ConfirmButton, ErrorNote, LoaderInline, SectionLabel, SuccessNote
 import { MaintenanceTools } from "@/components/settings/MaintenanceTools";
 import { DatabaseSetAsideNote } from "@/components/overview/DatabaseSetAsideNote";
 import { RESTART_WORDS } from "@/lib/restartWords";
+import { useWaitWhileMounted } from "@/lib/useWaitWhileMounted";
+
+/** The beat before the shared health check picks the new process up. */
+export const RECONNECT_WAIT_MS = 2500;
 
 export function MaintenanceCard() {
   const { refresh } = useDaemon();
@@ -30,6 +34,9 @@ export function MaintenanceCard() {
   const [restarting, setRestarting] = useState(false);
   const [ok, setOk] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  // H-17: the restart's wait ends with the card, so no state is set after it
+  // is gone (a bare timer set it after a test's page was torn down).
+  const waitWhileMounted = useWaitWhileMounted();
 
   async function backupNow() {
     setOk(null);
@@ -60,7 +67,7 @@ export function MaintenanceCard() {
 
   async function reconnect(note: string) {
     setRestarting(true);
-    await new Promise((r) => setTimeout(r, 2500));
+    if (!(await waitWhileMounted(RECONNECT_WAIT_MS))) return;
     refresh();
     setRestarting(false);
     setOk(note);

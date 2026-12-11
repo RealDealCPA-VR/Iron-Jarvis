@@ -201,6 +201,15 @@ def local_only_words(name: str) -> str:
     )
 
 
+def local_only_unread_words(name: str) -> str:
+    """H-17: the chat's saved setup cannot be parsed, so it is kept as Local
+    only (fail closed), in H-14's words."""
+    return (
+        f"Whether this chat is Local only could not be read, and {name} is not on your own network, "
+        "so it was not sent. Nothing left this computer."
+    )
+
+
 def ask_open_words(name: str) -> str:
     return f"This chat is waiting for your answer. Answer it first, then send the chat to {name}."
 
@@ -291,6 +300,9 @@ class Package:
     outside: int = 0
     folder: str = ""
     local_only: bool = False
+    #: H-17: the saved setup could not be parsed, so ``local_only`` is True
+    #: (fail closed) and a refusal says why in H-14's words.
+    local_only_unread: bool = False
     refusal: str = ""
     #: Next leaps 41-d: a Chat › Code session's git work (``hand_over_code.
     #: fill``): ``{kind, tool, head, branch, subdir, commits, changes,
@@ -531,7 +543,7 @@ def build_package(engine: Any, thread_id: str, home: Any = "", *, own_turn: bool
     from ..context.older_messages import older_count, read_older
     from ..core.db import session_scope
     from ..core.models import ChatThreadRecord
-    from ..providers.egress import setup_says_local_only
+    from ..providers.egress import setup_local_only_read
 
     tid = str(thread_id or "").strip()
     pkg = Package(thread_id=tid)
@@ -587,7 +599,11 @@ def build_package(engine: Any, thread_id: str, home: Any = "", *, own_turn: bool
         rows = _rows([*older, *live])
         pkg.title = " ".join(title.split())[:TITLE_CHARS] or "a chat"
         pkg.folder = folder
-        pkg.local_only = bool(setup_says_local_only(setup_json))
+        # H-17: a saved setup that cannot be parsed is Local only (fail
+        # closed): never handed to a computer off the user's network.
+        lo = setup_local_only_read(setup_json)
+        pkg.local_only = lo is not False
+        pkg.local_only_unread = lo is None
         pkg.messages = len(rows) + skipped
         if not rows:
             pkg.refusal = EMPTY_CHAT
@@ -881,7 +897,7 @@ def refusal_for(platform: Any, pkg: Package, peer: Any) -> tuple[int, str]:
     if not they_allow_hand_over(peer):
         return 403, not_allowed_words(name)
     if pkg.local_only and not private_host(str(getattr(peer, "address", "") or "")):
-        return 409, local_only_words(name)
+        return 409, local_only_unread_words(name) if pkg.local_only_unread else local_only_words(name)
     try:
         if _asks_open(platform, pkg.thread_id):
             return 409, ask_open_words(name)

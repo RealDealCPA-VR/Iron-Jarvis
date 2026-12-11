@@ -274,15 +274,17 @@ def _load(engine: Any, ids: list[str]) -> dict[str, tuple[str, str]]:
     return {tid: (title or "", msgs or "[]") for tid, title, msgs in rows}
 
 
-def _local_only_ids(engine: Any, ids: list[str]) -> set[str]:
+def _local_only_ids(engine: Any, ids: list[str], unread: "set[str] | None" = None) -> set[str]:
     """The ids among *ids* whose saved setup says local only (v1.332.0).
     Blocking: the caller runs it off the loop. A read failure is EVERY id —
-    fail closed: a chat whose setting cannot be read keeps its text home."""
+    fail closed: a chat whose setting cannot be read keeps its text home.
+    H-17: so is a chat whose saved setup cannot be parsed; each id kept home
+    because its setting could not be read is also added to *unread*."""
     from sqlmodel import select
 
     from ..core.db import session_scope
     from ..core.models import ChatThreadRecord as T
-    from ..providers.egress import setup_says_local_only
+    from ..providers.egress import setup_local_only_read
 
     if not ids:
         return set()
@@ -292,14 +294,27 @@ def _local_only_ids(engine: Any, ids: list[str]) -> set[str]:
                 select(T.id, T.setup_json).where(T.id.in_(ids))  # type: ignore[attr-defined]
             ))
     except Exception:  # noqa: BLE001 — fail closed
+        if unread is not None:
+            unread.update(ids)
         return set(ids)
-    return {tid for tid, setup in rows if setup_says_local_only(setup)}
+    out: set[str] = set()
+    for tid, setup in rows:
+        lo = setup_local_only_read(setup)
+        if lo is not False:
+            out.add(tid)
+            if lo is None and unread is not None:
+                unread.add(tid)
+    return out
 
 
 #: v1.332.0: what a turn that leaves this network is told about a LOCAL-ONLY
 #: chat the user pointed to, in place of its text.
 LOCAL_ONLY_REF_LINE = "({title} is a local-only chat, so its text stays on this PC.)"
 NOTE_LOCAL_ONLY = "It is a local-only chat, so its text stayed on this PC."
+#: H-17: the same for a chat whose Local only could not be read (its saved
+#: setup cannot be parsed): kept home, in H-14's words.
+LOCAL_ONLY_UNREAD_REF_LINE = "(Whether {title} is Local only could not be read, so its text stays on this PC.)"
+NOTE_LOCAL_ONLY_UNREAD = "Whether it is Local only could not be read, so its text stayed on this PC."
 
 
 def _turn_leaves_network(d: Any, body: Any, provider: str) -> bool:
@@ -376,9 +391,10 @@ async def read_thread_refs(
         # LOCAL ONLY (v1.332.0): which of the picked chats keep their text home
         # from a turn that leaves this network (one row read, only then).
         kept_home: set[str] = set()
+        unread: set[str] = set()
         if wanted and _turn_leaves_network(d, body, provider):
             kept_home = await asyncio.to_thread(
-                _local_only_ids, getattr(platform, "engine", None), wanted
+                _local_only_ids, getattr(platform, "engine", None), wanted, unread
             )
         sections: list[str] = []
         for row in receipt:
@@ -389,12 +405,13 @@ async def read_thread_refs(
             title = _browser_line_value(raw_title, THREAD_REF_TITLE_CHARS) or "(untitled)"
             row["title"] = title
             if tid in kept_home:
-                line = LOCAL_ONLY_REF_LINE.format(title=title)
+                said = LOCAL_ONLY_UNREAD_REF_LINE if tid in unread else LOCAL_ONLY_REF_LINE
+                line = said.format(title=title)
                 # The title is still user text landing in a SYSTEM prompt:
                 # a title that reads as an injection is not repeated.
                 if (await asyncio.to_thread(scan_context, line, source="chat title", cap=None)).blocked:
-                    line = LOCAL_ONLY_REF_LINE.format(title="That chat")
-                row.update(chars=0, ok=True, note=NOTE_LOCAL_ONLY)
+                    line = said.format(title="That chat")
+                row.update(chars=0, ok=True, note=NOTE_LOCAL_ONLY_UNREAD if tid in unread else NOTE_LOCAL_ONLY)
                 sections.append("## Earlier chat\n" + line)
                 continue
             try:

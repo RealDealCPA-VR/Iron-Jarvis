@@ -142,7 +142,7 @@ def _projects(db: Any) -> list[Any]:
 
 def _chat_code_rows(db: Any, scan: int) -> list[dict[str, Any]]:
     from ..harness.sessions import NEW_SESSION_TITLE, checkout_of, is_folderless
-    from ..providers.egress import setup_says_local_only
+    from ..providers.egress import setup_local_only_or_unread
 
     T = ChatThreadRecord
     msgs = T.messages_json
@@ -184,7 +184,9 @@ def _chat_code_rows(db: Any, scan: int) -> list[dict[str, Any]]:
             # its own list groups by. A session started with no folder works
             # in its own folder under the chat files folder: no project.
             "folder": "" if is_folderless(row) else checkout_of(row),
-            "local_only": setup_says_local_only(setup or ""),
+            # H-17: a saved setup that cannot be parsed is Local only (fail
+            # closed): a turn that leaves this PC is not told its title or folder.
+            "local_only": setup_local_only_or_unread(setup or ""),
             "_role": str(role or ""),
             "_error": err is not None and str(err) != "null",
             "_cut": bool(cut) and str(cut) not in ("0", "false"),

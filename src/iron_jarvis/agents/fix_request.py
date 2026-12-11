@@ -1550,10 +1550,15 @@ class _LocalOnlyWork:
     def thread(self, thread: str) -> str:
         """A coding session's state: :data:`LOCAL`, :data:`UNKNOWN` (its setup
         could not be read) or ""."""
-        if thread in self.threads or (self.saved is not None and thread in self.saved):
+        if thread in self.threads:
             return LOCAL
+        # H-17: a setup this module could not parse is UNKNOWN (said as "could
+        # not be read") before the saved set is asked, which now holds such a
+        # chat as Local only too: either way it is left out (fail closed).
         if thread in self.unknown_threads:
             return UNKNOWN
+        if self.saved is not None and thread in self.saved:
+            return LOCAL
         return ""
 
     def run(self, sid: str, flag: Any, build: Any) -> str:

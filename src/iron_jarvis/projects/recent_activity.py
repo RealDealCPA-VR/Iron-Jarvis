@@ -184,10 +184,11 @@ def extra_entries(
     withhold = _withhold_local_only()
     out: list[tuple[datetime, str]] = []
     try:
-        from ..providers.egress import setup_says_local_only
+        from ..providers.egress import setup_local_only_or_unread
 
         for _tid, title, updated, setup in _chat_rows(engine, pid, exclude):
-            if withhold and setup_says_local_only(setup or ""):
+            # H-17: a saved setup that cannot be parsed is withheld too.
+            if withhold and setup_local_only_or_unread(setup or ""):
                 continue
             words = _safe_title(title, "chat title") or ""
             if not words:

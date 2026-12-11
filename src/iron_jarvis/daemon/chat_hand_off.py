@@ -234,32 +234,35 @@ def plan_from_body(body: Any) -> dict[str, Any]:
         return {}
 
 
-def stored_setup(engine: Any, thread_id: str) -> "tuple[dict[str, Any] | None, str | None, bool]":
+def stored_setup(engine: Any, thread_id: str) -> "tuple[dict[str, Any] | None, str | None, bool | None]":
     """The chat's setup as stored now (None when the chat has none saved),
-    its project, and whether it is Local only (``egress.thread_local_only``:
-    the switch or a hold). BLOCKING (one row read); never raises."""
+    its project, and whether it is Local only (the switch or a hold). The
+    last is None when that could not be read (H-17, FAIL CLOSED: the read
+    failed, or the saved setup cannot be parsed): the caller starts nothing.
+    No chat (no id, no row) is not Local only. BLOCKING (one row read);
+    never raises."""
     tid = str(thread_id or "").strip()[:80]
     if not tid or engine is None:
         return None, None, False
     try:
         from ..core.db import session_scope
         from ..core.models import ChatThreadRecord
-        from ..providers.egress import setup_says_local_only
+        from ..providers.egress import setup_local_only_read
 
         with session_scope(engine) as db:
             row = db.get(ChatThreadRecord, tid)
             if row is None:
                 return None, None, False
             raw, project = row.setup_json, row.project_id
-        local = setup_says_local_only(raw)
+        local = setup_local_only_read(raw)
         try:
             setup = json.loads(raw or "")
         except ValueError:
             setup = None
         return (setup if isinstance(setup, dict) and setup else None), project, local
-    except Exception:  # noqa: BLE001 — unread: the body decides
+    except Exception:  # noqa: BLE001 — unread: nothing starts (H-17)
         log.warning("could not read chat %s's setup for its hand-off", tid, exc_info=True)
-        return None, None, False
+        return None, None, None
 
 
 def _stricter_level(a: str, b: str) -> str:
@@ -389,6 +392,15 @@ class HandOff:
             setup, project, stored_local = await asyncio.to_thread(
                 stored_setup, d.platform.engine, thread_id,
             )
+            if stored_local is None:
+                # H-17 (H-14's rule for a door that starts work from a chat):
+                # whether the chat is Local only could not be read, so no run
+                # starts (it would have run on the default model).
+                from ..providers.egress import LOCAL_ONLY_UNREAD_START_WORDS
+
+                log.info("chat turn %s: its hand-off was refused: Local only unread", turn_id)
+                await write(refused_line(turn_id, LOCAL_ONLY_UNREAD_START_WORDS, esc))
+                return ""
             eff = effective(self.plan, esc, setup, project, stored_local)
             tgt = target_of(str(esc.get("agent") or ""))
             common: dict[str, Any] = {

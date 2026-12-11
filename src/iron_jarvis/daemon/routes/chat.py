@@ -2811,9 +2811,14 @@ def register(app: FastAPI, d) -> None:
                 new_setup = _clean_setup(raw_setup)
                 from ...phone.context import from_phone
 
-                if from_phone() and _setup_local_only(r.setup_json) and not _setup_local_only(new_setup):
+                from ...providers.egress import setup_local_only_or_unread
+
+                if from_phone() and setup_local_only_or_unread(r.setup_json) and not _setup_local_only(new_setup):
                     # Next leaps 11-a: a chat's Local only is turned off on
                     # the PC, never from a paired phone (on is allowed).
+                    # H-17: a stored setup that cannot be parsed counts as
+                    # Local only here (fail closed): the phone's save never
+                    # makes such a chat an ordinary one.
                     raise HTTPException(status_code=403, detail=PHONE_LOCAL_ONLY_WORDS)
                 r.setup_json = new_setup
             kept: list = []

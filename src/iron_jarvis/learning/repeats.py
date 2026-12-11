@@ -855,9 +855,11 @@ def chat_units(messages: list, *, ref: str, fallback_at: "float | None", since: 
     that ended well and began at or after ``since``. BLOCKING only through
     the already-read ``ledger`` (pure otherwise)."""
     from ..eval.autonomy import split_conversation
-    from ..providers.egress import setup_says_local_only
+    from ..providers.egress import setup_local_only_or_unread
 
-    chat_local = bool(setup_says_local_only(setup_json))
+    # H-17: a saved setup that cannot be parsed is Local only (fail closed):
+    # its words never go to a cloud model in a draft.
+    chat_local = bool(setup_local_only_or_unread(setup_json))
     out: list[tuple[Unit, list[str], list[dict]]] = []
     timed: "tuple[list[float], list[dict]] | None" = None
     for task in split_conversation(messages, surface="chat", key=ref, fallback_at=fallback_at):

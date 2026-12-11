@@ -4,10 +4,24 @@ The same hand-over as the chat's "Send to <computer>" press
 (``agents/hand_over.send_chat``), asked for in words. It sends this chat's
 words and files to another computer, so it asks EVERY time ("Allow once" and
 Deny only, ``SpendCheck.once_only``; ``tools/destinations.py`` lists it),
-naming what goes; with nobody there to answer (a schedule, the phone) it is
-refused in words. It is kept away from a task another computer sent (not on
-``core/trust.REMOTE_RUN_KEEP``) and from a low-trust run
-(``core/trust.LOW_TRUST_DENY``).
+naming what goes. Under each approval level (H-17, made true word for word):
+
+* the stream lane shows the card every time, at every level but Don't ask;
+  under Don't ask (``dont_ask_skips``) no card is shown and the Send goes;
+* an attended agent run (asked in a chat) pauses on the card every time
+  (Don't ask never reaches a run: ``runtime.inherited_approval_mode``);
+* the POST lane (the phone, a script) shows no card: a Send its caller did
+  not arm never runs; armed by the caller, it is refused in words
+  (``chat_turn.ONCE_NOT_ASKED_TAIL``) at every level but Don't ask, and under
+  Don't ask it goes;
+* an unattended run (a schedule, a goal, a rule) is refused in words
+  (``attended_only``).
+
+Wherever it goes, what goes is what the session held when the Send was asked
+for (the call's own spend check keeps that mark); a session that changed
+since is refused (``CHANGED_SINCE``). It is kept away from a task another
+computer sent (not on ``core/trust.REMOTE_RUN_KEEP``) and from a low-trust
+run (``core/trust.LOW_TRUST_DENY``).
 """
 
 from __future__ import annotations
@@ -173,8 +187,11 @@ class SendToComputerTool(Tool):
         return card.mark or UNNAMED
 
     async def spend_check(self, args: dict[str, Any], ctx: ToolContext) -> SpendCheck | None:
-        """Every call asks ("Allow once" only), naming what goes; nobody
-        there to answer is refused in words."""
+        """Every call asks ("Allow once" only), naming what goes, and keeps
+        the mark of what the session holds now for ITS call's run. Under
+        Don't ask the lanes drop the ask (``dont_ask_skips``) and the Send
+        goes; the POST lane, which shows no card, refuses it in words at
+        every other level; an unattended run refuses it (``attended_only``)."""
         from ..agents.hand_over import preview
         from ..agents.hand_over_code import UNNAMED
         from ..webhooks.tools import ADDRESS_REASON

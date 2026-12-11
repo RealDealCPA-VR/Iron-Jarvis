@@ -492,8 +492,8 @@ branch and your replies.
   stopped at its account's limit (it waits for the reset, or for your
   **Resume when ready**), or was cut off by a restart and is about to be
   carried on, the overnight answers, a fix of failing checks and a settle of
-  a clash do not start in that session, and none of them does or says
-  anything first. **Settle it** pressed then changes nothing and says so
+  a clash do not start in that session, and none of them writes or says
+  anything first (a settle has only looked, read only, at the clash). **Settle it** pressed then changes nothing and says so
   (*'Make x two' has a reply waiting to be carried on, so nothing was
   settled.*): press it again once that reply has been carried on, or once
   you send a message there. An overnight run that finds such a reply before
@@ -516,8 +516,10 @@ branch and your replies.
   spend inside it is not counted yet. An answer that reaches the limit stops
   and is not committed. With nothing left, or the limit at $0, no comment is
   answered, and Last night says why.
-- **Nothing leaves this PC.** Each answer is one commit on the session's
-  branch, not pushed, and no reply is posted. In the morning, **Last night**
+- **Nothing is pushed or posted.** Each answer is one commit on the session's
+  branch, not pushed, and no reply is posted. The comments are answered by
+  the session's own model, the one you chose for it, and GitHub is only asked,
+  read only, whether a commenter may change the project. In the morning, **Last night**
   lists each session: *2 review comments answered on ij/fix (2 commits), not
   pushed.* and *Push and reply waits in the session.* Press **Open**, read the
   answers, then **Push and reply** on the card. Afterwards the line says
@@ -953,7 +955,13 @@ that matters to it happens, and it tells you only when there is something new.
   only could not be read, so nothing was sent to …. Try again in a moment."),
   and work started from it (Start it here, a coding session, a goal) does not
   start ("… so nothing was started and nothing was sent. Try again in a
-  moment.").
+  moment."). The same holds when the chat's saved settings are damaged and
+  cannot be read at all: the chat counts as Local only. A model try, sending
+  the chat to another computer off your own network, and a recap by a model
+  off your network are refused in those words; when you name it with @ in
+  another chat, its text stays on this PC; it is left out of what Jarvis
+  recalls and suggests from your chats; and from your phone it cannot be
+  switched off Local only.
 - **One try at a time, at least 15 minutes apart.** A start inside that time,
   or while a try is running, is kept (the newest one) and starts one try once
   the time has passed. Ten emails in a minute start one try at once and one
@@ -1348,7 +1356,10 @@ answer asks you to look at the card again, and asking again brings a card
 that names the changes.
 Each card is good for one **Send**: only what its card named can
 leave. (With **Don't ask** on, a Send asked for in words shows no card: what
-goes is what the session held when the Send was asked for.) Asking twice at once gives two cards, and each checks
+goes is what the session held when the Send was asked for, and nothing goes
+if it changed since. Asked without the Iron Jarvis window, as from a script,
+there is no card to show: the Send runs only when that request turned the
+Send on itself and **Don't ask** is on, and is refused in words otherwise.) Asking twice at once gives two cards, and each checks
 its own. A second **Send** from the same card, a card too old to send from
 (many newer cards since, or Iron Jarvis restarted), or a **Send** from a page
 opened before Iron Jarvis was updated sends nothing and says so: look at the

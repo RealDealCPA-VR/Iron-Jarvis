@@ -160,6 +160,8 @@ def read_chat(engine: Any, thread_id: str) -> "dict[str, Any] | None":
         "title": row["title"],
         "persona": row["persona"],
         "setup": setup if isinstance(setup, dict) else {},
+        # H-17: as saved, so Local only is read FAIL CLOSED (``start``).
+        "setup_json": row["setup_json"],
         "messages": [m for m in [*older, *(live if isinstance(live, list) else [])] if isinstance(m, dict)],
     }
 
@@ -545,7 +547,7 @@ class TryManager:
         """Check everything, then start the try in the background. Raises
         :class:`TryRefused` in words before anything is asked."""
         from ..core.ids import new_id
-        from ..providers.egress import setup_says_local_only
+        from ..providers.egress import LOCAL_ONLY_UNREAD_START_WORDS, setup_local_only_read
 
         platform = d.platform
         chat = await asyncio.to_thread(read_chat, platform.engine, thread_id)
@@ -553,7 +555,12 @@ class TryManager:
             raise TryRefused(NO_CHAT_WORDS, status=404)
         provider = str(provider or "").strip()
         model = str(model or "").strip()
-        local_only = setup_says_local_only(json.dumps(chat["setup"]))
+        # H-17 (H-14's rule for a door that starts work from a chat): a saved
+        # setup that cannot be parsed starts nothing, before anything is asked.
+        read = setup_local_only_read(chat.get("setup_json", ""))
+        if read is None:
+            raise TryRefused(LOCAL_ONLY_UNREAD_START_WORDS, status=503)
+        local_only = read
         problem = model_problem(platform, provider, model, local_only=local_only)
         if problem:
             raise TryRefused(problem)
