@@ -2,9 +2,13 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
-## v1.712.0
+## v1.713.0
 
 **Manage the models on your other computer.** The model library now works for the model servers on your other computer too: see how much room it has, download a model into it, load, unload and remove, from this computer.
+
+## v1.712.0
+
+**Send a file to your phone, from chat, a schedule or a rule.** Say "send the March report to my phone" and it arrives on Telegram, Slack or email.
 
 ## v1.711.0
 
@@ -77,7 +81,3 @@
 ## v1.695.0
 
 **A workflow can wait until something happens.** A workflow step can now be a **Wait until**: the run stops at that step and carries on by itself when the thing it waits for happens.
-
-## v1.694.0
-
-**Send a whole chat to your other computer.** A chat you started on your laptop can now go to your desk, history, files and all, and carry on there by itself.
