@@ -695,3 +695,22 @@ async def test_the_tools_ask_by_meaning_off_the_event_loop(hist, monkeypatch):
     monkeypatch.setattr(MH, "similar_history", similar)
     await HistorySearchTool(s.index, s.emb).execute({"query": QUERY}, ctx)
     assert seen["similar"] != loop_thread
+
+
+def test_a_deleted_chat_leaves_no_vector_while_search_by_meaning_is_off(tmp_path, monkeypatch):
+    from iron_jarvis.daemon.app import create_app
+
+    app = create_app(str(tmp_path / "home"))
+    d, p = app.state.d, app.state.platform
+    d.search_index.sync_thread("t-gone", "chat", "Monday", "", [{"role": "user", "content": ANGRY}])
+    d.search_index.sync_thread("t-kept", "chat", "Weekend", "", [{"role": "user", "content": BREAD}])
+    M.switch_of(p).switch(Meaningful())
+    assert MH.history_pass(p, pause=lambda: False)["embedded"] == 2
+    M.switch_of(p).switch(MockEmbedder())  # off again
+    monkeypatch.setattr(M, "look_is_due", lambda *_a: False)
+    monkeypatch.setattr(M, "negligible_on", lambda *_a, **_k: None)
+    assert M.state(p) == M.OFF
+    d.search_index.drop_thread("t-gone")
+    out = M.one_pass(d)
+    assert out["swept"] == 1 and "history" not in out
+    assert {r.ref for r in _vectors(p.engine)} == {"t-kept"}  # nothing embedded, nothing else dropped

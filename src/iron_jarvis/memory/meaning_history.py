@@ -410,14 +410,19 @@ def _resolve(engine: Any, mx: _Matrix, qv: Any, threshold: float, want: set[str]
     lo, hi = _aware(_coerce_dt(after)), _aware(_coerce_dt(before))
     pid = str(project_id or "").strip()
     refs = sorted({mx.refs[i] for i in picked})
+    seqs = sorted({mx.seqs[i] for i in picked})
     docs: dict[tuple[str, str, int], Any] = {}
     with session_scope(engine) as db:
+        # Only the candidates' own messages (by ref AND seq), never every
+        # message of their threads.
+        smarks = {f"s{j}": q for j, q in enumerate(seqs[:400])}
         for at in range(0, len(refs), 400):
             part = refs[at:at + 400]
             marks = {f"r{j}": r for j, r in enumerate(part)}
+            seq_sql = f" AND seq IN ({', '.join(':' + k for k in smarks)})" if len(seqs) <= 400 else ""
             for row in db.execute(sa_text(
                 "SELECT kind, ref, thread_id, seq, role, text, project_id, at, title FROM searchdocrecord "
-                f"WHERE ref IN ({', '.join(':' + k for k in marks)})"), marks).all():
+                f"WHERE ref IN ({', '.join(':' + k for k in marks)}){seq_sql}"), {**marks, **smarks}).all():
                 docs[(str(row[0]), str(row[1]), int(row[3] or 0))] = row
     hits: list[Any] = []
     stale: list[tuple[int, str]] = []
@@ -594,6 +599,46 @@ def _store(engine: Any, kind: str, ref: str, seq: int, model: str, vec: "list[fl
         db.commit()
 
 
+def _gone_sql() -> "list[tuple[str, dict[str, Any]]]":
+    """The rows (of ANY model) whose source is gone: a deleted chat, run,
+    piece of work or recap."""
+    hist, hparams = _kind_clause(HISTORY_KINDS)
+    return [
+        (f"SELECT m.n FROM meaningvector m WHERE m.kind IN ({hist}) AND NOT EXISTS "
+         "(SELECT 1 FROM searchdocrecord d WHERE d.ref = m.ref AND d.seq = m.seq AND d.kind = m.kind) "
+         "LIMIT :k", hparams),
+        ("SELECT m.n FROM meaningvector m WHERE m.kind = 'work' AND NOT EXISTS "
+         "(SELECT 1 FROM workentry e WHERE e.id = m.ref) LIMIT :k", {}),
+        ("SELECT m.n FROM meaningvector m WHERE m.kind = 'recap' AND NOT EXISTS "
+         "(SELECT 1 FROM workrecap r WHERE r.id = m.ref AND r.state = 'kept') LIMIT :k", {}),
+    ]
+
+
+def sweep_gone(engine: Any) -> int:
+    """Drop the rows whose source is gone, of any model, :data:`SWEEP_MAX`
+    at a time each, also while search by meaning is off (the meaning loop's
+    pass calls it then): a deleted chat leaves no vector behind. Embeds
+    nothing. BLOCKING. Never raises."""
+    if engine is None:
+        return 0
+    try:
+        from sqlalchemy import text as sa_text
+
+        from ..core.db import session_scope
+
+        gone = 0
+        with session_scope(engine) as db:
+            for select_sql, params in _gone_sql():
+                got = db.execute(sa_text(f"DELETE FROM meaningvector WHERE n IN ({select_sql})"),
+                                 {"k": SWEEP_MAX, **params})
+                gone += int(getattr(got, "rowcount", 0) or 0)
+            db.commit()
+        return gone
+    except Exception:  # noqa: BLE001 — the next pass tries again
+        log.debug("search by meaning: rows of deleted sources could not be dropped", exc_info=True)
+        return 0
+
+
 def _sweep(engine: Any, model: str) -> int:
     """Drop, :data:`SWEEP_MAX` at a time each: rows of another model, rows
     whose source is gone, and the oldest rows past the caps."""
@@ -606,13 +651,7 @@ def _sweep(engine: Any, model: str) -> int:
     with session_scope(engine) as db:
         stmts: list[tuple[str, dict[str, Any]]] = [
             ("SELECT n FROM meaningvector WHERE model != :m LIMIT :k", {}),
-            (f"SELECT m.n FROM meaningvector m WHERE m.model = :m AND m.kind IN ({hist}) AND NOT EXISTS "
-             "(SELECT 1 FROM searchdocrecord d WHERE d.ref = m.ref AND d.seq = m.seq AND d.kind = m.kind) "
-             "LIMIT :k", hparams),
-            ("SELECT m.n FROM meaningvector m WHERE m.model = :m AND m.kind = 'work' AND NOT EXISTS "
-             "(SELECT 1 FROM workentry e WHERE e.id = m.ref) LIMIT :k", {}),
-            ("SELECT m.n FROM meaningvector m WHERE m.model = :m AND m.kind = 'recap' AND NOT EXISTS "
-             "(SELECT 1 FROM workrecap r WHERE r.id = m.ref AND r.state = 'kept') LIMIT :k", {}),
+            *_gone_sql(),
         ]
         for kinds, cap, extra in ((hist, HISTORY_MAX, hparams),
                                   (":w", WORK_MAX, {"w": KIND_WORK}), (":c", WORK_MAX, {"c": KIND_RECAP})):

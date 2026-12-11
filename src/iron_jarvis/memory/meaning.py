@@ -1515,7 +1515,15 @@ def one_pass(d: Any) -> dict[str, Any]:
             past = history_pass(platform)
             out["history"] = past
             out["more"] = bool(out.get("more")) or bool(past.get("more"))
-    elif st in (OFF, OFFERED):
+    else:
+        # 16-c: a deleted chat or piece of work leaves no vector behind,
+        # also while search by meaning is off (nothing is embedded here).
+        from .meaning_history import sweep_gone
+
+        swept = sweep_gone(getattr(platform, "engine", None))
+        if swept:
+            out["swept"] = swept
+    if st in (OFF, OFFERED):
         if look_is_due(read(platform.config.home), FIND_DAILY_S):
             look(d, pause=replying)
             out["looked"] = True
