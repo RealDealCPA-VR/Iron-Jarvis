@@ -1523,6 +1523,23 @@ describe("compare with last time (04-d)", () => {
     expect(screen.queryByTestId("pick-up-last-time")).toBeNull();
   });
 
+  it("D-04.4: on the quiet line it waits until the card is opened, then shows with Compare", async () => {
+    // Last work over 30 days old and nothing open: ONE quiet line (D-04.4),
+    // never a second line; the earlier time is said once the card is opened.
+    H.api.getResponses[pickUpPath(BOOKS)] = answer({ full: false, open: [], last_time: EARLIER, a_year_ago: YEAR });
+    render(<PickUpCard folder={BOOKS} onContinue={() => {}} onCompare={() => {}} />);
+    const quiet = await screen.findByTestId("pick-up-quiet");
+    expect(quiet.textContent).toBe("Last here: 18 Nov");
+    expect(screen.queryByTestId("pick-up-last-time")).toBeNull();
+    expect(screen.queryByTestId("pick-up-a-year-ago")).toBeNull();
+    expect(screen.queryByTestId("pick-up-compare")).toBeNull();
+    fireEvent.click(quiet);
+    const line = await screen.findByTestId("pick-up-last-time");
+    expect(line.textContent).toContain("Last time you did this (February 2026): 4 files, 2 decisions.");
+    expect(within(line).getByTestId("pick-up-compare").textContent).toBe(PICK_UP_COMPARE);
+    expect(screen.getByTestId("pick-up-a-year-ago")).toBeTruthy();
+  });
+
   it("in a new chat, Compare sends the fixed sentence with the earlier piece's id, named after the work", async () => {
     desktop({ path: BOOKS });
     H.api.getResponses[pickUpPath(BOOKS)] = answer({ last_time: EARLIER });

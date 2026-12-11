@@ -462,13 +462,15 @@ email. A schedule or a rule can send the files each of its runs makes, too.
 
 ---
 
-## Compare with the last time you did it (v1.710.0)
+## Compare with the last time you did it (v1.712.0)
 
 When you pick a folder for a new chat, its card now also says when you last
 did the same work, and what came of it: **Last time you did this (March
 2025): 4 files, 2 decisions.** When there is also a time about a year before,
-it says **A year ago (…)** too. A client's page now counts its work **By
-month and by year**. You do nothing different.
+it says **A year ago (…)** too. When the folder's last work is more than 30
+days old and nothing is still open, the card stays one quiet **Last here**
+line, as before; press it and the earlier time is there. A client's page now
+counts its work **By month and by year**. You do nothing different.
 
 - **What counts as the same work.** Earlier work whose name has the same
   words as the work the card shows (months, days and words like "monthly"
@@ -482,7 +484,10 @@ month and by year**. You do nothing different.
   client. In Chat › Code and Build › Code the card shows the line, with no
   press.
 - **From chat too.** Ask "compare this with last time" (or "with a year
-  ago") in a chat that has a folder: the reply is told the same.
+  ago") in a chat that has a folder, in your own words ("Can you compare
+  this with last time? I want to see what changed."): the reply is told the
+  same. Words that name other work ("compare the garden photos with last
+  time") compare that work instead.
 - **Local only stays Local only.** Work kept Local only is told only to a
   Local only chat; otherwise the reply says it cannot be told, without
   guessing what it held. A message from your phone or another app never

@@ -925,6 +925,15 @@ def confirm(platform: Any, client_id: str, *, name: str | None = None) -> dict[s
     return out
 
 
+def _rollup_lock() -> Any:
+    """Next leaps 04-d: ``rollups.ROLLUP_LOCK``, held by a change that ends a
+    client's confirmed status, around its check and its write (one lock with
+    ``rollups.refresh_client``'s own check and write)."""
+    from .. import rollups
+
+    return rollups.ROLLUP_LOCK
+
+
 def _drop_rollups(db: Any, client_id: str) -> None:
     """Next leaps 04-d: a client that stops being confirmed loses its month
     and year lines (``workmap/rollups``) in the caller's write."""
@@ -945,7 +954,9 @@ def decline(platform: Any, client_id: str, *, expect: str | None = None) -> dict
     (409, "already answered"); only the client page's two-press footer
     expects ``confirmed``. None (chat's own tool, which names the client and
     shows a card) declines either."""
-    with _writing(platform) as db:
+    # Next leaps 04-d: under the roll-ups' lock too, so a count that read
+    # this client as confirmed never writes its lines after this write.
+    with _writing(platform) as db, _rollup_lock():
         row = _get(db, client_id)
         if row.status == CLIENT_DECLINED or (expect is not None and row.status != expect):
             raise ClientConflict(f"{row.name} was already answered.")
@@ -1097,7 +1108,9 @@ def unconfirm(platform: Any, client_id: str, *, back_to: str) -> dict[str, Any]:
     ``{ok, client: {id, name}, note}``."""
     if back_to not in _UNCONFIRM_TO:
         raise ClientRefused("That change cannot be undone.")
-    with _writing(platform) as db:
+    # Next leaps 04-d: under the roll-ups' lock too, so a count that read
+    # this client as confirmed never writes its lines after this write.
+    with _writing(platform) as db, _rollup_lock():
         row = _get(db, client_id)
         name = row.name
         if row.status != CLIENT_CONFIRMED:

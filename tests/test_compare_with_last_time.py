@@ -27,7 +27,7 @@ from __future__ import annotations
 
 import json
 import re
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -285,6 +285,56 @@ def test_asked_in_words_finds_last_time_and_says_so_when_there_is_none(scene, mo
     assert C.COMPARE_NOTHING in text and "Print 40 copies" not in text.split(C.COMPARE_NOTHING)[1]
 
 
+@pytest.mark.parametrize("query", [
+    "Can you compare this with last time? I want to see what changed.",
+    "Compare this with last time and list the differences",
+    # The recall query can carry an earlier message of the owner's too.
+    "Sort the club photos into folders. Compare this with last time, what changed?",
+])
+def test_asked_in_everyday_words_with_more_words_still_finds_last_time(scene, monkeypatch, query):
+    # Words beyond the ask that name no earlier work never turn a time on
+    # record into "nothing on record": the work's own name is tried too.
+    _newsletters(scene)
+    text = _block(scene, GARDEN, monkeypatch, query=query, compare=C.LAST_TIME)
+    assert C.COMPARE_NOTHING not in text
+    assert C.COMPARE_LEAD in text and "Decided: Print 40 copies" in text
+
+
+def test_a_year_ago_asked_with_more_words_finds_the_year_and_never_last_month(scene, monkeypatch):
+    year = _chat(scene, GARDEN, "Write the April newsletter", days_ago=366)
+    _recap(scene, year, "Decided: Print 30 copies")
+    month = _chat(scene, GARDEN, "Write the March newsletter", days_ago=31)
+    _recap(scene, month, "Decided: Print 45 copies")
+    # A piece the extra word names, last month only: never answers "a year ago".
+    _chat(scene, GARDEN, "Note what changed", days_ago=40)
+    _chat(scene, GARDEN, "Write the April newsletter", days_ago=1)
+    text = _block(scene, GARDEN, monkeypatch, query="compare it with a year ago and show what changed",
+                  compare=C.A_YEAR_AGO)
+    assert C.COMPARE_LEAD in text and "Decided: Print 30 copies" in text
+    assert "Print 45 copies" not in text.split(C.COMPARE_LEAD)[1]
+
+
+def test_words_that_name_other_work_in_the_folder_find_that_work(scene, monkeypatch):
+    # The owner's words still say WHICH work when they name one on record.
+    photos = _chat(scene, GARDEN, "Sort the garden photos", days_ago=50)
+    _recap(scene, photos, "Decided: One folder per month")
+    _newsletters(scene)
+    text = _block(scene, GARDEN, monkeypatch, query="compare the garden photos with last time",
+                  compare=C.LAST_TIME)
+    assert C.COMPARE_LEAD in text and "Decided: One folder per month" in text
+    assert "Print 40 copies" not in text.split(C.COMPARE_LEAD)[1]
+
+
+def test_the_owners_words_and_the_works_name_are_both_tried():
+    # Words that share a word with the name: the name first. Words that
+    # share none: the words first, the name second. Never the words alone.
+    assert C._wanted("compare the newsletter with last time and what changed", "April newsletter") == [
+        {"newsletter"}, {"newsletter", "changed"}]
+    assert C._wanted("Compare this with last time, what changed?", "April newsletter") == [
+        {"changed"}, {"newsletter"}]
+    assert C._wanted("Compare this with last time.", "April newsletter") == [{"newsletter"}]
+
+
 def test_never_on_the_phone(scene, monkeypatch):
     old, _new = _newsletters(scene)
     monkeypatch.setattr(B, "_answers_the_phone", lambda: True)
@@ -314,6 +364,22 @@ def test_a_piece_changed_since_it_was_recorded_is_measured_as_it_is_now(scene):
         db.add(rec)
         db.commit()
     assert pickup.pick_up(scene.platform, GARDEN)["last_time"] is None
+
+
+def test_the_card_names_the_month_the_piece_last_changed_as_it_is_now(scene):
+    old, _new = _newsletters(scene)
+    scene.wm.refresh(force=True)
+    # Carried on 30 days ago (still old enough); the record still says 40.
+    when = utcnow() - timedelta(days=30)
+    with session_scope(scene.engine) as db:
+        rec = db.get(ChatThreadRecord, old)
+        rec.updated_at = when
+        db.add(rec)
+        db.commit()
+    got = pickup.pick_up(scene.platform, GARDEN)["last_time"]
+    assert got["id"] == f"chat:{old}"
+    at = datetime.fromisoformat(got["at"].replace("Z", "+00:00")).replace(tzinfo=None)
+    assert abs((at - when.replace(tzinfo=None)).total_seconds()) < 86400
 
 
 def test_never_to_another_app_and_never_from_a_forgotten_folder(scene, monkeypatch):
@@ -398,6 +464,16 @@ def test_both_chat_lanes_are_told_both_recaps_and_nothing_from_another_client(sc
         body["messages"] = [{"role": "user", "content": "Compare this with last time, please."}]
         assert scene.client.post(path, json=body).status_code == 200
         told = scene.seen[-1]
+        assert C.COMPARE_LEAD in told and "Decided: Keep the red cover" in told, path
+        assert "green logo" not in told, path
+        # Asked in everyday words, after an earlier message about other
+        # things: the same earlier piece, never "nothing on record".
+        body["messages"] = [{"role": "user", "content": "Sort the club photos into folders."},
+                            {"role": "assistant", "content": "Sorted."},
+                            {"role": "user", "content": "Can you compare this with last time? What changed?"}]
+        assert scene.client.post(path, json=body).status_code == 200
+        told = scene.seen[-1]
+        assert C.COMPARE_NOTHING not in told, path
         assert C.COMPARE_LEAD in told and "Decided: Keep the red cover" in told, path
         assert "green logo" not in told, path
         # Another client's piece named in the body: refused, never told.

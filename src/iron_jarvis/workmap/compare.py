@@ -109,10 +109,12 @@ IGNORED_WORDS = frozenset([*_MONTHS, "continued", "compare", "compared", "again"
 
 _COMPARE_RX = re.compile(r"compare\s+this\s+with\s+the\s+last\s+time\s+we\s+did\s+it\.?", re.IGNORECASE)
 #: The owner's own ask: "compare" and, a few words on, "with/to/against"
-#: last time, a year ago, last year, or the same time last year.
+#: last time, a year ago, last year, or the same time last year. The words
+#: between (``work``) may say WHICH work ("compare the garden photos with
+#: last time"): :func:`without_ask` keeps them.
 _ASK_RX = re.compile(
-    r"\bcompar(?:e|ing)\b[^.?!\n]{0,60}?\b(?:with|to|against)\s+(?:the\s+)?"
-    r"(?:(last\s+time)|(a\s+year\s+ago|last\s+year|(?:the\s+)?same\s+time\s+last\s+year))\b",
+    r"\bcompar(?:e|ing)\b(?P<work>[^.?!\n]{0,60}?)\b(?:with|to|against)\s+(?:the\s+)?"
+    r"(?:(?P<last>last\s+time)|(?P<year>a\s+year\s+ago|last\s+year|(?:the\s+)?same\s+time\s+last\s+year))\b",
     re.IGNORECASE,
 )
 
@@ -126,13 +128,13 @@ def asked(text: object) -> str:
     m = _ASK_RX.search(words)
     if not m:
         return ""
-    return LAST_TIME if m.group(1) else A_YEAR_AGO
+    return LAST_TIME if m.group("last") else A_YEAR_AGO
 
 
 def without_ask(text: object) -> str:
-    """``text`` with the fixed sentence and the owner's ask taken out (what
-    is left may say WHICH work)."""
-    return _ASK_RX.sub(" ", _COMPARE_RX.sub(" ", str(text or "")))
+    """``text`` with the fixed sentence and the owner's ask taken out, the
+    words inside the ask kept (what is left may say WHICH work)."""
+    return _ASK_RX.sub(lambda m: " " + m.group("work") + " ", _COMPARE_RX.sub(" ", str(text or "")))
 
 
 def job_words(title: object) -> set[str]:
@@ -228,28 +230,30 @@ def _places(reader: Any, folder: str) -> list[str]:
     return list(dict.fromkeys(k for k in out if k))
 
 
-def same_job(reader: Any, folder: str, *, job: "dict[str, Any] | None" = None, words: str = "",
-             now: "datetime | None" = None, exclude_refs: "tuple[str, ...] | list[str]" = (),
-             distinct: bool = True) -> dict[str, "dict[str, Any] | None"]:
-    """``{"last_time": row | None, "a_year_ago": row | None}`` (see the module
-    docstring): earlier pieces of the same work as ``job`` (a row, as it is
-    now) or, when ``words`` say WHICH work, as those words. Measured from
-    ``job``'s last change (else ``now``). Rows are as they are NOW (asked
-    again). ``distinct`` False keeps ``a_year_ago`` when it is
-    ``last_time`` too (an ask for a year ago). RAISES when the record or the
-    sources cannot be read."""
-    wanted = job_words(without_ask(words)) or job_words((job or {}).get("title"))
-    none: dict[str, "dict[str, Any] | None"] = {LAST_TIME: None, A_YEAR_AGO: None}
-    if not wanted:
-        return none
-    since = (_at(job or {}) or _when(now)
-             or datetime.now(timezone.utc).replace(tzinfo=None))
-    cutoff = since - timedelta(days=MIN_DAYS)
-    places = _places(reader, folder)
-    if not places:
-        return none
-    skip = {str(r) for r in exclude_refs or () if str(r or "").strip()}
-    rows = reader.wm.between(before=cutoff, folder_keys=places, limit=CANDIDATES_READ)
+def _wanted(words: object, title: object) -> "list[set[str]]":
+    """The ways of saying WHICH work, in the order they are tried: the
+    owner's own words (the ask taken out) and the work's own name. Words
+    that share a word with the name speak of the same work, so the name
+    (whole) goes first; words that share none may name other work, so they
+    go first and the name second. Either way BOTH are tried: one extra word
+    ("… and list what changed", an earlier message the recall query carries)
+    never turns a time on record into "nothing on record"."""
+    said = job_words(without_ask(words))
+    name = job_words(title)
+    order = [name, said] if (name and said & name) else [said, name]
+    out: list[set[str]] = []
+    for w in order:
+        if w and w not in out:
+            out.append(w)
+    return out
+
+
+def _earlier(reader: Any, folder: str, rows: "list[dict[str, Any]]", wanted: "set[str]", *,
+             job: "dict[str, Any] | None", skip: "set[str]", since: datetime,
+             cutoff: datetime) -> "list[dict[str, Any]]":
+    """The earlier pieces among ``rows`` whose names say ``wanted``, asked
+    again, cleared (:func:`may_compare`) and still old enough AS THEY ARE
+    NOW. RAISES when the sources cannot be read."""
     matches: list[dict[str, Any]] = []
     for r in rows:
         if job is not None and r["id"] == job.get("id"):
@@ -262,15 +266,58 @@ def same_job(reader: Any, folder: str, *, job: "dict[str, Any] | None" = None, w
         if len(matches) >= MATCHES_ASKED:
             break
     if not matches:
-        return none
+        return []
     live = reader.live(matches)
     found = [live[r["id"]] for r in matches if r["id"] in live and may_compare(reader, folder, live[r["id"]])]
     # As it is now: a piece that moved on since the record was read may no
     # longer be old enough.
-    found = [r for r in found if (_at(r) or since) <= cutoff]
-    if not found:
+    return [r for r in found if (_at(r) or since) <= cutoff]
+
+
+def same_job(reader: Any, folder: str, *, job: "dict[str, Any] | None" = None, words: str = "",
+             now: "datetime | None" = None, exclude_refs: "tuple[str, ...] | list[str]" = (),
+             distinct: bool = True, need: str = LAST_TIME) -> dict[str, "dict[str, Any] | None"]:
+    """``{"last_time": row | None, "a_year_ago": row | None}`` (see the module
+    docstring): earlier pieces of the same work as ``job`` (a row, as it is
+    now) or, when ``words`` say WHICH work, as those words. Measured from
+    ``job``'s last change (else ``now``). Rows are as they are NOW (asked
+    again). ``distinct`` False keeps ``a_year_ago`` when it is
+    ``last_time`` too (an ask for a year ago). ``need``: the time the caller
+    answers with; the owner's words and the work's own name are both tried
+    (:func:`_wanted`) until one finds it. RAISES when the record or the
+    sources cannot be read."""
+    none: dict[str, "dict[str, Any] | None"] = {LAST_TIME: None, A_YEAR_AGO: None}
+    wants = _wanted(words, (job or {}).get("title"))
+    if not wants:
         return none
-    found.sort(key=lambda r: (_at(r) or datetime.min, r["id"]), reverse=True)
+    since = (_at(job or {}) or _when(now)
+             or datetime.now(timezone.utc).replace(tzinfo=None))
+    cutoff = since - timedelta(days=MIN_DAYS)
+    places = _places(reader, folder)
+    if not places:
+        return none
+    skip = {str(r) for r in exclude_refs or () if str(r or "").strip()}
+    rows = reader.wm.between(before=cutoff, folder_keys=places, limit=CANDIDATES_READ)
+    first = none
+    # Each way of saying WHICH work in turn (``_wanted``): the first that
+    # finds the time ``need`` names wins. Words that find nothing never hide
+    # what the work's own name finds.
+    for wanted in wants:
+        got = _pick(_earlier(reader, folder, rows, wanted, job=job, skip=skip, since=since, cutoff=cutoff),
+                    since, distinct=distinct)
+        if got[need] is not None:
+            return got
+        if first[LAST_TIME] is None:
+            first = got
+    return first
+
+
+def _pick(found: "list[dict[str, Any]]", since: datetime, *, distinct: bool
+          ) -> dict[str, "dict[str, Any] | None"]:
+    """``{"last_time", "a_year_ago"}`` among ``found`` (see :func:`same_job`)."""
+    if not found:
+        return {LAST_TIME: None, A_YEAR_AGO: None}
+    found = sorted(found, key=lambda r: (_at(r) or datetime.min, r["id"]), reverse=True)
     last = found[0]
     year = None
     target = since - timedelta(days=YEAR_DAYS)
@@ -320,7 +367,7 @@ def describe(reader: Any, folder: str, row: "dict[str, Any] | None") -> "dict[st
     lines = _recap_of(reader.engine, row)
     same = _home_key(row.get("folder")) == _home_key(folder)
     return {
-        "id": row["id"], "kind": row["kind"], "title": title, "at": _iso(row.get("updated")),
+        "id": row["id"], "kind": row["kind"], "title": title, "at": _iso(_at(row)),
         "link": link_for(row["kind"], row["ref"]),
         "folder_name": "" if same else keys.folder_name(keys.home_folder(row.get("folder") or "")),
         "same_folder": same,
@@ -392,7 +439,8 @@ def compare_part(reader: Any, folder: str, now: datetime, *, compare_with: str =
         else:
             job = _job_of(reader, folder, exclude_ref)
             found = same_job(reader, folder, job=job, words=words, now=now,
-                             exclude_refs=[exclude_ref] if exclude_ref else (), distinct=False)
+                             exclude_refs=[exclude_ref] if exclude_ref else (), distinct=False,
+                             need=A_YEAR_AGO if ask == A_YEAR_AGO else LAST_TIME)
             # Only the time asked for: "a year ago" is never answered with
             # last month's.
             row = found.get(A_YEAR_AGO if ask == A_YEAR_AGO else LAST_TIME)

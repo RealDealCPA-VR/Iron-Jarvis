@@ -242,23 +242,35 @@ def test_a_source_that_is_gone_takes_the_lines_with_it(scene):
     assert _line(got["months"], "2025-03")["pieces"] == 1
 
 
-def test_a_count_read_before_a_forget_is_never_written_after_it(scene, monkeypatch):
-    hid, _ids = _hartleys(scene)
-    scene.wm.refresh(force=True)
-    cmap = store.load_map(scene.engine)
+def _paused_count(s, monkeypatch, hid, where: str):
+    """Start counting ``hid`` in a thread that stops in ``rollups.<where>``
+    (after its inputs were read, before or after its first write). Returns
+    ``(thread, go)``: set ``go`` to let it finish."""
+    s.wm.refresh(force=True)
+    cmap = store.load_map(s.engine)
     counted = threading.Event()
     go = threading.Event()
-    real = rollups._derive
+    real = getattr(rollups, where)
 
-    def slow(inputs):
+    def slow(*args, **kw):
         counted.set()
         assert go.wait(10)
-        return real(inputs)
+        return real(*args, **kw)
 
-    monkeypatch.setattr(rollups, "_derive", slow)
-    counting = threading.Thread(target=rollups.refresh_client, args=(scene.engine, cmap, hid))
+    monkeypatch.setattr(rollups, where, slow)
+    counting = threading.Thread(target=rollups.refresh_client, args=(s.engine, cmap, hid))
     counting.start()
     assert counted.wait(10)
+    return counting, go
+
+
+# ``_stamp``: the inputs are read and nothing is written yet, so only
+# ROLLUP_LOCK holds the forget back (SQLite's own write lock is not taken
+# until the first write). ``_derive``: after the first write.
+@pytest.mark.parametrize("where", ["_stamp", "_derive"])
+def test_a_count_read_before_a_forget_is_never_written_after_it(scene, monkeypatch, where):
+    hid, _ids = _hartleys(scene)
+    counting, go = _paused_count(scene, monkeypatch, hid, where)
     forgetting = threading.Thread(target=scene.wm.forget, args=(HART,))
     forgetting.start()
     forgetting.join(0.5)
@@ -270,6 +282,25 @@ def test_a_count_read_before_a_forget_is_never_written_after_it(scene, monkeypat
     counting.join(10)
     forgetting.join(10)
     # ... so it lands after it, and the forgotten folder's decisions are gone.
+    assert all("blue cover" not in r.decided_json for r in _stored(scene))
+
+
+def test_a_count_read_before_a_source_went_is_never_written_after_it(scene, monkeypatch):
+    hid, (a, *_rest) = _hartleys(scene)
+    counting, go = _paused_count(scene, monkeypatch, hid, "_stamp")
+    with session_scope(scene.engine) as db:
+        db.delete(db.get(ChatThreadRecord, a))
+        db.commit()
+    refreshing = threading.Thread(target=scene.wm.refresh, kwargs={"force": True})
+    refreshing.start()
+    refreshing.join(3)
+    # The gone source's removal waits for the count (one lock) ...
+    assert refreshing.is_alive()
+    go.set()
+    counting.join(10)
+    refreshing.join(10)
+    assert not refreshing.is_alive()
+    # ... so it lands after it, and the gone chat's decisions go with it.
     assert all("blue cover" not in r.decided_json for r in _stored(scene))
 
 
@@ -294,6 +325,35 @@ def test_a_client_declined_after_the_map_was_read_keeps_no_lines(scene):
     assert r.status_code == 200, r.text
     assert rollups.refresh_client(scene.engine, cmap, hid) is False
     with session_scope(scene.engine) as db:
+        assert not list(db.exec(select(WorkRollup).where(WorkRollup.scope_key == hid)))
+
+
+@pytest.mark.parametrize("how", ["decline", "unconfirm"])
+def test_a_count_that_read_a_client_as_confirmed_never_writes_after_it_stops_being_one(scene, monkeypatch, how):
+    # The count read "confirmed" and its inputs; the client stops being one
+    # before the count writes. One lock: the change waits, then drops the lines.
+    hid, _ids = _hartleys(scene)
+    if how == "unconfirm":
+        # Undo takes back only what the Yes made: the second folder goes first.
+        with session_scope(scene.engine) as db:
+            db.delete(db.get(WorkClientFolder, keys.folder_key(HART_SCANS)))
+            db.commit()
+        store.bump_version()
+    counting, go = _paused_count(scene, monkeypatch, hid, "_stamp")
+    if how == "decline":
+        change = threading.Thread(target=store.decline, args=(scene.platform, hid), kwargs={"expect": "confirmed"})
+    else:
+        change = threading.Thread(target=store.unconfirm, args=(scene.platform, hid), kwargs={"back_to": "gone"})
+    change.start()
+    change.join(0.5)
+    assert change.is_alive()
+    go.set()
+    counting.join(10)
+    change.join(10)
+    assert not change.is_alive()
+    with session_scope(scene.engine) as db:
+        row = db.get(WorkClient, hid)
+        assert row is None or row.status != "confirmed"
         assert not list(db.exec(select(WorkRollup).where(WorkRollup.scope_key == hid)))
 
 
