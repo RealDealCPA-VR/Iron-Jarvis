@@ -1655,7 +1655,7 @@ class _ActingTool(_BrowserTool):
             words = _unattended.risky(_fence_label(decision.reason))
             return self._with_ledger_context(_unattended.stop_result(words), shown, {}, site_only=cut)
         if decision.requires_approval:
-            pending = await self._require_approval(ctx, args, plan, decision)
+            pending = await self._require_approval(ctx, args, plan, decision, site_yes=bool(ask_site))
             if pending is not None:
                 # The row an incident review reads FIRST, because it is the one
                 # saying the model tried to click "Delete account". It said which
@@ -1664,10 +1664,12 @@ class _ActingTool(_BrowserTool):
                 if cut and isinstance(pending.data, dict) and "url" in pending.data:
                     pending.data["url"] = shown.page_url
                 return self._with_ledger_context(pending, shown, {}, site_only=cut)
-            if ask_site:
-                # The yes was for this site by name: write its row, so the next
-                # task that opens it does not ask again.
-                await _allow_jarvis_site(self.browser, ask_site)
+            if ask_site and not await _allow_jarvis_site(self.browser, ask_site):
+                # The yes was for this site by name: its row is written, so the
+                # next task that opens it does not ask again. 07-c review 5: a
+                # yes that came from away from this PC writes nothing and
+                # opens nothing.
+                return _jarvis_refusal(JARVIS_SITE_FROM_PHONE.format(host=ask_site))
 
         # Read BEFORE the send (v1.510.0, B3): a BROWSER_NOT_CONNECTED raised
         # with no browser on the socket means nothing went; raised after a
@@ -1926,8 +1928,14 @@ class _ActingTool(_BrowserTool):
         args: dict[str, Any],
         plan: ActionTarget,
         decision: Decision,
+        site_yes: bool = False,
     ) -> ToolResult | None:
         """Spend a standing approval, or create one and return the PENDING refusal.
+
+        ``site_yes`` (next leaps 07-c, review 5): the card also asks "Let the
+        Jarvis browser open <site>?", whose Allow writes the site's row: it
+        carries the kind :data:`core.risk_door.JARVIS_SITE_REASON`, answered on
+        this PC only (``phone/allowed.card_waits``).
 
         ``None`` means "approved, carry on". A :class:`ToolResult` means the call
         stops here and the user has a card to answer.
@@ -1990,7 +1998,8 @@ class _ActingTool(_BrowserTool):
         resolver = _risk_door.resolver_for(ctx, getattr(self.browser, "approval_resolver", None))
         try:
             granted, tail = await _risk_door.consult(
-                resolver, req, ctx, name=self.name, args=self.redact_args(dict(args or {}))
+                resolver, _SiteYesAsk(req) if site_yes else req, ctx,
+                name=self.name, args=self.redact_args(dict(args or {})),
             )
         except BaseException:
             # v1.449.0 review: a CANCEL thrown into the resolver's wait (Stop on
@@ -2313,14 +2322,30 @@ async def _jarvis_open_verdict(runtime: Any, dest: str) -> ToolResult | str:
 
 def _from_a_phone() -> bool:
     """Whether this work came from a paired phone (``phone/context
-    .from_phone``). Never raises; a look that cannot tell counts as the
-    phone (fails closed)."""
+    .from_phone``), or (07-c review 5) the card that let this call run was
+    answered away from this PC (``phone/context.card_answered_away``: a
+    phone's press on the card of a chat started on the PC). Never raises; a
+    look that cannot tell counts as the phone (fails closed)."""
     try:
-        from ..phone.context import from_phone
+        from ..phone.context import card_answered_away, from_phone
 
-        return bool(from_phone())
+        return bool(from_phone()) or card_answered_away()
     except Exception:  # noqa: BLE001 — cannot tell: the phone
         return True
+
+
+class _SiteYesAsk:
+    """07-c review 5: an approval request whose card asks a site's yes for
+    the Jarvis browser: every field of the queue's request, with the kind
+    :data:`core.risk_door.JARVIS_SITE_REASON` (``risk_door.reason_of``)."""
+
+    once_reason = _risk_door.JARVIS_SITE_REASON
+
+    def __init__(self, req: Any) -> None:
+        self._req = req
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._req, name)
 
 
 async def _jarvis_page_verdict(runtime: Any, page_url: str) -> ToolResult | str:
@@ -2360,29 +2385,34 @@ async def site_access_of(runtime: Any, host: str) -> str | None:
         return None
 
 
-async def allow_jarvis_site(runtime: Any, host: str) -> None:
+async def allow_jarvis_site(runtime: Any, host: str) -> bool:
     """07-a review (round 3): the user said yes to "Let the Jarvis browser
     open <host>?" on the lane's card for a call: its row is written (``act``)
     before the call runs, so the tool does not ask the same question again.
-    Off the loop; never raises."""
-    await _allow_jarvis_site(runtime, host)
+    False when nothing was written because the work, or (07-c review 5) the
+    answer to its card, came from away from this PC. Off the loop; never
+    raises."""
+    return await _allow_jarvis_site(runtime, host)
 
 
-async def _allow_jarvis_site(runtime: Any, host: str) -> None:
+async def _allow_jarvis_site(runtime: Any, host: str) -> bool:
     from .jarvis_sites import ACCESS_ACT
 
     sites = getattr(runtime, "sites", None)
     if sites is None:
-        return
+        return True
     if _from_a_phone():
         # 07-c review 4: a site's row is never written from a paired phone
-        # (the look before the card refuses that page there already).
-        logger.info("a Jarvis browser site's row was not written from a phone")
-        return
+        # (the look before the card refuses that page there already). 07-c
+        # review 5: nor when the card's Allow was pressed away from this PC
+        # (``phone/context.card_answered_away``), whoever started the chat.
+        logger.info("a Jarvis browser site's row was not written: the yes came from away from this PC")
+        return False
     try:
         await asyncio.to_thread(sites.set_access, host, ACCESS_ACT)
     except Exception:  # noqa: BLE001 — the action already had its yes
         logger.warning("could not record the Jarvis browser site %s", host, exc_info=True)
+    return True
 
 
 def _with_site_question(decision: Decision, host: str) -> Decision:

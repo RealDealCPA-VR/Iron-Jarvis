@@ -6059,7 +6059,14 @@ async def chat_stream(
     # about, which the ONE card then names.
     from ...browser.tools import JARVIS_ASK_SITE as _JARVIS_ASK_SITE
     from ...browser.tools import JarvisPrecheck as _JarvisPrecheck
+    from ...browser.tools import JARVIS_SITE_FROM_PHONE as _JARVIS_SITE_FROM_PHONE
     from ...browser.tools import allow_jarvis_site as _allow_jarvis_site
+    # 07-c review 5: a card whose Allow gives a site a yes for the Jarvis
+    # browser is answered on this PC only (its kind, `phone/allowed
+    # .card_waits`), and the call its card let through runs marked with who
+    # answered (`phone/context.answered_away`), so the writes judge that too.
+    from ...phone.allowed import JARVIS_SITE_CARD as _JARVIS_SITE_CARD
+    from ...phone.context import answered_away as _answered_away
     from ...browser.tools import jarvis_asks_every_time as _jarvis_asks
     from ...browser.tools import jarvis_here as _jarvis_here
     from ...browser.tools import jarvis_precheck as _jarvis_precheck
@@ -6243,6 +6250,8 @@ async def chat_stream(
             _rnormal = True
         finally:
             _ractor = _settled_actor(_rapr, _rid, "stopped" if _rstopped else _rdecision)
+            # 07-c review 5: who answered, before the registry forgets it.
+            _raway = _rapr.answered_away(_rid)
             if not _rnormal:
                 _rnote.answered("stopped", "app")
             _rapr.pop(_rid)
@@ -6260,6 +6269,14 @@ async def chat_stream(
             _rnote.answered("timeout", _ractor)
             _ti.side.put_nowait(("approval_resolved", {"id": _rid, "call_id": "", "tool": name, "decision": "deny"}))
             return _risk_door.Verdict(False, _risk_door.NOT_ALLOWED_TAIL)
+        if _rdecision != "deny" and _raway and _rwhy == _JARVIS_SITE_CARD:
+            # 07-c review 5: a site's yes for the Jarvis browser pressed away
+            # from this PC (the registry refuses it already; this holds if
+            # that ever lets one through): nothing is opened or written.
+            _rdecision = "deny"
+            _rnote.answered("deny", _ractor)
+            _ti.side.put_nowait(("approval_resolved", {"id": _rid, "call_id": "", "tool": name, "decision": "deny"}))
+            return _risk_door.Verdict(False, "A site's yes for the Jarvis browser is given on your PC.")
         if _rdecision != "deny":
             _rdecision = "once"
         _rnote.answered(_rdecision, _ractor)
@@ -7713,6 +7730,8 @@ async def chat_stream(
                     if _cp:
                         _round_asks.setdefault(_cp, []).append(_c)
                 _round_answers: dict[str, str] = {}
+                # 07-c review 5: whether each answer above was given away from this PC.
+                _round_away: dict[str, bool] = {}
                 # A ROUND'S READERS RUN TOGETHER (v1.311.0) — three phases,
                 # lock-step with chat_turn's loop:
                 #   1. DECIDE, serially and in call order, BEFORE anything
@@ -7983,12 +8002,15 @@ async def chat_stream(
                         )
                     _plan["carded"] = _needs_card
                     if _needs_card:
+                        # 07-c review 5: who answered this call's card.
+                        _m_away = False
                         if _card_key in _round_answers:
                             # ONE CARD FOR THE BATCH (v1.247.0): this call's
                             # group was answered on its first card, and the
                             # same answer covers it — 'once' is the batch,
                             # 'deny' refuses all of it.
                             _decision = _round_answers[_card_key]
+                            _m_away = _round_away.get(_card_key, False)
                         else:
                             _apr = _approvals(d)
                             _group = _round_asks.get(_card_key) or [tc]
@@ -8102,6 +8124,12 @@ async def chat_stream(
                                 # model, not the user, chose this tool.
                                 _frame["once_only"] = True
                                 _frame["once_reason"] = "looked_up"
+                            if _frame.get("once_only") and _jarvis_once(tc) and _jarvis_site(tc):
+                                # 07-c review 5: "Let the Jarvis browser open
+                                # <site>?" (its Allow writes the site's row
+                                # below) is a site's yes: answered on this PC
+                                # only, wherever the chat was started.
+                                _frame["once_reason"] = _JARVIS_SITE_CARD
                             # v1.417.0 (C1.3/C1.7): WHO asks and WHY — the
                             # card's one reason line. Iron Jarvis's own call
                             # (the finish check's test run, a project's
@@ -8345,6 +8373,9 @@ async def chat_stream(
                                 _m_actor = _settled_actor(
                                     _apr, _ap_id, "stopped" if _stopped else _decision
                                 )
+                                # 07-c review 5: answered away from this PC
+                                # (a phone's press, a destination's reply).
+                                _m_away = _apr.answered_away(_ap_id)
                                 if not _m_normal:
                                     _inote.answered("stopped", "app")
                                 _unwatch_session_ask(_sg_turn, _ap_id)
@@ -8421,6 +8452,7 @@ async def chat_stream(
                                     and len(approved_calls) < _chat_turn.APPROVED_MAX):
                                 approved_calls.append(_approved)
                             _round_answers[_card_key] = _decision
+                            _round_away[_card_key] = bool(_m_away)
                             if _use_ext is not None:
                                 # Next leaps 20-b: "Allow for this chat" on the
                                 # card that asks to use this extension here is
@@ -8462,15 +8494,24 @@ async def chat_stream(
                             # apart from the names arming added — the one
                             # "once" that lifts a held-back tool (`card_allow`).
                             _plan["card_once"] = {tc.name}
+                            # 07-c review 5: the call runs marked with WHO
+                            # answered its card (`_registry_invoke`).
+                            _plan["card_away"] = bool(_m_away)
                             if _jarvis_once(tc) and _jarvis_site(tc):
                                 # 07-a review (round 3): the user said yes to
                                 # "Let the Jarvis browser open <site>?" on this
                                 # call's card: its row is written now (off the
                                 # loop), so the tool's door does not ask the
-                                # same question a second time.
-                                await _allow_jarvis_site(
-                                    getattr(d.platform, "jarvis_browser", None), _jarvis_site(tc),
-                                )
+                                # same question a second time. 07-c review 5:
+                                # never from an Allow pressed away from this
+                                # PC; the call is then refused in words.
+                                with _answered_away(bool(_m_away)):
+                                    _site_written = await _allow_jarvis_site(
+                                        getattr(d.platform, "jarvis_browser", None), _jarvis_site(tc),
+                                    )
+                                if not _site_written:
+                                    _plan["card_deny"] = _JARVIS_SITE_FROM_PHONE.format(host=_jarvis_site(tc))
+                                    _plan["card_deny_label"] = "not run"
                         elif _decision == "conversation":
                             # Rest of THIS turn's rounds. For later turns
                             # the client does TWO things (v1.312.0): it
@@ -8704,7 +8745,19 @@ async def chat_stream(
                 def _registry_invoke(tc, _p, _low_kw, _deny_reason, _deny_label):
                     """The call through the registry (an awaitable) — its own
                     function since v1.372.0 so a helper call can be armed
-                    around it. MIRROR NOTE (lock-step): chat_turn."""
+                    around it. MIRROR NOTE (lock-step): chat_turn. 07-c
+                    review 5: a call whose card was answered away from this
+                    PC runs marked so (`phone/context.answered_away`); every
+                    other call is the plain awaitable, as before."""
+                    if _p.get("card_away"):
+                        return _away_invoke(_registry_invoke_now(tc, _p, _low_kw, _deny_reason, _deny_label))
+                    return _registry_invoke_now(tc, _p, _low_kw, _deny_reason, _deny_label)
+
+                async def _away_invoke(_aw):
+                    with _answered_away(True):
+                        return await _aw
+
+                def _registry_invoke_now(tc, _p, _low_kw, _deny_reason, _deny_label):
                     return d.platform.registry.invoke(
                         tc.name,
                         # ``shell`` isolates under low trust (v1.298.0)

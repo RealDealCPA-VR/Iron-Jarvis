@@ -153,7 +153,11 @@ in the Jarvis browser itself.
   runs on its own. Each yes is asked on its own card, every time, only in a
   chat on this PC; no run can give itself one. From your phone a yes is
   refused, with no card, and so is opening a site in the Jarvis browser that
-  has no yes yet (sites you allowed on your PC still open there). Taking a yes back asks
+  has no yes yet (sites you allowed on your PC still open there). When a
+  chat on your PC asks for a site's yes and your phone shows that card, only
+  its **Deny** works there: an **Allow** pressed on the phone, or a
+  reply from Slack, Telegram or email, gives no yes and the card waits for
+  your PC. Taking a yes back asks
   nothing, and works from anywhere you talk to Jarvis, your phone too ("stop
   letting the Jarvis browser act on mail.example with nobody there"). On the
   Jarvis browser card the site shows **May run with nobody there** while it

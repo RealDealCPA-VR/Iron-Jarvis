@@ -683,6 +683,12 @@ export function ApprovalCard({
             ? "Jarvis asks once for each program before it acts in its windows, and keeps your answer. Anything that reads as deleting, sending, paying or confirming still asks every time. You can change it under Settings › Permissions & ledger › Programs."
             : "Jarvis asks once for each program before it reads its windows, and keeps your answer. You can change it under Settings › Permissions & ledger › Programs."}
         </p>
+      ) : onceOnly && !planAsk && !buildPlanAsk && approval.onceReason === "jarvis_site" ? (
+        // Next leaps 07-c (review 5): a site's yes for the Jarvis browser
+        // (src/iron_jarvis/browser/jarvis_tools.py). Allowed on the PC only.
+        <p data-testid="approval-jarvis-site-once" className="text-[11px] leading-relaxed text-zinc-400">
+          A site&apos;s yes for the Jarvis browser asks you every time, and is given on your PC only.
+        </p>
       ) : onceOnly && !planAsk && !buildPlanAsk && approval.onceReason !== undefined && approval.onceReason !== "local_only" ? (
         // Fourth review PG-A: a card that asks every time for a reason of
         // its own (a locked app, a batch of changes, its own check) never

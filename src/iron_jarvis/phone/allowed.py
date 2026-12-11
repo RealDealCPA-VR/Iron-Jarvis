@@ -216,21 +216,34 @@ REFUSED: tuple[Refusal, ...] = (
 # waits for the PC; Deny is always the phone's to press. Three kinds always
 # wait for the PC, because the phone may not make that change in any other
 # way either (11-a): letting work leave a Local only chat ("local_only"),
-# turning Local only off ("privacy"), and letting Jarvis read the windows of a
-# program ("program"). The ONE decision is :func:`card_waits`; it is asked by
+# turning Local only off ("privacy"), letting Jarvis read the windows of a
+# program ("program"), and (next leaps 07-c, review 5) a site's yes for the
+# Jarvis browser ("jarvis_site": ``jarvis_browser_site``'s card and "Let the
+# Jarvis browser open <site>?", whichever surface asks it; the site route is
+# refused from the phone too, class "cards"). The ONE decision is
+# :func:`card_waits`; it is asked by
 # ``POST /chat/approvals/{id}`` (for its words), by ``ChatApprovals.resolve``
 # (the backstop every answer path goes through) and by ``hosted/service
 # .answer`` (Build › Code). Typing a secret stays on the PC (``/secrets*``).
 
 #: The card kinds an Allow from the phone never answers, however fresh.
-PC_ONLY_CARD_KINDS: frozenset[str] = frozenset({"local_only", "privacy", "program"})
+PC_ONLY_CARD_KINDS: frozenset[str] = frozenset({"local_only", "privacy", "program", "jarvis_site"})
+
+#: Next leaps 07-c (review 5): the kind of a card whose Allow gives a site a
+#: yes for the Jarvis browser (``browser/jarvis_tools`` and the chat lane's
+#: "Let the Jarvis browser open <site>?", ``core/risk_door`` too). Answered
+#: on this PC only: a paired phone may press Deny (:func:`card_waits`), and a
+#: destination's Allow is refused as well (``core/approvals.ChatApprovals
+#: .resolve``).
+JARVIS_SITE_CARD = "jarvis_site"
 
 #: The decisions that refuse (always the phone's to press).
 DENY_DECISIONS: frozenset[str] = frozenset({"deny", "reject", "decline", "cancel"})
 
 CARD_PC_ONLY = (
-    "This card is answered on your PC: it lets work leave a Local only chat, turns Local only off, or lets "
-    "Iron Jarvis read more of this PC. You can press Deny here. Open Iron Jarvis on your PC to allow it."
+    "This card is answered on your PC: it lets work leave a Local only chat, turns Local only off, lets "
+    "Iron Jarvis read more of this PC, or lets the Jarvis browser do more on a site. You can press Deny here. "
+    "Open Iron Jarvis on your PC to allow it."
 )
 
 

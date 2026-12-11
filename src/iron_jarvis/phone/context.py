@@ -188,3 +188,36 @@ def nobodys_work() -> Iterator[None]:
         STARTED_FROM.reset(door)
         PC_STARTED.reset(pc)
         FROM_PHONE.reset(phone)
+
+
+#: Next leaps 07-c (review 5): the card that let THIS call run was answered
+#: away from this PC (a press on a paired phone, or a destination's reply),
+#: while the turn itself is the PC's. Set by the chat stream lane around the
+#: one call its card let through (:func:`card_answered_away`), so the places
+#: that write a site's yes for the Jarvis browser judge who ANSWERED, not
+#: only where the turn came from.
+CARD_AWAY: ContextVar[bool] = ContextVar("ij_card_answered_away", default=False)
+
+
+def card_answered_away() -> bool:
+    """Was the card that let this call run answered away from this PC?
+    Never raises; a look that cannot tell answers True (fails closed)."""
+    try:
+        return bool(CARD_AWAY.get())
+    except Exception:  # noqa: BLE001 — cannot tell: away
+        return True
+
+
+@contextmanager
+def answered_away(away: bool) -> Iterator[None]:
+    """Inside this block (sync, or across awaits in one task) the call runs
+    as one whose card was answered away from this PC when ``away``; a block
+    with ``away`` False changes nothing."""
+    if not away:
+        yield
+        return
+    token = CARD_AWAY.set(True)
+    try:
+        yield
+    finally:
+        CARD_AWAY.reset(token)

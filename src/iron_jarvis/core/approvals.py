@@ -103,6 +103,9 @@ SAFETY_REASONS = frozenset({
     "looked_up",
     # Next leaps 35-a: "Let Jarvis read windows of <program>?" (core/risk_door).
     "program",
+    # Next leaps 07-c (review 5): a site's yes for the Jarvis browser
+    # (``phone/allowed.JARVIS_SITE_CARD``), answered on this PC only.
+    "jarvis_site",
 })
 
 #: How long a turn will hold for an answer before denying honestly. Long
@@ -474,6 +477,12 @@ class ChatApprovals:
             # of a kind that is the PC's only): the card keeps waiting. The
             # one decision is ``phone/allowed.card_waits``.
             return False
+        if decision != "deny" and self._site_yes_away(approval_id, actor):
+            # Next leaps 07-c (review 5): a site's yes for the Jarvis browser
+            # is given on this PC only; a destination's Allow (Slack,
+            # Telegram, email: ``actor="phone"``) is refused like a paired
+            # phone's (``card_waits`` above). Deny is answered anywhere.
+            return False
         if decision != "deny" and self._held_away(approval_id, actor):
             # Next leaps 11-a (fourth, sixth and seventh review): a card for a
             # tool held for the PC is allowed on the PC only. A paired phone,
@@ -483,12 +492,37 @@ class ChatApprovals:
             return False
         if meta is not None and not entry[0].done():
             meta.setdefault("actor", _clean_actor(actor))
+            if _answer_is_away(actor):
+                # Next leaps 07-c (review 5): WHO answered, kept before the
+                # answer is delivered, so the asker reads it when it wakes
+                # (:meth:`answered_away`) and the call runs marked so
+                # (``phone/context.answered_away``).
+                meta.setdefault("answered_away", True)
         delivered = self._deliver(entry, decision)
         if delivered:
             # Next leaps 11-b: an answer pressed on a paired phone is said so
             # on the card's ``interrupt.answered`` (``answered_on``).
             note_answered_here(approval_id)
         return delivered
+
+    def answered_away(self, approval_id: str) -> bool:
+        """Next leaps 07-c (review 5): was ``approval_id`` answered away from
+        this PC (a press on a paired phone, a destination's reply)? Read it
+        BEFORE :meth:`pop`. False for an unknown id. Never raises."""
+        meta = self._meta.get(str(approval_id or ""))
+        return bool((meta or {}).get("answered_away"))
+
+    def _site_yes_away(self, approval_id: str, actor: Any) -> bool:
+        """Is this a site's yes for the Jarvis browser (``phone/allowed
+        .JARVIS_SITE_CARD``) answered away from this PC? Fails closed."""
+        try:
+            from ..phone.allowed import JARVIS_SITE_CARD
+
+            if self.once_kind(approval_id) != JARVIS_SITE_CARD:
+                return False
+        except Exception:  # noqa: BLE001 — cannot tell the kind: not this card
+            return False
+        return _answer_is_away(actor)
 
     def _waits_for_pc(self, approval_id: str, decision: str) -> bool:
         """Next leaps 11-b: does an answer to this card pressed on a paired
@@ -668,6 +702,19 @@ def note_answered_here(ask_id: Any) -> None:
                 _ANSWERED_HERE.popitem(last=False)
     except Exception:  # noqa: BLE001 — a metric never breaks an answer
         pass
+
+
+def _answer_is_away(actor: Any) -> bool:
+    """Next leaps 07-c (review 5): does the answer being given come from away
+    from this PC: a paired phone (``phone/context.from_phone``), or a
+    destination (``actor="phone"``, or a turn a destination's message
+    started)? Never raises; a look that cannot tell answers True."""
+    try:
+        from ..phone.context import FROM_DESTINATION, from_phone, started_from
+
+        return bool(from_phone()) or _clean_actor(actor) == "phone" or started_from() == FROM_DESTINATION
+    except Exception:  # noqa: BLE001 — cannot tell: away (fails closed)
+        return True
 
 
 def _clean_actor(actor: Any) -> str:

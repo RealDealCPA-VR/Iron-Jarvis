@@ -35,6 +35,10 @@
  * - "program" (next leaps 35-a): "Let Jarvis read windows of <program>?",
  *   asked once per program (src/iron_jarvis/desktop/tools.py, through
  *   core/risk_door). A safety card.
+ * - "jarvis_site" (next leaps 07-c, review 5): a site's yes for the Jarvis
+ *   browser ("Let the Jarvis browser open <site>?", or what it may do on a
+ *   site, src/iron_jarvis/browser/jarvis_tools.py). Answered on the PC only
+ *   (src/iron_jarvis/phone/allowed.py card_waits). A safety card.
  *
  * NOT safety cards (Enter allows once, as before), each with the reason the
  * stream lane now sends on EVERY once-only card (fourth review PG-A):
@@ -51,14 +55,14 @@
 /** The reasons whose card Enter never allows (a click, or Tab then Enter). */
 export type SafetyOnceReason =
   | "git" | "page" | "command" | "memory" | "guarded" | "privacy" | "undo" | "looked_up"
-  | "address" | "extension" | "program";
+  | "address" | "extension" | "program" | "jarvis_site";
 
 export type OnceReason = SafetyOnceReason | "local_only" | "locked" | "night" | "batch" | "once";
 
 /** The SAFETY reasons (tests/test_chat_history_review_v14350.py reads this list). */
 const REASONS: ReadonlySet<string> = new Set([
   "git", "page", "command", "memory", "guarded", "privacy", "undo", "looked_up",
-  "address", "extension", "program",
+  "address", "extension", "program", "jarvis_site",
 ]);
 
 /** Every reason a card reads: the safety ones and the plain ones. */

@@ -323,3 +323,320 @@ async def test_a_chat_on_the_phones_page_shows_no_card_for_a_new_site(tmp_path):
     assert T.JARVIS_SITE_FROM_PHONE.format(host="new.example") in _tool_text(seen), _tool_text(seen)
     assert platform.jarvis_browser.sites.access_of("new.example") is None
     assert ("goto", NEW) not in host.calls
+
+
+# --------------------------------------------------------------------------- #
+# review 5: a chat started on the PC whose card is answered on the phone
+# --------------------------------------------------------------------------- #
+#
+# The turn is the PC's (driven OUTSIDE the phone's mark); only the press on
+# its card is made inside ``as_phone`` (a fresh sign-in, which may answer a
+# card that always asks). Both cards that give a site a yes carry the kind
+# ``KIND``: the phone's Allow is refused at the card route
+# (and at ``ChatApprovals.resolve``) in ``A.CARD_PC_ONLY``, its Deny still
+# answers. If that refusal is ever lost, the call its card let through runs
+# marked as answered away (``phone/context.answered_away``) and writes no
+# yes (the second group of tests, with ``card_waits`` stood down).
+
+
+async def _post(app, path: str, payload: dict) -> tuple[int, dict]:
+    import json
+
+    from .test_approvals_office_v1247 import _scope
+
+    body = json.dumps(payload).encode()
+    sent = {"done": False}
+
+    async def receive():
+        if not sent["done"]:
+            sent["done"] = True
+            return {"type": "http.request", "body": body, "more_body": False}
+        return {"type": "http.disconnect"}
+
+    got = {"status": 0, "body": b""}
+
+    async def send(msg):
+        if msg["type"] == "http.response.start":
+            got["status"] = msg["status"]
+        elif msg["type"] == "http.response.body":
+            got["body"] += msg.get("body", b"")
+
+    await app(_scope(path, body), receive, send)
+    try:
+        return got["status"], json.loads(got["body"] or b"{}")
+    except ValueError:
+        return got["status"], {}
+
+
+def _kind_of(platform, approval_id: str) -> str:
+    import iron_jarvis.daemon.routes.chat as chat_routes
+
+    return chat_routes._approvals(type("D", (), {"platform": platform})()).once_kind(approval_id)
+
+
+def _phone_presses(app, platform, cards: list, presses: list):
+    """A card answered on the phone: Allow once first (its answer kept in
+    ``presses``), then Deny when the Allow was refused, so the turn ends."""
+
+    async def decide(data):
+        cards.append({**dict(data), "_kind": _kind_of(platform, data["id"])})
+        with as_phone("ph1", "Pocket", True):
+            status, body = await _post(app, f"/chat/approvals/{data['id']}", {"decision": "once"})
+            presses.append((status, body.get("detail")))
+            if status != 200:
+                status, _ = await _post(app, f"/chat/approvals/{data['id']}", {"decision": "deny"})
+                assert status == 200, "Deny is the phone's to press"
+
+    return decide
+
+
+def _pc_presses(app, platform, cards: list):
+    async def decide(data):
+        cards.append({**dict(data), "_kind": _kind_of(platform, data["id"])})
+        status, _ = await _post(app, f"/chat/approvals/{data['id']}", {"decision": "once"})
+        assert status == 200
+
+    return decide
+
+
+SITE_YES = {"site": "mail.example", "may": "act", "nobody_there": True}
+#: The kind of both cards (``phone/allowed.JARVIS_SITE_CARD``), written out
+#: so these tests read the same against the code before the fix.
+KIND = "jarvis_site"
+
+
+def test_the_kind_is_the_phones_pc_only_kind():
+    assert A.JARVIS_SITE_CARD == KIND and KIND in A.PC_ONLY_CARD_KINDS
+
+
+@pytest.mark.asyncio
+async def test_a_pc_chats_site_yes_card_pressed_on_the_phone_writes_nothing(tmp_path):
+    """The reviewer's case for ``jarvis_browser_site``: a chat started on the
+    PC, its card answered Allow on the phone. Refused in ``CARD_PC_ONLY``,
+    no row. MUTATION (red): drop "jarvis_site" from
+    ``phone/allowed.PC_ONLY_CARD_KINDS`` -> the Allow is taken (200)."""
+    app, platform, host = _app(tmp_path)
+    seen: list = []
+    platform.router.stream = _stream([("jarvis_browser_site", dict(SITE_YES))], seen)
+    cards: list[dict] = []
+    presses: list = []
+    try:
+        await asyncio.wait_for(
+            _drive_stream(app, _body("t-07c-r5-site", ["jarvis_browser_site"]),
+                          _phone_presses(app, platform, cards, presses)), 60)
+    finally:
+        platform.jarvis_browser.backend.shutdown()
+    assert platform.jarvis_browser.sites.get("mail.example") is None, "the phone's Allow wrote the yes"
+    assert presses == [(403, A.CARD_PC_ONLY)], presses
+    assert len(cards) == 1, cards
+    assert cards[0]["once_reason"] == KIND and cards[0]["_kind"] == KIND, cards[0]
+
+
+@pytest.mark.asyncio
+async def test_a_pc_chats_new_site_card_pressed_on_the_phone_writes_nothing(tmp_path):
+    """The reviewer's case for "Let the Jarvis browser open new.example?": a
+    chat started on the PC, its card answered Allow on the phone. Refused in
+    ``CARD_PC_ONLY``, no row, nothing opened. MUTATION (red): drop the
+    ``once_reason = _JARVIS_SITE_CARD`` line in the stream lane -> the card
+    is a plain "once" card and the phone's Allow writes the row."""
+    app, platform, host = _app(tmp_path)
+    seen: list = []
+    platform.router.stream = _stream([("browser_navigate", {"url": NEW, "browser": "jarvis"})], seen)
+    cards: list[dict] = []
+    presses: list = []
+    try:
+        await platform.jarvis_browser.backend.command(P.METHOD_CREATE_TAB, {"url": SITE})
+        await asyncio.wait_for(
+            _drive_stream(app, _body("t-07c-r5-new", ["browser_navigate"]),
+                          _phone_presses(app, platform, cards, presses)), 60)
+    finally:
+        platform.jarvis_browser.backend.shutdown()
+    assert platform.jarvis_browser.sites.access_of("new.example") is None, "the phone's Allow wrote the row"
+    assert ("goto", NEW) not in host.calls
+    assert presses == [(403, A.CARD_PC_ONLY)], presses
+    assert len(cards) == 1, [c.get("why") for c in cards]
+    assert cards[0]["why"] == "Let the Jarvis browser open new.example?", cards[0]["why"]
+    assert cards[0]["once_reason"] == KIND and cards[0]["_kind"] == KIND, cards[0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("which", ["site", "new"])
+async def test_the_same_cards_pressed_on_the_pc_still_write(tmp_path, which):
+    """The control: the same two cards, Allow pressed on the PC, write the
+    row (and the page opens)."""
+    app, platform, host = _app(tmp_path)
+    seen: list = []
+    call = (("jarvis_browser_site", dict(SITE_YES)) if which == "site"
+            else ("browser_navigate", {"url": NEW, "browser": "jarvis"}))
+    platform.router.stream = _stream([call], seen)
+    cards: list[dict] = []
+    try:
+        await platform.jarvis_browser.backend.command(P.METHOD_CREATE_TAB, {"url": SITE})
+        await asyncio.wait_for(
+            _drive_stream(app, _body(f"t-07c-r5-pc-{which}", [call[0]]), _pc_presses(app, platform, cards)), 60)
+    finally:
+        platform.jarvis_browser.backend.shutdown()
+    assert len(cards) == 1, cards
+    sites = platform.jarvis_browser.sites
+    if which == "site":
+        assert sites.get("mail.example")["unattended"] is True, _tool_text(seen)
+    else:
+        assert sites.access_of("new.example") == "act"
+        assert ("goto", NEW) in host.calls
+
+
+# --- the writes judge who answered, if the card's refusal is ever lost ---- #
+
+
+@pytest.fixture
+def card_waits_stood_down(monkeypatch):
+    """The phone's refusal of a site's yes stood down (``card_waits``
+    answers "" everywhere it is asked, and the registry's own look for a
+    site's yes from away answers no), to reach the writes behind it."""
+    from iron_jarvis.core.approvals import ChatApprovals
+
+    monkeypatch.setattr(A, "card_waits", lambda kind, decision="once": "")
+    monkeypatch.setattr(ChatApprovals, "_site_yes_away", lambda self, approval_id, actor: False, raising=False)
+
+
+@pytest.mark.asyncio
+async def test_a_site_yes_answered_on_the_phone_is_refused_by_the_write(tmp_path, card_waits_stood_down):
+    """The phone's Allow reaches the turn; the call runs marked as answered
+    away and ``jarvis_browser_site`` refuses in ``YES_ON_PC``, writing
+    nothing. MUTATION (red): drop ``or card_answered_away()`` from
+    ``jarvis_tools._from_phone`` -> the row is written."""
+    app, platform, host = _app(tmp_path)
+    seen: list = []
+    platform.router.stream = _stream([("jarvis_browser_site", dict(SITE_YES))], seen)
+    cards: list[dict] = []
+    presses: list = []
+    try:
+        await asyncio.wait_for(
+            _drive_stream(app, _body("t-07c-r5-site-w", ["jarvis_browser_site"]),
+                          _phone_presses(app, platform, cards, presses)), 60)
+    finally:
+        platform.jarvis_browser.backend.shutdown()
+    assert platform.jarvis_browser.sites.get("mail.example") is None, "the phone's Allow wrote the yes"
+    assert presses == [(200, None)], presses
+    assert JT.YES_ON_PC in _tool_text(seen), _tool_text(seen)
+
+
+@pytest.mark.asyncio
+async def test_a_new_site_answered_on_the_phone_is_refused_by_the_write(tmp_path, card_waits_stood_down):
+    """The phone's Allow reaches the turn; ``allow_jarvis_site`` writes no
+    row, the call is refused in ``JARVIS_SITE_FROM_PHONE`` and nothing is
+    opened. MUTATION (red): drop ``or card_answered_away()`` from
+    ``browser/tools._from_a_phone`` -> the row is written and the page
+    opens."""
+    app, platform, host = _app(tmp_path)
+    seen: list = []
+    platform.router.stream = _stream([("browser_navigate", {"url": NEW, "browser": "jarvis"})], seen)
+    cards: list[dict] = []
+    presses: list = []
+    try:
+        await platform.jarvis_browser.backend.command(P.METHOD_CREATE_TAB, {"url": SITE})
+        await asyncio.wait_for(
+            _drive_stream(app, _body("t-07c-r5-new-w", ["browser_navigate"]),
+                          _phone_presses(app, platform, cards, presses)), 60)
+    finally:
+        platform.jarvis_browser.backend.shutdown()
+    assert platform.jarvis_browser.sites.access_of("new.example") is None, "the phone's Allow wrote the row"
+    assert ("goto", NEW) not in host.calls
+    assert presses == [(200, None)], presses
+    assert T.JARVIS_SITE_FROM_PHONE.format(host="new.example") in _tool_text(seen), _tool_text(seen)
+
+
+@pytest.mark.asyncio
+async def test_the_doors_own_site_question_answered_on_the_phone_writes_nothing(tmp_path, card_waits_stood_down):
+    """The third door: the tool's own risk door asks "Let the Jarvis browser
+    open portal.example?" when the site's row went away after the lane's
+    look (here: removed while the call's own card waited, then that card is
+    allowed on the PC). That second card carries ``JARVIS_SITE_CARD``; its
+    Allow from the phone opens and writes nothing. MUTATION (red): drop the
+    ``_raway and _rwhy == _JARVIS_SITE_CARD`` branch in the lane's
+    ``_risk_ask`` -> the row is written."""
+    app, platform, host = _app(tmp_path)
+    sites = platform.jarvis_browser.sites
+    seen: list = []
+    platform.router.stream = _stream([("browser_navigate", {"url": SITE, "browser": "jarvis"})], seen)
+    cards: list[dict] = []
+    presses: list = []
+
+    async def decide(data):
+        cards.append({**dict(data), "_kind": _kind_of(platform, data["id"])})
+        if len(cards) == 1:
+            sites.delete("portal.example")
+            status, _ = await _post(app, f"/chat/approvals/{data['id']}", {"decision": "once"})
+            assert status == 200
+            return
+        with as_phone("ph1", "Pocket", True):
+            status, body = await _post(app, f"/chat/approvals/{data['id']}", {"decision": "once"})
+        presses.append((status, body.get("detail")))
+
+    try:
+        await platform.jarvis_browser.backend.command(P.METHOD_CREATE_TAB, {"url": NEW})
+        await asyncio.wait_for(
+            _drive_stream(app, _body("t-07c-r5-door", ["browser_navigate"]), decide), 60)
+    finally:
+        platform.jarvis_browser.backend.shutdown()
+    assert sites.access_of("portal.example") is None, "the phone's Allow wrote the row"
+    assert ("goto", SITE) not in host.calls
+    assert [c["_kind"] for c in cards] == ["once", KIND], cards
+    assert presses == [(200, None)], presses
+
+
+def test_a_destinations_allow_on_a_site_yes_is_refused_and_its_deny_answers():
+    """Slack, Telegram or email (``actor="phone"``) is away from this PC
+    too: the registry refuses its Allow on a site's yes, takes its Deny, and
+    takes the PC's Allow. MUTATION (red): make ``_site_yes_away`` answer
+    False -> the destination's Allow is delivered."""
+    from iron_jarvis.core.approvals import ChatApprovals
+
+    async def go():
+        reg = ChatApprovals()
+        a, fa = reg.request("jarvis_browser_site", {}, once_only=True, once_reason=KIND)
+        refused = reg.resolve(a, "once", actor="phone")
+        denied = reg.resolve(a, "deny", actor="phone")
+        b, fb = reg.request("jarvis_browser_site", {}, once_only=True, once_reason=KIND)
+        on_pc = reg.resolve(b, "once")
+        away_b = reg.answered_away(b)
+        return refused, denied, await fa, on_pc, await fb, away_b, reg.answered_away(a)
+
+    refused, denied, got_a, on_pc, got_b, away_b, away_a = asyncio.run(go())
+    assert refused is False and denied is True and got_a == "deny"
+    assert on_pc is True and got_b == "once" and away_b is False
+    assert away_a is True, "a Deny from away is still recorded as answered away"
+
+
+def test_the_door_marks_a_site_question_with_its_kind(tmp_path):
+    """The tool's own door files "Let the Jarvis browser open <site>?" with
+    ``risk_door.JARVIS_SITE_REASON`` (the kind the lane's resolver gives the
+    card); a door question that is not a site's yes keeps "page". MUTATION
+    (red): pass the queue's request as it is (no ``_SiteYesAsk``) -> "page"."""
+    from iron_jarvis.core import risk_door
+
+    app, platform, host = _app(tmp_path)
+    kinds: list[str] = []
+
+    def resolver(req):
+        kinds.append(risk_door.reason_of(req))
+        return True
+
+    platform.jarvis_browser.approval_resolver = resolver
+    open_chat_turn(resolver)
+    ctx = _direct_ctx(platform, tmp_path, CHAT_TURN)
+
+    async def go():
+        await platform.jarvis_browser.backend.command(P.METHOD_CREATE_TAB, {"url": SITE})
+        return await platform.registry.invoke(
+            "browser_navigate", {"url": NEW, "browser": "jarvis"}, ctx, platform.permissions,
+            session_allow=["browser_navigate"])
+
+    try:
+        res = asyncio.run(go())
+    finally:
+        close_chat_turn()
+        platform.jarvis_browser.backend.shutdown()
+    assert res.ok, res.output
+    assert kinds == [KIND], kinds
+    assert platform.jarvis_browser.sites.access_of("new.example") == "act"

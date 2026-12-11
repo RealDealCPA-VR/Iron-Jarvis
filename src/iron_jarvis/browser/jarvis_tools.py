@@ -18,7 +18,10 @@ risk door, the same approvals as Your browser.
   asked on its own card EVERY time, by the site's name, Allow once only, and
   only where the person is in front of it (``attended_only``; the tool itself
   refuses a yes from anything that is not a chat-page turn, and from a paired
-  phone, where no card is shown for it: :data:`YES_ON_PC`). A change that
+  phone, where no card is shown for it: :data:`YES_ON_PC`). Its card has
+  the kind "jarvis_site" (07-c review 5): a paired phone's Allow on the card
+  of a chat started on the PC is refused (``phone/allowed.card_waits``), and
+  a call whose card was answered away from the PC writes nothing. A change that
   only takes something back (off, read on a site that may act, "with nobody
   there" off) needs no card, from any work but a coding tool, another
   computer or a Jarvis browser run.
@@ -187,12 +190,15 @@ YES_ON_PC = (
 
 
 def _from_phone() -> bool:
-    """Whether this work came from a paired phone. Never raises; a look that
-    cannot tell counts as the phone (fails closed)."""
+    """Whether this work came from a paired phone, or (07-c review 5) this
+    call's card was answered away from this PC (``phone/context
+    .card_answered_away``: a phone's press on the card of a chat started on
+    the PC). Never raises; a look that cannot tell counts as the phone
+    (fails closed)."""
     try:
-        from ..phone.context import from_phone
+        from ..phone.context import card_answered_away, from_phone
 
-        return bool(from_phone())
+        return bool(from_phone()) or card_answered_away()
     except Exception:  # noqa: BLE001 — cannot tell: the phone
         return True
 
@@ -203,6 +209,12 @@ SITE_CHANGED = (
     "What the Jarvis browser may do on {host} changed while this was being asked, so nothing was "
     "changed. Ask again in this chat."
 )
+
+
+#: 07-c review 5: the kind of this tool's card (``phone/allowed
+#: .JARVIS_SITE_CARD``): answered on this PC only, wherever the chat was
+#: started.
+_SITE_CARD = "jarvis_site"
 
 
 def _site_card_words(host: str, after: "tuple[str, bool]") -> str:
@@ -329,7 +341,9 @@ class JarvisBrowserSiteTool(Tool):
             return SpendCheck(ask=False, cost_note="a site's yes is given on your PC")
         _note_card(key, after)
         return SpendCheck(
-            ask=True, once_only=True, attended_only=True, reason="page",
+            # 07-c review 5: the kind a phone's Allow never answers
+            # (``phone/allowed.JARVIS_SITE_CARD``; Deny is the phone's).
+            ask=True, once_only=True, attended_only=True, reason=_SITE_CARD,
             words=_site_card_words(host, after), cost_note="asks every time",
         )
 

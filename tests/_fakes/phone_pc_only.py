@@ -109,6 +109,8 @@ PC_ONLY_CARD_KINDS: dict[str, str] = {
     "local_only": "an Allow lets work leave a Local only chat",
     "privacy": "an Allow turns a chat's Local only off",
     "program": "an Allow lets Iron Jarvis read the windows of a program",
+    # 07-c review 5: the site route is refused from the phone ("cards") too.
+    "jarvis_site": "an Allow gives a site a yes for the Jarvis browser, which work with nobody there may then use",
 }
 
 #: The class of refused routes (``phone/allowed.REFUSED``, by its key) -> why

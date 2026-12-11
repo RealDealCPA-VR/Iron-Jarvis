@@ -64,8 +64,13 @@ NOT_ALLOWED_TAIL = "It did not get the user's OK, so it was not done."
 #: Next leaps 35-a: the door's question about reading a PROGRAM's windows
 #: (``desktop/tools.DesktopLookTool``) — a SAFETY reason too.
 PROGRAM_REASON = "program"
+#: Next leaps 07-c (review 5): the door's question "Let the Jarvis browser
+#: open <site>?" (``browser/tools._ActingTool._require_approval``), whose
+#: Allow writes the site's row: answered on this PC only
+#: (``phone/allowed.JARVIS_SITE_CARD``).
+JARVIS_SITE_REASON = "jarvis_site"
 #: The reasons a request may carry (anything else reads as :data:`REASON`).
-REASONS = frozenset({REASON, PROGRAM_REASON})
+REASONS = frozenset({REASON, PROGRAM_REASON, JARVIS_SITE_REASON})
 
 
 def reason_of(req: Any) -> str:
@@ -200,7 +205,8 @@ def refusal_words(reason: str, *, resolver: Any, tail: str = "") -> str:
 
 
 __all__ = [
-    "DECLINED_TAIL", "NO_RESOLVER_TAIL", "NOT_ALLOWED_TAIL", "PROGRAM_REASON", "REASON", "REASONS",
+    "DECLINED_TAIL", "JARVIS_SITE_REASON", "NO_RESOLVER_TAIL", "NOT_ALLOWED_TAIL", "PROGRAM_REASON", "REASON",
+    "REASONS",
     "STOPPED_TAIL", "Verdict", "consult", "reason_of", "has_turn", "refusal_words", "register_session", "register_turn", "registered_sessions",
     "registered_turns", "resolver_for", "unregister_session", "unregister_turn",
 ]
