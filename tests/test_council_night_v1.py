@@ -636,8 +636,15 @@ async def test_chats_night_card_names_the_council_and_its_tools(tmp_path, monkey
     check = await tool.spend_check({"words": TASK, "folder": str(repo),
                                     "try_on": [{"provider": "ollama", "model": "qwen3"},
                                                {"provider": "custom", "model": "glm"}]}, ctx)
-    assert " Ask the council: ollama · qwen3, custom · glm." in check.words, check.words
+    # Review note: a model is named by its provider's name, never its id.
+    assert " Ask the council: Ollama · qwen3, your own model server · glm." in check.words, check.words
     assert RB.COUNCIL_CARD_TOOLS not in check.words, check.words
+    # A CLI provider on its own default: the provider's name alone, never "claude-cli · default".
+    check = await tool.spend_check({"words": TASK, "folder": str(repo),
+                                    "try_on": [{"provider": "claude-cli", "model": "default"},
+                                               {"provider": "ollama", "model": "qwen3"}]}, ctx)
+    assert " Ask the council: Claude, Ollama · qwen3." in check.words, check.words
+    assert "claude-cli" not in check.words and "ollama ·" not in check.words, check.words
     # No council: no council words.
     check = await tool.spend_check({"words": TASK, "folder": str(repo)}, ctx)
     assert "council" not in check.words, check.words

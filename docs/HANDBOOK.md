@@ -129,7 +129,7 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
-## The council at night (v1.721.0)
+## The council at night (v1.722.0)
 
 On **Coding sessions › Tonight**, the "Runs on" choice that read "Try it on
 several models" is now **Ask the council**. Its list has your **Coding
@@ -166,9 +166,9 @@ percent, and the others run. Nobody is there at night to see the percent,
 so Iron Jarvis does not spend the rest of your window for you.
 
 **Asked in chat.** Say "ask the council tonight" (with the tools or models
-you want). The card you approve names who is asked, as the Tonight row
-does ("Ask the council: Claude Code, Codex"), and says the coding tools run
-on your plan. The same rules hold: a tool that cannot work at night is not
+you want). The card you approve names who is asked ("Ask the council:
+Claude Code, Codex"; a model by where it runs, like "Ollama · qwen3"), and
+says the coding tools run on your plan. The same rules hold: a tool that cannot work at night is not
 queued, and you are told why.
 
 **The check at night.** The check runs only if you have already said yes to

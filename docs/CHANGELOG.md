@@ -4,7 +4,7 @@
 
 ## v1.722.0
 
-**Change the deck open in PowerPoint, slide by slide.** With a deck open in PowerPoint, say "tighten the words on this slide" or "add a slide after this one like it" in Chat, and Jarvis does it right there in PowerPoint.
+**The council at night.** On **Coding sessions › Tonight**, the "Runs on" choice that read "Try it on several models" is now **Ask the council**. **Change the deck open in PowerPoint, slide by slide.** With a deck open in PowerPoint, say "tighten the words on this slide" or "add a slide after this one like it" in Chat, and Jarvis does it right there in PowerPoint.
 
 ## v1.721.0
 

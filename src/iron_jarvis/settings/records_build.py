@@ -1205,11 +1205,14 @@ COUNCIL_CARD = " Ask the council: {names}."
 COUNCIL_CARD_TOOLS = " The coding tools run on your plan, each in its own copy of the folder."
 
 
-def _council_card_words(args: dict[str, Any]) -> str:
+def _council_card_words(args: dict[str, Any], manager: Any = None) -> str:
     """" Ask the council: Claude Code, Codex. The coding tools run on your
     plan, …" for a night task with ``try_on`` (tools by name, models as
-    "provider · model"); "" without one."""
+    "Ollama · qwen3": the provider by its name (``egress.friendly_name``),
+    never its id; a provider's own default by that name alone); "" without
+    one."""
     from ..hosted import words as W
+    from ..providers import egress
 
     names: list[str] = []
     tools = False
@@ -1224,7 +1227,12 @@ def _council_card_words(args: dict[str, Any]) -> str:
         provider = str(p.get("provider") or "").strip()
         model = str(p.get("model") or "").strip()
         if provider:
-            names.append(f"{provider} · {model}" if model else provider)
+            try:
+                who = egress.friendly_name(provider, manager) or provider
+            except Exception:  # noqa: BLE001 — wording only
+                who = provider
+            plain = model.lower() in ("", "subscription", "default", "auto")
+            names.append(who if plain else f"{who} · {model[:60]}")
     if not names:
         return ""
     return COUNCIL_CARD.format(names=", ".join(names)) + (COUNCIL_CARD_TOOLS if tools else "")
@@ -1293,7 +1301,7 @@ class NightTaskAddTool(_BuildTool):
         what = f"GitHub issue #{number}" if number else _q(args.get("words"))
         words = (
             f"Queue {what} for the night shift: it runs on its own {when} in {folder}, "
-            f"on a branch of its own.{now}{_council_card_words(args)}"
+            f"on a branch of its own.{now}{_council_card_words(args, getattr(self.platform, 'providers', None))}"
         )
         return SpendCheck(ask=True, words=words, dont_ask_skips=True, attended_only=True)
 
