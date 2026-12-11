@@ -833,6 +833,186 @@ def answer(engine: Any, group_id: str, status: str, *, now: Any = None) -> dict[
 
 
 # --------------------------------------------------------------------------- #
+# 20-c: the notes for the next version
+# --------------------------------------------------------------------------- #
+#: The ways the note names the request, at most (the title first).
+NOTE_PARTS = 8
+#: One way, at most, in characters.
+NOTE_PART_CHARS = 80
+#: A way that shares this many words in a row with one of the owner's own
+#: messages repeats the owner (and is left out of the note).
+NOTE_RUN = 5
+#: An owner's message this short or longer, found whole inside one way,
+#: repeats the owner too ("fax my lease papers" in "quickly fax my lease
+#: papers"); a shorter one ("fax it") names nothing of the owner's.
+NOTE_WHOLE = 3
+NOTE_HEAD = "A request for the next version of Iron Jarvis: "
+NOTE_OTHERS = "Iron Jarvis also looked it up as: "
+NOTHING_TO_COPY = (
+    "Every way this request was put names someone or repeats your own words, so there is nothing to copy."
+)
+NOTE_NOT_CHECKED = "This note could not be checked for names and secrets just now, so nothing was copied."
+_NOTE_WORD = re.compile(r"[\w'’]+")
+
+
+class NotNoted(ValueError):
+    """The group is not a kept note (it still waits, or was "Not needed")."""
+
+
+class NothingToCopy(ValueError):
+    """Every way the request was put was left out of the note."""
+
+
+def note_count_words(count: int) -> str:
+    n = int(count or 0)
+    return f"Asked for {n} time{'' if n == 1 else 's'}; each time Iron Jarvis had no feature for it."
+
+
+def _note_words(text: str) -> list[str]:
+    return [w.replace("’", "'") for w in _NOTE_WORD.findall(str(text or "").casefold())]
+
+
+def _repeats_owner(part_words: list[str], asks: list[list[str]]) -> bool:
+    """Does one way of the lookup's repeat one of the owner's own messages:
+    :data:`NOTE_RUN` words in a row of it, or the whole of one at least
+    :data:`NOTE_WHOLE` words long?"""
+    if not part_words:
+        return False
+    runs = {tuple(part_words[i:i + NOTE_RUN]) for i in range(len(part_words) - NOTE_RUN + 1)}
+    joined = " " + " ".join(part_words) + " "
+    for ask in asks:
+        if len(ask) >= NOTE_WHOLE and (" " + " ".join(ask) + " ") in joined:
+            return True
+        if runs and any(tuple(ask[i:i + NOTE_RUN]) in runs for i in range(len(ask) - NOTE_RUN + 1)):
+            return True
+    return False
+
+
+def _client_tables(engine: Any) -> list[Any]:
+    """The wall's name tables (confirmed and waiting clients). RAISES when
+    the client list cannot be read: no note is given (fail closed)."""
+    from ..workmap.clients import store
+
+    cmap = store.load_map(engine)
+    return [t for t in (getattr(cmap, "names", None), getattr(cmap, "waiting_names", None)) if t]
+
+
+def note_text(engine: Any, group_id: str, *, local_only_ok: bool = True, tables: Any = None) -> str:
+    """20-c, "Copy for the makers": the note of ONE kept group (status
+    :data:`NOTED`), in plain words, for the owner to send themselves
+    (D-20.2: Iron Jarvis sends nothing). It holds the request, the group's
+    count and the other ways the LOOKUP put it (its English words), NOTHING
+    else: never the owner's own message, never a date or a chat.
+
+    Each way (the group's title, then every way each kept ask's lookup named
+    the request, oldest first, the same way once) is masked again (strict:
+    a mask that faults RAISES) and LEFT OUT when it names a client (the
+    wall's name list, confirmed and waiting, in any case: what is sent
+    somewhere), holds a name (:func:`name_words`), repeats one of the owner's
+    own messages (:func:`_repeats_owner`), or, with ``local_only_ok`` False
+    (a reader that may not be told Local only work: a turn that does not stay
+    on this network, a coding model), was said only in Local only chats. The
+    last line says how many were left out. ``tables``: the client name tables
+    already read (one read for a list). BLOCKING. Raises :class:`NotFound`,
+    :class:`NotNoted`, :class:`NothingToCopy`, and whatever the client list
+    or the mask raised."""
+    from sqlalchemy import text as sql_text
+    from sqlmodel import select
+
+    from ..core.db import session_scope
+    from ..workmap.clients import names as client_names
+
+    with session_scope(engine) as db:
+        group = db.get(MissGroup, str(group_id or ""))
+        if group is None:
+            raise NotFound(group_id)
+        if group.status != NOTED:
+            raise NotNoted(group.status)
+        rows = [(str(m.query or ""), str(m.words or ""), bool(m.local_only)) for m in db.exec(
+            select(CapabilityMiss).where(CapabilityMiss.group_id == group.id)
+            .order_by(CapabilityMiss.created_at, sql_text("rowid"))
+        )]
+        title, title_local, count = str(group.title or ""), bool(group.title_local_only), int(group.count or 0)
+    walls = list(tables) if tables is not None else _client_tables(engine)
+    asks = [_note_words(words) for _q, words, _lo in rows if words]
+    # Each way once (case folded), with whether it was said ONLY in Local
+    # only chats; the title first, as the group keeps it.
+    ways: dict[str, list[Any]] = {}
+    if title:
+        ways[title.casefold()] = [title, title_local]
+    for query, _words, local in rows:
+        for part in _index.parts(query):
+            key = part.casefold()
+            if key in ways:
+                ways[key][1] = bool(ways[key][1]) and local
+            else:
+                ways[key] = [part, local]
+    kept: list[str] = []
+    left = 0
+    for raw, local in ways.values():
+        part = _clean(raw, NOTE_PART_CHARS)
+        if (not part or (local and not local_only_ok) or name_words(part)
+                or any(client_names.named_in(part, t, any_case=True) for t in walls)
+                or _repeats_owner(_note_words(part), asks)):
+            left += 1
+            continue
+        if part.casefold() not in {k.casefold() for k in kept}:
+            kept.append(part)
+    if not kept:
+        raise NothingToCopy(group_id)
+    shown, more = kept[:NOTE_PARTS], kept[NOTE_PARTS:]
+    lines = [NOTE_HEAD + shown[0], note_count_words(count)]
+    if len(shown) > 1:
+        lines.append(NOTE_OTHERS + "; ".join(shown[1:]))
+    if more:
+        lines.append(f"({len(more)} more way{'' if len(more) == 1 else 's'} of putting it "
+                     f"{'is' if len(more) == 1 else 'are'} not shown, to keep the note short.)")
+    if left:
+        lines.append(f"({left} more way{'' if left == 1 else 's'} it was put {'is' if left == 1 else 'are'} "
+                     "left out of this note.)")
+    return "\n".join(lines)
+
+
+def noted(engine: Any) -> tuple[list[dict[str, Any]], int]:
+    """20-c: the kept notes ("Asked for, not in Iron Jarvis yet"), the newest
+    note first, at most :data:`LIST_MAX`, and how many there are. Each view:
+    ``{id, title, count, local_only, decided_at, first_at, last_at}``
+    (``local_only``: the title was said only in Local only chats).
+    BLOCKING; RAISES when the table cannot be read (the inbox names it)."""
+    from sqlalchemy import func, text
+    from sqlmodel import select
+
+    from ..core.db import session_scope
+
+    with session_scope(engine) as db:
+        total = int(db.exec(select(func.count()).select_from(MissGroup).where(MissGroup.status == NOTED)).one() or 0)
+        rows = list(db.exec(
+            select(MissGroup).where(MissGroup.status == NOTED)
+            .order_by(MissGroup.decided_at.desc(), text("rowid DESC")).limit(LIST_MAX)  # type: ignore[union-attr]
+        ))
+        out = [{
+            "id": g.id, "title": str(g.title or ""), "count": int(g.count or 0),
+            "local_only": bool(g.title_local_only), "decided_at": naive(g.decided_at),
+            "first_at": naive(g.first_at), "last_at": naive(g.last_at),
+        } for g in rows]
+    return out, total
+
+
+def noted_view(engine: Any, group_id: str) -> "dict[str, Any] | None":
+    """One kept note's view (as :func:`noted` gives it), None when the group
+    does not exist or is not a kept note. BLOCKING."""
+    from ..core.db import session_scope
+
+    with session_scope(engine) as db:
+        g = db.get(MissGroup, str(group_id or ""))
+        if g is None or g.status != NOTED:
+            return None
+        return {"id": g.id, "title": str(g.title or ""), "count": int(g.count or 0),
+                "local_only": bool(g.title_local_only), "decided_at": naive(g.decided_at),
+                "first_at": naive(g.first_at), "last_at": naive(g.last_at)}
+
+
+# --------------------------------------------------------------------------- #
 # an agent run (its ledger)
 # --------------------------------------------------------------------------- #
 _NOT_OFFERED_LEAD = "1. Not offered: "
@@ -940,7 +1120,8 @@ def keep_run_miss(platform: Any, session_id: str, *, words: Any, local_only: boo
 
 __all__ = [
     "ASKS_SHOWN", "KEEP_DAYS", "LIST_AT", "LIST_DAYS", "LIST_MAX", "NOT_OFFERED_DOES",
-    "WORDS_CHARS", "AlreadyAnswered", "NotFound",
+    "NOTE_HEAD", "NOTE_NOT_CHECKED", "NOTE_OTHERS", "NOTHING_TO_COPY", "NotNoted", "NothingToCopy",
+    "WORDS_CHARS", "AlreadyAnswered", "NotFound", "note_count_words", "note_text", "noted", "noted_view",
     "answer", "answer_from_ledger", "calls_after_last_lookup", "changed_something", "clean_words",
     "done_another_way", "keep",
     "keep_run_miss", "miss_of", "not_offered_holds", "prune", "reply_counts", "reply_says_it_cannot",

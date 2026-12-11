@@ -112,8 +112,13 @@ KIND_WENT_WRONG = "went_wrong"
 #: tools really did, kept on this PC and shown to the understanding step.
 #: Listed, never waiting: :data:`QUIET_KINDS`.
 KIND_ASKED = "asked"
+#: Next leaps 20-c: a thing the owner asked for, kept as a note for the next
+#: version (``capability_search/misses.noted``), with "Copy for the makers"
+#: and, with a source folder named, "Build it tonight". Listed at the foot,
+#: never waiting: :data:`QUIET_KINDS`.
+KIND_NOTED = "missing_note"
 #: Kinds that are listed but wait for nothing: never in ``total``.
-QUIET_KINDS = frozenset({KIND_ASKED})
+QUIET_KINDS = frozenset({KIND_ASKED, KIND_NOTED})
 #: Next leaps 19-b: an offer to run a repeated task by itself on its rhythm
 #: (``scheduling/offers``), beside its skill draft.
 KIND_SCHEDULE_OFFER = "schedule_offer"
@@ -151,6 +156,7 @@ KINDS: tuple[tuple[str, str], ...] = (
     (KIND_WANTS, "Things Iron Jarvis wants to do"),
     (KIND_UNASKED, "Offers to stop asking"),
     (KIND_ASKED, "How you ask for things"),
+    (KIND_NOTED, "Asked for, not in Iron Jarvis yet"),
 )
 LABELS = dict(KINDS)
 
@@ -1754,7 +1760,8 @@ def self_fix_item(view: dict[str, Any], gate: Any) -> dict[str, Any]:
     if getattr(gate, "code", "") != SF.OPEN and not blocked:
         blocked = SF.GATE_FAULT  # never an open press on a gate that said nothing
     return item(
-        KIND_SELF_FIX, fid, why=" ".join(w for w in (words, SF.WHY, versions) if w),
+        KIND_SELF_FIX, fid, why=" ".join(w for w in (
+            words, SF.WHY_MISSING if str(view.get("source") or "") == SF.SOURCE_MISSING else SF.WHY, versions) if w),
         accept=action(SF.FIX_LABEL, f"/self-fixes/{_seg(fid)}/queue", note=SF.FIX_SAYS, confirm=True,
                       blocked=blocked),
         decline=action(SF.NOT_NOW_LABEL, f"/self-fixes/{_seg(fid)}/decline", note=SF.NOT_NOW_NOTE),
@@ -1795,6 +1802,110 @@ def _missing(d: Any) -> Read:
             if view.get("extensions"):
                 view["extensions"] = still_offered(d.platform, view["extensions"])
     return Read({KIND_MISSING: (_built(views, missing_item, "missing"), total)})
+
+
+#: Next leaps 20-c: a kept note for the next version.
+NOTED_COPY_LABEL = "Copy for the makers"
+NOTED_WHY = (
+    "Kept as a note for the next version on {day}. Copy for the makers copies the request, how many times you "
+    "asked and the words Iron Jarvis looked it up with, never your own words, and you send it yourself: Iron "
+    "Jarvis sends nothing."
+)
+NOTED_BUILD_STATE = "Its build is under Fixes to Iron Jarvis itself: {words}"
+NOTED_BUILD_KEPT = "Its build was kept: the branch {branch} stays in your source folder."
+NOTED_BUILD_KEPT_NO_BRANCH = "Its build was kept on a branch of its own in your source folder."
+
+
+def noted_item(view: dict[str, Any], gate: Any = None, fix: Any = None, *, buildable: str = "",
+               now: datetime | None = None) -> dict[str, Any]:
+    """20-c: ONE kept note ("Asked 3 times: send a fax") at the foot of
+    Improvements. It waits for nothing (:data:`QUIET_KINDS`). "Copy for the
+    makers" reads ``extra.note_path`` (``misses.note_text``: the request, its
+    count and the lookup's own words; never the owner's). ``gate`` (read only
+    when a source folder is named, ``self_fix.build_gate``) None: no Build it
+    tonight at all. Else Build it tonight, two presses with what it does,
+    spends and sends, ``blocked`` with the gate's sentence (or ``buildable``,
+    the sentence for a note with nothing a coding model may be sent), unless
+    its newest build ``fix`` is on the list or kept, whose state it says."""
+    from ..improve import self_fix as SF
+    from ..improve.metrics import day_words
+
+    gid = str(view.get("id") or "")
+    count = int(view.get("count") or 0)
+    title = " ".join(str(view.get("title") or "").split()) or "something Iron Jarvis has no feature for"
+    moment = now or datetime.now(timezone.utc).replace(tzinfo=None)
+    day = day_words(view.get("decided_at"), moment) or "an earlier day"
+    head = f"Asked {_plural(count, 'time')}: "
+    why = [NOTED_WHY.format(day=day)]
+    extra: dict[str, Any] = {"count": count, "note_path": f"/capability/misses/{_seg(gid)}/note-text",
+                             "copy_label": NOTED_COPY_LABEL}
+    if view.get("local_only"):
+        extra.update(local_only=True, chat_title=head + MISSING_LOCAL_ONLY)
+    accept = None
+    status = str(getattr(fix, "status", "") or "") if fix is not None else ""
+    if fix is not None and not SF.note_builds_again(fix):
+        extra["fix_id"] = str(getattr(fix, "id", "") or "")
+        if status == "kept":
+            branch = str(getattr(fix, "branch", "") or "")
+            said = NOTED_BUILD_KEPT.format(branch=branch) if branch else NOTED_BUILD_KEPT_NO_BRANCH
+        else:
+            state = SF.view(fix).get("state_words") or "it waits for your answer there."
+            said = NOTED_BUILD_STATE.format(words=state)
+        why.append(said)
+        extra["build_words"] = said
+    elif gate is not None:
+        blocked = "" if getattr(gate, "code", "") == SF.OPEN else (str(getattr(gate, "words", "") or "")
+                                                                   or SF.build_words(gate))
+        accept = action(SF.BUILD_LABEL, f"/capability/misses/{_seg(gid)}/build", note=SF.BUILD_SAYS,
+                        confirm=True, blocked=blocked or buildable)
+    else:
+        extra["no_build"] = SF.BUILD_NO_FOLDER
+    return item(KIND_NOTED, gid, title=head + title, why=" ".join(why), created_at=view.get("decided_at"),
+                accept=accept, extra=extra)
+
+
+def _noted(d: Any) -> Read:
+    """20-c: the kept notes (``misses.noted``, which RAISES when its table
+    cannot be read: the kind is then named), each with its newest build. The
+    gate is read once, and only when a note is listed AND a source folder is
+    named (a named folder's check runs git)."""
+    from ..capability_search import misses as M
+    from ..improve import self_fix as SF
+
+    engine = d.platform.engine
+    views, total = M.noted(engine)
+    if not views:
+        return Read({KIND_NOTED: ([], 0)})
+    fixes = SF.note_fixes(engine, [str(v.get("id") or "") for v in views])
+    config = getattr(d.platform, "config", None)
+    gate = None
+    if str(getattr(config, "self_dev_root", "") or "").strip():
+        gate = SF.build_gate(config, engine)
+    tables: Any = None
+    if gate is not None and gate.code == SF.OPEN:
+        try:
+            tables = M._client_tables(engine)
+        except Exception:  # noqa: BLE001 — not checked: no build offered unchecked
+            log.warning("improvements inbox: the client list could not be read for the notes", exc_info=True)
+            tables = False
+
+    def build(view: dict[str, Any]) -> dict[str, Any]:
+        gid = str(view.get("id") or "")
+        fix = fixes.get(gid)
+        buildable = ""
+        if gate is not None and gate.code == SF.OPEN and SF.note_builds_again(fix):
+            if tables is False:
+                buildable = M.NOTE_NOT_CHECKED
+            else:
+                try:
+                    M.note_text(engine, gid, local_only_ok=False, tables=tables)
+                except M.NothingToCopy:
+                    buildable = SF.BUILD_NOTHING
+                except Exception:  # noqa: BLE001 — never an open press over an unchecked note
+                    buildable = M.NOTE_NOT_CHECKED
+        return noted_item(view, gate, fix, buildable=buildable)
+
+    return Read({KIND_NOTED: (_built(views, build, "note"), total)})
 
 
 def _went_wrong(d: Any) -> Read:
@@ -1878,6 +1989,7 @@ SOURCES: tuple[tuple[tuple[str, ...], Source], ...] = (
     ((KIND_MISSING,), _missing),
     ((KIND_WENT_WRONG,), _went_wrong),
     ((KIND_ASKED,), _asked),
+    ((KIND_NOTED,), _noted),
     ((KIND_REPORT,), _reports),
     ((KIND_SELF_FIX,), _self_fixes),
     ((KIND_NOTICE_OFFER,), _notice_offers),
@@ -2002,5 +2114,5 @@ __all__ = [
     "library_item", "memory_effect", "missing_item", "missing_why", "night_reasons", "noticed_item", "offer_item",
     "stopped_kinds",
     "memory_item", "preference_item", "self_fix_item", "skill_item", "tool_item", "unasked_item", "wants_item",
-    "asked_all_item", "asked_item", "went_wrong_item", "QUIET_KINDS",
+    "asked_all_item", "asked_item", "went_wrong_item", "QUIET_KINDS", "KIND_NOTED", "noted_item",
 ]

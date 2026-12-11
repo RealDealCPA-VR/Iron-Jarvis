@@ -1,0 +1,632 @@
+"""Next leaps 20-c (build-out plan R5.11, idea 20 "Every 'I can't' becomes a
+suggestion"): A NOTE FOR THE NEXT VERSION.
+
+A thing the owner asked for that Iron Jarvis can't do yet, answered "Keep as
+a note for the next version" (20-a), moves to "Asked for, not in Iron Jarvis
+yet" at the FOOT of Improvements: listed, never waiting (in no count).
+
+* "Copy for the makers" copies ``misses.note_text``: the group's title, its
+  count and the lookup's own words ONLY. Never the owner's own message,
+  never a client's name (the wall's name list), never a name, never a secret
+  (masked again). Nothing is sent anywhere by Iron Jarvis (D-20.2).
+* With an Iron Jarvis source folder named (idea 21), "Build it tonight"
+  makes it a fix to Iron Jarvis itself and queues it through 21-b's queue:
+  the same gate (each refusal in one sentence that names Build it tonight),
+  the same night task, the same Keep the branch / Throw it away. The fix and
+  its night task are written in ONE transaction; two presses make one.
+* Chat reaches both: ``suggestion_list`` lists the notes under their own
+  heading and gives one's text with ``note``; ``suggestion_answer`` accept is
+  Build it tonight, on its card every time.
+
+Real app factory, real routes; the gate's source folder is a SCRATCH git
+repository under the test's own folder. No night task is started here: the
+night's own pipeline is 21-b's (``tests/test_next_leaps_21b_queue.py``).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import threading
+from datetime import timedelta
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import text as sql
+from sqlmodel import select
+
+from iron_jarvis.capability_search import misses as M
+from iron_jarvis.capability_search.miss_models import CapabilityMiss, MissGroup
+from iron_jarvis.core.db import session_scope
+from iron_jarvis.core.ids import new_id, utcnow
+from iron_jarvis.daemon.app import create_app
+from iron_jarvis.harness import night as N
+from iron_jarvis.improve import self_fix as SF
+from iron_jarvis.improve.models import SelfFixRecord
+from tests.test_build_git_v1375 import no_real_gh
+from tests.test_next_leaps_21b_queue import _established, _source
+
+pytestmark = [pytest.mark.usefixtures("no_network"), pytest.mark.timeout(300)]
+
+FAX_QUERIES = (
+    "send a fax / fax a document / fax machine",
+    "fax a form to someone / send a fax / fax service",
+    "send document by fax / fax a file / fax sending",
+)
+#: The owner's own words: none of them may reach the note.
+FAX_ASKS = (
+    "Can you fax this form to my accountant before Friday?",
+    "I need the signed letter sent by fax to the bank on Elm Street",
+    "please fax the signed lease to the office downstairs",
+)
+#: Built from pieces at run time: no literal here is shaped like a credential.
+FILL = "Fake" + "Example" + "0123456789" + "NotReal"
+KIND = "missing_note"
+HEADING = "Asked for, not in Iron Jarvis yet"
+
+
+@pytest.fixture(autouse=True)
+def _clean(monkeypatch):
+    no_real_gh(monkeypatch)
+    yield
+    SF.CLOCK = None
+    SF.reset()
+
+
+@pytest.fixture()
+def desk(tmp_path):
+    app = create_app(str(tmp_path / "home"))
+    return app, TestClient(app)
+
+
+def _noted(engine, asks=FAX_ASKS, queries=FAX_QUERIES, *, local_only=False) -> str:
+    gid = ""
+    for k, (ask, query) in enumerate(zip(asks, queries)):
+        lo = local_only[k] if isinstance(local_only, (list, tuple)) else local_only
+        gid = M.keep(engine, words=ask, query=query, kind="unknown", unknown=["fax"], surface="chat",
+                     local_only=lo, now=utcnow() - timedelta(days=len(asks) - k))
+    M.answer(engine, gid, M.NOTED)
+    return gid
+
+
+def _items(client, kind: str = KIND) -> list[dict]:
+    got = client.get("/improvements")
+    assert got.status_code == 200, got.text
+    return [i for i in got.json()["items"] if i["kind"] == kind]
+
+
+def _copy(client, gid: str):
+    return client.get(f"/capability/misses/{gid}/note-text")
+
+
+def _client(engine, name: str) -> None:
+    from iron_jarvis.workmap.clients import names as client_names
+    from iron_jarvis.workmap.clients import store as client_store
+    from iron_jarvis.workmap.models import WorkClient
+
+    with session_scope(engine) as db:
+        db.add(WorkClient(id=new_id("client"), name=name, name_key=client_names.name_key(name),
+                          signature=client_names.signature(name), status="confirmed",
+                          evidence_json=json.dumps({"homes": [], "work": 1, "folders": 1})))
+        db.commit()
+    client_store.bump_version()
+
+
+def _fixes(engine) -> list[SelfFixRecord]:
+    with session_scope(engine) as db:
+        rows = list(db.exec(select(SelfFixRecord)))
+        for r in rows:
+            db.expunge(r)
+        return rows
+
+
+def _tasks(engine) -> list[N.NightTaskRecord]:
+    with session_scope(engine) as db:
+        rows = list(db.exec(select(N.NightTaskRecord)))
+        for r in rows:
+            db.expunge(r)
+        return rows
+
+
+def _ready(app, tmp_path):
+    """Every gate of D-21.1 met: Self-development on, a scratch copy of
+    "Iron Jarvis's source" named, the night review and its results begun
+    30 days ago on this PC's record."""
+    platform = app.state.platform
+    platform.config.self_dev_enabled = True
+    source = _source(tmp_path / "ij-source")
+    platform.config.self_dev_root = str(source)
+    _established(platform.engine)
+    return source
+
+
+# --------------------------------------------------------------------------- #
+# the note (the plan's "done when")
+# --------------------------------------------------------------------------- #
+def test_a_noted_groups_copied_text_is_the_queries_and_the_count_only(desk):
+    """Done when: a noted group's copied text is the queries and the count
+    only. Every line is pinned: the request, the count, the other ways the
+    lookup named it. No word of the owner's own messages."""
+    app, client = desk
+    gid = _noted(app.state.platform.engine)
+    got = _copy(client, gid)
+    assert got.status_code == 200, got.text
+    text = got.json()["text"]
+    assert text.splitlines() == [
+        "A request for the next version of Iron Jarvis: send a fax",
+        "Asked for 3 times; each time Iron Jarvis had no feature for it.",
+        "Iron Jarvis also looked it up as: fax a document; fax machine; fax a form to someone; fax service; "
+        "send document by fax; fax a file; fax sending",
+    ], text
+    for ask in FAX_ASKS:
+        for piece in ("accountant", "Friday", "bank", "Elm Street", "lease", "downstairs", ask):
+            assert piece not in text, (piece, text)
+    assert got.json()["chars"] == len(text)
+
+
+def test_the_note_counts_every_ask_the_group_ever_had(desk):
+    """The count is the group's (asks past 90 days included); a later ask of
+    a noted group joins it and the note says so."""
+    app, client = desk
+    engine = app.state.platform.engine
+    gid = _noted(engine, FAX_ASKS[:2], FAX_QUERIES[:2])
+    assert "Asked for 2 times;" in _copy(client, gid).json()["text"]
+    assert M.keep(engine, words=FAX_ASKS[2], query=FAX_QUERIES[2], kind="unknown", unknown=["fax"]) == gid
+    assert "Asked for 3 times;" in _copy(client, gid).json()["text"]
+
+
+@pytest.mark.parametrize("case", ["client", "client_small", "name", "owner_words", "owner_whole"])
+def test_a_way_that_names_a_client_or_a_person_or_repeats_the_owners_words_is_left_out(desk, case):
+    app, client = desk
+    engine = app.state.platform.engine
+    _client(engine, "Hartleys")
+    third = {
+        "client": ("fax it", "fax the Hartleys form / send a fax / fax machine"),
+        # The lookup writes small: a client's one-word name in any case (what
+        # is sent somewhere, as the wall reads a phone title: any_case).
+        "client_small": ("fax it", "fax the hartleys form / send a fax / fax machine"),
+        "name": ("fax it", "fax the form to Maria / send a fax / fax machine"),
+        # Five words in a row of the owner's own message.
+        "owner_words": ("please fax the signed lease to the office downstairs",
+                        "fax the signed lease to the office / send a fax / fax machine"),
+        # The owner's whole (short) message inside one way.
+        "owner_whole": ("fax my lease papers", "quickly fax my lease papers / send a fax / fax machine"),
+    }[case]
+    gid = _noted(engine, (FAX_ASKS[0], FAX_ASKS[1], third[0]), (FAX_QUERIES[0], FAX_QUERIES[1], third[1]))
+    text = _copy(client, gid).json()["text"]
+    for piece in ("Hartleys", "hartleys", "Maria", "signed lease", "lease papers"):
+        assert piece not in text, (case, piece, text)
+    assert text.splitlines()[-1] == "(1 more way it was put is left out of this note.)", text
+    assert text.splitlines()[0] == "A request for the next version of Iron Jarvis: send a fax"
+
+
+def test_a_title_that_is_left_out_gives_its_place_to_the_next_clean_way(desk):
+    app, client = desk
+    engine = app.state.platform.engine
+    _client(engine, "Hartleys")
+    q = "fax Hartleys the form / send a fax / fax machine"
+    gid = _noted(engine, ("fax it", "fax it now", "fax it today"), (q, q, q))
+    with session_scope(engine) as db:
+        assert db.get(MissGroup, gid).title == "fax Hartleys the form"
+    lines = _copy(client, gid).json()["text"].splitlines()
+    assert lines[0] == "A request for the next version of Iron Jarvis: send a fax", lines
+    assert lines[-1] == "(1 more way it was put is left out of this note.)"
+    assert not any("Hartleys" in ln for ln in lines)
+
+
+def test_a_secret_in_the_lookups_words_is_masked_again(desk):
+    """Masked again: a row whose query was stored before a mask knew the
+    secret's shape (written here straight to the table) is masked when the
+    note is made."""
+    app, client = desk
+    engine = app.state.platform.engine
+    gid = _noted(engine, FAX_ASKS[:2], FAX_QUERIES[:2])
+    key = "gl" + "pat-" + FILL[:20]
+    with session_scope(engine) as db:
+        db.add(CapabilityMiss(words="fax it", query=f"fax with token {key} / send a fax", kind="unknown",
+                              unknown="fax", group_id=gid, created_at=utcnow().replace(tzinfo=None)))
+        db.commit()
+    text = _copy(client, gid).json()["text"]
+    assert FILL[:20] not in text, text
+    assert "fax with token glpat-***" in text, text
+
+
+def test_a_client_list_that_cannot_be_read_copies_nothing(desk, monkeypatch):
+    """Fail closed: a note that could not be checked for clients' names is
+    never given."""
+    from iron_jarvis.workmap.clients import store as client_store
+
+    app, client = desk
+    gid = _noted(app.state.platform.engine)
+
+    def unreadable(_engine):
+        raise client_store.ClientsUnreadable()
+
+    monkeypatch.setattr(client_store, "load_map", unreadable)
+    got = _copy(client, gid)
+    assert got.status_code == 503, got.text
+    assert got.json()["detail"] == M.NOTE_NOT_CHECKED
+    with pytest.raises(client_store.ClientsUnreadable):
+        M.note_text(app.state.platform.engine, gid)
+
+
+def test_nothing_to_copy_says_so_in_one_sentence(desk):
+    app, client = desk
+    engine = app.state.platform.engine
+    _client(engine, "Hartleys")
+    q = "fax Hartleys the form / Hartleys fax / fax to Hartleys"
+    gid = _noted(engine, ("fax it", "fax it now"), (q, q))
+    got = _copy(client, gid)
+    assert got.status_code == 409 and got.json()["detail"] == M.NOTHING_TO_COPY, got.text
+    with pytest.raises(M.NothingToCopy):
+        M.note_text(engine, gid)
+
+
+def test_only_a_noted_group_has_a_note(desk):
+    app, client = desk
+    engine = app.state.platform.engine
+    gid = ""
+    for ask, query in zip(FAX_ASKS[:2], FAX_QUERIES[:2]):
+        gid = M.keep(engine, words=ask, query=query, kind="unknown", unknown=["fax"])
+    assert _copy(client, gid).status_code == 409  # still waiting for an answer
+    M.answer(engine, gid, M.DECLINED)
+    assert _copy(client, gid).status_code == 409  # Not needed
+    assert _copy(client, "missgroup_000000000000").status_code == 404
+    assert client.post(f"/capability/misses/{gid}/build").status_code == 409
+
+
+def test_local_only_ways_are_given_only_where_the_reader_may_be_told_them(desk):
+    """The page's copy is the owner's own (it holds every way, as the page
+    shows the owner's words); chat outside a turn that stays home, and Build
+    it tonight (a coding model), never get a way said only in Local only
+    chats."""
+    app, client = desk
+    engine = app.state.platform.engine
+    gid = _noted(engine, local_only=(True, True, False))
+    page = _copy(client, gid).json()["text"]
+    assert "fax machine" in page and "fax sending" in page
+    away = M.note_text(engine, gid, local_only_ok=False)
+    # "send a fax" (the title) was said only in the two Local only chats too.
+    for local in ("send a fax", "fax machine", "fax service", "fax a form to someone", "fax a document"):
+        assert local not in away, (local, away)
+    assert away.splitlines() == [
+        "A request for the next version of Iron Jarvis: send document by fax",
+        "Asked for 3 times; each time Iron Jarvis had no feature for it.",
+        "Iron Jarvis also looked it up as: fax a file; fax sending",
+        "(5 more ways it was put are left out of this note.)",
+    ], away
+
+
+# --------------------------------------------------------------------------- #
+# the list at the foot of Improvements
+# --------------------------------------------------------------------------- #
+def test_a_kept_note_moves_to_the_foot_of_improvements_and_is_in_no_count(desk):
+    app, client = desk
+    engine = app.state.platform.engine
+    gid = ""
+    for ask, query in zip(FAX_ASKS, FAX_QUERIES):
+        gid = M.keep(engine, words=ask, query=query, kind="unknown", unknown=["fax"])
+    assert [i["ref"] for i in _items(client, "missing")] == [gid]
+    pressed = client.post(f"/capability/misses/{gid}/note")
+    assert pressed.status_code == 200, pressed.text
+    assert HEADING in pressed.json()["note"], pressed.json()
+    inbox = client.get("/improvements").json()
+    assert [i for i in inbox["items"] if i["kind"] == "missing"] == []
+    (it,) = [i for i in inbox["items"] if i["kind"] == KIND]
+    assert it["id"] == f"{KIND}:{gid}" and it["title"] == "Asked 3 times: send a fax", it
+    assert it["accept"] is None and it["decline"] is None, "no source folder named: Copy only"
+    assert it["extra"]["note_path"] == f"/capability/misses/{gid}/note-text"
+    assert it["extra"]["copy_label"] == "Copy for the makers"
+    assert "never your own" in it["why"] and "send it yourself" in it["why"], it["why"]
+    # At the foot, quiet: listed, waiting for nothing.
+    assert inbox["groups"][-1] == {"kind": KIND, "label": HEADING, "count": 1, "shown": 1, "quiet": True}
+    assert inbox["total"] == 0, inbox["groups"]
+
+
+def test_the_list_holds_only_noted_groups_newest_note_first(desk):
+    app, client = desk
+    engine = app.state.platform.engine
+    first = _noted(engine)
+    flight = ""
+    for ask in ("book me a flight to Rome", "book a flight for Tuesday"):
+        flight = M.keep(engine, words=ask, query="book a flight / airline tickets / flight reservation",
+                        kind="unknown", unknown=["flight"])
+    assert [i["ref"] for i in _items(client)] == [first]
+    M.answer(engine, flight, M.NOTED, now=utcnow() + timedelta(minutes=5))
+    assert [i["ref"] for i in _items(client)] == [flight, first]
+    declined = ""
+    for ask in ("order a pizza", "order pizza for us"):
+        declined = M.keep(engine, words=ask, query="order a pizza / food delivery / pizza order",
+                          kind="unknown", unknown=["pizza"])
+    M.answer(engine, declined, M.DECLINED)
+    assert declined not in [i["ref"] for i in _items(client)]
+
+
+def test_a_request_said_only_in_local_only_chats_is_named_to_chat_only_at_home(desk):
+    from iron_jarvis.inbox import tools as IT
+    from iron_jarvis.inbox.collect import MISSING_LOCAL_ONLY
+
+    app, client = desk
+    gid = _noted(app.state.platform.engine, local_only=True)
+    (it,) = _items(client)
+    assert it["title"] == "Asked 3 times: send a fax", "the page is the owner's own"
+    assert it["extra"]["local_only"] is True
+    assert IT.chat_title(it) == "Asked 3 times: " + MISSING_LOCAL_ONLY
+    assert gid
+
+
+# --------------------------------------------------------------------------- #
+# Build it tonight: 21-b's queue, the same gate, ONE transaction
+# --------------------------------------------------------------------------- #
+@pytest.mark.parametrize("code", ["off", "not_source", "too_soon", "fault"])
+def test_build_it_tonight_shows_only_with_a_named_folder_and_says_why_it_waits(desk, tmp_path, code, monkeypatch):
+    app, client = desk
+    platform = app.state.platform
+    gid = _noted(platform.engine)
+    (it,) = _items(client)
+    assert it["accept"] is None, "no source folder named: no Build it tonight"
+    refused = client.post(f"/capability/misses/{gid}/build")
+    assert refused.status_code == 409 and refused.json()["detail"] == SF.BUILD_NO_FOLDER, refused.text
+    source = _ready(app, tmp_path)
+    if code == "off":
+        platform.config.self_dev_enabled = False
+        words = "Build it tonight needs Self-development, which is off."
+    elif code == "not_source":
+        other = tmp_path / "not-source"
+        other.mkdir()
+        platform.config.self_dev_root = str(other)
+        words = SF.NOT_SOURCE
+    elif code == "too_soon":
+        with session_scope(platform.engine) as db:
+            db.exec(sql("DELETE FROM nightreview"))
+            db.commit()
+        words = SF.too_soon_words(None).replace("Fix it tonight", "Build it tonight")
+    else:
+        monkeypatch.setattr(SF, "source_folder", lambda config: (_ for _ in ()).throw(RuntimeError("x")))
+        words = "Whether Build it tonight can run could not be read just now, so it waits."
+    assert "Fix it tonight" not in words
+    (it,) = _items(client)
+    assert it["accept"]["label"] == "Build it tonight" and it["accept"]["blocked"] == words, it["accept"]
+    refused = client.post(f"/capability/misses/{gid}/build")
+    assert refused.status_code == 409 and refused.json()["detail"] == words, refused.text
+    assert _fixes(platform.engine) == [] and _tasks(platform.engine) == []
+    assert source.exists()
+
+
+def test_every_gate_sentence_names_build_it_tonight(monkeypatch):
+    """Close the kind: every one of 21-b's gate sentences, as Build it tonight
+    shows it, names its own press and never Fix it tonight."""
+    codes = {
+        "off": SF.OFF, "no_folder": SF.NO_FOLDER, "not_source": SF.NOT_SOURCE, "cannot_branch": SF.CANNOT_BRANCH,
+        "too_soon": SF.too_soon_words(3), "too_soon_unread": SF.NOT_READ, "fault": SF.GATE_FAULT,
+    }
+    for code, words in codes.items():
+        said = SF.build_words(SF.Gate(code.replace("_unread", ""), words))
+        assert said and "Fix it tonight" not in said, (code, said)
+        if "Fix it tonight" in words:
+            assert "Build it tonight" in said, (code, said)
+    assert SF.build_words(SF.Gate("no_folder", SF.NO_FOLDER)) == SF.BUILD_NO_FOLDER
+    assert "note for the makers" in SF.BUILD_NO_FOLDER
+
+
+def test_build_it_tonight_queues_one_fix_and_one_night_task_through_21bs_queue(desk, tmp_path):
+    app, client = desk
+    engine = app.state.platform.engine
+    source = _ready(app, tmp_path)
+    gid = _noted(engine, local_only=(False, False, True))
+    (it,) = _items(client)
+    # Before the press: what it does, spends and sends (G10); two presses.
+    assert it["accept"]["label"] == "Build it tonight" and it["accept"]["blocked"] == ""
+    assert it["accept"]["confirm"] is True and it["accept"]["path"] == f"/capability/misses/{gid}/build"
+    assert it["accept"]["note"] == SF.BUILD_SAYS and SF.BUILD_SPEND_NOTE in SF.BUILD_SAYS
+    assert "plan usage" in SF.BUILD_SAYS and "sent to that model" in SF.BUILD_SAYS
+    got = client.post(f"/capability/misses/{gid}/build")
+    assert got.status_code == 200, got.text
+    out = got.json()
+    assert out["status"] == "queued" and out["note"] == SF.BUILD_QUEUED_NOTE, out
+    (fix,) = _fixes(engine)
+    (task,) = _tasks(engine)
+    assert (fix.source, fix.key, fix.status, fix.night_task_id) == (
+        SF.SOURCE_MISSING, f"missing:{gid}", "queued", task.id)
+    assert out["fix_id"] == fix.id and out["task_id"] == task.id
+    assert fix.title == "Build what was asked for 3 times: send a fax", fix.title
+    assert (task.source, task.source_ref, task.state) == (SF.NIGHT_SOURCE, f"{SF.REF_PREFIX}{fix.id}", N.QUEUED)
+    from pathlib import Path
+
+    assert Path(task.folder).resolve() == source.resolve()
+    # The night task's words: the title line, the rules for a build, the
+    # fenced note (data); never the owner's words, never a Local only way.
+    assert task.words.startswith(f"{SF.TASK_HEAD}{fix.title}\n\n{SF.BUILD_RULES}\n\n{SF.MISSING_REPORT_HEAD}")
+    assert "A request for the next version of Iron Jarvis: send a fax" in task.words
+    assert SF.FENCE in task.words and len(task.words) < 20_000
+    for piece in ("accountant", "signed lease", "Elm Street", "downstairs", "fax sending", "fax a file"):
+        assert piece not in task.words, piece
+    assert SF.commit_words({"source": task.source, "words": task.words}) == f"{SF.TASK_HEAD}{fix.title}"
+    # The note now says where its build stands, with no second press; the
+    # fix waits under Fixes to Iron Jarvis itself as any queued fix does.
+    (it,) = _items(client)
+    assert it["accept"] is None and "Fixes to Iron Jarvis itself" in it["why"], it
+    assert SF.QUEUED_WORDS in it["why"]
+    (fix_item,) = _items(client, "self_fix")
+    assert fix_item["extra"]["waits_for_nothing"] is True and fix_item["extra"]["source"] == "missing"
+    again = client.post(f"/capability/misses/{gid}/build")
+    assert again.status_code == 409 and again.json()["detail"] == SF.BUILD_ON_ITS_WAY, again.text
+    assert len(_fixes(engine)) == 1 and len(_tasks(engine)) == 1
+
+
+def test_two_presses_at_once_make_one_fix_and_one_task(desk, tmp_path):
+    """The check and the write are under one lock and one transaction."""
+    app, _client = desk
+    platform = app.state.platform
+    source = _ready(app, tmp_path)
+    gid = _noted(platform.engine)
+    start = threading.Barrier(2)
+    results: list[object] = []
+
+    def press() -> None:
+        start.wait()
+        try:
+            results.append(SF.build_from_note(platform.engine, platform.config, gid, folder=str(source)))
+        except Exception as exc:  # noqa: BLE001
+            results.append(exc)
+
+    threads = [threading.Thread(target=press) for _ in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(60)
+    assert len(results) == 2
+    assert sum(isinstance(r, dict) for r in results) == 1, results
+    assert sum(isinstance(r, SF.Answered) for r in results) == 1, results
+    assert len(_fixes(platform.engine)) == 1 and len(_tasks(platform.engine)) == 1
+
+
+def test_a_list_that_refuses_writes_neither_the_fix_nor_its_task(desk, tmp_path, monkeypatch):
+    app, client = desk
+    engine = app.state.platform.engine
+    _ready(app, tmp_path)
+    gid = _noted(engine)
+    monkeypatch.setattr(N, "MAX_TASKS", 0)
+    got = client.post(f"/capability/misses/{gid}/build")
+    assert got.status_code == 409 and got.json()["detail"] == N.FULL, got.text
+    assert _fixes(engine) == [] and _tasks(engine) == []
+    (it,) = _items(client)
+    assert it["accept"]["label"] == "Build it tonight", "nothing was written: it can be pressed again"
+
+
+def test_a_note_with_nothing_a_coding_model_may_be_sent_cannot_be_built(desk, tmp_path):
+    app, client = desk
+    engine = app.state.platform.engine
+    _ready(app, tmp_path)
+    gid = _noted(engine, local_only=True)
+    (it,) = _items(client)
+    assert it["accept"]["blocked"] == SF.BUILD_NOTHING, it["accept"]
+    got = client.post(f"/capability/misses/{gid}/build")
+    assert got.status_code == 409 and got.json()["detail"] == SF.BUILD_NOTHING, got.text
+    assert _fixes(engine) == [] and _tasks(engine) == []
+    assert _copy(client, gid).status_code == 200, "the owner's own copy still holds it"
+
+
+def test_its_build_ends_through_21bs_answers_and_says_so_on_the_note(desk, tmp_path):
+    """The same Accept: once its night task ended with a commit, the fix's own
+    Keep the branch keeps it, and the note says the branch was kept (no second
+    Build). Thrown away or declined: Build it tonight is offered again."""
+    app, client = desk
+    engine = app.state.platform.engine
+    _ready(app, tmp_path)
+    gid = _noted(engine)
+    assert client.post(f"/capability/misses/{gid}/build").status_code == 200
+    (fix,) = _fixes(engine)
+    with session_scope(engine) as db:
+        row = db.get(SelfFixRecord, fix.id)
+        row.status, row.thread_id, row.commit_sha, row.branch = "ready", "build_x1", "abc1234def", "ij/build-fax"
+        row.facts_json = json.dumps({"ready": True, "files": 2, "new_tests": 1})
+        db.add(row)
+        db.commit()
+    (fix_item,) = _items(client, "self_fix")
+    assert fix_item["accept"]["path"] == f"/self-fixes/{fix.id}/keep"
+    (it,) = _items(client)
+    assert it["accept"] is None and "A fix is ready on its own branch" in it["why"], it["why"]
+    assert client.post(f"/self-fixes/{fix.id}/keep").status_code == 200
+    (it,) = _items(client)
+    assert it["accept"] is None and "ij/build-fax" in it["why"] and "kept" in it["why"], it["why"]
+    with session_scope(engine) as db:
+        row = db.get(SelfFixRecord, fix.id)
+        row.status = "thrown_away"
+        db.add(row)
+        db.commit()
+    (it,) = _items(client)
+    assert it["accept"]["label"] == "Build it tonight" and it["accept"]["blocked"] == "", it
+
+
+# --------------------------------------------------------------------------- #
+# chat
+# --------------------------------------------------------------------------- #
+def test_chat_arms_the_list_for_notes_and_the_answer_for_build_it_tonight():
+    from iron_jarvis.inbox import tools as IT
+    from iron_jarvis.settings import records
+
+    for ask in (
+        "show me the notes for the next version",
+        "copy the fax one for the makers",
+        "what have you kept as notes for the makers?",
+        "what's on the list of things not in Iron Jarvis yet?",
+    ):
+        assert IT.LIST in records.record_tools_for(ask), ask
+    assert IT.ANSWER in records.record_tools_for("build it tonight"), "an action: the list and the answer"
+    assert IT.ANSWER in records.record_tools_for("please build that note tonight")
+    for ask in ("I left a note for the plumber", "build the deck for tonight's meeting"):
+        assert IT.LIST not in records.record_tools_for(ask), ask
+
+
+def test_chat_lists_the_notes_under_their_heading_and_copies_one(desk, tmp_path):
+    from iron_jarvis.inbox import tools as IT
+
+    app, _client = desk
+    p = app.state.platform
+    gid = _noted(p.engine)
+    got = asyncio.run(IT.SuggestionListTool(p).execute({}, None))
+    assert got.ok, got.error
+    assert IT.NOTHING_WAITING in got.output, "a note waits for nothing"
+    assert IT.NOTED_HEAD in got.output and f"[{KIND}:{gid}]" in got.output, got.output
+    assert f"copy for the makers = suggestion_list with note {KIND}:{gid}" in got.output, got.output
+    assert "Build it tonight needs the source folder" in got.output
+    assert IT.ASKED_HEAD not in got.output, "never under the ways the user asked"
+    for ask in FAX_ASKS:
+        assert ask not in got.output
+    assert any(r["id"] == f"{KIND}:{gid}" for r in got.data["suggestions"])
+    copied = asyncio.run(IT.SuggestionListTool(p).execute({"note": f"{KIND}:{gid}"}, None))
+    assert copied.ok, copied.error
+    assert copied.output == IT.NOTE_LEAD + "\n\n" + M.note_text(p.engine, gid, local_only_ok=False)
+    gone = asyncio.run(IT.SuggestionListTool(p).execute({"note": f"{KIND}:missgroup_0"}, None))
+    assert gone.ok is False and gone.error == IT.NOTE_GONE.format(f"{KIND}:missgroup_0")
+
+
+def test_chat_outside_a_turn_that_stays_home_never_gets_a_local_only_way(desk, tmp_path):
+    from iron_jarvis.inbox import tools as IT
+    from iron_jarvis.providers import egress
+
+    app, _client = desk
+    p = app.state.platform
+    gid = _noted(p.engine, local_only=(True, True, False))
+    copied = asyncio.run(IT.SuggestionListTool(p).execute({"note": f"{KIND}:{gid}"}, None))
+    assert copied.ok and "fax machine" not in copied.output, copied.output
+    with egress.local_only_scope(True):
+        home = asyncio.run(IT.SuggestionListTool(p).execute({"note": f"{KIND}:{gid}"}, None))
+    assert home.ok and "fax machine" in home.output, home.output
+
+
+def test_chat_builds_it_through_the_same_route_on_a_card_every_time(desk, tmp_path):
+    from iron_jarvis.inbox import tools as IT
+    from iron_jarvis.inbox.tools import SuggestionAnswerTool
+
+    app, _client = desk
+    engine = app.state.platform.engine
+    _ready(app, tmp_path)
+    gid = _noted(engine)
+    tool = SuggestionAnswerTool(app.state.platform)
+    ctx = None
+    card = asyncio.run(tool.spend_check({"id": f"{KIND}:{gid}", "answer": "accept"}, ctx))
+    assert card is not None and card.ask is True and card.attended_only is True and card.dont_ask_skips is True
+    assert card.words == f"Build it tonight on “send a fax”: {SF.BUILD_SAYS}", card.words
+    assert asyncio.run(tool.spend_check({"id": f"{KIND}:{gid}", "answer": "decline"}, ctx)) is None
+    no = asyncio.run(tool.execute({"id": f"{KIND}:{gid}", "answer": "decline"}, ctx))
+    assert no.ok is False and no.error == IT.NOTE_NO_DECLINE.format(f"{KIND}:{gid}"), no.error
+    assert _fixes(engine) == []
+    res = asyncio.run(tool.execute({"id": f"{KIND}:{gid}", "answer": "accept"}, ctx))
+    assert res.ok, res.error
+    assert len(_fixes(engine)) == 1 and len(_tasks(engine)) == 1
+    again = asyncio.run(tool.execute({"id": f"{KIND}:{gid}", "answer": "accept"}, ctx))
+    assert again.ok is False and again.error.startswith("Nothing to build now."), again.error
+    assert len(_fixes(engine)) == 1 and len(_tasks(engine)) == 1
+
+
+def test_chat_says_build_it_tonight_needs_the_folder_named(desk, tmp_path):
+    from iron_jarvis.inbox.tools import SuggestionAnswerTool
+
+    app, _client = desk
+    gid = _noted(app.state.platform.engine)
+    res = asyncio.run(SuggestionAnswerTool(app.state.platform).execute(
+        {"id": f"{KIND}:{gid}", "answer": "accept"}, None))
+    assert res.ok is False and res.error == SF.BUILD_NO_FOLDER, res.error
+    assert _fixes(app.state.platform.engine) == []
