@@ -63,8 +63,13 @@ import {
   reviewNote,
   testsWords,
   timeWords,
+  undoKeepAttempts,
+  undoKeepOffered,
   usageWords,
   verdictWords,
+  PLAIN_KEEP_TITLE,
+  UNDO_KEEP,
+  UNDO_KEEP_TITLE,
   type AttemptView,
   type AttemptsCard,
   type KeepAnswer,
@@ -163,6 +168,7 @@ export function AttemptsCardView({
   onKept,
   keepPress,
   discardPress,
+  undoPress,
 }: {
   raw: unknown;
   threadId: string;
@@ -176,6 +182,8 @@ export function AttemptsCardView({
   keepPress?: (attempt: string) => Promise<KeepAnswer>;
   /** Next leaps 23-c: Discard all through another route; absent = Chat › Code's. */
   discardPress?: () => Promise<KeepAnswer>;
+  /** Next leaps 23-d: Undo Keep through another route; absent = Chat › Code's. */
+  undoPress?: () => Promise<KeepAnswer>;
 }) {
   const card = decodeAttemptsCard(raw);
   const [busy, setBusy] = useState<string | null>(null);
@@ -201,6 +209,19 @@ export function AttemptsCardView({
     setSaid({ ok: out.ok, words: [out.words, out.note].filter(Boolean).join(" ") });
     if (out.ok) onKept();
   }
+  // Next leaps 23-d: UNDO KEEP of plain copies — every file Keep wrote or
+  // removed put back (the daemon refuses, nothing changed, once one of them
+  // changed since), two presses like any undo of a write.
+  async function undoKeep() {
+    if (busy) return;
+    setBusy("undo");
+    setSaid(null);
+    const out = undoPress ? await undoPress() : await undoKeepAttempts(threadId, turnId);
+    setBusy(null);
+    setSaid({ ok: out.ok, words: [out.words, out.note].filter(Boolean).join(" ") });
+    if (out.ok) onKept();
+  }
+  const canUndo = canKeep && undoKeepOffered(card) && (busy === null || busy === "undo");
   const lead = cardLead(card);
   const leftOut = leftOutLine(raw);
   // (Not while a Keep is on its way: a press then would be swallowed.)
@@ -249,13 +270,28 @@ export function AttemptsCardView({
               <ConfirmButton
                 variant="calm"
                 label="Discard all"
-                confirmLabel="Move their folders to the trash"
-                title="Every attempt's folder goes to the trash; their branches stay"
+                confirmLabel={card.plain ? "Move their copies to the trash" : "Move their folders to the trash"}
+                title={
+                  card.plain
+                    ? "Every attempt's copy goes to the trash; your folder is not changed"
+                    : "Every attempt's folder goes to the trash; their branches stay"
+                }
                 onConfirm={discardAll}
               />
             </span>
           ) : null}
         </div>
+      ) : null}
+      {canUndo ? (
+        <span data-testid="attempts-undo-keep" className="mt-2 inline-block">
+          <ConfirmButton
+            variant="calm"
+            label={UNDO_KEEP}
+            confirmLabel="Put my files back"
+            title={UNDO_KEEP_TITLE}
+            onConfirm={undoKeep}
+          />
+        </span>
       ) : null}
       {card.council && card.suggestion ? (
         <p
@@ -398,7 +434,9 @@ function AttemptColumn({
           disabled={disabled}
           onClick={onKeep}
           title={
-            card.adopt
+            card.plain
+              ? PLAIN_KEEP_TITLE
+              : card.adopt
               ? "Keep this attempt: its work is committed and this session moves onto its branch"
               : card.inFolder
                 ? "Keep this attempt: its result goes into this session's folder, not committed yet"

@@ -524,7 +524,7 @@ describe("Try on in a new session", () => {
     await waitFor(() => expect(document.activeElement).toBe(screen.getByTestId("harness-try-on-done")));
   });
 
-  it("a folder outside a git repository says so; picks made on a git folder go when the folder changes", async () => {
+  it("next leaps 23-d: a folder outside a git repository gets the council on plain copies, and says so", async () => {
     renderBox({ initialFolder: REPO });
     const chip = screen.getByTestId("harness-try-on");
     await waitFor(() => expect(chip).not.toHaveAttribute("aria-disabled"));
@@ -536,13 +536,21 @@ describe("Try on in a new session", () => {
     // way in: a fresh box on NOTES.
     cleanup();
     renderBox({ initialFolder: NOTES });
-    await waitFor(() => expect(screen.getByTestId("harness-try-on")).toHaveAttribute("title", TRY_ON_NOT_A_REPO));
-    expect(screen.getByTestId("harness-try-on")).toHaveTextContent("Council…");
+    await waitFor(() => expect(api.calls.some((c) => c.method === "GET" && c.path === gitPath(NOTES))).toBe(true));
+    const plainChip = screen.getByTestId("harness-try-on");
+    await waitFor(() => expect(plainChip).not.toHaveAttribute("aria-disabled"));
+    expect(plainChip).toHaveTextContent("Council…");
+    fireEvent.click(plainChip);
+    await waitFor(() => expect(screen.getByTestId("harness-try-on-note")).toHaveTextContent(TRY_ON_NOT_A_REPO));
+    // The models are there to pick (never a chip that only says why not).
+    expect(screen.queryByTestId("harness-try-on-unavailable")).toBeNull();
+    tickTryOn(["ollama", "glm-local"]);
+    expect(screen.getByTestId("harness-try-on")).toHaveTextContent(/glm|Council/i);
   });
 
   // v1.455.0 (0j.4 item 33): Try on explains itself in the user's words, and
   // a folder not set up for copies yet gets the press that sets it up.
-  it("v1.455.0: no git words; 'Set this folder up for Try on' sets it up and Try on opens", async () => {
+  it("v1.455.0 / 23-d: no git words; 'Make this folder a repository' makes it one and the plain line goes", async () => {
     let gitAnswer: unknown = NOT_A_REPO;
     api.gets[gitPath(NOTES)] = () => gitAnswer;
     api.posts["/build/git/init"] = () => {
@@ -551,20 +559,21 @@ describe("Try on in a new session", () => {
     };
     renderBox({ initialFolder: NOTES });
     const chip = screen.getByTestId("harness-try-on");
-    await waitFor(() => expect(chip).toHaveAttribute("title", TRY_ON_NOT_A_REPO));
+    await waitFor(() => expect(api.calls.some((c) => c.method === "GET" && c.path === gitPath(NOTES))).toBe(true));
+    await waitFor(() => expect(chip).not.toHaveAttribute("aria-disabled"));
     for (const w of [TRY_ON_NOT_A_REPO, TRY_ON_NEEDS_FOLDER, TRY_ON_CHECKING]) {
       expect(w).not.toMatch(/git repository|branch/i);
     }
     fireEvent.click(chip);
-    const fix = screen.getByTestId("harness-try-on-fix");
+    const fix = await screen.findByTestId("harness-try-on-fix");
     expect(fix.textContent).toBe(TRY_ON_SET_UP);
     fireEvent.click(fix);
     await waitFor(() =>
       expect(api.calls.find((c) => c.method === "POST" && c.path === "/build/git/init")?.body).toEqual({ path: NOTES }),
     );
-    // Read again: the chip is usable now, and the note says what was done.
-    await waitFor(() => expect(screen.getByTestId("harness-try-on")).not.toHaveAttribute("aria-disabled"));
-    expect(screen.getByTestId("harness-try-on-fix-note").textContent).toMatch(/set up for the council/);
+    // Read again: the plain line and the offer go, and the note says what was done.
+    await waitFor(() => expect(screen.queryByTestId("harness-try-on-note")).toBeNull());
+    expect(screen.getByTestId("harness-try-on-fix-note").textContent).toMatch(/is a repository now/);
     expect(screen.queryByTestId("harness-try-on-fix")).toBeNull();
   });
 
@@ -577,8 +586,9 @@ describe("Try on in a new session", () => {
     api.gets[gitPath(SHARE)] = NOT_A_REPO;
     renderBox({ initialFolder: SHARE });
     const chip = screen.getByTestId("harness-try-on");
-    await waitFor(() => expect(chip).toHaveAttribute("title", TRY_ON_NOT_A_REPO));
+    await waitFor(() => expect(api.calls.some((c) => c.method === "GET" && c.path === gitPath(SHARE))).toBe(true));
     fireEvent.click(chip);
+    await waitFor(() => expect(screen.getByTestId("harness-try-on-note")).toHaveTextContent(TRY_ON_NOT_A_REPO));
     expect(screen.queryByTestId("harness-try-on-fix")).toBeNull();
   });
 
@@ -588,8 +598,9 @@ describe("Try on in a new session", () => {
     api.posts["/build/git/init"] = new api.ApiError(refusal, 400);
     renderBox({ initialFolder: NOTES });
     const chip = screen.getByTestId("harness-try-on");
-    await waitFor(() => expect(chip).toHaveAttribute("title", TRY_ON_NOT_A_REPO));
+    await waitFor(() => expect(api.calls.some((c) => c.method === "GET" && c.path === gitPath(NOTES))).toBe(true));
     fireEvent.click(chip);
+    await screen.findByTestId("harness-try-on-fix");
     const reads = () => api.calls.filter((c) => c.method === "GET" && c.path === gitPath(NOTES)).length;
     const before = reads();
     fireEvent.click(screen.getByTestId("harness-try-on-fix"));
@@ -788,8 +799,17 @@ describe("the rules, pure", () => {
       why: TRY_ON_CHECKING,
       settled: false,
     });
-    expect(tryOnAvailability({ folder: REPO, git: git({ repo: false }), gitKnown: true, plan: false }).why).toBe(
-      TRY_ON_NOT_A_REPO,
+    // Next leaps 23-d: a folder that is not a repository (or no Git) is usable: plain copies.
+    expect(tryOnAvailability({ folder: REPO, git: git({ repo: false }), gitKnown: true, plan: false })).toEqual({
+      why: "",
+      settled: true,
+      plain: true,
+    });
+    expect(
+      tryOnAvailability({ folder: REPO, git: git({ git: false, repo: false }), gitKnown: true, plan: false }),
+    ).toEqual({ why: "", settled: true, plain: true });
+    expect(tryOnAvailability({ folder: REPO, git: git({ repo: false }), gitKnown: true, plan: true }).why).toBe(
+      TRY_ON_PLANNING,
     );
     expect(
       tryOnAvailability({ folder: REPO, git: git({ canBranch: false, note: "HEAD is detached." }), gitKnown: true, plan: false })

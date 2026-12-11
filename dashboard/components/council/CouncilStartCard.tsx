@@ -23,16 +23,25 @@
  * Next leaps 23-c: with no `onStart` the card has no buttons — the council
  * asked in chat shows it inside its approval card, whose "Allow once" is
  * the Start.
+ *
+ * Next leaps 23-d: in a folder that is NOT a repository the card first
+ * offers "Make this folder a repository" (the existing press, POST
+ * /build/git/init; the card is then read again, with copies on branches),
+ * and says how plain copies work if the user starts anyway. With no
+ * `onRepoMade` (inside chat's approval card) the offer is words only.
  */
 
+import { useState } from "react";
 import { Loader2 } from "lucide-react";
 import type { CouncilPlan } from "@/lib/council";
+import { initRepo, repoMadeWords } from "@/lib/buildGit";
 
 export function CouncilStartCard({
   plan,
   busy = false,
   onStart,
   onCancel,
+  onRepoMade,
 }: {
   plan: CouncilPlan;
   /** Start was pressed and is on its way. */
@@ -40,7 +49,26 @@ export function CouncilStartCard({
   /** Absent: no Start or Cancel (the approval card around it asks). */
   onStart?: (planId: string) => void;
   onCancel?: () => void;
+  /** Next leaps 23-d: the folder was made a repository from this card (read
+   *  the card again). Absent: the offer is words only. */
+  onRepoMade?: () => void;
 }) {
+  const [making, setMaking] = useState(false);
+  const [made, setMade] = useState<{ ok: boolean; words: string } | null>(null);
+  async function makeRepo() {
+    if (making || !plan.plain || !onRepoMade) return;
+    setMaking(true);
+    setMade(null);
+    try {
+      const out = await initRepo(plan.plain.folder);
+      setMade({ ok: true, words: repoMadeWords(out) });
+      onRepoMade();
+    } catch (e) {
+      setMade({ ok: false, words: e instanceof Error && e.message ? e.message : "The folder could not be made a repository." });
+    } finally {
+      setMaking(false);
+    }
+  }
   return (
     <section
       data-testid="council-start-card"
@@ -101,6 +129,38 @@ export function CouncilStartCard({
         <p data-testid="council-reviewer-note" className="mt-1 break-words text-[12px] leading-5 text-zinc-400">
           {plan.reviewerNote}
         </p>
+      ) : null}
+      {plan.plain ? (
+        <div data-testid="council-plain" className="mt-1.5 min-w-0 rounded-lg bg-black/20 px-2 py-1.5 text-[12px] leading-5">
+          <p className="break-words text-zinc-300">
+            {plan.plain.lead}
+            {onRepoMade ? null : ` ${plan.plain.offer} first, or start anyway.`}
+          </p>
+          {onRepoMade ? (
+            <button
+              type="button"
+              data-testid="council-make-repo"
+              disabled={busy || making}
+              onClick={() => void makeRepo()}
+              className="mt-1 inline-flex items-center gap-1.5 rounded-full bg-white/[0.06] px-3 py-1 text-[12px] text-zinc-200 hover:bg-white/[0.1] disabled:opacity-50"
+            >
+              {making ? <Loader2 size={12} className="animate-spin motion-reduce:animate-none" aria-hidden /> : null}
+              {plan.plain.offer}
+            </button>
+          ) : null}
+          <p data-testid="council-plain-words" className="mt-1 break-words text-zinc-400">
+            {onRepoMade ? `Or start anyway: ${plan.plain.words.charAt(0).toLowerCase()}${plan.plain.words.slice(1)}` : plan.plain.words}
+          </p>
+          {made ? (
+            <p
+              data-testid="council-make-repo-said"
+              role={made.ok ? "status" : "alert"}
+              className={`mt-1 break-words ${made.ok ? "text-zinc-400" : "text-tone-danger"}`}
+            >
+              {made.words}
+            </p>
+          ) : null}
+        </div>
       ) : null}
       <p data-testid="council-usage" className="mt-1.5 text-[12px] leading-5 text-zinc-300">
         {plan.usageLine}

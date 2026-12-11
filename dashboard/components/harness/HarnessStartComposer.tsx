@@ -210,15 +210,18 @@ export function tryOnAvailability(o: {
   git: FolderGit | null;
   gitKnown: boolean;
   plan: boolean;
-}): { why: string; settled: boolean } {
+}): { why: string; settled: boolean; plain?: true } {
   if (!o.folder) return { why: TRY_ON_NEEDS_FOLDER, settled: true };
   if (!o.gitKnown) return { why: TRY_ON_CHECKING, settled: false };
   if (!o.git) return { why: TRY_ON_UNREAD, settled: true };
-  if (!o.git.git) return { why: TRY_ON_NO_GIT, settled: true };
-  if (!o.git.repo) return { why: TRY_ON_NOT_A_REPO, settled: true };
-  if (!o.git.canBranch) return { why: `${o.git.note || TRY_ON_NO_BRANCH_LEAD} ${TRY_ON_NEEDS_BRANCH}`, settled: true };
+  // Next leaps 23-d: a folder that is not a repository (or a PC without Git)
+  // gets the council on PLAIN COPIES — usable, and it says so.
+  const plain = !o.git.git || !o.git.repo;
+  if (!plain && !o.git.canBranch) {
+    return { why: `${o.git.note || TRY_ON_NO_BRANCH_LEAD} ${TRY_ON_NEEDS_BRANCH}`, settled: true };
+  }
   if (o.plan) return { why: TRY_ON_PLANNING, settled: true };
-  return { why: "", settled: true };
+  return plain ? { why: "", settled: true, plain: true } : { why: "", settled: true };
 }
 
 // v1.455.0 (0j.4 item 33): Try on explains itself in the user's words — each
@@ -229,12 +232,12 @@ export const TRY_ON_NEEDS_FOLDER =
   "The council lets several models each work in their own copy of a folder, and you keep the one you like. Choose a folder first.";
 export const TRY_ON_CHECKING = "Checking whether this folder is ready for the council…";
 export const TRY_ON_UNREAD = "Iron Jarvis could not check this folder, so the council is off for now.";
-export const TRY_ON_NO_GIT =
-  "The council needs Git, a free program that keeps each attempt's copy of the folder apart. It is not installed on this PC.";
+/** Next leaps 23-d: the line above the list in a folder that is not a
+ *  repository — the council works there on plain copies. */
 export const TRY_ON_NOT_A_REPO =
-  "The council gives each attempt its own copy of the folder, and this folder is not set up for copies yet.";
-/** The press under TRY_ON_NOT_A_REPO. */
-export const TRY_ON_SET_UP = "Set this folder up for the council";
+  "This folder is not a repository, so each attempt works on a plain copy. Keep copies its changed files into your folder, and your replaced files go to the trash first.";
+/** The offer under TRY_ON_NOT_A_REPO (the existing press, POST /build/git/init). */
+export const TRY_ON_SET_UP = "Make this folder a repository";
 const TRY_ON_NO_BRANCH_LEAD = "This folder cannot make a separate copy right now.";
 const TRY_ON_NEEDS_BRANCH = "The council needs one for each attempt.";
 
@@ -242,7 +245,7 @@ const TRY_ON_NEEDS_BRANCH = "The council needs one for each attempt.";
  *  did nothing). Plain words: the first copy is Git's first commit. */
 export function tryOnSetUpWords(r: RepoMade): string {
   if (!r.made) return r.note || "This folder was already set up.";
-  const head = "Done: this folder is set up for the council, with a first saved copy of its files.";
+  const head = "Done: this folder is a repository now, with a first saved copy of its files.";
   if (r.leftOut.length === 0) return head;
   const names = r.leftOut.slice(0, 3).map((x) => x.path).join(", ");
   const more = r.leftOut.length > 3 ? ` and ${r.leftOut.length - 3} more` : "";
@@ -943,12 +946,15 @@ export function HarnessStartComposer({
             unavailable={tryOnState.why}
             tools={councilToolRows}
             onOpen={loadCouncilTools}
-            // v1.455.0 (0j.4 item 33): a folder not set up for copies yet
-            // gets the press that sets it up, right where the reason is said.
+            // Next leaps 23-d: a folder that is not a repository gets the
+            // council on plain copies, said above the list, with the offer to
+            // make it a repository first (v1.455.0's press).
+            note={tryOnState.plain ? TRY_ON_NOT_A_REPO : ""}
             fix={
               // Review: never on a network share — the daemon refuses to set
-              // one up by its spelling, so the press would be dead there.
-              tryOnState.why === TRY_ON_NOT_A_REPO && !folderOnShare(folder ?? "")
+              // one up by its spelling, so the press would be dead there —
+              // and never without Git (nothing could make the repository).
+              tryOnState.plain && git?.git && !folderOnShare(folder ?? "")
                 ? { label: TRY_ON_SET_UP, busy: setUpBusy, onPress: () => void setUpForTryOn() }
                 : undefined
             }

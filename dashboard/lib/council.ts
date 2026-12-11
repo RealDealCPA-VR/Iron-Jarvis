@@ -69,6 +69,18 @@ export interface CouncilPlan {
    *  not read when it may not ("No reviewer: this session is Local only…"). */
   reviewer: CouncilReviewer | null;
   reviewerNote: string;
+  /** Next leaps 23-d: the folder is not a repository — the card first offers
+   *  "Make this folder a repository" (the existing press), then says how
+   *  plain copies work if the user starts anyway (null = copies on branches). */
+  plain: CouncilPlain | null;
+}
+
+/** Next leaps 23-d: the start card's line for a folder that is not a repository. */
+export interface CouncilPlain {
+  lead: string;
+  offer: string;
+  words: string;
+  folder: string;
 }
 
 const rec = (v: unknown): Record<string, unknown> | null =>
@@ -127,6 +139,20 @@ export function decodeCouncilPlan(raw: unknown): CouncilPlan | null {
     handoffWords: str(r.handoff_words, 400),
     reviewer,
     reviewerNote: reviewer ? "" : str(r.reviewer_note, 400),
+    plain: decodePlain(r.plain),
+  };
+}
+
+function decodePlain(raw: unknown): CouncilPlain | null {
+  const p = rec(raw);
+  const words = str(p?.words, 400);
+  const folder = str(p?.folder, 1000);
+  if (!p || !words || !folder) return null;
+  return {
+    lead: str(p.lead, 200) || "This folder is not a repository.",
+    offer: str(p.offer, 80) || "Make this folder a repository",
+    words,
+    folder,
   };
 }
 
@@ -314,6 +340,12 @@ export function keepCodeCouncil(sessionId: string, thread: string, turn: string,
 /** Discard all: every attempt's folder to the trash, every branch kept. */
 export function discardCodeCouncil(sessionId: string, thread: string, turn: string): Promise<KeepAnswer> {
   return codePress(`${codeBase(sessionId)}/discard`, { thread, turn_id: turn }, "The attempts could not be discarded.");
+}
+
+/** Next leaps 23-d: Undo Keep of a council on plain copies (every file Keep
+ *  wrote or removed put back, while each is still as Keep left it). */
+export function undoKeepCodeCouncil(sessionId: string, thread: string, turn: string): Promise<KeepAnswer> {
+  return codePress(`${codeBase(sessionId)}/undo-keep`, { thread, turn_id: turn }, "Keep could not be undone.");
 }
 
 /** Stop a running council (its turn, like any reply's Stop). */

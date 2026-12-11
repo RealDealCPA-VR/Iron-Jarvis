@@ -31,6 +31,7 @@ import {
   councilTools,
   discardCodeCouncil,
   keepCodeCouncil,
+  undoKeepCodeCouncil,
   planCodeCouncil,
   readCodeCouncil,
   startCodeCouncil,
@@ -106,7 +107,13 @@ export function CodeCouncilAsk({
       className="min-w-0 rounded-xl bg-white/[0.03] px-3 py-2 ring-1 ring-white/10"
     >
       {plan ? (
-        <CouncilStartCard plan={plan} busy={busy} onStart={(id) => void start(id)} onCancel={() => setPlan(null)} />
+        <CouncilStartCard
+          plan={plan}
+          busy={busy}
+          onStart={(id) => void start(id)}
+          onCancel={() => setPlan(null)}
+          onRepoMade={() => void showCard()}
+        />
       ) : (
         <>
           <h3 className="text-[13px] font-medium text-zinc-100">The council</h3>
@@ -229,6 +236,7 @@ export function CodeCouncilCard({
           onKept={() => void read()}
           keepPress={(attempt) => keepCodeCouncil(sessionId, thread, turn, attempt)}
           discardPress={() => discardCodeCouncil(sessionId, thread, turn)}
+          undoPress={() => undoKeepCodeCouncil(sessionId, thread, turn)}
         />
       ) : (
         <div className="grid min-w-0 gap-2">

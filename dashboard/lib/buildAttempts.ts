@@ -79,7 +79,8 @@ export interface AttemptView {
   /** After Keep: this one was kept / its folder went to the trash. */
   kept: boolean;
   trashed: boolean;
-  /** It has a branch Keep can act on (its git facts are on the card). */
+  /** It has a branch Keep can act on (its git facts are on the card), or
+   *  (next leaps 23-d) a plain copy of a folder that is not a repository. */
   keepable: boolean;
   /** Next leaps 23-a (the council): one of the user's coding tools (its id,
    *  "" = Jarvis on a model) and its Build › Code session ("Open"). */
@@ -131,6 +132,12 @@ export interface AttemptsCard {
    *  it never presses Keep) and the reviewer's view. */
   suggestion: CouncilSuggestion | null;
   review: CouncilReview | null;
+  /** Next leaps 23-d: the attempts worked on plain copies of a folder that is
+   *  not a repository — Keep copies files into it (`plainKept` once it did,
+   *  so Undo Keep can put them back), `undoneAt` once Undo Keep did. */
+  plain?: boolean;
+  plainKept?: boolean;
+  undoneAt?: string;
 }
 
 /** Next leaps 23-b: "Suggested: Codex. It passed the same 14 tests and
@@ -264,6 +271,9 @@ function fold(base: AttemptView, r: Record<string, unknown>): AttemptView {
   if (r.trashed === true) a.trashed = true;
   const git = rec(r.git);
   if (git && typeof git.worktree === "string" && typeof git.branch === "string") a.keepable = true;
+  // Next leaps 23-d: an attempt on a plain copy (Keep copies files from it).
+  const copy = rec(r.copy);
+  if (copy && typeof copy.copy === "string" && typeof copy.folder === "string") a.keepable = true;
   if (r.kind === "tool") take("tool", r.tool, 40);
   take("session", r.session, 80);
   if ("proof" in r) a.proof = decodeProof(r.proof);
@@ -348,6 +358,9 @@ export function decodeAttemptsCard(raw: unknown): AttemptsCard | null {
     check: str(r.check, 500),
     suggestion: r.council === true ? decodeSuggestion(r.suggestion) : null,
     review: r.council === true ? decodeReview(r.review) : null,
+    plain: r.plain === true,
+    plainKept: r.plain === true && !!rec(r.plain_keep),
+    undoneAt: r.plain === true ? str(r.undone_at, 40) : "",
   };
 }
 
@@ -505,10 +518,13 @@ export function cardLead(card: AttemptsCard): string {
   }
   if (card.kept) return "";
   if (card.discardedAt && !hasLiveFolders(card)) {
-    return "Discarded: the attempts' folders are in the trash, and their branches stay.";
+    return card.plain
+      ? "Discarded: the attempts' copies are in the trash."
+      : "Discarded: the attempts' folders are in the trash, and their branches stay.";
   }
   const keepable = card.items.some((a) => a.keepable && !a.trashed && (a.why === "finished" || a.files.length > 0));
   if (!keepable) return "No attempt finished or changed a file, so there is nothing to keep.";
+  if (card.plain) return PLAIN_LEAD;
   if (card.adopt) {
     return "Keep one: this session then works on its branch. The other attempts' folders go to the trash; their branches stay.";
   }
@@ -518,9 +534,33 @@ export function cardLead(card: AttemptsCard): string {
   return "Keep one: only its work joins this session's branch. The other attempts' folders go to the trash; their branches stay.";
 }
 
+/** Next leaps 23-d: the line under a council's card on plain copies. */
+export const PLAIN_LEAD =
+  "Keep one: its changed files are copied into your folder, and your replaced files go to the trash first. Every attempt's copy then goes to the trash.";
+/** Next leaps 23-d: the Keep button's tooltip on plain copies. */
+export const PLAIN_KEEP_TITLE =
+  "Keep this attempt: its changed files are copied into your folder, and your replaced files go to the trash first";
+/** Next leaps 23-d: the press that undoes Keep of plain copies. */
+export const UNDO_KEEP = "Undo Keep";
+export const UNDO_KEEP_TITLE =
+  "Put every file Keep wrote or removed back as it was (only while each is still as Keep left it)";
+
+/** Is Undo Keep offered (next leaps 23-d: a council on plain copies whose
+ *  Keep copied files into the folder, not undone yet, this session's own)? */
+export function undoKeepOffered(card: AttemptsCard): boolean {
+  return !!card.plain && !!card.plainKept && !!card.kept && !card.undoneAt && !card.fromSession;
+}
+
 /** What a row says after Keep. */
 export function afterKeepWords(card: AttemptsCard, a: AttemptView): string {
   if (!card.kept) return "";
+  if (card.plain) {
+    // Next leaps 23-d: plain copies have no branches.
+    if (a.id === card.kept) {
+      return card.undoneAt ? "Kept, then undone: your files are back as they were" : "Kept: its changed files are in your folder";
+    }
+    return a.trashed ? "Copy in the trash" : "Not kept";
+  }
   if (a.id === card.kept) {
     if (card.adopt) return "Kept: this session works on its branch now";
     if (card.landed) return "Kept: its result is in this session's folder, not committed yet";
@@ -574,6 +614,25 @@ export async function discardAttempts(threadId: string, turnId: string): Promise
         : e instanceof Error && e.message
           ? e.message
           : "The attempts could not be discarded.";
+    return { ok: false, words, note: "" };
+  }
+}
+
+/** POST /build/sessions/{id}/attempts/undo-keep — next leaps 23-d: Undo
+ *  Keep of a council on plain copies (a person's press). */
+export async function undoKeepAttempts(threadId: string, turnId: string): Promise<KeepAnswer> {
+  try {
+    const out = rec(
+      await post<unknown>(`/build/sessions/${encodeURIComponent(threadId)}/attempts/undo-keep`, { turn_id: turnId }),
+    );
+    return { ok: true, words: str(out?.words, 600), note: str(out?.note, 600) };
+  } catch (e) {
+    const words =
+      e instanceof ApiError && e.status === 404
+        ? "Those attempts are not there any more. Reload the session."
+        : e instanceof Error && e.message
+          ? e.message
+          : "Keep could not be undone.";
     return { ok: false, words, note: "" };
   }
 }

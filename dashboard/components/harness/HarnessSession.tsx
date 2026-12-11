@@ -48,7 +48,7 @@ import { SendToComputer } from "@/components/chat/SendToComputer";
 import { codeHint, computersThatTakeChats, sendToLabel } from "@/lib/handOver";
 import { decodePeers } from "@/lib/otherComputers";
 import { SEALED_MARK, SEALED_MARK_TITLE } from "@/lib/sealedRoom";
-import { branchLine, getBranchStatus, type BranchStatus } from "@/lib/buildGit";
+import { branchLine, fetchFolderGit, getBranchStatus, type BranchStatus } from "@/lib/buildGit";
 // v1.406.0 part 4: the next-step box under the newest settled reply.
 import { NextStepBox } from "@/components/chat/NextStepBox";
 import { codeNextStep, codeReplyFacts, gitFacts, type NextAction } from "@/lib/nextStep";
@@ -929,6 +929,38 @@ export function HarnessSession({
     { plan: CouncilPlan; text: string; picks: TryOnPick[]; fromBox: boolean } | null
   >(null);
   const [councilBusy, setCouncilBusy] = useState(false);
+  // Next leaps 23-d: a session working in a folder that is NOT a repository.
+  // The council's attempts work on plain copies there, so picks of models
+  // alone go through the start card too (it offers "Make this folder a
+  // repository" first); the words "try this with …" still say why not.
+  const plainPath = view && !view.git && !view.noFolder ? view.folder : "";
+  const [plainRead, setPlainRead] = useState<{ path: string; plain: boolean }>({ path: "", plain: false });
+  const [plainNonce, setPlainNonce] = useState(0);
+  useEffect(() => {
+    if (!plainPath) return;
+    let live = true;
+    void fetchFolderGit(plainPath).then((info) => {
+      if (live) setPlainRead({ path: plainPath, plain: !!info && !info.repo });
+    });
+    return () => {
+      live = false;
+    };
+  }, [plainPath, plainNonce]);
+  const inPlainFolder = !!plainPath && plainRead.path === plainPath && plainRead.plain;
+  const inPlainFolderRef = useRef(false);
+  inPlainFolderRef.current = inPlainFolder;
+  /** Models alone picked before the folder's reading came back (the very
+   *  first message of a session the start box made): read it now. */
+  async function plainFolderNow(): Promise<boolean> {
+    const v = viewRef.current;
+    const path = v && !v.git && !v.noFolder ? v.folder : "";
+    if (!path) return false;
+    const info = await fetchFolderGit(path);
+    return !!info && !info.repo;
+  }
+  /** Does this message's council start from its start card? */
+  const startCardFor = (trying: readonly TryOnPick[]) =>
+    needsStartCard(trying) || (inPlainFolderRef.current && trying.length > 0);
   const [atFiles, setAtFiles] = useState<AtFile[]>([]);
   const atFilesRef = useRef<AtFile[]>([]);
   atFilesRef.current = atFiles;
@@ -1160,6 +1192,9 @@ export function HarnessSession({
   // never drawn from two different reads (set below, takeOlderTotal).
   const takeOlderRef = useRef<(total: unknown) => void>(() => {});
   const takeView = useCallback((v: BuildSessionView) => {
+    // (Next leaps 23-d: the session's very first message is sent before the
+    // next render; it reads the folder from here.)
+    viewRef.current = v;
     setView(v);
     takeOlderRef.current(v.older);
   }, []);
@@ -2152,7 +2187,9 @@ export function HarnessSession({
         return;
       }
     }
-    if (needsStartCard(trying)) {
+    let startCard = startCardFor(trying);
+    if (!startCard && trying.length && !inPlainFolderRef.current) startCard = await plainFolderNow();
+    if (startCard) {
       // Next leaps 23-a: a council with a coding tool in it starts only from
       // its START CARD (where each seat runs and what it costs, the one
       // check). The box keeps the words and the picks until Start.
@@ -2251,6 +2288,19 @@ export function HarnessSession({
       council: planId,
       tryOn: card.picks,
     });
+  }
+
+  /** Next leaps 23-d: the folder was made a repository from the start card —
+   *  the card is read again (its copies are on branches now). */
+  async function councilRepoMade() {
+    const card = councilCard;
+    setPlainNonce((n) => n + 1);
+    if (!card) return;
+    setCouncilBusy(true);
+    const got = await planCouncil(threadId, card.text, card.picks);
+    setCouncilBusy(false);
+    if (got.plan) setCouncilCard({ ...card, plan: got.plan });
+    else setError(got.refused);
   }
 
   /** Cancel on the start card: nothing starts, and the words and picks are
@@ -2396,7 +2446,7 @@ export function HarnessSession({
     // 23-a review: a council with a coding tool takes words only (its start
     // card is the one check). Said NOW, while everything is still in the box,
     // never when the message comes out of the queue.
-    if (needsStartCard(trying) && (files.length || picks.length || skillRef.current || has)) {
+    if (startCardFor(trying) && (files.length || picks.length || skillRef.current || has)) {
       setError(COUNCIL_WORDS_ONLY);
       return;
     }
@@ -4538,6 +4588,7 @@ export function HarnessSession({
               busy={busy}
               onStart={(planId) => void startCouncil(planId)}
               onCancel={cancelCouncil}
+              onRepoMade={() => void councilRepoMade()}
             />
           ) : null}
           <div

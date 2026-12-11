@@ -86,6 +86,7 @@ export function TryOnControl({
   unavailable = "",
   fix,
   fixNote = null,
+  note = "",
   tools = [],
   onOpen,
 }: {
@@ -107,6 +108,10 @@ export function TryOnControl({
   fix?: { label: string; busy?: boolean; onPress: () => void };
   /** What that press said (done, or why not). */
   fixNote?: string | null;
+  /** Next leaps 23-d: a line above the list when the council CAN be used but
+   *  works differently here (a folder that is not a repository: plain
+   *  copies), with `fix` drawn under it as an offer. */
+  note?: string;
   /** Next leaps 23-a: the coding tools listed above the models. */
   tools?: readonly CouncilTool[];
   /** Next leaps 23-a: the list opened (the host reads the tools then). */
@@ -273,6 +278,22 @@ export function TryOnControl({
         </div>
       ) : (
         <>
+          {note ? (
+            <p data-testid="harness-try-on-note" className="shrink-0 px-1 pb-1 text-[12px] leading-5 text-zinc-400">
+              {note}
+            </p>
+          ) : null}
+          {note && fix ? (
+            <button
+              type="button"
+              data-testid="harness-try-on-fix"
+              onClick={fix.onPress}
+              disabled={fix.busy}
+              className="mx-1 mb-1 inline-flex h-7 shrink-0 items-center self-start rounded-lg border border-white/10 px-2 text-[12px] text-zinc-200 transition-colors hover:bg-white/[0.06] disabled:opacity-50"
+            >
+              {fix.busy ? "Making it a repository…" : fix.label}
+            </button>
+          ) : null}
           {fixNote ? (
             <p data-testid="harness-try-on-fix-note" role="status" className="shrink-0 px-1 pb-1 text-[12px] leading-5 text-zinc-400">
               {fixNote}
