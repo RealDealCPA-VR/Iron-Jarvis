@@ -431,19 +431,31 @@ async def test_a_run_that_keeps_its_words_home_gives_its_list_to_chat_only_in_a_
     used = world.p.registry.get("memory_used")
     fix = world.p.registry.get("memory_fix")
 
+    async def passed_over(chat: str) -> None:
+        assert F.last_source(world.p, chat) is None
+        out = await used.execute({}, _tool_ctx(world.p, chat))
+        assert out.output == RM.NOTHING and out.data["items"] == [], out.output
+        assert "An old chat" not in out.output and "chat-x" not in out.output
+        refused = await fix.execute({"item": "chat:chat-x", "action": "exclude"}, _tool_ctx(world.p, chat))
+        assert not refused.ok and refused.error.startswith(RM.NOTHING), refused.error
+
     sid, tid = _home_run(world, chat_local_only=False)
     deliver_session_line(world.engine, _row(world.engine, sid))
-    assert F.last_source(world.p, tid) is None
-    out = await used.execute({}, _tool_ctx(world.p, tid))
-    assert out.output == RM.NOTHING and out.data["items"] == [], out.output
-    assert "An old chat" not in out.output and "chat-x" not in out.output
-    refused = await fix.execute({"item": "chat:chat-x", "action": "exclude"}, _tool_ctx(world.p, tid))
-    assert not refused.ok and refused.error.startswith(RM.NOTHING), refused.error
+    # The chat's saved line (after a restart: this process kept nothing).
+    assert U.chat_order(tid) == []
+    await passed_over(tid)
+    # The order this process kept (``used.chat_order``), the path a live
+    # daemon takes first when the run is given something.
+    U.remember_run(tid, sid)
+    assert U.chat_order(tid) == [("run", sid, [])]
+    await passed_over(tid)
     # The fix route from the run's own page (the owner's screen) still reaches it.
     assert [i["id"] for i in F.run_items(world.p, sid)] == ["chat-x"]
 
     sid2, tid2 = _home_run(world, chat_local_only=True)
     deliver_session_line(world.engine, _row(world.engine, sid2))
+    assert F.last_source(world.p, tid2)[:2] == (F.SOURCE_RUN, sid2)
+    U.remember_run(tid2, sid2)
     assert F.last_source(world.p, tid2)[:2] == (F.SOURCE_RUN, sid2)
     out2 = await used.execute({}, _tool_ctx(world.p, tid2))
     assert out2.output.startswith(RM.RUN_LEAD) and "[chat:chat-x]" in out2.output, out2.output

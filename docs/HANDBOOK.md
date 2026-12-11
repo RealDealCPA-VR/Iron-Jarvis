@@ -154,7 +154,9 @@ Ask "what did you use?" in the chat that handed work to an agent run, and
 when that run is the newest thing there that was given something, the answer
 is what the run was given. **That's wrong** from chat then fixes that run's
 items. On your phone the answer comes as plain lines, one per item, without
-links.
+links. A run set to **Local only** gives this answer only in a chat that is
+Local only too; anywhere else the chat passes over that run, and what it was
+given is on the run's own page.
 
 ---
 
