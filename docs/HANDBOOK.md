@@ -487,11 +487,13 @@ counts its work **By month and by year**. You do nothing different.
   ago") in a chat that has a folder, in your own words ("Can you compare
   this with last time? I want to see what changed."): the reply is told the
   same. Words inside the ask that name other work ("compare the garden
-  photos with last time") compare that work instead. One everyday word
-  ("compare the results with last time") names other work only when it is
-  that work's whole name ("Results"), so a "Survey results" chat is never
-  taken for this work. Words outside the ask ("… and send me a summary", or
-  an earlier message) never choose the work.
+  photos with last time") compare that work instead. One word ("compare
+  the newsletter with last time") is taken as other work only when it is
+  that work's whole name ("Newsletter"), so a "Survey results" chat is
+  never taken for "the results". When the words inside the ask match no
+  work on record, the reply is told to ask you which work you mean, never
+  an earlier time of other work in its place. Words outside the ask ("…
+  and send me a summary", or an earlier message) never choose the work.
 - **Local only stays Local only.** Work kept Local only is told only to a
   Local only chat; otherwise the reply says it cannot be told, without
   guessing what it held. A message from your phone or another app never
