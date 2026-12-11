@@ -1008,6 +1008,12 @@ class StartPoint:
     #: it (``adopt`` is False) — the kept result lands in the folder as
     #: changes not committed.
     in_folder: bool = False
+    #: Next leaps 23-d: a folder that is not a repository — every attempt
+    #: works on a PLAIN COPY (``harness/folder_copies``), and Keep copies the
+    #: kept attempt's changed files into the folder (your replaced files to
+    #: the trash first). ``copy_id`` names the council's copies.
+    plain: bool = False
+    copy_id: str = ""
 
 
 #: The subject of the commit that carries a session's work not committed yet
@@ -1159,18 +1165,41 @@ def snapshot_commit(cwd: Path, head: str) -> "tuple[str, list[dict[str, str]]]":
     return sha, left_out
 
 
-def start_point(row: Any) -> StartPoint:
+def _plain_start(row: Any, folder: str) -> StartPoint:
+    """Next leaps 23-d: the start point of a council in a folder that is not
+    a repository — every attempt gets a plain copy, and Keep copies files
+    into the folder (it never moves the session). BLOCKING (a stat)."""
+    import secrets as _secrets
+
+    from . import folder_copies as FC
+    from .council_hosts import lands_in_folder
+
+    problem = FC.can_copy(folder)
+    if problem:
+        raise AttemptsRefused(problem, 409)
+    return StartPoint(checkout=folder, sha="", base="", adopt=False, folder=folder,
+                      in_folder=lands_in_folder(row), plain=True, copy_id="cc_" + _secrets.token_hex(6))
+
+
+def start_point(row: Any, *, plain_ok: bool = False) -> StartPoint:
     """The session's start point, or :class:`AttemptsRefused` in words: no
     git, not a repository, a branch that cannot be made. Work not committed
     yet is CARRIED into the attempts (:func:`snapshot_commit`). BLOCKING (a
-    few git reads, one ``git add -A`` into a throwaway index)."""
+    few git reads, one ``git add -A`` into a throwaway index).
+
+    Next leaps 23-d: ``plain_ok`` (a COUNCIL only — "Try on several models"
+    by words is refused as before): a session with no branch of its own in a
+    folder that is not in a repository (or on a PC without git) starts from
+    plain copies (:func:`_plain_start`)."""
     from . import branches as B
     from . import sessions as S
 
-    if not B.git_path():
-        raise AttemptsRefused(NEEDS_GIT, 409)
     facts = S.git_of(row)
     folder = S.folder_of(row)
+    if not B.git_path():
+        if plain_ok and facts is None and folder:
+            return _plain_start(row, folder)
+        raise AttemptsRefused(NEEDS_GIT, 409)
     if facts is not None:
         wt = Path(facts.get("worktree", ""))
         if facts.get("removed_at") or not wt.is_dir():
@@ -1190,6 +1219,8 @@ def start_point(row: Any) -> StartPoint:
         raise AttemptsRefused(NEEDS_GIT, 409)
     info = B.inspect_folder(folder)
     if not info.get("repo"):
+        if plain_ok:
+            return _plain_start(row, folder)
         raise AttemptsRefused(NEEDS_GIT, 409)
     if not info.get("can_branch"):
         raise AttemptsRefused(f"{info.get('note') or NEEDS_GIT} Nothing started.", 409)
@@ -1267,12 +1298,30 @@ def land(session_wt: Path, from_tree: str, to_tree: str) -> None:
                 raise AttemptsRefused(KEEP_LAND_FAILED.format(why=why), 409)
 
 
-def make_worktrees(start: StartPoint, targets: list[Target]) -> list[dict[str, str]]:
+def make_worktrees(start: StartPoint, targets: list[Target], *, home: Any = None) -> list[dict[str, Any]]:
     """One branch + worktree per attempt (``branches.start`` from the start
     point, naming its base). All or nothing: a failure undoes the ones made
-    (they hold nothing of the user's yet) and raises in words. BLOCKING."""
+    (they hold nothing of the user's yet) and raises in words. BLOCKING.
+
+    Next leaps 23-d: a PLAIN start point gets one plain copy per attempt
+    (``folder_copies.make_all`` under ``home``): each made row is
+    ``{"folder": <its copy>, "plain": <its copy facts>}``, and what the
+    copies left out is the start point's ``left_out``."""
     from . import branches as B
 
+    if start.plain:
+        from . import folder_copies as FC
+
+        if not home:
+            raise AttemptsRefused(FC.NOT_MADE.format(why="Iron Jarvis's own folder is not known"), 409)
+        try:
+            copies = FC.make_all(Path(home), start.folder, start.copy_id, len(targets))
+        except FC.CopyRefused as exc:
+            raise AttemptsRefused(str(exc), exc.status) from None
+        if copies:
+            start.left_out = _saved_left_out(copies[0].get("left_out"))
+        return [{"folder": c["copy"], "plain": {k: c[k] for k in ("copy", "manifest", "manifest_sha", "folder")}}
+                for c in copies]
     made: list[dict[str, str]] = []
     try:
         for t in targets:
@@ -1284,6 +1333,21 @@ def make_worktrees(start: StartPoint, targets: list[Target]) -> list[dict[str, s
                               got.get("branch", ""), start.sha)
         raise AttemptsRefused(f"{exc} Nothing started.", exc.status) from None
     return made
+
+
+def attempt_files(a: "Attempt", base_commit: str) -> list[str]:
+    """The files an attempt changed: its branch against where it started, or
+    (next leaps 23-d) its plain copy against the copy's start, by hash.
+    BLOCKING; [] when it cannot be read."""
+    if a.copy:
+        from . import folder_copies as FC
+
+        try:
+            return FC.changed_names(a.copy)[:MAX_FILES]
+        except Exception:  # noqa: BLE001
+            log.debug("reading a plain copy's changes failed", exc_info=True)
+            return []
+    return changed_files(a.git, base_commit)
 
 
 def changed_files(facts: "dict[str, Any] | None", base_commit: str) -> list[str]:
@@ -1395,6 +1459,10 @@ class Attempt:
     #: Next leaps 23-b: the lines it changed (``council.changed_lines``), read
     #: for a council's attempts only when they have all ended (None = not read).
     lines: "int | None" = None
+    #: Next leaps 23-d: the attempt's PLAIN COPY of a folder that is not a
+    #: repository (``folder_copies``: ``{copy, manifest, manifest_sha,
+    #: folder}``); empty for an attempt on its own branch.
+    copy: dict[str, str] = field(default_factory=dict)
 
     def metered_usd(self) -> float:
         """The METERED dollars this attempt spent (a subscription's list-price
@@ -1464,6 +1532,9 @@ class Attempt:
         if self.lines is not None:
             # Next leaps 23-b: only a council's attempts carry it.
             out["lines"] = self.lines
+        if self.copy:
+            # Next leaps 23-d: only an attempt on a plain copy carries it.
+            out["copy"] = dict(self.copy)
         return out
 
     # -- what the attempt's own frames say ------------------------------- #
@@ -2167,11 +2238,18 @@ def summary_words(card: dict[str, Any]) -> str:
         if said:
             lines.append(said)
     if any(str(it.get("why")) == "finished" for it in items):
-        lines.append(
+        lines.append(PLAIN_KEEP_LINE if card.get("plain") else (
             "Press Keep on the one you want: only its work joins this session's branch, and the other "
             "attempts' folders go to the trash with their branches kept."
-        )
+        ))
     return "\n".join(lines)
+
+
+#: Next leaps 23-d: the reply line's last sentence for a council on plain copies.
+PLAIN_KEEP_LINE = (
+    "Press Keep on the one you want: its changed files are copied into your folder, your replaced files go "
+    "to the trash first, and every attempt's copy goes to the trash."
+)
 
 
 def card_head(plan: Plan) -> dict[str, Any]:
@@ -2194,6 +2272,10 @@ def card_head(plan: Plan) -> dict[str, Any]:
     if plan.start.in_folder:
         # Next leaps 23-c: Keep lands in a Build › Code session's folder.
         out["in_folder"] = True
+    if plan.start.plain:
+        # Next leaps 23-d: each attempt worked on a plain copy; Keep copies
+        # files into the folder.
+        out["plain"] = True
     left = _saved_left_out(plan.start.left_out)
     if left:
         # Third plan G13: what the night commit's screen kept out of them.
@@ -2268,8 +2350,16 @@ async def _council_review(platform: Any, plan: Plan, handle: Any, stopped: Any) 
     council = plan.council
     for a in plan.attempts:
         if a.lines is None:
-            a.lines = (await asyncio.to_thread(_council.changed_lines, a.git, plan.start.sha, a.files)
-                       if a.files else 0)
+            if not a.files:
+                a.lines = 0
+            elif a.copy:
+                # Next leaps 23-d: a plain copy's lines, against the folder's
+                # files as they were at the start.
+                from . import folder_copies as FC
+
+                a.lines = await asyncio.to_thread(FC.changed_lines, a.copy)
+            else:
+                a.lines = await asyncio.to_thread(_council.changed_lines, a.git, plan.start.sha, a.files)
     seat = getattr(council, "reviewer", None)
     if seat is None or handle.stopped:
         return
@@ -2419,7 +2509,7 @@ async def run_attempts(platform: Any, personas: dict, plan: Plan) -> AsyncIterat
                 if kind == "end":
                     open_ids.discard(aid)
                     a.settle()
-                    a.files = await asyncio.to_thread(changed_files, a.git, plan.start.sha)
+                    a.files = await asyncio.to_thread(attempt_files, a, plan.start.sha)
                     a.last_said = time.monotonic()
                     yield _sse(EVENT, a.frame())
                     continue
@@ -2433,7 +2523,7 @@ async def run_attempts(platform: Any, personas: dict, plan: Plan) -> AsyncIterat
             stop_wait.cancel()
         for a in plan.attempts:
             if not a.files:
-                a.files = await asyncio.to_thread(changed_files, a.git, plan.start.sha)
+                a.files = await asyncio.to_thread(attempt_files, a, plan.start.sha)
         if getattr(plan, "council", None) is not None:
             # Next leaps 23-b: the lines each changed, then the reviewer reads
             # the attempts that passed (one more seat on the start card).
@@ -2537,6 +2627,12 @@ def _saved_item(raw: Any) -> "dict[str, Any] | None":
     for key in ("trashed", "kept"):
         if raw.get(key) is True:
             out[key] = True
+    from . import folder_copies as FC
+
+    copy = FC.clean(raw.get("copy"))
+    if copy is not None:
+        # Next leaps 23-d: the attempt's plain copy.
+        out["copy"] = copy
     # v1.423.0 (lane E): the trust the attempt's turn ended at — only the two
     # words (anything else reads as not known: the fix-request report then
     # leaves its calls out).
@@ -2577,9 +2673,19 @@ def saved_card(raw: Any, *, cut_off: bool = False) -> "dict[str, Any] | None":
         if isinstance(v, str) and v:
             out[key] = v[:cap]
     out["adopt"] = raw.get("adopt") is True
-    for key in ("carried", "landed", "council", "in_folder"):
+    for key in ("carried", "landed", "council", "in_folder", "plain"):
         if raw.get(key) is True:
             out[key] = True
+    if out.get("plain"):
+        # Next leaps 23-d: what Keep copied into the folder (Undo's record),
+        # and when Keep was undone.
+        from . import folder_copies as FC
+
+        kept_plain = FC.clean_keep(raw.get("plain_keep"))
+        if kept_plain is not None:
+            out["plain_keep"] = kept_plain
+        if isinstance(raw.get("undone_at"), str) and raw["undone_at"]:
+            out["undone_at"] = raw["undone_at"][:40]
     if isinstance(raw.get("check"), str) and raw["check"]:
         out["check"] = raw["check"][:500]
     if out.get("council"):
@@ -2700,7 +2806,7 @@ def _keep_message(card: dict[str, Any], item: dict[str, Any]) -> str:
 
 
 def keep(platform: Any, thread_id: str, turn_id: str, attempt_id: str, *,
-         before_trash: Any = None, hosted_held: bool = False) -> dict[str, Any]:
+         before_trash: Any = None, hosted_held: bool = False, folder_lock: Any = None) -> dict[str, Any]:
     """KEEP ONE ATTEMPT (a person's press). BLOCKING (git); the route runs it
     off the loop under the session's git lock, refused while the session runs.
 
@@ -2749,6 +2855,11 @@ def keep(platform: Any, thread_id: str, turn_id: str, attempt_id: str, *,
     busy = keep_refusal(platform, row, held=hosted_held)
     if busy:
         raise AttemptsRefused(busy, 409)
+    if card.get("plain"):
+        # Next leaps 23-d: the attempts worked on plain copies of a folder
+        # that is not a repository.
+        return _keep_plain(platform, row, thread_id, turn_id, line, card, item, before_trash=before_trash,
+                           folder_lock=folder_lock)
     facts = B.clean_git_record(item.get("git"))
     if facts is None:
         raise AttemptsRefused(KEEP_NO_BRANCH, 409)
@@ -2942,6 +3053,181 @@ def keep(platform: Any, thread_id: str, turn_id: str, attempt_id: str, *,
 
 
 # --------------------------------------------------------------------------- #
+# next leaps 23-d: Keep and Undo Keep of attempts on plain copies
+# --------------------------------------------------------------------------- #
+
+KEEP_PLAIN_MOVED = (
+    "This session works somewhere else now (another folder, or a branch of its own), so the attempt was "
+    "not copied into it. Nothing was changed."
+)
+KEEP_PLAIN_SAID = (
+    "Kept the attempt on {label}: {what} in {folder}. Your replaced files are in the trash, and Undo Keep "
+    "puts them back."
+)
+KEEP_PLAIN_LEFT = "Not copied into your folder: {names}. The attempt's copy is in the trash."
+UNDO_FROM_ITS_SESSION = (
+    "This council was asked from a Build › Code session: undo its Keep there. Nothing was changed."
+)
+UNDO_SAID = "Undid Keep of the attempt on {label}: every file it wrote or removed is back as it was."
+UNDO_NOT_KEPT = "Nothing was kept from these attempts, so there is nothing to undo."
+
+
+def _plain_what(written: int, removed: int) -> str:
+    bits = []
+    if written:
+        bits.append(f"{written} file{'s' if written != 1 else ''} written")
+    if removed:
+        bits.append(f"{removed} file{'s' if removed != 1 else ''} removed")
+    return " and ".join(bits) or "no files changed"
+
+
+def _locked_by(folder_lock: Any, folder: str, fn: Any) -> Any:
+    """``fn()`` under ``folder_lock(folder, fn)`` (the folder's own lock,
+    ``hosted/checkpoints.folder_locked``), or as it is when the caller holds
+    that lock already (None)."""
+    return folder_lock(folder, fn) if folder_lock is not None else fn()
+
+
+def _keep_plain(platform: Any, row: Any, thread_id: str, turn_id: str, line: dict[str, Any],
+                card: dict[str, Any], item: dict[str, Any], *, before_trash: Any = None,
+                folder_lock: Any = None) -> dict[str, Any]:
+    """KEEP of an attempt on a plain copy (next leaps 23-d): its changed, new
+    and removed files go into the folder (``folder_copies.keep``: refused
+    with nothing written when any of them changed in the folder since the
+    copy was made; each replaced or removed file to the trash FIRST) — under
+    ``folder_lock`` (the folder's lock; the Build › Code route holds it
+    already). Then every attempt's copy moves to the trash. BLOCKING."""
+    from . import folder_copies as FC
+    from . import sessions as S
+    from .council_hosts import lands_in_folder
+
+    attempt_id = str(item.get("id") or "")
+    label = str(item.get("label") or attempt_id)
+    plain = FC.clean(item.get("copy"))
+    if plain is None or item.get("trashed"):
+        raise AttemptsRefused(KEEP_GONE, 409)
+    if card.get("in_folder") and not lands_in_folder(row):
+        raise AttemptsRefused(KEEP_SESSION_GONE, 409)
+    if S.git_of(row) is not None or _norm_path(S.folder_of(row)) != _norm_path(plain["folder"]):
+        raise AttemptsRefused(KEEP_PLAIN_MOVED, 409)
+    home = getattr(getattr(platform, "config", None), "home", None)
+    if not home:
+        raise AttemptsRefused(FC.GONE, 409)
+    try:
+        got = _locked_by(folder_lock, plain["folder"], lambda: FC.keep(Path(home), plain, label))
+    except FC.CopyRefused as exc:
+        raise AttemptsRefused(str(exc), exc.status) from None
+    notes: list[str] = []
+    if before_trash is not None:
+        # The council's tool sessions in the copies are archived first (their
+        # tool's process stops, so the copies can move).
+        from .council import not_archived_notes
+
+        with contextlib.suppress(Exception):
+            left = before_trash([str(it.get("session")) for it in card["items"] if it.get("session")])
+            notes.extend(not_archived_notes(card["items"], left))
+    notes.extend(_trash_items(home, [it for it in card["items"] if FC.clean(it.get("copy")) is not None
+                                     and not it.get("trashed")]))
+    left_out = _saved_left_out(got.get("left_out"))
+    if left_out:
+        notes.append(KEEP_PLAIN_LEFT.format(names=", ".join(f"{x['path']} ({x['why']})" for x in left_out)))
+    for it in card["items"]:
+        if it.get("id") == attempt_id:
+            it["kept"] = True
+    card["kept"] = attempt_id
+    from ..core.ids import utcnow
+
+    card["kept_at"] = utcnow().isoformat()
+    card["plain_keep"] = {"record": got["record"], "record_sha": got["record_sha"], "trash": got["trash"]}
+    if notes:
+        card["keep_note"] = " ".join(notes)[:600]
+    said = KEEP_PLAIN_SAID.format(label=label, what=_plain_what(len(got["written"]), len(got["removed"])),
+                                  folder=plain["folder"])
+    content = str(line.get("content") or "").rstrip()
+    saved = S.amend_reply(
+        platform.engine, thread_id, turn_id,
+        {LINE_KEY: card, "content": (content + "\n\n" + said).strip()},
+        expect=lambda cur: not (isinstance(cur.get(LINE_KEY), dict) and cur[LINE_KEY].get("kept")),
+    )
+    out: dict[str, Any] = {"kept": attempt_id, "attempts": card, "words": said,
+                           "written": got["written"], "removed": got["removed"]}
+    if notes:
+        out["note"] = " ".join(notes)
+    if not saved:
+        out["note"] = (out.get("note", "") + " " + KEEP_SAVE_FAILED).strip()
+    from . import scoreboard as _SB
+
+    _SB.note_attempts(platform.engine, thread_id, turn_id, card, kept_id=attempt_id,
+                      manager=getattr(platform, "providers", None))
+    return out
+
+
+def undo_keep(platform: Any, thread_id: str, turn_id: str, *, folder_lock: Any = None,
+              hosted_held: bool = False) -> dict[str, Any]:
+    """UNDO KEEP (next leaps 23-d, a person's press) of a council on plain
+    copies: every file Keep wrote or removed goes back from the copies Keep
+    put in the trash, only while each is still exactly as Keep left it
+    (``folder_copies.undo``; else refused, nothing changed), under
+    ``folder_lock``. A council HOST's card is undone only through its Build ›
+    Code session's own route (``hosted_held``). BLOCKING; the routes run it
+    off the loop under the session's git lock."""
+    from . import folder_copies as FC
+    from . import sessions as S
+    from .council_hosts import host_of, keep_refusal
+
+    row = S.get_row(platform.engine, thread_id)
+    if row is None:
+        raise AttemptsRefused("no such coding session", 404)
+    if host_of(row) is not None and not hosted_held:
+        raise AttemptsRefused(UNDO_FROM_ITS_SESSION, 409)
+    line = next(
+        (m for m in reversed(S._messages(row))  # noqa: SLF001
+         if m.get("role") == "assistant" and m.get("turnId") == turn_id),
+        None,
+    )
+    card = saved_card(line.get(LINE_KEY)) if isinstance(line, dict) else None
+    if card is None:
+        raise AttemptsRefused(KEEP_NONE, 404)
+    if card.get("from_session"):
+        raise AttemptsRefused(KEEP_COPIED, 409)
+    if card.get("undone_at"):
+        raise AttemptsRefused(FC.UNDO_DONE_ALREADY, 409)
+    kept_id = str(card.get("kept") or "")
+    item = next((i for i in card["items"] if i.get("id") == kept_id), None)
+    if not kept_id or item is None:
+        raise AttemptsRefused(UNDO_NOT_KEPT, 409)
+    kept = FC.clean_keep(card.get("plain_keep")) if card.get("plain") else None
+    plain = FC.clean(item.get("copy"))
+    if kept is None or plain is None:
+        raise AttemptsRefused(FC.UNDO_NONE, 409)
+    busy = keep_refusal(platform, row, held=hosted_held)
+    if busy:
+        raise AttemptsRefused(busy, 409)
+    home = getattr(getattr(platform, "config", None), "home", None)
+    if not home:
+        raise AttemptsRefused(FC.UNDO_NONE, 409)
+    try:
+        got = _locked_by(folder_lock, plain["folder"], lambda: FC.undo(Path(home), kept, plain["folder"]))
+    except FC.CopyRefused as exc:
+        raise AttemptsRefused(str(exc), exc.status) from None
+    from ..core.ids import utcnow
+
+    card["undone_at"] = utcnow().isoformat()
+    label = str(item.get("label") or kept_id)
+    said = UNDO_SAID.format(label=label)
+    content = str(line.get("content") or "").rstrip()
+    saved = S.amend_reply(
+        platform.engine, thread_id, turn_id,
+        {LINE_KEY: card, "content": (content + "\n\n" + said).strip()},
+        expect=lambda cur: not (isinstance(cur.get(LINE_KEY), dict) and cur[LINE_KEY].get("undone_at")),
+    )
+    out: dict[str, Any] = {"undone": kept_id, "attempts": card, "words": said, "restored": got["restored"]}
+    if not saved:
+        out["note"] = KEEP_SAVE_FAILED.replace("The attempt was kept", "Keep was undone")
+    return out
+
+
+# --------------------------------------------------------------------------- #
 # the attempts' folders: a branched copy, Discard all, a deleted session, a
 # rewind (review, v1.397.0)
 # --------------------------------------------------------------------------- #
@@ -2968,6 +3254,11 @@ def copied_lines(lines: list[dict[str, Any]], origin: str) -> list[dict[str, Any
         for it in copy["items"]:
             it.pop("git", None)
             it.pop("folder", None)
+            # Next leaps 23-d: nor an attempt's plain copy.
+            it.pop("copy", None)
+        # Next leaps 23-d: nor what Keep copied into the folder (Undo is the
+        # origin session's).
+        copy.pop("plain_keep", None)
         out.append({**m, LINE_KEY: copy})
     return out
 
@@ -2990,7 +3281,15 @@ def live_items(card: dict[str, Any], row: Any) -> list[dict[str, Any]]:
         return []
     own = _norm_path(_session_worktree(row))
     out = []
+    from . import folder_copies as FC
+
     for it in card.get("items") or []:
+        plain = FC.clean(it.get("copy"))
+        if plain is not None:
+            # Next leaps 23-d: an attempt's plain copy, still beside the work.
+            if not it.get("trashed") and FC.is_live(plain):
+                out.append(it)
+            continue
         facts = B.clean_git_record(it.get("git"))
         if facts is None or it.get("trashed"):
             continue
@@ -3017,8 +3316,23 @@ def _trash_items(home: Any, items: list[dict[str, Any]]) -> list[str]:
     that stayed. BLOCKING."""
     from . import branches as B
 
+    from . import folder_copies as FC
+
     notes: list[str] = []
     for it in items:
+        plain = FC.clean(it.get("copy"))
+        if plain is not None:
+            # Next leaps 23-d: a plain copy moves to the trash too.
+            try:
+                if not home:
+                    raise FC.CopyRefused("Iron Jarvis's own folder is not known")
+                where = FC.trash_copy(Path(home), plain)
+                it["trashed"] = True
+                if where:
+                    it["trash"] = where
+            except FC.CopyRefused as exc:
+                notes.append(f"The copy of the attempt on {it.get('label')} stayed at {plain['copy']}: {exc}")
+            continue
         f = B.clean_git_record(it.get("git"))
         if f is None:
             continue
@@ -3086,8 +3400,12 @@ def discard(platform: Any, thread_id: str, turn_id: str, *, before_trash: Any = 
     if notes:
         card["keep_note"] = " ".join(notes)[:600]
     names = _names(str(it.get("label") or it.get("id")) for it in moved)
-    said = (f"Discarded the attempts on {names}: their folders are in the trash, and their branches stay."
-            if moved else "")
+    if card.get("plain"):
+        # Next leaps 23-d: plain copies have no branches.
+        said = f"Discarded the attempts on {names}: their copies are in the trash." if moved else ""
+    else:
+        said = (f"Discarded the attempts on {names}: their folders are in the trash, and their branches stay."
+                if moved else "")
     content = str(line.get("content") or "").rstrip()
     saved = S.amend_reply(
         platform.engine, thread_id, turn_id,

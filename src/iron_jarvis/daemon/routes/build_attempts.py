@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import logging
 from types import SimpleNamespace
 from typing import Any
@@ -110,12 +111,19 @@ def _last_question(row: Any) -> str:
     return ""
 
 
-def _undo(made: list[dict[str, str]], sha: str) -> None:
+def _undo(made: list[dict[str, Any]], sha: str) -> None:
     from ...harness import branches as B
+    from ...harness import folder_copies as FC
     from pathlib import Path
 
     for got in made:
         with contextlib.suppress(Exception):
+            plain = FC.clean(got.get("plain"))
+            if plain is not None:
+                # Next leaps 23-d: a plain copy made a moment ago from files
+                # still in the folder: taken back.
+                FC._remove_quietly(Path(plain["copy"]), Path(plain["manifest"]))  # noqa: SLF001
+                continue
             B._undo_start(got.get("repo", ""), Path(got.get("worktree", "")),  # noqa: SLF001
                           got.get("branch", ""), sha)
 
@@ -185,7 +193,7 @@ async def maybe_start(d: Any, thread_id: str, text: str, turn_id: str, body: Any
     if thread_id in _STARTING or _running_turn(d, thread_id):
         raise SessionBusy(thread_id)
     _STARTING.add(thread_id)
-    made: list[dict[str, str]] = []
+    made: list[dict[str, Any]] = []
     start: "A.StartPoint | None" = None
     started = False
     try:
@@ -323,13 +331,18 @@ async def maybe_start(d: Any, thread_id: str, text: str, turn_id: str, body: Any
                             room = got_room
                             break
             made_for = [t for n, t in enumerate(targets) if n not in refused]
+            # Next leaps 23-d: a COUNCIL in a folder that is not a repository
+            # works on plain copies (``harness/folder_copies``); "Try on
+            # several models" by words is refused there as before.
+            plain_ok = council is not None
+            home = getattr(getattr(platform, "config", None), "home", None)
             if copy_lock is None:
-                start = await asyncio.to_thread(A.start_point, row)
-                made = await asyncio.to_thread(A.make_worktrees, start, made_for)
+                start = await asyncio.to_thread(functools.partial(A.start_point, row, plain_ok=plain_ok))
+                made = await asyncio.to_thread(functools.partial(A.make_worktrees, start, made_for, home=home))
             else:
-                def make() -> "tuple[A.StartPoint, list[dict[str, str]]]":
-                    at = A.start_point(row)
-                    return at, A.make_worktrees(at, made_for)
+                def make() -> "tuple[A.StartPoint, list[dict[str, Any]]]":
+                    at = A.start_point(row, plain_ok=plain_ok)
+                    return at, A.make_worktrees(at, made_for, home=home)
 
                 start, made = await asyncio.to_thread(copy_lock, make)
         except A.AttemptsRefused as exc:
@@ -352,24 +365,29 @@ async def maybe_start(d: Any, thread_id: str, text: str, turn_id: str, body: Any
                 ))
                 continue
             got = next(made_iter)
+            # Next leaps 23-d: an attempt on a plain copy has no git facts
+            # (its turn runs in the copy as in a folder of its own).
+            plain_copy = dict(got["plain"]) if isinstance(got.get("plain"), dict) else {}
             if target.kind == "tool":
-                facts = {k: v for k, v in got.items() if k != "folder"}
+                facts = {} if plain_copy else {k: v for k, v in got.items() if k != "folder"}
                 seat = council.seats[n - 1] if council is not None else None
                 attempts.append(A.Attempt(
                     id=aid, target=target, pin=None, git=facts, folder=got.get("folder") or facts["worktree"],
                     sid=A.attempt_sid(thread_id, aid), turn_id=f"{turn_id}.{aid}",
                     cost=(seat.cost if seat is not None and seat.cost in ("free", "plan", "pay") else ""),
+                    copy=plain_copy,
                 ))
                 continue
             provider = str(getattr(pin, "ij_provider", "") or "") if pin is not None else ""
             if provider and provider != target.provider:
                 # The account's vendor CLI serves it (a keyless API name).
                 target.provider = provider
-            facts = {k: v for k, v in got.items() if k != "folder"}
+            facts = {} if plain_copy else {k: v for k, v in got.items() if k != "folder"}
             attempts.append(A.Attempt(
                 id=aid, target=target, pin=pin, git=facts, folder=got.get("folder") or facts["worktree"],
                 sid=A.attempt_sid(thread_id, aid), turn_id=f"{turn_id}.{aid}",
                 cost=_mt.cost_type(platform, target.provider, target.model),
+                copy=plain_copy,
             ))
         from ...harness import compact as _compact
 
@@ -501,6 +519,15 @@ async def _hosted_refusal(d: Any, thread_id: str) -> "JSONResponse | None":
     return None
 
 
+def _folder_lock(folder: str, fn: Any) -> Any:
+    """Next leaps 23-d: Keep and Undo Keep of plain copies write the user's
+    folder under its own lock (``hosted/checkpoints.folder_locked``, the
+    lock a Build › Code session's files are written under). BLOCKING."""
+    from ...hosted import checkpoints as CK
+
+    return CK.folder_locked(folder, fn)
+
+
 def register(app: FastAPI, d: Any) -> None:
     from .build import _COMPACTING, _STARTING, COMPACTING_SENTENCE, _running_turn
     from .build_git import _GIT_ACTING, GIT_BUSY, GIT_RUNNING, _locked
@@ -595,7 +622,9 @@ def register(app: FastAPI, d: Any) -> None:
             archive = _archiver(d)
             return await asyncio.to_thread(
                 _locked, thread_id,
-                lambda: A.keep(platform, thread_id, body.turn_id, body.attempt, before_trash=archive),
+                lambda: A.keep(platform, thread_id, body.turn_id, body.attempt, before_trash=archive,
+                               # Next leaps 23-d: plain copies land under the folder's lock.
+                               folder_lock=_folder_lock),
             )
         except A.AttemptsRefused as exc:
             return JSONResponse(status_code=exc.status, content={"detail": str(exc)})
@@ -606,6 +635,39 @@ def register(app: FastAPI, d: Any) -> None:
                 if getattr(exc, "details", ""):
                     content["details"] = exc.details  # type: ignore[attr-defined]
                 return JSONResponse(status_code=status, content=content)
+            raise
+        finally:
+            _GIT_ACTING.discard(thread_id)
+            _STARTING.discard(thread_id)
+
+    @app.post("/build/sessions/{thread_id}/attempts/undo-keep")
+    async def undo_keep_attempt(thread_id: str, body: DiscardBody) -> Any:
+        """Next leaps 23-d: UNDO KEEP of a council on plain copies
+        (``harness/attempts.undo_keep``): every file Keep wrote or removed in
+        the folder goes back from the copies Keep put in the trash — only
+        while each is still exactly as Keep left it. Refused in words while
+        the session runs, and for a council asked from a Build › Code
+        session (its own route undoes it)."""
+        if thread_id in _GIT_ACTING:
+            return JSONResponse(status_code=409, content={"detail": GIT_BUSY})
+        if thread_id in _COMPACTING:
+            return JSONResponse(status_code=409, content={"detail": COMPACTING_SENTENCE})
+        if thread_id in _STARTING or _running_turn(d, thread_id):
+            return JSONResponse(status_code=409, content={"detail": GIT_RUNNING})
+        _STARTING.add(thread_id)
+        _GIT_ACTING.add(thread_id)
+        platform = d.platform
+        try:
+            return await asyncio.to_thread(
+                _locked, thread_id,
+                lambda: A.undo_keep(platform, thread_id, body.turn_id, folder_lock=_folder_lock),
+            )
+        except A.AttemptsRefused as exc:
+            return JSONResponse(status_code=exc.status, content={"detail": str(exc)})
+        except Exception as exc:  # noqa: BLE001 — GitRefused from a lock wait
+            status = getattr(exc, "status", None)
+            if isinstance(status, int):
+                return JSONResponse(status_code=status, content={"detail": plain_failure("That could not be done right now. Try again in a moment.", exc)})
             raise
         finally:
             _GIT_ACTING.discard(thread_id)

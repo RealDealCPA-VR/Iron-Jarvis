@@ -1030,6 +1030,11 @@ def card_words(card: dict[str, Any]) -> str:
         lines.append(str(check["words"]))
     if card.get("handoff_words"):
         lines.append(str(card["handoff_words"]))
+    plain = card.get("plain") if isinstance(card.get("plain"), dict) else {}
+    if plain.get("words"):
+        # Next leaps 23-d: a folder that is not a repository (the press that
+        # makes it one is on the coding session's own card).
+        lines.append(" ".join(str(plain.get(k) or "") for k in ("lead", "words")).strip())
     return "\n".join(x for x in lines if x)
 
 

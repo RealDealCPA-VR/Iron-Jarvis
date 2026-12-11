@@ -386,6 +386,49 @@ def register(app: FastAPI, d: Any) -> None:
             if live.claim == CLAIM_KEEP:
                 live.claim = ""
 
+    @app.post("/build/app/sessions/{sid}/council/undo-keep")
+    async def code_council_undo_keep(sid: str, body: DiscardBody) -> Any:
+        """Next leaps 23-d: UNDO KEEP of a council on plain copies, asked
+        from this session — held as Keep holds it, under the same locks
+        (the host's git lock, the session's and the folder's)."""
+        service = svc()
+        row = await _row(service, sid)
+        if row is None:
+            return _no(H.GONE, 404)
+        host = await asyncio.to_thread(_host_row, d.platform.engine, sid, body.thread)
+        if host is None:
+            return _no(H.NOT_HOSTED, 404)
+        refused = _busy(host.id, body.turn_id, keep=True)
+        if refused is not None:
+            return refused
+        live = service._live(row)  # noqa: SLF001
+        try:
+            service._claim(live, CLAIM_KEEP)  # noqa: SLF001
+        except SV.Refused:
+            return _no(H.held_words(live, H.tool_label(row), keep=True))
+        _STARTING.add(host.id)
+        _GIT_ACTING.add(host.id)
+        try:
+            platform = d.platform
+            folder = str(getattr(row, "folder", "") or "")
+
+            def undo() -> dict[str, Any]:
+                return A.undo_keep(platform, host.id, body.turn_id, hosted_held=True)
+
+            return await asyncio.to_thread(
+                _locked, host.id,
+                lambda: _locked(f"app:{sid}", lambda: CK.folder_locked(folder, undo) if folder else undo()),
+            )
+        except A.AttemptsRefused as exc:
+            return _no(str(exc), exc.status)
+        except Exception as exc:  # noqa: BLE001 — GitRefused from a lock wait
+            return _git_answer(exc)
+        finally:
+            _GIT_ACTING.discard(host.id)
+            _STARTING.discard(host.id)
+            if live.claim == CLAIM_KEEP:
+                live.claim = ""
+
     @app.post("/build/app/sessions/{sid}/council/discard")
     async def code_council_discard(sid: str, body: DiscardBody) -> Any:
         """DISCARD ALL of one council this session asked: every attempt's

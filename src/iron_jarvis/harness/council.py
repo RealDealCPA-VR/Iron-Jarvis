@@ -160,6 +160,12 @@ EMERGENCY = (
     "Emergency stop is on, so the council does not start. The user can turn it off on the Autonomy page."
 )
 NOT_STARTED_TOOL = "{label} could not start its session ({why})."
+#: How the attempts get their own copies of the folder (``Prepared.copies``).
+COPIES_GIT = "git"
+COPIES_PLAIN = "plain"
+#: Next leaps 23-d: the folder became a repository (or stopped being one)
+#: between the start card and Start.
+COPIES_CHANGED = "how each attempt gets its own copy of the folder"
 NO_COPIES = (
     "The council gives each attempt its own copy of the folder, and this folder is not set up for copies yet. "
     "Nothing started."
@@ -499,11 +505,19 @@ class Prepared:
     #: hosted_handoff``); None = written from the Chat › Code session's own
     #: transcript (:func:`handoff_text`).
     handoff: "str | None" = None
+    #: Next leaps 23-d: how the attempts get their copies (:data:`COPIES_GIT`
+    #: or :data:`COPIES_PLAIN`), and the plain folder's path (the start card's
+    #: "Make this folder a repository" press makes THAT folder one).
+    copies: str = COPIES_GIT
+    folder: str = ""
 
     def fingerprint(self) -> str:
         body = json.dumps({"seats": [s.facts() for s in self.seats],
                            "check": str(self.check.get("command") or self.check.get("state") or ""),
                            "task": self.task,
+                           # 23-d: a folder made a repository (or no longer
+                           # one) since the card is a change.
+                           **({"copies": self.copies} if self.copies != COPIES_GIT else {}),
                            # 23-b: a reviewer that changed since the card is a change.
                            **({"reviewer": self.reviewer.facts()} if self.reviewer is not None else {})},
                           sort_keys=True)
@@ -535,6 +549,14 @@ class Prepared:
             out["usage_line"] = out["usage_line"].rstrip(".") + REVIEWER_USAGE
         elif self.reviewer_note:
             out["reviewer_note"] = self.reviewer_note
+        if self.copies == COPIES_PLAIN:
+            # Next leaps 23-d: a folder that is not a repository — the card
+            # first offers to make it one (the existing press), and says how
+            # the plain copies work if the user starts anyway.
+            from . import folder_copies as FC
+
+            out["plain"] = {"lead": FC.NOT_A_REPO, "offer": FC.MAKE_REPO, "words": FC.PLAIN_WORDS,
+                            "folder": self.folder}
         return out
 
 
@@ -605,6 +627,9 @@ def changed(old: Prepared, new: Prepared) -> str:
     if str(old.check.get("command") or "") != str(new.check.get("command") or "") or \
             old.check.get("state") != new.check.get("state"):
         return "the check command"
+    if old.copies != new.copies:
+        # Next leaps 23-d: the folder became a repository (or stopped being one).
+        return COPIES_CHANGED
     was_r = old.reviewer.facts() if old.reviewer is not None else None
     now_r = new.reviewer.facts() if new.reviewer is not None else None
     if was_r != now_r:
@@ -662,8 +687,13 @@ async def prepare(d: Any, thread_id: str, task: str, seats: list[Any], *, row: A
         task = await asyncio.to_thread(_last_question, row)
     if not task:
         raise CouncilRefused(NO_TASK)
-    if not await asyncio.to_thread(_can_copy, row):
-        raise CouncilRefused(NO_COPIES, 409)
+    copies = await asyncio.to_thread(_can_copy, row)
+    if not copies:
+        from . import folder_copies as FC
+
+        # Next leaps 23-d: a plain folder that cannot be copied says why.
+        why = await asyncio.to_thread(FC.can_copy, S.folder_of(row)) if S.git_of(row) is None else ""
+        raise CouncilRefused(why if why and why != FC.NOT_MADE.format(why="no folder") else NO_COPIES, 409)
     setup = _setup_of(row)
     local_only = setup.get("local_only") is True
     approval = str(setup.get("approval_mode") or "")
@@ -742,28 +772,36 @@ async def prepare(d: Any, thread_id: str, task: str, seats: list[Any], *, row: A
             session_provider=session_pair[0], session_model=session_pair[1],
         )
     return Prepared(thread_id=thread_id, task=task, seats_in=cleaned, seats=out_seats, targets=targets,
-                    check=check, history=history, reviewer=reviewer, reviewer_note=reviewer_note)
+                    check=check, history=history, reviewer=reviewer, reviewer_note=reviewer_note,
+                    copies=copies, folder=S.folder_of(row) if copies == COPIES_PLAIN else "")
 
 
-def _can_copy(row: Any) -> bool:
-    """Can the attempts get their own copies of the session's folder (a
-    session on its own branch, or a folder in a git repository that can
-    branch)? Said on the start card, never only at Start. BLOCKING (a few
-    git reads); unsure = no."""
+def _can_copy(row: Any) -> str:
+    """How the attempts get their own copies of the session's folder:
+    :data:`COPIES_GIT` (a session on its own branch, or a folder in a git
+    repository that can branch), :data:`COPIES_PLAIN` (next leaps 23-d: a
+    session with no branch of its own in a folder that is NOT in a
+    repository, or on a PC without git — ``folder_copies``), or "" (none: a
+    repository that cannot branch, a folder that cannot be copied). Said on
+    the start card, never only at Start. BLOCKING (a few git reads); unsure
+    = "" ."""
     from . import branches as B
+    from . import folder_copies as FC
     from . import sessions as S
 
     try:
-        if not B.git_path():
-            return False
         facts = S.git_of(row)
-        if facts is not None:
-            return not facts.get("removed_at")
         folder = S.folder_of(row)
+        if not B.git_path():
+            return COPIES_PLAIN if facts is None and folder and not FC.can_copy(folder) else ""
+        if facts is not None:
+            return COPIES_GIT if not facts.get("removed_at") else ""
         info = B.inspect_folder(folder) if folder else {}
-        return bool(info.get("repo")) and bool(info.get("can_branch"))
+        if not info.get("repo"):
+            return COPIES_PLAIN if folder and not FC.can_copy(folder) else ""
+        return COPIES_GIT if info.get("can_branch") else ""
     except Exception:  # noqa: BLE001
-        return False
+        return ""
 
 
 def _last_question(row: Any) -> str:
@@ -2034,7 +2072,14 @@ async def review(platform: Any, plan: Any, items: list[dict[str, Any]], stopped:
     entries: list[ReviewEntry] = []
     for it in passing:
         a = by_id.get(str(it["id"]))
-        change = await asyncio.to_thread(attempt_change, a.git if a is not None else None, plan.start.sha)
+        if a is not None and a.copy:
+            # Next leaps 23-d: a plain copy's change, against the folder's
+            # files as they were at the start.
+            from . import folder_copies as FC
+
+            change = await asyncio.to_thread(FC.change_text, a.copy)
+        else:
+            change = await asyncio.to_thread(attempt_change, a.git if a is not None else None, plan.start.sha)
         if not change.strip():
             # The reviewer reads the session's folder, not the copies: a
             # change it cannot be shown is a change it never judged, so that
