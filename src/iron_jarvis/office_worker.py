@@ -13,6 +13,9 @@ WHAT IT NEVER DOES. It never starts Word, PowerPoint or Excel (it only attaches
 to what Windows' table of running objects already holds: no ``Dispatch``, no
 ``GetObject(path)``), never opens, saves or closes a document, and never
 switches Track Changes (D-32.1: an edit follows the document's own setting).
+The one write to disk besides the undo file: before a slide is removed, a COPY
+of the deck (PowerPoint's ``SaveCopyAs``, which leaves the deck's own place and
+name alone), into the folder the daemon names.
 
 REQUESTS (``{"op": ...}``):
 
@@ -46,6 +49,12 @@ gave them):
 Fields, content controls, comments, footnotes, pictures, text that already holds
 tracked changes, protected documents and documents in Protected View are refused
 in words: Jarvis changes plain text, and only what it can put back.
+
+POWERPOINT (32-b): a request with ``"app": "powerpoint"`` works in the deck open
+in PowerPoint with the same four requests (``look``, ``plan``, ``apply``,
+``restore``) and the same contract; its steps and their Undo are described at
+the PowerPoint section below. ``restore`` goes to the program its own undo
+record names.
 
 Every answer is ``{"ok": bool, ...}``; a refusal carries ``error`` (one plain
 sentence) and ``code``.
@@ -351,19 +360,23 @@ def _docs() -> "tuple[list[tuple[Any, Any]], list[str], bool]":
     return docs, protected, bool(apps)
 
 
-def _find_doc(docs: "list[tuple[Any, Any]]", ref: Any, protected: "list[str]", *, exact: bool = False) -> "tuple[Any, Any]":
+def _find_doc(docs: "list[tuple[Any, Any]]", ref: Any, protected: "list[str]", *, exact: bool = False,
+              program: str = "Word", thing: str = "document", none_code: str = "no_word",
+              stem: Any = None) -> "tuple[Any, Any]":
     """The document *ref* names (a full path, a file name, or a name without
     its ending); with no *ref*, the front-most. ``exact``: only the document
-    open from exactly that place."""
+    open from exactly that place. ``program``/``thing``/``none_code``/``stem``
+    say it for PowerPoint's decks (32-b); Word's words are the default."""
+    stem = stem or doc_stem
     want = str(ref or "").strip()
-    if want and any(doc_stem(p) == doc_stem(os.path.basename(want)) or p == want for p in protected):
+    if want and any(stem(p) == stem(os.path.basename(want)) or p == want for p in protected):
         raise Refusal(
-            f"'{os.path.basename(want)}' is open in Protected View. Press Enable Editing in Word first.", "protected_view"
+            f"'{os.path.basename(want)}' is open in Protected View. Press Enable Editing in {program} first.", "protected_view"
         )
     if not docs:
         if protected:
-            raise Refusal("The only document open in Word is in Protected View. Press Enable Editing in Word first.", "protected_view")
-        raise Refusal("No document is open in Word on this PC. Open it in Word first.", "no_word")
+            raise Refusal(f"The only {thing} open in {program} is in Protected View. Press Enable Editing in {program} first.", "protected_view")
+        raise Refusal(f"No {thing} is open in {program} on this PC. Open it in {program} first.", none_code)
     if not want:
         return docs[0]
     hits = [(a, d) for a, d in docs if _same_path(str(d.FullName), want)]
@@ -371,14 +384,14 @@ def _find_doc(docs: "list[tuple[Any, Any]]", ref: Any, protected: "list[str]", *
     if not hits and not exact:
         hits = [(a, d) for a, d in docs if str(d.Name).lower() == low]
     if not hits and not exact:
-        hits = [(a, d) for a, d in docs if doc_stem(str(d.Name)) == doc_stem(low)]
+        hits = [(a, d) for a, d in docs if stem(str(d.Name)) == stem(low)]
     if not hits and exact:
-        raise Refusal(f"'{os.path.basename(want)}' is not open in Word now, so the change made in it cannot be put back.", "no_such_document")
+        raise Refusal(f"'{os.path.basename(want)}' is not open in {program} now, so the change made in it cannot be put back.", "no_such_document")
     if not hits:
         names = ", ".join(sorted(str(d.Name) for _, d in docs)[:12])
-        raise Refusal(f"No open document is called '{want}'. Open in Word now: {names}.", "no_such_document")
+        raise Refusal(f"No open {thing} is called '{want}'. Open in {program} now: {names}.", "no_such_document")
     if len(hits) > 1:
-        raise Refusal(f"More than one open document is called '{want}'. Give its full path.", "ambiguous_document")
+        raise Refusal(f"More than one open {thing} is called '{want}'. Give its full path.", "ambiguous_document")
     return hits[0]
 
 
@@ -1344,24 +1357,1028 @@ def op_restore(req: dict) -> dict:
 HANDLERS = {"now": op_now, "look": op_look, "plan": op_plan, "apply": op_apply, "restore": op_restore}
 
 
+# ================================================== PowerPoint (idea 32-b) ==
+#
+# The deck open in PowerPoint, slide by slide, on the same contract as Word:
+# attach to what runs (never start PowerPoint), never open, save or close a
+# deck, ALL OR NOTHING, the undo file written BEFORE each step, Undo only
+# where the deck still holds what the change left. A step names its slide by
+# the number the look gave and ``expect``: for ``set_text`` the shape's whole
+# text, for ``set_notes`` the notes' text, for a slide step the slide's title
+# ("" for a slide with none). Every slide is resolved to its SlideID before
+# the first step runs, so a step never lands on a slide an earlier step moved.
+#
+# Steps (each ``{"op": ...}``):
+#
+# * ``set_text {slide, shape, expect, text}``  a shape's words (``shape`` is
+#   its number or name from the look); the new words take the look of its
+#   FIRST run. Undo keeps every run (text and font) and paragraph (level,
+#   alignment, bullets, spacing) and writes them back.
+# * ``set_notes {slide, expect, text}``        the slide's speaker notes.
+# * ``duplicate_slide {slide, expect}``        a copy right after it.
+# * ``add_slide {slide, expect, layout}``      a new slide after slide
+#   ``slide`` (0 = at the start), on a layout of that slide's design.
+# * ``move_slide {slide, expect, to}``         to place ``to`` (counted as the
+#   deck is when that step runs).
+# * ``delete_slide {slide, expect}``           CANNOT be undone. Only in a call
+#   of its own; the deck as it is is saved first as a copy
+#   (``SaveCopyAs`` into the place the daemon names, ``office-live/copies``).
+#
+# Undo reverses structure by exact inverses: an added slide is removed only
+# while it is exactly as the change left it, a moved slide goes back only
+# while the slides are in the order the change left them.
+
+SLIDE_OPS = ("set_text", "set_notes", "duplicate_slide", "add_slide", "move_slide", "delete_slide")
+REMOVE_OPS = ("delete_slide",)
+TEXT_OPS = ("set_text", "set_notes")
+PPT_ENDINGS = (".pptx", ".pptm", ".ppt", ".potx", ".potm", ".pot", ".ppsx", ".ppsm", ".pps", ".odp")
+SLIDES_LISTED = 200
+SHAPES_LISTED = 60
+SHAPE_TEXT_CHARS = 4_000
+#: Runs and paragraphs kept for Undo in one shape: past these, Undo could not
+#: write its look back in time, so the step is refused before anything changes.
+RUNS_MAX = 400
+MSO_TRUE = -1
+#: ppPlaceholderTitle, ppPlaceholderCenterTitle, ppPlaceholderVerticalTitle.
+PP_TITLE_TYPES = (1, 3, 5)
+PP_NOTES_BODY = 2  # ppPlaceholderBody
+MSO_PLACEHOLDER, MSO_GROUP = 14, 6
+#: Placeholders PowerPoint fills in itself: their text is not words to write.
+PP_FILLED_IN = {13: "a slide number", 16: "a date", 15: "a footer", 14: "a header"}
+PP_KIND = {1: "title", 3: "title", 5: "title", 2: "body", 4: "subtitle", 7: "content"}
+PPT_FONT_KEYS = ("Name", "Size", "Bold", "Italic", "Underline", "Shadow", "Emboss", "BaselineOffset")
+PPT_PARA_KEYS = ("Alignment", "SpaceBefore", "SpaceAfter", "SpaceWithin")
+PPT_BUSY_WORDS = (
+    "PowerPoint is busy and did not take the request. Close the dialog box that is open in PowerPoint "
+    "(or finish what you are typing in it), then try again."
+)
+SLIDE_CHANGED_WORDS = (
+    "that is not what was read any more (it was changed since, or the slides moved). "
+    "Look again (slides_live_look) and use the new numbers"
+)
+_PPT_FIND = {"program": "PowerPoint", "thing": "presentation", "none_code": "no_powerpoint"}
+_DECK_ENDING = re.compile(r"\.(?:pptx|pptm|ppt|potx|potm|pot|ppsx|ppsm|pps|odp)$")
+
+
+def deck_stem(name: str) -> str:
+    """A deck's name without its PowerPoint ending (only that). Pure."""
+    return _DECK_ENDING.sub("", name.lower())
+
+
+def check_slide_steps(ops: Any) -> "list[dict]":
+    """PowerPoint's steps, checked for shape before PowerPoint is asked
+    anything. A removal is a call of its own (it cannot be undone; every other
+    step can). Two steps on the same text, notes or slide are refused. Pure."""
+    if not isinstance(ops, list) or not ops:
+        raise Refusal("give at least one step in 'ops'", "bad_step")
+    if len(ops) > MAX_OPS:
+        raise Refusal(f"at most {MAX_OPS} steps in one change", "bad_step")
+    out: list[dict] = []
+    for n, op in enumerate(ops, start=1):
+        if not isinstance(op, dict) or op.get("op") not in SLIDE_OPS:
+            raise Refusal(f"step {n} has no known 'op' (one of: {', '.join(SLIDE_OPS)})", "bad_step")
+        kind = str(op["op"])
+        step: dict[str, Any] = {"op": kind, "n": n, "slide": _int(op, "slide", n, least=0 if kind == "add_slide" else 1)}
+        # A new slide at the start goes after no slide, so there is nothing to expect.
+        step["expect"] = "" if kind == "add_slide" and step["slide"] == 0 and op.get("expect") is None else _str(op, "expect", n)
+        if kind == "set_text":
+            shape = op.get("shape")
+            step["shape"] = shape.strip() if isinstance(shape, str) and shape.strip() else _int(op, "shape", n, least=1)
+            step["text"] = _str(op, "text", n)
+        elif kind == "set_notes":
+            step["text"] = _str(op, "text", n)
+        elif kind == "add_slide":
+            step["layout"] = _str(op, "layout", n, empty=False).strip()
+        elif kind == "move_slide":
+            step["to"] = _int(op, "to", n, least=1)
+        out.append(step)
+    kinds = {s["op"] for s in out}
+    if kinds & set(REMOVE_OPS) and kinds - set(REMOVE_OPS):
+        raise Refusal("removing a slide is a change of its own: give the delete_slide steps in a call by themselves "
+                      "(every other step can be undone; a removal cannot)", "bad_step")
+    return out
+
+
+def _tri(v: Any) -> bool:
+    """An Office yes/no (-1 / 0, or True / False) as a bool."""
+    try:
+        return int(v) != 0
+    except (TypeError, ValueError):
+        return bool(v)
+
+
+def _rot_powerpoint() -> Any:
+    """The PowerPoint that holds a deck Windows' table of running objects
+    names by its file, or None. Never opens one."""
+    pythoncom, wc = _com()
+    try:
+        rot = pythoncom.GetRunningObjectTable()
+        ctx = pythoncom.CreateBindCtx(0)
+        for mk in rot:
+            try:
+                name = str(mk.GetDisplayName(ctx, None)).lower()
+            except Exception:  # noqa: BLE001
+                continue
+            if not name.endswith(PPT_ENDINGS):
+                continue
+            try:
+                obj = wc.Dispatch(rot.GetObject(mk).QueryInterface(pythoncom.IID_IDispatch))
+                app = obj.Application
+                if "powerpoint" in str(app.Name).lower():
+                    return app
+            except Exception:  # noqa: BLE001 — not PowerPoint's, or gone
+                continue
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
+def _ppt() -> "tuple[Any, list[Any], list[str]]":
+    """(PowerPoint, its open decks front-most first, the names open in
+    Protected View). PowerPoint runs once per user, so there is one. Never
+    starts it."""
+    app = _active("PowerPoint.Application")
+    if app is None:
+        app = _rot_powerpoint()
+    if app is None:
+        return None, [], []
+    decks: list[Any] = []
+    try:
+        decks = list(app.Presentations)
+    except Exception:  # noqa: BLE001
+        decks = []
+    protected: list[str] = []
+    try:
+        for w in app.ProtectedViewWindows:
+            try:
+                cap = str(w.Presentation.Name)
+            except Exception:  # noqa: BLE001
+                cap = str(w.Caption)
+            if cap not in protected:
+                protected.append(cap)
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        act = os.path.normcase(str(app.ActivePresentation.FullName))
+        decks.sort(key=lambda p: os.path.normcase(str(p.FullName)) != act)
+    except Exception:  # noqa: BLE001 — none in a window: the order PowerPoint lists them
+        pass
+    return app, decks, protected
+
+
+def _find_deck(ref: Any, *, exact: bool = False) -> "tuple[Any, Any]":
+    app, decks, protected = _ppt()
+    return _find_doc([(app, p) for p in decks], ref, protected, exact=exact, stem=deck_stem, **_PPT_FIND)
+
+
+def _guard_deck(pres: Any) -> None:
+    try:
+        ro = _tri(pres.ReadOnly)
+    except Exception:  # noqa: BLE001
+        ro = False
+    if ro:
+        raise Refusal(f"'{pres.Name}' is open read-only in PowerPoint, so it cannot be changed.", "read_only")
+    try:
+        final = _tri(pres.Final)
+    except Exception:  # noqa: BLE001
+        final = False
+    if final:
+        raise Refusal(f"'{pres.Name}' is marked as final in PowerPoint, so Jarvis does not change it. "
+                      "The user can press Edit Anyway in PowerPoint first.", "final")
+
+
+def _deck_info(pres: Any, front_key: str) -> dict:
+    info: dict[str, Any] = {"name": str(pres.Name), "path": str(pres.FullName)}
+    for key, read in (("saved", lambda: _tri(pres.Saved)), ("read_only", lambda: _tri(pres.ReadOnly)),
+                      ("final", lambda: _tri(pres.Final)), ("autosave", lambda: _tri(pres.AutoSaveOn)),
+                      ("slides", lambda: int(pres.Slides.Count))):
+        try:
+            info[key] = read()
+        except Exception:  # noqa: BLE001
+            info[key] = 0 if key == "slides" else False
+    info["active"] = os.path.normcase(str(pres.FullName)) == front_key
+    return info
+
+
+def _placeholder(shape: Any) -> int:
+    """The placeholder's kind (PowerPoint's number), or 0 for a shape that is
+    not a placeholder."""
+    try:
+        if int(shape.Type) != MSO_PLACEHOLDER:
+            return 0
+        return int(shape.PlaceholderFormat.Type)
+    except Exception:  # noqa: BLE001
+        return 0
+
+
+def _has_text(shape: Any) -> bool:
+    try:
+        return _tri(shape.HasTextFrame)
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _shape_text(shape: Any) -> str:
+    if not _has_text(shape):
+        return ""
+    try:
+        return norm_text(shape.TextFrame.TextRange.Text)
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _shape_kind(shape: Any) -> str:
+    ph = _placeholder(shape)
+    if ph:
+        return PP_FILLED_IN.get(ph, PP_KIND.get(ph, "placeholder")).replace("a ", "", 1)
+    for attr, kind in (("HasTable", "table"), ("HasChart", "chart"), ("HasSmartArt", "SmartArt")):
+        try:
+            if _tri(getattr(shape, attr)):
+                return kind
+        except Exception:  # noqa: BLE001
+            continue
+    try:
+        t = int(shape.Type)
+    except Exception:  # noqa: BLE001
+        t = 0
+    return {MSO_GROUP: "group", 13: "picture", 17: "text box", 16: "video or sound"}.get(t, "text shape" if _has_text(shape) else "shape")
+
+
+def _title_of(slide: Any) -> str:
+    """A slide's title: its title placeholder's text, or "" when it has none."""
+    try:
+        for shape in slide.Shapes:
+            if _placeholder(shape) in PP_TITLE_TYPES:
+                return _shape_text(shape)
+    except Exception:  # noqa: BLE001
+        pass
+    return ""
+
+
+def _notes_shape(slide: Any) -> Any:
+    """The slide's speaker-notes box, or None."""
+    try:
+        for shape in slide.NotesPage.Shapes.Placeholders:
+            if _placeholder(shape) == PP_NOTES_BODY:
+                return shape
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
+def _layout_name(slide: Any) -> str:
+    try:
+        return str(slide.CustomLayout.Name)
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _font_of(font: Any) -> dict:
+    """One run's look, as far as PowerPoint says it."""
+    out: dict[str, Any] = {}
+    for key in PPT_FONT_KEYS:
+        try:
+            out[key] = _read(font, key)
+        except Exception:  # noqa: BLE001
+            out[key] = None
+    try:
+        color = font.Color
+        out["color"] = [_read(color, "Type"), _read(color, "RGB"), _read(color, "ObjectThemeColor"), _read(color, "Brightness")]
+    except Exception:  # noqa: BLE001
+        out["color"] = None
+    return out
+
+
+def _para_of(tr: Any) -> dict:
+    out: dict[str, Any] = {}
+    try:
+        out["IndentLevel"] = _read(tr, "IndentLevel")
+    except Exception:  # noqa: BLE001
+        out["IndentLevel"] = None
+    try:
+        pf = tr.ParagraphFormat
+        for key in PPT_PARA_KEYS:
+            out[key] = _read(pf, key)
+        out["bullet"] = [_read(pf.Bullet, "Visible"), _read(pf.Bullet, "Type")]
+    except Exception:  # noqa: BLE001
+        pass
+    return out
+
+
+def _spans(tr: Any, part: str, read: Any) -> "list[list]":
+    """[start, length, what] for each run or paragraph of a text, with two
+    side by side that read the same joined (PowerPoint splits runs as it
+    likes: only the look at each place is compared)."""
+    coll = getattr(tr, part)
+    n = int(coll().Count)
+    if n > RUNS_MAX:
+        raise Refusal(f"that text has {n} differently formatted parts, more than Jarvis keeps for Undo; "
+                      "change it in PowerPoint", "too_large")
+    out: list[list] = []
+    for k in range(1, n + 1):
+        one = coll(k)
+        start, length, what = int(one.Start), int(one.Length), read(one)
+        if out and out[-1][2] == what and out[-1][0] + out[-1][1] == start:
+            out[-1][1] += length
+        else:
+            out.append([start, length, what])
+    return out
+
+
+def _text_look(tr: Any) -> dict:
+    """A text's words exactly as PowerPoint holds them (paragraph and line
+    breaks kept apart), its runs' fonts and its paragraphs' look."""
+    return {"raw": str(tr.Text), "runs": _spans(tr, "Runs", lambda r: _font_of(r.Font)),
+            "paras": _spans(tr, "Paragraphs", _para_of)}
+
+
+def _look_differs(was: dict, now: dict) -> "list[str]":
+    out = []
+    if was.get("raw") != now.get("raw"):
+        out.append("its words")
+    if was.get("runs") != now.get("runs"):
+        out.append("its font")
+    if was.get("paras") != now.get("paras"):
+        out.append("its paragraphs' level, alignment, bullets or spacing")
+    return out
+
+
+def _set_font(font: Any, look: dict) -> None:
+    for key in PPT_FONT_KEYS:
+        v = look.get(key)
+        if v is None or v == "":
+            continue
+        try:
+            setattr(font, key, v)
+        except Exception:  # noqa: BLE001
+            continue
+    color = look.get("color")
+    if isinstance(color, list) and len(color) == 4:
+        kind, rgb, theme, bright = color
+        try:
+            if theme not in (None, 0, 0.0):
+                font.Color.ObjectThemeColor = int(theme)
+                if bright is not None:
+                    font.Color.Brightness = bright
+            elif rgb is not None:
+                font.Color.RGB = int(rgb)
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def _put_look(tr: Any, look: dict) -> None:
+    """Write a text back exactly as it was kept: its words, then each
+    paragraph's look, then each run's font (a level brings its master's font,
+    so the fonts go last)."""
+    tr.Text = str(look.get("raw") or "")
+    for start, length, para in look.get("paras") or []:
+        if length <= 0:
+            continue
+        part = tr.Characters(start, length)
+        if para.get("IndentLevel") not in (None, ""):
+            try:
+                part.IndentLevel = int(para["IndentLevel"])
+            except Exception:  # noqa: BLE001
+                pass
+        try:
+            pf = part.ParagraphFormat
+            for key in PPT_PARA_KEYS:
+                if para.get(key) is not None:
+                    try:
+                        setattr(pf, key, para[key])
+                    except Exception:  # noqa: BLE001
+                        continue
+            bullet = para.get("bullet")
+            if isinstance(bullet, list) and bullet[0] is not None:
+                pf.Bullet.Visible = bullet[0]
+                if bullet[1] not in (None, 0, 0.0) and _tri(bullet[0]):
+                    pf.Bullet.Type = bullet[1]
+        except Exception:  # noqa: BLE001
+            pass
+    for start, length, font in look.get("runs") or []:
+        if length > 0:
+            _set_font(tr.Characters(start, length).Font, font)
+
+
+def _links(tr: Any) -> bool:
+    """Whether any of the text carries a link or another action (a run's
+    click or mouse-over action: a web address, a jump to a slide): a change
+    of its words would take it away, and Undo could not put it back. When
+    PowerPoint cannot say, the error stops the step (never read as "none")."""
+    n = int(tr.Runs().Count)
+    for k in range(1, min(n, RUNS_MAX) + 1):
+        acts = tr.Runs(k).ActionSettings
+        if int(acts(1).Action) != 0 or int(acts(2).Action) != 0:  # ppMouseClick, ppMouseOver; 0 = ppActionNone
+            return True
+    return False
+
+
+def _slide_ids(pres: Any) -> "list[int]":
+    return [int(s.SlideID) for s in pres.Slides]
+
+
+def _by_id(pres: Any, sid: int) -> Any:
+    """The slide with that id, or None (removed since)."""
+    try:
+        return pres.Slides.FindBySlideID(int(sid))
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _shape_by_id(slide: Any, shid: int) -> Any:
+    try:
+        for shape in slide.Shapes:
+            if int(shape.Id) == int(shid):
+                return shape
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
+def _print(slide: Any) -> dict:
+    """What a slide holds, to tell later whether it was changed since."""
+    shapes = []
+    for shape in slide.Shapes:
+        shapes.append([int(shape.Id), str(shape.Name), _shape_text(shape) if _has_text(shape) else None])
+    notes = _notes_shape(slide)
+    return {"shapes": shapes, "notes": _shape_text(notes) if notes is not None else None, "layout": _layout_name(slide)}
+
+
+def _shape_view(shape: Any, k: int) -> dict:
+    text = _shape_text(shape)
+    one: dict[str, Any] = {"shape": k, "id": int(shape.Id), "name": str(shape.Name), "kind": _shape_kind(shape),
+                           "text": text[:SHAPE_TEXT_CHARS], "has_text": _has_text(shape)}
+    if len(text) > SHAPE_TEXT_CHARS:
+        one["cut"] = True
+    if one["has_text"] and text:
+        try:
+            looks = {json.dumps(_font_of(r.Font), sort_keys=True, default=str)
+                     for r in (shape.TextFrame.TextRange.Runs(j) for j in range(1, min(int(shape.TextFrame.TextRange.Runs().Count), 40) + 1))}
+            one["looks"] = len(looks)
+        except Exception:  # noqa: BLE001
+            pass
+    return one
+
+
+def _slide_view(slide: Any, detail: bool) -> dict:
+    one: dict[str, Any] = {"slide": int(slide.SlideIndex), "id": int(slide.SlideID), "title": _title_of(slide)[:300],
+                           "layout": _layout_name(slide)}
+    try:
+        if _tri(slide.SlideShowTransition.Hidden):
+            one["hidden"] = True
+    except Exception:  # noqa: BLE001
+        pass
+    if detail:
+        shapes = []
+        for k, shape in enumerate(slide.Shapes, start=1):
+            if k > SHAPES_LISTED:
+                one["more_shapes"] = True
+                break
+            shapes.append(_shape_view(shape, k))
+        one["shapes"] = shapes
+        notes = _notes_shape(slide)
+        one["notes"] = _shape_text(notes)[:SHAPE_TEXT_CHARS] if notes is not None else None
+    return one
+
+
+def _window_of(app: Any, pres: Any) -> Any:
+    """The window that shows this deck: PowerPoint's active one when it does,
+    else the deck's first; None for a deck open without a window."""
+    key = os.path.normcase(str(pres.FullName))
+    try:
+        win = app.ActiveWindow
+        if os.path.normcase(str(win.Presentation.FullName)) == key:
+            return win
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        if int(pres.Windows.Count):
+            return pres.Windows(1)
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
+def _selection_in(app: Any, pres: Any) -> dict:
+    """The slide in front and what is selected in it, as far as the deck's
+    window says."""
+    win = _window_of(app, pres)
+    out: dict[str, Any] = {"slide": 0, "kind": "none"}
+    if win is None:
+        out["no_window"] = True
+        return out
+    try:
+        out["slide"] = int(win.View.Slide.SlideIndex)
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        sel = win.Selection
+        kind = int(sel.Type)
+    except Exception:  # noqa: BLE001
+        return out
+    out["kind"] = {1: "slides", 2: "shapes", 3: "text"}.get(kind, "none")
+    try:
+        if kind in (1, 2, 3):
+            out["slides"] = [int(s.SlideIndex) for s in sel.SlideRange][:SLIDES_LISTED]
+            if not out["slide"] and out["slides"]:
+                out["slide"] = out["slides"][0]
+        if kind in (2, 3):
+            out["shapes"] = [str(s.Name) for s in sel.ShapeRange][:SHAPES_LISTED]
+        if kind == 3:
+            text = norm_text(sel.TextRange.Text)
+            out["text"] = text[:LOOK_TEXT_CHARS]
+    except Exception:  # noqa: BLE001
+        pass
+    return out
+
+
+def op_slides_look(req: dict) -> dict:
+    app, decks, protected = _ppt()
+    if not decks:
+        return {"ok": True, "powerpoint_open": app is not None, "presentations": [], "protected_view": protected}
+    _app, pres = _find_doc([(app, p) for p in decks], req.get("presentation"), protected, stem=deck_stem, **_PPT_FIND)
+    front_key = os.path.normcase(str(decks[0].FullName))
+    out: dict[str, Any] = {"ok": True, "powerpoint_open": True, "protected_view": protected}
+    out["presentations"] = [_deck_info(pres, front_key)] if req.get("only") else [_deck_info(p, front_key) for p in decks[:30]]
+    sel = _selection_in(app, pres)
+    count = int(pres.Slides.Count)
+    want = req.get("slide")
+    shown = int(want) if isinstance(want, (int, float)) and not isinstance(want, bool) and 1 <= int(want) <= count else (sel.get("slide") or (1 if count else 0))
+    slides = []
+    for slide in pres.Slides:
+        if len(slides) >= SLIDES_LISTED:
+            break
+        slides.append(_slide_view(slide, int(slide.SlideIndex) == shown))
+    layouts: list[str] = []
+    try:
+        design = pres.Slides(shown).CustomLayout.Design if shown else pres.Designs(1)
+        layouts = [str(cl.Name) for cl in design.SlideMaster.CustomLayouts][:40]
+    except Exception:  # noqa: BLE001
+        pass
+    out["deck"] = {"presentation": str(pres.Name), "path": str(pres.FullName), "slides_count": count, "shown": shown,
+                   "selection": sel, "slides": slides, "layouts": layouts}
+    return out
+
+
+class SlideCx(Cx):
+    """One PowerPoint ``plan`` or ``apply`` in progress."""
+
+    def __init__(self, pres: Any, *, planning: bool, undo_path: str = "") -> None:  # noqa: D107 — Cx's own fields
+        self.app, self.doc, self.planning, self.undo_path = None, pres, planning, undo_path
+        self.pres = pres
+        self.track = False
+        self.steps: list[dict] = []
+        self.changes: list[dict] = []
+        self.paragraphs = 0
+        self.texts = 0
+        self.removed: list[dict] = []
+        #: While planning, the slides earlier steps would add (the deck itself
+        #: is not changed then), so a later step's place is checked against
+        #: the deck as it will be.
+        self.extra = 0
+        self.i = 0
+
+
+def _slide_at(pres: Any, number: int, n: int, op: str) -> Any:
+    count = int(pres.Slides.Count)
+    if number > count:
+        raise Refusal(f"step {n} ({op}): the deck has {count} slide(s) now, so there is no slide {number}. "
+                      f"{SLIDE_CHANGED_WORDS}.", "changed")
+    return pres.Slides(number)
+
+
+def _shape_on(slide: Any, ref: Any, n: int, op: str) -> Any:
+    if isinstance(ref, int):
+        count = int(slide.Shapes.Count)
+        if ref > count:
+            raise Refusal(f"step {n} ({op}): slide {slide.SlideIndex} has {count} shape(s), so there is no shape {ref}. "
+                          f"{SLIDE_CHANGED_WORDS}.", "changed")
+        return slide.Shapes(ref)
+    hits = [s for s in slide.Shapes if str(s.Name).lower() == str(ref).lower()]
+    if not hits:
+        raise Refusal(f"step {n} ({op}): slide {slide.SlideIndex} has no shape called '{ref}'. {SLIDE_CHANGED_WORDS}.", "changed")
+    if len(hits) > 1:
+        raise Refusal(f"step {n} ({op}): slide {slide.SlideIndex} has more than one shape called '{ref}'; "
+                      "give its number from the look.", "bad_step")
+    return hits[0]
+
+
+def _resolve(pres: Any, ops: "list[dict]") -> None:
+    """Each step's slide (and shape) by its id, from the deck as it is BEFORE
+    any step runs, each checked against ``expect``. Two steps on the same
+    text, notes or slide are refused."""
+    seen: dict[tuple, int] = {}
+    for op in ops:
+        n, kind = op["n"], op["op"]
+        if kind == "add_slide" and op["slide"] == 0:
+            op["_sid"] = 0
+            continue
+        slide = _slide_at(pres, op["slide"], n, kind)
+        op["_sid"] = int(slide.SlideID)
+        if kind == "set_text":
+            shape = _shape_on(slide, op["shape"], n, kind)
+            op["_shid"], op["_shape_name"] = int(shape.Id), str(shape.Name)
+            key: tuple = ("text", op["_sid"], op["_shid"])
+            if not _has_text(shape):
+                raise Refusal(f"step {n} (set_text): '{shape.Name}' on slide {op['slide']} is {_shape_kind(shape)}, which holds "
+                              "no words Jarvis can change (a table, chart, SmartArt, group or picture is changed in PowerPoint).",
+                              "no_text")
+            if _shape_text(shape) != norm_text(op["expect"]):
+                raise Refusal(f"step {n} (set_text): the words of '{shape.Name}' on slide {op['slide']}: {SLIDE_CHANGED_WORDS}.", "changed")
+        elif kind == "set_notes":
+            notes = _notes_shape(slide)
+            if notes is None:
+                raise Refusal(f"step {n} (set_notes): slide {op['slide']} has no speaker-notes box PowerPoint shows.", "no_notes")
+            if _shape_text(notes) != norm_text(op["expect"]):
+                raise Refusal(f"step {n} (set_notes): the notes of slide {op['slide']}: {SLIDE_CHANGED_WORDS}.", "changed")
+            key = ("notes", op["_sid"])
+        else:
+            if _title_of(slide).strip() != norm_text(op["expect"]).strip():
+                raise Refusal(f"step {n} ({kind}): slide {op['slide']}'s title: {SLIDE_CHANGED_WORDS}.", "changed")
+            key = ("slide", op["_sid"]) if kind in ("move_slide", "delete_slide") else ("", n)
+        if key in seen:
+            raise Refusal(f"steps {seen[key]} and {n} change the same {key[0] or 'thing'} on slide {op['slide']}; "
+                          "make them one step", "bad_step")
+        seen[key] = n
+
+
+def _plain_words(shape: Any, slide_no: int, n: int, op: str) -> Any:
+    """The text range of a shape whose words Jarvis may change and put back
+    exactly, or a refusal in words."""
+    ph = _placeholder(shape)
+    if ph in PP_FILLED_IN:
+        raise Refusal(f"step {n} ({op}): '{shape.Name}' on slide {slide_no} is {PP_FILLED_IN[ph]} PowerPoint fills in itself; "
+                      "Jarvis does not write over it.", "filled_in")
+    tr = shape.TextFrame.TextRange
+    if _links(tr):
+        raise Refusal(f"step {n} ({op}): the words of '{shape.Name}' on slide {slide_no} hold a link, which a change of its "
+                      "words would remove and Undo could not put back. Change it in PowerPoint.", "link")
+    return tr
+
+
+def _where(op: dict, shape_name: str = "") -> str:
+    return f"slide {op['slide']}, {shape_name}" if shape_name else f"slide {op['slide']}"
+
+
+def h_set_text(cx: SlideCx, op: dict, *, notes: bool = False) -> dict:
+    n, kind = op["n"], op["op"]
+    slide = _by_id(cx.pres, op["_sid"])
+    shape = _notes_shape(slide) if notes else _shape_by_id(slide, op["_shid"])
+    if slide is None or shape is None:
+        raise Refusal(f"step {n} ({kind}): {SLIDE_CHANGED_WORDS}.", "changed")
+    tr = _plain_words(shape, op["slide"], n, kind)
+    before = norm_text(tr.Text)
+    new = word_text(op["text"])
+    where = f"slide {op['slide']}, speaker notes" if notes else _where(op, op.get("_shape_name", ""))
+    summary = f"{where}: {_describe(before)} -> {_describe(norm_text(new))}"
+    held = _text_look(tr)  # refuses a text too large to keep, before anything changes
+    if cx.planning:
+        cx.texts += 1
+        return {"op": kind, "summary": summary}
+    cx.undo({"kind": "notes" if notes else "text", "slide_id": op["_sid"], "shape_id": int(shape.Id), "text": before, "look": held})
+    first = held["runs"][0][2] if held["runs"] else None
+    tr.Text = new
+    tr = shape.TextFrame.TextRange
+    if first is not None and new:
+        got = _spans(tr, "Runs", lambda r: _font_of(r.Font))
+        if any(f != first for _s, _l, f in got):
+            # The new words take the look of the text's first run, all of them.
+            _set_font(tr.Font, first)
+    cx.after({"text": norm_text(tr.Text), "look": _text_look(tr)})
+    cx.texts += 1
+    cx.changes.append({"where": where, "before": before[:400], "after": norm_text(new)[:400]})
+    return {"op": kind, "summary": summary}
+
+
+def h_set_notes(cx: SlideCx, op: dict) -> dict:
+    return h_set_text(cx, op, notes=True)
+
+
+def _added(cx: SlideCx, op: dict, make: Any, words: str) -> dict:
+    if cx.planning:
+        cx.extra += 1
+        return {"op": op["op"], "summary": words}
+    cx.undo({"kind": "added", "order": _slide_ids(cx.pres)})
+    new = make()
+    cx.after({"slide_id": int(new.SlideID), "print": _print(new), "order": _slide_ids(cx.pres)})
+    cx.changes.append({"where": words, "before": "", "after": f"slide {int(new.SlideIndex)}"})
+    return {"op": op["op"], "summary": f"{words}: it is slide {int(new.SlideIndex)} now"}
+
+
+def h_duplicate_slide(cx: SlideCx, op: dict) -> dict:
+    slide = _by_id(cx.pres, op["_sid"])
+    if slide is None:
+        raise Refusal(f"step {op['n']} (duplicate_slide): {SLIDE_CHANGED_WORDS}.", "changed")
+    return _added(cx, op, lambda: slide.Duplicate()(1), f"a copy of slide {op['slide']}, right after it")
+
+
+def _layout_for(pres: Any, slide: Any, name: str, n: int) -> Any:
+    try:
+        design = slide.CustomLayout.Design if slide is not None else pres.Designs(1)
+        layouts = list(design.SlideMaster.CustomLayouts)
+    except Exception:  # noqa: BLE001
+        layouts = list(pres.SlideMaster.CustomLayouts)
+    hits = [cl for cl in layouts if str(cl.Name).strip().lower() == name.lower()]
+    if not hits:
+        names = ", ".join(str(cl.Name) for cl in layouts[:30])
+        raise Refusal(f"step {n} (add_slide): this deck has no layout called '{name}'. Its layouts: {names}.", "no_layout")
+    return hits[0]
+
+
+def h_add_slide(cx: SlideCx, op: dict) -> dict:
+    n = op["n"]
+    after = _by_id(cx.pres, op["_sid"]) if op["_sid"] else None
+    if op["_sid"] and after is None:
+        raise Refusal(f"step {n} (add_slide): {SLIDE_CHANGED_WORDS}.", "changed")
+    layout = _layout_for(cx.pres, after, op["layout"], n)
+    where = f"a new '{layout.Name}' slide " + (f"after slide {op['slide']}" if after is not None else "at the start")
+
+    def make() -> Any:
+        at = int(after.SlideIndex) + 1 if after is not None else 1
+        return cx.pres.Slides.AddSlide(at, layout)
+
+    return _added(cx, op, make, where)
+
+
+def h_move_slide(cx: SlideCx, op: dict) -> dict:
+    n = op["n"]
+    slide = _by_id(cx.pres, op["_sid"])
+    if slide is None:
+        raise Refusal(f"step {n} (move_slide): {SLIDE_CHANGED_WORDS}.", "changed")
+    count, here = int(cx.pres.Slides.Count) + cx.extra, int(slide.SlideIndex)
+    if op["to"] > count:
+        raise Refusal(f"step {n} (move_slide): the deck has {count} slide(s), so there is no place {op['to']}.", "bad_step")
+    if op["to"] == here and not cx.extra:
+        raise Refusal(f"step {n} (move_slide): slide {op['slide']} is at place {here} already.", "bad_step")
+    where = f"slide {op['slide']} moved to place {op['to']}"
+    if cx.planning:
+        return {"op": "move_slide", "summary": where}
+    cx.undo({"kind": "moved", "slide_id": op["_sid"], "from": here, "order": _slide_ids(cx.pres)})
+    slide.MoveTo(op["to"])
+    cx.after({"order": _slide_ids(cx.pres)})
+    cx.changes.append({"where": where, "before": f"place {here}", "after": f"place {op['to']}"})
+    return {"op": "move_slide", "summary": where}
+
+
+def h_delete_slide(cx: SlideCx, op: dict) -> dict:
+    n = op["n"]
+    slide = _by_id(cx.pres, op["_sid"])
+    if slide is None:
+        raise Refusal(f"step {n} (delete_slide): {SLIDE_CHANGED_WORDS}.", "changed")
+    title = _title_of(slide)
+    where = f"slide {op['slide']} removed" + (f" ({_describe(title)})" if title else "")
+    if cx.planning:
+        return {"op": "delete_slide", "summary": where}
+    cx.undo({"kind": "removed", "slide_id": op["_sid"], "slide": op["slide"], "title": title, "order": _slide_ids(cx.pres)})
+    slide.Delete()
+    cx.after({"order": _slide_ids(cx.pres)})
+    cx.removed.append({"slide": op["slide"], "title": title[:200]})
+    cx.changes.append({"where": where, "before": title[:400], "after": ""})
+    return {"op": "delete_slide", "summary": where}
+
+
+SLIDE_HANDLERS = {"set_text": h_set_text, "set_notes": h_set_notes, "duplicate_slide": h_duplicate_slide,
+                  "add_slide": h_add_slide, "move_slide": h_move_slide, "delete_slide": h_delete_slide}
+
+
+def _slides_run(cx: SlideCx, ops: "list[dict]") -> None:
+    _resolve(cx.pres, ops)
+    for op in ops:  # in the order given: every slide is named by its id already
+        cx.i = op["n"]
+        try:
+            info = SLIDE_HANDLERS[op["op"]](cx, op)
+        except Refusal:
+            raise
+        except Exception as exc:  # noqa: BLE001 — PowerPoint's own refusal of the step
+            if _is_busy(exc):
+                raise
+            raise Refusal(f"step {op['n']} ({op['op']}): PowerPoint refused it: {_word_words(exc)}", "powerpoint_refused") from None
+        cx.steps.append({"n": op["n"], **info})
+
+
+def _slides_checked(pres: Any, cx: SlideCx, ops: "list[dict]") -> None:
+    try:
+        _slides_run(cx, [dict(o) for o in ops])
+    except Refusal as r:
+        r.path = str(pres.FullName)  # type: ignore[attr-defined]
+        raise
+
+
+def op_slides_plan(req: dict) -> dict:
+    ops = check_slide_steps(req.get("ops"))
+    _app, pres = _find_deck(req.get("presentation"))
+    _guard_deck(pres)
+    cx = SlideCx(pres, planning=True)
+    _slides_checked(pres, cx, ops)
+    return {"ok": True, "presentation": str(pres.Name), "path": str(pres.FullName), "steps": cx.steps, "texts": cx.texts,
+            "removes": sum(1 for o in ops if o["op"] in REMOVE_OPS)}
+
+
+def _keep_copy(pres: Any, path: str) -> None:
+    """The deck as it is now, saved as a COPY before a removal: the deck's own
+    place, name and Saved flag are untouched (PowerPoint's SaveCopyAs)."""
+    pres.SaveCopyAs(path)
+    if not os.path.isfile(path):
+        raise Refusal("the copy of the deck could not be saved first, so nothing was removed.", "no_copy")
+
+
+def op_slides_apply(req: dict) -> dict:
+    ops = check_slide_steps(req.get("ops"))
+    _app, pres = _find_deck(req.get("presentation"))
+    _guard_deck(pres)
+    # Everything is checked before anything is changed.
+    _slides_checked(pres, SlideCx(pres, planning=True), ops)
+    removal = any(o["op"] in REMOVE_OPS for o in ops)
+    copy = str(req.get("copy_path") or "")
+    if removal and not copy:
+        raise Refusal("a removal needs a place for the copy of the deck first; nothing was removed.", "no_copy")
+    undo_path = str(req.get("undo_path") or "")
+    cx = SlideCx(pres, planning=False, undo_path=undo_path)
+    if removal:
+        try:
+            _keep_copy(pres, copy)
+        except Refusal:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            if _is_busy(exc):
+                raise
+            raise Refusal(f"the copy of the deck could not be saved first ({_word_words(exc)}), so nothing was removed.", "no_copy") from None
+    if undo_path:
+        with open(undo_path, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps({"head": {"app": "powerpoint", "document": str(pres.Name), "path": str(pres.FullName),
+                                          "steps": len(ops), "copy": copy}}) + "\n")
+    try:
+        _slides_run(cx, ops)
+    except BaseException as exc:
+        rolled = _slides_roll_back(pres, undo_path) if undo_path else {"left": ["no undo record was kept"]}
+        words = exc.words if isinstance(exc, Refusal) else (PPT_BUSY_WORDS if _is_busy(exc) else f"PowerPoint refused: {_word_words(exc)}")
+        done = len(cx.steps)
+        if rolled.get("left"):
+            return {"ok": False, "code": "partly_done", "partly": True, "done_steps": done,
+                    "error": f"{words} The {done} step(s) before it were made and could not all be put back: {'; '.join(rolled['left'])[:400]}"}
+        back = f" The {done} step(s) before it were put back." if done else ""
+        return {"ok": False, "code": getattr(exc, "code", "powerpoint_refused"), "unchanged": True, "error": f"{words}{back}"}
+    out = {"ok": True, "presentation": str(pres.Name), "path": str(pres.FullName), "steps": cx.steps, "changes": cx.changes,
+           "texts": cx.texts, "removed": cx.removed, "copy": copy if removal else ""}
+    for key, read in (("saved", lambda: _tri(pres.Saved)), ("autosave", lambda: _tri(pres.AutoSaveOn))):
+        try:
+            out[key] = read()
+        except Exception:  # noqa: BLE001
+            out[key] = False
+    return out
+
+
+def _slides_roll_back(pres: Any, undo_path: str) -> dict:
+    for attempt in range(4):
+        try:
+            return _slides_restore_file(pres, undo_path)
+        except BaseException as exc:  # noqa: BLE001
+            if not _is_busy(exc) or attempt == 3:
+                return {"left": ["PowerPoint stopped taking requests while the steps were being put back"], "restored": 0}
+            time.sleep(0.5 * (attempt + 1))
+    return {"left": ["the steps could not be put back"], "restored": 0}
+
+
+def _text_holder(pres: Any, inv: dict) -> "tuple[Any, str]":
+    """(the text range a text step changed, why it cannot be reached)."""
+    slide = _by_id(pres, inv.get("slide_id", 0))
+    if slide is None:
+        return None, "its slide was removed since"
+    shape = _notes_shape(slide) if inv.get("kind") == "notes" else _shape_by_id(slide, inv.get("shape_id", 0))
+    if shape is None or not _has_text(shape):
+        return None, "that shape was removed since"
+    return shape.TextFrame.TextRange, ""
+
+
+def _order_now(pres: Any, removed_later: "set[int]", want: "list[int]") -> bool:
+    """Whether the slides are in the order *want* (leaving out slides a later
+    step of the same change removed)."""
+    return _slide_ids(pres) == [i for i in want if i not in removed_later]
+
+
+def _undo_slide_step(pres: Any, step: dict, removed_later: "set[int]", copy: str) -> "tuple[int, list[str]]":
+    inv, after, i = step.get("inverse") or {}, step.get("after"), step["i"]
+    kind = inv.get("kind")
+    if kind == "removed":
+        if after is None and int(inv.get("slide_id", 0)) in _slide_ids(pres):
+            return 0, []  # stopped before it removed anything
+        where = f" A copy of the deck from before is kept at {copy}." if copy else ""
+        return 0, [f"step {i}: slide {inv.get('slide')} was removed, and a removal cannot be put back by Undo.{where}"]
+    if after is None:
+        # Cut off part-way: nothing to put back when the deck is as it was.
+        if kind in ("text", "notes"):
+            tr, _why = _text_holder(pres, inv)
+            if tr is not None and norm_text(tr.Text) == str(inv.get("text") or ""):
+                return 0, []
+        elif kind in ("added", "moved") and _slide_ids(pres) == list(inv.get("order") or []):
+            return 0, []
+        return 0, [f"step {i} was stopped part-way, so what it did could not be checked and was left as it is"]
+    if kind in ("text", "notes"):
+        what = "speaker notes" if kind == "notes" else "words"
+        tr, why = _text_holder(pres, inv)
+        if tr is None:
+            return 0, [f"step {i}: {why}, so its {what} were left as they are"]
+        if norm_text(tr.Text) != str(after.get("text") or "") or _look_differs(after.get("look") or {}, _text_look(tr)):
+            return 0, [f"step {i}: those {what} were changed again since, so they were left as they are"]
+        _put_look(tr, inv.get("look") or {})
+        off = _look_differs(inv.get("look") or {}, _text_look(tr))
+        if off:
+            return 1, [f"step {i}: its {what} were put back, but not all of their look ({', '.join(off)}); look at it in PowerPoint"]
+        return 1, []
+    if kind == "added":
+        sid = int(after.get("slide_id", 0))
+        slide = _by_id(pres, sid)
+        if slide is None:
+            return 0, []  # the slide it added is gone already: nothing to take away
+        if _print(slide) != after.get("print"):
+            return 0, [f"step {i}: the slide it added was changed since, so it was left in the deck"]
+        slide.Delete()
+        return 1, []
+    if kind == "moved":
+        slide = _by_id(pres, inv.get("slide_id", 0))
+        if slide is None:
+            return 0, [f"step {i}: the slide it moved was removed since"]
+        if not _order_now(pres, removed_later, list(after.get("order") or [])):
+            return 0, [f"step {i}: the slides were moved or added to since, so the slide it moved was left where it is"]
+        slide.MoveTo(int(inv.get("from") or 1))
+        if not _order_now(pres, removed_later, list(inv.get("order") or [])):
+            return 1, [f"step {i}: the slide was moved back, but the order reads differently now; look at it in PowerPoint"]
+        return 1, []
+    return 0, [f"step {i}: nothing is known about how to put it back, so it was left as it is"]
+
+
+def _slides_restore_file(pres: Any, path: str) -> dict:
+    head, steps = read_undo(path)
+    copy = str(head.get("copy") or "")
+    restored, left = 0, []
+    removed_later: set[int] = set()
+    for step in reversed(steps):  # the last step made is put back first
+        try:
+            n, why = _undo_slide_step(pres, step, removed_later, copy)
+        except Refusal as r:
+            n, why = 0, [f"step {step['i']} could not be put back: {r.words}"]
+        except Exception as exc:  # noqa: BLE001
+            if _is_busy(exc):
+                raise
+            n, why = 0, [f"step {step['i']} could not be put back: PowerPoint refused: {_word_words(exc)}"]
+        inv = step.get("inverse") or {}
+        if inv.get("kind") == "removed" and step.get("after") is not None:
+            removed_later.add(int(inv.get("slide_id", 0)))
+        restored += n
+        left.extend(why)
+    return {"restored": restored, "left": left, "steps": len(steps)}
+
+
+def op_slides_restore(req: dict) -> dict:
+    path = str(req.get("undo_path") or "")
+    head, steps = read_undo(path)
+    if not steps:
+        raise Refusal("there is nothing recorded to put back", "nothing")
+    # By the place the deck was open from, and nothing looser.
+    _app, pres = _find_deck(head.get("path") or head.get("document"), exact=True)
+    _guard_deck(pres)
+    out = _slides_restore_file(pres, path)
+    return {"ok": True, "document": str(pres.Name), **out}
+
+
+PPT_HANDLERS = {"look": op_slides_look, "plan": op_slides_plan, "apply": op_slides_apply, "restore": op_slides_restore}
+APPS = {"word": ("Word", HANDLERS, BUSY_WORDS), "powerpoint": ("PowerPoint", PPT_HANDLERS, PPT_BUSY_WORDS)}
+NOT_WINDOWS_WORDS = {"word": "Working in an open Word document needs Word on Windows.",
+                     "powerpoint": "Working in a deck open in PowerPoint needs PowerPoint on Windows."}
+
+
+def _app_of(request: dict) -> str:
+    """Which program a request is for. An Undo goes to the program its own
+    record names (a record from before PowerPoint was worked in is Word's)."""
+    if request.get("op") == "restore":
+        try:
+            head, _steps = read_undo(str(request.get("undo_path") or ""))
+            return str(head.get("app") or "word")
+        except Exception:  # noqa: BLE001 — op_restore says it in words
+            return "word"
+    return str(request.get("app") or "word")
+
+
 def answer(request: Any) -> dict:
     """One request, one answer. Never raises."""
     if not isinstance(request, dict) or request.get("op") not in HANDLERS:
         return {"ok": False, "code": "bad_request", "error": "unknown request"}
-    if request.get("op") != "now" and str(request.get("app") or "word") != "word":
-        return {"ok": False, "code": "bad_request", "error": "only Word can be worked in so far"}
+    app = "word" if request.get("op") == "now" else _app_of(request)
+    if app not in APPS:
+        return {"ok": False, "code": "bad_request", "error": "only Word and PowerPoint can be worked in"}
+    program, handlers, busy_words = APPS[app]
     if sys.platform != "win32":
-        return {"ok": False, "code": "not_windows", "error": "Working in an open Word document needs Word on Windows."}
+        return {"ok": False, "code": "not_windows", "error": NOT_WINDOWS_WORDS[app]}
     try:
         pythoncom, _ = _com()
     except Exception:  # noqa: BLE001
-        return {"ok": False, "code": "no_bridge", "error": "This copy of Iron Jarvis cannot talk to Word (its Windows bridge is missing)."}
+        return {"ok": False, "code": "no_bridge", "error": f"This copy of Iron Jarvis cannot talk to {program} (its Windows bridge is missing)."}
     pythoncom.CoInitialize()
     try:
         last: "BaseException | None" = None
         for attempt in range(1 if request["op"] in ("apply", "restore") else 4):
             try:
-                return HANDLERS[request["op"]](request)
+                return handlers[request["op"]](request)
             except Refusal as r:
                 out = {"ok": False, "code": r.code, "error": r.words}
                 if getattr(r, "path", ""):
@@ -1373,8 +2390,8 @@ def answer(request: Any) -> dict:
                     break
                 time.sleep(0.5 * (attempt + 1))
         if last is not None and _is_busy(last):
-            return {"ok": False, "code": "busy", "error": BUSY_WORDS}
-        return {"ok": False, "code": "word_refused", "error": f"Word refused: {_word_words(last) if last else 'unknown'}"}
+            return {"ok": False, "code": "busy", "error": busy_words}
+        return {"ok": False, "code": f"{app}_refused", "error": f"{program} refused: {_word_words(last) if last else 'unknown'}"}
     finally:
         try:
             pythoncom.CoUninitialize()

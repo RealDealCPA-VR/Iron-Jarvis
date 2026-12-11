@@ -30,6 +30,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import shutil
 import sys
 import time
@@ -50,12 +51,19 @@ LOOK_S, PLAN_S, APPLY_S, RESTORE_S, NOW_S = 30.0, 30.0, 120.0, 120.0, 20.0
 #: when edits are already allowed in this chat.
 PARAGRAPHS_CARD = 3
 UNDO_KEEP_DAYS = 30
+#: Idea 32-b: the copy of a deck saved before a slide is removed.
+COPY_KEEP_DAYS = 14
 UNDO_KIND = "office_live_restore"
 APPS = ("excel", "word", "powerpoint")
 _PROCESS = {"excel.exe": "excel", "winword.exe": "word", "powerpnt.exe": "powerpoint"}
 NOT_WINDOWS = "Working in an open Word document needs Word on Windows."
 NO_ANSWER = (
     "Word did not answer in time. If a dialog box is open in Word, close it and try again."
+)
+#: Idea 32-b: the same for the deck open in PowerPoint.
+PPT_NOT_WINDOWS = "Working in a deck open in PowerPoint needs PowerPoint on Windows."
+PPT_NO_ANSWER = (
+    "PowerPoint did not answer in time. If a dialog box is open in PowerPoint, close it and try again."
 )
 EDIT_OPS = ("replace_range", "insert_after", "set_style", "set_cell")
 #: "off" = never start the child (the test suite: a test must not look into the
@@ -78,11 +86,14 @@ def _worker_argv() -> "list[str]":
 
 def _ask_worker(request: dict, timeout: float) -> dict:
     """One request to a fresh child. BLOCKING; never raises. A child that does
-    not answer is an ordinary refusal, in words."""
+    not answer is an ordinary refusal, in words (PowerPoint's words for a
+    request about a deck, 32-b)."""
+    deck = request.get("app") == "powerpoint"
     if sys.platform != "win32":
-        return {"ok": False, "code": "not_windows", "error": NOT_WINDOWS}
+        return {"ok": False, "code": "not_windows", "error": PPT_NOT_WINDOWS if deck else NOT_WINDOWS}
     if os.environ.get(OFF_ENV) == "off":
-        return {"ok": False, "code": "off", "error": "Working in an open Word document is turned off here."}
+        return {"ok": False, "code": "off", "error": "Working in an open " + ("PowerPoint deck" if deck else "Word document")
+                + " is turned off here."}
     from ..core import procs  # noqa: PLC0415
 
     try:
@@ -90,7 +101,7 @@ def _ask_worker(request: dict, timeout: float) -> dict:
     except Exception as exc:  # noqa: BLE001 — a refused spawn
         return {"ok": False, "code": "no_child", "error": f"Iron Jarvis could not start its Office helper ({type(exc).__name__})."}
     if result.timed_out:
-        return {"ok": False, "code": "no_answer", "error": NO_ANSWER, "timed_out": True}
+        return {"ok": False, "code": "no_answer", "error": PPT_NO_ANSWER if deck else NO_ANSWER, "timed_out": True}
     try:
         out = json.loads((result.stdout or b"").decode("utf-8", errors="replace") or "null")
     except Exception:  # noqa: BLE001
@@ -165,6 +176,11 @@ def word_seen() -> bool:
     return apps_seen()["word"]
 
 
+def slides_seen() -> bool:
+    """Whether PowerPoint runs, without waiting (idea 32-b)."""
+    return apps_seen()["powerpoint"]
+
+
 # -------------------------------------------------------------------- folders --
 
 
@@ -175,21 +191,23 @@ def live_dir(home: "str | Path", part: str) -> Path:
 
 
 def sweep(home: "str | Path") -> None:
-    """Remove undo records older than 30 days. BLOCKING; never raises."""
+    """Remove undo records older than 30 days and the copies of decks kept
+    before a removal older than 14 days (32-b). BLOCKING; never raises."""
     now = time.time()
-    try:
-        for f in (Path(home) / DIRNAME / "undo").iterdir():
-            try:
-                if now - f.stat().st_mtime <= UNDO_KEEP_DAYS * 86400:
+    for part, keep_s in (("undo", UNDO_KEEP_DAYS * 86400), ("copies", COPY_KEEP_DAYS * 86400)):
+        try:
+            for f in (Path(home) / DIRNAME / part).iterdir():
+                try:
+                    if now - f.stat().st_mtime <= keep_s:
+                        continue
+                    if f.is_dir():
+                        shutil.rmtree(f, ignore_errors=True)
+                    else:
+                        f.unlink()
+                except OSError:
                     continue
-                if f.is_dir():
-                    shutil.rmtree(f, ignore_errors=True)
-                else:
-                    f.unlink()
-            except OSError:
-                continue
-    except OSError:
-        pass
+        except OSError:
+            continue
 
 
 def _read_refusal(path: str) -> str:
@@ -522,41 +540,65 @@ class WordLiveEditTool(Tool):
 UNCHANGED_LEAD = "NOTHING WAS CHANGED in the document."
 #: What the reply is given when every change this turn tried in Word failed.
 UNCHANGED_NOTE = "\n\n_Note: nothing was changed in the open document this turn._"
+#: Idea 32-b: the same for the deck open in PowerPoint.
+SLIDES_UNCHANGED_LEAD = "NOTHING WAS CHANGED in the deck."
+SLIDES_UNCHANGED_NOTE = "\n\n_Note: nothing was changed in the open deck this turn._"
 _TURNS: "dict[str, bool]" = {}
+_SLIDE_TURNS: "dict[str, bool]" = {}
 
 
-def note_turn(ctx: Any, changed: bool) -> None:
-    """Remember, per chat turn, whether a change reached Word (bounded)."""
+def note_turn(ctx: Any, changed: bool, *, turns: "dict[str, bool] | None" = None) -> None:
+    """Remember, per chat turn, whether a change reached Word (or, with
+    ``turns=_SLIDE_TURNS``, PowerPoint). Bounded."""
+    book = _TURNS if turns is None else turns
     turn = str(getattr(ctx, "turn_id", "") or "")
     if not turn:
         return
-    _TURNS[turn] = bool(_TURNS.get(turn)) or changed
-    while len(_TURNS) > 256:
-        _TURNS.pop(next(iter(_TURNS)))
+    book[turn] = bool(book.get(turn)) or changed
+    while len(book) > 256:
+        book.pop(next(iter(book)))
 
 
 def unchanged_note(turn_id: Any, tools_used: Any) -> str:
-    """The note for a reply whose turn TRIED to change the open document and
-    never did. Decided from what ran, never from the reply's words. MIRROR NOTE
-    (lock-step): both chat lanes append this beside Excel's. Never raises."""
+    """The note for a reply whose turn TRIED to change the open document (or,
+    32-b, the open deck) and never did: one note per program. Decided from
+    what ran, never from the reply's words. MIRROR NOTE (lock-step): both chat
+    lanes append this beside Excel's. Never raises."""
     try:
         turn = str(turn_id or "")
-        if not turn or turn not in _TURNS or _TURNS[turn] or "word_live_edit" in (tools_used or []):
-            return ""
-        return UNCHANGED_NOTE
+        used = tools_used or []
+        out = ""
+        if turn and turn in _TURNS and not _TURNS[turn] and "word_live_edit" not in used:
+            out += UNCHANGED_NOTE
+        if turn and turn in _SLIDE_TURNS and not _SLIDE_TURNS[turn] and "slides_live_edit" not in used:
+            out += SLIDES_UNCHANGED_NOTE
+        return out
     except Exception:  # noqa: BLE001
         return ""
 
 
+def _record_app(path: str) -> str:
+    """The program an undo record is for, read from its first line ("word" for
+    a record from before PowerPoint was worked in). BLOCKING; never raises."""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            head = json.loads(fh.readline() or "{}").get("head") or {}
+        return "powerpoint" if isinstance(head, dict) and head.get("app") == "powerpoint" else "word"
+    except Exception:  # noqa: BLE001
+        return "word"
+
+
 async def restore(undo: dict[str, Any], *, forgiving: bool = False) -> "tuple[str, bool]":
-    """Put one live-Word change back. Returns (words, whether anything was put
-    back). Never raises."""
+    """Put one live-Word or live-PowerPoint change back (the child reads which
+    from the record itself). Returns (words, whether anything was put back).
+    Never raises."""
     path = str(undo.get("pre_ref") or "")
     if not path or not await asyncio.to_thread(lambda: Path(path).is_file()):
         return "The record of that change is no longer kept, so it cannot be undone.", False
-    out = await ask({"op": "restore", "undo_path": path, "forgiving": forgiving}, RESTORE_S)
+    app = await asyncio.to_thread(_record_app, path)
+    out = await ask({"op": "restore", "app": app, "undo_path": path, "forgiving": forgiving}, RESTORE_S)
     if not out.get("ok"):
-        return str(out.get("error") or NO_ANSWER), False
+        return str(out.get("error") or (PPT_NO_ANSWER if app == "powerpoint" else NO_ANSWER)), False
     left = [str(x) for x in out.get("left") or []]
     n = int(out.get("restored") or 0)
     name = str(out.get("document") or "the document")
@@ -627,5 +669,407 @@ async def now() -> dict:
     return answer
 
 
+# ================================================== PowerPoint (idea 32-b) ==
+#
+# The deck open in PowerPoint, slide by slide, through the same child and on
+# the same contract as Word: a look (allow, READONLY, untrusted), a change
+# (ask, REVERSIBLE, all or nothing, listed, never saved) whose Undo is the
+# same kind (``office_live_restore``: the child reads the program from the
+# record). Removing a slide is the one step Undo cannot put back: it is a
+# call of its own, its card says so every time (Allow once only), the deck is
+# saved first as a copy into ``<home>/office-live/copies/`` (14 days, out of
+# backups), and it gets no Undo at all (``capture_undo`` returns None).
+
+SLIDE_EDIT_OPS = ("set_text", "set_notes", "duplicate_slide", "add_slide", "move_slide", "delete_slide")
+REMOVE_OPS = ("delete_slide",)
+#: A change of the words of more than this many shapes (notes count as one)
+#: is shown on a card first, even when edits are already allowed in this chat.
+TEXTS_CARD = 3
+REMOVE_CARD = (
+    "In the deck open in PowerPoint: this removes {what}. This cannot be undone; "
+    "a copy of the deck as it is now is kept first."
+)
+
+
+def is_removal(ops: Any) -> bool:
+    """Whether the steps remove a slide. Read from the steps themselves, never
+    from PowerPoint's answer: the card for a removal must not depend on
+    PowerPoint being free to answer at that moment."""
+    return isinstance(ops, list) and any(isinstance(o, dict) and str(o.get("op") or "") in REMOVE_OPS for o in ops)
+
+
+def _removed_words(ops: Any) -> str:
+    nums = [str(o.get("slide")) for o in ops if isinstance(o, dict) and o.get("op") in REMOVE_OPS]
+    if not nums:
+        return "a slide"
+    if len(nums) == 1:
+        return f"slide {nums[0]}"
+    return "slides " + ", ".join(nums[:-1]) + f" and {nums[-1]}"
+
+
+def hide_unreadable_deck(out: dict) -> None:
+    """Take out of a look's answer everything about a deck open from a folder
+    Jarvis may not read: its place, its slides and its words. Only its NAME
+    stays. BLOCKING; changes *out*."""
+    hidden: set[str] = set()
+    decks = out.get("presentations")
+    for i, d in enumerate(decks if isinstance(decks, list) else []):
+        if isinstance(d, dict) and _read_refusal(str(d.get("path") or "")):
+            hidden.add(str(d.get("name") or ""))
+            decks[i] = {"name": d.get("name"), "not_readable": True, "active": bool(d.get("active"))}
+    deck = out.get("deck")
+    if isinstance(deck, dict) and (_read_refusal(str(deck.get("path") or "")) or str(deck.get("presentation") or "") in hidden):
+        out["deck"] = {"presentation": deck.get("presentation"), "not_readable": True}
+
+
+def _block(text: Any) -> "list[str]":
+    return ["<<<", str(text or ""), ">>>"]
+
+
+def render_slides_look(out: dict) -> str:
+    lines: list[str] = []
+    decks = [d for d in out.get("presentations") or [] if isinstance(d, dict)]
+    for name in out.get("protected_view") or []:
+        lines.append(f"open in Protected View (cannot be read or changed until the user presses Enable Editing): {name}")
+    if not decks:
+        lines.insert(0, "PowerPoint is not open on this PC." if not out.get("powerpoint_open")
+                     else "PowerPoint is open, but no presentation is open in it that Jarvis can work in.")
+        return "\n".join(lines)
+    for d in decks:
+        if d.get("not_readable"):
+            lines.append(f"open presentation: {d.get('name')} (in a folder that is not one Jarvis may read, so nothing in it is shown)")
+            continue
+        tags = []
+        if d.get("active"):
+            tags.append("in front")
+        if not d.get("saved", True):
+            tags.append("has unsaved changes")
+        if d.get("autosave"):
+            tags.append("AutoSave on")
+        if d.get("read_only"):
+            tags.append("read-only: cannot be changed")
+        if d.get("final"):
+            tags.append("marked as final: cannot be changed")
+        lines.append(f"open presentation: {d.get('name')}, {d.get('slides', 0)} slide(s)" + (f" ({', '.join(tags)})" if tags else ""))
+    deck = out.get("deck") or {}
+    if deck.get("not_readable"):
+        lines.append(f"looked at: {deck.get('presentation')} (not shown)")
+        return "\n".join(lines)
+    if not deck:
+        return "\n".join(lines)
+    sel = deck.get("selection") or {}
+    lines.append("")
+    front = f"Slide {sel.get('slide')} is in front" if sel.get("slide") else "No slide is in front (the deck has no window)"
+    kind = sel.get("kind")
+    if kind == "text":
+        front += f"; selected text in {', '.join(sel.get('shapes') or [])}:"
+    elif kind == "shapes":
+        front += f"; selected shape(s): {', '.join(sel.get('shapes') or [])}."
+    elif kind == "slides" and sel.get("slides"):
+        front += f"; selected slide(s): {', '.join(str(x) for x in sel.get('slides') or [])}."
+    else:
+        front += "."
+    lines.append(f"In {deck.get('presentation')} ({deck.get('slides_count')} slide(s)): {front}")
+    if kind == "text":
+        lines.extend(_block(sel.get("text")))
+    slides = [s for s in deck.get("slides") or [] if isinstance(s, dict)]
+    if slides:
+        lines.append("Slides ([number] title (layout); * = shown below):")
+        for s in slides:
+            star = "* " if s.get("shapes") is not None else "  "
+            hidden = ", hidden in the show" if s.get("hidden") else ""
+            lines.append(f"{star}[{s.get('slide')}] {_clip(s.get('title'), 200) or '(no title)'} ({s.get('layout') or 'no layout'}{hidden})")
+        if int(deck.get("slides_count") or 0) > len(slides):
+            lines.append(f"  ... and {int(deck['slides_count']) - len(slides)} more slide(s): ask for one by its number")
+    for s in slides:
+        if s.get("shapes") is None:
+            continue
+        lines.append(f"Slide {s.get('slide')}, its shapes ([number] name (kind)):")
+        for sh in s.get("shapes") or []:
+            what = str(sh.get("kind") or "shape")
+            if int(sh.get("looks") or 0) > 1:
+                what += f", {sh['looks']} looks: set_text gives the new words the look of its first run"
+            if not sh.get("has_text"):
+                lines.append(f"  [{sh.get('shape')}] {sh.get('name')} ({what}): no words Jarvis can change")
+                continue
+            lines.append(f"  [{sh.get('shape')}] {sh.get('name')} ({what})" + (" (cut: ask for less)" if sh.get("cut") else "") + ":")
+            lines.extend("    " + x for x in _block(sh.get("text")))
+        if s.get("more_shapes"):
+            lines.append("  ... and more shapes not listed")
+        if s.get("notes") is None:
+            lines.append(f"Slide {s.get('slide')} has no speaker-notes box.")
+        else:
+            lines.append(f"Speaker notes of slide {s.get('slide')}:")
+            lines.extend("    " + x for x in _block(s.get("notes")))
+    if deck.get("layouts"):
+        lines.append("Layouts for a new slide: " + ", ".join(str(x) for x in deck["layouts"]))
+    lines.append("To change it, slides_live_edit with these numbers; 'expect' is the exact text there now (a shape's words, "
+                 "the notes, or for a slide step the slide's title, '' when it has none).")
+    return "\n".join(lines)
+
+
+_SLIDE_OP_WORDS = {
+    "set_text": ("words changed in {n} shape", "words changed in {n} shapes"),
+    "set_notes": ("speaker notes changed on {n} slide", "speaker notes changed on {n} slides"),
+    "duplicate_slide": ("{n} slide copied", "{n} slides copied"),
+    "add_slide": ("{n} slide added", "{n} slides added"),
+    "move_slide": ("{n} slide moved", "{n} slides moved"),
+    "delete_slide": ("{n} slide removed", "{n} slides removed"),
+}
+
+
+def slides_summary(out: dict) -> str:
+    """One short phrase for the chat's change card, from the steps made."""
+    counts: dict[str, int] = {}
+    for s in out.get("steps") or []:
+        if isinstance(s, dict) and s.get("op") in _SLIDE_OP_WORDS:
+            counts[s["op"]] = counts.get(s["op"], 0) + 1
+    parts = [(_SLIDE_OP_WORDS[op][0] if n == 1 else _SLIDE_OP_WORDS[op][1]).format(n=n) for op, n in counts.items()]
+    return "; ".join(parts)[:200] or "1 change"
+
+
+_DECK_ENDINGS = re.compile(r"\.(?:pptx|pptm|ppt|potx|potm|pot|ppsx|ppsm|pps|odp)$", re.I)
+
+
+def _deck_copy_name(name: str) -> str:
+    """The copy's file name: the deck's own name and ending (a deck never
+    saved, "Presentation1", is written as .pptx)."""
+    from .excel_live import _safe_name  # noqa: PLC0415 - the same rule as a workbook's copy
+
+    keep = _safe_name(name or "presentation")
+    return keep if _DECK_ENDINGS.search(keep) else keep + ".pptx"
+
+
+class SlidesLiveLookTool(Tool):
+    name = "slides_live_look"
+    description = (
+        "Look at PowerPoint as it is open on the user's PC RIGHT NOW (unsaved changes included): which decks are "
+        "open, every slide's number, title and layout, the slide in front (or the one asked for) with each shape's "
+        "words and its speaker notes, what is selected, and the layouts a new slide can have. Use this, not "
+        "read_document, whenever the user talks about a deck or presentation they have open in PowerPoint, 'this "
+        "slide', 'the slide I'm on' or its notes. Look first, then change it with slides_live_edit using the "
+        "numbers this gives."
+    )
+    input_schema = {
+        "type": "object",
+        "properties": {
+            "presentation": {"type": "string", "description": "File name or full path of an open deck (default: the one in front)"},
+            "slide": {"type": "integer", "description": "The slide to show with its shapes and notes (default: the one in front)"},
+        },
+    }
+    reversibility = Reversibility.READONLY
+    risk_class = RiskClass.READ
+    returns_untrusted_content = True
+
+    async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+        req: dict[str, Any] = {"op": "look", "app": "powerpoint"}
+        if args.get("presentation") not in (None, ""):
+            req["presentation"] = args["presentation"]
+        if isinstance(args.get("slide"), int) and not isinstance(args.get("slide"), bool):
+            req["slide"] = args["slide"]
+        out = await ask(req, LOOK_S)
+        if not out.get("ok"):
+            return ToolResult(ok=False, error=str(out.get("error") or PPT_NO_ANSWER))
+        await asyncio.to_thread(hide_unreadable_deck, out)
+        data = {k: out[k] for k in ("powerpoint_open", "presentations", "deck", "protected_view") if k in out}
+        return ToolResult(ok=True, output=render_slides_look(out), data=data)
+
+
+_SLIDES_EDIT_HELP = (
+    "Change a deck that is OPEN in PowerPoint on the user's PC, in place. Look first (slides_live_look): every "
+    "step names its slide by the number the look gave and 'expect', the exact text there now (a shape's words "
+    "for set_text, the notes for set_notes, the slide's title for a slide step: '' when it has none); a step "
+    "whose place no longer holds 'expect' is refused, so look again. Slide numbers are the deck as you looked "
+    "at it, for every step of the call. The steps are made ALL OR NOTHING. The user can undo the whole call "
+    "from the chat. Nothing is saved: the user saves. Steps (each {op, ...}):\n"
+    "set_text {slide, shape, expect, text} - a shape's words ('shape' is its number or name from the look; a "
+    "new line in 'text' starts a new paragraph); the new words take the look of its first run.\n"
+    "set_notes {slide, expect, text} - the slide's speaker notes.\n"
+    "duplicate_slide {slide, expect} - a copy right after it (to add a slide like this one with other words, "
+    "duplicate it, look again, then set_text on the copy).\n"
+    "add_slide {slide, expect, layout} - a new slide after slide 'slide' (0 = at the start), with a layout "
+    "the look lists.\n"
+    "move_slide {slide, expect, to} - move it to place 'to'.\n"
+    "delete_slide {slide, expect} - REMOVE it. This CANNOT be undone (a copy of the deck is kept first), so "
+    "removals go in a call of their own; never tell the user it can be undone.\n"
+    "Tables, charts, SmartArt, pictures, groups, words that hold a link, and the slide number, date and "
+    "footer PowerPoint fills in are refused: they are changed in PowerPoint."
+)
+
+
+class SlidesLiveEditTool(Tool):
+    name = "slides_live_edit"
+    description = _SLIDES_EDIT_HELP
+    input_schema = {
+        "type": "object",
+        "properties": {
+            "presentation": {"type": "string", "description": "File name or full path of an open deck (default: the one in front)"},
+            "ops": {
+                "type": "array",
+                "description": "The steps (at most 30)",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "op": {"type": "string", "enum": list(SLIDE_EDIT_OPS)},
+                        "slide": {"type": "integer"}, "shape": {"type": ["integer", "string"]},
+                        "expect": {"type": "string"}, "text": {"type": "string"}, "layout": {"type": "string"},
+                        "to": {"type": "integer"},
+                    },
+                    "required": ["op"],
+                },
+            },
+        },
+        "required": ["ops"],
+    }
+    reversibility = Reversibility.REVERSIBLE
+    returns_untrusted_content = True  # its answer quotes what the words were
+
+    def __init__(self) -> None:
+        # capture_undo -> execute hand-off (the word_live_edit pattern).
+        self._pending: dict[int, dict[str, str]] = {}
+        self._plans: dict[str, tuple[float, dict]] = {}
+        # The deck a call's card was shown for (its full path).
+        self._targets: dict[str, str] = {}
+
+    @staticmethod
+    def _key(args: dict[str, Any]) -> str:
+        return json.dumps([args.get("presentation"), args.get("ops")], sort_keys=True, default=str)
+
+    async def _plan(self, args: dict[str, Any], presentation: str = "") -> dict:
+        key = self._key(args)
+        held = self._plans.get(key)
+        if held and time.monotonic() - held[0] < 20:
+            return held[1]
+        out = await ask({"op": "plan", "app": "powerpoint", "presentation": presentation or args.get("presentation") or "",
+                         "ops": args.get("ops")}, PLAN_S)
+        if len(self._plans) > 32:
+            self._plans.clear()
+        self._plans[key] = (time.monotonic(), out)
+        return out
+
+    async def spend_check(self, args: dict[str, Any], ctx: ToolContext) -> "SpendCheck | None":
+        """Two cards shown even when edits are already allowed: a removal
+        (Allow once only, every time, decided by the steps), and a change of
+        the words of more than three shapes. Everything else follows the
+        ordinary approval."""
+        if not isinstance(args.get("ops"), list) or not args["ops"]:
+            return None
+        key = self._key(args)
+        self._targets.pop(key, None)  # each call's card names its deck afresh
+        out = await self._plan(args)
+        if out.get("ok") and out.get("path"):
+            if len(self._targets) > 64:
+                self._targets.pop(next(iter(self._targets)))
+            self._targets[key] = str(out["path"])
+        hidden = bool(out.get("path")) and bool(await asyncio.to_thread(_read_refusal, str(out.get("path") or "")))
+        if is_removal(args["ops"]):
+            words = REMOVE_CARD.format(what=_removed_words(args["ops"]))
+            if out.get("ok") and not hidden:
+                words = words.replace("the deck open in PowerPoint", f"{out.get('presentation') or 'the deck'}, open in PowerPoint")
+            return SpendCheck(ask=True, once_only=True, irreversible=True, words=words)
+        if not out.get("ok") or hidden:
+            return None  # execute says why
+        n = int(out.get("texts") or 0)
+        if n > TEXTS_CARD:
+            name = str(out.get("presentation") or "the deck")
+            return SpendCheck(ask=True, words=f"In {name}, open in PowerPoint: this changes the words of {n} shapes or notes. "
+                                              "It can be undone from the chat.", dont_ask_skips=True)
+        return None
+
+    async def capture_undo(self, args: dict[str, Any], ctx: ToolContext) -> "dict[str, Any] | None":
+        if is_removal(args.get("ops")):
+            # A removal has no Undo (a copy of the deck is kept instead): no
+            # record, so no Undo button anywhere promises one.
+            return None
+        change_id = new_id("pp")
+        path = await asyncio.to_thread(lambda: live_dir(ctx.config.home, "undo") / f"{change_id}.jsonl")
+        self._pending[id(args)] = {"change_id": change_id, "undo_path": str(path)}
+        if len(self._pending) > 64:
+            self._pending.pop(next(iter(self._pending)))
+        return {"kind": UNDO_KIND, "pre_ref": str(path), "pre_inline": json.dumps({"change_id": change_id})}
+
+    async def revert(self, undo: dict[str, Any], ctx: ToolContext) -> ToolResult:
+        words, ok = await restore(undo)
+        return ToolResult(ok=ok, output=words if ok else "", error=None if ok else words)
+
+    def wrote_path(self, args: dict[str, Any], result: ToolResult) -> str:
+        """H-1: the deck PowerPoint changed, by its full path, for the record
+        of file changes ("" for a deck never saved anywhere)."""
+        return str((result.data or {}).get("path") or "")
+
+    @staticmethod
+    def _unchanged(ctx: ToolContext, why: str) -> ToolResult:
+        note_turn(ctx, False, turns=_SLIDE_TURNS)
+        return ToolResult(ok=False, error=f"{SLIDES_UNCHANGED_LEAD} {why}")
+
+    async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+        held = self._pending.pop(id(args), None)
+        if held is None:
+            cid = new_id("pp")
+            held = {"change_id": cid, "undo_path": str(await asyncio.to_thread(lambda: live_dir(ctx.config.home, "undo") / f"{cid}.jsonl"))}
+        ops = args.get("ops")
+        if not isinstance(ops, list) or not ops:
+            return ToolResult(ok=False, error="give the steps to make in 'ops'")
+        await asyncio.to_thread(sweep, ctx.config.home)
+        # The deck the card was shown for, not "whichever is in front now".
+        plan = await self._plan(args, self._targets.pop(self._key(args), ""))
+        bad = await asyncio.to_thread(_read_refusal, str(plan.get("path") or ""))
+        if bad:
+            return self._unchanged(ctx, bad)
+        if not plan.get("ok"):
+            return self._unchanged(ctx, str(plan.get("error") or PPT_NO_ANSWER))
+        name = str(plan.get("presentation") or "presentation")
+        removal = is_removal(ops)
+        copy = ""
+        if removal:
+            stamp = time.strftime("%Y-%m-%d %H%M%S")
+            copy = str(await asyncio.to_thread(lambda: live_dir(ctx.config.home, "copies") / f"{stamp} {_deck_copy_name(name)}"))
+        self._plans.clear()
+        out = await ask({"op": "apply", "app": "powerpoint", "presentation": plan.get("path") or args.get("presentation") or "",
+                         "ops": ops, "undo_path": held["undo_path"], "copy_path": copy}, APPLY_S)
+        if out.get("timed_out"):
+            if not await asyncio.to_thread(lambda: Path(held["undo_path"]).is_file()):
+                # The child writes its undo record before its first step: with
+                # none, it was stopped before it changed anything.
+                return self._unchanged(ctx, PPT_NO_ANSWER)
+            words, ok = await restore({"pre_ref": held["undo_path"]}, forgiving=True)
+            if ok or "nothing recorded" in words:
+                note_turn(ctx, False, turns=_SLIDE_TURNS)
+                return ToolResult(ok=False, error=f"{PPT_NO_ANSWER} The change was stopped part-way. {words if ok else 'Nothing had been changed yet.'}")
+            note_turn(ctx, True, turns=_SLIDE_TURNS)  # never "nothing was changed" over what may have landed
+            return ToolResult(ok=False, error=(f"{PPT_NO_ANSWER} The change was stopped part-way and could not be put back ({words}) "
+                                               "What it had already done may still be in the deck: look before going on."))
+        if not out.get("ok"):
+            if out.get("partly"):
+                note_turn(ctx, True, turns=_SLIDE_TURNS)
+                return ToolResult(ok=False, error=str(out.get("error") or PPT_NO_ANSWER))
+            return self._unchanged(ctx, str(out.get("error") or PPT_NO_ANSWER))
+        note_turn(ctx, True, turns=_SLIDE_TURNS)
+        summary = slides_summary(out)
+        if out.get("autosave"):
+            lines = [f"Changed {name}, open in PowerPoint ({summary}). AutoSave is on, so PowerPoint saves this to its "
+                     "cloud copy by itself within seconds."]
+        else:
+            lines = [f"Changed {name}, open in PowerPoint ({summary}). It is NOT saved: the user saves it in PowerPoint."]
+        for s in sorted((s for s in out.get("steps") or [] if isinstance(s, dict)), key=lambda s: int(s.get("n") or 0)):
+            lines.append(f"{s.get('n')}. {s.get('summary') or s.get('op')}")
+        changes = [c for c in out.get("changes") or [] if isinstance(c, dict)]
+        if changes:
+            lines.append("what changed (before -> after):")
+            for c in changes[:20]:
+                lines.append(f"  {c.get('where')}: {_clip(c.get('before'), 300) or '(nothing)'} -> {_clip(c.get('after'), 300) or '(nothing)'}")
+        data: dict[str, Any] = {"presentation": name, "path": out.get("path"),
+                                "steps": [str(s.get("summary") or s.get("op")) for s in out.get("steps") or []],
+                                "changes": changes[:40], "removed": out.get("removed") or [], "copy": out.get("copy") or ""}
+        if removal:
+            lines.append("THE REMOVAL CANNOT BE UNDONE, from the chat or with Ctrl+Z. Do not tell the user it can."
+                         + (f" The deck as it was before is kept as a copy at {out['copy']}." if out.get("copy") else ""))
+        else:
+            lines.append("The user can undo this whole call from the chat (Undo on the change line).")
+            data["slides_change"] = {"title": "PowerPoint changed", "key": f"powerpoint:{name}", "label": name, "old": None,
+                                     "new": summary, "change_id": held["change_id"]}
+        return ToolResult(ok=True, output="\n".join(lines), data=data)
+
+
 def office_live_tools() -> "list[Tool]":
-    return [WordLiveLookTool(), WordLiveEditTool()]
+    return [WordLiveLookTool(), WordLiveEditTool(), SlidesLiveLookTool(), SlidesLiveEditTool()]
