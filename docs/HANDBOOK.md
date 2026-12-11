@@ -956,9 +956,12 @@ that matters to it happens, and it tells you only when there is something new.
   and work started from it (Start it here, a coding session, a goal) does not
   start ("… so nothing was started and nothing was sent. Try again in a
   moment."). The same holds when the chat's saved settings are damaged and
-  cannot be read at all: the chat counts as Local only. A model try, sending
-  the chat to another computer off your own network, and a recap by a model
-  off your network are refused in those words; when you name it with @ in
+  cannot be read at all: the chat counts as Local only. A model try does not
+  start, in those words; sending the chat to another computer off your own
+  network is refused ("Whether this chat is Local only could not be read,
+  and … is not on your own network, so it was not sent. Nothing left this
+  computer."); no recap is written by a model off your network, and the
+  recap's reason says why; when you name it with @ in
   another chat, its text stays on this PC; it is left out of what Jarvis
   recalls and suggests from your chats; and from your phone it cannot be
   switched off Local only.
