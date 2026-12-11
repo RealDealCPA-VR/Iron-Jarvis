@@ -12,7 +12,7 @@
 
 ## v1.714.0
 
-**See what memory gave an agent run or a coding reply.** The **From memory: 3** line you know from chat replies now sits on agent runs and coding replies too, so you can see what Iron Jarvis was given for them and correct it with **That's wrong**.
+**Ctrl K can do a simple request right in the search box.** Press Ctrl K and type a change in plain words, such as "turn on dark mode" or "pause the backup schedule". **See what memory gave an agent run or a coding reply.** The **From memory: 3** line you know from chat replies now sits on agent runs and coding replies too, so you can see what Iron Jarvis was given for them and correct it with **That's wrong**.
 
 ## v1.713.0
 
