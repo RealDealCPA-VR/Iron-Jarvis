@@ -4,7 +4,7 @@
 
 ## v1.714.0
 
-**See what memory gave an agent run or a coding reply.** The **From memory: 3** line you know from chat replies now sits on agent runs and coding replies too, so you can see what Iron Jarvis was given for them and correct it with **That's wrong**.
+**Check a coding tool's work in a Build terminal.** When you run Claude Code, Codex or another coding tool yourself in a Build terminal, Iron Jarvis can now check its work the way it checks a Build › Code reply. **See what memory gave an agent run or a coding reply.** The **From memory: 3** line you know from chat replies now sits on agent runs and coding replies too, so you can see what Iron Jarvis was given for them and correct it with **That's wrong**.
 
 ## v1.713.0
 

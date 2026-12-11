@@ -153,6 +153,10 @@ PC_ONLY_ROUTES: dict[tuple[str, str], str] = {
     ('POST', '/terminals'): 'terminals',
     ('GET', '/terminals/activity'): 'terminals',
     ('GET', '/terminals/ai-clis'): 'terminals',
+    # 22-d: Check this folder on a Build terminal
+    ('POST', '/terminals/{term_id}/check'): 'terminals',
+    ('POST', '/terminals/{term_id}/check/dismiss'): 'terminals',
+    ('POST', '/terminals/{term_id}/check/stop'): 'terminals',
     ('POST', '/terminals/launch'): 'terminals',
     ('POST', '/terminals/launch-with-tools'): 'terminals',
     ('DELETE', '/terminals/not-reopened/{term_id}'): 'terminals',

@@ -73,7 +73,7 @@ export function usePaneCheck(paneId: string, polled: PaneCheck | null | undefine
       setBusy(true);
       setError(null);
       try {
-        const got = await post<{ check?: unknown }>(`/terminals/${encodeURIComponent(paneId)}/${path}`, body);
+        const got = await post<{ check?: unknown }>(path, body);
         setPressed(paneCheckOf(got));
       } catch (e) {
         setError(e instanceof ApiError && e.status > 0 && e.message ? e.message : PRESS_FAILED_WORDS);
@@ -87,12 +87,12 @@ export function usePaneCheck(paneId: string, polled: PaneCheck | null | undefine
     view,
     busy,
     error,
-    press: () => send("check"),
-    run: (command: string) => send("check", { command }),
-    stop: () => send("check/stop"),
+    press: () => send(`/terminals/${encodeURIComponent(paneId)}/check`),
+    run: (command: string) => send(`/terminals/${encodeURIComponent(paneId)}/check`, { command }),
+    stop: () => send(`/terminals/${encodeURIComponent(paneId)}/check/stop`),
     dismiss: () => {
       setError(null);
-      return send("check/dismiss");
+      return send(`/terminals/${encodeURIComponent(paneId)}/check/dismiss`);
     },
   };
 }
