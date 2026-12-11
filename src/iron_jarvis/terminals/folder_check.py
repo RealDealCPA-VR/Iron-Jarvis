@@ -378,8 +378,6 @@ async def press(platform: Any, session: Any, command: "str | None" = None) -> "d
         p = _pane(pid, folder)
         if p.run is not None:
             return _view(p, False)
-    if _emergency(platform):
-        return _finish_now(pid, folder, PROOF.TESTS_NOT_RUN, PROOF.WHY_EMERGENCY)
     engine = getattr(platform, "engine", None)
     plan = await asyncio.to_thread(PROOF.decide, engine, folder)
     state = plan.get("state")

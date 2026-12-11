@@ -189,12 +189,24 @@ def test_quiet_with_nothing_printed_since_the_first_look_offers_nothing(repo, _c
     assert not offered(read(s))
 
 
-def test_a_folder_that_is_not_a_repository_is_never_offered(tmp_path, _clean):
+def test_a_folder_that_is_not_a_repository_is_never_offered(tmp_path, _clean, monkeypatch):
+    calls: list[str] = []
+    real = FC.snapshot
+
+    def counted(folder):
+        calls.append(folder)
+        return real(folder)
+
+    monkeypatch.setattr(FC, "snapshot", counted)
     folder = tmp_path / "plain"
     folder.mkdir()
     _m, s = terminal(folder)
     quiet_after_work(s, folder, _clean)
     assert not offered(read(s))
+    feed(s, "\n> ")
+    _clean.t += FC.READ_EVERY_S + 1
+    assert not offered(read(s))
+    assert len(calls) == 1  # looked at once: git is not asked again
 
 
 def test_a_plain_shell_is_never_offered(repo, _clean):
@@ -420,6 +432,26 @@ async def test_a_press_under_emergency_stop_runs_nothing(app, repo, tools, _clea
         app.state.platform.terminals.kill(tid)
 
 
+async def test_emergency_stop_turned_on_after_the_press_runs_nothing(app, repo, tools, _clean, monkeypatch):
+    """Emergency stop turned on after the press and before the command starts
+    (here: while the folder is looked at) is read right before the start."""
+    keep(app, repo, command(tools))
+    real = FC.snapshot
+
+    def flip(folder):
+        app.state.platform.config.autonomy_kill_switch = True
+        return real(folder)
+
+    monkeypatch.setattr(FC, "snapshot", flip)
+    async with client(app) as c:
+        tid = await open_terminal(c, repo)
+        assert (await c.post(f"/terminals/{tid}/check")).json()["check"]["state"] == "checking"
+        got = await done(c, tid)
+        assert got["why"] == "emergency" and got["line"] == "Not checked: Emergency stop is on."
+        assert runs(tools) == 0
+        app.state.platform.terminals.kill(tid)
+
+
 async def test_the_stop_press_ends_a_running_check(app, repo, tools, _clean):
     async with client(app) as c:
         tid = await _long(app, repo, tools, c)
@@ -468,3 +500,34 @@ async def test_a_press_on_a_terminal_that_is_not_open_is_refused(app, _clean):
     async with client(app) as c:
         r = await c.post("/terminals/nope/check")
         assert r.status_code == 404 and r.json()["detail"] == "That terminal is not open."
+
+
+# --------------------------------------------------------------------------- #
+# Chat reads the same record
+# --------------------------------------------------------------------------- #
+async def test_chat_reads_a_terminals_check_from_iron_jarviss_own_record(app, repo, tools, _clean):
+    """"Did the tests pass in my Claude Code terminal?" is answered from the
+    side line's record (``coding_reply_check`` with ``terminal``), and before
+    any check it says where the press is (it never starts one)."""
+    from iron_jarvis.settings import records_build as RB
+
+    p = app.state.platform
+    tool = next(t for t in RB.build_record_tools(p) if t.name == "coding_reply_check")
+    assert "terminal" in tool.input_schema["properties"]
+    keep(app, repo, command(tools))
+    async with client(app) as c:
+        tid = await open_terminal(c, repo)
+        await c.patch(f"/terminals/{tid}", json={"name": "builder"})
+        before = await tool.execute({"terminal": "builder"}, None)
+        assert before.ok and before.data["check"] is None
+        assert "has not checked this terminal's folder" in before.output and "Check this folder" in before.output
+        assert runs(tools) == 0
+        await c.post(f"/terminals/{tid}/check")
+        got = await done(c, tid)
+        after = await tool.execute({"terminal": "any"}, None)
+        assert after.ok and after.data["terminal"] == tid
+        assert after.output == (f"Build terminal \"builder\" in {repo}: {got['line']} (Iron Jarvis's own record, "
+                                f"written {got['at']}.)")
+        missing = await tool.execute({"terminal": "no such terminal"}, None)
+        assert not missing.ok and missing.error == "There is no open Build terminal that matches."
+        p.terminals.kill(tid)
