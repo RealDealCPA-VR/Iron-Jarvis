@@ -191,7 +191,7 @@ def test_each_file_is_built_alone_proven_and_started_the_way_a_person_would():
         assert said in check, said
 
 
-def test_the_dashboard_build_gets_the_heap_the_windows_build_has():
+def test_the_dashboard_build_gets_a_4_gb_heap():
     """v1.714.1: ``next build``'s type check ran out of Node's ~2 GB Linux heap
     (Linux release 48742782519). Its worker keeps NODE_OPTIONS, so the step sets it."""
     step = next(s for s in _doc()["jobs"]["build"]["steps"] if s.get("name") == "Build the dashboard")

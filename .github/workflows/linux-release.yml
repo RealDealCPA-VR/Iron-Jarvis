@@ -326,9 +326,9 @@ jobs:
       - name: Build the dashboard
         working-directory: dashboard
         # `next build` checks types in a worker that inherits NODE_OPTIONS. On
-        # this runner Node's own heap cap is about 2 GB (Windows gives 4 GB),
-        # and v1.714.0's type check ran out of it (run 48742782519): give it
-        # the 4 GB the Windows build already has.
+        # this runner Node's own heap cap was about 2 GB, and v1.714.0's type
+        # check ran out of it (run 48742782519; the same code built on
+        # Windows): give it 4 GB.
         env:
           NODE_OPTIONS: --max-old-space-size=4096
         run: |
