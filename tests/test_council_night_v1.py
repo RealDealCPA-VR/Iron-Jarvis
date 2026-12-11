@@ -471,3 +471,35 @@ async def test_emergency_stop_stops_every_seat_of_a_night_council(tmp_path, monk
     assert all(not t.running for t in svc.turns.values())
     card = _card(app, ended)
     assert [i["state"] for i in card["items"]] == ["stopped", "stopped"], card["items"]
+
+
+# --------------------------------------------------------------------------- #
+# askable in chat: "ask the council tonight" queues tool picks
+# --------------------------------------------------------------------------- #
+
+
+async def test_chat_queues_a_night_council_of_coding_tools_and_a_local_only_chat_never_does(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from iron_jarvis.providers import egress
+    from iron_jarvis.settings import records_build as RB
+
+    repo = make_calc_repo(tmp_path / "proj")
+    app = _app(tmp_path, monkeypatch)
+    _costs(monkeypatch)
+    _tools(app)
+    p = app.state.platform
+    tool = p.registry.get("night_task_add")
+    ctx = SimpleNamespace(project_id=None, session_id="chat", workspace=None)
+    args = {"words": TASK, "folder": str(repo), "try_on": TOOLS2}
+    with egress.local_only_scope(True):
+        out = await tool.execute(args, ctx)
+    assert not out.ok and out.error == RB.LOCAL_ONLY_NIGHT_TOOL, out
+    assert N.list_tasks(p.engine) == []
+    out = await tool.execute(args, ctx)
+    assert out.ok, out.error
+    assert [t["try_on"] for t in N.list_tasks(p.engine)] == [TOOLS2]
+    # The queue's own rules hold in chat too: a pay-per-use tool is refused.
+    _costs(monkeypatch, **{"codex-cli": "pay"})
+    out = await tool.execute({**args, "words": "another task"}, ctx)
+    assert not out.ok and "Codex is pay per use" in (out.error or ""), out
