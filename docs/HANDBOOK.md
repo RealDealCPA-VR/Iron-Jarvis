@@ -145,7 +145,7 @@ Chat**, which opens the conversation on the Chat page.
 
 **One chat a day.** Every Do it here of a day on this computer goes to one
 chat in your chat list, called **From search**; the next day starts a new
-one. Each request is sent on its own, with the page you are on. Local only
+one, and so does a request after you deleted or archived that day's chat. Each request is sent on its own, with the page you are on. Local only
 works as for a new chat: when "Start new chats local only" is on, or you last
 chose Local only for a new chat, the request stays on this PC; if that day's
 From search chat is not Local only by then, a new one is started for it. A
