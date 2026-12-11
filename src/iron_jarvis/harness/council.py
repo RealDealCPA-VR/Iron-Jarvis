@@ -692,7 +692,7 @@ async def prepare(d: Any, thread_id: str, task: str, seats: list[Any], *, row: A
         from . import folder_copies as FC
 
         # Next leaps 23-d: a plain folder that cannot be copied says why.
-        why = await asyncio.to_thread(FC.can_copy, S.folder_of(row)) if S.git_of(row) is None else ""
+        why = await asyncio.to_thread(FC.plain_problem, S.folder_of(row)) if S.git_of(row) is None else ""
         raise CouncilRefused(why if why and why != FC.NOT_MADE.format(why="no folder") else NO_COPIES, 409)
     setup = _setup_of(row)
     local_only = setup.get("local_only") is True
@@ -782,9 +782,10 @@ def _can_copy(row: Any) -> str:
     repository that can branch), :data:`COPIES_PLAIN` (next leaps 23-d: a
     session with no branch of its own in a folder that is NOT in a
     repository, or on a PC without git — ``folder_copies``), or "" (none: a
-    repository that cannot branch, a folder that cannot be copied). Said on
-    the start card, never only at Start. BLOCKING (a few git reads); unsure
-    = "" ."""
+    repository that cannot branch, a folder that cannot be copied or is too
+    big to copy: ``folder_copies.plain_problem``). Said on the start card,
+    never only at Start. BLOCKING (a few git reads; a bounded walk of a
+    plain folder); unsure = "" ."""
     from . import branches as B
     from . import folder_copies as FC
     from . import sessions as S
@@ -793,12 +794,12 @@ def _can_copy(row: Any) -> str:
         facts = S.git_of(row)
         folder = S.folder_of(row)
         if not B.git_path():
-            return COPIES_PLAIN if facts is None and folder and not FC.can_copy(folder) else ""
+            return COPIES_PLAIN if facts is None and folder and not FC.plain_problem(folder) else ""
         if facts is not None:
             return COPIES_GIT if not facts.get("removed_at") else ""
         info = B.inspect_folder(folder) if folder else {}
         if not info.get("repo"):
-            return COPIES_PLAIN if folder and not FC.can_copy(folder) else ""
+            return COPIES_PLAIN if folder and not FC.plain_problem(folder) else ""
         return COPIES_GIT if info.get("can_branch") else ""
     except Exception:  # noqa: BLE001
         return ""

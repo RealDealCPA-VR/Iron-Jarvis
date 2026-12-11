@@ -148,6 +148,14 @@ NEEDS_GIT = (
     "Trying on several models needs a git folder: each attempt works on its own branch. "
     "This session's folder is not in a git repository, so nothing started."
 )
+#: Next leaps 23-d (review 1): typed words in a folder that is NOT a
+#: repository. The council works there on plain copies from its chip (and
+#: from chat), so the refusal says so instead of "needs a git folder" alone.
+NEEDS_GIT_PLAIN = (
+    "Trying on several models by typed words needs a git folder, and this folder is not a git repository. "
+    "Pick them with Council… instead: there each attempt works on a plain copy of the folder. "
+    "Nothing started."
+)
 TOO_MANY = "At most three attempts run at once. Name up to three models; nothing started."
 NO_TASK = (
     "Say what to try, for example: “Try this with Claude and Codex: fix the failing test.” "
@@ -1187,18 +1195,21 @@ def start_point(row: Any, *, plain_ok: bool = False) -> StartPoint:
     yet is CARRIED into the attempts (:func:`snapshot_commit`). BLOCKING (a
     few git reads, one ``git add -A`` into a throwaway index).
 
-    Next leaps 23-d: ``plain_ok`` (a COUNCIL only — "Try on several models"
-    by words is refused as before): a session with no branch of its own in a
-    folder that is not in a repository (or on a PC without git) starts from
-    plain copies (:func:`_plain_start`)."""
+    Next leaps 23-d: ``plain_ok`` (a COUNCIL only): a session with no branch
+    of its own in a folder that is not in a repository (or on a PC without
+    git) starts from plain copies (:func:`_plain_start`). Without it (typed
+    "Try this with …") that folder is refused with :data:`NEEDS_GIT_PLAIN`,
+    which points to the council's own chip."""
     from . import branches as B
     from . import sessions as S
 
     facts = S.git_of(row)
     folder = S.folder_of(row)
     if not B.git_path():
-        if plain_ok and facts is None and folder:
-            return _plain_start(row, folder)
+        if facts is None and folder:
+            if plain_ok:
+                return _plain_start(row, folder)
+            raise AttemptsRefused(NEEDS_GIT_PLAIN, 409)
         raise AttemptsRefused(NEEDS_GIT, 409)
     if facts is not None:
         wt = Path(facts.get("worktree", ""))
@@ -1221,7 +1232,7 @@ def start_point(row: Any, *, plain_ok: bool = False) -> StartPoint:
     if not info.get("repo"):
         if plain_ok:
             return _plain_start(row, folder)
-        raise AttemptsRefused(NEEDS_GIT, 409)
+        raise AttemptsRefused(NEEDS_GIT_PLAIN, 409)
     if not info.get("can_branch"):
         raise AttemptsRefused(f"{info.get('note') or NEEDS_GIT} Nothing started.", 409)
     root = Path(info["root"])
@@ -3490,7 +3501,7 @@ def rewind_facts(messages: list[dict[str, Any]], turns: list[str], row: Any) -> 
 
 __all__ = [
     "Attempt", "AttemptsRefused", "EVENT", "EXCLUDED_TOOLS", "FINAL_STATES", "LINE_KEY",
-    "MAX_ATTEMPTS", "Menu", "NEEDS_GIT", "Plan", "Request", "StartPoint", "Target", "TOO_MANY",
+    "MAX_ATTEMPTS", "Menu", "NEEDS_GIT", "NEEDS_GIT_PLAIN", "Plan", "Request", "StartPoint", "Target", "TOO_MANY",
     "attempt_sid", "card_from_frames", "card_of", "ceiling_for", "changed_files", "check_target", "keep",
     "make_worktrees", "parse_request", "resolve", "run_attempts", "running_for", "saved_card",
     "start_point", "summary_words", "thread_of_attempt",

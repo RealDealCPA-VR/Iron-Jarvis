@@ -231,6 +231,8 @@ async def test_a_plain_folder_is_raced_kept_and_undone_and_its_bytes_match_the_s
     status, undone = await asgi(app, "POST", f"/build/sessions/{sid}/attempts/undo-keep", {"turn_id": "pf-1"})
     assert status == 200, undone
     assert snapshot(folder) == start
+    # The folder Keep made for the file it added went too (it is empty).
+    assert not (folder / "docs").exists()
     # What Keep had written is in the trash, never deleted.
     put_aside = sorted(p for p in (home_of(app) / "trash").rglob("*")
                        if p.is_file() and "council-undo" in p.parts)
@@ -366,17 +368,40 @@ async def test_a_folder_made_a_repository_after_the_card_is_a_change_and_nothing
     assert status == 200 and "plain" not in card
 
 
-async def test_try_on_several_models_by_words_is_still_refused_in_a_plain_folder(app, fake, tmp_path, monkeypatch):
+async def test_typed_try_on_words_in_a_plain_folder_point_to_the_council_and_nothing_starts(
+    app, fake, tmp_path, monkeypatch,
+):
+    """Typed "Try this with …" starts no copies (it is not the council's
+    start card), and its refusal is TRUE for this folder: the council's
+    chip works here on plain copies, so the sentence points there instead
+    of saying only "needs a git folder"."""
     from tests.test_build_sessions_v1367 import open_turn
 
     await enable(app)
     wire_models(app, monkeypatch, World({}))
+    svc = tools(app)
     folder = make_plain(tmp_path / "plain")
     view = await new_session(app, folder)
     status, raw = await open_turn(app, view["id"], {"text": "Try this with Claude and Codex: fix calc.py",
                                                     "turn_id": "pf-7"}, timeout=60.0)
-    assert status == 409 and json.loads(raw)["detail"] == A.NEEDS_GIT, raw
+    assert status == 409 and json.loads(raw)["detail"] == A.NEEDS_GIT_PLAIN, raw
+    assert A.NEEDS_GIT_PLAIN == (
+        "Trying on several models by typed words needs a git folder, and this folder is not a git repository. "
+        "Pick them with Council… instead: there each attempt works on a plain copy of the folder. "
+        "Nothing started.")
     assert not (home_of(app) / "workspaces" / "council").exists()
+    # And what it points to is true: the council's start card in this SAME
+    # session offers plain copies.
+    status, card = await plan_card(app, view["id"], seats=SEATS, task=TASK)
+    assert status == 200 and card["plain"]["words"] == FC.PLAIN_WORDS, card
+    # Picks a screen sent (not typed) get the git-folder sentence: they came
+    # from the chip itself, so "pick them with Council…" would not fit.
+    status, raw = await open_turn(app, view["id"], {
+        "text": "fix calc.py", "turn_id": "pf-7b",
+        "try_on": [{"provider": "codex-cli", "model": "gpt-5.5"}, {"provider": "claude-cli",
+                                                                  "model": "claude-sonnet-4-5"}]}, timeout=60.0)
+    assert status == 409 and json.loads(raw)["detail"] == A.NEEDS_GIT, raw
+    assert not (home_of(app) / "workspaces" / "council").exists() and svc.created == []
 
 
 # --------------------------------------------------------------------------- #
@@ -518,7 +543,7 @@ def test_a_plain_start_point_is_offered_to_the_council_only(tmp_path):
                                setup_json=json.dumps({"workspace_dir": str(folder)}))
     with pytest.raises(A.AttemptsRefused) as got:
         A.start_point(row)
-    assert str(got.value) == A.NEEDS_GIT
+    assert str(got.value) == A.NEEDS_GIT_PLAIN
     start = A.start_point(row, plain_ok=True)
     assert start.plain is True and start.folder == str(folder) and start.adopt is False and start.copy_id
 
@@ -574,3 +599,231 @@ async def test_build_codes_undo_keep_waits_for_the_folders_lock(app, tmp_path, m
     assert svc.live[row.id].claim == ""
     status, said = await asgi(app, "POST", f"/build/app/sessions/{row.id}/council/undo-keep", body)
     assert status == 200 and len(undone) == 1, said
+
+
+# --------------------------------------------------------------------------- #
+# review 1: Keep that fails partway, Undo with its copies gone, a session
+# that moved, a file the copy left out, the size on the start card, chat
+# --------------------------------------------------------------------------- #
+
+
+def _kept_copy(tmp_path: Path, copy_id: str) -> "tuple[Path, Path, dict[str, str]]":
+    """A plain folder, one copy of it, and in the copy: calc.py fixed, a new
+    file in a NEW folder, notes.txt removed. ``(home, folder, facts)``."""
+    home = tmp_path / "home"
+    folder = make_plain(tmp_path / "plain")
+    got = FC.make(home, str(folder), copy_id, 1)
+    copy = Path(got["copy"])
+    (copy / "calc.py").write_text(FIXED, encoding="utf-8", newline="\n")
+    (copy / "docs").mkdir()
+    (copy / "docs" / "new.txt").write_bytes(b"new\n")
+    (copy / "notes.txt").unlink()
+    return home, folder, {k: got[k] for k in ("copy", "manifest", "manifest_sha", "folder")}
+
+
+def _failing_write(monkeypatch, fail_on: "set[int]", exc: BaseException) -> list[str]:
+    """``folder_copies._write`` fails on the calls numbered in ``fail_on``
+    (1-based) AFTER it made the file's folder, as a full disk would."""
+    real = FC._write  # noqa: SLF001
+    calls: list[str] = []
+
+    def write(dest, data, mode_from=None):
+        calls.append(Path(dest).name)
+        if len(calls) in fail_on:
+            Path(dest).parent.mkdir(parents=True, exist_ok=True)
+            raise exc
+        return real(dest, data, mode_from=mode_from)
+
+    monkeypatch.setattr(FC, "_write", write)
+    return calls
+
+
+def test_a_keep_that_fails_partway_puts_every_file_back_and_keeps_no_record(tmp_path, monkeypatch):
+    home, folder, facts = _kept_copy(tmp_path, "c5")
+    before = snapshot(folder)
+    # Keep writes calc.py, then docs/new.txt (that write fails), then would
+    # remove notes.txt; the roll-back writes calc.py back (call 3).
+    calls = _failing_write(monkeypatch, {2}, OSError(28, "Disk full"))
+    with pytest.raises(FC.CopyRefused) as got:
+        FC.keep(home, facts, "Codex")
+    assert calls == ["calc.py", "new.txt", "calc.py"]
+    assert str(got.value) == FC.WRITE_FAILED.format(why="disk full", back=FC.PUT_BACK)
+    # The folder is byte for byte as before Keep: calc.py put back, notes.txt
+    # never removed, and the folder Keep made for new.txt taken away.
+    assert snapshot(folder) == before and not (folder / "docs").exists()
+    assert not list((home / "trash").rglob("keep.json"))
+    # The copy is still there to keep later.
+    assert Path(facts["copy"]).is_dir()
+
+
+def test_a_keep_that_fails_for_any_reason_puts_every_file_back(tmp_path, monkeypatch):
+    """Not only a file's failure: anything raised while writing rolls back."""
+    home, folder, facts = _kept_copy(tmp_path, "c6")
+    before = snapshot(folder)
+    _failing_write(monkeypatch, {2}, RuntimeError("boom"))
+    with pytest.raises(FC.CopyRefused) as got:
+        FC.keep(home, facts, "Codex")
+    assert str(got.value) == FC.WRITE_FAILED.format(why="something went wrong while writing", back=FC.PUT_BACK)
+    assert snapshot(folder) == before and not (folder / "docs").exists()
+
+
+def test_a_keep_whose_roll_back_fails_names_the_file_and_where_its_copy_is(tmp_path, monkeypatch):
+    home, folder, facts = _kept_copy(tmp_path, "c7")
+    _failing_write(monkeypatch, {2, 3}, OSError(28, "Disk full"))
+    with pytest.raises(FC.CopyRefused) as got:
+        FC.keep(home, facts, "Codex")
+    (trash,) = [p for p in (home / "trash").rglob("council") if p.is_dir()]
+    assert str(got.value) == FC.WRITE_FAILED.format(
+        why="disk full", back=FC.NOT_PUT_BACK.format(names="calc.py", trash=str(trash)))
+    # Its earlier bytes are where the sentence says.
+    assert (trash / "files" / "calc.py").read_bytes() == BUGGY
+
+
+def test_keep_refuses_a_new_file_the_copy_left_out_with_its_own_reason(tmp_path, monkeypatch):
+    """A file the copy LEFT OUT (here: too large) is in the folder; the
+    attempt makes a small file of that name. Nothing in the folder changed
+    since, so the refusal says the copy left it out, not that it changed."""
+    from iron_jarvis.harness import night_commit as NC
+
+    monkeypatch.setattr(NC, "MAX_COMMIT_FILE_BYTES", 1000)
+    home = tmp_path / "home"
+    folder = make_plain(tmp_path / "plain")
+    (folder / "big.bin").write_bytes(b"x" * 2000)
+    got = FC.make(home, str(folder), "c8", 1)
+    assert any(x["path"] == "big.bin" for x in got["left_out"]), got["left_out"]
+    facts = {k: got[k] for k in ("copy", "manifest", "manifest_sha", "folder")}
+    (Path(got["copy"]) / "big.bin").write_bytes(b"y" * 10)
+    before = snapshot(folder)
+    with pytest.raises(FC.CopyRefused) as refused:
+        FC.keep(home, facts, "Codex")
+    assert str(refused.value) == FC.LEFT_OUT_THERE.format(names="big.bin")
+    assert snapshot(folder) == before and not list((home / "trash").rglob("keep.json"))
+    # A real change in the folder still says CHANGED_SINCE (it comes first).
+    (Path(got["copy"]) / "calc.py").write_text(FIXED, encoding="utf-8", newline="\n")
+    (folder / "calc.py").write_bytes(b"mine\n")
+    with pytest.raises(FC.CopyRefused) as refused:
+        FC.keep(home, facts, "Codex")
+    assert str(refused.value) == FC.CHANGED_SINCE.format(names="calc.py")
+
+
+async def test_undo_with_keeps_copies_gone_from_the_trash_is_refused_and_nothing_changes(
+    app, fake, tmp_path, monkeypatch,
+):
+    await enable(app)
+    wire_models(app, monkeypatch, World({}))
+    tools(app)
+    folder = make_plain(tmp_path / "plain")
+    sid, _card, _result = await council_in(app, folder, "pf-8")
+    status, kept = await asgi(app, "POST", f"/build/sessions/{sid}/attempts/keep",
+                              {"turn_id": "pf-8", "attempt": "try2"})
+    assert status == 200, kept
+    after_keep = snapshot(folder)
+    (record,) = keep_records(app)
+    files = record.parent / "files"
+    # One copy CHANGED in the trash: refused, nothing changed.
+    (files / "notes.txt").write_bytes(b"not what it was\n")
+    status, body = await asgi(app, "POST", f"/build/sessions/{sid}/attempts/undo-keep", {"turn_id": "pf-8"})
+    assert status == 409 and body["detail"] == FC.UNDO_LOST.format(names="notes.txt"), body
+    assert snapshot(folder) == after_keep
+    # One copy GONE from the trash: refused, nothing changed.
+    (files / "notes.txt").write_bytes(b"old notes\n")
+    (files / "calc.py").unlink()
+    status, body = await asgi(app, "POST", f"/build/sessions/{sid}/attempts/undo-keep", {"turn_id": "pf-8"})
+    assert status == 409 and body["detail"] == FC.UNDO_LOST.format(names="calc.py"), body
+    assert snapshot(folder) == after_keep
+    # Put back, Undo works (the refusals used nothing up).
+    (files / "calc.py").write_bytes(BUGGY)
+    status, body = await asgi(app, "POST", f"/build/sessions/{sid}/attempts/undo-keep", {"turn_id": "pf-8"})
+    assert status == 200, body
+    assert (folder / "calc.py").read_bytes() == BUGGY and (folder / "notes.txt").read_bytes() == b"old notes\n"
+
+
+def _set_folder(app, sid: str, folder: Path) -> None:
+    from iron_jarvis.core.db import session_scope
+    from iron_jarvis.core.models import ChatThreadRecord
+
+    with session_scope(app.state.platform.engine) as db:
+        row = db.get(ChatThreadRecord, sid)
+        setup = json.loads(row.setup_json or "{}")
+        setup["workspace_dir"] = str(folder)
+        row.setup_json = json.dumps(setup)
+        db.add(row)
+        db.commit()
+
+
+async def test_keep_is_refused_once_the_session_works_in_another_folder(app, fake, tmp_path, monkeypatch):
+    await enable(app)
+    wire_models(app, monkeypatch, World({}))
+    tools(app)
+    folder = make_plain(tmp_path / "plain")
+    other = make_plain(tmp_path / "other")
+    sid, _card, result = await council_in(app, folder, "pf-9")
+    before, before_other = snapshot(folder), snapshot(other)
+    _set_folder(app, sid, other)
+    status, body = await asgi(app, "POST", f"/build/sessions/{sid}/attempts/keep",
+                              {"turn_id": "pf-9", "attempt": "try2"})
+    assert status == 409 and body["detail"] == A.KEEP_PLAIN_MOVED, body
+    assert snapshot(folder) == before and snapshot(other) == before_other and keep_records(app) == []
+    assert all(Path(i["copy"]["copy"]).is_dir() for i in result["items"])
+    # Back in its folder, Keep works.
+    _set_folder(app, sid, folder)
+    status, body = await asgi(app, "POST", f"/build/sessions/{sid}/attempts/keep",
+                              {"turn_id": "pf-9", "attempt": "try2"})
+    assert status == 200, body
+    assert (folder / "calc.py").read_text(encoding="utf-8") == FIXED
+
+
+async def test_a_plain_folder_too_big_to_copy_is_said_on_the_start_card(app, fake, tmp_path, monkeypatch):
+    await enable(app)
+    wire_models(app, monkeypatch, World({}))
+    svc = tools(app)
+    folder = make_plain(tmp_path / "plain")
+    view = await new_session(app, folder)
+    monkeypatch.setattr(FC, "MAX_FILES", 2)
+    status, body = await plan_card(app, view["id"], seats=SEATS, task=TASK)
+    assert status == 409 and body["detail"] == FC.TOO_BIG.format(what="more than 2 files"), body
+    assert svc.created == [] and not (home_of(app) / "workspaces" / "council").exists()
+    # The bytes too (files a copy would hold, by size).
+    monkeypatch.setattr(FC, "MAX_FILES", 10_000)
+    monkeypatch.setattr(FC, "MAX_BYTES", 10)
+    status, body = await plan_card(app, view["id"], seats=SEATS, task=TASK)
+    assert status == 409 and body["detail"] == FC.TOO_BIG.format(what="more than 1 GB of files"), body
+    # Within the limits: the card offers plain copies.
+    monkeypatch.setattr(FC, "MAX_BYTES", 1024 * 1024 * 1024)
+    status, body = await plan_card(app, view["id"], seats=SEATS, task=TASK)
+    assert status == 200 and body["plain"]["words"] == FC.PLAIN_WORDS, body
+
+
+async def test_chat_starts_the_council_in_a_plain_folder_on_plain_copies(app, fake, tmp_path, monkeypatch):
+    """The chat door (``council_start``): the approval card is the start
+    card with the plain-copy line, and Allow once runs the council in a new
+    Chat › Code session in that folder, every attempt on a plain copy."""
+    from tests.test_council_chat_v1 import card_of_turn, chat_code_sessions, chat_model, run_stream
+
+    await enable(app)
+    wire_models(app, monkeypatch, World({}))
+    svc = tools(app)
+    folder = make_plain(tmp_path / "plain")
+    start = snapshot(folder)
+    before = {r.id for r in chat_code_sessions(app)}
+    chat_model(app, monkeypatch, [{"folder": str(folder), "task": TASK, "seats": ["Claude Code", "Codex"]}])
+    frames, order = await run_stream(app, "ask the council to fix calc.py in my plain folder", "approve_for_me",
+                                     decision="once")
+    approvals = [d for k, d in order if k == "approval"]
+    assert len(approvals) == 1 and approvals[0]["tool"] == "council_start", order
+    assert FC.PLAIN_WORDS in approvals[0]["cost_note"]
+    made = [r for r in chat_code_sessions(app) if r.id not in before]
+    assert len(made) == 1 and S.folder_of(made[0]) == str(folder)
+    sid = made[0].id
+    row = S.get_row(app.state.platform.engine, sid)
+    (turn,) = [m.get("turnId") for m in S._messages(row) if m.get("role") == "user"]  # noqa: SLF001
+    card = await card_of_turn(app, sid, turn)
+    assert card["council"] is True and card["plain"] is True
+    council_root = (home_of(app) / "workspaces" / "council").resolve()
+    for item in card["items"]:
+        assert "git" not in item or not item["git"]
+        assert Path(item["copy"]["copy"]).resolve().parent.parent == council_root
+        assert item["copy"]["folder"] == str(folder)
+    assert len(svc.created) == 2
+    # The folder is untouched until Keep.
+    assert snapshot(folder) == start

@@ -108,6 +108,12 @@ CHANGED_SINCE = (
     "Your folder changed since the attempts' copies were made, so keeping one now would lose your newer "
     "work: {names}. Nothing was changed. Undo those changes, or ask the council again."
 )
+#: Keep refused: the attempt made a file whose name your folder holds, but
+#: the copy had left that file out (too large, or it looks like a secret).
+LEFT_OUT_THERE = (
+    "Your folder has {names}, which the attempts' copies left out, so the attempt's own file of that name "
+    "was not written over it. Nothing was changed."
+)
 FOLDER_GONE = "Your folder is not there any more, so nothing was kept."
 WRITE_FAILED = "The kept attempt's files could not all be written ({why}). {back}"
 TRASH_FIRST_FAILED = "Your files could not be copied to the trash first ({why}). Nothing was changed."
@@ -275,6 +281,44 @@ def can_copy(folder: str) -> str:
     return ""
 
 
+def fits(folder: str) -> str:
+    """Why ``folder`` is too big for plain copies ("" = it fits): more than
+    :data:`MAX_FILES` files the screen lets through, or more than
+    :data:`MAX_BYTES` bytes of the files a copy would hold (by size; files
+    larger than the night commit's limit are left out of a copy, so not
+    counted). The start card reads it, so the limits are said BEFORE Start.
+    Bounded: it stops at the first limit passed. BLOCKING (a walk and a stat
+    per file)."""
+    from .night_commit import secret_name
+
+    root = Path(str(folder or ""))
+    try:
+        names, _left = _walk(root)
+    except CopyRefused as exc:
+        return str(exc)
+    except OSError:
+        return ""
+    total = 0
+    limit = _max_read()
+    for rel in names:
+        try:
+            size = (root / rel).lstat().st_size
+        except OSError:
+            continue
+        if size > limit or secret_name(rel):
+            continue
+        total += size
+        if total > MAX_BYTES:
+            return TOO_BIG.format(what="more than 1 GB of files")
+    return ""
+
+
+def plain_problem(folder: str) -> str:
+    """Why ``folder`` cannot get plain copies ("" = it can): how it is
+    written (:func:`can_copy`), then its size (:func:`fits`). BLOCKING."""
+    return can_copy(folder) or fits(folder)
+
+
 def home_of(platform: Any) -> Path:
     home = getattr(getattr(platform, "config", None), "home", None)
     if not home:
@@ -356,7 +400,10 @@ def make(home: Path, folder: str, copy_id: str, n: int) -> dict[str, Any]:
             out.write_bytes(data)
             _copy_mode(p, out)
             hashes[rel] = _hash(data)
-        sha = _write_json(manifest, {"folder": str(src), "copy": str(dest), "files": hashes})
+        # The names the copy left out ride the manifest too: Keep tells a
+        # file the copy never held from a file changed since (review 1).
+        sha = _write_json(manifest, {"folder": str(src), "copy": str(dest), "files": hashes,
+                                     "left_out": [str(x["path"]) for x in left]})
     except CopyRefused:
         _remove_quietly(dest, manifest)
         raise
@@ -739,7 +786,14 @@ def keep(home: Path, facts: "dict[str, str] | None", label: str) -> dict[str, An
     targets = {rel: _target(folder, rel) for rel in todo}
     moved_on = [rel for rel in todo if _now_hash(targets[rel]) != start.get(rel)]
     if moved_on:
-        raise CopyRefused(CHANGED_SINCE.format(names=_names(sorted(moved_on))))
+        # A NEW file whose name the copy left out (too large, or it looks
+        # like a secret) did not change since: the copy never held it.
+        left_names = _left_out_names(man)
+        never_held = [rel for rel in moved_on if rel not in start and _was_left_out(rel, left_names)]
+        changed_since = [rel for rel in moved_on if rel not in never_held]
+        if changed_since:
+            raise CopyRefused(CHANGED_SINCE.format(names=_names(sorted(changed_since))))
+        raise CopyRefused(LEFT_OUT_THERE.format(names=_names(sorted(never_held))))
     trash = _stamp_dir(home, TRASH_KIND)
     files_dir = trash / "files"
     rows: list[dict[str, Any]] = []
@@ -756,6 +810,9 @@ def keep(home: Path, facts: "dict[str, str] | None", label: str) -> dict[str, An
     except OSError as exc:
         raise CopyRefused(TRASH_FIRST_FAILED.format(why=_os_words(exc))) from None
     done: list[dict[str, Any]] = []
+    #: The folders Keep made for the files it added (posix, parents first):
+    #: a failed Keep and Undo Keep take them away again while they are empty.
+    made_dirs: list[str] = []
     try:
         for rel in sorted(todo):
             dest = targets[rel]
@@ -769,26 +826,88 @@ def keep(home: Path, facts: "dict[str, str] | None", label: str) -> dict[str, An
                 data = src.read_bytes()
                 if _hash(data) != got["hashes"][rel]:
                     raise CopyRefused(CHANGED_SINCE.format(names=rel))
+                made_dirs.extend(_missing_dirs(folder, rel))
                 _write(dest, data, mode_from=src)
                 row = {"path": rel, "kind": "changed" if rel in start else "new",
                        "before": start.get(rel), "after": got["hashes"][rel]}
             done.append(row)
             rows.append(row)
-    except (OSError, CopyRefused) as exc:
+    except Exception as exc:  # noqa: BLE001 — ANY failure puts back what was written
         if not done:
+            _remove_empty_dirs(folder, made_dirs)
             if isinstance(exc, CopyRefused):
                 raise
-            raise CopyRefused(WRITE_FAILED.format(why=_os_words(exc), back=NOTHING_CHANGED)) from None
+            raise CopyRefused(WRITE_FAILED.format(why=_fail_words(exc), back=NOTHING_CHANGED)) from None
         left = _roll_back(folder, files_dir, done)
+        _remove_empty_dirs(folder, made_dirs)
         back = PUT_BACK if not left else NOT_PUT_BACK.format(names=_names(left), trash=str(trash))
-        why = str(exc) if isinstance(exc, CopyRefused) else _os_words(exc)
+        why = str(exc) if isinstance(exc, CopyRefused) else _fail_words(exc)
         raise CopyRefused(WRITE_FAILED.format(why=why.rstrip("."), back=back)) from None
-    record = {"folder": str(folder), "files": rows, "trash": str(trash)}
+    record = {"folder": str(folder), "files": rows, "trash": str(trash), "dirs": made_dirs}
     sha = _write_json(trash / "keep.json", record)
     return {"written": [r["path"] for r in rows if r["kind"] != "removed"],
             "removed": [r["path"] for r in rows if r["kind"] == "removed"],
             "trash": str(trash), "record": str(trash / "keep.json"), "record_sha": sha,
             "left_out": list(got["left_out"])}
+
+
+def _left_out_names(man: dict[str, Any]) -> list[str]:
+    """The names the copy left out (its manifest's own list; [] for a copy
+    made before the list was kept)."""
+    raw = man.get("left_out")
+    return [str(x) for x in raw if isinstance(x, str)] if isinstance(raw, list) else []
+
+
+def _was_left_out(rel: str, names: list[str]) -> bool:
+    """Was ``rel`` left out of the copy (named itself, or under a folder the
+    copy left out)? Case is ignored where the PC ignores it."""
+    want = os.path.normcase(rel)
+    for n in names:
+        n = os.path.normcase(n)
+        if want == n or (n.endswith("/") and want.startswith(n)):
+            return True
+    return False
+
+
+def _missing_dirs(folder: Path, rel: str) -> list[str]:
+    """The folders on the way to ``rel`` that are not in ``folder`` yet
+    (posix, parents first)."""
+    out: list[str] = []
+    parts = PurePosixPath(rel).parts[:-1]
+    for i in range(1, len(parts) + 1):
+        sub = "/".join(parts[:i])
+        if not os.path.lexists(folder.joinpath(*parts[:i])):
+            out.append(sub)
+    return out
+
+
+def _remove_empty_dirs(folder: Path, dirs: list[str]) -> list[str]:
+    """Take away the folders Keep made (deepest first), each only while it
+    is EMPTY, a real folder and inside ``folder``: answers the ones that
+    stay (something else is in them now)."""
+    stayed: list[str] = []
+    for rel in sorted({d for d in dirs if isinstance(d, str) and d}, key=lambda d: (-d.count("/"), d)):
+        try:
+            p = _target(folder, rel + "/x").parent
+        except CopyRefused:
+            continue
+        try:
+            if not os.path.lexists(p):
+                continue
+            if _is_link(p) or not p.is_dir():
+                stayed.append(rel)
+                continue
+            p.rmdir()
+        except OSError:
+            stayed.append(rel)
+    return stayed
+
+
+def _fail_words(exc: BaseException) -> str:
+    """Why a write failed, in words (any failure, not only a file's)."""
+    if isinstance(exc, OSError):
+        return _os_words(exc)
+    return "something went wrong while writing"
 
 
 def _roll_back(folder: Path, files_dir: Path, done: list[dict[str, Any]]) -> list[str]:
@@ -828,7 +947,8 @@ def undo(home: Path, kept: "dict[str, str] | None", folder: str) -> dict[str, An
     """UNDO KEEP (a person's press; the caller holds the folder's lock): every
     file Keep wrote or removed goes back to how it was, from the copies Keep
     put in the trash — only while each is still EXACTLY as Keep left it
-    (else refused, nothing changed). A file Keep added moves to the trash.
+    (else refused, nothing changed). A file Keep added moves to the trash,
+    and a folder Keep made for it goes while it is empty.
     Answers ``{restored, trash}``. Raises :class:`CopyRefused`. BLOCKING."""
     if not kept:
         raise CopyRefused(UNDO_NONE)
@@ -883,7 +1003,7 @@ def undo(home: Path, kept: "dict[str, str] | None", folder: str) -> dict[str, An
             else:
                 dest.unlink()
             done.append((r, now))
-    except (OSError, CopyRefused) as exc:
+    except Exception as exc:  # noqa: BLE001 — ANY failure puts back what was undone
         left: list[str] = []
         for r, now in reversed(done):
             dest = targets[r["path"]]
@@ -898,10 +1018,13 @@ def undo(home: Path, kept: "dict[str, str] | None", folder: str) -> dict[str, An
         if not done:
             if isinstance(exc, CopyRefused):
                 raise
-            raise CopyRefused(UNDO_FAILED.format(why=_os_words(exc), back=NOTHING_CHANGED)) from None
+            raise CopyRefused(UNDO_FAILED.format(why=_fail_words(exc), back=NOTHING_CHANGED)) from None
         back = PUT_BACK if not left else NOT_PUT_BACK.format(names=_names(left), trash=str(out_trash))
-        why = str(exc) if isinstance(exc, CopyRefused) else _os_words(exc)
+        why = str(exc) if isinstance(exc, CopyRefused) else _fail_words(exc)
         raise CopyRefused(UNDO_FAILED.format(why=why.rstrip("."), back=back)) from None
+    # The folders Keep made for the files it added go too, while empty.
+    dirs = rec.get("dirs")
+    _remove_empty_dirs(where, [d for d in dirs if isinstance(d, str)] if isinstance(dirs, list) else [])
     return {"restored": [r["path"] for r in rows], "trash": str(out_trash) if out_trash.exists() else ""}
 
 
@@ -941,6 +1064,7 @@ def trash_copy(home: Path, facts: "dict[str, str] | None") -> str:
 __all__ = [
     "CHANGED_SINCE", "CopyRefused", "GONE", "MAKE_REPO", "MAX_BYTES", "MAX_FILES", "NOT_A_REPO", "PLAIN_WORDS",
     "TAMPERED", "TOO_BIG", "UNDO_CHANGED", "UNDO_LOST", "UNDO_NONE", "can_copy", "change_text", "changed_lines",
-    "changed_names", "changes", "clean", "clean_keep", "is_live", "keep", "make", "make_all", "screened",
+    "changed_names", "changes", "clean", "clean_keep", "fits", "is_live", "keep", "make", "make_all",
+    "plain_problem", "screened",
     "skipped", "skipped_dir", "trash_copy", "undo",
 ]

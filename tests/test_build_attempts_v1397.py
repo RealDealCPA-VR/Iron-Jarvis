@@ -501,7 +501,9 @@ async def test_a_folder_that_is_not_a_git_repository_is_refused_in_words(app, fa
     view = await new_session(app, plain)
     status, raw = await open_turn(app, view["id"], {"text": TASK, "turn_id": "ng-1"})
     assert status == 409, raw
-    assert json.loads(raw)["detail"] == A.NEEDS_GIT
+    # Next leaps 23-d: typed words in a plain folder point to the council,
+    # which works there on plain copies.
+    assert json.loads(raw)["detail"] == A.NEEDS_GIT_PLAIN
     assert "Trying on several models needs a git folder" in A.NEEDS_GIT
     assert world.calls == []
     assert not any(m.get("role") == "user" for m in messages_of(app, view["id"]))
