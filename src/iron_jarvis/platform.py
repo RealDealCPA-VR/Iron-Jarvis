@@ -1997,6 +1997,12 @@ def build_platform(
     from .media.jobs import MediaJobs as _MediaJobs
 
     platform.media_jobs = _MediaJobs(platform)
+    # Next leaps 11-c (D-11.3): an alert on a phone destination ends with the
+    # link that opens its page on a paired phone (``phone/links``): read at
+    # alert time (the door is made later, by the daemon's lifespan).
+    from .phone.links import page_link as _page_link
+
+    notifier.page_link = lambda event: _page_link(platform, event)
     # Iron-Proxy (v1.301.0): constructed always (cheap: no disk, no network,
     # no process); it does nothing until the switch is on and the daemon's
     # lifespan watch loop (or POST /iron-proxy/enable) starts it.
@@ -2323,9 +2329,27 @@ def build_platform(
 
     platform.settle_stopped_waiting = _settle_stopped_waiting
 
+    async def _schedule_link(task) -> str:
+        """Next leaps 11-c (D-11.3): the link a schedule that reports to a
+        chat (idea 39) ends its line with on a phone destination, "" for
+        none. Read off the loop (the paired phones, the network cards)."""
+        from .agents import chat_delivery as _cd
+        from .phone import links as _links
+
+        chat = _cd.clean_chat_thread_id(getattr(task, "chat_thread_id", "") or "")
+        if not chat:
+            return ""
+        try:
+            notifier = platform.notifier
+            if not any(_links.is_phone_destination(notifier.get(n)) for n in notifier.channels()):
+                return ""
+            return await asyncio.to_thread(_links.chat_link, platform, chat)
+        except Exception:  # noqa: BLE001 — a line never fails over its link
+            return ""
+
     def _deliver_outcome(
         task, payload: dict, status: str, detail: str, *, bell_says: bool = False,
-        asked: str = "", picture: str = "",
+        asked: str = "", picture: str = "", link: str = "",
     ) -> None:
         # A schedule is explicit intent, so the default audience is EVERY
         # destination ("This PC" included) — the pre-v1.119 default (default
@@ -2375,7 +2399,10 @@ def build_platform(
                 skip = question_destinations(platform.notifier, asked)
                 targets = [t for t in targets if t not in skip]
             if targets:
-                platform.notifier.notify(message, targets)
+                # Next leaps 11-c (D-11.3): a schedule that reports to a chat
+                # ends its line with that chat's link on a phone destination
+                # (``_schedule_link``); every other destination: the line.
+                platform.notifier.notify_linked(message, targets, link)
         except Exception:  # noqa: BLE001
             pass
 
@@ -3470,6 +3497,7 @@ def build_platform(
                     task, payload, "error", _phone_words(kept_home, fired, detail),
                     bell_says=_bell_says(fired, "error"),
                     picture=str((fired.get("replay") or {}).get("picture_path") or ""),
+                    link=await _schedule_link(task),
                 )
                 # 10-c: a recorded task's proof picture still goes (its files: no).
                 await _send_run_files(task, payload, "error", fired)
@@ -3484,6 +3512,7 @@ def build_platform(
                     bell_says=_bell_says(fired, status),
                     asked=str(fired.get("asked") or ""),
                     picture=str((fired.get("replay") or {}).get("picture_path") or ""),
+                    link=await _schedule_link(task),
                 )
                 # 10-c: "Send its files to my phone", after the outcome line.
                 await _send_run_files(task, payload, status, fired)

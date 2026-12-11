@@ -243,6 +243,7 @@ EVENT_WORDS: dict[str, str] = {
     "phone.paired": "A phone was paired with this PC",
     "phone.changed": "A paired phone was switched off, renamed, removed or signed in again",
     "phone.pressed": "A coding press was made on your paired phone",
+    "phone.secure_address": "The secure address for your phone was turned on or off",
     "phone.code_ended": "A code for your phone was typed wrong too often and stopped working",
     "model.download.progress": "A model download moved on",
     "model.download.ended": "A model download ended",
@@ -1314,6 +1315,11 @@ class Notifier:
         #: chat) — set by the daemon (``create_app``); None reads the stamp
         #: alone.
         self.engine: Any = None
+        #: Next leaps 11-c (D-11.3): the link an alert ends with on a phone
+        #: destination (``phone/links.page_link``, bound to the platform by
+        #: ``build_platform``): event -> link, "" for none. None (a notifier
+        #: no platform built) adds no link.
+        self.page_link: Callable[[Any], str] | None = None
         #: v1.455.0 review: turn id -> the newest provider failure inside that
         #: chat turn, held until the turn ends (:meth:`_said_at_turn_end`).
         self._turn_failures: dict[str, tuple[Any, dict]] = {}
@@ -1375,6 +1381,53 @@ class Notifier:
             except Exception as exc:  # a channel must never break the fan-out
                 results[name] = {"ok": False, "detail": f"{type(exc).__name__}: {exc}"}
         return results
+
+    def notify_linked(
+        self,
+        message: str,
+        channels: list[str] | None,
+        link: str,
+        *,
+        buttons: "dict[str, list[tuple[str, str]]] | None" = None,
+    ) -> dict[str, dict[str, Any]]:
+        """Next leaps 11-c (D-11.3): :meth:`notify`, with ``link`` as the
+        message's last line on each PHONE destination
+        (``phone/links.is_phone_destination``: Telegram, Slack, Discord,
+        email); "This PC" and every other destination get the message as it
+        is. An empty ``link`` is :meth:`notify` exactly."""
+        if not link:
+            return self.notify(message, channels, buttons=buttons) if buttons else self.notify(message, channels)
+        from ..phone.links import is_phone_destination, with_link
+
+        targets = self._targets(channels)
+        phone = [n for n in targets if is_phone_destination(self._channels.get(n))]
+        rest = [n for n in targets if n not in phone]
+        results: dict[str, dict[str, Any]] = {}
+        for names, words in ((rest, message), (phone, with_link(message, link))):
+            if not names:
+                continue
+            row = {n: b for n, b in (buttons or {}).items() if n in names}
+            results.update(self.notify(words, names, buttons=row) if row else self.notify(words, names))
+        return results
+
+    def link_for(self, event: Any, targets: list[str] | None = None) -> str:
+        """The link an alert about ``event`` ends with on a phone destination
+        (:attr:`page_link`), "" for none, and "" without asking when none of
+        ``targets`` (when given) is a phone destination. BLOCKING (the bus
+        runs alerts off the loop). Never raises."""
+        fn = self.page_link
+        if fn is None:
+            return ""
+        try:
+            if targets is not None:
+                from ..phone.links import is_phone_destination
+
+                if not any(is_phone_destination(self._channels.get(n)) for n in targets):
+                    return ""
+            return str(fn(event) or "")
+        except Exception:  # noqa: BLE001 — an alert never fails over its link
+            log.debug("an alert's link could not be made", exc_info=True)
+            return ""
 
     def notify_file(
         self,
@@ -1617,7 +1670,10 @@ class Notifier:
             # a press can be answered.
             rows = self._approval_buttons(targets, _ask_payload if isinstance(_ask_payload, dict) else {})
             if rows:
-                return self.notify(self._formatter(_title_only(event)), targets, buttons=rows)
+                # 11-c: the card's line ends with the link to that card on
+                # a phone destination, buttons and all.
+                return self.notify_linked(self._formatter(_title_only(event)), targets,
+                                          self.link_for(event, targets), buttons=rows)
         elif etype in (EventType.BUILD_TURN_FINISHED, EventType.BUILD_TURN_STALLED,
                        EventType.BUILD_NIGHT_SUMMARY, EventType.BUILD_CI_DONE,
                        EventType.REFLEX_FAILED):
@@ -1630,4 +1686,7 @@ class Notifier:
             targets = self.without_desktop(targets)
         if not targets:
             return {}
-        return self.notify(self._formatter(_title_only(event)), targets)
+        # Next leaps 11-c (D-11.3): on a phone destination the line ends with
+        # the link that opens its page in Iron Jarvis on a paired phone
+        # (Local only work: its title line, and the link).
+        return self.notify_linked(self._formatter(_title_only(event)), targets, self.link_for(event, targets))

@@ -16,6 +16,13 @@ the door puts on what it hands in (``phone.context.from_phone``).
 * ``PATCH /phone/devices/{id}`` (name), ``POST /phone/devices/{id}/off``
   (also closes that phone's open sockets at once), ``DELETE
   /phone/devices/{id}``.
+* Next leaps 11-c, the secure address (``phone/secure``): ``GET
+  /phone/secure`` (whether the ``tailscale`` program is here, this PC's name
+  in the tailnet, whether the door already has its https address; read only
+  while the door is open), ``POST /phone/secure {confirm}`` (ASKS FIRST:
+  without ``confirm`` it answers 409 with the ask and runs nothing; a
+  Tailscale that is missing, stopped or without HTTPS certificates is refused
+  in words), ``POST /phone/secure/off``.
 """
 
 from __future__ import annotations
@@ -31,6 +38,7 @@ from pydantic import BaseModel, ConfigDict
 from ...peers import codes as C
 from ...phone import devices as D
 from ...phone import network as N
+from ...phone import secure as S
 from ...phone.context import from_phone
 
 log = logging.getLogger("iron_jarvis.daemon.phone")
@@ -59,6 +67,12 @@ class RenameBody(BaseModel):
     name: str
 
 
+class SecureBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    #: The card's ask was answered yes ("Use it"). Without it nothing runs.
+    confirm: bool = False
+
+
 def _refuse_phone(request: Request) -> None:
     if from_phone(request.scope):
         raise HTTPException(status_code=403, detail=NOT_FROM_PHONE)
@@ -82,18 +96,30 @@ def view(d: Any) -> dict[str, Any]:
         if active:
             code = {"shown": C.shown(active[0]), "expires_at": active[1].isoformat()}
     phones = D.store_for(d.platform).list()
+    door_port = state.get("port") or port
+    pair_urls = [N.pair_address(a, door_port) for a in addresses]
+    # 11-c: with its secure address the door is opened there, and the code
+    # and its QR lead there (the record; GET /phone/secure puts it right).
+    secure_name = S.recorded_name(d.platform, door_port) if addresses and state.get("running") else ""
+    if secure_name:
+        addresses, pair_urls = [secure_name], [S.pair_url(secure_name)]
     return {
         "on": on,
         "running": bool(state.get("running")),
-        "port": state.get("port") or port,
+        "port": door_port,
         "error": state.get("error") or "",
         "addresses": addresses,
-        "pair_urls": [N.pair_address(a, state.get("port") or port) for a in addresses],
+        "pair_urls": pair_urls,
+        "secure_address": f"https://{secure_name}" if secure_name else "",
         "code": code,
         "phones": phones,
         "tailscale": bool(addresses),
         "words": "" if addresses or not on else NO_TAILSCALE,
     }
+
+
+async def _secure_changed(d: Any, on: bool) -> None:
+    await publish(d, "phone.secure_address", {"on": bool(on)})
 
 
 async def publish(d: Any, kind: str, payload: dict[str, Any]) -> None:
@@ -152,14 +178,60 @@ def register(app: FastAPI, d: Any) -> None:
     async def phone_qr(request: Request, address: str = "") -> Response:
         _refuse_phone(request)
         ours = await asyncio.to_thread(N.tailscale_addresses)
-        if address not in ours:
-            raise HTTPException(status_code=400, detail=NOT_AN_ADDRESS)
         door = door_of(d)
         port = (door.port if door is not None and door.port else None) or int(
             getattr(d.platform.config, "phone_port", 8789) or 8789
         )
+        secure_name = await asyncio.to_thread(S.recorded_name, d.platform, port)
+        if address and secure_name and address == secure_name:
+            # 11-c: the secure address's own pairing page.
+            svg = await asyncio.to_thread(_qr_svg, S.pair_url(secure_name))
+            return Response(content=svg, media_type="image/svg+xml", headers={"cache-control": "no-store"})
+        if address not in ours:
+            raise HTTPException(status_code=400, detail=NOT_AN_ADDRESS)
         svg = await asyncio.to_thread(_qr_svg, N.pair_address(address, port))
         return Response(content=svg, media_type="image/svg+xml", headers={"cache-control": "no-store"})
+
+    # ---------------------------------------------------------- 11-c
+    @app.get("/phone/secure")
+    async def phone_secure(request: Request) -> dict[str, Any]:
+        """The secure address, as Tailscale tells it (bounded reads, off
+        the loop); nothing is asked of Tailscale while the door is closed."""
+        _refuse_phone(request)
+        return await asyncio.to_thread(S.offer, d.platform)
+
+    @app.post("/phone/secure")
+    async def phone_secure_on(request: Request, body: SecureBody) -> dict[str, Any]:
+        _refuse_phone(request)
+
+        def _check() -> str:
+            door = door_of(d)
+            if not bool(getattr(d.platform.config, "phone_access", False)) or door is None or not door.running:
+                return S.NO_DOOR
+            return ""
+
+        try:
+            # Without ``confirm`` this answers the ask (409, its words) and
+            # runs nothing (``secure.AskFirst``).
+            got = await asyncio.to_thread(lambda: S.turn_on(d.platform, confirmed=body.confirm, run_check=_check))
+        except S.SecureError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from None
+        await _secure_changed(d, True)
+        view_now = await asyncio.to_thread(S.offer, d.platform)
+        return {**view_now, "said": got["said"]}
+
+    @app.post("/phone/secure/off")
+    async def phone_secure_off(request: Request) -> dict[str, Any]:
+        _refuse_phone(request)
+        had = await asyncio.to_thread(S.recorded, d.platform)
+        try:
+            got = await asyncio.to_thread(S.turn_off, d.platform)
+        except S.SecureError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from None
+        if had:
+            await _secure_changed(d, False)
+        view_now = await asyncio.to_thread(S.offer, d.platform)
+        return {**view_now, "said": got["said"]}
 
     @app.patch("/phone/devices/{phone_id}")
     async def phone_rename(request: Request, phone_id: str, body: RenameBody) -> dict[str, Any]:

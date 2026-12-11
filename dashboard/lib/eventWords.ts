@@ -156,6 +156,7 @@ export const EVENT_WORDS: Record<string, string> = {
   "phone.paired": "A phone was paired with this PC",
   "phone.changed": "A paired phone was switched off, renamed, removed or signed in again",
   "phone.pressed": "A coding press was made on your paired phone",
+  "phone.secure_address": "The secure address for your phone was turned on or off",
   "phone.code_ended": "A code for your phone was typed wrong too often and stopped working",
   "model.download.progress": "A model download moved on",
   "model.download.ended": "A model download ended",

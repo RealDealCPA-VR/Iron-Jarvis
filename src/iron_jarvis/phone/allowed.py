@@ -379,6 +379,18 @@ def page_allowed(path: str, query: dict[str, list[str]] | None = None) -> bool:
     return not any(v in NOT_YET_VIEWS for v in views)
 
 
+#: Next leaps 11-c: the files "Add to Home Screen" reads: the app's name and
+#: colours (the manifest) and its icons (``dashboard/app/manifest.ts``,
+#: ``dashboard/public``). A phone asks for them WITHOUT its cookie (a
+#: browser fetches the manifest without credentials), so the door serves
+#: exactly these paths, GET and HEAD only, to a caller on the allowed network
+#: without one. They hold nothing about you; every other path still needs
+#: the cookie (``tests/test_leap11c_home_screen.py``).
+HOME_SCREEN_FILES: frozenset[str] = frozenset({
+    "/manifest.webmanifest", "/icon-192.png", "/icon-512.png", "/apple-touch-icon.png", "/icon.svg",
+})
+
+
 def is_asset(path: str) -> bool:
     """A file the pages load (scripts, styles, fonts, icons), not a page."""
     p = path or "/"

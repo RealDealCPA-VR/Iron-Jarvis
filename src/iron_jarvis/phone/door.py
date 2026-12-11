@@ -32,6 +32,12 @@ D-11.1). In order:
 * Everything else is a page or a file of the dashboard (127.0.0.1:8788),
   GET and HEAD only, streamed; the cookie is never forwarded. A page not yet
   checked at 390 px answers "Open this on your PC" (``allowed.page_allowed``).
+* Next leaps 11-c: the files "Add to Home Screen" reads (the manifest and the
+  icons, ``allowed.HOME_SCREEN_FILES``) are served without the cookie, GET
+  and HEAD only; nothing else is. A request Tailscale's ``serve`` hands in
+  from the secure address (``phone/secure``: both ends of the socket are
+  this PC's one Tailscale address, and the Host is the recorded name,
+  :func:`via_secure_address`) is https for the Origin check and the cookie.
 """
 
 from __future__ import annotations
@@ -150,20 +156,49 @@ def _cookie_value(headers: dict[str, str]) -> str:
     return morsel.value if morsel is not None else ""
 
 
-def own_origin(scope: dict[str, Any], headers: dict[str, str]) -> str:
-    """The door's own origin as the phone reached it: scheme and Host."""
+def via_secure_address(scope: dict[str, Any], headers: dict[str, str], name: str) -> bool:
+    """Next leaps 11-c: did this request come through the door's secure
+    address (``phone/secure``)? Tailscale's ``serve`` holds the https end and
+    hands each request to the door from this PC's own Tailscale address to
+    that same address: both ends of the socket are ONE address on the
+    allowed network (read off the socket, never a header), and the Host is
+    the secure address's recorded name. A phone that dials the door itself
+    comes from its own address, so a Host it sends never makes its request
+    count as https."""
+    want = str(name or "").strip().lower().rstrip(".")
+    if not want:
+        return False
+    try:
+        local = N.plain_ip((scope.get("server") or ("",))[0])
+        remote = N.plain_ip((scope.get("client") or ("",))[0])
+    except Exception:  # noqa: BLE001 — unreadable: not the secure address
+        return False
+    if local is None or remote is None or local != remote or not N.allowed(local):
+        return False
+    host = headers.get("host", "").strip().lower()
+    if host.endswith(f":{443}"):
+        host = host[: -len(":443")]
+    return host.rstrip(".") == want
+
+
+def _scheme(scope: dict[str, Any], secure: bool = False) -> str:
+    return "https" if secure or scope.get("scheme") in ("https", "wss") else "http"
+
+
+def own_origin(scope: dict[str, Any], headers: dict[str, str], *, secure: bool = False) -> str:
+    """The door's own origin as the phone reached it: scheme and Host
+    (https when the request came through the secure address, ``secure``)."""
     host = headers.get("host", "").strip()
     if not host:
         return ""
-    scheme = "https" if scope.get("scheme") in ("https", "wss") else "http"
-    return f"{scheme}://{host}".lower()
+    return f"{_scheme(scope, secure)}://{host}".lower()
 
 
-def origin_ok(scope: dict[str, Any], headers: dict[str, str]) -> bool:
+def origin_ok(scope: dict[str, Any], headers: dict[str, str], *, secure: bool = False) -> bool:
     """Does this request carry the door's own Origin? Asked of every request
     that changes something and of every socket; a missing Origin fails."""
     origin = headers.get("origin", "").strip().rstrip("/").lower()
-    mine = own_origin(scope, headers)
+    mine = own_origin(scope, headers, secure=secure)
     return bool(origin) and bool(mine) and origin == mine
 
 
@@ -188,10 +223,10 @@ def host_ok(headers: dict[str, str]) -> bool:
     return name.endswith(".ts.net") or "." not in name
 
 
-def set_cookie_header(scope: dict[str, Any], value: str) -> tuple[bytes, bytes]:
+def set_cookie_header(scope: dict[str, Any], value: str, *, secure: bool = False) -> tuple[bytes, bytes]:
     parts = [f"{D.COOKIE}={value}", "HttpOnly", "SameSite=Strict", "Path=/",
              f"Max-Age={D.IDLE_DAYS * 86400}"]
-    if scope.get("scheme") in ("https", "wss"):
+    if _scheme(scope, secure) == "https":
         parts.append("Secure")
     return b"set-cookie", "; ".join(parts).encode("latin-1")
 
@@ -481,6 +516,11 @@ class PhoneDoor:
         # The paired phones are read into memory before the first request
         # (the store itself is built in the thread too: it creates its table).
         await asyncio.to_thread(lambda: self.store().list())
+        # 11-c: the secure address's record too, so a request read on the
+        # loop never waits for its file (``_via_secure``).
+        from . import secure as S
+
+        await asyncio.to_thread(S.recorded, self.platform)
         import httpx
         import uvicorn
 
@@ -589,13 +629,22 @@ class PhoneDoor:
             return
         path = scope.get("path") or "/"
         method = scope.get("method", "GET") if kind == "http" else "WS"
+        # 11-c: a request Tailscale's ``serve`` handed in from the secure
+        # address is https for the Origin check and the cookie.
+        secure = self._via_secure(scope, headers)
         if path == "/pair":
-            await self._pair(scope, receive, send, headers, method)
+            await self._pair(scope, receive, send, headers, method, secure)
+            return
+        if kind == "http" and method in ("GET", "HEAD") and path in A.HOME_SCREEN_FILES:
+            # 11-c: the icon and the app's name, for "Add to Home Screen":
+            # served without the cookie (a phone asks for them without it),
+            # and nothing else is (``allowed.HOME_SCREEN_FILES``).
+            await self._page(scope, receive, send, headers, method, path, [])
             return
         cookie = _cookie_value(headers)
-        address = str((scope.get("client") or ("",))[0] or "")
+        address = _caller_address(scope, headers, secure)
         if kind == "websocket":
-            await self._socket(scope, receive, send, headers, cookie, path)
+            await self._socket(scope, receive, send, headers, cookie, path, secure)
             return
         seen, renew = await asyncio.to_thread(lambda: _check_and_touch(self.store(), cookie, address))
         phone_id, why = seen.id, seen.why
@@ -604,17 +653,32 @@ class PhoneDoor:
             # phone keeps its cookie, so each later visit still says why.
             await self._no_cookie(scope, receive, send, path, why, bool(cookie) and why == D.NONE)
             return
-        if method not in ("GET", "HEAD", "OPTIONS") and not origin_ok(scope, headers):
+        if method not in ("GET", "HEAD", "OPTIONS") and not origin_ok(scope, headers, secure=secure):
             await _json(send, 403, {"detail": OTHER_ORIGIN, "code": A.CODE})
             return
-        extra = [set_cookie_header(scope, cookie)] if renew else []
+        extra = [set_cookie_header(scope, cookie, secure=secure)] if renew else []
         if path == "/api" or path.startswith("/api/"):
             await self._api(scope, receive, send, path[4:] or "/", seen, extra)
             return
         await self._page(scope, receive, send, headers, method, path, extra)
 
+    def _via_secure(self, scope: dict[str, Any], headers: dict[str, str]) -> bool:
+        """11-c: did this request come through the secure address? Asked
+        only when both ends of the socket are one address (Tailscale's own
+        hand-in), so the record is not read for a phone's own requests."""
+        try:
+            local = N.plain_ip((scope.get("server") or ("",))[0])
+            remote = N.plain_ip((scope.get("client") or ("",))[0])
+        except Exception:  # noqa: BLE001
+            return False
+        if local is None or local != remote:
+            return False
+        from . import secure as S
+
+        return via_secure_address(scope, headers, S.recorded_name(self.platform, self.port))
+
     # -------------------------------------------------------------- /pair
-    async def _pair(self, scope, receive, send, headers, method) -> None:  # noqa: ANN001
+    async def _pair(self, scope, receive, send, headers, method, secure=False) -> None:  # noqa: ANN001
         if method in ("GET", "HEAD"):
             # A phone the door signed out comes back here as ``?why=off`` or
             # ``?why=idle`` (``_no_cookie``) and is told why.
@@ -625,7 +689,7 @@ class PhoneDoor:
         if method != "POST":
             await _html(send, 405, pair_page(ONLY_READS))
             return
-        if not origin_ok(scope, headers):
+        if not origin_ok(scope, headers, secure=secure):
             await _html(send, 403, pair_page(OTHER_ORIGIN))
             return
         if not self.codes.take_try():
@@ -648,7 +712,7 @@ class PhoneDoor:
             words = {C.NO_CODE: NOT_SHOWING, C.EXPIRED: CODE_EXPIRED, C.USED_UP: CODE_USED_UP}.get(verdict, CODE_WRONG)
             await _html(send, 401 if verdict == C.WRONG else 403, pair_page(words))
             return
-        address = str((scope.get("client") or ("",))[0] or "")
+        address = _caller_address(scope, headers, secure)
         held = _cookie_value(headers)
         agent = headers.get("user-agent", "")
 
@@ -674,7 +738,7 @@ class PhoneDoor:
             await self._publish("phone.paired", {"phone_id": view["id"], "name": view["name"]})
         await send({
             "type": "http.response.start", "status": 303,
-            "headers": [(b"location", b"/chat"), set_cookie_header(scope, value),
+            "headers": [(b"location", b"/chat"), set_cookie_header(scope, value, secure=secure),
                         (b"cache-control", b"no-store"), (b"content-length", b"0")],
         })
         await send({"type": "http.response.body", "body": b""})
@@ -747,11 +811,11 @@ class PhoneDoor:
             await self.app(self._inner_scope(scope, inner, phone_id), receive, _send)
 
     # -------------------------------------------------------------- sockets
-    async def _socket(self, scope, receive, send, headers, cookie, path) -> None:  # noqa: ANN001
+    async def _socket(self, scope, receive, send, headers, cookie, path, secure=False) -> None:  # noqa: ANN001
         if not (path == "/api" or path.startswith("/api/")):
             await _refuse(scope, receive, send, 403, ONLY_READS)
             return
-        if not origin_ok(scope, headers):
+        if not origin_ok(scope, headers, secure=secure):
             await _refuse(scope, receive, send, 403, OTHER_ORIGIN)
             return
         inner = path[4:] or "/"
@@ -795,7 +859,7 @@ class PhoneDoor:
         def closer() -> None:
             loop.call_soon_threadsafe(lambda: asyncio.ensure_future(_close_now()))
 
-        address = str((scope.get("client") or ("",))[0] or "")
+        address = _caller_address(scope, headers, secure)
         phone_id, why, number = await asyncio.to_thread(lambda: self.store().admit_socket(cookie, closer))
         if not phone_id:
             await _refuse(scope, receive, send, 403, why_words(why))
@@ -916,6 +980,18 @@ def _bind(port: int) -> socket.socket:
         sock.close()
         raise
     return sock
+
+
+def _caller_address(scope: dict[str, Any], headers: dict[str, str], secure: bool) -> str:
+    """The phone's address for "last used from": the caller's own (read off
+    the socket). 11-c: through the secure address the caller is this PC
+    itself, so the phone's Tailscale address Tailscale names in
+    ``X-Forwarded-For`` is used, only when it is on the allowed network."""
+    own = str((scope.get("client") or ("",))[0] or "")
+    if not secure:
+        return own
+    first = headers.get("x-forwarded-for", "").split(",")[0].strip()
+    return first if first and N.allowed(first) else own
 
 
 def _check_and_touch(store: D.PhoneDevices, cookie: str, address: str) -> tuple[D.Seen, bool]:
