@@ -1215,6 +1215,33 @@ def test_at_night_codex_whose_account_must_sign_in_again_is_asked_on_this_pcs_lo
     assert seat.account == "default", seat
 
 
+def test_the_status_read_runs_with_the_environment_it_is_given_and_keeps_only_this_pcs_own(monkeypatch):
+    """``CliAuthProbe.read_in`` through the REAL runner (``cli_auth._run_probe``):
+    ``core.procs.run`` is the stand-in, so nothing is started. The program
+    gets the environment it was handed (an account's home, never the
+    daemon's), a parent coding tool's markers removed, the probe's time
+    limit; a reading is kept only when asked."""
+    from iron_jarvis.core import procs
+
+    seen: dict[str, Any] = {}
+
+    def run(argv, **kw):  # noqa: ANN001
+        seen.update(kw, argv=argv)
+        return procs.Result(0, b"Logged in using ChatGPT\n", b"", args=argv)
+
+    monkeypatch.setattr(procs, "run", run)
+    monkeypatch.setenv("CODEX_HOME", "daemon-home")
+    probe = cli_auth.CliAuthProbe(which=lambda binary: STAND_IN_PROGRAM)
+    got = probe.read_in("codex", {"CODEX_HOME": "account-home", "CLAUDECODE": "1", "PATH": "p"})
+    assert got.signed_in is True and got.detail == "Logged in using ChatGPT", got
+    assert seen["argv"] == [STAND_IN_PROGRAM, "login", "status"], seen
+    assert seen["env"]["CODEX_HOME"] == "account-home" and "CLAUDECODE" not in seen["env"], seen["env"]
+    assert seen["timeout"] == cli_auth.PROBE_TIMEOUT_S, seen
+    assert probe.status("codex") is None
+    probe.read_in("codex", {"PATH": "p"}, keep=True)
+    assert probe.status("codex") is not None and probe.status("codex").signed_in is True
+
+
 def test_every_coding_tool_but_claude_code_and_codex_never_starts_at_night(tmp_path, monkeypatch):
     """The tools the night may start are Claude Code and Codex (each read
     above). Every other one is refused by the night's rules — so by the list,

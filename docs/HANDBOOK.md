@@ -170,13 +170,23 @@ bills it), or a switch that sends it to Amazon, Google or Microsoft
 (`CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_USE_VERTEX`,
 `CLAUDE_CODE_USE_FOUNDRY`). For Codex: its own key or token
 (`CODEX_API_KEY`, `CODEX_ACCESS_TOKEN`), which it uses ahead of your
-ChatGPT sign-in. Codex also does not start when it says it is signed in
-with an API key, or when Iron Jarvis has not read yet how it is signed in
-(try again in a minute). If Claude Code says as it starts that it is using
-an API key (from its key helper or a Console sign-in), it is stopped at
-once and its row reads "Stopped: Claude Code is using an API key …". Iron
-Jarvis learns that from Claude Code's first words, so its first request may
-already have been billed.
+ChatGPT sign-in.
+
+**How Codex is signed in.** When you queue the task, Codex is judged by
+what it last said about how it is signed in: on an API key it is not
+queued, and if Iron Jarvis has not read that yet, try again in a minute.
+That answer may be old, so when the night starts the task, Iron Jarvis asks
+Codex again, right then, on the sign-in it will work on: this PC's own, or
+one of your accounts if you use Several accounts (Codex is then kept on
+that account). If Codex says it is signed in with an API key, or gives no
+answer Iron Jarvis knows, it does not start and its row says why.
+
+**How Claude Code is signed in.** Iron Jarvis does not ask Claude Code how
+it is signed in before it starts. If Claude Code says as it starts that it
+is using an API key (from its key helper or a Console sign-in), it is
+stopped at once and its row reads "Stopped: Claude Code is using an API key
+…". Iron Jarvis learns that from Claude Code's first words, so its first
+request may already have been billed.
 
 **What Iron Jarvis cannot see.** A choice made inside a coding tool's own
 settings file (say Claude Code's own settings sending it to another cloud,
