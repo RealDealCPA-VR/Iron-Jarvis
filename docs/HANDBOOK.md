@@ -129,7 +129,7 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
-## Run your saved workflows, and redact a PDF, from Claude desktop, Claude Code or Codex (v1.725.0)
+## Run your saved workflows, and redact a PDF, from Claude desktop, Claude Code or Codex (v1.727.0)
 
 With **Let Claude desktop hand Jarvis tasks** turned on, on that app's row
 under Other tools, you can now say in that app "have Jarvis run my Monday
