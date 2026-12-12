@@ -831,6 +831,19 @@ def slides_summary(out: dict) -> str:
 _DECK_ENDINGS = re.compile(r"\.(?:pptx|pptm|ppt|potx|potm|pot|ppsx|ppsm|pps|odp)$", re.I)
 
 
+def _free_copy_path(folder: Path, stamp: str, name: str) -> str:
+    """A place for the copy that holds no earlier copy (two removals in the
+    same second never write over the first one's copy). BLOCKING."""
+    base = _deck_copy_name(name)
+    stem, dot, ext = base.rpartition(".")
+    path = folder / f"{stamp} {base}"
+    k = 2
+    while path.exists():
+        path = folder / f"{stamp} {stem} ({k}){dot}{ext}"
+        k += 1
+    return str(path)
+
+
 def _deck_copy_name(name: str) -> str:
     """The copy's file name: the deck's own name and ending (a deck never
     saved, "Presentation1", is written as .pptx)."""
@@ -1023,7 +1036,7 @@ class SlidesLiveEditTool(Tool):
         copy = ""
         if removal:
             stamp = time.strftime("%Y-%m-%d %H%M%S")
-            copy = str(await asyncio.to_thread(lambda: live_dir(ctx.config.home, "copies") / f"{stamp} {_deck_copy_name(name)}"))
+            copy = await asyncio.to_thread(lambda: _free_copy_path(live_dir(ctx.config.home, "copies"), stamp, name))
         self._plans.clear()
         out = await ask({"op": "apply", "app": "powerpoint", "presentation": plan.get("path") or args.get("presentation") or "",
                          "ops": ops, "undo_path": held["undo_path"], "copy_path": copy}, APPLY_S)

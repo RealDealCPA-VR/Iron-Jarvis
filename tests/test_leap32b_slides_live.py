@@ -622,6 +622,16 @@ def test_a_moved_slide_goes_back_only_while_the_order_is_as_the_change_left_it(d
         _apply(tmp_path, [{"op": "move_slide", "slide": 1, "expect": deck.slides[0].shapes[0].chars.text, "to": 1}])
 
 
+def test_a_second_move_is_judged_by_the_deck_as_the_first_move_left_it(deck, tmp_path):
+    """"Thanks" to the start, then "Plan" (place 2 when read, place 3 after the
+    first move) to place 2: never refused as "already there"."""
+    out = _apply(tmp_path, [{"op": "move_slide", "slide": 3, "expect": "Thanks", "to": 1},
+                            {"op": "move_slide", "slide": 2, "expect": "Plan", "to": 2}])
+    assert out["ok"], out
+    assert deck.ids() == [258, 257, 256]
+    assert _restore(out["_undo"])["restored"] == 2 and deck.ids() == [256, 257, 258]
+
+
 def test_steps_find_their_slides_by_what_was_read_even_after_an_earlier_step_moved_them(deck, tmp_path):
     # Slide 1 moves to the end first: "slide 3" in the next step is still the
     # slide that was third when the deck was read ("Thanks"), not the one that
@@ -844,6 +854,9 @@ async def test_a_removal_asks_every_time_keeps_a_copy_and_has_no_undo(child, tmp
     assert "undo this whole call" not in res.output
     assert CT.config_cards_from_result("slides_live_edit", res) == []
     assert O._deck_copy_name("Presentation1") == "Presentation1.pptx" and O._deck_copy_name("a.PPTM") == "a.PPTM"
+    Path(copy).write_text("the first copy", encoding="utf-8")
+    second = O._free_copy_path(Path(copy).parent, Path(copy).name.split(" Deck")[0], "Deck.pptx")
+    assert second != copy and second.endswith(" Deck (2).pptx"), "a second removal that second never writes over the first copy"
 
 
 async def test_more_than_three_shapes_of_words_is_carded_even_when_edits_are_allowed(child, tmp_path):

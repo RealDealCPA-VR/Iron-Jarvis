@@ -1942,6 +1942,9 @@ class SlideCx(Cx):
         #: is not changed then), so a later step's place is checked against
         #: the deck as it will be.
         self.extra = 0
+        #: While planning, how many slides earlier steps would move: a later
+        #: step's "already at that place" cannot be told from the deck then.
+        self.shuffled = 0
         self.i = 0
 
 
@@ -2114,10 +2117,11 @@ def h_move_slide(cx: SlideCx, op: dict) -> dict:
     count, here = int(cx.pres.Slides.Count) + cx.extra, int(slide.SlideIndex)
     if op["to"] > count:
         raise Refusal(f"step {n} (move_slide): the deck has {count} slide(s), so there is no place {op['to']}.", "bad_step")
-    if op["to"] == here and not cx.extra:
+    if op["to"] == here and not cx.extra and not cx.shuffled:
         raise Refusal(f"step {n} (move_slide): slide {op['slide']} is at place {here} already.", "bad_step")
     where = f"slide {op['slide']} moved to place {op['to']}"
     if cx.planning:
+        cx.shuffled += 1
         return {"op": "move_slide", "summary": where}
     cx.undo({"kind": "moved", "slide_id": op["_sid"], "from": here, "order": _slide_ids(cx.pres)})
     slide.MoveTo(op["to"])
