@@ -445,7 +445,7 @@ def night_login(platform: Any, want: str, account: str = "", account_name: str =
         if said:
             refused = refused or (said if kind == "limit" else "")
             continue
-        cli =prof.get("cli") if isinstance(prof.get("cli"), Mapping) else {}
+        cli = prof.get("cli") if isinstance(prof.get("cli"), Mapping) else {}
         home = str(cli.get("home") or "").strip()
         if not home:
             continue
