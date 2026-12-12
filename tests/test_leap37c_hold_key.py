@@ -383,6 +383,13 @@ page(win, true, true);
 // The key repeats while it is held: nothing more happens.
 out.repeats = [onTalkHookEvent("keydown", TALK, 1030), onTalkHookEvent("keydown", TALK, 1060)];
 out.sentWhileHeld = win.webContents.sent.slice();
+// Another key let go while the talk key is still down (Ctrl or Alt before
+// Space, either side, or a letter): nothing is sent, the key is still held.
+out.othersUp = [key(29, { alt: true }), key(3613, { alt: true }), key(56, { ctrl: true }), key(3640, { ctrl: true }),
+                key(30, { ctrl: true, alt: true })].map((k, i) => onTalkHookEvent("keyup", k, 1600 + i));
+out.downAfterOthers = holdState.down;
+out.heldAfterOthers = quickAskHeld(ev(win));
+out.sentAfterOthers = win.webContents.sent.slice();
 // Up after a real hold: what was heard is sent.
 out.up = onTalkHookEvent("keyup", key(57), 2500);
 out.sentAfterUp = win.webContents.sent.slice();
@@ -475,6 +482,11 @@ def test_down_opens_up_sends_and_a_tap_keeps_the_press_twice_rule(tmp_path):
     # The key's own repeats while held do nothing.
     assert out["repeats"] == [None, None]
     assert out["sentWhileHeld"] == []
+    # Letting go of Ctrl, Alt or another key first sends nothing: only the
+    # talk key's own key up does.
+    assert out["othersUp"] == [None] * 5
+    assert out["downAfterOthers"] is True and out["heldAfterOthers"] is True
+    assert out["sentAfterOthers"] == []
     # Up after the hold sends exactly what was heard: the second press's send.
     assert out["up"] == "send"
     assert out["sentAfterUp"] == ["quick-ask:stop-listening"]
@@ -716,16 +728,17 @@ def test_the_build_carries_the_hook_outside_the_archive_and_fails_without_it(tmp
 _THIS_SYSTEM = "win32" if os.name == "nt" else "linux"
 
 
-def _packed_app(tmp_path: Path, *, hook: bool = True, source: bool = True, notices: bool = True) -> Path:
+def _packed_app(tmp_path: Path, *, hook: bool = True, source: bool = True, notices: bool = True,
+                system: str = _THIS_SYSTEM) -> Path:
     """A packed app's folder as afterPack sees it, up to Hold to talk's checks."""
     app = tmp_path / "out"
     bridge = app / "resources" / "bridge"
     bridge.mkdir(parents=True)
-    (bridge / ("ironjarvis-bridge.exe" if _THIS_SYSTEM == "win32" else "ironjarvis-bridge")).write_bytes(b"MZ")
+    (bridge / ("ironjarvis-bridge.exe" if system == "win32" else "ironjarvis-bridge")).write_bytes(b"MZ")
     (bridge / "bridge-id.txt").write_text("a" * 64, encoding="utf-8")
     pkg = app / "resources" / "app.asar.unpacked" / "node_modules" / "uiohook-napi"
     if hook:
-        f = pkg / "prebuilds" / f"{_THIS_SYSTEM}-x64" / "uiohook-napi.node"
+        f = pkg / "prebuilds" / f"{system}-x64" / "uiohook-napi.node"
         f.parent.mkdir(parents=True)
         f.write_bytes(b"\x7fELF")
     if source:
@@ -816,6 +829,78 @@ def test_the_build_fails_when_the_hook_does_not_load_from_the_packed_app(tmp_pat
     assert call["args"][0] == "-e" and "require(process.argv[1])" in call["args"][1]
     assert ".start()" not in call["args"][1]  # required only: no keyboard on the build machine is hooked
     assert Path(call["args"][2]).parts[-4:] == ("resources", "app.asar", "node_modules", "uiohook-napi")
+
+
+_HOLD_PACKED = """
+const a = require(process.argv[2]);
+const cases = JSON.parse(process.argv[3]);
+const out = [];
+for (const c of cases) {
+  const warned = [];
+  const warn = console.warn;
+  console.warn = (...m) => warned.push(m.join(" "));
+  const calls = [];
+  const spawn = (exe, args) => { calls.push(exe); return c.answer; };
+  const ctx = { appOutDir: c.app, electronPlatformName: c.system, arch: 1,
+    packager: { appInfo: { productFilename: "Iron Jarvis", version: "0.0.0" }, executableName: "iron-jarvis" } };
+  try {
+    const r = a.checkHoldToTalkPacked(ctx, { spawn, platform: c.system, arch: "x64" });
+    out.push({ ok: true, r, warned, calls: calls.length });
+  } catch (e) {
+    out.push({ ok: false, error: String(e.message), warned, calls: calls.length });
+  } finally {
+    console.warn = warn;
+  }
+}
+console.log(JSON.stringify(out));
+"""
+
+
+@requires_node
+def test_on_linux_a_system_library_the_build_machine_lacks_is_named_and_anything_else_fails_the_build(tmp_path):
+    """GitHub's Linux builder may not have every X11 library the hook's
+    native file links (libXt, libXtst, libXrandr): that is the build
+    machine's, not the packed file's, so on Linux it is SAID (named) and the
+    build goes on, and the .deb recommends libxt6. A missing or broken packed
+    file, a library named by a path, the packed program not starting, and
+    anything at all on Windows still fail the build."""
+    pkg = json.loads(_read("desktop/package.json"))
+    assert pkg["build"]["deb"]["recommends"] == ["libappindicator3-1", "libxt6"]
+    apps = {s: _packed_app(tmp_path / s, system=s) for s in ("linux", "win32")}
+    xt = "node:internal/modules/cjs/loader:1460\n\nError: libXt.so.6: cannot open shared object file: No such file or directory\n    at Module._extensions..node"
+    cases = [
+        ("linux", {"status": 0, "stdout": "hold-to-talk-hook-loads\n", "stderr": ""}),
+        ("linux", {"status": 1, "stdout": "", "stderr": xt}),
+        ("linux", {"status": 1, "stdout": "", "stderr": "Error: libXtst.so.6: cannot open shared object file: No such file or directory"}),
+        ("linux", {"status": 1, "stdout": "", "stderr": "Error: Cannot find module '/x/resources/app.asar/node_modules/uiohook-napi'"}),
+        ("linux", {"status": 1, "stdout": "", "stderr": "Error: /x/prebuilds/linux-x64/uiohook-napi.node: invalid ELF header"}),
+        ("linux", {"status": 1, "stdout": "", "stderr": "Error: /x/app.asar.unpacked/node_modules/uiohook-napi/libuiohook.so.1: cannot open shared object file: No such file or directory"}),
+        ("linux", {"status": 127, "stdout": "", "stderr": "/x/iron-jarvis: error while loading shared libraries: libgtk-3.so.0: cannot open shared object file: No such file or directory"}),
+        ("linux", {"status": None, "stdout": "", "stderr": "", "error": {"message": "spawnSync ETIMEDOUT"}}),
+        ("win32", {"status": 1, "stdout": "", "stderr": xt}),
+        ("win32", {"status": 1, "stdout": "", "stderr": "Error: The specified module could not be found."}),
+    ]
+    f = tmp_path / "packed.js"
+    f.write_text(_HOLD_PACKED, encoding="utf-8")
+    arg = json.dumps([{"system": s, "app": str(apps[s]), "answer": a} for s, a in cases])
+    proc = subprocess.run(["node", str(f), str(ROOT / "desktop" / "afterPack.js"), arg],
+                          capture_output=True, text=True, encoding="utf-8", timeout=60)
+    assert proc.returncode == 0, proc.stderr
+    out = json.loads(proc.stdout.strip().splitlines()[-1])
+    assert [o["calls"] for o in out] == [1] * len(cases)
+    # Loads: proven, nothing said.
+    assert out[0]["ok"] is True and out[0]["r"]["loads"] == "yes" and out[0]["warned"] == []
+    # A system library this machine lacks: named, not proven, the build goes on.
+    for o, lib in ((out[1], "libXt.so.6"), (out[2], "libXtst.so.6")):
+        assert o["ok"] is True, o
+        assert o["r"] == {"checked": True, "loads": "not-proven", "missingLib": lib}
+        assert len(o["warned"]) == 1 and lib in o["warned"][0] and "libxt6" in o["warned"][0]
+    # Everything else fails the build, with the reason.
+    for o, said in zip(out[3:], ("Cannot find module", "invalid ELF header", "libuiohook.so.1", "error while loading",
+                                 "ETIMEDOUT", "libXt.so.6", "could not be found")):
+        assert o["ok"] is False, o
+        assert "does not load from the packed app" in o["error"] and said in o["error"], (said, o["error"])
+        assert o["warned"] == []
 
 
 _PROBE = """

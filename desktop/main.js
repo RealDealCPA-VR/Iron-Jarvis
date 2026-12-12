@@ -4768,6 +4768,13 @@ const WAKE_NO_MODEL_RETRY_MS = 60000;
 const WAKE_LOCK_PLATFORMS = Object.freeze(["win32", "darwin"]);
 //: "Hey Jarvis" as this shell holds it. `socket`: "closed" | "opening" | "ready"; `socketWhy`: why Iron Jarvis's socket is not listening ("off" | "emergency" | "no-model" | "lost"); `platform`: this system (WAKE_LOCK_PLATFORMS).
 const wakeState = { wanted: false, emergency: false, locked: false, battery: null, mic: false, why: null, pageWhy: null, heardAt: 0, crashes: 0, loaded: false, socket: "closed", socketWhy: null, retryAt: 0, platform: process.platform };
+//: The listening window's processor share is measured over this much of the
+//: latest listening (as Iron Jarvis measures the speech model's:
+//: voice_wake.CPU_WINDOW_S).
+const WAKE_CPU_WINDOW_MS = 60000;
+//: The listening window's own processor time while it listens: its process
+//: and samples [{t, s}] (s: the processor seconds that process has used).
+const wakeCpu = { pid: 0, samples: [] };
 let wakeWin = null;
 let wakeSocket = null;
 let _voiceSwitchesTimer = null;
@@ -5084,8 +5091,67 @@ function setWakeMic(on) {
   const want = on === true;
   if (wakeState.mic === want) return want;
   wakeState.mic = want;
+  sampleWakeCpu(); // opened: the first sample; closed: the count goes
   redrawTraySign();
   return want;
+}
+
+//: This PC's processor cores (Task Manager's 100% is all of them).
+function wakeCpuCores() {
+  try {
+    return Math.max(1, require("os").cpus().length || 1);
+  } catch {
+    return 1;
+  }
+}
+
+//: The listening window's process: its id, and the processor seconds it has
+//: used since it started (Electron's app.getAppMetrics, cumulativeCPUUsage).
+//: Null when there is no such figure. Never throws.
+function wakeWindowCpu(win) {
+  try {
+    const pid = win.webContents.getOSProcessId();
+    const m = (app.getAppMetrics() || []).find((p) => p && p.pid === pid);
+    const s = m && m.cpu ? m.cpu.cumulativeCPUUsage : undefined;
+    return pid && typeof s === "number" && Number.isFinite(s) ? { pid, s } : null;
+  } catch {
+    return null;
+  }
+}
+
+//: One sample of the listening window's processor time: taken when its
+//: microphone opens and on every read of the settings while it really
+//: listens; none is kept while it does not. A new window (a new process)
+//: starts a new count; only the last WAKE_CPU_WINDOW_MS counts. Never throws.
+function sampleWakeCpu(now = Date.now()) {
+  const win = liveWake();
+  if (!win || !wakeSignOn()) {
+    wakeCpu.pid = 0;
+    wakeCpu.samples = [];
+    return null;
+  }
+  const got = wakeWindowCpu(win);
+  if (!got) return wakeCpuShare();
+  if (got.pid !== wakeCpu.pid) {
+    wakeCpu.pid = got.pid;
+    wakeCpu.samples = [];
+  }
+  const last = wakeCpu.samples[wakeCpu.samples.length - 1];
+  if (!last || now > last.t) wakeCpu.samples.push({ t: now, s: got.s });
+  while (wakeCpu.samples.length > 2 && now - wakeCpu.samples[0].t > WAKE_CPU_WINDOW_MS) wakeCpu.samples.shift();
+  return wakeCpuShare();
+}
+
+//: The listening window's share of this PC's whole processor (all its
+//: cores, as Task Manager counts), in percent, over its samples; null until
+//: two samples at least a second apart. Iron Jarvis measures the speech
+//: model's share the same way (voice_wake.WakeMeter); Settings adds the two.
+function wakeCpuShare() {
+  const a = wakeCpu.samples[0];
+  const b = wakeCpu.samples[wakeCpu.samples.length - 1];
+  if (!a || !b || b.t - a.t < 1000) return null;
+  const used = Math.max(0, b.s - a.s);
+  return Math.round((used / ((b.t - a.t) / 1000) / wakeCpuCores()) * 100 * 100) / 100;
 }
 
 //: Iron Jarvis's `/voice/wake` socket, opened by THIS process (Node's own
@@ -5302,9 +5368,32 @@ function applyWakeWord(sw) {
     wakeState.why = "unsupported";
     return false;
   }
+  // The lock as the system says it NOW, before anything may listen: the lock
+  // events never come for a PC that was locked before the app started.
+  wakeState.locked = lockedNow(wakeState.locked);
   ensureWakeWindow();
   tellWake();
   return true;
+}
+
+//: Is the PC locked now, as the system says (Electron's
+//: powerMonitor.getSystemIdleState: "locked" on Windows and macOS)? The
+//: "lock-screen" and "unlock-screen" events say only when the lock CHANGES,
+//: never for a PC that was already locked when the app started (an update
+//: that installed itself while the PC was locked restarts it there), so this
+//: is read on every read of the settings while "Hey Jarvis" is on, which
+//: also covers an event that was missed. "active" or "idle" is unlocked; any
+//: other answer ("unknown", which Windows and macOS do not give) or a read
+//: that fails keeps what the events last said. Never throws.
+function lockedNow(prev) {
+  try {
+    const s = powerMonitor.getSystemIdleState(1);
+    if (s === "locked") return true;
+    if (s === "active" || s === "idle") return false;
+  } catch {
+    /* no reading: the events' word stands */
+  }
+  return prev === true;
 }
 
 //: `wake:frame`: one frame of the page's microphone, passed on to Iron
@@ -5361,7 +5450,8 @@ function wakeHeard(now = Date.now()) {
 }
 
 //: Hold to talk and "Hey Jarvis" for the page (Settings, the doctor's words):
-//: labels and reasons, never a key's number.
+//: labels and reasons, never a key's number. `cpu`: the listening window's
+//: measured share of the processor while it listens, else null.
 function voiceSwitchState() {
   const pause = wakeState.wanted ? wakePauseWhy(wakeState) : null;
   return {
@@ -5370,6 +5460,7 @@ function voiceSwitchState() {
       on: wakeState.wanted === true,
       listening: wakeSignOn(),
       why: !wakeState.wanted || wakeSignOn() ? null : pause || wakeState.socketWhy || wakeState.pageWhy || null,
+      cpu: wakeSignOn() ? wakeCpuShare() : null,
     },
   };
 }
@@ -5384,6 +5475,7 @@ function syncVoiceSwitches() {
   }
   applyTalkHold(sw.hold);
   applyWakeWord(sw);
+  sampleWakeCpu();
   return voiceSwitchState();
 }
 
@@ -5398,7 +5490,9 @@ function voiceSwitchesRefresh(event) {
 //: Armed once at start-up: read now and every DESKTOP_SWITCHES_POLL_MS (the
 //: settings' own words: "within about 15 seconds"), and the PC's lock pauses
 //: the wake word (Windows and macOS say so; on any other system the wake word
-//: never listens at all: wakePauseWhy says "unsupported").
+//: never listens at all: wakePauseWhy says "unsupported"). The lock is read
+//: on every read of the settings too (lockedNow, in applyWakeWord): the
+//: events only say when it changes.
 function installVoiceSwitches() {
   if (_voiceSwitchesTimer) return;
   syncVoiceSwitches();

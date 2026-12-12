@@ -11,7 +11,8 @@ import { expect, test, type Page, type Route } from "@playwright/test";
  *    talk's line, on and started, and the longest one (a Linux Wayland
  *    desktop: "does not work on this desktop yet … pressing it twice").
  *  - Settings › Models › Voice: the "Hey Jarvis" line listening with its
- *    processor share, not available on this system (Linux), and stopped
+ *    processor share (the speech model's and the listening window's: its
+ *    longest words), not available on this system (Linux), and stopped
  *    after three failures.
  *
  * The desktop bridge is stubbed as the preload gives it (`isDesktop`,
@@ -58,9 +59,10 @@ const HOLD_CASES = [
 const WAKE_CASES = [
   {
     name: "wake-listening",
-    wakeWord: { on: true, listening: true, why: null },
+    wakeWord: { on: true, listening: true, why: null, cpu: 0.2 },
     status: { on: true, paused: "", listening: true, cpu_percent: 0.42, measured_seconds: 60 },
-    words: 'Listening for "Hey Jarvis". It takes about 0.4% of this PC\'s processor.',
+    words:
+      'Listening for "Hey Jarvis". The speech model and the hidden window that holds the microphone take about 0.6% of this PC\'s processor.',
   },
   {
     name: "wake-unsupported",

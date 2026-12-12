@@ -13,9 +13,10 @@
  *
  * What the desktop app really does is read from it, never assumed: the
  * shell's state (`shell.getState()`: `talkHold {on, live, why}`, `wakeWord
- * {on, listening, why}`) or a fresh read (`voiceSwitches.refresh()`). What
- * listening costs the processor comes from Iron Jarvis (`/voice/wake/status`,
- * which measures it).
+ * {on, listening, why, cpu}`) or a fresh read (`voiceSwitches.refresh()`).
+ * What listening costs the processor is measured in two parts: the speech
+ * model's by Iron Jarvis (`/voice/wake/status`), the hidden listening
+ * window's by the desktop app (`wakeWord.cpu`).
  */
 
 import { get } from "@/lib/api";
@@ -49,6 +50,9 @@ export interface WakeState {
   on: boolean;
   listening: boolean;
   why: WakeWhy;
+  /** The hidden listening window's own measured share of the processor
+   *  (percent of the whole processor) while it listens; null until measured. */
+  cpu: number | null;
 }
 
 export interface VoiceSwitches {
@@ -89,6 +93,7 @@ export function voiceSwitchesOf(state: unknown): VoiceSwitches {
           on: w.on === true,
           listening: w.listening === true,
           why: typeof w.why === "string" && WAKE_WHY.includes(w.why) ? (w.why as WakeWhy) : null,
+          cpu: typeof w.cpu === "number" && Number.isFinite(w.cpu) && w.cpu >= 0 ? w.cpu : null,
         }
       : null,
   };
@@ -181,7 +186,12 @@ const WAKE_PAUSE_WORDS: Record<Exclude<WakeWhy, null | "off">, string> = {
  *  Iron Jarvis's own word (with the processor share). When the desktop app
  *  answered, ITS word says whether a microphone is open (a socket Iron Jarvis
  *  still counts is not a microphone); Iron Jarvis's status gives only the
- *  share then. Pure. */
+ *  share then.
+ *
+ *  The share shown is what was MEASURED, and the words say what that is: the
+ *  speech model's (Iron Jarvis's `cpu_percent`) plus the hidden window that
+ *  holds the microphone (the desktop app's `cpu`), added, once both are
+ *  measured. Pure. */
 export function wakeWords(shell: WakeState | null, status: WakeStatus | null): string | null {
   const on = shell ? shell.on : status?.on === true;
   if (!on) return null;
@@ -190,10 +200,19 @@ export function wakeWords(shell: WakeState | null, status: WakeStatus | null): s
   if (why && why !== "off") return WAKE_PAUSE_WORDS[why];
   const listening = shell ? shell.listening : status?.listening === true;
   if (listening) {
-    const share = cpuWords(status?.cpu_percent);
-    return share
-      ? `Listening for "Hey Jarvis". It takes ${share} of this PC's processor.`
-      : `Listening for "Hey Jarvis". Its share of this PC's processor shows here after a few seconds.`;
+    const model = status?.cpu_percent;
+    const measured = typeof model === "number" && Number.isFinite(model) && model >= 0;
+    if (shell) {
+      const both = measured && shell.cpu !== null ? cpuWords(model + shell.cpu) : null;
+      if (both) {
+        return `Listening for "Hey Jarvis". The speech model and the hidden window that holds the microphone take ${both} of this PC's processor.`;
+      }
+    } else {
+      // An older desktop app that does not say: the speech model's share is all that was measured.
+      const alone = measured ? cpuWords(model) : null;
+      if (alone) return `Listening for "Hey Jarvis". The speech model takes ${alone} of this PC's processor.`;
+    }
+    return `Listening for "Hey Jarvis". Its share of this PC's processor shows here within half a minute.`;
   }
   return 'Turning on "Hey Jarvis": the desktop app picks it up within about 15 seconds.';
 }

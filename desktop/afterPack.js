@@ -61,6 +61,12 @@ const HOLD_HOOK_PROBE =
   "if(!h||typeof h.start!=='function'||typeof h.stop!=='function'||typeof h.on!=='function')" +
   "{console.error('uiohook-napi loaded with no hook in it');process.exit(3)}" +
   `console.log('${HOLD_HOOK_LOADS}')`;
+// A system library the hook's native file needs, missing on THIS machine:
+// the dynamic linker names it bare ("libXt.so.6: cannot open shared object
+// file"), never by a path (a path is a packed file that is missing, which IS
+// the build's fault). The packed program itself failing to start ("error while
+// loading shared libraries") is never this.
+const HOLD_HOOK_MISSING_LIB = /(?:^|[\s:])(lib[\w+.-]*\.so(?:\.\d+)*): cannot open shared object file/m;
 function checkHoldHookLoads(exe, resourcesDir, spawn = require("child_process").spawnSync) {
   const mod = path.join(resourcesDir, "app.asar", "node_modules", "uiohook-napi");
   const r = spawn(exe, ["-e", HOLD_HOOK_PROBE, mod], {
@@ -70,17 +76,73 @@ function checkHoldHookLoads(exe, resourcesDir, spawn = require("child_process").
     windowsHide: true,
   }) || {};
   const out = String(r.stdout || "");
-  if (r.status === 0 && out.includes(HOLD_HOOK_LOADS)) return { ok: true, detail: out.trim() };
+  if (r.status === 0 && out.includes(HOLD_HOOK_LOADS)) return { ok: true, detail: out.trim(), missingLib: "" };
   // The error's own line (Electron prints its internal source line first).
   const err = String(r.stderr || "").trim();
   const said = (err.split(/\r?\n/).find((l) => /\b\w*Error\b:/.test(l)) || err.slice(-600)).trim();
   const detail = r.error ? String(r.error.message || r.error) : `exit ${r.status}${r.signal ? ` (${r.signal})` : ""}: ${said}`;
-  return { ok: false, detail };
+  const lib = !r.error && !/error while loading shared libraries/.test(err) ? (err.match(HOLD_HOOK_MISSING_LIB) || [])[1] || "" : "";
+  return { ok: false, detail, missingLib: lib };
+}
+
+// Hold to talk's part of the packed app (next leaps 37-c): the native file
+// outside the archive, its licence's source and notices beside it, and, on
+// the system and processor it was built for, that it LOADS. Throws to fail
+// the build. `deps`: { spawn, platform, arch } (this machine's, by default).
+// On Linux a system library the build machine lacks (named, see
+// HOLD_HOOK_MISSING_LIB) is said and the build goes on: the file is there
+// and is the right kind, the .deb recommends the library (libxt6:
+// package.json build.deb), and a PC without it is told Hold to talk could
+// not start while the talk key works by pressing it twice. Anything else
+// that keeps it from loading still fails the build, on every system.
+function checkHoldToTalkPacked(context, deps = {}) {
+  const platform = context.electronPlatformName;
+  if (platform !== "win32" && platform !== "linux") return { checked: false };
+  const archName = typeof context.arch === "number" ? holdHookArch(context.arch) : String(context.arch || "");
+  const hookFile = holdHookFile(context.appOutDir, platform, archName);
+  if (!fs.existsSync(hookFile) || fs.statSync(hookFile).size === 0) {
+    throw new Error(`[afterPack] Hold to talk's keyboard hook is missing or packed inside the archive: ${hookFile} — desktop/package.json lists uiohook-napi in dependencies and asarUnpack`);
+  }
+  console.log(`[afterPack] Hold to talk's hook unpacked -> ${hookFile}`);
+  // Its licence's terms ship with it: the source beside it, the notices
+  // and the licence texts in resources/licenses.
+  const hookSrc = holdHookSourceDir(context.appOutDir);
+  if (!fs.existsSync(hookSrc) || fs.readdirSync(hookSrc).length === 0) {
+    throw new Error(`[afterPack] libuiohook's source did not ship beside Hold to talk's hook: ${hookSrc} — the notice in desktop/licenses says it is there`);
+  }
+  const licensesDir = path.join(context.appOutDir, "resources", "licenses");
+  for (const name of HOLD_HOOK_NOTICES) {
+    const f = path.join(licensesDir, name);
+    if (!fs.existsSync(f) || fs.statSync(f).size === 0) {
+      throw new Error(`[afterPack] the notice ${f} is missing or empty — desktop/package.json extraResources copies desktop/licenses to resources/licenses`);
+    }
+  }
+  console.log(`[afterPack] libuiohook's source and notices shipped -> ${hookSrc}, ${licensesDir}`);
+  // And it LOADS from the packed app (only on the system and processor it
+  // was built for: a program built for another cannot run here).
+  const herePlatform = deps.platform || process.platform;
+  const hereArch = deps.arch || process.arch;
+  if (platform !== herePlatform || archName !== hereArch) {
+    console.log(`[afterPack] Hold to talk's hook load not tried: built for ${platform}-${archName} on ${herePlatform}-${hereArch}`);
+    return { checked: true, loads: "not-tried" };
+  }
+  const exe = packedExecutable(context);
+  const loaded = checkHoldHookLoads(exe, path.join(context.appOutDir, "resources"), deps.spawn);
+  if (loaded.ok) {
+    console.log(`[afterPack] Hold to talk's hook loads from the packed app -> ${exe}`);
+    return { checked: true, loads: "yes" };
+  }
+  if (platform === "linux" && loaded.missingLib) {
+    console.warn(`[afterPack] Hold to talk's hook is in the packed app, but this build machine has no ${loaded.missingLib}, which it needs, so its load is not proven here. The .deb recommends libxt6; a PC without the library is told Hold to talk could not start, and the talk key works by pressing it twice.`);
+    return { checked: true, loads: "not-proven", missingLib: loaded.missingLib };
+  }
+  throw new Error(`[afterPack] Hold to talk's keyboard hook does not load from the packed app (${exe}): ${loaded.detail}`);
 }
 exports.holdHookSourceDir = holdHookSourceDir;
 exports.HOLD_HOOK_NOTICES = HOLD_HOOK_NOTICES;
 exports.packedExecutable = packedExecutable;
 exports.checkHoldHookLoads = checkHoldHookLoads;
+exports.checkHoldToTalkPacked = checkHoldToTalkPacked;
 
 exports.default = async function afterPack(context, deps = {}) {
   // Local-module drift check: every `require("./x")` in the desktop sources
@@ -125,40 +187,7 @@ exports.default = async function afterPack(context, deps = {}) {
   // system's stable add-on interface, so no rebuild for Electron is needed).
   // Checked here so a build without it FAILS, not a user's press. macOS keeps
   // its resources inside the .app and is not built: skipped there.
-  if (context.electronPlatformName === "win32" || context.electronPlatformName === "linux") {
-    const archName = typeof context.arch === "number" ? holdHookArch(context.arch) : String(context.arch || "");
-    const hookFile = holdHookFile(context.appOutDir, context.electronPlatformName, archName);
-    if (!fs.existsSync(hookFile) || fs.statSync(hookFile).size === 0) {
-      throw new Error(`[afterPack] Hold to talk's keyboard hook is missing or packed inside the archive: ${hookFile} — desktop/package.json lists uiohook-napi in dependencies and asarUnpack`);
-    }
-    console.log(`[afterPack] Hold to talk's hook unpacked -> ${hookFile}`);
-    // Its licence's terms ship with it: the source beside it, the notices
-    // and the licence texts in resources/licenses.
-    const hookSrc = holdHookSourceDir(context.appOutDir);
-    if (!fs.existsSync(hookSrc) || fs.readdirSync(hookSrc).length === 0) {
-      throw new Error(`[afterPack] libuiohook's source did not ship beside Hold to talk's hook: ${hookSrc} — the notice in desktop/licenses says it is there`);
-    }
-    const licensesDir = path.join(context.appOutDir, "resources", "licenses");
-    for (const name of HOLD_HOOK_NOTICES) {
-      const f = path.join(licensesDir, name);
-      if (!fs.existsSync(f) || fs.statSync(f).size === 0) {
-        throw new Error(`[afterPack] the notice ${f} is missing or empty — desktop/package.json extraResources copies desktop/licenses to resources/licenses`);
-      }
-    }
-    console.log(`[afterPack] libuiohook's source and notices shipped -> ${hookSrc}, ${licensesDir}`);
-    // And it LOADS from the packed app (only on the system and processor it
-    // was built for: a program built for another cannot run here).
-    if (context.electronPlatformName === process.platform && archName === process.arch) {
-      const exe = packedExecutable(context);
-      const loaded = checkHoldHookLoads(exe, path.join(context.appOutDir, "resources"), deps.spawn);
-      if (!loaded.ok) {
-        throw new Error(`[afterPack] Hold to talk's keyboard hook does not load from the packed app (${exe}): ${loaded.detail}`);
-      }
-      console.log(`[afterPack] Hold to talk's hook loads from the packed app -> ${exe}`);
-    } else {
-      console.log(`[afterPack] Hold to talk's hook load not tried: built for ${context.electronPlatformName}-${archName} on ${process.platform}-${process.arch}`);
-    }
-  }
+  checkHoldToTalkPacked(context, deps);
 
   const src = path.join(__dirname, "..", "dashboard", ".next", "standalone", "node_modules");
   const dst = path.join(context.appOutDir, "resources", "dashboard", "node_modules");
