@@ -206,10 +206,17 @@ def ground(
     *,
     char_budget: int = DEFAULT_GROUND_CHARS,
     session_id: str | None = None,
+    keep: Any = None,
 ) -> str:
     """The knowledge text to inject for this project. Small base → include it
     ALL; large base → the query-relevant items (cosine) up to ``char_budget``,
     falling back to newest-first when there's no usable query/embedder.
+
+    ``keep`` (next leaps 44-b): a run whose answer goes back to ANOTHER APP
+    passes the judge of what that app may be told (``mcpserver/app_work.
+    AppTold.text``, given each chosen item's name and text): an item it does
+    not say yes to (or that it fails on) is left out. Left out (every other
+    caller), nothing changes.
 
     v1.298.0: every item is SCANNED for prompt injection before it rides the
     prompt (``core/promptguard``): a flagged paragraph becomes a
@@ -297,6 +304,10 @@ def ground(
             if used >= char_budget:
                 break
 
+    if keep is not None:
+        chosen = [r for r in chosen if _kept(keep, r)]
+        if not chosen:
+            return ""
     named = [(_guard_name(platform, r, session_id), r) for r in chosen]
     blocks = [f"## {head}\n{_guard_text(platform, r, session_id)}" for head, r in named]
     body = "\n\n".join(blocks)
@@ -306,6 +317,16 @@ def ground(
     if note:  # appended AFTER the clamp — a degradation notice must not be cut
         body = f"{body}\n\n{note}" if body else note
     return body
+
+
+def _kept(keep: Any, rec: ProjectKnowledge) -> bool:
+    """Does the judge ``keep`` say yes to ``rec`` (its name and text)? An
+    error is no. Never raises."""
+    try:
+        return keep(str(rec.name or ""), str(rec.text or "")) is True
+    except Exception:  # noqa: BLE001 — unsure: left out
+        log.debug("project knowledge: an item could not be judged; it is left out", exc_info=True)
+        return False
 
 
 def _note_told(body: str, named: "list[tuple[str, Any]]", project_id: str) -> None:

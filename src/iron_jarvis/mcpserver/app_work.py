@@ -1479,6 +1479,115 @@ def _workflow_told(wall: Any, turn: Any, cmap: Any, rec: Any, project: Any = Non
         return False
 
 
+#: The kinds of past work :meth:`AppTold.rows` judges: an agent run (its
+#: folder and files read from its row), a chat (likewise), a coding session
+#: (its folder given by the caller, ``projects/coding_sessions``).
+ROW_RUN = "session"
+ROW_CHAT = "chat"
+ROW_CODING = "coding session"
+
+
+class AppTold:
+    """What a run whose answer goes back to ANOTHER APP may be told of the
+    owner's project (next leaps 44-b, D-44.1: ``agents/runtime.
+    _project_context``, for a step of a workflow run an app started and every
+    helper under it): each part through the wall that app's own asker meets
+    (``wall.outside_and_map``), with the readers :func:`held_back` uses on
+    what goes back. :meth:`text`: every name, in pieces the wall reads whole
+    (:class:`_Names`), and every full path (:class:`_Paths`,
+    :func:`_paths_told`); :meth:`folder`: a folder that has an owner or holds
+    one's folder is not told; :meth:`rows`: a piece of past work, by its
+    folder (its row's: ``wall.session_owners`` / ``wall.thread_owners``), the
+    files the work record keeps for it and its words. It fails CLOSED: a map
+    that cannot be read (``ok`` False) tells nothing, and a part that cannot
+    be read is not told. BLOCKING (the map and the rows' folders); never
+    raises."""
+
+    def __init__(self, engine: Any) -> None:
+        self.engine = engine
+        try:
+            from ..workmap.clients import wall
+
+            self.wall = wall
+            self.turn, self.cmap = wall.outside_and_map(engine)
+            self.ok = bool(self.turn.ok)
+        except Exception:  # noqa: BLE001 — unsure: nothing is told
+            log.warning("the wall another app meets could not be read; its run is told nothing of the project",
+                        exc_info=True)
+            self.wall = self.turn = self.cmap = None
+            self.ok = False
+
+    def text(self, *texts: Any) -> bool:
+        """May the app's run be told ``texts`` (no name, no path the wall keeps)?"""
+        if not self.ok:
+            return False
+        try:
+            names, paths = _Names(self.wall, self.turn, self.cmap), _Paths()
+            for t in texts:
+                names.read(t)
+                paths.text(t)
+            return _paths_told(self.wall, self.turn, self.cmap, paths)
+        except (_Owned, _TooMuch):
+            return False
+        except Exception:  # noqa: BLE001 — unsure: not told
+            log.debug("could not tell whether a project's words may be told to an app's run", exc_info=True)
+            return False
+
+    def folder(self, folder: Any) -> bool:
+        """May the app's run be told ``folder`` (no owner, holds no owner's folder)?"""
+        if not self.ok:
+            return False
+        try:
+            where = str(folder or "").strip()
+            return bool(self.wall.may_tell(self.turn, self.cmap, folder=where)) and not (
+                where and self.cmap.spans(where)) and self.text(where)
+        except Exception:  # noqa: BLE001 — unsure: not told
+            log.debug("could not tell whether a folder may be told to an app's run", exc_info=True)
+            return False
+
+    def rows(self, items: list[tuple[str, str, str, str]]) -> list[bool]:
+        """One verdict per ``(kind, id, folder, words)`` (:data:`ROW_RUN`,
+        :data:`ROW_CHAT`: the folder read from its row; :data:`ROW_CODING`:
+        ``folder`` as given), in order: its folder through :meth:`folder`, its
+        files, and its words (names and paths). Every one False when the
+        folders or the files cannot be read."""
+        items = list(items or ())
+        if not items or not self.ok:
+            return [False] * len(items)
+        try:
+            w = self.wall
+            runs = [str(i) for k, i, *_ in items if k == ROW_RUN and i]
+            chats = [str(i) for k, i, *_ in items if k in (ROW_CHAT, ROW_CODING) and i]
+            run_where = w.session_owners(self.engine, self.cmap, runs) if runs else {}
+            chat_where = w.thread_owners(self.engine, self.cmap, [i for k, i, *_ in items if k == ROW_CHAT])
+            run_files = w.work_files(self.engine, w.PASSAGE_RUN, runs) if runs else {}
+            chat_files = w.work_files(self.engine, w.PASSAGE_CHAT, chats) if chats else {}
+            if None in (run_where, chat_where, run_files, chat_files):
+                return [False] * len(items)
+            out: list[bool] = []
+            for kind, ref, given, words in items:
+                ref = str(ref or "")
+                if kind == ROW_RUN:
+                    where, files = run_where.get(ref, ""), run_files.get(ref, ())
+                elif kind == ROW_CHAT:
+                    where, files = chat_where.get(ref, ""), chat_files.get(ref, ())
+                elif kind == ROW_CODING:
+                    where, files = str(given or ""), chat_files.get(ref, ())
+                else:  # a kind this does not know: not told
+                    out.append(False)
+                    continue
+                out.append(
+                    self.folder(where)
+                    and bool(w.may_tell(self.turn, self.cmap, folder=where, title=str(words or ""),
+                                        files=list(files or ())))
+                    and self.text(words, *(files or ()))
+                )
+            return out
+        except Exception:  # noqa: BLE001 — unsure: none is told
+            log.debug("could not tell whether past work may be told to an app's run", exc_info=True)
+            return [False] * len(items)
+
+
 class _Offer(NamedTuple):
     """A saved workflow another app may start: the record and its pin AS
     THE WALL WAS ASKED ABOUT THEM (:func:`offered_workflows`), so the run is

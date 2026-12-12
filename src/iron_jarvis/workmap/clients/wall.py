@@ -499,15 +499,19 @@ def narrowed(parent: TurnWall, own: TurnWall) -> TurnWall:
     words) intersected with its own (a task the MODEL wrote widens
     nothing); its owner is the parent's, else its own folder's; two
     different owners, or either side failing closed, fail closed. ``spans``
-    is either side's; the folder is its own. Pure; never raises."""
+    is either side's; the folder is its own. ``outside`` (another app's
+    wall) is either side's, failing closed too (next leaps 44-b: a helper of
+    an app's run stays one, ``agents/runtime.run_answers_an_app``). Pure;
+    never raises."""
     try:
         p = parent if isinstance(parent, TurnWall) else NO_CLIENT
         o = own if isinstance(own, TurnWall) else TurnWall(ok=False)
         key = o.folder_key or p.folder_key
+        outside = bool(p.outside or o.outside)
         if not p.ok or not o.ok:
-            return TurnWall(ok=False, folder_key=key)
+            return TurnWall(ok=False, folder_key=key, outside=outside)
         if p.owner is not None and o.owner is not None and p.owner != o.owner:
-            return TurnWall(ok=False, folder_key=key)
+            return TurnWall(ok=False, folder_key=key, outside=outside)
         owner = p.owner if p.owner is not None else o.owner
         client = p.client if p.owner is not None else o.client
         return TurnWall(
@@ -517,7 +521,7 @@ def narrowed(parent: TurnWall, own: TurnWall) -> TurnWall:
             named=frozenset(p.named) & frozenset(o.named),
             ok=True,
             folder_key=key,
-            outside=bool(p.outside or o.outside),
+            outside=outside,
         )
     except Exception:  # noqa: BLE001 — unsure: closed
         log.debug("clients: a child's wall could not be narrowed", exc_info=True)

@@ -866,6 +866,26 @@ def run_skips_memory(session) -> bool:
         return own
 
 
+def run_answers_an_app(session) -> bool:
+    """Does what ``session`` is told go back to ANOTHER APP (next leaps
+    44-a/44-b, D-44.1)? A task an app handed in (origin ``app:<app>``), a step
+    of a workflow run an app started (``options[APP_STARTED_OPTION]``), or a
+    run behind that app's wall (``wall.current().outside``: a helper or child
+    run of either keeps it, ``wall.narrowed``, failing closed included).
+    Never raises (unsure: yes, it is told less)."""
+    try:
+        from ..mcpserver.app_work import app_of_origin as _app_of_origin
+        from ..scheduling.knobs import session_options as _session_options
+        from ..workmap.clients import wall as _wall
+        from .orchestrator import APP_STARTED_OPTION
+
+        if _wall.current().outside or _app_of_origin(getattr(session, "origin", "")):
+            return True
+        return bool(str(_session_options(session).get(APP_STARTED_OPTION) or "").strip())
+    except Exception:  # noqa: BLE001 — unsure: told as an app's run is (less)
+        return True
+
+
 async def run_client_wall(platform, session):
     """The CLIENT WALL of one agent run (v1.499.0,
     ``workmap.clients.wall.turn_wall``): the owner of its folder
@@ -936,9 +956,14 @@ async def _own_client_wall(platform, session):
         logging.getLogger("iron_jarvis.agents.runtime").warning(
             "the client wall of a run could not be read; it keeps to its folder", exc_info=True,
         )
-        return _clients.TurnWall(ok=False)
+        # 44-b: an app's run stays an app's run (``run_answers_an_app``).
+        return _clients.TurnWall(ok=False, outside=app_run)
     if not isinstance(got, _clients.TurnWall):
-        return _clients.TurnWall(ok=False)
+        return _clients.TurnWall(ok=False, outside=app_run)
+    if app_run and not got.ok:
+        from dataclasses import replace as _replace
+
+        return _replace(got, outside=True)
     if app_run and got.ok and got.owner is None:
         # Next leaps 44-a (D-44.1): a task another app handed in, working in
         # a folder that is no client's, is told nothing that has an owner
@@ -3061,11 +3086,27 @@ class AgentRuntime:
 
     def _project_context(self, session: Session) -> str:
         """The context-spine block for a project-tagged session: the project's
-        brief + the last few sibling sessions' outcomes (bounded)."""
+        brief + the last few sibling sessions' outcomes (bounded).
+
+        Next leaps 44-b (D-44.1): a run whose answer goes back to ANOTHER APP
+        (:func:`run_answers_an_app`: a step of a workflow run an app started,
+        and every helper under it) is told each part only when the wall that
+        app meets would tell it (``mcpserver/app_work.AppTold``): the name
+        (else nothing at all), the instructions, the brief and the folder;
+        each knowledge item; each line of recent activity, run, chat or coding
+        session, by its folder, its files and its words. A wall that cannot
+        be read tells it nothing of the project. Every other run: unchanged."""
         from sqlmodel import select
 
         from ..core.models import Project
 
+        gate = None
+        if run_answers_an_app(session):
+            from ..mcpserver.app_work import AppTold
+
+            gate = AppTold(self.p.engine)
+            if not gate.ok:
+                return ""
         with session_scope(self.p.engine) as db:
             project = db.get(Project, session.project_id)
             if project is None:
@@ -3081,6 +3122,8 @@ class AgentRuntime:
                     .limit(5)
                 )
             )
+        if gate is not None and not gate.text(project.name):
+            return ""  # 44-b: a project whose very name another app may not be told
         lines = [
             "\n\n# Project context",
             f"You are working within the user's project: {project.name}",
@@ -3096,14 +3139,15 @@ class AgentRuntime:
         _instructions, _brief = guarded_project_text(
             project, event_bus=self.p.event_bus, session_id=session.id, cap=2000
         )
-        if _instructions:
+        # 44-b: for another app's run, each part only when its wall tells it.
+        if _instructions and (gate is None or gate.text(_instructions)):
             lines.append(
                 "Project instructions (follow these):\n"
                 + _instructions[:2000]
             )
-        if _brief:
+        if _brief and (gate is None or gate.text(_brief)):
             lines.append(f"Project brief: {_brief[:2000]}")
-        if project.root.strip():
+        if project.root.strip() and (gate is None or gate.folder(project.root.strip())):
             lines.append(f"Project folder: {project.root.strip()}")
         # Project KNOWLEDGE — the whole base when small, else the parts relevant
         # to this task (cosine over the stored vectors). Best-effort.
@@ -3112,7 +3156,8 @@ class AgentRuntime:
 
             # v1.298.0: ``session_id`` lets the knowledge seam scan its
             # entries and tag the context.blocked event with this run.
-            know = _ground(self.p, session.project_id, session.task, session_id=session.id)
+            know = _ground(self.p, session.project_id, session.task, session_id=session.id,
+                           **({"keep": gate.text} if gate is not None else {}))
             if know.strip():
                 lines.append("Project knowledge (reference material):\n" + know)
         except Exception:  # noqa: BLE001 — grounding must never break a run
@@ -3124,14 +3169,18 @@ class AgentRuntime:
         try:
             from ..projects.recent_activity import recent_lines
 
-            recent = recent_lines(self.p.engine, session.project_id, siblings, platform=self.p)
+            recent = recent_lines(self.p.engine, session.project_id, siblings, platform=self.p,
+                                  **({"told": gate.rows} if gate is not None else {}))
         except Exception:  # noqa: BLE001 — the recap must never break a run
             from ..projects.recent_activity import run_line
             from .orchestrator import session_local_only
 
             # v1.414.0 review: the fallback never hands a LOCAL-ONLY run's
-            # task on either (unsure of the scope here: keep it home).
-            recent = [run_line(s) for s in siblings if not session_local_only(s)]
+            # task on either (unsure of the scope here: keep it home). 44-b:
+            # nor another app's run anything (unsure: nothing is told).
+            recent = [] if gate is not None else [
+                run_line(s) for s in siblings if not session_local_only(s)
+            ]
         if recent:
             lines.append("Recent activity in this project (newest first):")
             lines.extend(recent)

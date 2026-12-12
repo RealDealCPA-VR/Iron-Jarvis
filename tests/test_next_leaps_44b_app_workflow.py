@@ -874,10 +874,306 @@ def test_a_step_of_a_run_another_app_started_is_told_nothing_that_has_an_owner(s
 def test_a_helper_an_app_started_step_starts_is_never_told_more_than_the_step():
     """A helper the step's model delegates to, or a child run, is started
     inside the step's wall (``runtime.run_client_wall``: ``wall.narrowed``):
-    the app's wall stays on it."""
+    the app's wall stays on it, failing closed included (an unreadable side,
+    two owners), so ``runtime.run_answers_an_app`` still says yes for it."""
     assert wall.narrowed(TurnWall(outside=True), TurnWall()).outside is True
     assert wall.narrowed(TurnWall(), TurnWall(outside=True)).outside is True
     assert wall.narrowed(TurnWall(), TurnWall()).outside is False, "the control"
+    closed = [
+        wall.narrowed(TurnWall(outside=True), TurnWall(ok=False)),
+        wall.narrowed(TurnWall(ok=False, outside=True), TurnWall()),
+        wall.narrowed(TurnWall(owner="folder:a", outside=True), TurnWall(owner="folder:b")),
+    ]
+    assert [(w.ok, w.outside) for w in closed] == [(False, True)] * 3
+    assert wall.narrowed(TurnWall(ok=False), TurnWall()).outside is False, "the control"
+
+
+@pytest.mark.parametrize("read", ["raises", "cannot be read"])
+def test_an_app_started_steps_wall_that_cannot_be_read_is_still_that_apps(scene, monkeypatch, read):
+    """``runtime._own_client_wall`` failing closed for a step of a run an
+    app started keeps ``outside`` (and so does every helper under it, above):
+    what it is told of a project stays behind that app's wall."""
+    from iron_jarvis.agents import runtime
+    from iron_jarvis.agents.orchestrator import APP_STARTED_OPTION
+
+    def broken(*a, **k):
+        if read == "raises":
+            raise RuntimeError("the clients map is locked")
+        return TurnWall(ok=False)
+
+    monkeypatch.setattr(wall, "turn_wall", broken)
+    app_step = Session(task=STEP_TASK, origin=f"workflow:{WF}",
+                       options_json=json.dumps({APP_STARTED_OPTION: "app:" + CLAUDE}))
+    own = Session(task=STEP_TASK, origin=f"workflow:{WF}")
+    got = [asyncio.run(runtime._own_client_wall(scene.platform, s)) for s in (app_step, own)]
+    assert [(w.ok, w.outside) for w in got] == [(False, True), (False, False)]
+
+
+# --------------------------------------------------------------------------- #
+# D-44.1 and the project a workflow is pinned to: its recent activity, its
+# knowledge and its words reach another app's run only through that app's wall
+# --------------------------------------------------------------------------- #
+#: What a past run of the project said in an unconfirmed client's folder; it
+#: names nobody (the review's probe).
+PROJECT_SUMMARY = "Four open items: overdue invoice 4,200 for the boat repair."
+OWNED_CHAT = "Boat repair invoice follow-up"
+OWNED_CODE = "Fix the boat repair invoice macro"
+OWNED_NOTE = "Invoice notes"
+PLAIN_NOTE = "Use the weekly template for every summary."
+
+
+def _pinned_project_with_owned_work(scene, **project) -> tuple[str, object, object]:
+    """Project "Books" at ``<tmp>/Plain`` with a past run and a chat in the
+    unconfirmed ``<tmp>/Clients/Smith`` (walled before the owner answers), a
+    coding session in ``Plain/Clients/Smith`` (inside the project's folder,
+    so it is the project's), a note pointing into the client's folder and a
+    plain note. None of it names anybody. ``(project id, plain, smith)``."""
+    from iron_jarvis.core.models import BUILD_SURFACE, ChatThreadRecord
+    from iron_jarvis.projects.knowledge import add_knowledge
+
+    plain = scene.tmp / "Plain"
+    plain.mkdir(exist_ok=True)
+    smith = scene.tmp / "Clients" / "Smith"
+    smith.mkdir(parents=True, exist_ok=True)
+    inner = plain / "Clients" / "Smith"
+    inner.mkdir(parents=True, exist_ok=True)
+    pid = _project(scene, "Books", plain, **project)
+    with session_scope(scene.engine) as db:
+        db.add(Session(task=PAST_WORDS, summary=PROJECT_SUMMARY, workspace_path=str(smith), project_id=pid,
+                       status=SessionStatus.COMPLETED, origin="chat"))
+        db.add(ChatThreadRecord(title=OWNED_CHAT, project_id=pid,
+                                setup_json=json.dumps({"workspace_dir": str(smith)})))
+        db.add(ChatThreadRecord(title=OWNED_CODE, surface=BUILD_SURFACE,
+                                setup_json=json.dumps({"workspace_dir": str(inner)})))
+        db.commit()
+    add_knowledge(scene.platform, pid, OWNED_NOTE, f"The open invoices are in {smith / 'invoices'} now.")
+    add_knowledge(scene.platform, pid, "Template", PLAIN_NOTE)
+    return pid, plain, smith
+
+
+#: What the project holds that no wall keeps (one of each kind).
+PLAIN_RUN = ("Sorted the inbox", "Twelve messages filed.")
+PLAIN_CHAT = "Inbox rules"
+PLAIN_CODE = "Inbox filing script"
+#: The owner's own words that name a confirmed client (kept by NAME).
+NAMED_RUN = ("Wrote the letters", "Call Hartleys about March.")
+NAMED_CHAT = "Hartleys letters"
+NAMED_NOTE = ("Letters", "Write to Hartleys every month.")
+
+
+def _a_project_of_every_kind(scene, monkeypatch):
+    """:func:`_pinned_project_with_owned_work`, with Hartleys confirmed, its
+    brief pointing into the client's folder (owned by its path) and plain
+    instructions, plus one run, chat, coding session and note of each kind
+    that no wall keeps, and one of each that names Hartleys."""
+    from iron_jarvis.core.models import BUILD_SURFACE, ChatThreadRecord
+    from iron_jarvis.projects.knowledge import add_knowledge
+
+    hartleys = scene.tmp / "Clients" / "Hartleys"
+    hartleys.mkdir(parents=True)
+    monkeypatch.setattr(store, "load_map", lambda engine: make_map(confirmed=[(H_ID, "Hartleys", [str(hartleys)])]))
+    smith = scene.tmp / "Clients" / "Smith"
+    pid, plain, smith = _pinned_project_with_owned_work(
+        scene, brief=f"Last quarter's files are in {smith}.", instructions="Write plainly.")
+    tools = plain / "tools"
+    tools.mkdir()
+    with session_scope(scene.engine) as db:
+        for task, summary in (PLAIN_RUN, NAMED_RUN):
+            db.add(Session(task=task, summary=summary, workspace_path=str(plain), project_id=pid,
+                           status=SessionStatus.COMPLETED, origin="chat"))
+        for title in (PLAIN_CHAT, NAMED_CHAT):
+            db.add(ChatThreadRecord(title=title, project_id=pid, setup_json=json.dumps({"workspace_dir": str(plain)})))
+        db.add(ChatThreadRecord(title=PLAIN_CODE, surface=BUILD_SURFACE,
+                                setup_json=json.dumps({"workspace_dir": str(tools)})))
+        db.commit()
+    add_knowledge(scene.platform, pid, *NAMED_NOTE)
+    return pid, plain, smith
+
+
+def _owned(smith) -> list[str]:
+    return [PROJECT_SUMMARY, PAST_WORDS, OWNED_CHAT, OWNED_CODE, OWNED_NOTE, str(smith), "Hartleys"]
+
+
+def _unowned(plain) -> list[str]:
+    return ["# Project context", "Books", "Write plainly.", f"Project folder: {plain}", PLAIN_NOTE,
+            PLAIN_RUN[0], PLAIN_RUN[1], PLAIN_CHAT, PLAIN_CODE]
+
+
+@pytest.mark.parametrize("door", ["an app's task", "a step of a run an app started", "a helper under such a run",
+                                  "such a run's wall failed closed", "the owner's own run"])
+def test_what_an_apps_run_is_told_of_its_project_is_only_what_that_apps_wall_tells(scene, monkeypatch, door):
+    """``runtime._project_context`` for each way a run's answer goes back to
+    another app (``run_answers_an_app``): of the project, its name, plain
+    instructions and folder, and each run, chat, coding session and note no
+    wall keeps; never one owned by its folder (an unconfirmed client's), its
+    files or its path, nor one that names a confirmed client, nor a brief
+    that points into a client's folder. The owner's own run of the same
+    project is told every one (the control)."""
+    from iron_jarvis.agents.orchestrator import APP_STARTED_OPTION
+
+    pid, plain, smith = _a_project_of_every_kind(scene, monkeypatch)
+    kw: dict = {"task": STEP_TASK, "project_id": pid, "workspace_path": str(plain), "origin": f"workflow:{WF}"}
+    if door == "an app's task":
+        kw["origin"] = "app:" + CLAUDE
+    elif door == "a step of a run an app started":
+        kw["options_json"] = json.dumps({APP_STARTED_OPTION: "app:" + CLAUDE})
+    turn = {"a helper under such a run": TurnWall(outside=True),
+            "such a run's wall failed closed": TurnWall(ok=False, outside=True)}.get(door, TurnWall())
+    with wall.turn_scope(turn):
+        told = scene.platform.orchestrator.runtime._project_context(Session(**kw))
+    present = {w: w in told for w in _unowned(plain) + _owned(smith)}
+    if door == "the owner's own run":
+        assert all(present.values()), (present, told)
+    else:
+        assert all(present[w] for w in _unowned(plain)), (present, told)
+        assert not any(present[w] for w in _owned(smith)), (present, told)
+
+
+@pytest.mark.parametrize("what", ["its name names a client", "its instructions point into a client's folder",
+                                  "its folder is a client's"])
+def test_the_projects_own_words_reach_an_apps_run_only_through_that_apps_wall(scene, monkeypatch, what):
+    """The project's name (else nothing of the project at all), its
+    instructions and its folder, each through the wall another app meets, at
+    the moment the run is told them (the offer asked before the card; the
+    project can change after). The owner's own run is told them (control)."""
+    from iron_jarvis.agents.orchestrator import APP_STARTED_OPTION
+
+    hartleys = scene.tmp / "Clients" / "Hartleys"
+    hartleys.mkdir(parents=True)
+    monkeypatch.setattr(store, "load_map", lambda engine: make_map(confirmed=[(H_ID, "Hartleys", [str(hartleys)])]))
+    plain = scene.tmp / "Plain"
+    plain.mkdir()
+    smith = scene.tmp / "Clients" / "Smith"
+    smith.mkdir(parents=True)
+    project = {"name": "Books", "root": plain, "brief": "Weekly.", "instructions": "Write plainly."}
+    owned, kept = "", ["# Project context", "Books", "Project brief: Weekly."]
+    if what == "its name names a client":
+        project["name"], owned, kept = "Hartleys", "Hartleys", []
+    elif what == "its instructions point into a client's folder":
+        project["instructions"] = owned = f"Keep the files in {smith}."
+        kept += [f"Project folder: {plain}"]
+    else:
+        project["root"], owned = smith, f"Project folder: {smith}"
+        kept += ["Write plainly."]
+    pid = _project(scene, project.pop("name"), project.pop("root"), **project)
+    rt = scene.platform.orchestrator.runtime
+    base = {"task": STEP_TASK, "project_id": pid, "origin": f"workflow:{WF}"}
+    theirs = rt._project_context(Session(**base, options_json=json.dumps({APP_STARTED_OPTION: "app:" + CLAUDE})))
+    mine = rt._project_context(Session(**base))
+    assert owned in mine and all(k in mine for k in kept), ("the control", mine)
+    assert owned not in theirs and all(k in theirs for k in kept), theirs
+    if not kept:
+        assert theirs == ""
+
+
+def test_an_apps_run_is_told_nothing_of_its_project_when_the_wall_cannot_be_read(scene, monkeypatch):
+    """Fail closed: the clients map cannot be read, so another app's run is
+    told nothing of the project; the owner's own run is told it all (the
+    project block never asked the map)."""
+    from iron_jarvis.agents.orchestrator import APP_STARTED_OPTION
+
+    pid, plain, smith = _pinned_project_with_owned_work(scene)
+
+    def locked(engine):
+        raise RuntimeError("the clients map is locked")
+
+    monkeypatch.setattr(store, "load_map", locked)
+    rt = scene.platform.orchestrator.runtime
+    base = {"task": STEP_TASK, "project_id": pid, "workspace_path": str(plain), "origin": f"workflow:{WF}"}
+    theirs = rt._project_context(Session(**base, options_json=json.dumps({APP_STARTED_OPTION: "app:" + CLAUDE})))
+    mine = rt._project_context(Session(**base))
+    assert theirs == ""
+    assert PROJECT_SUMMARY in mine and PLAIN_NOTE in mine, mine
+
+
+def test_the_judge_of_what_an_apps_run_is_told_fails_closed(scene, monkeypatch):
+    """``app_work.AppTold.rows``: past work whose folders or files cannot be
+    read is told none of it; ``recent_activity`` lists nothing from a judge
+    that fails or answers the wrong number; ``knowledge.ground`` leaves out
+    an item its judge fails on. The kind words both sides use are one."""
+    from iron_jarvis.projects import knowledge, recent_activity
+
+    assert (app_work.ROW_RUN, app_work.ROW_CHAT, app_work.ROW_CODING) == (
+        recent_activity.KIND_RUN, recent_activity.KIND_CHAT, recent_activity.KIND_CODING)
+    pid, plain, smith = _pinned_project_with_owned_work(scene)
+    items = [(app_work.ROW_RUN, "s1", "", "- [completed] Sorted: filed."), (app_work.ROW_CODING, "c1", str(plain), "x")]
+    gate = app_work.AppTold(scene.engine)
+    assert gate.ok and gate.rows(items) == [True, True], "the control"
+    monkeypatch.setattr(wall, "session_owners", lambda *a, **k: None)
+    assert gate.rows(items) == [False, False]
+    rows = [SimpleSession("s1", "Sorted the inbox", "Twelve messages filed.")]
+    assert recent_activity.recent_lines(scene.engine, "", rows) == ["- [completed] Sorted the inbox: Twelve messages filed."]
+    assert recent_activity.recent_lines(scene.engine, "", rows, told=lambda asked: [True, True]) == []
+    assert recent_activity.recent_lines(scene.engine, "", rows, told=lambda asked: 1 / 0) == []
+
+    def failing(name, text):
+        if name == "Template":
+            raise ValueError("cannot read it")
+        return True
+
+    got = knowledge.ground(scene.platform, pid, "", keep=failing)
+    assert OWNED_NOTE in got and PLAIN_NOTE not in got, got
+
+
+class SimpleSession:
+    """A run row as ``recent_activity.run_line`` reads it."""
+
+    def __init__(self, sid: str, task: str, summary: str) -> None:
+        self.id, self.task, self.summary, self.status = sid, task, summary, SessionStatus.COMPLETED
+        self.options_json, self.origin, self.created_at = "", "chat", None
+
+
+def test_a_pinned_workflows_step_another_app_started_is_not_told_the_projects_owned_work(scene):
+    """The review's probe, end to end: a saved workflow pinned to a plain
+    project, started from Claude desktop and Allowed. Its step's model
+    restates what it was told; the project holds a past run, a chat and a
+    coding session in an unconfirmed client's folder and a note pointing
+    into it (none names anybody, so only the wall knows whose they are).
+    The app's run is not told them and nothing of them reaches
+    ``jarvis_task_check``; the plain note still is, and goes back. The
+    owner's own run of the same workflow is told them all (the control,
+    run AFTER, so its restatement is no row the app's run could read)."""
+    from iron_jarvis.providers.adapters.base import LLMResponse
+    from iron_jarvis.providers.adapters.mock import MockLLMAdapter
+
+    pid, _plain, smith = _pinned_project_with_owned_work(scene)
+    owned = [PROJECT_SUMMARY, OWNED_CHAT, OWNED_CODE, OWNED_NOTE]
+    seen: list = []
+
+    class Restating(MockLLMAdapter):
+        async def complete(self, *, system, messages, tools, **kw):
+            text = str(system or "")
+            seen.append((wall.current().outside, text))
+            said = [w for w in [*owned, PLAIN_NOTE] if w in text]
+            return LLMResponse(text="Weekly summary: " + " | ".join(said), finish_reason="stop")
+
+    scene.platform.providers.register("mock", lambda model=None: Restating())
+    _on(scene)
+    # One model call answers it (a step about "the notes in this folder" of a
+    # folder that holds others is worked through as a list instead).
+    _save(scene, project_id=pid, steps=[{"name": "summary", "task": "Write this week's summary."}])
+
+    async def go():
+        async with McpApp(scene, _key(scene, CLAUDE)) as app:
+            rid, checked = await _run_and_check(scene, app)
+            calls = len(seen)
+            r = await app.owner("POST", "/workflows/run", {"name": WF})
+            assert r.status_code == 200, r.text
+            mine = await _ended(scene, r.json()["id"])
+            return rid, checked, calls, mine
+
+    rid, checked, calls, mine = asyncio.run(go())
+    assert mine.status == "completed" and 0 < calls < len(seen), seen
+    theirs, own = seen[:calls], seen[calls:]
+    assert {o for o, _ in theirs} == {True} and {o for o, _ in own} == {False}, seen
+    assert any(all(w in t for w in [*owned, PLAIN_NOTE]) for _, t in own), "the owner's own run is told them (control)"
+    assert not any(w in t for _, t in theirs for w in owned), theirs
+    assert any(PLAIN_NOTE in t for _, t in theirs), theirs
+    text = _text(checked)
+    assert text.startswith(app_work.WORKFLOW_HEAD.format(id=rid, name=WF, words="Done")), text
+    # The answer is the step's restatement of what it was told (so the check
+    # below reads it): the plain note, and nothing owned.
+    assert f"Weekly summary: {PLAIN_NOTE}" in text and not any(w in text for w in owned), text
 
 
 #: How a step quotes that past run (the start of its words; in no step's

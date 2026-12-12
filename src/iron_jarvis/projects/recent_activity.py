@@ -30,6 +30,11 @@ Rules, each pinned:
   ``asyncio.to_thread`` copies it, so this reads the CALLER's scope.
 * The turn's OWN conversation (``exclude_thread``) is not listed as recent
   activity of itself.
+* ``told`` (next leaps 44-b): a run whose answer goes back to ANOTHER APP
+  (``agents/runtime._project_context``) passes the judge of what that app may
+  be told (``mcpserver/app_work.AppTold.rows``): each line, run, chat or
+  coding session, is listed only when it says yes; a judge that fails lists
+  none. Left out (every other caller), nothing changes.
 * BLOCKING (SQLite), bounded (a few indexed reads), never raises: a store
   that cannot answer leaves the extra lines out and the run lines stand.
 """
@@ -61,6 +66,24 @@ RECENT_SCAN = 60
 
 KIND_CHAT = "chat"
 KIND_CODING = "coding session"
+#: The kind a run's line is judged as (``told``; the work record's word).
+KIND_RUN = "session"
+
+
+def _told_only(told: Any, entries: list[Any], asked: list[tuple[str, str, str, str]]) -> list[Any]:
+    """``entries`` the judge ``told`` says yes to, one ``(kind, id, folder,
+    line)`` asked per entry, in order. None at all when it fails or answers
+    the wrong number (fail closed). Never raises."""
+    if not entries:
+        return []
+    try:
+        verdicts = list(told(asked) or ())
+    except Exception:  # noqa: BLE001 — unsure: none is listed
+        log.debug("the judge of what may be told left the recent activity out", exc_info=True)
+        return []
+    if len(verdicts) != len(entries):
+        return []
+    return [e for e, yes in zip(entries, verdicts) if yes is True]
 
 
 #: Leap 06-a: a REHEARSAL's run line says so instead of its closing words.
@@ -172,10 +195,11 @@ def _chat_rows(engine: Any, project_id: str, exclude: str) -> list[tuple[str, An
 
 def extra_entries(
     engine: Any, project_id: str, *, platform: Any = None, exclude_thread: str = "",
-    now: datetime | None = None,
+    now: datetime | None = None, told: Any = None,
 ) -> list[tuple[datetime, str]]:
     """``[(when, line)]`` for the project's recent chats and coding sessions
-    (never runs). Never raises."""
+    (never runs); with ``told``, only those it says yes to (module
+    docstring). Never raises."""
     pid = str(project_id or "")
     if not pid or engine is None:
         return []
@@ -183,6 +207,7 @@ def extra_entries(
     now = now or datetime.now(timezone.utc).replace(tzinfo=None)
     withhold = _withhold_local_only()
     out: list[tuple[datetime, str]] = []
+    asked: list[tuple[str, str, str, str]] = []  # one per line in ``out``, for ``told``
     try:
         from ..providers.egress import setup_local_only_or_unread
 
@@ -193,7 +218,9 @@ def extra_entries(
             words = _safe_title(title, "chat title") or ""
             if not words:
                 continue
-            out.append((_naive(updated), f"- [{KIND_CHAT}] {words} · {age_words(updated, now)}"))
+            line = f"- [{KIND_CHAT}] {words} · {age_words(updated, now)}"
+            out.append((_naive(updated), line))
+            asked.append((KIND_CHAT, str(_tid), "", line))
     except Exception:  # noqa: BLE001 — the chats are extra; the runs stand
         log.debug("recent chats for the project could not be read", exc_info=True)
     try:
@@ -215,11 +242,14 @@ def extra_entries(
             if not words:
                 continue
             kind = f"{KIND_CODING} · {r['tool']}" if r.get("tool") else KIND_CODING
-            out.append((_naive(r.get("_updated")),
-                        f"- [{kind}] {words} · {age_words(r.get('_updated'), now)}"))
+            line = f"- [{kind}] {words} · {age_words(r.get('_updated'), now)}"
+            out.append((_naive(r.get("_updated")), line))
+            asked.append((KIND_CODING, str(r.get("id") or ""), str(r.get("folder") or ""), line))
             kept += 1
     except Exception:  # noqa: BLE001
         log.debug("recent coding sessions for the project could not be read", exc_info=True)
+    if told is not None:
+        return _told_only(told, out, asked)
     return out
 
 
@@ -231,12 +261,14 @@ def recent_lines(
     platform: Any = None,
     exclude_thread: str = "",
     now: datetime | None = None,
+    told: Any = None,
 ) -> list[str]:
     """The block's lines, newest first: ``runs`` (the caller's ``Session``
     rows, newest first, at most :data:`RUNS_MAX`) merged with the project's
     recent chats and coding sessions, at most :data:`RECENT_MAX`. With no
     chats and no coding sessions this is exactly ``[run_line(s) for s in
-    runs]``."""
+    runs]``. With ``told``, only the lines it says yes to (module
+    docstring)."""
     run_list = list(runs)
     # v1.414.0 review: a run switched to LOCAL ONLY keeps its task and summary
     # (far more than a title) home from work that leaves this network — the
@@ -245,8 +277,13 @@ def recent_lines(
     if any(_run_local_only(s) for s in run_list) and _withhold_local_only():
         run_list = [s for s in run_list if not _run_local_only(s)]
     base = [(_naive(getattr(s, "created_at", None)), run_line(s)) for s in run_list]
+    if told is not None:
+        base = _told_only(told, base, [
+            (KIND_RUN, str(getattr(s, "id", "") or ""), "", line) for s, (_when, line) in zip(run_list, base)
+        ])
     extras = extra_entries(
         engine, project_id, platform=platform, exclude_thread=exclude_thread, now=now,
+        **({"told": told} if told is not None else {}),
     )
     if not extras:
         return [line for _when, line in base]
