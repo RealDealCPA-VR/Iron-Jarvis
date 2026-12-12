@@ -529,7 +529,14 @@ class FilesMoveTool(Tool):
             try:
                 plan = plan_moves(args, ctx, stamp, check_copies=False)
             except MoveRefused:
-                return None
+                # H-19: refused HERE (outside the lock) is not refused where
+                # it counts: the folder may change before :meth:`execute`
+                # plans again under :data:`MOVES_LOCK`. An empty record keeps
+                # the call's Undo slot, and execute fills it, under the lock,
+                # with exactly the moves it makes (or leaves it empty, and it
+                # is dropped, when it moves nothing). Returning None here let
+                # files move with no Undo row.
+                plan = MovePlan()
             return envelope(plan, Path(ctx.workspace), plan_id=str(args.get("plan_id") or ""), stamp=stamp)
 
         desc = await asyncio.to_thread(_capture)
@@ -590,7 +597,10 @@ class FilesMoveTool(Tool):
                 head = f"Moved {len(moved)} file(s)"
                 if aside:
                     head += f" and set aside {len(aside)} cop{'y' if len(aside) == 1 else 'ies'} in Iron Jarvis's trash ({trash_dir})"
-                lines = [head + f" in {root_name}. One Undo puts every file back where it was:"]
+                # Never an Undo the journal cannot perform: with no record
+                # for this call (its capture failed) the words say so.
+                lines = [head + (f" in {root_name}. One Undo puts every file back where it was:" if desc is not None
+                                 else f" in {root_name}. These moves have no Undo:")]
                 lines += [f"- {m.src} -> {m.dst}" for m in moves.moves[:MAX_MOVES]]
                 return ToolResult(
                     ok=True,

@@ -1,0 +1,221 @@
+"""H-19, item 4 (31-b): sorting a folder.
+
+(a) The planning step's "inside the chat's folder" reads names as the disk
+    does (``core/pathcase.within``, as H-15 did): a look-alike sibling (a
+    Kelvin sign for the k of "work") gets no plan, and nothing of it reaches
+    the planning request. Before H-19 a plain path comparison read the two
+    folders as one on Windows.
+(b) The folder card's Confirm (``POST /documents/stack/{id}/move``) and
+    "Sort it into documents" (``/pile``) are open to the paired phone's app
+    (``phone/census.ALLOWED``): Confirm pressed there moves the files and
+    leaves the one Undo, as on the PC. A plan is never MADE from a phone's
+    message chat (``stack_tools.folder_phone_words``). Both halves pinned.
+(e) ``files_move`` keeps its Undo record and its moves under one lock: a
+    capture refused outside the lock (the folder changed in that instant)
+    no longer lets files move with no Undo row.
+
+Real files in a temp folder, the real registry, routes, undo journal and
+the phone's real door; only the planning model is a script.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import sys
+from contextlib import aclosing
+
+import pytest
+from sqlmodel import select
+
+from iron_jarvis.core.db import session_scope
+from iron_jarvis.core.models import ToolInvocation, UndoJournal
+from iron_jarvis.documents import stack as S
+
+from .test_leap31b_files_move import FolderPlanner, _ctx, _plan, _state, make_messy
+
+pytestmark = [pytest.mark.usefixtures("no_network"), pytest.mark.timeout(240)]
+
+WINDOWS = pytest.mark.skipif(sys.platform != "win32", reason="what Windows and its disk do")
+
+
+@pytest.fixture()
+def platform(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from iron_jarvis.daemon.app import create_app
+
+    client = TestClient(create_app(str(tmp_path / "home")))
+    planner = FolderPlanner()
+    monkeypatch.setattr(client.app.state.platform.router, "complete", planner.complete)
+    yield client.app.state.platform, client, planner
+    client.close()
+
+
+def _rows(p, tool: str) -> list:
+    with session_scope(p.engine) as db:
+        return [r for r in db.exec(select(ToolInvocation)).all() if r.tool == tool]
+
+
+# --------------------------------------------------------------------------- #
+# (a) a look-alike sibling of the chat's folder
+# --------------------------------------------------------------------------- #
+
+
+@WINDOWS
+def test_a_look_alike_sibling_of_the_chats_folder_gets_no_plan(platform, tmp_path):
+    """The validator's case: the chat's folder is "work", the folder named
+    is "wor\\u212a" beside it (a Kelvin sign). MUTATION (red): put back the
+    plain comparison (``root != ws and ws not in root.parents``) in
+    ``StackPlanTool._plan_folder`` -> a plan, and the planning request
+    carries that folder's files."""
+    p, _client, planner = platform
+    ws, sibling = tmp_path / "work", tmp_path / "worK"
+    ws.mkdir()
+    sibling.mkdir()
+    if os.path.samefile(ws, sibling):
+        pytest.skip("this disk reads the two names as one folder")
+    make_messy(sibling)
+    r = asyncio.run(p.registry.invoke(
+        "stack_plan", {"path": str(sibling)}, _ctx(p, ws, "turn-look-alike"), p.permissions, None,
+        session_allow={"stack_plan"}, allowed_names={"stack_plan"},
+    ))
+    assert not r.ok and "Nothing was planned or moved" in (r.error or ""), r.error
+    assert planner.calls == [], "nothing of the outside folder reached the planning request"
+    assert not list(S.plans_dir(p.config.home).glob("stk_*.json"))
+
+
+def test_a_folder_inside_the_chats_folder_still_gets_its_plan(platform, tmp_path):
+    """The control on every system: a folder inside the chat's folder."""
+    p, _client, planner = platform
+    ws = tmp_path / "work"
+    inside = ws / "Downloads"
+    inside.mkdir(parents=True)
+    make_messy(inside)
+    r = asyncio.run(p.registry.invoke(
+        "stack_plan", {"path": str(inside)}, _ctx(p, ws, "turn-inside"), p.permissions, None,
+        session_allow={"stack_plan"}, allowed_names={"stack_plan"},
+    ))
+    assert r.ok, r.error
+    assert len(planner.calls) == 1
+
+
+# --------------------------------------------------------------------------- #
+# (b) the phone: Confirm in its app runs; a plan from its message chat never
+# --------------------------------------------------------------------------- #
+
+INSTALL = "install-word-for-the-h19-folder-tests"
+
+
+def test_confirm_pressed_in_the_phones_app_moves_the_files_and_leaves_the_undo(tmp_path, monkeypatch):
+    """The paired phone's app reaches Confirm (``phone/census.ALLOWED``):
+    the files move and the card's one Undo is there. MUTATION (red): class
+    ``POST /documents/stack/{plan_id}/move`` as refused for the phone
+    (drop it from ``phone/census.ALLOWED``) -> the press is refused at the
+    door and nothing moves."""
+    from iron_jarvis.phone.door import PhoneDoor
+
+    from .test_leap07c_phone import _send, paired
+
+    from fastapi.testclient import TestClient
+
+    from iron_jarvis.daemon.app import create_app
+
+    monkeypatch.setenv("IRONJARVIS_TOKEN", INSTALL)
+    client = TestClient(create_app(str(tmp_path / "pc")), headers={"Authorization": f"Bearer {INSTALL}"})
+    p = client.app.state.platform
+    monkeypatch.setattr(p.router, "complete", FolderPlanner().complete)
+    ws = tmp_path / "Downloads"
+    ws.mkdir()
+    make_messy(ws)
+    before = _state(ws)
+    card = _plan(p, ws)
+    door = PhoneDoor(p, client.app)
+    p.phone_door = door
+
+    async def press():
+        c = await paired(door)
+        async with aclosing(c):
+            return await _send(c, "POST", f"/api/documents/stack/{card['plan_id']}/move", {})
+
+    res = asyncio.run(press())
+    assert res.status_code == 200, res.text
+    assert _state(ws) != before, "the files moved"
+    (row,) = _rows(p, "files_move")
+    with session_scope(p.engine) as db:
+        assert db.get(UndoJournal, row.id) is not None, "the one Undo is there"
+    back = client.post(f"/documents/stack/{card['plan_id']}/undo")
+    assert back.status_code == 200, back.text
+    assert _state(ws) == before
+    client.close()
+
+
+def test_a_plan_is_never_made_from_a_phones_message_chat(platform, tmp_path):
+    """The other half: asked in a phone's message chat (the answer goes to
+    the phone, ``failure_words.phone_surface``), no plan and no paid call."""
+    from iron_jarvis.providers import failure_words as FW
+
+    p, _client, planner = platform
+    ws = tmp_path / "Downloads"
+    ws.mkdir()
+    make_messy(ws)
+
+    async def ask():
+        with FW.phone_surface():
+            return await p.registry.invoke(
+                "stack_plan", {"path": str(ws)}, _ctx(p, ws, "turn-phone"), p.permissions, None,
+                session_allow={"stack_plan"}, allowed_names={"stack_plan"},
+            )
+
+    r = asyncio.run(ask())
+    assert not r.ok and "Iron Jarvis on this PC" in (r.error or ""), r.error
+    assert planner.calls == []
+
+
+# --------------------------------------------------------------------------- #
+# (e) the Undo record and the moves under one lock
+# --------------------------------------------------------------------------- #
+
+
+def test_a_capture_refused_outside_the_lock_still_leaves_the_undo_of_what_moved(platform, tmp_path, monkeypatch):
+    """A hook at the old gap: while ``files_move`` takes its Undo record
+    (outside the moves' lock) one file of the plan is not there, so that
+    look is refused; it is back before the moves run under the lock, so
+    every move runs. The journal must hold exactly what moved, and the
+    card's Undo put every file back. MUTATION (red): make ``capture_undo``
+    return None when its look is refused (as before H-19) -> the files move
+    with no Undo row."""
+    p, client, _planner = platform
+    ws = tmp_path / "Downloads"
+    ws.mkdir()
+    make_messy(ws)
+    before = _state(ws)
+    card = _plan(p, ws)
+    tool = p.registry.get("files_move")
+    real_capture = tool.capture_undo
+    hidden = ws / "statement_03.txt"
+    away = tmp_path / "statement_03.txt.away"
+
+    async def capture_undo(args, ctx):
+        hidden.rename(away)
+        try:
+            return await real_capture(args, ctx)
+        finally:
+            away.rename(hidden)
+
+    monkeypatch.setattr(tool, "capture_undo", capture_undo)
+    res = client.post(f"/documents/stack/{card['plan_id']}/move", json={})
+    assert res.status_code == 200, res.text
+    moved = res.json()["moved"]
+    assert any(m["from"].endswith("statement_03.txt") for m in moved), "every move ran"
+    assert "One Undo puts every file back" in res.json()["output"]
+    (row,) = _rows(p, "files_move")
+    with session_scope(p.engine) as db:
+        journal = db.get(UndoJournal, row.id)
+        assert journal is not None, "files moved with no Undo row"
+        kept = json.loads(journal.pre_inline)["moves"]
+    assert [m["from"] for m in kept] == [m["from"] for m in moved]
+    back = client.post(f"/documents/stack/{card['plan_id']}/undo")
+    assert back.status_code == 200, back.text
+    assert _state(ws) == before

@@ -8136,6 +8136,13 @@ async def chat_stream(
                                 # below) is a site's yes: answered on this PC
                                 # only, wherever the chat was started.
                                 _frame["once_reason"] = _JARVIS_SITE_CARD
+                            if (_frame.get("once_only") and _sc is not None and _spend_once(tc)
+                                    and getattr(_sc, "reason", "") == _JARVIS_SITE_CARD):
+                                # H-19: `jarvis_browser_site`'s own card (a
+                                # site's yes) keeps its kind when a lookup
+                                # brought the tool ("looked_up" above), so a
+                                # phone's Allow still waits for the PC.
+                                _frame["once_reason"] = _JARVIS_SITE_CARD
                             # v1.417.0 (C1.3/C1.7): WHO asks and WHY — the
                             # card's one reason line. Iron Jarvis's own call
                             # (the finish check's test run, a project's

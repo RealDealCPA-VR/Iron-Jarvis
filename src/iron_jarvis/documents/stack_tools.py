@@ -186,11 +186,15 @@ class StackPlanTool(Tool):
         the safety step runs by code (``documents/folder_sort``), and the plan
         is shown on a card. Nothing is moved here: Confirm on the card moves
         every file through ONE ``files_move`` call."""
+        from ..core import pathcase
         from . import folder_sort as F
 
         ws = Path(ctx.workspace).resolve()
         root = await asyncio.to_thread(path.resolve)
-        if root != ws and ws not in root.parents:
+        # H-19: as the disk reads names (``core/pathcase.within``, as H-15):
+        # a look-alike sibling ("wor\u212a" beside "work") is outside, and
+        # nothing of it reaches the planning request.
+        if not pathcase.within(root, ws):
             return ToolResult(ok=False, error=(
                 f"Sorting a folder moves its files, so it works on this chat's folder ({ws}) or a folder "
                 f"inside it, and {root} is not. Start a chat in {root.name or root} and ask again. "

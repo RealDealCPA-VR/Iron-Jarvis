@@ -385,7 +385,10 @@ export function MemoryUsed({
       const asked: FixState =
         how === "correct" ? "fixed" : how === "exclude" ? "excluded" : it.kind === "recap" ? "withdrawn" : "forgotten";
       let res: unknown;
-      if (ownRoute(it)) {
+      // H-19: in an agent run's box every fix goes through the one door with
+      // the run's session, so the DAEMON checks the item was given to that
+      // run (a preference's own route would change any preference).
+      if (ownRoute(it) && !sessionId) {
         // 15-a: a preference and a client's preference keep their own routes.
         const path = fixPath(it);
         res = how === "correct" ? await patch<unknown>(path, { text }) : await del<unknown>(path);

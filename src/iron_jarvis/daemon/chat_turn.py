@@ -6759,6 +6759,14 @@ def settings_ask_tools(
         from ..settings.records_phone import tools_for as _phone_tools_for
 
         names += _phone_tools_for(text)
+        # H-19 (07-c): "let the Jarvis browser read mail.example", "... act on
+        # mail.example with nobody there", and taking it back. Pure words; the
+        # tool's own card asks for a yes every time, on this PC only (a
+        # phone's chat gets no card and a refusal), and the POST lane drops it
+        # (`post_record_tools`: ask tier).
+        from ..browser.jarvis_tools import site_tools_for as _jarvis_site_for
+
+        names += _jarvis_site_for(text)
         # 10-c: "send the March report to my phone". Pure words; on the PC
         # its own check cards every call, on the phone only the Send sends.
         from ..comm.phone_send import tools_for as _phone_send_for

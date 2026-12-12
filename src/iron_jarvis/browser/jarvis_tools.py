@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import threading
 from collections import OrderedDict
 from typing import Any
@@ -174,6 +175,39 @@ class JarvisBrowserOpenTool(Tool):
 
 
 SITE_MAY = ("off", "read", "act")
+
+#: H-19: how much of a message :func:`site_tools_for` reads.
+SITE_WORDS_CHARS = 2000
+
+#: H-19 (07-c): the words that give or take back ONE site's yes, in the
+#: shapes the Handbook and the stop words teach (``unattended.NO_YES``,
+#: ``READ_ONLY_SITE``, ``NOT_NOBODY_THERE``): "let the Jarvis browser read
+#: mail.example", "let the Jarvis browser act on mail.example with nobody
+#: there", "stop letting the Jarvis browser act on mail.example with nobody
+#: there". A site's name must follow ("let the Jarvis browser read pages" is
+#: the setting's words, ``jarvis_browser_access``). Linear: every repeat is
+#: bounded or ends at a literal dot.
+_SITE_WORDS = re.compile(
+    r"\b(?:let(?:ting)?|allow(?:ing)?|permit(?:ting)?)\s+(?:the\s+)?jarvis(?:['’]s)?\s+browser\s+"
+    r"(?:to\s+)?(?:read|open|act|use|visit|click\s+and\s+type)(?:\s+and\s+(?:read|act))?\s+"
+    r"(?:(?:on|in|at)\s+)?(?:https?://)?(?:[a-z0-9-]{1,63}\.){1,8}[a-z0-9-]{2,63}\b",
+    re.IGNORECASE,
+)
+
+
+def site_tools_for(text: str) -> list[str]:
+    """H-19: ``["jarvis_browser_site"]`` when *text* gives or takes back one
+    site's yes in the words the app teaches, else ``[]``. Armed in the stream
+    lane by ``daemon/chat_turn.settings_ask_tools`` (the tool's own tier is
+    ask: a yes asks on its own card every time, a take-back asks nothing);
+    the POST lane, which cannot show a card, arms no ask-tier tool
+    (``chat_turn.post_record_tools``). Pure; linear; never raises."""
+    try:
+        return ["jarvis_browser_site"] if _SITE_WORDS.search(str(text or "")[:SITE_WORDS_CHARS]) else []
+    except Exception:  # noqa: BLE001 — a matcher fault arms nothing
+        return []
+
+
 NO_SITE = "Name the site, like example.com. Nothing was changed."
 NOT_A_RUN = (
     "What the Jarvis browser may do on a site is said by you, in a chat in Iron Jarvis on this "
@@ -329,9 +363,11 @@ class JarvisBrowserSiteTool(Tool):
         key = _card_key(ctx, host, may, nobody)
         if not sites.widens(before, after):
             # No card: this call may only take something back (judged again
-            # with the write; a yes there is refused).
+            # with the write; a yes there is refused). H-19: said as a
+            # verdict that asks nothing (None is "no opinion", and the
+            # tool's ask tier then showed an ordinary card in a chat).
             _note_card(key, None)
-            return None
+            return SpendCheck(ask=False, cost_note="takes something back")
         if _from_phone():
             # 07-c review 4: a yes is never given from a paired phone. No
             # card (an Allow pressed there could not be kept): the call runs

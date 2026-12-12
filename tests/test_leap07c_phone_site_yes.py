@@ -61,6 +61,11 @@ def _ctx(platform, **kw) -> ToolContext:
     )
 
 
+def _asks_nothing(card) -> bool:
+    """H-19: a take-back's verdict asks nothing (``ask`` False), never None."""
+    return card is not None and card.ask is False
+
+
 def _on_phone(coro_fn, fresh: bool = True):
     async def go():
         with as_phone("ph1", "Pocket", fresh):
@@ -149,7 +154,7 @@ def test_a_take_back_from_the_phone_still_works(site_tool):
             ({"site": "mail.example", "may": "read"}, ("read", False)),
             ({"site": "mail.example", "may": "off"}, ("off", False)),
         ):
-            assert _on_phone(lambda a=args: tool.spend_check(dict(a), _ctx(platform))) is None
+            assert _asks_nothing(_on_phone(lambda a=args: tool.spend_check(dict(a), _ctx(platform))))
             res = _on_phone(lambda a=args: tool.execute(dict(a), _ctx(platform)))
             assert res.ok, res.output
             row = sites.get("mail.example")

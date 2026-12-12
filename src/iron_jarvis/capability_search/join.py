@@ -167,6 +167,11 @@ OWN_PLACE = frozenset({
     # Next leaps 15-b: what memory gave the last reply (settings/records_memory),
     # armed by its words through records.record_tools_for.
     "memory_used",
+    # H-19 (07-c): one site's yes for the Jarvis browser (browser/jarvis_tools),
+    # armed by its words through chat_turn.settings_ask_tools. Brought by a
+    # lookup it joins behind a card too, and that card keeps its own kind
+    # ("jarvis_site": answered on this PC only, routes/chat.py).
+    "jarvis_browser_site",
 })
 
 

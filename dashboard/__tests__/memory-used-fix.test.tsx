@@ -233,6 +233,22 @@ describe("That's wrong for every kind", () => {
     expect(H.posts).toEqual([]);
   });
 
+  it("in an agent run's box, a preference is fixed through the one door with the run's session (H-19)", async () => {
+    // The daemon checks the item was given to THAT run (POST /memory/used/fix
+    // with session_id); a preference's own route would change any preference.
+    const pref = item("preference", "les_1", "Prices in dollars", ["correct", "forget"]);
+    const box = openBox({ items: [pref], turnId: "", sessionId: "run-1" });
+    const li = row(box, "preference");
+    fireEvent.click(within(li).getByTestId("memory-used-wrong"));
+    fireEvent.click(within(li).getByTestId("memory-used-forget"));
+    await within(li).findByTestId("memory-used-done");
+    expect(H.dels).toEqual([]);
+    expect(H.patches).toEqual([]);
+    expect(H.posts).toEqual([
+      { path: FIX_ROUTE, body: { turn_id: "", kind: "preference", item_id: "les_1", action: "forget", thread_id: "chat-1", session_id: "run-1" } },
+    ]);
+  });
+
   it("offers no fix on a kind the reply cannot name without its turn", () => {
     const chat = item("chat", "chat-old", "Office move", ["correct", "exclude"]);
     const pref = item("preference", "les_1", "Prices in dollars", ["correct", "forget"]);

@@ -4520,10 +4520,12 @@ _ASK_RULES: list[tuple[re.Pattern[str], dict[str, int]]] = [
         # "go to example.com in my browser" matched nothing at all, because the
         # dot in the host ended the gap before "in my browser" was ever reached
         # — and that is the exact sentence this rule exists for.
+        # H-19: "in the Jarvis browser" too (07-a's Handbook sentence, "open
+        # portal.example in the Jarvis browser", armed no page opener).
         re.compile(
             r"\b(?:navigate|browse)\s+to\b"
             r"|\b(?:go\s+to|open|pull\s+up|visit|load)\b[^?!\n]{0,60}"
-            r"\b(?:in|on)\s+(?:my|the)\s+(?:browser|chrome|chromium)\b"
+            r"\b(?:in|on)\s+(?:my|the)\s+(?:jarvis(?:['’]s)?\s+)?(?:browser|chrome|chromium)\b"
             r"|\b(?:go\s+to|open|visit|load|pull\s+up)\b[^?!\n]{0,20}"
             r"(?:\bhttps?://|\bwww\.)",
             re.IGNORECASE,

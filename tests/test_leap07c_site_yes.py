@@ -36,6 +36,13 @@ def _ctx(platform, **kw) -> ToolContext:
     )
 
 
+def _asks_nothing(card) -> bool:
+    """H-19: a take-back's verdict asks nothing (``ask`` False). None is "no
+    opinion", which let the tool's ask tier show an ordinary card in a chat
+    (tests/test_h19_jarvis_words.py drives that through the lane)."""
+    return card is not None and card.ask is False
+
+
 def test_a_yes_asks_every_time_by_name_and_only_where_someone_is_there(site_tool):
     """MUTATION (red): drop ``attended_only`` (or ``once_only``) from the
     card -> a schedule's run could park on it, or an earlier yes lift it."""
@@ -47,7 +54,7 @@ def test_a_yes_asks_every_time_by_name_and_only_where_someone_is_there(site_tool
     read = asyncio.run(tool.spend_check({"site": "news.example", "may": "read"}, _ctx(platform)))
     assert read is not None and read.ask and "news.example" in read.words
     # Taking it back asks nothing.
-    assert asyncio.run(tool.spend_check({"site": "news.example", "may": "off"}, _ctx(platform))) is None
+    assert _asks_nothing(asyncio.run(tool.spend_check({"site": "news.example", "may": "off"}, _ctx(platform))))
     assert platform.permissions.mode_for("jarvis_browser_site").value == "ask"
 
 
@@ -105,14 +112,14 @@ def test_a_take_back_asks_nothing_and_works_from_other_work(site_tool):
     sites.set_unattended("mail.example", True)
     ctx = _ctx(platform)  # no chat-page turn is open
     back = {"site": "mail.example", "may": "act", "nobody_there": False}
-    assert asyncio.run(tool.spend_check(back, ctx)) is None
+    assert _asks_nothing(asyncio.run(tool.spend_check(back, ctx)))
     res = asyncio.run(tool.execute(back, ctx))
     assert res.ok, res.output
     assert sites.get("mail.example") == {**sites.get("mail.example"), "access": "act", "unattended": False}
     # Narrower still: read only, then off. No card, written.
     for may in ("read", "off"):
         args = {"site": "mail.example", "may": may}
-        assert asyncio.run(tool.spend_check(args, ctx)) is None
+        assert _asks_nothing(asyncio.run(tool.spend_check(args, ctx)))
         assert asyncio.run(tool.execute(args, ctx)).ok
         assert sites.get("mail.example")["access"] == may
 
@@ -127,7 +134,7 @@ def test_the_card_says_what_the_row_will_be(site_tool):
     sites = platform.jarvis_browser.sites
     ctx = _ctx(platform)
     sites.set_unattended("a.example", True)
-    assert asyncio.run(tool.spend_check({"site": "a.example", "may": "act"}, ctx)) is None
+    assert _asks_nothing(asyncio.run(tool.spend_check({"site": "a.example", "may": "act"}, ctx)))
     open_chat_turn(lambda req: True)
     try:
         res = asyncio.run(tool.execute({"site": "a.example", "may": "act"}, _ctx(platform)))
@@ -154,7 +161,7 @@ def test_a_take_back_that_became_a_yes_is_judged_at_the_write(site_tool):
     sites.set_access("mail.example", "act")
     ctx = _ctx(platform)
     args = {"site": "mail.example", "may": "read"}
-    assert asyncio.run(tool.spend_check(args, ctx)) is None
+    assert _asks_nothing(asyncio.run(tool.spend_check(args, ctx)))
     sites.delete("mail.example")
     res = asyncio.run(tool.execute(args, ctx))
     assert not res.ok and res.output == JT.NOT_A_RUN
@@ -174,7 +181,7 @@ def test_a_take_back_that_became_a_yes_in_a_chat_is_still_refused(site_tool):
     args = {"site": "mail.example", "may": "read"}
     open_chat_turn(lambda req: True)
     try:
-        assert asyncio.run(tool.spend_check(args, _ctx(platform))) is None
+        assert _asks_nothing(asyncio.run(tool.spend_check(args, _ctx(platform))))
         sites.delete("mail.example")
         res = asyncio.run(tool.execute(args, _ctx(platform)))
     finally:

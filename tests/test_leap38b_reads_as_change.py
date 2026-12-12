@@ -166,6 +166,73 @@ def test_the_matcher_runs_off_the_loop_and_a_late_answer_is_no(env, monkeypatch)
     assert _ask(env, "turn on dark mode") == {"change": False}
 
 
+class _ClockLoop(asyncio.SelectorEventLoop):
+    """An event loop whose clock the test moves (``loop.time()`` is what
+    ``asyncio.wait_for`` schedules its cap on). Nothing here waits on the
+    wall clock: the loop is only ever turned while a step is ready."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.now = 0.0
+
+    def time(self) -> float:
+        return self.now
+
+
+def test_the_matchers_wait_is_capped_at_two_seconds_on_an_injected_clock(env, monkeypatch):
+    """H-19: the route gives the matcher ``READS_AS_CHANGE_WAIT_S`` (2 s) and
+    no longer. A matcher that never answers: at 1.9 s on the loop's own
+    clock the answer is still waited for; at 2 s it is no. (1.9, not 1.99:
+    the loop runs what is due within its clock's resolution, 15.6 ms on
+    Windows.) MUTATION (red):
+    drop the ``asyncio.wait_for`` cap (await the thread alone) or change the
+    2.0 -> the route is still waiting at 2 s."""
+    import threading
+
+    assert CT.READS_AS_CHANGE_WAIT_S == 2.0
+    release = threading.Event()
+    entered = threading.Event()
+
+    def never(d, text):
+        entered.set()
+        release.wait(60)  # a worker held until the test lets it go
+        return True
+
+    monkeypatch.setattr(CT, "reads_as_change", never)
+    (route,) = [r for r in env.app.routes if getattr(r, "path", "") == "/chat/reads-as-change"]
+    loop = _ClockLoop()
+
+    async def turn() -> None:
+        for _ in range(20):
+            await asyncio.sleep(0)  # a turn of the loop, not a wait: the clock is ours
+
+    async def main() -> tuple[bool, bool, dict]:
+        task = asyncio.ensure_future(route.endpoint(q="turn on dark mode"))
+        await turn()
+        assert await asyncio.to_thread(entered.wait, 30), "the matcher was asked"
+        loop.now = 1.9
+        await turn()
+        waiting_at_19 = not task.done()
+        loop.now = 2.0
+        await turn()
+        done_at_2 = task.done()
+        answer = task.result() if done_at_2 else {}
+        release.set()
+        if not done_at_2:
+            answer = await task
+        return waiting_at_19, done_at_2, answer
+
+    try:
+        waiting_at_19, done_at_2, answer = loop.run_until_complete(main())
+    finally:
+        release.set()
+        loop.run_until_complete(loop.shutdown_default_executor())
+        loop.close()
+    assert waiting_at_19, "the cap ran out before 2 s"
+    assert done_at_2, "still waiting for the matcher at 2 s"
+    assert answer == {"change": False}
+
+
 def test_a_run_verb_reads_the_saved_workflows_like_the_lane(env, monkeypatch):
     from iron_jarvis.settings import records
 

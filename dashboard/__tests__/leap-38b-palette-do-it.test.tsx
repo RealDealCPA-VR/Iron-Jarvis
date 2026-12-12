@@ -26,7 +26,7 @@
 
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 
 const routerMock = vi.hoisted(() => ({ push: vi.fn() }));
@@ -251,6 +251,17 @@ async function escape() {
   });
 }
 
+// H-19 (the retry-only red test, Release run 48787144254): the box loads the
+// press's code only when pressed (`next/dynamic`, pinned below), so the FIRST
+// press of this file also compiled and loaded PaletteDoIt and its graph
+// (ConfigCards, Markdown, PaneAsk) inside the first `waitFor` for the card,
+// whose budget is 1 s. Here that press took 883 ms against 332 ms for the
+// next one; on a slower runner it ran out. The module is loaded once before
+// any test, so every `waitFor` waits only for the thing it asserts.
+beforeAll(async () => {
+  await import("@/components/PaletteDoIt");
+});
+
 beforeEach(() => {
   window.localStorage.clear();
   __resetRecordChanged();
@@ -388,6 +399,21 @@ describe("the press", () => {
     expect(screen.getByRole("dialog")).toBeInTheDocument();
     // No way onward needed: the card is the answer.
     expect(screen.queryByText(CONTINUE_IN_CHAT_WORDS)).toBeNull();
+  });
+
+  it("the press reads the device's Auto tools itself: turned off after the row showed, the turn has none (H-19)", async () => {
+    // MUTATION (red): send `autoTools: true` from PaletteDoIt's start()
+    // -> the turn goes with auto_tools on. The row's own check cannot stop
+    // it: the row was offered while Auto tools was on.
+    render(<CommandPalette />);
+    await open();
+    await type("turn on dark mode");
+    await waitFor(() => expect(doRow()).not.toBeNull());
+    window.localStorage.setItem(BESIDE_AUTO_TOOLS_KEY, "0");
+    await press();
+    await waitFor(() => expect(S.bodies).toHaveLength(1));
+    // Off is sent as no `auto_tools` at all (lib/chatBeside), never true.
+    expect(S.bodies[0].auto_tools).toBeUndefined();
   });
 
   it("a change to a listed record makes the page behind read it again, and again on Undo", async () => {

@@ -101,6 +101,16 @@ PHONE_HOW_TO_FIX = (
     "To fix one, call memory_fix with words of its label that only it has, the action and, to correct "
     "it, the right words in the user's own words."
 )
+#: H-19 (15-c): on the phone, an agent run that keeps its words on this PC
+#: (a Local only run, ``agents/chat_delivery.keeps_words_home``) is told as
+#: counts by kind only: the phone's answer leaves this PC through the
+#: messaging service, so no label (a file's or folder's name, a client's)
+#: is in it, even when that chat is Local only.
+PHONE_RUN_HOME_LEAD = (
+    "From memory: the agent run handed over from this chat keeps its words on this PC, so this answer, "
+    "which goes to the phone, says only how many of each kind it was given, never what they were. "
+    "To see or fix one, open this chat in Iron Jarvis on your PC."
+)
 
 _CARD_TITLES = {
     "fixed": "Memory corrected",
@@ -137,6 +147,31 @@ def _on_the_phone() -> bool:
         return answers_the_phone()
     except Exception:  # noqa: BLE001
         return True
+
+
+def _run_kept_home(platform: Any, session_id: str) -> bool:
+    """H-19: does agent run ``session_id`` keep its words on this PC
+    (``agents/chat_delivery.keeps_words_home``)? True in any doubt (the
+    phone is then told counts only). BLOCKING (one row read)."""
+    try:
+        from ..agents.chat_delivery import keeps_words_home
+        from ..core.db import session_scope
+        from ..core.models import Session
+
+        with session_scope(platform.engine) as db:
+            row = db.get(Session, str(session_id or ""))
+            return True if row is None else bool(keeps_words_home(row))
+    except Exception:  # noqa: BLE001 — cannot tell: counts only
+        return True
+
+
+def phone_counts(items: list[dict[str, Any]]) -> list[tuple[str, int]]:
+    """H-19: ``(kind, how many)`` per kind, in the list's order. Pure."""
+    counts: dict[str, int] = {}
+    for it in items:
+        kind = str(it.get("kind") or "")
+        counts[kind] = counts.get(kind, 0) + 1
+    return list(counts.items())
 
 
 def item_key(item: dict[str, Any]) -> str:
@@ -225,6 +260,18 @@ class MemoryUsedTool(Tool):
         of_run = source == SOURCE_RUN
         whose = {"session_id": ref} if of_run else {"turn": ref}
         if _on_the_phone():
+            if of_run and await asyncio.to_thread(_run_kept_home, self.platform, ref):
+                # H-19: a run that keeps its words on this PC is told as
+                # counts by kind (the answer leaves through the phone's
+                # messaging service), never a label.
+                counts = phone_counts(items)
+                return ToolResult(
+                    ok=True,
+                    output="\n".join([PHONE_RUN_HOME_LEAD, *(f"- {KIND_WORDS.get(k, 'Memory')}: {n}"
+                                                              for k, n in counts)]),
+                    data={"items": [{"kind": k, "count": n} for k, n in counts], "door": HREF,
+                          "run": True, "kept_home": True},
+                )
             # 15-c: "what did you use?" on the phone: plain lines.
             said = [(it, ln) for it, ln in ((it, phone_line(it)) for it in items) if ln]
             if not said:
@@ -378,7 +425,7 @@ def memory_tools_for(text: str) -> list[str]:
 
 __all__ = [
     "FIX_NAME", "HREF", "KIND_WORDS", "MemoryFixTool", "MemoryUsedTool", "PHONE_HOW_TO_FIX", "PHONE_LEAD",
-    "PHONE_RUN_LEAD", "RUN_LEAD",
+    "PHONE_RUN_HOME_LEAD", "PHONE_RUN_LEAD", "RUN_LEAD",
     "TIERS", "USED_NAME", "item_key", "phone_line",
     "memory_tools", "memory_tools_for", "resolve", "snap",
 ]

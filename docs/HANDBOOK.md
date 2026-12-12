@@ -238,10 +238,16 @@ in the Jarvis browser itself.
   its **Deny** works there: an **Allow** pressed on the phone, or a
   reply from Slack, Telegram or email, gives no yes and the card waits for
   your PC. Taking a yes back asks
-  nothing, and works from anywhere you talk to Jarvis, your phone too ("stop
-  letting the Jarvis browser act on mail.example with nobody there"). On the
-  Jarvis browser card the site shows **May run with nobody there** while it
-  may; its switch takes it back too.
+  nothing ("stop letting the Jarvis browser act on mail.example with nobody
+  there"), in a chat on your PC or on a paired phone. From Telegram, Slack or
+  email it is not done: say it in one of those chats, or use the site's
+  switch on the Jarvis browser card. On the Jarvis browser card the site
+  shows **May run with nobody there** while it may.
+- **A card answered away from your PC gives no work the Jarvis browser.**
+  When a chat on your PC asks to make a schedule, a rule or a goal that uses
+  the Jarvis browser and you answer its card from your phone or from
+  Telegram, Slack or email, nothing is made and Jarvis says so: ask again in
+  the chat on your PC and answer the card there.
 - **It stops at the first step outside your yes.** A run that would open a
   site with no yes, act on a site it may only read, or act on a site that may
   not run with nobody there stops at that step, does nothing there, and ends
@@ -410,8 +416,12 @@ and first words go to the model that makes it, in one request, and those
 words are treated as data, never as instructions. A file this PC could not
 read is not sent anywhere: it keeps its name and is placed by its name and
 type. In a Local only chat the model must be on this PC or your network.
-Sorting works on the chat's own folder, or a folder inside it, and not from
-your phone: the phone says to start a chat in that folder on this PC.
+Sorting works on the chat's own folder, or a folder inside it; a folder
+beside it whose name only looks the same is not inside it. A plan is not
+made in a chat with your phone (a message from Telegram, Slack or email):
+the phone says to start a chat in that folder on this PC. A plan already on
+its card can be confirmed on a paired phone too: **Confirm** there moves the
+files and leaves the same **Undo**.
 
 ---
 
@@ -3505,9 +3515,9 @@ list of what still asks to be longer or shorter.
 
 **Settings → Connections → Your browser** has a new card, **Jarvis browser**:
 Iron Jarvis's own Microsoft Edge on this PC. You sign in to the sites you want
-there yourself; after that you can ask in chat for work on those sites "in the
-Jarvis browser". It is **Off** until you choose otherwise, and Edge does not
-start until a task needs it.
+there yourself; after that you can ask in chat for work on those sites, for
+example "open portal.example in the Jarvis browser". It is **Off** until you
+choose otherwise, and Edge does not start until a task needs it.
 
 - **Sign in.** Press **Open**: the Jarvis browser opens in a normal Edge
   window. Sign in to your sites there, then close the window. While the window

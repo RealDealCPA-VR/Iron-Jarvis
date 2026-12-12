@@ -148,6 +148,14 @@ FROM_PHONE_REFUSAL = (
     "Work that runs with nobody there is given the Jarvis browser on your PC, not from your phone, "
     "so nothing was changed. Open this on your PC."
 )
+#: H-19: …and the card of a chat started on the PC that asked to give it is
+#: answered on the PC too: an Allow pressed on a paired phone, or a reply
+#: from a destination (``phone/context.card_answered_away``), gives nothing.
+ANSWERED_AWAY_REFUSAL = (
+    "Work that runs with nobody there is given the Jarvis browser on your PC, and this card was "
+    "answered from your phone or a message, so nothing was changed. Ask again in the chat on your PC "
+    "and answer the card there."
+)
 #: 07-c review 3: …and, once a phone has been paired here, never from other
 #: work no person at this PC started either (a destination's message such as
 #: Slack or email, another computer's or app's door, a schedule, rule or goal
@@ -214,6 +222,10 @@ def away_refusal(platform: Any) -> str:
     The same decision as ``phone/allowed._held``:
 
     * from a paired phone (``phone/context.from_phone``): :data:`FROM_PHONE_REFUSAL`;
+    * (H-19) a call whose card was answered away from this PC (a paired
+      phone's Allow, a destination's reply: ``phone/context
+      .card_answered_away``), whoever started the chat:
+      :data:`ANSWERED_AWAY_REFUSAL`;
     * started by a person at this PC (``phone/context.pc_started``): "";
     * any other work (a destination's message, another computer's or app's
       door, work running on its own) once a phone has ever been paired here
@@ -222,10 +234,12 @@ def away_refusal(platform: Any) -> str:
 
     Never raises; a look that raises refuses (fails closed)."""
     try:
-        from ..phone.context import from_phone, pc_started
+        from ..phone.context import card_answered_away, from_phone, pc_started
 
         if from_phone():
             return FROM_PHONE_REFUSAL
+        if card_answered_away():
+            return ANSWERED_AWAY_REFUSAL
         if pc_started():
             return ""
         engine = getattr(platform, "engine", None)
