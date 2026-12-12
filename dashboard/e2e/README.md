@@ -240,3 +240,15 @@ outside and an early Esc leave the question card on screen, the change card
 and its Undo fit, and the page never pans sideways.
 `IJ_PALETTE_DO_OUT=<folder>` writes the measurements and a screenshot per
 stage.
+
+`e2e/reply-pictures-fit.spec.ts` (next leaps 27-c) opens, at 390 × 844 and
+1280 × 800: a Build › Code reply's before and after pictures of the
+folder's page (one above the other on a phone, side by side on a wide
+screen), Show me under the newest reply only and, pressed, its after
+picture with the one-time offer; then Last night's picture of a night task
+(at most 320 px wide on a wide screen), a sealed task's "No picture:" note,
+and the picture opened full screen (Escape closes it and leaves the page
+where it was). The Code view's routes, the night's summary (the contract
+fixture) and the kept pictures are stubbed; nothing starts a coding tool or
+a page. No sideways pan, every part inside the window.
+`IJ_27C_FIT_OUT=<folder>` writes the measurements and a screenshot per case.
