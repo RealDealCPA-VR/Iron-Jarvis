@@ -287,9 +287,9 @@ page.
   says **Who works on it: The team**.
 - **One budget for all of it.** A try costs the goal what every run of it
   cost: Jarvis's own and each agent's it handed work to, each priced by its
-  own model. So the goal's spend and its budget cover the whole team, never
-  Jarvis's part alone. The goal's list is the team's list: every agent of a
-  try works the same items.
+  own model. So the goal's spend and its budget cover every run of the
+  team, never Jarvis's run alone (what is not a run is listed below). The
+  goal's list is the team's list: every agent of a try works the same items.
 - **One failed agent fails the try.** When any agent the team handed work to
   fails, the try is a failed try, in that agent's words ("Builder failed:
   …"), and it counts toward the goal's stop after repeated failures, even if
@@ -297,13 +297,20 @@ page.
   failure.
 - **The check reads the whole team's work.** "Done when" a file is made
   counts a file any agent of the try made.
+- **Helpers count on a goal worked by one agent too.** A goal worked by one
+  agent that hands parts of its work to helpers (the Planner, for one) now
+  counts the helpers' spend on the goal, and a helper that fails makes that
+  try a failed try, even when the agent finished the rest itself. So such a
+  goal can show more failed tries, and stop after repeated failures sooner,
+  than before.
 - **What stays the same.** Jarvis works on your default model, and in a
   project with a team, only that team is asked. A goal made earlier with
   the supervisor as its agent now runs the same way. An agent of your own
   named "team" cannot be picked for a goal (the word means the whole team).
   Work an agent queues for later (assign_work) runs on its own and is not
-  counted on the goal; nor is a part done on another computer, which is
-  counted there.
+  counted on the goal; nor is a quick question one agent asks another
+  (consult), which is not a run of its own; nor is a part done on another
+  computer, which is counted there.
 
 ---
 
