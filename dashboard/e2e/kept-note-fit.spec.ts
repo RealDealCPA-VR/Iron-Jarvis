@@ -82,7 +82,7 @@ out = {
                ["transcribe a long audio recording from a meeting into written notes with speaker names and times"
                 " / audio transcription / meeting recording notes"] * 2, "transcribe"),
   "maria": kept(["print it", "print it now"],
-                ["print the labels for Maria / Maria label printing / labels made for Maria"] * 2, "labels"),
+                ["print the labels for Maria / label printing for Maria / labels made for Maria"] * 2, "labels"),
 }
 print(json.dumps(out))
 `;
@@ -180,7 +180,8 @@ test.beforeAll(() => {
 /** Each kept note's Build it tonight in its wire shape (`collect.noted_item`
  *  with a source folder named and the gate open). */
 async function withSourceFolder(page: Page): Promise<void> {
-  await page.route(/\/improvements(\?.*)?$/, async (route) => {
+  // The daemon's read only, never the page's own address (/improvements too).
+  await page.route((url) => url.origin === DAEMON && url.pathname === "/improvements", async (route) => {
     if (route.request().method() !== "GET") return route.fallback();
     const res = await route.fetch();
     const body = (await res.json()) as { items: { kind: string; ref: string; accept: unknown }[] };
@@ -218,7 +219,9 @@ for (const size of SIZES) {
       await page.locator(`${CARD(ids.fax)} [data-testid="improvement-makers-copy"]`).click();
       await expect(page.locator(`${CARD(ids.fax)} [data-testid="improvement-makers-copy"]`)).toHaveText("Copied");
       const want = ((await (await request.get(`${DAEMON}/capability/misses/${ids.fax}/note-text`)).json()) as { text: string }).text;
-      expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(want);
+      // Windows' clipboard hands lines back with CRLF: line ends normalized at the reader.
+      const copied = await page.evaluate(() => navigator.clipboard.readText());
+      expect(copied.replace(/\r\n/g, "\n")).toBe(want);
       expect(want.split("\n")[0]).toBe("A request for the next version of Iron Jarvis: send a fax");
 
       await page.locator(`${CARD(ids.maria)} [data-testid="improvement-makers-copy"]`).click();
