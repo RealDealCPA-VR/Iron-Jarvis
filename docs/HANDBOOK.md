@@ -854,9 +854,10 @@ PowerPoint. The chat lists the change with **Undo**.
   without, lands only on the deck Jarvis looked at in this chat. If you
   brought another deck to the front since, or closed that one, nothing is
   changed and Jarvis says so: it looks again first. A change asked for
-  before Jarvis had looked (in the same breath as the look, say, or after
-  Iron Jarvis restarted) is not made; it is asked again once Jarvis has
-  looked. If Jarvis looked at two decks of the same name, a change that
+  before Jarvis had looked at that deck (in the same breath as the look,
+  say, or after Iron Jarvis restarted) is not made, even if Jarvis had
+  looked at another deck earlier in the chat; it is asked again once Jarvis
+  has looked. If Jarvis looked at two decks of the same name, a change that
   names one only by its name asks which, by its full path.
 - **What it can change.** A shape's words (the new words keep the look of its
   first words), a slide's speaker notes, a copy of a slide right after it, a
@@ -5776,9 +5777,10 @@ letter I have open in Word" or, while Word is open, "this paragraph".
 - Every change lands only on the document Jarvis read in this chat, with
   a card or without. If you brought another document to the front since, or closed that
   one, nothing is changed and Jarvis says so: it reads again first. A change
-  asked for before Jarvis had read the document is not made; it is asked
-  again once Jarvis has read it, and one of more than three paragraphs runs
-  only after its card.
+  asked for before Jarvis had read the document is not made, even if Jarvis
+  had read another document earlier in the chat; it is asked again once
+  Jarvis has read it, and one of more than three paragraphs runs only after
+  its card.
 - It changes the text in place and keeps its look: the paragraph's style and
   its formatting stay. It can also add a paragraph after one, set a heading
   style, or change one table cell.

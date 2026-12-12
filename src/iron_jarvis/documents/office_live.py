@@ -407,6 +407,13 @@ def _same_doc(a: str, b: str) -> bool:
     return os.path.normcase(os.path.normpath(a)) == os.path.normcase(os.path.normpath(b))
 
 
+def _ident(looked: "dict[str, Any]") -> str:
+    """One looked document's identity: its full path, or (only from a
+    stand-in with no path) its name."""
+    path = str(looked.get("path") or "")
+    return os.path.normcase(os.path.normpath(path)) if path else "name:" + str(looked.get("name") or "").lower()
+
+
 def note_look(ctx: Any, book: "dict", *, path: str, name: str, front: bool) -> None:
     """Remember the document a look just read in this conversation: its full
     path (Word's and PowerPoint's own name for it; "" only from a stand-in),
@@ -418,7 +425,7 @@ def note_look(ctx: Any, book: "dict", *, path: str, name: str, front: bool) -> N
             return
         key = _chat_key(ctx)
         seen = book.pop(key, {})
-        ident = os.path.normcase(os.path.normpath(path)) if path else "name:" + name.lower()
+        ident = _ident({"path": path, "name": name})
         seen.pop(ident, None)
         seen[ident] = {"path": path, "name": name, "front": bool(front)}
         while len(seen) > _LOOKED_PER_CHAT:
@@ -461,6 +468,12 @@ def looked_for(ctx: Any, book: "dict", named: Any, *, thing: str) -> "tuple[dict
 #: looked at before it runs: it is asked again, checked against that look.
 LOOKED_AFTER_WORDS = ("This change was checked before a look in this chat had read the {thing}, so it was not made: "
                       "a change lands only on a {thing} a look had read when the change was checked. Ask for it again.")
+#: H-23 review 2: the same for a change checked against one look whose round
+#: then looked at ANOTHER document before it ran (the model put a look right
+#: before the change): it lands on neither, never on the older look's.
+LOOKED_OTHER_WORDS = ("This change was checked for '{was}', and a look made after that read '{now}', so it was not "
+                      "made: a change lands only on the {thing} a look had read when the change was checked, and "
+                      "only while it is still the one the looks name. Ask for it again.")
 #: A change its plan says asks on a card runs only when ITS check gave that
 #: card (none shown: the deck was behind another then, the program did not
 #: answer the plan, or no check saw the call at all).
@@ -502,17 +515,30 @@ def _looked_as_checked(ctx: Any, book: "dict", store: "dict[int, tuple[dict[str,
                        thing: str) -> "tuple[dict[str, Any] | None, dict[str, Any] | None, str]":
     """(the document THIS call lands on, what its check decided, "") or (None,
     the check, why not). A call its check saw lands on the document the look
-    had read THEN, never on one a later look read; checked before any look,
-    it lands nowhere. A call no check saw lands on the one the last look read
-    (``execute`` refuses it if it would have needed a card)."""
+    had read THEN, and only while the looks still name that one for the call:
+    when a look made after the check read another (review 2: the lanes check
+    a round's cards before it runs, so a look the model put before the change
+    in its round), it lands nowhere, never on either; checked before any
+    look, it lands nowhere. A call no check saw lands on the one the last
+    look read (``execute`` refuses it if it would have needed a card)."""
     check = _take_check(store, args)
-    if check is not None and check["looked"] is None:
-        now, why = looked_for(ctx, book, named, thing=thing)
+    if check is None:
+        looked, why = looked_for(ctx, book, named, thing=thing)
+        return looked, None, why
+    was = check["looked"]
+    now, why = looked_for(ctx, book, named, thing=thing)
+    if was is None:
         return None, check, LOOKED_AFTER_WORDS.format(thing=thing) if now is not None else why
-    if check is not None:
-        return check["looked"], check, ""
-    looked, why = looked_for(ctx, book, named, thing=thing)
-    return looked, None, why
+    if now is None:
+        return None, check, why
+    if _ident(now) != _ident(was):
+        return None, check, LOOKED_OTHER_WORDS.format(was=_shown(was), now=_shown(now), thing=thing)
+    return was, check, ""
+
+
+def _shown(looked: "dict[str, Any]") -> str:
+    """A looked document's name as the user knows it."""
+    return str(looked.get("name") or os.path.basename(str(looked.get("path") or "").replace("\\", "/")))
 
 
 def other_document(answer: dict, looked: dict, *, program: str, thing: str) -> str:
@@ -704,8 +730,9 @@ class WordLiveEditTool(Tool):
             return ToolResult(ok=False, error="give the steps to make in 'ops'")
         await asyncio.to_thread(sweep, ctx.config.home)
         # H-23: the document the look had read when this call was checked (as
-        # its card was shown for it), never "whichever is in front now" nor
-        # one a later look read; with none read then, nothing is asked.
+        # its card was shown for it), never "whichever is in front now"; with
+        # none read then, or another read by a look made after the check
+        # (review 2), nothing is asked.
         looked, check, why = _looked_as_checked(ctx, _LOOKS, self._looked, args, args.get("document"), thing="document")
         if looked is None:
             return self._unchanged(ctx, why)
@@ -1338,8 +1365,9 @@ class SlidesLiveEditTool(Tool):
             return ToolResult(ok=False, error="give the steps to make in 'ops'")
         await asyncio.to_thread(sweep, ctx.config.home)
         # H-23: the deck the look had read when this call was checked (as its
-        # card was shown for it), never "whichever is in front now" nor one a
-        # later look read; with none read then, nothing is asked.
+        # card was shown for it), never "whichever is in front now"; with none
+        # read then, or another read by a look made after the check (review
+        # 2), nothing is asked.
         looked, check, why = _looked_as_checked(ctx, _DECK_LOOKS, self._looked, args, args.get("presentation"),
                                                 thing="deck")
         if looked is None:

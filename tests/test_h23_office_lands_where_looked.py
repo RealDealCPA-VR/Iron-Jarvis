@@ -280,12 +280,17 @@ async def test_a_word_document_moved_behind_while_the_card_waited_is_not_changed
     assert not res.ok and "no longer the one in front" in res.error and mine.text == copy.text == TEXT, res
 
 
-async def test_a_change_never_moves_to_a_document_a_later_look_read_while_its_card_waited(monkeypatch, tmp_path):
-    """The card was worked out for the document the look read; a look of
-    ANOTHER document made while the card waited (the same chat) does not move
-    the change: it lands where the card said."""
+async def test_a_change_is_refused_when_a_look_after_its_check_read_another_document(monkeypatch, tmp_path):
+    """Review 2: the check was worked out for the document the last look had
+    read (Letter); a look of ANOTHER document (Letter v2) ran after the check.
+    The lanes check a round's cards before it runs and then run its calls in
+    order, so that look is one the model placed right before the change in
+    its own round. The change lands on NEITHER document and says why (it used
+    to land on Letter, the older look's). MUTATION (red): ``_looked_as_checked``
+    returns the check's document without comparing it with the one the looks
+    name now."""
     mine, copy = _Doc(LETTER), _Doc(LETTER_V2)
-    _docs(monkeypatch, [mine, copy])
+    asked = _docs(monkeypatch, [mine, copy])
     ctx = _ctx(tmp_path)
     await O.WordLiveLookTool().execute({}, ctx)
     tool = O.WordLiveEditTool()
@@ -294,7 +299,32 @@ async def test_a_change_never_moves_to_a_document_a_later_look_read_while_its_ca
     await O.WordLiveLookTool().execute({"document": "Letter v2.docx"}, ctx)
     await tool.capture_undo(args, ctx)
     res = await tool.execute(args, ctx)
-    assert res.ok and "The schedule moved." in mine.text and copy.text == TEXT, res
+    assert not res.ok and res.error.startswith(O.UNCHANGED_LEAD), res
+    assert "checked for 'Letter.docx', and a look made after that read 'Letter v2.docx'" in res.error, res.error
+    assert mine.text == copy.text == TEXT, "neither document changed"
+    assert "apply" not in [r["op"] for r in asked]
+
+
+async def test_a_name_a_look_after_the_check_made_shared_is_never_guessed(monkeypatch, tmp_path):
+    """Review 2: the check found ONE looked 'Letter.docx'; a look made after
+    it (in the change's round) read another 'Letter.docx' in another folder.
+    The change naming 'Letter.docx' changes neither and asks for the full
+    path, never lands on the one its check found. MUTATION (red): in
+    ``_looked_as_checked``, a name the looks no longer resolve returns the
+    check's document."""
+    other = str(Path(os.path.abspath(os.sep)) / "Other" / "Letter.docx")
+    mine, theirs = _Doc(LETTER), _Doc(other)
+    _docs(monkeypatch, [mine, theirs])
+    ctx = _ctx(tmp_path)
+    await O.WordLiveLookTool().execute({"document": LETTER}, ctx)
+    tool = O.WordLiveEditTool()
+    args = {"document": "Letter.docx", "ops": [dict(REWRITE_P2)]}
+    await tool.spend_check(args, ctx)
+    await O.WordLiveLookTool().execute({"document": other}, ctx)
+    await tool.capture_undo(args, ctx)
+    res = await tool.execute(args, ctx)
+    assert not res.ok and "More than one document a look read in this chat is called 'Letter.docx'" in res.error, res
+    assert mine.text == theirs.text == TEXT
 
 
 async def test_a_name_two_looked_documents_share_is_never_guessed(monkeypatch, tmp_path):
@@ -384,6 +414,46 @@ async def test_a_removal_checked_before_any_look_never_runs_after_a_look_in_the_
     res = await tool.execute(words, other)
     assert not res.ok and "checked before a look in this chat had read the deck" in res.error, res
     assert _body_of(mine) == BODY_NOW, "the words were not changed"
+
+
+async def test_a_one_shape_change_never_lands_on_an_older_looks_deck_after_its_round_looked_at_another(monkeypatch, tmp_path):
+    """Review 2's probe: earlier in the chat a look read Deck v2 BY NAME; the
+    user has Deck in front and asks to change it. The round is [look (no
+    name: Deck, the one in front), change of one shape naming no deck]. Its
+    cards are worked out first (the last look then: Deck v2), then its calls
+    run in order. The change lands on NEITHER deck and says why (it used to
+    land on Deck v2, behind); asked again, it lands on Deck. A change that
+    NAMES the deck its check found still lands there. MUTATION (red):
+    ``_looked_as_checked`` returns the check's deck without comparing it with
+    the one the looks name now."""
+    mine, copy = FakePres(DECK), FakePres(DECK_V2)
+    asked = _decks(monkeypatch, [mine, copy])
+    ctx = _ctx(tmp_path)
+    assert (await O.SlidesLiveLookTool().execute({"presentation": "Deck v2.pptx", "slide": 2}, ctx)).ok
+    tool = O.SlidesLiveEditTool()
+    args = {"ops": [dict(SET_BODY)]}
+    check = await tool.spend_check(args, ctx)  # the round's cards, before the round runs
+    assert (await O.SlidesLiveLookTool().execute({"slide": 2}, ctx)).ok  # then the round, in order
+    await tool.capture_undo(args, ctx)
+    res = await tool.execute(args, ctx)
+    assert check is None, "a one-shape change shows no card"
+    assert not res.ok and res.error.startswith(O.SLIDES_UNCHANGED_LEAD), res
+    assert "checked for 'Deck v2.pptx', and a look made after that read 'Deck.pptx'" in res.error, res.error
+    assert _body_of(mine) == _body_of(copy) == BODY_NOW, "neither deck changed"
+    assert "apply" not in [r["op"] for r in asked], "nothing was asked of PowerPoint for the change"
+
+    _check, res = await _change(tool, {"ops": [dict(SET_BODY)]}, ctx)
+    assert res.ok, res.error
+    assert _body_of(mine) != BODY_NOW and _body_of(copy) == BODY_NOW, "only Deck, the deck the round's look read"
+
+    # Named: [look of Deck (in front), change naming Deck v2] lands on Deck v2,
+    # the deck its check found by that name.
+    named = {"presentation": "Deck v2.pptx", "ops": [dict(SET_BODY)]}
+    assert await tool.spend_check(named, ctx) is None
+    assert (await O.SlidesLiveLookTool().execute({"slide": 2}, ctx)).ok
+    await tool.capture_undo(named, ctx)
+    res = await tool.execute(named, ctx)
+    assert res.ok and _body_of(copy) != BODY_NOW, res.error
 
 
 async def test_a_word_change_checked_before_any_look_never_runs_after_a_look_in_the_same_round(monkeypatch, tmp_path):

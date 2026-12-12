@@ -447,12 +447,18 @@ def test_watch_reports_each_cycle_off_the_loop_and_clears_when_off():
 _BUNDLE = Path(__file__).resolve().parents[1] / "desktop" / "vendor" / "iron-proxy" / "iron-proxy.mjs"
 
 
-#: H-23: a secret is hidden by its SHAPE, never by a word near it: a Bearer
-#: line's value, any URL query, any ``key=value`` and any ``key: value``.
+#: H-23: a secret is hidden by its SHAPE, never by a word near it: the value
+#: after an HTTP sign-in scheme (Bearer, Basic, Digest, ...), any URL query,
+#: any ``key=value``, any ``key: value``, and (review 2) any quoted JSON pair
+#: whose value is one run with no space, closed or cut off at the line's end
+#: (``"token": "..."`` and ``"token":"...``). A value with spaces in it (an
+#: error's words) is kept: a secret is one run, and those words are what the
+#: failure words are for.
 _SECRET_SHAPES = (
-    (re.compile(r"(?i)\b(bearer)\s+\S+"), r"\1 <hidden>"),
+    (re.compile(r"(?i)\b(bearer|basic|digest|negotiate|ntlm|token)\s+\S+"), r"\1 <hidden>"),
     (re.compile(r"\?[^\s\"']*"), "?<hidden>"),
     (re.compile(r"([A-Za-z0-9_.\-]+)=[^\s&\"',;]+"), r"\1=<hidden>"),
+    (re.compile(r'("[A-Za-z0-9_.\-]+")\s*:\s*"[^"\s]*(?:"|$)', re.M), r'\1: "<hidden>"'),
     (re.compile(r"(?i)\b([a-z][a-z0-9_\-]*):[ \t]+\S+"), r"\1: <hidden>"),
 )
 
@@ -509,9 +515,11 @@ def test_the_failure_words_hide_a_secret_by_its_shape(tmp_path, desc):
     """H-23 (the H-20 validator's probe): whatever proxy.json holds (read,
     half written so no token is known, missing, a token in its address's
     query) and whatever the log says ("Bearer ...", "Token: ...",
-    "key=..."), the failure words never carry the value, and still say what
-    is useful. MUTATION (red): hide lines by the word 'token' and the known
-    value only (the H-20 words)."""
+    "key=...", review 2: a JSON pair spaced or not, cut off or not, and
+    "Authorization: Basic ..."), the failure words never carry the value,
+    and still say what is useful (an error's words are kept). MUTATION
+    (red): hide lines by the word 'token' and the known value only (the H-20
+    words); review 2: the JSON shape cut, or only Bearer as the scheme."""
     ipd = tmp_path / "ipd"
     ipd.mkdir(exist_ok=True)
     if desc == "readable":
@@ -522,11 +530,14 @@ def test_the_failure_words_hide_a_secret_by_its_shape(tmp_path, desc):
         (ipd / "proxy.json").write_text(json.dumps({"url": f"http://127.0.0.1:5555/?k={_PLAIN}", "token": _PLAIN, "pid": 0}))
     log = tmp_path / "proxy.log"
     log.write_text("\n".join(["ready on 127.0.0.1:5555", f"auth header Bearer {_PLAIN}", f"Token: {_PLAIN}",
-                               f"key={_PLAIN}", "done"]) + "\n", encoding="utf-8")
+                               f"key={_PLAIN}", '{"k": "' + _PLAIN + '"}', '{"k":"' + _PLAIN + '"}',
+                               f"Authorization: Basic {_PLAIN}", '{"error": "listen failed on port 5555"}',
+                               '{"k": "' + _PLAIN, "done"]) + "\n", encoding="utf-8")
     words = _start_words(SimpleNamespace(log_path=lambda: log), {"running": False, "owned": False, "error": "x"},
                          tmp_path, 0.0)
     assert _PLAIN not in words, words
     assert "ready on 127.0.0.1:5555" in words and "done" in words and "Bearer <hidden>" in words, words
+    assert "listen failed on port 5555" in words, "an error's words are kept"
 
 
 @pytest.mark.timeout(120)
