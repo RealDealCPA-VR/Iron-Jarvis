@@ -1108,24 +1108,113 @@ def test_held_row_reads_each_door_as_build_code_does(engine, repo):
     assert HS.held_row(codex, []) is None
 
 
-def test_the_terminal_open_in_terminal_started_is_the_sessions_beside_another_holding_its_conversation(
-        engine, repo):
-    """Two terminals on one conversation (Build › Code refuses a second, but
-    a terminal can carry the id on): the one Open in terminal started is the
-    session's card, the other stays a terminal card of its own."""
+def one_card(engine, m) -> "tuple":
+    """The board's only card as (id, lane, why, terminal_id), with the counts
+    checked: that card counted once and no terminal card."""
+    view = BD.cards(engine, None, terminals=m)
+    [card] = view["cards"]
+    assert terminal_cards(view) == []
+    assert sum(view["counts"].values()) == 1 and view["counts"][card["lane"]] == 1, view["counts"]
+    return card["id"], card["lane"], card["why"], card.get("terminal_id")
+
+
+def test_continue_on_the_next_account_keeps_a_held_session_one_card(engine, repo):
+    """Review 5: "Continue on the next account" opens a SECOND terminal on
+    the session's conversation (``claude --resume <id>`` near the old one,
+    which is left at its limit screen), never through Build › Code's
+    one-terminal refusal. Build › Code's own rule holds the session through
+    both, so both fold into the session's ONE card: any terminal asking is
+    Needs you (Answer opens the asking one), any working is Working, else
+    the old one's limit still on its screen; neither is a card of its own.
+    Once the old terminal is closed, the new one alone decides."""
     from datetime import timedelta
 
     m = TerminalManager()
-    _m, opened = terminal(repo, manager=m)
-    _m, newer = terminal(repo, manager=m)
-    newer.created_at = opened.created_at + timedelta(seconds=5)
-    newer.claude_session_id = HID
-    hosted_row(engine, repo, terminal_id=opened.id)
-    feed(opened, BLOCKED)
-    feed(newer, WORKING)
-    cards = by_id(BD.cards(engine, None, terminals=m))
-    assert set(cards) == {"tool:app_t", f"terminal:{newer.id}"}
-    assert (cards["tool:app_t"]["terminal_id"], cards["tool:app_t"]["lane"]) == (opened.id, BD.NEEDS_YOU)
+    _m, old = terminal(repo, manager=m)
+    old.claude_session_id = HID
+    hosted_row(engine, repo, terminal_id=old.id)
+    feed(old, LIMIT)
+    assert one_card(engine, m) == ("tool:app_t", BD.NEEDS_YOU, BD.W_LIMIT, old.id)
+    _m, new = terminal(repo, manager=m)
+    new.created_at = old.created_at + timedelta(seconds=5)
+    new.claude_session_id = HID
+    feed(new, WORKING)
+    assert build_code_holds(engine, m) is True
+    assert one_card(engine, m) == ("tool:app_t", BD.WORKING, BD.W_RUNNING, new.id)
+
+    feed(new, "\n" * 30 + BLOCKED)
+    assert one_card(engine, m) == ("tool:app_t", BD.NEEDS_YOU, BD.W_ASKING, new.id)
+
+    # The new one quiet with nothing changed: the old one's limit is still on its screen.
+    feed(new, "\n" * 30 + WORKING)
+    feed(new, IDLE)
+    assert one_card(engine, m) == ("tool:app_t", BD.NEEDS_YOU, BD.W_LIMIT, old.id)
+    # The OLDER one asking while the newer works: Needs you, answered in the older one.
+    feed(new, "\n" * 30 + WORKING)
+    feed(old, "\n" * 30 + BLOCKED)
+    assert one_card(engine, m) == ("tool:app_t", BD.NEEDS_YOU, BD.W_ASKING, old.id)
+
+    m.kill(old.id)
+    assert one_card(engine, m) == ("tool:app_t", BD.WORKING, BD.W_RUNNING, new.id)
+    feed(new, IDLE)
+    assert one_card(engine, m) == ("tool:app_t", BD.READY, BD.W_UNCHECKED, new.id)
+
+
+@pytest.mark.parametrize("older", ["open-in-terminal", "its-claude-conversation"])
+def test_every_terminal_holding_a_session_is_folded_into_its_one_card(engine, repo, older):
+    """Two terminals on one conversation, by each pair of doors: the older
+    one Open in terminal started (or running the conversation by its id) and
+    a newer one running it by its id. ONE card, the session's, in the lane
+    the two decide together ("Can't tell" only while neither visibly works),
+    opening the terminal whose state decides it."""
+    from datetime import timedelta
+
+    m = TerminalManager()
+    _m, a = terminal(repo, manager=m)
+    _m, b = terminal(repo, manager=m)
+    b.created_at = a.created_at + timedelta(seconds=5)
+    a.claude_session_id = b.claude_session_id = HID
+    hosted_row(engine, repo, terminal_id=a.id if older == "open-in-terminal" else "")
+    feed(a, UNKNOWN)
+    feed(b, WORKING)
+    assert build_code_holds(engine, m) is True
+    assert one_card(engine, m) == ("tool:app_t", BD.WORKING, BD.W_RUNNING, b.id)
+    feed(b, "\n" * 30 + UNKNOWN)
+    assert one_card(engine, m) == ("tool:app_t", BD.WORKING, BD.W_CANT_TELL, b.id)
+    feed(a, "\n" * 30 + BLOCKED)
+    assert one_card(engine, m) == ("tool:app_t", BD.NEEDS_YOU, BD.W_ASKING, a.id)
+
+
+def test_a_branch_sessions_terminal_says_its_changes_are_on_its_branch_not_in_your_folder(
+        engine, repo, tmp_path, monkeypatch):
+    """Review 5: a session on its OWN branch works in its copy (Open in
+    terminal opens the terminal there, the row's ``folder``), not in the
+    folder the user picked (``session_git.checkout_of``). Its terminal's tool
+    changing the copy is Ready to review in the session's own words ("Not
+    merged yet. …"), never "The changes are in your folder."; a terminal
+    running the conversation in the picked folder itself keeps those words."""
+    copy = tmp_path / "copy"
+    copy.mkdir()
+    facts = {"worktree": str(copy), "repo": str(repo), "branch": "ij/fix-1", "base": "main",
+             "checkout": str(repo)}
+    m = TerminalManager()
+    _m, s = terminal(copy, manager=m)
+    hosted_row(engine, copy, terminal_id=s.id, changes=0, git_facts=facts)
+    feed(s, WORKING)
+    feed(s, IDLE)
+    monkeypatch.setattr(FC, "row_for", lambda pane, act=None: dict(OFFER))
+    assert one_card(engine, m) == ("tool:app_t", BD.READY, BD.W_UNCHECKED, s.id)
+    monkeypatch.setattr(FC, "row_for", lambda pane, act=None: dict(PASSED))
+    assert one_card(engine, m) == ("tool:app_t", BD.READY, BD.W_PASSED, s.id)
+
+    m.kill(s.id)
+    _m, here = terminal(repo, manager=m)
+    here.claude_session_id = HID
+    feed(here, WORKING)
+    feed(here, IDLE)
+    assert one_card(engine, m) == ("tool:app_t", BD.READY, BD.W_TERM_PASSED, here.id)
+    monkeypatch.setattr(FC, "row_for", lambda pane, act=None: dict(OFFER))
+    assert one_card(engine, m) == ("tool:app_t", BD.READY, BD.W_TERM_UNCHECKED, here.id)
 
 
 def test_a_session_with_nothing_of_its_own_is_not_lost_while_its_terminal_works(engine, repo, _clean):
@@ -1259,4 +1348,49 @@ async def test_open_in_terminal_makes_one_card_through_the_real_door_and_a_phone
         feed(s, UNKNOWN + UNKNOWN + "Bye!\n" + shell_prompt(s))
         body = (await board(c)).json()
         assert [(x["id"], x["lane"]) for x in body["cards"]] == [(f"tool:{row.id}", BD.READY)]
+        close_all(app)
+
+
+async def test_continue_on_the_next_account_through_its_own_doors_is_still_one_card(app, repo):
+    """Review 5, through the doors themselves: Build › Code's Open in
+    terminal (``POST /build/app/sessions/{id}/open-terminal``), its tool at
+    its limit, then the terminal "Continue on the next account" opens beside
+    it (``launch_pane`` exactly as ``routes/terminals.continue_on_next`` calls
+    it once the next account is picked: ``near`` the old terminal, ``claude
+    --resume <id>`` typed, the id recorded). Build › Code still refuses a
+    message (its own rule holds the session), and the board and chat's
+    ``coding_board`` say the session ONCE, in the new terminal's lane."""
+    from iron_jarvis.daemon.routes.terminals import launch_pane
+    from iron_jarvis.daemon.schemas import TerminalLaunch
+    from iron_jarvis.harness import scoreboard as SB
+    from iron_jarvis.hosted import store as HSTORE
+    from iron_jarvis.settings import records_build as RB
+    from iron_jarvis.terminals.pane_accounts import PaneAccounts
+
+    platform = app.state.platform
+    row = HSTORE.create(platform.engine, harness="claude-code", folder=str(repo), title="Fix the cart",
+                        harness_session_id=HID)
+    assert SB.note(platform.engine, session_id=row.id, ref=f"{row.id}:t1", folder=str(repo),
+                   surface=SB.SURFACE_TOOL, tool="claude-code")
+    async with client(app) as c:
+        r = await c.post(f"/build/app/sessions/{row.id}/open-terminal")
+        assert r.status_code == 200, r.text
+        old_id = r.json()["terminal_id"]
+        old = platform.terminals.get(old_id)
+        feed(old, "\n" * 30 + LIMIT)
+        new = await asyncio.to_thread(
+            launch_pane, platform, TerminalLaunch(cli="claude", near=old_id), accounts=PaneAccounts(),
+            command=f"claude --resume {HID}", name_base="Claude Code · next (continued)", claude_session_id=HID)
+        assert new.id != old_id and new.claude_session_id == HID and new.setup_job is None
+        assert build_code_holds(platform.engine, platform.terminals, row.id) is True
+        tool = next(t for t in RB.build_record_tools(platform) if t.name == "coding_board")
+        for tail, lane, why in ((BLOCKED, BD.NEEDS_YOU, BD.W_ASKING), (WORKING, BD.WORKING, BD.W_RUNNING)):
+            feed(new, "\n" * 30 + tail)
+            body = (await board(c)).json()
+            assert [(x["id"], x["lane"], x["why"], x.get("terminal_id")) for x in body["cards"]] == [
+                (f"tool:{row.id}", lane, why, new.id)]
+            assert sum(body["counts"].values()) == 1 and body["counts"][lane] == 1, body["counts"]
+            got = await tool.execute({}, None)
+            assert got.ok and f"{BD.LANE_WORDS[lane]}: \"Fix the cart\"" in got.output, got.output
+            assert "Claude Code · next" not in got.output, got.output
         close_all(app)

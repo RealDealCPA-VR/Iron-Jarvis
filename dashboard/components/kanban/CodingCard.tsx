@@ -85,7 +85,7 @@ function MoveMenu({
               <Link
                 key={c.id}
                 role="menuitem"
-                href={openHref(card)}
+                href={openHref(card, c)}
                 title={c.title}
                 data-testid={`coding-move-${c.id}`}
                 className="block rounded-lg px-2.5 py-1.5 text-[12.5px] text-zinc-300 hover:bg-white/[0.06] hover:text-zinc-100 focus:bg-white/[0.06] focus:outline-none"

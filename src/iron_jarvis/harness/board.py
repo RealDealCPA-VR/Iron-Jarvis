@@ -51,7 +51,8 @@ the terminal Open in terminal started for it, or its tool running that
 conversation) is no card of its own: it is that SESSION's live state, folded
 into the session's card (:func:`_fold_terminal`), which then opens the
 terminal, carries "Check this folder" and offers no Merge until the tool
-exits.
+exits. Every terminal holding it is folded ("Continue on the next account"
+opens a second one on the same conversation): :func:`_lead_terminal`.
 
 A session that changed nothing and is not working is not on the board (it
 stays in its own list). Night task, session, pull request and attempts are
@@ -712,35 +713,77 @@ def _terminal_readings(terminals: Any) -> "tuple[list[tuple[Any, dict[str, Any]]
     return out, truncated
 
 
-def _held_rows(readings: "list[tuple[Any, dict[str, Any]]]", rows: list[Any]) -> "dict[str, tuple[Any, dict[str, Any]]]":
-    """``{Build › Code session id: (terminal, reading)}``: the sessions whose
-    conversation a terminal with its coding tool running holds, by Build ›
-    Code's own rule (``hosted.service.held_row``). Each terminal holds at
-    most one session and each session is held by at most one terminal: the
-    one Open in terminal started for it first."""
+def _held_rows(readings: "list[tuple[Any, dict[str, Any]]]", rows: list[Any]) -> "dict[str, list[tuple[Any, dict[str, Any]]]]":
+    """``{Build › Code session id: [(terminal, reading), …]}``, newest
+    terminal first: EVERY terminal with its coding tool running that holds a
+    session's conversation, by Build › Code's own rule
+    (``hosted.service.held_row``: the row Open in terminal started it for
+    first, else the row whose conversation it runs). Each terminal holds at
+    most one session; a session can be held by several (review 5: "Continue
+    on the next account" opens a second terminal on the same conversation
+    and leaves the first as it is, and Build › Code's own rule holds the
+    session through both)."""
     if not readings or not rows:
         return {}
     from ..hosted.service import held_row
 
-    out: dict[str, tuple[Any, dict[str, Any]]] = {}
-    taken: set[int] = set()
-    opened = {str(getattr(r, "terminal_id", "") or ""): r for r in rows if getattr(r, "terminal_id", "")}
+    out: dict[str, list[tuple[Any, dict[str, Any]]]] = {}
     for s, read in readings:
-        r = opened.get(str(getattr(s, "id", "") or ""))
-        if r is not None and str(r.id) not in out:
-            out[str(r.id)] = (s, read)
-            taken.add(id(s))
-    for s, read in readings:
-        if id(s) in taken:
-            continue
-        r = held_row(s, [r for r in rows if str(r.id) not in out])
+        r = held_row(s, rows)
         if r is not None:
-            out[str(r.id)] = (s, read)
-            taken.add(id(s))
+            out.setdefault(str(r.id), []).append((s, read))
     return out
 
 
-def _fold_terminal(facts: dict[str, Any], tf: dict[str, Any], *, running: bool) -> None:
+def _lead_rank(tf: dict[str, Any]) -> int:
+    """Which holding terminal's state decides a session's card, in the order
+    :func:`lane_of` and :func:`why_of` read the facts: asking, working,
+    22-d's check running, "Can't tell", a limit on screen, its folder
+    changed, then the rest."""
+    if tf.get("asking"):
+        return 0
+    if tf.get("running") and not tf.get("cant_tell"):
+        return 1
+    if tf.get("checking"):
+        return 2
+    if tf.get("cant_tell"):
+        return 3
+    if tf.get("limit"):
+        return 4
+    if tf.get("unsettled"):
+        return 5
+    return 6
+
+
+def _lead_terminal(holds: "list[tuple[Any, dict[str, Any]]]") -> "tuple[Any, dict[str, Any], dict[str, Any]]":
+    """24-c review 5: ``(lead terminal, its reading, the facts of all)`` for
+    the terminals holding ONE session (newest first, :func:`_held_rows`).
+    The lead is the one whose state decides the card (:func:`_lead_rank`;
+    the newest among equals): the card opens it, Answer answers there and
+    its "Check this folder" rides on the card. The facts are every
+    terminal's: any asking, any working, any check running, any limit on
+    screen, "Can't tell" only while none visibly works; the folder's state
+    (changed, a check standing) is the lead's, the terminal whose line the
+    card carries. Pure."""
+    i = min(range(len(holds)), key=lambda k: (_lead_rank(holds[k][1]["facts"]), k))
+    lead, read = holds[i]
+    tfs = [h[1]["facts"] for h in holds]
+    works = any(f.get("running") and not f.get("cant_tell") for f in tfs)
+    own = read["facts"]
+    facts = {
+        "terminal": True,
+        "asking": any(f.get("asking") for f in tfs),
+        "running": any(f.get("running") for f in tfs),
+        "cant_tell": any(f.get("cant_tell") for f in tfs) and not works,
+        "checking": any(f.get("checking") for f in tfs),
+        "limit": any(f.get("limit") for f in tfs),
+        "unsettled": bool(own.get("unsettled")),
+        "check": str(own.get("check") or "") if own.get("unsettled") else "",
+    }
+    return lead, read, facts
+
+
+def _fold_terminal(facts: dict[str, Any], tf: dict[str, Any], *, running: bool, in_picked: bool = True) -> None:
     """24-c: a Build › Code session whose conversation a Build terminal holds
     takes that terminal's live state into its OWN facts (ONE card per piece
     of work): its tool working, unreadable ("Can't tell"), at a limit or
@@ -748,14 +791,17 @@ def _fold_terminal(facts: dict[str, Any], tf: dict[str, Any], *, running: bool) 
     22-d's check standing (that check is the folder's newest). Its tool
     asking is folded before (:func:`cards` reads it before a council
     attempt is left off). ``running``: Build › Code's own reply runs (then it
-    is no "Can't tell"). In place."""
+    is no "Can't tell"). ``in_picked``: the terminal works in the folder the
+    user picked (``session_git.checkout_of``); a session on its own branch
+    works in its copy, so its changes are NOT in the user's folder and its
+    card keeps the session's own words ("Not merged yet. …"). In place."""
     facts["running"] = bool(facts.get("running") or tf.get("running"))
     facts["cant_tell"] = bool(tf.get("cant_tell")) and not running
     facts["checking"] = bool(facts.get("checking") or tf.get("checking"))
     facts["limit"] = bool(facts.get("limit") or tf.get("limit"))
     if tf.get("unsettled"):
-        if not facts.get("unsettled"):
-            facts["terminal"] = True  # the terminal's folder words
+        if not facts.get("unsettled") and in_picked:
+            facts["terminal"] = True  # the terminal's folder words: "… in your folder."
         facts["unsettled"] = True
         if tf.get("check"):
             facts["check"] = tf["check"]
@@ -782,10 +828,11 @@ def cards(engine: Any, svc: Any = None, *, folder: str = "", project_id: str = "
     24-c: ``terminals`` (the app's ``TerminalManager``, from
     :func:`terminal_source`) adds a card for each coding tool in a Build
     terminal: ``kind`` "terminal", ``terminal_id``, ``tool`` (the CLI's id)
-    and ``tool_name``, and ``term_check`` (22-d's offer or line) — except a
-    terminal holding a Build › Code session's conversation, which is that
-    session's card instead (its lane from the terminal's live state, with
-    ``terminal_id`` and ``term_check``, and ``merge`` False)."""
+    and ``tool_name``, and ``term_check`` (22-d's offer or line) — except
+    each terminal holding a Build › Code session's conversation, which is
+    that session's card instead (its lane from the holding terminals' live
+    state, with the lead terminal's ``terminal_id`` and ``term_check``, and
+    ``merge`` False)."""
     from ..core.models import BUILD_SURFACE, ChatThreadRecord
     from . import branches as B
     from . import night as N
@@ -1051,8 +1098,9 @@ def cards(engine: Any, svc: Any = None, *, folder: str = "", project_id: str = "
         running = bool(live is not None and getattr(live, "turn", None) is not None
                        and getattr(live.turn, "running", False))
         asking = bool(live is not None and getattr(live, "asks", None))
-        hold = held.get(sid)
-        tf = hold[1]["facts"] if hold is not None else None
+        # Every terminal holding it, folded: (lead terminal, its reading, the facts of all).
+        hold = _lead_terminal(held[sid]) if held.get(sid) else None
+        tf = hold[2] if hold is not None else None
         if tf is not None and tf.get("asking"):
             asking = True  # its terminal's tool asks: the session asks
         if str(getattr(r, "council_of", "") or "") and not asking:
@@ -1108,7 +1156,8 @@ def cards(engine: Any, svc: Any = None, *, folder: str = "", project_id: str = "
             "merged_at": merged_at, "merged_words": merged_words,
         }
         if tf is not None:
-            _fold_terminal(facts, tf, running=running)
+            in_picked = folder_key(str(getattr(hold[0], "cwd", "") or "")) == folder_key(SG.checkout_of(r))
+            _fold_terminal(facts, tf, running=running, in_picked=in_picked)
         lane = lane_of(facts, moment)
         if not lane:
             continue
@@ -1127,9 +1176,9 @@ def cards(engine: Any, svc: Any = None, *, folder: str = "", project_id: str = "
                       stop="tool" if running else ""),
         }
         if hold is not None:
-            # It opens its terminal (Answer answers there) and carries 22-d's
-            # "Check this folder". No Merge while the terminal's tool runs:
-            # Build › Code's merge refuses then (``branching.IN_TERMINAL``).
+            # It opens its lead terminal (Answer answers there) and carries
+            # that terminal's "Check this folder". No Merge while a terminal's
+            # tool runs: Build › Code's merge refuses then (``branching.IN_TERMINAL``).
             card["terminal_id"] = str(getattr(hold[0], "id", "") or "")
             card["term_check"] = _term_check(hold[1]["check"])
             card["merge"] = False
@@ -1148,8 +1197,8 @@ def cards(engine: Any, svc: Any = None, *, folder: str = "", project_id: str = "
             parents[child] = lead_id
 
     # ---- 24-c: coding tools in Build terminals ---------------------------
-    # A terminal holding a session is that session's card (above).
-    holding = {id(h[0]) for h in held.values()}
+    # A terminal holding a session is that session's card (above): EVERY one.
+    holding = {id(s) for holds in held.values() for s, _read in holds}
     for s, read in readings:
         if id(s) in holding:
             continue

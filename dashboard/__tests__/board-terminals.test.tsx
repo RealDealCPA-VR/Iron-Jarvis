@@ -224,6 +224,28 @@ describe("a coding tool in a Build terminal on the board", () => {
     expect(screen.queryByText("Terminal (Claude Code)")).toBeNull();
   });
 
+  it("a held session on its own branch: Open a pull request opens the session, Answer and the card the terminal", async () => {
+    // 24-c review 5: the press is on the session's own page, never in the terminal.
+    const onBranch: CodingCardView = { ...HELD, branch: "ij/fix-1", pr: null };
+    for (const lane of ["ready", "needs_you"] as const) {
+      const choice = moveChoices({ ...onBranch, lane }).find((c) => c.id === "open_pr");
+      expect(choice?.href).toBe(buildCodeHref("app_t"));
+    }
+    const chat: CodingCardView = { ...onBranch, id: "code:t1", kind: "code", session_id: undefined, thread_id: "t1" };
+    expect(moveChoices(chat).find((c) => c.id === "open_pr")?.href).toBe(cardHref({ ...chat, terminal_id: undefined }));
+    api.board = { cards: [onBranch], parents: {}, counts: { needs_you: 1 }, truncated: false };
+    render(<CodingBoard />);
+    await screen.findByText("Fix the cart");
+    const card = cardOf("Fix the cart");
+    expect(within(card).getByTestId("coding-main-tool:app_t").getAttribute("href")).toBe("/terminals?focus=term_9");
+    expect(within(card).getAllByRole("link")[0].getAttribute("href")).toBe("/terminals?focus=term_9");
+    fireEvent.click(within(card).getByTestId("coding-move-tool:app_t"));
+    const item = await within(card).findByTestId("coding-move-open_pr");
+    expect(item.textContent).toBe("Open a pull request");
+    expect(item.getAttribute("href")).toBe(buildCodeHref("app_t"));
+    expect(item.getAttribute("href")).not.toContain("term_9");
+  });
+
   it("a held session carries its terminal's Check this folder; without a terminal it has none", async () => {
     api.board = {
       cards: [{ ...HELD, lane: "ready", why: "Its folder changed. No tests ran for it.", term_check: { offer: true } }],

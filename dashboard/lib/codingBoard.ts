@@ -164,6 +164,12 @@ export function cardHref(card: CodingCardView): string {
   if (card.terminal_id && (card.kind === "terminal" || card.kind === "tool")) {
     return terminalFocusHref(card.terminal_id);
   }
+  return cardSessionHref(card);
+}
+
+/** The session page itself, even while a terminal holds its conversation:
+ *  where its own presses are (Open a pull request; 24-c review 5). */
+export function cardSessionHref(card: CodingCardView): string {
   if (card.kind === "tool" && card.session_id) return buildCodeHref(card.session_id);
   if (card.thread_id) return buildSessionHref(card.thread_id);
   return CODE_VIEW_LINK;

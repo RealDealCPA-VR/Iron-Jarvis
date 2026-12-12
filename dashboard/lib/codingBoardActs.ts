@@ -20,7 +20,7 @@
 
 import { get, post } from "@/lib/api";
 import { decodeLanding, decodeMerge, type Landing, type MergeRecord } from "@/lib/nightLand";
-import { cardHref, type CodingCardView, type CodingLaneId } from "@/lib/codingBoard";
+import { cardHref, cardSessionHref, type CodingCardView, type CodingLaneId } from "@/lib/codingBoard";
 import { codingDropAction, type CodingDropAction } from "@/lib/kanban";
 
 function rec(v: unknown): Record<string, unknown> | null {
@@ -53,6 +53,8 @@ export interface MoveChoice {
   /** What it does: a drop's act, Stop, or opening the session. */
   act: CodingDropAction | "stop" | "open";
   title?: string;
+  /** An "open" choice's page (Open a pull request: the session itself). */
+  href?: string;
 }
 
 /** The Move to… menu of a card: the lanes a drop would act on (by the ONE
@@ -74,7 +76,9 @@ export function moveChoices(card: CodingCardView): MoveChoice[] {
     !card.pr &&
     (lane === "ready" || lane === "needs_you")
   ) {
-    out.push({ id: "open_pr", label: OPEN_PR_LABEL, act: "open", title: OPEN_PR_TITLE });
+    // 24-c review 5: the session's own page, where that press is, even while
+    // a terminal holds its conversation (its card and Answer open the terminal).
+    out.push({ id: "open_pr", label: OPEN_PR_LABEL, act: "open", title: OPEN_PR_TITLE, href: cardSessionHref(card) });
   }
   return out;
 }
@@ -186,7 +190,9 @@ export async function stopCard(card: CodingCardView): Promise<void> {
   }
 }
 
-/** Where Answer and Open a pull request go: the session itself. */
-export function openHref(card: CodingCardView): string {
-  return cardHref(card);
+/** Where Answer goes: where the card lives (a terminal holding the session:
+ *  that terminal, where its question is answered). An "open" choice of Move
+ *  to… goes to its own `href` (Open a pull request: the session itself). */
+export function openHref(card: CodingCardView, choice?: Pick<MoveChoice, "href">): string {
+  return choice?.href || cardHref(card);
 }
