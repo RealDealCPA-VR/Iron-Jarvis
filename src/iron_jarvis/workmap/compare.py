@@ -858,10 +858,15 @@ def chat_name(reader: Any, ref: str, first: object = "", *, only: bool = False,
     * A thread id with no chat saved yet: the name to be.
     * No thread id: the body's only message (``only``) is the chat's first,
       so the name to be. With earlier messages before it no chat is saved
-      and none is named: "" (the work is then the newest piece in the folder
-      whose name says which work, 04-d's rule, :func:`_job_of`). Its earlier
-      messages never choose the work (review 2 of 04-d); the page sends no
-      thread id only until the chat's first save lands.
+      yet (the page sends no thread id only until the chat's first save
+      lands) and its earlier messages never choose the work (review 2 of
+      04-d), so the name to be is the chat's name only when it is ONLY an ask
+      (:func:`only_the_ask`), which names no work and so chooses none: the
+      turn is then asked which work as in every other state (review 8 of
+      H-21; before, "" here handed a chat named only by its ask to 04-d's
+      newest piece, the guess the owner removed). Any other name to be: ""
+      (the work is then the newest piece in the folder whose name says which
+      work, 04-d's rule, :func:`_job_of`).
     * The saved chat cannot be read: the record's name for it (never "(no
       title)"), else the name to be.
 
@@ -870,7 +875,7 @@ def chat_name(reader: Any, ref: str, first: object = "", *, only: bool = False,
 
     to_be = _one_line(title_to_be(first), TITLE_CHARS) if str(first or "").strip() else ""
     if not str(ref or "").strip():
-        return to_be if only else ""
+        return to_be if only or only_the_ask(to_be) else ""
     saved = _saved_name(reader, ref)
     if saved is None:
         kept = str((row or {}).get("title") or "").strip()
@@ -908,11 +913,16 @@ def _job_of(reader: Any, folder: str, exclude_ref: str, first: str = "", words: 
     out, so a monthly job whose last time WAS that piece was told "nothing
     on record" or an older time.
 
+    Review 8 of H-21: so is a turn sent before the chat's first save lands
+    (no thread id, earlier messages) when its first message is only an ask
+    (:func:`chat_name` gives that name then); its answer, an ask that names
+    the work, is measured from now (no row of the chat yet).
+
     A name that says no work and is not an ask: no thread id with earlier
-    messages before the owner's (the chat's first save did not get
-    through), so its name cannot be read; 04-d's rule: the newest piece in
-    exactly the folder (by the folder's own key) whose name says which work
-    and is not only an ask."""
+    messages before the owner's and a first message that is not only an ask
+    (the chat's first save did not get through), so its name cannot be
+    read; 04-d's rule: the newest piece in exactly the folder (by the
+    folder's own key) whose name says which work and is not only an ask."""
     own = _home_key(folder)
     rows, _n = reader.wm.for_folder(folder, limit=JOB_ROWS_READ)
     exact = [r for r in rows if _home_key(r.get("folder")) == own]
@@ -1036,7 +1046,14 @@ def compare_part(reader: Any, folder: str, now: datetime, *, compare_with: str =
             if asking is not None:
                 # Review 7 of H-21 (the owner's decision of 2026-12-12): a
                 # chat named only by its ask: ask which work, guess none.
-                lines, used = _ask_which(_choices(reader, asking, exclude_ref), need, room=room)
+                # Review 8: work that cannot be asked again offers no names;
+                # the question, which claims nothing, is still what is true.
+                try:
+                    names = _choices(reader, asking, exclude_ref)
+                except Exception:  # noqa: BLE001 — the question alone
+                    log.debug("compare: the folder's work could not be offered", exc_info=True)
+                    names = []
+                lines, used = _ask_which(names, need, room=room)
                 return lines, used, None, []
             found, why = find(reader, folder, job=job, words=words, now=now,
                               exclude_refs=[exclude_ref] if exclude_ref else (), distinct=False, need=need)

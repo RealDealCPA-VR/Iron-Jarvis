@@ -1202,10 +1202,15 @@ counts its work **By month and by year**. You do nothing different.
   (its first message, or the name you gave it; a new name counts at once),
   even one sent seconds after the last before Iron Jarvis has caught up
   with the chat. A chat saved with no name is named by its first message.
-  Before a chat is first saved, its first message is its name; a message
+  Before a chat is first saved, its first message is its name. A message
   sent with earlier messages before it while the chat is still not saved
-  (its first save did not get through) has no name Iron Jarvis can read,
-  so it compares the newest work in this same folder. A
+  (its first save has not got through) is read the same way when that
+  first message is only the ask: the reply asks you which work you mean
+  unless your message names it. With any other first message Iron Jarvis
+  cannot read the chat's name then, so the newest work in this same folder
+  with a name of its own stands for it: that work's last time is told, or,
+  when the words inside your ask name other work, the time of that work
+  before it. A
   long first message is cut short in the chat's name, and the first reply
   reads that name just as every later one does; when the cut falls inside
   the ask, only work of exactly the words before the cut is found, and

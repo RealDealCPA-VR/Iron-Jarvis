@@ -1331,6 +1331,11 @@ def test_the_chats_name_now_reads_every_state_in_one_place(scene):
     first = "Write the budget report"
     assert C.chat_name(reader, "", first, only=True) == first
     assert C.chat_name(reader, "", first, only=False) == ""
+    # Review 8 of H-21: ... unless that first message is only an ask, which
+    # names no work and so chooses none: then it is the chat's name.
+    ask = "Compare the results with last time"
+    assert C.chat_name(reader, "", ask, only=False) == ask
+    assert C.chat_name(reader, "", "Draft the report and compare it with last time", only=False) == ""
     assert C.chat_name(reader, "no_such_chat", first) == first
     saved = _chat(scene, GARDEN, "Write the garden plan")
     assert C.chat_name(reader, saved, first) == "Write the garden plan"
@@ -1424,17 +1429,22 @@ def test_a_chat_named_by_its_ask_is_asked_which_work_then_told_the_work_named(sc
     for path, told in _both_lanes(scene, body).items():
         _asked_which(told, ("turn 1", path, first))
         assert newest in _choices_of(told), (path, _choices_of(told))
-    # The chat lane saves the chat under its first message after the reply.
-    own = _chat(scene, GARDEN, C.title_to_be(first), days_ago=0.0001)
+    # Review 8 of H-21: turn 2 before the chat's first save lands (no thread
+    # id, earlier messages): told as turn 2 of the saved chat is.
     body = {"messages": [{"role": "user", "content": first},
                          {"role": "assistant", "content": "Which work do you mean?"},
                          {"role": "user", "content": first}],
-            "workspace_dir": GARDEN, "auto_tools": False, "thread_id": own}
-    for turn in ("turn 2, inside the window", "turn 2, on record"):
+            "workspace_dir": GARDEN, "auto_tools": False}
+    for turn in ("turn 2, before the first save lands", "turn 2, inside the window", "turn 2, on record"):
+        if turn.endswith("inside the window"):
+            # The chat lane saves the chat under its first message after the
+            # reply.
+            own = _chat(scene, GARDEN, C.title_to_be(first), days_ago=0.0001)
+            body = dict(body, thread_id=own)
         if turn.endswith("on record"):
             scene.wm.refresh(force=True)
             assert _own_row_title(scene, own) == C.title_to_be(first), turn
-        else:
+        elif "thread_id" in body:
             assert _own_row_title(scene, own) is None, turn
         for path, told in _both_lanes(scene, body).items():
             shown = _part(told) if C.COMPARE_LEAD in told else ""
@@ -1498,6 +1508,27 @@ def test_a_chat_named_only_by_its_ask_is_asked_which_work_never_told_a_guessed_t
         choices = _choices_of(told)
         # The folder's work by name, newest first, one per work, no date.
         assert choices.startswith(CHOICES_HEAD + "; ".join(names) + "."), (path, choices)
+    # Review 8 of H-21: turn 2 sent BEFORE the chat's first save lands (the
+    # page sends no thread id until then): no chat is saved, so the body's
+    # earlier messages are there with no thread id. The chat's name to be
+    # (its first message) is still only the ask, so the same rule: the answer
+    # is told the work it names, measured from now; an ask that names no
+    # work is asked which work. Before, 04-d's newest other piece stood in
+    # for the work: its time measured from it and it left out (R60, or
+    # "nothing on record").
+    unsaved = {"messages": [{"role": "user", "content": first},
+                            {"role": "assistant", "content": "Which work do you mean?"},
+                            {"role": "user", "content": answer}],
+               "workspace_dir": GARDEN, "auto_tools": False}
+    for path, told in _both_lanes(scene, unsaved).items():
+        assert C.COMPARE_LEAD in told, ("unsaved turn 2", path, answer)
+        part = _part(told)
+        assert f"Decided: {want}" in part and "R60" not in part, ("unsaved turn 2", path, part)
+        assert C.COMPARE_NOTHING not in told and C.COMPARE_ASK_WHICH not in told, ("unsaved turn 2", path)
+    unsaved["messages"][-1]["content"] = "Compare this with last time."
+    for path, told in _both_lanes(scene, unsaved).items():
+        _asked_which(told, ("unsaved turn 2, no work named", path))
+        assert _choices_of(told).startswith(CHOICES_HEAD + "; ".join(names) + "."), path
     own = _chat(scene, GARDEN, C.title_to_be(first), days_ago=0.0001)
     body = {"messages": [{"role": "user", "content": first},
                          {"role": "assistant", "content": "Which work do you mean?"},
@@ -1537,6 +1568,73 @@ def test_a_chat_with_a_real_name_or_an_ask_that_names_work_compares_as_before(sc
             assert C.COMPARE_ASK_WHICH not in told, (path, ask)
             assert C.COMPARE_LEAD in told and f"Decided: {want}" in _part(told), (path, ask, told[-600:])
             assert "R60" not in _part(told), (path, ask)
+
+
+def test_a_chat_whose_name_cannot_be_read_never_takes_a_chat_named_only_by_its_ask_for_its_work(scene):
+    # Review 8 of H-21: with no thread id and earlier messages, a first
+    # message that is a real name is not read as the chat's name (review 2
+    # of 04-d: earlier messages never choose the work), so 04-d's newest
+    # piece in the folder stands for the work. A chat named only by its ask
+    # names no work, so it is never that piece, even as the newest: before
+    # review 7's filter, its ask's word chose "Results" 40 d (R40).
+    _newsletters(scene)
+    _recap(scene, _chat(scene, GARDEN, "Results", days_ago=40), "Decided: R40")
+    _chat(scene, GARDEN, "Compare the results with last time", days_ago=0.5)
+    scene.wm.refresh(force=True)
+    body = {"messages": [{"role": "user", "content": "Write the budget report"},
+                         {"role": "assistant", "content": "Done."},
+                         {"role": "user", "content": "Compare this with last time."}],
+            "workspace_dir": GARDEN, "auto_tools": False}
+    for path, told in _both_lanes(scene, body).items():
+        assert C.COMPARE_LEAD in told and C.COMPARE_ASK_WHICH not in told, path
+        part = _part(told)
+        assert "Decided: Print 40 copies" in part and "R40" not in part, (path, part)
+
+
+def test_the_line_of_choices_names_at_most_five_each_short_enough_to_ask_with(scene):
+    # Review 8 of H-21: the calm caps on the line of choices. Seven pieces of
+    # work in the folder, the newest named in over 100 characters: five
+    # names (CHOICES_NAMED), each at most 48 characters (CHOICE_CHARS), and
+    # each, repeated in the answer the line suggests ("compare <name> with
+    # last time"), is still read as an ask (``_ASK_RX`` reads at most 60
+    # characters between "compare" and "with").
+    long = ("Plan the spring seed swap with the allotment society and the school garden "
+            "volunteers for the whole season")
+    assert len(long) > 100
+    titles = [long, "Sort the garden photos", "Count the bulb order", "Mend the shed roof",
+              "Paint the bench", "Prune the roses", "Clean the pond"]
+    for n, title in enumerate(titles):
+        _chat(scene, GARDEN, title, days_ago=2 + n)
+    scene.wm.refresh(force=True)
+    body = {"messages": [{"role": "user", "content": "Compare this with last time."}], "workspace_dir": GARDEN,
+            "auto_tools": False}
+    for path, told in _both_lanes(scene, body).items():
+        _asked_which(told, path)
+        line = _choices_of(told)
+        names = line[len(CHOICES_HEAD):].split(". The owner can answer", 1)[0].split("; ")
+        assert len(names) == 5, (path, names)
+        assert names[0].startswith("Plan the spring seed swap") and names[0].endswith("…"), (path, names)
+        for name in names:
+            assert len(name) <= 48, (path, name)
+            assert C.asked(f"compare {name} with last time") == C.LAST_TIME, (path, name)
+
+
+def test_choices_that_cannot_be_read_still_ask_which_work(scene, monkeypatch):
+    # Review 8 of H-21 (a note): when the folder's work cannot be asked again
+    # for the line of choices, the question is still what is true: no work
+    # was identified, so "that work cannot be told in this chat" is never
+    # said; the question goes alone.
+    def unreadable(*_a, **_k):
+        raise RuntimeError("the sources cannot be read")
+
+    _chat(scene, GARDEN, "Sort the garden photos", days_ago=20)
+    scene.wm.refresh(force=True)
+    monkeypatch.setattr(C, "_choices", unreadable)
+    body = {"messages": [{"role": "user", "content": "Compare this with last time."}], "workspace_dir": GARDEN,
+            "auto_tools": False}
+    for path, told in _both_lanes(scene, body).items():
+        _asked_which(told, path)
+        assert C.COMPARE_REFUSED not in told and _choices_of(told) == "", path
 
 
 @pytest.mark.parametrize("kept", ["local_only", "archived", "wall"])
