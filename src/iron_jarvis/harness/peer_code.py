@@ -165,11 +165,27 @@ def peer_names(platform: Any) -> list[str]:
         return []
 
 
+def peer_names_of(engine: Any) -> list[str]:
+    """The paired computers' names, read from their table (the phone turn's
+    arming has the engine only). BLOCKING; never raises ([])."""
+    try:
+        from sqlmodel import select
+
+        from ..core.db import session_scope
+        from ..peers.models import PeerRecord
+
+        with session_scope(engine) as db:
+            return [str(n) for n in db.exec(select(PeerRecord.name)).all() if str(n or "").strip()]
+    except Exception:  # noqa: BLE001
+        return []
+
+
 def is_this_pc(platform: Any, raw: Any) -> bool:
     """Does ``raw`` name THIS computer ("this PC", "here", its own name)?
     BLOCKING; never raises."""
+    said = " ".join(str(raw or "").split()).strip().strip("\"'“”‘’`").rstrip(".,").strip().casefold()
     want = clean_computer_name(raw).casefold()
-    if not want or want in _THIS_PC:
+    if not want or said in _THIS_PC or want in _THIS_PC:
         return True
     try:
         return want == str(_store(platform).this_name() or "").casefold()

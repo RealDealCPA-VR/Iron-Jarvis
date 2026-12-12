@@ -4378,6 +4378,13 @@ def _phone_code_request(text: str) -> bool:
             name = str(folder.get("name") or "").strip()
             if name and re.search(r"(?<![\w-])" + re.escape(name) + r"(?![\w-])", t, re.IGNORECASE):
                 return True
+        # 12-c: or names one of the user's paired computers ("on the desk, in
+        # shop, fix the form"): its folders are that computer's to say.
+        from ..harness.peer_code import peer_names_of
+
+        for name in peer_names_of(engine):
+            if re.search(r"(?<![\w-])" + re.escape(name) + r"(?![\w-])", t, re.IGNORECASE):
+                return True
         return False
     except Exception:  # noqa: BLE001 — a matcher fault arms nothing
         return False
