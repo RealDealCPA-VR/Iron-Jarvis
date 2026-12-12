@@ -136,7 +136,7 @@ one part of a document, beside the chat") now takes your own typing too, and
 keeps every change as a **version** you can look back through.
 
 - **Type into it.** Double-click a paragraph, a table cell or (in a markdown
-  file) a block, and type. Click somewhere else, or press Enter, and it is
+  file) a block, and type (on a phone, tap it twice). Click somewhere else, or press Enter, and it is
   saved: **Saving…** shows for a moment. Shift+Enter starts a new line;
   Escape puts it back as it was. When you select one part, the line under
   it says **Double-click to type into it.** (for a table, **Double-click a

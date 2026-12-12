@@ -329,6 +329,25 @@ def test_a_document_open_in_word_is_changed_there_and_never_here(app, monkeypatc
     assert type_in(client, doc, "p:3", "Mine.").status_code == 200
 
 
+def test_word_is_looked_for_now_and_only_beside_an_owner_file(monkeypatch, tmp_path):
+    """The background answer can be seconds old (a Word started since reads
+    as closed): with an owner file there, Word is looked for now; without
+    one, no process listing runs at all."""
+    from iron_jarvis.documents import office_live as L
+
+    monkeypatch.delenv(L.SEEN_ENV, raising=False)
+    looked: list[int] = []
+    monkeypatch.setattr(L, "word_seen", lambda: False)  # the old background answer
+    monkeypatch.setattr(L, "apps_running", lambda: looked.append(1) or {"excel": False, "word": True, "powerpoint": False})
+    doc = tmp_path / "notes.docx"
+    doc.write_bytes(b"x")
+    assert L.word_has_open(doc) is False and looked == []
+    (tmp_path / "~$tes.docx").write_bytes(b"\x05owner")
+    assert L.word_has_open(doc) is True and looked == [1]
+    monkeypatch.setattr(L, "apps_running", lambda: {"excel": False, "word": False, "powerpoint": False})
+    assert L.word_has_open(doc) is False, "an owner file a closed Word left behind does not count"
+
+
 def test_a_markdown_file_is_never_open_in_word(app, monkeypatch, tmp_path):
     _a, _platform, _ctx, _p = app
     md = tmp_path / "work" / "plan.md"

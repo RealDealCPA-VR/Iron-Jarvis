@@ -385,6 +385,11 @@ describe("the words Compare reads", () => {
 
 describe("at 390 px", () => {
   const src = readFileSync(join(__dirname, "..", "components", "canvas", "CanvasVersions.tsx"), "utf-8");
+  it("a double tap on a phone types instead of zooming", async () => {
+    await open();
+    expect(block("p:2").className.split(" ")).toContain("touch-manipulation");
+  });
+
   it("the list's rows and the compared lines wrap instead of panning", () => {
     expect(src.match(/role="listitem"[^>]*className="flex flex-wrap/g)?.length).toBe(1);
     expect(src).toContain('className={`flex flex-wrap items-center gap-x-2 gap-y-1 px-1 py-1.5');

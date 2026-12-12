@@ -206,16 +206,24 @@ def word_owner_files(path: "str | Path") -> "list[Path]":
 
 def word_has_open(path: "str | Path") -> bool:
     """Idea 34-b: whether Word has the document *path* open now, so the canvas
-    says "Open in Word: change it there" and nothing writes it here. Word runs
-    (:func:`word_seen`, which never waits) AND its owner file is beside the
-    document: an owner file a crashed Word left behind does not count while
-    Word is closed. BLOCKING (a few file checks); never raises."""
+    says "Open in Word: change it there" and nothing writes it here. Its owner
+    file is beside the document AND Word runs: an owner file a crashed Word
+    left behind does not count while Word is closed.
+
+    Word is looked for NOW (:func:`apps_running`, one process listing,
+    remembered 3 s), and only when an owner file is there: the background
+    answer :func:`word_seen` gives can be seconds old, and a Word started since
+    would read as closed. ``IRONJARVIS_OFFICE_SEEN`` still decides when set
+    (tests). BLOCKING (a few file checks, at most one process listing): every
+    caller is off the loop. Never raises."""
     try:
         if Path(str(path)).suffix.lower() not in WORD_SUFFIXES:
             return False
-        if not word_seen():
+        if not any(c.is_file() for c in word_owner_files(path)):
             return False
-        return any(c.is_file() for c in word_owner_files(path))
+        if (os.environ.get(SEEN_ENV) or "").strip():
+            return word_seen()
+        return bool(apps_running().get("word"))
     except Exception:  # noqa: BLE001 — a check that cannot answer says no
         return False
 

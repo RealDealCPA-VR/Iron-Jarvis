@@ -819,7 +819,8 @@ export function DocCanvas({ path, onClose }: { path: string; onClose: () => void
                   onDoubleClick={(e) => startTyping(e, b)}
                   title={b.locked ? `This part can't be changed here: ${b.locked}` : undefined}
                   className={[
-                    "relative rounded-md px-1.5 py-0.5 transition-colors",
+                    // touch-manipulation: on a phone a double tap types instead of zooming.
+                    "relative touch-manipulation rounded-md px-1.5 py-0.5 transition-colors",
                     viewing ? "" : "cursor-text",
                     on ? "bg-sky-100 ring-2 ring-sky-400" : b.locked ? "opacity-60" : viewing ? "" : "hover:bg-zinc-100",
                   ].join(" ")}
