@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.732.0
+
+**A note for the next version, ready to send to the makers.** Something you asked for that Iron Jarvis can't do yet, and kept with **Keep as a note for the next version**, no longer disappears.
+
 ## v1.731.0
 
 **Type into a document beside the chat, and look back through its versions.** The canvas beside the chat (a Word document or a markdown file, see "Change one part of a document, beside the chat") now takes your own typing too, and keeps every change as a **version** you can look back through.
@@ -16,7 +20,7 @@
 
 ## v1.728.0
 
-**A note for the next version, ready to send to the makers.** Something you asked for that Iron Jarvis can't do yet, and kept with **Keep as a note for the next version**, no longer disappears. **Run your saved workflows, and redact a PDF, from Claude desktop, Claude Code or Codex.** With **Let Claude desktop hand Jarvis tasks** turned on, on that app's row under Other tools, you can now say in that app "have Jarvis run my Monday workflow" or "have Jarvis redact this PDF".
+**Run your saved workflows, and redact a PDF, from Claude desktop, Claude Code or Codex.** With **Let Claude desktop hand Jarvis tasks** turned on, on that app's row under Other tools, you can now say in that app "have Jarvis run my Monday workflow" or "have Jarvis redact this PDF".
 
 ## v1.727.0
 
@@ -77,7 +81,3 @@
 ## v1.713.0
 
 **Manage the models on your other computer.** The model library now works for the model servers on your other computer too: see how much room it has, download a model into it, load, unload and remove, from this computer.
-
-## v1.712.0
-
-**Send a file to your phone, from chat, a schedule or a rule.** Say "send the March report to my phone" and it arrives on Telegram, Slack or email.

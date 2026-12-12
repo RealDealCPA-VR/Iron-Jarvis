@@ -1,7 +1,7 @@
 # Iron Jarvis — The Handbook
 
 *The user guide. What this app is, how to work it daily, and the rules it
-holds itself to. Current as of v1.731.1 (2026-11-19).*
+holds itself to. Current as of v1.732.0 (2026-11-19).*
 
 ---
 
@@ -129,7 +129,7 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
-## A note for the next version, ready to send to the makers (v1.728.0)
+## A note for the next version, ready to send to the makers (v1.732.0)
 
 Something you asked for that Iron Jarvis can't do yet, and kept with **Keep
 as a note for the next version**, no longer disappears. It moves to the foot
@@ -9477,7 +9477,7 @@ you work.
   accountant", "send the letter by fax" and "can you fax the form" are
   counted together; "book a flight" is a line of its own.
 - **Your answers.** **Keep as a note for the next version** keeps it on
-  this PC as a note (since v1.728.0 it moves to **Asked for, not in Iron
+  this PC as a note (since v1.732.0 it moves to **Asked for, not in Iron
   Jarvis yet**, where **Copy for the makers** copies it for you to send
   yourself). **Not needed** takes it off the list
   for good, and later asks for the same thing are not listed again. Iron
