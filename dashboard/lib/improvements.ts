@@ -183,6 +183,8 @@ const ACCEPTED_WORDS: Record<string, string> = {
   run_recaps: "Agent runs that finish from now on get a recap.",
   // Next leaps 20-a: something you asked for that Iron Jarvis can't do yet.
   missing: "Kept on this PC as a note for the next version. Nothing was sent anywhere.",
+  // Next leaps 20-c: Build it tonight on a kept note (the route's own note wins).
+  missing_note: "Queued for tonight. It waits under Fixes to Iron Jarvis itself.",
   // Next leaps 19-b (the route's own note, which names the schedule, wins).
   schedule_offer: "The schedule was made.",
   // The skill tryouts plan, release C (the route's own note, which names the model, wins).
@@ -259,8 +261,9 @@ const DECISION_PATHS: RegExp[] = [
   // Next leaps 03-d: Stop suggesting this kind (the question after the third
   // No in a row) and Suggest again (a kind you stopped).
   /^\/notices\/kinds\/(open_item|stalled_work|new_files|no_reply|coming_up)\/(stop|on)$/,
-  // Next leaps 20-a: a thing you asked for that Iron Jarvis can't do yet.
-  new RegExp(`^/capability/misses/${ID}/(note|decline)$`),
+  // Next leaps 20-a: a thing you asked for that Iron Jarvis can't do yet;
+  // 20-c: Build it tonight on one kept as a note for the next version.
+  new RegExp(`^/capability/misses/${ID}/(note|decline|build)$`),
   // Next leaps 19-b: an offer to run a repeated task by itself.
   new RegExp(`^/schedules/offers/${ID}/(accept|decline)$`),
   // The skill tryouts plan, release C: use your own model for a skill.
@@ -297,6 +300,29 @@ export function selfFixReport(item: ImprovementItem): { path: string; label: str
 
 /** 21-a: the press's words when the daemon did not send its own. */
 export const SELF_FIX_COPY = "Copy the report";
+
+/** 20-c: the one address "Copy for the makers" may read (a GET: it changes
+ *  nothing). */
+const NOTE_TEXT = new RegExp(`^/capability/misses/${ID}/note-text$`);
+
+/** 20-c: "Copy for the makers" on a kept note for the next version, when its
+ *  address is the note's own (null otherwise). */
+export function makersNote(item: ImprovementItem): { path: string; label: string } | null {
+  if (item.kind !== "missing_note") return null;
+  const path = text(item.extra.note_path, 300);
+  if (!NOTE_TEXT.test(path) || path !== `/capability/misses/${item.ref}/note-text`) return null;
+  return { path, label: text(item.extra.copy_label, 60).trim() || MAKERS_COPY };
+}
+
+/** 20-c: the press's words when the daemon did not send its own. */
+export const MAKERS_COPY = "Copy for the makers";
+
+/** 20-c: a kept note for the next version waits for nothing: Copy for the
+ *  makers is its use, and Build it tonight (with a source folder named) its
+ *  one press. Never "answered where it lives". */
+export function isKeptNote(item: ImprovementItem): boolean {
+  return item.kind === "missing_note";
+}
 
 /** 21-b: a listed item that waits for nothing (a fix to Iron Jarvis itself
  *  queued for tonight, or running): shown with its words and its link, never

@@ -129,6 +129,42 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## A note for the next version, ready to send to the makers (v1.722.0)
+
+Something you asked for that Iron Jarvis can't do yet, and kept with **Keep
+as a note for the next version**, no longer disappears. It moves to the foot
+of Improvements, under **Asked for, not in Iron Jarvis yet**, as "Asked 3
+times: send a fax". It waits for nothing, so it is in no count.
+
+- **Copy for the makers.** Press it and the note is copied, ready to paste
+  into an email or a message to the people who make Iron Jarvis. It holds
+  the request, how many times you asked, and the other words Iron Jarvis
+  looked it up with ("fax a document; fax machine"). It is made from those
+  lookup words only, never from your messages, and a way of putting it that
+  repeats your words (five in a row, or a whole message of three words or
+  more), names a client on your list (in any case) or has a name written
+  with a capital partway through is left out, and the note says how many
+  were; anything that looks like a password or a key is hidden. Iron Jarvis
+  sends nothing: you send it yourself, or not at all.
+- **Build it tonight.** If you have named a copy of Iron Jarvis's source
+  code (Settings › System, **Iron Jarvis source folder**), the note has a
+  second button. It queues one night task in that folder that tries to
+  build what you asked for, on a branch of its own: the same checks, the
+  same wait and the same morning answers as **Fix it tonight** (it then
+  waits under **Fixes to Iron Jarvis itself**, with **Keep the branch** and
+  **Throw it away**). It says before you press what it spends and what is
+  sent to the model, and asks twice. Without a source folder named there is
+  no second button.
+- **Local only stays home.** A way of putting it said only in **Local
+  only** chats is in the note you copy from the page, but never in what a
+  coding model is sent, and chat gives it only in a chat that stays on your
+  network.
+- **From chat.** Ask "show me the notes for the next version": they are
+  listed last, and "copy the fax one for the makers" gives that note's text.
+  "Build it tonight" asks on a card first.
+
+---
+
 ## Before and after pictures under every coding tool, and at night (v1.727.0)
 
 The **before and after pictures** you know from Chat › Code (v1.553.0) now
@@ -9155,8 +9191,9 @@ you work.
   accountant", "send the letter by fax" and "can you fax the form" are
   counted together; "book a flight" is a line of its own.
 - **Your answers.** **Keep as a note for the next version** keeps it on
-  this PC as a note (a later version lists those notes and lets you copy
-  one to send to the makers yourself). **Not needed** takes it off the list
+  this PC as a note (since v1.722.0 it moves to **Asked for, not in Iron
+  Jarvis yet**, where **Copy for the makers** copies it for you to send
+  yourself). **Not needed** takes it off the list
   for good, and later asks for the same thing are not listed again. Iron
   Jarvis sends nothing anywhere for either.
 - **Your words stay here.** They are kept on this PC only, with anything
