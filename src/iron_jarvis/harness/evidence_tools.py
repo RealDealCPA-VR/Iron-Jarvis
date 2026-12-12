@@ -224,15 +224,16 @@ def own_copy(row: Any) -> bool:
     return os.path.normcase(os.path.normpath(folder)) != os.path.normcase(os.path.normpath(picked))
 
 
-def page_of(engine: Any, folder: str) -> "dict[str, str] | None":
-    """The folder's page (``folder_defaults.read_page``), or None. BLOCKING;
-    never raises."""
+def page_of(engine: Any, folder: str, *, config: Any = None) -> "dict[str, str] | None":
+    """The folder's page (``folder_defaults.read_page``), or None. ``config``
+    (the app's settings; H-25 review): a page on the port set for the phone
+    is none. BLOCKING; never raises."""
     if not folder:
         return None
     try:
         from . import folder_defaults as FD
 
-        return FD.read_page(engine, folder)
+        return FD.read_page(engine, folder, config=config)
     except Exception:  # noqa: BLE001
         return None
 
@@ -298,7 +299,8 @@ async def begin(svc: Any, live: Any, row: Any, turn: Any, text: str, *, carry: "
         old = _TURNS.pop(sid, None)
         if old is not None and old.early is not None and not old.early.done():
             old.early.cancel()
-        page = await asyncio.to_thread(page_of, svc.engine, _picked(row))
+        page = await asyncio.to_thread(page_of, svc.engine, _picked(row),
+                                       config=getattr(getattr(svc, "platform", None), "config", None))
         address = str((page or {}).get("address") or "")
         if not address:
             return  # a folder that names no page: nothing, said nowhere
@@ -1236,7 +1238,7 @@ async def after_night_task(platform: Any, *, task: dict[str, Any], thread: str, 
         if not screens:
             return None
         folder = str(task.get("folder") or "") or str((git or {}).get("checkout") or "")
-        page = await asyncio.to_thread(page_of, platform.engine, folder)
+        page = await asyncio.to_thread(page_of, platform.engine, folder, config=getattr(platform, "config", None))
         from .sessions import session_id_for
 
         return await night_picture(

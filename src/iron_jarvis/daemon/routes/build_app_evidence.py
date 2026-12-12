@@ -101,7 +101,8 @@ def register(app: FastAPI, d: Any) -> None:
         why = not_offered(await _events(live), body.turn_id, after_too=False)
         if why:
             return JSONResponse(status_code=404 if why == NO_REPLY else 409, content={"detail": why})
-        page = await asyncio.to_thread(ET.page_of, service.engine, ET._picked(row))  # noqa: SLF001
+        page = await asyncio.to_thread(ET.page_of, service.engine, ET._picked(row),  # noqa: SLF001
+                                       config=getattr(d.platform, "config", None))
         address = str((page or {}).get("address") or "")
         if not address:
             return JSONResponse(status_code=409, content={"detail": ET.SHOW_ME_NO_PAGE})

@@ -392,7 +392,7 @@ async def test_nothing_is_pictured_under_emergency_stop_in_build_code(app, work,
     assert len(browsers.made) == 1  # no browser started for the after
     pages: list = []
     real_page = ET.page_of
-    monkeypatch.setattr(ET, "page_of", lambda *a: pages.append(a) or real_page(*a))
+    monkeypatch.setattr(ET, "page_of", lambda *a, **k: pages.append(a) or real_page(*a, **k))
     async with client(app) as c:
         got = await c.post(f"/build/app/sessions/{row.id}/evidence", json={"turn_id": "t1"})
         assert got.status_code == 409 and got.json()["detail"] == ET.SHOW_ME_EMERGENCY
@@ -610,8 +610,8 @@ async def test_emergency_stop_pressed_while_show_me_waits_its_turn_starts_no_bro
     else:
         real_page = ET.page_of
 
-        def page_then_pressed(engine, folder):
-            got = real_page(engine, folder)
+        def page_then_pressed(engine, folder, **kw):  # H-25 review: the app's settings ride along
+            got = real_page(engine, folder, **kw)
             cfg.autonomy_kill_switch = True
             return got
 

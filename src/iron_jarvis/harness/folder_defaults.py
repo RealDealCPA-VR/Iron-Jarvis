@@ -187,16 +187,18 @@ PAGE_OWN_APP = (
 )
 
 
-def app_ports() -> frozenset[int]:
+def app_ports(config: Any = None) -> frozenset[int]:
     """H-25: the ports Iron Jarvis's own programs answer on, read from where
     the app keeps them: the daemon's and the dashboard's
     (``browser.risk.own_app_ports``: their defaults and every port the launch
     moved them to, ``IJ_DAEMON_PORT`` / ``IJ_DASHBOARD_PORT`` /
     ``IRONJARVIS_PORT``), the ports the phone's door never takes because they
     are the daemon's, the dashboard's and Iron-Proxy's
-    (``phone.door.RESERVED_PORTS``), and the door's own port
-    (``phone.door.DEFAULT_PORT``). Never raises (what cannot be read adds
-    nothing)."""
+    (``phone.door.RESERVED_PORTS``), the door's usual port
+    (``phone.door.DEFAULT_PORT``) and, given the app's settings ``config``,
+    the port the user set for the door (``phone_port``, Settings ›
+    Connections › Your phone; H-25 review). Never raises (what cannot be read
+    adds nothing)."""
     ports: set[int] = set()
     try:
         from ..browser.risk import own_app_ports
@@ -209,6 +211,12 @@ def app_ports() -> frozenset[int]:
 
         ports |= set(RESERVED_PORTS) | {int(DEFAULT_PORT)}
     except Exception:  # noqa: BLE001
+        pass
+    try:
+        phone = getattr(config, "phone_port", None) if config is not None else None
+        if phone is not None and not isinstance(phone, bool) and int(phone) > 0:
+            ports.add(int(phone))
+    except (TypeError, ValueError):
         pass
     return frozenset(ports)
 
@@ -228,16 +236,17 @@ def _port_of(clean: str) -> int:
     return int(parts.port or (443 if parts.scheme == "https" else 80))
 
 
-def page_address(raw: Any) -> str:
+def page_address(raw: Any, *, config: Any = None) -> str:
     """``raw`` as a page address of THIS PC (``localhost``, ``127.0.0.1``,
     ``::1`` or a ``.localhost`` name, http or https), "" for anything else —
     another computer's page is never the folder's page (a night picture of
     it would show something the task's copy did not serve), and neither is
     one of Iron Jarvis's own programs (H-25: :func:`app_ports`, on any of
-    those names). A ``.localhost`` name is this PC's loopback under another
-    name (the browser never asks the network for it): the same port as
-    ``localhost``, the name sent to the folder's own dev server as the page's
-    host. Pure but for reading which ports are the app's."""
+    those names; ``config`` adds the port set for the phone). A ``.localhost``
+    name is this PC's loopback under another name (the browser never asks
+    the network for it): the same port as ``localhost``, the name sent to the
+    folder's own dev server as the page's host. Pure but for reading which
+    ports are the app's."""
     from urllib.parse import urlsplit
 
     from .preview import local_address
@@ -253,12 +262,12 @@ def page_address(raw: Any) -> str:
         return ""
     if not _this_pc(host):
         return ""
-    if port in app_ports():
+    if port in app_ports(config):
         return ""
     return clean
 
 
-def _own_app_words(raw: Any) -> str:
+def _own_app_words(raw: Any, *, config: Any = None) -> str:
     """:data:`PAGE_OWN_APP` when ``raw`` is a page of this PC on one of Iron
     Jarvis's own ports, else "". Pure but for :func:`app_ports`."""
     from urllib.parse import urlsplit
@@ -271,7 +280,7 @@ def _own_app_words(raw: Any) -> str:
         port = _port_of(clean) if clean else 0
     except ValueError:
         return ""
-    if _this_pc(host) and port in app_ports():
+    if _this_pc(host) and port in app_ports(config):
         return PAGE_OWN_APP.format(port=port)
     return ""
 
@@ -296,15 +305,16 @@ def page_start_problem(raw: Any) -> str:
     return why_not_shown_exactly(start)
 
 
-def clean_page(raw: Any) -> dict[str, str] | None:
-    """The folder's page, checked; None = nothing set (= clear)."""
+def clean_page(raw: Any, *, config: Any = None) -> dict[str, str] | None:
+    """The folder's page, checked; None = nothing set (= clear). ``config``
+    (the app's settings) adds the port set for the phone to the app's own."""
     if raw is None:
         return None
     if not isinstance(raw, dict):
         raise DefaultsRefused(PAGE_REFUSED)
-    address = page_address(raw.get("address"))
+    address = page_address(raw.get("address"), config=config)
     if not address:
-        raise DefaultsRefused(_own_app_words(raw.get("address")) or PAGE_REFUSED)
+        raise DefaultsRefused(_own_app_words(raw.get("address"), config=config) or PAGE_REFUSED)
     why = page_start_problem(raw.get("start"))
     if why:
         raise DefaultsRefused(why)
@@ -316,13 +326,21 @@ CLEANERS = {VIEW_CODE: clean_code, VIEW_TOOL: clean_tool, VIEW_BRANCH: clean_bra
 VIEWS = tuple(CLEANERS)
 
 
-def read_page(engine: Any, folder: str) -> "dict[str, str] | None":
-    """27-c: the folder's page (:func:`clean_page`), or None. BLOCKING;
-    never raises."""
-    return read(engine, folder).get(VIEW_PAGE)
+def read_page(engine: Any, folder: str, *, config: Any = None) -> "dict[str, str] | None":
+    """27-c: the folder's page (:func:`clean_page`), or None. ``config``
+    (the app's settings): a page on the port set for the phone is none.
+    BLOCKING; never raises."""
+    return read(engine, folder, config=config).get(VIEW_PAGE)
 
 
-def _parse(raw: str) -> dict[str, dict[str, str]]:
+def _clean(view: str, value: Any, config: Any = None) -> "dict[str, str] | None":
+    """``CLEANERS[view](value)``, the page's with the app's settings."""
+    if view == VIEW_PAGE:
+        return clean_page(value, config=config)
+    return CLEANERS[view](value)
+
+
+def _parse(raw: str, config: Any = None) -> dict[str, dict[str, str]]:
     """A stored row's defaults, re-checked (a hand-edited or older value that
     no longer passes is left out — never raised)."""
     try:
@@ -330,9 +348,9 @@ def _parse(raw: str) -> dict[str, dict[str, str]]:
     except ValueError:
         return {}
     out: dict[str, dict[str, str]] = {}
-    for view, clean in CLEANERS.items():
+    for view in CLEANERS:
         try:
-            got = clean(data.get(view)) if isinstance(data, dict) else None
+            got = _clean(view, data.get(view), config) if isinstance(data, dict) else None
         except DefaultsRefused:
             got = None
         if got:
@@ -340,9 +358,9 @@ def _parse(raw: str) -> dict[str, dict[str, str]]:
     return out
 
 
-def read(engine: Any, folder: str) -> dict[str, dict[str, str]]:
-    """``{code?: {...}, tool?: {...}}`` for ``folder`` ({} = none). BLOCKING;
-    never raises."""
+def read(engine: Any, folder: str, *, config: Any = None) -> dict[str, dict[str, str]]:
+    """``{code?: {...}, tool?: {...}}`` for ``folder`` ({} = none); ``config``
+    as :func:`read_page`. BLOCKING; never raises."""
     from .sessions import folder_key
 
     key = folder_key(folder)
@@ -355,15 +373,17 @@ def read(engine: Any, folder: str) -> dict[str, dict[str, str]]:
         with session_scope(engine) as db:
             row = db.get(BuildFolderRecord, key)
             raw = str(getattr(row, "defaults_json", "") or "") if row is not None else ""
-        return _parse(raw)
+        return _parse(raw, config)
     except Exception:  # noqa: BLE001 — a bad row reads as none
         return {}
 
 
-def save(engine: Any, folder: str, view: str, value: Any) -> dict[str, dict[str, str]]:
+def save(engine: Any, folder: str, view: str, value: Any, *, config: Any = None) -> dict[str, dict[str, str]]:
     """Save (or with None, clear) ``folder``'s defaults for ``view``; the
     other view's, the display name and the team are kept. Returns every
-    default the folder now has. BLOCKING; raises :class:`DefaultsRefused`."""
+    default the folder now has. ``config`` (the app's settings): a page on
+    the port set for the phone is refused. BLOCKING; raises
+    :class:`DefaultsRefused`."""
     from ..core.db import CONVERSATION_WRITE_LOCK, session_scope
     from ..core.ids import utcnow
     from ..core.models import BuildFolderRecord
@@ -376,7 +396,7 @@ def save(engine: Any, folder: str, view: str, value: Any) -> dict[str, dict[str,
     key = folder_key(folder)
     if not key:
         raise DefaultsRefused("Say which folder the defaults are for.")
-    clean = CLEANERS[view](value)
+    clean = _clean(view, value, config)
     with CONVERSATION_WRITE_LOCK, session_scope(engine) as db:
         row = db.get(BuildFolderRecord, key)
         raw = str(getattr(row, "defaults_json", "") or "") if row is not None else ""

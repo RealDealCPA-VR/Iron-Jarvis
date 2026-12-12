@@ -486,6 +486,49 @@ def test_other_computers_files_and_look_alikes_are_still_refused_and_a_dev_serve
         assert FD.page_address(good) == good, good
 
 
+@pytest.mark.asyncio
+async def test_the_port_set_for_the_phone_is_never_the_folders_page(app, tmp_path, monkeypatch):
+    """H-25 review: the phone's door answers on the port set in Settings ›
+    Connections › Your phone (``phone_port``), not only on its usual 8789.
+    Moved, that port is refused by the chat card's verdict, by the write, and
+    by the night's own reader of a page kept before."""
+    platform = app.state.platform
+    moved = "http://localhost:9000/"
+    assert FD.page_address(moved, config=platform.config) == moved  # the usual port: 9000 is free
+    platform.config.phone_port = 9000
+    assert 9000 in FD.app_ports(platform.config) and 9000 not in FD.app_ports()
+    assert FD.page_address(moved, config=platform.config) == ""
+    folder = tmp_path / "shop"
+    folder.mkdir()
+    tool = _tool(app, "build_defaults_set")
+    args = {"folder": str(folder), "view": "page", "page_address": moved, "page_start": "npm run dev"}
+    check = await tool.spend_check(args, None)
+    assert check is not None and check.ask is False  # refused by the call's own address: no card
+    res = await tool.execute(args, None)
+    assert not res.ok and res.error == FD.PAGE_OWN_APP.format(port=9000)
+    assert FD.read_page(platform.engine, str(folder)) is None
+    # A page kept before the port moved there: the night's reader finds none.
+    kept = tmp_path / "kept"
+    _store_raw(platform.engine, str(kept), {"page": {"address": moved, "start": "npm run dev"}})
+    seen: list = []
+
+    async def picture(platform_, **kw):
+        seen.append(kw["page"])
+        return {"picture": None, "note": ""}
+
+    monkeypatch.setattr(ET, "night_screens", lambda worktree, base: ["src/App.tsx"])
+    monkeypatch.setattr(ET, "night_picture", picture)
+    await ET.after_night_task(platform, task={"folder": str(kept)}, thread="t-x", line={"turnId": "turn-1"},
+                              git={"base_commit": "abc123"}, worktree=str(tmp_path), sealed_spec=None,
+                              local_only=False, env=None, stopped="")
+    assert seen == [None]
+    platform.config.phone_port = 8789
+    await ET.after_night_task(platform, task={"folder": str(kept)}, thread="t-x", line={"turnId": "turn-1"},
+                              git={"base_commit": "abc123"}, worktree=str(tmp_path), sealed_spec=None,
+                              local_only=False, env=None, stopped="")
+    assert seen == [None, {"address": moved, "start": "npm run dev"}]  # on a free port it is the page
+
+
 @pytest.mark.parametrize("address", ["http://localhost:8787/", "http://[::1]:8788/", "http://app.localhost:8765/"])
 def test_a_page_kept_before_on_the_apps_own_port_is_no_page(app, tmp_path, address):
     folder = str(tmp_path / "shop")

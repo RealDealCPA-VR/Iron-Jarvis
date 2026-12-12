@@ -656,7 +656,7 @@ _MODE_WORDS = {"ask": "Ask first", "edits": "Auto edits", "plan": "Plan", "auto"
 def snap_build_defaults(platform: Any, folder: str) -> dict[str, Any]:
     from ..harness import folder_defaults as FD
 
-    return FD.read(_engine(platform), folder)
+    return FD.read(_engine(platform), folder, config=getattr(platform, "config", None))
 
 
 def snap_build_team(platform: Any, folder: str) -> "dict[str, Any] | None":
@@ -747,7 +747,10 @@ def restore_build_defaults(platform: Any, folder: str, prior: Any, desc: dict[st
     if not todo:
         return f"undo: the defaults for {folder} were already back as they were"
     for v in todo:
-        FD.save(_engine(platform), folder, v, prior.get(v))
+        try:
+            FD.save(_engine(platform), folder, v, prior.get(v), config=getattr(platform, "config", None))
+        except FD.DefaultsRefused as exc:  # an earlier page on a port the phone now has: said, not raised
+            raise R.RecordError(str(exc)) from exc
     return f"undo: put back the defaults for new coding sessions in {folder}"
 
 
@@ -2107,7 +2110,7 @@ class BuildDefaultsSetTool(_FolderTool):
             if VIEW_OF.get(str(args.get("view") or "").strip()) != FD_PAGE:
                 return None
             address = str(args.get("page_address") or "").strip()
-            if address and not FD.page_address(address):
+            if address and not FD.page_address(address, config=getattr(self.platform, "config", None)):
                 return SpendCheck(ask=False)  # refused by execute in words: no card for what is never kept
             raw = args.get("page_start")
             if FD.page_start_problem(raw):
@@ -2134,7 +2137,8 @@ class BuildDefaultsSetTool(_FolderTool):
         before = await asyncio.to_thread(snap_build_defaults, self.platform, folder)
         value = _page_value(before, args)
         try:
-            saved = await asyncio.to_thread(FD.save, _engine(self.platform), folder, FD_PAGE, value)
+            saved = await asyncio.to_thread(FD.save, _engine(self.platform), folder, FD_PAGE, value,
+                                            config=getattr(self.platform, "config", None))
         except FD.DefaultsRefused as exc:
             return ToolResult(ok=False, error=_refusal_words(exc))
         _note(after=saved, views=[FD_PAGE])
