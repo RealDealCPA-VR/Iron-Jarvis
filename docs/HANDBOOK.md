@@ -682,9 +682,9 @@ counts its work **By month and by year**. You do nothing different.
   client. In Chat › Code and Build › Code the card shows the line, with no
   press.
 - **From chat too.** Ask "compare this with last time" (or "with a year
-  ago") in a chat that has a folder, in your own words ("Can you compare
-  this with last time? I want to see what changed."): the reply is told the
-  same. Words inside the ask speak of this work only when every one of
+  ago") in a chat about a piece of work that has a folder, in your own
+  words ("Can you compare this with last time? I want to see what
+  changed."): the reply is told the same. Words inside the ask speak of this work only when every one of
   them is in its name ("the garden photos" when this is "Sort the garden
   photos"). Words with any other word name other work ("compare the garden
   budget with last time" while you sort the garden photos) and compare
@@ -696,28 +696,23 @@ counts its work **By month and by year**. You do nothing different.
   an earlier time of other work in its place. Words outside the ask ("…
   and send me a summary", or an earlier message) never choose the work,
   except as the chat's own name, below.
-  A chat is named by its first message, so a chat you started by typing
-  "Compare the results with last time and draft the report" is named by
-  the ask; only the words inside the ask ("the results") count as the
-  work's name, never the ask's own words ("compare", "last time", "the same
-  time last year") or the words around it ("and draft the report"). One
-  word left ("results") finds only work of exactly that name, never
-  "Survey results", even when "Survey results" is what you worked on last.
-  Asked that same ask again, on its first reply as on every later one, such
-  a chat is read by those words alone, as in any chat: when they find no
-  work, the reply asks you which work you mean, and it says there is no
-  earlier time only when every one of those words is in the name of the
-  newest work in this folder ("the garden photos" while you sort the
-  garden photos) and that work has none. A chat whose name is not such an
-  ask (one you renamed "Garden budget", say) is still read by its name.
-  When the ask itself names no work and other words come
+  A chat is named by its first message. **A chat named only by the ask**
+  (you started it by typing "Compare the results with last time", "Compare
+  this with last time", or "Jarvis, compare this with last time and send me
+  a summary") does not say which work it is about, so Iron Jarvis does not
+  guess: the reply asks you which work you mean and names the recent work
+  in this folder, with no earlier time and never "there is none". Answer in
+  one line ("compare Results with last time") and that work's last time is
+  told; one word finds only work of exactly that name, never "Survey
+  results". An ask in such a chat that names no work is asked again. Work
+  kept Local only, set aside or another client's is never among the names.
+  A chat with any other name (one you renamed "Garden budget", say) is read
+  by its name. When the ask itself names no work and other words come
   before it ("Draft the report and compare it with last time"), those words
   are the work's name: only work of exactly that name is found ("Draft the
   report"), and with none the reply asks you which work you mean, never
   another piece in its place. Opening words that name no work ("Jarvis,",
-  "Hello", "Great,") do not count. With no word left at all ("Compare this
-  with last time", "Jarvis, compare this with last time", or "… and send
-  me a summary" after it) it is the newest work in this same folder. Every
+  "Hello", "Great,") do not count. Every
   reply reads the chat's own name as it is now, the one it is saved under
   (its first message, or the name you gave it; a new name counts at once),
   even one sent seconds after the last before Iron Jarvis has caught up
