@@ -76,7 +76,7 @@ def name_page(app, folder: Path, address: str = PAGE, start: str = "") -> None:
             {"address": address, **({"start": start} if start else {})})
 
 
-async def started(app, monkeypatch, work, text, *, order=None):
+async def started(app, monkeypatch, work, text, *, order=None, harness="claude-code"):
     svc = S.service_for(app.state.platform)
     drivers = fake_tool(svc, monkeypatch)
     if order is not None:
@@ -87,7 +87,7 @@ async def started(app, monkeypatch, work, text, *, order=None):
             await real_send(self, text, files)
 
         monkeypatch.setattr(FakeDriver, "send_user", send)
-    row = store.create(app.state.platform.engine, harness="claude-code", folder=str(work))
+    row = store.create(app.state.platform.engine, harness=harness, folder=str(work))
     await svc.start_turn(row.id, text, "t1")
     await until(lambda: row.id in drivers and drivers[row.id].sent, timeout=WAIT_S)
     return svc, row, drivers
@@ -142,7 +142,9 @@ def test_a_folders_page_is_a_page_of_this_pc_and_every_other_writer_keeps_it(app
 # --------------------------------------------------------------------------- #
 # Build › Code: a recorded tool reply
 # --------------------------------------------------------------------------- #
-async def test_a_recorded_tool_reply_gets_its_before_and_after_pictures(app, work, browsers, monkeypatch):
+@pytest.mark.parametrize("harness", S.HARNESSES)
+async def test_a_recorded_tool_reply_gets_its_before_and_after_pictures(app, work, browsers, monkeypatch, harness):
+    """Every coding tool of Build › Code (the hook is the service's own)."""
     name_page(app, work)
     order: list[str] = []
     real_shot = _PageBackend.screenshot
@@ -154,7 +156,7 @@ async def test_a_recorded_tool_reply_gets_its_before_and_after_pictures(app, wor
     monkeypatch.setattr(_PageBackend, "screenshot", shot)
     _PageBackend.watch = work / "App.tsx"
     svc, row, _drivers = await started(app, monkeypatch, work, "add a sign-up button and show me it works",
-                                       order=order)
+                                       order=order, harness=harness)
     # The before picture was taken BEFORE the tool heard the message.
     assert order[:2] == ["picture", "sent"], order
     wrote(svc, row.id, work, "App.tsx", "new")
@@ -201,6 +203,49 @@ async def test_a_reply_that_did_not_ask_is_marked_and_show_me_takes_the_after(ap
     await svc.delete(row.id)
     assert not folder.exists()
     assert list((home / "trash").glob(f"*/{E.DIRNAME}/{folder.name}/t1/after.png"))
+    await stop_all(app)
+
+
+async def test_show_me_is_refused_in_words_wherever_it_is_not_offered(app, work, browsers, monkeypatch):
+    """The route's own refusals (the screen offers Show me only where they
+    do not apply): an unknown session or reply, an older reply, a reply that
+    changed no screen file, while a reply runs, an archived session, a folder
+    whose page was forgotten. Nothing is pictured for any of them."""
+    from iron_jarvis.daemon.routes import build_app_evidence as BAE
+    from iron_jarvis.daemon.routes import build_evidence as BE
+
+    name_page(app, work)
+    _PageBackend.watch = work / "App.tsx"
+    svc, row, _drivers = await started(app, monkeypatch, work, "add a sign-up button")
+    wrote(svc, row.id, work, "App.tsx", "new")
+    await reply(svc, row.id)  # t1: changed a screen file, not asked (a mark)
+    url = f"/build/app/sessions/{row.id}/evidence"
+    async with client(app) as c:
+        nobody = await c.post("/build/app/sessions/app_nope/evidence", json={"turn_id": "t1"})
+        assert nobody.status_code == 404
+        unknown = await c.post(url, json={"turn_id": "nope"})
+        assert unknown.status_code == 404 and unknown.json()["detail"] == BE.NO_REPLY
+        await svc.start_turn(row.id, "now say hello", "t2")
+        await until(lambda: svc.live[row.id].turn is not None and svc.live[row.id].turn.running, timeout=WAIT_S)
+        running = await c.post(url, json={"turn_id": "t1"})
+        assert running.status_code == 409 and running.json()["detail"] == BAE.RUNNING
+        await reply(svc, row.id, "Hello.")  # t2: changed nothing
+        older = await c.post(url, json={"turn_id": "t1"})
+        assert older.status_code == 409 and older.json()["detail"] == BE.NOT_NEWEST
+        no_screen = await c.post(url, json={"turn_id": "t2"})
+        assert no_screen.status_code == 409 and no_screen.json()["detail"] == BE.NO_SCREEN
+        await svc.start_turn(row.id, "make it blue", "t3")
+        await until(lambda: svc.live[row.id].turn is not None and svc.live[row.id].turn.running, timeout=WAIT_S)
+        wrote(svc, row.id, work, "App.tsx", "blue", item="w3")
+        await reply(svc, row.id)  # t3: the newest, with a mark
+        FD.save(app.state.platform.engine, str(work), FD.VIEW_PAGE, None)  # forgotten
+        no_page = await c.post(url, json={"turn_id": "t3"})
+        assert no_page.status_code == 409 and no_page.json()["detail"] == ET.SHOW_ME_NO_PAGE
+        name_page(app, work)
+        await svc.archive(row.id, True)
+        archived = await c.post(url, json={"turn_id": "t3"})
+        assert archived.status_code == 409 and archived.json()["detail"] == BAE.ARCHIVED
+    assert browsers.made == []  # nothing was pictured for any of them
     await stop_all(app)
 
 
