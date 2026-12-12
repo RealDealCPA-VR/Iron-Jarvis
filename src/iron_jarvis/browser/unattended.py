@@ -84,18 +84,18 @@ LABEL = "stopped in the Jarvis browser"
 
 NO_YES = (
     STOP_LEAD + " It has no yes for {host} yet, so nothing was opened or read there. "
-    "To give it, say in a chat: let the Jarvis browser read {host}."
+    "To give it, say in a chat on your PC: let the Jarvis browser read {host}."
 )
 SITE_OFF = (
     STOP_LEAD + " {host} is switched off on the Jarvis browser card, so nothing was done there."
 )
 READ_ONLY_SITE = (
     STOP_LEAD + " It may only read {host}, so nothing was done there. To let it act, say in a "
-    "chat: let the Jarvis browser act on {host} with nobody there."
+    "chat on your PC: let the Jarvis browser act on {host} with nobody there."
 )
 NOT_NOBODY_THERE = (
     STOP_LEAD + " {host} may not run with nobody there, so nothing was done there. To let it, "
-    "say in a chat: let the Jarvis browser act on {host} with nobody there."
+    "say in a chat on your PC: let the Jarvis browser act on {host} with nobody there."
 )
 OUT_OF_STEPS = (
     STOP_LEAD + " This run used its {n} steps there, so it did nothing more."

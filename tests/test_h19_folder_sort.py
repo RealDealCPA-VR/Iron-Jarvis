@@ -174,6 +174,54 @@ def test_a_plan_is_never_made_from_a_phones_message_chat(platform, tmp_path):
 
 
 # --------------------------------------------------------------------------- #
+# (d) what the model is offered: never files_move, by words or by a lookup
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.asyncio
+async def test_a_lookup_may_find_files_move_but_never_brings_it(tmp_path):
+    """No lane arms ``files_move`` for the model, and the capability lookup
+    never brings it: it has phrasings, so a lookup can LIST it (last:
+    ``join.usable_first``), but it is not in ``join.joinable()``, so it is
+    never offered; the model's call is refused, no card is shown and
+    nothing moves. Only the card's Confirm runs it. (Here the lookup's
+    three places are taken before it is reached, so no "did not join" line
+    names it.) MUTATION (red): put ``files_move`` in
+    ``capability_search/join.OWN_PLACE`` -> the lookup brings it behind an
+    ask card, and Allow moves the file."""
+    from iron_jarvis.capability_search import join as J
+    from iron_jarvis.capability_search import tool as CT_TOOL
+    from iron_jarvis.daemon.app import create_app
+
+    from .test_script_power_lanes_v1473 import Model, _body, _call, _stream
+    from .test_script_power_lanes_v1473 import _rows as _lane_rows
+
+    app = create_app(str(tmp_path / "home"))
+    ws = tmp_path / "work"
+    ws.mkdir()
+    make_messy(ws)
+    before = _state(ws)
+    app.state.platform.config.capability_search = True
+    J.FOUND.clear()
+    try:
+        model = Model([
+            _call(1, CT_TOOL.NAME, query="move all of these files into their folders", limit=20),
+            _call(2, "files_move", moves=[{"from": "bill_01.txt", "to": "Bills/bill_01.txt"}]),
+            "I could not do that here.",
+        ])
+        _f, cards, _d = await _stream(app, _body(ws, "hello there"), model)
+    finally:
+        J.FOUND.clear()
+    found = model.tool_texts[1][-1]
+    assert "tool files_move" in found, "the lookup lists it (it has phrasings)"
+    assert "files_move" not in J.joinable()
+    assert not [names for names in model.offered if "files_move" in names], model.offered
+    assert cards == [], cards
+    assert _state(ws) == before
+    assert not [r for r in _lane_rows(app, "files_move") if r.ok]
+
+
+# --------------------------------------------------------------------------- #
 # (e) the Undo record and the moves under one lock
 # --------------------------------------------------------------------------- #
 
@@ -219,3 +267,50 @@ def test_a_capture_refused_outside_the_lock_still_leaves_the_undo_of_what_moved(
     back = client.post(f"/documents/stack/{card['plan_id']}/undo")
     assert back.status_code == 200, back.text
     assert _state(ws) == before
+
+
+def test_the_record_kept_before_the_moves_start_names_them_when_the_capture_was_refused(
+        platform, tmp_path, monkeypatch):
+    """Work survives a restart: the Undo record written BEFORE the moves run
+    (the call's started row, which a daemon that dies mid-move leaves for
+    the next start) must already name the moves, even when the capture's
+    own look was refused at the old gap. Read at the instant the first move
+    would run (under the moves' lock). MUTATION (red): keep an EMPTY record
+    when the capture's look is refused (the first H-19 fix) -> that record
+    names no move, and a daemon that died there would leave the moved files
+    with no Undo."""
+    from iron_jarvis.documents import files_move as FM
+
+    p, client, _planner = platform
+    ws = tmp_path / "Downloads"
+    ws.mkdir()
+    make_messy(ws)
+    card = _plan(p, ws)
+    tool = p.registry.get("files_move")
+    real_capture = tool.capture_undo
+    hidden = ws / "statement_03.txt"
+    away = tmp_path / "statement_03.txt.away"
+
+    async def capture_undo(args, ctx):
+        hidden.rename(away)
+        try:
+            return await real_capture(args, ctx)
+        finally:
+            away.rename(hidden)
+
+    seen: list[list[str]] = []
+    real_run = FM.run_moves
+
+    def run_moves(moves, ws_):
+        with session_scope(p.engine) as db:
+            rows = [j for j in db.exec(select(UndoJournal)).all() if j.tool == "files_move"]
+            seen.extend([m["from"] for m in json.loads(j.pre_inline or "{}").get("moves") or []] for j in rows)
+        return real_run(moves, ws_)
+
+    monkeypatch.setattr(tool, "capture_undo", capture_undo)
+    monkeypatch.setattr(FM, "run_moves", run_moves)
+    res = client.post(f"/documents/stack/{card['plan_id']}/move", json={})
+    assert res.status_code == 200, res.text
+    moved = [m["from"] for m in res.json()["moved"]]
+    assert len(seen) == 1, f"one record before the moves, not {seen}"
+    assert sorted(seen[0]) == sorted(moved), (seen, moved)

@@ -240,8 +240,8 @@ in the Jarvis browser itself.
   your PC. Taking a yes back asks
   nothing ("stop letting the Jarvis browser act on mail.example with nobody
   there"), in a chat on your PC or on a paired phone. From Telegram, Slack or
-  email it is not done: say it in one of those chats, or use the site's
-  switch on the Jarvis browser card. On the Jarvis browser card the site
+  email it is not done: say it in a chat on your PC or on your paired phone
+  instead, or use the site's switch on the Jarvis browser card. On the Jarvis browser card the site
   shows **May run with nobody there** while it may.
 - **A card answered away from your PC gives no work the Jarvis browser.**
   When a chat on your PC asks to make a schedule, a rule or a goal that uses
@@ -251,7 +251,8 @@ in the Jarvis browser itself.
 - **It stops at the first step outside your yes.** A run that would open a
   site with no yes, act on a site it may only read, or act on a site that may
   not run with nobody there stops at that step, does nothing there, and ends
-  **Needs you** with the site named and the sentence to say in chat. So does
+  **Needs you** with the site named and the sentence to say in a chat on
+  your PC. So does
   any step that would pay, delete or type into a password field, and the run
   stops after 20 steps that change something (the computer-use step limit).
   Nothing waits for an answer nobody is there to give. If clicking in the
@@ -502,7 +503,10 @@ is what the run was given. **That's wrong** from chat then fixes that run's
 items. On your phone the answer comes as plain lines, one per item, without
 links. A run set to **Local only** gives this answer only in a chat that is
 Local only too; anywhere else the chat passes over that run, and what it was
-given is on the run's own page.
+given is on the run's own page. On your phone, Local only work (a run set to
+Local only, or a chat that is Local only) is told only as how many of each
+kind it was given ("File: 1"), never their names; open the chat on your PC
+to see or fix them.
 
 ---
 

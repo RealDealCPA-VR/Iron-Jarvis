@@ -531,12 +531,19 @@ class FilesMoveTool(Tool):
             except MoveRefused:
                 # H-19: refused HERE (outside the lock) is not refused where
                 # it counts: the folder may change before :meth:`execute`
-                # plans again under :data:`MOVES_LOCK`. An empty record keeps
-                # the call's Undo slot, and execute fills it, under the lock,
-                # with exactly the moves it makes (or leaves it empty, and it
-                # is dropped, when it moves nothing). Returning None here let
-                # files move with no Undo row.
-                plan = MovePlan()
+                # plans again under :data:`MOVES_LOCK`. The record keeps the
+                # call's Undo slot (returning None let files move with no
+                # Undo row) and names the moves ASKED FOR, their places
+                # checked but not the disk: it is written before execute
+                # runs, so a daemon that dies mid-move still leaves an Undo
+                # (``put_back`` moves a file back only when it is at its new
+                # place and its old name is free). Execute rewrites it, under
+                # the lock, with exactly the moves it makes, or empties it,
+                # and it is dropped, when it moves nothing.
+                try:
+                    plan = plan_moves(args, ctx, stamp, check_state=False)
+                except MoveRefused:
+                    plan = MovePlan()
             return envelope(plan, Path(ctx.workspace), plan_id=str(args.get("plan_id") or ""), stamp=stamp)
 
         desc = await asyncio.to_thread(_capture)

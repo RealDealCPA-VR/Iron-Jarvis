@@ -141,3 +141,64 @@ def test_an_ordinary_runs_list_reaches_the_phone_as_before(door):
     said = "\n".join(told)
     assert RM.PHONE_RUN_LEAD in said and RM.PHONE_RUN_HOME_LEAD not in said, said
     assert FILE in said and f"- Kept for this client: {CLIENT}: pays on the 5th" in said, said
+
+
+# --------------------------------------------------------------------------- #
+# Local only work as the phone's other rules read it: the chat's own switch
+# too (``comm/files_back.work_is_local_only``, D-10.3's files line and the
+# phone's reports), not only the run's row.
+# --------------------------------------------------------------------------- #
+
+
+def _items() -> list[dict]:
+    return U.finish([
+        U.make("file", "f2", f"{FOLDER}/{FILE}"),
+        U.make("client_preference", "cp2", f"{CLIENT}: pays on the 5th", fix=U.CHANGE_FIXES),
+    ])
+
+
+def test_a_local_only_chats_own_reply_list_reaches_the_phone_as_counts_only(door):
+    """The last reply's own list in a phone chat that is Local only.
+    MUTATION (red): read only the run's row in ``records_memory._kept_home``
+    (the reply's list is then sent with its labels)."""
+    d, told = door
+    first = _say(d, ["hello"], 10)
+    tid = first[0]["thread_id"]
+    _local_only(d.platform.engine, tid)
+    U.remember_turn("t-h19-local-reply", tid, _items())
+    _say(d, [ASK], 20)
+    said = "\n".join(told)
+    assert RM.PHONE_HOME_LEAD in said, said
+    for gone in (FILE, "payroll", FOLDER, CLIENT, "pays on the 5th", "Harbor"):
+        assert gone not in said, (gone, said)
+    assert "- File: 1" in said and "- Kept for this client: 1" in said, said
+
+
+def test_an_ordinary_chats_own_reply_list_reaches_the_phone_as_before(door):
+    """The control for the reply's list: a chat that is not Local only."""
+    d, told = door
+    first = _say(d, ["hello"], 10)
+    tid = first[0]["thread_id"]
+    U.remember_turn("t-h19-plain-reply", tid, _items())
+    _say(d, [ASK], 20)
+    said = "\n".join(told)
+    assert RM.PHONE_LEAD in said and RM.PHONE_HOME_LEAD not in said, said
+    assert FILE in said, said
+
+
+def test_a_run_in_a_chat_switched_to_local_only_reaches_the_phone_as_counts_only(door):
+    """A run NOT made Local only, asked about from its chat after that chat
+    was switched to Local only: the phone's reports would no longer carry
+    that run (``report_phone._local_only``), so its list goes as counts too.
+    MUTATION (red): read only the run's row in ``records_memory._kept_home``."""
+    d, told = door
+    first = _say(d, ["hello"], 10)
+    tid = first[0]["thread_id"]
+    _handed_over(d.platform.engine, tid, local_only=False)
+    _local_only(d.platform.engine, tid)
+    _say(d, [ASK], 20)
+    said = "\n".join(told)
+    assert RM.PHONE_RUN_HOME_LEAD in said, said
+    for gone in (FILE, "payroll", FOLDER, CLIENT, "pays on the 5th", "Harbor"):
+        assert gone not in said, (gone, said)
+    assert "- File: 1" in said and "- Kept for this client: 1" in said and "- Earlier work: 1" in said, said

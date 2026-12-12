@@ -67,9 +67,26 @@ async def _say(app, platform, words: str, calls: list, *, turn_id: str, decision
     return _offered(tools_seen), cards, _tool_text(seen)
 
 
+#: Where a stopped run sends the person to give a yes: a site's yes is
+#: given only in a chat on the PC (a phone's chat is refused with no card,
+#: and Telegram, Slack or email never arm the tool).
+STOP_PLACE = "say in a chat on your PC:"
+
+
 def _stop_words(template: str, host: str) -> str:
-    """What a stopped run tells the person to say (after "say in a chat:")."""
-    return template.format(host=host).split("say in a chat:", 1)[1].strip()
+    """What a stopped run tells the person to say (after "say in a chat
+    ...:")."""
+    return template.format(host=host).split("say in a chat", 1)[1].split(":", 1)[1].strip()
+
+
+@pytest.mark.parametrize("template", [U.NO_YES, U.READ_ONLY_SITE, U.NOT_NOBODY_THERE])
+def test_a_stopped_run_sends_the_person_to_a_chat_on_the_pc(template):
+    """The words lead somewhere only on the PC (the cases below say them
+    there; ``test_from_a_chat_on_the_phone_the_same_words_are_refused_with_no_card``
+    and ``test_a_message_chat_never_arms_it_so_a_take_back_is_said_on_the_pc``
+    show they lead nowhere elsewhere), so the stop says where. MUTATION
+    (red): "say in a chat:" back in ``browser/unattended``."""
+    assert STOP_PLACE in template.format(host="news.example"), template
 
 
 def _rows(platform) -> dict:

@@ -107,8 +107,15 @@ PHONE_HOW_TO_FIX = (
 #: messaging service, so no label (a file's or folder's name, a client's)
 #: is in it, even when that chat is Local only.
 PHONE_RUN_HOME_LEAD = (
-    "From memory: the agent run handed over from this chat keeps its words on this PC, so this answer, "
-    "which goes to the phone, says only how many of each kind it was given, never what they were. "
+    "From memory: the agent run handed over from this chat is Local only work (its words stay on this "
+    "PC), so this answer, which goes to the phone, says only how many of each kind it was given, never "
+    "what they were. To see or fix one, open this chat in Iron Jarvis on your PC."
+)
+#: H-19 review: the same for the last reply's own list in a chat that is
+#: Local only (``_kept_home``).
+PHONE_HOME_LEAD = (
+    "From memory: this chat is Local only (its words stay on this PC), so this answer, which goes to "
+    "the phone, says only how many of each kind its last reply was given, never what they were. "
     "To see or fix one, open this chat in Iron Jarvis on your PC."
 )
 
@@ -163,6 +170,22 @@ def _run_kept_home(platform: Any, session_id: str) -> bool:
             return True if row is None else bool(keeps_words_home(row))
     except Exception:  # noqa: BLE001 — cannot tell: counts only
         return True
+
+
+def _kept_home(platform: Any, chat: str, session_id: str = "") -> bool:
+    """H-19: is this list Local only work, told on the phone as counts only?
+    The chat's own Local only switch or a run created Local only, read as
+    the phone's other rules read it (``comm/files_back.work_is_local_only``:
+    D-10.3's files line, the phone's reports), or a run that keeps its words
+    on this PC (:func:`_run_kept_home`). True in any doubt. BLOCKING."""
+    try:
+        from ..comm.files_back import work_is_local_only
+
+        if work_is_local_only(getattr(platform, "engine", None), chat, session_id):
+            return True
+    except Exception:  # noqa: BLE001 — cannot tell: counts only
+        return True
+    return bool(session_id) and _run_kept_home(platform, session_id)
 
 
 def phone_counts(items: list[dict[str, Any]]) -> list[tuple[str, int]]:
@@ -260,17 +283,18 @@ class MemoryUsedTool(Tool):
         of_run = source == SOURCE_RUN
         whose = {"session_id": ref} if of_run else {"turn": ref}
         if _on_the_phone():
-            if of_run and await asyncio.to_thread(_run_kept_home, self.platform, ref):
-                # H-19: a run that keeps its words on this PC is told as
-                # counts by kind (the answer leaves through the phone's
-                # messaging service), never a label.
+            if await asyncio.to_thread(_kept_home, self.platform, chat, ref if of_run else ""):
+                # H-19: Local only work (the chat's switch, or a run that
+                # keeps its words on this PC) is told as counts by kind (the
+                # answer leaves through the phone's messaging service),
+                # never a label.
                 counts = phone_counts(items)
                 return ToolResult(
                     ok=True,
-                    output="\n".join([PHONE_RUN_HOME_LEAD, *(f"- {KIND_WORDS.get(k, 'Memory')}: {n}"
-                                                              for k, n in counts)]),
+                    output="\n".join([PHONE_RUN_HOME_LEAD if of_run else PHONE_HOME_LEAD,
+                                      *(f"- {KIND_WORDS.get(k, 'Memory')}: {n}" for k, n in counts)]),
                     data={"items": [{"kind": k, "count": n} for k, n in counts], "door": HREF,
-                          "run": True, "kept_home": True},
+                          **({"run": True} if of_run else {}), "kept_home": True},
                 )
             # 15-c: "what did you use?" on the phone: plain lines.
             said = [(it, ln) for it, ln in ((it, phone_line(it)) for it in items) if ln]
@@ -425,7 +449,7 @@ def memory_tools_for(text: str) -> list[str]:
 
 __all__ = [
     "FIX_NAME", "HREF", "KIND_WORDS", "MemoryFixTool", "MemoryUsedTool", "PHONE_HOW_TO_FIX", "PHONE_LEAD",
-    "PHONE_RUN_HOME_LEAD", "PHONE_RUN_LEAD", "RUN_LEAD",
+    "PHONE_HOME_LEAD", "PHONE_RUN_HOME_LEAD", "PHONE_RUN_LEAD", "RUN_LEAD",
     "TIERS", "USED_NAME", "item_key", "phone_line",
     "memory_tools", "memory_tools_for", "resolve", "snap",
 ]
