@@ -129,6 +129,69 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## Iron Jarvis on your phone's home screen, with alerts that open the right page (v1.722.0)
+
+With a **paired phone** (*Open Iron Jarvis on your phone* below), an alert
+on your phone destination now ends with a link that opens the page it is
+about in Iron Jarvis on that phone, and Iron Jarvis can sit on the phone's
+home screen with its own icon.
+
+- **Alerts that open the right page.** An alert on Slack, Telegram, Discord
+  or email ends with **Open in Iron Jarvis:** and a link. A card an agent run
+  is waiting on opens the bell on that card, where you answer it; a chat
+  opens that chat; a coding session opens it in Chat › Code; the night's
+  summary opens that night. A card that was answered meanwhile says **That
+  card is no longer waiting**. The link is there only while **Let a paired
+  phone reach this PC** is on and a paired phone is not switched off, and
+  only on a phone destination ("This PC" never gets one). It holds the
+  page's address only, never a title or what the work said. Local only work
+  keeps its title-only line, with the link. An alert about a page the phone
+  does not open yet (an agent run's own page, Build) has no link. A schedule
+  set up from a chat ends its line with that chat's link.
+- **When a link opens the pairing page.** A link opens Iron Jarvis in the
+  browser you added the phone in. Telegram and Slack can open links in a
+  browser of their own, and a link in web mail opens without the phone's
+  sign-in; then the pairing page says so and offers **Open the page**, which
+  opens it where you are signed in. In Telegram or Slack, open the link from
+  its menu in your phone's own browser, or type a new code there to add that
+  browser too.
+- **On the home screen.** Type the code in the phone's browser first:
+  links in alerts open there. Then, in Iron Jarvis in that browser, use
+  **Add to Home Screen** (on an iPhone: Share, then Add to Home Screen). It
+  puts Iron Jarvis there with the app's own icon, and it opens full screen.
+  An iPhone keeps the icon's sign-in apart from Safari's: open Iron Jarvis
+  from the icon, press **Add your phone** on your PC again and type the new
+  code there; it is listed as a second phone. Added from the pairing page,
+  it still opens Iron Jarvis. The card says so under the address.
+- **A secure address (optional).** Iron Jarvis opens on your phone at a
+  plain address on your Tailscale network; Tailscale already encrypts it. To
+  use an https address instead, press **Use a secure address** on
+  **Settings › Connections › Your phone**. It first shows the address, for
+  example `https://desk.tail1234.ts.net`, and says that your PC's name then
+  appears in public certificate records, where anyone can read it; nothing
+  runs until you press **Use it**. Tailscale then gives the door for your
+  phone that address (it works on your Tailscale network), the card shows
+  it, and Add your phone leads there. Alerts then link to the secure
+  address, so add each phone again there (a phone added before still opens
+  the plain address). It needs Tailscale's **HTTPS Certificates** turned on
+  in its admin console; when Tailscale is not running, has no name for your
+  PC, has HTTPS Certificates off, or already gives that https address to
+  something else, the press says so and nothing is changed. **Stop using the
+  secure address** asks once and removes that address and nothing else of
+  Tailscale's (if you made Tailscale serve more there, it says so and leaves
+  it); phones open the plain address again. Turning **Let a paired phone
+  reach this PC** off leaves the secure address in Tailscale, with nothing
+  answering behind it; to remove it, press **Stop using the secure address**
+  while that is on. If the door for your phone moves
+  to another port afterwards, the card says the secure address still leads
+  to the old one and offers Stop; then press **Use a secure address** again.
+  Chat says whether the secure address is in use ("is my phone connected?"),
+  names the press when the card shows it, and opens the card; the press
+  itself is yours. Chat says alerts carry the link when a phone destination
+  is set up.
+
+---
+
 ## Close Quick Ask mid-answer and it keeps going (v1.725.0)
 
 Ask Quick Ask something, then close its window (Esc, or its close button)
@@ -360,69 +423,6 @@ PowerPoint. The chat lists the change with **Undo**.
 Jarvis never starts PowerPoint and never opens, saves or closes a deck: it
 works only with what you have open, on this PC, in the Windows app with
 PowerPoint installed.
-
----
-
-## Iron Jarvis on your phone's home screen, with alerts that open the right page (v1.722.0)
-
-With a **paired phone** (*Open Iron Jarvis on your phone* below), an alert
-on your phone destination now ends with a link that opens the page it is
-about in Iron Jarvis on that phone, and Iron Jarvis can sit on the phone's
-home screen with its own icon.
-
-- **Alerts that open the right page.** An alert on Slack, Telegram, Discord
-  or email ends with **Open in Iron Jarvis:** and a link. A card an agent run
-  is waiting on opens the bell on that card, where you answer it; a chat
-  opens that chat; a coding session opens it in Chat › Code; the night's
-  summary opens that night. A card that was answered meanwhile says **That
-  card is no longer waiting**. The link is there only while **Let a paired
-  phone reach this PC** is on and a paired phone is not switched off, and
-  only on a phone destination ("This PC" never gets one). It holds the
-  page's address only, never a title or what the work said. Local only work
-  keeps its title-only line, with the link. An alert about a page the phone
-  does not open yet (an agent run's own page, Build) has no link. A schedule
-  set up from a chat ends its line with that chat's link.
-- **When a link opens the pairing page.** A link opens Iron Jarvis in the
-  browser you added the phone in. Telegram and Slack can open links in a
-  browser of their own, and a link in web mail opens without the phone's
-  sign-in; then the pairing page says so and offers **Open the page**, which
-  opens it where you are signed in. In Telegram or Slack, open the link from
-  its menu in your phone's own browser, or type a new code there to add that
-  browser too.
-- **On the home screen.** Type the code in the phone's browser first:
-  links in alerts open there. Then, in Iron Jarvis in that browser, use
-  **Add to Home Screen** (on an iPhone: Share, then Add to Home Screen). It
-  puts Iron Jarvis there with the app's own icon, and it opens full screen.
-  An iPhone keeps the icon's sign-in apart from Safari's: open Iron Jarvis
-  from the icon, press **Add your phone** on your PC again and type the new
-  code there; it is listed as a second phone. Added from the pairing page,
-  it still opens Iron Jarvis. The card says so under the address.
-- **A secure address (optional).** Iron Jarvis opens on your phone at a
-  plain address on your Tailscale network; Tailscale already encrypts it. To
-  use an https address instead, press **Use a secure address** on
-  **Settings › Connections › Your phone**. It first shows the address, for
-  example `https://desk.tail1234.ts.net`, and says that your PC's name then
-  appears in public certificate records, where anyone can read it; nothing
-  runs until you press **Use it**. Tailscale then gives the door for your
-  phone that address (it works on your Tailscale network), the card shows
-  it, and Add your phone leads there. Alerts then link to the secure
-  address, so add each phone again there (a phone added before still opens
-  the plain address). It needs Tailscale's **HTTPS Certificates** turned on
-  in its admin console; when Tailscale is not running, has no name for your
-  PC, has HTTPS Certificates off, or already gives that https address to
-  something else, the press says so and nothing is changed. **Stop using the
-  secure address** asks once and removes that address and nothing else of
-  Tailscale's (if you made Tailscale serve more there, it says so and leaves
-  it); phones open the plain address again. Turning **Let a paired phone
-  reach this PC** off leaves the secure address in Tailscale, with nothing
-  answering behind it; to remove it, press **Stop using the secure address**
-  while that is on. If the door for your phone moves
-  to another port afterwards, the card says the secure address still leads
-  to the old one and offers Stop; then press **Use a secure address** again.
-  Chat says whether the secure address is in use ("is my phone connected?"),
-  names the press when the card shows it, and opens the card; the press
-  itself is yours. Chat says alerts carry the link when a phone destination
-  is set up.
 
 ---
 
