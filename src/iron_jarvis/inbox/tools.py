@@ -507,7 +507,9 @@ class SuggestionListTool(Tool):
     async def _note(self, notes: list[dict[str, Any]], nid: str) -> ToolResult:
         """20-c: "Copy for the makers" in chat (and so from the phone): ONE
         kept note's text (``misses.note_text``: the request, its count and the
-        lookup's own words; never the user's own words, a name or a secret).
+        lookup's own words; never the user's own words, a client on their
+        list or a secret, and a name written with a capital partway through
+        is left out too).
         A way said only in Local only chats is given only to a turn that
         stays on this network (``egress.may_recall_local_only_chats``)."""
         it = next((i for i in notes if str(i.get("id") or "") == nid), None)
