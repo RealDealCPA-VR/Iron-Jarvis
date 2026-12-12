@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.730.0
+
+**Hold to talk, and "Hey Jarvis" if you want it.** Two more ways to talk to Iron Jarvis from any program.
+
 ## v1.729.0
 
 **Press a time on a recording's card and it plays from there.** A recording you hand to a chat (see *Hand Jarvis a recording*) now plays beside the chat, from the moment that matters.
@@ -77,7 +81,3 @@
 ## v1.711.0
 
 **Reports you can shape and answer.** A schedule you set up from a chat writes each result back into that chat (see "Results come home to the chat that asked").
-
-## v1.710.0
-
-**Press a total to see how it was worked out.** A figure Iron Jarvis worked out in a chat is now a link too: a total it added up with its calculator, a cell of a workbook it followed down through the workbook's own formulas, or a sheet's sum, average or group total.
