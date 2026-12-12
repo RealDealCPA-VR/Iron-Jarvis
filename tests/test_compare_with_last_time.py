@@ -850,8 +850,12 @@ TITLE_ASK_ROWS = [
     # Held to one word, a piece named exactly so still answers.
     ("Compare the results with last time", "Compare the results with last time",
      [("Survey results", 35, "SURVEY"), ("Results", 45, "RESULTS")], "Decided: RESULTS"),
-    # One word held, and no look-alike on record at all: nothing on record.
-    ("Compare the results with last time", "Compare the results with last time", [], "NOTHING"),
+    # One word held, and no look-alike on record at all: the chat is named by
+    # nothing but the ask, so its word decides as typed in any chat (review
+    # 6 of H-21): it names other work than the newest here (April's
+    # newsletter) and finds none, so the reply asks which work (it said
+    # nothing on record, while the same chat's first turn asked which work).
+    ("Compare the results with last time", "Compare the results with last time", [], "WHICH"),
     # A name of two words or more is matched as names are, as before.
     ("Compare the garden photos with last time", "Compare the garden photos with last time",
      [("Sort the garden photos", 45, "PHOTOS")], "Decided: PHOTOS"),
@@ -863,16 +867,18 @@ TITLE_ASK_ROWS = [
      "Decided: Print 40 copies"),
     # Review 1 of H-21: words AROUND the ask in a title never count as the
     # work's name ("results" is held; nothing named exactly "Results" is on
-    # record, so nothing on record), before or after the ask.
+    # record), before or after the ask: the decoy is never told. Review 6:
+    # the word decides as typed in any chat, so the reply asks which work (it
+    # said nothing on record, while the same chat's first turn asked which).
     ("Compare the results with last time and draft the report",
-     "Compare the results with last time and draft the report", [("Draft the report", 35, "DECOY")], "NOTHING"),
+     "Compare the results with last time and draft the report", [("Draft the report", 35, "DECOY")], "WHICH"),
     ("Draft the report and compare the results with last time",
-     "Draft the report and compare the results with last time", [("Draft the report", 35, "DECOY")], "NOTHING"),
+     "Draft the report and compare the results with last time", [("Draft the report", 35, "DECOY")], "WHICH"),
     ("Compare the results with last time, then email the team",
-     "Compare the results with last time, then email the team", [("Email the team", 35, "DECOY")], "NOTHING"),
+     "Compare the results with last time, then email the team", [("Email the team", 35, "DECOY")], "WHICH"),
     ("Compare the results with last time and send me a summary",
      "Compare the results with last time and send me a summary", [("Send the summary", 35, "DECOY")],
-     "NOTHING"),
+     "WHICH"),
     # ... and the word inside the ask still finds work of exactly its name.
     ("Compare the results with last time and send me a summary",
      "Compare the results with last time and send me a summary",
@@ -916,6 +922,20 @@ TITLE_ASK_ROWS = [
     (_auto_title("Draft the report and compare the results with last time"), "Compare this with last time.",
      [("Results", 45, "RESULTS")], "WHICH"),
     ("Comparing the results", "Compare this with last time.", [], "WHICH"),
+    # Review 6 of H-21: only a name that is NOTHING BUT an ask whose words
+    # are all in the owner's ask lets those words choose alone. A name that
+    # is not an ask keeps its meaning: the owner's words all in it speak of
+    # this work, and with no earlier time: nothing on record.
+    ("Garden budget", "Compare the garden budget with last time", [("Sort the garden photos", 45, "PHOTOS")],
+     "NOTHING"),
+    # ... so does the work named before an ask that names none, held to its
+    # exact name ("Draft the budget report" only looks like it).
+    ("Draft the report and compare it with last time", "Compare the draft report with last time",
+     [("Draft the budget report", 35, "DECOY")], "WHICH"),
+    # ... and so does a name of an ask whose words are NOT all in the
+    # owner's: "the photos" speaks of the garden photos.
+    ("Compare the garden photos with last time", "Compare the photos with last time",
+     [("Sort the garden photos", 45, "PHOTOS")], "Decided: PHOTOS"),
 ]
 
 
@@ -1161,10 +1181,11 @@ NAME_NOW_ROWS = [
      "Compare the report with last time", "RIGHT"),
     # A chat named by its ask, asked it again: its name is the words inside
     # the ask ("results", held), and nothing of exactly it is on record:
-    # nothing on record, before the record has the chat as after (inside
-    # the window the newest other piece was taken: which work).
+    # told the same before the record has the chat as after. Review 6 of
+    # H-21: the word decides as typed in any chat, on turn 1 as here, so the
+    # reply asks which work (here it said nothing on record, turn 1 which).
     ("saved, not on record, named by the ask", "Compare the results with last time and draft the report", "saved",
-     "Compare the results with last time and draft the report", "NOTHING"),
+     "Compare the results with last time and draft the report", "WHICH"),
 ]
 
 
@@ -1236,6 +1257,10 @@ def test_the_chats_name_now_is_one_answer_in_every_state(scene, monkeypatch, sta
                 assert C.COMPARE_NOTHING in told and C.COMPARE_LEAD not in told, (state, turn, path)
                 assert C.COMPARE_WHICH not in told, (state, turn, path)
                 continue
+            if want == "WHICH":
+                assert C.COMPARE_WHICH in told and C.COMPARE_LEAD not in told, (state, turn, path)
+                assert C.COMPARE_NOTHING not in told, (state, turn, path)
+                continue
             assert C.COMPARE_LEAD in told, (state, turn, path)
             part = _part(told)
             if want == "RIGHT":
@@ -1279,6 +1304,103 @@ def test_the_chats_name_now_reads_every_state_in_one_place(scene):
     assert C.chat_name(broken, saved, first, row={"title": "Write the garden plan"}) == "Write the garden plan"
     assert C.chat_name(broken, saved, first, row={"title": "(no title)"}) == first
     assert C.chat_name(broken, saved, first) == first
+
+
+#: Review 6 of H-21 (the rules entry of 04-d lists these rows; each is its own
+#: test): a chat NAMED BY ITS ASK, asked that ask (its first message) on turn
+#: 1 (no thread id, as the page sends a new chat) and again on turn 2 (saved
+#: under its first message, inside the record's refresh window and on
+#: record). The older pieces (title, days ago, the Decided line of its recap,
+#: or None for no recap) and what EVERY turn is told: a Decided line under
+#: COMPARE_LEAD, or WHICH / NOTHING. The name says nothing the ask does not,
+#: so the words inside the ask choose the work, tried alone (one word only by
+#: work of exactly that name), never the newest piece's name; the newest work
+#: here only says whether those words name other work (which work) or speak
+#: of it (nothing on record).
+NAMED_BY_THE_ASK_ROWS = [
+    # The review's probe: the look-alike is ALSO the newest work in the
+    # folder (worked on yesterday). Turn 1 told its 40-day-old time as the
+    # last time of "the results"; turn 2 asked which work.
+    ("Compare the results with last time",
+     [("Survey results", 40, "LOOK-ALIKE"), ("Survey results", 1, None)], "WHICH"),
+    ("Compare the numbers with last time",
+     [("Check the numbers", 40, "LOOK-ALIKE"), ("Check the numbers", 1, None)], "WHICH"),
+    ("Compare our progress with last time",
+     [("Progress report", 40, "LOOK-ALIKE"), ("Progress report", 1, None)], "WHICH"),
+    # The same kind with the Handbook's own example: one word is never the
+    # newest work's longer name.
+    ("Compare the newsletter with last time",
+     [("Write the March newsletter", 40, "LOOK-ALIKE"), ("Write the April newsletter", 1, None)], "WHICH"),
+    # One word held, and the piece of exactly that name answers.
+    ("Compare the results with last time",
+     [("Results", 45, "RESULTS"), ("Survey results", 40, "LOOK-ALIKE"), ("Survey results", 1, None)],
+     "Decided: RESULTS"),
+    # Two words all in the newest work's name: matched as names are, so its
+    # earlier time is told (04-d's "the garden photos"), on every turn.
+    ("Compare the garden photos with last time",
+     [("Sort the garden photos", 45, "PHOTOS"), ("Sort the garden photos", 0.1, None)], "Decided: PHOTOS"),
+    # ... and with no earlier time of it: nothing on record, on every turn.
+    ("Compare the garden photos with last time", [("Sort the garden photos", 0.1, None)], "NOTHING"),
+    # Words with a word outside the newest work's name that find nothing
+    # (04-d's "the garden budget"): which work, on every turn (turn 2 said
+    # nothing on record).
+    ("Compare the garden budget with last time",
+     [("Sort the garden photos", 45, "PHOTOS"), ("Sort the garden photos", 0.1, None)], "WHICH"),
+    # One word, nothing like it on record at all: which work, on every turn
+    # (turn 2 said nothing on record).
+    ("Compare the results with last time",
+     [("Write the March newsletter", 40, "LETTER"), ("Write the April newsletter", 1, None)], "WHICH"),
+]
+
+
+@pytest.mark.parametrize("first,older,want", NAMED_BY_THE_ASK_ROWS,
+                         ids=[f"byask{i + 1}" for i in range(len(NAMED_BY_THE_ASK_ROWS))])
+def test_a_chat_named_by_its_ask_is_told_the_same_on_every_turn(scene, monkeypatch, first, older, want):
+    # Review 6 of H-21: on a new chat's first turn (no thread id) a name made
+    # of nothing but the ask's words handed the work to the newest piece in
+    # the folder, whose name was then matched loosely: with "Survey results"
+    # the newest work, "Compare the results with last time" was told its
+    # 40-day-old time under COMPARE_LEAD, while turn 2 of the same chat asked
+    # which work. One chat, one answer, on both lanes, in every state. The
+    # window is held open by the throttle itself (no clock read, no sleep).
+    from iron_jarvis.workmap import index as I
+
+    for name, days, line in older:
+        tid = _chat(scene, GARDEN, name, days_ago=days)
+        if line:
+            _recap(scene, tid, f"Decided: {line}")
+    scene.wm.refresh(force=True)
+    monkeypatch.setattr(I, "REFRESH_EVERY_S", 10.0 ** 9)
+
+    def check(told: str, path: str, turn: str) -> None:
+        shown = _part(told) if C.COMPARE_LEAD in told else ""
+        if want == "WHICH":
+            assert C.COMPARE_WHICH in told and C.COMPARE_LEAD not in told, (turn, path, first, shown)
+            assert C.COMPARE_NOTHING not in told, (turn, path)
+        elif want == "NOTHING":
+            assert C.COMPARE_NOTHING in told and C.COMPARE_LEAD not in told, (turn, path, first, shown)
+            assert C.COMPARE_WHICH not in told, (turn, path)
+        else:
+            assert C.COMPARE_LEAD in told, (turn, path, first)
+            assert want in shown, (turn, path, shown)
+        assert "LOOK-ALIKE" not in shown, (turn, path, shown)
+
+    body = {"messages": [{"role": "user", "content": first}], "workspace_dir": GARDEN, "auto_tools": False}
+    for path, told in _both_lanes(scene, body).items():
+        check(told, path, "turn 1")
+    # The chat lane saves the chat under its first message after the reply.
+    own = _chat(scene, GARDEN, C.title_to_be(first), days_ago=0.0001)
+    body = {"messages": [{"role": "user", "content": first}, {"role": "assistant", "content": "Done."},
+                         {"role": "user", "content": first}],
+            "workspace_dir": GARDEN, "auto_tools": False, "thread_id": own}
+    for turn in ("turn 2, inside the window", "turn 2, on record"):
+        if turn.endswith("on record"):
+            scene.wm.refresh(force=True)
+            assert _own_row_title(scene, own) == C.title_to_be(first), turn
+        else:
+            assert _own_row_title(scene, own) is None, turn
+        for path, told in _both_lanes(scene, body).items():
+            check(told, path, turn)
 
 
 def test_a_name_with_no_word_and_no_other_work_in_the_folder_asks_which_work(scene):
@@ -1363,6 +1485,19 @@ def test_ask_words_never_count_as_a_works_name():
     assert C._wanted("Compare this with last time", "Compare this with last time") == []
     assert C._wanted("Compare the same results with last time", "Write the April newsletter") == [
         ({"results"}, True)]
+    # Review 6 of H-21: a chat named by nothing but an ask whose words are
+    # all in the owner's: those words alone, never the newest work's name
+    # though every one is in it (04-d's rule for any other chat is kept).
+    assert C.named_by_ask("Compare the results with last time")
+    assert C.named_by_ask("Draft the report and compare the results with last time")
+    assert not C.named_by_ask("Draft the report and compare it with last time")
+    assert not C.named_by_ask(_auto_title("Draft the report and compare the results with last time"))
+    assert not C.named_by_ask("Survey results")
+    assert C._wanted("Compare the results with last time", "Survey results", ask_named=True) == [
+        ({"results"}, True)]
+    assert C._wanted("Compare the garden photos with last time", "Sort the garden photos", ask_named=True) == [
+        ({"garden", "photos"}, False)]
+    assert C._wanted("Compare the results with last time", "Survey results") == [({"survey", "results"}, False)]
 
 
 @pytest.mark.parametrize("kept", ["local_only", "archived"])

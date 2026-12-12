@@ -45,7 +45,10 @@ Two things, both read from the record with NO model call:
   the report and compare it with last time", review 2 of H-21) and nothing
   of exactly that name is found. The turn's own chat is named by ONE
   function in every state, :func:`chat_name` (review 5 of H-21: the name it
-  is saved under wins). Never on the phone, never to another app.
+  is saved under wins); a chat named by nothing but an ask the owner's ask
+  holds whole is matched by the owner's words alone, on its first turn as on
+  every later one (review 6, :func:`_job_of`). Never on the phone, never to
+  another app.
 
 The fixed sentence points at the record and at nothing else, so the block
 and the turn's recall query take it out of the owner's words before they
@@ -465,12 +468,29 @@ def _places(reader: Any, folder: str) -> list[str]:
     return list(dict.fromkeys(k for k in out if k))
 
 
-def _wanted(words: object, title: object) -> "list[tuple[set[str], bool]]":
+def named_by_ask(title: object) -> bool:
+    """Review 6 of H-21: is a work's name an ask whose own words name the
+    work (:func:`asked`, and words inside it, :func:`_said_words`: "Compare
+    the results with last time", "... and draft the report")? Such a name is
+    nothing but an ask: when the owner's ask holds every word of it,
+    :func:`_job_of` lets the owner's words choose the work alone."""
+    return bool(asked(title)) and bool(_said_words(title))
+
+
+def _wanted(words: object, title: object, *, ask_named: bool = False) -> "list[tuple[set[str], bool]]":
     """The way of saying WHICH work (a list of one, or none), with
     whether only a piece named EXACTLY so may answer: the words INSIDE the
     owner's ask (:func:`ask_words` of ``words``, the owner's own last
     message: never the rest of it, never an earlier message) and the work's
     own name.
+
+    Review 6 of H-21: ``ask_named``: the turn's own chat is named by nothing
+    but an ask whose words are all in this one (:func:`_job_of`), and
+    ``title`` is only the newest work in the folder: the owner's words are
+    tried ALONE (one word held to a whole name, as review 3 of 04-d holds
+    it), never that work's name, though every one of them is in it (before,
+    "the results" took a "Survey results" worked on yesterday for its name
+    and told its 40-day-old time as the last time).
 
     * Words that are ALL in the name ("the newsletter" for "Write the April
       newsletter") speak of this work: the name alone.
@@ -495,7 +515,7 @@ def _wanted(words: object, title: object) -> "list[tuple[set[str], bool]]":
       compare it with last time"), held exact (review 2 of H-21)."""
     said = _said_words(words)
     name, held = name_words(title)
-    if said - name:
+    if said and (ask_named or said - name):
         order = [(said, len(said) < 2)]
     else:
         order = [(name, held)]
@@ -585,27 +605,30 @@ def _hidden(cleared: "list[dict[str, Any]]", withheld: "list[dict[str, Any]]", s
 
 def find(reader: Any, folder: str, *, job: "dict[str, Any] | None" = None, words: str = "",
          now: "datetime | None" = None, exclude_refs: "tuple[str, ...] | list[str]" = (),
-         distinct: bool = True, need: str = LAST_TIME
+         distinct: bool = True, need: str = LAST_TIME, ask_named: bool = False
          ) -> "tuple[dict[str, dict[str, Any] | None], str]":
     """:func:`same_job`'s answer and, when it holds no piece for ``need``,
     why: :data:`WITHHELD`, :data:`UNSURE` or "" (nothing of it on record);
     when it holds one that is not the newest (nearest) on record because
-    that one is withheld, :data:`NOT_NEWEST` (review 5 of H-21). RAISES
-    when the record or the sources cannot be read."""
+    that one is withheld, :data:`NOT_NEWEST` (review 5 of H-21).
+    ``ask_named`` (review 6 of H-21, :func:`_job_of`): ``job`` is only the
+    newest work in the folder and the owner's words choose the work alone
+    (:func:`_wanted`). RAISES when the record or the sources cannot be
+    read."""
     found, why, _hid = _find(reader, folder, job=job, words=words, now=now, exclude_refs=exclude_refs,
-                             distinct=distinct, need=need)
+                             distinct=distinct, need=need, ask_named=ask_named)
     return found, why
 
 
 def _find(reader: Any, folder: str, *, job: "dict[str, Any] | None" = None, words: str = "",
           now: "datetime | None" = None, exclude_refs: "tuple[str, ...] | list[str]" = (),
-          distinct: bool = True, need: str = LAST_TIME
+          distinct: bool = True, need: str = LAST_TIME, ask_named: bool = False
           ) -> "tuple[dict[str, dict[str, Any] | None], str, set[str]]":
     """:func:`find`, with the times (keys) whose piece is not the newest
     (nearest) on record (:func:`_hidden`). RAISES."""
     none: dict[str, "dict[str, Any] | None"] = {LAST_TIME: None, A_YEAR_AGO: None}
     title = (job or {}).get("title")
-    wants = _wanted(words, title)
+    wants = _wanted(words, title, ask_named=ask_named)
     if not wants:
         return none, UNSURE, set()
     # Review 2 of H-21: the work's name is the words before an ask that
@@ -835,32 +858,40 @@ def chat_name(reader: Any, ref: str, first: object = "", *, only: bool = False,
 
 
 def _job_of(reader: Any, folder: str, exclude_ref: str, first: str = "", words: str = "",
-            only: bool = False) -> "dict[str, Any] | None":
-    """The work an ask in the owner's words compares: the turn's OWN chat,
-    by the name :func:`chat_name` gives it NOW, when that name says which
-    work (:func:`name_words`); else the newest piece in exactly the folder
-    (by the folder's own key) whose name does. H-21: a piece whose name says
-    nothing of which work (a chat titled "Compare this with last time") is
-    never that work.
+            only: bool = False) -> "tuple[dict[str, Any] | None, bool]":
+    """``(the work an ask in the owner's words compares, ask_named)``: the
+    turn's OWN chat, by the name :func:`chat_name` gives it NOW, when that
+    name says which work (:func:`name_words`); else the newest piece in
+    exactly the folder (by the folder's own key) whose name does. H-21: a
+    piece whose name says nothing of which work (a chat titled "Compare this
+    with last time") is never that work.
 
     Review 5 of H-21: ONE answer in every state. The name is always
     :func:`chat_name`'s (the saved name wins whenever there is one); the
     record's row for the chat, when the record has it, gives only its id and
     its time (``dict(row, title=name)``); without it, a row of no id. Whether
-    the chat's name is the work no longer depends on whether the record has
-    the chat: with a thread id it always is (inside the record's refresh
-    window as after it, an ask that names work inside it included: before,
-    inside the window, "Compare the report with last time" in a chat saved
-    as "Write the budget report" was matched alone and asked which work,
-    while on record it told the budget report). With no thread id (no chat
-    saved yet, the body's only message), the name to be is the work unless
-    it says nothing beyond the words inside the owner's ask
-    (:func:`_said_words`): then the chat is named only by this very ask, and
-    those words choose the work as any ask's do (review 5 of 04-d: tried
-    alone, and :data:`COMPARE_WHICH` when they find nothing). History:
-    reviews 2 to 4 of H-21 took the name to be, then the saved name, only
-    while the record did not have the chat, and the record's name once it
-    did."""
+    the chat's name is the work never depends on whether the record has the
+    chat (before, inside the record's refresh window, "Compare the report
+    with last time" in a chat saved as "Write the budget report" was matched
+    alone and asked which work, while on record it told the budget report).
+
+    Review 6 of H-21: nor on whether the turn has a thread id. A chat NAMED
+    BY AN ASK whose own words name the work (:func:`named_by_ask`: "Compare
+    the results with last time"), asked an ask that holds every word of that
+    name (the same ask again; on a new chat's first turn, the page sends no
+    thread id and the name is its first message), is named by nothing the
+    owner's words do not say: those words choose the work, tried ALONE
+    (``ask_named`` True: :func:`_wanted`, one word held to a whole name),
+    with the newest piece in the folder only to say whether they name other
+    work (:data:`COMPARE_WHICH` when they find nothing) or speak of it
+    (:data:`COMPARE_NOTHING`), on every turn alike. Before, a first turn
+    took that piece's NAME, and with "Survey results" worked on yesterday
+    "Compare the results with last time" was told its 40-day-old time as
+    the last time, while turn 2 of the same chat asked which work; and a
+    thread-id turn said "nothing on record" where turn 1 asked which work.
+    History: reviews 2 to 4 of H-21 took the name to be, then the saved
+    name, only while the record did not have the chat, and the record's name
+    once it did."""
     own = _home_key(folder)
     rows, _n = reader.wm.for_folder(folder, limit=JOB_ROWS_READ)
     exact = [r for r in rows if _home_key(r.get("folder")) == own]
@@ -868,17 +899,19 @@ def _job_of(reader: Any, folder: str, exclude_ref: str, first: str = "", words: 
     name = chat_name(reader, exclude_ref, first, only=only, row=mine)
     have = name_words(name)[0]
     said = _said_words(words)
-    if have and (str(exclude_ref or "").strip() or not said or not have <= said):
-        return dict(mine, title=name) if mine is not None else {"id": None, "ref": exclude_ref, "title": name}
+    ask_named = bool(have) and bool(said) and named_by_ask(name) and have <= said
+    if have and not ask_named:
+        job = dict(mine, title=name) if mine is not None else {"id": None, "ref": exclude_ref, "title": name}
+        return job, False
     others = [r for r in exact if str(r.get("ref") or "") != exclude_ref and name_words(r.get("title"))[0]]
     if not others:
-        return None
+        return None, ask_named
     live = reader.live(others)
     for r in others:
         got = live.get(r["id"])
         if got is not None and reader.allowed(got) and reader.told(got):
-            return got
-    return None
+            return got, ask_named
+    return None, ask_named
 
 
 def compare_part(reader: Any, folder: str, now: datetime, *, compare_with: str = "", ask: str = "",
@@ -919,10 +952,10 @@ def compare_part(reader: Any, folder: str, now: datetime, *, compare_with: str =
             if row is None or not may_compare(reader, folder, row):
                 return said(COMPARE_REFUSED)
         else:
-            job = _job_of(reader, folder, exclude_ref, first, words, only)
+            job, ask_named = _job_of(reader, folder, exclude_ref, first, words, only)
             found, why = find(reader, folder, job=job, words=words, now=now,
                               exclude_refs=[exclude_ref] if exclude_ref else (), distinct=False,
-                              need=A_YEAR_AGO if ask == A_YEAR_AGO else LAST_TIME)
+                              need=A_YEAR_AGO if ask == A_YEAR_AGO else LAST_TIME, ask_named=ask_named)
             if why == NOT_NEWEST:
                 # Review 5 of H-21: the time told is not the newest (nearest)
                 # on record: said so above it, naming nothing of the other.
@@ -940,7 +973,9 @@ def compare_part(reader: Any, folder: str, now: datetime, *, compare_with: str =
                 # (they may name other work) found no piece at all: ask
                 # which work (reviews 4 and 5 of 04-d). H-21: so does a
                 # name held to one word whose look-alike is on record, and a
-                # name that says nothing of which work.
+                # name that says nothing of which work. Review 6: for a chat
+                # named by its ask (``ask_named``) ``job`` is the newest work
+                # here, so its words decide as typed in any chat.
                 if found.get(LAST_TIME) is None and found.get(A_YEAR_AGO) is None and (
                         why == UNSURE or names_other_work(words, (job or {}).get("title"))):
                     return said(COMPARE_WHICH)
@@ -971,6 +1006,6 @@ __all__ = [
     "COMPARE_NOT_YEAR", "COMPARE_REFUSED",
     "COMPARE_SENTENCE", "COMPARE_WHICH", "COMPARE_WITHHELD", "UNSURE", "WITHHELD", "names_other_work",
     "LAST_TIME", "MIN_DAYS", "YEAR_DAYS", "YEAR_SLACK_DAYS", "asked", "compare_part", "describe", "find",
-    "is_ask", "job_words", "name_words", "named_before_ask", "title_to_be", "unfinished_ask",
+    "is_ask", "job_words", "name_words", "named_before_ask", "named_by_ask", "title_to_be", "unfinished_ask",
     "ask_words", "may_compare", "same_job", "same_words", "without_ask",
 ]
