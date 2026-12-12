@@ -437,11 +437,13 @@ screen with its own icon.
   PC" never gets one). If an alert's own text copies the link's words (in
   any case or spacing, in the look-alike letters Iron Jarvis knows, or with
   up to five of its letters swapped for any letter or digit of another
-  script) and holds an address, those words become **Not Iron Jarvis's
-  link** and nothing in it can be tapped, so the link Iron Jarvis adds is
-  always the last line. A copy with more of its letters swapped is read as
-  text in that other script and left as it is. The same goes for replies
-  and questions on your phone. It holds the
+  script or for any sign an English keyboard does not have, such as a
+  circle for an o) and holds an address, those words become **Not Iron
+  Jarvis's link** and nothing in it can be tapped, so the link Iron Jarvis
+  adds is always the last line. A copy with more of its letters swapped is
+  read as text in that other script and left as it is, and so is one with a
+  letter drawn from two keyboard characters (`\/` for a v). The same goes
+  for replies and questions on your phone. It holds the
   page's address only, never a title or what the work said. Local only work
   keeps its title-only line, with the link. An alert about a page the phone
   does not open yet (an agent run's own page, Build) has no link. A schedule

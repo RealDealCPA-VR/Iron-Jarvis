@@ -509,10 +509,10 @@ NOT_OURS = "Not Iron Jarvis's link"
 #: The link's words, folded (:func:`_fold`): letters only, look-alikes read
 #: as the Latin letter they look like.
 _WORDS_FOLDED = "openinironjarvis"
-#: In the folded text: a letter or digit that is not a Latin letter and not
-#: a known look-alike (H-24 review 2: a list of look-alikes is never whole;
-#: fail closed). In a copy of the words it may stand for any one of their
-#: letters, or sit between them as a space does.
+#: In the folded text: a letter, digit or sign that is not a Latin letter and
+#: not a known look-alike (:func:`_stands_in`; H-24 review 2 and 3: a list of
+#: look-alikes is never whole; fail closed). In a copy of the words it may
+#: stand for any one of their letters, or sit between them as a space does.
 _ANY = "#"
 #: At most this many letters of the words may be stood for by :data:`_ANY` in
 #: one copy, so text written in another script is never read as a copy. Not
@@ -574,13 +574,27 @@ _TAPPABLE = re.compile(
 _DOT = re.compile(rf"(?<=\w){_DOTS}(?=\w)")
 
 
+def _stands_in(part: str) -> bool:
+    """Could ``part`` (one character after NFKD, not read as a-z) stand for
+    a letter of the words? Any letter or digit (Unicode's L and N: another
+    script's letter or digit Iron Jarvis does not know as a look-alike), and
+    any symbol or punctuation mark that is not a keyboard's own (Unicode's S
+    and P, not ASCII: a box-drawing bar or a danda for I, a white circle or
+    the degree sign for o; H-24 review 3: one that fell out left the copy a
+    letter short, so it was never found). A space, a mark, an invisible
+    character and the keyboard's own punctuation (``.`` ``:`` ``-`` ``/``)
+    never do: they sit between words everywhere."""
+    cat = unicodedata.category(part)[0]
+    return cat in "LN" or (cat in "SP" and not part.isascii())
+
+
 def _fold(text: str) -> tuple[str, list[int]]:
     """``text`` as letters a-z (NFKD, look-alikes read as the letter they
     look like both as written and casefolded) and :data:`_ANY` for any other
-    letter or digit (Unicode's L and N categories: another script's letter
-    or digit Iron Jarvis does not know as a look-alike); everything else
-    (spaces, punctuation, marks, invisible characters) falls out. With it,
-    for each one the index of the character it came from."""
+    character that could stand for a letter (:func:`_stands_in`); everything
+    else (spaces, the keyboard's own punctuation, marks, invisible
+    characters) falls out. With it, for each one the index of the character
+    it came from."""
     out: list[str] = []
     origin: list[int] = []
     for k, ch in enumerate(text):
@@ -593,7 +607,7 @@ def _fold(text: str) -> tuple[str, list[int]]:
                     out.append(letter)
                     origin.append(k)
                     latin = True
-            if not latin and unicodedata.category(part)[0] in "LN":
+            if not latin and _stands_in(part):
                 out.append(_ANY)
                 origin.append(k)
     return "".join(out), origin
@@ -673,7 +687,8 @@ def defang(text: str) -> str:
     """``text`` with every imitation of the link line made harmless. When it
     spells the link's words (any case, any spacing, the known look-alike
     letters, up to :data:`_MAX_ANY` letters stood for by any other script's
-    letter or digit, inside markup; :func:`_word_spans`) and holds anything
+    letter or digit or a sign that is not a keyboard's own
+    (:func:`_stands_in`), inside markup; :func:`_word_spans`) and holds anything
     a phone would open, each copy of the
     words becomes :data:`NOT_OURS`, markup that draws a link is broken
     (``<`` and ``>`` become ``\u2039`` and ``\u203a``, ``](`` becomes

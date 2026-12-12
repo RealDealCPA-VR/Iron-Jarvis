@@ -376,6 +376,10 @@ FORGED = [
     ("a Thai zero for an o", f"Open in Ir๐n Jarvis: https://{EVIL}/chat?card=x"),
     ("a Coptic capital for the I", f"Open in Ⲓron Jarvis: https://{EVIL}/chat?card=x"),
     ("a Myanmar letter for an o", f"Open in Irဝn Jarvis: https://{EVIL}/chat?card=x"),
+    # H-24 review 3: a symbol or a punctuation mark that is not a keyboard's
+    # own stands for a letter too (more in OTHER_SCRIPTS below).
+    ("a box-drawing bar for the I", f"Open in │ron Jarvis: https://{EVIL}/chat?card=x"),
+    ("a white circle for an o", f"Open in Ir○n Jarvis: https://{EVIL}/chat?card=x"),
 ]
 
 #: Destinations whose payload is read (each gets the CI alert).
@@ -391,7 +395,7 @@ DESTINATIONS = [
 
 _SEEN_AS = {"о": "o", "а": "a", "О": "o", "l": "i", "Ν": "n", "ȷ": "j", "ꓳ": "o", "ꓠ": "n",
             "ꓙ": "j", "ꓮ": "a", "ꓦ": "v", "ꓢ": "s",
-            "०": "o", "๐": "o", "Ⲓ": "i", "ဝ": "o"}
+            "०": "o", "๐": "o", "Ⲓ": "i", "ဝ": "o", "│": "i", "○": "o"}
 
 
 def _letters(text: str) -> str:
@@ -466,7 +470,9 @@ def test_the_defanged_text_is_never_read_as_a_copy_again():
 #: look-alikes (the reviewer's 13, the Myanmar letter, and the CJK one, which
 #: looks like a dash, put between the words or beside a swapped letter). Any
 #: letter or digit that is not a Latin letter may stand for any letter of
-#: the words, up to five in one copy. Written as escapes so none hides here.
+#: the words, up to five in one copy. H-24 review 3: so may a symbol or a
+#: punctuation mark that is not a keyboard's own (Unicode S or P, not ASCII):
+#: those cases are written as escapes so none hides here.
 OTHER_SCRIPTS = [
     ("Devanagari zero", "Open in Ir०n Jarvis"),
     ("Thai zero", "Open in Ir๐n Jarvis"),
@@ -487,6 +493,21 @@ OTHER_SCRIPTS = [
     ("a swapped letter and a CJK letter between", "Open in Ir०n一Jarvis"),
     ("five letters of other scripts", "ⵔpen ⲓn Ⲓr०n ᒍarvis"),
     ("CJK letters right after the words", "Open in Ir०n Jarvis一二"),
+    ("a box-drawing bar for the I", "Open in │ron Jarvis"),
+    ("a halfwidth bar for the I", "Open in ￨ron Jarvis"),
+    ("a broken bar for the I", "Open in ¦ron Jarvis"),
+    ("a Devanagari danda for the I", "Open in ।ron Jarvis"),
+    ("an inverted exclamation mark for an i", "Open ¡n Iron Jarvis"),
+    ("a white circle for an o", "Open in Ir○n Jarvis"),
+    ("a medium small circle for an o", "Open in Ir⚬n Jarvis"),
+    ("a ring operator for an o", "Open in Ir∘n Jarvis"),
+    ("a degree sign for an o", "Open in Ir°n Jarvis"),
+    ("an intersection for an n", "Ope∩ in Iron Jarvis"),
+    ("an estimated sign for an e", "Op℮n in Iron Jarvis"),
+    ("a euro sign for an e", "Op€n in Iron Jarvis"),
+    ("an APL rho for the p", "O⍴en in Iron Jarvis"),
+    ("a square root for the v", "Open in Iron Jar√is"),
+    ("five signs at once", "○⍴en ¡n │r°n Jarvis"),
 ]
 
 
@@ -510,6 +531,14 @@ NOT_COPIES = [
     ("Russian", "Все проверки пройдены, отчёт: https://example.invalid/run/1"),
     ("Thai", "การตรวจสอบผ่านทั้งหมด ดูรายงาน https://example.invalid/run/1"),
     ("dates and numbers", "Run 2026-12-12 #98765 passed in 6789 s: https://example.invalid/run/98765"),
+    # H-24 review 3: signs that are not a keyboard's own, beside words that
+    # are not a copy (a dash, a check mark, a dot, an arrow, Chinese stops).
+    ("signs beside other words", "Checks passed — ✅ all 14 · see https://example.invalid/run/1"),
+    ("signs beside the app's name", "Saved → open it in Iron Jarvis · https://example.invalid/run/1"),
+    ("Chinese with its stops", "构建已经全部通过。请查看报告、日志：https://example.invalid/run/1"),
+    # The keyboard's own punctuation never stands for a letter: three dots
+    # standing for "pen" after "to" would make this a copy.
+    ("the keyboard's own dots", "Moved to ... in Iron Jarvis: https://example.invalid/run/1"),
 ]
 
 

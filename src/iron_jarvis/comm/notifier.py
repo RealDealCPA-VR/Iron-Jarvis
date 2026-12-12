@@ -1372,10 +1372,13 @@ class Notifier:
         message; a destination not named gets the words alone.
 
         H-24: the message's own text is data. A copy of the phone link's
-        words in it is made harmless (``phone/links.defang``) before it goes
-        anywhere, and ``link`` (from :meth:`notify_linked` only) is then
-        added as the last line, so the only line that reads as Iron Jarvis's
-        link is the one Iron Jarvis adds."""
+        words in it (any case or spacing, the known look-alikes, up to five
+        letters stood for by another script's letter or digit or by a sign
+        that is not a keyboard's own) is made harmless
+        (``phone/links.defang``) before it goes anywhere, and ``link`` (from
+        :meth:`notify_linked` only) is then added as the last line. What
+        defang does not read as a copy (six or more letters swapped) is
+        listed under LEFT OPEN in docs/rules/messaging.md (H-24)."""
         from ..phone.links import defang, with_link
 
         message = defang(message)
