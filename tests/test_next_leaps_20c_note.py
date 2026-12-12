@@ -420,6 +420,7 @@ def test_build_it_tonight_queues_one_fix_and_one_night_task_through_21bs_queue(d
     assert it["accept"]["confirm"] is True and it["accept"]["path"] == f"/capability/misses/{gid}/build"
     assert it["accept"]["note"] == SF.BUILD_SAYS and SF.BUILD_SPEND_NOTE in SF.BUILD_SAYS
     assert "plan usage" in SF.BUILD_SAYS and "sent to that model" in SF.BUILD_SAYS
+    assert len(SF.BUILD_SAYS) <= 400, "the page shows an answer's note up to 400 characters"
     got = client.post(f"/capability/misses/{gid}/build")
     assert got.status_code == 200, got.text
     out = got.json()

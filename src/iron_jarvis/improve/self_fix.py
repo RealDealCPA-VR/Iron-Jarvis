@@ -923,15 +923,15 @@ BUILD_NO_FOLDER = (
     "the note for the makers."
 )
 BUILD_NOTE = (
-    "Queues one night task in your source folder that tries to build it: it works on a branch of its own, Iron "
-    "Jarvis commits it there, and nothing is merged or pushed."
+    "Queues one night task in your source folder that tries to build it on a branch of its own; Iron Jarvis "
+    "commits it there and nothing is merged or pushed."
 )
 #: What Build it tonight spends and sends, said before the press (G10).
 BUILD_SPEND_NOTE = (
-    "It runs on the model the night shift uses for that folder and spends that model's plan usage (a "
-    "pay-per-use model only within your monthly limit), and the note for the makers is sent to that model, "
-    "with anything said only in Local only chats left out."
+    "It spends the plan usage of the model the night shift uses for that folder (a pay-per-use model only "
+    "within your monthly limit), and the note for the makers, Local only ways left out, is sent to that model."
 )
+#: The page shows an answer's note up to 400 characters (``lib/improvements``).
 BUILD_SAYS = f"{BUILD_NOTE} {BUILD_SPEND_NOTE}"
 BUILD_QUEUED_NOTE = "Queued for tonight. It waits under Fixes to Iron Jarvis itself."
 BUILD_ON_ITS_WAY = "Its build is already under Fixes to Iron Jarvis itself."

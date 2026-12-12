@@ -41,6 +41,11 @@
  * now, a quiet "Copy the report" that reads the item's own masked report
  * only when pressed, and a link to the setting that changes why it waits.
  *
+ * 20-c: a thing you asked for, kept as a note for the next version, waits at
+ * the foot ("Asked for, not in Iron Jarvis yet", a quiet group in no count)
+ * with "Copy for the makers" (reads the note's own text only when pressed;
+ * nothing is sent) and, with a source folder named, "Build it tonight".
+ *
  * 03-d: the third No in a row to one kind of suggestion noticed in your work
  * carries "Stop suggesting this kind?" (the reject route's `ask_stop`): it
  * shows ONCE, in the place of the card whose No was pressed (at the top of
@@ -88,6 +93,8 @@ import {
   askStopOf,
   decodeInbox,
   doorNav,
+  isKeptNote,
+  makersNote,
   missingExtensions,
   noticeDoor,
   reportCopy,
@@ -263,6 +270,47 @@ function CopySelfFixReportButton({ path, label, busy }: { path: string; label: s
   );
 }
 
+/** Next leaps 20-c: "Copy for the makers" on a kept note for the next
+ *  version. Reads the note's own text (a GET: the request, its count and the
+ *  lookup's own words) only when pressed, and copies it; nothing is sent and
+ *  nothing changes. A refusal says the daemon's one sentence. */
+function CopyMakersNoteButton({ path, label, busy }: { path: string; label: string; busy: boolean }) {
+  const [state, setState] = useState<"" | "reading" | "yes" | "no">("");
+  const [said, setSaid] = useState("");
+  async function copy() {
+    setState("reading");
+    setSaid("");
+    try {
+      const note = selfFixReportText(await get<unknown>(path));
+      if (!note) throw new Error("no note");
+      await navigator.clipboard.writeText(note);
+      setState("yes");
+    } catch (e) {
+      setState("no");
+      const words = e instanceof Error && "status" in e ? String(e.message || "").slice(0, 300) : "";
+      setSaid(words);
+    }
+  }
+  return (
+    <>
+      <button
+        type="button"
+        data-testid="improvement-makers-copy"
+        disabled={busy || state === "reading"}
+        onClick={() => void copy()}
+        className={DECLINE_CLASS}
+      >
+        {state === "yes" ? "Copied" : state === "no" ? "Could not copy" : label}
+      </button>
+      {said ? (
+        <p data-testid="improvement-makers-said" className="w-full text-[12px] text-tone-warn [overflow-wrap:anywhere]">
+          {said}
+        </p>
+      ) : null}
+    </>
+  );
+}
+
 /** Problem reports 2c: the report and its link, to pass on without a
  *  GitHub account. Copies only; nothing is sent. */
 function CopyReportButton({ text, busy }: { text: string; busy: boolean }) {
@@ -393,6 +441,7 @@ function ImprovementCard({
   const preview = reportPreview(item);
   const copyText = reportCopy(item);
   const selfFix = selfFixReport(item);
+  const makers = makersNote(item);
   const review = selfFixReview(item);
   const extensions = missingExtensions(item);
   return (
@@ -468,7 +517,7 @@ function ImprovementCard({
           {item.decline.note}
         </p>
       ) : null}
-      {!item.accept && !item.decline && !waitsForNothing(item) ? (
+      {!item.accept && !item.decline && !waitsForNothing(item) && !isKeptNote(item) ? (
         <p data-testid="improvement-offer-only" className="text-[12px] text-zinc-500">
           {OFFER_ONLY_NOTE}
         </p>
@@ -516,6 +565,7 @@ function ImprovementCard({
         ) : null}
         {copyText ? <CopyReportButton text={copyText} busy={busy} /> : null}
         {selfFix ? <CopySelfFixReportButton path={selfFix.path} label={selfFix.label} busy={busy} /> : null}
+        {makers ? <CopyMakersNoteButton path={makers.path} label={makers.label} busy={busy} /> : null}
         {item.home ? (
           <Link
             href={item.home.href}
