@@ -233,23 +233,41 @@ class DocxEditTool(Tool):
         home = ctx.config.home
 
         def _run() -> "tuple[list[str], Any]":
-            if base and file_sha256(source) != base:
-                raise ScopeError(
-                    "the file changed after the part was selected, so nothing was changed. "
-                    "Open it again on the canvas and select the part"
+            # 34-b: checked and written under the file's one lock, which what
+            # the user types on the canvas and a restore take too; a Word
+            # document Word has open is changed there, never here.
+            with versions.file_lock(target):
+                if suffix == ".docx" and versions.open_in_word(source):
+                    raise ScopeError(
+                        "this document is open in Word, so nothing was changed here. Change it "
+                        "there (word_live_edit changes the open document), or close it in Word first"
+                    )
+                if base and file_sha256(source) != base:
+                    raise ScopeError(
+                        "the file changed after the part was selected, so nothing was changed. "
+                        "Open it again on the canvas and select the part"
+                    )
+                # The file as it is now is kept first (as yours), so the change
+                # can be stepped back from on the canvas. 34-b review: like
+                # typing and a restore, a change is never written over a state
+                # kept nowhere.
+                if (
+                    versions.keep_current(engine, home, source) is None
+                    and versions._lock_key(source) == versions._lock_key(target)
+                ):
+                    raise ScopeError(
+                        "the file as it is now could not be kept as a version first, so nothing "
+                        "was changed"
+                    )
+                if suffix == ".docx":
+                    done = edit_docx(source, target, operations, scope_blocks=scope)
+                else:
+                    done = edit_markdown(source, target, operations, scope)
+                row = versions.record(
+                    engine, home, target, target.read_bytes(), made_by="jarvis",
+                    turn_id=getattr(ctx, "turn_id", "") or "", words="; ".join(done),
                 )
-            # The file as it is now is kept first (as yours), so the change
-            # can be stepped back from on the canvas.
-            versions.keep_current(engine, home, source)
-            if suffix == ".docx":
-                done = edit_docx(source, target, operations, scope_blocks=scope)
-            else:
-                done = edit_markdown(source, target, operations, scope)
-            row = versions.record(
-                engine, home, target, target.read_bytes(), made_by="jarvis",
-                turn_id=getattr(ctx, "turn_id", "") or "", words="; ".join(done),
-            )
-            return done, row
+                return done, row
 
         try:
             lines, row = await asyncio.to_thread(_run)
@@ -496,17 +514,26 @@ class DocumentVersionsTool(Tool):
     name = "document_versions"
     reversibility = Reversibility.READONLY
     risk_class = RiskClass.READ
+    #: 34-b: with ``compare`` it returns the document's own words.
+    returns_untrusted_content = True
     description = (
         "List the versions Iron Jarvis kept of a Word document or markdown file "
-        "changed on the canvas beside the chat: each version's number, who made "
-        "it (yours or made by Jarvis), when, and what changed, and which version "
-        "the file holds now (or that it changed after the newest). Reads only. "
-        "To put an earlier version back, use restore_document_version."
+        "changed on the canvas beside the chat (by Jarvis, or typed there by the "
+        "user): each version's number, who made it (yours or made by Jarvis), "
+        "when, and what changed, and which version the file holds now (or that "
+        "it changed after the newest). With `compare` (a version number) it also "
+        "says what changed in that version, line by line, compared with the "
+        "version before it. Reads only. To put an earlier version back, use "
+        "restore_document_version."
     )
     input_schema = {
         "type": "object",
         "properties": {
             "path": {"type": "string", "description": "The document (.docx or .md)."},
+            "compare": {
+                "type": "integer",
+                "description": "A version number: also say what changed in it, compared with the version before it.",
+            },
         },
         "required": ["path"],
     }
@@ -537,13 +564,60 @@ class DocumentVersionsTool(Tool):
         lines += [f"- {_version_words(r)}" for r in rows]
         lines.append(
             f"The file holds version {now} now." if now
-            else f"The file changed after version {rows[-1].get('n')} (in another program, or by an Undo)."
+            else f"The file changed after version {rows[-1].get('n')}, outside the canvas."
         )
-        return ToolResult(
-            ok=True,
-            output="\n".join(lines),
-            data={"path": str(source), "versions": rows, "current_n": now},
-        )
+        data: dict[str, Any] = {"path": str(source), "versions": rows, "current_n": now}
+        if args.get("compare") not in (None, ""):
+            try:
+                n = int(args.get("compare"))
+            except (TypeError, ValueError):
+                return ToolResult(ok=False, error="say which version to compare, as a number (1, 2, 3...)")
+            try:
+                diff = await asyncio.to_thread(versions.compare, ctx.engine, source, n)
+            except LookupError as exc:
+                return ToolResult(ok=False, error=str(exc))
+            except Exception as exc:  # noqa: BLE001 — a lookup never crashes the runtime
+                return ToolResult(ok=False, error=f"version {n} could not be compared: {exc}")
+            lines.append("")
+            # 34-b review: a version longer than Compare reads is compared in
+            # its first part only, and the words say so; "No words changed"
+            # is never said over lines nobody read.
+            part = (
+                f"This document is long, so only its first {diff['compared']:,} lines were compared; "
+                "the rest was not read."
+            ) if diff.get("cut") else ""
+            if not diff["lines"] and part:
+                lines.append(
+                    f"{part} In those lines, version {diff['n']} has the same words as version "
+                    f"{diff['before']}: what changed may be in the rest."
+                )
+            elif not diff["lines"] and diff.get("other_changed"):
+                # 34-b review (round 4): the same words, but something
+                # Compare does not read (beyond the look and the settings)
+                # differs: never "No words changed" over it.
+                lines.append(
+                    f"The words Compare reads are the same in version {diff['n']} and version "
+                    f"{diff['before']}, but something else in the file changed that Compare does not "
+                    "read, such as a picture, a link or embedded content."
+                )
+            elif not diff["lines"]:
+                lines.append(
+                    f"No words changed in version {diff['n']} compared with version {diff['before']} "
+                    "(only the look or the settings may differ)."
+                )
+            else:
+                if part:
+                    lines.append(part)
+                lines.append(
+                    f"What changed in version {diff['n']}, compared with version {diff['before']} "
+                    f"({diff['removed']} line{'s' if diff['removed'] != 1 else ''} taken out, "
+                    f"{diff['added']} put in):"
+                )
+                lines += [f"{sign} {text}" for sign, text in diff["lines"]]
+                if diff["more"]:
+                    lines.append(f"(and {diff['more']} more changed lines)")
+            data["compare"] = {k: diff[k] for k in ("n", "before", "removed", "added", "more", "cut")}
+        return ToolResult(ok=True, output="\n".join(lines), data=data)
 
 
 class RestoreDocumentVersionTool(Tool):

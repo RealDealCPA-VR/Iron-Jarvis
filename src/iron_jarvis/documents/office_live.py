@@ -182,6 +182,52 @@ def slides_seen() -> bool:
     return apps_seen()["powerpoint"]
 
 
+#: The files Word opens that the canvas also opens (34-b).
+WORD_SUFFIXES = (".docx", ".docm", ".doc")
+
+
+def word_owner_files(path: "str | Path") -> "list[Path]":
+    """Where Word keeps the owner file (``~$…``) of *path* while it has it
+    open: ``~$`` and the name, with its first one or two letters dropped for a
+    longer name. All three spellings are looked for (Word picks by the name's
+    length), so another open document whose name differs only in those first
+    letters can read as this one: a false "open in Word" refuses a write,
+    never loses one."""
+    p = Path(str(path))
+    name = p.name
+    seen: list[str] = []
+    for cut in (0, 1, 2):
+        if len(name) > cut + 1:
+            cand = "~$" + name[cut:]
+            if cand not in seen:
+                seen.append(cand)
+    return [p.with_name(c) for c in seen]
+
+
+def word_has_open(path: "str | Path") -> bool:
+    """Idea 34-b: whether Word has the document *path* open now, so the canvas
+    says "Open in Word: change it there" and nothing writes it here. Its owner
+    file is beside the document AND Word runs: an owner file a crashed Word
+    left behind does not count while Word is closed.
+
+    Word is looked for NOW (:func:`apps_running`, one process listing,
+    remembered 3 s), and only when an owner file is there: the background
+    answer :func:`word_seen` gives can be seconds old, and a Word started since
+    would read as closed. ``IRONJARVIS_OFFICE_SEEN`` still decides when set
+    (tests). BLOCKING (a few file checks, at most one process listing): every
+    caller is off the loop. Never raises."""
+    try:
+        if Path(str(path)).suffix.lower() not in WORD_SUFFIXES:
+            return False
+        if not any(c.is_file() for c in word_owner_files(path)):
+            return False
+        if (os.environ.get(SEEN_ENV) or "").strip():
+            return word_seen()
+        return bool(apps_running().get("word"))
+    except Exception:  # noqa: BLE001 — a check that cannot answer says no
+        return False
+
+
 # -------------------------------------------------------------------- folders --
 
 

@@ -1703,6 +1703,8 @@ PHRASINGS: dict[str, tuple[str, ...]] = {
         'list the changes made to this document',
         'how many times was this file changed',
         'which version is the document on now',
+        'what changed in version 3 of my report',
+        'compare this version of the document with the one before',
     ),
     'phone_port': (
         'which port does my phone use',

@@ -101,6 +101,15 @@ export function selectionWords(ids: string[], blocks: CanvasBlock[]): string {
   return bits.length === 1 ? bits[0] : `${bits.slice(0, -1).join(", ")} and ${bits[bits.length - 1]}`;
 }
 
+/** 34-b: whether the user can type into this block of a file the canvas shows
+ *  (a table: into its cells). A locked part, an earlier version and a Word
+ *  document open in Word never are. */
+export function canType(block: CanvasBlock, kind: "docx" | "md"): boolean {
+  if (block.locked) return false;
+  if (kind === "md") return true;
+  return block.type === "paragraph" || block.type === "table";
+}
+
 /** Two paths name the same file (Windows: any case, either slash). */
 export function samePath(a: string, b: string): boolean {
   const n = (s: string) => s.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();

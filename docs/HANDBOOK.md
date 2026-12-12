@@ -129,6 +129,67 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## Type into a document beside the chat, and look back through its versions (v1.728.0)
+
+The canvas beside the chat (a Word document or a markdown file, see "Change
+one part of a document, beside the chat") now takes your own typing too, and
+keeps every change as a **version** you can look back through.
+
+- **Type into it.** Double-click a paragraph, a table cell or (in a markdown
+  file) a block, and type (on a phone, tap it twice). Click somewhere else,
+  or press Enter, and it is saved: **Saving…** shows for a moment.
+  Shift+Enter starts a new line; Escape puts it back as it was. When you
+  select one part, the line under it says **Double-click to type into it.**
+  (for a table, **Double-click a cell to type into it.**). Nothing new to
+  turn on.
+- **The look stays.** Only the words you changed are written: a bold figure
+  you retype stays bold, words you add take the look of the words before
+  them, and the rest of the document (headers, pictures, other parts) is
+  left as it was, byte for byte. A markdown file keeps its line ends.
+- **Nothing is written over by mistake.** If the file changed after the
+  canvas showed it (in another program, or by Jarvis), what you typed is not
+  saved: the canvas says so, shows the file as it is now, and offers **Copy
+  what you typed** so you can paste it back. A part the canvas can't type
+  into (one holding a link or a picture, for example) says why. A Word
+  document that is open in Word says **Open in Word: change it there.** and
+  takes no typing here. Once you close it in Word, come back and
+  double-click the part: the canvas asks again and you can type (coming back
+  to the window asks again too, and the line goes). Restoring a version, and
+  a change Jarvis makes to a selected part, are refused too while Word has it
+  open: close it in Word, then do it again. If Word stopped without letting
+  the document go (after a crash, say), the canvas keeps saying it is open
+  in Word while Word runs: close Word, then double-click the part.
+- **Versions.** Press **Versions** on the version line to see the list,
+  newest first: who made each one (**yours** or **made by Jarvis**), when,
+  and what changed, in words: *typed into a paragraph ("Fees are 120 a
+  month.")*, *typed into table 2, row 1, column 2*, *replaced a table with 2
+  tables*, or *changed outside the canvas* when the file was changed without
+  a version (in another program, by an Undo, or by a change from the chat to
+  the whole file).
+  **Compare** shows the lines that version changed, against the one before
+  it (or, when the file changed after its newest version, **The file now**
+  against it). It reads both whole, even what the canvas does not show: the
+  rest of a long document, and in a Word document its headers, footers,
+  footnotes, comments, equations and charts, each such line starting with
+  what it is (*Header: …*, *Footnote: …*), a symbol you put in with Insert >
+  Symbol (*[symbol: Wingdings 254]* for a ticked box), and text another
+  program kept inside the document. A document longer than 50,000 lines is
+  compared in its first 50,000, and Compare says so instead of saying no
+  words changed. When the words are the same but something Compare does not
+  read changed (a picture swapped, a link's address, embedded content), it
+  says that, not that no words changed: **No words changed** is said when
+  only the look, the settings or the document's properties differ.
+  **Restore this version** writes that version back, exactly as it was, and
+  keeps it as a new version, so a restore can be undone the same way.
+- **From the chat.** Ask "what changed in version 3 of my report?" and Jarvis
+  answers from its own record, line by line. "Put it back to version 2"
+  restores it.
+- **Where they are kept.** The last 50 versions of a document (each save of
+  what you type is one), or 30 days, on this PC only, and not in backups (as
+  before).
+
+---
+
 ## Hold to talk, and "Hey Jarvis" if you want it (v1.730.0)
 
 Two more ways to talk to Iron Jarvis from any program. Both start off, and

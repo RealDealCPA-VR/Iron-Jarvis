@@ -9,24 +9,35 @@ changed since, counts as yours), the chat turn, and one line of what changed.
 
 * The first version is the file as it was before the first change on the
   canvas. A file changed somewhere else since its last version (in Word, by
-  an Undo) gets a version of its own before the next change, so nothing is
-  ever lost by stepping back.
+  an Undo, by a change Jarvis made from the chat to the whole file) gets a
+  version of its own before the next change, so nothing is ever lost by
+  going back. Its words say only "changed outside the canvas".
 * Restoring a version writes its copy back (``atomic_write_bytes``) as a NEW
   version, so a restore can itself be undone by restoring the one before.
 * D-34.1: the last 50 versions of each document, and none older than 30
   days, on this PC only: ``<home>/versions`` is left out of backups
   (``maintenance.py``). The newest version of a document is always kept. The
   sweep runs when a version is written and in the daily tidy (``daemon/app``).
+* 34-b: every writer of a canvas file (what the user types,
+  ``documents/user_edit``; a change Jarvis makes to a selected part,
+  ``office_tools.DocxEditTool._scoped``; a restore, here) checks the file and
+  writes it under ONE lock per file (:func:`file_lock`), so two of them never
+  both pass the "has it changed?" check and both write. A Word document open
+  in Word is not written here at all: Word holds it ("Open in Word: change
+  it there", ``office_live.word_has_open``).
 
 BLOCKING throughout: callers hop off the loop.
 """
 
 from __future__ import annotations
 
+import difflib
 import hashlib
 import logging
 import os
+import re
 import shutil
+import threading
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -47,6 +58,72 @@ KEEP_DAYS = 30
 MAX_COPY_BYTES = 200 * 1024 * 1024
 
 MADE_BY = ("jarvis", "you")
+
+#: 34-b: the words of a kept state nobody on the canvas made: the file before
+#: its first change here, and the file as it was found changed since. 34-b
+#: review: only what is known. Another program, an Undo and a change Jarvis
+#: makes from the chat to the whole file all change it without a version, and
+#: nothing records which of them it was.
+FIRST_WORDS = "as it was before the first change here"
+CHANGED_WORDS = "changed outside the canvas"
+
+#: 34-b review: the block ids a version's words may carry (a change Jarvis
+#: made says "replaced a table (t:1) with 2 tables", a markdown one "replaced
+#: l:3-5 with 4 lines"). A user reads words, never ids (``plain_words``).
+_IDS_IN_BRACKETS = re.compile(r"\s*\((?:[ptx]:[1-9]\d{0,5})(?:,\s*[ptx]:[1-9]\d{0,5})*\)")
+_MD_LINES_ID = re.compile(r"(?<![\w:])l:([1-9]\d{0,6})-([1-9]\d{0,6})(?![\w-])")
+
+#: 34-b: what a restore says when Word has the document open.
+RESTORE_IN_WORD = (
+    "This document is open in Word, so it was not changed here: close it in Word "
+    "first, then restore this version."
+)
+
+
+class OpenInWord(OSError):
+    """A canvas write refused because Word has the document open (34-b). Its
+    message is a sentence for the user (``core/failures.own_sentence`` keeps
+    it: the class lives in this package)."""
+
+
+_LOCKS_GUARD = threading.Lock()
+_LOCKS: "dict[str, threading.RLock]" = {}
+
+
+def _lock_key(path: "str | Path") -> str:
+    """The file itself, whatever the spelling: links followed, case folded on
+    Windows (the canvas, the chat's folder and a version's row may spell one
+    file three ways)."""
+    try:
+        p = os.path.realpath(os.path.abspath(str(path)))
+    except (OSError, ValueError):
+        p = os.path.abspath(str(path))
+    return os.path.normcase(os.path.normpath(p))
+
+
+def file_lock(path: "str | Path") -> "threading.RLock":
+    """34-b: THE lock every canvas writer holds while it checks the file and
+    writes it (``with file_lock(path): ...``). One per file, kept for the
+    process's life (a few bytes each). Re-entrant, so a writer may call
+    another that takes it too."""
+    key = _lock_key(path)
+    with _LOCKS_GUARD:
+        lock = _LOCKS.get(key)
+        if lock is None:
+            lock = threading.RLock()
+            _LOCKS[key] = lock
+        return lock
+
+
+def open_in_word(path: "str | Path") -> bool:
+    """Whether Word has *path* open now (``office_live.word_has_open``).
+    Never raises: a check that cannot answer says no."""
+    try:
+        from .office_live import word_has_open
+
+        return bool(word_has_open(path))
+    except Exception:  # noqa: BLE001
+        return False
 
 
 class DocVersion(SQLModel, table=True):
@@ -84,6 +161,26 @@ def _sha(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def as_dict(v: DocVersion) -> "dict[str, Any]":
+    """One version as the canvas and the tools read it."""
+    return _row(v)
+
+
+def plain_words(words: str) -> str:
+    """34-b review: a version's words as a user reads them, with no block id
+    in them: "replaced a table (t:1) with 2 tables" reads "replaced a table
+    with 2 tables", "replaced l:3-5 with 4 lines" reads "replaced lines 3 to 5
+    with 4 lines". Every reader of a version (the canvas's Versions list and
+    version line, ``document_versions``) gets them through :func:`_row`, rows
+    kept before this release included; the row itself keeps what was written."""
+
+    def lines(m: "re.Match[str]") -> str:
+        a, b = m.group(1), m.group(2)
+        return f"line {a}" if a == b else f"lines {a} to {b}"
+
+    return _MD_LINES_ID.sub(lines, _IDS_IN_BRACKETS.sub("", str(words or "")))
+
+
 def _row(v: DocVersion) -> "dict[str, Any]":
     return {
         "id": v.id,
@@ -91,7 +188,7 @@ def _row(v: DocVersion) -> "dict[str, Any]":
         "sha256": v.sha256,
         "size": v.size,
         "made_by": v.made_by,
-        "words": v.words,
+        "words": plain_words(v.words),
         "created_at": v.created_at.isoformat() if v.created_at else "",
     }
 
@@ -164,12 +261,18 @@ def record(
 
 def keep_current(engine: Any, home: "str | Path", path: "str | Path") -> "DocVersion | None":
     """Before a change: keep the file as it is now, as YOURS, when no version
-    holds it yet (the first change, or the file changed elsewhere since)."""
+    holds it yet (the first change, or the file changed elsewhere since). 34-b:
+    it says which of the two it is, so the Versions list never shows a
+    nameless row."""
     try:
         data = Path(path).read_bytes()
     except OSError:
         return None
-    return record(engine, home, path, data, made_by="you")
+    try:
+        had = bool(versions_of(engine, path))
+    except Exception:  # noqa: BLE001 — record() says so if the store is down
+        had = False
+    return record(engine, home, path, data, made_by="you", words=CHANGED_WORDS if had else FIRST_WORDS)
 
 
 def listing(engine: Any, path: "str | Path") -> "dict[str, Any]":
@@ -196,6 +299,209 @@ def read_copy(v: DocVersion) -> bytes:
     return data
 
 
+#: Lines a comparison names before it says how many more there are.
+COMPARE_LINES_MAX = 200
+
+#: 34-b review (round 4): the most items (lines, or a paragraph's words) a
+#: side that one ``difflib`` comparison is given. Its matcher grows with the
+#: cube of a side when items repeat (blank lines, spaces): 200 a side takes
+#: about 0.04 s at worst here, 5,000 took 202 s...
+DIFF_PIECE_MAX = 200
+#: ...and the most cells (items a side multiplied) all its comparisons in one
+#: diff are given together (about 0.4 s at worst). A stretch past either is
+#: one change: every item of both sides once, coarser and never wrong.
+DIFF_CELLS_MAX = 400_000
+#: How deep the stretches between anchor lines are split again.
+_DIFF_DEPTH_MAX = 64
+
+
+def bounded_opcodes(a: "list[Any]", b: "list[Any]") -> "list[tuple[str, int, int, int, int]]":
+    """34-b review (round 4): ``difflib``'s opcodes for *a* → *b*, in a
+    bounded time whatever the input, for both diffs this phase runs (the
+    chat's Compare, :func:`compare`, and the word diff of what the user types,
+    ``user_edit._changes``, under the file's lock). The items both sides share
+    at the start and at the end are set aside first; a middle of at most
+    :data:`DIFF_PIECE_MAX` items a side goes through ``difflib`` while
+    :data:`DIFF_CELLS_MAX` lasts; a longer middle is cut at the items that
+    occur once on each side, in the same order (the longest such chain, as
+    the canvas's ``lib/diff`` does), and each stretch between them is diffed
+    the same way. Anything left is one ``replace``. Neighbouring changes are
+    joined, as ``difflib`` gives them."""
+    budget = [DIFF_CELLS_MAX]
+    out: list[tuple[str, int, int, int, int]] = []
+    _diff_into(out, a, b, 0, len(a), 0, len(b), budget, 0)
+    return _joined(out)
+
+
+def _diff_into(out: "list[Any]", a: "list[Any]", b: "list[Any]", i0: int, i1: int, j0: int, j1: int,
+               budget: "list[int]", depth: int) -> None:
+    h = 0
+    while i0 + h < i1 and j0 + h < j1 and a[i0 + h] == b[j0 + h]:
+        h += 1
+    if h:
+        out.append(("equal", i0, i0 + h, j0, j0 + h))
+    i0, j0 = i0 + h, j0 + h
+    t = 0
+    while i0 < i1 - t and j0 < j1 - t and a[i1 - 1 - t] == b[j1 - 1 - t]:
+        t += 1
+    _diff_middle(out, a, b, i0, i1 - t, j0, j1 - t, budget, depth)
+    if t:
+        out.append(("equal", i1 - t, i1, j1 - t, j1))
+
+
+def _diff_middle(out: "list[Any]", a: "list[Any]", b: "list[Any]", i0: int, i1: int, j0: int, j1: int,
+                 budget: "list[int]", depth: int) -> None:
+    n, m = i1 - i0, j1 - j0
+    if not n and not m:
+        return
+    if not n:
+        out.append(("insert", i0, i0, j0, j1))
+        return
+    if not m:
+        out.append(("delete", i0, i1, j0, j0))
+        return
+    if n <= DIFF_PIECE_MAX and m <= DIFF_PIECE_MAX:
+        if n * m <= budget[0]:
+            budget[0] -= n * m
+            matcher = difflib.SequenceMatcher(None, a[i0:i1], b[j0:j1], autojunk=False)
+            for tag, a1, a2, b1, b2 in matcher.get_opcodes():
+                out.append((tag, i0 + a1, i0 + a2, j0 + b1, j0 + b2))
+            return
+    elif depth < _DIFF_DEPTH_MAX:
+        chain = _anchors(a, b, i0, i1, j0, j1)
+        if chain:
+            pi, pj = i0, j0
+            for i, j in chain:
+                _diff_into(out, a, b, pi, i, pj, j, budget, depth + 1)
+                out.append(("equal", i, i + 1, j, j + 1))
+                pi, pj = i + 1, j + 1
+            _diff_into(out, a, b, pi, i1, pj, j1, budget, depth + 1)
+            return
+    out.append(("replace", i0, i1, j0, j1))
+
+
+def _anchors(a: "list[Any]", b: "list[Any]", i0: int, i1: int, j0: int, j1: int) -> "list[tuple[int, int]]":
+    """The items that occur exactly once in ``a[i0:i1]`` and once in
+    ``b[j0:j1]``, as the longest chain whose places rise on both sides
+    (patience sorting)."""
+    import bisect
+
+    once_a: dict[Any, int] = {}
+    for i in range(i0, i1):
+        once_a[a[i]] = -1 if a[i] in once_a else i
+    once_b: dict[Any, int] = {}
+    for j in range(j0, j1):
+        once_b[b[j]] = -1 if b[j] in once_b else j
+    pairs = [(i, once_b[x]) for x, i in once_a.items() if i >= 0 and once_b.get(x, -1) >= 0]
+    pairs.sort()
+    tails: list[int] = []  # the j of the last pair of the best chain of each length
+    tail_at: list[int] = []  # ...and that pair's index
+    before = [-1] * len(pairs)
+    for k, (_i, j) in enumerate(pairs):
+        pos = bisect.bisect_left(tails, j)
+        if pos:
+            before[k] = tail_at[pos - 1]
+        if pos == len(tails):
+            tails.append(j)
+            tail_at.append(k)
+        else:
+            tails[pos] = j
+            tail_at[pos] = k
+    chain: list[tuple[int, int]] = []
+    k = tail_at[-1] if tail_at else -1
+    while k >= 0:
+        chain.append(pairs[k])
+        k = before[k]
+    return chain[::-1]
+
+
+def _joined(ops: "list[tuple[str, int, int, int, int]]") -> "list[tuple[str, int, int, int, int]]":
+    out: list[tuple[str, int, int, int, int]] = []
+    for op in ops:
+        if op[1] == op[2] and op[3] == op[4]:
+            continue
+        if out and (out[-1][0] == "equal") == (op[0] == "equal"):
+            _tag, i1, _i2, j1, _j2 = out[-1]
+            i2, j2 = op[2], op[4]
+            tag = "equal" if op[0] == "equal" else (
+                "replace" if i2 > i1 and j2 > j1 else "delete" if i2 > i1 else "insert"
+            )
+            out[-1] = (tag, i1, i2, j1, j2)
+        else:
+            out.append(op)
+    return out
+
+
+def version_read(v: DocVersion) -> "tuple[list[str], bool, str]":
+    """A kept version's text, line by line, read WHOLE from its sha-checked
+    copy (``blocks.compare_read``): ``(lines, cut, unread)``. 34-b review:
+    never the canvas's capped tree, so a change past its 3000th part or a
+    table's 400th row is compared too; round 4: ``unread`` marks what the
+    lines leave out, apart from the look, the settings and the properties."""
+    import tempfile
+
+    from .blocks import compare_read
+
+    data = read_copy(v)
+    with tempfile.TemporaryDirectory(prefix="ij-version-") as tmp:
+        copy = Path(tmp) / f"v{v.n}{Path(v.path).suffix.lower()}"
+        copy.write_bytes(data)
+        return compare_read(copy)
+
+
+def version_lines(v: DocVersion) -> "tuple[list[str], bool]":
+    """``(lines, cut)`` of :func:`version_read`."""
+    lines, cut, _unread = version_read(v)
+    return lines, cut
+
+
+def compare(engine: Any, path: "str | Path", n: int) -> "dict[str, Any]":
+    """34-b: what changed in version *n* of *path*, compared with the kept
+    version before it, line by line: ``{n, before, removed, added, lines,
+    more, cut, compared}`` where ``lines`` is ``[("-" | "+", text)]`` in
+    document order (at most :data:`COMPARE_LINES_MAX`; ``more`` counts the
+    rest). Both versions are read whole; ``cut`` says one was longer than
+    ``blocks.COMPARE_MAX_LINES`` lines (or ``COMPARE_MAX_CHARS``) and only
+    its first ``compared`` lines were read, so the answer covers only the
+    first part (and must never say no words changed). Round 4: the diff is
+    :func:`bounded_opcodes` (bounded whatever the two versions hold), and
+    ``other_changed`` says the lines are the same but what Compare does not
+    read (besides the look, the settings and the properties) is not
+    (``blocks.compare_read``'s mark), so "No words changed" is never said
+    over it. Raises ``LookupError`` in words when there is no such version
+    or none before it."""
+    rows = versions_of(engine, path)
+    name = Path(str(path)).name
+    idx = next((i for i, r in enumerate(rows) if r.n == n), None)
+    if idx is None:
+        have = ", ".join(str(r.n) for r in rows) or "none"
+        raise LookupError(f"{name} has no version {n} (kept: {have})")
+    if idx == 0:
+        raise LookupError(f"version {n} is the first kept version of {name}, so there is none before it to compare with")
+    before, after = rows[idx - 1], rows[idx]
+    (a, cut_a, unread_a), (b, cut_b, unread_b) = version_read(before), version_read(after)
+    cut = cut_a or cut_b
+    # How many lines were read of the version(s) that were cut short.
+    compared = min(len(x) for x, c in ((a, cut_a), (b, cut_b)) if c) if cut else max(len(a), len(b))
+    lines: list[tuple[str, str]] = []
+    removed = added = 0
+    for tag, i1, i2, j1, j2 in bounded_opcodes(a, b):
+        if tag == "equal":
+            continue
+        for line in a[i1:i2]:
+            lines.append(("-", line))
+            removed += 1
+        for line in b[j1:j2]:
+            lines.append(("+", line))
+            added += 1
+    return {
+        "n": after.n, "before": before.n, "removed": removed, "added": added,
+        "lines": lines[:COMPARE_LINES_MAX], "more": max(0, len(lines) - COMPARE_LINES_MAX),
+        "cut": cut, "compared": compared,
+        "other_changed": not cut and not lines and unread_a != unread_b,
+    }
+
+
 def restore(engine: Any, home: "str | Path", version_id: str) -> "dict[str, Any]":
     """Write a version back to its file as a NEW version. The file as it is
     now is kept first when no version holds it, so the restore can be undone
@@ -204,8 +510,17 @@ def restore(engine: Any, home: "str | Path", version_id: str) -> "dict[str, Any]
     v = get_version(engine, version_id)
     if v is None:
         raise LookupError("that version is not kept any more")
-    data = read_copy(v)
     target = Path(v.path)
+    # 34-b: the check and the write under the file's one lock, and never a
+    # write over a Word document that Word has open.
+    with file_lock(target):
+        if open_in_word(target):
+            raise OpenInWord(RESTORE_IN_WORD)
+        return _restore_locked(engine, home, v, target)
+
+
+def _restore_locked(engine: Any, home: "str | Path", v: DocVersion, target: Path) -> "dict[str, Any]":
+    data = read_copy(v)
     if keep_current(engine, home, target) is None and target.exists():
         # 34-a review: the file as it is now could not be kept (too large, a
         # read or disk fault). Writing over it would leave it kept nowhere, so

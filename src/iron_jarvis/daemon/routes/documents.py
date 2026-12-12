@@ -17,6 +17,7 @@ from ...core.failures import plain_failure
 from .. import app as _app
 from ..schemas import (
     BatchFolderBody,
+    BlockEditBody,
     DocEnhanceBody,
     DocumentOpenBody,
     ExcelGotoBody,
@@ -675,9 +676,77 @@ def register(app: FastAPI, d) -> None:
         if not is_canvas_file(p):
             raise HTTPException(status_code=422, detail="The canvas opens Word documents and markdown files.")
         try:
-            return blocks_of(p)
+            tree = blocks_of(p)
         except Exception as exc:  # noqa: BLE001
             raise HTTPException(status_code=422, detail=plain_failure("That file could not be read.", exc))
+        if p.suffix.lower() == ".docx":
+            # 34-b: Word holds a document it has open; the canvas then says
+            # "Open in Word: change it there" and nothing types into it here.
+            from ...documents.versions import open_in_word
+
+            tree["open_in_word"] = open_in_word(p)
+        return tree
+
+    @app.get("/documents/lines")
+    def document_lines(path: str) -> dict[str, Any]:
+        """34-b review: the file as it is now, line by line and WHOLE
+        (``documents/blocks.compare_lines``), for the canvas's Compare: the
+        block tree above stops at 3000 parts and a table's first 400 rows,
+        so a compare over it could miss a change. ``cut`` says even this read
+        stopped early; ``unread`` marks what the lines leave out besides the
+        look, the settings and the properties (round 4: the canvas says "No
+        words changed" only over equal marks). Sync: FastAPI runs it on the
+        threadpool."""
+        from ...documents.blocks import compare_read, file_sha256, is_canvas_file
+
+        p = _preview_path(path)
+        if not is_canvas_file(p):
+            raise HTTPException(status_code=422, detail="The canvas opens Word documents and markdown files.")
+        try:
+            lines, cut, unread = compare_read(p)
+            sha = file_sha256(p)
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(status_code=422, detail=plain_failure("That file could not be read.", exc))
+        return {"path": str(p), "lines": lines, "cut": cut, "unread": unread, "sha256": sha}
+
+    @app.post("/documents/blocks/edit")
+    async def document_blocks_edit(body: BlockEditBody) -> dict[str, Any]:
+        """34-b: what the user typed into one part of a document on the canvas
+        (``documents/user_edit.type_into``): only that part changes, in its
+        own look; the file as it was is kept as a version first and the typed
+        change is a version made by you. 409 when the file changed after the
+        canvas showed it (``base_sha256``) or Word has it open; 422 for a part
+        that cannot be typed into. Off the loop."""
+        from ...documents.user_edit import TypedEditRefused, type_into
+
+        p = await asyncio.to_thread(_preview_path, body.path)
+        try:
+            out = await asyncio.to_thread(
+                type_into, d.platform.engine, d.platform.config.home, p,
+                block=body.block, text=body.text, base_sha256=body.base_sha256,
+                row=body.row, column=body.column,
+            )
+        except TypedEditRefused as exc:
+            code = 409 if exc.code in ("changed", "open_in_word") else 422
+            raise HTTPException(status_code=code, detail=plain_failure("What you typed could not be saved.", exc))
+        except PermissionError as exc:
+            raise HTTPException(status_code=409, detail=plain_failure(
+                "This file could not be written, so what you typed was not saved. If it is open in "
+                "another program, close it there and try again.", exc,
+            ))
+        except Exception as exc:  # noqa: BLE001 — a real file must never crash the route
+            raise HTTPException(status_code=422, detail=plain_failure(
+                "What you typed could not be saved. Nothing was changed.", exc,
+            ))
+        if out.get("changed"):
+            try:
+                await d.platform.event_bus.publish(
+                    "document.version",
+                    {"path": out["path"], "n": (out.get("version") or {}).get("n", 0)},
+                )
+            except Exception:  # noqa: BLE001 — the canvas reads it again anyway
+                pass
+        return out
 
     @app.get("/documents/versions")
     def document_versions(path: str) -> dict[str, Any]:
@@ -718,6 +787,23 @@ def register(app: FastAPI, d) -> None:
             except Exception as exc:  # noqa: BLE001
                 raise HTTPException(status_code=422, detail=plain_failure("That version could not be read.", exc))
         return {**tree, "path": v.path, "name": Path(v.path).name, "version": v.n}
+
+    @app.get("/documents/versions/{version_id}/lines")
+    def document_version_lines(version_id: str) -> dict[str, Any]:
+        """34-b review: one kept version line by line and WHOLE
+        (``versions.version_lines``, the reader the chat's compare uses
+        too), for the canvas's Compare. ``cut`` says the read stopped early;
+        ``unread`` is the mark ``GET /documents/lines`` gives too."""
+        from ...documents.versions import version_read
+
+        v = _version_or_404(version_id)
+        try:
+            lines, cut, unread = version_read(v)
+        except (OSError, ValueError) as exc:
+            raise HTTPException(status_code=410, detail=plain_failure("That version could not be read.", exc))
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(status_code=422, detail=plain_failure("That version could not be read.", exc))
+        return {"path": v.path, "version": v.n, "lines": lines, "cut": cut, "unread": unread}
 
     @app.post("/documents/versions/{version_id}/restore")
     async def document_version_restore(version_id: str) -> dict[str, Any]:

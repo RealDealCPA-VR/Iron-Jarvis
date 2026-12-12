@@ -12,7 +12,7 @@
 
 ## v1.728.0
 
-**Run your saved workflows, and redact a PDF, from Claude desktop, Claude Code or Codex.** With **Let Claude desktop hand Jarvis tasks** turned on, on that app's row under Other tools, you can now say in that app "have Jarvis run my Monday workflow" or "have Jarvis redact this PDF".
+**Type into a document beside the chat, and look back through its versions.** The canvas beside the chat (a Word document or a markdown file, see "Change one part of a document, beside the chat") now takes your own typing too, and keeps every change as a **version** you can look back through. **Run your saved workflows, and redact a PDF, from Claude desktop, Claude Code or Codex.** With **Let Claude desktop hand Jarvis tasks** turned on, on that app's row under Other tools, you can now say in that app "have Jarvis run my Monday workflow" or "have Jarvis redact this PDF".
 
 ## v1.727.0
 

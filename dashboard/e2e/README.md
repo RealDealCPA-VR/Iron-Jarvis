@@ -274,3 +274,17 @@ The pending asks and the run history are stubbed; nothing connects a real
 app, nothing runs and nothing is pressed. No sideways pan, every part inside
 the window. `IJ_44B_FIT_OUT=<folder>` writes the measurements and a
 screenshot per case.
+
+`e2e/canvas-typing-fit.spec.ts` (next leaps 34-b) opens a Word document made
+for the run (in a folder of its own under the system's temporary folder,
+removed after) on the canvas beside the chat, at 390 × 844 with touch and at
+1280 × 800, against the scratch daemon's REAL document routes: typing into a
+paragraph (two taps on the phone, a double-click on the wide screen) and into
+a table cell, saved with Enter; the Versions list (who made each, its words
+with no part's id, Compare, Restore this version); Compare's +1 −1 and Back
+to the canvas; then Restore this version of the first. No sideways pan, every
+row, press and compared line inside the window, no error thrown on the page.
+In Edge's touch emulation a double tap also sends a double-click, so the
+phone case does not prove the two-tap detector (the vitest does).
+`IJ_34B_FIT_OUT=<folder>` writes the measurements, a screenshot per step and
+the console's errors.

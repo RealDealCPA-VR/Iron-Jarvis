@@ -527,6 +527,22 @@ class CanvasSelection(BaseModel):
         return v.strip().lower()[:64]
 
 
+class BlockEditBody(BaseModel):
+    """What the user typed into one part of a document on the canvas (next
+    leaps 34-b, ``POST /documents/blocks/edit``): the file, the block id, the
+    part's whole new text, the sha256 of the file the canvas showed, and for a
+    table the cell (row and column from 1). ``documents/user_edit.type_into``
+    checks and bounds every field; a text past its bound is refused there in
+    words, never cut."""
+
+    path: str = Field(default="", max_length=CANVAS_PATH_CHARS)
+    block: str = Field(default="", max_length=20)
+    text: str = Field(default="", max_length=400_000)
+    base_sha256: str = Field(default="", max_length=64)
+    row: int | None = Field(default=None, ge=1, le=100_000)
+    column: int | None = Field(default=None, ge=1, le=10_000)
+
+
 class PointedElement(BaseModel):
     """The element the user pointed at in the browser sidebar ("Point at it",
     v1.400.9): they clicked it in the page, the add-on's picker read what a
