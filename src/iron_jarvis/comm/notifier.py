@@ -1364,11 +1364,23 @@ class Notifier:
         channels: list[str] | None = None,
         *,
         buttons: "dict[str, list[tuple[str, str]]] | None" = None,
+        link: str = "",
     ) -> dict[str, dict[str, Any]]:
         """Send ``message`` to ``channels`` (or the default/all) and report results.
 
         ``buttons`` (10-b): per destination name, the buttons under the
-        message; a destination not named gets the words alone."""
+        message; a destination not named gets the words alone.
+
+        H-24: the message's own text is data. A copy of the phone link's
+        words in it is made harmless (``phone/links.defang``) before it goes
+        anywhere, and ``link`` (from :meth:`notify_linked` only) is then
+        added as the last line, so the only line that reads as Iron Jarvis's
+        link is the one Iron Jarvis adds."""
+        from ..phone.links import defang, with_link
+
+        message = defang(message)
+        if link:
+            message = with_link(message, link)
         results: dict[str, dict[str, Any]] = {}
         for name in self._targets(channels):
             channel = self._channels.get(name)
@@ -1391,23 +1403,30 @@ class Notifier:
         buttons: "dict[str, list[tuple[str, str]]] | None" = None,
     ) -> dict[str, dict[str, Any]]:
         """Next leaps 11-c (D-11.3): :meth:`notify`, with ``link`` as the
-        message's last line on each PHONE destination
-        (``phone/links.is_phone_destination``: Telegram, Slack, Discord,
-        email); "This PC" and every other destination get the message as it
-        is. An empty ``link`` is :meth:`notify` exactly."""
+        message's last line on each destination that reaches the owner ALONE
+        (H-24, ``phone/links.link_names``: a Slack direct message, a
+        Telegram private chat, an email to the address the email account
+        signs in with); every other destination (a channel, a group, a
+        webhook, another person's address, one Iron Jarvis cannot tell,
+        "This PC") gets the message as it is. An empty ``link`` is
+        :meth:`notify` exactly."""
         if not link:
             return self.notify(message, channels, buttons=buttons) if buttons else self.notify(message, channels)
-        from ..phone.links import is_phone_destination, with_link
+        from ..phone.links import link_names
 
         targets = self._targets(channels)
-        phone = [n for n in targets if is_phone_destination(self._channels.get(n))]
-        rest = [n for n in targets if n not in phone]
+        alone = set(link_names(dict(self._channels), [n for n in targets if n in self._channels]))
+        phone = [n for n in targets if n in alone]
+        rest = [n for n in targets if n not in alone]
         results: dict[str, dict[str, Any]] = {}
-        for names, words in ((rest, message), (phone, with_link(message, link))):
+        for names, linked in ((rest, False), (phone, True)):
             if not names:
                 continue
             row = {n: b for n, b in (buttons or {}).items() if n in names}
-            got = self.notify(words, names, buttons=row) if row else self.notify(words, names)
+            kw: dict[str, Any] = {"link": link} if linked else {}
+            if row:
+                kw["buttons"] = row
+            got = self.notify(message, names, **kw)
             if isinstance(got, dict):
                 results.update(got)
         return results
@@ -1415,16 +1434,17 @@ class Notifier:
     def link_for(self, event: Any, targets: list[str] | None = None) -> str:
         """The link an alert about ``event`` ends with on a phone destination
         (:attr:`page_link`), "" for none, and "" without asking when none of
-        ``targets`` (when given) is a phone destination. BLOCKING (the bus
-        runs alerts off the loop). Never raises."""
+        ``targets`` (when given) reaches the owner alone (H-24,
+        ``phone/links.link_names``). BLOCKING (the bus runs alerts off the
+        loop). Never raises."""
         fn = self.page_link
         if fn is None:
             return ""
         try:
             if targets is not None:
-                from ..phone.links import is_phone_destination
+                from ..phone.links import link_names
 
-                if not any(is_phone_destination(self._channels.get(n)) for n in targets):
+                if not link_names(dict(self._channels), [n for n in targets if n in self._channels]):
                     return ""
             return str(fn(event) or "")
         except Exception:  # noqa: BLE001 — an alert never fails over its link

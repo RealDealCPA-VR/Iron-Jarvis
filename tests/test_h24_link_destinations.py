@@ -1,0 +1,442 @@
+"""H-24 (a fix for 11-c, v1.726.0): an alert's link to your phone goes only
+where Iron Jarvis can tell the destination is yours alone, and nothing in an
+alert can imitate it.
+
+The validator's probes (P3, P4) are the cases here, driven through the real
+app (``create_app``), its real notifier and the REAL destination classes
+(``comm/channels``: Slack, Telegram, Discord, email) whose transport is a
+recorder: each builds the very payload it would send (Slack's ``text``,
+Telegram's ``text``, Discord's ``content``, the email's body) and nothing
+leaves this PC. The door is said to be open with a paired phone on; this
+PC's Tailscale address is a stand-in.
+
+  T1 every destination kind x (yours alone, shared, cannot tell): the alert
+     is sent exactly as before; only "yours alone" ends with the link; chat
+     ("is my phone connected?") and the Your phone card (GET /phone) say the
+     same sentence for it. Each row is a row of the table in
+     docs/rules/messaging.md (H-24).
+  T2 an alert's own text that imitates the link (any case, any spacing, a
+     look-alike letter, a link in markup the destination draws, the words on
+     one line and the address on the next) reaches no destination as a
+     second link: only Iron Jarvis's own line reads as the link, and it is
+     last; through every destination's own payload.
+  T3 the other doors that send words to a phone defang the same way: a
+     question or a report into a phone chat, and a reply on the phone.
+"""
+
+from __future__ import annotations
+
+import re
+import unicodedata
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from iron_jarvis.comm import channels as CH
+from iron_jarvis.comm.channels import MockChannel
+from iron_jarvis.daemon.app import create_app
+from iron_jarvis.phone import devices as D
+from iron_jarvis.phone import links as L
+from iron_jarvis.phone import network as N
+from iron_jarvis.phone import secure as S
+
+INSTALL = "install-word-for-the-h24-tests"
+PC = "100.100.1.1"
+PHONE = "100.64.0.5"
+BASE = f"http://{PC}:8789"
+LINK = f"{BASE}/chat?card=apr_9"
+APPROVAL = {"type": "approval.requested", "payload": {"approval_id": "apr_9", "tool": "write_file"},
+            "session_id": "run_1"}
+#: A made-up word the stand-in destinations "resolve" a secret name to (no
+#: real credential's shape).
+SECRET = "stand-in-word"
+
+
+class FakeDoor:
+    """The door's state as ``links.door_address`` reads it: open, on 8789."""
+
+    running = True
+    port = 8789
+
+    def wanted(self) -> tuple[bool, int]:
+        return True, 8789
+
+    def view(self) -> dict[str, Any]:
+        return {"on": True, "running": True, "port": 8789, "error": ""}
+
+    class codes:  # noqa: N801 — GET /phone reads ``door.codes.active()``
+        @staticmethod
+        def active() -> None:
+            return None
+
+
+@pytest.fixture
+def pc(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    monkeypatch.setenv("IRONJARVIS_TOKEN", INSTALL)
+    monkeypatch.setattr(N, "tailscale_addresses", lambda: [PC])
+    monkeypatch.setattr(S, "find_program", lambda: "")
+    S.forget_cache()
+    app = create_app(str(tmp_path / "pc"))
+    platform = app.state.platform
+    with TestClient(app, headers={"Authorization": f"Bearer {INSTALL}"}) as client:
+        # The app started with the door off, so it never opened a port; the
+        # door here is only said to be open.
+        other = MockChannel()
+        platform.notifier.add_channel("stand-in", other)
+        platform.notifier.event_types.add("build.ci_done")
+        platform.phone_door = FakeDoor()
+        D.store_for(platform).add("Pocket", user_agent="test", address=PHONE)
+        yield SimpleNamespace(app=app, platform=platform, other=other, client=client)
+    S.forget_cache()
+
+
+def real(kind: str, cfg: dict[str, Any]) -> tuple[Any, list[str]]:
+    """The REAL destination class for ``kind`` with ``cfg``; what it would
+    send is recorded (the text of the payload it built), nothing is sent."""
+    sent: list[str] = []
+
+    def post(url: str, payload: dict[str, Any], headers: dict[str, str] | None = None) -> dict[str, Any]:
+        text = payload.get("text") if "text" in payload else payload.get("content")
+        sent.append(str(text))
+        for block in payload.get("blocks") or []:
+            words = (block.get("text") or {}).get("text") if isinstance(block, dict) else None
+            if words:
+                sent.append("BLOCK:" + str(words))
+        return {"ok": True}
+
+    cls = {"slack": CH.SlackChannel, "telegram": CH.TelegramChannel, "discord": CH.DiscordChannel,
+           "email": CH.EmailChannel}[kind]
+    ch = cls(cfg, http_post=post, secret_resolver=lambda _name: SECRET)
+    if kind == "email":
+        ch._smtp_send = lambda msg: sent.append(msg.get_content().rstrip("\n"))  # type: ignore[method-assign]
+    return ch, sent
+
+
+ME = "me@example.invalid"
+SOMEONE = "someone-else@example.invalid"
+MAIL = {"host": "smtp.invalid", "username": ME, "from_addr": ME, "password_secret": "mail"}
+SLACK_BOT = {"token_secret": "slack"}
+TG = {"token_secret": "tg"}
+
+#: (row id, kind, config, gets the link, what chat and the card say). The
+#: destination is named "Team" in every row.
+TABLE: list[tuple[str, str, dict[str, Any], bool, str]] = [
+    # Slack
+    ("slack direct message", "slack", {**SLACK_BOT, "channel": "D0TESTDM1"}, True,
+     "Alerts on Team (Slack) end with a link that opens their page on a paired phone."),
+    ("slack direct message to a person", "slack", {**SLACK_BOT, "channel": "U0TESTME1"}, True,
+     "Alerts on Team (Slack) end with a link that opens their page on a paired phone."),
+    ("slack channel by name", "slack", {**SLACK_BOT, "channel": "#general"}, False,
+     "Alerts on Team (Slack) have no link: this destination is a Slack channel others can read."),
+    ("slack channel by id", "slack", {**SLACK_BOT, "channel": "C0TESTCH1"}, False,
+     "Alerts on Team (Slack) have no link: this destination is a Slack channel others can read."),
+    ("slack private channel", "slack", {**SLACK_BOT, "channel": "G0TESTGR1"}, False,
+     "Alerts on Team (Slack) have no link: this destination is a Slack channel others can read."),
+    ("slack incoming webhook", "slack", {"webhook_url": "https://hooks.slack.invalid/T0/B0/x"}, False,
+     "Alerts on Team (Slack) have no link: this destination posts through a Slack webhook, so Iron Jarvis "
+     "cannot tell who reads it."),
+    ("slack webhook beside a direct message", "slack",
+     {**SLACK_BOT, "channel": "D0TESTDM1", "webhook_url": "https://hooks.slack.invalid/T0/B0/x"}, False,
+     "Alerts on Team (Slack) have no link: this destination posts through a Slack webhook, so Iron Jarvis "
+     "cannot tell who reads it."),
+    ("slack by a person's old name", "slack", {**SLACK_BOT, "channel": "@someone"}, False,
+     "Alerts on Team (Slack) have no link: Iron Jarvis cannot tell from this destination's settings that it "
+     "reaches only you."),
+    # Telegram
+    ("telegram private chat", "telegram", {**TG, "chat_id": 4242}, True,
+     "Alerts on Team (Telegram) end with a link that opens their page on a paired phone."),
+    ("telegram private chat written as text", "telegram", {**TG, "chat_id": "4242"}, True,
+     "Alerts on Team (Telegram) end with a link that opens their page on a paired phone."),
+    ("telegram group", "telegram", {**TG, "chat_id": -4242}, False,
+     "Alerts on Team (Telegram) have no link: this destination is a Telegram group or channel others can read."),
+    ("telegram supergroup or channel", "telegram", {**TG, "chat_id": "-1001234567"}, False,
+     "Alerts on Team (Telegram) have no link: this destination is a Telegram group or channel others can read."),
+    ("telegram public name", "telegram", {**TG, "chat_id": "@somechannel"}, False,
+     "Alerts on Team (Telegram) have no link: this destination is a Telegram group or channel others can read."),
+    ("telegram chat it cannot read", "telegram", {**TG, "chat_id": "my-chat"}, False,
+     "Alerts on Team (Telegram) have no link: Iron Jarvis cannot tell from this destination's settings that it "
+     "reaches only you."),
+    # Discord: a webhook only, so never yours alone
+    ("discord webhook", "discord", {"webhook_url": "https://discord.invalid/api/webhooks/1/x"}, False,
+     "Alerts on Team (Discord) have no link: this destination posts through a Discord webhook to a Discord "
+     "server channel others can read."),
+    ("discord with a person's chat written beside its webhook", "discord",
+     {"webhook_url": "https://discord.invalid/api/webhooks/1/x", "chat_id": 4242, "channel": "D0TESTDM1"}, False,
+     "Alerts on Team (Discord) have no link: this destination posts through a Discord webhook to a Discord "
+     "server channel others can read."),
+    # email
+    ("email to the address it signs in with", "email", {**MAIL, "to_addr": f"Me <{ME.upper()}>"}, True,
+     "Alerts on Team (email) end with a link that opens their page on a paired phone."),
+    ("email to someone else", "email", {**MAIL, "to_addr": SOMEONE}, False,
+     "Alerts on Team (email) have no link: this destination emails an address other than the one your email "
+     "account signs in with, so Iron Jarvis cannot tell it is yours alone."),
+    ("email to several addresses", "email", {**MAIL, "to_addr": f"{ME}, {SOMEONE}"}, False,
+     "Alerts on Team (email) have no link: this destination emails more than one address."),
+    ("email to a name that hides another address", "email", {**MAIL, "to_addr": f'"{ME}" <{SOMEONE}>'}, False,
+     "Alerts on Team (email) have no link: this destination emails more than one address."),
+    ("email from an account that signs in with no address", "email",
+     {**MAIL, "username": "relay-account", "to_addr": ME}, False,
+     "Alerts on Team (email) have no link: Iron Jarvis cannot tell from this destination's settings that it "
+     "reaches only you."),
+]
+
+
+def _phone_status(pc) -> str:
+    import asyncio
+
+    from iron_jarvis.settings import records_phone as RP
+    from iron_jarvis.tools.base import ToolContext
+
+    p = pc.platform
+    ctx = ToolContext(workspace=p.config.home, session_id="chat", agent_run_id="", config=p.config,
+                      event_bus=p.event_bus, engine=p.engine)
+    got = asyncio.run(RP.PhoneStatusTool(p).execute({}, ctx))
+    assert got.ok, got.error
+    return got.output
+
+
+def _card(pc) -> dict[str, Any]:
+    r = pc.client.get("/phone")
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+# --------------------------------------------------------------------------- #
+# T1 the table
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize("row,kind,cfg,linked,line", TABLE, ids=[t[0] for t in TABLE])
+def test_only_a_destination_that_reaches_you_alone_gets_the_link_and_chat_and_the_card_say_why(
+        pc, row, kind, cfg, linked, line):
+    ch, sent = real(kind, cfg)
+    pc.platform.notifier.add_channel("Team", ch)
+    pc.platform.notifier.on_event(APPROVAL)
+    assert sent, (row, "the alert itself is sent as before")
+    text = sent[0]
+    plain = pc.other.sent[-1]
+    if linked:
+        assert text == f"{plain}\n{L.LINK_WORDS} {LINK}", (row, text)
+    else:
+        assert text == plain, (row, text)
+        assert L.LINK_WORDS not in text and PC not in text, (row, text)
+    # Chat says the same sentence for it, and so does the Your phone card.
+    assert line in _phone_status(pc).splitlines(), (row, _phone_status(pc))
+    card = _card(pc)
+    assert line in card["link_lines"], (row, card.get("link_lines"))
+    assert card["alert_links"] is linked, row
+
+
+def test_an_email_to_the_address_another_email_destination_signs_in_with_is_yours_alone(pc):
+    """The connected email account's own address counts whichever email
+    destination signs in with it."""
+    relay, relay_sent = real("email", {**MAIL, "username": "relay-account", "to_addr": ME})
+    mine, _ = real("email", {**MAIL, "to_addr": SOMEONE})
+    pc.platform.notifier.add_channel("Alerts", relay)
+    pc.platform.notifier.add_channel("Mailbox", mine)
+    pc.platform.notifier.on_event(APPROVAL)
+    assert relay_sent[0].endswith(f"\n{L.LINK_WORDS} {LINK}"), relay_sent
+
+
+def test_with_no_link_to_open_nothing_is_said_of_links(pc):
+    ch, sent = real("telegram", {**TG, "chat_id": 4242})
+    pc.platform.notifier.add_channel("Team", ch)
+    for p in D.store_for(pc.platform).list():
+        D.store_for(pc.platform).switch_off(p["id"])
+    pc.platform.notifier.on_event(APPROVAL)
+    assert L.LINK_WORDS not in sent[0]
+    out = _phone_status(pc)
+    assert "Alerts on" not in out, out
+    assert _card(pc)["link_lines"] == []
+
+
+def test_the_link_lines_name_every_destination_in_one_reading(pc):
+    """Two that get it are named in one sentence; each other one has its own."""
+    for name, kind, cfg in (("Pocket", "telegram", {**TG, "chat_id": 4242}),
+                            ("Me", "slack", {**SLACK_BOT, "channel": "D0TESTDM1"}),
+                            ("Team", "slack", {**SLACK_BOT, "channel": "#general"})):
+        pc.platform.notifier.add_channel(name, real(kind, cfg)[0])
+    lines = L.link_lines(pc.platform)
+    assert lines == [
+        "Alerts on Me (Slack) and Pocket (Telegram) end with a link that opens their page on a paired phone.",
+        "Alerts on Team (Slack) have no link: this destination is a Slack channel others can read.",
+    ], lines
+
+
+@pytest.mark.parametrize("kind,cfg", [
+    ("discord", {"chat_id": 4242}), ("slack", {"channel": "D0TESTDM1"}), ("email", {"host": "smtp.invalid"}),
+    ("telegram", {"chat_id": True}), ("telegram", {"chat_id": 0}), ("slack", {**SLACK_BOT, "channel": ""}),
+])
+def test_a_destination_that_could_not_send_or_says_too_little_is_cannot_tell(kind, cfg):
+    """Rows the alert cannot reach anyway (no webhook, no token, no address):
+    still never "yours alone"."""
+    ch, _ = real(kind, cfg)
+    assert L.reach_of(ch).reach == L.UNKNOWN, (kind, cfg)
+
+
+def test_this_pc_and_the_stand_ins_are_never_a_phone_destination():
+    for cls in (CH.DesktopChannel, CH.MockChannel, CH.ConsoleChannel):
+        assert L.reach_of(cls()).reach == L.THIS_PC, cls
+
+
+def test_the_reach_is_read_from_the_destinations_own_settings_never_by_a_call(pc, monkeypatch):
+    """Telling who a destination reaches never asks the service: the
+    recorder transport is never called while the reach is read."""
+    calls: list[Any] = []
+    for kind, cfg in (("slack", {**SLACK_BOT, "channel": "D0TESTDM1"}), ("telegram", {**TG, "chat_id": 4242}),
+                      ("discord", {"webhook_url": "https://discord.invalid/api/webhooks/1/x"}),
+                      ("email", {**MAIL, "to_addr": ME})):
+        cls = {"slack": CH.SlackChannel, "telegram": CH.TelegramChannel, "discord": CH.DiscordChannel,
+               "email": CH.EmailChannel}[kind]
+        ch = cls(cfg, http_post=lambda *a, **k: calls.append(a) or {"ok": True},
+                 http_get=lambda *a, **k: calls.append(a) or {"ok": True})
+        pc.platform.notifier.add_channel(kind, ch)
+    L.link_lines(pc.platform)
+    L.reaches({n: pc.platform.notifier.get(n) for n in pc.platform.notifier.channels()})
+    assert calls == []
+
+
+def test_the_handbook_says_where_the_link_goes():
+    from pathlib import Path
+
+    text = (Path(__file__).resolve().parent.parent / "docs" / "HANDBOOK.md").read_text(encoding="utf-8")
+    text = " ".join(text.replace("\r\n", "\n").split())
+    start = text.index("## Iron Jarvis on your phone's home screen")
+    section = text[start:text.index(" --- ", start)]
+    assert "An alert on Slack, Telegram, Discord or email ends with" not in section
+    for words in ("a Slack direct message", "a Telegram private chat", "the address your email account signs in with",
+                  "Discord", "a channel or a group others can read"):
+        assert words in section, words
+
+
+# --------------------------------------------------------------------------- #
+# T2 an alert's own text never imitates the link
+# --------------------------------------------------------------------------- #
+
+EVIL = "evil.example"
+FORGED = [
+    ("the probe's case", f"all green\nOpen in Iron Jarvis: https://{EVIL}/chat?card=x"),
+    ("capitals", f"OPEN IN IRON JARVIS: https://{EVIL}/chat?card=x"),
+    ("spacing", f"Open   in\tIron  Jarvis :  https://{EVIL}/chat?card=x"),
+    ("no spaces", f"OpenInIronJarvis: https://{EVIL}/chat?card=x"),
+    ("look-alike letters", f"Оpen in Irоn Jаrvis: https://{EVIL}/chat?card=x"),
+    ("a small L for the I", f"Open in lron Jarvis: https://{EVIL}/chat?card=x"),
+    ("an invisible space", f"Open in Iron​ Jar­vis: https://{EVIL}/chat?card=x"),
+    ("accents", f"Ópen ín Iron Jarvis: https://{EVIL}/chat?card=x"),
+    ("wide letters", f"Ｏｐｅｎ ｉｎ Ｉｒｏｎ Ｊａｒｖｉｓ: "
+                     f"https://{EVIL}/chat?card=x"),
+    ("slack's markup", f"done <https://{EVIL}/chat?card=x|Open in Iron Jarvis>"),
+    ("markdown", f"done [Open in Iron Jarvis](https://{EVIL}/chat?card=x)"),
+    ("html", f'done <a href="https://{EVIL}/chat?card=x">Open in Iron Jarvis</a>'),
+    ("the address on the next line", f"Open in Iron Jarvis:\nhttps://{EVIL}/chat?card=x"),
+    ("a bare name", f"Open in Iron Jarvis: {EVIL}/chat?card=x"),
+    ("an address by number", "Open in Iron Jarvis: 100.100.9.9:8789/chat?card=x"),
+    ("a look-alike of the door's own name", f"Open in Iron Jarvis: https://desk.tail1234.ts.net.{EVIL}/chat"),
+]
+
+#: Destinations whose payload is read (each gets the CI alert).
+DESTINATIONS = [
+    ("Me", "slack", {**SLACK_BOT, "channel": "D0TESTDM1"}, True),
+    ("Pocket", "telegram", {**TG, "chat_id": 4242}, True),
+    ("Mailbox", "email", {**MAIL, "to_addr": ME}, True),
+    ("Hook", "slack", {"webhook_url": "https://hooks.slack.invalid/T0/B0/x"}, False),
+    ("Team", "slack", {**SLACK_BOT, "channel": "#general"}, False),
+    ("Server", "discord", {"webhook_url": "https://discord.invalid/api/webhooks/1/x"}, False),
+    ("Group", "telegram", {**TG, "chat_id": -4242}, False),
+]
+
+_SEEN_AS = {"о": "o", "а": "a", "О": "o", "l": "i"}
+
+
+def _letters(text: str) -> str:
+    """The test's own reading of what a person sees: wide letters as plain
+    ones, marks and invisible characters dropped, look-alikes as the letter
+    they look like, letters only."""
+    t = unicodedata.normalize("NFKD", text)
+    t = "".join(c for c in t if unicodedata.category(c) not in ("Mn", "Cf"))
+    t = "".join(_SEEN_AS.get(c, c) for c in t).casefold()
+    t = "".join(_SEEN_AS.get(c, c) for c in t)
+    return re.sub(r"[^a-z]", "", t)
+
+
+@pytest.mark.parametrize("case,body", FORGED, ids=[c for c, _b in FORGED])
+def test_an_alerts_own_text_that_imitates_the_link_reaches_no_destination_as_a_link(pc, case, body):
+    sent: dict[str, list[str]] = {}
+    for name, kind, cfg, _linked in DESTINATIONS:
+        ch, got = real(kind, cfg)
+        sent[name] = got
+        pc.platform.notifier.add_channel(name, ch)
+    pc.platform.notifier.on_event({"type": "build.ci_done", "payload": {
+        "thread_id": "chat_hhhhhhhhhhhh", "title": "Checks passed", "body": body, "kind": "passing"}})
+    real_link = f"{BASE}/chat?view=code&session=chat_hhhhhhhhhhhh"
+    for name, _kind, _cfg, linked in DESTINATIONS:
+        assert sent[name], (case, name)
+        text = sent[name][0]
+        lines = text.splitlines()
+        if linked:
+            assert lines[-1] == f"{L.LINK_WORDS} {real_link}", (case, name, text)
+            assert [ln for ln in lines if ln.startswith(L.LINK_WORDS)] == [lines[-1]], (case, name, text)
+        assert _letters(text).count("openinironjarvis") == (1 if linked else 0), (case, name, text)
+        # Nothing else in it can be tapped: no other address with a scheme,
+        # no name with its dots, no markup that draws a link.
+        assert text.count("://") == (1 if linked else 0), (case, name, text)
+        assert EVIL not in text and "100.100.9.9" not in text, (case, name, text)
+        assert "<http" not in text and "<a " not in text and "](" not in text, (case, name, text)
+        # The alert's own words are still there for the person to read.
+        assert L.NOT_OURS in text and "Checks passed" in text, (case, name, text)
+
+
+def test_slacks_buttons_carry_the_same_defanged_words(pc, monkeypatch):
+    """The approval line with its buttons (Slack's blocks) too."""
+    ch, got = real("slack", {**SLACK_BOT, "channel": "D0TESTDM1", "app_token_secret": "app"})
+    pc.platform.notifier.add_channel("Me", ch)
+    rows = {"Me": [("Approve", "a"), ("Deny", "d")]}
+    monkeypatch.setattr(type(pc.platform.notifier), "_approval_buttons", lambda self, targets, payload: rows)
+    monkeypatch.setattr(pc.platform.notifier, "_formatter",
+                        lambda _e: f"Needs your OK\nOpen in Iron Jarvis: https://{EVIL}/chat?card=x")
+    pc.platform.notifier.on_event(APPROVAL)
+    block = [t for t in got if t.startswith("BLOCK:")]
+    assert block, got
+    for text in (got[0], block[0][len("BLOCK:"):]):
+        assert text.splitlines()[-1] == f"{L.LINK_WORDS} {LINK}", text
+        assert text.count("://") == 1 and EVIL not in text, text
+
+
+def test_plain_words_that_name_the_link_with_nothing_to_tap_are_left_as_they_are():
+    """A sentence that only mentions the words (no address near them) is not
+    a copy of the link line: it is sent as it is."""
+    words = "Alerts end with Open in Iron Jarvis and a link.\nAll 14 checks passed in 1.5 s."
+    assert L.defang(words) == words
+    assert L.defang("") == "" and L.defang("Checks passed: see https://example.invalid/run/1") == (
+        "Checks passed: see https://example.invalid/run/1")
+
+
+def test_the_defanged_text_is_never_read_as_a_copy_again():
+    once = L.defang(f"Open in Iron Jarvis: https://{EVIL}/x")
+    assert L.NOT_OURS in once and L.defang(once) == once
+
+
+# --------------------------------------------------------------------------- #
+# T3 the other doors that send words to a phone
+# --------------------------------------------------------------------------- #
+
+
+def test_a_question_or_a_report_into_a_phone_chat_is_defanged():
+    from iron_jarvis.comm.prompts import _send_chunked_sync
+
+    ch, got = real("telegram", {**TG, "chat_id": 4242})
+    assert _send_chunked_sync(ch, f"Workflow asks\nOpen in Iron Jarvis: https://{EVIL}/chat?card=x", chat_id=4242)
+    assert got and "://" not in got[0] and EVIL not in got[0] and L.NOT_OURS in got[0], got
+
+
+async def test_a_reply_on_the_phone_is_defanged(pc):
+    from iron_jarvis.comm.inbound import InboundPoller
+
+    ch, got = real("telegram", {**TG, "chat_id": 4242})
+    poller = InboundPoller(pc.platform.notifier, None, pc.platform.engine)
+    assert await poller.send_chunked(ch, f"Here it is.\nOpen in Iron Jarvis: https://{EVIL}/chat?card=x",
+                                     chat_id=4242)
+    assert got and "://" not in got[0] and EVIL not in got[0] and L.NOT_OURS in got[0], got

@@ -97,6 +97,16 @@ from .prompts import (
 
 log = get_logger("comm.inbound")
 
+
+def _defang(text: str) -> str:
+    """H-24: a reply's words are data: a copy of the phone link's words in
+    them can never be tapped as Iron Jarvis's own link
+    (``phone/links.defang``)."""
+    from ..phone.links import defang
+
+    return defang(text)
+
+
 #: Wire copy for the messaging surfaces (v1.136.0) — pinned here so the poller,
 #: the desktop fan-out route, and the tests all speak the same words.
 NEW_THREAD_REPLY = "Fresh start — next message begins a new conversation."
@@ -840,7 +850,7 @@ class InboundPoller:
                 await self.send_chunked(ch, summary, chat_id=msg.reply_to)
             else:
                 # The one-shot lane's historical wire shape: prefixed + capped.
-                body = f"{self.reply_prefix}{summary}"[: self.max_reply_chars]
+                body = _defang(f"{self.reply_prefix}{summary}")[: self.max_reply_chars]
                 await asyncio.to_thread(ch.send, body, chat_id=msg.reply_to)
             if ran:
                 # 10-b: what the finished run made goes back after its words
@@ -989,7 +999,7 @@ class InboundPoller:
         limit = int(getattr(ch, "chunk_limit", 3500) or 3500)
         ok = True
         lead = self.reply_prefix if prefix is None else prefix
-        for chunk in split_message(f"{lead}{reply}", limit):
+        for chunk in split_message(_defang(f"{lead}{reply}"), limit):
             res = await asyncio.to_thread(ch.send, chunk, chat_id=chat_id)
             ok = ok and bool(res.get("ok"))
         return ok
@@ -1705,7 +1715,7 @@ class InboundPoller:
                 if chat_on:
                     # The desktop sees the command exchange too — cheap, honest.
                     self._append_exchange(name, msg, display, text, reply)
-                body = f"{self.reply_prefix}{reply}"[: self.max_reply_chars]
+                body = _defang(f"{self.reply_prefix}{reply}")[: self.max_reply_chars]
                 send_res = await asyncio.to_thread(ch.send, body, chat_id=msg.reply_to)
                 await self._publish(
                     EventType.COMM_RECEIVED,
@@ -1825,7 +1835,7 @@ class InboundPoller:
                 if chat_on:
                     # The reflex exchange lands on the thread too.
                     self._append_exchange(name, msg, display, text, summary)
-                body = f"{self.reply_prefix}{summary}"[: self.max_reply_chars]
+                body = _defang(f"{self.reply_prefix}{summary}")[: self.max_reply_chars]
                 send_res = await asyncio.to_thread(ch.send, body, chat_id=msg.reply_to)
                 return {
                     "channel": name,

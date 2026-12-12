@@ -17,10 +17,25 @@ title line only, and gets the link too.
   has no Tailscale address. The secure address when the door has one
   (``phone/secure``), else ``http://<this PC's Tailscale address>:<port>``.
 * :func:`with_link`: the alert's line with the link as its last line.
-* :func:`is_phone_destination`: which destinations get the link. Every kind
-  of destination is classed here (:data:`PHONE_KINDS` or
+* :func:`is_phone_destination`: which destinations are of a phone kind. Every
+  kind of destination is classed here (:data:`PHONE_KINDS` or
   :data:`NOT_PHONE_KINDS`); ``tests/test_leap11c_alert_links.py`` fails on a
   destination kind that is in neither.
+* H-24, FAIL CLOSED: :func:`reach_of` says, from what a destination itself is
+  (its own settings, never a call to the service), whether an alert there
+  reaches you ALONE: a Slack direct message, a Telegram private chat, an
+  email to the address your email account signs in with. Only those get the
+  link (:func:`link_names`); a channel, a group, a webhook, another person's
+  address or several, and anything Iron Jarvis cannot tell, get the alert as
+  before with no link, and chat and the Your phone card say why
+  (:func:`link_lines`). The table is in ``docs/rules/messaging.md`` (H-24),
+  each row pinned by ``tests/test_h24_link_destinations.py``.
+* H-24: :func:`defang`: an alert's own text is data. Text that imitates
+  the link's words (any case, any spacing, a look-alike letter, a link in
+  markup the destination draws) and holds anything a phone would open is
+  made harmless: the words become :data:`NOT_OURS` and no address in that
+  text can be tapped, so the only line that reads as Iron Jarvis's link is
+  the one Iron Jarvis adds, last (``comm/notifier.Notifier.notify``).
 
 The doors that send such an alert, each reached by a test there: the
 notifier's alerts (``comm/notifier.Notifier._fan_out``, the approval card's
@@ -35,7 +50,10 @@ into a phone chat, a file and its follow-up line), so they carry no link.
 from __future__ import annotations
 
 import logging
-from typing import Any
+import re
+import unicodedata
+from dataclasses import dataclass
+from typing import Any, Iterable, Mapping
 from urllib.parse import parse_qs, quote, urlsplit
 
 from . import allowed as A
@@ -240,15 +258,17 @@ def with_link(line: str, link: str) -> str:
 
 
 def is_phone_destination(channel: Any) -> bool:
-    """Is ``channel`` a phone destination (its kind in :data:`PHONE_KINDS`)?"""
+    """Is ``channel`` of a phone destination's kind (in :data:`PHONE_KINDS`)?
+    H-24: being of that kind is not enough for the link; :func:`reach_of`
+    decides that."""
     if channel is None:
         return False
     return str(getattr(channel, "name", "") or "") in PHONE_KINDS
 
 
 def has_phone_destination(platform: Any) -> bool:
-    """Is any destination set up on this PC a phone destination (so an alert
-    could carry the link at all)? Never raises."""
+    """Is any destination set up on this PC of a phone destination's kind?
+    Never raises. (Whether one gets the link: :func:`link_lines`.)"""
     try:
         notifier = getattr(platform, "notifier", None)
         if notifier is None:
@@ -256,3 +276,341 @@ def has_phone_destination(platform: Any) -> bool:
         return any(is_phone_destination(notifier.get(n)) for n in notifier.channels())
     except Exception:  # noqa: BLE001 — cannot tell: say nothing of links
         return False
+
+
+# --------------------------------------------------------------------------- #
+# H-24: which destinations reach you alone (the only ones that get the link)
+# --------------------------------------------------------------------------- #
+
+#: An alert there reaches the owner alone: it gets the link.
+ALONE = "alone"
+#: Others can read it: never a link.
+SHARED = "shared"
+#: Iron Jarvis cannot tell from the destination's own settings: no link.
+UNKNOWN = "unknown"
+#: Not a phone destination ("This PC", the stand-ins): no link, nothing said.
+THIS_PC = "this_pc"
+
+#: Each phone kind as the user reads it.
+KIND_WORDS: dict[str, str] = {"slack": "Slack", "telegram": "Telegram", "discord": "Discord", "email": "email"}
+
+#: Why an alert on a destination has no link (after "Alerts on X have no
+#: link: "). Read from the destination's own settings only.
+WHY_SLACK_CHANNEL = "this destination is a Slack channel others can read."
+WHY_SLACK_WEBHOOK = "this destination posts through a Slack webhook, so Iron Jarvis cannot tell who reads it."
+WHY_TELEGRAM_GROUP = "this destination is a Telegram group or channel others can read."
+WHY_DISCORD = "this destination posts through a Discord webhook to a Discord server channel others can read."
+WHY_EMAIL_SEVERAL = "this destination emails more than one address."
+WHY_EMAIL_OTHER = (
+    "this destination emails an address other than the one your email account signs in with, so Iron Jarvis "
+    "cannot tell it is yours alone."
+)
+WHY_CANNOT_TELL = "Iron Jarvis cannot tell from this destination's settings that it reaches only you."
+
+#: What chat and the Your phone card say, while a link would open now.
+LINKS_ON = "Alerts on {names} end with a link that opens their page on a paired phone."
+NO_LINK = "Alerts on {name} have no link: {why}"
+
+_SLACK_DM = re.compile(r"D[A-Z0-9]{6,}")
+_SLACK_PERSON = re.compile(r"[UW][A-Z0-9]{6,}")
+_SLACK_CHANNEL_ID = re.compile(r"[CG][A-Z0-9]{6,}")
+_SLACK_NAME = re.compile(r"[a-z0-9][a-z0-9._-]*")
+
+
+@dataclass(frozen=True)
+class Reach:
+    """How far an alert on one destination reaches, and why it gets no link
+    ("" for :data:`ALONE` and :data:`THIS_PC`)."""
+
+    reach: str
+    why: str = ""
+
+
+def _text(value: Any) -> str:
+    return value.strip() if isinstance(value, str) else ""
+
+
+def _addresses(value: Any) -> tuple[list[str], int]:
+    """The addresses an email header value names (lower case), and how many
+    "@" it holds at all (a name that hides a second address still counts)."""
+    from email.utils import getaddresses
+
+    raw = ", ".join(str(v) for v in value) if isinstance(value, (list, tuple)) else _text(value)
+    if not raw:
+        return [], 0
+    got = [a.strip().lower() for _n, a in getaddresses([raw]) if "@" in (a or "")]
+    return got, raw.count("@")
+
+
+def own_addresses(channels: Iterable[Any]) -> frozenset[str]:
+    """The owner's own email addresses Iron Jarvis knows without asking
+    anyone: the address each email destination on this PC signs in with (its
+    ``username``, when that is an address). The profile holds no address."""
+    out: set[str] = set()
+    for ch in channels:
+        try:
+            if str(getattr(ch, "name", "") or "") != "email":
+                continue
+            got, ats = _addresses((getattr(ch, "config", None) or {}).get("username"))
+            if len(got) == 1 and ats == 1:
+                out.add(got[0])
+        except Exception:  # noqa: BLE001 — an unreadable one adds nothing
+            continue
+    return frozenset(out)
+
+
+def _slack(cfg: dict[str, Any]) -> Reach:
+    # Alerts go the way ``SlackChannel.send`` sends a line with no reply
+    # address: the webhook when one is set, else the bot token's channel.
+    if _text(cfg.get("webhook_url")):
+        return Reach(UNKNOWN, WHY_SLACK_WEBHOOK)
+    if not cfg.get("token_secret"):
+        return Reach(UNKNOWN, WHY_CANNOT_TELL)
+    where = _text(cfg.get("channel")).partition("|")[0].strip()
+    if _SLACK_DM.fullmatch(where) or _SLACK_PERSON.fullmatch(where):
+        return Reach(ALONE)
+    if where.startswith("#") or _SLACK_CHANNEL_ID.fullmatch(where) or _SLACK_NAME.fullmatch(where):
+        return Reach(SHARED, WHY_SLACK_CHANNEL)
+    return Reach(UNKNOWN, WHY_CANNOT_TELL)
+
+
+def _telegram(cfg: dict[str, Any]) -> Reach:
+    chat = cfg.get("chat_id")
+    if isinstance(chat, bool) or chat is None:
+        return Reach(UNKNOWN, WHY_CANNOT_TELL)
+    text = str(chat).strip()
+    if text.startswith("@"):
+        return Reach(SHARED, WHY_TELEGRAM_GROUP)  # a public group's or channel's name
+    if re.fullmatch(r"-?[0-9]{1,20}", text):
+        number = int(text)
+        if number > 0:
+            return Reach(ALONE)  # a person's own chat with the bot
+        if number < 0:
+            return Reach(SHARED, WHY_TELEGRAM_GROUP)
+    return Reach(UNKNOWN, WHY_CANNOT_TELL)
+
+
+def _email(cfg: dict[str, Any], own: frozenset[str]) -> Reach:
+    got, ats = _addresses(cfg.get("to_addr"))
+    if ats > 1 or len(got) > 1:
+        return Reach(SHARED, WHY_EMAIL_SEVERAL)
+    if len(got) != 1:
+        return Reach(UNKNOWN, WHY_CANNOT_TELL)
+    if got[0] in own:
+        return Reach(ALONE)
+    return Reach(UNKNOWN, WHY_EMAIL_OTHER if own else WHY_CANNOT_TELL)
+
+
+def reach_of(channel: Any, own: frozenset[str] = frozenset()) -> Reach:
+    """How far an alert on ``channel`` reaches, from its own settings only
+    (no call to the service). ``own``: :func:`own_addresses`. Fail closed:
+    anything not known to reach the owner alone is not :data:`ALONE`. Never
+    raises."""
+    try:
+        if channel is None:
+            return Reach(THIS_PC)
+        kind = str(getattr(channel, "name", "") or "")
+        if kind in NOT_PHONE_KINDS:
+            return Reach(THIS_PC)
+        cfg = getattr(channel, "config", None)
+        cfg = cfg if isinstance(cfg, dict) else {}
+        if kind == "slack":
+            return _slack(cfg)
+        if kind == "telegram":
+            return _telegram(cfg)
+        if kind == "email":
+            return _email(cfg, own)
+        if kind == "discord":
+            # A Discord destination is a webhook, and a webhook posts to a
+            # server channel; nothing here can tell a direct message.
+            return Reach(SHARED, WHY_DISCORD) if _text(cfg.get("webhook_url")) else Reach(UNKNOWN, WHY_CANNOT_TELL)
+        return Reach(UNKNOWN, WHY_CANNOT_TELL)
+    except Exception:  # noqa: BLE001 — cannot tell: no link
+        return Reach(UNKNOWN, WHY_CANNOT_TELL)
+
+
+def reaches(channels: Mapping[str, Any]) -> dict[str, Reach]:
+    """:func:`reach_of` for every destination in ``channels`` (name ->
+    destination). Never raises."""
+    own = own_addresses(list(channels.values()))
+    return {name: reach_of(ch, own) for name, ch in channels.items()}
+
+
+def link_names(channels: Mapping[str, Any], names: Iterable[str] | None = None) -> list[str]:
+    """The destinations among ``names`` (all of ``channels`` when None) whose
+    alerts get the link: those that reach the owner alone."""
+    got = reaches(channels)
+    wanted = list(channels) if names is None else list(names)
+    return [n for n in wanted if n in got and got[n].reach == ALONE]
+
+
+def _notifier_channels(notifier: Any) -> dict[str, Any]:
+    return {n: notifier.get(n) for n in notifier.channels()}
+
+
+def any_link_destination(notifier: Any) -> bool:
+    """Does any destination set up here get the link? Never raises."""
+    try:
+        return bool(link_names(_notifier_channels(notifier)))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def destination_label(name: str, channel: Any) -> str:
+    """"Iron-Jarvis (Slack)": the destination's own name and its kind."""
+    kind = KIND_WORDS.get(str(getattr(channel, "name", "") or ""), "")
+    if not kind or str(name).strip().casefold() == kind.casefold():
+        return str(name) or kind
+    return f"{name} ({kind})"
+
+
+def _and(items: list[str]) -> str:
+    if len(items) <= 1:
+        return "".join(items)
+    return ", ".join(items[:-1]) + " and " + items[-1]
+
+
+def link_lines(platform: Any) -> list[str]:
+    """What chat (``phone_status``) and the Your phone card say of the links,
+    one sentence each, while a link would open now (:func:`door_address`):
+    which destinations' alerts end with it, and why each other phone
+    destination's do not. [] while no link would open, or no phone
+    destination is set up. BLOCKING (the door's address). Never raises."""
+    try:
+        notifier = getattr(platform, "notifier", None)
+        if notifier is None:
+            return []
+        channels = _notifier_channels(notifier)
+        got = reaches(channels)
+        phone = sorted(n for n, r in got.items() if r.reach != THIS_PC)
+        if not phone or not door_address(platform):
+            return []
+        on = [destination_label(n, channels[n]) for n in phone if got[n].reach == ALONE]
+        lines = [LINKS_ON.format(names=_and(on))] if on else []
+        lines += [NO_LINK.format(name=destination_label(n, channels[n]), why=got[n].why)
+                  for n in phone if got[n].reach != ALONE]
+        return lines
+    except Exception:  # noqa: BLE001 — cannot tell: say nothing of links
+        log.debug("the links' lines could not be read", exc_info=True)
+        return []
+
+
+# --------------------------------------------------------------------------- #
+# H-24: an alert's own text never imitates the link
+# --------------------------------------------------------------------------- #
+
+#: What a copy of the link's words in an alert's own text becomes.
+NOT_OURS = "Not Iron Jarvis's link"
+#: The link's words, folded (:func:`_fold`): letters only, look-alikes read
+#: as the Latin letter they look like.
+_WORDS_FOLDED = "openinironjarvis"
+#: Letters (after NFKD and casefold) that look like a Latin letter of the
+#: link's words, and digits and signs written for them. Written as escapes so
+#: no look-alike letter hides in this file.
+_LOOKALIKE: dict[str, str] = {
+    # o
+    "\u043e": "o", "\u03bf": "o", "\u0585": "o", "\u1d0f": "o", "\u2c9f": "o", "\u0ce6": "o", "\u0665": "o",
+    "\u06f5": "o", "\u0d20": "o", "\u00f8": "o", "0": "o",
+    # p
+    "\u0440": "p", "\u03c1": "p", "\u2ca3": "p",
+    # e
+    "\u0435": "e", "\u03b5": "e", "\u0454": "e", "\u04bd": "e", "3": "e",
+    # n
+    "\u043f": "n", "\u0578": "n", "\u03b7": "n", "\u0274": "n",
+    # i (and l, which reads as a capital I)
+    "\u0456": "i", "\u03b9": "i", "\u04cf": "i", "\u0131": "i", "\u01c0": "i", "\u0269": "i", "\u026a": "i",
+    "\u2223": "i", "\u05c0": "i", "\u05d5": "i", "\u0661": "i", "\u06f1": "i", "\u0627": "i",
+    "l": "i", "1": "i", "|": "i", "!": "i",
+    # r
+    "\u0433": "r", "\u0280": "r", "\u1d26": "r", "\u2c85": "r",
+    # j
+    "\u0458": "j", "\u03f3": "j", "\u029d": "j",
+    # a
+    "\u0430": "a", "\u03b1": "a", "\u0251": "a", "\u237a": "a", "@": "a", "4": "a",
+    # v
+    "\u03bd": "v", "\u0475": "v", "\u2228": "v", "\u05d8": "v", "\u1d20": "v",
+    # s
+    "\u0455": "s", "\u01bd": "s", "\ua731": "s", "$": "s", "5": "s",
+}
+#: The dots a browser reads as one in an address.
+_DOTS = "[.\u3002\uff0e\uff61]"
+#: Something a phone app would open when tapped: an address with a scheme
+#: ("https:", "tg:"), one that starts www., a name that ends in a dot and
+#: letters (a domain), or four numbers with dots between (an address by
+#: number).
+_TAPPABLE = re.compile(
+    r"[^\W\d_][\w+.\-]{0,30}:\S"
+    rf"|www{_DOTS}\S"
+    rf"|\w[\w\-]*(?:{_DOTS}[\w\-]+)*{_DOTS}[^\W\d_]{{2,63}}(?![\w\-])"
+    rf"|\d{{1,3}}(?:{_DOTS}\d{{1,3}}){{3}}"
+)
+#: A dot between two letters or digits, in something tappable.
+_DOT = re.compile(rf"(?<=\w){_DOTS}(?=\w)")
+
+
+def _fold(text: str) -> tuple[str, list[int]]:
+    """``text`` as letters a-z only (NFKD, casefolded, look-alikes read as
+    the letter they look like; everything else, marks and invisible
+    characters too, falls out), and for each letter the index of the
+    character it came from."""
+    out: list[str] = []
+    origin: list[int] = []
+    for k, ch in enumerate(text):
+        for part in unicodedata.normalize("NFKD", ch):
+            for letter in part.casefold():
+                letter = _LOOKALIKE.get(letter, letter)
+                if "a" <= letter <= "z":
+                    out.append(letter)
+                    origin.append(k)
+    return "".join(out), origin
+
+
+def _word_spans(text: str) -> list[tuple[int, int]]:
+    """Where ``text`` spells the link's words, as (start, end) of its own
+    characters."""
+    folded, origin = _fold(text)
+    spans: list[tuple[int, int]] = []
+    at = folded.find(_WORDS_FOLDED)
+    while at >= 0:
+        end = at + len(_WORDS_FOLDED) - 1
+        spans.append((origin[at], origin[end] + 1))
+        at = folded.find(_WORDS_FOLDED, end + 1)
+    return spans
+
+
+def _untappable(token: str) -> str:
+    """One word of the text, made so no phone app opens it when it is
+    something tappable (``://`` -> ``[:]//``, a scheme's colon -> ``[:]``, a
+    dot inside a name -> ``[.]``); any other word as it is."""
+    if not _TAPPABLE.search(token):
+        return token
+    out = re.sub(r":(?=//)", "[:]", token)
+    out = re.sub(r"(?<=[^\W\d_]):(?=[^\s/\[])", "[:]", out)
+    return _DOT.sub("[.]", out)
+
+
+def defang(text: str) -> str:
+    """``text`` with every imitation of the link line made harmless. When it
+    spells the link's words (any case, any spacing, look-alike letters,
+    inside markup) and holds anything a phone would open, each copy of the
+    words becomes :data:`NOT_OURS`, markup that draws a link is broken
+    (``<`` and ``>`` become ``\u2039`` and ``\u203a``, ``](`` becomes
+    ``] (``) and nothing in the text can be tapped (:func:`_untappable`).
+    Any other text comes back as it is. Pure; linear. Never raises."""
+    try:
+        s = str(text if text is not None else "")
+        spans = _word_spans(s)
+        if not spans or not (_TAPPABLE.search(s) or "<" in s or "](" in s):
+            return s
+        parts: list[str] = []
+        last = 0
+        for a, b in spans:
+            parts.append(s[last:a])
+            parts.append(NOT_OURS)
+            last = b
+        parts.append(s[last:])
+        out = "".join(parts).replace("<", "\u2039").replace(">", "\u203a").replace("](", "] (")
+        return re.sub(r"\S+", lambda m: _untappable(m.group(0)), out)
+    except Exception:  # noqa: BLE001 — never hold an alert back over this
+        log.warning("an alert's text could not be checked for a copy of the link", exc_info=True)
+        return str(text if text is not None else "")

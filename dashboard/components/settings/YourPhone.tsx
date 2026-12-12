@@ -529,6 +529,17 @@ export function YourPhone() {
                 </div>
               </div>
             )}
+            {doorReady && view.linkLines.length > 0 && (
+              // H-24: which destinations' alerts end with the link and why
+              // each other one does not (the same sentences chat says).
+              <div className="space-y-1" data-testid="phone-link-lines">
+                {view.linkLines.map((line) => (
+                  <p key={line} className="break-words text-[12px] text-zinc-400">
+                    {line}
+                  </p>
+                ))}
+              </div>
+            )}
             <div>
               <div className="mb-1 text-[12px] uppercase tracking-wide text-zinc-500">{PHONES_HEADING}</div>
               {view.phones.length === 0 ? (

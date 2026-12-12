@@ -57,13 +57,14 @@ BASE = f"http://{PC}:8789"
 
 
 class PhoneKind(MockChannel):
-    """A phone destination stand-in (its kind is Telegram's); it records the
-    words and the buttons it was given and sends nothing anywhere."""
+    """A phone destination stand-in (its kind is Telegram's, set to a private
+    chat: H-24 links only a destination that reaches you alone); it records
+    the words and the buttons it was given and sends nothing anywhere."""
 
     name = "telegram"
 
-    def __init__(self, *a: Any, **k: Any) -> None:
-        super().__init__(*a, **k)
+    def __init__(self, config: dict[str, Any] | None = None, *a: Any, **k: Any) -> None:
+        super().__init__({"chat_id": 4242} if config is None else config, *a, **k)
         self.buttons: list[Any] = []
 
     def send(self, message: str, **kw: Any) -> dict[str, Any]:

@@ -612,7 +612,11 @@ def _ask_phone_first(
                         threads.append(tid, "assistant", question)
                     except Exception:  # noqa: BLE001 — the question still goes
                         log.warning("send to phone: the question could not land on the phone chat", exc_info=True)
-                said = f"{REPLY_PREFIX}{question} {files_back.answer_hint(len(going))}"
+                # H-24: file names are outside text: a copy of the phone
+                # link's words in them can never be tapped as its link.
+                from ..phone.links import defang as _defang
+
+                said = _defang(f"{REPLY_PREFIX}{question} {files_back.answer_hint(len(going))}")
                 res: Any = None
                 if getattr(ch, "supports_buttons", False):
                     res = ch.send(said, chat_id=sender, buttons=prompt_buttons(rec.id, FILE_SEND_OPTIONS))

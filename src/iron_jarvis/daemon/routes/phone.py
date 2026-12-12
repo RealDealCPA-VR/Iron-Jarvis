@@ -103,6 +103,11 @@ def view(d: Any) -> dict[str, Any]:
     secure_name = S.recorded_name(d.platform, door_port) if addresses and state.get("running") else ""
     if secure_name:
         addresses, pair_urls = [secure_name], [S.pair_url(secure_name)]
+    # H-24: which destinations' alerts end with the link and why each other
+    # one does not: the same lines chat's phone_status says.
+    from ...phone import links as L
+
+    link_lines = L.link_lines(d.platform)
     return {
         "on": on,
         "running": bool(state.get("running")),
@@ -115,6 +120,8 @@ def view(d: Any) -> dict[str, Any]:
         "phones": phones,
         "tailscale": bool(addresses),
         "words": "" if addresses or not on else NO_TAILSCALE,
+        "link_lines": link_lines,
+        "alert_links": bool(link_lines) and L.any_link_destination(getattr(d.platform, "notifier", None)),
     }
 
 
