@@ -123,6 +123,9 @@ interface RecallResponse {
   by_source: Partial<Record<Source, number>>;
   count: number;
   query: string;
+  // H-21: the search model did not answer, so this recall matched words
+  // only: the daemon's sentence, naming it. Absent when it answered.
+  meaning_down?: string;
 }
 
 /** "7 across 3 stores: 3 files · 1 lesson · 3 notes" */
@@ -282,6 +285,11 @@ export function RecallSearch() {
         {data && (
           <p className="mt-3 text-xs text-zinc-500">{summaryLine(data.by_source, data.count)}</p>
         )}
+        {data?.meaning_down ? (
+          <p data-testid="recall-meaning-down" className="mt-1 text-xs text-zinc-500">
+            {data.meaning_down}
+          </p>
+        ) : null}
 
         {/* Results / states */}
         <div className="mt-3">

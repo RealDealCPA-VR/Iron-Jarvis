@@ -90,12 +90,18 @@ class RecallTool(Tool):
             # (its Local only scope and its client wall) into the thread.
             import asyncio
 
+            # H-21: the search model that did not answer is named, and the
+            # answer said to be by words (never a made-up hit).
+            down: list[str] = []
             hits = await asyncio.to_thread(
                 fabric.recall, query, k=k, project_id=project_id, sources=sources,
-                session_id=session_tag(ctx) or None,
+                session_id=session_tag(ctx) or None, meaning_down=down,
             )
         except Exception as exc:  # a recall must never crash the runtime
             return ToolResult(ok=False, error=f"{type(exc).__name__}: {exc}")
+        from .meaning_history import down_words
+
+        down_said = down_words(down)
 
         results = [h.as_dict() for h in hits]
         lines: list[str] = []
@@ -107,6 +113,9 @@ class RecallTool(Tool):
         for h in hits:
             by_source[h.source] = by_source.get(h.source, 0) + 1
         data = {"results": results, "count": len(results), "by_source": by_source}
+        if down_said:
+            data["meaning_down"] = down_said
+            lines.append(down_said)
         return ToolResult(ok=True, output="\n".join(lines), data=data)
 
 

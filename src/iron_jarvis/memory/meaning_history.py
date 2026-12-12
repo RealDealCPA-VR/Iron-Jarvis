@@ -215,10 +215,61 @@ def live(embedder: Any) -> "tuple[Any, str] | None":
         return None
 
 
-def _embed(base: Any, text: str) -> "list[float] | None":
+#: H-21 (16-c): said beside an answer found by words when the search model
+#: did not answer the search: the model by its name and place, and that the
+#: answer is by words (a model that is down is refused BY NAME; never a
+#: made-up hit). Every door that asks by meaning says it.
+DOWN_WORDS = "Your search model ({name}) did not answer, so this search matched words only, not meaning."
+
+
+def _note(notes: "list[str] | None", name: str) -> None:
+    """Add ``name`` (a search model that did not answer) to ``notes``."""
+    if notes is not None and name and name not in notes:
+        notes.append(name)
+
+
+def model_words(base: Any, model: str = "") -> str:
+    """"nomic-embed-text on this PC": a search model as the owner reads it."""
+    from .meaning import where_words
+
+    name = model or str(getattr(base, "model", "") or "")
+    return f"{name} {where_words(str(getattr(base, 'base_url', '') or ''))}".strip()
+
+
+def held_down(embedder: Any) -> str:
+    """The search model the owner chose that did not answer (held: the
+    stand-in serves for it, ``meaning.HELD_NO_ANSWER``), as the owner reads
+    it; "" when none is. Never raises."""
+    try:
+        from .meaning import HELD_NO_ANSWER, choice_words, held_why
+
+        sw = embedder
+        for _ in range(3):  # the cache over the switch, as the daemon wires them
+            if sw is None or (callable(getattr(sw, "switch", None)) and hasattr(sw, "held")):
+                break
+            sw = getattr(sw, "base", None)
+        held = str(getattr(sw, "held", "") or "") if sw is not None else ""
+        if not held or held_why(sw) != HELD_NO_ANSWER:
+            return ""
+        return choice_words(held) or ""
+    except Exception:  # noqa: BLE001 — cannot tell: nothing said
+        return ""
+
+
+def down_words(notes: "Iterable[str] | None") -> str:
+    """:data:`DOWN_WORDS` for the search model in ``notes``, "" for none."""
+    for name in notes or ():
+        if name:
+            return DOWN_WORDS.format(name=name)
+    return ""
+
+
+def _embed(base: Any, text: str, down: "list[str] | None" = None) -> "list[float] | None":
     try:
         vec = base.embed(text)
     except Exception:  # noqa: BLE001
+        if down is not None:
+            down.append("no answer")
         return None
     try:
         out = [float(x) for x in vec]
@@ -243,10 +294,12 @@ def _unit(vec: Any) -> Any:
     return arr / norm if norm > 0 else None
 
 
-def _query(base: Any, model: str, query: str) -> "tuple[Any, float] | None":
+def _query(base: Any, model: str, query: str, notes: "list[str] | None" = None) -> "tuple[Any, float] | None":
     """The query's unit vector and its threshold on this model (the nearest
     plain sentence plus :data:`MARGIN`), or None when the model cannot embed
-    it. A few recent queries are kept (one recall asks for chats and runs)."""
+    it. A few recent queries are kept (one recall asks for chats and runs).
+    H-21: a model that did not answer (its call raised) is named in
+    ``notes`` (:func:`model_words`)."""
     from ..core._numpy import np
 
     key = (model, query)
@@ -255,9 +308,12 @@ def _query(base: Any, model: str, query: str) -> "tuple[Any, float] | None":
         if got is not None:
             _QUERIES.move_to_end(key)
             return got
-    vec = _embed(base, query)
+    down: list[str] = []
+    vec = _embed(base, query, down)
     q = _unit(vec) if vec else None
     if q is None:
+        if down:
+            _note(notes, model_words(base, model))
         return None
     # The plain sentences, per model name AND length (a model pulled again
     # under the same name may not give the same length).
@@ -266,7 +322,10 @@ def _query(base: Any, model: str, query: str) -> "tuple[Any, float] | None":
     if plain is None:
         rows = []
         for text in BASELINE_TEXTS:
-            got_vec = _embed(base, text)
+            got_vec = _embed(base, text, down)
+            if down:
+                _note(notes, model_words(base, model))
+                return None
             unit = _unit(got_vec) if got_vec else None
             if unit is None or unit.shape[0] != q.shape[0]:
                 return None
@@ -390,6 +449,7 @@ def similar_history(
     after: Any = None,
     before: Any = None,
     limit: int = 20,
+    notes: "list[str] | None" = None,
 ) -> list[Any]:
     """History index rows that mean what *query* means, as ``SearchHit``
     (score in the index's band), best first: only with the live search model
@@ -397,11 +457,17 @@ def similar_history(
     made from, filtered by ``kinds``, ``project_id`` and the INCLUSIVE
     ``after``/``before`` bounds like ``SearchIndex.search``. [] whenever
     meaning cannot answer. BLOCKING. Never raises. It only FINDS: the caller
-    applies the Local only rule and the client wall after it."""
+    applies the Local only rule and the client wall after it. H-21: the
+    search model that did not answer (the live one asked now, or the chosen
+    one held since it did not answer) is named in ``notes``, so the caller
+    says the answer is by words (:func:`down_words`)."""
     try:
         q = " ".join(str(query or "").split())[:TEXT_MAX]
+        if not q or engine is None:
+            return []
         got = live(embedder)
-        if not q or got is None or engine is None:
+        if got is None:
+            _note(notes, held_down(embedder))
             return []
         base, model = got
         if isinstance(kinds, str):
@@ -412,7 +478,7 @@ def similar_history(
         mx = _matrix(engine, model)
         if mx is None:
             return []
-        asked = _query(base, model, q)
+        asked = _query(base, model, q, notes)
         if asked is None or asked[0].shape[0] != mx.mat.shape[1]:
             return []
         qv, threshold = asked
@@ -558,10 +624,11 @@ def blend(keyword: list[Any], meaning: list[Any], limit: "int | None" = None) ->
 
 def history_hits(platform: Any, index: Any, query: str, *, kinds: "list[str] | None" = None,
                  project_id: "str | None" = None, after: Any = None, before: Any = None,
-                 limit: int = 20) -> list[Any]:
+                 limit: int = 20, notes: "list[str] | None" = None) -> list[Any]:
     """``index.search`` with the meaning hits blended in (Ctrl K's
-    ``/search/history`` and ``/search/all``'s conversation lane). BLOCKING.
-    Never raises."""
+    ``/search/history`` and ``/search/all``'s conversation lane). ``notes``:
+    the search model that did not answer (:func:`similar_history`).
+    BLOCKING. Never raises."""
     hits = index.search(query, kinds=kinds, project_id=project_id, after=after, before=before,
                         limit=limit) if index is not None else []
     try:
@@ -569,7 +636,7 @@ def history_hits(platform: Any, index: Any, query: str, *, kinds: "list[str] | N
     except (TypeError, ValueError):
         n = 20
     extra = similar_history(getattr(platform, "engine", None), getattr(platform, "embedder", None), query,
-                            kinds, project_id=project_id, after=after, before=before, limit=n)
+                            kinds, project_id=project_id, after=after, before=before, limit=n, notes=notes)
     return blend(hits, extra, n) if extra else hits
 
 
@@ -577,13 +644,15 @@ def history_hits(platform: Any, index: Any, query: str, *, kinds: "list[str] | N
 # reading: the work record
 # --------------------------------------------------------------------------- #
 def work_matches(engine: Any, embedder: Any, query: str, titles: "dict[str, str]",
-                 recaps: "dict[str, str] | None" = None) -> "dict[str, float]":
+                 recaps: "dict[str, str] | None" = None, *,
+                 notes: "list[str] | None" = None) -> "dict[str, float]":
     """``{entry id: score}`` for the work entries among ``titles`` (id ->
     title as the reader sees it now) and ``recaps`` (id -> kept recap text,
     ONLY for rows whose recap this turn may be told) whose title or recap
     means what *query* means. A vector whose text is not the one given is
-    never used (and is dropped). {} whenever meaning cannot answer. BLOCKING.
-    Never raises."""
+    never used (and is dropped). {} whenever meaning cannot answer. H-21:
+    the search model that did not answer is named in ``notes``
+    (:func:`similar_history`). BLOCKING. Never raises."""
     try:
         from ..core._numpy import np
         from sqlalchemy import text as sa_text
@@ -591,8 +660,11 @@ def work_matches(engine: Any, embedder: Any, query: str, titles: "dict[str, str]
         from ..core.db import session_scope
 
         q = " ".join(str(query or "").split())[:TEXT_MAX]
+        if not q or engine is None or not (titles or recaps):
+            return {}
         got = live(embedder)
-        if not q or got is None or engine is None or not (titles or recaps):
+        if got is None:
+            _note(notes, held_down(embedder))
             return {}
         base, model = got
         recaps = recaps or {}
@@ -610,7 +682,7 @@ def work_matches(engine: Any, embedder: Any, query: str, titles: "dict[str, str]
                         {"m": model, "k": kind, **marks}).all()
         if not rows:
             return {}
-        asked = _query(base, model, q)
+        asked = _query(base, model, q, notes)
         if asked is None:
             return {}
         qv, threshold = asked
@@ -849,14 +921,23 @@ def move_vectors(engine: Any, *, refs: "int | None" = None) -> tuple[int, bool]:
 
 
 def sweep_gone(engine: Any) -> int:
+    """:func:`sweep_pass`'s count of rows dropped."""
+    return sweep_pass(engine)[0]
+
+
+def sweep_pass(engine: Any) -> tuple[int, bool]:
     """Drop the rows whose source is gone, of any model, :data:`SWEEP_MAX`
     at a time each, also while search by meaning is off (the meaning loop's
     pass calls it then): a deleted chat leaves no vector behind. Moved
     messages lend their vectors to their new positions FIRST
     (:func:`move_vectors`). With no vector at all (search by meaning never
-    on) it reads nothing else. Embeds nothing. BLOCKING. Never raises."""
+    on) it reads nothing else. ``(rows dropped, more)``: H-21, ``more`` when
+    a kind stopped at its cap with rows of a gone source still left (a
+    deleted 1,200-message chat), so the meaning loop's next pass comes soon
+    (``meaning.LOOP_PACE_S``), not an hour later. Embeds nothing. BLOCKING.
+    Never raises."""
     if engine is None:
-        return 0
+        return 0, False
     try:
         from sqlalchemy import text as sa_text
 
@@ -864,27 +945,33 @@ def sweep_gone(engine: Any) -> int:
 
         with session_scope(engine) as db:
             if _no_vectors(db):
-                return 0
+                return 0, False
     except Exception:  # noqa: BLE001 — the next pass tries again
         log.debug("search by meaning: the vectors could not be counted", exc_info=True)
-        return 0
+        return 0, False
     try:
         move_vectors(engine)
     except Exception:  # noqa: BLE001 — the next pass tries again
         log.debug("search by meaning: moved messages could not keep their vectors", exc_info=True)
     try:
         gone = 0
+        more = False
         with session_scope(engine) as db:
             _probe_index(db)
             for select_sql, params in _gone_sql():
                 got = db.execute(sa_text(f"DELETE FROM meaningvector WHERE n IN ({select_sql})"),
                                  {"k": SWEEP_MAX, **params})
-                gone += int(getattr(got, "rowcount", 0) or 0)
+                n = int(getattr(got, "rowcount", 0) or 0)
+                gone += n
+                # Stopped at its cap: one look (one row at most) says whether
+                # rows of a gone source are still left.
+                if n >= SWEEP_MAX and not more:
+                    more = db.execute(sa_text(select_sql), {"k": 1, **params}).first() is not None
             db.commit()
-        return gone
+        return gone, more
     except Exception:  # noqa: BLE001 — the next pass tries again
         log.debug("search by meaning: rows of deleted sources could not be dropped", exc_info=True)
-        return 0
+        return 0, False
 
 
 def _sweep(engine: Any, model: str) -> int:
@@ -1053,7 +1140,9 @@ def history_pass(platform: Any, *, limit: int = PASS_BATCH,
 
 
 __all__ = [
+    "DOWN_WORDS", "down_words", "held_down", "model_words",
     "BASELINE_TEXTS", "BOTH_BONUS", "HISTORY_KINDS", "HISTORY_MAX", "KIND_RECAP", "KIND_WORK", "MARGIN",
     "MIN_CHARS", "MOVE_REFS", "MeaningVector", "PASS_BATCH", "SIG_SQL", "SWEEP_MAX", "TEXT_MAX", "WORK_MAX", "blend",
-    "history_hits", "history_pass", "live", "move_vectors", "sig_of", "similar_history", "work_matches",
+    "history_hits", "history_pass", "live", "move_vectors", "sig_of", "similar_history", "sweep_gone", "sweep_pass",
+    "work_matches",
 ]

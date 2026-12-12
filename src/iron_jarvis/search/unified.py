@@ -167,16 +167,18 @@ def find_memory(platform: Any, q: str, project_id: str = "") -> list[dict]:
     return out
 
 
-def find_history(index: Any, q: str, project_id: str = "", platform: Any = None) -> list[dict]:
+def find_history(index: Any, q: str, project_id: str = "", platform: Any = None,
+                 notes: "list[str] | None" = None) -> list[dict]:
     """The conversation lane (the palette already shows this one; other
     callers get it here too). 16-c: with ``platform``, a conversation is also
-    found by what it was about while search by meaning is on."""
+    found by what it was about while search by meaning is on. H-21:
+    ``notes`` names the search model that did not answer."""
     if index is None:
         return []
     if platform is not None:
         from ..memory.meaning_history import history_hits
 
-        found = history_hits(platform, index, q, limit=LANE_LIMIT)
+        found = history_hits(platform, index, q, limit=LANE_LIMIT, notes=notes)
     else:
         found = index.search(q, limit=LANE_LIMIT)
     rows = [h.as_dict() for h in found]
@@ -203,11 +205,18 @@ async def search_all(platform: Any, index: Any, q: str, project_id: str = "") ->
             log.warning("search lane %s failed", name, exc_info=True)
             return name, None, False
 
+    down: list[str] = []
     results = await asyncio.gather(
         lane("files", find_files, platform, query_words(q), pid),
         lane("memory", find_memory, platform, q, pid),
-        lane("history", find_history, index, q, pid, platform),
+        lane("history", find_history, index, q, pid, platform, down),
     )
+    # H-21: the conversation lane's search model did not answer: named, and
+    # the lane said to be by words.
+    if down:
+        from ..memory.meaning_history import down_words
+
+        out["meaning_down"] = down_words(down)
     for name, value, timed_out in results:
         if timed_out:
             out["partial"].append(name)

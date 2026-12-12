@@ -517,9 +517,17 @@ was furious that a parcel came late, though it shares no word with it.
   or Iron Jarvis on your behalf, search.
 - **It keeps up.** A message that was changed is never found by what it
   used to say, and is found by what it says now once it has been read again
-  in the background; a chat you delete is dropped from this within the hour,
-  also while search by meaning is off or your search model is not answering.
-  A long chat that grows is not read again: only its new messages are.
+  in the background; a chat you delete is dropped from this at the next
+  look in the background, which comes within the hour (a very long chat takes
+  a few more looks, half a minute apart), also while search by meaning is
+  off or your search model is not answering. A long chat that grows is not
+  read again: only its new messages are.
+- **When your search model does not answer.** The search still answers, by
+  words, and says so, naming the model: "Your search model (nomic-embed-text
+  on this PC) did not answer, so this search matched words only, not
+  meaning." You see it under the results in **Ctrl K** and in the Memory
+  page's **Recall**, and Iron Jarvis says it in chat when it searched for
+  you. Nothing is made up in its place.
 
 ---
 
@@ -554,7 +562,11 @@ council started, Keep stops, says which, and writes nothing. A new file that
 looks like a secret is never written; the card says so. If a file cannot be
 written partway through, Keep puts back every file it had already written
 and says so (or names any it could not, and where their copies are). Every
-attempt's copy then goes to the trash.
+attempt's copy then goes to the trash. On a PC that treats "calc.py" and
+"Calc.py" as the same file (Windows), an attempt that renamed a file only by
+the case of its letters is not kept: Keep says so and writes nothing. If a
+folder the attempt writes into is a file in your folder now, Keep says that
+too and writes nothing.
 
 **Undo Keep.** A kept card offers **Undo Keep** (press it twice). It puts
 every file back as it was before Keep, as long as each one is still exactly
@@ -562,7 +574,9 @@ as Keep left it; if you changed one since, it says which and changes
 nothing. What Keep had written goes to the trash, never deleted, and a
 folder Keep made for a new file goes too while it is empty. If the copies
 Keep put in the trash, or its record of them, are gone or changed, or your
-folder is gone, Undo says which and changes nothing. Undo works
+folder is gone, Undo says which and changes nothing; the same if a folder
+Keep wrote into is a file now. Pressed while the session is still answering,
+or busy with another change, Undo says so and changes nothing. Undo works
 once.
 
 **Discard all** moves every copy to the trash; your folder is not changed.
@@ -677,10 +691,19 @@ counts its work **By month and by year**. You do nothing different.
   told to ask you which work you mean, without saying there is none, never
   an earlier time of other work in its place. Words outside the ask ("…
   and send me a summary", or an earlier message) never choose the work.
+  A chat is named by its first message, so a chat you started by typing
+  "Compare the results with last time" is named by the ask; the words of an
+  ask ("compare", "last time", "the same time last year") never count as
+  the work's name. One word left ("results") finds only work of exactly
+  that name, never "Survey results"; with no word left ("Compare this with
+  last time") it is the newest work in this same folder. When it cannot
+  tell which work you mean, the reply asks you.
 - **Local only stays Local only.** Work kept Local only is told only to a
-  Local only chat; otherwise the reply says it cannot be told, without
-  guessing what it held. A message from your phone or another app never
-  compares.
+  Local only chat; otherwise the reply says that earlier time is on record
+  but cannot be told in this chat, naming nothing of it and never saying
+  there is none, without guessing what it held. The same goes for work you
+  set aside and another client's work. A message from your phone or another
+  app never compares.
 - **By month and by year.** On a client's page: a line per month (the last
   12) and per year (the last 10) with how many pieces of work, files,
   decisions, and open items opened and closed. A line with decisions opens

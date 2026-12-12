@@ -671,13 +671,18 @@ def register(app: FastAPI, d: Any) -> None:
         the folder goes back from the copies Keep put in the trash — only
         while each is still exactly as Keep left it. Refused in words while
         the session runs, and for a council asked from a Build › Code
-        session (its own route undoes it)."""
+        session (its own route undoes it). H-21: its busy words name no
+        branch and no git action (a plain folder has neither): the council's
+        own message still running is ``A.UNDO_RUNNING``, another reply
+        ``A.UNDO_ANSWERING``, another change of the session ``A.UNDO_BUSY``."""
         if thread_id in _GIT_ACTING:
-            return JSONResponse(status_code=409, content={"detail": GIT_BUSY})
+            return JSONResponse(status_code=409, content={"detail": A.UNDO_BUSY})
         if thread_id in _COMPACTING:
             return JSONResponse(status_code=409, content={"detail": COMPACTING_SENTENCE})
-        if thread_id in _STARTING or _running_turn(d, thread_id):
-            return JSONResponse(status_code=409, content={"detail": GIT_RUNNING})
+        running = _running_turn(d, thread_id)
+        if thread_id in _STARTING or running:
+            words = A.UNDO_RUNNING if running and running in A.running_for(thread_id) else A.UNDO_ANSWERING
+            return JSONResponse(status_code=409, content={"detail": words})
         _STARTING.add(thread_id)
         _GIT_ACTING.add(thread_id)
         platform = d.platform

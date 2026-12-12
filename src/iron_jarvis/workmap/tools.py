@@ -479,21 +479,27 @@ def answer(found: Any, *, phone: bool, now: datetime, period: str = "",
     }
     if partial:
         data["partial"] = True
+    # H-21 (16-c): the search model did not answer, so the work was chosen
+    # by its words only: said, naming it, found or not.
+    down = str(getattr(found, "meaning_down", "") or "")
+    if down:
+        data["meaning_down"] = down
     left = left_out_words(found.held_back, in_client=found.in_client, wall_ok=found.wall_ok,
                           phone=phone, door=door) if found.held_back else ""
     # 13-b: a filter says what it found, in so many words.
     scope = scope_words(period, getattr(found, "client_names", ()) or ())
     if not rows:
+        tail = [down] if down else []
         if left:
             # Not "nothing matched": something did, and the wall kept it.
-            return ToolResult(ok=True, output="\n".join([left, *([MAYBE_MORE] if partial else [])]),
+            return ToolResult(ok=True, output="\n".join([left, *([MAYBE_MORE] if partial else []), *tail]),
                               data=data)
         if partial and not found.building:
-            return ToolResult(ok=True, output=nothing_read_words(scope), data=data)
+            return ToolResult(ok=True, output="\n".join([nothing_read_words(scope), *tail]), data=data)
         if scope and not found.building:
-            return ToolResult(ok=True, output=f"Nothing on Iron Jarvis's record of earlier work {scope}.",
-                              data=data)
-        return ToolResult(ok=True, output=BUILDING if found.building else EMPTY, data=data)
+            return ToolResult(ok=True, output="\n".join(
+                [f"Nothing on Iron Jarvis's record of earlier work {scope}.", *tail]), data=data)
+        return ToolResult(ok=True, output="\n".join([BUILDING if found.building else EMPTY, *tail]), data=data)
     out = [LEAD, *([f"{_count(matched, at_least=partial)} {scope}:"] if scope else []), *lines]
     more = matched - len(rows)
     if more > 0:
@@ -505,6 +511,8 @@ def answer(found: Any, *, phone: bool, now: datetime, period: str = "",
         out.append(STILL_BUILDING)
     if left:
         out.append(left)
+    if down:
+        out.append(down)
     if recapped:
         out.append(RECAP_NOTE)
     if phone:
