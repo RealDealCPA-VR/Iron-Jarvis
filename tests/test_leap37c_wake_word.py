@@ -1,0 +1,785 @@
+"""Listen for "Hey Jarvis" (next leaps 37-c, R5.30, D-37.3).
+
+Off until the user turns it on. While it is on, one hidden window in the
+desktop app streams its microphone to Iron Jarvis's ``/voice/wake``, where the
+bundled offline model listens with a grammar of exactly two phrases, ``["hey
+jarvis", "[unk]"]``; hearing the phrase opens Quick Ask listening, as the talk
+key does. It pauses under Emergency stop (Iron Jarvis checks before anything
+is built and again for every frame; the desktop app closes the microphone),
+while the PC is locked and on battery below 20%. While it really listens the
+tray is the microphone and says so. What it costs the processor is measured
+and shown.
+
+The model itself is never loaded here (it is not in the test install): a
+stand-in ``vosk`` module records what the socket builds and says what a
+recognizer would hear. The desktop halves (main.js and the listening page)
+are LIFTED and run under node against stand-ins.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import subprocess
+import sys
+import types
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
+
+from iron_jarvis import voice_wake
+from iron_jarvis.core.config import Config, is_secret_config_key
+from iron_jarvis.daemon.app import create_app
+from iron_jarvis.settings import schema
+from tests.test_desktop_idle_v1333 import _decl, _lift, _run, _src, requires_node
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def _read(rel: str) -> str:
+    return (ROOT / rel).read_text(encoding="utf-8").replace("\r\n", "\n")
+
+
+# ---------------------------------------------------------------------------
+# A stand-in for the offline model: each frame says what a recognizer hears
+# ---------------------------------------------------------------------------
+
+
+class _Rec:
+    """A recognizer stand-in. A frame ``b"P<text>"`` is a partial result and
+    ``b"F<text>"`` a final one, holding <text>."""
+
+    made: list[tuple] = []
+    #: text -> a moment that happens WHILE that frame is decoded (on the
+    #: socket's own worker thread, in frame order): the test never races the
+    #: socket by changing things from outside between two frames.
+    hooks: dict = {}
+
+    def __init__(self, model, rate, grammar) -> None:
+        _Rec.made.append((model, rate, grammar))
+        self.text = ""
+        self.resets = 0
+
+    def AcceptWaveform(self, pcm: bytes) -> bool:  # noqa: N802 — vosk's name
+        self.text = pcm[1:].decode("utf-8")
+        hook = _Rec.hooks.get(self.text)
+        if hook:
+            hook()
+        return pcm[:1] == b"F"
+
+    def Result(self) -> str:  # noqa: N802
+        return json.dumps({"text": self.text})
+
+    def PartialResult(self) -> str:  # noqa: N802
+        return json.dumps({"partial": self.text})
+
+    def Reset(self) -> None:  # noqa: N802
+        self.resets += 1
+
+
+@pytest.fixture
+def wake_app(tmp_path, monkeypatch):
+    """The app with the stand-in model, a fresh meter on a hand clock, and a
+    record of what ran in worker threads."""
+    monkeypatch.delenv("IRONJARVIS_TOKEN", raising=False)
+    monkeypatch.delenv("IRONJARVIS_VOSK_MODEL", raising=False)
+    _Rec.made = []
+    _Rec.hooks = {}
+    monkeypatch.setitem(sys.modules, "vosk", types.SimpleNamespace(KaldiRecognizer=_Rec))
+    clock = {"t": 1000.0}
+    monkeypatch.setattr(voice_wake, "now", lambda: clock["t"])
+    meter = voice_wake.WakeMeter(clock=lambda: clock["t"], cores=4)
+    monkeypatch.setattr(voice_wake, "METER", meter)
+    threads: list[str] = []
+    real_to_thread = asyncio.to_thread
+
+    async def to_thread(fn, *a, **kw):
+        threads.append(getattr(fn, "__name__", repr(fn)))
+        return await real_to_thread(fn, *a, **kw)
+
+    monkeypatch.setattr(asyncio, "to_thread", to_thread)
+    app = create_app(str(tmp_path / "root"))
+    loads: list[int] = []
+    model = object()
+
+    def fake_model():
+        loads.append(1)
+        return model
+
+    fake_model.__name__ = "_vosk_model"
+    monkeypatch.setattr(app.state.d, "_vosk_model", fake_model)
+    return types.SimpleNamespace(
+        app=app,
+        client=TestClient(app),
+        config=app.state.platform.config,
+        clock=clock,
+        meter=meter,
+        threads=threads,
+        loads=loads,
+        model=model,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Off by default
+# ---------------------------------------------------------------------------
+
+
+def test_it_is_off_by_default_and_asks_before_it_goes_on(tmp_path):
+    assert Config(home=tmp_path, project_root=tmp_path).wake_word is False
+    for v in ("yes", 1, "true"):
+        assert Config(home=tmp_path, project_root=tmp_path, wake_word=v).wake_word is False
+    d = schema.get("wake_word")
+    assert d.type == "bool" and d.section == "Voice"
+    assert d.label == 'Voice: listen for "Hey Jarvis"'
+    assert not is_secret_config_key(d.key)  # a secret has no Undo
+    assert d.tier_for(True) == "ask-floor" and d.tier_for(False) == "allow"
+    # The help says the costly parts plainly: the microphone stays open, the
+    # tray says so, it pauses, and nothing is kept.
+    for words in ("microphone stays open", "tray", "Emergency stop", "battery below 20%", "nothing is kept"):
+        assert words in d.help
+
+
+def test_while_off_the_socket_refuses_and_builds_nothing(wake_app):
+    w = wake_app
+    assert w.config.wake_word is False
+    with w.client.websocket_connect("/voice/wake") as ws:
+        assert ws.receive_json() == {"paused": "off"}
+        with pytest.raises(WebSocketDisconnect):
+            ws.receive_json()
+    # No model loaded, no recognizer built, nothing measured.
+    assert w.loads == [] and _Rec.made == []
+    st = w.client.get("/voice/wake/status").json()
+    assert st == {"on": False, "paused": "", "listening": False, "cpu_percent": None, "measured_seconds": 0.0}
+
+
+def test_a_socket_without_the_token_is_refused(wake_app, monkeypatch):
+    w = wake_app
+    w.config.wake_word = True
+    monkeypatch.setenv("IRONJARVIS_TOKEN", "wake-test-token")
+    with pytest.raises(WebSocketDisconnect) as no:
+        with w.client.websocket_connect("/voice/wake") as ws:
+            ws.receive_json()
+    assert no.value.code == 1008
+    assert w.loads == [] and _Rec.made == []
+
+
+# ---------------------------------------------------------------------------
+# The grammar is the two phrases; the phrase wakes; Emergency stop pauses
+# ---------------------------------------------------------------------------
+
+
+def test_the_grammar_is_the_two_phrases_and_nothing_else():
+    assert voice_wake.WAKE_GRAMMAR == ("hey jarvis", "[unk]")
+    assert json.loads(voice_wake.grammar_json()) == ["hey jarvis", "[unk]"]
+    # The phrase is heard only as "hey" then "jarvis".
+    assert voice_wake.heard_wake("hey jarvis") is True
+    assert voice_wake.heard_wake("[unk] hey jarvis [unk]") is True
+    assert voice_wake.heard_wake("Hey Jarvis") is True
+    for not_it in ("", "[unk]", "hey [unk]", "jarvis hey", "hey", "jarvis", None):
+        assert voice_wake.heard_wake(not_it) is False
+
+
+def test_the_socket_listens_with_the_grammar_wakes_on_the_phrase_and_pauses_under_emergency_stop(wake_app):
+    w = wake_app
+    w.config.wake_word = True
+    # 1. Anything that is not the phrase, then Emergency stop mid-stream
+    # (engaged while the last of those frames is decoded): the first word
+    # back is the pause (nothing woke), and the socket closes.
+    _Rec.hooks["[unk] [unk]"] = lambda: setattr(w.config, "autonomy_kill_switch", True)
+    with w.client.websocket_connect("/voice/wake") as ws:
+        assert ws.receive_json() == {"ready": True}
+        assert _Rec.made == [(w.model, 16000, '["hey jarvis", "[unk]"]')]
+        ws.send_bytes(b"P[unk]")
+        ws.send_bytes(b"Phey [unk]")
+        ws.send_text("not audio")
+        ws.send_bytes(b"P" + b"x" * voice_wake.MAX_FRAME_BYTES)  # too big: dropped unread
+        ws.send_bytes(b"")
+        ws.send_bytes(b"F[unk] [unk]")
+        ws.send_bytes(b"Phey jarvis")  # after the stop: never decoded
+        assert ws.receive_json() == {"paused": "emergency_stop"}
+        with pytest.raises(WebSocketDisconnect):
+            ws.receive_json()
+    assert w.threads.count("feed") == 3
+    # 2. Emergency stop engaged before it starts: refused before anything is built.
+    loads, made = len(w.loads), len(_Rec.made)
+    with w.client.websocket_connect("/voice/wake") as ws:
+        assert ws.receive_json() == {"paused": "emergency_stop"}
+    assert len(w.loads) == loads and len(_Rec.made) == made
+    # 3. Released: the phrase wakes, once per 3 seconds. The clock moves on
+    # while the third frame is decoded, so the second is surely inside the
+    # cooldown and the third surely past it.
+    w.config.autonomy_kill_switch = False
+    _Rec.hooks["[unk] hey jarvis"] = lambda: w.clock.__setitem__("t", w.clock["t"] + voice_wake.COOLDOWN_S)
+    with w.client.websocket_connect("/voice/wake") as ws:
+        assert ws.receive_json() == {"ready": True}
+        ws.send_bytes(b"Phey jarvis")
+        assert ws.receive_json() == {"wake": True}
+        w.clock["t"] += 1.0  # the socket waits for the next frame meanwhile
+        ws.send_bytes(b"Fhey jarvis")  # inside the cooldown: not said again
+        ws.send_bytes(b"F[unk] hey jarvis")
+        assert ws.receive_json() == {"wake": True}
+        # Turned off mid-stream: the next frame says so and it closes.
+        w.config.wake_word = False
+        ws.send_bytes(b"P[unk]")
+        assert ws.receive_json() == {"paused": "off"}
+    assert _Rec.made[-1][2] == '["hey jarvis", "[unk]"]'
+    # The model, the recognizer and every decode ran in worker threads.
+    assert {"_vosk_model", "recognizer", "feed"} <= set(w.threads)
+    # 3 frames decoded in the first stream, 3 in the third (never the frames
+    # after a pause).
+    assert w.threads.count("feed") == 3 + 3
+
+
+def test_no_model_is_an_honest_error_not_a_crash(wake_app, monkeypatch):
+    w = wake_app
+    w.config.wake_word = True
+    monkeypatch.setattr(w.app.state.d, "_vosk_model", lambda: None)
+    with w.client.websocket_connect("/voice/wake") as ws:
+        assert ws.receive_json() == {"error": "offline speech model not available"}
+    assert _Rec.made == []
+
+
+# ---------------------------------------------------------------------------
+# What it costs, measured
+# ---------------------------------------------------------------------------
+
+
+def test_the_processor_share_is_measured_over_the_last_minute_of_listening():
+    t = {"now": 100.0}
+    m = voice_wake.WakeMeter(clock=lambda: t["now"], cores=2)
+    assert m.snapshot() == {"listening": False, "cpu_percent": None, "measured_seconds": 0.0}
+    m.started()
+    t["now"] = 110.0
+    m.add(0.2)
+    m.add(0.1)
+    # 0.3 processor seconds over 10 seconds, on 2 cores: 1.5% of the PC.
+    assert m.snapshot() == {"listening": True, "cpu_percent": 1.5, "measured_seconds": 10.0}
+    # Over a minute, only the last minute counts.
+    t["now"] = 200.0
+    m.add(0.6)
+    assert m.snapshot() == {"listening": True, "cpu_percent": 0.5, "measured_seconds": 60.0}
+    m.ended()
+    assert m.snapshot()["listening"] is False
+    # A fresh listen is measured from its own start, never against an old one.
+    t["now"] = 300.0
+    m.started()
+    assert m.snapshot()["cpu_percent"] is None
+
+
+def test_the_status_shows_the_share_while_it_listens(wake_app):
+    w = wake_app
+    w.config.wake_word = True
+    with w.client.websocket_connect("/voice/wake") as ws:
+        assert ws.receive_json() == {"ready": True}
+        ws.send_bytes(b"P[unk]")
+        ws.send_bytes(b"P[unk]")
+        ws.send_bytes(b"Phey jarvis")
+        assert ws.receive_json() == {"wake": True}  # all three decoded
+        w.clock["t"] += 5  # five seconds of listening
+        st = w.client.get("/voice/wake/status").json()
+        assert st["on"] is True and st["paused"] == "" and st["listening"] is True
+        assert isinstance(st["cpu_percent"], float) and st["cpu_percent"] >= 0
+        assert st["measured_seconds"] == 5.0
+    w.config.autonomy_kill_switch = True
+    assert w.client.get("/voice/wake/status").json()["paused"] == "emergency_stop"
+
+
+def test_turning_it_on_in_settings_reaches_the_socket_and_undo_turns_it_off(wake_app):
+    w = wake_app
+    res = w.client.put("/settings/values", json={"values": {"wake_word": True}})
+    assert res.status_code == 200, res.text
+    assert w.config.wake_word is True
+    with w.client.websocket_connect("/voice/wake") as ws:
+        assert ws.receive_json() == {"ready": True}
+    undo = w.client.post(f"/undo/{res.json()['action_id']}")
+    assert undo.status_code == 200, undo.text
+    assert w.config.wake_word is False
+    with w.client.websocket_connect("/voice/wake") as ws:
+        assert ws.receive_json() == {"paused": "off"}
+
+
+# ---------------------------------------------------------------------------
+# The desktop app: one hidden window while it is on, paused when it must be,
+# and the tray says so exactly while its microphone is open
+# ---------------------------------------------------------------------------
+
+_SHELL = """
+const fs = require("fs");
+const HOME = process.argv[2];
+const path = require("path").posix;
+// The shipped functions read `__dirname` (the app's folder): "D" here, as a
+// parameter (a top-level `const __dirname` would make node read this file as
+// an ES module, where `require` does not exist).
+(function (__dirname) {
+const DAEMON_PORT = 18787;
+let authToken = "wake-test-token";
+const built = [];
+class FakeContents {
+  constructor() { this.handlers = {}; this.sent = []; this.id = Math.random(); }
+  on(ev, fn) { (this.handlers[ev] = this.handlers[ev] || []).push(fn); }
+  emit(ev, ...a) { for (const fn of [...(this.handlers[ev] || [])]) fn(...a); }
+  setWindowOpenHandler(fn) { this.openHandler = fn; }
+  send(ch, p) { this.sent.push([ch, p]); }
+}
+class BrowserWindow {
+  constructor(opts) { this.opts = opts; this.handlers = {}; this.destroyed = false; this.files = []; this.webContents = new FakeContents(); built.push(this); }
+  on(ev, fn) { (this.handlers[ev] = this.handlers[ev] || []).push(fn); }
+  emit(ev, ...a) { for (const fn of [...(this.handlers[ev] || [])]) fn(...a); }
+  isDestroyed() { return this.destroyed; }
+  destroy() { if (this.destroyed) return; this.destroyed = true; this.emit("closed"); }
+  loadFile(f) { this.files.push(f); }
+}
+const tips = [];
+const images = [];
+let tray = { setToolTip(t) { tips.push(t); }, setImage(img) { images.push(img.p); } };
+const nativeImage = {
+  createFromPath(p) { return { p, isEmpty() { return false; } }; },
+  createEmpty() { return { p: "", isEmpty() { return true; } }; },
+};
+function quickTrayReady() { return nativeImage.createEmpty(); }
+let presses = 0;
+function pressTalkKey() { presses += 1; return "open"; }
+const holds = [];
+function applyTalkHold(on) { holds.push(on); return false; }
+function desktopLog() {}
+function updateChannelHome() { return HOME; }
+function globalConfigFile() { return ""; }
+const intervals = [];
+function setInterval(fn, ms) { const t = { fn, ms, unref() { this.unrefd = true; } }; intervals.push(t); return t; }
+const powerMonitor = { h: {}, on(ev, fn) { this.h[ev] = fn; } };
+__LIFTED__
+trayImageBase = { p: "TRAY", isEmpty() { return false; } };
+keepTrayTip(tray);
+tray.setToolTip("Iron Jarvis — running");
+const write = (t) => fs.writeFileSync(path.join(HOME, "config.toml"), t);
+const sign = () => ({ tip: tips[tips.length - 1], img: images.length ? images[images.length - 1] : "none" });
+const runs = (win) => win.webContents.sent.filter(([c]) => c === "wake:run").map(([, p]) => p);
+const from = (win) => ({ sender: win.webContents });
+const other = { sender: { id: "someone-else" } };
+const out = {};
+// 1. Never turned on: no window, no microphone, the tray as it was.
+write("other = 1\\n");
+installVoiceSwitches();
+installVoiceSwitches();
+out.off = { built: built.length, wanted: wakeState.wanted, sign: sign(), state: voiceSwitchState().wakeWord,
+            intervals: intervals.map((t) => [t.ms, !!t.unrefd]), lockWatched: typeof powerMonitor.h["lock-screen"], holds: holds.slice() };
+// 2. Turned on: ONE hidden window on the app's own page, told to listen once drawn.
+write("wake_word = true\\n");
+syncVoiceSwitches();
+syncVoiceSwitches();
+const win = built[0];
+out.on = { built: built.length, opts: win.opts, files: win.files, runsBeforeLoad: runs(win).length };
+let prevented = 0;
+win.webContents.emit("will-navigate", { preventDefault() { prevented += 1; } }, "https://example.com/");
+out.navPrevented = prevented;
+out.popup = win.webContents.openHandler({ url: "https://example.com/" });
+win.webContents.emit("did-finish-load");
+out.runsAfterLoad = runs(win);
+// The tray is unchanged until the page says its microphone is really open.
+out.signBeforeMic = sign();
+out.address = wakeAddress(from(win));
+out.addressOther = wakeAddress(other);
+out.reportOther = wakeReport(other, { mic: true });
+out.signAfterOther = sign();
+wakeReport(from(win), { mic: true });
+out.signListening = sign();
+out.stateListening = voiceSwitchState().wakeWord;
+// 3. The phrase heard: a press of the talk key, once per 3 seconds, never
+// while the talk key is already listening, never from another window.
+out.heard = [wakeHeard(from(win), 50000), wakeHeard(from(win), 51000), wakeHeard(other, 60000)];
+quickListenWanted = true;
+out.heardWhileTalking = wakeHeard(from(win), 60000);
+quickListenWanted = false;
+out.heardAgain = wakeHeard(from(win), 60000);
+out.presses = presses;
+// 4. The PC locked: paused (its microphone closes; the page says so and the
+// sign goes); the phrase does nothing. Unlocked: it listens again.
+powerMonitor.h["lock-screen"]();
+out.runLocked = runs(win).slice(-1)[0];
+out.heardLocked = wakeHeard(from(win), 90000);
+wakeReport(from(win), { mic: false, why: "" });
+out.signLocked = sign();
+out.stateLocked = voiceSwitchState().wakeWord;
+powerMonitor.h["unlock-screen"]();
+out.runUnlocked = runs(win).slice(-1)[0];
+// 5. On battery below 20%: paused; above it, or charging: it listens.
+out.batteryOther = wakeBattery(other, { charging: false, level: 0.1 });
+wakeBattery(from(win), { charging: false, level: 0.15 });
+out.runLow = runs(win).slice(-1)[0];
+out.stateLow = voiceSwitchState().wakeWord;
+wakeBattery(from(win), { charging: false, level: 0.5 });
+out.runHalf = runs(win).slice(-1)[0];
+wakeBattery(from(win), { charging: true, level: 0.05 });
+out.runCharging = runs(win).slice(-1)[0];
+wakeBattery(from(win), { level: "unknown" });
+out.runUnknown = runs(win).slice(-1)[0];
+// 6. Emergency stop: paused, whatever else holds.
+wakeReport(from(win), { mic: true });
+write("wake_word = true\\nautonomy_kill_switch = true\\n");
+syncVoiceSwitches();
+out.runEmergency = runs(win).slice(-1)[0];
+out.heardEmergency = wakeHeard(from(win), 200000);
+wakeReport(from(win), { mic: false, why: "emergency_stop" });
+out.stateEmergency = voiceSwitchState().wakeWord;
+out.signEmergency = sign();
+// 7. The talk key's sign stays in front while its microphone is open.
+write("wake_word = true\\n");
+syncVoiceSwitches();
+wakeReport(from(win), { mic: true });
+listeningSignOn = true;
+out.wordsTalking = trayWordsNow();
+listeningSignOn = false;
+// 8. Turned off: the window, its microphone and the sign go.
+write("wake_word = false\\n");
+syncVoiceSwitches();
+out.offAgain = { destroyed: win.destroyed, wakeWin: wakeWin === null, sign: sign(), state: voiceSwitchState().wakeWord,
+                 address: wakeAddress(from(win)), heard: wakeHeard(from(win), 900000) };
+// 9. A window that keeps crashing is not built again until the setting changes.
+write("wake_word = true\\n");
+for (let i = 0; i < 5; i++) {
+  syncVoiceSwitches();
+  const w = built[built.length - 1];
+  if (!w.destroyed) w.webContents.emit("render-process-gone", {}, { reason: "crashed" });
+}
+out.crashBuilt = built.length;
+write("wake_word = false\\n");
+syncVoiceSwitches();
+write("wake_word = true\\n");
+syncVoiceSwitches();
+out.afterReset = built.length;
+console.log(JSON.stringify(out));
+})("D");
+"""
+
+
+def _shell_lifted() -> str:
+    return "\n".join(
+        [
+            _decl("TALK_HOLD_SETTING"),
+            _decl("WAKE_WORD_SETTING"),
+            _decl("EMERGENCY_STOP_SETTING"),
+            _decl("DESKTOP_SWITCHES_POLL_MS"),
+            _decl("holdState"),
+            _decl("WAKE_TRAY_LINE"),
+            _decl("WAKE_LOW_BATTERY"),
+            _decl("WAKE_COOLDOWN_MS"),
+            _decl("WAKE_CRASHES_MAX"),
+            _decl("WAKE_PAGE_WHY"),
+            _decl("wakeState"),
+            _decl("wakeWin"),
+            _decl("_voiceSwitchesTimer"),
+            _decl("LISTENING_TRAY_TIP"),
+            _decl("quickListenWanted"),
+            _decl("quickListenActive"),
+            _decl("quickMicOpen"),
+            _decl("listeningSignOn"),
+            _decl("trayTipBase"),
+            _decl("_trayTipRaw"),
+            _decl("trayImageBase"),
+            _decl("_listeningBadge"),
+            _decl("QUICK_READY_WORDS"),
+            _decl("quickDotOn"),
+            _lift("function desktopSwitchSetting("),
+            _lift("function readVoiceSwitches("),
+            _lift("function wakePauseWhy("),
+            _lift("function wakeSignOn("),
+            _lift("function liveWake("),
+            _lift("function isFromWake("),
+            _lift("function redrawTraySign("),
+            _lift("function setWakeMic("),
+            _lift("function tellWake("),
+            _lift("function wakeGone("),
+            _lift("function ensureWakeWindow("),
+            _lift("function closeWakeWindow("),
+            _lift("function applyWakeWord("),
+            _lift("function wakeAddress("),
+            _lift("function wakeReport("),
+            _lift("function wakeBattery("),
+            _lift("function wakeHeard("),
+            _lift("function voiceSwitchState("),
+            _lift("function syncVoiceSwitches("),
+            _lift("function installVoiceSwitches("),
+            _lift("function listeningBadge("),
+            _lift("function trayWordsNow("),
+            _lift("function trayPictureNow("),
+            _lift("function keepTrayTip("),
+        ]
+    )
+
+
+@requires_node
+def test_the_desktop_app_listens_only_while_on_pauses_when_it_must_and_the_tray_says_so(tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    f = tmp_path / "shell.js"
+    f.write_text(_SHELL.replace("__LIFTED__", _shell_lifted()), encoding="utf-8")
+    proc = subprocess.run(["node", str(f), str(home)], capture_output=True, text=True, encoding="utf-8", timeout=60)
+    assert proc.returncode == 0, proc.stderr
+    out = json.loads(proc.stdout.strip().splitlines()[-1])
+    running = "Iron Jarvis — running"
+    listening = running + '\nListening for "Hey Jarvis"'
+    badge = "D/assets/listening-badge.png"
+    # 1. Off by default: no window, the tray as it was, one 15-second read.
+    assert out["off"]["built"] == 0 and out["off"]["wanted"] is False
+    assert out["off"]["sign"] == {"tip": running, "img": "none"}
+    assert out["off"]["state"] == {"on": False, "listening": False, "why": None}
+    assert out["off"]["intervals"] == [[15000, True]]
+    assert out["off"]["lockWatched"] == "function"
+    assert out["off"]["holds"] == [False]
+    # 2. On: one hidden window that never shows, takes no focus, has no
+    # taskbar button, keeps hearing while hidden, and loads only its page.
+    assert out["on"]["built"] == 1
+    o = out["on"]["opts"]
+    assert o["show"] is False and o["skipTaskbar"] is True and o["focusable"] is False
+    wp = o["webPreferences"]
+    assert wp["preload"] == "D/wake-preload.js"
+    assert wp["contextIsolation"] is True and wp["nodeIntegration"] is False and wp["sandbox"] is True
+    assert wp["backgroundThrottling"] is False
+    assert out["on"]["files"] == ["D/wake.html"]
+    assert out["navPrevented"] == 1 and out["popup"] == {"action": "deny"}
+    assert out["on"]["runsBeforeLoad"] == 0
+    assert out["runsAfterLoad"] == [{"run": True, "why": None}]
+    # The tray says it listens exactly while the page's microphone is open.
+    assert out["signBeforeMic"] == {"tip": running, "img": "none"}
+    assert out["address"] == "ws://127.0.0.1:18787/voice/wake?token=wake-test-token"
+    assert out["addressOther"] is None
+    assert out["reportOther"] is False and out["signAfterOther"] == out["signBeforeMic"]
+    assert out["signListening"] == {"tip": listening, "img": badge}
+    assert out["stateListening"] == {"on": True, "listening": True, "why": None}
+    # 3. Heard: a press, once per 3 seconds, not while talking, not from elsewhere.
+    assert out["heard"] == [True, False, False]
+    assert out["heardWhileTalking"] is False and out["heardAgain"] is True
+    assert out["presses"] == 2
+    # 4. Locked: paused, deaf, and the sign goes once the microphone closes.
+    assert out["runLocked"] == {"run": False, "why": "locked"}
+    assert out["heardLocked"] is False
+    assert out["signLocked"] == {"tip": running, "img": "TRAY"}
+    assert out["stateLocked"] == {"on": True, "listening": False, "why": "locked"}
+    assert out["runUnlocked"] == {"run": True, "why": None}
+    # 5. Battery below 20%: paused; otherwise it listens.
+    assert out["batteryOther"] is False
+    assert out["runLow"] == {"run": False, "why": "battery"}
+    assert out["stateLow"]["why"] == "battery"
+    assert out["runHalf"] == {"run": True, "why": None}
+    assert out["runCharging"] == {"run": True, "why": None}
+    assert out["runUnknown"] == {"run": True, "why": None}
+    # 6. Emergency stop: paused and deaf.
+    assert out["runEmergency"] == {"run": False, "why": "emergency"}
+    assert out["heardEmergency"] is False
+    assert out["stateEmergency"] == {"on": True, "listening": False, "why": "emergency"}
+    assert out["signEmergency"] == {"tip": running, "img": "TRAY"}
+    # 7. The talk key's own sign stays in front.
+    assert out["wordsTalking"] == "Iron Jarvis — Listening"
+    # 8. Off: window gone, sign gone, nothing answered.
+    off = out["offAgain"]
+    assert off["destroyed"] is True and off["wakeWin"] is True
+    assert off["sign"] == {"tip": running, "img": "TRAY"}
+    assert off["state"] == {"on": False, "listening": False, "why": None}
+    assert off["address"] is None and off["heard"] is False
+    # 9. Three crashes, then no more windows until the setting changes.
+    assert out["crashBuilt"] == 1 + 3
+    assert out["afterReset"] == 1 + 3 + 1
+
+
+def test_the_wake_window_is_wired_and_packed():
+    src = _src()
+    for channel, fn in (
+        ("wake:address", "wakeAddress(event)"),
+        ("wake:state", "wakeReport(event, raw)"),
+        ("wake:battery", "wakeBattery(event, raw)"),
+        ("wake:heard", "wakeHeard(event)"),
+    ):
+        assert f'ipcMain.handle("{channel}"' in src and fn in src
+    # Every report is checked against the listening window itself.
+    for fn in ("wakeAddress", "wakeReport", "wakeBattery", "wakeHeard"):
+        assert "isFromWake(event)" in _lift(f"function {fn}(")
+    # Quit closes it; start-up reads the switches once.
+    at = src.index('app.on("will-quit"')
+    assert "closeWakeWindow();" in src[at : at + 300]
+    assert src.count("installVoiceSwitches();") == 1
+    pkg = json.loads(_read("desktop/package.json"))
+    for name in ("wake.html", "wake-page.js", "wake-preload.js"):
+        assert name in pkg["build"]["files"]
+    # The page may reach Iron Jarvis on this PC only, and loads only its script.
+    html = _read("desktop/wake.html")
+    assert "connect-src ws://127.0.0.1:*" in html and "default-src 'none'" in html
+    assert '<script src="wake-page.js"></script>' in html
+    pre = _read("desktop/preload.js")
+    assert "wake:" not in pre  # the dashboard never gets the wake window's channels
+    wpre = _read("desktop/wake-preload.js")
+    assert 'contextBridge.exposeInMainWorld("wake"' in wpre
+    for channel in ("wake:address", "wake:state", "wake:battery", "wake:heard", "wake:run"):
+        assert f'"{channel}"' in wpre
+
+
+# ---------------------------------------------------------------------------
+# The listening page: the microphone opens only once Iron Jarvis is ready,
+# and closes the moment it is told to pause
+# ---------------------------------------------------------------------------
+
+_PAGE = """
+const page = require(process.argv[2]);
+const tick = () => new Promise((r) => setImmediate(r));
+let NOW = 1000;
+const states = [];
+const heard = [];
+const batteries = [];
+let addressAnswer = "ws://127.0.0.1:18787/voice/wake?token=wake-test-token";
+const bridge = {
+  address: async () => addressAnswer,
+  state: async (s) => { states.push(s); return true; },
+  battery: async (b) => { batteries.push(b); return true; },
+  heard: async () => { heard.push(1); return true; },
+};
+const sockets = [];
+class FakeWS {
+  constructor(url) { this.url = url; this.readyState = 1; this.sent = []; this.closed = 0; sockets.push(this); }
+  send(b) { this.sent.push(b); }
+  close() { this.closed += 1; this.readyState = 3; }
+}
+let micAsks = 0;
+let micFails = false;
+const tracks = [];
+async function getUserMedia(c) {
+  micAsks += 1;
+  if (micFails) throw new Error("NotAllowedError");
+  const t = { stopped: 0, stop() { this.stopped += 1; } };
+  tracks.push(t);
+  return { getTracks: () => [t] };
+}
+const contexts = [];
+class FakeCtx {
+  constructor(o) { this.sampleRate = (o && o.sampleRate) || 48000; this.closed = 0; this.destination = {}; contexts.push(this); }
+  async resume() {}
+  createMediaStreamSource() { return { connect() {}, disconnect() {} }; }
+  createScriptProcessor() { const p = { connect() {}, disconnect() {}, onaudioprocess: null }; this.proc = p; return p; }
+  close() { this.closed += 1; return Promise.resolve(); }
+}
+const listener = page.createListener({ bridge, WebSocket: FakeWS, getUserMedia, AudioContext: FakeCtx, now: () => NOW });
+const msg = (ws, m) => ws.onmessage({ data: JSON.stringify(m) });
+(async () => {
+  const out = {};
+  // Told to pause before anything: nothing is opened.
+  listener.onRun({ run: false });
+  await tick();
+  out.idle = { sockets: sockets.length, micAsks, states: states.slice() };
+  // Told to listen: the socket first; NO microphone until Iron Jarvis is ready.
+  listener.onRun({ run: true });
+  listener.onRun({ run: true });
+  await tick(); await tick();
+  const ws = sockets[0];
+  out.url = ws && ws.url;
+  out.sockets = sockets.length;
+  out.micBeforeReady = micAsks;
+  msg(ws, { ready: true });
+  await tick(); await tick(); await tick();
+  out.micAfterReady = micAsks;
+  out.stateOpen = states.slice(-1)[0];
+  // Audio goes to the socket as 16 kHz PCM16.
+  contexts[0].proc.onaudioprocess({ inputBuffer: { getChannelData: () => new Float32Array(4096) } });
+  out.frames = ws.sent.map((b) => b.byteLength);
+  // The phrase: main is told.
+  msg(ws, { wake: true });
+  await tick();
+  out.heard = heard.length;
+  // Told to pause: the socket and the microphone close at once.
+  listener.onRun({ run: false, why: "locked" });
+  await tick();
+  out.paused = { closed: ws.closed, stopped: tracks[0].stopped, ctxClosed: contexts[0].closed, state: states.slice(-1)[0] };
+  // The closed microphone's audio goes nowhere: its handler is gone.
+  out.lateHandler = contexts[0].proc.onaudioprocess === null;
+  // Iron Jarvis refuses (Emergency stop): no microphone at all.
+  listener.onRun({ run: true });
+  await tick(); await tick();
+  const asksBefore = micAsks;
+  msg(sockets[1], { paused: "emergency_stop" });
+  await tick();
+  out.emergency = { micAsks: micAsks - asksBefore, state: states.slice(-1)[0], closed: sockets[1].closed };
+  // Paused mid-stream by Iron Jarvis: the open microphone closes.
+  listener.onRun({ run: true });
+  await tick(); await tick();
+  msg(sockets[2], { ready: true });
+  await tick(); await tick(); await tick();
+  msg(sockets[2], { paused: "off" });
+  await tick();
+  out.midPause = { stopped: tracks[1].stopped, state: states.slice(-1)[0] };
+  // No model: not tried again for a minute.
+  listener.onRun({ run: true });
+  await tick(); await tick();
+  msg(sockets[3], { error: "offline speech model not available" });
+  await tick();
+  out.noModel = states.slice(-1)[0];
+  listener.onRun({ run: true });
+  await tick(); await tick();
+  out.socketsInWait = sockets.length;
+  NOW += page.RETRY_AFTER_MS + 1;
+  listener.onRun({ run: true });
+  await tick(); await tick();
+  out.socketsAfterWait = sockets.length;
+  // The microphone refused: said so, and not asked again for a minute.
+  micFails = true;
+  msg(sockets[4], { ready: true });
+  await tick(); await tick(); await tick();
+  out.noMic = states.slice(-1)[0];
+  // The socket lost: said so.
+  micFails = false;
+  NOW += page.RETRY_AFTER_MS + 1;
+  listener.onRun({ run: true });
+  await tick(); await tick();
+  sockets[5].onclose();
+  await tick();
+  out.lost = states.slice(-1)[0];
+  // main will not say where (it is off): nothing opens.
+  addressAnswer = null;
+  listener.onRun({ run: true });
+  await tick(); await tick();
+  out.noAddress = { sockets: sockets.length, state: states.slice(-1)[0] };
+  out.pcm = Array.from(new Int16Array(page.floatTo16kPCM(new Float32Array([0, 1, -1, 2]), 16000)));
+  out.down = new Int16Array(page.floatTo16kPCM(new Float32Array(4800), 48000)).length;
+  console.log(JSON.stringify(out));
+})();
+"""
+
+
+@requires_node
+def test_the_listening_page_opens_the_microphone_only_once_ready_and_closes_it_on_pause(tmp_path):
+    f = tmp_path / "page.js"
+    f.write_text(_PAGE, encoding="utf-8")
+    proc = subprocess.run(
+        ["node", str(f), str(ROOT / "desktop" / "wake-page.js")],
+        capture_output=True, text=True, encoding="utf-8", timeout=60,
+    )
+    assert proc.returncode == 0, proc.stderr
+    out = json.loads(proc.stdout.strip().splitlines()[-1])
+    assert out["idle"] == {"sockets": 0, "micAsks": 0, "states": []}
+    assert out["url"] == "ws://127.0.0.1:18787/voice/wake?token=wake-test-token"
+    assert out["sockets"] == 1  # a second "listen" while on its way does nothing
+    assert out["micBeforeReady"] == 0
+    assert out["micAfterReady"] == 1
+    assert out["stateOpen"] == {"mic": True, "why": ""}
+    assert out["frames"] == [4096 * 2]
+    assert out["heard"] == 1
+    assert out["paused"] == {"closed": 1, "stopped": 1, "ctxClosed": 1, "state": {"mic": False, "why": ""}}
+    assert out["lateHandler"] is True
+    assert out["emergency"] == {"micAsks": 0, "state": {"mic": False, "why": "emergency_stop"}, "closed": 1}
+    assert out["midPause"] == {"stopped": 1, "state": {"mic": False, "why": "off"}}
+    assert out["noModel"] == {"mic": False, "why": "no-model"}
+    assert out["socketsInWait"] == 4 and out["socketsAfterWait"] == 5
+    assert out["noMic"] == {"mic": False, "why": "no-mic"}
+    assert out["lost"] == {"mic": False, "why": "lost"}
+    assert out["noAddress"]["sockets"] == 6 and out["noAddress"]["state"] == {"mic": False, "why": "off"}
+    assert out["pcm"] == [0, 32767, -32768, 32767]
+    assert out["down"] == 1600
+
+
+def test_the_page_words_main_accepts_are_the_pages_own():
+    # main.js takes only the reasons the page can give.
+    page = _read("desktop/wake-page.js")
+    main_why = _decl("WAKE_PAGE_WHY")
+    import re
+
+    page_words = re.findall(r':\s*"([a-z_-]+)"', page[page.index("const WHY = Object.freeze({") :].split("\n")[0])
+    assert sorted(page_words) == sorted(re.findall(r'"([a-z_-]+)"', main_why))
