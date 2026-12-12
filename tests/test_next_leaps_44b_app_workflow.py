@@ -768,6 +768,10 @@ def test_a_local_only_run_and_a_record_that_cannot_be_read_stay_in_iron_jarvis(s
                    outputs_json=json.dumps({"summary": {"status": "completed", "summary": "Wrote it."}}))
     got = app_work.workflow_answer_for(scene.platform, gone)
     assert got["words"] == app_work.HELD_UNSURE.format(words="Done", link=app_work.WORKFLOWS_LINK)
+    # A step inside a block keeps its run inside the block's output: read too.
+    nested = _record(scene, status="completed", outputs_json=json.dumps(
+        {"Each": {"status": "completed", "items": [{"look": {"status": "completed", "session_id": "session_gone"}}]}}))
+    assert app_work.workflow_answer_for(scene.platform, nested)["held"] == "unsure"
     many = _record(scene, status="completed",
                    session_ids_json=json.dumps([f"s{i}" for i in range(app_work.WORKERS_MAX + 1)]))
     assert app_work.workflow_answer_for(scene.platform, many)["held"] == "unsure"
@@ -796,6 +800,8 @@ def test_check_says_where_a_workflow_run_stands_only_to_the_app_that_started_it(
     until = _record(scene, status=WAITING_UNTIL)
     codex = _record(scene, started_by="app:codex", status="completed")
     person = _record(scene, started_by="person", status="completed")
+    scheduled = _record(scene, started_by="", status="completed")
+    rehearsal = _record(scene, status="completed", rehearsal_id="rehearsal_1")
 
     def words(app, rid):
         return asyncio.run(app_work.check(scene.platform, app, rid, 0))["words"]
@@ -804,7 +810,8 @@ def test_check_says_where_a_workflow_run_stands_only_to_the_app_that_started_it(
     assert words(CLAUDE, asking.id) == app_work.WORKFLOW_WAITING_ANSWER.format(id=asking.id)
     assert words(CLAUDE, until.id) == app_work.WORKFLOW_WAITING_UNTIL.format(id=until.id)
     not_yours = app_work.NOT_YOURS.format(label=LABEL)
-    assert words(CLAUDE, codex.id) == not_yours and words(CLAUDE, person.id) == not_yours
+    for other in (codex, person, scheduled, rehearsal):
+        assert words(CLAUDE, other.id) == not_yours, other.started_by
     assert words("codex", codex.id).startswith(app_work.WORKFLOW_HEAD.format(id=codex.id, name=WF, words="Done"))
     stopped = asyncio.run(app_work.stop(scene.platform, CLAUDE, running.id))
     assert stopped == {"ok": False, "stopped": False,

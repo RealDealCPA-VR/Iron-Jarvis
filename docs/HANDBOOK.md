@@ -139,9 +139,15 @@ workflow" or "have Jarvis redact this PDF".
 bell: **Claude desktop is asking permission** and "Claude desktop asks to run
 your workflow “Monday report”.", with **Allow once** and **Deny**. It asks
 every time: there is no "always" for it. After **Allow once** the workflow
-runs here with its own saved steps, as it would on its schedule. Claude
-desktop is told it started, and the result stays in Iron Jarvis, on the
-**Workflows** page (the card's **Open Workflows** goes there).
+runs here with its own saved steps, as it would on its schedule. On the
+**Workflows** page its run reads **From Claude desktop** (the card's **Open
+Workflows** goes there).
+
+**The result goes back.** When the run ends, Claude desktop gets how it ended
+and what its last step said, with the files its steps made. If any step used
+client work, Claude desktop gets only "It used client work, so the result
+stays in Iron Jarvis" and a link to Workflows ("Local only work" for Local
+only work). When Iron Jarvis cannot check, the result stays here too.
 
 **Only the name travels.** Nothing else Claude desktop sends reaches the
 workflow: no extra words, no values, no folder. Its steps run as yours do
@@ -149,14 +155,17 @@ when it runs on its schedule, not at the low trust of a task an app hands in.
 
 **Which workflows.** Claude desktop can start a workflow that has nothing to
 do with a client and is not Local only. A workflow that works in a client's
-folder, or names a client in its name, its description or its steps, is
+folder (its own folder, or the folder of the project it is pinned to), or
+names a client in its name, its description, its steps or its project, is
 started in Iron Jarvis. A name that is not one it can start gets the list of
 the ones it can, and you are not asked anything.
 
 **When nothing starts.** You do not answer within 45 seconds (the app is told
 to ask again); you press **Deny**, or **Stop requests from Claude desktop** on
-the card (it also turns that app's switch off); the switch is turned off, or
-the workflow removed, while the card waits; or Emergency stop is on. Each
+the card (it also turns that app's switch off); while the card waits, the
+switch is turned off, the tool is turned off in Settings, or the workflow is
+removed or changed so that Claude desktop can no longer start it; Claude
+desktop stops waiting before the run starts; or Emergency stop is on. Each
 start counts as one of the 20 tasks a day from that app, and its card as one
 of the 10 cards. A workflow that did not start gives its task back.
 
