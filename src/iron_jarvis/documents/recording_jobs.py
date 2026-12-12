@@ -1770,25 +1770,25 @@ async def reconcile_at_boot(env: Env) -> int:
             # ended: it is never started again.
             started += int(await _end_asked_stop(job))
             continue
-        if attempts > MAX_ATTEMPTS + 1 or not Path(str(st.get("source") or "")).is_file():
-            await asyncio.to_thread(_tidy_hearing, env.home, job.id)
-            _fail(job, (f"Turning {st.get('source_name')} into text stopped when Iron Jarvis restarted, and "
-                        "it was not started again. Nothing was saved. Ask again to start over."))
-            await _save(job)
-            await _report(job)
-            continue
-        if st.get("status") == STATUS_NOTES and st.get("transcript_written"):
+        again = attempts <= MAX_ATTEMPTS + 1
+        if again and st.get("status") == STATUS_NOTES and st.get("transcript_written"):
+            # The notes are written from the transcript (33-b: a recording
+            # moved since is no reason to leave them unwritten).
             _track(job)
             job.task = asyncio.get_running_loop().create_task(_notes_again(job), name=f"notes:{job.id}")
             started += 1
             continue
+        if not again or not Path(str(st.get("source") or "")).is_file():
+            started += int(await _end_not_again(job))
+            continue
         try:
             tr = await choose_now(env, local_only=await _local_only_now(job))
         except R.RecordingRefused as exc:
-            _fail(job, str(exc))
-            await _save(job)
-            await _report(job)
+            started += int(await _end_not_again(job, refused=str(exc)))
             continue
+        # Heard again from its start (33-b): the lines an earlier try kept
+        # are not this try's, and a speech server's try never empties them.
+        await asyncio.to_thread(_tidy_hearing, env.home, job.id)
         st["transcriber"] = tr.as_dict()
         st["status"] = STATUS_HEARING
         st["heard_s"] = 0.0
@@ -1807,6 +1807,64 @@ def _tidy_hearing(home: "str | Path", rid: str) -> None:
             pass
 
 
+async def _kept_at_boot(job: Job, why: str, *, detail: str = "") -> "tuple[list[R.Line], float, float, bool, str] | None":
+    """33-b: the lines the worker kept while it heard, when the last process
+    ended, as the part heard (:func:`_part_heard`: None when it kept none).
+    Its progress file says how long the recording is when the record does
+    not; the worker's files are removed."""
+    home = job.env.home
+    st = job.state
+
+    def _read() -> "tuple[list[R.Line], float, tuple[float, float] | None]":
+        lines, end = read_partial(home, job.id)
+        progress = read_progress(home, job.id)
+        _tidy_hearing(home, job.id)
+        return lines, end, progress
+
+    lines, end, progress = await asyncio.to_thread(_read)
+    if progress is not None:
+        heard, total = progress
+        st["heard_s"] = max(float(st.get("heard_s") or 0.0), heard)
+        if total and not st.get("total_s"):
+            st["total_s"] = total
+    return _part_heard(job, lines, end, why, detail=detail)
+
+
+def _start_kept(job: Job, got: "tuple[list[R.Line], float, float, bool, str]") -> None:
+    """The part kept at boot becomes the transcript and its notes follow;
+    nothing is heard again."""
+    _track(job)
+    job.task = asyncio.get_running_loop().create_task(_run(job, got), name=f"recording:{job.id}")
+
+
+async def _end_not_again(job: Job, *, refused: str = "") -> bool:
+    """33-b: a job the boot does not start again: stopped by restarts more
+    often than :data:`MAX_ATTEMPTS` allows, its recording no longer where it
+    was, or ``refused`` (who turns it into text cannot be used now, in
+    words). Nothing kept is thrown away: a transcript already written stays
+    (its notes end, in words); the lines the worker kept while it heard
+    become the transcript of that part, which says so, and its notes follow
+    (True: started). With nothing kept it ends in words, nothing saved."""
+    st = job.state
+    lead = f"Turning {st.get('source_name')} into text stopped when Iron Jarvis restarted, and it was not started again"
+    if st.get("transcript_written"):
+        await asyncio.to_thread(_tidy_hearing, job.env.home, job.id)
+        st["status"] = STATUS_DONE
+        st["offer"] = None
+        if not st.get("notes_written"):
+            st["notes_why"] = ("The notes were not written: Iron Jarvis restarted while they were being written, "
+                               "and they were not started again. The transcript is saved.")
+    else:
+        got = await _kept_at_boot(job, R.ENDED_FAILED, detail=lead)
+        if got is not None:
+            _start_kept(job, got)
+            return True
+        _fail(job, refused or f"{lead}. Nothing was saved. Ask again to start over.")
+    await _save(job)
+    await _report(job)
+    return False
+
+
 async def _end_asked_stop(job: Job) -> bool:
     """33-b: a job whose Stop was pressed before Iron Jarvis closed. Being
     heard: the part heard on this PC (the worker's lines file) becomes its
@@ -1814,15 +1872,11 @@ async def _end_asked_stop(job: Job) -> bool:
     ends in words. Its notes being written: they end, the transcript stays.
     Nothing is heard or sent again."""
     st = job.state
-    home = job.env.home
     if st.get("status") == STATUS_HEARING and not st.get("transcript_written"):
-        lines, end = await asyncio.to_thread(read_partial, home, job.id)
-        await asyncio.to_thread(_tidy_hearing, home, job.id)
-        got = _part_heard(job, lines, end, R.ENDED_YOU)
+        got = await _kept_at_boot(job, R.ENDED_YOU)
         if got is not None:
             job.cut_short = R.ENDED_YOU
-            _track(job)
-            job.task = asyncio.get_running_loop().create_task(_run(job, got), name=f"recording:{job.id}")
+            _start_kept(job, got)
             return True
         _fail(job, (f"You stopped turning {st.get('source_name')} into text, and Iron Jarvis closed before any "
                     "of it was saved. Nothing was saved. Ask again to start over."))

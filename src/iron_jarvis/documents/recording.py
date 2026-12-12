@@ -223,9 +223,12 @@ def ended_words(why: str, heard: float, duration: float, *, detail: str = "") ->
                 "into text.")
     if why == ENDED_DEADLINE:
         return f"The offline speech model took too long and was stopped after {part}: only that part was turned into text."
-    lead = " ".join(str(detail or "").split())
-    lead = (lead.rstrip(".") + ". ") if lead else ""
-    return f"{lead}Only the first {part} was turned into text."
+    # How much was heard comes FIRST: a long reason (a speech server's own
+    # answer) never pushes it off the end of the card, which shows 600
+    # characters.
+    head = f"Only the first {part} was turned into text."
+    why_words = " ".join(str(detail or "").split()).rstrip(".")
+    return f"{head} {why_words}." if why_words else head
 
 
 def minutes_words(heard_s: float, total_s: float) -> str:

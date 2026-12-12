@@ -222,7 +222,9 @@ def test_a_change_of_the_voice_service_midway_sends_nothing_more(tmp_path, monke
     assert "[00:00] first piece" in text
     assert "changed" in text and "nothing more was sent" in text
     assert "Only the first 1 min of 2 min 30 s was turned into text." in text
-    assert J.card_of(job.state)["cut_words"].startswith("The speech service chosen for voice changed")
+    assert J.card_of(job.state)["cut_words"] == (
+        "Only the first 1 min of 2 min 30 s was turned into text. The speech service chosen for voice changed "
+        "while call.wav was being sent to the speech server at 192.168.1.20:9000, so nothing more was sent.")
 
 
 def test_a_chat_made_local_only_midway_is_refused_by_the_real_transcribe_clip(tmp_path, monkeypatch):
