@@ -716,6 +716,12 @@ async def test_a_member_two_levels_down_counts_on_the_goal_and_in_its_ledger(eng
     files = engine.store.get(goal.id).decoded_checkpoint()["files"]
     assert any(f.replace("\\", "/").endswith("/notes.md") or f == "notes.md" for f in files), files
     assert W.members_ledger(platform.engine, root.id) == (True, False)
+    # Review 3: the Autonomy page's last day reads the same depth.
+    from iron_jarvis.goals.digest import compose_digest
+
+    (row,) = [g for g in compose_digest(platform, 24)["goals"] if g["id"] == goal.id]
+    assert row["spent"]["dollars"] == pytest.approx(spent["dollars"]) and row["spent"]["tokens"] == spent["tokens"]
+    assert [f.replace("\\", "/").rsplit("/", 1)[-1] for f in row["results"][0]["files"]] == ["notes.md"]
 
 
 async def test_a_rehearsal_of_a_team_goal_is_one_objective_whose_members_changes_are_held(engine, platform, monkeypatch):

@@ -290,6 +290,8 @@ page.
   own model. So the goal's spend and its budget cover every run of the
   team, never Jarvis's run alone (what is not a run is listed below). The
   goal's list is the team's list: every agent of a try works the same items.
+  On Autonomy, **Last 24h** counts the same way: a goal's line adds up what
+  every agent's run for it spent and counts the files any of them made.
 - **One failed agent fails the try.** When any agent the team handed work to
   fails, the try is a failed try, in that agent's words ("Builder failed:
   …"), and it counts toward the goal's stop after repeated failures, even if
@@ -314,9 +316,10 @@ page.
   the supervisor as its agent now runs the same way. An agent of your own
   named "team" cannot be picked for a goal (the word means the whole team).
   Work an agent queues for later (assign_work) runs on its own and is not
-  counted on the goal; nor is a quick question one agent asks another
-  (consult), which is not a run of its own; nor is a part done on another
-  computer, which is counted there.
+  counted on the goal; nor is a model call a tool makes for an agent, such
+  as a quick question one agent asks another (consult) or reading what a
+  picture shows, which is not a run of its own; nor is a part done on
+  another computer, which is counted there.
 
 ---
 
