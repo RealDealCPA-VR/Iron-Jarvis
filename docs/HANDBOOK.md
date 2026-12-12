@@ -129,7 +129,7 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
-## Press a time on a recording's card and it plays from there (v1.726.0)
+## Press a time on a recording's card and it plays from there (v1.728.0)
 
 A recording you hand to a chat (see *Hand Jarvis a recording*) now plays
 beside the chat, from the moment that matters.
@@ -164,7 +164,11 @@ beside the chat, from the moment that matters.
   progress, takes too long or cannot read the rest of the file, or a speech
   server stops answering part way, the part already turned into text is
   kept as the transcript and says how much it covers (before, nothing was
-  saved); its notes then follow as usual. Handing the same recording
+  saved); its notes then follow as usual. So is the part heard on this PC
+  before Iron Jarvis closed, when it does not start the recording again on
+  opening (a restart cut it twice, the recording was moved, or who turns it
+  into text cannot be used now). Notes a restart cut are written when it
+  opens, even if the recording was moved. Handing the same recording
   again gives you the part you stopped; to turn all of it into text, take
   that transcript back with its Undo and hand the recording again. One that
   ended early for any other reason is turned into text again.
@@ -9822,13 +9826,14 @@ You can ask in chat too: "keep my recordings on this PC".
 **Good to know.** The small offline speech model hears less well than a
 person and cannot tell voices apart, so who owes what is read from the
 words ("I will send the plan") and the card says so. Up to the first 4 hours
-of a recording are turned into text (2 before v1.726.0); a longer one says how much was. A rare file type that
+of a recording are turned into text (2 before v1.728.0); a longer one says how much was. A rare file type that
 this PC cannot read is said by its type; saving it again as .m4a or .mp3
 helps. In the Iron Jarvis app a recording larger than 20 MB is read where
 it is on this PC, never copied; in a web browser a file over 20 MB cannot be
 attached. Two recordings are turned into text at a time; one handed in while
 two are being heard waits its turn. If Iron Jarvis restarts while a recording
-is being heard, it starts it again once by itself. From your phone, a
+is being heard, it starts it again once by itself; when it does not (v1.728.0),
+the part heard on this PC is kept as its transcript. From your phone, a
 recording of up to a few minutes is answered there. A longer one keeps going
 on this PC and its transcript is saved in the chat's folder; no message comes
 to the phone when it is done. The card and its **Write the notes** question
