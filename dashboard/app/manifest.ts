@@ -12,7 +12,24 @@ export default function manifest(): MetadataRoute.Manifest {
     display: "standalone",
     background_color: "#070809",
     theme_color: "#070809",
+    // Next leaps 11-c: "Add to Home Screen" draws a PNG (Android: 192 and
+    // 512 px; iOS reads the apple-touch-icon in layout.tsx and never the
+    // SVG). The app's own "iU" tile, made by scripts/make_phone_icons.py into
+    // public/; the door for your phone serves these paths without its cookie
+    // (phone/allowed.HOME_SCREEN_FILES).
     icons: [
+      {
+        src: "/icon-192.png",
+        type: "image/png",
+        sizes: "192x192",
+        purpose: "any",
+      },
+      {
+        src: "/icon-512.png",
+        type: "image/png",
+        sizes: "512x512",
+        purpose: "any",
+      },
       {
         src: "/icon.svg",
         type: "image/svg+xml",

@@ -13,6 +13,12 @@
  *    Switch off (it is refused at its next tap and its live view closes),
  *    Remove.
  *
+ * 4. Next leaps 11-c, the secure address (optional): "Use a secure address"
+ *    shows what it does first (the PC's name then appears in public
+ *    certificate records) and runs only on "Use it"; "Stop using the secure
+ *    address" asks once. Read (GET /phone/secure, which asks Tailscale) only
+ *    while the door is open with Tailscale, once, and after its presses.
+ *
  * Reads: on mount, after the daemon comes back, after a press, on a
  * `phone.*` event, and when a shown code runs out. Never on a clock.
  */
@@ -30,6 +36,7 @@ import {
   ADD_STEPS,
   CODE_LABEL,
   CODE_TRIED_OUT,
+  HOME_SCREEN_TIP,
   INTRO,
   NO_PHONES,
   PHONES_HEADING,
@@ -41,21 +48,31 @@ import {
   SAVE,
   SAVED_OFF,
   SAVED_ON,
+  SECURE_HINT,
+  SECURE_LABEL,
+  SECURE_NO,
+  SECURE_STOP,
+  SECURE_STOP_CONFIRM,
+  SECURE_YES,
   STOP_CODE,
   SWITCH_OFF,
   SWITCH_OFF_CONFIRM,
   TAILSCALE_STEPS,
   TITLE,
   TOGGLE_LABEL,
+  canOfferSecure,
   cardsLine,
+  decodeSecure,
   decodeView,
   doorLine,
   phoneLine,
   qrPicture,
   removeTitle,
+  secureLine,
   switchOffTitle,
   type PairedPhone,
   type PhoneView,
+  type SecureView,
 } from "@/lib/yourPhone";
 
 /** "Fri 14:05": when a phone's cards that always ask stop being answerable. */
@@ -270,6 +287,77 @@ export function YourPhone() {
     }
   }
 
+  // 11-c: the secure address, read once while the door is open with
+  // Tailscale (it asks Tailscale: never on a clock), and after its presses.
+  const [secure, setSecure] = useState<SecureView | null>(null);
+  const [asking, setAsking] = useState(false);
+  const doorReady = !!view && view.on && view.running && view.tailscale;
+  const shownAddress = view?.secureAddress ?? "";
+  const shownRef = useRef(shownAddress);
+  shownRef.current = shownAddress;
+  useEffect(() => {
+    if (!doorReady) {
+      setSecure(null);
+      setAsking(false);
+      return;
+    }
+    let live = true;
+    void (async () => {
+      try {
+        const got = decodeSecure(await get<unknown>("/phone/secure"));
+        if (!live) return;
+        setSecure(got);
+        if (got.words) setNote(got.words);
+        // Tailscale put the record right (it stopped serving, or serves it
+        // now): the card's own view follows.
+        if (got.address !== shownRef.current) void load();
+      } catch {
+        if (live) setSecure(null);
+      }
+    })();
+    return () => {
+      live = false;
+    };
+  }, [doorReady, epoch, load]);
+
+  async function secureOn() {
+    // Without a name or https certificates the press asks the PC, which
+    // answers in words and runs nothing; with them the card shows the ask.
+    if (secure && secure.ask && secure.https) {
+      setAsking(true);
+      return;
+    }
+    await press(() => post("/phone/secure", { confirm: false }), "That could not be done. Try again.");
+  }
+
+  async function secureYes() {
+    setAsking(false);
+    await press(
+      () => post("/phone/secure", { confirm: true }),
+      "That could not be done. Try again.",
+      (raw) => {
+        const got = decodeSecure(raw);
+        setSecure(got);
+        const said = (raw as { said?: unknown } | null)?.said;
+        if (typeof said === "string" && said) setNote(said);
+        void load();
+      },
+    );
+  }
+
+  async function secureOff() {
+    await press(
+      () => post("/phone/secure/off"),
+      "That could not be done. Try again.",
+      (raw) => {
+        setSecure(decodeSecure(raw));
+        const said = (raw as { said?: unknown } | null)?.said;
+        if (typeof said === "string" && said) setNote(said);
+        void load();
+      },
+    );
+  }
+
   async function toggle(on: boolean) {
     await press(
       () => put("/settings/values", { values: { [PHONE_SETTING_KEY]: on } }),
@@ -347,6 +435,9 @@ export function YourPhone() {
                     {view.code.shown}
                   </div>
                 </div>
+                <p className="text-[12px] text-zinc-500" data-testid="phone-home-screen-tip">
+                  {HOME_SCREEN_TIP}
+                </p>
                 {view.pairUrls.map((u, i) => (
                   <div key={u} className="flex flex-wrap items-center gap-3">
                     {qr[view.addresses[i]] && (
@@ -369,6 +460,54 @@ export function YourPhone() {
                 >
                   {STOP_CODE}
                 </Button>
+              </div>
+            )}
+            {doorReady && view.secureAddress && (
+              <div className="flex flex-wrap items-center gap-2" data-testid="phone-secure">
+                <p className="min-w-0 flex-1 break-all text-zinc-300" data-testid="phone-secure-line">
+                  {secureLine(view.secureAddress)}
+                </p>
+                <ConfirmButton
+                  label={SECURE_STOP}
+                  confirmLabel={SECURE_STOP_CONFIRM}
+                  title={SECURE_STOP}
+                  testId="phone-secure-stop"
+                  disabled={busy}
+                  onConfirm={secureOff}
+                />
+              </div>
+            )}
+            {doorReady && !view.secureAddress && canOfferSecure(secure) && !asking && (
+              <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1" data-testid="phone-secure-offer">
+                <button
+                  type="button"
+                  className="text-[12px] text-zinc-300 underline decoration-white/20 underline-offset-2 hover:text-zinc-100 disabled:opacity-60"
+                  disabled={busy}
+                  data-testid="phone-secure-use"
+                  onClick={() => void secureOn()}
+                >
+                  {SECURE_LABEL}
+                </button>
+                <span className="text-[12px] text-zinc-500">{SECURE_HINT}</span>
+              </div>
+            )}
+            {doorReady && asking && secure && (
+              <div className="space-y-2 rounded-lg border border-white/10 p-3" data-testid="phone-secure-ask">
+                <p className="break-words text-zinc-300">{secure.ask}</p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    disabled={busy}
+                    data-testid="phone-secure-yes"
+                    onClick={() => void secureYes()}
+                  >
+                    {SECURE_YES}
+                  </Button>
+                  <Button size="sm" disabled={busy} data-testid="phone-secure-no" onClick={() => setAsking(false)}>
+                    {SECURE_NO}
+                  </Button>
+                </div>
               </div>
             )}
             <div>

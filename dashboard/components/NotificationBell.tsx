@@ -106,6 +106,7 @@ import { EVERYTHING_TAB_EVENT } from "@/lib/surfaces";
 import { pictureHref } from "@/lib/replayPicture";
 // v1.409.0: Build's Code view (a waiting Claude Code / Codex approval).
 import { announceBuildCodeLink, buildCodeHref, toolLabel } from "@/lib/buildApp";
+import { CARD_GONE, cardFromSearch, withoutCard } from "@/lib/phoneLinks";
 
 /** v1.355.0 (G32): what a failed pack does NOT take down, said on its row. */
 export const PACK_STILL_WORKS = "Chat and your other tools keep working.";
@@ -2224,14 +2225,26 @@ function AgentApprovalRow({
   ask,
   onGone,
   onAnswered,
+  linked = false,
 }: {
   ask: PendingAgentApproval;
   onGone: (id: string) => void;
   /** The answer landed: the bell shows the outcome, then drops the row. */
   onAnswered: (ask: PendingAgentApproval, outcome: "approved" | "denied") => void;
+  /** Next leaps 11-c: the card an alert's link opened (`?card=<id>`). */
+  linked?: boolean;
 }) {
   const [busy, setBusy] = useState<AgentAnswer | "stop" | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const rowRef = useRef<HTMLLIElement>(null);
+  useEffect(() => {
+    if (!linked) return;
+    try {
+      rowRef.current?.scrollIntoView?.({ block: "nearest" });
+    } catch {
+      /* an old browser: the row is still marked */
+    }
+  }, [linked]);
   // Next leaps 44-a: a task another AI app handed in (`app:<app>`) carries
   // "Stop requests from <app>" on its card: it turns that app's switch off,
   // and the daemon declines this card (and the app's other waiting ones).
@@ -2283,9 +2296,12 @@ function AgentApprovalRow({
   const onlyOnce = ask.onceOnly || !!door;
   return (
     <li
+      ref={rowRef}
       data-testid="bell-agent-approval"
       data-kind={door ? "door" : undefined}
-      className="px-4 py-3"
+      data-ask-id={ask.id}
+      data-linked={linked ? "true" : undefined}
+      className={`px-4 py-3 ${linked ? "bg-accent/[0.06] ring-1 ring-inset ring-accent/30" : ""}`}
     >
       <div className="flex items-start gap-3">
         <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg border border-tone-warn/25 bg-tone-warn/[0.08] text-tone-warn">
@@ -2672,6 +2688,26 @@ export function NotificationBell() {
 
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
+  // Next leaps 11-c: an alert's link to a card (`?card=<id>`, opened on a
+  // paired phone or here) opens the bell on that card; the address drops
+  // the value once read, so a reload does not open it again.
+  const [cardAsk, setCardAsk] = useState("");
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const id = cardFromSearch(window.location.search);
+    if (!id) return;
+    setCardAsk(id);
+    setOpen(true);
+    try {
+      const { pathname: path, search, hash } = window.location;
+      window.history.replaceState(window.history.state, "", withoutCard(path, search, hash));
+    } catch {
+      /* the address keeps it: harmless */
+    }
+  }, [pathname]);
+  useEffect(() => {
+    if (!open) setCardAsk("");
+  }, [open]);
 
   // Asks answered (or conflicted) from THIS dropdown: suppressed locally so the
   // row leaves immediately instead of lingering until the next poll lands.
@@ -2784,6 +2820,16 @@ export function NotificationBell() {
       }, ANSWERED_LINGER_MS),
     );
   };
+
+  // Next leaps 11-c: the card a link named is not (or no longer) among the
+  // waiting ones the list has read, and was not answered here: said once,
+  // in words, above the list.
+  const cardGone =
+    !!cardAsk &&
+    agentAsksApi.data != null &&
+    !agentAsks.some((a) => a.id === cardAsk) &&
+    !answeredAgentAsks.has(cardAsk) &&
+    !answeredRows.some((r) => r.ask.id === cardAsk);
 
   // v1.333.0: the busy-runs ask (the newest runs.busy), until it is answered
   // here. The daemon sends one per episode, so nothing re-polls it.
@@ -3297,6 +3343,11 @@ export function NotificationBell() {
                 its words change; the answered row mounts with its words already
                 in it, which many screen readers never read. This one is mounted
                 with the dropdown and filled when an answer lands. */}
+            {cardGone && (
+              <p data-testid="bell-card-gone" className="border-b hairline px-4 py-2.5 text-[12px] text-zinc-400">
+                {CARD_GONE}
+              </p>
+            )}
             <p role="status" data-testid="bell-answered-live" className="sr-only">
               {answeredRows.length > 0
                 ? answeredRows[answeredRows.length - 1].outcome === "denied"
@@ -3341,6 +3392,7 @@ export function NotificationBell() {
                       ask={ask}
                       onGone={handleAgentAskGone}
                       onAnswered={handleAgentAskAnswered}
+                      linked={!!cardAsk && ask.id === cardAsk}
                     />
                   ))}
 

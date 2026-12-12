@@ -1,0 +1,484 @@
+"""Next leaps 11-c: a secure address for your phone, from your own Tailscale.
+
+The card offers "Use a secure address"; it asks first, then runs
+``tailscale serve`` so the door for your phone gets an https name inside
+your tailnet, and says that the PC's name then appears in public certificate
+records. Driven through the real routes of the real app (``create_app``)
+and, for the https end, the real door. The stand-ins: the ``tailscale``
+program (``secure.find_program`` and ``secure._run``: no test starts
+Tailscale), this PC's Tailscale address, and the door's running state.
+
+  S1 it asks first: without "Use it" nothing is run but Tailscale's own
+     reads, and the ask names the address and the public certificate records.
+  S2 it refuses in words, running nothing, when Tailscale is missing, not
+     running, has no name for this PC or no HTTPS certificates, when the door
+     is closed, and when port 443 already serves something else.
+  S3 "Use it" runs ``tailscale serve --bg --https=443 http://<PC>:<port>``
+     once, proves it by reading it back, keeps the record, says it on the
+     card, in chat and in the activity record; a serve that does not show is
+     not used; a serve that hangs is stopped in words.
+  S4 Stop removes the door's own entry only, proves it, and forgets the
+     record; with something else on 443 it runs nothing; a Tailscale it
+     cannot read keeps the record and says so.
+  S5 the card's read puts the record right both ways, and the card's main
+     read (GET /phone) and chat (phone_status) never ask Tailscale.
+  S6 one press at a time: two presses at once run ``tailscale serve`` once.
+  S7 through the secure address the door is https: the phone's Origin is
+     ``https://<name>``, the cookie is Secure, the phone's own Tailscale
+     address is "last used from"; a phone that sends that Host itself is
+     not https.
+  S8 every secure-address route is refused to a paired phone.
+"""
+
+from __future__ import annotations
+
+import json
+import threading
+import time
+from types import SimpleNamespace
+from typing import Any
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+
+from iron_jarvis.daemon.app import create_app
+from iron_jarvis.phone import devices as D
+from iron_jarvis.phone import network as N
+from iron_jarvis.phone import secure as S
+from iron_jarvis.phone.door import PhoneDoor
+from iron_jarvis.settings import records_phone as RP
+
+INSTALL = "install-word-for-the-secure-tests"
+PC = "100.100.1.1"
+PHONE = "100.64.0.5"
+NAME = "desk.tail1234.ts.net"
+PROGRAM = "tailscale-stand-in"
+TARGET = f"http://{PC}:8789"
+SERVE = [PROGRAM, "serve", "--bg", "--https=443", TARGET]
+OFF = [PROGRAM, "serve", "--https=443", "off"]
+
+
+class OpenDoor(PhoneDoor):
+    """The real door, said to be running on 8789 (no server is started)."""
+
+    running = True  # type: ignore[assignment]
+
+
+class FakeTailscale:
+    """What ``tailscale`` answers, and every call it was given."""
+
+    def __init__(self) -> None:
+        self.calls: list[list[str]] = []
+        self.backend = "Running"
+        self.dns = NAME + "."
+        self.certs: list[str] = [NAME]
+        self.web: dict[str, Any] = {}
+        self.tcp: dict[str, Any] = {}
+        self.serve_code = 0
+        self.serve_err = ""
+        self.serve_hangs = False
+        self.serve_takes_effect = True
+        self.serve_status_fails = False
+        self.gate: threading.Event | None = None
+
+    def serving_door(self) -> None:
+        self.tcp = {"443": {"HTTPS": True}}
+        self.web = {f"{NAME}:443": {"Handlers": {"/": {"Proxy": TARGET}}}}
+
+    def run(self, argv: list[str], timeout: float) -> tuple[int, str, str, bool]:
+        self.calls.append(list(argv))
+        if argv[1:] == ["status", "--json"]:
+            return 0, json.dumps({"BackendState": self.backend, "Self": {"DNSName": self.dns},
+                                  "CertDomains": self.certs}), "", False
+        if argv[1:] == ["serve", "status", "--json"]:
+            if self.serve_status_fails:
+                return 1, "", "not running", False
+            return 0, json.dumps({"TCP": self.tcp, "Web": self.web}), "", False
+        if argv[1:3] == ["serve", "--bg"]:
+            if self.gate is not None:
+                self.gate.wait(5)
+            if self.serve_hangs:
+                return -1, "", "", True
+            if self.serve_code == 0 and self.serve_takes_effect:
+                self.serving_door()
+            return self.serve_code, "", self.serve_err, False
+        if argv[1:] == ["serve", "--https=443", "off"]:
+            self.tcp, self.web = {}, {}
+            return 0, "", "", False
+        raise AssertionError(f"an unexpected tailscale call: {argv}")
+
+    def serves(self) -> list[list[str]]:
+        return [c for c in self.calls if c[1:3] == ["serve", "--bg"] or c[-1] == "off"]
+
+
+@pytest.fixture
+def pc(tmp_path, monkeypatch):
+    monkeypatch.setenv("IRONJARVIS_TOKEN", INSTALL)
+    monkeypatch.setattr(N, "tailscale_addresses", lambda: [PC])
+    ts = FakeTailscale()
+    monkeypatch.setattr(S, "_run", ts.run)
+    monkeypatch.setattr(S, "find_program", lambda: PROGRAM)
+    S.forget_cache()
+    app = create_app(str(tmp_path / "pc"))
+    platform = app.state.platform
+    seen: list[Any] = []
+    platform.event_bus.add_handler(lambda ev: seen.append(ev) if ev.type == "phone.secure_address" else None)
+    with TestClient(app, headers={"Authorization": f"Bearer {INSTALL}"}) as client:
+        # Turned on only after the app started with it off, so its own door
+        # never opens a port; the door here is said to run (none is started).
+        platform.config.phone_access = True
+        door = OpenDoor(platform, app)
+        door.port = 8789
+        platform.phone_door = door
+        yield SimpleNamespace(app=app, platform=platform, client=client, ts=ts, door=door, events=seen)
+    S.forget_cache()
+
+
+def _detail(r: httpx.Response) -> str:
+    return str(r.json().get("detail"))
+
+
+# --------------------------------------------------------------------------- #
+# S1 it asks first
+# --------------------------------------------------------------------------- #
+
+
+def test_it_asks_first_and_runs_nothing_without_use_it(pc):
+    r = pc.client.post("/phone/secure", json={})
+    assert r.status_code == 409, r.text
+    words = _detail(r)
+    assert words == S.ask_words(NAME)
+    assert f"https://{NAME}" in words and "public certificate records" in words
+    assert pc.ts.serves() == [], pc.ts.calls
+    assert S.recorded(pc.platform) is None
+    # The same with confirm false said out loud.
+    r = pc.client.post("/phone/secure", json={"confirm": False})
+    assert r.status_code == 409 and pc.ts.serves() == []
+    # The card's read carries the same ask, and runs nothing either.
+    view = pc.client.get("/phone/secure").json()
+    assert view["ask"] == S.ask_words(NAME) and view["address"] == ""
+    assert pc.ts.serves() == [] and pc.events == []
+
+
+# --------------------------------------------------------------------------- #
+# S2 refused in words, running nothing
+# --------------------------------------------------------------------------- #
+
+
+def test_without_tailscale_it_refuses_in_words_and_runs_nothing(pc, monkeypatch):
+    monkeypatch.setattr(S, "find_program", lambda: "")
+    for body in ({"confirm": True}, {}):
+        r = pc.client.post("/phone/secure", json=body)
+        assert r.status_code == 409 and _detail(r) == S.NO_PROGRAM, r.text
+    assert pc.ts.calls == []
+    view = pc.client.get("/phone/secure").json()
+    assert view["program"] is False and view["ask"] == "" and pc.ts.calls == []
+
+
+@pytest.mark.parametrize("why,words", [
+    ("stopped", S.NOT_RUNNING), ("no name", S.NO_NAME), ("no https", S.NO_HTTPS),
+    ("door closed", S.NO_DOOR), ("setting off", S.NO_DOOR), ("port taken", S.PORT_TAKEN),
+    ("no address", S.NO_TAILSCALE_ADDRESS),
+])
+def test_each_thing_in_the_way_is_said_in_words_and_nothing_is_served(pc, monkeypatch, why, words):
+    if why == "stopped":
+        pc.ts.backend = "Stopped"
+    elif why == "no name":
+        pc.ts.dns = ""
+    elif why == "no https":
+        pc.ts.certs = []
+    elif why == "door closed":
+        pc.platform.phone_door = None
+    elif why == "setting off":
+        pc.platform.config.phone_access = False
+    elif why == "port taken":
+        pc.ts.tcp = {"443": {"HTTPS": True}}
+        pc.ts.web = {f"{NAME}:443": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:3000"}}}}
+    elif why == "no address":
+        monkeypatch.setattr(N, "tailscale_addresses", lambda: [])
+    r = pc.client.post("/phone/secure", json={"confirm": True})
+    assert r.status_code == 409, r.text
+    assert _detail(r) == words
+    assert pc.ts.serves() == [], pc.ts.calls
+    assert S.recorded(pc.platform) is None and pc.events == []
+
+
+# --------------------------------------------------------------------------- #
+# S3 Use it
+# --------------------------------------------------------------------------- #
+
+
+def test_use_it_serves_the_door_once_proves_it_and_says_it_everywhere(pc):
+    r = pc.client.post("/phone/secure", json={"confirm": True})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert pc.ts.serves() == [SERVE], pc.ts.calls
+    # Proven by reading it back after the serve.
+    after = pc.ts.calls[pc.ts.calls.index(SERVE) + 1:]
+    assert [PROGRAM, "serve", "status", "--json"] in after
+    assert body["address"] == f"https://{NAME}" and body["said"] == S.ON_WORDS.format(name=NAME)
+    assert S.recorded(pc.platform) == {"name": NAME, "port": 8789, "target": TARGET}
+    # The card: the code and its QR lead to the secure address.
+    card = pc.client.get("/phone").json()
+    assert card["secure_address"] == f"https://{NAME}"
+    assert card["pair_urls"] == [f"https://{NAME}/pair"] and card["addresses"] == [NAME]
+    qr = pc.client.get("/phone/qr.svg", params={"address": NAME})
+    assert qr.status_code == 200 and qr.headers["content-type"].startswith("image/svg")
+    assert pc.client.get("/phone/qr.svg", params={"address": "other.example.net"}).status_code == 400
+    # The activity record.
+    assert [ev.payload for ev in pc.events] == [{"on": True}]
+    # Chat (phone_status) says it, from the record.
+    out = RP._status(pc.platform)
+    assert out["secure_address"] == NAME
+
+
+def test_a_serve_that_does_not_show_is_not_used(pc):
+    pc.ts.serve_takes_effect = False
+    r = pc.client.post("/phone/secure", json={"confirm": True})
+    assert r.status_code == 409 and _detail(r) == S.NOT_SERVED, r.text
+    assert S.recorded(pc.platform) is None and pc.events == []
+
+
+def test_a_serve_that_fails_says_tailscales_reason_on_one_line(pc):
+    pc.ts.serve_code = 1
+    pc.ts.serve_err = "serve config denied:\nAccess denied: serve config denied"
+    r = pc.client.post("/phone/secure", json={"confirm": True})
+    assert r.status_code == 409, r.text
+    words = _detail(r)
+    assert words.startswith("Tailscale could not give the door for your phone a secure address: ")
+    assert "\n" not in words and words.endswith("Nothing was changed.")
+    assert S.recorded(pc.platform) is None
+
+
+def test_a_serve_that_hangs_is_stopped_in_words(pc):
+    pc.ts.serve_hangs = True
+    r = pc.client.post("/phone/secure", json={"confirm": True})
+    assert r.status_code == 409 and _detail(r) == S.TIMED_OUT.format(s=int(S.SERVE_TIMEOUT_S)), r.text
+    assert S.recorded(pc.platform) is None
+
+
+def test_every_tailscale_call_is_bounded_through_procs(monkeypatch):
+    """The one runner goes through ``core/procs`` with a timeout (never a
+    bare subprocess), and nothing reaches it with input from the page."""
+    from iron_jarvis.core import procs
+
+    got: list[tuple[list[str], float]] = []
+
+    def fake_run(argv, *, timeout, input=None, **kw):  # noqa: A002
+        got.append((list(argv), timeout))
+        return SimpleNamespace(returncode=0, stdout=b"{}", stderr=b"", timed_out=False)
+
+    monkeypatch.setattr(procs, "run", fake_run)
+    assert S._run([PROGRAM, "status", "--json"], S.READ_TIMEOUT_S) == (0, "{}", "", False)
+    assert got == [([PROGRAM, "status", "--json"], S.READ_TIMEOUT_S)]
+
+
+# --------------------------------------------------------------------------- #
+# S4 Stop
+# --------------------------------------------------------------------------- #
+
+
+def test_stop_removes_the_doors_own_entry_proves_it_and_forgets_the_record(pc):
+    assert pc.client.post("/phone/secure", json={"confirm": True}).status_code == 200
+    pc.events.clear()
+    r = pc.client.post("/phone/secure/off")
+    assert r.status_code == 200, r.text
+    assert r.json()["said"] == S.OFF_WORDS
+    assert pc.ts.calls.count(OFF) == 1
+    assert pc.ts.calls[-1] == [PROGRAM, "serve", "status", "--json"], "proved by reading it back"
+    assert S.recorded(pc.platform) is None
+    assert pc.client.get("/phone").json()["secure_address"] == ""
+    assert [ev.payload for ev in pc.events] == [{"on": False}]
+
+
+def test_stop_leaves_anything_else_on_443_alone(pc):
+    S._save(S._home(pc.platform), {"name": NAME, "port": 8789, "target": TARGET})
+    pc.ts.tcp = {"443": {"HTTPS": True}}
+    pc.ts.web = {f"{NAME}:443": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:3000"}}}}
+    r = pc.client.post("/phone/secure/off")
+    assert r.status_code == 200, r.text
+    assert OFF not in pc.ts.calls
+    assert S.recorded(pc.platform) is None
+
+
+def test_stop_keeps_the_record_when_tailscale_cannot_be_read(pc):
+    S._save(S._home(pc.platform), {"name": NAME, "port": 8789, "target": TARGET})
+    pc.ts.serving_door()
+    pc.ts.serve_status_fails = True
+    r = pc.client.post("/phone/secure/off")
+    assert r.status_code == 409, r.text
+    assert _detail(r) == S.OFF_FAILED.format(why=S.UNREAD)
+    assert OFF not in pc.ts.calls
+    assert S.recorded(pc.platform) == {"name": NAME, "port": 8789, "target": TARGET}
+    assert pc.events == []
+
+
+# --------------------------------------------------------------------------- #
+# S5 the record is put right; the main reads never ask Tailscale
+# --------------------------------------------------------------------------- #
+
+
+def test_the_cards_read_forgets_an_address_tailscale_no_longer_serves(pc):
+    S._save(S._home(pc.platform), {"name": NAME, "port": 8789, "target": TARGET})
+    view = pc.client.get("/phone/secure").json()
+    assert view["address"] == "" and view["words"] == S.GONE
+    assert S.recorded(pc.platform) is None
+    assert pc.client.get("/phone").json()["secure_address"] == ""
+
+
+def test_the_cards_read_adopts_an_address_tailscale_serves_to_the_door(pc):
+    pc.ts.serving_door()
+    view = pc.client.get("/phone/secure").json()
+    assert view["address"] == f"https://{NAME}" and view["serving"] is True
+    assert S.recorded(pc.platform) == {"name": NAME, "port": 8789, "target": TARGET}
+
+
+def test_the_record_survives_a_restart_and_a_moved_door_is_not_named(pc):
+    S._save(S._home(pc.platform), {"name": NAME, "port": 8789, "target": TARGET})
+    S.forget_cache()
+    assert S.recorded_name(pc.platform, 8789) == NAME
+    assert S.recorded_name(pc.platform, 8790) == ""
+
+
+def test_the_cards_main_read_and_chat_never_ask_tailscale(pc, monkeypatch):
+    def boom(*_a: Any, **_k: Any) -> Any:
+        raise AssertionError("asked Tailscale")
+
+    monkeypatch.setattr(S, "_run", boom)
+    monkeypatch.setattr(S, "find_program", boom)
+    assert pc.client.get("/phone").status_code == 200
+    st = RP._status(pc.platform)
+    assert st["secure_address"] == ""
+
+
+def test_the_card_does_not_ask_tailscale_while_the_door_is_closed(pc):
+    pc.platform.phone_door = None
+    view = pc.client.get("/phone/secure").json()
+    assert view["program"] is True and view["ask"] == ""
+    assert pc.ts.calls == []
+
+
+# --------------------------------------------------------------------------- #
+# S6 one press at a time
+# --------------------------------------------------------------------------- #
+
+
+def test_two_presses_at_once_run_tailscale_serve_once(pc):
+    pc.ts.gate = threading.Event()
+    results: list[Any] = []
+
+    def press() -> None:
+        try:
+            results.append(S.turn_on(pc.platform, confirmed=True))
+        except S.SecureError as exc:  # pragma: no cover - would fail below
+            results.append(exc)
+
+    first = threading.Thread(target=press)
+    second = threading.Thread(target=press)
+    first.start()
+    deadline = time.monotonic() + 5
+    while SERVE not in pc.ts.calls and time.monotonic() < deadline:
+        time.sleep(0.01)
+    second.start()
+    second.join(0.3)
+    assert second.is_alive(), "the second press waited for the first"
+    pc.ts.gate.set()
+    first.join(5)
+    second.join(5)
+    assert pc.ts.serves() == [SERVE], pc.ts.calls
+    assert len(results) == 2 and all(isinstance(r, dict) and r["name"] == NAME for r in results), results
+
+
+# --------------------------------------------------------------------------- #
+# S7 the door, through the secure address
+# --------------------------------------------------------------------------- #
+
+
+def _via_secure(door: PhoneDoor, *, from_ip: str = PC) -> httpx.AsyncClient:
+    transport = httpx.ASGITransport(app=door, client=(from_ip, 51000))
+    return httpx.AsyncClient(transport=transport, base_url=f"http://{PC}:8789", follow_redirects=False,
+                             headers={"Host": NAME})
+
+
+async def test_through_the_secure_address_the_door_is_https(pc):
+    S._save(S._home(pc.platform), {"name": NAME, "port": 8789, "target": TARGET})
+    door = pc.door
+    async with _via_secure(door) as c:
+        code, _ = door.codes.make()
+        # The http Origin is not this door's own through the secure address.
+        r = await c.post("/pair", data={"code": code, "name": "Pocket"}, headers={"Origin": f"http://{NAME}"})
+        assert r.status_code == 403, r.text
+        r = await c.post("/pair", data={"code": code, "name": "Pocket"},
+                         headers={"Origin": f"https://{NAME}", "X-Forwarded-For": PHONE})
+        assert r.status_code == 303, r.text
+        cookie = r.headers["set-cookie"]
+        assert "Secure" in cookie and "HttpOnly" in cookie and "SameSite=Strict" in cookie
+        [phone] = D.store_for(pc.platform).list()
+        assert phone["last_address"] == PHONE
+        # A change through the secure address needs the https Origin too.
+        value = r.cookies.get(D.COOKIE)
+        c.cookies.set(D.COOKIE, value)
+        ok = await c.get("/api/health")
+        assert ok.status_code == 200, ok.text
+
+
+async def test_a_phone_that_sends_the_secure_name_itself_is_not_https(pc):
+    S._save(S._home(pc.platform), {"name": NAME, "port": 8789, "target": TARGET})
+    door = pc.door
+    async with _via_secure(door, from_ip=PHONE) as c:
+        code, _ = door.codes.make()
+        r = await c.post("/pair", data={"code": code, "name": "Pocket"}, headers={"Origin": f"https://{NAME}"})
+        assert r.status_code == 403, r.text
+        r = await c.post("/pair", data={"code": code, "name": "Pocket"},
+                         headers={"Origin": f"http://{NAME}", "X-Forwarded-For": "100.64.9.9"})
+        assert r.status_code == 303, r.text
+        assert "Secure" not in r.headers["set-cookie"]
+        [phone] = D.store_for(pc.platform).list()
+        assert phone["last_address"] == PHONE, "its own address, never a header it sent"
+
+
+async def test_without_a_record_the_name_is_not_https(pc):
+    door = pc.door
+    async with _via_secure(door) as c:
+        code, _ = door.codes.make()
+        r = await c.post("/pair", data={"code": code, "name": "Pocket"}, headers={"Origin": f"https://{NAME}"})
+        assert r.status_code == 403, r.text
+
+
+# --------------------------------------------------------------------------- #
+# S8 a paired phone is refused every secure-address route
+# --------------------------------------------------------------------------- #
+
+
+async def test_a_paired_phone_is_refused_every_secure_address_route(pc):
+    door = pc.door
+    transport = httpx.ASGITransport(app=door, client=(PHONE, 51000))
+    origin = f"http://{PC}:8789"
+    async with httpx.AsyncClient(transport=transport, base_url=origin, follow_redirects=False) as c:
+        code, _ = door.codes.make()
+        r = await c.post("/pair", data={"code": code, "name": "Pocket"}, headers={"Origin": origin})
+        assert r.status_code == 303, r.text
+        for method, path in (("GET", "/api/phone/secure"), ("POST", "/api/phone/secure"),
+                             ("POST", "/api/phone/secure/off")):
+            got = await c.request(method, path, json={"confirm": True}, headers={"Origin": origin})
+            assert got.status_code == 403, (path, got.text)
+    assert pc.ts.calls == []
+
+
+# --------------------------------------------------------------------------- #
+# chat reaches it: the words that bring the card's door
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize("text", [
+    "give my phone a secure address", "use a secure https address for Iron Jarvis",
+    "add Iron Jarvis to my home screen", "put the app on my phone's home screen",
+])
+def test_chat_words_about_the_secure_address_or_the_home_screen_bring_the_cards_door(text):
+    from iron_jarvis.daemon import page_doors as P
+
+    assert RP.add_asked(text), text
+    step = P.page_step(text)
+    assert step is not None and step.id == "pair_phone", (text, step)
+    assert "Use a secure address" in step.line and "Add to Home Screen" in step.line

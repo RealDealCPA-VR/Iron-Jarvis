@@ -86,6 +86,7 @@ NOT_SERVED = (
     "Nothing was changed."
 )
 OFF_FAILED = "Tailscale could not stop the secure address: {why}"
+UNREAD = "Iron Jarvis could not read what Tailscale serves. Open Tailscale on this PC, then press Stop again."
 GONE = (
     "Tailscale no longer gives the door for your phone its secure address, so phones open it at its "
     "Tailscale address again."
@@ -451,6 +452,11 @@ def turn_off(platform: Any) -> dict[str, Any]:
         name = st["name"] or (rec or {}).get("name") or ""
         port = int((rec or {}).get("port") or 0) or _door_port(platform) or 0
         serving = read_serving(program)
+        if not serving.get("read"):
+            # Tailscale could not say what it serves (stopped, or no
+            # answer): its entry may still be there, so the record stays
+            # and the press says so (it is pressed again once Tailscale runs).
+            raise SecureError(OFF_FAILED.format(why=UNREAD))
         if name and port and _serves_door(serving, name, port):
             code, out, err, late = _run([program, "serve", f"--https={HTTPS_PORT}", "off"], SERVE_TIMEOUT_S)
             if late:

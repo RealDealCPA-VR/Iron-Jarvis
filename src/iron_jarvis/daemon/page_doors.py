@@ -935,9 +935,11 @@ STEPS: tuple[PageStep, ...] = (
         "A phone opens Iron Jarvis through Tailscale, on the card Settings › Connections › Your phone: the "
         "user turns on \"Let a paired phone reach this PC\", presses Add your phone, opens the address shown "
         "(or scans the code) on the phone and types the six digits. Tailscale must run on both, signed in to "
-        "the same account. Iron Jarvis cannot pair a phone from chat. It can say whether a phone can reach it "
-        "with phone_status and switch one off with phone_switch_off, when they are offered in this reply. Say "
-        "so plainly and point there.",
+        "the same account. A secure https address inside the tailnet is the user's press Use a secure address "
+        "on that card, which asks first; Add to Home Screen in the phone's browser puts Iron Jarvis there. "
+        "Iron Jarvis cannot pair a phone or give it the secure address from chat. It can say whether a phone "
+        "can reach it with phone_status and switch one off with phone_switch_off, when they are offered in "
+        "this reply. Say so plainly and point there.",
     ),
     # v1.506.0 (6.3): restoring REPLACES the database and settings, so it is
     # never a tool (routes/settings POST /maintenance/restore, the Maintenance

@@ -46,6 +46,13 @@ PRESS_TO_UNDO = (
     "Nothing was changed."
 )
 FROM_PHONE_UNDO = "A switched-off phone is let in again on your PC, not from a phone. Nothing was changed."
+#: Next leaps 11-c: the secure address, and the alerts' links.
+SECURE_ON = "Phones open it at its secure address, https://{name}."
+SECURE_OFFER = (
+    f"For an https address inside your tailnet, press Use a secure address in {PLACE}: it asks first, "
+    "because your PC's name then appears in public certificate records."
+)
+LINKS_ON = "Alerts on your phone destination end with a link that opens their page on a paired phone."
 SCAN_CHARS = 2000
 
 
@@ -104,15 +111,24 @@ def _status(platform: Any) -> dict[str, Any]:
     """The reader's facts. BLOCKING."""
     from ..phone import network as N
 
+    from ..phone import links as L
+    from ..phone import secure as S
+
     cfg = getattr(platform, "config", None)
     door = getattr(platform, "phone_door", None)
     state = door.view() if door is not None else {"running": False, "error": ""}
+    running = bool(state.get("running"))
+    port = getattr(door, "port", None) if door is not None else None
     return {
         "on": bool(getattr(cfg, "phone_access", False)),
-        "running": bool(state.get("running")),
+        "running": running,
         "error": state.get("error") or "",
         "tailscale": bool(N.tailscale_addresses()),
         "phones": _store(platform).list(),
+        # 11-c: the secure address (the record only: never a Tailscale call
+        # from chat) and whether alerts carry the link now.
+        "secure_address": (S.recorded_name(platform, port) if running and port else ""),
+        "alert_links": bool(L.door_address(platform)),
     }
 
 
@@ -143,7 +159,8 @@ class PhoneStatusTool(Tool):
         "Say whether a paired phone can reach Iron Jarvis on this PC now (the setting \"Let a paired phone "
         "reach this PC\", whether it is open now, Tailscale) and list each paired phone with when and from "
         "where it was last used and until when it may answer the cards that always ask (\"is my phone "
-        "connected?\"). Reads only. Adding a phone is the user's press in Settings › "
+        "connected?\"), its secure address when it has one, and whether alerts carry a link to the phone. "
+        "Reads only. Adding a phone, and the secure address, are the user's presses in Settings › "
         "Connections › Your phone; phone_switch_off switches one off."
     )
     input_schema = {"type": "object", "properties": {}}
@@ -170,6 +187,12 @@ class PhoneStatusTool(Tool):
             head = "It is on; the door for your phone is still opening."
         phones = st["phones"]
         lines = [head, *(_line(p) for p in phones)] if phones else [head, NO_PHONES]
+        if st.get("secure_address"):
+            lines.append(SECURE_ON.format(name=st["secure_address"]))
+        elif st["on"] and st["running"]:
+            lines.append(SECURE_OFFER)
+        if st.get("alert_links"):
+            lines.append(LINKS_ON)
         lines.append(ADD_IS_A_PRESS)
         return ToolResult(ok=True, output="\n".join(lines), data={**st, "door": HREF})
 
@@ -286,7 +309,8 @@ def tools_for(text: str) -> list[str]:
 
 
 #: "pair my phone", "add my phone", "use Iron Jarvis on my phone", "turn on
-#: phone access": the card's press (the page door ``pair_phone``), never a
+#: phone access", and (11-c) "use a secure address", "add Iron Jarvis to my
+#: home screen": the card's press (the page door ``pair_phone``), never a
 #: tool. A phone DESTINATION ("send alerts to my phone") is not this.
 _ADD = re.compile(
     r"\b(?:pair|add|connect|link|set\s+up|sign\s+in)\s+(?:my|a|the|this)?\s*(?:new\s+)?phone\b"
@@ -294,7 +318,11 @@ _ADD = re.compile(
     r"(?:on|from)\s+(?:my|a|the)\s+phone\b"
     r"|\b(?:turn\s+on|enable|allow|let)\s+(?:the\s+)?(?:phone\s+(?:access|app)|(?:my|a)\s+(?:paired\s+)?phone\s+"
     r"(?:reach|open|use|in))\b"
-    r"|\bphone\s+(?:access|app)\b",
+    r"|\bphone\s+(?:access|app)\b"
+    # Next leaps 11-c: the secure address, and the phone's home screen.
+    r"|\bsecure\s+(?:https\s+)?address\b"
+    r"|\b(?:add|put|pin|save)\s+(?:iron\s+jarvis|jarvis|it|the\s+app|this\s+app)\s+(?:to|on)\s+(?:my\s+|the\s+)?"
+    r"(?:phone'?s\s+)?home\s*screen\b",
     re.IGNORECASE,
 )
 

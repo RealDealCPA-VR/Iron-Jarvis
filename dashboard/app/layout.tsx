@@ -51,6 +51,11 @@ export const metadata: Metadata = {
   title: "Iron Jarvis",
   description: "Iron Jarvis, your local-first AI assistant.",
   manifest: "/manifest.webmanifest",
+  // Next leaps 11-c: iOS's home-screen icon (opaque, 180 px; it does not use
+  // the SVG). Made by scripts/make_phone_icons.py into public/.
+  icons: {
+    apple: [{ url: "/apple-touch-icon.png", sizes: "180x180", type: "image/png" }],
+  },
   applicationName: "Iron Jarvis",
   appleWebApp: {
     capable: true,

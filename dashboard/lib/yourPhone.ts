@@ -49,7 +49,63 @@ export const ADD_STEPS: readonly string[] = [
 export const ON_YOUR_PC = "Open this on your PC";
 
 /** The events that change what the card shows (core/events.py). */
-export const PHONE_EVENT_TYPES = ["phone.paired", "phone.changed", "phone.code_ended"];
+export const PHONE_EVENT_TYPES = ["phone.paired", "phone.changed", "phone.code_ended", "phone.secure_address"];
+
+/** Next leaps 11-c: "Add to Home Screen", said once under the code. */
+export const HOME_SCREEN_TIP =
+  "Once it opens on your phone, Add to Home Screen in the phone's browser (Share on an iPhone) puts Iron Jarvis there with its icon.";
+
+/** Next leaps 11-c: the secure address (phone/secure.py; GET /phone/secure). */
+export const SECURE_LABEL = "Use a secure address";
+export const SECURE_YES = "Use it";
+export const SECURE_NO = "Not now";
+export const SECURE_STOP = "Stop using the secure address";
+export const SECURE_STOP_CONFIRM = "Stop it?";
+export const SECURE_HINT = "An https address inside your tailnet, from Tailscale. It asks first.";
+
+export interface SecureView {
+  /** The tailscale program is on this PC. */
+  program: boolean;
+  /** Tailscale runs and is signed in. */
+  running: boolean;
+  /** This PC's name in the tailnet ("" when Tailscale gave none). */
+  name: string;
+  /** The tailnet gives this PC https certificates. */
+  https: boolean;
+  /** "https://<name>" while the door has its secure address, else "". */
+  address: string;
+  /** Something to say (it no longer serves the address), or "". */
+  words: string;
+  /** What the card says before anything is run, or "". */
+  ask: string;
+}
+
+/** GET /phone/secure (and its presses), read safely: anything missing reads
+ *  as nothing to offer. */
+export function decodeSecure(raw: unknown): SecureView {
+  const r = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+  const address = str(r.address);
+  return {
+    program: r.program === true,
+    running: r.running === true,
+    name: str(r.name),
+    https: r.https === true,
+    address: address.startsWith("https://") ? address : "",
+    words: str(r.words),
+    ask: str(r.ask),
+  };
+}
+
+/** Is there a secure address to offer (Tailscale is here, runs and named
+ *  this PC), with none in use yet? */
+export function canOfferSecure(s: SecureView | null): boolean {
+  return !!s && s.program && s.running && !!s.name && !s.address;
+}
+
+/** The line while the secure address is in use. */
+export function secureLine(address: string): string {
+  return `Phones open Iron Jarvis at ${address}.`;
+}
 
 export interface PairedPhone {
   id: string;
@@ -73,6 +129,8 @@ export interface PhoneView {
   error: string;
   addresses: string[];
   pairUrls: string[];
+  /** 11-c: "https://<name>" while the door has its secure address. */
+  secureAddress: string;
   code: { shown: string; expiresAt: string } | null;
   phones: PairedPhone[];
   tailscale: boolean;
@@ -99,6 +157,7 @@ export function decodeView(raw: unknown): PhoneView {
     error: str(r.error),
     addresses: strs(r.addresses),
     pairUrls: strs(r.pair_urls),
+    secureAddress: str(r.secure_address).startsWith("https://") ? str(r.secure_address) : "",
     code: c && str(c.shown) ? { shown: str(c.shown), expiresAt: str(c.expires_at) } : null,
     phones: phones
       .filter((p): p is Record<string, unknown> => !!p && typeof p === "object" && typeof (p as { id?: unknown }).id === "string")
