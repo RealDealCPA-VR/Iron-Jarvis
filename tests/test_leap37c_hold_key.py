@@ -18,6 +18,8 @@ from __future__ import annotations
 
 import importlib
 import json
+import os
+import re
 import subprocess
 from pathlib import Path
 
@@ -709,6 +711,151 @@ def test_the_build_carries_the_hook_outside_the_archive_and_fails_without_it(tmp
     suffix = ["app.asar.unpacked", "node_modules", "uiohook-napi", "prebuilds", "win32-x64", "uiohook-napi.node"]
     assert Path(out["file"].replace("\\", "/")).parts[-len(suffix):] == tuple(suffix)
     assert list(doctor.HOLD_HOOK_PARTS) == suffix[:4] and doctor.HOLD_HOOK_FILE == suffix[-1]
+
+
+_THIS_SYSTEM = "win32" if os.name == "nt" else "linux"
+
+
+def _packed_app(tmp_path: Path, *, hook: bool = True, source: bool = True, notices: bool = True) -> Path:
+    """A packed app's folder as afterPack sees it, up to Hold to talk's checks."""
+    app = tmp_path / "out"
+    bridge = app / "resources" / "bridge"
+    bridge.mkdir(parents=True)
+    (bridge / ("ironjarvis-bridge.exe" if _THIS_SYSTEM == "win32" else "ironjarvis-bridge")).write_bytes(b"MZ")
+    (bridge / "bridge-id.txt").write_text("a" * 64, encoding="utf-8")
+    pkg = app / "resources" / "app.asar.unpacked" / "node_modules" / "uiohook-napi"
+    if hook:
+        f = pkg / "prebuilds" / f"{_THIS_SYSTEM}-x64" / "uiohook-napi.node"
+        f.parent.mkdir(parents=True)
+        f.write_bytes(b"\x7fELF")
+    if source:
+        (pkg / "libuiohook" / "src").mkdir(parents=True)
+        (pkg / "libuiohook" / "src" / "logger.c").write_text("/* libuiohook */\n", encoding="utf-8")
+    if notices:
+        lic = app / "resources" / "licenses"
+        lic.mkdir(parents=True)
+        for name in ("THIRD-PARTY-NOTICES.txt", "LGPL-3.0.txt", "GPL-3.0.txt", "LGPL-2.1.txt"):
+            (lic / name).write_text("text\n", encoding="utf-8")
+    return app
+
+
+_AFTER_PACK_RUN = """
+const a = require(process.argv[2]);
+const calls = [];
+const spawn = (exe, args, opts) => { calls.push({ exe, args, env: opts.env.ELECTRON_RUN_AS_NODE, timeout: opts.timeout });
+  return JSON.parse(process.argv[5]); };
+const ctx = { appOutDir: process.argv[3], electronPlatformName: process.argv[4], arch: 1,
+  packager: { appInfo: { productFilename: "Iron Jarvis", version: "0.0.0" }, executableName: "iron-jarvis" } };
+a.default(ctx, { spawn }).then(() => console.log(JSON.stringify({ ok: true, calls })),
+  (e) => console.log(JSON.stringify({ ok: false, error: String(e.message), calls })));
+"""
+
+
+def _after_pack(tmp_path: Path, app: Path, answer: dict) -> dict:
+    f = tmp_path / "after.js"
+    f.write_text(_AFTER_PACK_RUN, encoding="utf-8")
+    proc = subprocess.run(
+        ["node", str(f), str(ROOT / "desktop" / "afterPack.js"), str(app), _THIS_SYSTEM, json.dumps(answer)],
+        capture_output=True, text=True, encoding="utf-8", timeout=60,
+    )
+    assert proc.returncode == 0, proc.stderr
+    return json.loads(proc.stdout.strip().splitlines()[-1])
+
+
+@requires_node
+def test_the_hooks_licence_ships_with_it_and_the_build_fails_without_it(tmp_path):
+    """libuiohook (LGPL-3.0-or-later) is compiled into the hook's native file:
+    its notice, the full LGPL-3.0 and GPL-3.0 texts (and LGPL-2.1, for a part
+    of its Linux source) ship in resources/licenses, and its source ships
+    unchanged beside the native file. A build without any of them fails."""
+    pkg = json.loads(_read("desktop/package.json"))
+    assert {"from": "licenses", "to": "licenses"} in pkg["build"]["extraResources"]
+    after = _read("desktop/afterPack.js")
+    inventory = re.search(r"buildManifest\(resourcesDir, \[([^\]]*)\]", after)
+    assert inventory and '"licenses"' in inventory.group(1)  # a half-installed copy is caught
+    notice = _read("desktop/licenses/THIRD-PARTY-NOTICES.txt")
+    for words in ("libuiohook", "Copyright (C) 2006-2023 Alexander Barker", "GNU Lesser General Public License",
+                  "either version 3 of the License, or (at\n    your option) any later version", "LGPL-3.0.txt",
+                  "GPL-3.0.txt", "LGPL-2.1.txt", "https://github.com/kwhat/libuiohook/",
+                  "app.asar.unpacked/node_modules/uiohook-napi/libuiohook/", "uiohook-napi 1.5.5",
+                  "Copyright (c) 2020 Alexander Drozdov", "Fabrice Bellard", "Anthony Liguori"):
+        assert words in notice, words
+    lgpl3 = _read("desktop/licenses/LGPL-3.0.txt").splitlines()
+    assert lgpl3[0].strip() == "GNU LESSER GENERAL PUBLIC LICENSE" and lgpl3[1].strip() == "Version 3, 29 June 2007"
+    assert len(lgpl3) == 165
+    gpl3 = _read("desktop/licenses/GPL-3.0.txt").splitlines()
+    assert gpl3[0].strip() == "GNU GENERAL PUBLIC LICENSE" and gpl3[1].strip() == "Version 3, 29 June 2007"
+    assert len(gpl3) == 674 and gpl3[-1] == "<https://www.gnu.org/licenses/why-not-lgpl.html>."
+    lgpl21 = _read("desktop/licenses/LGPL-2.1.txt").splitlines()
+    assert lgpl21[0].strip() == "GNU LESSER GENERAL PUBLIC LICENSE" and lgpl21[1].strip() == "Version 2.1, February 1999"
+    loads = {"status": 0, "stdout": "hold-to-talk-hook-loads\n", "stderr": ""}
+    # No source beside the native file: the build fails.
+    out = _after_pack(tmp_path / "a", _packed_app(tmp_path / "a", source=False), loads)
+    assert out["ok"] is False and "libuiohook's source" in out["error"]
+    # No notices: the build fails, naming the file.
+    out = _after_pack(tmp_path / "b", _packed_app(tmp_path / "b", notices=False), loads)
+    assert out["ok"] is False and "THIRD-PARTY-NOTICES.txt" in out["error"]
+    assert out["calls"] == []
+
+
+@requires_node
+def test_the_build_fails_when_the_hook_does_not_load_from_the_packed_app(tmp_path):
+    """The packed program is run as Node and requires the hook from
+    resources/app.asar (only required, never started); a build where that
+    fails is refused, with the reason."""
+    app = _packed_app(tmp_path)
+    out = _after_pack(tmp_path, app, {"status": 1, "stdout": "", "stderr": "Error: The specified module could not be found."})
+    assert out["ok"] is False
+    assert "does not load from the packed app" in out["error"] and "could not be found" in out["error"]
+    assert len(out["calls"]) == 1
+    call = out["calls"][0]
+    exe = Path(call["exe"])
+    assert exe.parent == app.resolve() or exe.parent == app
+    assert exe.name == ("Iron Jarvis.exe" if _THIS_SYSTEM == "win32" else "iron-jarvis")
+    assert call["env"] == "1" and call["timeout"] == 60000
+    assert call["args"][0] == "-e" and "require(process.argv[1])" in call["args"][1]
+    assert ".start()" not in call["args"][1]  # required only: no keyboard on the build machine is hooked
+    assert Path(call["args"][2]).parts[-4:] == ("resources", "app.asar", "node_modules", "uiohook-napi")
+
+
+_PROBE = """
+const a = require(process.argv[2]);
+const res = process.argv[3];
+console.log(JSON.stringify({
+  good: a.checkHoldHookLoads(process.execPath, require("path").join(res, "good")),
+  empty: a.checkHoldHookLoads(process.execPath, require("path").join(res, "empty")),
+  none: a.checkHoldHookLoads(process.execPath, require("path").join(res, "none")),
+  win: a.packedExecutable({ appOutDir: "OUT", electronPlatformName: "win32", packager: { appInfo: { productFilename: "Iron Jarvis" } } }),
+  linux: a.packedExecutable({ appOutDir: "OUT", electronPlatformName: "linux", packager: { appInfo: { productFilename: "Iron Jarvis" }, executableName: "iron-jarvis" } }),
+}));
+"""
+
+
+@requires_node
+def test_the_load_check_really_requires_the_module_and_never_starts_it(tmp_path):
+    """The probe script itself, run by a real Node as the packed program would
+    run it: a module with a hook loads; one with no hook, or none, does not;
+    the hook is never started."""
+    started = tmp_path / "started.txt"
+    stub = (
+        "module.exports = { uIOhook: { on() {}, stop() {}, start() { require('fs').writeFileSync(%s, 'x'); } } };\n"
+        % json.dumps(str(started))
+    )
+    for name, body in (("good", stub), ("empty", "module.exports = { UiohookKey: {} };\n")):
+        mod = tmp_path / "res" / name / "app.asar" / "node_modules" / "uiohook-napi"
+        mod.mkdir(parents=True)
+        (mod / "index.js").write_text(body, encoding="utf-8")
+    f = tmp_path / "probe.js"
+    f.write_text(_PROBE, encoding="utf-8")
+    proc = subprocess.run(["node", str(f), str(ROOT / "desktop" / "afterPack.js"), str(tmp_path / "res")],
+                          capture_output=True, text=True, encoding="utf-8", timeout=120)
+    assert proc.returncode == 0, proc.stderr
+    out = json.loads(proc.stdout.strip().splitlines()[-1])
+    assert out["good"]["ok"] is True and "hold-to-talk-hook-loads" in out["good"]["detail"]
+    assert not started.exists()
+    assert out["empty"]["ok"] is False and "no hook in it" in out["empty"]["detail"]
+    assert out["none"]["ok"] is False and "Cannot find module" in out["none"]["detail"]
+    assert Path(out["win"]).name == "Iron Jarvis.exe" and Path(out["linux"]).name == "iron-jarvis"
 
 
 # ---------------------------------------------------------------------------
