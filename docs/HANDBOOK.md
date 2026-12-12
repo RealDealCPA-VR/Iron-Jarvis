@@ -525,7 +525,9 @@ was furious that a parcel came late, though it shares no word with it.
 - **When your search model does not answer.** The search still answers, by
   words, and says so, naming the model: "Your search model (nomic-embed-text
   on this PC) did not answer, so this search matched words only, not
-  meaning." You see it under the results in **Ctrl K** and in the Memory
+  meaning." The search model that comes with Iron Jarvis is named so:
+  "Your search model (the search model that comes with Iron Jarvis) did not
+  answer, …". You see it under the results in **Ctrl K** and in the Memory
   page's **Recall**, and Iron Jarvis says it in chat when it searched for
   you. Nothing is made up in its place.
 
@@ -692,12 +694,16 @@ counts its work **By month and by year**. You do nothing different.
   an earlier time of other work in its place. Words outside the ask ("…
   and send me a summary", or an earlier message) never choose the work.
   A chat is named by its first message, so a chat you started by typing
-  "Compare the results with last time" is named by the ask; the words of an
-  ask ("compare", "last time", "the same time last year") never count as
-  the work's name. One word left ("results") finds only work of exactly
-  that name, never "Survey results"; with no word left ("Compare this with
-  last time") it is the newest work in this same folder. When it cannot
-  tell which work you mean, the reply asks you.
+  "Compare the results with last time and draft the report" is named by
+  the ask; only the words inside the ask ("the results") count as the
+  work's name, never the ask's own words ("compare", "last time", "the same
+  time last year") or the words around it ("and draft the report"). One
+  word left ("results") finds only work of exactly that name, never
+  "Survey results"; with no word left ("Compare this with last time") it is
+  the newest work in this same folder. A long first message is cut short
+  in the chat's name; when the cut falls inside the ask, only work of
+  exactly that name is found. When it cannot tell which work you mean, the
+  reply asks you.
 - **Local only stays Local only.** Work kept Local only is told only to a
   Local only chat; otherwise the reply says that earlier time is on record
   but cannot be told in this chat, naming nothing of it and never saying

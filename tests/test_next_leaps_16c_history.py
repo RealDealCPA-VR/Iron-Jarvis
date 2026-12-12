@@ -1527,6 +1527,52 @@ async def test_door_5_ask_the_record_names_the_model_that_did_not_answer(record)
     assert "meaning_down" not in fine.data and "did not answer" not in fine.output
 
 
+class _FakeModelFile:
+    """Stands in for the loaded model file of the search model that comes
+    with Iron Jarvis (no file is read): it embeds as :class:`Meaningful`."""
+
+    def embed(self, text: str) -> list[float]:
+        return Meaningful().embed(text)
+
+
+async def test_the_search_model_that_comes_with_iron_jarvis_is_named_in_its_own_words(hist):
+    # Review 2 of H-21: the model D-16.1 turns on by default does not load
+    # (or cannot read the text) at query time. Its engine name is never shown
+    # (VOCABULARY.md): every door names it as "the search model that comes
+    # with Iron Jarvis", as the held path (``choice_words``) already does.
+    from iron_jarvis import meaning_model as mm
+    from iron_jarvis.memory.builtin_embedder import WORDS, BuiltinEmbedder
+    from iron_jarvis.memory.recall import RecallTool
+
+    s = hist
+    _seed(s)
+    folder = s.tmp / "no-model-file-here"
+    s.sw.switch(BuiltinEmbedder(folder, watch=False, loader=lambda p: _FakeModelFile()))
+    assert _drain(s.p) > 0
+
+    def broken(p):
+        raise mm.ModelError("the model file could not be read")
+
+    s.sw.switch(BuiltinEmbedder(folder, watch=False, loader=broken))
+    MH._QUERIES.clear()
+    MH._BASELINES.clear()
+    notes: list[str] = []
+    s.fabric.recall(QUERY, k=5, sources=["chats"], meaning_down=notes)
+    assert notes == [WORDS], notes
+    said_ok = MH.DOWN_WORDS.format(name=WORDS)
+    MH._QUERIES.clear()
+    recall = await RecallTool(s.fabric).execute({"query": QUERY, "sources": ["chats"]},
+                                                SimpleNamespace(session_id="chat", thread_id=""))
+    MH._QUERIES.clear()
+    history = await HistorySearchTool(s.index, s.emb).execute({"query": QUERY},
+                                                              SimpleNamespace(session_id="chat", thread_id=""))
+    for got in (recall, history):
+        said = got.data["meaning_down"]
+        assert said == said_ok, said
+        assert mm.MODEL_NAME not in said and "minilm" not in said.lower() and "onnx" not in said.lower(), said
+        assert said in got.output
+
+
 async def test_a_chosen_model_held_since_it_did_not_answer_is_named_too(hist):
     # The chosen model did not answer at start (held: the stand-in serves for
     # it, ``meaning.HELD_NO_ANSWER``): every door names IT, by its choice.
