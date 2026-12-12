@@ -143,9 +143,16 @@ _DECLS_AROUND = [
     "_trayTipRaw",
     "trayImageBase",
     "_listeningBadge",
+    # 37-c (moved on purpose): a press says whether the talk key is held, and
+    # the tray shows the microphone while "Hey Jarvis" listens (off here);
+    # tests/test_leap37c_hold_key.py and test_leap37c_wake_word.py run both.
+    "quickHeld",
+    "WAKE_TRAY_LINE",
+    "wakeState",
 ]
 
 _FNS_AROUND = [
+    "wakeSignOn",  # 37-c (moved on purpose), see _DECLS_AROUND
     "quickAskUrl",
     "quickAnswerUrl",
     "quickAnswerBounds",

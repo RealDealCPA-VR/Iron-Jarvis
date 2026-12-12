@@ -144,6 +144,9 @@ const IS_PACKAGED = true; let keepRunningPref = null, hwAccelDisabled = false, p
 function showMainWindow() {} function toggleSpotlight() {} function reloadUI() {} function openLogsFolder() {}
 function setKeepRunningPref() {} function setHwAccelPref() {} function getStartAtLogin() { return false; } function setStartAtLogin() {}
 const app = { quit() {} };
+// 37-c (moved on purpose): shellState carries Hold to talk and "Hey Jarvis"
+// through this; tests/test_leap37c_hold_key.py and _wake_word.py run it.
+function voiceSwitchState() { return {}; }
 const realSetTimeout = setTimeout;
 for (const d of LADDER_DECLS) eval(decl(d));
 // Review round: every name serviceState / the restart can reach is declared,

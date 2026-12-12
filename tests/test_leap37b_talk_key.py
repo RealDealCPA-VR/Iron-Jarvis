@@ -58,6 +58,28 @@ def _talk_decls() -> list[str]:
         _decl("trayImageBase"),
         _decl("_listeningBadge"),
         _decl("_talkChoiceSeen"),
+        # 37-c (moved on purpose): a press says whether the key is held
+        # (Hold to talk); tests/test_leap37c_hold_key.py runs that for real.
+        _decl("quickHeld"),
+    ]
+
+
+def _voice_37c() -> list[str]:
+    """37-c (moved on purpose): the global key presses through
+    ``talkShortcutPressed`` (it hands the press to Hold to talk's hook while
+    that is live), the shell's state carries Hold to talk and "Hey Jarvis",
+    and the tray shows the microphone while "Hey Jarvis" listens. Nothing of
+    37-c is on in these harnesses; tests/test_leap37c_*.py run it for real."""
+    return [
+        _decl("TALK_HOOK_GRACE_MS"),
+        _decl("holdState"),
+        _decl("WAKE_TRAY_LINE"),
+        _decl("WAKE_LOW_BATTERY"),
+        _decl("wakeState"),
+        _lift("function talkShortcutPressed("),
+        _lift("function wakePauseWhy("),
+        _lift("function wakeSignOn("),
+        _lift("function voiceSwitchState("),
     ]
 
 
@@ -153,6 +175,7 @@ console.log(JSON.stringify(out));
 def _keys_lifted() -> str:
     return "\n".join(
         _talk_decls()
+        + _voice_37c()
         + [
             _lift("function talkLadder("),
             _lift("function talkKeySetting("),
@@ -302,6 +325,7 @@ console.log(JSON.stringify(out));
 def test_installed_once_a_taken_key_is_tried_again_by_the_retry_and_on_focus(tmp_path):
     lifted = "\n".join(
         _talk_decls()
+        + _voice_37c()
         + [_decl("_talkKeyTimer"), _decl("DESKTOP_SWITCHES_POLL_MS"), _decl("HOTKEY_RETRY_MS")]
         + [
             _lift("function talkLadder("),
@@ -564,6 +588,7 @@ def _press_lifted() -> str:
             _decl("_quickAnswerDestroyTimer"),
         ]
         + _talk_decls()
+        + _voice_37c()
         + [
             _lift("function quickAskUrl("),
             _lift("function quickAnswerUrl("),
