@@ -13,7 +13,8 @@ does.
 
 Paused under Emergency stop (``paused_why``, read for every frame), while the
 PC is locked and on battery below 20% (both decided by the shell, which
-closes the microphone). The decoding is CPU work: it runs off the event loop
+closes the microphone; on a system whose lock it cannot hear, Linux, the shell
+never opens this socket at all). The decoding is CPU work: it runs off the event loop
 (``feed`` goes through ``asyncio.to_thread``), and ``METER`` measures the
 processor time it really takes so Settings can show it (the master plan:
 "CPU use measured ... the Settings row shows it").
