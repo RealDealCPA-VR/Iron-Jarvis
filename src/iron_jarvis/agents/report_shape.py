@@ -120,21 +120,27 @@ def words_after_mark(summary: Any) -> str:
     return "\n".join(text.splitlines()[1:]).strip()
 
 
-def nothing_changed(session: Any, result: Any, source: dict[str, Any]) -> bool:
+def nothing_changed(session: Any, result: Any, source: dict[str, Any], *, engine: Any = None) -> bool:
     """Is this run's report one with nothing new? Only when ALL hold: the run
     was given a report to compare with (``source["baseline"]``), it SAID so
     (:func:`said_no_change`), the ledger says the run completed done or with
     nothing to show (``outcome.run_ending``), and the ledger shows nothing changed and nothing
     waits on the person (``goals.wake.ledger_changed`` / ``ledger_needs_you``:
     files made or changed, an Undo, an error, a failed tool, an unanswered
-    ask; a receipt that could not be read counts as changed). Pure; never
-    raises (unsure: something changed, so it is reported)."""
+    ask; a receipt that could not be read counts as changed). Never raises
+    (unsure: something changed, so it is reported).
+
+    Leap 08-d (review 2): with ``engine`` (``chat_delivery``, the one
+    caller, passes it) the runs this run handed work to are read too
+    (``goals.wake.members_ledger``): a schedule whose agent hands parts to
+    helpers (a supervisor, a planner) changed something when a helper did,
+    though its own receipt shows nothing. BLOCKING then; pure without it."""
     try:
         if not isinstance(source, dict) or not str(source.get("baseline") or "").strip():
             return False
         if not said_no_change(getattr(session, "summary", "")):
             return False
-        from ..goals.wake import ledger_changed, ledger_needs_you
+        from ..goals.wake import ledger_changed, ledger_needs_you, members_ledger
         from .outcome import OUTCOME_DID_NOTHING, run_ending
 
         ending = run_ending(session)
@@ -145,7 +151,11 @@ def nothing_changed(session: Any, result: Any, source: dict[str, Any]) -> bool:
             return False
         if not isinstance(result, dict):
             return False
-        return not ledger_changed(result) and not ledger_needs_you(result)
+        if ledger_changed(result) or ledger_needs_you(result):
+            return False
+        if engine is not None and any(members_ledger(engine, getattr(session, "id", ""))):
+            return False
+        return True
     except Exception:  # noqa: BLE001 — unsure is "changed": it is reported
         log.warning("could not read whether a run changed anything", exc_info=True)
         return False

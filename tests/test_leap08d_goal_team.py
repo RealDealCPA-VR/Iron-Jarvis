@@ -536,3 +536,276 @@ async def test_chat_can_give_a_goal_to_the_team(tmp_path, monkeypatch):
         rows = list(db.exec(select(Session).where(Session.origin == f"goal:{goal.id}")))
     assert rows and rows[0].agent_type is AgentType.SUPERVISOR
     assert json.loads(rows[0].options_json or "{}").get("deliverable") is True
+
+
+# --------------------------------------------------------------------------- #
+# Review 2: every "nothing new" decision reads every run of the try.
+# --------------------------------------------------------------------------- #
+
+
+def _chat_thread(platform, tid: str) -> str:
+    from iron_jarvis.core.models import ChatThreadRecord
+
+    with session_scope(platform.engine) as db:
+        db.add(ChatThreadRecord(id=tid, title="Suppliers", messages_json="[]", setup_json="{}"))
+        db.commit()
+    return tid
+
+
+def _goal_reports(platform, tid: str) -> list[dict]:
+    from iron_jarvis.core.models import ChatThreadRecord
+
+    with session_scope(platform.engine) as db:
+        msgs = json.loads(db.get(ChatThreadRecord, tid).messages_json or "[]")
+    return [m for m in msgs if isinstance(m, dict) and (m.get("reportFrom") or {}).get("kind") == "goal"]
+
+
+async def test_a_team_try_whose_member_changed_a_file_is_told_never_quiet(engine, platform, monkeypatch):
+    """Review 2 (blocking): the quiet decision (08-c, D-08.3) read only the
+    coordinator's receipt, so a team try whose MEMBER wrote a file read as
+    "found nothing new": no report, and the goal's page said so. Two tries
+    nobody pressed Run now for, of a goal that reports to a chat; the
+    member writes ``notes.md`` on each: both are told."""
+    from iron_jarvis.agents import chat_delivery
+    from iron_jarvis.agents.outcome import session_result
+
+    told: list[dict] = []
+    real = chat_delivery.report_to_chat
+
+    def counting(p, thread_id, report, **kw):
+        if report.get("kind") == "goal":
+            told.append(dict(report))
+        return real(p, thread_id, report, **kw)
+
+    monkeypatch.setattr(chat_delivery, "report_to_chat", counting)
+    tid = _chat_thread(platform, "thread-l08d-quiet")
+    goal = await engine.create_goal(
+        name="prices", contract_text="Keep the supplier price list current.", budget=BUDGET,
+        agent_name="team", chat_thread_id=tid,
+    )
+    first = await engine.run_iteration(goal.id)
+    second = await engine.run_iteration(goal.id)
+    assert first["status"] == second["status"] == "completed", (first, second)
+    root = next(t for t in _tries(platform, goal.id) if t.id == second["session_id"])
+    # The coordinator changed nothing itself: only its member did.
+    own = session_result(platform.engine, root.id)
+    assert not own.get("files_created") and not own.get("files_changed") and not int(own.get("revertable") or 0)
+    (member,) = _members(platform, root.id)
+    assert session_result(platform.engine, member.id).get("files_created") == ["notes.md"]
+
+    # Both tries wrote their report (the chat folds a goal's reports of one
+    # day into one line, so the writer's calls are counted).
+    assert [r["run_id"] for r in told] == [first["session_id"], second["session_id"]], told
+    assert _goal_reports(platform, tid), "the report reached the chat"
+    assert engine.store.get(goal.id).decoded_wake_state().get("quiet") is None
+
+
+async def test_a_member_that_left_a_question_open_is_told_under_tell_me_less(engine, platform):
+    """Review 2, the same kind: "needs you" is every run's too. Under Tell me
+    less, a try whose MEMBER left a question the clock answered is told (the
+    coordinator's own receipt has none)."""
+    from iron_jarvis.core.events import EventType
+    from iron_jarvis.core.ids import new_id
+    from iron_jarvis.core.models import EventRecord
+
+    tid = _chat_thread(platform, "thread-l08d-less")
+    goal = await engine.create_goal(
+        name="prices", contract_text="Keep the supplier price list current.", budget=BUDGET,
+        agent_name="team", chat_thread_id=tid, tell="less",
+    )
+    result = await engine.run_iteration(goal.id, by_person=True)
+    root = _tries(platform, goal.id)[0]
+    (member,) = _members(platform, root.id)
+    receipt = await engine._try_receipt(root.id)
+    assert int(receipt.get("unanswered_asks") or 0) == 0
+    goal = engine.store.get(goal.id)
+    # Control: a member that changed a file but asked nothing is kept quiet
+    # under Tell me less, in its own words.
+    assert engine._quiet_or_tell(goal, result, receipt, woke=True) == (False, "asked_less")
+    with session_scope(platform.engine) as db:
+        db.add(EventRecord(id=new_id("evt"), type=EventType.APPROVAL_RESOLVED, session_id=member.id,
+                           payload_json=json.dumps({"decision": "timeout"})))
+        db.commit()
+    assert engine._quiet_or_tell(engine.store.get(goal.id), result, receipt, woke=True) == (True, "")
+
+
+async def test_runs_under_a_try_that_cannot_be_read_count_as_changed(engine, platform, monkeypatch):
+    """Review 2: unsure is told, never hidden. A tree that cannot be read
+    counts as changed and as needing you; a try that handed out no work
+    reads (False, False)."""
+    from iron_jarvis.agents import objective
+    from iron_jarvis.goals import wake as W
+
+    solo = await engine.create_goal(name="notes", contract_text="Tidy the notes folder.", budget=BUDGET)
+    await engine.run_iteration(solo.id)
+    solo_try = _tries(platform, solo.id)[0]
+    assert W.members_ledger(platform.engine, solo_try.id) == (False, False)
+    assert W.members_ledger(platform.engine, "") == (False, False)
+
+    def unreadable(engine, session_id):
+        raise RuntimeError("database is locked")
+
+    monkeypatch.setattr(objective, "run_tree", unreadable)
+    assert W.members_ledger(platform.engine, solo_try.id) == (True, True)
+
+
+class _DeepTeam(_Team):
+    """The coordinator hands the work to the Automation agent (``delegate``
+    takes it: it holds ``spawn_agent``, not ``delegate``), which starts the
+    Builder as its own helper (``spawn_agent``): a member two levels down."""
+
+    async def complete(self, *, system, messages, tools, **kw):
+        answered = [m for m in messages if m.role == "tool"]
+        if "As the Supervisor" in system and not answered:
+            _Team.systems.append(system)
+            return LLMResponse(
+                tool_calls=[ToolCall(id="d0", name="delegate", arguments={
+                    "agent_type": "automation",
+                    "task": "get the supplier prices noted, by a helper of your own",
+                })],
+                finish_reason="tool_use",
+                usage=dict(LEAD_USAGE),
+            )
+        if "As the Automation agent" in system:
+            _Team.systems.append(system)
+            if answered:
+                return LLMResponse(text="the builder noted the prices", finish_reason="stop", usage=dict(LEAD_USAGE))
+            return LLMResponse(
+                tool_calls=[ToolCall(id="s0", name="spawn_agent", arguments={
+                    "agent": "builder", "task": "check the three suppliers' prices and note them",
+                })],
+                finish_reason="tool_use",
+                usage=dict(LEAD_USAGE),
+            )
+        return await super().complete(system=system, messages=messages, tools=tools, **kw)
+
+
+async def test_a_member_two_levels_down_counts_on_the_goal_and_in_its_ledger(engine, platform):
+    """Review 2 (note): "every run at every depth". The Builder works for
+    the Automation agent, not the coordinator: its cost is on the goal, its
+    file is in the checkpoint, and the quiet decision sees it changed
+    something."""
+    from iron_jarvis.goals import wake as W
+
+    platform.providers.register("mock", lambda model=None: _DeepTeam())
+    goal = await engine.create_goal(
+        name="prices", contract_text="Keep the supplier price list current.", budget=BUDGET, agent_name="team"
+    )
+    result = await engine.run_iteration(goal.id)
+    assert result["ok"] is True and result["status"] == "completed", result
+    root = _tries(platform, goal.id)[0]
+    members = _members(platform, root.id)
+    assert [m.agent_type for m in members] == [AgentType.AUTOMATION, AgentType.BUILDER]
+    assert all(m.status is SessionStatus.COMPLETED for m in members)
+    # The Builder's run was handed out by the Automation agent's run (depth 2).
+    with session_scope(platform.engine) as db:
+        middle_runs = {r.id for r in db.exec(select(AgentRun).where(AgentRun.session_id == members[0].id))}
+        builder_run = db.exec(select(AgentRun).where(AgentRun.session_id == members[1].id)).first()
+    assert builder_run is not None and builder_run.parent_id in middle_runs
+
+    spent = engine.store.get(goal.id).decoded_spent()
+    assert spent["dollars"] == pytest.approx(4 * LEAD_USAGE["cost_usd"] + 2 * MEMBER_USAGE["cost_usd"])
+    assert spent["tokens"] == 4 * 1100 + 2 * 440
+    files = engine.store.get(goal.id).decoded_checkpoint()["files"]
+    assert any(f.replace("\\", "/").endswith("/notes.md") or f == "notes.md" for f in files), files
+    assert W.members_ledger(platform.engine, root.id) == (True, False)
+
+
+async def test_a_rehearsal_of_a_team_goal_is_one_objective_whose_members_changes_are_held(engine, platform, monkeypatch):
+    """Review 2 (note): a goal made in chat rehearses first (D-06.1), so a
+    team goal's first try is often a rehearsal. It is one objective too, its
+    member inherits the rehearsal (its ``notes.md`` is held, not written),
+    the report settles, and the goal's books do not move."""
+    import asyncio
+    from pathlib import Path
+
+    from iron_jarvis.tools import rehearsal_runs as RR
+    from iron_jarvis.tools.rehearsal import REHEARSAL_OPTION
+
+    monkeypatch.setattr(platform, "goal_engine", engine)
+    goal = await engine.create_goal(
+        name="prices", contract_text="Keep the supplier price list current.", budget=BUDGET, agent_name="team"
+    )
+    before = engine.store.get(goal.id).decoded_spent()
+    started = await RR.start(platform, "goal", goal.id)
+    rid = started["id"]
+    driver = RR._DRIVERS.get(rid)
+    if driver is not None:
+        await driver
+    view = await asyncio.to_thread(RR.report, platform, rid)
+    assert view["status"] == "ready", view
+
+    root = _tries(platform, goal.id)[0]
+    options = json.loads(root.options_json or "{}")
+    assert root.agent_type is AgentType.SUPERVISOR
+    assert options.get("deliverable") is True and options.get(REHEARSAL_OPTION) == rid
+    (member,) = _members(platform, root.id)
+    assert json.loads(member.options_json or "{}").get(REHEARSAL_OPTION) == rid
+    assert [w["words"] for w in view["would"] if "notes.md" in w["words"]] == ["write notes.md"], view["would"]
+    assert member.workspace_path and not (Path(member.workspace_path) / "notes.md").exists()
+    assert engine.store.get(goal.id).decoded_spent() == before
+
+
+class _ScheduleTeam:
+    """The demo model's answer for a schedule run by the team: the
+    coordinator hands the noting to the Builder, which writes ``NOTE.md``;
+    given its last report, the coordinator says NO CHANGE."""
+
+    def __call__(self, messages, tools, system=""):
+        told = (system or "") + "\n".join(str(m.content or "") for m in messages)
+        answered = any(m.role == "tool" for m in messages)
+        if "As the Supervisor" in (system or ""):
+            if not answered:
+                return LLMResponse(tool_calls=[ToolCall(id="d1", name="delegate", arguments={
+                    "agent_type": "builder", "task": "note today's prices in NOTE.md",
+                })], finish_reason="tool_use")
+            if "Your last report" in told:
+                return LLMResponse(text="NO CHANGE\nThe same two prices as before.")
+            return LLMResponse(text="Prices today: paper 10, ink 20.")
+        if answered:
+            return LLMResponse(text="noted the prices")
+        return LLMResponse(tool_calls=[ToolCall(id="w1", name="write_file", arguments={
+            "path": "NOTE.md", "content": "paper 10\n",
+        })], finish_reason="tool_use")
+
+
+@pytest.mark.usefixtures("no_network")
+@pytest.mark.timeout(300)
+def test_a_schedule_run_by_the_team_whose_member_changed_a_file_is_reported(tmp_path, monkeypatch):
+    """Review 2, the same kind on the other door: a schedule told to report
+    only when something changed (39-c) believed the coordinator's NO CHANGE
+    over its own receipt, though its member wrote a file. Through the real
+    app, its schedule tool and its fire: the second fire is a full report."""
+    import asyncio
+
+    from fastapi.testclient import TestClient
+
+    from iron_jarvis.agents import chat_delivery as cd
+    from iron_jarvis.daemon.app import create_app
+    from iron_jarvis.providers.adapters import mock as M
+    from iron_jarvis.scheduling.tools import ScheduleCreateTool
+    from tests.test_leap39c_report_when import _chat, _ctx, _fire, _reports, _week
+
+    c = TestClient(create_app(str(tmp_path / "home")))
+    p = c.app.state.platform
+    monkeypatch.setattr(M.MockLLMAdapter, "_default_behavior", staticmethod(_ScheduleTeam()))
+    try:
+        chat = _chat(p)
+        made = asyncio.run(ScheduleCreateTool(p).execute({
+            "name": "Friday prices", "cron": "0 9 * * 5", "task": "check the prices and say what changed",
+            "report_when": "changed", "payload": {"agent_type": "supervisor"},
+        }, _ctx(p, tmp_path, chat)))
+        assert made.ok, made.error
+        _fire(c, monkeypatch, _week(0))
+        _fire(c, monkeypatch, _week(1))
+        with session_scope(p.engine) as db:
+            runs = [r for r in db.exec(select(Session)) if r.agent_type is AgentType.SUPERVISOR]
+        assert len(runs) == 2 and all(_members(p, r.id) for r in runs), "each fire was the team's"
+        reports = _reports(p, chat)
+        assert len(reports) == 2, [m.get("content") for m in reports]
+        assert "NO CHANGE" not in reports[1]["content"], "the mark never reaches the chat"
+    finally:
+        try:
+            p.scheduler.shutdown()
+        except Exception:  # noqa: BLE001
+            pass

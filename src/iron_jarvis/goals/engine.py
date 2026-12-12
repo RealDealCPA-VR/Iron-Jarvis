@@ -1359,18 +1359,27 @@ class GoalEngine:
         receipt and the check's verdict, compare-and-set under the wake
         lock. ``reachable`` False (H-12, review): it has no chat, so a try
         it would tell uses up none of the day's three. BLOCKING; never
-        raises (unsure: it tells)."""
+        raises (unsure: it tells).
+
+        Leap 08-d (review 2): the ledger is EVERY run's of the try. The
+        receipt is the try's own session's, so the runs it handed work to
+        (a member of the team, a helper) are read beside it
+        (``wake.members_ledger``): a member that changed a file, or left a
+        question open, is the try's doing."""
         from . import wake as _wake
 
         try:
             view = self.list_view(goal.id) or {}
             signature = _wake.check_signature(result, view.get("summary"))
-            changed = _wake.ledger_changed(receipt)
+            members_changed, members_need_you = _wake.members_ledger(
+                self.p.engine, result.get("session_id")
+            )
+            changed = _wake.ledger_changed(receipt) or members_changed
             satisfied = bool(result.get("satisfied"))
             # H-12: "tells you only when it finishes or needs you": a question
             # left unanswered (by the ledger), and a stop after its tries kept
             # failing (the breaker tripped on THIS try), are told.
-            needs_you = _wake.ledger_needs_you(receipt)
+            needs_you = _wake.ledger_needs_you(receipt) or members_need_you
             stopped = str(result.get("state") or "") == "tripped"
             _row, said = self.store.update_wake_state(
                 goal.id,

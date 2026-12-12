@@ -315,7 +315,7 @@ def deliver_session_line(
                 # believed only when the ledger agrees.
                 shape = _report_shape()
                 when = shape.report_when_of(engine, kind, rid)
-                if when != shape.REPORT_WHEN_ALWAYS and shape.nothing_changed(session, result, source):
+                if when != shape.REPORT_WHEN_ALWAYS and shape.nothing_changed(session, result, source, engine=engine):
                     full = False
                     if when == shape.REPORT_WHEN_CHANGED:
                         return {"ok": True, "updated_at": None, "why": "nothing changed",

@@ -691,6 +691,41 @@ def ledger_needs_you(receipt: "dict[str, Any] | None") -> bool:
     return _int(receipt.get("unanswered_asks")) > 0 or str(receipt.get("outcome") or "") == OUTCOME_NEEDS_YOU
 
 
+def members_ledger(engine: Any, session_id: Any) -> tuple[bool, bool]:
+    """Leap 08-d (review 2): ``(changed, needs_you)`` over every run UNDER
+    ``session_id``: the runs it handed work to, at every depth
+    (``agents/objective.run_tree``), each read by its OWN ledger
+    (``agents/outcome.session_result``) through :func:`ledger_changed` and
+    :func:`ledger_needs_you`. A run's receipt is its own session's (a team's
+    adds its workers' files to ``documents`` only), so every "nothing new"
+    decision over a run that may hand out work reads this beside its
+    receipt: a goal's quiet try (``GoalEngine._quiet_or_tell``) and a
+    schedule's "nothing changed" (``report_shape.nothing_changed``).
+    ``(False, False)`` for a run that handed out none. A tree, or a member,
+    that cannot be read counts as both (unsure: told, never hidden).
+    BLOCKING (SQLite); never raises."""
+    sid = str(session_id or "").strip()
+    if not sid:
+        return False, False
+    try:
+        from ..agents.objective import run_tree
+        from ..agents.outcome import session_result
+
+        changed = needs_you = False
+        for run in run_tree(engine, sid):
+            if run.id == sid:
+                continue
+            result = session_result(engine, run.id)
+            changed = changed or ledger_changed(result)
+            needs_you = needs_you or ledger_needs_you(result)
+            if changed and needs_you:
+                break
+        return changed, needs_you
+    except Exception:  # noqa: BLE001 — unsure: told (never hidden)
+        log.warning("the runs under %s could not be read", sid, exc_info=True)
+        return True, True
+
+
 # --------------------------------------------------------------------------- #
 # a watcher on a web page
 # --------------------------------------------------------------------------- #
