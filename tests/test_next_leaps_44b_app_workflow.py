@@ -1034,17 +1034,26 @@ def test_what_an_apps_run_is_told_of_its_project_is_only_what_that_apps_wall_tel
 
 
 @pytest.mark.parametrize("what", ["its name names a client", "its instructions point into a client's folder",
-                                  "its folder is a client's"])
+                                  "its folder is a client's", "its folder is a client's, with a space in its name",
+                                  "its folder holds the clients' folders", "its folder's name holds a client's name"])
 def test_the_projects_own_words_reach_an_apps_run_only_through_that_apps_wall(scene, monkeypatch, what):
     """The project's name (else nothing of the project at all), its
     instructions and its folder, each through the wall another app meets, at
     the moment the run is told them (the offer asked before the card; the
-    project can change after). The owner's own run is told them (control)."""
+    project can change after). The folder is read three ways
+    (``AppTold.folder``), each the only one that sees its case: its owner
+    (a client's folder whose name has a space, which the path reader cuts
+    at the space), whether it HOLDS clients' folders (``ClientMap.spans``),
+    and its words (a folder named "Hartleys old" is no client's folder, but
+    it names one). The owner's own run is told them (control)."""
     from iron_jarvis.agents.orchestrator import APP_STARTED_OPTION
 
     hartleys = scene.tmp / "Clients" / "Hartleys"
     hartleys.mkdir(parents=True)
-    monkeypatch.setattr(store, "load_map", lambda engine: make_map(confirmed=[(H_ID, "Hartleys", [str(hartleys)])]))
+    club = scene.tmp / "Work" / "Boat Club"  # Hartleys' second folder: its name names nobody
+    club.mkdir(parents=True)
+    monkeypatch.setattr(store, "load_map",
+                        lambda engine: make_map(confirmed=[(H_ID, "Hartleys", [str(hartleys), str(club)])]))
     plain = scene.tmp / "Plain"
     plain.mkdir()
     smith = scene.tmp / "Clients" / "Smith"
@@ -1057,7 +1066,12 @@ def test_the_projects_own_words_reach_an_apps_run_only_through_that_apps_wall(sc
         project["instructions"] = owned = f"Keep the files in {smith}."
         kept += [f"Project folder: {plain}"]
     else:
-        project["root"], owned = smith, f"Project folder: {smith}"
+        root = {"its folder is a client's": smith,
+                "its folder is a client's, with a space in its name": club,
+                # no owner of its own: it HOLDS them (``ClientMap.spans``)
+                "its folder holds the clients' folders": scene.tmp / "Clients",
+                "its folder's name holds a client's name": scene.tmp / "Archive" / "Hartleys old"}[what]
+        project["root"], owned = root, f"Project folder: {root}"
         kept += ["Write plainly."]
     pid = _project(scene, project.pop("name"), project.pop("root"), **project)
     rt = scene.platform.orchestrator.runtime
@@ -1079,16 +1093,20 @@ FILED_CHAT = "Photo captions"
 FILED_CODE = "Photo resize script"
 #: Past work whose own WORDS hold a full path into that folder (no file listed).
 PATHED_RUN = ("Tidied the shared drafts", "Moved them to ")
+#: Past work in the folder that HOLDS the clients' folders (``<tmp>/Clients``).
+SPAN_RUN = ("Renamed the folders", "Each folder now has its year.")
 
 
 def _work_that_used_a_clients_file(scene, monkeypatch) -> tuple[str, object, object]:
     """Project "Books" at ``<tmp>/Plain`` with a run, a chat and a coding
     session in ``Plain`` (the coding session in ``Plain/scripts``), each with
     a work-record row whose files point into ``<tmp>/Clients/Smith``; a run
-    in ``Plain`` whose summary names a path in that folder; and one plain
-    run, chat and coding session (the control of each kind). Six lines at
-    most, under the block's cap (``recent_activity.RECENT_MAX``), so the
-    owner's own run is told every one. ``(project id, plain, smith)``."""
+    in ``Plain`` whose summary names a path in that folder; a run in
+    ``<tmp>/Clients`` itself (no owner of its own, it HOLDS the clients'
+    folders: ``ClientMap.spans``); and one plain run, chat and coding
+    session (the control of each kind). Eight lines, the block's cap
+    (``recent_activity.RECENT_MAX``), so the owner's own run is told every
+    one. ``(project id, plain, smith)``."""
     from iron_jarvis.core.models import BUILD_SURFACE, ChatThreadRecord
     from iron_jarvis.workmap.models import KIND_CHAT, KIND_CODE, KIND_RUN, WorkEntry
 
@@ -1111,6 +1129,8 @@ def _work_that_used_a_clients_file(scene, monkeypatch) -> tuple[str, object, obj
         db.add_all([run, chat, code])
         db.add(Session(task=PATHED_RUN[0], summary=PATHED_RUN[1] + str(smith / "drafts"), workspace_path=str(plain),
                        project_id=pid, status=SessionStatus.COMPLETED, origin="chat"))
+        db.add(Session(task=SPAN_RUN[0], summary=SPAN_RUN[1], workspace_path=str(scene.tmp / "Clients"),
+                       project_id=pid, status=SessionStatus.COMPLETED, origin="chat"))
         db.add(Session(task=PLAIN_RUN[0], summary=PLAIN_RUN[1], workspace_path=str(plain), project_id=pid,
                        status=SessionStatus.COMPLETED, origin="chat"))
         db.add(ChatThreadRecord(title=PLAIN_CHAT, project_id=pid, setup_json=json.dumps({"workspace_dir": str(plain)})))
@@ -1127,15 +1147,17 @@ def test_past_work_whose_work_record_lists_a_clients_file_reaches_an_apps_run_on
         scene, monkeypatch):
     """``AppTold.rows`` reads the work record's FILES of each recent run,
     chat and coding session (``wall.work_files``), and a line's own words for
-    full paths: a run, a chat and a coding session that worked in the
-    project's plain folder but used a file in an unconfirmed client's folder,
-    and a run whose summary names a path there, are not told to a step of a
-    run another app started; the plain run, chat and coding session are. The
-    owner's own run of the same project is told every one (the control)."""
+    full paths, and each one's folder for one that HOLDS a client's: a run,
+    a chat and a coding session that worked in the project's plain folder
+    but used a file in an unconfirmed client's folder, a run whose summary
+    names a path there, and a run in the folder that holds the clients'
+    folders, are not told to a step of a run another app started; the plain
+    run, chat and coding session are. The owner's own run of the same
+    project is told every one (the control)."""
     from iron_jarvis.agents.orchestrator import APP_STARTED_OPTION
 
     pid, plain, smith = _work_that_used_a_clients_file(scene, monkeypatch)
-    owned = [FILED_RUN[0], FILED_RUN[1], FILED_CHAT, FILED_CODE, PATHED_RUN[0], str(smith)]
+    owned = [FILED_RUN[0], FILED_RUN[1], FILED_CHAT, FILED_CODE, PATHED_RUN[0], str(smith), SPAN_RUN[0]]
     unowned = [PLAIN_RUN[0], PLAIN_RUN[1], PLAIN_CHAT, PLAIN_CODE, f"Project folder: {plain}"]
     rt = scene.platform.orchestrator.runtime
     base = {"task": STEP_TASK, "project_id": pid, "workspace_path": str(plain), "origin": f"workflow:{WF}"}
@@ -1144,6 +1166,51 @@ def test_past_work_whose_work_record_lists_a_clients_file_reaches_an_apps_run_on
     assert all(w in mine for w in owned + unowned), ("the control", mine)
     assert all(w in theirs for w in unowned), theirs
     assert not any(w in theirs for w in owned), theirs
+
+
+def test_the_judge_reads_each_piece_of_past_work_three_ways_each_the_only_one_for_its_case(scene, monkeypatch):
+    """``AppTold.rows`` judges a piece of past work by its folder
+    (``AppTold.folder``), by the row's owners (``wall.may_tell`` over its
+    folder, words and the work record's files) and by its words and files
+    as text (names and full paths). Each case below is seen by ONE of them:
+    a file in a client's folder whose name has a space (the path reader cuts
+    at the space; the row's owners read its folder whole), a file in a
+    folder named "Hartleys old" (no client's folder, no whole segment that
+    is a name; only the text read sees the name), a run in such a folder
+    (only the folder's own words), and a run in the folder that holds the
+    clients' folders (only ``ClientMap.spans``). The plain run is told."""
+    from iron_jarvis.workmap.models import KIND_RUN, WorkEntry
+
+    hartleys = scene.tmp / "Clients" / "Hartleys"
+    hartleys.mkdir(parents=True)
+    club = scene.tmp / "Work" / "Boat Club"  # Hartleys' second folder: its name names nobody
+    club.mkdir(parents=True)
+    old = scene.tmp / "Archive" / "Hartleys old"
+    old.mkdir(parents=True)
+    plain = scene.tmp / "Plain"
+    plain.mkdir()
+    monkeypatch.setattr(store, "load_map",
+                        lambda engine: make_map(confirmed=[(H_ID, "Hartleys", [str(hartleys), str(club)])]))
+    cases = {  # name: (the run's folder, the file its work record lists)
+        "a file in a client's folder named with a space": (plain, club / "minutes.txt"),
+        "a file in a folder whose name holds a client's name": (plain, old / "notes.txt"),
+        "a run in a folder whose name holds a client's name": (old, None),
+        "a run in the folder that holds the clients' folders": (scene.tmp / "Clients", None),
+        "a plain run (the control)": (plain, None),
+    }
+    items = []
+    with session_scope(scene.engine) as db:
+        for n, (name, (folder, used)) in enumerate(cases.items()):
+            run = Session(task="Sorted the photos", summary="Seven photos filed.", workspace_path=str(folder),
+                          status=SessionStatus.COMPLETED, origin="chat")
+            db.add(run)
+            if used is not None:
+                db.add(WorkEntry(id=f"we_case_{n}", kind=KIND_RUN, ref=run.id, folder=str(folder),
+                                 files_json=json.dumps([str(used)]), files_total=1))
+            items.append((app_work.ROW_RUN, run.id, "", "- [completed] Sorted the photos: Seven photos filed."))
+        db.commit()
+    got = dict(zip(cases, app_work.AppTold(scene.engine).rows(items)))
+    assert got == {name: name == "a plain run (the control)" for name in cases}, got
 
 
 def test_an_apps_run_is_told_no_recent_activity_when_its_reader_fails(scene, monkeypatch):

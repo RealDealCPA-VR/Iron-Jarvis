@@ -151,10 +151,11 @@ only work). When Iron Jarvis cannot check, the result stays here too.
 Outside a client's folder, the steps of a workflow run for Claude desktop are
 not shown any client's past work (every look of a **Wait until** step
 included), so its result cannot pass it on in other words. For a workflow
-pinned to a project, that covers the project too: of its recent work, its
-project knowledge (listed with the project or recalled from memory), its
-brief and its instructions, the steps are shown only what Claude desktop
-could be told.
+pinned to a project, that covers the project too: of its recent work (work
+that used a file in a client's folder counts as that client's), its project
+knowledge (listed with the project or recalled from memory), its brief and
+its instructions, the steps are shown only what Claude desktop could be
+told.
 
 **Only the name travels.** Nothing else Claude desktop sends reaches the
 workflow: no extra words, no values, no folder. Its steps run as yours do
