@@ -129,6 +129,59 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## Give a goal to the team (v1.724.0)
+
+A goal you set in chat can now be worked by **the team** instead of one
+agent. On the goal card, **Who works on it** has a new choice, **The team**
+(or say it: "keep at it until every quote is in, and give it to the team").
+Each try is then one objective: Jarvis splits the work and hands each part to
+the right agent, exactly as when you give the team an objective on the Agents
+page.
+
+- **Where you see it.** Each try is listed with your objectives on the
+  Agents page, tagged **A goal's try**, and opens on the same screen as any
+  objective: the team at work underneath, the result on top. A finished try
+  does not offer Run it again or Ask for changes there; it says where the
+  goal is instead (only the goal's own tries go on with it). The goal card
+  says **Who works on it: The team**.
+- **One budget for all of it.** A try costs the goal what every run of it
+  cost: Jarvis's own and each agent's it handed work to, each priced by its
+  own model. So the goal's spend and its budget cover every run of the
+  team, never Jarvis's run alone (what is not a run is listed below). The
+  goal's list is the team's list: every agent of a try works the same items.
+  On Autonomy, **Last 24h** counts the same way: a goal's line adds up what
+  every agent's run for it spent and counts the files any of them made.
+- **One failed agent fails the try.** When any agent the team handed work to
+  fails, the try is a failed try, in that agent's words ("Builder failed:
+  …"), and it counts toward the goal's stop after repeated failures, even if
+  Jarvis wrote a result. A part you stopped yourself does not count as a
+  failure.
+- **The check reads the whole team's work.** "Done when" a file is made
+  counts a file any agent of the try made.
+- **Telling you counts the whole team too.** A try you did not start
+  yourself has found something new when any agent of it changed a file or
+  left a question open, so it tells you as a one-agent try would (three a
+  day at most, and Tell me less still holds back what does not need you).
+  A schedule set to report only when something changed counts the agents
+  its run handed work to in the same way.
+- **Helpers count on a goal worked by one agent too.** A goal worked by one
+  agent that hands parts of its work to helpers (the Planner, for one) now
+  counts the helpers' spend on the goal, and a helper that fails makes that
+  try a failed try, even when the agent finished the rest itself. So such a
+  goal can show more failed tries, and stop after repeated failures sooner,
+  than before.
+- **What stays the same.** Jarvis works on your default model, and in a
+  project with a team, only that team is asked. A goal made earlier with
+  the supervisor as its agent now runs the same way. An agent of your own
+  named "team" cannot be picked for a goal (the word means the whole team).
+  Work an agent queues for later (assign_work) runs on its own and is not
+  counted on the goal; nor is a model call a tool makes for an agent, such
+  as a quick question one agent asks another (consult) or reading what a
+  picture shows, which is not a run of its own; nor is a part done on
+  another computer, which is counted there.
+
+---
+
 ## The council at night (v1.723.0)
 
 On **Coding sessions › Tonight**, the "Runs on" choice that read "Try it on
@@ -267,59 +320,6 @@ PowerPoint. The chat lists the change with **Undo**.
 Jarvis never starts PowerPoint and never opens, saves or closes a deck: it
 works only with what you have open, on this PC, in the Windows app with
 PowerPoint installed.
-
----
-
-## Give a goal to the team (v1.722.0)
-
-A goal you set in chat can now be worked by **the team** instead of one
-agent. On the goal card, **Who works on it** has a new choice, **The team**
-(or say it: "keep at it until every quote is in, and give it to the team").
-Each try is then one objective: Jarvis splits the work and hands each part to
-the right agent, exactly as when you give the team an objective on the Agents
-page.
-
-- **Where you see it.** Each try is listed with your objectives on the
-  Agents page, tagged **A goal's try**, and opens on the same screen as any
-  objective: the team at work underneath, the result on top. A finished try
-  does not offer Run it again or Ask for changes there; it says where the
-  goal is instead (only the goal's own tries go on with it). The goal card
-  says **Who works on it: The team**.
-- **One budget for all of it.** A try costs the goal what every run of it
-  cost: Jarvis's own and each agent's it handed work to, each priced by its
-  own model. So the goal's spend and its budget cover every run of the
-  team, never Jarvis's run alone (what is not a run is listed below). The
-  goal's list is the team's list: every agent of a try works the same items.
-  On Autonomy, **Last 24h** counts the same way: a goal's line adds up what
-  every agent's run for it spent and counts the files any of them made.
-- **One failed agent fails the try.** When any agent the team handed work to
-  fails, the try is a failed try, in that agent's words ("Builder failed:
-  …"), and it counts toward the goal's stop after repeated failures, even if
-  Jarvis wrote a result. A part you stopped yourself does not count as a
-  failure.
-- **The check reads the whole team's work.** "Done when" a file is made
-  counts a file any agent of the try made.
-- **Telling you counts the whole team too.** A try you did not start
-  yourself has found something new when any agent of it changed a file or
-  left a question open, so it tells you as a one-agent try would (three a
-  day at most, and Tell me less still holds back what does not need you).
-  A schedule set to report only when something changed counts the agents
-  its run handed work to in the same way.
-- **Helpers count on a goal worked by one agent too.** A goal worked by one
-  agent that hands parts of its work to helpers (the Planner, for one) now
-  counts the helpers' spend on the goal, and a helper that fails makes that
-  try a failed try, even when the agent finished the rest itself. So such a
-  goal can show more failed tries, and stop after repeated failures sooner,
-  than before.
-- **What stays the same.** Jarvis works on your default model, and in a
-  project with a team, only that team is asked. A goal made earlier with
-  the supervisor as its agent now runs the same way. An agent of your own
-  named "team" cannot be picked for a goal (the word means the whole team).
-  Work an agent queues for later (assign_work) runs on its own and is not
-  counted on the goal; nor is a model call a tool makes for an agent, such
-  as a quick question one agent asks another (consult) or reading what a
-  picture shows, which is not a run of its own; nor is a part done on
-  another computer, which is counted there.
 
 ---
 
