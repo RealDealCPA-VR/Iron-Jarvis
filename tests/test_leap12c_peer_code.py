@@ -746,14 +746,17 @@ async def test_a_listed_folder_that_moved_away_never_sends_its_whole_path(tmp_pa
                 "check": check, "conversation_id": "c", "reply_to": f"http://{A_HOST}/agents/remote/desk/inbound",
                 "reply_token": "answer-key-for-test"})
             assert r.status_code == 409, r.text
-            assert str(tmp_path.parent) not in r.text and "does not exist" in r.json()["detail"], r.text
+            detail = r.json()["detail"]  # decoded: a JSON body escapes every backslash
+            assert "does not exist" in detail and PC.where_words(whole) in detail, detail
+            for leak in (whole, whole.replace("\\", "/"), str(tmp_path.parent)):
+                assert leak not in detail, detail
     assert _desk_tasks(b) == []
 
 
 async def test_a_folder_found_missing_at_the_start_sends_home_no_whole_path(tmp_path, monkeypatch, lan):
     import shutil
 
-    a, b, _net, repo, fake, poll = await _rig(tmp_path, monkeypatch, lan)
+    a, b, net, repo, fake, poll = await _rig(tmp_path, monkeypatch, lan)
     await _started(poll, fake)
     [task] = _desk_tasks(b)
     whole = str(repo)
@@ -762,8 +765,16 @@ async def test_a_folder_found_missing_at_the_start_sends_home_no_whole_path(tmp_
     assert ended["state"] == N.FAILED
     # The desk's own record keeps the whole sentence ...
     assert any(whole in n["text"] for n in ended["notes"]), ended["notes"]
+    # ... what left the desk says the folder by its last two parts ...
+    went = [json.loads(c["body"])["message"] for c in net.calls
+            if c["url"].startswith(f"http://{A_HOST}/") and c["url"].endswith("/inbound")]
+    assert went, [c["url"] for c in net.calls]
+    for message in went:
+        assert "does not exist on this machine" in message and PC.where_words(whole) in message, message
+        for leak in (whole, whole.replace("\\", "/"), str(tmp_path.parent)):
+            assert leak not in message, message
     [ending] = _endings(fake)
-    # ... and what went home says the folder by its last two parts.
+    # ... and so does what the phone heard.
     assert "does not exist on this machine" in ending, ending
     assert PC.where_words(whole) in ending, ending
     for leak in (whole, whole.replace("\\", "/"), str(tmp_path.parent)):
