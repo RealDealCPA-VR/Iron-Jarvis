@@ -383,6 +383,9 @@ const intervals = [];
 function setInterval(fn, ms) { const t = { fn, ms, unref() { this.unrefd = true; } }; intervals.push(t); return t; }
 const powerMonitor = { h: {}, on(ev, fn) { this.h[ev] = fn; } };
 __LIFTED__
+// Steps 1-12 run on a system whose lock this shell hears (Windows); step 13
+// on Linux, where it cannot.
+wakeState.platform = "win32";
 trayImageBase = { p: "TRAY", isEmpty() { return false; } };
 keepTrayTip(tray);
 tray.setToolTip("Iron Jarvis — running");
@@ -444,6 +447,14 @@ out.heardAgain = say(sockets[0], { wake: true }, 60000);
 wakeState.heardAt = 0;
 sockets[0].onmessage({ data: JSON.stringify({ wake: true }) });
 out.presses = presses;
+wakeState.heardAt = 0;
+// 4b. The socket ready, but the page says its microphone could not open: the
+// phrase (whatever the socket says) is no press.
+wakeReport(from(win), { mic: false, why: "no-mic" });
+out.heardNoMic = say(sockets[0], { wake: true }, 70000);
+out.pressesNoMic = presses;
+out.stateNoMic = voiceSwitchState().wakeWord;
+wakeReport(from(win), { mic: true });
 wakeState.heardAt = 0;
 // 5. The PC locked: paused, the socket closed, the page told to stop; no
 // frame is passed on and the phrase does nothing. Unlocked: a new socket,
@@ -536,19 +547,55 @@ out.offAgain = { destroyed: win.destroyed, wakeWin: wakeWin === null, socketClos
                  socketsAfterOff: sockets.length };
 syncVoiceSwitches();
 out.offAgain.socketsLater = sockets.length;
-// 12. A window that keeps crashing is not built again until the setting changes.
+// 12. A window that keeps crashing is not built again until the setting
+// changes. Each one listening (its socket ready, its microphone open) when
+// it crashes: the socket closes with it, and at the cap nothing stays open
+// and it says it stopped.
 write("wake_word = true\\n");
+const firstCrashSocket = sockets.length;
 for (let i = 0; i < 5; i++) {
   syncVoiceSwitches();
   const w = built[built.length - 1];
-  if (!w.destroyed) w.webContents.emit("render-process-gone", {}, { reason: "crashed" });
+  if (w.destroyed) continue;
+  w.webContents.emit("did-finish-load");
+  if (wakeSocket) say(wakeSocket, { ready: true });
+  wakeReport(from(w), { mic: true });
+  out.crashListening = (out.crashListening || 0) + (voiceSwitchState().wakeWord.listening ? 1 : 0);
+  w.webContents.emit("render-process-gone", {}, { reason: "crashed" });
+  out.crashSocketGone = (out.crashSocketGone || 0) + (wakeSocket === null ? 1 : 0);
 }
 out.crashBuilt = built.length;
+out.crashSockets = sockets.length - firstCrashSocket;
+out.crashOpen = sockets.slice(firstCrashSocket).filter((s) => s.closed === 0).length;
+out.crashWakeSocket = wakeSocket === null;
+out.crashState = voiceSwitchState().wakeWord;
+out.crashSign = sign();
+out.crashHeard = wakeHeard(5000000);
+out.crashOpenNow = openWakeSocket(6000000);
 write("wake_word = false\\n");
 syncVoiceSwitches();
 write("wake_word = true\\n");
 syncVoiceSwitches();
 out.afterReset = built.length;
+out.afterResetState = voiceSwitchState().wakeWord;
+// 13. Linux: this shell cannot hear the PC lock there, so it never listens:
+// the window and the socket go, none is opened again, the phrase is no press
+// even with a microphone said open, and Settings is told why.
+const linuxBuilt = built.length;
+const linuxSockets = sockets.length;
+const linuxWin = built[built.length - 1];
+wakeState.platform = "linux";
+syncVoiceSwitches();
+syncVoiceSwitches();
+const pressesLinux = presses;
+wakeState.mic = true;
+wakeState.heardAt = 0;
+out.linux = { destroyed: linuxWin.destroyed, wakeWin: wakeWin === null, socket: wakeSocket === null,
+              built: built.length - linuxBuilt, sockets: sockets.length - linuxSockets,
+              heard: wakeHeard(7000000), open: openWakeSocket(7000000), presses: presses - pressesLinux,
+              sign: (wakeState.mic = false, setWakeMic(false), sign()), state: voiceSwitchState().wakeWord };
+// The lock events never arrive there; the phrase from a socket never opened is nothing.
+out.linux.saidStale = say(sockets[sockets.length - 1], { wake: true }, 8000000);
 console.log(JSON.stringify(out));
 })("D");
 """
@@ -567,6 +614,7 @@ def _shell_lifted() -> str:
             _decl("WAKE_COOLDOWN_MS"),
             _decl("WAKE_CRASHES_MAX"),
             _decl("WAKE_PAGE_WHY"),
+            _decl("WAKE_LOCK_PLATFORMS"),
             _decl("WAKE_FRAME_MAX"),
             _decl("WAKE_SOCKET_RETRY_MS"),
             _decl("WAKE_NO_MODEL_RETRY_MS"),
@@ -671,6 +719,9 @@ def test_the_desktop_app_listens_only_while_on_pauses_when_it_must_and_the_tray_
     assert out["heard"] == ["pressed", "ignored", None]
     assert out["heardWhileTalking"] == "ignored" and out["heardAgain"] == "pressed"
     assert out["presses"] == 3
+    # 4b. The page's microphone not open: the phrase is no press.
+    assert out["heardNoMic"] == "ignored" and out["pressesNoMic"] == 3
+    assert out["stateNoMic"] == {"on": True, "listening": False, "why": "no-mic"}
     # 5. Locked: paused, socket closed, deaf; the sign goes once the microphone closes.
     assert out["runLocked"] == {"run": False, "why": "locked"}
     assert out["lockedClosed"] == 1
@@ -720,9 +771,24 @@ def test_the_desktop_app_listens_only_while_on_pauses_when_it_must_and_the_tray_
     assert off["state"] == {"on": False, "listening": False, "why": None}
     assert off["frame"] is False and off["heard"] is False
     assert off["socketsLater"] == off["socketsAfterOff"]
-    # 12. Three crashes, then no more windows until the setting changes.
+    # 12. Three crashes, then no more windows until the setting changes; each
+    # crash closes its socket, and at the cap nothing is open and it says so.
     assert out["crashBuilt"] == 1 + 3
+    assert out["crashListening"] == 3 and out["crashSocketGone"] == 3
+    assert out["crashSockets"] == 3 and out["crashOpen"] == 0 and out["crashWakeSocket"] is True
+    assert out["crashState"] == {"on": True, "listening": False, "why": "failed"}
+    assert out["crashSign"] == {"tip": running, "img": "TRAY"}
+    assert out["crashHeard"] is False and out["crashOpenNow"] is False
     assert out["afterReset"] == 1 + 3 + 1
+    assert out["afterResetState"]["why"] != "failed"
+    # 13. Linux: never listens; window and socket gone, none again, no press.
+    lx = out["linux"]
+    assert lx["destroyed"] is True and lx["wakeWin"] is True and lx["socket"] is True
+    assert lx["built"] == 0 and lx["sockets"] == 0
+    assert lx["heard"] is False and lx["open"] is False and lx["presses"] == 0
+    assert lx["sign"] == {"tip": running, "img": "TRAY"}
+    assert lx["state"] == {"on": True, "listening": False, "why": "unsupported"}
+    assert lx["saidStale"] is None
 
 
 def test_the_wake_window_is_wired_and_packed():

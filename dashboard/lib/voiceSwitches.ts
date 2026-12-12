@@ -5,9 +5,11 @@
  * Both are settings that start OFF (`talk_hold` in Settings › System ›
  * Desktop app, `wake_word` in Settings › Models › Voice), and both are done by
  * the desktop app (desktop/main.js): Hold to talk watches the talk key's own
- * key only while it is on; "Hey Jarvis" keeps one hidden listening window
- * while it is on, paused under Emergency stop, while the PC is locked and on
- * battery below 20%.
+ * key only while it is on (never in a Linux Wayland session, where it could
+ * not hear the key); "Hey Jarvis" keeps one hidden listening window while it
+ * is on, paused under Emergency stop, while the PC is locked and on battery
+ * below 20%, and never listens on a system whose lock the desktop app cannot
+ * hear (Linux).
  *
  * What the desktop app really does is read from it, never assumed: the
  * shell's state (`shell.getState()`: `talkHold {on, live, why}`, `wakeWord
@@ -25,14 +27,24 @@ export const WAKE_WORD_SETTING = "wake_word";
 /** Emergency stop's own setting: "Hey Jarvis" pauses while it is on. */
 export const EMERGENCY_STOP_SETTING = "autonomy_kill_switch";
 
-export type HoldWhy = "no-key" | "failed" | null;
+export type HoldWhy = "no-key" | "failed" | "unsupported" | null;
 export interface HoldState {
   on: boolean;
   live: boolean;
   why: HoldWhy;
 }
 
-export type WakeWhy = "emergency" | "locked" | "battery" | "no-mic" | "no-model" | "lost" | "off" | null;
+export type WakeWhy =
+  | "emergency"
+  | "locked"
+  | "battery"
+  | "no-mic"
+  | "no-model"
+  | "lost"
+  | "unsupported"
+  | "failed"
+  | "off"
+  | null;
 export interface WakeState {
   on: boolean;
   listening: boolean;
@@ -44,8 +56,18 @@ export interface VoiceSwitches {
   wakeWord: WakeState | null;
 }
 
-const HOLD_WHY: readonly string[] = ["no-key", "failed"];
-const WAKE_WHY: readonly string[] = ["emergency", "locked", "battery", "no-mic", "no-model", "lost", "off"];
+const HOLD_WHY: readonly string[] = ["no-key", "failed", "unsupported"];
+const WAKE_WHY: readonly string[] = [
+  "emergency",
+  "locked",
+  "battery",
+  "no-mic",
+  "no-model",
+  "lost",
+  "unsupported",
+  "failed",
+  "off",
+];
 
 /** Hold to talk and "Hey Jarvis" out of `shell.getState()` or a
  *  `voiceSwitches.refresh()` answer; each null when the desktop app does not
@@ -107,6 +129,9 @@ export function holdWords(h: HoldState | null): string | null {
   if (h.why === "failed") {
     return "Hold to talk could not start on this PC, so the talk key works by pressing it twice: once to talk, again to send.";
   }
+  if (h.why === "unsupported") {
+    return "Hold to talk does not work on this desktop yet: it cannot hear a held key here. The talk key works by pressing it twice: once to talk, again to send.";
+  }
   return "Turning on Hold to talk: the desktop app picks it up within about 15 seconds.";
 }
 
@@ -146,18 +171,25 @@ const WAKE_PAUSE_WORDS: Record<Exclude<WakeWhy, null | "off">, string> = {
   "no-mic": "Paused: the microphone could not open. It tries again in a minute.",
   "no-model": "Paused: the offline speech model is not on this PC.",
   lost: "Paused: Iron Jarvis could not be reached. It tries again shortly.",
+  unsupported:
+    "Not available on this system yet: the desktop app cannot tell here when the PC is locked, so it never listens.",
+  failed: "Stopped: listening stopped working three times in a row. Turn this off and on again to try once more.",
 };
 
 /** The line under the Voice section for "Hey Jarvis", or null while it is
  *  off (the row says so). `shell` is what the desktop app holds; `status` is
- *  Iron Jarvis's own word (with the processor share). Pure. */
+ *  Iron Jarvis's own word (with the processor share). When the desktop app
+ *  answered, ITS word says whether a microphone is open (a socket Iron Jarvis
+ *  still counts is not a microphone); Iron Jarvis's status gives only the
+ *  share then. Pure. */
 export function wakeWords(shell: WakeState | null, status: WakeStatus | null): string | null {
   const on = shell ? shell.on : status?.on === true;
   if (!on) return null;
   if (status?.paused === "emergency_stop") return WAKE_PAUSE_WORDS.emergency;
   const why = shell?.why ?? null;
   if (why && why !== "off") return WAKE_PAUSE_WORDS[why];
-  if (shell?.listening || status?.listening) {
+  const listening = shell ? shell.listening : status?.listening === true;
+  if (listening) {
     const share = cpuWords(status?.cpu_percent);
     return share
       ? `Listening for "Hey Jarvis". It takes ${share} of this PC's processor.`

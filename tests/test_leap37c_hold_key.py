@@ -51,6 +51,7 @@ def _hold_decls() -> list[str]:
         _decl("_keyHook"),
         _decl("_keyHookHandlers"),
         _decl("_holdReported"),
+        _decl("KEY_HOOK_UNSUPPORTED_DETAIL"),
     ]
 
 
@@ -68,6 +69,7 @@ def _hold_funcs() -> list[str]:
         _lift("function startKeyHook("),
         _lift("function stopKeyHook("),
         _lift("function writeHoldReport("),
+        _lift("function keyHookUnsupported("),
         _lift("function applyTalkHold("),
     ]
 
@@ -77,6 +79,9 @@ def _hold_funcs() -> list[str]:
 # ---------------------------------------------------------------------------
 
 _LOAD = """
+// A system whose hook hears keys, whatever desktop runs these tests.
+delete process.env.XDG_SESSION_TYPE;
+delete process.env.WAYLAND_DISPLAY;
 const fs = require("fs");
 const path = require("path");
 const HOME = process.argv[2];
@@ -200,6 +205,8 @@ def test_the_hook_loads_only_while_hold_to_talk_is_on_and_a_talk_key_is_picked(t
 
 
 _FAIL = """
+delete process.env.XDG_SESSION_TYPE;
+delete process.env.WAYLAND_DISPLAY;
 const fs = require("fs");
 const path = require("path");
 const HOME = process.argv[2];
@@ -258,6 +265,95 @@ def test_a_hook_that_cannot_load_leaves_the_press_twice_key_and_says_why(tmp_pat
     assert out["shortcut"] == "open" and out["presses"] == 1
     assert out["requestedSameKey"] == 1
     assert out["requestedNewKey"] == 2
+
+
+# ---------------------------------------------------------------------------
+# A Linux Wayland session: the hook could start but never hear a key there,
+# so it is never loaded and Settings and the doctor say so
+# ---------------------------------------------------------------------------
+
+_WAYLAND = """
+const fs = require("fs");
+const path = require("path");
+const HOME = process.argv[2];
+const requested = [];
+const hook = { starts: 0, on() {}, removeListener() {}, start() { this.starts += 1; }, stop() {} };
+function fakeRequire(name) { requested.push(name); return { uIOhook: hook }; }
+const cases = JSON.parse(process.argv[3]);
+(function (require) {
+  function desktopLog() {}
+  function updateChannelHome() { return HOME; }
+  let presses = 0;
+  function pressTalkKey() { presses += 1; return "open"; }
+  function liveQuickAnswer() { return null; }
+  function sendToQuickAnswer() { return false; }
+  let quickHeld = false, quickListenWanted = false, quickListenActive = false, quickMicOpen = false, quickStopPending = false;
+  const hotkeyState = { talk: "CommandOrControl+Alt+Space", talkChoice: "ctrl+alt+space" };
+  __LIFTED__
+  const out = {};
+  out.pure = cases.map(([platform, env]) => keyHookUnsupported(platform, env));
+  // This process as a Linux Wayland session.
+  Object.defineProperty(process, "platform", { value: "linux" });
+  process.env.XDG_SESSION_TYPE = "wayland";
+  out.started = applyTalkHold(true);
+  applyTalkHold(true);
+  out.state = { live: holdState.live, why: holdState.why, detail: holdState.detail };
+  out.requested = requested.length;
+  out.starts = hook.starts;
+  out.report = JSON.parse(fs.readFileSync(path.join(HOME, "hold-to-talk.json"), "utf8"));
+  out.shell = voiceSwitchState().talkHold;
+  // The talk key presses at once (no wait for a hook that never speaks).
+  out.shortcut = talkShortcutPressed(1000);
+  out.presses = presses;
+  // An X11 session on the same system: the hook loads.
+  process.env.XDG_SESSION_TYPE = "x11";
+  out.x11 = applyTalkHold(true);
+  out.requestedX11 = requested.length;
+  console.log(JSON.stringify(out));
+})(fakeRequire);
+"""
+
+
+@requires_node
+def test_a_wayland_session_never_loads_the_hook_and_says_pressing_twice_works(tmp_path):
+    lifted = "\n".join(
+        _hold_decls()
+        + [_decl("TALK_KEY_ACCELERATORS"), _lift("function talkLadder(")]
+        + _hold_funcs()
+        + [_decl("WAKE_TRAY_LINE"), _decl("WAKE_LOW_BATTERY"), _decl("WAKE_CRASHES_MAX"), _decl("WAKE_LOCK_PLATFORMS"),
+           _decl("wakeState"), _lift("function wakePauseWhy("), _lift("function wakeSignOn("),
+           _lift("function voiceSwitchState(")]
+    )
+    home = tmp_path / "home"
+    home.mkdir()
+    f = tmp_path / "wayland.js"
+    f.write_text(_WAYLAND.replace("__LIFTED__", lifted), encoding="utf-8")
+    cases = [
+        ["linux", {"XDG_SESSION_TYPE": "wayland"}],
+        ["linux", {"XDG_SESSION_TYPE": "Wayland"}],
+        ["linux", {"WAYLAND_DISPLAY": "wayland-0"}],
+        ["linux", {"XDG_SESSION_TYPE": "x11", "WAYLAND_DISPLAY": "wayland-0"}],
+        ["linux", {"XDG_SESSION_TYPE": "x11"}],
+        ["linux", {}],
+        ["win32", {"XDG_SESSION_TYPE": "wayland", "WAYLAND_DISPLAY": "wayland-0"}],
+        ["darwin", {"XDG_SESSION_TYPE": "wayland"}],
+        ["linux", None],
+    ]
+    proc = subprocess.run(["node", str(f), str(home), json.dumps(cases)], capture_output=True, text=True,
+                          encoding="utf-8", timeout=60)
+    assert proc.returncode == 0, proc.stderr
+    out = json.loads(proc.stdout.strip().splitlines()[-1])
+    assert out["pure"] == [True, True, True, False, False, False, False, False, False]
+    # Never required, never started; why says so, for Settings and the doctor.
+    assert out["started"] is False and out["requested"] == 0 and out["starts"] == 0
+    assert out["state"]["live"] is False and out["state"]["why"] == "unsupported"
+    assert "Wayland" in out["state"]["detail"]
+    assert out["report"]["on"] is True and out["report"]["live"] is False and out["report"]["why"] == "unsupported"
+    assert out["shell"] == {"on": True, "live": False, "why": "unsupported"}
+    # The talk key presses at once, the press-twice way.
+    assert out["shortcut"] == "open" and out["presses"] == 1
+    # An X11 session loads it.
+    assert out["x11"] is True and out["requestedX11"] == 1
 
 
 # ---------------------------------------------------------------------------
@@ -705,6 +801,12 @@ def test_the_doctor_says_whether_the_hook_is_in_the_build_and_whether_it_started
     row = doctor.check_hold_to_talk(on, executable=str(exe))
     assert row["ok"] is False and "the system refused the hook" in row["detail"] and "twice" in row["detail"]
     assert row["level"] == doctor.RECOMMENDED
+    # A Linux Wayland session: not a fault to fix by restarting; it says so.
+    report.write_text(json.dumps({"on": True, "live": False, "why": "unsupported",
+                                  "detail": "this Linux desktop is a Wayland session"}), encoding="utf-8")
+    row = doctor.check_hold_to_talk(on, executable=str(exe))
+    assert row["ok"] is False and "Wayland" in row["detail"] and "twice" in row["detail"]
+    assert "Restart" not in row["fix"] and "X11" in row["fix"]
     # It is one of the doctor's live checks.
     names = [c["name"] for c in doctor.runtime_checks(_Platform(home, False), probe=False)]
     assert "hold_to_talk" in names
