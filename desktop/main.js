@@ -3074,6 +3074,8 @@ function createMainWindow() {
   // 37-b: opened while the talk key's microphone is open, its taskbar button
   // wears the microphone badge too.
   watchMainForListening(mainWin);
+  // 36-c: and Quick Ask's progress or ready dot, while one is showing.
+  watchMainForQuickSigns(mainWin);
 
   mainWin.once("ready-to-show", () => {
     mainWin.show();
@@ -3789,6 +3791,10 @@ function toggleSpotlight() {
   // 36-a: while Quick Ask's answer window is on screen the hotkey goes back
   // to it (one at a time), with the cursor in its box.
   if (focusQuickAnswer()) return;
+  // 36-c: off screen, the answer it remembers (finished while you looked
+  // away, or still being written) is shown again, not an empty box, until a
+  // new one starts.
+  if (reopenQuickAnswer()) return;
   // 36-b (D-36.2): which of OUR windows was in front, and where the pointer
   // was, before the box takes the focus. No content is read here: "My
   // screen" uses it only if pressed.
@@ -4165,6 +4171,9 @@ function createQuickAnswerWindow(box) {
   });
   // 37-b: hidden, crashed, navigated or destroyed, the microphone's sign goes.
   watchQuickListening(win);
+  // 36-c: on screen, what waited is seen; off it, an answer still being
+  // written shows progress.
+  watchQuickAnswer(win);
   return win;
 }
 
@@ -4172,7 +4181,11 @@ function createQuickAnswerWindow(box) {
 // window (built, or the hidden one reused: ONE at a time) loads the chat
 // page where the box was, and shows once the page has drawn.
 // 37-b: the talk key opens it on its own address (`quickListenUrl`).
-function openQuickAnswer(url = quickAnswerUrl(DASHBOARD_URL)) {
+// 36-c: a fresh one starts a new answer, so the one the hotkey would have
+// shown again (and its dot) is let go; `resume` (reopenQuickAnswer) is that
+// answer shown again.
+function openQuickAnswer(url = quickAnswerUrl(DASHBOARD_URL), { resume = false } = {}) {
+  if (!resume) forgetQuickChat();
   let box = null;
   if (spotlightWin && !spotlightWin.isDestroyed()) {
     try {
@@ -4232,7 +4245,12 @@ function quickAskToMain(event, raw) {
   // The newest press wins: a carry from an earlier one is not this page's.
   pendingMainCarry = quickCarryFor(target, raw && raw.carry, Date.now());
   openDashboardPath(target);
-  if (raw && typeof raw.thread === "string") hideQuickAnswer();
+  if (raw && typeof raw.thread === "string") {
+    // 36-c: the chat goes on in the main window, where its end is seen; the
+    // hotkey no longer shows it, and no dot waits for it.
+    forgetQuickChat({ release: true });
+    hideQuickAnswer();
+  }
   return { ok: true };
 }
 
@@ -4520,10 +4538,15 @@ function listeningBadge() {
 
 //: The badge on one window's taskbar button (Windows), as the sign is now:
 //: on while the microphone is open, taken off when it closes.
+//: 36-c: with the microphone closed, the button wears Quick Ask's ready dot
+//: while a quick answer waits unseen (quickDotOn), else nothing.
 function listeningOverlay(win) {
   if (!win || win.isDestroyed() || typeof win.setOverlayIcon !== "function") return false;
   try {
-    win.setOverlayIcon(listeningSignOn ? listeningBadge() : null, listeningSignOn ? LISTENING_WORDS : "");
+    win.setOverlayIcon(
+      listeningSignOn ? listeningBadge() : quickDotOn ? quickReadyDot() : null,
+      listeningSignOn ? LISTENING_WORDS : quickDotOn ? QUICK_READY_WORDS : ""
+    );
     return true;
   } catch {
     return false; /* no taskbar button */
@@ -4545,16 +4568,18 @@ function setListeningSign(on) {
   if (!want && !was) return want;
   listeningOverlay(mainWin);
   if (tray) {
+    // 36-c: when the microphone closes, the tray goes back to what it shows
+    // without it: Quick Ask's ready dot while an answer waits unseen, else
+    // its own picture and words (trayWordsNow, trayPictureNow).
     try {
       const raw = _trayTipRaw || ((t) => tray.setToolTip(t));
-      raw(want ? LISTENING_TRAY_TIP : trayTipBase);
+      raw(trayWordsNow());
     } catch {
       /* tray gone */
     }
     try {
-      const badge = listeningBadge();
-      if (want && !badge.isEmpty()) tray.setImage(badge);
-      else if (!want && trayImageBase) tray.setImage(trayImageBase);
+      const pic = trayPictureNow();
+      if (pic) tray.setImage(pic);
     } catch {
       /* tray gone */
     }
@@ -4574,13 +4599,15 @@ function watchMainForListening(win) {
 //: The tray's tooltip is set from many places (an update, the offline
 //: words): each now sets the base, shown unless the microphone is open, so
 //: the words come back when it closes. Once, as the tray is made.
+//: 36-c: and the ready line stays under the newest words while a quick
+//: answer waits unseen (trayWordsNow).
 function keepTrayTip(t) {
   if (!t || typeof t.setToolTip !== "function" || _trayTipRaw) return;
   const raw = t.setToolTip.bind(t);
   _trayTipRaw = raw;
   t.setToolTip = (text) => {
     trayTipBase = String(text ?? "");
-    raw(listeningSignOn ? LISTENING_TRAY_TIP : trayTipBase);
+    raw(trayWordsNow());
   };
 }
 
@@ -4650,6 +4677,493 @@ function watchQuickListening(win) {
   win.on("closed", () => endQuickListening(win, "closed"));
   win.webContents.on("render-process-gone", () => endQuickListening(win, "gone"));
   win.webContents.on("did-navigate", (_e, url) => quickListenNavigated(url));
+}
+
+// --- Quick Ask keeps going when you look away (next leaps 36-c, R4.42) ----
+// Close Quick Ask's window mid-answer and the answer carries on: the turn is
+// Iron Jarvis's own (a named turn), and the window only hides. What 36-c adds
+// is what you see meanwhile, and after:
+//  * while the answer is being written OUT OF SIGHT (the window hidden or
+//    gone), the main window's taskbar button shows progress
+//    (`setProgressBar(2)`: no number, it only says work goes on);
+//  * when it ends unseen, a SMALL DOT: on the main window's taskbar button
+//    (`setOverlayIcon`, Windows) and on the tray icon (`tray-ready.png`, with
+//    "Your quick answer is ready" under the tray's own words). The tray is the
+//    sign that always exists: a main window closed to the tray is destroyed,
+//    and the answer window has no taskbar button. An answer that could not
+//    finish gets the same dot (the chat says what happened); one that was
+//    stopped gets none;
+//  * the hotkey (and the tray's Quick Ask…) then shows THAT answer, not an
+//    empty box (`reopenQuickAnswer`), until a new one starts: Enter in the
+//    box, the talk key, "New question" in the window, or "Continue in the
+//    main window" (the chat is the main window's then). It is remembered for
+//    QUICK_REMEMBER_MS after the answer ended or the window was last on
+//    screen, whichever is later; the dot goes with the memory;
+//  * the dot, the progress and a flash are cleared the moment the window is
+//    on screen (`quickSeen`).
+// THE DEFAULT IS THE DOT ALONE (master plan R4.42 and its table of notices):
+// a notice ("Your quick answer is ready") and a taskbar flash come only under
+// the Notifications row `quick_ask_notice` (off until turned on; read from
+// config.toml at the end, as the desktop switches are), once per answer
+// (an end is final: `endQuickTurn` acts on a running turn only), and the
+// notice names NO word from the chat, in any chat: a
+// Local only chat's words never reach a screen that may be shared, and no
+// other chat's do either. The tray's long-reply notice (`chat.turn_finished`,
+// runOutcomeNotice) leaves a Quick Ask turn to this (`quickOwnsOutcome`), so
+// one Quick Ask answer raises one notice at most, and none by default.
+// WHERE THE END COMES FROM: the answer window's page names its turn and chat
+// (`quick-ask:turn {turn, thread, running}`, only that window's own dashboard
+// frame); the end and how it ended are Iron Jarvis's own record
+// (`GET /chat/turns/<id>`, its `status`), asked when the page says the turn
+// stopped running and, while the answer is written out of sight, every
+// QUICK_TURN_POLL_MS (a page the idle timer or a crash destroyed says
+// nothing) — never the page's word alone. Nothing is checked while nothing
+// is being written out of sight.
+const QUICK_REMEMBER_MS = 30 * 60 * 1000;
+const QUICK_TURN_POLL_MS = 5000;
+//: A turn Iron Jarvis does not know this many checks in a row has no end to show.
+const QUICK_TURN_MISSES_MAX = 12;
+//: The newest Quick Ask turns, for the tray's long-reply notice (quickOwnsOutcome).
+const QUICK_TURN_IDS_MAX = 20;
+//: The Notifications row (settings/schema.py `quick_ask_notice`, core/config).
+const QUICK_ASK_NOTICE_KEY = "quick_ask_notice";
+const QUICK_READY_WORDS = "Your quick answer is ready";
+const QUICK_FAILED_WORDS = "Your quick answer could not finish";
+const QUICK_NOTICE_NO_KEY = "Open Quick Ask from the tray icon to read it.";
+//: The Quick Ask answer the hotkey shows: {turn, thread, running, outcome,
+//: unseen, at, misses, recheck}, or null.
+let quickChat = null;
+//: The chat the answer window's page last said it shows ("" = none, or unknown).
+let quickWindowThread = "";
+let quickTurnIds = [];
+let quickDotOn = false;
+let quickProgressOn = false;
+let quickFlashing = false;
+let _quickPollTimer = null;
+let _quickForgetTimer = null;
+let _quickAsking = false;
+let _quickReadyDot = null;
+let _quickTrayReady = null;
+
+//: A Quick Ask turn's or chat's id as the page gave it, or "" (pure).
+function quickId(raw) {
+  const s = typeof raw === "string" ? raw.trim() : "";
+  return QUICK_THREAD_RX.test(s) ? s : "";
+}
+
+//: The address that shows a remembered answer again: its chat, compact, as
+//: a pop-out. Never `new=1` or `quick=1`: nothing is sent. Pure.
+function quickResumeUrl(base, thread) {
+  return `${base}/chat?thread=${thread}&compact=1&popout=1`;
+}
+
+//: Is the answer window on screen now?
+function quickAnswerOnScreen() {
+  const win = liveQuickAnswer();
+  return !!(win && win.isVisible());
+}
+
+//: The dot (desktop/assets/ready-dot.png): the main window's taskbar overlay.
+function quickReadyDot() {
+  if (_quickReadyDot && !_quickReadyDot.isEmpty()) return _quickReadyDot;
+  try {
+    _quickReadyDot = nativeImage.createFromPath(path.join(__dirname, "assets", "ready-dot.png"));
+  } catch {
+    _quickReadyDot = nativeImage.createEmpty();
+  }
+  return _quickReadyDot;
+}
+
+//: The tray's own icon with the dot in its corner (desktop/assets/tray-ready.png).
+function quickTrayReady() {
+  if (_quickTrayReady && !_quickTrayReady.isEmpty()) return _quickTrayReady;
+  try {
+    _quickTrayReady = nativeImage.createFromPath(path.join(__dirname, "assets", "tray-ready.png"));
+  } catch {
+    _quickTrayReady = nativeImage.createEmpty();
+  }
+  return _quickTrayReady;
+}
+
+//: What the tray says now: "Listening" while the microphone is open (37-b),
+//: else its own words, with the ready line under them while a quick answer
+//: waits unseen.
+function trayWordsNow() {
+  if (listeningSignOn) return LISTENING_TRAY_TIP;
+  return quickDotOn ? `${trayTipBase}\n${QUICK_READY_WORDS}` : trayTipBase;
+}
+
+//: The tray's picture now: the microphone while it is open (37-b; null when
+//: that picture is missing, so nothing changes), else the dotted icon while a
+//: quick answer waits unseen, else its own.
+function trayPictureNow() {
+  if (listeningSignOn) {
+    const badge = listeningBadge();
+    return badge.isEmpty() ? null : badge;
+  }
+  if (quickDotOn) {
+    const ready = quickTrayReady();
+    if (!ready.isEmpty()) return ready;
+  }
+  return trayImageBase;
+}
+
+//: The main window's taskbar progress, as `quickProgressOn` says.
+function quickProgress(win) {
+  if (!win || win.isDestroyed() || typeof win.setProgressBar !== "function") return false;
+  try {
+    win.setProgressBar(quickProgressOn ? 2 : -1);
+    return true;
+  } catch {
+    return false; /* no taskbar button */
+  }
+}
+
+//: The dot as `quickDotOn` says: on the main window's button (the microphone
+//: badge stays in front while it is open: listeningOverlay) and on the tray.
+function quickDotSign() {
+  listeningOverlay(mainWin);
+  if (!tray || listeningSignOn) return; // the microphone's sign puts this back when it goes
+  try {
+    (_trayTipRaw || ((t) => tray.setToolTip(t)))(trayWordsNow());
+  } catch {
+    /* tray gone */
+  }
+  try {
+    const pic = trayPictureNow();
+    if (pic) tray.setImage(pic);
+  } catch {
+    /* tray gone */
+  }
+}
+
+function stopQuickFlash() {
+  if (!quickFlashing) return;
+  quickFlashing = false;
+  try {
+    if (mainWin && !mainWin.isDestroyed()) mainWin.flashFrame(false);
+  } catch {
+    /* no taskbar button */
+  }
+}
+
+//: Draw what 36-c shows now (only a change is drawn), and keep the check
+//: running only while an answer is being written out of sight.
+function quickSigns() {
+  const c = quickChat;
+  const onScreen = quickAnswerOnScreen();
+  const writing = !!(c && c.running && !onScreen);
+  const dot = !!(c && c.unseen && !onScreen);
+  if (writing !== quickProgressOn) {
+    quickProgressOn = writing;
+    quickProgress(mainWin);
+  }
+  if (dot !== quickDotOn) {
+    quickDotOn = dot;
+    quickDotSign();
+  }
+  if (writing && !_quickPollTimer) {
+    _quickPollTimer = setInterval(quickPollTick, QUICK_TURN_POLL_MS);
+    if (_quickPollTimer && typeof _quickPollTimer.unref === "function") _quickPollTimer.unref();
+  } else if (!writing && _quickPollTimer) {
+    clearInterval(_quickPollTimer);
+    _quickPollTimer = null;
+  }
+}
+
+//: Let the remembered answer go (its dot, its progress, its flash). With
+//: `release` (it went on in the main window) its turn is an ordinary chat's
+//: again, for the tray's long-reply notice.
+function forgetQuickChat(opts) {
+  const c = quickChat;
+  quickChat = null;
+  if (c && opts && opts.release) quickTurnIds = quickTurnIds.filter((t) => t !== c.turn);
+  if (_quickForgetTimer) clearTimeout(_quickForgetTimer);
+  _quickForgetTimer = null;
+  stopQuickFlash();
+  quickSigns();
+}
+
+//: The answer is remembered for QUICK_REMEMBER_MS after `at` (its end, or
+//: the window last on screen): this timer lets it go, with its dot.
+function armQuickForget() {
+  if (_quickForgetTimer) clearTimeout(_quickForgetTimer);
+  _quickForgetTimer = null;
+  const c = quickChat;
+  if (!c || c.running) return;
+  _quickForgetTimer = setTimeout(() => {
+    _quickForgetTimer = null;
+    if (quickChat !== c || c.running || quickAnswerOnScreen()) return;
+    if (Date.now() - c.at >= QUICK_REMEMBER_MS) forgetQuickChat();
+    else armQuickForget();
+  }, Math.max(0, c.at + QUICK_REMEMBER_MS - Date.now()));
+  if (_quickForgetTimer && typeof _quickForgetTimer.unref === "function") _quickForgetTimer.unref();
+}
+
+//: The remembered answer, or null (none, or remembered too long: let go).
+function quickRemembered(now) {
+  const c = quickChat;
+  if (!c) return null;
+  if (!c.running && now - c.at > QUICK_REMEMBER_MS) {
+    forgetQuickChat();
+    return null;
+  }
+  return c;
+}
+
+//: Is the Notifications row on? Read as Iron Jarvis reads it (the state
+//: home's config.toml, then ~/.ironjarvis/config.toml); not set is OFF.
+function readQuickAskNotice(homeDir, globalFile = globalConfigFile()) {
+  for (const file of [path.join(homeDir || "", "config.toml"), globalFile]) {
+    if (!file) continue;
+    let text = "";
+    try {
+      text = fs.readFileSync(file, "utf8");
+    } catch {
+      continue; /* no such file: the next layer */
+    }
+    const value = desktopSwitchSetting(text, QUICK_ASK_NOTICE_KEY);
+    if (value !== null) return value;
+  }
+  return false;
+}
+
+function quickAskNoticeOn() {
+  try {
+    return readQuickAskNotice(updateChannelHome()) === true;
+  } catch {
+    return false;
+  }
+}
+
+//: The notice and the flash (only under the Notifications row): the end's
+//: own words and the key to press, never a word from the chat.
+function quickNotice(c) {
+  const title = c.outcome === "failed" ? QUICK_FAILED_WORDS : QUICK_READY_WORDS;
+  const key = accelLabel(hotkeyState.spotlight);
+  const body = key ? `Press ${key} to read it.` : QUICK_NOTICE_NO_KEY;
+  try {
+    const note = new Notification({ title, body });
+    // A click shows the answer, as the key does; let go meanwhile, the main window.
+    note.on("click", () => {
+      if (focusQuickAnswer() || reopenQuickAnswer()) return;
+      showMainWindow();
+    });
+    note.show();
+  } catch {
+    /* notices unavailable: the dot still says it */
+  }
+  try {
+    if (mainWin && !mainWin.isDestroyed()) {
+      mainWin.flashFrame(true);
+      quickFlashing = true;
+    }
+  } catch {
+    /* no taskbar button */
+  }
+}
+
+//: The remembered turn ended, as Iron Jarvis's record says (`status`): done,
+//: error / interrupted (could not finish), stopped, or "" (no end to show).
+//: Unseen (the window not on screen) a done or failed end gets the dot, and
+//: under the row its ONE notice and flash.
+function endQuickTurn(status, now) {
+  const c = quickChat;
+  if (!c || !c.running) return;
+  c.running = false;
+  c.outcome =
+    status === "done" ? "done" : status === "error" || status === "interrupted" ? "failed" : status === "stopped" ? "stopped" : "";
+  c.at = now;
+  c.unseen = !quickAnswerOnScreen() && (c.outcome === "done" || c.outcome === "failed");
+  if (c.unseen && quickAskNoticeOn()) quickNotice(c);
+  armQuickForget();
+  quickSigns();
+}
+
+//: Ask Iron Jarvis's record how the remembered turn stands. One question at a
+//: time; an answer for a turn no longer remembered changes nothing.
+//: `pageSaysDone`: the page said the turn stopped running, so a turn the
+//: record does not know has no end to show.
+function checkQuickTurn(pageSaysDone) {
+  const c = quickChat;
+  if (!c || !c.running) return;
+  if (_quickAsking) {
+    if (pageSaysDone) c.recheck = true; // asked again the moment this answer lands
+    return;
+  }
+  _quickAsking = true;
+  // Whichever answer is remembered when this one lands (a new turn may have
+  // started meanwhile) is asked again if its page said it stopped meanwhile.
+  const again = () => {
+    _quickAsking = false;
+    const now = quickChat;
+    if (now && now.running && now.recheck) {
+      now.recheck = false;
+      checkQuickTurn(true);
+    }
+  };
+  daemonRequest("GET", `/chat/turns/${encodeURIComponent(c.turn)}`, null)
+    .then((res) => {
+      if (quickChat !== c || !c.running) return;
+      const r = res && typeof res === "object" ? res : {};
+      const tid = quickId(r.thread_id);
+      if (tid && !c.thread) c.thread = tid;
+      if (r.running === true) {
+        c.misses = 0;
+        c.at = Date.now(); // still being written: remembered while it is
+        return;
+      }
+      const status = typeof r.status === "string" ? r.status : "";
+      if (["done", "error", "interrupted", "stopped"].includes(status)) {
+        endQuickTurn(status, Date.now());
+        return;
+      }
+      c.misses += 1; // a record not settled yet
+      if (c.misses >= QUICK_TURN_MISSES_MAX) endQuickTurn("", Date.now());
+    })
+    .catch((err) => {
+      if (quickChat !== c || !c.running) return;
+      if (!/no such chat turn/i.test(String((err && err.message) || ""))) return; // not answered: asked again
+      c.misses += 1;
+      if (pageSaysDone || c.misses >= QUICK_TURN_MISSES_MAX) endQuickTurn("", Date.now());
+    })
+    .then(again, again);
+}
+
+//: Every QUICK_TURN_POLL_MS while an answer is written out of sight. A turn
+//: nothing was heard of for QUICK_REMEMBER_MS (Iron Jarvis not answering) is
+//: let go.
+function quickPollTick() {
+  const c = quickChat;
+  if (!c || !c.running) {
+    quickSigns();
+    return;
+  }
+  if (Date.now() - c.at > QUICK_REMEMBER_MS) {
+    forgetQuickChat();
+    return;
+  }
+  checkQuickTurn(false);
+}
+
+//: What the answer window's page said (`{turn, thread, running}`, ids
+//: checked). A new turn is the answer the hotkey shows from now on (the one
+//: before it, and its dot, are let go); the chat a turn was given first is
+//: kept (a later chat opened in the window is not that answer's).
+function noteQuickTurn(r, now) {
+  quickWindowThread = r.thread;
+  if (!r.turn) return;
+  let c = quickChat;
+  if (!c || c.turn !== r.turn) {
+    forgetQuickChat();
+    c = { turn: r.turn, thread: r.thread, running: true, outcome: "", unseen: false, at: now, misses: 0, recheck: false };
+    quickChat = c;
+    quickTurnIds = [...quickTurnIds.filter((t) => t !== r.turn), r.turn].slice(-QUICK_TURN_IDS_MAX);
+  } else if (!c.thread && r.thread) {
+    c.thread = r.thread;
+  }
+  if (c.running) c.at = now;
+  if (c.running && !r.running) checkQuickTurn(true);
+  quickSigns();
+}
+
+//: `quick-ask:turn {turn, thread, running}`: only the answer window's own
+//: dashboard frame. A running word for a turn that already ended changes
+//: nothing (an end is final).
+function quickAskTurn(event, raw) {
+  if (!isTrustedDashboardSender(event) || !isFromQuickAnswer(event)) return false;
+  const r = raw && typeof raw === "object" ? raw : {};
+  noteQuickTurn({ turn: quickId(r.turn), thread: quickId(r.thread), running: r.running === true }, Date.now());
+  return true;
+}
+
+//: The window is on screen: what waited is seen.
+function quickSeen() {
+  const c = quickChat;
+  if (c) {
+    c.unseen = false;
+    c.at = Date.now();
+  }
+  stopQuickFlash();
+  armQuickForget();
+  quickSigns();
+}
+
+//: The window left the screen (Esc, its close button, Continue): remembered
+//: from now; still being written, the progress and the check start.
+function quickLookedAway() {
+  const c = quickChat;
+  if (c && !c.running) c.at = Date.now();
+  armQuickForget();
+  quickSigns();
+}
+
+//: The answer window's moments, for 36-c (createQuickAnswerWindow).
+function watchQuickAnswer(win) {
+  win.on("show", () => quickSeen());
+  win.on("hide", () => quickLookedAway());
+  win.on("closed", () => {
+    quickWindowThread = "";
+    quickSigns();
+  });
+  // A new page says again which chat it shows.
+  win.webContents.on("did-navigate", () => {
+    quickWindowThread = "";
+  });
+}
+
+//: A main window shown while an answer is written out of sight, or waits
+//: unseen (built again from the tray, or brought back), shows it too.
+function watchMainForQuickSigns(win) {
+  if (!win || typeof win.on !== "function") return;
+  win.on("show", () => {
+    if (quickProgressOn) quickProgress(win);
+    if (quickDotOn) listeningOverlay(win);
+  });
+}
+
+//: The hotkey with the window off screen: the remembered answer, not an
+//: empty box. The window kept hidden on that chat is shown as it is (a reply
+//: still streaming in it carries on); otherwise it opens on that chat again.
+//: False when nothing is remembered (the box opens as before), or when what
+//: is remembered cannot be shown (no chat known and no window: let go, its
+//: dot with it).
+function reopenQuickAnswer() {
+  const c = quickRemembered(Date.now());
+  if (!c) return false;
+  const win = liveQuickAnswer();
+  if (win && !win.isVisible() && (!c.thread || quickWindowThread === c.thread)) {
+    cancelQuickAnswerDestroy();
+    win.show();
+    win.focus();
+    return true;
+  }
+  if (!c.thread) {
+    forgetQuickChat();
+    return false;
+  }
+  openQuickAnswer(quickResumeUrl(DASHBOARD_URL, c.thread), { resume: true });
+  return true;
+}
+
+//: `quick-ask:new`: "New question" in the window. The remembered answer is
+//: let go, the window steps aside and the box opens empty. Only the answer
+//: window's own dashboard frame.
+function quickAskNew(event) {
+  if (!isTrustedDashboardSender(event) || !isFromQuickAnswer(event)) return false;
+  forgetQuickChat();
+  hideQuickAnswer();
+  toggleSpotlight();
+  return true;
+}
+
+//: The tray's long-reply notice (`chat.turn_finished`) of a Quick Ask turn is
+//: Quick Ask's to say (pure over `quickTurnIds`).
+function quickOwnsOutcome(entry) {
+  if (!entry || entry.type !== "chat.turn_finished") return false;
+  const p = entry.payload && typeof entry.payload === "object" ? entry.payload : {};
+  const turn = typeof p.turn_id === "string" ? p.turn_id : "";
+  return turn !== "" && quickTurnIds.includes(turn);
 }
 
 // --- Quick Ask: add what you copied, your screen, or a file (36-b) --------
@@ -5110,6 +5624,10 @@ function installSpotlightIpc() {
   // 37-b: the answer window's page says whether it listens and whether its
   // microphone is open; the sign outside the window follows. Sender-checked.
   ipcMain.handle("quick-ask:listening", (event, raw) => quickAskListening(event, raw));
+  // 36-c: the answer window's page names the turn it is writing and its
+  // chat; "New question" starts over in the box. Both sender-checked.
+  ipcMain.handle("quick-ask:turn", (event, raw) => quickAskTurn(event, raw));
+  ipcMain.handle("quick-ask:new", (event) => quickAskNew(event));
   // 37-b: the talk key's state, read again now (Settings and the offer, just
   // after the setting was saved). Any dashboard frame of ours may ask.
   ipcMain.handle("talk-key:refresh", (event) => {
@@ -6942,8 +7460,11 @@ function installAskWatcher() {
     // close never repeats it.
     daemonRequest("GET", runOutcomePath(runOutcomeSince), null)
       .then((res) => {
-        const entries = res && Array.isArray(res.entries) ? res.entries : null;
-        if (!entries) return; // nothing readable — keep what we know
+        const all = res && Array.isArray(res.entries) ? res.entries : null;
+        if (!all) return; // nothing readable — keep what we know
+        // 36-c: a Quick Ask answer's end is Quick Ask's to say (a dot, and a
+        // notice only under its Notifications row): never said twice.
+        const entries = all.filter((e) => !quickOwnsOutcome(e));
         const open = speakingWindowOpen(); // v1.361.0 (lane 11A): pop-outs too
         if (open) runOutcomeWindowSeenAt = Date.now();
         const plan = planRunOutcomeNotifications(
@@ -6953,7 +7474,7 @@ function installAskWatcher() {
           runOutcomeWindowSeenAt,
         );
         runOutcomeState = plan.state;
-        runOutcomeSince = runOutcomeNewestTs(entries) || runOutcomeSince;
+        runOutcomeSince = runOutcomeNewestTs(all) || runOutcomeSince;
         for (const item of plan.notify) showAskNotification(item);
       })
       .catch(() => {

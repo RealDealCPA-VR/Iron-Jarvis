@@ -1285,6 +1285,23 @@ SETTINGS: tuple[SettingDef, ...] = (
       "Notifications card names them. Off until you turn it on.",
       tier="allow", floor_when=(True,), section="Notifications",
       aliases=("night review on my phone", "night review phone message", "text me the night review")),
+    # Next leaps 36-c (R4.42, the master plan's table of notices: "Quick Ask
+    # is ready", once per unseen answer, dot only; this row for the notice
+    # and the flash). The DOT is the default and needs no row; this adds a
+    # notice and a taskbar flash. It stays on this PC and costs nothing, but
+    # it is louder, so it starts OFF. Read by the DESKTOP SHELL at the
+    # answer's end (desktop/main.js readQuickAskNotice); the daemon never acts
+    # on it. Drawn on the Notifications card (settings/BellNotices, "On this
+    # PC"), its one control; its words are pinned equal to this row's.
+    S("quick_ask_notice", "Tell me when a quick answer is ready", "connections", "bool",
+      "When a Quick Ask answer finishes while its window is closed, the desktop app shows a notice, "
+      "“Your quick answer is ready”, and flashes the main window's taskbar button while that window is "
+      "open: once for each answer, and the notice holds no words from the chat. Off: only the small dot "
+      "on the tray icon (and on the main window's taskbar button) says so, and the Quick Ask key opens "
+      "the answer. Off until you turn it on.",
+      tier="allow", section="Notifications",
+      aliases=("quick answer notice", "quick ask notice", "tell me when quick ask is done",
+               "flash the taskbar when a quick answer is ready", "stop telling me about quick answers")),
     # Next leaps 15-a (master plan R2.7, decision D-15.1): the "From memory"
     # pop-up under a chat reply — by itself and fading (the owner's note), or
     # press-only. Read by the chat page when a reply ends.

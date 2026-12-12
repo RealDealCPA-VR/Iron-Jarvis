@@ -278,6 +278,17 @@ contextBridge.exposeInMainWorld("ironjarvis", {
     onListen: (cb) => quickHear("quick-ask:listen", cb),
     onStopListening: (cb) => quickHear("quick-ask:stop-listening", cb),
     onMicOff: (cb) => quickHear("quick-ask:mic-off", cb),
+    // 36-c: the page names the turn it is writing, its chat and whether the
+    // turn still runs (`{turn, thread, running}`: two strings and a boolean;
+    // main checks the ids and asks Iron Jarvis how the turn ended), and "New
+    // question" starts over in the box.
+    turn: (state) =>
+      ipcRenderer.invoke("quick-ask:turn", {
+        turn: state && typeof state.turn === "string" ? state.turn : "",
+        thread: state && typeof state.thread === "string" ? state.thread : "",
+        running: !!(state && state.running === true),
+      }),
+    newQuestion: () => ipcRenderer.invoke("quick-ask:new"),
   },
   // 37-b: the talk key's state as the desktop app holds it, read again now
   // (`{choice, key, wanted, taken}`: the setting, the key held or null, the

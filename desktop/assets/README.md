@@ -22,6 +22,20 @@ They are referenced by:
   were. Remake with `uv run python scripts/make_addon_icons.py`;
   `tests/test_browser_addon_icon_v14006.py` fails while they are stale.
 
+The signs Quick Ask and the talk key put on the app (each 32×32 RGBA):
+
+- `listening-badge.png` (37-b) — the microphone: the tray's picture and the
+  main window's taskbar overlay while the talk key's microphone is open.
+- `ready-dot.png` (36-c) — a cyan dot (the accent, 34 211 238) with a dark
+  ring on a transparent square: the main window's taskbar overlay while a
+  Quick Ask answer that finished out of sight waits unseen.
+- `tray-ready.png` (36-c) — `icon.png` at 32×32 with the same dot, smaller,
+  in its bottom-right corner: the tray's picture meanwhile. Remake both with
+  Pillow: draw each circle at 8× size (the ring, then the accent 2–2.5 px
+  inside it; the overlay's circle spans 4–28 px, the tray's 17–32 px) and
+  scale down with LANCZOS; the tray's is `alpha_composite` over the icon.
+  `tests/test_leap36c_quick_finishes_unseen.py` checks their size and kind.
+
 To change the icon: replace `icon-source.png` and remake `icon.png` and
 `icon.ico` from it (crop to the tile, round the corners with a transparent
 outside, then save the sizes above), then run `scripts/make_addon_icons.py`.

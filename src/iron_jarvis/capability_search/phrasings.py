@@ -2981,6 +2981,16 @@ PHRASINGS: dict[str, tuple[str, ...]] = {
         'stop texting me the night review',
         'turn on the night review phone message',
     ),
+    'quick_ask_notice': (
+        'tell me when my quick answer is ready',
+        'pop up a notice when quick ask finishes',
+        'flash the taskbar when the quick answer is done',
+        'let me know when the hotkey answer comes back',
+        'notify me when the small window has its answer',
+        'stop the quick answer notices',
+        'only show the dot when quick ask finishes',
+        'turn on alerts for quick answers',
+    ),
     'night_review_run': (
         'run the night review now',
         'my PC slept, run the review now',

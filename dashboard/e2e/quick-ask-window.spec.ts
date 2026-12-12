@@ -60,6 +60,10 @@ async function stubAnswerWindow(page: Page, opts: { talk?: boolean } = {}) {
           return true;
         },
         onFocus: () => () => {},
+        // 36-c: the page names its turn, and "New question" (shown once the
+        // chat is saved, in the desktop app only).
+        turn: async () => true,
+        newQuestion: async () => true,
       },
       popout: {
         isPopout: true,
@@ -118,6 +122,12 @@ type Look = {
   strip: number;
   titleBar: { top: number; bottom: number } | null;
   header: { top: number; bottom: number } | null;
+  /** 36-c: the header's presses, and whether the header's line overflows. */
+  headerFit: {
+    lines: number;
+    overflow: boolean;
+    buttons: { name: string; right: number; iconOnly: boolean; cut: boolean }[];
+  } | null;
   composer: { top: number; bottom: number; left: number; right: number };
   meta: { top: number; bottom: number } | null;
   offer: { top: number; bottom: number } | null;
@@ -144,6 +154,22 @@ async function look(page: Page): Promise<Look> {
       strip: strip ? Math.round(strip.getBoundingClientRect().height) : 0,
       titleBar: rect("[data-ij-titlebar]"),
       header: rect('[data-testid="quick-ask-header"]'),
+      headerFit: (() => {
+        const h = document.querySelector('[data-testid="quick-ask-header"]') as HTMLElement | null;
+        if (!h) return null;
+        const buttons = [...h.querySelectorAll("button")].map((b) => {
+          const words = b.querySelector("span") as HTMLElement | null;
+          // Words drawn as the screen reader's only (sr-only) are 1 px wide.
+          const iconOnly = !!words && words.getBoundingClientRect().width <= 1;
+          return {
+            name: b.getAttribute("aria-label") || (words?.textContent ?? ""),
+            right: Math.round(b.getBoundingClientRect().right),
+            iconOnly,
+            cut: !!words && !iconOnly && words.scrollWidth > words.clientWidth + 1,
+          };
+        });
+        return { lines: Math.round(h.getBoundingClientRect().height / 36), overflow: h.scrollWidth > h.clientWidth + 1, buttons };
+      })(),
       composer: rect('[data-testid="chat-composer"]')!,
       meta: rect('[data-testid="composer-meta"]'),
       offer: rect('[data-testid="demo-connect"]'),
@@ -210,6 +236,25 @@ for (const size of [
     // The header is on screen, under the title bar.
     expect.soft(m.header, "the Quick Ask header").not.toBeNull();
     if (m.header && m.titleBar) expect.soft(m.header.top).toBeGreaterThanOrEqual(m.titleBar.bottom - 1);
+    // 36-c: the header holds "New question" and "Continue in the main
+    // window" on its one line, inside the window, no words cut short; under
+    // 420 px "New question" is its icon (its name stays for screen readers).
+    expect.soft(m.headerFit, "the header's presses").not.toBeNull();
+    if (m.headerFit) {
+      expect.soft(m.headerFit.buttons.map((b) => b.name), "New question and Continue").toEqual([
+        "New question",
+        "Continue in the main window",
+      ]);
+      expect.soft(m.headerFit.lines, "the header is one line").toBe(1);
+      expect.soft(m.headerFit.overflow, "the header does not overflow").toBe(false);
+      for (const b of m.headerFit.buttons) {
+        expect.soft(b.right, "a header press inside the window").toBeLessThanOrEqual(m.vw);
+        expect.soft(b.cut, "a header press's words are whole").toBe(false);
+      }
+      expect.soft(m.headerFit.buttons.map((b) => b.iconOnly), "which press shows its words").toEqual(
+        size.width < 420 ? [true, false] : [false, false],
+      );
+    }
     // The composer is inside the window, at its bottom.
     expect.soft(m.composer.bottom, "the composer ends inside the window").toBeLessThanOrEqual(m.vh);
     expect.soft(m.composer.bottom, "the composer is at the bottom").toBeGreaterThan(m.vh - 120);

@@ -41,7 +41,7 @@ vi.mock("@/lib/api", () => ({
 }));
 
 import { get } from "@/lib/api";
-import { BELL_CARD_TITLE, BELL_SAVE_FAILED, BELL_SWITCHES, BellNotices } from "@/components/settings/BellNotices";
+import { BELL_CARD_TITLE, BELL_SAVE_FAILED, BELL_SWITCHES, BellNotices, PC_CARD_TITLE } from "@/components/settings/BellNotices";
 
 const LABEL = "Tell me in the bell what the night review found";
 
@@ -120,5 +120,20 @@ describe("the night review's bell switch (17-a)", () => {
     }
     expect(home).toContain('id: "connections-notifications"');
     expect(readSrc("components/settings/pages/NotificationsPage.tsx")).toContain("<BellNotices />");
+  });
+});
+
+describe("Quick Ask's notice on this PC (36-c)", () => {
+  const QUICK = "Tell me when a quick answer is ready";
+
+  it("is on its own card, On this PC, reads OFF when never set, and saves through the one writer", async () => {
+    render(<BellNotices />);
+    const sw = await screen.findByRole("switch", { name: QUICK });
+    expect(screen.getByText(PC_CARD_TITLE)).toBeTruthy();
+    expect(screen.getByTestId("pc-notices").contains(sw)).toBe(true);
+    expect(sw.getAttribute("aria-checked")).toBe("false");
+    fireEvent.click(sw);
+    await waitFor(() => expect(sw.getAttribute("aria-checked")).toBe("true"));
+    expect(H.puts).toEqual([{ path: "/settings/values", body: { values: { quick_ask_notice: true } } }]);
   });
 });

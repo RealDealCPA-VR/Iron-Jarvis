@@ -151,6 +151,11 @@ function desktopLog() {}
 // 37-b (moved on purpose): the microphone's sign watches the window's ends;
 // tests/test_leap37b_talk_key.py runs it for real.
 function watchQuickListening() {}
+// 36-c (moved on purpose): the window's moments feed the answer the hotkey
+// shows again, and a fresh Quick Ask lets the last one go;
+// tests/test_leap36c_quick_finishes_unseen.py runs both for real.
+function watchQuickAnswer() {}
+function forgetQuickChat() {}
 const screen = {
   getDisplayMatching() { return { workArea: { x: 0, y: 0, width: 1920, height: 1040 } }; },
   getPrimaryDisplay() { return { workArea: { x: 0, y: 0, width: 1920, height: 1040 } }; },
@@ -406,6 +411,9 @@ let hidden = 0;
 let quickAnswerWin = { isDestroyed() { return false; }, isVisible() { return true; }, hide() { hidden += 1; }, webContents: answerContents };
 let pendingQuickAsk = null;
 const QUICK_ASK_TTL_MS = 120000;
+// 36-c (moved on purpose): "Continue" lets the remembered answer go;
+// tests/test_leap36c_quick_finishes_unseen.py runs it for real.
+function forgetQuickChat() {}
 __LIFTED__
 const ev = (url, sender) => ({ senderFrame: { url }, sender });
 const out = {};
@@ -537,6 +545,8 @@ let mainWin = { isDestroyed() { return false; }, webContents: mainContents };
 const QUICK_ASK_TTL_MS = 120000;
 let NOW = 1000;
 const Date = { now: () => NOW };
+// 36-c (moved on purpose): "Continue" lets the remembered answer go.
+function forgetQuickChat() {}
 __LIFTED__
 const ev = (url, sender) => ({ senderFrame: { url }, sender });
 const fromAnswer = (raw) => quickAskToMain(ev("http://localhost:8788/chat?compact=1", answerContents), raw);

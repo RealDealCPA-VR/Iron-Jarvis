@@ -387,6 +387,11 @@ function installSpellcheckMenu() {}
 function installPopoutCrashReload() {}
 function waitForDashboard() { return Promise.resolve(); }
 function desktopLog() {}
+// 36-c (moved on purpose): a fresh answer window lets the remembered quick
+// answer go, and the window's moments feed it; nothing is remembered here.
+// tests/test_leap36c_quick_finishes_unseen.py runs both for real.
+function forgetQuickChat() {}
+function watchQuickAnswer() {}
 let spotlightWin = null;
 const screen = {
   getDisplayMatching() { return { workArea: { x: 0, y: 0, width: 1920, height: 1040 } }; },
@@ -578,6 +583,16 @@ def _press_lifted() -> str:
             _lift("function sendToQuickAnswer("),
             _lift("function pressTalkKey("),
             _lift("function listeningBadge("),
+            # 36-c (moved on purpose): the tray and the button say what they
+            # show without the microphone through these (no dot here).
+            _decl("QUICK_READY_WORDS"),
+            _decl("quickDotOn"),
+            _decl("_quickReadyDot"),
+            _decl("_quickTrayReady"),
+            _lift("function quickReadyDot("),
+            _lift("function quickTrayReady("),
+            _lift("function trayWordsNow("),
+            _lift("function trayPictureNow("),
             _lift("function listeningOverlay("),
             _lift("function setListeningSign("),
             _lift("function watchMainForListening("),

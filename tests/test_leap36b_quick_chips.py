@@ -527,6 +527,9 @@ def test_a_reset_box_drops_a_late_press_and_an_early_enter_waits(tmp_path):
 _TOGGLE = _STUBS + r"""
 __LIFTED__
 function focusQuickAnswer() { return false; }
+// 36-c (moved on purpose): no answer remembered, so the box opens;
+// tests/test_leap36c_quick_finishes_unseen.py runs the remembered one.
+function reopenQuickAnswer() { return false; }
 function createSpotlightWindow() { return spotlightWin; }
 __TOGGLE__
 (async () => {

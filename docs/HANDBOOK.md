@@ -129,6 +129,42 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## Close Quick Ask mid-answer and it keeps going (v1.722.0)
+
+Ask Quick Ask something, then close its window (Esc, or its close button)
+before the answer is done. The answer carries on without you. When you come
+back to it, it is there.
+
+- **While it is being written.** The Iron Jarvis button on the taskbar
+  shows that work is going on (a moving bar, no number), while the main
+  window is open.
+- **When it is ready.** A small dot appears on the Iron Jarvis icon in the
+  tray (by the clock), and on the main window's taskbar button while that
+  window is open. Point at the tray icon and it says **Your quick answer is
+  ready**. An answer that could not finish gets the same dot: the chat says
+  what happened. An answer you stopped gets none.
+- **Read it.** Press the Quick Ask key (Ctrl+Shift+Space) or the tray's
+  **Quick Ask…**: the window opens on that answer, not on an empty box, and
+  the dot goes. The key keeps showing that answer until you start a new
+  one, for half an hour after it was ready or you last looked at it. To ask
+  something else, press **New question** at the top of the window; asking
+  in the box, the talk key and **Continue in the main window** start over
+  too.
+- **Quiet by default.** The dot is all you get unless you turn on **Tell me
+  when a quick answer is ready** in Settings › Connections › Notifications
+  (card **On this PC**), or ask in chat ("tell me when my quick answer is
+  ready"). Then the desktop app also shows a notice, **Your quick answer is
+  ready** (or **Your quick answer could not finish**), with the key to press,
+  and flashes the main window's taskbar button while that window is open:
+  once for each answer. The notice holds no words from the chat, so nothing
+  you asked shows on a screen others can see. Pressing the notice opens the
+  answer. Like every setting, turning it on or off has Undo.
+- **Nothing else changes.** Nothing is sent again: the window shows the
+  same saved chat. While the window is open, nothing outside it changes. An
+  answer that goes on in the main window rings there as any chat does.
+
+---
+
 ## Give a goal to the team (v1.724.0)
 
 A goal you set in chat can now be worked by **the team** instead of one

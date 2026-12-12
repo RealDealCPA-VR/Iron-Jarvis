@@ -29,7 +29,7 @@
  * the chat ("Continue in the main window", the file open there).
  */
 
-import { createContext, useEffect } from "react";
+import { createContext, useEffect, useRef } from "react";
 import { CODING_OFFER_HREF, CODING_START_KEY } from "@/lib/codingStart";
 import { MISSION_OFFER_HREF, MISSION_START_KEY } from "@/lib/missionStart";
 
@@ -46,6 +46,8 @@ type QuickBridge = {
   toMain?: unknown;
   hide?: unknown;
   onFocus?: unknown;
+  turn?: unknown;
+  newQuestion?: unknown;
 };
 
 function bridge(): QuickBridge | null {
@@ -319,4 +321,83 @@ export function useAnswerWindow(compact: boolean, focusBox: () => void): void {
       unsubscribe?.();
     };
   }, [compact, focusBox]);
+}
+
+/**
+ * IT KEEPS GOING WHEN YOU LOOK AWAY (next leaps 36-c, R4.42). Closing the
+ * answer window mid-answer loses nothing (the turn is Iron Jarvis's own, and
+ * the window only hides). The desktop shows the rest outside the window:
+ * progress on the main window's taskbar button while the answer is written
+ * out of sight, a small dot on the tray icon and that button when it ends
+ * unseen, and the hotkey shows that answer again, not an empty box, until a
+ * new one starts. For that it needs to know which turn this window is
+ * writing and in which chat: `reportQuickTurn` says so, and the desktop asks
+ * Iron Jarvis's own record how the turn ended (never this page's word alone).
+ */
+export interface QuickTurnState {
+  /** The turn this window is writing (or wrote last); "" for none. */
+  turn: string;
+  /** The saved chat it is in; "" before the first save. */
+  thread: string;
+  /** Is that turn still running here? */
+  running: boolean;
+}
+
+/** Tell the desktop which turn this window is writing. True when the
+ *  desktop took the word; false outside the desktop app. Never throws. */
+export function reportQuickTurn(state: QuickTurnState): boolean {
+  const fn = bridge()?.turn;
+  if (typeof fn !== "function") return false;
+  try {
+    const done = (fn as (s: QuickTurnState) => unknown)({
+      turn: String(state.turn || ""),
+      thread: String(state.thread || ""),
+      running: state.running === true,
+    });
+    if (done && typeof (done as Promise<unknown>).catch === "function") (done as Promise<unknown>).catch(() => {});
+  } catch {
+    return false;
+  }
+  return true;
+}
+
+/** The chat page drawn compact says its turn whenever the turn, the chat or
+ *  whether it runs changes (once per change; nothing at all outside the
+ *  answer window). `turnRef` holds the turn the page named last (set before
+ *  the reply starts, so the first word already names it). */
+export function useQuickTurnReport(
+  compact: boolean,
+  threadId: string | null,
+  running: boolean,
+  turnRef: { current: string },
+): void {
+  const last = useRef("");
+  useEffect(() => {
+    if (!compact) return;
+    const turn = turnRef.current || "";
+    const state: QuickTurnState = { turn, thread: threadId ?? "", running: running && turn !== "" };
+    const key = `${state.turn}\n${state.thread}\n${state.running ? 1 : 0}`;
+    if (key === last.current) return;
+    last.current = key;
+    reportQuickTurn(state);
+  }, [compact, threadId, running, turnRef]);
+}
+
+/** Can this window start a new question ("New question": the desktop lets
+ *  this answer go and opens the Quick Ask box empty)? */
+export function canStartNewQuestion(): boolean {
+  return typeof bridge()?.newQuestion === "function";
+}
+
+/** "New question". False outside the desktop app. Never throws. */
+export function startNewQuestion(): boolean {
+  const fn = bridge()?.newQuestion;
+  if (typeof fn !== "function") return false;
+  try {
+    const done = (fn as () => unknown)();
+    if (done && typeof (done as Promise<unknown>).catch === "function") (done as Promise<unknown>).catch(() => {});
+  } catch {
+    return false;
+  }
+  return true;
 }

@@ -908,3 +908,89 @@ describe("lib/quickAnswer (pure)", () => {
     expect(mainWindowPath("", here)).toBeNull();
   });
 });
+
+/**
+ * 36-c (R4.42): it keeps going when you look away. The desktop shows a
+ * closed window's answer outside it (progress, then a small dot) and the
+ * hotkey shows that answer again, so the answer window's page tells it which
+ * turn it is writing, in which chat, and when that turn stops running
+ * (desktop/main.js asks Iron Jarvis's own record how it ended). Its header
+ * also offers "New question": the desktop lets the answer go and opens the
+ * Quick Ask box empty.
+ */
+describe("it keeps going when you look away (36-c)", () => {
+  type TurnWord = { turn: string; thread: string; running: boolean };
+  let turn: ReturnType<typeof vi.fn<(s: TurnWord) => Promise<unknown>>>;
+  let newQuestion: ReturnType<typeof vi.fn<() => Promise<unknown>>>;
+  beforeEach(() => {
+    turn = vi.fn(async () => true);
+    newQuestion = vi.fn(async () => true);
+    const q = W.ironjarvis!.quickAsk as QuickBridge & { turn?: unknown; newQuestion?: unknown };
+    q.turn = turn;
+    q.newQuestion = newQuestion;
+  });
+
+  it("names its turn as the reply starts, then its saved chat, then that it stopped, once each", async () => {
+    window.history.replaceState({}, "", COMPACT_URL);
+    render(<ChatPage />);
+    await waitFor(() => expect(H.stream.bodies).toHaveLength(1));
+    const id = String(H.stream.bodies[0].turn_id);
+    expect(id).toMatch(/^[A-Za-z0-9_-]{1,128}$/);
+    // Running, named before the chat is saved or with it, and never a word
+    // from the chat: two ids and a flag.
+    await waitFor(() => expect(turn).toHaveBeenCalledWith({ turn: id, thread: "t1", running: true }));
+    for (const [w] of turn.mock.calls) expect(Object.keys(w).sort()).toEqual(["running", "thread", "turn"]);
+    await act(async () => {
+      H.stream.release!({ reply: "It means you pay on the first." });
+    });
+    await screen.findByText("It means you pay on the first.");
+    await waitFor(() => expect(turn).toHaveBeenLastCalledWith({ turn: id, thread: "t1", running: false }));
+    // Each word once: no two calls the same in a row.
+    const keys = turn.mock.calls.map(([w]) => JSON.stringify(w));
+    for (let i = 1; i < keys.length; i++) expect(keys[i]).not.toBe(keys[i - 1]);
+  });
+
+  it("the full chat page says nothing to the desktop", async () => {
+    W.ironjarvis!.quickAsk!.isAnswerWindow = false;
+    W.ironjarvis!.popout = undefined;
+    window.history.replaceState({}, "", "/chat?new=1&quick=1");
+    render(<ChatPage />);
+    await waitFor(() => expect(H.stream.bodies).toHaveLength(1));
+    await act(async () => {
+      H.stream.release!({ reply: "Done." });
+    });
+    await screen.findByText("Done.");
+    expect(turn).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("quick-ask-new")).toBeNull();
+  });
+
+  it("\"New question\" waits for a saved chat, then asks the desktop for the empty box", async () => {
+    take.mockImplementation(async () => "");
+    window.history.replaceState({}, "", COMPACT_URL);
+    render(<ChatPage />);
+    await waitFor(() => expect(take).toHaveBeenCalledTimes(1));
+    expect(screen.queryByTestId("quick-ask-new")).toBeNull();
+    fireEvent.change(box(), { target: { value: "and in one line?" } });
+    fireEvent.keyDown(box(), { key: "Enter" });
+    await askedAndSaved();
+    const btn = await screen.findByTestId("quick-ask-new");
+    expect(btn.textContent).toContain("New question");
+    fireEvent.click(btn);
+    expect(newQuestion).toHaveBeenCalledTimes(1);
+  });
+
+  it("an older desktop without the bridge: no \"New question\", and no word is sent", async () => {
+    const q = W.ironjarvis!.quickAsk as QuickBridge & { turn?: unknown; newQuestion?: unknown };
+    delete q.turn;
+    delete q.newQuestion;
+    take.mockImplementation(async () => "");
+    window.history.replaceState({}, "", COMPACT_URL);
+    render(<ChatPage />);
+    await waitFor(() => expect(take).toHaveBeenCalledTimes(1));
+    fireEvent.change(box(), { target: { value: "and in one line?" } });
+    fireEvent.keyDown(box(), { key: "Enter" });
+    await askedAndSaved();
+    await waitFor(() => expect((screen.getByTestId("quick-ask-continue") as HTMLButtonElement).disabled).toBe(false));
+    expect(screen.queryByTestId("quick-ask-new")).toBeNull();
+  });
+});

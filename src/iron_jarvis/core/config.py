@@ -954,6 +954,14 @@ class Config(BaseModel):
     #: the owner turns it on under Notifications; turning it on from chat
     #: asks every time.
     night_review_phone: bool = False
+    #: Next leaps 36-c (R4.42): a Quick Ask answer that finished while its
+    #: window was closed always gets a small dot (the tray icon, the main
+    #: window's taskbar button); this row ADDS a notice ("Your quick answer
+    #: is ready") and a taskbar flash, once per answer, with no word from the
+    #: chat. Off until the owner turns it on under Notifications. Read by the
+    #: DESKTOP SHELL from config.toml at the answer's end
+    #: (desktop/main.js ``readQuickAskNotice``); the daemon never acts on it.
+    quick_ask_notice: bool = False
     #: Next leaps 03-a (build-out plan R3.1, idea 03; D-03.1 on from the
     #: start): SUGGESTIONS ABOUT YOUR WORK (``motivation/notices``). Every 4
     #: hours, with no model, Iron Jarvis looks at its own record (open items

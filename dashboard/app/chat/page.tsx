@@ -691,7 +691,17 @@ import { OFFLINE_WORDS } from "@/lib/offlineWords";
 import { PACK_OFF_IN_CHAT_LINE, PACK_OFF_WORD } from "@/lib/extensionWords";
 import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import { QUICK_ASK_PARAM, takeQuickAskTurn, type QuickAskTurn } from "@/lib/chatAsk";
-import { CompactChatContext, doorToMainWindow, isAnswerWindow, takeMainWindowFile, toMainWindow, useAnswerWindow } from "@/lib/quickAnswer";
+import {
+  canStartNewQuestion,
+  CompactChatContext,
+  doorToMainWindow,
+  isAnswerWindow,
+  startNewQuestion,
+  takeMainWindowFile,
+  toMainWindow,
+  useAnswerWindow,
+  useQuickTurnReport,
+} from "@/lib/quickAnswer";
 import { isSpokenTurn, QUICK_LISTEN_PARAM, useQuickListen, wantsListen, type SpokenTurn } from "@/lib/quickListen";
 import { TalkKeyOffer } from "@/components/chat/TalkKeyOffer";
 import { QuickAskHeader } from "@/components/chat/QuickAskHeader";
@@ -4646,6 +4656,10 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
   // v1.278.0: the running turn's name (so a steer can reach it) and the notes
   // sent to it so far — shown under the live reply until the turn ends.
   const turnIdRef = useRef("");
+  // 36-c: the turn this page named last, for Quick Ask's answer window to
+  // tell the desktop (lib/quickAnswer.useQuickTurnReport). Set before the
+  // reply starts (completeChat), so the first word already names it.
+  const quickTurnRef = useRef("");
   // Readiness 12B (G05): this mounted page's name on its stream (lib/chatAway).
   // When the page leaves the screen (another page of the same window) with a
   // turn still running, it tells the daemon — the fetch keeps reading, so the
@@ -10757,6 +10771,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
     setLocalRefusal(null); // v1.332.0: and its "local only" refusal
     setGrantCapNote(null); // read by now; this turn carries the grant regardless
     setExtensionCapNote(null); // 20-b: read by now; this turn asks again
+    quickTurnRef.current = turnId; // 36-c: named before the reply starts
     setChatBusy(true);
     busyRef.current = true; // third plan CS1: read through the ref, said now
     ttsStreamStartedRef.current = false; // new turn — feedTTS will reset the counter
@@ -14797,6 +14812,10 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
   // window (lib/quickAnswer.useAnswerWindow). Nothing at all outside it.
   const focusComposer = useCallback(() => inputRef.current?.focus(), []);
   useAnswerWindow(compact, focusComposer);
+  // 36-c: and it tells the desktop which turn it is writing, in which chat,
+  // and whether it still runs, so a closed window's answer shows a dot when
+  // it ends and the hotkey shows it again (nothing at all outside it).
+  useQuickTurnReport(compact, threadId, chatBusy, quickTurnRef);
   const continueInMainWindow = () => {
     // The save that named the chat may be newer than the `threadId` state.
     const id = saveTargetRef.current.id || threadId;
@@ -15279,7 +15298,14 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
             {/* 36-a: the answer window's slim header (its one way onward) in
                 place of the top bar, whose chat list, project, Share and
                 "⋯" belong to the main window. */}
-            {compact && <QuickAskHeader canContinue={threadId !== null} onContinue={continueInMainWindow} />}
+            {compact && (
+              <QuickAskHeader
+                canContinue={threadId !== null}
+                onContinue={continueInMainWindow}
+                canNewQuestion={threadId !== null && canStartNewQuestion()}
+                onNewQuestion={startNewQuestion}
+              />
+            )}
             {chatTopBar}
             {/* Both of these are CONDITIONAL and both moved in here
                 (v1.215.0). Left in the page flow above the row, either one

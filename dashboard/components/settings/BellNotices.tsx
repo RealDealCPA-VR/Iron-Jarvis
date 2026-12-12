@@ -20,9 +20,15 @@
  * plan's notice table): the daemon's own list (`GET /improvements/night/phone`,
  * the list the send itself reads), with any destination limited to chosen
  * alerts said as left out.
+ *
+ * 36-c (R4.42): a third card, "On this PC", holds Quick Ask's notice
+ * (`quick_ask_notice`): a Quick Ask answer that finished while its window was
+ * closed always gets a small dot; this switch ADDS a notice and a taskbar
+ * flash, once per answer. OFF until the owner turns it on (not set reads off).
+ * The desktop app reads it at the answer's end.
  */
 import { useCallback, useEffect, useState, type ReactNode } from "react";
-import { Bell, Smartphone } from "lucide-react";
+import { Bell, Monitor, Smartphone } from "lucide-react";
 import { get, put } from "@/lib/api";
 import { Card, ErrorNote } from "@/components/ui";
 
@@ -33,7 +39,7 @@ export interface BellSwitch {
   /** What a value never set reads as (the setting's own default). */
   defaultOn: boolean;
   /** The card it is drawn on. */
-  where: "bell" | "phone";
+  where: "bell" | "phone" | "pc";
 }
 
 /** The schema rows' own words (`settings/schema.py`). */
@@ -59,11 +65,25 @@ export const BELL_SWITCHES: readonly BellSwitch[] = [
     defaultOn: false,
     where: "phone",
   },
+  {
+    key: "quick_ask_notice",
+    label: "Tell me when a quick answer is ready",
+    hint:
+      "When a Quick Ask answer finishes while its window is closed, the desktop app shows a notice, " +
+      "“Your quick answer is ready”, and flashes the main window's taskbar button while that window is " +
+      "open: once for each answer, and the notice holds no words from the chat. Off: only the small dot " +
+      "on the tray icon (and on the main window's taskbar button) says so, and the Quick Ask key opens " +
+      "the answer. Off until you turn it on.",
+    defaultOn: false,
+    where: "pc",
+  },
 ];
 
 export const BELL_CARD_TITLE = "In the bell";
 /** 17-b: the card of the kinds that may reach the phone. */
 export const PHONE_CARD_TITLE = "On your phone";
+/** 36-c: the card of what the desktop app shows on this PC itself. */
+export const PC_CARD_TITLE = "On this PC";
 export const BELL_SAVE_FAILED = "Couldn't change the setting. Try again.";
 
 /** 17-b: where the night review's phone message goes (the daemon's list). */
@@ -136,6 +156,7 @@ export function switchOn(sw: BellSwitch, values: Record<string, unknown>): boole
 const CARDS: readonly { where: BellSwitch["where"]; title: string; icon: ReactNode; testId: string }[] = [
   { where: "bell", title: BELL_CARD_TITLE, icon: <Bell size={15} />, testId: "bell-notices" },
   { where: "phone", title: PHONE_CARD_TITLE, icon: <Smartphone size={15} />, testId: "phone-notices" },
+  { where: "pc", title: PC_CARD_TITLE, icon: <Monitor size={15} />, testId: "pc-notices" },
 ];
 
 export function BellNotices() {
