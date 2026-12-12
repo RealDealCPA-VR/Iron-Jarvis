@@ -1131,3 +1131,36 @@ async def test_chat_codes_undo_keep_while_busy_names_no_branch(app, tmp_path, mo
     monkeypatch.setattr(CH, "_turn_logs", real_logs)
     status, said5 = await asgi(app, "POST", path, body)
     assert status == 200 and undone == ["undo"], said5
+
+
+async def test_chat_codes_undo_keep_waiting_on_the_sessions_lock_names_no_branch(app, tmp_path, monkeypatch):
+    # H-21 review 2 (note): the session's lock held by another holder that is
+    # not a git action of this route (a delete, the CI watch): the lock wait
+    # ends in the git lock's own refusal, which spoke of "branch" and "git
+    # action" in a plain folder. It is said as UNDO_BUSY; nothing is undone.
+    # The wait is the module's own number set to 0 (no sleep): the lock is
+    # held here, so the route's wait ends at once.
+    import threading
+
+    from iron_jarvis.daemon.routes import build_git as BG
+
+    folder = make_plain(tmp_path / "plain")
+    view = await new_session(app, folder)
+    sid = view["id"]
+    undone: list[str] = []
+    monkeypatch.setattr(A, "undo_keep", lambda *a, **k: undone.append("undo") or {"undone": "try1"})
+    monkeypatch.setattr(BG, "GIT_LOCK_WAIT_S", 0.0)
+    path = f"/build/sessions/{sid}/attempts/undo-keep"
+    with BG._GIT_LOCKS_GUARD:
+        lock = BG._GIT_LOCKS.setdefault(sid, threading.Lock())
+    assert lock.acquire(blocking=False)
+    try:
+        status, said = await asgi(app, "POST", path, {"turn_id": "pf-lock"})
+    finally:
+        lock.release()
+    assert status == 409 and said["detail"] == A.UNDO_BUSY, said
+    assert "branch" not in said["detail"].lower() and "git" not in said["detail"].lower(), said
+    assert undone == []
+    # The control: the lock free, Undo Keep runs.
+    status, said2 = await asgi(app, "POST", path, {"turn_id": "pf-lock"})
+    assert status == 200 and undone == ["undo"], said2

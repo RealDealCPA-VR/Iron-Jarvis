@@ -692,15 +692,21 @@ counts its work **By month and by year**. You do nothing different.
   results". When those words do not find the work they name, the reply is
   told to ask you which work you mean, without saying there is none, never
   an earlier time of other work in its place. Words outside the ask ("…
-  and send me a summary", or an earlier message) never choose the work.
+  and send me a summary", or an earlier message) never choose the work,
+  except as the chat's own name, below.
   A chat is named by its first message, so a chat you started by typing
   "Compare the results with last time and draft the report" is named by
   the ask; only the words inside the ask ("the results") count as the
   work's name, never the ask's own words ("compare", "last time", "the same
   time last year") or the words around it ("and draft the report"). One
   word left ("results") finds only work of exactly that name, never
-  "Survey results"; with no word left ("Compare this with last time") it is
-  the newest work in this same folder. A long first message is cut short
+  "Survey results". When the ask itself names no work and other words come
+  before it ("Draft the report and compare it with last time"), those words
+  are the work's name: only work of exactly that name is found ("Draft the
+  report"), and with none the reply asks you which work you mean, never
+  another piece in its place. With no word left at all ("Compare this with
+  last time", or "… and send me a summary" after it) it is the newest work
+  in this same folder. A long first message is cut short
   in the chat's name; when the cut falls inside the ask, only work of
   exactly that name is found. When it cannot tell which work you mean, the
   reply asks you.

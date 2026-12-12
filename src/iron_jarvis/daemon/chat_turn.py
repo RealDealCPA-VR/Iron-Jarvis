@@ -14498,6 +14498,15 @@ async def _gather_grounding(
         # (``compare.ask_words``), never the recall query's earlier messages.
         _compare_kw["compare"] = _compare_ask
         _compare_kw["compare_words"] = str(_compare_last or "")
+        # H-21 review 2: on a chat's FIRST turn the record does not have the
+        # chat yet (it is saved after the reply), so its name to be (its
+        # first message, as the chat lane names it) stands in for it.
+        _user_turns = sum(
+            1 for m in (getattr(body, "messages", None) or [])
+            if (getattr(m, "role", None) or (m.get("role") if isinstance(m, dict) else "")) == "user"
+        )
+        if _user_turns == 1:
+            _compare_kw["compare_title"] = _compare_mod.title_to_be(_compare_last)
 
     def _work() -> str:
         from ..workmap.block import work_block

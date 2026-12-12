@@ -39,7 +39,9 @@ Two things, both read from the record with NO model call:
   work), never this work's earlier time, and so is a work whose own name
   (:func:`name_words`: a chat is titled with its first message, so with
   the ask) says nothing of which work, or holds one word whose look-alike
-  is on record. Never on the phone, never to another app.
+  is on record, or is the words before an ask that names no work ("Draft
+  the report and compare it with last time", review 2 of H-21) and nothing
+  of exactly that name is found. Never on the phone, never to another app.
 
 The fixed sentence points at the record and at nothing else, so the block
 and the turn's recall query take it out of the owner's words before they
@@ -218,7 +220,17 @@ def name_words(title: object) -> "tuple[set[str], bool]":
     email the team") never count as the work's name (review 1 of H-21).
     What is left with ONE word is held to an exact match, as review 3 of
     04-d holds one word of the owner's ("Survey results" is never the work
-    "results"); with none, the name says nothing of which work.
+    "results").
+
+    Review 2 of H-21: when the ask itself names no work ("compare it /
+    this / with last time") and words come BEFORE it ("Draft the report and
+    compare it with last time"), those words (:func:`_before_words`) are
+    the name, held to an EXACT match whatever their count
+    (:func:`named_before_ask`; with none found, :func:`find` answers
+    :data:`UNSURE`): the ask's "it" points back at them, and an exact name
+    only ever makes a match harder. Words AFTER such an ask ("Compare this
+    with last time and send me a summary") still never count; with no word
+    before it either, the name says nothing of which work.
 
     A name made of an ask's words that holds no whole ask ("Comparing the
     results", "Price comparison", or a first message cut short inside its
@@ -234,7 +246,9 @@ def name_words(title: object) -> "tuple[set[str], bool]":
         return job_words(title), False
     if asked(title):
         left = _said_words(title)
-        return left, len(left) < 2
+        if left:
+            return left, len(left) < 2
+        return _before_words(title), True
     return job_words(title) - ASK_WORDS, True
 
 
@@ -242,6 +256,23 @@ def _said_words(words: object) -> set[str]:
     """The words INSIDE the owner's ask that say which work
     (:func:`ask_words`), the ask's own words (:data:`ASK_WORDS`) left out."""
     return job_words(ask_words(words)) - ASK_WORDS
+
+
+def _before_words(text: object) -> set[str]:
+    """Review 2 of H-21: the words of ``text`` BEFORE its first whole ask
+    (the fixed sentence or :data:`_ASK_RX`) that say which work, the ask's
+    own words (:data:`ASK_WORDS`) left out (set() for no ask)."""
+    s = " ".join(str(text or "")[:4000].split())
+    starts = [m.start() for m in (_COMPARE_RX.search(s), _ASK_RX.search(s)) if m]
+    return job_words(s[:min(starts)]) - ASK_WORDS if starts else set()
+
+
+def named_before_ask(title: object) -> bool:
+    """Review 2 of H-21: is a work's name the words BEFORE a whole ask that
+    itself names no work ("Draft the report and compare it with last time":
+    "draft report")? :func:`name_words` holds such a name to an exact match,
+    and :func:`find` answers :data:`UNSURE` when nothing of it is found."""
+    return bool(asked(title)) and not _said_words(title) and bool(_before_words(title))
 
 
 def _matches(wanted: "set[str]", exact: bool, title: object) -> "tuple[bool, bool]":
@@ -374,7 +405,9 @@ def _wanted(words: object, title: object) -> "list[tuple[set[str], bool]]":
       ask ("Compare the results with last time", "... and draft the
       report") is the work "results", held to an exact match: only the
       words inside a title's ask count, as only those of the owner's words
-      do, and the ask's own words (:data:`ASK_WORDS`) never count."""
+      do, and the ask's own words (:data:`ASK_WORDS`) never count; when the
+      title's ask names no work, the words BEFORE it ("Draft the report and
+      compare it with last time"), held exact (review 2 of H-21)."""
     said = _said_words(words)
     name, held = name_words(title)
     if said - name:
@@ -453,9 +486,14 @@ def find(reader: Any, folder: str, *, job: "dict[str, Any] | None" = None, words
     why: :data:`WITHHELD`, :data:`UNSURE` or "" (nothing of it on record).
     RAISES when the record or the sources cannot be read."""
     none: dict[str, "dict[str, Any] | None"] = {LAST_TIME: None, A_YEAR_AGO: None}
-    wants = _wanted(words, (job or {}).get("title"))
+    title = (job or {}).get("title")
+    wants = _wanted(words, title)
     if not wants:
         return none, UNSURE
+    # Review 2 of H-21: the work's name is the words before an ask that
+    # names no work: nothing of exactly that name found is UNSURE (the ask's
+    # "it" may point elsewhere), never "nothing on record".
+    before = named_before_ask(title) and not names_other_work(words, title)
     since = (_at(job or {}) or _when(now)
              or datetime.now(timezone.utc).replace(tzinfo=None))
     cutoff = since - timedelta(days=MIN_DAYS)
@@ -481,7 +519,7 @@ def find(reader: Any, folder: str, *, job: "dict[str, Any] | None" = None, words
         # withheld, is said so (never "nothing on record").
         if withheld and _pick([*cleared, *withheld], since, distinct=distinct)[need] is not None:
             why = WITHHELD
-        elif not why and near and not cleared and not withheld:
+        elif not why and (near or before) and not cleared and not withheld:
             why = UNSURE
     return first, why
 
@@ -577,21 +615,43 @@ def _row_by_id(reader: Any, entry_id: str) -> "dict[str, Any] | None":
         return _row(e) if e is not None else None
 
 
-def _job_of(reader: Any, folder: str, exclude_ref: str) -> "dict[str, Any] | None":
+#: The chat lane's own name for a chat saved with none (``PUT
+#: /chat/threads/{id}``): its first message, cut at this many characters
+#: with "…" (``test_the_auto_title_rule_is_the_chat_lanes_own`` holds the
+#: two in step).
+TITLE_TO_BE_CHARS = 48
+
+
+def title_to_be(first: object) -> str:
+    """Review 2 of H-21: the name a chat will have, from its first message,
+    as the chat lane gives it (:data:`TITLE_TO_BE_CHARS`)."""
+    text = str(first or "")
+    return text[:TITLE_TO_BE_CHARS] + ("…" if len(text) > TITLE_TO_BE_CHARS else "")
+
+
+def _job_of(reader: Any, folder: str, exclude_ref: str, title: str = "") -> "dict[str, Any] | None":
     """The work an ask in the owner's words compares: the turn's own
     conversation when it is on record in this folder, else the newest piece
     in exactly the folder (by the folder's own key). H-21: a piece whose
     NAME says nothing of which work (:func:`name_words`: a chat titled
     "Compare this with last time") is never that work; the newest piece in
     exactly the folder whose name does is, as for a new chat not yet on
-    record."""
+    record.
+
+    Review 2 of H-21: ``title`` is a chat's name to be on its FIRST turn
+    (:func:`title_to_be`; the chat lane saves a chat after its reply and the
+    record refreshes at most every 20 s). When the record does not have the
+    turn's own chat yet and that name is the words before an ask that names
+    no work (:func:`named_before_ask`), the work is that name (a row of no
+    id), never the newest other piece in the folder."""
     own = _home_key(folder)
     rows, _n = reader.wm.for_folder(folder, limit=JOB_ROWS_READ)
     exact = [r for r in rows if _home_key(r.get("folder")) == own]
-    if exclude_ref:
-        mine = [r for r in exact if str(r.get("ref") or "") == exclude_ref]
-        if mine and name_words(mine[0].get("title"))[0]:
-            return mine[0]
+    mine = [r for r in exact if exclude_ref and str(r.get("ref") or "") == exclude_ref]
+    if mine and name_words(mine[0].get("title"))[0]:
+        return mine[0]
+    if not mine and named_before_ask(title):
+        return {"id": None, "ref": exclude_ref, "title": str(title)}
     others = [r for r in exact if str(r.get("ref") or "") != exclude_ref and name_words(r.get("title"))[0]]
     if not others:
         return None
@@ -604,15 +664,17 @@ def _job_of(reader: Any, folder: str, exclude_ref: str) -> "dict[str, Any] | Non
 
 
 def compare_part(reader: Any, folder: str, now: datetime, *, compare_with: str = "", ask: str = "",
-                 words: str = "", exclude_ref: str = "", room: int = COMPARE_CHARS
+                 words: str = "", exclude_ref: str = "", room: int = COMPARE_CHARS, title: str = ""
                  ) -> "tuple[list[str], int, dict[str, Any] | None, list[str]]":
     """THE COMPARE PART of a turn's block: ``(lines, chars used, the piece
     told or None, its recap lines told)``. ``compare_with``: the piece the
     card's Compare named (refused, in words, unless :func:`may_compare`);
     else ``ask`` (:func:`asked` of the owner's words) finds it with
     :func:`same_job`; ``words`` is the owner's OWN LAST MESSAGE, and only
-    the words inside its ask may say which work (:func:`_wanted`). Nothing asked: ``([], 0, None, [])``. Never raises: a
-    record that cannot be read says the piece cannot be told."""
+    the words inside its ask may say which work (:func:`_wanted`); ``title``
+    a chat's name to be on its first turn (:func:`_job_of`). Nothing asked:
+    ``([], 0, None, [])``. Never raises: a record that cannot be read says
+    the piece cannot be told."""
     from . import block as _block
 
     if not (compare_with or ask) or not str(folder or "").strip():
@@ -634,7 +696,7 @@ def compare_part(reader: Any, folder: str, now: datetime, *, compare_with: str =
             if row is None or not may_compare(reader, folder, row):
                 return said(COMPARE_REFUSED)
         else:
-            job = _job_of(reader, folder, exclude_ref)
+            job = _job_of(reader, folder, exclude_ref, title)
             found, why = find(reader, folder, job=job, words=words, now=now,
                               exclude_refs=[exclude_ref] if exclude_ref else (), distinct=False,
                               need=A_YEAR_AGO if ask == A_YEAR_AGO else LAST_TIME)
@@ -681,6 +743,6 @@ __all__ = [
     "ASK_WORDS", "A_YEAR_AGO", "COMPARE_CHARS", "COMPARE_LEAD", "COMPARE_NOTHING", "COMPARE_REFUSED",
     "COMPARE_SENTENCE", "COMPARE_WHICH", "COMPARE_WITHHELD", "UNSURE", "WITHHELD", "names_other_work",
     "LAST_TIME", "MIN_DAYS", "YEAR_DAYS", "YEAR_SLACK_DAYS", "asked", "compare_part", "describe", "find",
-    "is_ask", "job_words", "name_words",
+    "is_ask", "job_words", "name_words", "named_before_ask", "title_to_be",
     "ask_words", "may_compare", "same_job", "same_words", "without_ask",
 ]
