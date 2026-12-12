@@ -13,7 +13,11 @@
  *    the press is the terminal's own route, a command not said yes to is
  *    shown first and Run sends back exactly that command;
  *  - a terminal's card is never dragged and has no Move to… menu: no drop
- *    acts on it (lib/kanban.codingDropAction reads its `tonight: false`).
+ *    acts on it (lib/kanban.codingDropAction reads its `tonight: false`);
+ *  - a Build › Code session handed to a terminal is ONE card, the session's
+ *    (the daemon folds the terminal into it): while the terminal holds it,
+ *    it opens and answers in that terminal and carries "Check this folder";
+ *    without a terminal it opens the session in Build › Code.
  */
 import React from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -61,6 +65,7 @@ vi.mock("next/link", () => ({
 }));
 
 import { CodingBoard } from "@/components/kanban/CodingBoard";
+import { buildCodeHref } from "@/lib/buildApp";
 import { cardHref, cardToolWords, CODING_LANE_HINT, type CodingCardView } from "@/lib/codingBoard";
 import { mainButton, moveChoices } from "@/lib/codingBoardActs";
 import { codingDropAction } from "@/lib/kanban";
@@ -78,6 +83,14 @@ const UNREAD: CodingCardView = {
 const CHANGED: CodingCardView = {
   ...ASKING, id: "terminal:term_3", lane: "ready", title: "Claude Code · cart",
   why: "Its folder changed. No tests ran for it.", terminal_id: "term_3", term_check: { offer: true },
+};
+
+/** A Build › Code session whose conversation a terminal holds (24-c review). */
+const HELD: CodingCardView = {
+  id: "tool:app_t", kind: "tool", lane: "needs_you", title: "Fix the cart", tool: "claude-code",
+  folder: "D:\\code\\shop", folder_name: "shop", branch: "", pr: null, check: "",
+  why: "Waiting for your answer.", at: "2026-12-12T10:05:00Z", session_id: "app_t", terminal_id: "term_9",
+  term_check: null, tonight: true, merge: false, stop: "",
 };
 
 function boardData() {
@@ -194,5 +207,40 @@ describe("a coding tool in a Build terminal on the board", () => {
     }
     expect(mainButton(CHANGED)).toBeNull();
     expect(mainButton(UNREAD)).toBeNull();
+  });
+
+  it("a Build › Code session its terminal holds is one card that opens and answers in that terminal", async () => {
+    expect(cardHref(HELD)).toBe("/terminals?focus=term_9");
+    expect(cardHref({ ...HELD, terminal_id: undefined })).toBe(buildCodeHref("app_t"));
+    expect(cardToolWords(HELD)).toBe("Coding session (Claude Code)");
+    expect(mainButton(HELD)).toEqual({ label: "Answer", act: "open" });
+    api.board = { cards: [HELD], parents: {}, counts: { needs_you: 1 }, truncated: false };
+    render(<CodingBoard />);
+    await screen.findByText("Fix the cart");
+    const lane = screen.getByTestId("coding-lane-needs_you");
+    const card = within(lane).getByTestId("coding-card-tool:app_t");
+    expect(within(card).getByText("Coding session (Claude Code)")).toBeInTheDocument();
+    expect(within(card).getByTestId("coding-main-tool:app_t").getAttribute("href")).toBe("/terminals?focus=term_9");
+    expect(screen.queryByText("Terminal (Claude Code)")).toBeNull();
+  });
+
+  it("a held session carries its terminal's Check this folder; without a terminal it has none", async () => {
+    api.board = {
+      cards: [{ ...HELD, lane: "ready", why: "Its folder changed. No tests ran for it.", term_check: { offer: true } }],
+      parents: {}, counts: { ready: 1 }, truncated: false,
+    };
+    render(<CodingBoard />);
+    await screen.findByText("Fix the cart");
+    const card = cardOf("Fix the cart");
+    expect(within(card).getByTestId("pane-check-press-term_9").textContent).toContain("Check this folder");
+    cleanup();
+    api.board = {
+      cards: [{ ...HELD, lane: "ready", why: "Not merged yet. No tests ran for it.", terminal_id: undefined,
+        term_check: undefined }],
+      parents: {}, counts: { ready: 1 }, truncated: false,
+    };
+    render(<CodingBoard />);
+    await screen.findByText("Fix the cart");
+    expect(within(cardOf("Fix the cart")).queryByTestId("pane-check-press-term_9")).toBeNull();
   });
 });

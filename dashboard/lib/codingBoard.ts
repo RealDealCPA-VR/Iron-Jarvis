@@ -17,7 +17,10 @@
 // you ("Waiting for your answer.") or, when Iron Jarvis cannot read it,
 // Working with "Can't tell what it is doing." — never Ready to review from a
 // guess. Its card carries 22-d's "Check this folder" (the terminal's own
-// route) and opens the terminal on Build; it is never queued or merged.
+// route) and opens the terminal on Build; it is never queued or merged. A
+// Build › Code session handed to a terminal is ONE card, the session's: the
+// daemon folds the terminal's state into it and gives it the terminal's id,
+// so it opens the terminal and carries "Check this folder" too.
 //
 // Pure: no React, no fetch. Kept out of lib/api.ts (tests mock it wholesale).
 
@@ -76,7 +79,9 @@ export interface CodingCardView {
   created_at?: string;
   /** 24-c: a coding tool in a Build terminal — the terminal's id, the
    *  tool's plain name ("Claude Code") and 22-d's view of its folder (the
-   *  offer of "Check this folder", or the check's question or line). */
+   *  offer of "Check this folder", or the check's question or line). A
+   *  Build › Code session's card carries `terminal_id` and `term_check`
+   *  while a terminal holds its conversation (it opens that terminal). */
   terminal_id?: string;
   tool_name?: string;
   term_check?: TerminalCheckView | null;
@@ -153,9 +158,12 @@ export function cardToolWords(card: CodingCardView): string {
 
 /** Where a card opens: where it lives. A pull request whose session is
  *  archived opens that session too (its record is kept there); a terminal's
- *  card opens that terminal on Build. */
+ *  card, and a Build › Code session whose conversation a terminal holds now
+ *  (its question is answered there), open that terminal on Build. */
 export function cardHref(card: CodingCardView): string {
-  if (card.kind === "terminal" && card.terminal_id) return terminalFocusHref(card.terminal_id);
+  if (card.terminal_id && (card.kind === "terminal" || card.kind === "tool")) {
+    return terminalFocusHref(card.terminal_id);
+  }
   if (card.kind === "tool" && card.session_id) return buildCodeHref(card.session_id);
   if (card.thread_id) return buildSessionHref(card.thread_id);
   return CODE_VIEW_LINK;

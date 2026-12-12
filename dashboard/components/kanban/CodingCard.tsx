@@ -162,7 +162,9 @@ function TerminalCheck({ card }: { card: CodingCardView }) {
  *
  * 24-c: a terminal's card ("Terminal (Claude Code)") opens the terminal on
  * Build, is never dragged (no drop acts on it), answers in the terminal and
- * carries "Check this folder" while the daemon offers it.
+ * carries "Check this folder" while the daemon offers it. A Build › Code
+ * session whose conversation a terminal holds is its ONE card: it opens and
+ * answers in that terminal and carries the same "Check this folder".
  */
 export function CodingCard({
   card,
@@ -251,7 +253,7 @@ export function CodingCard({
           <span className="truncate">{pr}</span>
         </a>
       ) : null}
-      {card.kind === "terminal" && card.terminal_id ? <TerminalCheck card={card} /> : null}
+      {card.terminal_id && (card.kind === "terminal" || card.kind === "tool") ? <TerminalCheck card={card} /> : null}
       {main || choices.length ? (
         <div className="mt-2 flex flex-wrap items-center justify-between gap-1">
           {main ? (
