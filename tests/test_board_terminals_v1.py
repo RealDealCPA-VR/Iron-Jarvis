@@ -1075,6 +1075,59 @@ def test_a_build_code_session_in_its_terminal_is_one_card_in_the_terminals_lane(
     assert [c["terminal_id"] for c in terminal_cards(view)] == [beside.id]
 
 
+def test_held_row_reads_each_door_as_build_code_does(engine, repo):
+    """``hosted.service.held_row``, door by door, beside Build › Code's own
+    answer: the terminal Open in terminal started is the session's whatever
+    its screen says; Claude Code by the id the terminal recorded; another
+    tool only when it runs that tool and the id is on its screen."""
+    from iron_jarvis.hosted import service as HS
+    from iron_jarvis.hosted import store as HSTORE
+
+    m = TerminalManager()
+    _m, opened = terminal(repo, cli="codex", manager=m)
+    HSTORE.create(engine, id="app_o", harness="codex", folder=str(repo), harness_session_id=CODEX_HID,
+                  terminal_id=opened.id)
+    HSTORE.create(engine, id="app_c", harness="claude-code", folder=str(repo), harness_session_id=HID)
+    feed(opened, WORKING)
+    rows = HSTORE.list_rows(engine)
+    assert CODEX_HID not in opened.output_tail()
+    assert HS.held_row(opened, rows).id == "app_o"
+    assert build_code_holds(engine, m, "app_o") is True
+
+    _m, claude = terminal(repo, manager=m)
+    feed(claude, WORKING + f"codex resume {CODEX_HID}\n")
+    assert HS.held_row(claude, rows) is None, "another tool's id on a Claude Code screen holds nothing"
+    assert build_code_holds(engine, m, "app_c") is False
+    claude.claude_session_id = HID
+    assert HS.held_row(claude, rows).id == "app_c"
+    assert build_code_holds(engine, m, "app_c") is True
+
+    _m, codex = terminal(repo, cli="codex", manager=m)
+    feed(codex, WORKING + f"claude --resume {HID}\n")
+    assert HS.held_row(codex, [r for r in rows if r.id == "app_c"]) is None
+    assert HS.held_row(codex, []) is None
+
+
+def test_the_terminal_open_in_terminal_started_is_the_sessions_beside_another_holding_its_conversation(
+        engine, repo):
+    """Two terminals on one conversation (Build › Code refuses a second, but
+    a terminal can carry the id on): the one Open in terminal started is the
+    session's card, the other stays a terminal card of its own."""
+    from datetime import timedelta
+
+    m = TerminalManager()
+    _m, opened = terminal(repo, manager=m)
+    _m, newer = terminal(repo, manager=m)
+    newer.created_at = opened.created_at + timedelta(seconds=5)
+    newer.claude_session_id = HID
+    hosted_row(engine, repo, terminal_id=opened.id)
+    feed(opened, BLOCKED)
+    feed(newer, WORKING)
+    cards = by_id(BD.cards(engine, None, terminals=m))
+    assert set(cards) == {"tool:app_t", f"terminal:{newer.id}"}
+    assert (cards["tool:app_t"]["terminal_id"], cards["tool:app_t"]["lane"]) == (opened.id, BD.NEEDS_YOU)
+
+
 def test_a_session_with_nothing_of_its_own_is_not_lost_while_its_terminal_works(engine, repo, _clean):
     """The session changed nothing yet (no card of its own): its terminal's
     tool asking, or changing the folder, is the SESSION's card, never lost
