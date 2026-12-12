@@ -1101,6 +1101,10 @@ async def test_the_turns_end_keeps_nothing_for_an_escalation_or_a_message_iron_j
 
 
 def test_a_mask_that_cannot_run_keeps_no_words(desk, monkeypatch):
+    """Never the words unmasked. 20-c review 3: nor the miss at all, as the
+    lookup's words cannot be checked for a value the mask would have hidden
+    in the message (``misses.hidden_runs``): ``keep`` raises (its callers
+    say nothing in the reply) and no row is written."""
     from iron_jarvis.capability_search import misses as M
     from iron_jarvis.providers import failure_words as FW
 
@@ -1113,8 +1117,11 @@ def test_a_mask_that_cannot_run_keeps_no_words(desk, monkeypatch):
         return real(text, strict=strict)
 
     monkeypatch.setattr(FW, "mask_failure_text", broken)
-    M.keep(app.state.platform.engine, words=FAX_ASKS[0], query=FAX_QUERIES[0], kind="unknown", unknown=["fax"])
-    assert [r["words"] for r in _misses(app)] == [""], "never the words unmasked"
+    with pytest.raises(RuntimeError):
+        M.keep(app.state.platform.engine, words=FAX_ASKS[0], query=FAX_QUERIES[0], kind="unknown",
+               unknown=["fax"])
+    assert _misses(app) == [], "never the words unmasked, never a query unchecked"
+    assert M.clean_words(FAX_ASKS[0]) == "", "the words alone are still never kept unmasked"
 
 
 @pytest.mark.asyncio

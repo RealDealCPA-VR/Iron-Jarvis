@@ -40,6 +40,12 @@ class CapabilityMiss(SQLModel, table=True):
       missing thing are told apart from two that only share a verb.
     * ``thread_id`` (the saved chat, or the run's session), ``surface``
       (chat, run, build, pane, sidebar), ``local_only``.
+    * ``query_checked`` (20-c review 3): True when ``misses.keep`` hid in the
+      query every word the mask hid in the owner's WHOLE message
+      (``misses.hidden_runs``); None for an ask kept before that check, whose
+      query may still hold a value the mask hid ("Copy for the makers" then
+      leaves out every way of it when its words may be less than the
+      message: ``misses.note_text``).
     """
 
     __tablename__ = "capabilitymiss"
@@ -55,6 +61,7 @@ class CapabilityMiss(SQLModel, table=True):
     local_only: bool = False
     group_id: str = Field(default="", index=True)
     created_at: datetime = Field(default_factory=utcnow, index=True)
+    query_checked: bool | None = None
 
 
 class MissGroup(SQLModel, table=True):
