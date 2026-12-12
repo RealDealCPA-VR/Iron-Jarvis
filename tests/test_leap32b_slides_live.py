@@ -427,6 +427,7 @@ class FakeShape:
         c = Chars(self.chars.text, [dict(f) for f in self.chars.fonts], [dict(p) for p in self.chars.paras]) if self.chars else None
         out = FakeShape(self.Id, self.Name, ph=self.PlaceholderFormat.Type, kind=self.Type, chars=c)
         out.Type, out.HasTextFrame, out.HasTable, out.HasChart = self.Type, self.HasTextFrame, self.HasTable, self.HasChart
+        out.HasSmartArt = self.HasSmartArt
         out.PlaceholderFormat = SimpleNamespace(**vars(self.PlaceholderFormat))
         out.Table = self.Table.copy() if self.Table is not None else None
         out.Left, out.Top, out.Width, out.Height, out.ZOrderPosition = self.Left, self.Top, self.Width, self.Height, self.ZOrderPosition
@@ -789,6 +790,9 @@ CHANGED_ON_THE_COPY = {
     "a shape's form": lambda copy: setattr(copy.shapes[1], "AutoShapeType", 5),
     "a shape's corner": lambda copy: copy.shapes[1].Adjustments.append(0.3),
     "a gradient stop's colour": lambda copy: setattr(copy.shapes[1].Fill.GradientStops[1].Color, "RGB", 65280),
+    # Read since round 1; named here so every part the Handbook lists has a case.
+    "a shape's outline": lambda copy: setattr(copy.shapes[1].Line, "Weight", 3.0),
+    "its transition": lambda copy: setattr(copy.SlideShowTransition, "EntryEffect", 3),
 }
 
 
@@ -838,10 +842,20 @@ def _with_cell_picture(slide: FakeSlide) -> None:
     slide.shapes.append(table)
 
 
+def _smartart(slide: FakeSlide) -> None:
+    shape = FakeShape(6, "Diagram 5")
+    shape.HasSmartArt = -1
+    slide.shapes.append(shape)
+
+
 #: What PowerPoint gives no fingerprint of: a swapped picture of the same
 #: size and place (Change Picture keeps both) could not be told apart, so a
-#: copy holding one stays, said so. Each was read as "unchanged" before.
+#: copy holding one stays, said so. Each picture case was read as
+#: "unchanged" before review round 2. The objects after them were never read.
 HOLDS_A_PICTURE = {
+    "SmartArt": (_smartart, "SmartArt"),
+    "an embedded object": (lambda s: s.shapes.append(FakeShape(6, "Object 5", kind=7)), "an embedded object"),
+    "a video": (lambda s: s.shapes.append(FakeShape(6, "Video 5", kind=16)), "a video or sound"),
     "a picture": (lambda s: s.shapes.append(FakeShape(6, "Picture 5", kind=13)), "a picture"),
     "an SVG picture": (lambda s: s.shapes.append(FakeShape(6, "Graphic 5", kind=28)), "a picture"),
     "a linked picture": (lambda s: s.shapes.append(FakeShape(6, "Picture 5", kind=11)), "a picture"),
@@ -856,7 +870,7 @@ HOLDS_A_PICTURE = {
 
 
 @pytest.mark.parametrize("what", list(HOLDS_A_PICTURE))
-def test_undo_never_takes_away_a_copied_slide_holding_a_picture(deck, tmp_path, what):
+def test_undo_never_takes_away_a_copied_slide_holding_a_picture_or_an_object(deck, tmp_path, what):
     put, words = HOLDS_A_PICTURE[what]
     put(deck.slides[2])
     out = _apply(tmp_path, [{"op": "duplicate_slide", "slide": 3, "expect": "Thanks"}])

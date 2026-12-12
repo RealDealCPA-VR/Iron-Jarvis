@@ -137,9 +137,10 @@ PowerPoint. The chat lists the change with **Undo**.
 
 - **Where you notice it.** In Chat, when you talk about a slide, its speaker
   notes or "my deck" while PowerPoint is open, or say "the deck I have open in
-  PowerPoint" at any time. Jarvis looks at the deck first: every slide's title,
-  the slide in front with its words and notes, and the layouts a new slide can
-  have. Looking needs no card.
+  PowerPoint" at any time. Jarvis looks at the deck first: every slide's title
+  (in a deck of more than 200 slides, the first 200 and the slide in front or
+  asked for), the slide in front with its words and notes, and the layouts a
+  new slide can have. Looking needs no card.
 - **What it can change.** A shape's words (the new words keep the look of its
   first words), a slide's speaker notes, a copy of a slide right after it, a
   new slide with a layout the deck has, and a slide's place. It asks before it
@@ -151,13 +152,17 @@ PowerPoint. The chat lists the change with **Undo**.
   has unsaved changes; you save it in PowerPoint.
 - **Undo.** Press Undo on the change in the chat. It writes the words back with
   their look (fonts, bullets, levels) only while they still read as the change
-  left them, and takes away a slide it added or copied only while that slide
-  still reads as the change left it: its words, their fonts and colours, each
-  shape's place, size, fill, outline and effects, a table's cells, its notes
-  and its background. What you changed of that since is left as you made it,
-  and you are told which. A copied slide that holds a chart, SmartArt, a video
-  or an embedded object stays too: Jarvis cannot check it for changes, so it
-  tells you, and you remove it in PowerPoint if you do not want it.
+  left them, links included, and takes away a slide it added or copied only
+  while that slide still reads as the change left it: its words with their
+  fonts, colours and links, each shape's form, place, size, fill, outline and
+  effects, a table's cells, its notes, its animations, its comments, its own
+  background and its transition. What you changed of that since is left as
+  you made it, and you are told which. Before it takes a slide away, it keeps
+  a copy of the whole deck as it is on this PC for two weeks and tells you
+  where, so a change Jarvis does not read (strikethrough, say) is in that
+  copy. A copied slide that holds a picture, a chart, SmartArt, a video or an
+  embedded object stays: Jarvis cannot check it for changes, so it tells you,
+  and you remove it in PowerPoint if you do not want it.
 - **Removing a slide cannot be undone.** Jarvis asks every time, the card says
   so, and a copy of the whole deck as it was is kept first on this PC for two
   weeks (never over an earlier copy). A removal is always a change of its own,
