@@ -145,15 +145,22 @@ times: send a fax". It waits for nothing, so it is in no count.
   more), names a client on your list (in any case), has a name written
   with a capital partway through, or reads like an order to a model is left
   out, and the note says how many were; anything that looks like a password
-  or a key is hidden. A password you wrote with its label ("password: …",
-  "pwd=…", "token: …") in any message of the chat, an earlier one too, is
-  hidden in your message, and wherever the lookup's words repeat it, even
-  without the label, it is hidden there too before they are kept. A
-  password written only in a file, on a page, in another chat or in Iron
-  Jarvis's own reply is not looked for that way, nor one the lookup wrote
-  in other words. A chat in which you wrote more than 400,000 characters in
-  all keeps no request. Each way is checked in full before a long one is
-  shortened, and it is shortened where a word ends. Your messages are kept
+  or a key is hidden. A password you typed with its label ("password: …",
+  "pwd=…", "token: …") is hidden wherever the lookup's words repeat it,
+  even without the label, before they are kept, when the model had been
+  given it by the time it looked the request up: in any message of the
+  chat, an earlier one too, a note typed while the reply was running (in
+  the chat box or the browser sidebar), a note added on a task's card, a
+  task and the task it carries on from, the words after a skill's name, a
+  persona you wrote out, or your answer to a question it asked. A password
+  written only in a file, on a page, in a chat pointed to with @, in
+  memory, in a project's instructions or in Iron Jarvis's own reply is not
+  promised: it can still reach the note, and so can one the lookup wrote in
+  other words. If Iron Jarvis cannot tell what the model had been given,
+  the request is kept but none of the words it was looked up with is
+  copied or queued. A reply in which the model had been given more than
+  400,000 characters keeps no request. Each way is checked in full before
+  a long one is shortened, and it is shortened where a word ends. Your messages are kept
   for 90 days, a long one only up to its first 300 characters, so the check
   cannot always see all of one: while it cannot, a way of five words or
   more is left out, and so is a way of three words or more that Iron Jarvis

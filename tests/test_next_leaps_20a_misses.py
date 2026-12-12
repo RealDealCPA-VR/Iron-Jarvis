@@ -1541,8 +1541,11 @@ def test_an_agent_run_the_owner_asked_for_keeps_its_miss(tmp_path):
     assert rows == [("Please fax the signed form to my accountant", "nothing", "run")], rows
 
 
-def test_an_agent_run_whose_task_is_not_the_owners_words_keeps_none(tmp_path):
-    rows, looked = _agent_run(tmp_path, "Please fax the signed form to my accountant", origin="reflex:r1")
+@pytest.mark.parametrize("origin", ["reflex:r1", "goal:g1"])
+def test_an_agent_run_whose_task_is_not_the_owners_words_keeps_none(tmp_path, origin):
+    """A reflex's run, and (20-c review 5) a goal's iteration: their task is
+    nobody's words (``runtime.OWNER_TASK_ORIGINS``), so nothing is kept."""
+    rows, looked = _agent_run(tmp_path, "Please fax the signed form to my accountant", origin=origin)
     assert looked == 1, "the control: the run looked it up"
     assert rows == [], rows
 
