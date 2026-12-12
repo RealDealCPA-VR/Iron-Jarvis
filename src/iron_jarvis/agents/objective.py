@@ -17,7 +17,9 @@ the run options a goal's try carries (its chat, Local only, its wake's trust).
 :func:`run_tree` is the other half: every run of one objective, the
 coordinator's and each member's at every depth, by the ``AgentRun.parent_id``
 edge ``delegate`` and ``spawn_agent`` record. A goal settles its try's cost
-from it and reads the try's ledger through it.
+from it and reads the try's ledger through it; :func:`tree_members` is the
+same walk for many tries at once (the goal digest), and
+:func:`member_files` the one reading of what files the members made.
 """
 
 from __future__ import annotations
@@ -110,10 +112,7 @@ def run_tree(engine: Any, root_session_id: str) -> list[Session]:
     it is not in it (its work runs, and is counted, on its own computer).
     ``[]`` for an unknown root. BLOCKING; raises on a database fault (the
     caller decides what an unread tree means)."""
-    from sqlmodel import select
-
     from ..core.db import session_scope
-    from ..core.models import AgentRun
 
     sid = str(root_session_id or "")
     if not sid:
@@ -122,37 +121,98 @@ def run_tree(engine: Any, root_session_id: str) -> list[Session]:
         root = db.get(Session, sid)
         if root is None:
             return []
-        out: list[Session] = [Session(**root.model_dump())]
-        seen = {sid}
-        level = [sid]
-        for _depth in range(_TREE_DEPTH):
-            run_ids: list[str] = []
-            for chunk in _chunks(level):
-                run_ids += [
-                    r.id for r in db.exec(select(AgentRun).where(AgentRun.session_id.in_(chunk)))  # type: ignore[attr-defined]
-                ]
-            if not run_ids:
-                break
-            kids: list[str] = []
-            for chunk in _chunks(run_ids):
-                for r in db.exec(
-                    select(AgentRun)
-                    .where(AgentRun.parent_id.in_(chunk))  # type: ignore[union-attr]
-                    .order_by(AgentRun.created_at)  # type: ignore[arg-type]
-                ):
-                    if r.session_id and r.session_id not in seen:
-                        seen.add(r.session_id)
-                        kids.append(r.session_id)
-            if not kids:
-                break
-            rows: dict[str, Session] = {}
-            for chunk in _chunks(kids):
-                for row in db.exec(select(Session).where(Session.id.in_(chunk))):  # type: ignore[attr-defined]
-                    rows[row.id] = Session(**row.model_dump())
-            level = [k for k in kids if k in rows]
-            out += [rows[k] for k in level]
-            if not level:
-                break
+        return [Session(**root.model_dump()), *_walk(db, [sid])[sid]]
+
+
+def tree_members(engine: Any, root_session_ids: list[str]) -> dict[str, list[Session]]:
+    """Review 3 (leap 08-d): :func:`run_tree` for MANY jobs at once, the root
+    left out: ``{root id: [every run under it, at every depth, DETACHED]}``,
+    ``[]`` for a root that handed out no work (or is unknown). The walk is
+    :func:`run_tree`'s own, done for all the roots together: a fixed number
+    of statements per depth whatever the number of roots, ``IN`` lists
+    chunked, no member cap. For a reader of many tries at once (the goal
+    digest). BLOCKING; raises on a database fault."""
+    from ..core.db import session_scope
+
+    roots = list(dict.fromkeys(str(r or "") for r in root_session_ids if str(r or "")))
+    if not roots:
+        return {}
+    with session_scope(engine) as db:
+        return _walk(db, roots)
+
+
+def _walk(db: Any, roots: list[str]) -> dict[str, list[Session]]:
+    """The runs under each of ``roots`` (not the roots), depth by depth by the
+    ``AgentRun.parent_id`` edge, each depth in the order the work was handed
+    out. One walk for :func:`run_tree` and :func:`tree_members`."""
+    from sqlmodel import select
+
+    from ..core.models import AgentRun
+
+    out: dict[str, list[Session]] = {r: [] for r in roots}
+    root_of: dict[str, str] = {r: r for r in roots}
+    seen = set(roots)
+    level = list(roots)
+    for _depth in range(_TREE_DEPTH):
+        run_root: dict[str, str] = {}
+        for chunk in _chunks(level):
+            for r in db.exec(select(AgentRun).where(AgentRun.session_id.in_(chunk))):  # type: ignore[attr-defined]
+                run_root[r.id] = root_of[r.session_id]
+        if not run_root:
+            break
+        kids: list[str] = []
+        for chunk in _chunks(list(run_root)):
+            for r in db.exec(
+                select(AgentRun)
+                .where(AgentRun.parent_id.in_(chunk))  # type: ignore[union-attr]
+                .order_by(AgentRun.created_at, AgentRun.id)  # type: ignore[arg-type]
+            ):
+                if r.session_id and r.session_id not in seen:
+                    seen.add(r.session_id)
+                    root_of[r.session_id] = run_root[r.parent_id]
+                    kids.append(r.session_id)
+        if not kids:
+            break
+        rows: dict[str, Session] = {}
+        for chunk in _chunks(kids):
+            for row in db.exec(select(Session).where(Session.id.in_(chunk))):  # type: ignore[attr-defined]
+                rows[row.id] = Session(**row.model_dump())
+        level = [k for k in kids if k in rows]
+        for k in level:
+            out[root_of[k]].append(rows[k])
+        if not level:
+            break
+    return out
+
+
+def member_files(engine: Any, own_folder: str, members: list[Session]) -> list[str]:
+    """The files the runs under a try made or changed, by each one's ledger
+    (``outcome.session_result``), in the order they were handed work; a file
+    a member made in a folder other than ``own_folder`` (the try's) is named
+    in full. ``[]`` for no members. The one reading of a try's members'
+    files: the goal's checkpoint (``GoalEngine._member_files``) and the goal
+    digest (``goals/digest``). BLOCKING; never raises (a member that cannot
+    be read is left out, logged)."""
+    from pathlib import Path
+
+    from ..core.logging import get_logger
+    from . import outcome as _outcome
+
+    own = str(own_folder or "")
+    out: list[str] = []
+    for m in members:
+        folder = str(getattr(m, "workspace_path", "") or "")
+        try:
+            res = _outcome.session_result(engine, m.id)
+        except Exception:  # noqa: BLE001
+            get_logger("agents.objective").warning("member %s's files were not read", m.id, exc_info=True)
+            continue
+        for name in list(res.get("files_created") or []) + list(res.get("files_changed") or []):
+            text = str(name)
+            if folder and folder != own and not Path(text).is_absolute():
+                text = str(Path(folder) / text)
+            if text not in out:
+                out.append(text)
     return out
 
 
@@ -160,4 +220,6 @@ def _chunks(values: list[str]) -> list[list[str]]:
     return [values[i : i + _CHUNK] for i in range(0, len(values), _CHUNK)]
 
 
-__all__ = ["create_objective", "objective_options", "project_team", "run_tree"]
+__all__ = [
+    "create_objective", "member_files", "objective_options", "project_team", "run_tree", "tree_members",
+]

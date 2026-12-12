@@ -120,6 +120,29 @@ def rehearsal_of(session: Any) -> str:
     return str(value).strip() if isinstance(value, str) else ""
 
 
+def not_a_rehearsal_sql(options_column: Any) -> Any:
+    """A SQL condition, for a ``select`` over sessions: the run's OWN options
+    (``options_column``, ``Session.options_json``) carry no rehearsal, read
+    as :func:`rehearsal_of` reads it (a blank or missing value, or options
+    that are not JSON, is a real run). Leap 08-d (review 3): ``GET
+    /missions`` lists a goal's tries, and a rehearsal is not one. Nested
+    CASEs, so the JSON is read only once it is known to be JSON."""
+    from sqlalchemy import case, func
+
+    path = f"$.{REHEARSAL_OPTION}"
+    mark = case(
+        (
+            func.json_valid(options_column) == 1,
+            case(
+                (func.json_type(options_column, path) == "text", func.trim(func.json_extract(options_column, path))),
+                else_="",
+            ),
+        ),
+        else_="",
+    )
+    return mark == ""
+
+
 def event_is_rehearsal(event: Any, engine: Any = None) -> bool:
     """Does ``event`` belong to a REHEARSAL's run? Its type is
     ``tool.rehearsed``; its payload says so (``rehearsal: True``, the outcome

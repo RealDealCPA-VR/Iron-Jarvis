@@ -51,7 +51,8 @@ REPORT = "# Supplier prices\n\nAll three suppliers checked.\n"
 class _Team(MockLLMAdapter):
     """The coordinator hands one task to the Builder, then writes the report.
     The Builder writes ``notes.md`` once, then reports. ``fail_member`` makes
-    the Builder's model fail instead (the coordinator still finishes)."""
+    the Builder's model fail on its second call instead (the coordinator
+    still finishes)."""
 
     fail_member = False
     systems: list[str] = []
@@ -72,7 +73,9 @@ class _Team(MockLLMAdapter):
                 finish_reason="tool_use",
                 usage=dict(LEAD_USAGE),
             )
-        if _Team.fail_member:
+        if _Team.fail_member and tool_msgs:
+            # Review 3 (note): its first call answered (and cost something),
+            # so a failed member's spend is a figure a test can miss.
             raise RuntimeError("the builder's model stopped answering")
         if tool_msgs:
             return LLMResponse(text="noted the prices", finish_reason="stop", usage=dict(MEMBER_USAGE))
@@ -185,9 +188,13 @@ async def test_one_failed_member_is_a_failed_try_with_its_reason(engine, platfor
     assert after.state == "active"
     done = _events(platform, "goal.iteration_completed", goal.id)
     assert done[-1].payload["ok"] is False and done[-1].payload["error"].startswith("Builder failed")
-    # The failed try's cost is still every run's.
+    # The failed try's cost is still every run's, the failed member's call
+    # included (review 3: it cost something, so leaving it out goes red).
+    failed = [m for m in members if m.status is SessionStatus.FAILED]
+    assert float(failed[0].cost_usd or 0) == pytest.approx(MEMBER_USAGE["cost_usd"])
     runs = [root, *members]
     assert after.decoded_spent()["dollars"] == pytest.approx(sum(float(r.cost_usd or 0) for r in runs))
+    assert after.decoded_spent()["dollars"] == pytest.approx(2 * LEAD_USAGE["cost_usd"] + MEMBER_USAGE["cost_usd"])
 
 
 async def test_a_member_the_user_stopped_is_not_a_failure(engine, platform):
@@ -809,6 +816,91 @@ def test_a_schedule_run_by_the_team_whose_member_changed_a_file_is_reported(tmp_
             p.scheduler.shutdown()
         except Exception:  # noqa: BLE001
             pass
+
+
+# --------------------------------------------------------------------------- #
+# Review 3: every reader of a try's runs reads all of them, and a rehearsal
+# is never listed as a try.
+# --------------------------------------------------------------------------- #
+
+
+async def test_the_last_day_on_autonomy_counts_every_run_of_a_team_try(engine, platform):
+    """Review 3 (blocking): the Autonomy page's "Last 24h, what your goals
+    did while you were away" (``goals/digest.compose_digest``) read only the
+    runs stamped ``goal:<id>``, so a team goal's line left out every member:
+    its spend was the coordinator's ($0.50 beside the card's $0.75), its
+    result named no file a member made, and a member's question held while
+    nobody watched was missing. One real team try: the digest's spend is
+    the goal's own, its result names ``notes.md``, the member's held
+    question is listed."""
+    from iron_jarvis.core.events import EventType
+    from iron_jarvis.core.ids import new_id
+    from iron_jarvis.core.models import EventRecord
+    from iron_jarvis.goals.digest import compose_digest
+
+    goal = await engine.create_goal(
+        name="prices", contract_text="Keep the supplier price list current.", budget=BUDGET, agent_name="team"
+    )
+    result = await engine.run_iteration(goal.id)
+    assert result["status"] == "completed", result
+    root = _tries(platform, goal.id)[0]
+    (member,) = _members(platform, root.id)
+    assert member.origin is None  # a member is not stamped with the goal
+    # The member asked for something and nobody answered before the clock did.
+    with session_scope(platform.engine) as db:
+        db.add(EventRecord(id=new_id("evt"), type=EventType.APPROVAL_REQUESTED, session_id=member.id,
+                           payload_json=json.dumps({"approval_id": "apr-l08d-held", "tool": "run_command"})))
+        db.add(EventRecord(id=new_id("evt"), type=EventType.APPROVAL_RESOLVED, session_id=member.id,
+                           payload_json=json.dumps({"approval_id": "apr-l08d-held", "decision": "timeout"})))
+        db.commit()
+
+    spent = engine.store.get(goal.id).decoded_spent()
+    assert spent["dollars"] == pytest.approx(2 * LEAD_USAGE["cost_usd"] + 2 * MEMBER_USAGE["cost_usd"])
+    (row,) = [g for g in compose_digest(platform, 24)["goals"] if g["id"] == goal.id]
+    assert row["spent"]["dollars"] == pytest.approx(spent["dollars"]), row["spent"]
+    assert row["spent"]["tokens"] == spent["tokens"], row["spent"]
+    assert row["spent"]["words"] == f"${spent['dollars']:.2f} spent"
+    (res,) = row["results"]
+    assert res["session_id"] == root.id
+    assert [f.replace("\\", "/").rsplit("/", 1)[-1] for f in res["files"]] == ["notes.md"], res
+    assert [(a["approval_id"], a["decision"]) for a in row["asks_held"]] == [("apr-l08d-held", "timeout")]
+
+
+async def test_a_rehearsal_of_a_team_goal_is_not_listed_as_one_of_its_tries(engine, platform, orchestrator, monkeypatch):
+    """Review 3 (should): ``GET /missions`` listed a supervisor run stamped
+    ``goal:`` as a goal's try, so a team goal's REHEARSAL (the first run of
+    almost every goal made in chat, D-06.1) showed on the Agents page tagged
+    "A goal's try" beside "Rehearsed". A rehearsal is not a try: it is left
+    out, and the goal's real try after it is listed."""
+    from types import SimpleNamespace
+
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from iron_jarvis.daemon.routes import sessions as session_routes
+    from iron_jarvis.tools import rehearsal_runs as RR
+    from iron_jarvis.tools.rehearsal import REHEARSAL_OPTION
+
+    monkeypatch.setattr(platform, "goal_engine", engine)
+    goal = await engine.create_goal(
+        name="prices", contract_text="Keep the supplier price list current.", budget=BUDGET, agent_name="team"
+    )
+    started = await RR.start(platform, "goal", goal.id)
+    driver = RR._DRIVERS.get(started["id"])
+    if driver is not None:
+        await driver
+    (rehearsal,) = _tries(platform, goal.id)
+    assert json.loads(rehearsal.options_json or "{}").get(REHEARSAL_OPTION) == started["id"]
+    assert rehearsal.agent_type is AgentType.SUPERVISOR
+    result = await engine.run_iteration(goal.id, by_person=True)
+    assert result["status"] == "completed", result
+    (real,) = [t for t in _tries(platform, goal.id) if t.id != rehearsal.id]
+
+    app = FastAPI()
+    session_routes.register(app, SimpleNamespace(platform=platform, orchestrator=orchestrator))
+    listed = {r["id"]: r for r in TestClient(app).get("/missions").json()["missions"]}
+    assert rehearsal.id not in listed, listed.get(rehearsal.id)
+    assert listed[real.id]["goal_id"] == goal.id
 
 
 def test_only_the_objective_function_sets_the_deliverable_option():

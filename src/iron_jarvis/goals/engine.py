@@ -2094,32 +2094,17 @@ class GoalEngine:
         one's ledger (``outcome.session_result``), in the order they were
         handed work; a file a member made in a folder other than the try's
         is named in full (the try's folder is the one the judge is told).
-        ``[]`` for a try that handed out no work. BLOCKING; never raises."""
-        from pathlib import Path
-
-        from ..agents import outcome as _outcome
+        ``[]`` for a try that handed out no work. The reading itself is
+        ``agents/objective.member_files``, the goal digest's too. BLOCKING;
+        never raises."""
+        from ..agents.objective import member_files
 
         try:
             members = self._members_of(session.id)
         except Exception:  # noqa: BLE001 — the try's own files still count
             log.warning("try %s: its members' files were not read", session.id, exc_info=True)
             return []
-        own = str(getattr(session, "workspace_path", "") or "")
-        out: list[str] = []
-        for m in members:
-            folder = str(m.workspace_path or "")
-            try:
-                res = _outcome.session_result(self.p.engine, m.id)
-            except Exception:  # noqa: BLE001
-                log.warning("try %s: member %s's files were not read", session.id, m.id, exc_info=True)
-                continue
-            for name in list(res.get("files_created") or []) + list(res.get("files_changed") or []):
-                text = str(name)
-                if folder and folder != own and not Path(text).is_absolute():
-                    text = str(Path(folder) / text)
-                if text not in out:
-                    out.append(text)
-        return out
+        return member_files(self.p.engine, str(getattr(session, "workspace_path", "") or ""), members)
 
     def _kept_by_try(self, session_id: str) -> list[tuple[str, str]]:
         """``outcome.files_kept`` of one try AND of every run under it (leap

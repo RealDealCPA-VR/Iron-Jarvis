@@ -19,10 +19,17 @@ record a model cannot edit:
   daemon died mid-run gets no completion event (rehydrate reconciles state,
   not history) — the breaker/state-change lines carry that story instead.
 * **spend** — summed from the goal's session ROWS in the window (``origin ==
-  "goal:<id>"``) through ``eval.pricing.recorded_cost`` (the stored figure,
-  else the tokens priced) — the exact same recorded truth
-  ``GoalEngine._settle_spend`` bills from, never the cumulative
-  ``spent_json`` (cumulative ≠ windowed) and never a transcript. ``dollars``
+  "goal:<id>"``) AND, leap 08-d (review 3), the row of every run each of them
+  handed work to, at every depth (a team's members, an agent's helpers: origin
+  None, found by ``agents/objective.tree_members``), each through
+  ``eval.pricing.recorded_cost`` (the stored figure, else the tokens priced)
+  by its own provider and model — the exact same recorded truth
+  ``GoalEngine._settle_spend`` bills a try from, never the cumulative
+  ``spent_json`` (cumulative ≠ windowed) and never a transcript. A run counts
+  in the window its goal run STARTED in (members follow their goal run). One
+  difference from the goal's own books, older than 08-d: a REHEARSAL's runs
+  are stamped for the goal too and are counted here (they did run), while a
+  goal's budget counts only its tries. ``dollars``
   is the whole figure (what a goal BUDGET counts — the user's decision). The
   part a flat subscription covered (``pricing.is_list_price_equivalent``) is a
   LIST-PRICE VALUE, not money spent: it is also reported apart as
@@ -30,11 +37,13 @@ record a model cannot edit:
   server-composed ``words`` say so ("≈$0.42 at list price (Claude
   subscription)"); a metered goal's words stay "$1.50 spent".
 * **results** — per window session, the ledger's created/changed files
-  (``agents/outcome.session_result``: ToolInvocation + UndoJournal) and the
-  session row's recorded summary — the same sources the engine's deterministic
-  checkpoint is composed from.
-* **asks held** — ``approval.requested`` events tagged to the goal's sessions
-  whose ``approval.resolved`` decision in the window was ``timeout`` or
+  (``agents/outcome.session_result``: ToolInvocation + UndoJournal), then
+  the files every run under it made (``agents/objective.member_files``,
+  leap 08-d), and the session row's recorded summary — the same sources the
+  engine's deterministic checkpoint is composed from.
+* **asks held** — ``approval.requested`` events tagged to the goal's sessions,
+  or to a run one of them handed work to (leap 08-d), whose
+  ``approval.resolved`` decision in the window was ``timeout`` or
   ``deny``: the run paused on an ask-tier tool and the answer, while the user
   was away, was NO. A still-open ask is not listed (it is live, not history);
   an approved ask is not "held".
@@ -49,7 +58,9 @@ spawned nothing and spent nothing, and the notifier alerts it live
 
 Deterministic: given the same database and the same ``now``, two calls return
 identical dicts (pure function of the records; ordering is pinned by
-``created_at, id``). Pure SYNC and bounded (every query carries a LIMIT) —
+``created_at, id``). Pure SYNC and bounded (every window query carries a
+LIMIT; the member walk reads only the runs under those bounded rows, at most
+``objective._TREE_DEPTH`` depths, ``IN`` lists chunked) —
 callers on the event loop hop (the route registers a sync ``def`` handler, so
 FastAPI threadpools it; v1.153.1 rule).
 """
@@ -118,6 +129,17 @@ def _iso(value: Any) -> str:
         return value.isoformat()
     except AttributeError:
         return str(value or "")
+
+
+def _cost_row(run: Any) -> dict[str, Any]:
+    """A member run's usage in the shape a goal run's is gathered in."""
+    return {
+        "input_tokens": int(getattr(run, "input_tokens", 0) or 0),
+        "output_tokens": int(getattr(run, "output_tokens", 0) or 0),
+        "cost_usd": getattr(run, "cost_usd", 0.0),
+        "provider": getattr(run, "provider", "") or "",
+        "model": getattr(run, "model", "") or "",
+    }
 
 
 #: The words a subscription's list-price value is said in (v1.300.0 review).
@@ -227,8 +249,21 @@ def compose_digest(
                         "provider": s.provider or "",
                         "model": s.model or "",
                         "summary": (s.summary or "")[:_SUMMARY_CLIP],
+                        "workspace_path": s.workspace_path or "",
                     }
                 )
+        # Leap 08-d (review 3): the runs each goal run handed work to, at
+        # every depth (a team's members, an agent's helpers), for every run
+        # the window names: its own goal runs and the runs its goal events
+        # name. One walk for all of them (``objective.tree_members``: a fixed
+        # number of statements per depth). A fault here is a fault of the
+        # window's records: the digest degrades the same way.
+        from ..agents.objective import tree_members
+
+        roots = [s["id"] for s in sessions] + [
+            sid for _etype, sid, _payload, _created in goal_events if sid
+        ]
+        members_of = tree_members(platform.engine, roots)
     except Exception:  # noqa: BLE001 — a digest read must degrade, never raise
         log.exception("digest window queries failed")
         return {"since": since.isoformat(), "hours": hours, "goals": []}
@@ -252,6 +287,13 @@ def compose_digest(
         gid = str(payload.get("goal_id") or "")
         if sid and gid:
             session_goal.setdefault(sid, gid)
+    # Leap 08-d (review 3): a run a goal run handed work to asks as itself
+    # (its own session id, origin None): its held asks are the goal's too.
+    for root_id, members in members_of.items():
+        gid = session_goal.get(root_id, "")
+        if gid:
+            for m in members:
+                session_goal.setdefault(m.id, gid)
 
     # Approval join: requested rows keyed by approval_id, resolution wins by
     # the LAST resolved decision in the window (the runtime publishes exactly
@@ -296,12 +338,18 @@ def compose_digest(
         asks = asks_by_goal.get(gid, [])[:_MAX_ITEMS_PER_GOAL]
 
         ran = sum(1 for etype, _p, _c in evs if etype == _ITERATION_COMPLETED)
-        tokens = sum(s["input_tokens"] + s["output_tokens"] for s in sess)
+        # Leap 08-d (review 3): every run of each goal run, its members' rows
+        # beside its own, each priced by its own provider and model (what
+        # ``GoalEngine._settle_spend`` bills a try).
+        billed: list[dict[str, Any]] = list(sess)
+        for s in sess:
+            billed += [_cost_row(m) for m in members_of.get(s["id"], [])]
+        tokens = sum(s["input_tokens"] + s["output_tokens"] for s in billed)
         # v1.300.0: the recorded cost first, the table for old metered rows;
         # a subscription's share is a list-price VALUE, kept apart in words.
         metered = listed = 0.0
         plans: set[str] = set()
-        for s in sess:
+        for s in billed:
             usd = pricing.recorded_cost(
                 s["provider"], s["model"], s["input_tokens"], s["output_tokens"],
                 s.get("cost_usd"),
@@ -336,6 +384,15 @@ def compose_digest(
             except Exception:  # noqa: BLE001 — a ledger hiccup shrinks the
                 # report, never fails it (the outcome module's own contract)
                 log.exception("digest file harvest failed for %s", s["id"])
+            # Leap 08-d (review 3): the files its members made too, read the
+            # way the goal's checkpoint reads them (``objective.member_files``).
+            members = members_of.get(s["id"], [])
+            if members:
+                from ..agents.objective import member_files
+
+                for path in member_files(platform.engine, s["workspace_path"], members):
+                    if path not in files:
+                        files.append(path)
             results.append(
                 {"session_id": s["id"], "files": files, "summary": s["summary"]}
             )

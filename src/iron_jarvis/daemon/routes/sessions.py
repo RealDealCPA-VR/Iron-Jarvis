@@ -692,7 +692,10 @@ def register(app: FastAPI, d) -> None:
         Leap 08-d: a try of a goal given to the team IS an objective (made by
         ``agents/objective.create_objective``, stamped ``goal:<id>``), so it
         is listed here too, with ``goal_id`` naming its goal ("" for one the
-        user started): a supervisor run stamped ``goal:``."""
+        user started): a supervisor run stamped ``goal:``. Review 3: never a
+        REHEARSAL of such a goal (its root is stamped the same way, and
+        carries the rehearsal in its own options): a rehearsal is not a try
+        (``tools.rehearsal.not_a_rehearsal_sql``)."""
         from sqlmodel import and_, or_, select
 
         from ...agents.mission import display_objective, missions_waiting
@@ -701,6 +704,7 @@ def register(app: FastAPI, d) -> None:
         from ...core.models import Session as SessionModel
         from ...core.models import SessionStatus
         from ...goals.goal_list import GOAL_TRY_ORIGIN, goal_of_origin
+        from ...tools.rehearsal import not_a_rehearsal_sql
 
         stmt = select(SessionModel).where(
             or_(
@@ -708,6 +712,7 @@ def register(app: FastAPI, d) -> None:
                 and_(
                     SessionModel.origin.like(f"{GOAL_TRY_ORIGIN}%"),  # type: ignore[union-attr]
                     SessionModel.agent_type == AgentType.SUPERVISOR,
+                    not_a_rehearsal_sql(SessionModel.options_json),
                 ),
             )
         )
