@@ -129,7 +129,7 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
-## Figures in a document Iron Jarvis wrote link to where they were read (v1.727.0)
+## Figures in a document Iron Jarvis wrote link to where they were read (v1.731.0)
 
 When Iron Jarvis writes a document from files it read, the figures it
 copied into the document are links in the file beside the chat, the same as
@@ -190,7 +190,8 @@ linked the same way.
 - Not yet: writing a plain file, editing the document open in Word and
   converting a document keep no links; a panel of agents is not linked; a
   document written by an agent run that has no chat keeps its links for two
-  days; a run's own page shows its result without links. A number a change
+  days; a run's own page shows its result without links; filling in a
+  macro workbook (.xlsm) keeps no links. A number a change
   writes into a paragraph, line or cell that already held it stays plain.
   When one change adds a number AND rewrites a nearby paragraph or row that
   already held the same number, the link can land on that paragraph or row
@@ -1513,7 +1514,7 @@ words.
 - Figures worked out in other ways (a column's statistics, a comparison of
   two lists, a sum in a script) are not linked to how they were built yet.
 - An input past the first forty is counted ("and 12 more"), not listed.
-- Since v1.727.0 figures from an agent run and figures in a document Iron
+- Since v1.731.0 figures from an agent run and figures in a document Iron
   Jarvis writes are linked too (see "Figures in a document Iron Jarvis
   wrote link to where they were read").
 
@@ -11481,7 +11482,7 @@ pick one.
   the chat (a cell that holds a line break is still one row).
 - The record stays on this PC and is deleted with its chat. Since v1.710.0
   a sum or an average Iron Jarvis works out is linked to how it was worked
-  out (see "Press a total to see how it was worked out"); since v1.727.0 a
+  out (see "Press a total to see how it was worked out"); since v1.731.0 a
   figure from an agent run and the figures in a document Iron Jarvis writes
   are linked too.
 - **Copy message** copies the words without the links, and a reply sent to
