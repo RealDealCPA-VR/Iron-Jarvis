@@ -229,9 +229,16 @@ def _note(notes: "list[str] | None", name: str) -> None:
 
 
 def model_words(base: Any, model: str = "") -> str:
-    """"nomic-embed-text on this PC": a search model as the owner reads it."""
+    """"nomic-embed-text on this PC": a search model as the owner reads it.
+    The search model that comes with Iron Jarvis is said in its own words
+    (``builtin_embedder.WORDS``, as ``meaning.choice_words`` says it): its
+    engine name is never shown (VOCABULARY.md)."""
     from .meaning import where_words
 
+    if getattr(base, "builtin", False) is True:
+        from .builtin_embedder import WORDS
+
+        return WORDS
     name = model or str(getattr(base, "model", "") or "")
     return f"{name} {where_words(str(getattr(base, 'base_url', '') or ''))}".strip()
 

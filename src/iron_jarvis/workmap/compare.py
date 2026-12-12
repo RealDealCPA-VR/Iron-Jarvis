@@ -209,19 +209,33 @@ def name_words(title: object) -> "tuple[set[str], bool]":
     """``(words, held)``: the words of a work's NAME that say which work,
     and whether only a name of exactly those words may match it.
 
-    H-21: a name that is an ask (:func:`is_ask`) loses the ask and every
-    word of it (:data:`ASK_WORDS`; the words INSIDE the ask are kept, as
-    :func:`without_ask` keeps them): "Compare the results with last time"
-    is the work "results". What is left with ONE word is held to an exact
-    match, as review 3 of 04-d holds one word of the owner's ("Survey
-    results" is never the work "results"); with none, the name says nothing
-    of which work. Any other name is :func:`job_words` as before (``held``
-    False: "April newsletter" still matches "Write the March
-    newsletter")."""
+    H-21: a name that HOLDS a whole ask (:func:`asked`: a chat is titled
+    with its first message) is read as the owner's words are
+    (:func:`_said_words`): only the words INSIDE the ask (:func:`ask_words`),
+    less :data:`ASK_WORDS`. "Compare the results with last time" and
+    "Compare the results with last time and draft the report" are both the
+    work "results": words around the ask ("and draft the report", "then
+    email the team") never count as the work's name (review 1 of H-21).
+    What is left with ONE word is held to an exact match, as review 3 of
+    04-d holds one word of the owner's ("Survey results" is never the work
+    "results"); with none, the name says nothing of which work.
+
+    A name made of an ask's words that holds no whole ask ("Comparing the
+    results", "Price comparison", or a first message cut short inside its
+    ask: "Draft the report and compare the results with la…", the chat
+    lane's 48-character title) cannot say which of its words are inside an
+    ask: its words less :data:`ASK_WORDS` are held to an EXACT match
+    whatever their count, so a word outside an ask only ever makes it
+    harder to match, never picks other work.
+
+    Any other name is :func:`job_words` as before (``held`` False: "April
+    newsletter" still matches "Write the March newsletter")."""
     if not is_ask(title):
         return job_words(title), False
-    left = job_words(without_ask(title)) - ASK_WORDS
-    return left, len(left) < 2
+    if asked(title):
+        left = _said_words(title)
+        return left, len(left) < 2
+    return job_words(title) - ASK_WORDS, True
 
 
 def _said_words(words: object) -> set[str]:
@@ -233,7 +247,8 @@ def _said_words(words: object) -> set[str]:
 def _matches(wanted: "set[str]", exact: bool, title: object) -> "tuple[bool, bool]":
     """``(match, near)`` for a piece named ``title``: does its name say
     ``wanted`` (exactly, when either side is held to it: ``exact``, or the
-    piece's own name is an ask left with one word, :func:`name_words`)?
+    piece's own name is held, :func:`name_words`: an ask left with one
+    word, or a name of an ask's words that holds no whole ask)?
     ``near``: it would match loosely and only exactness kept it out, so it
     MAY be the same work (H-21: nothing found is then not "nothing on
     record")."""
@@ -356,9 +371,10 @@ def _wanted(words: object, title: object) -> "list[tuple[set[str], bool]]":
       name alone, so a word outside the ask ("... and send me a summary")
       never picks other work.
     * H-21: the work's NAME is :func:`name_words`: a chat titled with the
-      ask ("Compare the results with last time") is the work "results",
-      held to an exact match; the ask's own words (:data:`ASK_WORDS`) never
-      count, in the name as in the owner's words."""
+      ask ("Compare the results with last time", "... and draft the
+      report") is the work "results", held to an exact match: only the
+      words inside a title's ask count, as only those of the owner's words
+      do, and the ask's own words (:data:`ASK_WORDS`) never count."""
     said = _said_words(words)
     name, held = name_words(title)
     if said - name:

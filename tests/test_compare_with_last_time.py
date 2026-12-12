@@ -807,6 +807,23 @@ def test_a_chat_titled_with_the_ask_never_tells_an_unrelated_older_chat_as_last_
         assert C.COMPARE_WHICH in told and C.COMPARE_NOTHING not in told, path
 
 
+def _auto_title(first: str) -> str:
+    """The title the chat lane gives a chat saved with no title: its first
+    message, cut at 48 characters with "…" (``PUT /chat/threads/{id}``;
+    ``test_the_auto_title_rule_is_the_chat_lanes_own`` holds it to the
+    route)."""
+    return first[:48] + ("…" if len(first) > 48 else "")
+
+
+def test_the_auto_title_rule_is_the_chat_lanes_own(scene):
+    for first in ("Draft the report and compare the results with last time",
+                  "Compare the results with last time and draft the report", "Compare the results with last time"):
+        tid = scene.client.put("/chat/threads/new",
+                               json={"messages": [{"role": "user", "content": first}]}).json()["id"]
+        with session_scope(scene.engine) as db:
+            assert db.get(ChatThreadRecord, tid).title == _auto_title(first)
+
+
 #: H-21: the chat's own title, the owner's last message, the older pieces in
 #: the folder beside March's and April's newsletters (title, days ago, its
 #: recap's Decided line), and what the turn is told: a Decided line under
@@ -842,6 +859,32 @@ TITLE_ASK_ROWS = [
     # A title that is not an ask is read as before.
     ("Write the April newsletter", "Compare this with last time.", [("Survey results", 35, "SURVEY")],
      "Decided: Print 40 copies"),
+    # Review 1 of H-21: words AROUND the ask in a title never count as the
+    # work's name ("results" is held; nothing named exactly "Results" is on
+    # record, so nothing on record), before or after the ask.
+    ("Compare the results with last time and draft the report",
+     "Compare the results with last time and draft the report", [("Draft the report", 35, "DECOY")], "NOTHING"),
+    ("Draft the report and compare the results with last time",
+     "Draft the report and compare the results with last time", [("Draft the report", 35, "DECOY")], "NOTHING"),
+    ("Compare the results with last time, then email the team",
+     "Compare the results with last time, then email the team", [("Email the team", 35, "DECOY")], "NOTHING"),
+    ("Compare the results with last time and send me a summary",
+     "Compare the results with last time and send me a summary", [("Send the summary", 35, "DECOY")],
+     "NOTHING"),
+    # ... and the word inside the ask still finds work of exactly its name.
+    ("Compare the results with last time and send me a summary",
+     "Compare the results with last time and send me a summary",
+     [("Send the summary", 35, "DECOY"), ("Results", 45, "RESULTS")], "Decided: RESULTS"),
+    # The chat lane titles a chat with the first 48 characters and "…": a
+    # name cut short INSIDE its ask holds no whole ask, so its words are held
+    # to an exact name ("Draft the report" only looks like it: which work).
+    (_auto_title("Draft the report and compare the results with last time"),
+     "Draft the report and compare the results with last time", [("Draft the report", 35, "DECOY")], "WHICH"),
+    (_auto_title("Draft the report and compare the results with last time"), "Compare this with last time.",
+     [("Draft the report", 35, "DECOY")], "WHICH"),
+    # Cut short AFTER its ask: the whole ask is there, read as above.
+    (_auto_title("Compare the results with last time and draft the report"), "Compare this with last time.",
+     [("Draft the report", 35, "DECOY")], "NOTHING"),
 ]
 
 
@@ -867,6 +910,7 @@ def test_the_title_and_ask_table_through_both_lanes(scene, title, ask, older, wa
             part = _part(told)
             assert want in part, (path, part)
             assert "SURVEY" not in part and "CHECK" not in part and "REPORT" not in part, (path, part)
+            assert "DECOY" not in part, (path, part)
 
 
 def test_a_name_with_no_word_and_no_other_work_in_the_folder_asks_which_work(scene):
@@ -902,8 +946,20 @@ def test_ask_words_never_count_as_a_works_name():
     # H-21: the words of an ask say THAT the owner compares, never WHICH work.
     assert C.name_words("Compare the results with last time") == ({"results"}, True)
     assert C.name_words("Compare the numbers to the same time last year") == ({"numbers"}, True)
-    assert C.name_words("Comparing the vendor quotes") == ({"vendor", "quotes"}, False)
     assert C.name_words("Compare this with last time") == (set(), True)
+    # Review 1 of H-21: only the words INSIDE a title's ask count, as only
+    # those of the owner's words do (``_said_words``).
+    for title in ("Compare the results with last time and draft the report",
+                  "Draft the report and compare the results with last time",
+                  "Compare the results with last time, then email the team",
+                  "Compare the results with last time and send me a summary"):
+        assert C.name_words(title) == C.name_words("Compare the results with last time") == ({"results"}, True)
+        assert C.name_words(title)[0] == C._said_words(title)
+    # A name of an ask's words with no whole ask (cut short, or no ask at
+    # all): every word left is held to an exact name, whatever their count.
+    assert C.name_words("Comparing the vendor quotes") == ({"vendor", "quotes"}, True)
+    assert C.name_words(_auto_title("Draft the report and compare the results with last time")) == (
+        {"draft", "report", "results"}, True)
     # A name that is not an ask: as before (one word stays loose).
     assert C.name_words("April newsletter") == ({"newsletter"}, False)
     assert C.name_words("Same day orders") == ({"same", "orders"}, False)
