@@ -1044,6 +1044,13 @@ _SENDERS = (
   for (let i = 0; i < QUICK_TURN_IDS_MAX + 5; i++) say(win, "n" + i, "g" + i, true);
   out.idsKept = quickTurnIds.length;
   out.oldestGone = !quickTurnIds.includes("w1");
+  // And only the newest QUICK_TURN_IDS_MAX answers let go are kept.
+  for (let i = 0; i < QUICK_TURN_IDS_MAX + 5; i++) {
+    say(win, "L" + i, "h" + i, true);
+    forgetQuickChat();
+  }
+  out.letGoKept = quickLetGo.length;
+  out.letGoEnds = [quickLetGo.includes("L0"), quickLetGo.includes("L4"), quickLetGo.includes("L5"), quickLetGo[quickLetGo.length - 1]];
   console.log(JSON.stringify(out));
 })();
 """
@@ -1072,6 +1079,9 @@ def test_only_the_answer_window_names_its_turn_and_new_or_continue_let_the_answe
         "loaded": "http://localhost:8788/chat?new=1&compact=1&popout=1&listen=1",
     }
     assert out["idsKept"] == 20 and out["oldestGone"] is True
+    # The let-go list is capped the same way: the 5 oldest of 25 are gone.
+    assert out["letGoKept"] == 20
+    assert out["letGoEnds"] == [False, False, True, "L24"]
 
 
 # ---------------------------------------------------------------------------
