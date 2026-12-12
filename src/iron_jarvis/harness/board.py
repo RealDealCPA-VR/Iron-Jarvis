@@ -26,6 +26,20 @@ worked out here from Iron Jarvis's OWN records, never a tool's words:
   merged, or its pull request merged on GitHub; shown
   :data:`MERGED_SHOWN_DAYS` days.
 
+24-c (R5.16): a coding tool the user runs in a Build TERMINAL (Claude Code,
+Codex, any tool the Launch catalog names) is a card too, from the terminal's
+own ``agent_state`` (``terminals/agent_state.classify``) through
+:func:`terminal_facts` and the same :func:`lane_of`: working is Working,
+blocked (a question on screen) and an account limit on screen are Needs you,
+and a state Iron Jarvis cannot read is Working with "Can't tell what it is
+doing." — never Ready to review or Merged (an unknown state does not prove the
+work ended). Quiet at its prompt, it is on the board only while 22-d's paced
+folder read (``terminals/folder_check.row_for``) says its folder changed
+(Ready to review, "Check this folder" on the card) or 22-d's check of it
+stands (failed: Needs you). A plain shell, a closed or sign-in terminal and a
+tool back at its shell's prompt are no card; a paired phone never sees one
+(:func:`terminal_source`).
+
 A session that changed nothing and is not working is not on the board (it
 stays in its own list). Night task, session, pull request and attempts are
 ONE card per piece of work: a started night task is its session's card, a
@@ -83,6 +97,7 @@ KIND_TOOL = "tool"  # a Build › Code session
 KIND_NIGHT = "night"  # a night task with no session of its own (queued, or its session is gone)
 KIND_PR = "pr"  # a pull request whose session is archived
 KIND_ATTEMPT = "attempt"  # one attempt of several, nested under its session
+KIND_TERMINAL = "terminal"  # 24-c: a coding tool in a Build terminal
 
 #: Each kind of record is read at most this many rows (newest first).
 MAX_PER_KIND = 200
@@ -123,6 +138,13 @@ W_MERGED_INTO = "Merged into {into}."
 W_COMMITTED = "Committed in your folder."
 W_PR_MERGED = "Its pull request was merged."
 W_ATTEMPT_MERGED = "An attempt was kept and merged."
+# 24-c: a coding tool in a Build terminal.
+W_CANT_TELL = "Can't tell what it is doing."
+W_TERM_UNCHECKED = "Its folder changed. No tests ran for it."
+W_TERM_PASSED = "Its tests passed. The changes are in your folder."
+#: Chat's words when a paired phone asks: terminals are the PC's only
+#: (``phone/allowed.TERMINALS_PC_ONLY``), so none is listed.
+TERMINALS_ON_PC_WORDS = "Coding tools in Build terminals are not listed here: terminals open on your PC only."
 
 CHECK_PASSED_WORDS = "Its tests passed."
 CHECK_FAILED_WORDS = "Its tests failed."
@@ -217,12 +239,20 @@ def why_of(f: dict[str, Any], lane: str) -> str:
             return W_PR_FAILING
         return W_NO_ATTEMPT
     if lane == WORKING:
-        if f.get("running"):
+        if f.get("running") and not f.get("cant_tell"):
             return W_NIGHT_RUNNING if f.get("night") else W_RUNNING
-        return W_CHECKING if f.get("checking") else W_FIXING
+        if f.get("checking"):
+            return W_CHECKING
+        if f.get("cant_tell"):
+            # 24-c: a terminal Iron Jarvis cannot read is said to be so.
+            return W_CANT_TELL
+        return W_FIXING
     if lane == QUEUED:
         return W_QUEUED_NOW if f.get("start_now") else W_QUEUED
     if lane == READY:
+        if f.get("terminal"):
+            # 24-c: a terminal's coding tool works in the folder itself.
+            return W_TERM_PASSED if f.get("check") == "passed" else W_TERM_UNCHECKED
         if isinstance(f.get("attempts"), dict):
             return W_CHOOSE
         if f.get("unsettled"):
@@ -231,6 +261,49 @@ def why_of(f: dict[str, Any], lane: str) -> str:
     if lane == MERGED:
         return str(f.get("merged_words") or W_MERGED_INTO.format(into="its branch"))
     return ""
+
+
+#: 24-c: the ``agent_state`` values that read as quiet at the tool's own
+#: prompt (``terminals/folder_check.QUIET``).
+TERMINAL_QUIET = ("idle", "done")
+
+
+def terminal_facts(state: Any, *, limit: bool = False, check: "dict[str, Any] | None" = None) -> dict[str, Any]:
+    """:func:`lane_of`'s facts for a coding tool in a Build terminal (24-c),
+    from its ``agent_state`` (``working`` | ``blocked`` | ``idle`` | ``done``
+    | ``unknown``), whether its account's limit is on screen, and 22-d's
+    view of its folder (``terminals/folder_check.row_for``: ``offer``, or
+    ``state`` checking | ask | done with ``tests``). Pure.
+
+    * blocked is ``asking`` (Needs you); working is ``running`` (Working);
+    * ANY other state than the four readable ones is ``running`` with
+      ``cant_tell`` (Working, "Can't tell what it is doing."): it never
+      reaches Ready to review or Merged, whatever the folder's check says;
+    * a limit on screen is ``limit`` (Needs you) unless the tool visibly
+      works or asks;
+    * 22-d's check running is ``checking`` (Working);
+    * quiet at its prompt, the folder changed (the offer), or a check's
+      question or line standing is ``unsettled`` with that check's verdict
+      (failed: Needs you; else Ready to review)."""
+    st = str(getattr(state, "value", state) or "")
+    c = check if isinstance(check, dict) else {}
+    cstate = str(c.get("state") or "")
+    blocked = st == "blocked"
+    working = st == "working"
+    quiet = st in TERMINAL_QUIET
+    cant_tell = not (blocked or working or quiet)
+    on_screen = bool(limit) and not blocked and not working
+    tests = str(c.get("tests") or "") if cstate == "done" else ""
+    return {
+        "terminal": True,
+        "asking": blocked,
+        "limit": on_screen,
+        "running": working or (cant_tell and not on_screen),
+        "cant_tell": cant_tell and not on_screen,
+        "checking": cstate == "checking",
+        "unsettled": quiet and (c.get("offer") is True or cstate in ("ask", "done")),
+        "check": tests if tests in ("passed", "failed") else "",
+    }
 
 
 # --------------------------------------------------------------------------- #
@@ -491,9 +564,104 @@ def _pr_chip(url: str, number: str, checks: str) -> "dict[str, Any] | None":
     return {"url": url, "number": str(number or ""), "checks": checks}
 
 
+# --------------------------------------------------------------------------- #
+# 24-c: coding tools in Build terminals (BLOCKING)
+# --------------------------------------------------------------------------- #
+
+#: The keys of 22-d's side line a terminal's card carries (``folder_check._view``).
+_TERM_CHECK_KEYS = ("state", "offer", "line", "detail", "command", "tests", "at")
+
+
+def terminal_source(platform: Any, scope: Any = None) -> "tuple[Any, bool]":
+    """THE one place the board's readers (``GET /board/coding`` and chat's
+    ``coding_board``) get the Build terminals: ``(manager, hidden)``. A read
+    from a paired phone (the request's scope, else the work's context) gets
+    none and ``hidden`` True: terminals open on the PC only
+    (``phone/allowed.TERMINALS_PC_ONLY``). A mark that cannot be read reads
+    as a phone (``phone/context.from_phone``: fails closed). Never raises."""
+    try:
+        from ..phone import context as PC
+
+        phone = bool(PC.from_phone(scope))
+    except Exception:  # noqa: BLE001 — cannot tell: no terminal is shown
+        phone = True
+    if phone:
+        return None, True
+    return getattr(platform, "terminals", None), False
+
+
+def _terminal_card(s: Any, labels: dict[str, str], moment: datetime) -> "dict[str, Any] | None":
+    """One terminal's card, or None. BLOCKING (22-d's paced git read)."""
+    from ..terminals import folder_check as FC
+
+    if not bool(getattr(s, "alive", False)):
+        return None  # closed: nothing runs there
+    if getattr(s, "signin_for", None):
+        return None  # a terminal opened to sign an account in, not coding work
+    act = s.activity()
+    cli = str(getattr(act, "cli", None) or "")
+    if not cli:
+        return None  # a plain shell
+    state = str(getattr(getattr(act, "state", None), "value", "") or "")
+    if state not in ("working", "blocked", *TERMINAL_QUIET):
+        # Back at the shell's OWN prompt (the reading Build's "Open in Code
+        # view" uses): the tool exited, so no coding tool runs here.
+        from ..hosted.service import pane_exited
+
+        if pane_exited(s):
+            return None
+    # 22-d's offer and line, by its own paced read (never a check started).
+    check = FC.row_for(s, act)
+    limit_info = getattr(s, "limit_info", None)
+    limit = bool(limit_info()) if callable(limit_info) else False
+    facts = terminal_facts(state, limit=limit, check=check)
+    lane = lane_of(facts, moment)
+    if not lane:
+        return None
+    name = labels.get(cli) or cli
+    tid = str(getattr(s, "id", "") or "")
+    return {
+        "id": f"{KIND_TERMINAL}:{tid}", "kind": KIND_TERMINAL, "lane": lane,
+        "title": _first_line(str(getattr(s, "pane_name", "") or "")) or name,
+        "tool": cli, "tool_name": name, "folder": str(getattr(s, "cwd", "") or ""), "branch": "", "pr": None,
+        # The check's own line rides in ``term_check`` (the card shows it whole).
+        "check": "", "why": why_of(facts, lane), "at": _iso(getattr(s, "created_at", None)),
+        "terminal_id": tid,
+        "term_check": {k: check[k] for k in _TERM_CHECK_KEYS if k in check} if isinstance(check, dict) else None,
+        **acts_of(KIND_TERMINAL, lane),
+    }
+
+
+def _terminal_cards(terminals: Any, moment: datetime) -> "tuple[list[dict[str, Any]], bool]":
+    """The cards of the coding tools in Build terminals, newest terminal
+    first, at most :data:`MAX_PER_KIND` terminals read (``truncated`` when
+    more are open). One terminal that cannot be read is left out, never the
+    board. BLOCKING."""
+    try:
+        sessions = list(terminals.sessions())
+    except Exception:  # noqa: BLE001 — no terminals to read
+        log.debug("the board could not list the terminals", exc_info=True)
+        return [], False
+    from ..terminals.ai_clis import AI_CLIS
+
+    labels = {str(c.get("id") or ""): str(c.get("label") or "") for c in AI_CLIS}
+    sessions.sort(key=lambda s: _iso(getattr(s, "created_at", None)), reverse=True)
+    truncated = len(sessions) > MAX_PER_KIND
+    out: list[dict[str, Any]] = []
+    for s in sessions[:MAX_PER_KIND]:
+        try:
+            card = _terminal_card(s, labels, moment)
+        except Exception:  # noqa: BLE001 — one odd terminal never empties the board
+            log.debug("the board could not read a terminal", exc_info=True)
+            continue
+        if card is not None:
+            out.append(card)
+    return out, truncated
+
+
 def cards(engine: Any, svc: Any = None, *, folder: str = "", project_id: str = "",
           states: "dict[str, dict[str, bool]] | None" = None, now: "datetime | None" = None,
-          turns: "dict[str, str] | None" = None) -> dict[str, Any]:
+          turns: "dict[str, str] | None" = None, terminals: Any = None) -> dict[str, Any]:
     """The Coding view: ``{cards, parents, counts, truncated}``. Each card:
     ``{id, kind, lane, title, tool, folder, folder_name, branch, pr, check,
     why, at, thread_id | session_id | task_id}``; ``parents`` maps a nested
@@ -507,7 +675,12 @@ def cards(engine: Any, svc: Any = None, *, folder: str = "", project_id: str = "
     ``tonight`` (a drop on Queued queues it), ``merge`` (a drop from Ready to
     review on Merged opens its merge card) and ``stop`` (``night`` | ``turn``
     | ``tool`` | ""), with ``turn_id`` for a running Chat › Code reply
-    (``turns``: ``{thread id: running turn id}``, the route passes it)."""
+    (``turns``: ``{thread id: running turn id}``, the route passes it).
+
+    24-c: ``terminals`` (the app's ``TerminalManager``, from
+    :func:`terminal_source`) adds a card for each coding tool in a Build
+    terminal: ``kind`` "terminal", ``terminal_id``, ``tool`` (the CLI's id)
+    and ``tool_name``, and ``term_check`` (22-d's offer or line)."""
     from ..core.models import BUILD_SURFACE, ChatThreadRecord
     from . import branches as B
     from . import night as N
@@ -844,6 +1017,12 @@ def cards(engine: Any, svc: Any = None, *, folder: str = "", project_id: str = "
         if lead_id in lane_at and lane_at[lead_id] == lane_at.get(child):
             parents[child] = lead_id
 
+    # ---- 24-c: coding tools in Build terminals ---------------------------
+    if terminals is not None:
+        term_cards, term_cut = _terminal_cards(terminals, moment)
+        truncated = truncated or term_cut
+        pieces.extend(term_cards)
+
     # ---- the folder and project they belong to ---------------------------
     keys = {folder_key(p["folder"]): p["folder"] for p in pieces if p.get("folder")}
     names = folder_names(engine, list(keys.values())) if keys else {}
@@ -886,7 +1065,11 @@ def acts_of(kind: str, lane: str, *, own_branch: bool = False, base: str = "", m
       a session in Ready to review on its OWN branch (not thrown away, not
       merged, started from a branch).
     * ``stop`` — what Stop ends while it works: ``night`` (its night task),
-      ``turn`` (a Chat › Code reply), ``tool`` (a Build › Code reply)."""
+      ``turn`` (a Chat › Code reply), ``tool`` (a Build › Code reply).
+
+    24-c: a terminal's card (``KIND_TERMINAL``) allows none of the three:
+    Iron Jarvis cannot carry on, merge or stop what a terminal's tool does
+    (its doors refuse it in words: ``routes/board_act.TERMINAL_CARD``)."""
     tonight = False
     if kind == KIND_CODE:
         tonight = not on_list and lane != QUEUED and not folderless
@@ -906,9 +1089,11 @@ def words(view: dict[str, Any], *, folder: str = "") -> str:
     counts = view.get("counts") or {}
     total = sum(int(counts.get(lane) or 0) for lane in LANES)
     where = f" in {folder}" if folder else ""
+    # 24-c: a paired phone's board lists no terminal, and says so.
+    hidden = f" {TERMINALS_ON_PC_WORDS}" if view.get("terminals_hidden") else ""
     if not total:
         return (f"Nothing is on the board's Coding view{where}: no coding work is queued, working, waiting "
-                "for you, ready to review or merged in the last two weeks.")
+                f"for you, ready to review or merged in the last two weeks.{hidden}")
     head = ", ".join(f"{LANE_WORDS[lane]} {counts.get(lane) or 0}" for lane in LANES)
     said = [f"The board's Coding view{where}: {head}."]
     parents = view.get("parents") or {}
@@ -927,11 +1112,11 @@ def words(view: dict[str, Any], *, folder: str = "") -> str:
     if able:
         said.append("Can go on Tonight's list: " + "; ".join(
             f"\"{c.get('title')}\" is card {c.get('id')}" for c in able) + ".")
-    return " ".join(said)
+    return " ".join(said) + hidden
 
 
 __all__ = [
     "LANES", "LANE_WORDS", "MAX_PER_KIND", "MERGED_SHOWN_DAYS", "acts_of", "cards", "count_words", "install",
     "lane_of",
-    "line_facts", "why_of", "words",
+    "line_facts", "terminal_facts", "terminal_source", "why_of", "words",
 ]
