@@ -415,8 +415,8 @@ page.
 
 On **Coding sessions › Tonight**, the "Runs on" choice that read "Try it on
 several models" is now **Ask the council**. Its list has your **Coding
-tools** (Claude Code, Codex and the other ones installed and signed in on
-this PC) above the **Models**. A coding tool that cannot work at night is
+tools** (Claude Code, Codex and the other ones installed on this PC and
+signed in, on this PC or on one of your accounts) above the **Models**. A coding tool that cannot work at night is
 shown greyed out, with the reason under its name. Pick 2 or 3. Inside the night window each one
 works on the task in its own copy of the folder, the same check is run in
 every copy, and in the morning the task's row on **Last night** has the
@@ -454,13 +454,14 @@ bills it), or a switch that sends it to Amazon, Google or Microsoft
 (`CODEX_API_KEY`, `CODEX_ACCESS_TOKEN`), which it uses ahead of your
 ChatGPT sign-in.
 
-**How Codex is signed in.** When you queue the task, Codex is judged by
-what it last said about how it is signed in: on an API key it is not
-queued, and if Iron Jarvis has not read that yet, try again in a minute.
-That answer may be old, so when the night starts the task, Iron Jarvis asks
-Codex again, right then, on the sign-in it will work on: this PC's own, or
-one of your accounts if you use Several accounts (Codex is then kept on
-that account). If Codex says it is signed in with an API key, or gives no
+**How Codex is signed in.** When you queue the task and Codex would work on
+this PC's own sign-in, it is judged by what it last said about how it is
+signed in: on an API key it is not queued, and if Iron Jarvis has not read
+that yet, try again in a minute. That answer may be old, so when the night
+starts the task, Iron Jarvis asks Codex again, right then, on the sign-in it
+will work on: this PC's own, or one of your accounts if you use Several
+accounts (Codex is then kept on that account, and only that account's
+answer counts). If Codex says it is signed in with an API key, or gives no
 answer Iron Jarvis knows, it does not start and its row says why.
 
 **How Claude Code is signed in.** Iron Jarvis does not ask Claude Code how
@@ -476,11 +477,17 @@ or Codex's own settings choosing another provider) is not read before the
 tool starts. Claude Code is stopped if it then says it is using an API key;
 Codex says nothing about it while it works, so it is not stopped.
 
-**Near your plan's limit.** When the night starts the task, a coding tool
-whose account is at its usage limit, or at 95% or more of a usage window,
-does not start: its row says "Did not start" with the account and the
-percent, and the others run. Nobody is there at night to see the percent,
-so Iron Jarvis does not spend the rest of your window for you.
+**Near your plan's limit.** When the night starts the task, Iron Jarvis
+checks the account the coding tool will actually work on. A tool never
+starts on an account that is at its usage limit, at 95% or more of a usage
+window, that must sign in again, or that is turned off. If you have several
+accounts for that tool, it works on the first one in your order that has
+room, and stays on it; an account the task's session uses, or one from its
+account group, is never swapped for another. If every account for it must
+sign in again, it works on this PC's own sign-in, as a new session would.
+When none has room, it does not start: its row says "Did not start" with the account and the percent, and
+the others run. Nobody is there at night to see the percent, so Iron Jarvis
+does not spend the rest of your window for you.
 
 **Asked in chat.** Say "ask the council tonight" (with the tools or models
 you want). The card you approve names who is asked ("Ask the council:
@@ -497,6 +504,13 @@ which attempt works."
 
 **Emergency stop** stops every seat of a night council: each coding tool's
 session is stopped and the task reads **Stopped**.
+
+**Nothing left running.** When a coding tool's attempt ends at night (it
+finished, reached the task's time limit, or was stopped), the tool and what
+it started, such as a dev server, are closed. Its conversation stays, so you
+can carry it on in the morning. A tool still working by itself at that
+moment is not closed then; the usual stop for idle coding tools applies to
+it.
 
 ---
 

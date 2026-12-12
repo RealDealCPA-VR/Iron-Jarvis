@@ -158,6 +158,8 @@ class NightTools(StandInTools):
         self.per_use = per_use or {}
         self.answers: list[tuple[str, str, str, str, str]] = []
         self._answered: dict[str, asyncio.Event] = {}
+        #: Sessions whose coding tool was closed (``close_tool``), in order.
+        self.closed: list[str] = []
 
     def harnesses(self) -> list[dict[str, Any]]:
         return [*super().harnesses(),
@@ -199,6 +201,18 @@ class NightTools(StandInTools):
         self.answers.append((sid, request_id, decision, message, actor))
         self._answered.setdefault(request_id, asyncio.Event()).set()
         return {"ok": True, "request_id": request_id, "decision": decision}
+
+    async def close_tool(self, sid: str) -> dict[str, Any]:
+        """The service's "Close it now" (its tree kill is pinned by
+        ``test_build_app_programs_v14220.py::test_the_beat_and_close_routes``):
+        refused while the session's reply still runs, as the real one is."""
+        from iron_jarvis.hosted import words as W
+        from iron_jarvis.hosted.service import Refused
+
+        if any(t.sid == sid and t.running for t in self.turns.values()):
+            raise Refused(W.RUNNING)
+        self.closed.append(sid)
+        return {"ok": True, "closed": True, "stopped": []}
 
 
 def _night_clock(monkeypatch) -> None:
@@ -591,30 +605,36 @@ async def test_chat_queues_a_night_council_of_coding_tools_and_a_local_only_chat
 # --------------------------------------------------------------------------- #
 
 
-def _accounts(monkeypatch, *, claude_used: float = 96.0, claude_parked: bool = False) -> None:
-    """A stand-in for the account manager's cached snapshot: one Claude Code
-    account ("Main", ``claude_used``% of its 7-day window, or parked at its
-    limit) and one Codex account at 20%. No real account manager runs."""
+def _accounts(monkeypatch, app, tmp_path: Path, *, claude_used: float = 96.0, claude_parked: bool = False) -> None:
+    """A stand-in for the account manager's cached list, turned on (H-22: as
+    the app reads it, so the account a session would start on and the
+    account the night judges come from ONE list): one Claude Code account
+    ("Main", ``claude_used``% of its 7-day window, or parked at its limit)
+    and one Codex account at 20%, each with its home. No real account
+    manager runs."""
     from datetime import timedelta, timezone
 
-    from iron_jarvis.harness import build_accounts as BA
-
     later = (datetime.now(timezone.utc) + timedelta(days=2)).isoformat()
-    profiles = [{"id": "c-main", "provider": "anthropic", "title": "Main", "order": 0},
-                {"id": "x-main", "provider": "openai", "title": "Plus", "order": 0}]
+    homes = {pid: tmp_path / "homes" / pid for pid in ("c-main", "x-main")}
+    for home in homes.values():
+        home.mkdir(parents=True, exist_ok=True)
+    profiles = [{"id": "c-main", "provider": "anthropic", "title": "Main", "order": 0,
+                 "cli": {"home": str(homes["c-main"])}},
+                {"id": "x-main", "provider": "openai", "title": "Plus", "order": 0,
+                 "cli": {"home": str(homes["x-main"])}}]
     states: dict[str, Any] = {
         "c-main": {"windows": [{"kind": "7d", "usedPercent": claude_used, "windowMins": 10080, "resetsAt": later}]},
         "x-main": {"windows": [{"kind": "5h", "usedPercent": 20, "windowMins": 300, "resetsAt": later}]},
     }
     if claude_parked:
         states["c-main"] = {"status": "parked", "parkedUntil": later, "parkedReason": {"kind": "quota-exhausted"}}
-    monkeypatch.setattr(BA, "snapshot", lambda svc: (profiles, states))
+    monkeypatch.setattr(app.state.platform, "iron_proxy", _AccountManager(profiles, states))
 
 
 def test_a_tool_seats_account_at_its_limit_or_the_floor_is_refused_in_words(tmp_path, monkeypatch):
     app = _app(tmp_path, monkeypatch)
     p = app.state.platform
-    _accounts(monkeypatch, claude_used=96.0)
+    _accounts(monkeypatch, app, tmp_path, claude_used=96.0)
     got = CN.window_refusal(p, "claude-code", "")
     assert got.startswith("Claude Code would run on Claude Code (Main), which is at 96% of its 7-day window"), got
     assert "nothing new starts on an account at 95% or more." in got and got.endswith("Nothing started."), got
@@ -622,10 +642,10 @@ def test_a_tool_seats_account_at_its_limit_or_the_floor_is_refused_in_words(tmp_
     assert CN.window_refusal(p, "claude-code", "c-main") == got
     assert CN.window_refusal(p, "codex", "x-main") == "" and CN.window_refusal(p, "codex", "") == ""
     # Under the floor: it starts.
-    _accounts(monkeypatch, claude_used=94.0)
+    _accounts(monkeypatch, app, tmp_path, claude_used=94.0)
     assert CN.window_refusal(p, "claude-code", "") == ""
     # At its usage limit (parked).
-    _accounts(monkeypatch, claude_parked=True)
+    _accounts(monkeypatch, app, tmp_path, claude_parked=True)
     got = CN.window_refusal(p, "claude-code", "")
     assert got.startswith("Claude Code would run on Claude Code (Main), which is at its usage limit until"), got
     # Not known (no account manager): the account's own limit decides.
@@ -643,7 +663,7 @@ async def test_at_night_a_tool_on_an_account_at_96_percent_never_starts_and_the_
     app = _app(tmp_path, monkeypatch)
     _costs(monkeypatch)
     svc = _tools(app)
-    _accounts(monkeypatch, claude_used=96.0)
+    _accounts(monkeypatch, app, tmp_path, claude_used=96.0)
     task = N.add_task(app.state.platform.engine, folder=str(repo), words=TASK, try_on=TOOLS2)
     await night_routes.night_pass(app.state.d)
     ended = await _ended(app, task["id"], 120)
@@ -1022,6 +1042,8 @@ async def test_in_the_day_a_tool_that_says_it_runs_on_an_api_key_is_not_stopped(
         assert claude["state"] == "done" and claude["why"] == "finished", claude
         assert claude["session"] not in svc.interrupted, svc.interrupted
         assert "Stopped" not in str(claude.get("words") or ""), claude
+        # H-22: by day the tools stay open (you may carry a session on).
+        assert svc.closed == [], svc.closed
     finally:
         fake.stop()
 
@@ -1311,3 +1333,538 @@ def test_a_council_asked_for_in_chat_brings_tonights_queue_and_each_says_which_i
     assert "It starts now; for the night shift use night_task_add with `try_on` instead." in start[:700], start
     assert '"ask the council tonight"' in night[:700] and "`try_on`" in night[:700], night
     assert RB.NightTaskAddTool.description == night
+
+
+# --------------------------------------------------------------------------- #
+# H-22 (a fix of 23-e): THE KIND "a night rule is judged on one account and
+# the tool then runs on another". Every night rule that depends on the
+# account is judged on THE ACCOUNT THE TOOL WILL RUN ON, after every step that
+# can change it, and the account chosen for a night seat is never one the
+# rules refuse: the first one that passes, or a refusal in words naming the
+# tool. The account manager is a stand-in of its cached list (no real one
+# runs); Codex's ``codex login status`` is the stand-in above.
+# --------------------------------------------------------------------------- #
+
+#: The account manager's provider for each coding tool the night may start,
+#: and how the account list names that tool's accounts ("Codex (B)").
+PROXY_OF = {"claude-code": "anthropic", "codex": "openai"}
+VENDOR_WORDS = {"claude-code": "Claude Code", "codex": "Codex"}
+#: What each account rule says about the account it refused.
+RULE_WORDS = {"limit": "which is at its usage limit", "floor": "which is at 97% of its 5-hour window",
+              "sign_in": "which must sign in again"}
+
+
+def _later(hours: float = 3.0) -> str:
+    from datetime import timedelta, timezone
+
+    return (datetime.now(timezone.utc) + timedelta(hours=hours)).isoformat()
+
+
+def _state(kind: str, used: float = 20.0) -> dict[str, Any]:
+    """An account's cached state: ``room`` (``used``% of its 5-hour window),
+    at its usage ``limit``, past the ``floor`` (97%), or one that must
+    ``sign_in`` again."""
+    if kind == "limit":
+        return {"status": "parked", "parkedUntil": _later(), "parkedReason": {"kind": "quota-exhausted"}}
+    if kind == "sign_in":
+        return {"status": "unauthenticated"}
+    pct = 97.0 if kind == "floor" else used
+    return {"windows": [{"kind": "5h", "usedPercent": pct, "windowMins": 300, "resetsAt": _later()}]}
+
+
+def _tool_accounts(monkeypatch, app, tmp_path: Path, want: str, kinds: list[str], *,
+                   used: float = 20.0) -> list[dict[str, Any]]:
+    """``want``'s accounts in the account manager's order ("A" first: the
+    Default), each in the state named; the account manager is ON."""
+    profiles: list[dict[str, Any]] = []
+    states: dict[str, Any] = {}
+    for n, kind in enumerate(kinds):
+        title = "ABCD"[n]
+        pid = f"{want}-{title}"
+        home = tmp_path / "homes" / pid
+        home.mkdir(parents=True, exist_ok=True)
+        profiles.append({"id": pid, "provider": PROXY_OF[want], "title": title, "order": n,
+                         "cli": {"home": str(home)}})
+        states[pid] = _state(kind, used)
+    monkeypatch.setattr(app.state.platform, "iron_proxy", _AccountManager(profiles, states))
+    return profiles
+
+
+def _said(want: str, title: str, rule: str) -> str:
+    return f"{VENDOR_WORDS[want]} would run on {VENDOR_WORDS[want]} ({title}), {RULE_WORDS[rule]}"
+
+
+def _seat(app, want: str, parent: Any = None) -> C.Seat:
+    svc = app.state.platform.hosted
+    return CN.night_tool_seat(app.state.platform, svc, want, rows=svc.harnesses(), local_only=False,
+                              caller_pin=None, parent=parent)
+
+
+H22_RULES = ("limit", "floor", "sign_in")
+H22_COLUMNS = ("default", "second", "switched")
+
+
+@pytest.mark.parametrize("want", ["claude-code", "codex"])
+@pytest.mark.parametrize("rule", H22_RULES)
+@pytest.mark.parametrize("column", H22_COLUMNS)
+def test_each_account_rule_is_judged_on_the_account_the_tool_will_run_on(tmp_path, monkeypatch, want, rule,
+                                                                         column):
+    """THE TABLE's account rules (its usage limit, the 95% floor, signed in)
+    for each tool the night may start, on the account a new session would
+    start on (the Default, "A"), on a second account the seat is named on (the
+    session's own: "B"), and on an account the night switched to because the
+    Default was refused by ANOTHER rule ("B" after "A"). Broken there: the
+    tool never starts on it (refused in words naming the tool and that
+    account, or, for an account that must sign in again, this PC's own login
+    as a new session would). Then the next account that passes is the one the
+    seat is kept on, and Codex is asked how it signs in THERE only."""
+    from types import SimpleNamespace
+
+    app = _app(tmp_path, monkeypatch)
+    _costs(monkeypatch)
+    _tools(app)
+    other = "floor" if rule == "sign_in" else "sign_in"  # what moves the seat off the Default
+    kinds = {"default": [rule], "second": ["room", rule], "switched": [other, rule]}[column]
+    profiles = _tool_accounts(monkeypatch, app, tmp_path, want, kinds)
+    parent = (SimpleNamespace(harness=want, account=profiles[1]["id"], account_name="B")
+              if column == "second" else None)
+    if (rule, column) == ("sign_in", "default"):
+        seat = _seat(app, want, parent)
+        assert (seat.account, seat.account_name) == ("default", "this PC's login"), seat
+        assert START_READS == ([(STAND_IN_PROGRAM, None)] if want == "codex" else []), START_READS
+    else:
+        with pytest.raises(C.CouncilRefused) as refused:
+            _seat(app, want, parent)
+        said = str(refused.value)
+        if (rule, column) == ("sign_in", "switched"):
+            # No account can take it; the one the night would have run it on
+            # is the Default, past the floor (the account that must sign in
+            # again is never used).
+            assert said.startswith(_said(want, "A", "floor")), said
+        else:
+            assert said.startswith(_said(want, "A" if column == "default" else "B", rule)), said
+        assert said.endswith("Nothing started."), said
+        assert START_READS == [], "a tool was asked how it signs in on an account the night refused"
+    if column == "second":
+        return  # the seat's own account is never swapped for another
+    START_READS.clear()
+    profiles = _tool_accounts(monkeypatch, app, tmp_path, want, [*kinds, "room"])
+    seat = _seat(app, want, parent)
+    last = profiles[-1]
+    assert (seat.account, seat.account_name) == (last["id"], last["title"]), seat
+    assert (seat.window or {}).get("percent") == 20, seat
+    assert START_READS == ([(STAND_IN_PROGRAM, last["cli"]["home"])] if want == "codex" else []), START_READS
+
+
+async def test_the_validators_probe_codex_never_starts_on_the_97_percent_account_the_night_moves_it_to(
+    tmp_path, monkeypatch,
+):
+    """The validator's probe, through the real night start: the Default Codex
+    account must sign in again, the second is at 97% of its 5-hour window. A
+    new session would start on the second; the night does not start Codex
+    there (it was never asked how it signs in), its row says why, and Claude
+    Code runs. Queued meanwhile: the queue does not read the floor (a window
+    may reset by night)."""
+    repo = make_calc_repo(tmp_path / "proj")
+    app = _app(tmp_path, monkeypatch)
+    _costs(monkeypatch)
+    svc = _tools(app)
+    _tool_accounts(monkeypatch, app, tmp_path, "codex", ["sign_in", "floor"])
+    status, task = await _queue(app, repo, TOOLS2)
+    assert status == 201, task
+    await night_routes.night_pass(app.state.d)
+    ended = await _ended(app, task["id"], 120)
+    items = {i["tool"]: i for i in _card(app, ended)["items"]}
+    assert [b["harness"] for b in svc.created] == ["claude-code"], svc.created
+    assert items["codex"]["words"].startswith("Did not start: " + _said("codex", "B", "floor")), items["codex"]
+    assert items["claude-code"]["state"] == "done", items["claude-code"]
+    assert START_READS == [], START_READS
+
+
+async def test_claude_code_has_the_same_shape_and_never_starts_on_the_97_percent_account(tmp_path, monkeypatch):
+    """Checked, not assumed: Claude Code's session also starts on the first
+    account that can take work, so the floor read on its Default missed the
+    second account at 97%. Through the real night start it does not start
+    there; Codex runs."""
+    repo = make_calc_repo(tmp_path / "proj")
+    app = _app(tmp_path, monkeypatch)
+    _costs(monkeypatch)
+    svc = _tools(app)
+    _tool_accounts(monkeypatch, app, tmp_path, "claude-code", ["sign_in", "floor"])
+    status, task = await _queue(app, repo, TOOLS2)
+    assert status == 201, task
+    await night_routes.night_pass(app.state.d)
+    ended = await _ended(app, task["id"], 120)
+    items = {i["tool"]: i for i in _card(app, ended)["items"]}
+    assert [b["harness"] for b in svc.created] == ["codex"], svc.created
+    assert items["claude-code"]["words"].startswith("Did not start: " + _said("claude-code", "B", "floor")), \
+        items["claude-code"]
+    assert items["codex"]["state"] == "done", items["codex"]
+
+
+async def test_at_night_a_tool_whose_default_is_past_the_floor_starts_on_the_next_account_and_is_kept_there(
+    tmp_path, monkeypatch,
+):
+    """Through the real night start: Claude Code's Default is at 97%, its
+    second account has room. It starts on the second, and its session is
+    MADE on that account (never chosen again when the session is made)."""
+    repo = make_calc_repo(tmp_path / "proj")
+    app = _app(tmp_path, monkeypatch)
+    _costs(monkeypatch)
+    svc = _tools(app)
+    _tool_accounts(monkeypatch, app, tmp_path, "claude-code", ["floor", "room"])
+    status, task = await _queue(app, repo, TOOLS2)
+    assert status == 201, task
+    await night_routes.night_pass(app.state.d)
+    ended = await _ended(app, task["id"], 120)
+    items = {i["tool"]: i for i in _card(app, ended)["items"]}
+    made = {b["harness"]: b for b in svc.created}
+    assert sorted(made) == ["claude-code", "codex"], svc.created
+    assert made["claude-code"]["account"] == "claude-code-B", made["claude-code"]
+    assert items["claude-code"]["state"] == "done", items["claude-code"]
+
+
+@pytest.mark.parametrize("want", ["claude-code", "codex"])
+def test_an_account_the_seat_is_named_on_that_is_off_or_not_listed_is_refused_in_words(tmp_path, monkeypatch,
+                                                                                         want):
+    from types import SimpleNamespace
+
+    app = _app(tmp_path, monkeypatch)
+    _costs(monkeypatch)
+    _tools(app)
+    profiles = _tool_accounts(monkeypatch, app, tmp_path, want, ["room", "room"])
+    profiles[1]["enabled"] = False
+    for pid, words in ((profiles[1]["id"], f"{VENDOR_WORDS[want]} would run on {VENDOR_WORDS[want]} (B), which is "
+                                           "turned off in your accounts (Settings › Connections)."),
+                       (f"{want}-gone", f"{VENDOR_WORDS[want]} would run on an account that is not one of your "
+                                        f"{VENDOR_WORDS[want]} accounts (Settings › Connections).")):
+        with pytest.raises(C.CouncilRefused) as refused:
+            _seat(app, want, SimpleNamespace(harness=want, account=pid, account_name=""))
+        assert str(refused.value).startswith(words) and str(refused.value).endswith("Nothing started."), refused.value
+    assert START_READS == []
+
+
+@pytest.mark.parametrize("want", ["claude-code", "codex"])
+@pytest.mark.parametrize("column", H22_COLUMNS)
+def test_the_rules_read_per_tool_or_from_this_pcs_environment_refuse_on_every_account(tmp_path, monkeypatch, want,
+                                                                                     column):
+    """Plan or pay per use is read per tool (``cost_type(provider, "")``: the
+    same for every account of it), and this PC's environment is where every
+    login's environment starts (an account only REMOVES names, never adds
+    one): each refuses the tool whatever account it would run on."""
+    from types import SimpleNamespace
+
+    app = _app(tmp_path, monkeypatch)
+    _tools(app)
+    kinds = {"default": ["room"], "second": ["room", "room"], "switched": ["sign_in", "room"]}[column]
+    profiles = _tool_accounts(monkeypatch, app, tmp_path, want, kinds)
+    parent = (SimpleNamespace(harness=want, account=profiles[1]["id"], account_name="B")
+              if column == "second" else None)
+    _costs(monkeypatch, **{W_PROVIDER[want]: "pay"})
+    with pytest.raises(C.CouncilRefused) as refused:
+        _seat(app, want, parent)
+    assert str(refused.value).startswith(f"{VENDOR_WORDS[want]} is pay per use"), refused.value
+    _costs(monkeypatch)
+    name, value = ("ANTHROPIC_BASE_URL", LOCAL_ADDRESS) if want == "claude-code" else ("CODEX_API_KEY", PLACEHOLDER)
+    monkeypatch.setenv(name, value)
+    with pytest.raises(C.CouncilRefused) as refused:
+        _seat(app, want, parent)
+    assert f"({name})" in str(refused.value) and PLACEHOLDER not in str(refused.value), refused.value
+    assert START_READS == []
+
+
+#: Each tool's provider (the cost table's key).
+W_PROVIDER = {"claude-code": "claude-cli", "codex": "codex-cli"}
+
+
+@pytest.mark.parametrize("column", H22_COLUMNS)
+def test_at_night_codex_is_asked_how_it_signs_in_on_the_account_it_will_run_on_and_nowhere_else(
+    tmp_path, monkeypatch, column,
+):
+    """The sign-in method (Codex's own ``codex login status``) is read in the
+    home of the account the account rules chose, after the seat is kept on
+    it: an API key there refuses it; the other accounts' homes and this PC's
+    own login are never what decides."""
+    from types import SimpleNamespace
+
+    app = _app(tmp_path, monkeypatch)
+    _costs(monkeypatch)
+    _tools(app)
+    kinds = {"default": ["room", "room"], "second": ["room", "room"], "switched": ["floor", "room"]}[column]
+    profiles = _tool_accounts(monkeypatch, app, tmp_path, "codex", kinds)
+    runs_on = profiles[0] if column == "default" else profiles[1]
+    parent = (SimpleNamespace(harness="codex", account=profiles[1]["id"], account_name="B")
+              if column == "second" else None)
+    for p in profiles:
+        CODEX_SAYS[p["cli"]["home"]] = "Logged in using ChatGPT"
+    CODEX_SAYS[None] = "Logged in using ChatGPT"
+    CODEX_SAYS[runs_on["cli"]["home"]] = API_KEY_SAYS
+    with pytest.raises(C.CouncilRefused) as refused:
+        _seat(app, "codex", parent)
+    assert str(refused.value).startswith("Codex is signed in with an API key"), refused.value
+    assert START_READS == [(STAND_IN_PROGRAM, runs_on["cli"]["home"])], START_READS
+
+
+@pytest.mark.parametrize("want", ["claude-code", "codex"])
+def test_the_account_group_is_judged_on_the_account_it_picks_and_never_one_outside_it(tmp_path, monkeypatch, want):
+    """A session on an account in a group: a tool seat runs only on an
+    account of that group (``handoff.helper_account``), the first that can
+    take work; the night's rules judge THAT account. One outside the group is
+    never used, even with room; a group whose accounts are all past the floor
+    is refused."""
+    from types import SimpleNamespace
+
+    app = _app(tmp_path, monkeypatch)
+    _costs(monkeypatch)
+    _tools(app)
+    profiles = _tool_accounts(monkeypatch, app, tmp_path, want, ["room", "floor", "room"])
+    other = "codex" if want == "claude-code" else "claude-code"
+    parent = SimpleNamespace(harness=other, account="own-session-account", account_name="Own")
+    # The group: the session's own account and this tool's B and C (never A).
+    app.state.platform.config.account_groups = {"Work": ["own-session-account", profiles[1]["id"], profiles[2]["id"]]}
+    seat = _seat(app, want, parent)
+    assert seat.account == profiles[2]["id"], seat  # B is past the floor, A is outside the group
+    app.state.platform.config.account_groups = {"Work": ["own-session-account", profiles[1]["id"]]}
+    with pytest.raises(C.CouncilRefused) as refused:
+        _seat(app, want, parent)
+    assert "“Work” account group" in str(refused.value) and str(refused.value).endswith("Nothing started."), \
+        refused.value
+
+
+async def test_the_list_and_the_queue_judge_the_sign_in_where_the_tool_would_sign_in(tmp_path, monkeypatch):
+    """Tonight's list and the queue judge "signed in" on the login a new
+    session would sign in on: signed out on this PC but one of your accounts
+    can run it is offered and queued (as Build › Code offers it), and the
+    night's start keeps it on that account; with no account that can, this
+    PC's own sign-in decides. Codex's kept reading of this PC's login judges
+    only a Codex that would run on this PC's login (on one of your accounts
+    the start asks it there)."""
+    repo = make_calc_repo(tmp_path / "proj")
+    app = _app(tmp_path, monkeypatch)
+    _costs(monkeypatch)
+    svc = _tools(app)
+
+    async def listed() -> dict:
+        status, out = await asgi(app, "GET", "/build/night/council-tools")
+        assert status == 200, out
+        return {t["id"]: t for t in out["tools"]}
+
+    for want in ("claude-code", "codex"):
+        svc.signed_out = (want,)
+        profiles = _tool_accounts(monkeypatch, app, tmp_path, want, ["sign_in", "room"])
+        assert (await listed())[want]["night"] is True, want
+        seat = _seat(app, want)
+        assert seat.account == profiles[1]["id"], seat
+        status, out = await _queue(app, repo, TOOLS2, words=f"task for {want}")
+        assert status == 201, out
+        # Every account must sign in again and this PC is signed out: nowhere to sign in.
+        _tool_accounts(monkeypatch, app, tmp_path, want, ["sign_in"])
+        assert want not in await listed(), want
+        status, out = await _queue(app, repo, TOOLS2, words=f"another task for {want}")
+        assert status == 409 and out["detail"].startswith(f"{VENDOR_WORDS[want]} is not signed in"), out
+        with pytest.raises(C.CouncilRefused) as refused:
+            _seat(app, want)
+        assert str(refused.value).startswith(f"{VENDOR_WORDS[want]} is not signed in"), refused.value
+    svc.signed_out = ()
+    # This PC's own Codex says it is on an API key; Codex would run on your account.
+    _codex_sign_in(monkeypatch, API_KEY_SAYS)
+    _tool_accounts(monkeypatch, app, tmp_path, "codex", ["room"])
+    assert (await listed())["codex"]["night"] is True
+    status, out = await _queue(app, repo, TOOLS2, words="a third task")
+    assert status == 201, out
+    # On this PC's own login (no Codex account), this PC's reading decides.
+    monkeypatch.setattr(app.state.platform, "iron_proxy", _AccountManager([]))
+    row = (await listed())["codex"]
+    assert row["night"] is False and row["why"].startswith("Codex is signed in with an API key"), row
+
+
+def test_codex_named_on_one_of_your_accounts_with_no_home_to_ask_in_does_not_start(tmp_path, monkeypatch):
+    """The account is listed and passes every account rule, but the account
+    manager's list gives no home to run Codex from: Codex cannot be asked how
+    it signs in THERE, and this PC's own login is never asked in its place."""
+    from types import SimpleNamespace
+
+    app = _app(tmp_path, monkeypatch)
+    _costs(monkeypatch)
+    _tools(app)
+    profiles = _tool_accounts(monkeypatch, app, tmp_path, "codex", ["room", "room"])
+    del profiles[1]["cli"]
+    with pytest.raises(C.CouncilRefused) as refused:
+        _seat(app, "codex", SimpleNamespace(harness="codex", account=profiles[1]["id"], account_name="B"))
+    assert str(refused.value).startswith("Iron Jarvis could not read how Codex is signed in"), refused.value
+    assert START_READS == []
+    # A new session's own choice skips an account with no home (as
+    # ``pane_accounts._first_free_from_cache`` does): the next one; none has
+    # one: this PC's own login, asked there.
+    del profiles[0]["cli"]
+    assert _seat(app, "codex").account == "default"
+    assert START_READS == [(STAND_IN_PROGRAM, None)], START_READS
+    START_READS.clear()
+    profiles.append(_codex_account(tmp_path, "codex-C", "C", 2))
+    assert _seat(app, "codex").account == "codex-C"
+    assert START_READS == [(STAND_IN_PROGRAM, profiles[2]["cli"]["home"])], START_READS
+
+
+@pytest.mark.parametrize("want", ["claude-code", "codex"])
+def test_a_step_that_moves_the_seat_after_the_choice_is_read_again(tmp_path, monkeypatch, want):
+    """The account is read again on the seat AS IT WILL RUN, after the last
+    step that can change it: a step that moved the seat to an account past
+    the floor (here a stand-in for Codex's sign-in ask, and for the seat
+    kept on its login) never starts there."""
+    from dataclasses import replace
+
+    app = _app(tmp_path, monkeypatch)
+    _costs(monkeypatch)
+    _tools(app)
+    profiles = _tool_accounts(monkeypatch, app, tmp_path, want, ["room", "floor"])
+    moved = profiles[1]["id"]
+    if want == "codex":
+        monkeypatch.setattr(CN, "start_sign_in", lambda platform, seat, login=None: replace(seat, account=moved))
+    else:
+        monkeypatch.setattr(CN, "_kept_on", lambda platform, seat, login: replace(seat, account=moved))
+    with pytest.raises(C.CouncilRefused) as refused:
+        _seat(app, want)
+    assert str(refused.value).startswith(_said(want, "B", "floor")), refused.value
+
+
+async def test_queued_while_this_pc_is_signed_out_on_an_account_near_its_limit_the_night_still_refuses(
+    tmp_path, monkeypatch,
+):
+    """The queue does not read the limits (a window may reset by night), so a
+    tool signed out on this PC whose only account is at 97% is queued (it
+    would sign in on that account); by night that account is still at 97%:
+    the tool does not start, in words naming it and that account."""
+    repo = make_calc_repo(tmp_path / "proj")
+    app = _app(tmp_path, monkeypatch)
+    _costs(monkeypatch)
+    svc = _tools(app)
+    svc.signed_out = ("claude-code",)
+    _tool_accounts(monkeypatch, app, tmp_path, "claude-code", ["floor"])
+    status, task = await _queue(app, repo, TOOLS2)
+    assert status == 201, task
+    await night_routes.night_pass(app.state.d)
+    ended = await _ended(app, task["id"], 120)
+    items = {i["tool"]: i for i in _card(app, ended)["items"]}
+    assert [b["harness"] for b in svc.created] == ["codex"], svc.created
+    assert items["claude-code"]["words"].startswith("Did not start: " + _said("claude-code", "A", "floor")), \
+        items["claude-code"]
+
+
+# --------------------------------------------------------------------------- #
+# H-22: four promises no test reached (each break below was run and seen red)
+# --------------------------------------------------------------------------- #
+
+
+def test_the_floor_is_95_percent_of_a_window_94_9_starts_and_95_does_not(tmp_path, monkeypatch):
+    app = _app(tmp_path, monkeypatch)
+    _costs(monkeypatch)
+    _tools(app)
+    p = app.state.platform
+    _tool_accounts(monkeypatch, app, tmp_path, "claude-code", ["room"], used=94.9)
+    assert CN.window_refusal(p, "claude-code", "claude-code-A") == ""
+    assert _seat(app, "claude-code").account == "claude-code-A"
+    _tool_accounts(monkeypatch, app, tmp_path, "claude-code", ["room"], used=95.0)
+    got = CN.window_refusal(p, "claude-code", "claude-code-A")
+    assert got.startswith("Claude Code would run on Claude Code (A), which is at 95% of its 5-hour window"), got
+    with pytest.raises(C.CouncilRefused) as refused:
+        _seat(app, "claude-code")
+    assert str(refused.value) == got
+
+
+async def test_at_night_codex_whose_sign_in_check_breaks_does_not_start(tmp_path, monkeypatch):
+    """"Cannot tell" never starts: the night's own ask of Codex breaking (not
+    a timeout the probe answers, an error in the ask itself) refuses it."""
+    repo = make_calc_repo(tmp_path / "proj")
+    app = _app(tmp_path, monkeypatch)
+    _costs(monkeypatch)
+    svc = _tools(app)
+    status, task = await _queue(app, repo, TOOLS2)
+    assert status == 201, task
+
+    def broken(*_a, **_kw):  # noqa: ANN002, ANN003
+        raise RuntimeError("the status read broke")
+
+    monkeypatch.setattr(cli_auth.DEFAULT_PROBE, "read_in", broken)
+    await night_routes.night_pass(app.state.d)
+    ended = await _ended(app, task["id"], 120)
+    items = {i["tool"]: i for i in _card(app, ended)["items"]}
+    assert [b["harness"] for b in svc.created] == ["claude-code"], svc.created
+    assert items["codex"]["words"].startswith(
+        "Did not start: Iron Jarvis could not read how Codex is signed in when the night started it"), items["codex"]
+
+
+async def test_a_local_only_night_councils_reviewer_is_never_a_cloud_model(tmp_path, monkeypatch):
+    """A Local only task's council at night: the user's model team reviewer
+    runs on Claude Code (the cloud), so the night seats NO reviewer (the
+    attempts are never shown to it, and no review is on the card)."""
+    repo = make_calc_repo(tmp_path / "proj")
+    app = _app(tmp_path, monkeypatch)
+    _costs(monkeypatch)
+    _tools(app)
+    from tests.test_build_attempts_v1397 import write
+
+    world = wire_models(app, monkeypatch, World({"ollama": [write("w1", "calc.py", FIXED), "Fixed add().",
+                                                            "1. met: add() adds."]}))
+    p = app.state.platform
+    p.agents_registry.register("rex", "You review.", [], provider="claude-cli", model="", roles=["review"])
+    jobs: list[Any] = []
+
+    async def reviewer(platform, job):  # noqa: ANN001
+        jobs.append(job)
+        raise AssertionError("a Local only task's attempts reached a reviewer")
+
+    monkeypatch.setattr(C, "REVIEWER", reviewer)
+    say_yes_to_the_check(app, repo)
+    task = N.add_task(p.engine, folder=str(repo), words=TASK, local_only=True,
+                      try_on=[{"provider": LOCAL[0], "model": LOCAL[1]}, {"tool": "claude-code"}])
+    await night_routes.night_pass(app.state.d)
+    ended = await _ended(app, task["id"], 120)
+    card = _card(app, ended)
+    items = {i["id"]: i for i in card["items"]}
+    assert items["try1"]["proof"]["tests"] == "passed", items["try1"]
+    assert items["try2"]["words"].startswith("Did not start:") and "Local only" in items["try2"]["words"], items
+    assert "review" not in card, card.get("review")
+    assert jobs == [] and not [c for c in world.calls if c["provider"] == "claude-cli"], world.calls
+
+
+async def test_at_night_each_coding_tool_is_closed_when_its_attempt_ends(tmp_path, monkeypatch):
+    """The window's end: a night task's attempts end inside the window (each
+    at its time limit at the latest), and a tool attempt that ended leaves
+    nothing running: its coding tool and everything it started are closed
+    (``close_tool``: the tree kill through ``core/procs``, pinned with real
+    stand-in processes by ``test_build_app_programs_v14220.py``), the one that
+    finished and the one stopped at its time limit alike, each once its reply
+    has ended."""
+    repo = make_calc_repo(tmp_path / "proj")
+    app = _app(tmp_path, monkeypatch)
+    _costs(monkeypatch)
+    svc = _tools(app, hang=("claude-code",))
+    monkeypatch.setattr(C, "_time_limit", lambda plan: 0.0)
+    status, task = await _queue(app, repo, TOOLS2)
+    assert status == 201, task
+    await night_routes.night_pass(app.state.d)
+    ended = await _ended(app, task["id"], 60)
+    items = {i["tool"]: i for i in _card(app, ended)["items"]}
+    assert items["codex"]["state"] == "done" and items["claude-code"]["state"] == "stopped", items
+    assert sorted(svc.closed) == sorted(items[t]["session"] for t in ("claude-code", "codex")), svc.closed
+
+
+async def test_at_night_a_coding_tool_that_runs_past_its_time_limit_is_stopped(tmp_path, monkeypatch):
+    """Each tool attempt has a time limit (the task's minutes at night): one
+    still working when it is reached is told to stop and ends "time limit".
+    The limit is injected (none left), never waited out."""
+    repo = make_calc_repo(tmp_path / "proj")
+    app = _app(tmp_path, monkeypatch)
+    _costs(monkeypatch)
+    svc = _tools(app, hang=("claude-code",))
+    monkeypatch.setattr(C, "_time_limit", lambda plan: 0.0)
+    status, task = await _queue(app, repo, TOOLS2)
+    assert status == 201, task
+    await night_routes.night_pass(app.state.d)
+    assert await until(lambda: any(t.status == "interrupted" for t in svc.turns.values()), 30), \
+        "a coding tool past its time limit was never stopped"
+    ended = await _ended(app, task["id"], 60)
+    items = {i["tool"]: i for i in _card(app, ended)["items"]}
+    claude = items["claude-code"]
+    assert claude["session"] in svc.interrupted, (claude, svc.interrupted)
+    assert claude["state"] == "stopped" and claude["words"].startswith("Stopped at the session's time limit"), claude
