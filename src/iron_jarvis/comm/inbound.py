@@ -318,6 +318,8 @@ _PRESS_QUIET = frozenset({"approval_answered", "approval_expired", "answer_super
 _PRESS_DONE = frozenset({"approval_answered", "answered", "voice_answered", "voice_asked",
                          "file_sent", "file_send_failed", "file_kept",
                          "code_started", "code_queued", "code_not_now", "code_card"})
+#: 12-c: the pressed Start's button when the other computer did not answer.
+CODE_NOT_CONFIRMED = "Not confirmed"
 #: The answers after which the buttons say it was already answered.
 _PRESS_GONE = frozenset({"approval_expired", "answer_superseded", "answer_expired", "file_gone",
                          "code_gone"})
@@ -3704,11 +3706,12 @@ class InboundPoller:
         else:
             reply, outcome = await PC.start_from_card(self.platform, who, prompt)
         # 12-c: "unknown" — the other computer did not answer, so whether it
-        # took the work is not known (no press label says either way).
+        # took the work is not known: its button says so, never "Starting".
         status = {"started": "code_started", "queued": "code_queued",
                   "unknown": "code_unknown"}.get(outcome, "code_refused")
         extra = ({"press_label": "Not started"} if status == "code_refused"
-                 else {"press_label": "Queued"} if status == "code_queued" else {})
+                 else {"press_label": "Queued"} if status == "code_queued"
+                 else {"press_label": CODE_NOT_CONFIRMED} if status == "code_unknown" else {})
         return await self._answer_reply(
             name, ch, msg, display, chat_on, original_text, reply, status, **extra,
         )

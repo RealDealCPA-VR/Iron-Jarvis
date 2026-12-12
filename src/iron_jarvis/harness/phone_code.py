@@ -926,17 +926,23 @@ def _stopped_by_you(task: dict[str, Any]) -> bool:
                for n in task.get("notes") or [])
 
 
-def _onto_phone_chat(thread_store: Any, ch: Any, channel: str, sender: str, asked_in: str, words: str) -> str:
+def _onto_phone_chat(thread_store: Any, ch: Any, channel: str, sender: str, asked_in: str, words: str,
+                     extra: "dict[str, Any] | None" = None) -> str:
     """The line onto the phone chat on the PC (:func:`deliver`): the chat that
     asked (``report_json``'s ``thread_id``) while it still exists; else, only
     while this destination's two-way CHAT is on, the sender's chat as the
     poller resolves it (made on first contact, as a message would make it). A
     command-only destination keeps no chat on the PC (the poller's
-    ``_answer_reply`` appends only with chat on), so this makes none. Returns
-    the chat's id, or "" when no chat heard it. Raises what the store raises."""
+    ``_answer_reply`` appends only with chat on), so this makes none.
+    ``extra`` (12-c): the line's ``panelWho``/``panelKind`` when its words
+    are ANOTHER computer's, so the next turn reads them labelled and fenced
+    (``CommThreadStore.history_body``, ``chat_refs.fence_agent_lines``).
+    Returns the chat's id, or "" when no chat heard it. Raises what the store
+    raises."""
+    labelled: dict[str, Any] = {"extra": extra} if extra else {}
     if asked_in:
         try:
-            thread_store.append(asked_in, "assistant", words)
+            thread_store.append(asked_in, "assistant", words, **labelled)
             return asked_in
         except ValueError:  # that chat was deleted on the PC: as below
             pass
@@ -947,7 +953,7 @@ def _onto_phone_chat(thread_store: Any, ch: Any, channel: str, sender: str, aske
     if not chat_on:
         return ""
     tid = thread_store.resolve(channel, sender, "").id
-    thread_store.append(tid, "assistant", words)
+    thread_store.append(tid, "assistant", words, **labelled)
     return tid
 
 
@@ -990,14 +996,16 @@ def deliver(event: Any, *, notifier: Any, thread_store: Any, engine: Any, config
         return {"ok": False, "why": "failed"}
 
 
-def tell_report(report: dict[str, str], words: str, *, notifier: Any, thread_store: Any) -> dict[str, Any]:
+def tell_report(report: dict[str, str], words: str, *, notifier: Any, thread_store: Any,
+                extra: "dict[str, Any] | None" = None) -> dict[str, Any]:
     """ONE line, "Iron Jarvis: …", to the phone chat ``report`` names (12-a's
     ``{channel, sender_id, thread_id, reply_to}``) — its destination still set
     up and two-way, the sender still allowed (fail-closed, as the poller) —
     and onto that phone chat on the PC (:func:`_onto_phone_chat`). :func:`deliver`
     and, since 12-c, the ending of work on another computer
-    (``peer_code.ending_came_home``) both tell through it. BLOCKING (it
-    sends); never raises."""
+    (``peer_code.ending_came_home``, with ``extra`` naming that computer, so
+    its words are never read as Iron Jarvis's own) both tell through it.
+    BLOCKING (it sends); never raises."""
     try:
         channel = report.get("channel", "")
         sender = report.get("sender_id", "")
@@ -1014,7 +1022,8 @@ def tell_report(report: dict[str, str], words: str, *, notifier: Any, thread_sto
         tid = ""
         if thread_store is not None:
             try:
-                tid = _onto_phone_chat(thread_store, ch, channel, sender, report.get("thread_id", ""), words)
+                tid = _onto_phone_chat(thread_store, ch, channel, sender, report.get("thread_id", ""), words,
+                                       extra=extra)
             except Exception:  # noqa: BLE001 — the phone still hears it
                 log.warning("a phone line could not land on the phone chat", exc_info=True)
         from ..comm.prompts import _send_chunked_sync

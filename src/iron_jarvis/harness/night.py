@@ -343,6 +343,28 @@ PEER_QUEUED_REMOVE = (
     "Another of your computers is waiting to hear how this task ends. Cancel it first (it then hears it "
     "was stopped), then remove it."
 )
+#: Said when such a task has ended but that computer has not heard how yet.
+PEER_ENDING_OWED_REMOVE = (
+    "Another of your computers has not heard yet how this task ended. Iron Jarvis keeps trying to tell it "
+    "for up to seven days; the task can be removed once it has heard, or after that."
+)
+
+
+def peer_ending_owed(row: Any) -> bool:
+    """Is ``row`` a task a paired computer started whose ending that
+    computer has not had yet (its answer neither sent nor let go:
+    ``report_json``'s ``answer.state``, ``harness/peer_code.send_ending``)?
+    Such a row is never removed or pruned: the ending and the key it goes
+    home with would be lost. Unreadable: owed. Pure."""
+    if not str(getattr(row, "asked_from", "") or "").startswith(ASKED_FROM_PEER):
+        return False
+    try:
+        raw = json.loads(str(getattr(row, "report_json", "") or "") or "{}")
+    except (TypeError, ValueError):
+        return True
+    answer = raw.get("answer") if isinstance(raw, dict) else None
+    state = str(answer.get("state") or "") if isinstance(answer, dict) else ""
+    return state not in ("sent", "final")  # task_door.REPLY_SENT, REPLY_FINAL
 
 
 def _from_computer(row: Any) -> str:
@@ -635,6 +657,9 @@ def _prune_ended(db: Any, *, keep: int) -> None:
     for row in rows:
         if total <= keep:
             break
+        if peer_ending_owed(row):
+            # 12-c: an ending another computer has not had yet stays.
+            continue
         db.delete(row)
         total -= 1
     db.commit()
@@ -750,8 +775,10 @@ def _board_edit_refusal(row: Any, changes: dict[str, Any]) -> None:
 
 
 def remove_task(engine: Any, task_id: str) -> None:
-    """Remove a task that is not running. BLOCKING."""
-    with session_scope(engine) as db:
+    """Remove a task that is not running. The check and the delete are one
+    transaction under the record lock (the ending's answer is written under
+    it: ``peer_code._write_answer``). BLOCKING."""
+    with _RECORD_LOCK, session_scope(engine) as db:
         row = db.get(NightTaskRecord, str(task_id or ""))
         if row is None:
             raise NightRefused(NOT_FOUND, 404)
@@ -761,6 +788,11 @@ def remove_task(engine: Any, task_id: str) -> None:
             # Next leaps 12-c: the computer that asked waits to hear how it
             # ends; Cancel tells it, a removal could not.
             raise NightRefused(PEER_QUEUED_REMOVE, 409)
+        if peer_ending_owed(row):
+            # ...and once it ended, until that computer has its ending (or
+            # it was let go after seven days): the ending and its key go
+            # with the row.
+            raise NightRefused(PEER_ENDING_OWED_REMOVE, 409)
         db.delete(row)
         db.commit()
 

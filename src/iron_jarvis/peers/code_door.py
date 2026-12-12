@@ -100,6 +100,20 @@ def _drop(engine: Any, task_id: str) -> bool:
         return bool(getattr(res, "rowcount", 0))
 
 
+def _stop_one(d: Any, task_id: str) -> None:
+    """Stop ONE task this door added that the night loop already started
+    (the Tonight list's own Cancel). BLOCKING; never raises."""
+    from ..daemon.routes.night import cancel_night_task
+    from ..harness import night as N
+
+    try:
+        cancel_night_task(d, str(task_id))
+    except N.NightRefused:
+        pass
+    except Exception:  # noqa: BLE001
+        log.warning("night task %s could not be stopped", task_id, exc_info=True)
+
+
 def register(app: FastAPI, d: Any) -> None:
     """Install the two routes (called from ``daemon/routes/peers.register``)."""
     from ..agents import task_door as td
@@ -161,9 +175,15 @@ def register(app: FastAPI, d: Any) -> None:
         if folder is None:
             raise HTTPException(status_code=403, detail=not_listed_words(await _this_name()))
         await _heard(peer, request)
+
+        def _wire(words: str) -> str:
+            # Only the folder's last two parts leave this computer, whatever
+            # a check's words name (a folder moved away names its whole path).
+            return PCD.off_the_wire(words, folder["path"], str(getattr(platform.config, "home", "") or ""))
+
         why = await PC.problem(platform, folder["path"], body["words"], local_only=body["local_only"])
         if why:
-            return JSONResponse(status_code=409, content={"detail": why})
+            return JSONResponse(status_code=409, content={"detail": _wire(why)})
         if body["check"]:
             card = await asyncio.to_thread(
                 PC.card_words, platform, folder["name"], folder["path"], body["words"], body["when"])
@@ -185,7 +205,7 @@ def register(app: FastAPI, d: Any) -> None:
                 local_only=body["local_only"],
             ))
         except N.NightRefused as exc:
-            return JSONResponse(status_code=409, content={"detail": str(exc)})
+            return JSONResponse(status_code=409, content={"detail": _wire(str(exc))})
         tid = str(task["id"])
         try:
             await asyncio.to_thread(td.store_reply_token, platform.secrets, tid, body["reply_token"], peer.name)
@@ -194,15 +214,19 @@ def register(app: FastAPI, d: Any) -> None:
             await asyncio.to_thread(_drop, platform.engine, tid)
             return JSONResponse(status_code=503, content={"detail": NOT_KEPT})
         # The switch and the list read AGAIN now the task exists: turned off
-        # in between, the task goes (or stops, if it already started).
+        # in between, the task goes and the request is refused; if the night
+        # loop already started it, THIS task stops (never that computer's
+        # other work: only this folder may have left the list) and it is
+        # answered as started, so its "Stopped" goes home like any ending.
         fresh = await asyncio.to_thread(lambda: store_for(platform).get_by_id(str(peer.id)))
         still = fresh is not None and A.may(fresh, A.CODE) and any(
             f["id"] == folder["id"] for f in await asyncio.to_thread(PCD.listed_folders, platform, fresh))
         if not still:
-            if not await asyncio.to_thread(_drop, platform.engine, tid):
-                await asyncio.to_thread(PCD.stop_work_of, d, peer)
-            await asyncio.to_thread(td._forget_reply_token, platform.secrets, tid)  # noqa: SLF001
-            raise HTTPException(status_code=403, detail=A.switch_off_words(A.CODE, await _this_name(), peer.name))
+            if await asyncio.to_thread(_drop, platform.engine, tid):
+                await asyncio.to_thread(td._forget_reply_token, platform.secrets, tid)  # noqa: SLF001
+                raise HTTPException(status_code=403,
+                                    detail=A.switch_off_words(A.CODE, await _this_name(), peer.name))
+            await asyncio.to_thread(_stop_one, d, tid)
         from ..daemon.routes.night import wake_night_loop
 
         wake_night_loop()
@@ -215,5 +239,5 @@ def register(app: FastAPI, d: Any) -> None:
         log.info("coding work from %s kept as night task %s", peer.name, tid)
         return JSONResponse(status_code=202, content={
             "ok": True, "id": tid, "started": "queued" if (tonight or wait) else "started",
-            "wait": wait.strip(), "window": window,
+            "wait": _wire(wait.strip()), "window": window,
         })

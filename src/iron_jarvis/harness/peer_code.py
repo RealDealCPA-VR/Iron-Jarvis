@@ -57,6 +57,15 @@ ENDED = "ended"
 #: A night task's state, as the answer's ``outcome`` says it.
 _OUTCOME = {"done": "done", "needs_you": "needs_you", "failed": "failed", "stopped": "stopped"}
 
+#: An absolute path inside words that leave one computer for the other: a
+#: drive path, a share, or a POSIX path of two parts or more (never a web
+#: address, a branch name or "2/3"). :func:`off_the_wire`.
+_ABS_PATH = re.compile(
+    r"(?<![\w.~/\\-])(?:[A-Za-z]:[\\/]|\\\\[^\s\\/]+[\\/]|/(?=[^\s/]+/))[^\s\"'`<>|*?]*"
+)
+#: What may follow a path's last part when it is matched exactly.
+_PATH_END = r"(?![^\\/\s\"'`<>|*?.,;:)\]])"
+
 _THIS_PC = frozenset({"this pc", "this computer", "here", "this one", "this machine"})
 _LEAD = re.compile(r"^(?:on\s+|at\s+)?(?:the|my|our)\s+", re.IGNORECASE)
 _TAIL = re.compile(r"\s+(?:pc|computer|machine)$", re.IGNORECASE)
@@ -119,6 +128,30 @@ def start_switch_off_words(caller: str) -> str:
 
 def start_folder_off_words(caller: str) -> str:
     return f"This folder is no longer one {caller} may start coding work in, so it did not start."
+
+
+def off_the_wire(text: Any, *paths: Any) -> str:
+    """``text`` with every absolute path in it cut to its last two parts
+    (``phone_code.where_words``): first each of ``paths`` exactly (a folder
+    whose path has spaces, either slash, any case), then any other absolute
+    path. Every sentence the code door or an ending sends to the other
+    computer, and every refusal or ending this computer tells its phone,
+    goes through it; never a card (it quotes the user's exact words). Pure."""
+    from .phone_code import where_words
+
+    out = str(text or "")
+    if not out:
+        return out
+    for raw in paths:
+        path = str(raw or "").strip().rstrip("\\/")
+        parts = [p for p in re.split(r"[\\/]+", path) if p]
+        if len(parts) < 2:
+            continue
+        lead = r"[\\/]+" if path[:1] in "\\/" else ""
+        exact = re.compile(lead + r"[\\/]+".join(re.escape(p) for p in parts) + _PATH_END, re.IGNORECASE)
+        short = where_words(path)
+        out = exact.sub(lambda _m, s=short: s, out)
+    return _ABS_PATH.sub(lambda m: where_words(m.group(0)), out)
 
 
 # --------------------------------------------------------------------------- #
@@ -228,7 +261,9 @@ def stays_on_network(peer: Any) -> bool:
 
 
 def _detail(answer: dict[str, Any]) -> str:
-    return " ".join(str(answer.get("detail") or "").split())[:400]
+    # An older or another build on that computer may still name a whole
+    # path: it never reaches this computer's phone.
+    return off_the_wire(" ".join(str(answer.get("detail") or "").split()))[:400]
 
 
 def _refusal(name: str, status: int, answer: dict[str, Any]) -> str:
@@ -443,12 +478,27 @@ async def after_pick(platform: Any, who: Any, prompt: Any, answer: str) -> Any:
                        _norm_when(ref.get("when")))
 
 
+#: How long the asking side keeps a row that ended or was refused (the other
+#: computer keeps an ending for as long: ``task_door.REPLY_OWED_FOR_S``).
+ROWS_KEPT_S = 7 * 24 * 3600
+
+
 def _keep(engine: Any, **fields: Any) -> str:
-    """Keep the asking side's row BEFORE anything is sent. BLOCKING."""
+    """Keep the asking side's row BEFORE anything is sent; in the same
+    write, the rows that ended or were refused more than seven days ago go.
+    A row still sending or sent stays (its ending may still come). BLOCKING."""
+    from sqlalchemy import delete
+
     from ..core.db import session_scope
+    from ..core.ids import utcnow
     from ..peers.models import PeerCodeRecord
 
     with session_scope(engine) as db:
+        db.exec(
+            delete(PeerCodeRecord)  # type: ignore[call-overload]
+            .where(PeerCodeRecord.state.in_((ENDED, REFUSED)),  # type: ignore[attr-defined]
+                   PeerCodeRecord.updated_at < utcnow() - timedelta(seconds=ROWS_KEPT_S))
+        )
         row = PeerCodeRecord(**fields)
         db.add(row)
         db.commit()
@@ -588,6 +638,12 @@ def _claim_ended(engine: Any, room_id: str, name: str, outcome: str) -> "dict[st
         return {"id": row.id, "report": report if isinstance(report, dict) else {}}
 
 
+def peer_line_extra(name: str) -> dict[str, str]:
+    """The phone chat line's attribution for words the paired computer
+    ``name`` sent (``remote_inbound``'s own ``panelWho``/``panelKind``). Pure."""
+    return {"panelWho": f"remote:{name}", "panelKind": "done"}
+
+
 async def ending_came_home(d: Any, room_id: str, name: str, message: str, ending: Any) -> bool:
     """The answer to coding work this computer sent ``name`` came home
     (``remote_inbound``, after the room's own checks and its repeat guard):
@@ -601,11 +657,15 @@ async def ending_came_home(d: Any, room_id: str, name: str, message: str, ending
         from ..detections.redact import mask
         from . import phone_code as PC
 
-        said = " ".join(str(mask(str(message or ""))).split())[:ENDING_CHARS]
+        said = off_the_wire(" ".join(str(mask(str(message or ""))).split()))[:ENDING_CHARS]
         report = {str(k): str(v) for k, v in claimed["report"].items()}
+        # The words are THAT computer's (its notes and its model's reasons
+        # among them): the phone chat keeps them as its line, the way the
+        # room's own phone line is kept (``remote_inbound``), so the next
+        # turn reads them labelled and fenced, never as Iron Jarvis's own.
         await asyncio.to_thread(
             PC.tell_report, report, f"On {name}: {said}", notifier=getattr(d.platform, "notifier", None),
-            thread_store=getattr(d, "comm_thread_store", None),
+            thread_store=getattr(d, "comm_thread_store", None), extra=peer_line_extra(name),
         )
         return True
     except Exception:  # noqa: BLE001 — the room keeps the line
@@ -765,12 +825,6 @@ async def send_ending(platform: Any, task_id: str, *, force: bool = False) -> di
             tries = max(int(answer.get("tries") or 0), 0)
         except (TypeError, ValueError):
             tries = 0
-        if tries and not force:
-            if state == td.REPLY_WAITING:
-                return {"ok": False, "sent": False, "detail": "waiting for that computer"}
-            due = td.parse_at(answer.get("next_at"))
-            if due is not None and now < due:
-                return {"ok": False, "sent": False, "detail": "not due yet"}
         spec = report.get("reply") if isinstance(report.get("reply"), dict) else {}
         spec = {str(k): str(v) for k, v in spec.items()}
         caller = str(report.get("caller") or spec.get("caller") or "the other computer")
@@ -782,9 +836,17 @@ async def send_ending(platform: Any, task_id: str, *, force: bool = False) -> di
                                     f"{caller} was not told how this ended: {detail}.")
             return {"ok": False, "sent": False, "detail": detail}
 
+        # Let go after seven days FIRST, waiting or not due: the key leaves
+        # the vault and the task can be removed (``night.peer_ending_owed``).
         ended = _ended_at(task)
         if ended is not None and (now - td._aware(ended)).total_seconds() > td.REPLY_OWED_FOR_S:  # noqa: SLF001
             return await final(td._let_go_words(caller))  # noqa: SLF001
+        if tries and not force:
+            if state == td.REPLY_WAITING:
+                return {"ok": False, "sent": False, "detail": "waiting for that computer"}
+            due = td.parse_at(answer.get("next_at"))
+            if due is not None and now < due:
+                return {"ok": False, "sent": False, "detail": "not due yet"}
         if not spec.get("to") or not spec.get("conversation_id"):
             return await final("it gave no way to answer")
         token = await asyncio.to_thread(td._read_reply_token, platform.secrets, task_id)  # noqa: SLF001
@@ -799,7 +861,12 @@ async def send_ending(platform: Any, task_id: str, *, force: bool = False) -> di
         await asyncio.to_thread(_write_answer, engine, task_id, state=td.REPLY_OWED, tries=tries, next_at=next_at)
         detail = why
         if target:
-            words = ending_words(task, {str(k): str(v) for k, v in report.items() if isinstance(v, str)})
+            # Read from the record; a note in it may name the folder's or
+            # this computer's own path (a folder found missing at the start):
+            # only the last two parts leave this computer.
+            words = off_the_wire(
+                ending_words(task, {str(k): str(v) for k, v in report.items() if isinstance(v, str)}),
+                str(task.get("folder") or ""), str(getattr(platform.config, "home", "") or ""))
             body = {
                 "conversation_id": spec["conversation_id"], "message": words, "kind": "done",
                 # Which task this answers: the other computer takes a repeat
@@ -867,9 +934,10 @@ def start_send(platform: Any, task_id: str, *, force: bool = False) -> bool:
 
 
 def _owed(engine: Any, now: Any, peer_id: str, force: bool) -> list[str]:
-    """The tasks other computers started here whose ending is still owed:
-    ended in the last 8 days, newest first, never sent or refused for good.
-    BLOCKING."""
+    """The tasks other computers started here whose ending is still owed,
+    newest first, never sent or let go: due on the ladder, or past the seven
+    days (then the try lets it go: its key leaves the vault, the row may be
+    removed). BLOCKING."""
     from sqlmodel import select
 
     from ..agents import task_door as td
@@ -877,7 +945,7 @@ def _owed(engine: Any, now: Any, peer_id: str, force: bool) -> list[str]:
     from . import night as N
 
     T = N.NightTaskRecord
-    since = now - timedelta(seconds=td.REPLY_OWED_FOR_S + 86400)
+    let_go = now - timedelta(seconds=td.REPLY_OWED_FOR_S)
     prefix = f"{N.ASKED_FROM_PEER}{peer_id}" if peer_id else N.ASKED_FROM_PEER
     with session_scope(engine) as db:
         query = select(T.id, T.report_json, T.ended_at).where(
@@ -887,12 +955,13 @@ def _owed(engine: Any, now: Any, peer_id: str, force: bool) -> list[str]:
         rows = db.exec(query).all()
     out = []
     for tid, raw, ended_at in rows:
-        if ended_at is not None and td._aware(ended_at) < since:  # noqa: SLF001
-            continue
         answer = _report({"report_json": raw}).get("answer")
         answer = answer if isinstance(answer, dict) else {}
         state = str(answer.get("state") or "")
         if state in (td.REPLY_SENT, td.REPLY_FINAL):
+            continue
+        if ended_at is not None and td._aware(ended_at) < let_go:  # noqa: SLF001
+            out.append(str(tid))  # its seven days are over: let go now
             continue
         if not force and state == td.REPLY_WAITING:
             continue
