@@ -417,8 +417,8 @@ On **Coding sessions › Tonight**, the "Runs on" choice that read "Try it on
 several models" is now **Ask the council**. Its list has your **Coding
 tools** (Claude Code, Codex and the other ones installed on this PC and
 signed in, on this PC or on one of your accounts) above the **Models**. A coding tool that cannot work at night is
-shown greyed out, with the reason under its name. Pick 2 or 3. Inside the night window each one
-works on the task in its own copy of the folder, the same check is run in
+shown greyed out, with the reason under its name. Pick 2 or 3. Each one starts inside the night window
+and works on the task in its own copy of the folder, the same check is run in
 every copy, and in the morning the task's row on **Last night** has the
 council's card, what each attempt did and Iron Jarvis's suggestion. You keep
 one, as you would in the day.
@@ -483,8 +483,9 @@ starts on an account that is at its usage limit, at 95% or more of a usage
 window, that must sign in again, or that is turned off. If you have several
 accounts for that tool, it works on the first one in your order that has
 room, and stays on it; an account the task's session uses, or one from its
-account group, is never swapped for another. If every account for it must
-sign in again, it works on this PC's own sign-in, as a new session would.
+account group, is never swapped for another. If none of your accounts for
+it can be used (each must sign in again or is turned off) and none is at its
+limit or at 95%, it works on this PC's own sign-in, as a new session would.
 When none has room, it does not start: its row says "Did not start" with the account and the percent, and
 the others run. Nobody is there at night to see the percent, so Iron Jarvis
 does not spend the rest of your window for you.
@@ -510,7 +511,10 @@ finished, reached the task's time limit, or was stopped), the tool and what
 it started, such as a dev server, are closed. Its conversation stays, so you
 can carry it on in the morning. A tool still working by itself at that
 moment is not closed then; the usual stop for idle coding tools applies to
-it.
+it. The night window closing does not stop an attempt that is still
+working: like every night task, it has the task's time limit (90 minutes
+unless you changed it), so one that started at 6:55 AM may work until about
+8:25 AM, and its tool is closed when it ends.
 
 ---
 

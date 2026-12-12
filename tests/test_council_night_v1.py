@@ -1828,13 +1828,13 @@ async def test_a_local_only_night_councils_reviewer_is_never_a_cloud_model(tmp_p
 
 
 async def test_at_night_each_coding_tool_is_closed_when_its_attempt_ends(tmp_path, monkeypatch):
-    """The window's end: a night task's attempts end inside the window (each
-    at its time limit at the latest), and a tool attempt that ended leaves
-    nothing running: its coding tool and everything it started are closed
-    (``close_tool``: the tree kill through ``core/procs``, pinned with real
-    stand-in processes by ``test_build_app_programs_v14220.py``), the one that
+    """A night tool attempt that ended leaves nothing running: its coding
+    tool and everything it started are closed (``close_tool``: the tree kill
+    through ``core/procs``, pinned with real stand-in processes by
+    ``test_build_app_programs_v14220.py``, Windows only), the one that
     finished and the one stopped at its time limit alike, each once its reply
-    has ended."""
+    has ended. The tool is closed when its ATTEMPT ends, not when the window
+    does (the next test)."""
     repo = make_calc_repo(tmp_path / "proj")
     app = _app(tmp_path, monkeypatch)
     _costs(monkeypatch)
@@ -1846,6 +1846,39 @@ async def test_at_night_each_coding_tool_is_closed_when_its_attempt_ends(tmp_pat
     ended = await _ended(app, task["id"], 60)
     items = {i["tool"]: i for i in _card(app, ended)["items"]}
     assert items["codex"]["state"] == "done" and items["claude-code"]["state"] == "stopped", items
+    assert sorted(svc.closed) == sorted(items[t]["session"] for t in ("claude-code", "codex")), svc.closed
+
+
+async def test_a_night_tool_attempts_time_limit_is_the_tasks_minutes_even_past_the_windows_close(
+    tmp_path, monkeypatch,
+):
+    """The window's end stops no running attempt (as for every night task):
+    a night tool attempt's time limit is what is left of the TASK's minutes
+    when the council is prepared (``night.posture_setup`` caps the reply,
+    ``council._time_limit`` reads it), never the minutes to the window's
+    close: started at 6:55 AM with 40 minutes, each tool may work until
+    7:35 AM, and its tool is closed when its attempt ends."""
+    repo = make_calc_repo(tmp_path / "proj")
+    app = _app(tmp_path, monkeypatch)
+    monkeypatch.setattr(N, "CLOCK", lambda: datetime(2026, 10, 27, 6, 55).astimezone())
+    app.state.platform.config.night_task_minutes = 40
+    _costs(monkeypatch)
+    svc = _tools(app)
+    real = C._time_limit  # noqa: SLF001
+    limits: list[float] = []
+
+    def limit(plan):  # noqa: ANN001
+        limits.append(real(plan))
+        return limits[-1]
+
+    monkeypatch.setattr(C, "_time_limit", limit)
+    status, task = await _queue(app, repo, TOOLS2)
+    assert status == 201, task
+    out = await night_routes.night_pass(app.state.d)
+    assert out["started"] == [task["id"]], out
+    ended = await _ended(app, task["id"], 120)
+    items = {i["tool"]: i for i in _card(app, ended)["items"]}
+    assert limits == [40 * 60.0, 40 * 60.0], limits
     assert sorted(svc.closed) == sorted(items[t]["session"] for t in ("claude-code", "codex")), svc.closed
 
 
