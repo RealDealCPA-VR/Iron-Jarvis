@@ -62,9 +62,10 @@ after 90 days, shown only on Improvements): the owner's message masked with
 ``failure_words.mask_failure_text`` (strict: a mask that faults keeps no
 words) and cut to :data:`WORDS_CHARS`, the lookup's own words (masked the
 same way, and, 20-c review 3, with every word the mask hid in the owner's
-WHOLE message hidden too: :func:`hidden_runs`, :func:`hide_runs`; a mask
-that faults on the owner's message, or a message longer than
-:data:`HIDDEN_SCAN_CHARS`, keeps no miss at all), the kind, the "Not offered" line's id, the words no entry knows,
+WHOLE message hidden too, and, review 4, in every other message of the
+owner's the request carried: :func:`hidden_runs`, :func:`hide_runs`; a mask
+that faults on them, or messages longer together than
+:data:`HIDDEN_SCAN_CHARS`, keep no miss at all), the kind, the "Not offered" line's id, the words no entry knows,
 the chat, the surface, Local only (a group whose title was said only in
 Local only chats is named to chat only in a turn that stays on this network:
 ``inbox/tools``, ``egress.may_recall_local_only_chats``). Rows older than
@@ -124,9 +125,11 @@ QUERY_CHARS = _index.QUERY_CHARS
 #: Text masked before it is cut (a secret is masked whole, never half).
 MASK_CHARS = 4000
 #: 20-c review 3: the owner's message is masked WHOLE to find the words the
-#: mask hid in it (:func:`hidden_runs`); a longer one keeps no miss.
-#: Measured: the mask reads 100,000 characters in about 0.05 s.
-HIDDEN_SCAN_CHARS = 100_000
+#: mask hid in it (:func:`hidden_runs`); 20-c review 4: with every other
+#: message of the owner's the request carries, all of them together at most
+#: this long; a longer chat keeps no miss. Measured on this PC: the mask
+#: reads 400,000 characters in 0.15 s at most (five kinds of text).
+HIDDEN_SCAN_CHARS = 400_000
 #: A hidden run this long or longer is hidden in a word of the query that
 #: holds it or is part of it too ("portalplainword4417", "plainword").
 HIDDEN_PART_CHARS = 4
@@ -578,7 +581,20 @@ def clean_words(text: Any) -> str:
 _RUN = re.compile(r"[^\W_]+")
 
 
-def hidden_runs(words: Any) -> frozenset[str]:
+#: 20-c review 4: what the owner's texts are joined with before they are
+#: masked (each label rule then reads one text's own words; one that runs on
+#: into the next text hides more, never less).
+_TEXTS_JOIN = "\n\n"
+
+
+def owner_texts(words: Any, seen: Iterable[Any] = ()) -> str:
+    """The owner's message *words* and every other text of the owner's the
+    request carried (*seen*), as ONE text :func:`hidden_runs` masks."""
+    texts = [str(words or "")] + [str(t) for t in seen or () if isinstance(t, str) and t.strip()]
+    return _TEXTS_JOIN.join(t for t in texts if t)
+
+
+def hidden_runs(words: Any, seen: Iterable[Any] = ()) -> frozenset[str]:
     """20-c review 3: the runs of letters and digits (case folded) that the
     mask HID in the owner's WHOLE message: each run the masked message holds
     fewer times than the message does ("plainword4417" of "the portal
@@ -587,13 +603,19 @@ def hidden_runs(words: Any) -> frozenset[str]:
     hide X in the owner's words only; the lookup may write X without the
     label, where the mask cannot see it (:func:`keep` hides these runs in
     the query: :func:`hide_runs`). The mask is the one the words are kept
-    with, strict. RAISES when it faults, and ValueError for a message longer
-    than :data:`HIDDEN_SCAN_CHARS`: no query is kept unchecked."""
+    with, strict.
+
+    20-c review 4: and in every other text of the owner's the request
+    carried (*seen*: each message of the chat, the words typed after a
+    skill's name, a persona written out), as the lookup read all of them;
+    joined into one text (:func:`owner_texts`). RAISES when the mask faults,
+    and ValueError when they are longer together than
+    :data:`HIDDEN_SCAN_CHARS`: no query is kept unchecked."""
     from ..providers.failure_words import mask_failure_text
 
-    text = str(words or "")
+    text = owner_texts(words, seen)
     if len(text) > HIDDEN_SCAN_CHARS:
-        raise ValueError("a message this long is not masked whole, so no miss of it is kept")
+        raise ValueError("a chat this long is not masked whole, so no miss of it is kept")
     if not text.strip():
         return frozenset()
     masked = mask_failure_text(text, strict=True)
@@ -674,7 +696,8 @@ def _kept_extensions(extensions: Any) -> list[dict[str, str]]:
 
 def keep(engine: Any, *, words: Any, query: Any, kind: str, entry_id: str = "",
          unknown: Iterable[str] = (), thread_id: str = "", surface: str = "",
-         local_only: bool = False, now: Any = None, extensions: Any = None) -> str:
+         local_only: bool = False, now: Any = None, extensions: Any = None,
+         seen: Iterable[Any] = ()) -> str:
     """Keep ONE miss and group it; returns its group's id. The same kept
     words again in the same *thread_id* (a Try again, an Edit and resend with
     nothing changed) are the ask already kept: nothing is written, the count
@@ -696,7 +719,13 @@ def keep(engine: Any, *, words: Any, query: Any, kind: str, entry_id: str = "",
     (:func:`hidden_runs`) is hidden in the query BEFORE it is masked and kept
     (:func:`hide_runs`), and is never kept as a word no entry knows; the row
     says so (``query_checked``). A mask that faults on the owner's message,
-    or a message longer than :data:`HIDDEN_SCAN_CHARS`, RAISES: no miss."""
+    or a message longer than :data:`HIDDEN_SCAN_CHARS`, RAISES: no miss.
+
+    20-c review 4: *seen*, every other text of the owner's the request
+    carried (each message of the chat, earlier ones included: the lookup
+    read them all), is read the same way (:func:`hidden_runs`); with it
+    longer than :data:`HIDDEN_SCAN_CHARS` together, no miss either. Only
+    *words* are kept."""
     from sqlalchemy import func
     from sqlmodel import select
 
@@ -705,7 +734,7 @@ def keep(engine: Any, *, words: Any, query: Any, kind: str, entry_id: str = "",
     if kind not in KINDS:
         raise ValueError(f"not a kind of miss: {kind!r}")
     at = _now(now)
-    hidden = hidden_runs(words)
+    hidden = hidden_runs(words, seen)
     kept_query = _clean(hide_runs(str(query or "")[:MASK_CHARS], hidden), QUERY_CHARS)
     if not _index.has_search_words(kept_query):
         raise ValueError("a miss needs the lookup's own words")
@@ -1041,15 +1070,14 @@ def _way_repeats_owner(words: list[str], asks: list[list[str]], *, some_not_whol
             or (own_may_hide and len(words) >= NOTE_WHOLE))
 
 
-def _query_may_hold_a_hidden_value(words: str, checked: Any) -> bool:
+def _query_may_hold_a_hidden_value(checked: Any) -> bool:
     """20-c review 3: may an ask's query hold a value the mask hid in the
-    owner's message? Only an ask kept before :func:`keep` hid those values in
-    the query (``query_checked`` not True) whose words, as kept, may be less
-    than the message (:func:`_ask_not_whole`: masked, cut, or empty; a value
-    hidden past the 300-character cut leaves no ``***`` in what is kept).
-    EVERY way its own lookup put is then left out of the note, whatever its
-    length (the value may be one word)."""
-    return checked is not True and _ask_not_whole(words)
+    owner's messages? Every ask kept before :func:`keep` hid those values in
+    the query (``query_checked`` not True). 20-c review 4: its words, whole
+    or not, cannot tell: the value may have been in an EARLIER message of
+    its chat, which was never kept. EVERY way its own lookup put is then
+    left out of the note, whatever its length (the value may be one word)."""
+    return checked is not True
 
 
 def _title_clear(title: str, rows: list[tuple[str, str, Any]]) -> bool:
@@ -1064,7 +1092,7 @@ def _title_clear(title: str, rows: list[tuple[str, str, Any]]) -> bool:
         return True
     key = title.casefold()
     own = [(w, c) for q, w, c in rows if title_of(q).casefold() == key]
-    if any(_query_may_hold_a_hidden_value(w, c) for w, c in own):
+    if any(_query_may_hold_a_hidden_value(c) for _w, c in own):
         return False
     words = [w for _q, w, _c in rows]
     return not _way_repeats_owner(
@@ -1166,10 +1194,12 @@ def note_text(engine: Any, group_id: str, *, local_only_ok: bool = True, tables:
     length.
 
     20-c review 3, a value the mask hid in the owner's message: :func:`keep`
-    hides it in the query before it is kept (``query_checked``); for an ask
-    kept before that whose words may be less than its message
-    (:func:`_query_may_hold_a_hidden_value`), EVERY way its own lookup put
-    is left out, whatever its length (the title as one of its ways too).
+    hides it in the query before it is kept (``query_checked``; 20-c review
+    4: a value hidden in ANY message of the owner's the request carried);
+    for an ask kept before that (:func:`_query_may_hold_a_hidden_value`:
+    the value may have been in an earlier message of its chat, never kept),
+    EVERY way its own lookup put is left out, whatever its length (the title
+    as one of its ways too).
     The last line says how many were left out. ``tables``: the client name tables
     already read (one read for a list). BLOCKING. Raises :class:`NotFound`,
     :class:`NotNoted`, :class:`NothingToCopy`, and whatever the client list,
@@ -1192,8 +1222,9 @@ def note_text(engine: Any, group_id: str, *, local_only_ok: bool = True, tables:
         ))
         rows = [(str(m.query or ""), str(m.words or ""), bool(m.local_only)) for m in kept_rows]
         # 20-c review 3: may each ask's query hold a value the mask hid in
-        # its message (an ask kept before ``keep`` hid them in the query)?
-        unsure = [_query_may_hold_a_hidden_value(str(m.words or ""), m.query_checked) for m in kept_rows]
+        # the owner's messages (an ask kept before ``keep`` hid them in the
+        # query; review 4: whatever its words, an earlier message may)?
+        unsure = [_query_may_hold_a_hidden_value(m.query_checked) for m in kept_rows]
         title, title_local, count = str(group.title or ""), bool(group.title_local_only), int(group.count or 0)
         vouched = group.title_clear is True
     walls = list(tables) if tables is not None else _client_tables(engine)
@@ -1251,8 +1282,9 @@ def note_text(engine: Any, group_id: str, *, local_only_ok: bool = True, tables:
             continue
         if secret:
             # 20-c review 3: an ask kept before ``keep`` hid in its query the
-            # values the mask hid in its message, whose words may be less
-            # than the message: any of its lookup's ways may hold one.
+            # values the mask hid in the owner's messages: any of its
+            # lookup's ways may hold one (review 4: from an earlier message
+            # its kept words never showed).
             left += 1
             continue
         if (cut or not whole_way or (local and not local_only_ok) or name_words(whole_way)
@@ -1385,7 +1417,10 @@ def keep_run_miss(platform: Any, session_id: str, *, words: Any, local_only: boo
     its own rule holds on *words*, :func:`miss_of`; and, for every kind, only
     when the run's final *answer* says it could not do it, :func:`reply_counts`). The caller
     checks whose words the task is, the run's trust and where it came from.
-    Returns the group's id, or None. BLOCKING; RAISES."""
+    20-c review 4: *words* are the run's WHOLE task, the only text of the
+    owner's a run carries (a chat's hand-off puts the chat's recap in it, a
+    follow-up the earlier task), so :func:`keep` reads every value the mask
+    hid there. Returns the group's id, or None. BLOCKING; RAISES."""
     from sqlalchemy import text
     from sqlmodel import select
 

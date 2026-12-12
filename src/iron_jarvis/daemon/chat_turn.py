@@ -5774,6 +5774,24 @@ def _owner_words_of_turn(body: Any) -> str:
     return text
 
 
+def _owner_texts_of_request(body: Any) -> list[str]:
+    """20-c review 4: EVERY text of the owner's this request carries, as the
+    model read it: each user message of the chat (the earlier ones too),
+    the words typed after a skill's name and a persona written out. Never
+    Iron Jarvis's own replies. ``misses.keep`` hides in the lookup's words
+    every value the mask hid in any of them (``misses.hidden_runs``)."""
+    out: list[str] = []
+    for m in getattr(body, "messages", None) or ():
+        role = getattr(m, "role", None) or (m.get("role") if isinstance(m, dict) else "")
+        content = getattr(m, "content", None) or (m.get("content") if isinstance(m, dict) else "")
+        if role == "user" and content:
+            out.append(str(content))
+    for extra in (getattr(body, "skill_args", None), getattr(body, "persona", None)):
+        if isinstance(extra, str) and extra.strip():
+            out.append(extra)
+    return out
+
+
 async def keep_lookup_miss(d, body, ctx, *, tools_used: Any, trust_state: dict[str, Any],
                            escalate: bool = False, reply: Any = "") -> "str | None":
     """Next leaps 20-a: when this reply's LAST lookup found nothing Iron Jarvis
@@ -5782,7 +5800,9 @@ async def keep_lookup_miss(d, body, ctx, *, tools_used: Any, trust_state: dict[s
     or created something (``misses.done_another_way``: for a request named by
     a word no entry knows, no call after it at all, whatever became of it:
     ``join.FOUND.tried_after``), ONE miss is kept, the owner's words masked
-    (their names are never the words no entry knows). A "Not offered" first
+    (their names are never the words no entry knows), and every value the
+    mask hid in ANY text of the owner's the request carried hidden in the
+    lookup's words (:func:`_owner_texts_of_request`; 20-c review 4). A "Not offered" first
     line counts only when its own rule holds on the owner's words
     (``misses.not_offered_holds``, review round 4). Every kind, that line
     included (review round 7: no line is the record on its own), only when the
@@ -5827,6 +5847,9 @@ async def keep_lookup_miss(d, body, ctx, *, tools_used: Any, trust_state: dict[s
         surface = surface_for(body) or current_surface()
         local_only = bool(egress.current_scope().on)
         query = str((answer or {}).get("query") or "")
+        # 20-c review 4: the lookup read every message of the chat, so a
+        # value the mask hid in an earlier one is hidden in its words too.
+        seen = _owner_texts_of_request(body)
 
         def _keep() -> Any:
             # Next leaps 20-b: the Directory extensions that can do it, named
@@ -5837,7 +5860,7 @@ async def keep_lookup_miss(d, body, ctx, *, tools_used: Any, trust_state: dict[s
             return _misses.keep(
                 d.platform.engine, words=words, query=query, kind=kind, entry_id=entry_id, unknown=unknown,
                 thread_id=str(getattr(body, "thread_id", "") or ""), surface=surface, local_only=local_only,
-                extensions=directory_for(d.platform, query, unknown),
+                extensions=directory_for(d.platform, query, unknown), seen=seen,
             )
 
         return await asyncio.wait_for(asyncio.to_thread(_keep), timeout=MISS_KEEP_S)

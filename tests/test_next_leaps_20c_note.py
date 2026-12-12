@@ -225,10 +225,11 @@ LONG_CLIENT = "Bellweather Orchard Growers Cooperative Northern Valley Region"
 
 def _add_row(engine, gid: str, query: str, *, words: str = "fax it") -> None:
     """One more kept ask of *gid*, its query kept as ``keep`` keeps one
-    (masked, then cut at the lookup's 300 characters)."""
+    (masked, then cut at the lookup's 300 characters, and checked for the
+    values the mask hid in the owner's messages: ``query_checked``)."""
     with session_scope(engine) as db:
         db.add(CapabilityMiss(words=words, query=M._clean(query, M.QUERY_CHARS), kind="unknown", unknown="fax",
-                              group_id=gid, created_at=utcnow().replace(tzinfo=None)))
+                              group_id=gid, created_at=utcnow().replace(tzinfo=None), query_checked=True))
         db.commit()
 
 
@@ -325,7 +326,8 @@ def test_a_secret_in_the_lookups_words_is_masked_again(desk):
     key = "gl" + "pat-" + FILL[:20]
     with session_scope(engine) as db:
         db.add(CapabilityMiss(words="fax it", query=f"fax with token {key} / send a fax", kind="unknown",
-                              unknown="fax", group_id=gid, created_at=utcnow().replace(tzinfo=None)))
+                              unknown="fax", group_id=gid, created_at=utcnow().replace(tzinfo=None),
+                              query_checked=True))
         db.commit()
     text = _copy(client, gid).json()["text"]
     assert FILL[:20] not in text, text
@@ -343,7 +345,8 @@ def test_each_query_is_masked_whole_before_it_is_split_into_ways(desk):
     address = "https://" + "bob:" + secret + "@files.example.net/inbox"
     with session_scope(engine) as db:
         db.add(CapabilityMiss(words="fax it", query=f"fax it to {address} / send a fax", kind="unknown",
-                              unknown="fax", group_id=gid, created_at=utcnow().replace(tzinfo=None)))
+                              unknown="fax", group_id=gid, created_at=utcnow().replace(tzinfo=None),
+                              query_checked=True))
         db.commit()
     assert secret not in M._clean(address, M.MASK_CHARS), "the shared mask hides it on the whole address"
     text = _copy(client, gid).json()["text"]
@@ -523,14 +526,154 @@ def test_a_message_too_long_to_be_masked_whole_keeps_no_miss(desk):
         assert list(db.exec(select(CapabilityMiss))) == [] and list(db.exec(select(MissGroup))) == []
 
 
-@pytest.mark.parametrize("case", ["masked", "cut", "nothing_kept", "checked"])
-def test_every_way_of_an_ask_kept_before_the_check_whose_words_are_not_whole_is_left_out(desk, tmp_path, case):
+#: 20-c review 4 (the reviewer's probe): the password is written with its
+#: label in an EARLIER message of the chat; the next message asks for it.
+EARLIER = "my portal login is bob, password: "
+LAST = "now fax the lease through that portal"
+SAYS_CANNOT = "I can't send a fax here: Iron Jarvis has no feature for it."
+
+
+@pytest.fixture()
+def lanes(tmp_path):
+    from iron_jarvis.capability_search import join as J
+
+    app = create_app(str(tmp_path / "home"))
+    ws = tmp_path / "work"
+    ws.mkdir()
+    app.state.platform.config.capability_search = True
+    J.FOUND.clear()
+    yield app, ws
+    J.FOUND.clear()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("lane", ["stream", "post"])
+async def test_a_value_the_mask_hid_in_an_earlier_message_is_hidden_in_the_lookups_words(lanes, lane):
+    """20-c review 4, through each REAL chat lane (only the model is
+    scripted): the lookup read every message of the chat and wrote the
+    password of an earlier one bare, in a way of two words, for the next
+    one. Both lanes hand ``keep`` every message of the owner's
+    (``chat_turn._owner_texts_of_request``), so it is hidden before the
+    query is kept: not in the row, the group's title or words, or the
+    note that Copy for the makers and Build it tonight use."""
+    from iron_jarvis.capability_search import tool as CT_TOOL
+    from tests.test_script_power_lanes_v1473 import Model, _body, _call, _post, _stream
+
+    app, ws = lanes
+    engine = app.state.platform.engine
+    gid = _noted(engine, FAX_ASKS[:2], FAX_QUERIES[:2])
+    query = f"send a fax / {PLAIN} portal / fax machine"
+    model = Model([_call(1, CT_TOOL.NAME, query=query), SAYS_CANNOT])
+    messages = [{"role": "user", "content": EARLIER + PLAIN}, {"role": "assistant", "content": "Noted."},
+                {"role": "user", "content": LAST}]
+    assert PLAIN not in M.clean_words(EARLIER + PLAIN), "the mask hides it in the earlier message"
+    body = _body(ws, LAST, messages=messages)
+    if lane == "stream":
+        await _stream(app, body, model)
+    else:
+        await _post(app, body, model)
+    row = _last_row(engine, gid)
+    assert (row.words, row.query, row.unknown, row.query_checked) == (
+        LAST, "send a fax / *** portal / fax machine", "fax", True), lane
+    with session_scope(engine) as db:
+        group = db.get(MissGroup, gid)
+        assert int(group.count) == 3 and PLAIN not in group.title + group.key + group.unknown, lane
+    text = M.note_text(engine, gid)
+    assert PLAIN not in text and "*** portal" in text, (lane, text)
+
+
+def test_the_lanes_hand_keep_every_text_of_the_owners_the_request_carries():
+    """Each user message of the chat (the earlier ones too), the words typed
+    after a skill's name and a persona written out: never Iron Jarvis's own
+    replies. Every value the mask hides by its label in any of them is one
+    ``keep`` hides in the lookup's words."""
+    from iron_jarvis.daemon.chat_turn import _owner_texts_of_request
+    from iron_jarvis.daemon.schemas import ChatBody
+
+    body = ChatBody(messages=[{"role": "user", "content": "first, pwd=" + PLAIN},
+                              {"role": "assistant", "content": "token: replyonly"},
+                              {"role": "user", "content": LAST}],
+                    skill_args="the skill's words, secret: skillvalue7", persona="A pirate, token: personavalue8")
+    texts = _owner_texts_of_request(body)
+    assert texts == ["first, pwd=" + PLAIN, LAST, "the skill's words, secret: skillvalue7",
+                     "A pirate, token: personavalue8"], texts
+    assert M.hidden_runs(LAST, texts) == {PLAIN, "skillvalue7", "personavalue8"}
+    assert M.hide_runs(f"{PLAIN} portal / skillvalue7 fax / personavalue8 / replyonly fax",
+                       M.hidden_runs(LAST, texts)) == "*** portal / *** fax / *** / replyonly fax"
+
+
+def test_a_chat_too_long_to_be_masked_whole_keeps_no_miss(desk):
+    """The cap is on the owner's texts TOGETHER: three messages each under
+    it, over it together, keep no miss (no query is kept unchecked)."""
+    app, _client = desk
+    engine = app.state.platform.engine
+    part = "word " * (M.HIDDEN_SCAN_CHARS // 10)
+    seen = [part, part, part]
+    assert all(len(t) < M.HIDDEN_SCAN_CHARS for t in seen)
+    assert len(M.owner_texts(LAST, seen)) > M.HIDDEN_SCAN_CHARS
+    with pytest.raises(ValueError):
+        M.keep(engine, words=LAST, query=FAX_QUERIES[0], kind="unknown", unknown=["fax"], seen=seen)
+    with session_scope(engine) as db:
+        assert list(db.exec(select(CapabilityMiss))) == [] and list(db.exec(select(MissGroup))) == []
+    assert M.keep(engine, words=LAST, query=FAX_QUERIES[0], kind="unknown", unknown=["fax"], seen=[part])
+
+
+def test_a_follow_up_run_hides_a_value_the_mask_hid_in_its_earlier_task(tmp_path):
+    """The run lane: a run's only text of the owner's is its task, and a
+    follow-up's task holds the earlier one (``Orchestrator.continue_session``),
+    so a password written with its label there is hidden in the words the
+    follow-up's lookup wrote bare."""
+    from iron_jarvis.agents.orchestrator import Orchestrator
+    from iron_jarvis.agents.types import AgentDefinition, AgentType
+    from iron_jarvis.capability_search import tool as CT_TOOL
+    from iron_jarvis.platform import build_platform
+    from iron_jarvis.providers.adapters.base import LLMResponse
+    from iron_jarvis.providers.adapters.mock import MockLLMAdapter
+    from tests.test_script_power_lanes_v1473 import _call
+
+    p = build_platform(str(tmp_path / "home"))
+    ws = tmp_path / "work"
+    ws.mkdir()
+    query = f"send a fax / {PLAIN} portal / fax machine"
+    script: list = ["Noted.", _call(1, CT_TOOL.NAME, query=query), SAYS_CANNOT]
+
+    class Scripted(MockLLMAdapter):
+        async def complete(self, *, system, messages, tools, **kw):
+            move = script.pop(0) if script else "done"
+            if isinstance(move, list):
+                return LLMResponse(tool_calls=move, finish_reason="tool_use")
+            return LLMResponse(text=move, finish_reason="stop")
+
+    p.providers.register("mock", lambda model=None: Scripted())
+    orch = Orchestrator(p)
+    finder = AgentDefinition(type=AgentType.BUILDER, system_prompt="You look things up.", tools=[CT_TOOL.NAME])
+
+    async def go():
+        first = await orch.create_session(EARLIER + PLAIN, provider="mock", model="mock-1", workspace_root=str(ws))
+        await orch.run_session(first.id, finder)
+        follow = await orch.continue_session(first.id, LAST)
+        await orch.run_session(follow.id, finder)
+        if p.repl is not None:
+            await p.repl.dispose_all()
+        return follow
+
+    follow = asyncio.run(go())
+    assert script == [] and PLAIN in follow.task, "the control: the follow-up's task holds the earlier one"
+    with session_scope(p.engine) as db:
+        rows = [(r.query, r.surface, r.query_checked) for r in db.exec(select(CapabilityMiss))]
+    assert rows == [("send a fax / *** portal / fax machine", "run", True)], rows
+
+
+@pytest.mark.parametrize("case", ["masked", "cut", "nothing_kept", "whole", "checked"])
+def test_every_way_of_an_ask_kept_before_the_check_is_left_out(desk, tmp_path, case):
     """An ask kept before ``keep`` hid the mask's values in the query
-    (``query_checked`` None) may hold one in ANY way, a two-word one too,
-    when its words may be less than its message: masked, cut at 300 (a value
-    hidden past the cut leaves no ``***`` in what is kept), or empty. Every
-    way its lookup put is left out of the note and of Build it tonight's
-    night task. An ask the check DID see (``checked``) keeps its short way."""
+    (``query_checked`` None) may hold one in ANY way, a two-word one too:
+    its words as kept are masked, cut at 300 (a value hidden past the cut
+    leaves no ``***`` in what is kept) or empty, and (20-c review 4) even
+    WHOLE words cannot tell, as the value may have been written in an
+    earlier message of the chat, never kept (``whole``). Every way its
+    lookup put is left out of the note and of Build it tonight's night
+    task. An ask the check DID see (``checked``) keeps its short way."""
     app, client = desk
     engine = app.state.platform.engine
     gid = _noted(engine, FAX_ASKS[:2], FAX_QUERIES[:2])
@@ -539,6 +682,7 @@ def test_every_way_of_an_ask_kept_before_the_check_whose_words_are_not_whole_is_
         "masked": f"please fax the lease, the portal password: {PLAIN}",
         "cut": LONG_CONTEXT + f"and the portal password: {PLAIN}",
         "nothing_kept": "",
+        "whole": "now fax the lease through that portal",
         "checked": f"please fax the lease, the portal password: {PLAIN}",
     }[case]
     kept_words = M.clean_words(words) if words else ""
@@ -558,6 +702,11 @@ def test_every_way_of_an_ask_kept_before_the_check_whose_words_are_not_whole_is_
         # short whole message); its 2-word way stays.
         assert lines[2:] == ["Iron Jarvis also looked it up as: fax a document; fax machine; fax service; portal login",
                              "(2 more ways it was put are left out of this note.)"], (case, text)
+    elif case == "whole":
+        # Its words are whole, so the 5-word rule does not start: only its
+        # own two ways are out.
+        assert lines[2:] == ["Iron Jarvis also looked it up as: fax a document; fax machine; fax a form to someone; "
+                             "fax service", "(2 more ways it was put are left out of this note.)"], (case, text)
     else:
         assert lines[2:] == ["Iron Jarvis also looked it up as: fax a document; fax machine; fax service",
                              "(3 more ways it was put are left out of this note.)"], (case, text)
