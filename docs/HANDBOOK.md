@@ -143,27 +143,36 @@ the computer that will ask (the laptop), turn on **Start coding work here**,
 and under **Folders it may start coding work in** add each folder by its full
 path on the desk (**Add**, **Remove**). The switch starts off. The desk tells
 the laptop each folder's name and the last two parts of its path, never the
-whole path, and a folder that is not on its list is refused there.
+whole path, and a folder that is not on its list is refused there. A refusal
+or an ending from the desk names a folder the same way, even one that was
+moved or deleted.
 
 **One card on your phone.** The laptop asks the desk which folders it may use
 and what the card should say, then shows one card: "On desk: Start coding
 work in shop (code/shop) now? …", with the exact words that will be queued,
 and **Start** and **Not now**. If two folders on the desk share the name, you
 are asked which one first, by number. Nothing starts until you press
-**Start**. Say "tonight" and it waits for the desk's night window instead.
+**Start**. Say "tonight" and it waits for the desk's night window instead. If
+the desk does not answer when you press **Start**, your phone says it cannot
+tell whether the work started and the button says **Not confirmed**; if it did
+start, you still hear how it ends.
 
 **It runs there, under the desk's own rules.** The desk runs it as a night
 task, inside its own night-shift limits, on a branch of its own: committed
 there, not pushed, not merged. Its row on the desk's Coding sessions ›
 Tonight says **From laptop**. When the work starts, the desk checks again: the
 pairing, the switch, the folder still on its list, and the night shift's
-own checks. If the desk has Emergency stop on, it refuses the card.
+own checks. If the desk has Emergency stop on, it refuses the card. It
+follows the desk's night-shift rules, the same as night work you queue on the
+desk yourself, not the narrower limits of a task sent with **Send me tasks**.
 
 **How it ends.** When the work ends, your phone hears one message, read from
 the desk's records: "On desk: Done in shop …". If the laptop is asleep or
 away, the desk keeps the ending and tries again after a minute, five minutes
 and half an hour; after that it waits until the laptop is next heard from
-(for example when you start more work on the desk), for up to seven days.
+(for example when you start more work on the desk), for up to seven days. In
+the laptop's phone chat the message is kept as the desk's, so Jarvis reads it
+as the desk's words, not its own.
 
 **Local only.** A Local only chat asks a computer only when its address is on
 your own network. Otherwise it asks nothing, and says so.
@@ -172,8 +181,10 @@ your own network. Otherwise it asks nothing, and says so.
 the pairing, and the desk refuses the next request and stops the work from the
 laptop that is still waiting or running. Remove one folder from the list and
 work for it that has not started yet does not start. Work that the laptop
-started cannot be removed from the desk's Tonight while it waits: cancel it
-first, and the laptop hears it was stopped.
+started cannot be removed from the desk's Tonight until the laptop has heard
+how it ended: cancel it first, and the laptop hears it was stopped. If the
+laptop stays away, the desk lets go after seven days, and then the task can be
+removed.
 
 **Not yet.** `/code` on your phone lists the coding work this PC runs, not
 work on the desk; follow that on the desk (Coding sessions › Tonight).
