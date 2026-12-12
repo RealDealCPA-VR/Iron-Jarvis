@@ -435,10 +435,13 @@ screen with its own icon.
   card is no longer waiting**. The link is there only while **Let a paired
   phone reach this PC** is on and a paired phone is not switched off ("This
   PC" never gets one). If an alert's own text copies the link's words (in
-  any case or spacing, or with letters that look like them) and holds an
-  address, those words become **Not Iron Jarvis's link** and nothing in it
-  can be tapped, so the link Iron Jarvis adds, always the last line, is the
-  only one. The same goes for replies and questions on your phone. It holds the
+  any case or spacing, in the look-alike letters Iron Jarvis knows, or with
+  up to five of its letters swapped for any letter or digit of another
+  script) and holds an address, those words become **Not Iron Jarvis's
+  link** and nothing in it can be tapped, so the link Iron Jarvis adds is
+  always the last line. A copy with more of its letters swapped is read as
+  text in that other script and left as it is. The same goes for replies
+  and questions on your phone. It holds the
   page's address only, never a title or what the work said. Local only work
   keeps its title-only line, with the link. An alert about a page the phone
   does not open yet (an agent run's own page, Build) has no link. A schedule

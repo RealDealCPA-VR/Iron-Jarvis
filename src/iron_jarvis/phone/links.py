@@ -31,11 +31,12 @@ title line only, and gets the link too.
   (:func:`link_lines`). The table is in ``docs/rules/messaging.md`` (H-24),
   each row pinned by ``tests/test_h24_link_destinations.py``.
 * H-24: :func:`defang`: an alert's own text is data. Text that imitates
-  the link's words (any case, any spacing, a look-alike letter, a link in
-  markup the destination draws) and holds anything a phone would open is
+  the link's words (any case, any spacing, a known look-alike letter, up
+  to five letters stood for by any other script's letter or digit, a link
+  in markup the destination draws) and holds anything a phone would open is
   made harmless: the words become :data:`NOT_OURS` and no address in that
-  text can be tapped, so the only line that reads as Iron Jarvis's link is
-  the one Iron Jarvis adds, last (``comm/notifier.Notifier.notify``).
+  text can be tapped; the line Iron Jarvis adds is always last
+  (``comm/notifier.Notifier.notify``).
 
 The doors that send such an alert, each reached by a test there: the
 notifier's alerts (``comm/notifier.Notifier._fan_out``, the approval card's
@@ -53,7 +54,7 @@ import logging
 import re
 import unicodedata
 from dataclasses import dataclass
-from typing import Any, Iterable, Mapping
+from typing import Any, Iterable, Iterator, Mapping
 from urllib.parse import parse_qs, quote, urlsplit
 
 from . import allowed as A
@@ -311,8 +312,12 @@ WHY_CANNOT_TELL = "Iron Jarvis cannot tell from this destination's settings that
 LINKS_ON = "Alerts on {names} end with a link that opens their page on a paired phone."
 NO_LINK = "Alerts on {name} have no link: {why}"
 
-_SLACK_DM = re.compile(r"D[A-Z0-9]{6,}")
-_SLACK_PERSON = re.compile(r"[UW][A-Z0-9]{6,}")
+#: Slack's own id shape for a direct message (``D``) or a person (``U``,
+#: ``W``): the letter, then 8 to 11 capitals or digits with a digit among
+#: them. Capitals that only start with the letter ("DESIGNTEAM") are no id:
+#: cannot tell (H-24 review 2).
+_SLACK_DM = re.compile(r"D(?=[A-Z]*[0-9])[A-Z0-9]{8,11}")
+_SLACK_PERSON = re.compile(r"[UW](?=[A-Z]*[0-9])[A-Z0-9]{8,11}")
 _SLACK_CHANNEL_ID = re.compile(r"[CG][A-Z0-9]{6,}")
 _SLACK_NAME = re.compile(r"[a-z0-9][a-z0-9._-]*")
 
@@ -504,6 +509,17 @@ NOT_OURS = "Not Iron Jarvis's link"
 #: The link's words, folded (:func:`_fold`): letters only, look-alikes read
 #: as the Latin letter they look like.
 _WORDS_FOLDED = "openinironjarvis"
+#: In the folded text: a letter or digit that is not a Latin letter and not
+#: a known look-alike (H-24 review 2: a list of look-alikes is never whole;
+#: fail closed). In a copy of the words it may stand for any one of their
+#: letters, or sit between them as a space does.
+_ANY = "#"
+#: At most this many letters of the words may be stood for by :data:`_ANY` in
+#: one copy, so text written in another script is never read as a copy. Not
+#: six: then a Chinese sentence that names the app ("...设置页面打开Iron
+#: Jarvis", eight letters before the name, six of them standing for "open
+#: in") would lose its address.
+_MAX_ANY = 5
 #: Letters that look like a Latin letter of the link's words, and digits and
 #: signs written for them. Each character is looked up as it is (after NFKD)
 #: AND after casefolding, so a capital whose small letter looks different
@@ -559,33 +575,86 @@ _DOT = re.compile(rf"(?<=\w){_DOTS}(?=\w)")
 
 
 def _fold(text: str) -> tuple[str, list[int]]:
-    """``text`` as letters a-z only (NFKD, look-alikes read as the letter
-    they look like both as written and casefolded; everything else, marks
-    and invisible characters too, falls out), and for each letter the index
-    of the character it came from."""
+    """``text`` as letters a-z (NFKD, look-alikes read as the letter they
+    look like both as written and casefolded) and :data:`_ANY` for any other
+    letter or digit (Unicode's L and N categories: another script's letter
+    or digit Iron Jarvis does not know as a look-alike); everything else
+    (spaces, punctuation, marks, invisible characters) falls out. With it,
+    for each one the index of the character it came from."""
     out: list[str] = []
     origin: list[int] = []
     for k, ch in enumerate(text):
         for part in unicodedata.normalize("NFKD", ch):
             seen = _LOOKALIKE.get(part)
+            latin = False
             for letter in seen if seen is not None else part.casefold():
                 letter = _LOOKALIKE.get(letter, letter)
                 if "a" <= letter <= "z":
                     out.append(letter)
                     origin.append(k)
+                    latin = True
+            if not latin and unicodedata.category(part)[0] in "LN":
+                out.append(_ANY)
+                origin.append(k)
     return "".join(out), origin
 
 
+def _masks(word: str) -> dict[str, int]:
+    """For each letter of ``word``, a number with bit j set where letter j is
+    it (the bit-parallel search's table)."""
+    out: dict[str, int] = {}
+    for j, c in enumerate(word):
+        out[c] = out.get(c, 0) | (1 << j)
+    return out
+
+
+_MASKS = _masks(_WORDS_FOLDED)
+_MASKS_BACK = _masks(_WORDS_FOLDED[::-1])
+
+
+def _copy_ends(folded: str, masks: dict[str, int], first: str) -> Iterator[int]:
+    """Where in ``folded`` (:func:`_fold`) a copy of the words ends, copies
+    never overlapping. ``masks`` (:func:`_masks`) and ``first`` are the
+    words' (or, read backwards, the reversed words'). In a copy each letter
+    of the words is that same letter or an :data:`_ANY` standing for it (at
+    most :data:`_MAX_ANY` of them), and an :data:`_ANY` may also sit between
+    them for nothing, as a space or a mark does. A Latin letter is never
+    skipped: another letter breaks the copy. Bit-parallel (Wu and Manber):
+    one pass, :data:`_MAX_ANY` + 1 numbers a character, so its work grows in
+    step with the text."""
+    width = len(_WORDS_FOLDED)
+    goal = 1 << (width - 1)
+    every = (1 << width) - 1
+    k = _MAX_ANY
+    # rows[d]: bit j set when the text just read ends a copy of the words'
+    # first j + 1 letters with at most d of them stood for by _ANY.
+    rows = [0] * (k + 1)
+    for i, c in enumerate(folded):
+        if c == _ANY:
+            prev = rows
+            rows = [prev[0]] + [(prev[d] | (prev[d - 1] << 1) | 1) & every for d in range(1, k + 1)]
+        elif rows[k] or c == first:
+            mask = masks.get(c, 0)
+            rows = [((r << 1) | 1) & mask for r in rows]
+        else:
+            continue  # nothing under way and this letter starts nothing
+        if rows[k] & goal:
+            yield i
+            rows = [0] * (k + 1)
+
+
 def _word_spans(text: str) -> list[tuple[int, int]]:
-    """Where ``text`` spells the link's words, as (start, end) of its own
-    characters."""
+    """Where ``text`` spells the link's words (:func:`_copy_ends`), as
+    (start, end) of its own characters. Each copy's start is found by
+    reading back from its end, never past the copy before it, so the work
+    stays in step with the text."""
     folded, origin = _fold(text)
     spans: list[tuple[int, int]] = []
-    at = folded.find(_WORDS_FOLDED)
-    while at >= 0:
-        end = at + len(_WORDS_FOLDED) - 1
-        spans.append((origin[at], origin[end] + 1))
-        at = folded.find(_WORDS_FOLDED, end + 1)
+    low = 0
+    for end in _copy_ends(folded, _MASKS, _WORDS_FOLDED[0]):
+        back = next(_copy_ends(folded[low:end + 1][::-1], _MASKS_BACK, _WORDS_FOLDED[-1]), end - low)
+        spans.append((origin[end - back], origin[end] + 1))
+        low = end + 1
     return spans
 
 
@@ -602,8 +671,10 @@ def _untappable(token: str) -> str:
 
 def defang(text: str) -> str:
     """``text`` with every imitation of the link line made harmless. When it
-    spells the link's words (any case, any spacing, look-alike letters,
-    inside markup) and holds anything a phone would open, each copy of the
+    spells the link's words (any case, any spacing, the known look-alike
+    letters, up to :data:`_MAX_ANY` letters stood for by any other script's
+    letter or digit, inside markup; :func:`_word_spans`) and holds anything
+    a phone would open, each copy of the
     words becomes :data:`NOT_OURS`, markup that draws a link is broken
     (``<`` and ``>`` become ``\u2039`` and ``\u203a``, ``](`` becomes
     ``] (``) and nothing in the text can be tapped (:func:`_untappable`);

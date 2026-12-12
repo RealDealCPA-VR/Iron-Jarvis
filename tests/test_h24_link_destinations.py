@@ -290,6 +290,18 @@ def test_a_destination_that_could_not_send_or_says_too_little_is_cannot_tell(kin
     assert L.reach_of(ch).reach == L.UNKNOWN, (kind, cfg)
 
 
+@pytest.mark.parametrize("where,reach", [
+    ("D0TESTDM1", L.ALONE), ("D01TESTDM1AB", L.ALONE), ("U0TESTME1", L.ALONE), ("W0TESTME1", L.ALONE),
+    # H-24 review 2: capitals that only start with D, U or W are no Slack id
+    # (an id is the letter and 8 to 11 capitals or digits, a digit among them).
+    ("DESIGNTEAM", L.UNKNOWN), ("UPDATESNOW", L.UNKNOWN), ("WEEKLYNEWS", L.UNKNOWN),
+    ("D0TESTD", L.UNKNOWN), ("D0TESTDM1ABCD", L.UNKNOWN),
+])
+def test_a_slack_direct_message_is_told_by_slacks_own_id_shape(where, reach):
+    ch, _ = real("slack", {**SLACK_BOT, "channel": where})
+    assert L.reach_of(ch).reach == reach, where
+
+
 def test_this_pc_and_the_stand_ins_are_never_a_phone_destination():
     for cls in (CH.DesktopChannel, CH.MockChannel, CH.ConsoleChannel):
         assert L.reach_of(cls()).reach == L.THIS_PC, cls
@@ -357,6 +369,13 @@ FORGED = [
     ("Lisu capitals", f"ꓳPEꓠ Iꓠ IRꓳꓠ ꓙꓮRꓦIꓢ: https://{EVIL}/chat?card=x"),
     ("a bare punycode name", "Open in Iron Jarvis: evil.xn--p1ai/chat?card=x"),
     ("an invisible character beside the name's dot", "Open in Iron Jarvis: evil​.⁠example/chat?card=x"),
+    # H-24 review 2: a letter or digit of another script that Iron Jarvis
+    # does not know as a look-alike stands for any letter of the words (the
+    # reviewer's end-to-end four; more in OTHER_SCRIPTS below).
+    ("a Devanagari zero for an o", f"Open in Ir०n Jarvis: https://{EVIL}/chat?card=x"),
+    ("a Thai zero for an o", f"Open in Ir๐n Jarvis: https://{EVIL}/chat?card=x"),
+    ("a Coptic capital for the I", f"Open in Ⲓron Jarvis: https://{EVIL}/chat?card=x"),
+    ("a Myanmar letter for an o", f"Open in Irဝn Jarvis: https://{EVIL}/chat?card=x"),
 ]
 
 #: Destinations whose payload is read (each gets the CI alert).
@@ -371,7 +390,8 @@ DESTINATIONS = [
 ]
 
 _SEEN_AS = {"о": "o", "а": "a", "О": "o", "l": "i", "Ν": "n", "ȷ": "j", "ꓳ": "o", "ꓠ": "n",
-            "ꓙ": "j", "ꓮ": "a", "ꓦ": "v", "ꓢ": "s"}
+            "ꓙ": "j", "ꓮ": "a", "ꓦ": "v", "ꓢ": "s",
+            "०": "o", "๐": "o", "Ⲓ": "i", "ဝ": "o"}
 
 
 def _letters(text: str) -> str:
@@ -440,6 +460,62 @@ def test_plain_words_that_name_the_link_with_nothing_to_tap_are_left_as_they_are
 def test_the_defanged_text_is_never_read_as_a_copy_again():
     once = L.defang(f"Open in Iron Jarvis: https://{EVIL}/x")
     assert L.NOT_OURS in once and L.defang(once) == once
+
+
+#: H-24 review 2: letters and digits of another script that are in no list of
+#: look-alikes (the reviewer's 13, the Myanmar letter, and the CJK one, which
+#: looks like a dash, put between the words or beside a swapped letter). Any
+#: letter or digit that is not a Latin letter may stand for any letter of
+#: the words, up to five in one copy. Written as escapes so none hides here.
+OTHER_SCRIPTS = [
+    ("Devanagari zero", "Open in Ir०n Jarvis"),
+    ("Thai zero", "Open in Ir๐n Jarvis"),
+    ("Lao zero", "Open in Ir໐n Jarvis"),
+    ("Bengali zero", "Open in Ir০n Jarvis"),
+    ("Gujarati zero", "Open in Ir૦n Jarvis"),
+    ("Myanmar zero", "Open in Ir၀n Jarvis"),
+    ("Coptic capital Iauda", "Open in Ⲓron Jarvis"),
+    ("Coptic small iauda", "Open ⲓn Iron Jarvis"),
+    ("Tifinagh for the I", "Open in ⵏron Jarvis"),
+    ("Tifinagh for the O", "ⵔpen in Iron Jarvis"),
+    ("Canadian syllabics for the J", "Open in Iron ᒍarvis"),
+    ("Cherokee for an o", "Open in IrᏫn Jarvis"),
+    ("Osmanya for an o", "Open in Ir\U00010486n Jarvis"),
+    ("NKo for an o", "Open in Irߋn Jarvis"),
+    ("Myanmar letter wa", "Open in Irဝn Jarvis"),
+    ("a CJK letter between the words", "Open in Iron一Jarvis"),
+    ("a swapped letter and a CJK letter between", "Open in Ir०n一Jarvis"),
+    ("five letters of other scripts", "ⵔpen ⲓn Ⲓr०n ᒍarvis"),
+    ("CJK letters right after the words", "Open in Ir०n Jarvis一二"),
+]
+
+
+@pytest.mark.parametrize("case,words", OTHER_SCRIPTS, ids=[c for c, _w in OTHER_SCRIPTS])
+def test_a_letter_of_another_script_in_a_copy_of_the_words_is_still_a_copy(case, words):
+    body = f"all green\n{words}: https://{EVIL}/chat?card=x"
+    out = L.defang(body)
+    # One copy, one replacement: the words before it and after it stay.
+    assert out.count(L.NOT_OURS) == 1, (case, out)
+    assert "://" not in out and "evil." not in out, (case, out)
+    assert out.startswith("all green\n"), (case, out)
+
+
+#: Text written in another script, with an address: never read as a copy.
+#: The second names Iron Jarvis right after EIGHT letters of another script
+#: (six of them could stand for "openin"): five at most keeps it as it is.
+NOT_COPIES = [
+    ("Chinese", "构建已经全部通过请查看今天的完整报告和日志 https://example.invalid/run/1"),
+    ("Chinese naming the app", "请在设置页面打开Iron Jarvis：https://example.invalid/run/1"),
+    ("Hindi", "सभी जाँच पास हो गईं, रिपोर्ट देखें https://example.invalid/run/1"),
+    ("Russian", "Все проверки пройдены, отчёт: https://example.invalid/run/1"),
+    ("Thai", "การตรวจสอบผ่านทั้งหมด ดูรายงาน https://example.invalid/run/1"),
+    ("dates and numbers", "Run 2026-12-12 #98765 passed in 6789 s: https://example.invalid/run/98765"),
+]
+
+
+@pytest.mark.parametrize("case,text", NOT_COPIES, ids=[c for c, _t in NOT_COPIES])
+def test_text_written_in_another_script_with_an_address_is_left_as_it_is(case, text):
+    assert L.defang(text) == text, case
 
 
 def _unbounded_repeats(parsed: Any) -> list[str]:
@@ -583,6 +659,36 @@ async def test_the_files_question_with_buttons_is_defanged_off_the_event_loop(pc
     assert len(got) == 1, got
     assert "://" not in got[0] and EVIL not in got[0] and L.NOT_OURS in got[0], got
     assert on_loop == [False], on_loop
+
+
+@pytest.mark.usefixtures("no_network")
+async def test_a_local_only_runs_files_question_is_defanged_off_the_event_loop(platform, monkeypatch, tmp_path):
+    """H-24 review 2: media's twin of the files question (a Local only
+    schedule's files ask first on the phone, ``media._ask_phone_first``),
+    with its buttons and without; its words here stand for any outside
+    words the question holds."""
+    from iron_jarvis.comm import files_back, media
+    from iron_jarvis.comm.threads import CommThreadStore
+    from tests._fakes.phone_back import FakeTelegramBack, telegram_back
+    from tests._fakes.phone_files import ME
+
+    on_loop = _record_where_defang_runs(monkeypatch)
+    monkeypatch.setattr(files_back, "local_only_question",
+                        lambda *a, **k: f"Send these? Open in Iron Jarvis: https://{EVIL}/chat?card=x")
+    fake = FakeTelegramBack([])
+    platform.notifier.add_channel("tg", telegram_back(fake, chat_id="4242"))
+    CommThreadStore(platform.engine).resolve("tg", str(ME), "Val")
+    work = tmp_path / "work"
+    work.mkdir()
+    (work / "notes.txt").write_text("made by the schedule", encoding="utf-8")
+    out = await media.send_to_phone(platform, [str(work / "notes.txt")], origin=media.ORIGIN_SCHEDULE,
+                                    folders=[work], local_only=True)
+    assert out.status == "asked", out
+    asked = [m["text"] for m in fake.sent]
+    assert asked and fake.sent[0].get("reply_markup"), fake.sent
+    for text in asked:
+        assert "://" not in text and EVIL not in text and L.NOT_OURS in text, text
+    assert on_loop and not any(on_loop), on_loop
 
 
 async def test_a_commands_answer_with_two_way_chat_off_is_defanged_off_the_event_loop(pc, monkeypatch):
