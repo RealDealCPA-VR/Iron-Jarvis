@@ -21,10 +21,14 @@ the suite's stand-in Word document (``FakeDoc``), its stand-in deck
 that same answer from a stand-in child in this process. A file that was NEVER
 SAVED (a new Document1, Presentation1 or Book1: a name and no folder) is named
 in the answer like a saved one: it is the file only the open program holds.
-The stand-ins replace the layer that finds the open files (``_docs``,
+Most tests here stand in for the layer that finds the open files (``_docs``,
 ``_active``, ``excel_worker._apps``), where a saved file and a never-saved one
-are found differently; that layer is checked on real Office only (the rules
-entry's RELEASE CHECK).
+are found differently. For Word that layer runs for real in the last test
+(only the COM bridge and the window order are stand-ins): the user's own words
+were that only a newly opened file never saved is missing, and ``_docs`` saw a
+Word that ``GetActiveObject`` did not return only through a saved document,
+so a never-saved Document1 in it was not seen and the saved one behind it was
+named instead.
 
 The kind (a name defined twice) is closed by
 ``tests/test_h26_no_name_defined_twice.py``.
@@ -257,3 +261,116 @@ async def test_in_front_still_offers_word_and_excel_when_powerpoint_fails(office
     assert out["excel"]["open"] is True and out["excel"]["workbook"] == "Book1", out
     assert out["word"]["open"] is True and out["word"]["document"] == "Document1", out
     assert out["powerpoint"]["open"] is False and out["powerpoint"]["busy"].startswith("PowerPoint "), out
+
+
+# ------------------------- the layer that finds the documents open in Word --
+#
+# The user's own words: only a newly opened file that was never saved is
+# missing. ``_docs`` reached a Word that ``GetActiveObject`` did not return
+# only through a SAVED document's name in Windows' table of running objects
+# (``_rot_documents`` keeps only names with a Word ending), and listed only
+# that document: a never-saved Document1 in the same Word was not seen, and
+# the saved document behind it was named as the one in front. Here the real
+# ``_docs``, ``_rot_documents`` and ``_word_now`` run; only the COM bridge
+# (``_com``) and the window order (``_z_order``) are stand-ins.
+
+#: How Windows' table of running objects names a running Word (Word's class).
+WORD_CLASS_ENTRY = "!{000209FF-0000-0000-C000-000000000046}"
+FRESH_HWND, SAVED_HWND = 11, 12
+
+
+class _Word:
+    """A running Word: its documents (in Word's own list order, which is not
+    the order on screen), the one it has in front, and itself as its own
+    ``Application``, as Word answers them."""
+
+    Name = "Microsoft Word"
+
+    def __init__(self, docs: list, active: "FakeDoc | None") -> None:
+        self.Documents, self.active, self.ProtectedViewWindows = docs, active, []
+        for doc in docs:
+            doc.Application = self
+
+    @property
+    def Application(self) -> "_Word":  # noqa: N802
+        return self
+
+    @property
+    def ActiveDocument(self) -> FakeDoc:  # noqa: N802
+        if self.active is None:
+            raise RuntimeError("This command is not available because no document is open.")
+        return self.active
+
+
+class _Entry:
+    """One name in Windows' table of running objects, and what it names."""
+
+    def __init__(self, name: str, obj: object) -> None:
+        self.name, self.obj = name, obj
+
+    def GetDisplayName(self, ctx: object, other: object) -> str:  # noqa: N802
+        return self.name
+
+
+class _Table(list):
+    def GetObject(self, entry: _Entry) -> SimpleNamespace:  # noqa: N802
+        return SimpleNamespace(QueryInterface=lambda iid: entry.obj)
+
+
+def _fresh_and_saved() -> "tuple[FakeDoc, FakeDoc]":
+    fresh = FakeDoc(TEXT, "Document1")
+    fresh.Name, fresh.Saved = "Document1", False
+    fresh.ActiveWindow = SimpleNamespace(Hwnd=FRESH_HWND, Selection=fresh.Range(17, 51))  # 6 words
+    saved = FakeDoc(TEXT, os.path.join(FOLDER, "Notes.docx"))
+    saved.Name = "Notes.docx"
+    saved.ActiveWindow = SimpleNamespace(Hwnd=SAVED_HWND, Selection=saved.Range(0, 0))
+    return fresh, saved
+
+
+def _word_reached(how: str) -> "tuple[object, _Table, int]":
+    """(what ``GetActiveObject("Word.Application")`` answers, the table of
+    running objects, how many documents are open behind Document1). In each,
+    the user's Word has a never-saved Document1 in front."""
+    fresh, saved = _fresh_and_saved()
+    hidden = _Word([], None)  # a Word another program started, with no document
+    if how == "not-registered":
+        # Word has not put itself in the table (it does so once it first loses
+        # focus); its saved document is there by its file.
+        _Word([saved, fresh], fresh)
+        return RuntimeError("Operation unavailable"), _Table([_Entry(saved.FullName, saved)]), 1
+    if how == "another-word-answers":
+        mine = _Word([saved, fresh], fresh)
+        table = _Table([_Entry(WORD_CLASS_ENTRY, hidden), _Entry(saved.FullName, saved), _Entry(WORD_CLASS_ENTRY, mine)])
+        return hidden, table, 1
+    # "only-the-new-document": no saved document at all, and the Word that
+    # answers first is not the user's.
+    mine = _Word([fresh], fresh)
+    return hidden, _Table([_Entry(WORD_CLASS_ENTRY, hidden), _Entry(WORD_CLASS_ENTRY, mine)]), 0
+
+
+@pytest.mark.parametrize("order", ["window-order-known", "no-window-order"])
+@pytest.mark.parametrize("how", ["not-registered", "another-word-answers", "only-the-new-document"])
+async def test_a_never_saved_document_in_front_is_offered_however_word_is_reached(monkeypatch, how, order):
+    first, table, behind = _word_reached(how)
+
+    def get_active(prog: str) -> object:
+        assert prog == "Word.Application", prog
+        if isinstance(first, Exception):
+            raise first
+        return first
+
+    pythoncom = SimpleNamespace(CoInitialize=lambda: None, CoUninitialize=lambda: None,
+                                GetRunningObjectTable=lambda: table, CreateBindCtx=lambda n: None, IID_IDispatch=None)
+    monkeypatch.setattr(W, "_com", lambda: (pythoncom, SimpleNamespace(Dispatch=lambda o: o, GetActiveObject=get_active)))
+    monkeypatch.setattr(W, "_z_order", lambda: {FRESH_HWND: 0, SAVED_HWND: 1} if order == "window-order-known" else {})
+    monkeypatch.setattr(W, "time", SimpleNamespace(sleep=lambda s: pytest.fail("a busy retry was waited for")))
+    monkeypatch.setattr("iron_jarvis.core.fs_policy.fs_read_ok", lambda p: (True, ""))
+
+    out = _answer({"op": "now", "apps": ["word"]})
+    assert out["word"] == {"ok": True, "open": True, "document": "Document1", "path": "Document1", "others": behind,
+                           "protected_view": [], "unsaved": True, "words": 6}, out
+    _child_in_process(monkeypatch)
+    monkeypatch.setattr(O, "apps_running", lambda: {a: a == "word" for a in O.APPS})
+    line = await O.now()
+    # A name and no folder: offered on the In front line, never the saved one behind it.
+    assert line["word"] == {"open": True, "document": "Document1", "words": 6, "unsaved": True, "others": behind}, line

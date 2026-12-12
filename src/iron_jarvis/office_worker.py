@@ -87,6 +87,8 @@ CONTEXT_CHARS = 16
 UNDO_LABEL = "Iron Jarvis change"
 UNDO_BACK_LABEL = "Iron Jarvis Undo"
 WORD_ENDINGS = (".docx", ".docm", ".doc", ".dotx", ".dotm", ".dot", ".rtf", ".odt")
+#: How Windows' table of running objects names a running Word (Word.Application's class), lower case.
+WORD_CLASS_ENTRY = "!{000209ff-0000-0000-c000-000000000046}"
 
 # Word's own numbers (WdInformation, WdStyleType, WdProtectionType).
 WD_WITHIN_TABLE = 12
@@ -273,7 +275,10 @@ def _active(prog_id: str) -> Any:
 
 def _rot_documents() -> "list[Any]":
     """Every Word document Windows' table of running objects names by its
-    file (a second Word, or one started by another program), never opened."""
+    file, and every running Word it names by Word's class (a second Word, or
+    one started by another program), never opened. A document never saved has
+    no file, so its Word is reached by its class or through a saved document
+    (H-26: ``_docs`` lists every document of each Word reached)."""
     pythoncom, wc = _com()
     out: list[Any] = []
     try:
@@ -284,7 +289,7 @@ def _rot_documents() -> "list[Any]":
                 name = str(mk.GetDisplayName(ctx, None)).lower()
             except Exception:  # noqa: BLE001
                 continue
-            if not name.endswith(WORD_ENDINGS):
+            if not name.endswith(WORD_ENDINGS) and not name.startswith(WORD_CLASS_ENTRY):
                 continue
             try:
                 obj = wc.Dispatch(rot.GetObject(mk).QueryInterface(pythoncom.IID_IDispatch))
@@ -314,21 +319,41 @@ def _docs() -> "tuple[list[tuple[Any, Any]], list[str], bool]":
     pairs: dict[str, tuple[Any, Any]] = {}
     apps: list[Any] = []
     protected: list[str] = []
-    front = _active("Word.Application")
-    if front is not None:
-        apps.append(front)
+
+    def add_word(app: Any) -> None:
+        # Every document open in this Word, its own active one first: a Word
+        # reached only through the table is listed whole, so a never-saved
+        # Document1 in it is seen (H-26), not only the saved one that led here.
+        if any(app == a for a in apps):
+            return
+        apps.append(app)
+        listed: list[Any] = []
         try:
-            for doc in front.Documents:
-                pairs.setdefault(os.path.normcase(str(doc.FullName)), (front, doc))
+            listed.append(app.ActiveDocument)
+        except Exception:  # noqa: BLE001 — no document open
+            pass
+        try:
+            listed.extend(app.Documents)
         except Exception:  # noqa: BLE001
             pass
-    for doc in _rot_documents():
+        for doc in listed:
+            try:
+                pairs.setdefault(os.path.normcase(str(doc.FullName)), (app, doc))
+            except Exception:  # noqa: BLE001
+                continue
+
+    front = _active("Word.Application")
+    if front is not None:
+        add_word(front)
+    for obj in _rot_documents():
         try:
-            key = os.path.normcase(str(doc.FullName))
-            if key not in pairs:
-                pairs[key] = (doc.Application, doc)
-                apps.append(doc.Application)
+            app = obj.Application  # a document's Word, or a Word itself
+            add_word(app)
         except Exception:  # noqa: BLE001
+            continue
+        try:  # the document that led here, if its Word's list did not answer
+            pairs.setdefault(os.path.normcase(str(obj.FullName)), (app, obj))
+        except Exception:  # noqa: BLE001 — a Word itself has no FullName
             continue
     for app in apps[:4]:
         try:
@@ -349,14 +374,9 @@ def _docs() -> "tuple[list[tuple[Any, Any]], list[str], bool]":
         except Exception:  # noqa: BLE001
             return 1 << 30
 
+    # No window order known: the order listed stands (the sort keeps it), so
+    # Word's own active document goes first, the Word that answers first first.
     docs = sorted(pairs.values(), key=rank)
-    if front is not None and docs and rank(docs[0]) == 1 << 30:
-        # No window order known: Word's own active document goes first.
-        try:
-            act = os.path.normcase(str(front.ActiveDocument.FullName))
-            docs.sort(key=lambda p: os.path.normcase(str(p[1].FullName)) != act)
-        except Exception:  # noqa: BLE001
-            pass
     return docs, protected, bool(apps)
 
 
