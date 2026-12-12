@@ -559,6 +559,16 @@ def test_plain_words(words, plain):
     assert V.plain_words(words) == plain
 
 
+@pytest.mark.parametrize("text,quoted", [
+    ("Fees are 120 a month.", '"Fees are 120 a month."'),
+    ("Fees are 100 a month for the shop, its website and the rest.", '"Fees are 100 a month for the shop, its…"'),
+    ("Fees,\tare\n 100", '"Fees, are 100"'),
+    ("x" * 60, '"' + "x" * 40 + '…"'),
+])
+def test_a_paragraph_is_quoted_by_its_first_whole_words(text, quoted):
+    assert U._quoted(text) == quoted
+
+
 # ------------------------------------------- what a compare reads is data ---
 
 

@@ -476,7 +476,10 @@ def _quoted(text: str) -> str:
     line (a user reads words, never a block id)."""
     one = " ".join(str(text or "").split())
     if len(one) > QUOTE_CHARS:
-        one = one[:QUOTE_CHARS].rstrip() + "…"
+        cut = one[:QUOTE_CHARS]
+        if " " in cut[QUOTE_CHARS // 2:]:  # end on a whole word
+            cut = cut[:cut.rfind(" ")]
+        one = cut.rstrip(" ,;:") + "…"
     return f'"{one}"'
 
 
