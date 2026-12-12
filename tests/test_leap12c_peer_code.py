@@ -23,12 +23,15 @@ from __future__ import annotations
 import asyncio
 import json
 from datetime import timedelta
+from types import SimpleNamespace
 
 import httpx
 import pytest
 from sqlmodel import select
 
 from iron_jarvis.agents import task_door as td
+from iron_jarvis.agents.orchestrator import EMERGENCY_STOP_REFUSAL
+from iron_jarvis.comm.prompts import PendingPromptStore
 from iron_jarvis.core.db import session_scope
 from iron_jarvis.core.events import EventType
 from iron_jarvis.core.ids import utcnow
@@ -43,7 +46,10 @@ from iron_jarvis.peers import door as PD
 from iron_jarvis.peers import link as L
 from iron_jarvis.peers.code_door import not_listed_words
 from iron_jarvis.peers.models import PeerCodeRecord, PeerRecord
+from iron_jarvis.peers import store as PS
 from iron_jarvis.providers.adapters.base import ToolCall
+from iron_jarvis.settings import records_build as RB
+from iron_jarvis.tools.base import ToolContext
 from tests._fakes.phone_back import FakeTelegramBack, telegram_back
 from tests._fakes.phone_code import report_json_of, text
 from tests._fakes.phone_files import ME, poller
@@ -161,6 +167,8 @@ async def test_the_phone_starts_work_on_the_desk_it_ends_committed_there_and_the
     summaries: list = []
     b.state.platform.event_bus.add_handler(
         lambda ev: summaries.append(ev.type) if ev.type == EventType.BUILD_NIGHT_SUMMARY else None)
+    rung: list = []
+    b.state.platform.event_bus.add_handler(lambda ev: rung.append(dict(ev.payload)) if ev.type == PC.EVENT else None)
 
     res = await _say(poll, fake, 1, "/code shop on desk: PEER-TASK add hello.py")
     assert res["status"] == "code_card", (res, fake.texts)
@@ -201,6 +209,7 @@ async def test_the_phone_starts_work_on_the_desk_it_ends_committed_there_and_the
     assert not td._holds_reply_token(b.state.platform.secrets, task["id"])  # noqa: SLF001
     assert json.loads(report_json_of(b.state.platform, task["id"]))["answer"]["state"] == td.REPLY_SENT
     assert summaries == []
+    assert rung == [{"task_id": task["id"], "step": PC.STEP_ENDED}], "its ending was not rung when it ended"
     assert len(fake.texts) == 3, fake.texts
 
 
@@ -306,6 +315,8 @@ async def test_local_only_never_reaches_a_computer_off_your_network(tmp_path, mo
         peer.address = "203.0.113.9:8787"  # not the user's own network
         db.add(peer)
         db.commit()
+        db.refresh(peer)
+        db.expunge(peer)
     def asked() -> list:
         return [c for c in net.calls if "/peer/v1/code" in c["url"]]
 
@@ -313,6 +324,12 @@ async def test_local_only_never_reaches_a_computer_off_your_network(tmp_path, mo
     card = await PCD.propose(a.state.platform, who, "desk", "shop", "fix it")
     assert card.ok is False and card.words == PCD.local_only_words("desk")
     assert asked() == [], "a Local only request left this computer"
+    # ... and Start checks it again (things change between the card and the press).
+    prompt = SimpleNamespace(ref_id=json.dumps({"peer": peer.id, "computer": "desk", "folder": "a" * 16,
+                                                "name": "shop", "words": "fix it", "when": "now"}))
+    reply, outcome = await PCD.start(a.state.platform, who, prompt)
+    assert (reply, outcome) == (f"Nothing was started: {PCD.local_only_words('desk')}", "refused")
+    assert asked() == [] and _rows(a) == []
     # The same request from a chat that is not Local only does ask it.
     who.local_only = False
     await PCD.propose(a.state.platform, who, "desk", "shop", "fix it")
@@ -362,7 +379,11 @@ async def test_a_task_another_computer_queued_is_cancelled_not_removed(tmp_path,
     with pytest.raises(N.NightRefused) as err:
         N.remove_task(b.state.platform.engine, task["id"])
     assert str(err.value) == N.PEER_QUEUED_REMOVE
+    rung: list = []
+    b.state.platform.event_bus.add_handler(lambda ev: rung.append(dict(ev.payload)) if ev.type == PC.EVENT else None)
     night_routes.cancel_night_task(b.state.d, task["id"])
+    await asyncio.sleep(0.2)  # the ring is a task on this loop
+    assert rung == [{"task_id": task["id"], "step": PC.STEP_ENDED}]
     await _home(b)
     [ending] = _endings(fake)
     assert ending.startswith("Iron Jarvis: On desk: Stopped in shop"), ending
@@ -408,3 +429,103 @@ def test_names_said_on_the_phone_find_the_computer_and_its_folder():
     assert [f["id"] for f in PCD.match_folders(folders, "the shop folder")] == ["a" * 16, "b" * 16]
     assert [f["id"] for f in PCD.match_folders(folders, "old/shop")] == ["b" * 16]
     assert PCD.match_folders(folders, "nothing") == []
+
+
+# --------------------------------------------------------------------------- #
+# the switch between the add and the answer; Emergency stop; Remove
+# --------------------------------------------------------------------------- #
+
+
+async def test_the_switch_turned_off_while_the_task_is_added_keeps_nothing(tmp_path, monkeypatch, lan):
+    a, b, _net, repo, fake, poll = await _rig(tmp_path, monkeypatch, lan)
+    (laptop,) = PCD._store(b.state.platform).list()  # noqa: SLF001
+    real_add = N.add_task
+
+    def add_then_off(engine, **kw):
+        task = real_add(engine, **kw)
+        PS.store_for(b.state.platform).set_allows(laptop.id, {A.CODE: False})
+        return task
+
+    monkeypatch.setattr(N, "add_task", add_then_off)
+    res = await _say(poll, fake, 1, "/code shop on desk: fix it")
+    assert res["status"] == "code_card", fake.texts
+    res = await _say(poll, fake, 2, "1")
+    assert res["status"] == "code_refused", fake.texts
+    assert fake.texts[-1].startswith("Iron Jarvis: Nothing was started: desk said: “Start coding work here” is off")
+    assert _desk_tasks(b) == [], "a task was kept after its switch went off"
+    [row] = _rows(a)
+    assert row.state == PCD.REFUSED
+
+
+async def test_emergency_stop_on_the_desk_refuses_the_card(tmp_path, monkeypatch, lan):
+    a, b, _net, repo, fake, poll = await _rig(tmp_path, monkeypatch, lan)
+    b.state.platform.config.autonomy_kill_switch = True
+    res = await _say(poll, fake, 1, "/code shop on desk: fix it")
+    assert res["status"] == "code_refused"
+    assert fake.texts[-1].startswith(f"Iron Jarvis: desk said: {EMERGENCY_STOP_REFUSAL[:60]}"), fake.texts[-1]
+    assert _desk_tasks(b) == []
+
+
+async def test_removing_the_pairing_stops_its_work_and_tells_nobody_else(tmp_path, monkeypatch, lan):
+    a, b, _net, repo, fake, poll = await _rig(tmp_path, monkeypatch, lan)
+    await _started(poll, fake)
+    [task] = _desk_tasks(b)
+    async with _client(B_HOST) as cb:
+        r = await cb.delete("/peers/laptop")
+        assert r.status_code == 200 and r.json()["stopped"] == 1, r.text
+    assert N.get_task(b.state.platform.engine, task["id"])["state"] == N.STOPPED
+    await _home(b)
+    answer = json.loads(report_json_of(b.state.platform, task["id"]))["answer"]
+    assert answer["state"] == td.REPLY_FINAL, answer
+    notes = N.get_task(b.state.platform.engine, task["id"])["notes"]
+    assert any(n["text"].startswith("laptop was not told how this ended") for n in notes), notes
+    assert _endings(fake) == []
+
+
+# --------------------------------------------------------------------------- #
+# chat: the tool, "this PC", the arming
+# --------------------------------------------------------------------------- #
+
+
+async def test_the_chat_tool_names_the_computer_and_this_pc_stays_here(tmp_path, monkeypatch, lan):
+    a, b, net, repo, fake, poll = await _rig(tmp_path, monkeypatch, lan)
+    platform = a.state.platform
+    who = PC.Asking(channel="tg", sender_id=str(ME), store=PendingPromptStore(platform.engine))
+    card = await PC.from_words(platform, who, "shop", "fix it", computer="this PC")
+    assert card.ok is False and card.words == await asyncio.to_thread(PC.none_words, platform.engine)
+    assert not [c for c in net.calls if "/peer/v1/code" in c["url"]], "this PC asked the desk"
+    ctx = ToolContext(workspace=tmp_path, session_id="chat", agent_run_id="chat", config=platform.config,
+                      event_bus=platform.event_bus, engine=platform.engine)
+    token = PC.set_asking(who)
+    try:
+        res = await RB.CodeStartTool(platform).execute(
+            {"folder": "the shop folder", "words": "fix it", "computer": "the desk PC"}, ctx)
+    finally:
+        PC.reset_asking(token)
+    assert res.ok, res.error
+    assert who.cards[-1].words.startswith("On desk: Start coding work in shop ("), who.cards[-1].words
+    assert _desk_tasks(b) == [], "the tool started something"
+
+
+async def test_naming_a_paired_computer_arms_the_tool_in_the_phone_turn(tmp_path, monkeypatch, lan):
+    a, b, _net, repo, fake, poll = await _rig(tmp_path, monkeypatch, lan)
+    monkeypatch.setattr(PC, "door_open", lambda: True)
+    token = PC.set_asking(PC.Asking(channel="tg", sender_id=str(ME), store=PendingPromptStore(a.state.platform.engine)))
+    try:
+        assert RB._phone_code_request("on the desk, in shop, fix the contact form")  # noqa: SLF001
+        assert not RB._phone_code_request("did the desk fix the contact form in shop?")  # noqa: SLF001
+        assert not RB._phone_code_request("on the attic box, in shop, fix the contact form")  # noqa: SLF001
+    finally:
+        PC.reset_asking(token)
+
+
+def test_a_late_answer_never_overwrites_an_ending_that_came_home(tmp_path):
+    from iron_jarvis.daemon.app import create_app
+
+    app = create_app(str(tmp_path / "home"))
+    engine = app.state.platform.engine
+    rid = PCD._keep(engine, peer_id="p", peer_name="desk", room_id="athr_x", state=PCD.ENDED)  # noqa: SLF001
+    PCD._set_state(engine, rid, PCD.SENT, "night_1")  # noqa: SLF001
+    PCD._set_state(engine, rid, PCD.REFUSED)  # noqa: SLF001
+    [row] = _rows(app)
+    assert row.state == PCD.ENDED and row.their_id == ""
