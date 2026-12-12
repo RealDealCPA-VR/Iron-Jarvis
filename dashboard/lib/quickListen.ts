@@ -33,6 +33,14 @@
  * Only Quick Ask's answer window listens from its address
  * (`wantsListen`): a `?listen=1` in the main window, in a link or in a
  * browser never opens the microphone.
+ *
+ * HOLD TO TALK (next leaps 37-c): when the press is the talk key held DOWN
+ * (the `talk_hold` setting; desktop/main.js `onTalkHookEvent`), the page is
+ * told so (`quickAsk.held()` when it starts, `quickAsk.onHold(false)` when a
+ * tap let go): while `held`, a pause never sends and nothing-heard never
+ * closes the microphone; letting go of the key sends what was heard (the
+ * desktop's `quick-ask:stop-listening`, as the second press). The longest
+ * listen still applies.
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -61,6 +69,8 @@ type ListenBridge = {
   onListen?: unknown;
   onStopListening?: unknown;
   onMicOff?: unknown;
+  held?: unknown;
+  onHold?: unknown;
 };
 
 function bridge(): ListenBridge | null {
@@ -137,6 +147,9 @@ export interface QuickListenOptions {
 export interface QuickListen {
   /** A press is being answered: listening, or the microphone opening. */
   active: boolean;
+  /** 37-c: the talk key is held down (Hold to talk): letting go sends, a
+   *  pause does not. */
+  held: boolean;
   /** The second press came: the last words are arriving, then the send. */
   finishing: boolean;
   /** One line when the microphone closed by itself or could not open. */
@@ -156,6 +169,7 @@ export function useQuickListen(o: QuickListenOptions): QuickListen {
   const [finishing, setFinishing] = useState(false);
   const [waiting, setWaiting] = useState(false);
   const [note, setNote] = useState<string | null>(null);
+  const [held, setHeld] = useState(false);
   // Every press is reported, even one whose microphone could not open at
   // all (it never draws as listening, so the desktop would still wait for it).
   const [presses, setPresses] = useState(0);
@@ -168,6 +182,7 @@ export function useQuickListen(o: QuickListenOptions): QuickListen {
     activeRef.current = false;
     setActive(false);
     setWaiting(false);
+    setHeld(false);
   }, []);
 
   // Open the microphone, once the engine knows it can (it asks Iron Jarvis
@@ -198,6 +213,21 @@ export function useQuickListen(o: QuickListenOptions): QuickListen {
     activeRef.current = true;
     setActive(true);
     setPresses((n) => n + 1);
+    // 37-c: is this press the talk key held down? Asked once; a tap that
+    // let go meanwhile answers no (and says so again through onHold).
+    setHeld(false);
+    const ask = bridge()?.held;
+    if (typeof ask === "function") {
+      try {
+        Promise.resolve((ask as () => unknown)())
+          .then((down) => {
+            if (activeRef.current && down === true) setHeld(true);
+          })
+          .catch(() => {});
+      } catch {
+        /* an older desktop app: never held */
+      }
+    }
     begin();
   }, [begin]);
 
@@ -257,9 +287,10 @@ export function useQuickListen(o: QuickListenOptions): QuickListen {
   }, [finishing, d.listening, d.processing]);
 
   // Nothing heard for QUICK_LISTEN_IDLE_MS: the microphone closes (said in
-  // one line); words heard and then quiet that long: they are sent.
+  // one line); words heard and then quiet that long: they are sent. Not
+  // while the talk key is held (37-c): letting go is the send.
   useEffect(() => {
-    if (!active || !d.listening) return;
+    if (!active || !d.listening || held) return;
     const heard = !!(d.transcript.trim() || d.interim.trim());
     const t = setTimeout(() => {
       if (!activeRef.current) return;
@@ -271,7 +302,7 @@ export function useQuickListen(o: QuickListenOptions): QuickListen {
       }
     }, QUICK_LISTEN_IDLE_MS);
     return () => clearTimeout(t);
-  }, [active, d.listening, d.transcript, d.interim, finish, cancel]);
+  }, [active, d.listening, held, d.transcript, d.interim, finish, cancel]);
 
   // One press listens at most QUICK_LISTEN_MAX_MS.
   useEffect(() => {
@@ -331,6 +362,17 @@ export function useQuickListen(o: QuickListenOptions): QuickListen {
     hear(b?.onListen, () => start());
     hear(b?.onStopListening, () => finish());
     hear(b?.onMicOff, () => hidden());
+    // 37-c: a tap let go of the key: a pause sends again.
+    if (typeof b?.onHold === "function") {
+      try {
+        const off = (b.onHold as (cb: (down: boolean) => void) => unknown)((down) => {
+          if (activeRef.current) setHeld(down === true);
+        });
+        if (typeof off === "function") offs.push(off as () => void);
+      } catch {
+        /* an older desktop app */
+      }
+    }
     return () => offs.forEach((off) => off());
   }, [o.compact, start, finish, hidden]);
 
@@ -355,5 +397,5 @@ export function useQuickListen(o: QuickListenOptions): QuickListen {
     }
   }, [o.compact, busy, mic, presses]);
 
-  return { active, finishing, note, start, finish, cancel, sent, clearNote };
+  return { active, held, finishing, note, start, finish, cancel, sent, clearNote };
 }

@@ -16982,7 +16982,9 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
                         ) : dictation.listening ? (
                           <span className="text-zinc-400">
                             listening…
-                            {quickListen.active
+                            {quickListen.active && quickListen.held
+                              ? " let go to send"
+                              : quickListen.active
                               ? " pause or press again to send"
                               : voiceMode
                                 ? " pause to send"
@@ -17826,11 +17828,14 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
                     {/* v1.250.0 (S-05): headless — Voice Chat's auto-send watches
                         the dictated text without the page watching it. */}
                     {/* 37-b: the talk key's listening sends on a pause by the
-                        same rule, then its microphone stops (sendOnPause). */}
+                        same rule, then its microphone stops (sendOnPause).
+                        37-c: never while the talk key is held down (Hold to
+                        talk): letting go of it is the send. */}
                     <VoiceAutoSend
                       store={composer}
                       armed={
                         (voiceMode || quickListen.active) &&
+                        !quickListen.held &&
                         !busy &&
                         !tts.speaking &&
                         inputFromVoiceRef.current &&
