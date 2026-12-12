@@ -2418,7 +2418,9 @@ async def _allow_jarvis_site(runtime: Any, host: str) -> bool:
 def _with_site_question(decision: Decision, host: str) -> Decision:
     """The door's verdict with the site question added: always a card, and
     its words name the site first."""
-    ask = JARVIS_ASK_SITE.format(host=host)
+    from .jarvis_sites import shown_host
+
+    ask = JARVIS_ASK_SITE.format(host=shown_host(host))
     reason = f"{ask} {decision.reason}" if decision.requires_approval and decision.reason else ask
     return Decision(allowed=decision.allowed, requires_approval=True, reason=reason)
 

@@ -926,24 +926,27 @@ class IronProxyService:
             env.pop(name, None)
         env.update(extra)
         argv = [*prefix, "serve", "--port", "0", "--data-dir", str(data_dir)]
-        kwargs: dict[str, Any] = {}
-        if os.name == "nt":
-            kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-        else:
-            kwargs["start_new_session"] = True  # so the tree kill reaches the group
+        from ..core import procs as _procs
+
         with open(log_path, "ab") as logf:
             logf.write(
                 f"\n--- {time.strftime('%Y-%m-%d %H:%M:%S')} Iron Jarvis starting Iron-Proxy\n".encode()
             )
             logf.flush()
-            proc = subprocess.Popen(  # noqa: S603 — fixed argv, no shell
+            # H-23: through the process door (``core/procs.spawn``): no window,
+            # its own Job on Windows (its own session elsewhere), so stopping it
+            # ends its WHOLE tree at once; ``outlives_daemon``: that Job has no
+            # kill-on-close, so a daemon that dies leaves it for the next one
+            # to re-adopt. Normal priority: the user's own requests wait on it.
+            proc = _procs.spawn(
                 argv,
+                background=False,
+                outlives_daemon=True,
                 stdin=subprocess.DEVNULL,
                 stdout=logf,
                 stderr=subprocess.STDOUT,
                 cwd=str(data_dir),
                 env=env,
-                **kwargs,
             )
         self._proc = proc
         deadline = time.monotonic() + START_TIMEOUT_S
@@ -952,6 +955,7 @@ class IronProxyService:
             rc = proc.poll()
             if rc is not None:
                 self._proc = None
+                _procs.release(proc)
                 raise _StartProblem(
                     f"Iron-Proxy stopped right after starting (exit code {rc}); "
                     f"its log is at {log_path}."
@@ -981,10 +985,12 @@ class IronProxyService:
             ours.add(self._pid)
         if proc is not None:
             ours |= _family(proc.pid)
-            try:
-                from ..sandbox.native import _kill_tree
+            from ..core import procs as _procs
 
-                _kill_tree(proc)
+            try:
+                # H-23: its whole tree at once (its Job's every member on
+                # Windows, its session's group elsewhere).
+                _procs.kill_tree(proc)
             except Exception:  # noqa: BLE001 — fall back to the plain kill
                 try:
                     proc.kill()
@@ -994,6 +1000,7 @@ class IronProxyService:
                 proc.wait(timeout=5)
             except Exception:  # noqa: BLE001 — a kill we cannot confirm is still done
                 pass
+            _procs.release(proc)  # lets go of its Job's handle (it is ended)
         else:
             # A child an EARLIER run of this daemon started (crash orphan):
             # no Popen handle — kill by pid, but only processes the record

@@ -217,6 +217,10 @@ class _Word:
         self.path = path
 
     def __call__(self, request: dict, timeout: float) -> dict:
+        if request["op"] == "look":  # H-23: a change lands only on the document a look read
+            return {"ok": True, "word_open": True, "protected_view": [],
+                    "documents": [{"name": "Letter.docx", "path": self.path, "active": True}],
+                    "selection": {"document": "Letter.docx", "path": self.path, "start": 17, "end": 50, "text": "a"}}
         base = {"ok": True, "document": "Letter.docx", "path": self.path, "paragraphs": 1, "track_changes": False,
                 "steps": [{"n": 1, "op": "replace_range", "summary": "characters 17-50"}]}
         if request["op"] == "apply":
@@ -239,6 +243,7 @@ def test_a_change_to_the_document_open_in_word_is_recorded_as_a_change_to_that_f
     full = str((ws / "Letters" / "Letter.docx").resolve())
     monkeypatch.setattr(O, "_ask_worker", _Word(full))
     monkeypatch.setattr(O, "_read_refusal", lambda path: "")
+    assert _invoke(p, ctx, "word_live_look", {}).ok
     res = _invoke(p, ctx, "word_live_edit", json.loads(json.dumps(EDIT_IN_FRONT)))
     assert res.ok, res.error
     (event,) = _events(p, "word_live_edit")
@@ -246,6 +251,8 @@ def test_a_change_to_the_document_open_in_word_is_recorded_as_a_change_to_that_f
     # A document Word has not saved anywhere yet has no file: the record
     # says the name the call gave, never a made-up path.
     monkeypatch.setattr(O, "_ask_worker", _Word(""))
+    ctx.thread_id = "another chat"  # its own look: one there named Letter.docx, not two
+    assert _invoke(p, ctx, "word_live_look", {}).ok
     res = _invoke(p, ctx, "word_live_edit", {"document": "Letter.docx", **json.loads(json.dumps(EDIT_IN_FRONT))})
     assert res.ok, res.error
     later = _events(p, "word_live_edit")[-1]

@@ -101,14 +101,6 @@ ALLOWED: dict[str, dict[str, str]] = {
             "the user's own, so it is never waited on and never killed"
         ),
     },
-    "iron_proxy/service.py": {
-        "IronProxyService._spawn": (
-            "Iron-Proxy is a long-lived service with its own life cycle: start "
-            "bounded by START_TIMEOUT_S, its pid and create time recorded so a "
-            "crash orphan is found again, stopped by _kill_owned through "
-            "sandbox.native._kill_tree (its own session/group off Windows)"
-        ),
-    },
     "mcp/client.py": {
         "StdioTransport._ensure_started._spawn": (
             "a stdio MCP server: born SUSPENDED and put in its own kill-on-close Job "

@@ -879,12 +879,18 @@ async def test_a_document_in_a_folder_jarvis_may_not_read_is_named_only(child, t
     assert not res.ok and res.error.startswith(O.UNCHANGED_LEAD) and "apply" not in child.ops()
 
 
+async def _look(tmp_path: Path) -> None:
+    """H-23: a change lands only on the document a look read in the chat."""
+    assert (await O.WordLiveLookTool().execute({}, _ctx(tmp_path))).ok
+
+
 async def test_a_change_lists_before_and_after_keeps_an_undo_record_and_is_never_saved(child, tmp_path):
+    await _look(tmp_path)
     tool = O.WordLiveEditTool()
     args = json.loads(json.dumps(EDIT))
     undo = await tool.capture_undo(args, _ctx(tmp_path))
     res = await tool.execute(args, _ctx(tmp_path))
-    assert res.ok and child.ops() == ["plan", "apply"]
+    assert res.ok and child.ops() == ["look", "plan", "apply"]
     assert "It is NOT saved: the user saves it in Word." in res.output and "one Ctrl+Z also takes the whole change back" in res.output
     assert "We are writing about the schedule. -> The schedule changes." in res.output
     card = res.data["word_change"]
@@ -896,6 +902,7 @@ async def test_a_change_lists_before_and_after_keeps_an_undo_record_and_is_never
 
 
 async def test_a_refused_change_leads_with_nothing_was_changed(child, tmp_path):
+    await _look(tmp_path)
     child.plan = {"ok": False, "code": "changed", "error": "step 1 (replace_range): the text at that place is not what was read any more"}
     res = await O.WordLiveEditTool().execute(json.loads(json.dumps(EDIT)), _ctx(tmp_path))
     assert not res.ok and res.error.startswith("NOTHING WAS CHANGED in the document. step 1") and "apply" not in child.ops()
@@ -906,6 +913,7 @@ async def test_a_refused_change_leads_with_nothing_was_changed(child, tmp_path):
 
 
 async def test_more_than_three_paragraphs_is_carded_even_when_edits_are_allowed(child, tmp_path):
+    await _look(tmp_path)
     tool = O.WordLiveEditTool()
     assert await tool.spend_check(json.loads(json.dumps(EDIT)), _ctx(tmp_path)) is None
     child.plan = dict(child.plan, paragraphs=3)
@@ -918,16 +926,23 @@ async def test_more_than_three_paragraphs_is_carded_even_when_edits_are_allowed(
     assert "In Letter.docx, open in Word: this replaces 4 paragraphs. It shows as tracked changes. It can be undone from the chat." == check.words
 
 
-async def test_the_change_lands_on_the_document_the_card_named(child, tmp_path):
+async def test_the_change_lands_on_the_document_the_look_read(child, tmp_path):
+    """H-23 (was: the document the card named): the plan and the change name
+    the document the LOOK read, by its place, and that the look read the one
+    in front; Word answering for another document is never followed by a
+    change."""
+    child.look["selection"]["path"] = child.plan["path"] = r"C:\Work\Letter.docx"
+    await _look(tmp_path)
     tool = O.WordLiveEditTool()
-    child.plan = dict(child.plan, path=r"C:\Work\Letter.docx")
     args = {"ops": json.loads(json.dumps(EDIT["ops"]))}
     await tool.spend_check(args, _ctx(tmp_path))
-    child.plan = dict(child.plan, path=r"C:\Work\Other.docx", document="Other.docx")  # the user looked at another one meanwhile
+    child.plan = dict(child.plan, path=r"C:\Work\Other.docx", document="Other.docx")  # the user switched meanwhile
     tool._plans.clear()
-    await tool.execute(args, _ctx(tmp_path))
+    res = await tool.execute(args, _ctx(tmp_path))
     plans = [r for r in child.asked if r["op"] == "plan"]
     assert plans[-1]["document"] == r"C:\Work\Letter.docx"
+    assert plans[-1]["looked"] == {"path": r"C:\Work\Letter.docx", "name": "Letter.docx", "front": True}
+    assert not res.ok and res.error.startswith(O.UNCHANGED_LEAD) and "apply" not in child.ops()
 
 
 async def test_a_stopped_change_is_put_back_and_one_stopped_before_it_began_changed_nothing(child, tmp_path, monkeypatch):
@@ -937,6 +952,7 @@ async def test_a_stopped_change_is_put_back_and_one_stopped_before_it_began_chan
             return {"ok": False, "code": "no_answer", "error": O.NO_ANSWER, "timed_out": True}
         return json.loads(json.dumps(getattr(child, request["op"])))
 
+    await _look(tmp_path)
     monkeypatch.setattr(O, "_ask_worker", stopped)
     res = await O.WordLiveEditTool().execute(json.loads(json.dumps(EDIT)), _ctx(tmp_path))
     assert not res.ok and res.error.startswith(O.UNCHANGED_LEAD) and "restore" not in child.ops()

@@ -171,6 +171,22 @@ class LocalOnlyUnread(Exception):
     try is refused (fail closed) in :data:`LOCAL_ONLY_UNREAD_WORDS`."""
 
 
+def _cut_by_a_time_limit(member: Session) -> bool:
+    """H-23: was this member STOPPED by a time limit, not by the user? Read
+    from its own record: ``delegate`` and ``spawn_agent`` settle a member
+    their time limit stopped CANCELLED with ``TIME_LIMIT_REASON`` as its
+    summary (``orchestrator._finalize_cancelled(reason=...)``; a folder note
+    may follow it), and a user's stop with other words. Pure; never raises."""
+    if getattr(member, "status", None) is not SessionStatus.CANCELLED:
+        return False
+    try:
+        from ..agents.delegate_tool import TIME_LIMIT_REASON
+
+        return str(member.summary or "").lstrip().startswith(TIME_LIMIT_REASON)
+    except Exception:  # noqa: BLE001 — unread: as before H-23
+        return False
+
+
 def refused_try_words(reason: str) -> str:
     """The plain sentence for a refused try's report (a budget used up, a
     tripped breaker, tools it may not run). Pure."""
@@ -792,15 +808,36 @@ class GoalEngine:
         for a try that handed none. BLOCKING; raises on a database fault."""
         return [r for r in self._try_runs(session_id) if r.id != session_id]
 
+    def _runs_by_session(self, session_ids: list[str]) -> "dict[str, list[Any]]":
+        """H-23: ``{session id: [its AgentRun records, DETACHED]}`` for the
+        sessions of one try (a fixed number of statements, ``IN`` chunked as
+        ``agents/objective._walk`` does). A run's record is saved after every
+        step, so it holds what the run spent even when its session's row does
+        not (a run cut off by a restart). BLOCKING; raises on a database
+        fault."""
+        from sqlmodel import select
+
+        from ..core.models import AgentRun
+
+        ids = list(dict.fromkeys(str(s or "") for s in session_ids if str(s or "")))
+        out: dict[str, list[Any]] = {}
+        with session_scope(self.p.engine) as db:
+            for i in range(0, len(ids), 400):
+                chunk = ids[i:i + 400]
+                for r in db.exec(select(AgentRun).where(AgentRun.session_id.in_(chunk))):  # type: ignore[attr-defined]
+                    out.setdefault(str(r.session_id), []).append(AgentRun(**r.model_dump()))
+        return out
+
     def _failed_member(self, session_id: str, *, team: bool) -> str:
         """Leap 08-d: "<member> failed: <its reason>" for the FIRST run under
         this try that failed (the order they were handed work), else "". Read
         for EVERY try (a planner-based agent hands work out too). A member the
-        user stopped is not a failure (``CANCELLED``). The reason is the
-        member's own recorded summary, first line, bounded. BLOCKING; never
-        raises. A tree that cannot be read fails a TEAM try in words (never
-        "every member finished" unread); any other try keeps its own verdict,
-        as before 08-d."""
+        user stopped is not a failure (``CANCELLED``); H-23: a member a time
+        limit stopped IS one (:func:`_cut_by_a_time_limit`: who stopped it, as
+        its own record says). The reason is the member's own recorded summary,
+        first line, bounded. BLOCKING; never raises. A tree that cannot be
+        read fails a TEAM try in words (never "every member finished" unread);
+        any other try keeps its own verdict, as before 08-d."""
         from ..agents.mission import display_name
         from ..agents.roster import session_roster_name
 
@@ -810,7 +847,7 @@ class GoalEngine:
             log.warning("try %s: its members could not be read", session_id, exc_info=True)
             return TEAM_UNREAD_WORDS if team else ""
         for m in members:
-            if m.status is not SessionStatus.FAILED:
+            if m.status is not SessionStatus.FAILED and not _cut_by_a_time_limit(m):
                 continue
             name = display_name(session_roster_name(m) or "builder")
             text = str(m.summary or "").strip()
@@ -1878,6 +1915,14 @@ class GoalEngine:
         alone. Read once the try has ended (``delegate`` and ``spawn_agent``
         await their members, so no run of it writes again). Members that
         cannot be read leave the try's own run billed and say so in the log.
+
+        H-23: each session of the try is billed the LARGER of its row and its
+        runs' own records (``AgentRun``, saved after every step), never their
+        sum (the orchestrator's own rule for a member's row). A run's tokens
+        and dollars reach its session ROW only when the run is finalized (its
+        tokens only on success), so a try the daemon died under (``rehydrate``)
+        or a member a stop cut short holds less on its row than its runs
+        spent. Runs that cannot be read leave the rows billed (logged).
         BLOCKING (SQLite): async callers hop it off the loop."""
         from ..eval import pricing
 
@@ -1886,22 +1931,29 @@ class GoalEngine:
             out_tok = int(getattr(row, "output_tokens", 0) or 0)
             # v1.300.0: the row's own recorded cost (a Claude-subscription
             # iteration is charged the CLI's figure, cache-aware), else the
-            # table over its tokens for an older row.
+            # table over its tokens for an older row, by the row's OWN
+            # provider and model (08-d: a member's, never the try's).
             return in_tok + out_tok, pricing.recorded_cost(
                 getattr(row, "provider", "") or "", getattr(row, "model", "") or "", in_tok, out_tok,
                 getattr(row, "cost_usd", 0.0),
             )
 
-        tokens, dollars = _cost(session)
         try:
             members = self._members_of(session.id)
         except Exception:  # noqa: BLE001 — the try's own run is still billed
             log.warning("goal %s: the runs try %s handed work to were not read", goal.id, session.id, exc_info=True)
             members = []
-        for member in members:
-            more_tokens, more_dollars = _cost(member)
-            tokens += more_tokens
-            dollars += more_dollars
+        try:
+            runs = self._runs_by_session([session.id, *[m.id for m in members]])
+        except Exception:  # noqa: BLE001 — the rows are still billed
+            log.warning("goal %s: the run records of try %s were not read", goal.id, session.id, exc_info=True)
+            runs = {}
+        tokens, dollars = 0, 0.0
+        for row in (session, *members):
+            row_tokens, row_dollars = _cost(row)
+            recorded = [_cost(r) for r in runs.get(row.id, ())]
+            tokens += max(row_tokens, sum(t for t, _d in recorded))
+            dollars += max(row_dollars, sum(d for _t, d in recorded))
         self.store.add_spend(
             goal.id,
             tokens=tokens,
@@ -2420,6 +2472,8 @@ class GoalEngine:
           ACTIVE-QUEUED because reconcile didn't run) → ONE breaker failure
           with reason "stopped when Iron Jarvis restarted"; the goal stays active
           or trips per the 3-in-30-min window, exactly like any other failure.
+          H-23: and what it spent (every run of it, from the runs' own
+          records) is billed first, once, exactly as a completed one's is.
 
         Synchronous (the lifespan pattern); events are scheduled onto the
         running loop fire-and-forget. Returns the number of goals reconciled.
@@ -2451,6 +2505,14 @@ class GoalEngine:
                     goal.id, self._compose_checkpoint(goal, session, iteration)
                 )
                 continue
+            if session is not None and self.store.last_accounted_session(goal) != session.id:
+                # H-23: what an interrupted try spent is the goal's too, every
+                # member's run included, read from the runs' own records (its
+                # rows were never finalized), ONCE: the stamp lands in the same
+                # write as the spend, so a second restart before the marker
+                # comes down bills nothing more. The budget check before the
+                # next try reads it. Wallclock unknowable: 0, as above.
+                self._settle_spend(goal, session, 0.0)
             checkpoint["last_session_id"] = sid
             self.store.set_checkpoint(goal.id, checkpoint)
             record, tripped = self.store.record_failure(goal.id, _INTERRUPTED_REASON)

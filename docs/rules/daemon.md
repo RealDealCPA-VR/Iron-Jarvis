@@ -16,22 +16,22 @@ How to use this file: read the contents list, then read only the entries your ch
 - L186: **Before deferring a boot step into the daemon lifespan, ask who builds a platform WITHOUT one.** (v1.257.0)
 - L197: **Background work you can trust** (v1.292.0)
 - L239: **Iron Jarvis must not eat the PC** (v1.333.0)
-- L336: **The UPDATE REHEARSAL runs a real daemon through a restart, every release** (v1.338.0)
-- L372: **NEVER `while tasks: await asyncio.gather(*tasks)` — it SPINS** (v1.388.2)
-- L392: **Python's `platform` module never asks WMI in this app** (v1.414.3)
-- L412: `src/iron_jarvis/daemon/` — `app.py` is factory + glue only (platform build, lifespan boot-rehydration + backg…
-- L424: **A settings save never merges onto an unreadable config, and a locked database is never "corrupt"** (v1.499.3)
-- L426: **A clear moves to the trash, a set-aside database is shown and holds the backups, and a page delete is recorded like chat's** (v1.504.0)
-- L463: **A database write on a path that starts work runs off the event loop, and every child process is on a list** (v1.505.0)
-- L487: **Nothing kept at module level may hold a platform alive** (v1.505.1)
-- L502: **A route never puts a caught exception's text on screen** (v1.506.0)
-- L516: **The Home map names a page by its row in the page table** (v1.507.0)
-- L521: **With the network opened by the setting, a request is served only when it ARRIVED on loopback or an allowlisted address** (v1.509.0)
-- L530: **The start's passes over stored reply records run off the loop, bounded, and read only what they rewrite; a lane that breaks ends in plain words; with no token a socket from another computer is refused** (v1.527.0)
-- L547: **The app-wide 400 and a one-shot's 502 answer plain words: `_input_error` says `_input_error_words(exc)`, never `<Class>: <text>`, and a non-rate-limit provider failure is `ProviderFailedHTTP` whose `detail` names the model and whose `technical` holds the raw text** (v1.529.0)
-- L560: **`routes/peers.drain_tells` waits only for its OWN loop's unfinished tells, bounded and loud; the tells are held on the app's state, not a module global; and the spinning shape is scanned for in `src/`** (v1.558.2)
-- L588: **A backup reads the list of terminals again while the terminals replace it** (v1.609.1)
-- L590: **A restore that retries a held database disposes every pool it replaced, not only the engine's current one** (v1.647.1)
+- L340: **The UPDATE REHEARSAL runs a real daemon through a restart, every release** (v1.338.0)
+- L376: **NEVER `while tasks: await asyncio.gather(*tasks)` — it SPINS** (v1.388.2)
+- L396: **Python's `platform` module never asks WMI in this app** (v1.414.3)
+- L416: `src/iron_jarvis/daemon/` — `app.py` is factory + glue only (platform build, lifespan boot-rehydration + backg…
+- L428: **A settings save never merges onto an unreadable config, and a locked database is never "corrupt"** (v1.499.3)
+- L430: **A clear moves to the trash, a set-aside database is shown and holds the backups, and a page delete is recorded like chat's** (v1.504.0)
+- L467: **A database write on a path that starts work runs off the event loop, and every child process is on a list** (v1.505.0)
+- L491: **Nothing kept at module level may hold a platform alive** (v1.505.1)
+- L506: **A route never puts a caught exception's text on screen** (v1.506.0)
+- L520: **The Home map names a page by its row in the page table** (v1.507.0)
+- L525: **With the network opened by the setting, a request is served only when it ARRIVED on loopback or an allowlisted address** (v1.509.0)
+- L534: **The start's passes over stored reply records run off the loop, bounded, and read only what they rewrite; a lane that breaks ends in plain words; with no token a socket from another computer is refused** (v1.527.0)
+- L551: **The app-wide 400 and a one-shot's 502 answer plain words: `_input_error` says `_input_error_words(exc)`, never `<Class>: <text>`, and a non-rate-limit provider failure is `ProviderFailedHTTP` whose `detail` names the model and whose `technical` holds the raw text** (v1.529.0)
+- L564: **`routes/peers.drain_tells` waits only for its OWN loop's unfinished tells, bounded and loud; the tells are held on the app's state, not a module global; and the spinning shape is scanned for in `src/`** (v1.558.2)
+- L592: **A backup reads the list of terminals again while the terminals replace it** (v1.609.1)
+- L594: **A restore that retries a held database disposes every pool it replaced, not only the engine's current one** (v1.647.1)
 <!-- contents:end -->
 
 <!-- also:start (written once by the split; edit by hand) -->
@@ -270,8 +270,12 @@ How to use this file: read the contents list, then read only the entries your ch
   timeout/cancel stop members with no visible window that are not GUI
   programs; on SUCCESS keep them for the session (`owned_by(sid)`,
   `end_session` from the runtime's run finally, `end_all` at shutdown, cap
-  64) — a dev server an agent started survives until its run ends. Iron-Proxy,
-  MCP packs, panes and the REPL keep their own spawns:
+  64) — a dev server an agent started survives until its run ends.
+  `outlives_daemon` (H-23, Iron-Proxy's node): a Job WITHOUT kill-on-close,
+  so a daemon that dies leaves it for the next one to re-adopt, while
+  `kill_tree` ends every member at once and `release` only closes the
+  handle (never the keeper, never the sweep). MCP packs, panes and the REPL
+  keep their own spawns:
   `tests/test_process_hygiene_v1333.py::ALLOWED_RAW_SPAWNS` fails on a new raw
   spawn. THE LANE: `procs.background_lane()` (a ContextVar) is set ONCE by
   `Orchestrator.run_session` for an UNATTENDED origin (a tagged door —

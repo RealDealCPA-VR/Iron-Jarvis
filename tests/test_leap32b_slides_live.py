@@ -1195,6 +1195,11 @@ def _j(x):
     return json.loads(json.dumps(x))
 
 
+async def _look_first(tmp_path: Path) -> None:
+    """H-23: a change lands only on the deck a look read in the chat."""
+    assert (await O.SlidesLiveLookTool().execute({}, _ctx(tmp_path))).ok
+
+
 async def test_the_look_says_the_slides_and_the_words_and_reads_nothing_it_may_not(child, tmp_path, monkeypatch):
     tool = O.SlidesLiveLookTool()
     res = await tool.execute({"slide": 2}, _ctx(tmp_path))
@@ -1215,11 +1220,12 @@ async def test_the_look_says_the_slides_and_the_words_and_reads_nothing_it_may_n
 
 
 async def test_a_change_lists_before_and_after_keeps_an_undo_record_and_is_never_saved(child, tmp_path):
+    await _look_first(tmp_path)
     tool = O.SlidesLiveEditTool()
     args = _j(EDIT)
     undo = await tool.capture_undo(args, _ctx(tmp_path))
     res = await tool.execute(args, _ctx(tmp_path))
-    assert res.ok and child.ops() == ["plan", "apply"] and all(r["app"] == "powerpoint" for r in child.asked)
+    assert res.ok and child.ops() == ["look", "plan", "apply"] and all(r["app"] == "powerpoint" for r in child.asked)
     assert "It is NOT saved: the user saves it in PowerPoint." in res.output and "undo this whole call from the chat" in res.output
     assert "Grow the list -> Grow the list by a third" in res.output and "CANNOT" not in res.output
     card = res.data["slides_change"]
@@ -1233,6 +1239,8 @@ async def test_a_change_lists_before_and_after_keeps_an_undo_record_and_is_never
 
 
 async def test_a_removal_asks_every_time_keeps_a_copy_and_has_no_undo(child, tmp_path):
+    child.look["deck"]["path"] = r"C:\Work\Deck.pptx"
+    await _look_first(tmp_path)
     tool = O.SlidesLiveEditTool()
     child.plan = dict(child.plan, presentation="Deck.pptx", path=r"C:\Work\Deck.pptx", texts=0, removes=1)
     check = await tool.spend_check(_j(REMOVE), _ctx(tmp_path))
@@ -1243,7 +1251,7 @@ async def test_a_removal_asks_every_time_keeps_a_copy_and_has_no_undo(child, tmp
     tool._plans.clear()
     check = await tool.spend_check(_j(REMOVE), _ctx(tmp_path))
     assert check.ask and check.once_only and "removes slide 2" in check.words
-    child.plan = dict(FakeChild().plan, removes=1, texts=0)
+    child.plan = dict(FakeChild().plan, path=r"C:\Work\Deck.pptx", removes=1, texts=0)
     tool._plans.clear()
     assert await tool.capture_undo(_j(REMOVE), _ctx(tmp_path)) is None, "no Undo button anywhere promises one"
     child.apply = dict(child.apply, steps=[{"n": 1, "op": "delete_slide", "summary": "slide 2 removed"}], texts=0,
@@ -1263,6 +1271,7 @@ async def test_a_removal_asks_every_time_keeps_a_copy_and_has_no_undo(child, tmp
 
 
 async def test_a_call_refused_for_its_steps_gets_no_removal_card(child, tmp_path, monkeypatch):
+    await _look_first(tmp_path)
     tool = O.SlidesLiveEditTool()
     mixed = {"ops": [EDIT["ops"][0], REMOVE["ops"][0]]}
     child.plan = {"ok": False, "code": "bad_step", "error": "removing a slide is a change of its own"}
@@ -1291,6 +1300,7 @@ def test_two_removals_at_once_never_get_the_same_place_for_their_copy(tmp_path):
 
 
 async def test_more_than_three_shapes_of_words_is_carded_even_when_edits_are_allowed(child, tmp_path):
+    await _look_first(tmp_path)
     tool = O.SlidesLiveEditTool()
     assert await tool.spend_check(_j(EDIT), _ctx(tmp_path)) is None
     child.plan = dict(child.plan, texts=3)
@@ -1304,6 +1314,7 @@ async def test_more_than_three_shapes_of_words_is_carded_even_when_edits_are_all
 
 
 async def test_a_refused_change_leads_with_nothing_was_changed(child, tmp_path):
+    await _look_first(tmp_path)
     child.plan = {"ok": False, "code": "changed", "error": "step 1 (set_text): that is not what was read any more"}
     res = await O.SlidesLiveEditTool().execute(_j(EDIT), _ctx(tmp_path))
     assert not res.ok and res.error.startswith("NOTHING WAS CHANGED in the deck. step 1") and "apply" not in child.ops()
@@ -1313,16 +1324,24 @@ async def test_a_refused_change_leads_with_nothing_was_changed(child, tmp_path):
     assert not res.ok and "NOTHING WAS CHANGED" not in res.error, "never said when something did change"
 
 
-async def test_the_change_lands_on_the_deck_the_card_named(child, tmp_path):
+async def test_the_change_lands_on_the_deck_the_look_read(child, tmp_path):
+    """H-23 (was: the deck the card named): the plan and the change name the
+    deck the LOOK read, by its place, and that the look read the one in
+    front; PowerPoint answering for another deck is never followed by a
+    change."""
+    child.look["deck"]["path"] = r"C:\Work\Deck.pptx"
+    await _look_first(tmp_path)
     tool = O.SlidesLiveEditTool()
     child.plan = dict(child.plan, path=r"C:\Work\Deck.pptx", texts=4)
     args = _j(EDIT)
     await tool.spend_check(args, _ctx(tmp_path))
     child.plan = dict(child.plan, path=r"C:\Work\Other.pptx", presentation="Other.pptx")
     tool._plans.clear()
-    await tool.execute(args, _ctx(tmp_path))
+    res = await tool.execute(args, _ctx(tmp_path))
     plans = [r for r in child.asked if r["op"] == "plan"]
     assert plans[-1]["presentation"] == r"C:\Work\Deck.pptx"
+    assert plans[-1]["looked"] == {"path": r"C:\Work\Deck.pptx", "name": "Deck.pptx", "front": True}
+    assert not res.ok and res.error.startswith(O.SLIDES_UNCHANGED_LEAD) and "apply" not in child.ops()
 
 
 async def test_a_stopped_change_is_put_back_and_one_stopped_before_it_began_changed_nothing(child, tmp_path, monkeypatch):
@@ -1332,6 +1351,7 @@ async def test_a_stopped_change_is_put_back_and_one_stopped_before_it_began_chan
             return {"ok": False, "code": "no_answer", "error": O.PPT_NO_ANSWER, "timed_out": True}
         return _j(getattr(child, request["op"]))
 
+    await _look_first(tmp_path)
     monkeypatch.setattr(O, "_ask_worker", stopped)
     res = await O.SlidesLiveEditTool().execute(_j(EDIT), _ctx(tmp_path))
     assert not res.ok and res.error.startswith(O.SLIDES_UNCHANGED_LEAD) and "restore" not in child.ops()
