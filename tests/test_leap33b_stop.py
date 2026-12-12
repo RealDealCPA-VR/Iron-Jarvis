@@ -354,6 +354,46 @@ def test_a_stop_pressed_before_a_restart_is_never_started_again(tmp_path, monkey
     assert len(notes.env.router().model.calls) == 0, "the notes were sent again after the Stop"
 
 
+def test_two_saves_never_land_out_of_order(tmp_path, monkeypatch):
+    """The card's Stop saves the record while the job saves it too: the
+    older record is never written last (it would bring back a step the job
+    had left, and a restart would act on it)."""
+    import threading
+
+    home = tmp_path / "home"
+    env = J.Env(engine=None, event_bus=None, config=SimpleNamespace(home=home))
+    job = J.Job(state={"id": R.new_recording_id(), "status": J.STATUS_HEARING}, env=env)
+    real = J.save_state
+    first_in = threading.Event()
+    let_first_go = threading.Event()
+    calls: list[str] = []
+
+    def slow_first(home_, state):
+        calls.append(state["status"])
+        if len(calls) == 1:
+            first_in.set()
+            let_first_go.wait(10)
+        real(home_, state)
+
+    monkeypatch.setattr(J, "save_state", slow_first)
+
+    async def _go():
+        one = asyncio.ensure_future(J._save(job))
+        await asyncio.to_thread(first_in.wait, 10)
+        job.state["status"] = J.STATUS_NOTES
+        two = asyncio.ensure_future(J._save(job))
+        # The second save has its chance to write first (it must wait).
+        end = time.monotonic() + 0.5
+        while len(calls) < 2 and time.monotonic() < end:
+            await asyncio.sleep(0.01)
+        let_first_go.set()
+        await asyncio.gather(one, two)
+
+    asyncio.run(_go())
+    assert calls == [J.STATUS_HEARING, J.STATUS_NOTES]
+    assert J.load_state(home, job.id)["status"] == J.STATUS_NOTES
+
+
 def test_handed_again_a_stopped_one_is_the_same_and_a_stalled_one_is_heard_again(tmp_path):
     from iron_jarvis.documents.recording_tools import find_earlier
 

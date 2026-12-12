@@ -45,7 +45,7 @@ import {
   mediaSrc,
   type RecordingCard as Card,
 } from "@/lib/recording";
-import { OPEN_PLACE_EVENT, placeKey, type SourceAt } from "@/lib/sourceLink";
+import { OPEN_PLACE_EVENT, openPlace, placeKey, type SourceAt } from "@/lib/sourceLink";
 
 const DASH = join(__dirname, "..");
 const ID = "rec_0123456789abcdef";
@@ -211,6 +211,24 @@ describe("the panel plays it from that second", () => {
     expect(played).toContain(audio);
     const row = screen.getByText("maria will check the budget by friday").closest("li") as HTMLElement;
     expect(row.getAttribute("data-lit")).toBe("true");
+  });
+
+  it("the same time pressed again on the card plays from it again", async () => {
+    routeGets({ kind: "media", media: "video", name: "call.mp4", path: VIDEO, suffix: ".mp4" });
+    const { container } = render(
+      <DocPreview path={VIDEO} onClose={() => {}} at={{ time: 1385, recording: ID }} />,
+    );
+    await screen.findByText("we decided to move the launch to may");
+    const video = container.querySelector("video") as HTMLVideoElement;
+    video.currentTime = 1500; // it has played on
+    played = [];
+    // The same place is asked for again (the panel is not opened anew).
+    openPlace(VIDEO, { time: 1385, recording: ID });
+    expect(video.currentTime).toBe(1385);
+    expect(played).toContain(video);
+    // Another file's time is not this player's.
+    openPlace("C:\\Work\\other.mp4", { time: 10, recording: ID });
+    expect(video.currentTime).toBe(1385);
   });
 
   it("before its transcript is ready it says so, and still plays", async () => {

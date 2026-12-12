@@ -129,6 +129,51 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## Press a time in your meeting notes and the recording plays from there (v1.726.0)
+
+A recording you hand to a chat (see *Hand Jarvis a recording*) now plays
+beside the chat, from the moment that matters.
+
+- **Press the time.** On the recording's card, the time beside each
+  decision and each thing owed (**[23:05]**) is a button: **Play
+  meeting.mp4 from 23:05**. The recording opens in the panel beside the
+  chat and plays from that second; a video shows its picture. Under it is
+  the **Transcript**, with the line said at that moment lit and scrolled
+  into view (**Playing from 23:05**). Press the time on any line of it to
+  play from there. Where the card has no panel beside it, it says
+  **meeting.mp4 plays beside the chat in the main window.** If this PC
+  cannot play the file there, the panel says so and offers **Download** and
+  **Open in** the app that can.
+- **A video call works the same.** Hand an .mp4 (or .mov, .mkv, .webm) and
+  its sound is turned into text; the picture is never read. The times are
+  the video's own, so pressing one plays the video from the right place,
+  even when its sound starts a little after the picture. A video with no
+  sound says so, and nothing is saved.
+- **Long meetings.** Up to 4 hours of a recording is turned into text (it
+  was 2). While it is being turned into text, the card has a quiet
+  **Stop**. Press it and the part heard so far is kept as the transcript,
+  which says so (**You stopped it after 40 min 12 s of 3 h: only that part
+  was turned into text.**); its notes then follow as usual. Press it while
+  the notes are being written and nothing more is sent: the transcript
+  stays, and the card says **The notes were not written: you stopped them.
+  The transcript is saved.** If nothing was heard yet, nothing is saved. You
+  can ask in chat too: "stop turning meeting.mp4 into text". A Stop pressed
+  just before Iron Jarvis closed is kept: the recording is not started again
+  when it opens.
+- **Nothing heard is lost.** If the offline speech model stops making
+  progress, takes too long, or a speech server stops answering part way,
+  the part already turned into text is kept as the transcript and says how
+  much it covers (before, nothing was saved). Handing the same recording
+  again gives you the part you stopped; to turn all of it into text, take
+  that transcript back with its Undo and hand the recording again. One that
+  ended early for any other reason is turned into text again.
+- **A speech server that gives times.** When your speech server says when
+  each sentence was said, the transcript keeps those times, so a decision
+  said at 1:42 is pressed to 1:42 (before, a server's answer was one line a
+  minute). OpenAI is not asked for them.
+
+---
+
 ## Run your saved workflows, and redact a PDF, from Claude desktop, Claude Code or Codex (v1.728.0)
 
 With **Let Claude desktop hand Jarvis tasks** turned on, on that app's row
@@ -9775,8 +9820,8 @@ You can ask in chat too: "keep my recordings on this PC".
 
 **Good to know.** The small offline speech model hears less well than a
 person and cannot tell voices apart, so who owes what is read from the
-words ("I will send the plan") and the card says so. Up to the first 2 hours
-of a recording are turned into text; a longer one says how much was. A rare file type that
+words ("I will send the plan") and the card says so. Up to the first 4 hours
+of a recording are turned into text (2 before v1.726.0); a longer one says how much was. A rare file type that
 this PC cannot read is said by its type; saving it again as .m4a or .mp3
 helps. In the Iron Jarvis app a recording larger than 20 MB is read where
 it is on this PC, never copied; in a web browser a file over 20 MB cannot be

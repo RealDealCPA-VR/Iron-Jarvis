@@ -1113,6 +1113,7 @@ export function DocPreview({
           // transcript lit at that line.
           <MediaPreview
             media={data.media === "video" ? "video" : "audio"}
+            path={path}
             fileUrl={fileUrl}
             name={name}
             time={at?.time}

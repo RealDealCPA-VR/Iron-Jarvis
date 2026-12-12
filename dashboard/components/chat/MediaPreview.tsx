@@ -31,6 +31,7 @@ import {
   playFromWords,
   type RecordingLine,
 } from "@/lib/recording";
+import { OPEN_PLACE_EVENT } from "@/lib/sourceLink";
 
 export const PLAYING_FROM = "Playing from";
 export const TRANSCRIPT_HEADING = "Transcript";
@@ -38,6 +39,7 @@ export const NO_LINES_WORDS = "The transcript is not ready yet.";
 
 export function MediaPreview({
   media,
+  path,
   fileUrl,
   name,
   time,
@@ -45,6 +47,8 @@ export function MediaPreview({
   openWith,
 }: {
   media: "audio" | "video";
+  /** The recording's path: a time pressed again for it plays from there. */
+  path: string;
   /** GET /documents/file for this recording (token included). */
   fileUrl: string;
   name: string;
@@ -117,6 +121,20 @@ export function MediaPreview({
     // the player paused at that second, its own Play button ready.
     void el.play?.()?.catch?.(() => undefined);
   }
+
+  // The same time pressed again on the card opens the same place (the panel
+  // is not opened anew), so this player answers it: back to that second.
+  useEffect(() => {
+    function onPlace(ev: Event) {
+      const detail = (ev as CustomEvent<{ path?: string; at?: { time?: unknown } }>).detail;
+      const t = detail?.at?.time;
+      if (detail?.path !== path || typeof t !== "number" || !Number.isFinite(t)) return;
+      scrollNext.current = true;
+      startAt(t);
+    }
+    window.addEventListener(OPEN_PLACE_EVENT, onPlace);
+    return () => window.removeEventListener(OPEN_PLACE_EVENT, onPlace);
+  });
 
   function playLine(line: RecordingLine) {
     scrollNext.current = true;
