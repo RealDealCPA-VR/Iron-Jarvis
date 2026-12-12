@@ -692,8 +692,10 @@ page.
   team, never Jarvis's run alone (what is not a run is listed below). It
   counts however the try ended: finished, failed, stopped by you, stopped
   by a time limit, or cut off when Iron Jarvis closed or restarted (then
-  it is counted at the next start, once), so the budget check before the
-  next try sees it. The
+  it is counted at the next start, once, even if you had paused, stopped
+  or finished the goal while it ran), so the budget check before the next
+  try sees it. A goal you delete while a try runs and then put back with
+  Undo counts that try before its next one. The
   goal's list is the team's list: every agent of a try works the same items.
   On Autonomy, **Last 24h** counts every agent's run too: a goal's line adds
   up what every agent's run for it spent and counts the files any of them

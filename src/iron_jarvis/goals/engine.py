@@ -219,6 +219,10 @@ _EARLIER_TRIES_READ = 20
 #: "Goal breaker tripped: <name> — stopped when Iron Jarvis restarted".
 _INTERRUPTED_REASON = "stopped when Iron Jarvis restarted"
 
+#: H-23 review 5: a session in one of these has ended, so nothing of it
+#: writes again and a marker left naming it can be counted.
+_ENDED_STATUSES = frozenset({SessionStatus.COMPLETED, SessionStatus.FAILED, SessionStatus.CANCELLED})
+
 #: HONEST-MOCK REFUSAL (G2). Recorded on the iteration when the adversarial/
 #: judged tier's judge cannot run — no real provider, a route that resolved to
 #: mock, or the call itself failing. The goal is NOT satisfied and NOT failed:
@@ -1034,6 +1038,19 @@ class GoalEngine:
             return await self._refuse(
                 goal, f"allowed_grants are not runnable: {floor_problem}", report=True
             )
+
+        # H-23 review 5: a running marker no try of this daemon holds (the
+        # Undo of a delete puts one back) is counted BEFORE the budget gate
+        # reads the books, so the next try never overwrites it unbilled. The
+        # goal is claimed while the count runs off the loop (claimed on the
+        # loop, so a second start meets "already running", never a second
+        # count).
+        if goal.decoded_checkpoint().get("running_session_id") and goal.id not in self._iterating:
+            self._iterating.add(goal.id)
+            try:
+                goal = await asyncio.to_thread(self._count_a_left_marker, goal)
+            finally:
+                self._iterating.discard(goal.id)
 
         # HARD budget gate, BEFORE anything spawns. An exhausted budget is a
         # boundary, not a failure: leap 08-a (D-08.3) PAUSES the goal ONCE
@@ -2430,8 +2447,11 @@ class GoalEngine:
         already marked stranded sessions FAILED with "interrupted by a daemon
         restart" — this reads that truth, it never invents its own).
 
-        For each active/tripped goal whose checkpoint carries a
-        ``running_session_id``:
+        For each goal whose checkpoint carries a ``running_session_id``,
+        WHATEVER ITS STATE (H-23 review 5: a goal paused, stopped, marked
+        done or checked while its try ran is billed too; before, the state
+        filter came first, and the next try overwrote the marker so the
+        spend was lost for good):
 
         * session COMPLETED → the run actually finished before the crash but
           its accounting never landed: accumulate its recorded tokens/cost and
@@ -2445,14 +2465,16 @@ class GoalEngine:
           or trips per the 3-in-30-min window, exactly like any other failure.
           H-23: and what it spent (every run of it, from the runs' own
           records) is billed first, once, exactly as a completed one's is.
+          The breaker strike (and its trip notice) is for a goal still meant
+          to run, active or tripped, only: a goal the owner paused, stopped
+          or marked done gets its spend counted and its marker cleared,
+          nothing more.
 
         Synchronous (the lifespan pattern); events are scheduled onto the
         running loop fire-and-forget. Returns the number of goals reconciled.
         """
         reconciled = 0
         for goal in self.store.list():
-            if goal.state not in ("active", "tripped"):
-                continue
             checkpoint = goal.decoded_checkpoint()
             sid = str(checkpoint.get("running_session_id") or "")
             if not sid:
@@ -2486,6 +2508,8 @@ class GoalEngine:
                 self._settle_spend(goal, session, 0.0)
             checkpoint["last_session_id"] = sid
             self.store.set_checkpoint(goal.id, checkpoint)
+            if goal.state not in ("active", "tripped"):
+                continue  # counted and cleared; the owner's pause or stop is no failure
             record, tripped = self.store.record_failure(goal.id, _INTERRUPTED_REASON)
             if tripped and record is not None:
                 self._publish_bg(
@@ -2499,6 +2523,32 @@ class GoalEngine:
                     session_id=sid,
                 )
         return reconciled
+
+    def _count_a_left_marker(self, goal: GoalContractRecord) -> GoalContractRecord:
+        """H-23 review 5: a running marker that NO try of this daemon holds
+        (the caller has claimed the goal in ``_iterating``) and whose session
+        has ENDED is a try whose spend never reached this row: the Undo of a
+        delete puts the row back as its snapshot had it (the books from
+        before the try, the marker up; the try's own billing found no row).
+        Its spend is counted ONCE (the same ``last_accounted_session`` guard
+        as ``rehydrate``) and the marker comes down, so the next try never
+        overwrites it unbilled and the budget check reads it. No breaker
+        strike: a count, never a verdict. A session still running, or none
+        to read, is left as it is. Returns the goal as it now stands.
+        BLOCKING (SQLite)."""
+        checkpoint = goal.decoded_checkpoint()
+        sid = str(checkpoint.get("running_session_id") or "")
+        if not sid:
+            return goal
+        session = self._session_row(sid)
+        if session is None or session.status not in _ENDED_STATUSES:
+            return goal
+        if self.store.last_accounted_session(goal) != session.id:
+            self._settle_spend(goal, session, 0.0)
+        checkpoint.pop("running_session_id", None)
+        checkpoint["last_session_id"] = sid
+        self.store.set_checkpoint(goal.id, checkpoint)
+        return self.store.get(goal.id) or goal
 
     def _session_row(self, session_id: str) -> Session | None:
         try:

@@ -511,7 +511,7 @@ _PLAIN = "madeupplainvalue77"
 
 
 @pytest.mark.parametrize("desc", ["readable", "half_written", "missing", "url_holds_it"])
-def test_the_failure_words_hide_a_secret_by_its_shape(tmp_path, desc):
+def test_the_failure_words_hide_a_secret_by_its_shape(tmp_path, monkeypatch, desc):
     """H-23 (the H-20 validator's probe): whatever proxy.json holds (read,
     half written so no token is known, missing, a token in its address's
     query) and whatever the log says ("Bearer ...", "Token: ...",
@@ -519,7 +519,12 @@ def test_the_failure_words_hide_a_secret_by_its_shape(tmp_path, desc):
     "Authorization: Basic ..."), the failure words never carry the value,
     and still say what is useful (an error's words are kept). MUTATION
     (red): hide lines by the word 'token' and the known value only (the H-20
-    words); review 2: the JSON shape cut, or only Bearer as the scheme."""
+    words); review 2: the JSON shape cut, or only Bearer as the scheme.
+    Review 5: the health read is a stand-in, so the made-up value never
+    rides a real request's address and nothing listening on this machine
+    is reached."""
+    asked: list[str] = []
+    monkeypatch.setattr(svc_mod, "_health", lambda url, timeout=2.0: asked.append(url) or False)
     ipd = tmp_path / "ipd"
     ipd.mkdir(exist_ok=True)
     if desc == "readable":
@@ -538,6 +543,8 @@ def test_the_failure_words_hide_a_secret_by_its_shape(tmp_path, desc):
     assert _PLAIN not in words, words
     assert "ready on 127.0.0.1:5555" in words and "done" in words and "Bearer <hidden>" in words, words
     assert "listen failed on port 5555" in words, "an error's words are kept"
+    if desc in ("readable", "url_holds_it"):
+        assert asked and "a health check now: no answer in 5 s" in words, (asked, words)
 
 
 @pytest.mark.timeout(120)

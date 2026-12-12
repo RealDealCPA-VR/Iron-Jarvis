@@ -37,7 +37,7 @@ from sqlmodel import select
 from iron_jarvis.core.db import session_scope
 from iron_jarvis.core.models import AgentRun, AgentState, Session, SessionStatus
 from iron_jarvis.eval import pricing
-from iron_jarvis.goals.models import GoalContractRecord
+from iron_jarvis.goals.models import GOAL_STATES, GoalContractRecord
 from iron_jarvis.providers.adapters.base import LLMResponse, ToolCall
 
 from tests.test_leap08d_goal_team import (  # noqa: F401 — the fixtures
@@ -147,6 +147,112 @@ async def test_the_budget_check_before_the_next_try_reads_an_interrupted_tries_s
     assert result["ok"] is False and result.get("budget_reached") is True, result
     assert len(_tries(platform, goal.id)) == 1, "no second try was started"
     assert engine.store.get(goal.id).paused_for_budget()
+
+
+def _set_state(platform, goal_id: str, state: str) -> None:
+    """The goal's state written as the store keeps it, whichever door moved it
+    there while its try ran (a pause, a stop, Mark done, a check)."""
+    with session_scope(platform.engine) as db:
+        g = db.get(GoalContractRecord, goal_id)
+        g.state = state
+        db.add(g)
+        db.commit()
+
+
+@pytest.mark.parametrize("state", GOAL_STATES)
+async def test_a_restart_counts_an_interrupted_try_whatever_state_the_goal_is_in(engine, platform, orchestrator, state):
+    """Review 5: ``rehydrate`` skipped every goal not active or tripped BEFORE
+    it reached the billing, so a goal paused (or stopped, or marked done)
+    while its try ran, then a restart, never had that try counted, and the
+    next try overwrote the marker: the spend was lost for good. Every state
+    the store allows (``GOAL_STATES``) is billed once, its marker comes down,
+    and a second restart counts nothing more. Only a goal still meant to run
+    (active, tripped) takes the breaker strike. MUTATION (red): the state
+    filter back in front of the billing."""
+    goal = await engine.create_goal(name="prices", contract_text="Keep the supplier price list current.",
+                                    budget=BUDGET, agent_name="team")
+    await engine.run_iteration(goal.id)
+    (root,) = _tries(platform, goal.id)
+    _crash_mid_try(platform, goal.id, root.id)
+    _set_state(platform, goal.id, state)
+
+    _restart(engine, orchestrator, goal.id, root.id)
+    after = engine.store.get(goal.id)
+    spent = after.decoded_spent()
+    assert spent["dollars"] == pytest.approx(TEAM_DOLLARS), (state, spent)
+    assert spent["tokens"] == TEAM_TOKENS and spent["iterations"] == 1, (state, spent)
+    assert "running_session_id" not in after.decoded_checkpoint(), state
+    assert after.state == state, "billing moves no state"
+    strikes = int(after.decoded_breaker().get("consecutive") or 0)
+    assert strikes == (1 if state in ("active", "tripped") else 0), (state, after.decoded_breaker())
+
+    _restart(engine, orchestrator, goal.id, root.id)
+    again = engine.store.get(goal.id).decoded_spent()
+    assert again["dollars"] == pytest.approx(TEAM_DOLLARS), (state, again)
+    assert again["tokens"] == TEAM_TOKENS and again["iterations"] == 1, (state, again)
+
+
+async def test_a_goal_put_back_by_undo_with_its_marker_up_counts_that_try_before_the_next(
+    engine, platform, orchestrator, monkeypatch
+):
+    """Review 5, the same kind once more: a goal DELETED while its try ran
+    has nowhere to put that try's spend (its row is gone), and the delete's
+    Undo puts the row back as the snapshot had it: the books from before the
+    try, the running marker up. The next try then overwrote the marker and
+    the spend was lost; the budget check read too little. Now the gate before
+    a try counts a marker no try of this daemon holds, once, BEFORE the
+    budget check. MUTATION (red): that count cut (a second try starts)."""
+    from iron_jarvis.settings import records_history as H
+
+    monkeypatch.setattr(platform, "goal_engine", engine)
+    goal = await engine.create_goal(name="prices", contract_text="Keep the supplier price list current.",
+                                    budget={"max_dollars": 0.5}, agent_name="team")
+    await engine.run_iteration(goal.id)
+    (root,) = _tries(platform, goal.id)
+    _crash_mid_try(platform, goal.id, root.id)
+    engine.store.set_checkpoint(goal.id, {"running_session_id": root.id})
+    # The delete cancels the try: every run of it ends CANCELLED.
+    with session_scope(platform.engine) as db:
+        for sid in [root.id, *[m.id for m in _members(platform, root.id)]]:
+            row = db.get(Session, sid)
+            row.status = SessionStatus.CANCELLED
+            db.add(row)
+        db.commit()
+    snap = H.snap_goal_contract(platform, goal.id)
+    assert engine.delete_goal(goal.id) is not None
+    H.restore_goal_contract(platform, goal.id, snap)
+    assert engine.store.get(goal.id).decoded_checkpoint().get("running_session_id") == root.id
+
+    result = await engine.run_iteration(goal.id)
+    assert result["ok"] is False and result.get("budget_reached") is True, result
+    assert len(_tries(platform, goal.id)) == 1, "no second try was started"
+    after = engine.store.get(goal.id)
+    assert after.decoded_spent()["dollars"] == pytest.approx(TEAM_DOLLARS), after.decoded_spent()
+    assert after.decoded_spent()["iterations"] == 1
+    assert "running_session_id" not in after.decoded_checkpoint()
+    assert int(after.decoded_breaker().get("consecutive") or 0) == 0, "a count, never a strike"
+
+    # Asked again, nothing more is counted.
+    await engine.run_iteration(goal.id)
+    assert engine.store.get(goal.id).decoded_spent()["dollars"] == pytest.approx(TEAM_DOLLARS)
+
+
+async def test_a_left_marker_already_counted_is_never_counted_again_at_the_gate(engine, platform):
+    """The gate's count reads the same once-guard as ``rehydrate``: a try
+    whose spend landed but whose marker stayed up (the checkpoint write after
+    it failed) is cleared, never billed twice, and the next try runs.
+    MUTATION (red): the gate's ``last_accounted_session`` guard dropped."""
+    goal = await engine.create_goal(name="prices", contract_text="Keep the supplier price list current.",
+                                    budget=BUDGET, agent_name="team")
+    first = await engine.run_iteration(goal.id)
+    assert engine.store.get(goal.id).decoded_spent()["dollars"] == pytest.approx(TEAM_DOLLARS)
+    checkpoint = engine.store.get(goal.id).decoded_checkpoint()
+    engine.store.set_checkpoint(goal.id, {**checkpoint, "running_session_id": first["session_id"]})
+
+    await engine.run_iteration(goal.id)
+    assert len(_tries(platform, goal.id)) == 2, "the next try ran"
+    spent = engine.store.get(goal.id).decoded_spent()
+    assert spent["dollars"] == pytest.approx(2 * TEAM_DOLLARS) and spent["iterations"] == 2, spent
 
 
 @pytest.mark.parametrize("who", ["team", "one agent"])
