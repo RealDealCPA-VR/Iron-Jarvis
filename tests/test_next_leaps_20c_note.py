@@ -954,7 +954,40 @@ async def test_every_text_the_model_was_handed_up_to_the_lookup_is_in_what_keep_
     assert {PLAIN, "skillvalue7", "personavalue8"} <= hidden, hidden
     if lane == "stream":
         assert "steervalue9" in hidden, hidden
+    # The reply's record of what its model was handed went with its end.
+    from iron_jarvis.capability_search import handed as H
 
+    assert not [k for k in H.HANDED._by if k.endswith("\x1f" + body["turn_id"])], lane
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("lane", ["stream", "post"])
+async def test_a_value_in_what_a_tool_brought_back_in_the_reply_is_hidden_in_the_lookups_words(lanes, tmp_path, lane):
+    """20-c review 5: the owner's answer to a question (``ask_user``) reaches
+    the model as a TOOL result, as anything a tool brings back does. The
+    record reads tool texts, so a value written there with its label, handed
+    to the model before the lookup, is hidden in the lookup's words too (here
+    a file a tool read in round 1; round 2's lookup writes the value bare)."""
+    from iron_jarvis.capability_search import tool as CT_TOOL
+    from tests.test_script_power_lanes_v1473 import _body, _call, _post, _stream
+
+    app, ws = lanes
+    engine = app.state.platform.engine
+    gid = _noted(engine, FAX_ASKS[:2], FAX_QUERIES[:2])
+    (ws / "portal.txt").write_text(STEER_NOTE + PLAIN + "\n", encoding="utf-8")
+    # After a tool was used, a reply that says it cannot is asked to check
+    # once more (the check-again note); the model says it again.
+    model = _recording_model([_call(1, "read_document", path="portal.txt"),
+                              _call(2, CT_TOOL.NAME, query=VALUE_QUERY), SAYS_CANNOT, SAYS_CANNOT])
+    body = _body(ws, FAX_LAST, tools=["read_document"])
+    if lane == "stream":
+        _frames, _cards, done = await _stream(app, body, model)
+        assert done.get("trust") != "low", ("the control: nothing flagged", done.get("trust"))
+    else:
+        await _post(app, body, model)
+    assert any(PLAIN in t for t in _texts_handed(model.handed[1][1], ("tool",))), "the control: the tool brought it back"
+    assert not any(PLAIN in t for t in _texts_handed(model.handed[1][1], ("user",))), "the control: only a tool did"
+    _assert_kept_clean(app, tmp_path, gid, f"tool-{lane}")
 
 def test_every_text_a_runs_model_was_handed_up_to_the_lookup_is_in_what_keep_saw(tmp_path, monkeypatch):
     """The same guard for an agent run: its task, a note typed on its card,
@@ -970,6 +1003,95 @@ def test_every_text_a_runs_model_was_handed_up_to_the_lookup_is_in_what_keep_saw
     assert kept["query"] == VALUE_QUERY, kept
     _assert_keep_saw_every_text_handed(handed, 1, kept.get("seen"))
     assert any(PLAIN in c for c in _texts_handed(handed[1][1])), "the control: step 2 was handed the note"
+    from iron_jarvis.capability_search import handed as H
+
+    assert not [k for k in H.HANDED._by if k.startswith("run\x1f")], "the run's record went with its end"
+
+
+def test_the_record_of_what_the_model_was_handed_reads_up_to_the_lookup_and_fails_closed():
+    """``capability_search/handed`` on its own: the user and tool texts of
+    every list noted (never the model's own replies), each once, up to where
+    the LAST lookup marked it; None (unchecked) with nothing recorded, no
+    lookup marked, or a list it could not read whole; a record past the cap
+    holds more than ``keep`` reads (no ask is kept); the oldest of more than
+    ``MAX_KEYS`` replies goes; a chat turn's id drops an earlier turn's."""
+    from iron_jarvis.capability_search import handed as H
+    from iron_jarvis.providers.adapters.base import LLMMessage
+
+    rec = H._Handed()
+    key = "chat\x1fturn-handed-1"
+    assert rec.texts(key) is None
+    rec.note(key, [LLMMessage(role="user", content="first"), LLMMessage(role="assistant", content="mine"),
+                   LLMMessage(role="tool", content="a tool's answer", tool_call_id="c1"),
+                   {"role": "user", "content": [{"type": "text", "text": "a block"}]}])
+    assert rec.texts(key) is None, "no lookup marked it"
+    rec.mark(key)
+    rec.note(key, [LLMMessage(role="user", content="first"), LLMMessage(role="user", content="after the lookup")])
+    assert rec.texts(key) == ["first", "a tool's answer", "a block"]
+    rec.mark(key)
+    assert rec.texts(key) == ["first", "a tool's answer", "a block", "after the lookup"]
+    rec.note(key, [{"role": "user", "content": object()}])
+    assert rec.texts(key) is None, "a list it could not read whole spoils the record"
+    rec.forget(key)
+    assert rec.texts(key) is None
+    big = "word " * (M.HIDDEN_SCAN_CHARS // 10)
+    rec.note(key, [LLMMessage(role="user", content=big + str(n)) for n in range(4)])
+    rec.mark(key)
+    got = rec.texts(key)
+    # Each is half the cap and a little more: the second crosses it, and the
+    # record stops growing there.
+    assert len(got) == 2 and sum(map(len, got)) > M.HIDDEN_SCAN_CHARS, [len(t) for t in got]
+    with pytest.raises(ValueError):
+        M.hidden_runs(FAX_LAST, got)
+    rec.clear()
+    for n in range(H.MAX_KEYS + 1):
+        rec.note(f"chat\x1fturn-{n}", [LLMMessage(role="user", content="x")])
+        rec.mark(f"chat\x1fturn-{n}")
+    assert rec.texts("chat\x1fturn-0") is None and rec.texts(f"chat\x1fturn-{H.MAX_KEYS}") == ["x"]
+    rec.note("run\x1fturn-5", [LLMMessage(role="user", content="y")])
+    rec.forget_turn("turn-5")
+    assert rec.texts("chat\x1fturn-5") is None and "run\x1fturn-5" in rec._by
+    assert H.key_of(type("C", (), {"turn_id": "t1", "session_id": "chat"})()) == "chat\x1ft1"
+    assert H.key_of(type("C", (), {"turn_id": "", "session_id": "sess-9"})()) == "run\x1fsess-9"
+    assert H.key_of(type("C", (), {"turn_id": "", "session_id": "chat"})()) == ""
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("lane", ["stream", "post"])
+async def test_both_round_calls_record_the_shrunk_retry_of_a_too_long_request_too(lane):
+    """A request refused as too long is shrunk and sent ONCE more; what that
+    retry hands the model is recorded too, under the turn's key."""
+    from iron_jarvis.capability_search import handed as H
+    from iron_jarvis.daemon import chat_turn as CTN
+    from iron_jarvis.daemon.routes import chat as RC
+    from iron_jarvis.providers.adapters.base import LLMMessage, LLMResponse
+    from iron_jarvis.providers.router import RouteResult
+
+    key = f"chat\x1fturn-refit-{lane}"
+    sent: list = []
+
+    class Router:
+        async def complete(self, **kw):
+            sent.append(kw["messages"])
+            if len(sent) == 1:
+                raise RuntimeError("prompt is too long for this model")
+            return RouteResult(LLMResponse(text="ok"), "mock", "mock")
+
+    def refit(_exc, _messages, system):
+        return [LLMMessage(role="user", content="the shrunk retry")], system
+
+    first = [LLMMessage(role="user", content="the whole request")]
+    H.HANDED.forget(key)
+    try:
+        if lane == "post":
+            await CTN._complete_refitting(Router(), refit=refit, handed_key=key, messages=first, system="s")
+        else:
+            async for _frame in RC._router_frames(Router(), refit=refit, handed_key=key, messages=first, system="s"):
+                pass
+        H.HANDED.mark(key)
+        assert len(sent) == 2 and H.HANDED.texts(key) == ["the whole request", "the shrunk retry"], lane
+    finally:
+        H.HANDED.forget(key)
 
 
 @pytest.mark.asyncio
@@ -987,16 +1109,20 @@ async def test_a_lane_that_kept_no_record_of_what_the_model_was_handed_keeps_the
     engine = app.state.platform.engine
     gid = _noted(engine, FAX_ASKS[:2], FAX_QUERIES[:2])
     monkeypatch.setattr(H.HANDED, "note", lambda *_a, **_k: None)
-    query = "send a fax / fax over a line / fax machine"
-    await _stream(app, _body(ws, FAX_LAST), _recording_model([_call(1, CT_TOOL.NAME, query=query), SAYS_CANNOT]))
+    messages = [{"role": "user", "content": EARLIER + PLAIN}, {"role": "assistant", "content": "Noted."},
+                {"role": "user", "content": FAX_LAST}]
+    await _stream(app, _body(ws, FAX_LAST, messages=messages),
+                  _recording_model([_call(1, CT_TOOL.NAME, query=VALUE_QUERY), SAYS_CANNOT]))
     row = _last_row(engine, gid)
-    assert (row.query, row.query_checked) == (query, False), (row.query, row.query_checked)
+    # What the request carried is still hidden in it (the page's title and
+    # words read the row), but nothing vouches for it: unchecked.
+    assert (row.query, row.query_checked) == (HIDDEN_QUERY, False), (row.query, row.query_checked)
     text = M.note_text(engine, gid)
-    assert "fax over a line" not in text, text
+    assert "portal" not in text, text
     _ready(app, tmp_path)
     assert TestClient(app).post(f"/capability/misses/{gid}/build").status_code == 200
     (task,) = _tasks(engine)
-    assert "fax over a line" not in task.words
+    assert "portal" not in task.words and PLAIN not in task.words
 
 
 def test_keep_told_nothing_about_what_the_model_was_handed_keeps_the_ask_unchecked(desk):

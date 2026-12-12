@@ -11,7 +11,7 @@ it is told the model read. Rounds 4 and 5 of the review each found one more
 place the owner's typing reached the model that a list of sources did not
 name (an earlier message, then a steer note, then a run's note). So the
 texts are no longer gathered from the request: each lane hands this record
-EVERY message list it hands the model with tools (``note``), and the lookup
+EVERY message list it hands the model (``note``), and the lookup
 marks how far the record went when it ran (``mark``, in
 ``capability_search/tool``). What ``keep`` reads (``texts``) is then every
 user and tool text the model had read when it wrote the lookup, whatever
