@@ -763,8 +763,12 @@ def _follow_response(frames) -> "HeartbeatStreamingResponse":
     )
 
 
-async def _router_frames(router, *, refit=None, **kwargs):
+async def _router_frames(router, *, refit=None, handed_key: str = "", **kwargs):
     """Yield streaming frames for one completion (FX-01).
+
+    ``handed_key`` (20-c review 5): the turn's ``join.turn_key``, passed by the
+    round's call: each message list handed to the model is recorded
+    (``capability_search/handed``), what a lookup's words are checked against.
 
     ``refit`` (v1.335.0): when the provider refuses the request as too long
     for the model's window BEFORE any answer frame, ``refit(exc, messages,
@@ -782,11 +786,16 @@ async def _router_frames(router, *, refit=None, **kwargs):
     the aggregate — never fabricated output (a real-provider failure raises here,
     exactly as ``complete`` does, and the caller turns it into an ``error`` frame).
     """
+    from ...capability_search.handed import HANDED
     from ..chat_turn import is_context_overflow
 
     attempt = kwargs
     for retry in (False, True):
         shown = False
+        # 20-c review 5: every message list handed to the model, the shrunk
+        # retry too (``capability_search/handed``). MIRROR NOTE (lock-step):
+        # ``chat_turn._complete_refitting``.
+        HANDED.note(handed_key, attempt.get("messages"))
         try:
             async with contextlib.aclosing(_router_frames_once(router, **attempt)) as frames:
                 async for frame in frames:
@@ -6666,6 +6675,9 @@ async def chat_stream(
                             d, _eff_msgs, _eff_system, provider_choice, model_choice, head=_head,
                             record=_refit_note, tools=tool_specs,
                         ),
+                        # 20-c review 5: what the model is handed is recorded
+                        # for this turn (lock-step: chat_turn's round call).
+                        handed_key=_chat_turn.handed_key_of(ctx),
                         provider=provider_choice or None,
                         model=model_choice or None,
                         system=_send_system,

@@ -314,7 +314,7 @@ def seed_missing_note(desk) -> str:
     gid = ""
     for words in ("book me a flight to Rome", "book a flight for Tuesday"):
         gid = misses.keep(desk.engine, words=words, query="book a flight / airline tickets / flight reservation",
-                          kind="unknown", unknown=["flight"], surface="chat")
+                          kind="unknown", unknown=["flight"], surface="chat", seen=())
     misses.answer(desk.engine, gid, misses.NOTED)
     return gid
 
