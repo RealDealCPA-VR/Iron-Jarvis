@@ -454,13 +454,16 @@ REVIEWED_DOORS: dict[tuple[str, str], tuple[int, str]] = {
         2, "Notifier.notify's own fan-out to each destination (its callers are listed), on one "
            "line: with an approval's Approve and Deny buttons (10-b) or without"),
     ("comm/notifier.py", "notify"): (
-        2, "the bus alerts: say nothing for a rehearsal's run (comm/notifier.is_rehearsal_run); "
-           "the second (10-b) is the same approval alert with Approve and Deny under it, and a "
-           "rehearsal never asks: registry.invoke holds a call that would ask as \"would ask "
-           "first\", never parked, so no approval is requested"),
+        4, "11-c: Notifier.notify_linked's own two lines (with buttons or without, each said twice: "
+           "the destinations that get the link and the rest), reached only through the three "
+           "notify_linked calls listed under direct_send"),
     ("comm/notifier.py", "direct_send"): (
-        1, "10-c: Notifier.notify_file's channel.send_files, called only by comm/media."
-           "send_to_phone (its callers are listed there)"),
+        3, "10-c: Notifier.notify_file's channel.send_files, called only by comm/media."
+           "send_to_phone (its callers are listed there); and 11-c's two notify_linked calls, the "
+           "bus alerts (_fan_out): they say nothing for a rehearsal's run (comm/notifier."
+           "is_rehearsal_run, checked above both); the second (10-b) is the same approval alert "
+           "with Approve and Deny under it, and a rehearsal never asks: registry.invoke holds a "
+           "call that would ask as \"would ask first\", never parked, so no approval is requested"),
     ("comm/phone_send.py", "direct_send"): (
         2, "10-c: the phone_send tool's import and call of media.send_to_phone inside its "
            "execute: a tool that sends (tools/rehearsal: its effect is a send), so "
@@ -509,13 +512,11 @@ REVIEWED_DOORS: dict[tuple[str, str], tuple[int, str]] = {
            "through _rehearse_scheduled to _dispatch_scheduled and never _fire, and its run's own "
            "report is the held chat delivery (SIDE_DOORS chat_delivery)"),
     ("platform.py", "direct_send"): (
-        4, "10-c: _send_run_files (its two calls, after the outcome line) and its two "
+        5, "10-c: _send_run_files (its two calls, after the outcome line) and its two "
            "media.send_to_phone calls: called only from _fire; a rehearsal goes through "
-           "_rehearse_scheduled to _dispatch_scheduled and never _fire"),
-    ("platform.py", "notify"): (
-        1, "a schedule's REAL delivery line (_deliver_outcome), reached only through _fire; a "
-           "rehearsal goes through _rehearse_scheduled to _dispatch_scheduled and never _fire "
-           "(SIDE_DOORS schedule_delivery lists the line instead)"),
+           "_rehearse_scheduled to _dispatch_scheduled and never _fire; and a schedule's REAL "
+           "delivery line (_deliver_outcome's notifier.notify_linked, 11-c), reached only through "
+           "_fire too (SIDE_DOORS schedule_delivery lists the line instead)"),
     ("platform.py", "handed_off"): (
         2, "the pre-run script handed to a worker (_knobs.run_pre_run_script): "
            "_dispatch_scheduled reaches it only outside a rehearsal (SIDE_DOORS pre_run_script, "

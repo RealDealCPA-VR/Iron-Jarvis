@@ -286,6 +286,9 @@ PC_ONLY_ROUTES: dict[tuple[str, str], str] = {
     ('PATCH', '/phone/devices/{phone_id}'): 'phones',
     ('POST', '/phone/devices/{phone_id}/off'): 'phones',
     ('GET', '/phone/qr.svg'): 'phones',
+    ('GET', '/phone/secure'): 'phones',
+    ('POST', '/phone/secure'): 'phones',
+    ('POST', '/phone/secure/off'): 'phones',
     # restore
     ('POST', '/maintenance/restore'): 'restore',
     ('POST', '/maintenance/set-aside/keep'): 'restore',
