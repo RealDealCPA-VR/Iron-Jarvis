@@ -49,16 +49,27 @@ class JarvisBrowserSite(SQLModel, table=True):
     last_used_at: datetime | None = None
 
 
+#: H-23 review 4: the four letters Python's own ``idna`` codec (the old IDNA
+#: 2003 rules) turns into other letters while a browser keeps them (ß, final
+#: sigma ς and the two invisible joiners): "faß.de" would become "fass.de",
+#: another site, while a browser goes to xn--fa-hia.de. A name with one of
+#: them has no plain name here (:func:`ascii_host`).
+_READ_TWO_WAYS = frozenset("ßς‌‍")
+
+
 def ascii_host(host: str) -> str:
     """H-23: a host as a browser holds it. A name with letters that are not
     plain a to z (another alphabet's, which can look just like a known
     site's: a Cyrillic "а" in "exаmple.com") is written in its plain-letter
     form (``xn--exmple-4nf.com``), the form the page's address carries, so a
     row and its card never show a look-alike of another site's name. "" when
-    the name has no such form. Pure."""
+    the name has no such form, or (review 4) when it has a letter the old
+    rules and a browser write differently (:data:`_READ_TWO_WAYS`). Pure."""
     text = str(host or "")
     if text.isascii():
         return text
+    if any(ch in _READ_TWO_WAYS for ch in text):
+        return ""
     try:
         return text.encode("idna").decode("ascii").lower()
     except (UnicodeError, ValueError):
@@ -112,6 +123,33 @@ def clean_host(raw: str) -> str:
     if not text or any(ch.isspace() for ch in text):
         return ""
     return ascii_host(text)
+
+
+#: H-23 review 4: what is said of an address or a name with a site's name
+#: that cannot be written in plain letters as a browser writes it
+#: (:func:`unclear_name`); each caller adds what was not done.
+NAME_UNCLEAR = (
+    "Iron Jarvis cannot write that site's name the way a browser does, so it cannot tell for sure "
+    "which site it is."
+)
+
+
+def unclear_name(raw: str) -> bool:
+    """Whether ``raw`` (a web address, or a bare name) names a site whose
+    name has no plain-letter form here (:func:`ascii_host` gives ""), so its
+    refusal says :data:`NAME_UNCLEAR` and never "web pages only". Pure."""
+    text = str(raw or "").strip()
+    if not text or clean_host(text):
+        return False
+    if "://" in text:
+        try:
+            parts = urlsplit(text)
+            name = parts.hostname or ""
+        except ValueError:
+            return False
+        return parts.scheme in ("http", "https") and bool(name.strip().rstrip("."))
+    name = text.lower().split("/", 1)[0].split(":", 1)[0].rstrip(".")
+    return bool(name) and not any(ch.isspace() for ch in name)
 
 
 def _row(rec: JarvisBrowserSite) -> dict[str, Any]:

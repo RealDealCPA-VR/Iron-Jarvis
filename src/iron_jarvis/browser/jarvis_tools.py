@@ -416,7 +416,14 @@ class JarvisBrowserSiteTool(Tool):
         if sites is None:
             return ToolResult(ok=False, error=NO_BROWSER, output=NO_BROWSER)
         if not host:
-            return ToolResult(ok=False, error=NO_SITE, output=NO_SITE)
+            from .jarvis_sites import NAME_UNCLEAR, unclear_name
+
+            # H-23 review 4: a name with no plain-letter form says so.
+            text = (
+                f"{NAME_UNCLEAR} Nothing was changed."
+                if unclear_name(str((args or {}).get("site") or "")) else NO_SITE
+            )
+            return ToolResult(ok=False, error=text, output=text)
         if may not in SITE_MAY:
             text = "may must be off, read or act. Nothing was changed."
             return ToolResult(ok=False, error=text, output=text)

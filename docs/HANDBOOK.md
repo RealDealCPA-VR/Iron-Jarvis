@@ -1021,7 +1021,9 @@ in the Jarvis browser itself.
   yes for example.com is not one for mail.example.com). A site name that
   uses letters from another alphabet, which can make it look like another
   site's name, is shown and kept in plain letters (xn--...), and the card
-  says why.
+  says why. A name with one of the few letters that can be read as two
+  different sites (such as ß) is not opened and gets no yes; Jarvis says it
+  cannot tell for sure which site it is.
 - **A card answered away from your PC gives no work the Jarvis browser.**
   When a chat on your PC asks to make a schedule, a rule or a goal that uses
   the Jarvis browser and you answer its card from your phone or from

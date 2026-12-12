@@ -276,6 +276,180 @@ async def test_a_yes_for_a_look_alike_name_is_shown_and_kept_in_plain_letters(tm
     assert LOOK_ALIKE not in kept
 
 
+#: The page the Jarvis browser opens on the look-alike name (Cyrillic "а").
+LOOK_ALIKE_PAGE = f"https://{LOOK_ALIKE}/start"
+#: What the card says of it: the plain-letter form, then why it is written so.
+LOOK_ALIKE_ASK = f"Let the Jarvis browser open {LOOK_ALIKE_PLAIN}{JS.SPELLED_OUT_NOTE}?"
+
+
+@pytest.mark.asyncio
+async def test_a_page_opened_on_a_look_alike_name_is_asked_about_in_plain_letters(tmp_path):
+    """H-23 review 4: the model opens a page on "exаmple.com" in the Jarvis
+    browser, a site with no row: the stream lane's own card (the site
+    question, ``_JARVIS_ASK_SITE`` in ``routes/chat.py``) names
+    xn--exmple-4nf.com and says plainly why, never the look-alike name; a no
+    writes no row and opens nothing. MUTATION (red): the frame's words
+    without ``_shown_host`` (the bare plain-letter name, no note)."""
+    from iron_jarvis.browser import protocol as P
+
+    from .test_leap07a_review3 import SITE
+
+    app, platform, host = _app(tmp_path)
+    seen: list = []
+    platform.router.stream = _stream([("browser_navigate", {"url": LOOK_ALIKE_PAGE, "browser": "jarvis"})], seen)
+    cards: list[dict] = []
+
+    async def decide(data):
+        cards.append(dict(data))
+        assert await _asgi_post(app, f"/chat/approvals/{data['id']}", {"decision": "deny"}) == 200
+
+    try:
+        # The tab it navigates in: Edge is running, on a site the user allowed.
+        await platform.jarvis_browser.backend.command(P.METHOD_CREATE_TAB, {"url": SITE})
+        await asyncio.wait_for(_drive_stream(app, _body("t-h23-look-alike-open", ["browser_navigate"]), decide), 90)
+        kept = [r["host"] for r in platform.jarvis_browser.sites.all()]
+    finally:
+        platform.jarvis_browser.backend.shutdown()
+    assert [c.get("why") for c in cards] == [LOOK_ALIKE_ASK], [c.get("why") for c in cards]
+    assert LOOK_ALIKE not in cards[0]["why"], "the card named the site by its look-alike name"
+    assert LOOK_ALIKE_PLAIN not in kept and LOOK_ALIKE not in kept, kept
+    assert not [c for c in host.calls if c and c[0] == "goto" and "start" in str(c[-1])], host.calls
+
+
+def test_the_doors_own_site_question_names_a_look_alike_in_plain_letters(tmp_path):
+    """H-23 review 4: called with no lane card in front of it (the tool's own
+    door, ``_with_site_question`` in ``browser/tools.py``), the question for
+    a page on "exаmple.com" names xn--exmple-4nf.com with the plain note; a
+    no writes no row. MUTATION (red): ``_with_site_question`` formatting the
+    bare host (no ``shown_host``)."""
+    from iron_jarvis.browser import protocol as P
+
+    from ._fakes.jarvis_page_host import CHAT_TURN, close_chat_turn, open_chat_turn
+    from .test_leap07a_review3 import SITE, _direct_ctx
+
+    app, platform, _host = _app(tmp_path)
+    reasons: list[str] = []
+
+    def resolver(req):
+        reasons.append(str(req.reason))
+        return False
+
+    platform.jarvis_browser.approval_resolver = resolver
+    open_chat_turn(resolver)
+    ctx = _direct_ctx(platform, tmp_path, CHAT_TURN)
+
+    async def go():
+        await platform.jarvis_browser.backend.command(P.METHOD_CREATE_TAB, {"url": SITE})
+        return await platform.registry.invoke(
+            "browser_navigate", {"url": LOOK_ALIKE_PAGE, "browser": "jarvis"}, ctx, platform.permissions,
+            session_allow=["browser_navigate"])
+
+    try:
+        res = asyncio.run(go())
+        kept = [r["host"] for r in platform.jarvis_browser.sites.all()]
+    finally:
+        close_chat_turn()
+        platform.jarvis_browser.backend.shutdown()
+    assert reasons == [LOOK_ALIKE_ASK], reasons
+    assert res.ok is False, res.output
+    assert LOOK_ALIKE_PLAIN not in kept and LOOK_ALIKE not in kept, kept
+
+
+#: H-23 review 4: names with one of the four letters the old rules (Python's
+#: own ``idna`` codec, IDNA 2003) turn into other letters while a browser
+#: keeps them: "faß.de" became "fass.de" (another registered site), while a
+#: browser goes to xn--fa-hia.de. Final sigma, and the two invisible joiners.
+READ_TWO_WAYS = ("faß.de", "σοφος.gr", "ab‍c.com", "ab‌c.com")
+
+
+def test_a_name_the_old_rules_would_make_into_another_sites_name_is_no_name():
+    """No row, card or open is ever made for the other site's name: such a
+    name gives no plain name at all, and says why. MUTATION (red): the
+    refusal cut from ``ascii_host``."""
+    for name in READ_TWO_WAYS:
+        assert JS.clean_host(name) == "", name
+        assert JS.host_of(f"https://{name}/x") == "", name
+        assert JS.unclear_name(name) and JS.unclear_name(f"https://{name}/x"), name
+    # The controls: the plain names, a look-alike written in plain letters,
+    # and what is no address at all.
+    assert JS.clean_host("fass.de") == "fass.de" and not JS.unclear_name("fass.de")
+    assert JS.clean_host(LOOK_ALIKE) == LOOK_ALIKE_PLAIN and not JS.unclear_name(LOOK_ALIKE)
+    assert not JS.unclear_name("") and not JS.unclear_name("about:blank")
+    assert not JS.unclear_name("ftp://faß.de/x"), "not a web address: the web-only words"
+
+
+@pytest.mark.asyncio
+async def test_a_yes_for_a_name_read_two_ways_shows_no_card_and_writes_no_row(tmp_path):
+    """The model asks a yes for "faß.de": no card, the honest words, and no
+    row for fass.de (nor any other). MUTATION (red): the refusal cut from
+    ``ascii_host`` -> a card for fass.de."""
+    app, platform, _host = _app(tmp_path)
+    sites = platform.jarvis_browser.sites
+    seen: list = []
+    cards: list[dict] = []
+
+    async def decide(data):
+        cards.append(dict(data))
+        await _asgi_post(app, f"/chat/approvals/{data['id']}", {"decision": "once"})
+
+    try:
+        before = sorted(r["host"] for r in sites.all())
+        platform.router.stream = _stream([("jarvis_browser_site", {"site": "faß.de", "may": "read"})], seen)
+        await asyncio.wait_for(_drive_stream(app, _body("t-h23-two-ways-yes", ["jarvis_browser_site"]), decide), 90)
+        text = _tool_text(seen)
+        after = sorted(r["host"] for r in sites.all())
+    finally:
+        platform.jarvis_browser.backend.shutdown()
+    assert "not armed" not in text, text
+    assert cards == [], ([c.get("why") for c in cards], text)
+    assert JS.NAME_UNCLEAR in text, text
+    assert after == before, after
+
+
+def test_a_page_on_a_name_read_two_ways_is_never_opened(tmp_path):
+    """The Jarvis browser asked to open https://faß.de/: no card, nothing
+    opened, the honest words (never "web pages only"), and a run with nobody
+    there stops in the same words. MUTATION (red): the refusal cut from
+    ``ascii_host`` -> the site question for fass.de."""
+    from iron_jarvis.browser import protocol as P
+    from iron_jarvis.browser import unattended as UN
+
+    from ._fakes.jarvis_page_host import CHAT_TURN, close_chat_turn, open_chat_turn
+    from .test_leap07a_review3 import SITE, _direct_ctx
+
+    app, platform, host = _app(tmp_path)
+    reasons: list[str] = []
+
+    def resolver(req):
+        reasons.append(str(req.reason))
+        return True
+
+    platform.jarvis_browser.approval_resolver = resolver
+    open_chat_turn(resolver)
+    ctx = _direct_ctx(platform, tmp_path, CHAT_TURN)
+    page = "https://faß.de/start"
+
+    async def go():
+        await platform.jarvis_browser.backend.command(P.METHOD_CREATE_TAB, {"url": SITE})
+        res = await platform.registry.invoke(
+            "browser_navigate", {"url": page, "browser": "jarvis"}, ctx, platform.permissions,
+            session_allow=["browser_navigate"])
+        run_words = await UN.consent_words("browser_navigate", platform.jarvis_browser, {"url": page})
+        return res, run_words
+
+    try:
+        res, run_words = asyncio.run(go())
+        kept = sorted(r["host"] for r in platform.jarvis_browser.sites.all())
+    finally:
+        close_chat_turn()
+        platform.jarvis_browser.backend.shutdown()
+    assert reasons == [], reasons
+    assert res.ok is False and JS.NAME_UNCLEAR in str(res.error or res.output), (res.error, res.output)
+    assert run_words.startswith(UN.STOP_LEAD) and JS.NAME_UNCLEAR in run_words, run_words
+    assert "fass.de" not in kept, kept
+    assert not [c for c in host.calls if c and c[0] == "goto" and "start" in str(c[-1])], host.calls
+
+
 def test_a_row_kept_under_its_look_alike_name_before_can_still_be_taken_away(tmp_path):
     """A row written before H-23 under the name as typed is taken away by
     the name the Browser page shows for it."""

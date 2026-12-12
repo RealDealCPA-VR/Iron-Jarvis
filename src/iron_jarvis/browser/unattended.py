@@ -109,6 +109,15 @@ NEVER_YOURS = (
 WEB_ONLY = (
     STOP_LEAD + " It opens web pages only (addresses starting with http or https), so nothing was opened."
 )
+
+
+def web_only_words(dest: str) -> str:
+    """The stop words for a page opened at ``dest`` that has no site name
+    here: :data:`WEB_ONLY`, or (H-23 review 4) for a web address whose
+    site's name has no plain-letter form, that, in true words."""
+    from .jarvis_sites import NAME_UNCLEAR, unclear_name
+
+    return f"{STOP_LEAD} {NAME_UNCLEAR} Nothing was opened." if unclear_name(dest) else WEB_ONLY
 #: The reason a password or payment field stops a run (:func:`risky`).
 PASSWORD_FIELD = "This is a password or payment field"
 #: D-07.4: the site signed the Jarvis browser out (a sign-in page where the
@@ -626,7 +635,7 @@ async def consent_words(
             return ""
         host = host_of(dest)
         if not host:
-            return WEB_ONLY
+            return web_only_words(dest)
         return read_words(host, await site_row(runtime, host))
     return ""
 

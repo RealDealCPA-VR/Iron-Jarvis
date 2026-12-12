@@ -2280,7 +2280,7 @@ async def _run_site_stop(
             return None
         host = host_of(dest)
         if not host:
-            return _unattended.stop_result(_unattended.WEB_ONLY)
+            return _unattended.stop_result(_unattended.web_only_words(dest))
         words = _unattended.read_words(host, await _unattended.site_row(runtime, host))
         return _unattended.stop_result(words) if words else None
     if method in _JARVIS_PAGE_METHODS:
@@ -2300,14 +2300,16 @@ async def _jarvis_open_verdict(runtime: Any, dest: str) -> ToolResult | str:
     """A page opened at ``dest``: ``""`` (go on), the host to ask about (no
     row yet), or a refusal in words. One rule for the tool's gate and the
     lane's look before a card (:meth:`_ActingTool._jarvis_precheck_more`)."""
-    from .jarvis_sites import ACCESS_OFF, host_of
+    from .jarvis_sites import ACCESS_OFF, NAME_UNCLEAR, host_of, unclear_name
 
     dest = str(dest or "").strip()
     if not dest or dest == "about:blank":
         return ""
     host = host_of(dest)
     if not host:
-        return _jarvis_refusal(JARVIS_WEB_ONLY)
+        # H-23 review 4: a web address whose site's name has no plain-letter
+        # form is refused for that, in true words.
+        return _jarvis_refusal(f"{NAME_UNCLEAR} Nothing was done." if unclear_name(dest) else JARVIS_WEB_ONLY)
     access = await site_access_of(runtime, host)
     if access is None:
         # 07-c review 4: never asked about from a paired phone (its Allow
