@@ -26,7 +26,7 @@ const NOTE =
 const SAYS =
   "Queues one night task in your source folder that tries to build it on a branch of its own; Iron Jarvis commits it there and nothing is merged or pushed. It spends the plan usage of the model the night shift uses for that folder (a pay-per-use model only within your monthly limit), and the note for the makers, Local only ways left out, is sent to that model.";
 const NOTHING =
-  "Every way this request was put names someone or repeats your own words, so there is nothing to copy.";
+  "Every way this request was put names someone or may repeat your own words, so there is nothing to copy.";
 
 const H = vi.hoisted(() => ({
   inbox: {} as unknown,
@@ -85,7 +85,7 @@ function note(accept: Record<string, unknown> | null = null, extra: Record<strin
     ref: GID,
     title: "Asked 3 times: send a fax",
     about: "",
-    why: "Kept as a note for the next version on 20 November. Copy for the makers copies the request, how many times you asked and the words Iron Jarvis looked it up with, never your own words, and you send it yourself: Iron Jarvis sends nothing.",
+    why: "Kept as a note for the next version on 20 November. Copy for the makers copies the request, how many times you asked and the words Iron Jarvis looked it up with, not your messages, and you send it yourself: Iron Jarvis sends nothing.",
     evidence: [],
     created_at: "2026-11-20T10:00:00",
     detail: null,

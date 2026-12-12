@@ -454,17 +454,21 @@ def test_a_title_that_repeated_a_message_removed_after_90_days_stays_out(desk):
     assert text.splitlines()[0] == "A request for the next version of Iron Jarvis: fax a document", text
 
 
-def test_a_title_checked_clear_before_its_asks_were_removed_stays_in(desk):
+@pytest.mark.parametrize("title", ["send a fax", "fax a form to someone"])
+def test_a_title_checked_clear_before_its_asks_were_removed_stays_in(desk, title):
+    """Checked clear before its asks went, the title stays: one of five words
+    or more too (the rule for ways of five words or more after a removal is
+    for ways never checked against the removed words)."""
     app, client = desk
     engine = app.state.platform.engine
-    gid = _old_ask(engine, "fax it", "send a fax / fax machine")
+    gid = _old_ask(engine, "fax it", f"{title} / fax machine")
     with session_scope(engine) as db:
         assert db.get(MissGroup, gid).title_clear is True
-    assert M.keep(engine, words="fax it now", query="send a fax / fax a document", kind="unknown",
+    assert M.keep(engine, words="fax it now", query=f"{title} / fax a document", kind="unknown",
                   unknown=["fax"]) == gid
     M.answer(engine, gid, M.NOTED)
     lines = _copy(client, gid).json()["text"].splitlines()
-    assert lines[0] == "A request for the next version of Iron Jarvis: send a fax", lines
+    assert lines[0] == f"A request for the next version of Iron Jarvis: {title}", lines
     # A group from before this check (never checked) whose asks were removed:
     # its title cannot be vouched for and is left out.
     with session_scope(engine) as db:
@@ -475,6 +479,27 @@ def test_a_title_checked_clear_before_its_asks_were_removed_stays_in(desk):
     lines = _copy(client, gid).json()["text"].splitlines()
     assert lines[0] == "A request for the next version of Iron Jarvis: fax a document", lines
     assert lines[-1] == "(1 more way it was put is left out of this note.)", lines
+
+
+@pytest.mark.parametrize("removed_before", [False, True])
+def test_the_removal_pass_checks_the_title_first_and_never_vouches_for_one_it_could_not_check(desk, removed_before):
+    """``prune`` checks the title against every ask the group keeps just
+    before it removes the old ones. A group from before this check (never
+    checked) whose count says an ask was removed already cannot be vouched
+    for: it is not clear, whatever the asks still kept say."""
+    app, _client = desk
+    engine = app.state.platform.engine
+    gid = _noted(engine, FAX_ASKS[:2], FAX_QUERIES[:2])
+    with session_scope(engine) as db:
+        db.add(CapabilityMiss(words="fax it", query=FAX_QUERIES[2], kind="unknown", unknown="fax", group_id=gid,
+                              created_at=(utcnow() - timedelta(days=100)).replace(tzinfo=None)))
+        group = db.get(MissGroup, gid)
+        group.title_clear, group.count = None, 4 if removed_before else 3
+        db.add(group)
+        db.commit()
+    assert M.prune(engine) == 1
+    with session_scope(engine) as db:
+        assert db.get(MissGroup, gid).title_clear is (not removed_before)
 
 
 def test_a_title_chosen_after_an_ask_was_removed_is_left_out(desk):
@@ -606,7 +631,11 @@ def test_a_kept_note_moves_to_the_foot_of_improvements_and_is_in_no_count(desk):
     assert it["accept"] is None and it["decline"] is None, "no source folder named: Copy only"
     assert it["extra"]["note_path"] == f"/capability/misses/{gid}/note-text"
     assert it["extra"]["copy_label"] == "Copy for the makers"
-    assert "never your own" in it["why"] and "send it yourself" in it["why"], it["why"]
+    # 20-c review 2: what is true by construction (the note is made from
+    # the lookup's words), never a promise no check can keep for a message
+    # removed after 90 days.
+    assert "looked it up with, not your messages" in it["why"] and "send it yourself" in it["why"], it["why"]
+    assert "never your own" not in it["why"], it["why"]
     # At the foot, quiet: listed, waiting for nothing.
     assert inbox["groups"][-1] == {"kind": KIND, "label": HEADING, "count": 1, "shown": 1, "quiet": True}
     assert inbox["total"] == 0, inbox["groups"]

@@ -50,13 +50,13 @@ const BUILD_SAYS =
   "uses for that folder (a pay-per-use model only within your monthly limit), and the note for the makers, " +
   "Local only ways left out, is sent to that model.";
 const BUILD_NOTHING =
-  "Every way this request was put was said only in Local only chats, names someone or repeats your own " +
-  "words, so there is nothing a coding model may be sent.";
+  "Every way this request was put was said only in Local only chats, names someone or may repeat your " +
+  "own words, so there is nothing a coding model may be sent.";
 const BUILD_NO_FOLDER =
   "Build it tonight needs the source folder: name the folder that holds Iron Jarvis's source code, or copy " +
   "the note for the makers.";
 const NOTHING_TO_COPY =
-  "Every way this request was put names someone or repeats your own words, so there is nothing to copy.";
+  "Every way this request was put names someone or may repeat your own words, so there is nothing to copy.";
 
 const SEED_PY = `
 import json, sys

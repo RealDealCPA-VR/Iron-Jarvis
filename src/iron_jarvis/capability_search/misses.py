@@ -893,7 +893,7 @@ NOTE_WHOLE = 3
 NOTE_HEAD = "A request for the next version of Iron Jarvis: "
 NOTE_OTHERS = "Iron Jarvis also looked it up as: "
 NOTHING_TO_COPY = (
-    "Every way this request was put names someone or repeats your own words, so there is nothing to copy."
+    "Every way this request was put names someone or may repeat your own words, so there is nothing to copy."
 )
 NOTE_NOT_CHECKED = "This note could not be checked for names and secrets just now, so nothing was copied."
 _NOTE_WORD = re.compile(r"[\w'’]+")
@@ -1047,7 +1047,8 @@ def note_text(engine: Any, group_id: str, *, local_only_ok: bool = True, tables:
     else: never the owner's own message, never a date or a chat.
 
     Each way (the group's title, then every way each kept ask's lookup named
-    the request, oldest first, the same way once) is masked again WHOLE
+    the request, oldest first, the same way once; each query is masked again
+    WHOLE before it is split at its "/"s, 20-c review 2) is masked again WHOLE
     (strict: a mask that faults RAISES), checked WHOLE, and LEFT OUT when it
     names a client (the wall's name list, confirmed and waiting, in any case:
     what is sent somewhere), holds a name (:func:`name_words`), repeats one
@@ -1064,8 +1065,19 @@ def note_text(engine: Any, group_id: str, *, local_only_ok: bool = True, tables:
     whole to check: the title as kept (cut at :data:`TITLE_CHARS`) gives its
     place to the uncut first way of the asks it came from, and is left out
     when none is kept and it is that long; the last way of a query that may
-    have been cut (:func:`_query_may_be_cut`) is left out. The
-    last line says how many were left out. ``tables``: the client name tables
+    have been cut (:func:`_query_may_be_cut`) is left out.
+
+    20-c review 2, words of the owner no check can see
+    (:func:`_way_repeats_owner`): while an ask's words as kept may be less
+    than its message (:func:`_ask_not_whole`: cut, masked, empty) or an ask
+    was removed after 90 days (the count is more than the asks kept), EVERY
+    way of :data:`NOTE_RUN` words or more is left out; the ways of
+    :data:`NOTE_WHOLE` words or more that the OWN lookup of an ask that may
+    hide a short message put (:func:`_ask_may_hide_a_short_message`) are left
+    out; once an ask is removed, the title is left out unless ``title_clear``
+    says it was checked against every removed ask before it went
+    (:func:`prune`), and a title so vouched for is not left out for its
+    length. The last line says how many were left out. ``tables``: the client name tables
     already read (one read for a list). BLOCKING. Raises :class:`NotFound`,
     :class:`NotNoted`, :class:`NothingToCopy`, and whatever the client list,
     the mask or the scan raised (a note is never given unchecked)."""

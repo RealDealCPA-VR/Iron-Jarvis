@@ -937,8 +937,8 @@ BUILD_QUEUED_NOTE = "Queued for tonight. It waits under Fixes to Iron Jarvis its
 BUILD_ON_ITS_WAY = "Its build is already under Fixes to Iron Jarvis itself."
 BUILD_KEPT = "Its build was already kept on a branch of its own."
 BUILD_NOTHING = (
-    "Every way this request was put was said only in Local only chats, names someone or repeats your own "
-    "words, so there is nothing a coding model may be sent."
+    "Every way this request was put was said only in Local only chats, names someone or may repeat your "
+    "own words, so there is nothing a coding model may be sent."
 )
 #: 20-c review: the note could not be checked (the client list or the scan
 #: could not run), said for Build it tonight's own press: the page's blocked
