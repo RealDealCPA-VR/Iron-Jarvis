@@ -809,3 +809,20 @@ def test_a_schedule_run_by_the_team_whose_member_changed_a_file_is_reported(tmp_
             p.scheduler.shutdown()
         except Exception:  # noqa: BLE001
             pass
+
+
+def test_only_the_objective_function_sets_the_deliverable_option():
+    """The rules say only ``agents/objective.create_objective`` sets the
+    run option ``deliverable`` (the Agents page's door and a team goal's
+    try). A source guard: no other file under ``src/`` writes it True."""
+    import re
+    from pathlib import Path
+
+    src = Path(__file__).resolve().parents[1] / "src" / "iron_jarvis"
+    setter = re.compile(r"""["']deliverable["']\s*(?:\]\s*=|:)\s*True|\bdeliverable\s*=\s*True""")
+    found = sorted(
+        str(path.relative_to(src)).replace("\\", "/")
+        for path in src.rglob("*.py")
+        if setter.search(path.read_text(encoding="utf-8", errors="replace").replace("\r\n", "\n"))
+    )
+    assert found == ["agents/objective.py"], found

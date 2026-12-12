@@ -8,7 +8,7 @@
  *  - the goal's card says "Who works on it: The team";
  *  - each try is one objective on the Agents page: the list's row and the
  *    objective's screen carry the goal (`goal_id`), the row is tagged "A
- *    goal's try", and the screen of a finished try offers the goal's note in
+ *    goal's try" (drawn by the REAL composer), and the screen of a finished try offers the goal's note in
  *    place of Continue / Run it again / Retry / Ask for changes, which would
  *    start work outside the goal's budget and list.
  *
@@ -69,16 +69,18 @@ vi.mock("next/link", async () => {
 
 import { GOAL_TEAM_LABEL, GOAL_TEAM_VALUE, GoalBirth, goalAgents } from "@/components/chat/GoalContractCard";
 import { GOAL_TEAM_WORKER, whoWorksOnIt } from "@/components/GoalsStrip";
-import { GOAL_TRY_TAG } from "@/components/agents/mission/MissionComposer";
+import { GOAL_TRY_TAG, MissionComposer } from "@/components/agents/mission/MissionComposer";
 import { MissionOutput } from "@/components/agents/mission/MissionOutput";
 import { decodeMission, decodeMissions, type MissionView } from "@/lib/mission";
 import { GOAL_TRY_DOORS_WORDS } from "@/lib/goalTryWords";
 import type { MissionLiveStore } from "@/lib/useMission";
+import { __resetApiCache } from "@/lib/apiCache";
 
 afterEach(() => {
   cleanup();
   api.posts.length = 0;
   for (const k of Object.keys(api.responses)) delete api.responses[k];
+  __resetApiCache();
 });
 
 describe("the chat's goal card: the team", () => {
@@ -164,6 +166,23 @@ describe("a team try on the Agents page", () => {
     expect(rows.map((r) => r.goal_id)).toEqual(["goal_1", ""]);
     expect(view("goal_1").session.goal_id).toBe("goal_1");
     expect(GOAL_TRY_TAG).toBe("A goal's try");
+  });
+
+  it("the Recent objectives list tags a goal's try, and only a goal's try", async () => {
+    // Review 2: drawn through the REAL composer from GET /missions' rows.
+    api.responses["/projects"] = { projects: [] };
+    api.responses["/missions"] = {
+      missions: [
+        { id: "m1", objective: "Keep the price list current.", status: "completed", outcome: "completed", waiting: false, project_id: null, goal_id: "goal_1", created_at: "2026-12-11T10:00:00", finished_at: "2026-12-11T10:05:00" },
+        { id: "m2", objective: "Sort the receipts", status: "completed", outcome: "completed", waiting: false, project_id: null, goal_id: "", created_at: "2026-12-11T09:00:00", finished_at: "2026-12-11T09:05:00" },
+      ],
+    };
+    render(<MissionComposer onStarted={() => {}} onOpen={() => {}} />);
+    const tag = await screen.findByTestId("mission-recent-goal-m1");
+    expect(tag.textContent).toBe(GOAL_TRY_TAG);
+    // Anti-vacuity: the user's own objective is listed, untagged.
+    expect(screen.getByTestId("mission-recent-status-m2")).toBeTruthy();
+    expect(screen.queryByTestId("mission-recent-goal-m2")).toBeNull();
   });
 
   it("a finished try shows the goal's note, never Run it again or Ask for changes", () => {

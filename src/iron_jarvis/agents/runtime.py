@@ -4101,9 +4101,11 @@ class AgentRuntime:
         # THE MISSION (v1.307.0): a run started from the Agents page's mission
         # door (``options.deliverable``) is read DELIVERABLE-FIRST — its final
         # message is what the user sees in the centre of the screen, so it must
-        # BE the work product, not a summary of who did what. Only that door
-        # sets the option; every other Team job is unchanged, and a delegated
-        # child never inherits it (options are not forwarded to children).
+        # BE the work product, not a summary of who did what. Only
+        # ``agents/objective.create_objective`` sets the option (the mission
+        # door and, leap 08-d, a team goal's try); every other Team job is
+        # unchanged, and a delegated child never inherits it (options are not
+        # forwarded to children).
         if _run_options.get("deliverable") is True:
             system_prompt += "\n\n" + MISSION_DELIVERABLE
         # A MISSION RETRY (v1.310.0) says, to the model, that only the failed

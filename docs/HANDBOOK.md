@@ -297,6 +297,12 @@ page.
   failure.
 - **The check reads the whole team's work.** "Done when" a file is made
   counts a file any agent of the try made.
+- **Telling you counts the whole team too.** A try you did not start
+  yourself has found something new when any agent of it changed a file or
+  left a question open, so it tells you as a one-agent try would (three a
+  day at most, and Tell me less still holds back what does not need you).
+  A schedule set to report only when something changed counts the agents
+  its run handed work to in the same way.
 - **Helpers count on a goal worked by one agent too.** A goal worked by one
   agent that hands parts of its work to helpers (the Planner, for one) now
   counts the helpers' spend on the goal, and a helper that fails makes that

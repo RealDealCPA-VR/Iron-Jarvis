@@ -26,22 +26,22 @@ How to use this file: read the contents list, then read only the entries your ch
 - L709: **A mission's teammates can ASK, can be STOPPED, are VISIBLE when remote, and a mission is never a dead end** (v1.309.0)
 - L752: **The round table is GONE from the dashboard; missions are the only way team work is given, and a project's TEAM is enforced** (v1.308.0)
 - L787: **The Agents page is a MISSION screen: one objective, Jarvis runs the team, the deliverable first** (v1.307.0)
-- L831: **An agent's run ends honestly** (v1.288.0)
-- L880: **An @-agent's failure is said in words and its round can be stopped; a connection Test answers TYPED facts the route words; a few missing doors** (v1.420.0)
-- L951: **A reviewer's findings are RECORDS; only a LATER write confirms a fix; "Copy as a fix request" reads the records, never a model** (v1.423.0)
-- L1048: `agents/` — orchestrator (sessions/reviews/continue), runtime (the perceive→act loop), dynamic agents. `provid…
-- L1058: **Local only reaches a remote agent only on the user's own network, through EVERY door** (v1.499.3)
-- L1060: **How a run ENDED is read from its verdict, in one place, and every surface that says "done" reads it there** (v1.503.0)
-- L1096: **A suggestion stored for the owner is something a later run can act on, and a tool's output never goes into an agent's task** (v1.507.0)
-- L1110: **A run is settled from the moment its row exists, not from the moment it runs** (v1.507.1)
-- L1121: **A follow-up, a retry and a started run are settled from the moment their row exists, through every await before the run's own handler takes over** (v1.512.0)
-- L1140: **Every door that starts a chat hand-off run takes the handing-off turn's name and goes through `agents/hand_off_guard`, so two windows on one chat start one run and both get it back** (v1.529.0)
-- L1153: **The session and spawn doors are functions the routes call, and a finished run asked from a chat opens that chat** (v1.536.0)
-- L1156: **"Copy as a fix request" leaves out Local only work: a coding session ANY record says ran Local only is left out whole, and what was left out is said** (v1.548.1)
-- L1158: **A plan step that was done but whose check did not run is "could not be checked" on the record and on every first line, never a plain "Done"** (v1.580.4)
-- L1159: **Every step of a decomposed plan carries the WHOLE task, verbatim (line breaks and indentation kept, at most `decompose.MAX_TASK_IN_STEP_CHARS`, and it says where it was cut); never a squashed one-liner** (v1.625.0)
-- L1161: **A coding-session lead that names its own model as a helper is refused with `team.OFF_TEAM_SELF` ("is the model you, the team lead, run on"), never the plain off-team words** (v1.625.0)
-- L1162: **A run (flat lane, helper, `decompose` mini-loop) whose reply is a tool call written as text, as the whole reply (any name) or after a short lead-in (a name Jarvis knows) with nothing after it, never ends "completed" with that text: it is told once (offered or not, two a run), else it ends failed in plain words** (v1.707.5)
+- L833: **An agent's run ends honestly** (v1.288.0)
+- L882: **An @-agent's failure is said in words and its round can be stopped; a connection Test answers TYPED facts the route words; a few missing doors** (v1.420.0)
+- L953: **A reviewer's findings are RECORDS; only a LATER write confirms a fix; "Copy as a fix request" reads the records, never a model** (v1.423.0)
+- L1050: `agents/` — orchestrator (sessions/reviews/continue), runtime (the perceive→act loop), dynamic agents. `provid…
+- L1060: **Local only reaches a remote agent only on the user's own network, through EVERY door** (v1.499.3)
+- L1062: **How a run ENDED is read from its verdict, in one place, and every surface that says "done" reads it there** (v1.503.0)
+- L1098: **A suggestion stored for the owner is something a later run can act on, and a tool's output never goes into an agent's task** (v1.507.0)
+- L1112: **A run is settled from the moment its row exists, not from the moment it runs** (v1.507.1)
+- L1123: **A follow-up, a retry and a started run are settled from the moment their row exists, through every await before the run's own handler takes over** (v1.512.0)
+- L1142: **Every door that starts a chat hand-off run takes the handing-off turn's name and goes through `agents/hand_off_guard`, so two windows on one chat start one run and both get it back** (v1.529.0)
+- L1155: **The session and spawn doors are functions the routes call, and a finished run asked from a chat opens that chat** (v1.536.0)
+- L1158: **"Copy as a fix request" leaves out Local only work: a coding session ANY record says ran Local only is left out whole, and what was left out is said** (v1.548.1)
+- L1160: **A plan step that was done but whose check did not run is "could not be checked" on the record and on every first line, never a plain "Done"** (v1.580.4)
+- L1161: **Every step of a decomposed plan carries the WHOLE task, verbatim (line breaks and indentation kept, at most `decompose.MAX_TASK_IN_STEP_CHARS`, and it says where it was cut); never a squashed one-liner** (v1.625.0)
+- L1163: **A coding-session lead that names its own model as a helper is refused with `team.OFF_TEAM_SELF` ("is the model you, the team lead, run on"), never the plain off-team words** (v1.625.0)
+- L1164: **A run (flat lane, helper, `decompose` mini-loop) whose reply is a tool call written as text, as the whole reply (any name) or after a short lead-in (a name Jarvis knows) with nothing after it, never ends "completed" with that text: it is told once (offered or not, two a run), else it ends failed in plain words** (v1.707.5)
 <!-- contents:end -->
 
 <!-- also:start (written once by the split; edit by hand) -->
@@ -791,9 +791,11 @@ How to use this file: read the contents list, then read only the entries your ch
   workspace_root?, provider?, model?, allow_tools?, approval_mode?,
   max_steps?}` → a SUPERVISOR session, `origin="job:mission"` (an ATTENDED
   origin: asks wait), run option `deliverable: true` → the runtime appends
-  `MISSION_DELIVERABLE` (the final message IS the work product; only that
-  door sets it; children never inherit options); `GET /missions` (newest 30
-  by origin); `GET /sessions/{id}/mission` → `agents/mission.py::
+  `MISSION_DELIVERABLE` (the final message IS the work product; only
+  `agents/objective.create_objective` sets it, for `POST /missions` and a
+  team goal's try (08-d); a follow-up of such a run carries its options,
+  children never inherit them); `GET /missions`
+  (newest 30 by origin, a team goal's tries among them); `GET /sessions/{id}/mission` → `agents/mission.py::
   mission_view` (members from the `AgentRun.parent_id` walk + remote
   delegations from events; per-member status/`progress {pct, label,
   basis}`; a plain-words `activity` log from `ToolInvocation` (REDACTED
