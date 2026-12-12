@@ -292,3 +292,33 @@ async def test_the_agents_page_door_still_makes_the_same_objective(platform, orc
         assert row.agent_type is AgentType.SUPERVISOR
         assert json.loads(row.options_json or "{}").get("deliverable") is True
     assert started == [res.json()["id"]]
+
+
+@pytest.mark.timeout(120)
+async def test_chat_can_give_a_goal_to_the_team(tmp_path, monkeypatch):
+    """goal_start's ``agent`` takes "team": the goal is made for the team and
+    chat says so. The try's run is stood in for (the team's run is pinned
+    above); the tool, the registry and the goal engine are the daemon's."""
+    import asyncio
+
+    from iron_jarvis.daemon.app import create_app
+    from tests.test_leap08a_goal_start_tool import _completing_run, _ctx, _first_tries, _invoke
+
+    app = create_app(str(tmp_path / "home"))
+    p = app.state.platform
+    ws = tmp_path / "work"
+    ws.mkdir()
+    p.config.default_provider, p.config.default_model = "mock", ""
+    tries = _first_tries(p, monkeypatch)
+    monkeypatch.setattr(p.orchestrator, "run_session", _completing_run(p))
+    assert _ctx  # the shared context helper the call goes through
+    res = await _invoke(p, ws, {"text": "keep chasing the suppliers until every quote is in", "agent": "Team"})
+    assert res.ok, res.error
+    assert "Who works on it: the team" in res.output, res.output
+    goal = p.goal_engine.store.get(res.data["goal_id"])
+    assert goal.agent_name == "team"
+    await asyncio.wait_for(tries[0], 30)
+    with session_scope(p.engine) as db:
+        rows = list(db.exec(select(Session).where(Session.origin == f"goal:{goal.id}")))
+    assert rows and rows[0].agent_type is AgentType.SUPERVISOR
+    assert json.loads(rows[0].options_json or "{}").get("deliverable") is True
