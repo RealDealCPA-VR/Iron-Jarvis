@@ -152,6 +152,12 @@ export function terminalOfHref(href: string | null | undefined): string | null {
   }
 }
 
+/** A link to one of Build's terminals (`/terminals?focus=<id>`): Build opens
+ *  on that terminal (24-c: a terminal's card on the board). */
+export function terminalFocusHref(id: string): string {
+  return `/terminals?focus=${encodeURIComponent(id)}`;
+}
+
 /** Tell an open Build page that a link to one of its terminals was pressed.
  *  Only on Build (anywhere else the navigation itself opens it). */
 export function announceBuildTerminalLink(href: string | null | undefined): boolean {

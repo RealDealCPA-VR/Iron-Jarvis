@@ -12,12 +12,17 @@
 // window is hidden, and nothing reads it while Agent runs is shown), and again
 // when a coding session's event arrives. The Code views reach it through
 // their menus, never a new header button. Acting from the board is 24-b
-// (lib/codingBoardActs.ts); terminals on it (24-c) are a later phase.
+// (lib/codingBoardActs.ts). 24-c (R5.16): a coding tool the user runs in a
+// Build terminal is a card too ("Terminal (Claude Code)"), in Working, Needs
+// you ("Waiting for your answer.") or, when Iron Jarvis cannot read it,
+// Working with "Can't tell what it is doing." — never Ready to review from a
+// guess. Its card carries 22-d's "Check this folder" (the terminal's own
+// route) and opens the terminal on Build; it is never queued or merged.
 //
 // Pure: no React, no fetch. Kept out of lib/api.ts (tests mock it wholesale).
 
 import { buildCodeHref, toolLabel } from "./buildApp";
-import { buildSessionHref, CODE_VIEW_LINK } from "./buildLinks";
+import { buildSessionHref, CODE_VIEW_LINK, terminalFocusHref } from "./buildLinks";
 import { CODING_SESSION_JARVIS, codingSessionWith } from "./buildWords";
 import { statusWords } from "./statusWords";
 
@@ -32,7 +37,7 @@ export const CODING_BOARD_EVENTS = ["build.*"] as const;
 export const CODING_BOARD_HREF = "/sessions?view=board&work=coding";
 /** The menu link's words in both Code views. */
 export const OPEN_BOARD_LABEL = "Open the Board";
-export const OPEN_BOARD_TITLE = "Every coding session, night task and pull request, in lanes";
+export const OPEN_BOARD_TITLE = "Every coding session, terminal, night task and pull request, in lanes";
 
 export type CodingLaneId = "queued" | "working" | "needs_you" | "ready" | "merged";
 
@@ -41,7 +46,7 @@ export const CODING_LANE_ORDER: readonly CodingLaneId[] = ["queued", "working", 
 
 export interface CodingCardView {
   id: string;
-  kind: "code" | "tool" | "night" | "pr" | "attempt";
+  kind: "code" | "tool" | "night" | "pr" | "attempt" | "terminal";
   lane: CodingLaneId;
   title: string;
   /** "jarvis" for Chat › Code, else the Build › Code tool's id. */
@@ -69,6 +74,24 @@ export interface CodingCardView {
   turn_id?: string;
   /** The team layout sorts siblings by it (lib/teamLayout.layoutTeams). */
   created_at?: string;
+  /** 24-c: a coding tool in a Build terminal — the terminal's id, the
+   *  tool's plain name ("Claude Code") and 22-d's view of its folder (the
+   *  offer of "Check this folder", or the check's question or line). */
+  terminal_id?: string;
+  tool_name?: string;
+  term_check?: TerminalCheckView | null;
+}
+
+/** 22-d's side line of a terminal, as its card carries it (the daemon's
+ *  terminals/folder_check view; components/terminal/PaneCheck reads it). */
+export interface TerminalCheckView {
+  state?: "checking" | "ask" | "done";
+  offer?: boolean;
+  line?: string;
+  detail?: string;
+  command?: string;
+  tests?: string;
+  at?: string;
 }
 
 export interface CodingBoardData {
@@ -110,7 +133,7 @@ export const CODING_LANE_EMPTY: Readonly<Record<CodingLaneId, string>> = {
 /** The hint under a lane's title (never a second status word). */
 export const CODING_LANE_HINT: Readonly<Record<CodingLaneId, string>> = {
   queued: "On Tonight's list",
-  working: "A reply, a night task or a check running",
+  working: "A reply, a night task, a terminal or a check running",
   needs_you: "A question, a failed check or a stop",
   ready: "Changes not merged yet",
   merged: "The last two weeks",
@@ -122,13 +145,17 @@ export function cardToolWords(card: CodingCardView): string {
   if (card.kind === "night") return "Night task";
   if (card.kind === "pr") return "Pull request";
   if (card.kind === "attempt") return "Attempt";
+  // 24-c: "Terminal (Claude Code)", named by the coding tool in it.
+  if (card.kind === "terminal") return `Terminal (${card.tool_name || card.tool || "coding tool"})`;
   if (!card.tool || card.tool === "jarvis") return card.night ? `${CODING_SESSION_JARVIS}, night task` : CODING_SESSION_JARVIS;
   return codingSessionWith(toolLabel(card.tool));
 }
 
 /** Where a card opens: where it lives. A pull request whose session is
- *  archived opens that session too (its record is kept there). */
+ *  archived opens that session too (its record is kept there); a terminal's
+ *  card opens that terminal on Build. */
 export function cardHref(card: CodingCardView): string {
+  if (card.kind === "terminal" && card.terminal_id) return terminalFocusHref(card.terminal_id);
   if (card.kind === "tool" && card.session_id) return buildCodeHref(card.session_id);
   if (card.thread_id) return buildSessionHref(card.thread_id);
   return CODE_VIEW_LINK;
