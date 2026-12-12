@@ -688,7 +688,166 @@ def test_the_lines_routes_keep_the_canvas_gates(app, tmp_path):
     assert client.get("/documents/lines", params={"path": str(tmp_path / "work" / "gone.docx")}).status_code == 404
     assert client.get("/documents/versions/ver_nope/lines").status_code == 404
     got = client.get("/documents/lines", params={"path": str(p)}).json()
-    assert got["lines"] == ["Quarterly report", "Fees are 100 a month.", "Item | Q1 | Q2", "Fees | 100 | 200", "Closing words."]
+    assert got["lines"] == [
+        "Quarterly report", "Fees are 100 a month.", "Item | Q1 | Q2", "Fees | 100 | 200", "Closing words.",
+        "Header: Letterhead",
+    ]
+
+
+W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+M_NS = "http://schemas.openxmlformats.org/officeDocument/2006/math"
+REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/"
+WML = "application/vnd.openxmlformats-officedocument.wordprocessingml."
+
+
+def _add_part(path: Path, name: str, content_type: str, rel: str, xml: str) -> None:
+    """Add the part *name* (under word/) to the .docx at *path*, with its
+    content type and a relationship from the document, the way Word keeps a
+    footnotes part, a chart or the Quick Parts."""
+    with zipfile.ZipFile(path) as z:
+        items = {i.filename: z.read(i.filename) for i in z.infolist()}
+    items[f"word/{name}"] = xml.encode()
+    ct = items["[Content_Types].xml"].decode()
+    items["[Content_Types].xml"] = ct.replace(
+        "</Types>", f'<Override PartName="/word/{name}" ContentType="{content_type}"/></Types>'
+    ).encode()
+    rels = items["word/_rels/document.xml.rels"].decode()
+    items["word/_rels/document.xml.rels"] = rels.replace(
+        "</Relationships>", f'<Relationship Id="rIdZ34" Type="{REL}{rel}" Target="{name}"/></Relationships>'
+    ).encode()
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+        for n, data in items.items():
+            z.writestr(n, data)
+
+
+def _notes_xml(kind: str, words: str) -> str:
+    return (
+        f'<w:{kind}s xmlns:w="{W_NS}"><w:{kind} w:type="separator" w:id="-1"><w:p><w:r><w:separator/></w:r>'
+        f'</w:p></w:{kind}><w:{kind} w:id="1"><w:p><w:r><w:t>{words}</w:t></w:r></w:p></w:{kind}></w:{kind}s>'
+    )
+
+
+def _outside_body(path: Path, kind: str, words: str) -> None:
+    """A .docx whose body is the same every time and whose *kind* part (a
+    header, a footer, a footnote, an endnote, a comment, an equation in the
+    body, a chart, the Quick Parts) holds *words*."""
+    d = docx.Document()
+    d.add_paragraph("The body stays the same.")
+    p = d.add_paragraph("A second paragraph.")
+    if kind == "header":
+        d.sections[0].header.paragraphs[0].text = words
+    elif kind == "footer":
+        d.sections[0].footer.paragraphs[0].text = words
+    elif kind == "comment":
+        d.add_comment(p.runs, text=words, author="Someone")
+    elif kind == "equation":
+        from docx.oxml import parse_xml
+
+        p._p.append(parse_xml(f'<m:oMath xmlns:m="{M_NS}"><m:r><m:t>{words}</m:t></m:r></m:oMath>'))
+    d.save(str(path))
+    if kind in ("footnote", "endnote"):
+        _add_part(path, f"{kind}s.xml", f"{WML}{kind}s+xml", f"{kind}s", _notes_xml(kind, words))
+    elif kind in ("chart", "chart value"):
+        title, value = (words, "120") if kind == "chart" else ("Sales", words)
+        _add_part(path, "charts/chart1.xml", "application/vnd.openxmlformats-officedocument.drawingml.chart+xml",
+                  "chart", (
+                      '<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" '
+                      'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><c:chart><c:title><c:tx>'
+                      f'<c:rich><a:p><a:r><a:t>{title}</a:t></a:r></a:p></c:rich></c:tx></c:title><c:plotArea>'
+                      '<c:barChart><c:ser><c:cat><c:strRef><c:strCache><c:pt idx="0"><c:v>'
+                      f'{value}</c:v></c:pt></c:strCache></c:strRef></c:cat></c:ser></c:barChart></c:plotArea>'
+                      '</c:chart></c:chartSpace>'
+                  ))
+    elif kind == "quick parts":
+        _add_part(path, "glossary/document.xml", f"{WML}document.glossary+xml", "glossaryDocument", (
+            f'<w:glossaryDocument xmlns:w="{W_NS}"><w:docParts><w:docPart><w:docPartBody><w:p><w:r>'
+            f'<w:t>{words}</w:t></w:r></w:p></w:docPartBody></w:docPart></w:docParts></w:glossaryDocument>'
+        ))
+
+
+#: Each part outside the body a change can be in, and the word its lines start with.
+OUTSIDE_BODY = {
+    "header": "Header", "footer": "Footer", "footnote": "Footnote", "endnote": "Footnote",
+    "comment": "Comment", "equation": "Equation", "chart": "Chart", "chart value": "Chart",
+    "quick parts": "Other text",
+}
+
+
+@pytest.mark.parametrize("kind", list(OUTSIDE_BODY))
+def test_a_change_outside_the_body_is_compared_and_never_called_no_change(app, kind):
+    """34-b review (round 3): Compare read only the body, so a header changed
+    from "Page footer: draft" to "Page footer: final" (by Word, or by Jarvis's
+    own unscoped ``set_header_footer``) read as "No words changed" in the
+    chat and on the canvas. Both compares now read every part that holds
+    words, each line starting with what it is: a header, a footer, a footnote
+    or an endnote, a comment, an equation in the body, a chart, and any other
+    part (the Quick Parts here)."""
+    a, platform, ctx, _p = app
+    home = platform.config.home
+    f = Path(ctx.workspace) / "outside.docx"
+    _outside_body(f, kind, "Draft 2025")
+    before = f.read_bytes()
+    _outside_body(f, kind, "Final 2026")
+    after = f.read_bytes()
+    label = OUTSIDE_BODY[kind]
+    V.record(platform.engine, home, f, before, made_by="you", words=V.FIRST_WORDS)
+    V.record(platform.engine, home, f, after, made_by="you", words=V.CHANGED_WORDS)
+    res = call(platform, ctx, "document_versions", {"path": str(f), "compare": 2})
+    assert res.ok, res.error
+    assert "No words changed" not in res.output, res.output[-600:]
+    said = res.output.splitlines()
+    assert f"- {label}: Draft 2025" in said and f"+ {label}: Final 2026" in said, res.output[-600:]
+    assert res.data["compare"] == {"n": 2, "before": 1, "removed": 1, "added": 1, "more": 0, "cut": False}
+    client = TestClient(a)
+    rows = V.versions_of(platform.engine, f)
+    one = client.get(f"/documents/versions/{rows[0].id}/lines").json()
+    two = client.get(f"/documents/versions/{rows[1].id}/lines").json()
+    now = client.get("/documents/lines", params={"path": str(f)}).json()
+    assert f"{label}: Draft 2025" in one["lines"] and f"{label}: Final 2026" in two["lines"]
+    assert now["lines"] == two["lines"] and one["lines"] != two["lines"]
+    # The body reads as the canvas reads it, first and unchanged.
+    assert one["lines"][:2] == two["lines"][:2] == ["The body stays the same.", "A second paragraph."]
+
+
+def test_a_header_word_renames_moves_no_line_and_a_second_section_is_read_too(app, tmp_path):
+    """Headers and footers are read section by section, in the order the
+    document names them, so Word renaming the part a header lives in
+    (header1.xml to header7.xml) changes no line; a second section's own
+    header is read after the first's."""
+    _a, _platform, _ctx, _p = app
+    from docx.enum.section import WD_SECTION
+
+    from iron_jarvis.documents.blocks import compare_lines
+
+    f = tmp_path / "two.docx"
+    d = docx.Document()
+    d.add_paragraph("Part one.")
+    d.sections[0].header.paragraphs[0].text = "First header"
+    s2 = d.add_section(WD_SECTION.NEW_PAGE)
+    d.add_paragraph("Part two.")
+    s2.header.is_linked_to_previous = False
+    s2.header.paragraphs[0].text = "Second header"
+    d.save(str(f))
+    lines, cut = compare_lines(f)
+    assert not cut and lines[-2:] == ["Header: First header", "Header: Second header"], lines
+    with zipfile.ZipFile(f) as z:
+        items = {i.filename: z.read(i.filename) for i in z.infolist()}
+    names = [n for n in items if re.fullmatch(r"word/header\d+\.xml", n)]
+    assert len(names) == 2
+    renamed: dict[str, bytes] = {}
+    swap = {names[0].split("/")[1]: "header9.xml", names[1].split("/")[1]: "header3.xml"}
+    for n, data in items.items():
+        for old, new in swap.items():
+            if n == f"word/{old}":
+                n = f"word/{new}"
+            if n in ("[Content_Types].xml", "word/_rels/document.xml.rels"):
+                data = data.replace(old.encode(), new.encode())
+        renamed[n] = data
+    g = tmp_path / "renamed.docx"
+    with zipfile.ZipFile(g, "w", zipfile.ZIP_DEFLATED) as z:
+        for n, data in renamed.items():
+            z.writestr(n, data)
+    assert compare_lines(g) == (lines, False)
 
 
 def test_a_file_changed_outside_the_canvas_is_kept_with_words_that_say_so(app):

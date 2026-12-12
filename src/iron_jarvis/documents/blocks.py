@@ -519,9 +519,155 @@ COMPARE_MAX_LINES = 50_000
 COMPARE_MAX_CHARS = 5_000_000
 
 
+M_NS = "http://schemas.openxmlformats.org/officeDocument/2006/math"
+A_NS = "http://schemas.openxmlformats.org/drawingml/2006/main"
+C_NS = "http://schemas.openxmlformats.org/drawingml/2006/chart"
+R_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+MC_FALLBACK = "{http://schemas.openxmlformats.org/markup-compatibility/2006}Fallback"
+
+#: 34-b review (round 3): the words of a Word file outside the body's runs,
+#: which the canvas never draws: Word's own text (``w:t``, with a tab or a
+#: line break read as a space), an equation's (``m:t``), a shape's or a
+#: diagram's (``a:t``) and a chart's values (``c:v``).
+_WORD_TEXT_TAGS = (_w("t"), _w("tab"), _w("br"), _w("cr"),
+                   f"{{{M_NS}}}t", f"{{{A_NS}}}t", f"{{{C_NS}}}v")
+#: The nearest of these above a piece of text makes one line of it.
+_LINE_TAGS = {_w("p"), f"{{{M_NS}}}oMath", f"{{{A_NS}}}p", f"{{{C_NS}}}pt"}
+#: The words that start a line Compare reads from outside the body, by the
+#: kind of part it is in (one word for each thing: an endnote is a footnote,
+#: as the canvas's lock words say). Anything else is "Other text".
+_PART_LABELS = (
+    ("wordprocessingml.header+xml", "Header: "),
+    ("wordprocessingml.footer+xml", "Footer: "),
+    ("wordprocessingml.footnotes+xml", "Footnote: "),
+    ("wordprocessingml.endnotes+xml", "Footnote: "),
+    ("wordprocessingml.comments+xml", "Comment: "),
+    ("drawingml.chart+xml", "Chart: "),
+)
+EQUATION_LABEL = "Equation: "
+OTHER_TEXT_LABEL = "Other text: "
+
+
+def _part_label(content_type: str) -> str:
+    for tail, label in _PART_LABELS:
+        if content_type.endswith(tail):
+            return label
+    return OTHER_TEXT_LABEL
+
+
+def _words_lines(root: Any, label: str, tags: "tuple[str, ...]" = _WORD_TEXT_TAGS,
+                 equation_label: str = "") -> "list[str]":
+    """34-b review (round 3): the words under *root*, one line per paragraph
+    (or equation, or chart value), each starting with *label* (an equation's
+    with *equation_label* when given). Empty lines are left out; a copy Word
+    keeps only for older programs (``mc:Fallback``) is not read twice."""
+    if isinstance(root, _Unreadable):
+        return [f"{label}(could not be read: {root.mark})"]
+    groups: dict[Any, list[str]] = {}
+    for el in root.iter(*tags):
+        key = None
+        skip = False
+        anc = el.getparent()
+        while anc is not None:
+            if anc.tag == MC_FALLBACK:
+                skip = True
+                break
+            if key is None and anc.tag in _LINE_TAGS:
+                key = anc
+            if anc is root:
+                break
+            anc = anc.getparent()
+        if skip:
+            continue
+        key = key if key is not None else root
+        name = _local(el.tag)
+        groups.setdefault(key, []).append(" " if name in ("tab", "br", "cr") else (el.text or ""))
+    out: list[str] = []
+    for key, parts in groups.items():
+        text = " ".join("".join(parts).split())
+        if not text:
+            continue
+        lead = equation_label if equation_label and key.tag == f"{{{M_NS}}}oMath" else label
+        out.append(lead + text)
+    return out
+
+
+def _docx_compare_lines(p: Path) -> "list[str]":
+    """34-b review (round 3): every word of a Word file, for Compare. The body
+    as the canvas reads it (whole), each body part followed by its equations
+    (``Equation: …``) and any shape text the canvas does not read; then each
+    header and footer, section by section in the order the document names
+    them (so Word renumbering its parts moves no line); then the footnotes,
+    endnotes, comments, charts and any other part that holds words, each line
+    starting with what it is (``Header: …``, ``Footnote: …``). Pictures, the
+    document's properties and its settings are not words and are not read."""
+    doc = load_docx(p)
+    lines: list[str] = []
+    extra_tags = (f"{{{M_NS}}}t", f"{{{A_NS}}}t")
+    for u in docx_units(doc):
+        if u.kind == "section":
+            continue
+        lines.extend(text_lines({"blocks": [docx_block(doc, u, whole=True)]}))
+        lines.extend(_words_lines(u.el, OTHER_TEXT_LABEL, extra_tags, EQUATION_LABEL))
+    main = doc.part
+    seen: set[str] = set()
+    related = main.rels.related_parts
+    for sect in doc.element.body.iter(_w("sectPr")):
+        for ref in sect:
+            if ref.tag not in (_w("headerReference"), _w("footerReference")):
+                continue
+            part = related.get(ref.get(f"{{{R_NS}}}id") or "")
+            if part is None or str(part.partname) in seen:
+                continue
+            seen.add(str(part.partname))
+            lines.extend(_words_lines(_part_root(part), _part_label(part.content_type)))
+
+    def rank(part: Any) -> "tuple[int, list[Any]]":
+        label = _part_label(part.content_type)
+        order = [lbl for _t, lbl in _PART_LABELS]
+        natural = [int(x) if x.isdigit() else x for x in re.split(r"(\d+)", str(part.partname))]
+        return (order.index(label) if label in order else len(order), natural)
+
+    others = [
+        part for part in main.package.iter_parts()
+        if part is not main and str(part.partname) not in seen and _is_xml(part.content_type)
+    ]
+    for part in sorted(others, key=rank):
+        lines.extend(_words_lines(_part_root(part), _part_label(part.content_type)))
+    return lines
+
+
+def _is_xml(content_type: str) -> bool:
+    ct = (content_type or "").lower()
+    return ct.endswith("+xml") or ct in ("application/xml", "text/xml")
+
+
+class _Unreadable:
+    """A part whose XML could not be read: one line that holds its bytes'
+    hash, so a change to it is still a change (never "No words changed")."""
+
+    def __init__(self, blob: bytes) -> None:
+        self.mark = hashlib.sha256(blob).hexdigest()[:12]
+
+
+def _part_root(part: Any) -> Any:
+    el = getattr(part, "_element", None)
+    if el is not None:
+        return el
+    from docx.oxml.parser import parse_xml
+
+    try:
+        return parse_xml(part.blob)
+    except Exception:  # noqa: BLE001 — an unreadable part still compares by its bytes
+        return _Unreadable(bytes(part.blob or b""))
+
+
 def compare_lines(path: "str | Path") -> "tuple[list[str], bool]":
     """34-b review: the text of *path* line by line, read the way
-    :func:`text_lines` reads a tree, but from EVERY part of the file:
+    :func:`text_lines` reads a tree, but WHOLE: every body part, every table
+    row and column, and (round 3) a Word file's headers, footers, footnotes,
+    comments, equations, charts and any other part holding words, each such
+    line starting with what it is (:func:`_docx_compare_lines`):
     ``(lines, cut)``. ``cut`` is True when the file is longer than
     :data:`COMPARE_MAX_LINES` lines or :data:`COMPARE_MAX_CHARS` characters
     and only its first lines are returned. The one reader of both compares:
@@ -531,8 +677,7 @@ def compare_lines(path: "str | Path") -> "tuple[list[str], bool]":
     suffix = p.suffix.lower()
     if suffix not in CANVAS_SUFFIXES:
         raise ValueError(f"the canvas opens Word documents and markdown files, not {suffix or p.name}")
-    blocks = docx_blocks(p, whole=True) if suffix == ".docx" else md_blocks(p)
-    lines = text_lines({"blocks": blocks})
+    lines = _docx_compare_lines(p) if suffix == ".docx" else text_lines({"blocks": md_blocks(p)})
     cut = False
     if len(lines) > COMPARE_MAX_LINES:
         lines = lines[:COMPARE_MAX_LINES]
