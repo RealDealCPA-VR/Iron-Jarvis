@@ -561,11 +561,12 @@ Code, Codex, Pi, OpenCode, Grok or Antigravity), and on a night task's row in
   http://localhost:5173, started with npm run dev". The address must be on
   this PC (localhost, 127.0.0.1, [::1] or a name ending in .localhost, which
   is this PC under another name), and never one of Iron Jarvis's own
-  addresses (the app itself, its screens, Iron-Proxy or the phone's door):
-  that is refused in words, because its picture would show Iron Jarvis, not
-  your work. The command is optional; when you name one, the card you approve
-  shows it exactly, because Iron Jarvis runs it by itself to take a night
-  task's picture. That is why the page is named in chat and nowhere else.
+  addresses (the app itself, its screens, Iron-Proxy or the phone's door, on
+  the port set for it in Settings › Connections › Your phone): that is
+  refused in words, because its picture would show Iron Jarvis, not your
+  work. The command is optional; when you name one, it gets a card of its own
+  (Allow once or Deny) that shows it exactly, because Iron Jarvis runs it by
+  itself to take a night task's picture. That is why the page is named in chat and nowhere else.
   Undo puts back what the folder had (the page it named before, or none);
   "forget this folder's page" removes it. A folder with no page named gets no
   pictures in Build › Code, and nothing is said about it there.
@@ -576,7 +577,10 @@ Code, Codex, Pi, OpenCode, Grok or Antigravity), and on a night task's row in
   runs. Put the command in a script in the folder and name the script
   instead. The same is true of the command you name for the tests after each
   reply ("run the tests after each reply here with …"), and a command kept
-  before that a card could not show is no longer run.
+  before that a card could not show is no longer run. When the folder itself
+  proposes such a test command, no card asks under the reply: the line says
+  *Not checked: this folder's test command cannot be shown on a card exactly
+  as it would run, so it never runs*, and chat says the same.
 - **Build › Code, the same rules.** Pictures are taken by themselves only
   when your message asks ("make it blue and show me it works") or when **Take
   before and after pictures by themselves** is on. The before picture is
@@ -11561,6 +11565,8 @@ example because you already sent another message, the card goes and the line
 says the command runs from the next reply). **Not in this folder** keeps the
 folder off. It asks again only if the folder's command changes (for example a new
 `.ironjarvis/harness/plugins.toml` check, or `pnpm` taking over from `npm`).
+A command the card could not show exactly as it would run is never asked
+about: the line says so, and it never runs.
 Nothing runs before your yes, and a command the coding tool ran itself is
 never taken as the check.
 
