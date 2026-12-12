@@ -129,7 +129,7 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
-## Before and after pictures under every coding tool, and at night (v1.722.0)
+## Before and after pictures under every coding tool, and at night (v1.726.0)
 
 The **before and after pictures** you know from Chat › Code (v1.553.0) now
 also come under a reply of your own coding tool in **Build › Code** (Claude
