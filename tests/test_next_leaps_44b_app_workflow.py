@@ -148,7 +148,7 @@ async def _run_and_check(scene, app: McpApp, name: str = WF) -> tuple[str, dict]
     await _answer(app, await _card(app), "once")
     got = await call
     assert got["isError"] is False, got
-    [run] = _wf_runs(scene, name)
+    [run] = [r for r in _wf_runs(scene, name) if r.started_by == "app:" + CLAUDE]
     await _ended(scene, run.id)
     return run.id, await app.call(app_work.TOOL_CHECK, {"id": run.id, "wait_s": 0})
 
@@ -869,6 +869,15 @@ def test_a_step_of_a_run_another_app_started_is_told_nothing_that_has_an_owner(s
     assert all(PAST_WORDS in t for t in said[0]), ("the owner's own run finds it (the control)", said)
     assert all(t == kept_back for t in said[1]), said
     assert PAST_WORDS not in _text(checked)
+
+
+def test_a_helper_an_app_started_step_starts_is_never_told_more_than_the_step():
+    """A helper the step's model delegates to, or a child run, is started
+    inside the step's wall (``runtime.run_client_wall``: ``wall.narrowed``):
+    the app's wall stays on it."""
+    assert wall.narrowed(TurnWall(outside=True), TurnWall()).outside is True
+    assert wall.narrowed(TurnWall(), TurnWall(outside=True)).outside is True
+    assert wall.narrowed(TurnWall(), TurnWall()).outside is False, "the control"
 
 
 @pytest.mark.parametrize("where", ["its saved folder", "its project's folder"])
