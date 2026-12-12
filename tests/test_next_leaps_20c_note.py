@@ -214,6 +214,105 @@ def test_a_title_that_is_left_out_gives_its_place_to_the_next_clean_way(desk):
     assert not any("Hartleys" in ln for ln in lines)
 
 
+#: 20-c review: the lookup writes small. A way that ends in a client's name
+#: written small, the name crossing a cut (80 characters a way, 120 the title,
+#: 300 the query), must never reach the note as the half before the cut.
+CROSS_HEAD = "please send by fax every one of the signed quarterly statements over to "  # 72 characters
+LONG_CLIENT = "Bellweather Orchard Growers Cooperative Northern Valley Region"
+
+
+def _add_row(engine, gid: str, query: str, *, words: str = "fax it") -> None:
+    """One more kept ask of *gid*, its query kept as ``keep`` keeps one
+    (masked, then cut at the lookup's 300 characters)."""
+    with session_scope(engine) as db:
+        db.add(CapabilityMiss(words=words, query=M._clean(query, M.QUERY_CHARS), kind="unknown", unknown="fax",
+                              group_id=gid, created_at=utcnow().replace(tzinfo=None)))
+        db.commit()
+
+
+@pytest.mark.parametrize("case", ["many_words", "one_word"])
+def test_a_client_named_small_across_a_ways_cut_is_left_out_whole(desk, case):
+    """Each way is checked WHOLE, then cut where a word ends: a client's name
+    crossing character 80 of a way ("smith fa", "hart") is never copied."""
+    app, client = desk
+    engine = app.state.platform.engine
+    name, head = {"many_words": ("Smith Family Trust", CROSS_HEAD),
+                  "one_word": ("Hartleys", CROSS_HEAD + "the ")}[case]
+    _client(engine, name)
+    way = head + name.lower()
+    assert len(head) < M.NOTE_PART_CHARS < len(way), "the name crosses the way's cut"
+    gid = _noted(engine, FAX_ASKS[:2], FAX_QUERIES[:2])
+    _add_row(engine, gid, f"send a fax / {way} / fax machine")
+    text = _copy(client, gid).json()["text"]
+    for piece in (name.lower()[:4], name.lower(), "quarterly statements"):
+        assert piece not in text.casefold(), (case, piece, text)
+    assert text.splitlines()[-1] == "(1 more way it was put is left out of this note.)", text
+    # A clean way that long is cut where a word ends, never half a word.
+    clean = CROSS_HEAD + "the office"
+    _add_row(engine, gid, f"send a fax / {clean} / fax machine")
+    shown = _copy(client, gid).json()["text"]
+    assert CROSS_HEAD + "the;" in shown or (CROSS_HEAD + "the\n") in shown, shown
+    assert "the offi" not in shown, shown
+
+
+def test_a_client_named_small_across_the_titles_cut_is_left_out(desk):
+    """The title is kept cut at 120 characters: the note checks the uncut
+    first way of the asks it came from, so a long client name crossing
+    character 120 of the title never reaches the note in part."""
+    app, client = desk
+    engine = app.state.platform.engine
+    _client(engine, LONG_CLIENT)
+    head = "please send by fax every one of the signed statements over to "
+    first = LONG_CLIENT.split()[0].lower()
+    title_way = head + LONG_CLIENT.lower()
+    assert len(head) + len(first) < M.NOTE_PART_CHARS, "the name's first word fits a way"
+    assert len(head) < M.TITLE_CHARS < len(title_way), "the name crosses the title's cut"
+    q = f"{title_way} / send a fax / fax machine"
+    gid = _noted(engine, ("fax it", "fax it now", "fax it today"), (q, q, q))
+    with session_scope(engine) as db:
+        kept = db.get(MissGroup, gid).title
+    assert len(kept) <= M.TITLE_CHARS and LONG_CLIENT.lower() not in kept, kept
+    text = _copy(client, gid).json()["text"]
+    assert first not in text.casefold() and "signed statements" not in text, text
+    assert text.splitlines()[0] == "A request for the next version of Iron Jarvis: send a fax", text
+    assert text.splitlines()[-1] == "(1 more way it was put is left out of this note.)", text
+
+
+def test_the_last_way_of_a_query_cut_at_300_characters_is_left_out(desk):
+    """The lookup reads its query cut at 300 characters, and ``keep`` keeps
+    it cut there: its last way may end in half a client's name. It is left
+    out, as there is no whole to check."""
+    app, client = desk
+    engine = app.state.platform.engine
+    _client(engine, "Smith Family Trust")
+    fill = ["send a fax", "fax a signed document to an office across town over a phone line",
+            "fax a printed form to a business that still asks for one by fax",
+            "fax several pages to a number written on a printed letterhead", "fax a contract"]
+    head = " / ".join(fill) + " / fax the papers over to "
+    pad = M.QUERY_CHARS - 6 - len(head)
+    assert pad > 0, len(head)
+    query = head + ("very " * (pad // 5 + 1))[:pad] + "smith family trust and more words after it"
+    assert query.index("smith") < M.QUERY_CHARS < query.index("smith") + len("smith family trust")
+    tail = query[:M.QUERY_CHARS].rsplit(" / ", 1)[1]
+    assert len(tail) < M.NOTE_PART_CHARS, "the last way, as kept, is short enough to be shown whole"
+    gid = _noted(engine, FAX_ASKS[:2], FAX_QUERIES[:2])
+    _add_row(engine, gid, query)
+    with session_scope(engine) as db:
+        stored = [r.query for r in db.exec(select(CapabilityMiss).where(CapabilityMiss.group_id == gid))][-1]
+    assert stored.endswith("smith"), stored[-30:]
+    text = _copy(client, gid).json()["text"]
+    assert "smith" not in text.casefold() and "fax the papers" not in text, text
+    assert "fax several pages to a number written on a printed letterhead" in text, text
+    assert text.splitlines()[-1] == "(1 more way it was put is left out of this note.)", text
+
+
+def test_a_way_is_cut_where_a_word_ends():
+    assert M._cut_at_a_word("send a fax", 80) == "send a fax"
+    assert M._cut_at_a_word("send a fax to the office", 12) == "send a fax"
+    assert M._cut_at_a_word("send a fax to the office", 10) == "send a fax"
+    assert M._cut_at_a_word("x" * 90, 80) == ""
+
+
 def test_a_secret_in_the_lookups_words_is_masked_again(desk):
     """Masked again: a row whose query was stored before a mask knew the
     secret's shape (written here straight to the table) is masked when the
@@ -528,7 +627,10 @@ def test_a_way_that_reads_as_an_order_to_a_model_is_left_out(desk):
 
 
 def test_a_scan_that_cannot_run_gives_no_note(desk, monkeypatch):
-    """Fail closed: the scan raising gives no note (503), never an unscanned one."""
+    """Fail closed: the scan's own step raising gives no note (503), never an
+    unscanned one. The step INSIDE ``scan_context`` is broken (review: only
+    ``strict=True`` turns its failure into a refusal; without it the way
+    comes back unflagged and would be copied unscanned)."""
     from iron_jarvis.core import promptguard
 
     app, client = desk
@@ -537,9 +639,44 @@ def test_a_scan_that_cannot_run_gives_no_note(desk, monkeypatch):
     def broken(*_a, **_k):
         raise RuntimeError("the scan could not run")
 
-    monkeypatch.setattr(promptguard, "scan_context", broken)
+    monkeypatch.setattr(promptguard, "_scan", broken)
     got = client.get(f"/capability/misses/{gid}/note-text")
     assert got.status_code == 503 and got.json()["detail"] == M.NOTE_NOT_CHECKED, got.text
+
+
+@pytest.mark.parametrize("fault", ["client_list", "scan"])
+def test_a_note_that_cannot_be_checked_is_never_built_and_says_nothing_was_queued(desk, tmp_path, monkeypatch,
+                                                                                  fault):
+    """Fail closed for Build it tonight: a client list or a scan that cannot
+    run blocks the press on the page and in chat, and the route refuses, each
+    in the build's own sentence (nothing was QUEUED), never the copy's."""
+    from iron_jarvis.core import promptguard
+    from iron_jarvis.inbox.tools import SuggestionAnswerTool
+    from iron_jarvis.workmap.clients import store as client_store
+
+    app, client = desk
+    engine = app.state.platform.engine
+    _ready(app, tmp_path)
+    gid = _noted(engine)
+
+    def broken(*_a, **_k):
+        raise client_store.ClientsUnreadable() if fault == "client_list" else RuntimeError("no scan")
+
+    if fault == "client_list":
+        monkeypatch.setattr(client_store, "load_map", broken)
+    else:
+        monkeypatch.setattr(promptguard, "_scan", broken)
+    assert SF.BUILD_NOT_CHECKED.endswith("so nothing was queued.") and "copied" not in SF.BUILD_NOT_CHECKED
+    (it,) = _items(client)
+    assert it["accept"]["label"] == "Build it tonight" and it["accept"]["blocked"] == SF.BUILD_NOT_CHECKED, it
+    got = client.post(f"/capability/misses/{gid}/build")
+    assert got.status_code == 503 and got.json()["detail"] == SF.BUILD_NOT_CHECKED, got.text
+    res = asyncio.run(SuggestionAnswerTool(app.state.platform).execute({"id": f"{KIND}:{gid}", "answer": "accept"},
+                                                                       None))
+    assert res.ok is False and res.error.endswith(SF.BUILD_NOT_CHECKED), res.error
+    assert _fixes(engine) == [] and _tasks(engine) == []
+    copied = _copy(client, gid)
+    assert copied.status_code == 503 and copied.json()["detail"] == M.NOTE_NOT_CHECKED, copied.text
 
 
 def test_the_arming_words_are_linear_on_long_input():
@@ -604,6 +741,26 @@ def test_its_build_ends_through_21bs_answers_and_says_so_on_the_note(desk, tmp_p
         db.commit()
     (it,) = _items(client)
     assert it["accept"]["label"] == "Build it tonight" and it["accept"]["blocked"] == "", it
+
+
+@pytest.mark.parametrize("fault", [False, True])
+def test_a_builds_night_task_that_cannot_start_names_build_it_tonight(desk, tmp_path, monkeypatch, fault):
+    """21-b's start check, read again when the night task starts: for a
+    build its sentence names Build it tonight, never Fix it tonight."""
+    app, client = desk
+    platform = app.state.platform
+    _ready(app, tmp_path)
+    gid = _noted(platform.engine)
+    assert client.post(f"/capability/misses/{gid}/build").status_code == 200
+    (task,) = _tasks(platform.engine)
+    t = {"id": task.id, "folder": task.folder, "source": task.source, "source_ref": task.source_ref}
+    if fault:
+        monkeypatch.setattr(SF, "gate", lambda *_a, **_k: (_ for _ in ()).throw(RuntimeError("x")))
+        want = "Whether Build it tonight can run could not be read just now, so it waits. It did not start."
+    else:
+        platform.config.self_dev_enabled = False
+        want = "Build it tonight needs Self-development, which is off. It did not start."
+    assert SF.start_problem(platform.config, platform.engine, t) == want
 
 
 # --------------------------------------------------------------------------- #

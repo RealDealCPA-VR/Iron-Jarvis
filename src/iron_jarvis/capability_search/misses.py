@@ -906,6 +906,39 @@ def _reads_as_an_order(part: str) -> bool:
     return bool(scan_context(part, source="a note for the next version", cap=None, strict=True).blocked)
 
 
+def _cut_at_a_word(text: str, cap: int) -> str:
+    """*text* at most *cap* characters, cut where a word ends (never half a
+    word: a name cut short is a name a check no longer sees). "" when its
+    first word alone is longer than *cap*."""
+    if len(text) <= cap:
+        return text
+    head = text[:cap + 1]
+    at = head.rfind(" ")
+    return text[:at].rstrip() if at > 0 else ""
+
+
+def _query_may_be_cut(query: str) -> bool:
+    """20-c review: may *query* (as kept) end where a cut fell? The lookup
+    reads its query cut at :data:`QUERY_CHARS` (``tool.answer``), and
+    :func:`keep` masks it then cuts it there again: a kept query that long
+    may end in half a word, and one the mask changed (it holds ``***``) may
+    have been cut before the mask shortened it."""
+    from ..detections.redact import MASK
+
+    text = " ".join(str(query or "").split())
+    return len(text) >= QUERY_CHARS - 1 or MASK in text
+
+
+def _ways_of(query: str) -> list[tuple[str, bool]]:
+    """``(way, may be cut)`` for every way *query* names its request
+    (``index.parts``): only the LAST way of a query that may end where a cut
+    fell (:func:`_query_may_be_cut`) may be cut."""
+    got = _index.parts(query)
+    text = " ".join(str(query or "")[:QUERY_CHARS].split())
+    tail = bool(got) and _query_may_be_cut(query) and text.endswith(got[-1])
+    return [(part, tail and at == len(got) - 1) for at, part in enumerate(got)]
+
+
 def note_text(engine: Any, group_id: str, *, local_only_ok: bool = True, tables: Any = None) -> str:
     """20-c, "Copy for the makers": the note of ONE kept group (status
     :data:`NOTED`), in plain words, for the owner to send themselves
@@ -914,16 +947,24 @@ def note_text(engine: Any, group_id: str, *, local_only_ok: bool = True, tables:
     else: never the owner's own message, never a date or a chat.
 
     Each way (the group's title, then every way each kept ask's lookup named
-    the request, oldest first, the same way once) is masked again (strict:
-    a mask that faults RAISES) and LEFT OUT when it names a client (the
-    wall's name list, confirmed and waiting, in any case: what is sent
-    somewhere), holds a name (:func:`name_words`), repeats one of the owner's
-    own messages (:func:`_repeats_owner`), reads as an order to a model
-    (:func:`_reads_as_an_order`: Build it tonight pastes the note into a
-    coding model's task, as 21-a's report is scanned), or, with
+    the request, oldest first, the same way once) is masked again WHOLE
+    (strict: a mask that faults RAISES), checked WHOLE, and LEFT OUT when it
+    names a client (the wall's name list, confirmed and waiting, in any case:
+    what is sent somewhere), holds a name (:func:`name_words`), repeats one
+    of the owner's own messages (:func:`_repeats_owner`), reads as an order
+    to a model (:func:`_reads_as_an_order`: Build it tonight pastes the note
+    into a coding model's task, as 21-a's report is scanned), or, with
     ``local_only_ok`` False
     (a reader that may not be told Local only work: a turn that does not stay
-    on this network, a coding model), was said only in Local only chats. The
+    on this network, a coding model), was said only in Local only chats. A
+    way that passes is then cut where a word ends, at most
+    :data:`NOTE_PART_CHARS` (20-c review: a check made on a cut way misses a
+    name the cut split, "smith fa" for "smith family trust"). A way that may
+    itself end where an EARLIER cut fell is left out too, as there is no
+    whole to check: the title as kept (cut at :data:`TITLE_CHARS`) gives its
+    place to the uncut first way of the asks it came from, and is left out
+    when none is kept and it is that long; the last way of a query that may
+    have been cut (:func:`_query_may_be_cut`) is left out. The
     last line says how many were left out. ``tables``: the client name tables
     already read (one read for a list). BLOCKING. Raises :class:`NotFound`,
     :class:`NotNoted`, :class:`NothingToCopy`, and whatever the client list,
@@ -948,24 +989,40 @@ def note_text(engine: Any, group_id: str, *, local_only_ok: bool = True, tables:
     walls = list(tables) if tables is not None else _client_tables(engine)
     asks = [_note_words(words) for _q, words, _lo in rows if words]
     # Each way once (case folded), with whether it was said ONLY in Local
-    # only chats; the title first, as the group keeps it.
+    # only chats and whether it may end where a cut fell; the title first.
+    # The title as kept is cut at TITLE_CHARS: its place goes to the uncut
+    # first way of each ask it came from (20-c review: a name crossing the
+    # title's cut is checked whole there).
     ways: dict[str, list[Any]] = {}
+    left = 0
     if title:
-        ways[title.casefold()] = [title, title_local]
+        whole = [_ways_of(q)[0] for q, _w, _lo in rows
+                 if _index.parts(q) and title_of(q).casefold() == title.casefold()]
+        for part, cut in whole:
+            ways.setdefault(part.casefold(), [part, True, cut])
+        if not whole:
+            if len(title) >= TITLE_CHARS - 1:
+                left += 1  # it may end where its cut fell, and no ask holds it whole
+            else:
+                ways[title.casefold()] = [title, title_local, False]
     for query, _words, local in rows:
-        for part in _index.parts(query):
+        for part, cut in _ways_of(query):
             key = part.casefold()
             if key in ways:
                 ways[key][1] = bool(ways[key][1]) and local
+                ways[key][2] = bool(ways[key][2]) and cut
             else:
-                ways[key] = [part, local]
+                ways[key] = [part, local, cut]
     kept: list[str] = []
-    left = 0
-    for raw, local in ways.values():
-        part = _clean(raw, NOTE_PART_CHARS)
-        if (not part or (local and not local_only_ok) or name_words(part)
-                or any(client_names.named_in(part, t, any_case=True) for t in walls)
-                or _repeats_owner(_note_words(part), asks) or _reads_as_an_order(part)):
+    for raw, local, cut in ways.values():
+        whole_way = _clean(raw, MASK_CHARS)
+        if (cut or not whole_way or (local and not local_only_ok) or name_words(whole_way)
+                or any(client_names.named_in(whole_way, t, any_case=True) for t in walls)
+                or _repeats_owner(_note_words(whole_way), asks) or _reads_as_an_order(whole_way)):
+            left += 1
+            continue
+        part = _cut_at_a_word(whole_way, NOTE_PART_CHARS)
+        if not part:
             left += 1
             continue
         if part.casefold() not in {k.casefold() for k in kept}:

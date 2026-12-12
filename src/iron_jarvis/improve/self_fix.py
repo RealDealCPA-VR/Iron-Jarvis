@@ -940,6 +940,10 @@ BUILD_NOTHING = (
     "Every way this request was put was said only in Local only chats, names someone or repeats your own "
     "words, so there is nothing a coding model may be sent."
 )
+#: 20-c review: the note could not be checked (the client list or the scan
+#: could not run), said for Build it tonight's own press: the page's blocked
+#: line, chat's refusal and the route's 503 (the copy says "copied").
+BUILD_NOT_CHECKED = "This note could not be checked for names and secrets just now, so nothing was queued."
 #: The fixed rules of a build's night task (the fix's rules, for a build).
 BUILD_RULES = (
     "Rules for this task:\n"
@@ -1110,24 +1114,29 @@ def start_problem(config: Any, engine: Any, task: dict[str, Any]) -> str:
     must still be queued for THIS task; the gate must still be open
     (Self-development switched off since, the folder no longer the source);
     and the task's folder must still be the source folder named now.
+    20-c review: a build's (source :data:`SOURCE_MISSING`) gate sentence
+    names Build it tonight (:func:`build_words`), never Fix it tonight.
     BLOCKING; never raises (a fault is a refusal)."""
+    build = False
     try:
         fix_id = fix_of_task(task)
         with session_scope(engine) as db:
             row = db.get(SelfFixRecord, fix_id) if fix_id else None
             ours = (row is not None and row.status == FIX_QUEUED
                     and str(row.night_task_id or "") == str(task.get("id") or ""))
+            build = row is not None and str(row.source or "") == SOURCE_MISSING
         if not ours:
             return STALE_TASK
         g = gate(config, engine)
         if g.code != OPEN:
-            return f"{g.words} It did not start."
+            return f"{build_words(g) if build else g.words} It did not start."
         if not _same_folder(str(task.get("folder") or ""), str((g.folder or {}).get("path") or "")):
             return MOVED_FOLDER
         return ""
     except Exception:  # noqa: BLE001 — never a start on a fault
         log.warning("self fix: its night task's start could not be checked", exc_info=True)
-        return f"{GATE_FAULT} It did not start."
+        words = build_words(Gate("fault", GATE_FAULT)) if build else GATE_FAULT
+        return f"{words} It did not start."
 
 
 def _is_test_file(path: str) -> bool:
@@ -1465,7 +1474,8 @@ def made_why(engine: Any, ids: list[str]) -> dict[str, str]:
 
 
 __all__ = [
-    "BUILD_KEPT", "BUILD_LABEL", "BUILD_NO_FOLDER", "BUILD_NOTE", "BUILD_NOTHING", "BUILD_ON_ITS_WAY",
+    "BUILD_KEPT", "BUILD_LABEL", "BUILD_NO_FOLDER", "BUILD_NOTE", "BUILD_NOTHING", "BUILD_NOT_CHECKED",
+    "BUILD_ON_ITS_WAY",
     "BUILD_QUEUED_NOTE", "BUILD_RULES", "BUILD_SAYS", "BUILD_SPEND_NOTE", "KEY_MISSING", "MISSING_REPORT_HEAD",
     "SOURCE_MISSING", "WHY_MISSING", "build_from_note", "build_gate", "build_words", "note_builds_again",
     "note_fixes",
