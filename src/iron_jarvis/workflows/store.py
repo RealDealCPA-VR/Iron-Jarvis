@@ -43,6 +43,25 @@ def on_removed(engine: Engine, callback: "Callable[[str], None]") -> None:
     _ON_REMOVED[engine] = callback
 
 
+def def_of(rec: WorkflowRecord, project_id: "str | None") -> WorkflowDef:
+    """A saved record and its project pin, already read, as a runnable
+    :class:`WorkflowDef`: the one composition :meth:`WorkflowStore.load_def`
+    uses. Next leaps 44-b: another app's start runs exactly the record (and
+    pin) the outside wall was asked about, read once. Raises like
+    :func:`load_workflow` (a step of a kind this version does not know)."""
+    return load_workflow(
+        {
+            "name": rec.name,
+            "description": rec.description,
+            "steps": json.loads(rec.steps_json or "[]"),
+            "project_id": project_id or None,
+            "folder": rec.folder or "",
+            # H-1: a Local only workflow's every run is Local only.
+            "local_only": rec.local_only is True,
+        }
+    )
+
+
 class WorkflowPinRecord(SQLModel, table=True):
     """The optional per-def project pin (context spine).
 
@@ -346,17 +365,7 @@ class WorkflowStore:
         rec = self.get(name)
         if rec is None:
             return None
-        return load_workflow(
-            {
-                "name": rec.name,
-                "description": rec.description,
-                "steps": json.loads(rec.steps_json or "[]"),
-                "project_id": self.get_project_id(rec.name),
-                "folder": rec.folder or "",
-                # H-1: a Local only workflow's every run is Local only.
-                "local_only": rec.local_only is True,
-            }
-        )
+        return def_of(rec, self.get_project_id(rec.name))
 
     def remove(self, name: str) -> bool:
         """Delete a saved workflow by name; returns False if it was absent."""

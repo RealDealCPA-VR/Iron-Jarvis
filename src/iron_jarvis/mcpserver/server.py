@@ -333,7 +333,7 @@ MCP_APP_LINE = (
     "start it with jarvis_task_start and wait for the result with jarvis_task_check. "
     # Next leaps 44-b: one sentence for the saved workflows (its tool says it too).
     "When the user asks Jarvis to run one of their saved workflows, call jarvis_workflow_start with "
-    "its name; Iron Jarvis asks the user first, every time."
+    "its name (Iron Jarvis asks the user first, every time) and wait for the result with jarvis_task_check."
 )
 
 #: The instructions are a SNAPSHOT, and say so (v1.238.0 review). MCP gives a
