@@ -40,6 +40,8 @@ const apiState = vi.hoisted(() => ({
     failStatus: null as number | null,
     /** Resolve manually, so out-of-order responses can be staged. */
     deferred: null as null | ((hits: unknown[]) => void),
+    /** H-21: the daemon's sentence when the search model did not answer. */
+    down: "" as string,
   },
 }));
 
@@ -62,7 +64,11 @@ vi.mock("@/lib/api", () => ({
           apiState.history.deferred = (hits: unknown[]) => resolve({ hits, mode: "fts5" });
         });
       }
-      return Promise.resolve({ hits: apiState.history.hits, mode: "fts5" });
+      return Promise.resolve({
+        hits: apiState.history.hits,
+        mode: "fts5",
+        ...(apiState.history.down ? { meaning_down: apiState.history.down } : {}),
+      });
     }
     return Promise.resolve(apiState.data[path] ?? {});
   },
@@ -129,7 +135,7 @@ beforeEach(() => {
   apiState.calls = [];
   apiState.signals = [];
   apiState.data = { "/skills": {}, "/chat/threads": {}, "/projects": {} };
-  apiState.history = { hits: [hit()], failStatus: null, deferred: null };
+  apiState.history = { hits: [hit()], failStatus: null, deferred: null, down: "" };
   rankerSpy.seen = [];
   routerMock.push.mockReset();
 });
@@ -860,5 +866,39 @@ describe("v1.446.0: Ctrl K finds a chat by its title anywhere, not only the newe
     expect(labels().some((l) => l.includes("Something else"))).toBe(false);
     await press("Enter");
     expect(routerMock.push).toHaveBeenCalledWith("/chat?thread=old-1");
+  });
+});
+
+
+// ── H-21: the search model did not answer ───────────────────────────────────
+
+describe("the conversation lane says when its search model did not answer", () => {
+  const DOWN =
+    "Your search model (nomic-embed-text on this PC) did not answer, so this search matched words only, not meaning.";
+
+  it("shows the daemon's one quiet line, naming the model, and drops it with the next answer", async () => {
+    apiState.history.down = DOWN;
+    render(<CommandPalette />);
+    await open();
+    await type("s-corp");
+    await settle();
+    expect(screen.getByTestId("palette-meaning-down")).toHaveTextContent(DOWN);
+    // The model answers again: the line goes with the next answer.
+    apiState.history.down = "";
+    await type("s-corp election");
+    await settle();
+    expect(screen.queryByTestId("palette-meaning-down")).not.toBeInTheDocument();
+  });
+
+  it("says nothing while the model answers, and nothing for an empty box", async () => {
+    render(<CommandPalette />);
+    await open();
+    await type("s-corp");
+    await settle();
+    expect(screen.queryByTestId("palette-meaning-down")).not.toBeInTheDocument();
+    apiState.history.down = DOWN;
+    await type("");
+    await settle();
+    expect(screen.queryByTestId("palette-meaning-down")).not.toBeInTheDocument();
   });
 });

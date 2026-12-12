@@ -477,6 +477,10 @@ class Found:
     #: reach (a read stopped at ``READ_MAX``, or rows past what it asks
     #: again), so ``matched`` and each row's ``times`` are at least that.
     partial: bool = False
+    #: H-21 (16-c): the search model did not answer, so the work was chosen
+    #: by its words only: the sentence that names it
+    #: (``meaning_history.down_words``), "" when it answered or is off.
+    meaning_down: str = ""
 
 
 def _match_words(r: dict[str, Any]) -> set[str]:
@@ -633,11 +637,12 @@ def _kept_recaps(engine: Any, ids: list[str]) -> dict[str, dict[str, Any]]:
 
 
 def _meaning_matches(platform: Any, reader: "Reader", query: str, rows: list[dict[str, Any]],
-                     kept: dict[str, dict[str, Any]]) -> "set[str]":
+                     kept: dict[str, dict[str, Any]], notes: "list[str] | None" = None) -> "set[str]":
     """16-c: the ids among ``rows`` whose title, or whose kept recap in
     ``kept`` (only the recaps this turn may be told), means what ``query``
     means, by the live search model (``meaning_history.work_matches``). An
-    empty set while search by meaning is off. Never raises."""
+    empty set while search by meaning is off. ``notes`` (H-21): the search
+    model that did not answer. Never raises."""
     if not rows or not str(query or "").strip():
         return set()
     try:
@@ -646,7 +651,7 @@ def _meaning_matches(platform: Any, reader: "Reader", query: str, rows: list[dic
         titles = {str(r["id"]): str(r.get("title") or "") for r in rows}
         recaps = {str(i): str(got.get("text") or "") for i, got in kept.items() if i in titles}
         return set(work_matches(reader.engine, getattr(platform, "embedder", None), str(query)[:4000],
-                                titles, recaps))
+                                titles, recaps, notes=notes))
     except Exception:  # noqa: BLE001 — meaning is extra; the words still choose
         log.debug("work lookup: search by meaning failed", exc_info=True)
         return set()
@@ -775,7 +780,12 @@ def lookup(platform: Any, *, turn: Any = None, cmap: Any = None, folder: str = "
             # what the query means (``memory/meaning_history``; nothing while
             # search by meaning is off). It only chooses among the rows the
             # reads brought back; every row is still asked again and walled.
-            near = _meaning_matches(platform, reader, query, rows, kept)
+            down: list[str] = []
+            near = _meaning_matches(platform, reader, query, rows, kept, down)
+            if down:
+                from ..memory.meaning_history import down_words
+
+                found.meaning_down = down_words(down)
             scored: list[tuple[int, datetime, dict[str, Any]]] = []
             for r in rows:
                 have = _match_words(r)

@@ -77,8 +77,12 @@ def register(app: FastAPI, d) -> None:
         # 16-c: a conversation is also found by what it was about, while
         # search by meaning is on (``memory/meaning_history.history_hits``:
         # the index's own hits, unchanged when meaning finds nothing).
-        from ...memory.meaning_history import history_hits
+        from ...memory.meaning_history import down_words, history_hits
 
+        # H-21: the search model that did not answer is named, and the
+        # answer said to be by words (``meaning_down``; "" when it answered,
+        # or search by meaning is off).
+        down: list[str] = []
         with wall.owner_screen():
             hits = history_hits(
                 d.platform,
@@ -89,6 +93,7 @@ def register(app: FastAPI, d) -> None:
                 after=(after or "").strip() or None,
                 before=(before or "").strip() or None,
                 limit=limit,
+                notes=down,
             )
         # 48-c: each conversation hit says where its message sits in its
         # chat (``position``; 0 = the first message), so the result opens
@@ -97,11 +102,14 @@ def register(app: FastAPI, d) -> None:
         from ...context.older_messages import with_positions
 
         rows = with_positions(d.platform.engine, [h.as_dict() for h in hits]) if hits else []
-        return {
+        out: dict[str, Any] = {
             "hits": rows,
             "mode": index.mode,
             "count": len(hits),
         }
+        if down:
+            out["meaning_down"] = down_words(down)
+        return out
 
     @app.get("/search/all")
     async def search_all(q: str = "", project_id: str = "") -> dict[str, Any]:

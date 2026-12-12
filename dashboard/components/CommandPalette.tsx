@@ -592,6 +592,9 @@ interface HistoryResponse {
   hits?: HistoryHit[];
   mode?: string;
   count?: number;
+  /** H-21: the search model did not answer, so the conversations were found
+   *  by words only: the daemon's sentence, naming it. */
+  meaning_down?: string;
 }
 
 /** One run of snippet text: `hit` marks the part the index matched. */
@@ -904,6 +907,9 @@ export function CommandPalette() {
   // The "In your conversations" lane. Unlike the three catalogues above, this
   // one is fetched PER QUERY (see the effect below), never once.
   const [historyItems, setHistoryItems] = useState<PaletteRow[]>([]);
+  // H-21: the conversation lane's search model did not answer: one quiet
+  // line says the lane matched words only, naming it ("" otherwise).
+  const [historyDown, setHistoryDown] = useState("");
   // v1.446.0: chats found BY TITLE across every chat (GET /chat/threads/search),
   // not only the newest 100 the "threads" lane reads.
   const [titleItems, setTitleItems] = useState<PaletteRow[]>([]);
@@ -1114,6 +1120,7 @@ export function CommandPalette() {
       // Identity-stable when it is already empty: no lane, no re-render, no
       // chance of nudging the highlight for a list that did not change.
       setHistoryItems((prev) => (prev.length ? [] : prev));
+      setHistoryDown("");
       return;
     }
     let ctrl: AbortController | null = null;
@@ -1126,6 +1133,7 @@ export function CommandPalette() {
         .then((d) => {
           if (gen !== historyGenRef.current) return; // a newer query won
           setHistoryItems(historyRows(d?.hits));
+          setHistoryDown(typeof d?.meaning_down === "string" ? d.meaning_down : "");
         })
         .catch((err: unknown) => {
           // Duck-typed rather than instanceof ApiError so this stays honest
@@ -1155,6 +1163,7 @@ export function CommandPalette() {
           // UI. Navigation must never be worse for having offered search.
           if (gen !== historyGenRef.current) return;
           setHistoryItems((prev) => (prev.length ? [] : prev));
+          setHistoryDown("");
         });
     }, HISTORY_DEBOUNCE_MS);
     return () => {
@@ -1657,6 +1666,14 @@ export function CommandPalette() {
               })}
             </div>
             )}
+            {!doing && historyDown ? (
+              <p
+                data-testid="palette-meaning-down"
+                className="border-t border-white/[0.06] px-4 py-2 text-[11px] text-zinc-500"
+              >
+                {historyDown}
+              </p>
+            ) : null}
           </m.div>
         </m.div>
         )}

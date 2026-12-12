@@ -224,19 +224,28 @@ def register(app: FastAPI, d) -> None:
 
         # The owner's own screen (the Memory page): the client wall is for
         # what a TURN is told, so nothing is walled here (v1.499.0).
+        # H-21: the search model that did not answer is named, and the
+        # answer said to be by words (``meaning_down``, shown on the page).
+        down: list[str] = []
         with wall.owner_screen():
             hits = fabric.recall(
-                q, k=max(1, min(int(k), 50)), project_id=(project_id or None), sources=want
+                q, k=max(1, min(int(k), 50)), project_id=(project_id or None), sources=want,
+                meaning_down=down,
             )
         by_source: dict[str, int] = {}
         for h in hits:
             by_source[h.source] = by_source.get(h.source, 0) + 1
-        return {
+        out: dict[str, Any] = {
             "results": [h.as_dict() for h in hits],
             "by_source": by_source,
             "count": len(hits),
             "query": q,
         }
+        if down:
+            from ...memory.meaning_history import down_words
+
+            out["meaning_down"] = down_words(down)
+        return out
 
     # ---- import another model's memories (v1.123.0) ---------------------- #
     # (POSTs — no clash with GET /memory/{layer}/{key}; registered up here

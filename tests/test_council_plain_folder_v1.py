@@ -851,12 +851,15 @@ def test_undo_never_writes_outside_the_folder_and_says_so_in_its_own_words(tmp_p
     import shutil
 
     home, folder, kept, _after = _kept(tmp_path, "c14")
-    # The folder Keep made for docs/new.txt is now a file: the file would land
-    # somewhere other than where Keep wrote it.
+    # The folder Keep made for docs/new.txt is now a file: the file is not
+    # where Keep wrote it. H-21: said so, never "outside your folder" (the
+    # file named docs is IN the folder).
     shutil.rmtree(folder / "docs")
     (folder / "docs").write_bytes(b"a file now\n")
     before = snapshot(folder)
-    assert _undo_refused(home, kept, folder) == FC.UNDO_OUTSIDE.format(name="docs/new.txt")
+    said = _undo_refused(home, kept, folder)
+    assert said == FC.UNDO_NOT_A_FOLDER.format(where="docs", name="docs/new.txt")
+    assert "outside" not in said.lower()
     assert snapshot(folder) == before
 
 
@@ -981,3 +984,150 @@ async def test_chat_starts_the_council_in_a_plain_folder_on_plain_copies(app, fa
     assert len(svc.created) == 2
     # The folder is untouched until Keep.
     assert snapshot(folder) == start
+
+
+# --------------------------------------------------------------------------- #
+# H-21 (fix release for 23-d): a rename by case only, a look-alike sibling,
+# a folder that became a file, Chat › Code's Undo Keep busy words
+# --------------------------------------------------------------------------- #
+def _ignores_case(folder: Path) -> bool:
+    """Does the disk under ``folder`` take two names that differ by case
+    only as one file? (Windows and a Mac as it comes: yes; Linux: no.)"""
+    probe = folder / "case-probe.txt"
+    probe.write_bytes(b"x")
+    try:
+        return (folder / "CASE-PROBE.TXT").exists()
+    finally:
+        probe.unlink()
+
+
+def test_a_rename_by_case_only_is_refused_in_true_words_where_the_disk_ignores_case(tmp_path):
+    # H-21 (23-d): the attempt renamed calc.py to Calc.py and changed nothing
+    # else. On a disk that ignores case (Windows, where this PC and CI's
+    # Windows runners are) Keep is refused in TRUE words, nothing written:
+    # never "Your folder changed since" (it did not). On a disk that tells
+    # case apart (CI's Linux runners) the rename is two plain changes and
+    # Keep makes it: Calc.py written, calc.py removed, the bytes kept.
+    home = tmp_path / "home"
+    folder = make_plain(tmp_path / "plain")
+    got = FC.make(home, str(folder), "c21", 1)
+    copy = Path(got["copy"])
+    (copy / "calc.py").rename(copy / "Calc.py")
+    facts = {k: got[k] for k in ("copy", "manifest", "manifest_sha", "folder")}
+    before = snapshot(folder)
+    if _ignores_case(folder):
+        with pytest.raises(FC.CopyRefused) as refused:
+            FC.keep(home, facts, "Codex")
+        said = str(refused.value)
+        assert said == FC.CASE_ONLY.format(names="calc.py to Calc.py"), said
+        assert not said.startswith("Your folder changed since")
+        assert snapshot(folder) == before and keep_records_in(home) == []
+        assert sorted(p.name for p in folder.iterdir() if p.name.lower() == "calc.py") == ["calc.py"]
+    else:
+        kept = FC.keep(home, facts, "Codex")
+        assert kept["written"] == ["Calc.py"] and kept["removed"] == ["calc.py"]
+        assert (folder / "Calc.py").read_bytes() == BUGGY and not (folder / "calc.py").exists()
+
+
+def keep_records_in(home: Path) -> list[Path]:
+    return sorted((home / "trash").rglob("keep.json")) if (home / "trash").exists() else []
+
+
+def test_a_look_alike_sibling_is_never_taken_for_the_folder_itself(tmp_path):
+    # H-21 (23-d): the validator's probe. "proj2" is not inside "proj", and a
+    # copy beside the council's folder ("council-evil") is never moved to the
+    # trash or read as a manifest Iron Jarvis wrote.
+    home = tmp_path / "home"
+    assert not FC._under(tmp_path / "proj2" / "a.txt", tmp_path / "proj")  # noqa: SLF001
+    assert not FC._under(tmp_path / "proj-old", tmp_path / "proj")  # noqa: SLF001
+    assert FC._under(tmp_path / "proj" / "a.txt", tmp_path / "proj")  # noqa: SLF001
+    assert FC._under(tmp_path / "proj", tmp_path / "proj")  # noqa: SLF001
+    evil = home / "workspaces" / "council-evil" / "1"
+    evil.mkdir(parents=True)
+    (evil / "keep.txt").write_bytes(b"x")
+    facts = {"copy": str(evil), "manifest": str(evil) + ".json", "manifest_sha": "a" * 64,
+             "folder": str(tmp_path / "proj")}
+    with pytest.raises(FC.CopyRefused):
+        FC.trash_copy(home, facts)
+    assert (evil / "keep.txt").exists()
+    assert FC._manifest(facts, home) is None  # noqa: SLF001
+
+
+def test_keep_where_a_folder_on_the_way_became_a_file_says_so_and_writes_nothing(tmp_path):
+    # H-21 (23-d): the attempt writes docs/guide.txt into the folder's docs/,
+    # and docs/ is a FILE in the folder now: refused in true words (never
+    # "outside your folder"), nothing written.
+    import shutil
+
+    home = tmp_path / "home"
+    folder = make_plain(tmp_path / "plain")
+    (folder / "docs").mkdir()
+    (folder / "docs" / "guide.txt").write_bytes(b"guide\n")
+    got = FC.make(home, str(folder), "c23", 1)
+    (Path(got["copy"]) / "docs" / "guide.txt").write_bytes(b"better guide\n")
+    shutil.rmtree(folder / "docs")
+    (folder / "docs").write_bytes(b"a file now\n")
+    before = snapshot(folder)
+    facts = {k: got[k] for k in ("copy", "manifest", "manifest_sha", "folder")}
+    with pytest.raises(FC.CopyRefused) as refused:
+        FC.keep(home, facts, "Codex")
+    said = str(refused.value)
+    assert said == FC.NOT_A_FOLDER.format(where="docs", name="docs/guide.txt"), said
+    assert "outside" not in said.lower()
+    assert snapshot(folder) == before
+
+
+async def test_chat_codes_undo_keep_while_busy_names_no_branch(app, tmp_path, monkeypatch):
+    # H-21 (23-d, review note 1): Chat › Code's Undo Keep, pressed while the
+    # session answers or another change of it is under way, says so in words
+    # true for a plain folder: no branch, no git action.
+    from iron_jarvis.daemon.routes import build as B
+    from iron_jarvis.daemon.routes import build_git as BG
+    from iron_jarvis.daemon.routes import chat as CH
+
+    folder = make_plain(tmp_path / "plain")
+    view = await new_session(app, folder)
+    sid = view["id"]
+    undone: list[str] = []
+    monkeypatch.setattr(A, "undo_keep", lambda *a, **k: undone.append("undo") or {"undone": "try1"})
+    path = f"/build/sessions/{sid}/attempts/undo-keep"
+    body = {"turn_id": "pf-busy"}
+
+    BG._GIT_ACTING.add(sid)
+    try:
+        status, said = await asgi(app, "POST", path, body)
+    finally:
+        BG._GIT_ACTING.discard(sid)
+    assert status == 409 and said["detail"] == A.UNDO_BUSY, said
+    B._STARTING.add(sid)
+    try:
+        status, said2 = await asgi(app, "POST", path, body)
+    finally:
+        B._STARTING.discard(sid)
+    assert status == 409 and said2["detail"] == A.UNDO_ANSWERING, said2
+
+    class Log:
+        thread_id, turn_id = sid, "pf-busy"
+
+    class Logs:
+        def running(self):
+            return [Log()]
+
+    real_logs = CH._turn_logs
+    monkeypatch.setattr(CH, "_turn_logs", lambda d: Logs())
+    A._note_live(sid, "pf-busy", True)  # noqa: SLF001 — the council's own message runs
+    try:
+        status, said3 = await asgi(app, "POST", path, body)
+    finally:
+        A._note_live(sid, "pf-busy", False)  # noqa: SLF001
+    assert status == 409 and said3["detail"] == A.UNDO_RUNNING, said3
+    # Another message of the session runs (not the council's): answering.
+    status, said4 = await asgi(app, "POST", path, body)
+    assert status == 409 and said4["detail"] == A.UNDO_ANSWERING, said4
+    for words in (said["detail"], said2["detail"], said3["detail"], said4["detail"]):
+        assert "branch" not in words.lower() and "git" not in words.lower(), words
+    assert undone == []
+    # The control: nothing busy, Undo Keep runs.
+    monkeypatch.setattr(CH, "_turn_logs", real_logs)
+    status, said5 = await asgi(app, "POST", path, body)
+    assert status == 200 and undone == ["undo"], said5

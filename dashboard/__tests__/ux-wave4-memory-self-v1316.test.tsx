@@ -736,6 +736,28 @@ describe("Memory search hierarchy — Recall leads, the scoped boxes say 'only t
     expect(H.gets).toContain("/memory/recall?q=quarterly&k=12");
   });
 
+  it("H-21: Recall says when the search model did not answer, naming it, and the answer is by words", async () => {
+    const down =
+      "Your search model (nomic-embed-text on this PC) did not answer, so this search matched words only, not meaning.";
+    H.get["/memory/recall?q=quarterly&k=12"] = {
+      results: [], by_source: {}, count: 0, query: "quarterly", meaning_down: down,
+    };
+    render(<RecallSearch />);
+    fireEvent.change(screen.getByLabelText("Recall search query"), { target: { value: "quarterly" } });
+    fireEvent.click(screen.getByRole("button", { name: "Recall" }));
+    expect(await screen.findByTestId("recall-meaning-down")).toHaveTextContent(down);
+    await screen.findByText("Nothing in memory matches that yet.");
+  });
+
+  it("H-21 control: with the search model answering, Recall says nothing of it", async () => {
+    H.get["/memory/recall?q=quarterly&k=12"] = { results: [], by_source: {}, count: 0, query: "quarterly" };
+    render(<RecallSearch />);
+    fireEvent.change(screen.getByLabelText("Recall search query"), { target: { value: "quarterly" } });
+    fireEvent.click(screen.getByRole("button", { name: "Recall" }));
+    await screen.findByText("Nothing in memory matches that yet.");
+    expect(screen.queryByTestId("recall-meaning-down")).toBeNull();
+  });
+
   it("Long-term's search strip is titled 'Search only …' and keeps Base + Results", async () => {
     H.get["/ltm/sources"] = { sources: [], active: [] };
     render(<LongTerm />);

@@ -237,15 +237,20 @@ class HistorySearchTool(Tool):
             # 16-c: a conversation is also found by what it was about, while
             # search by meaning is on; merged BEFORE the Local only rule and
             # the client wall below, which every hit still passes.
-            from ..memory.meaning_history import blend, similar_history
+            from ..memory.meaning_history import blend, down_words, similar_history
 
             want = _int(args.get("limit"), 20)
+            # H-21: the search model that did not answer is named, and the
+            # answer said to be by words (``meaning_down``), found or not.
+            down: list[str] = []
             extra = await asyncio.to_thread(
                 similar_history, getattr(self.index, "engine", None), self.embedder, query,
                 _kinds(args.get("kind")),
                 project_id=(str(args.get("project_id") or "").strip() or None),
                 after=(args.get("after") or None), before=(args.get("before") or None), limit=want,
+                notes=down,
             )
+            down_said = down_words(down)
             if extra:
                 hits = blend(hits, extra, max(1, min(MAX_LIMIT, want)))
         except Exception as exc:  # noqa: BLE001 — a search must never crash a run
@@ -282,18 +287,22 @@ class HistorySearchTool(Tool):
         if left_out:
             data["left_out"] = left_out[0]
             lines.append(left_out[1])
+        if down_said:
+            data["meaning_down"] = down_said
+            lines.append(down_said)
         if not hits:
             if left_out:
                 # Not "nothing matched": something did, and the wall kept it.
-                return ToolResult(ok=True, output=left_out[1], data=data)
+                return ToolResult(ok=True, output="\n".join(
+                    [left_out[1], *([down_said] if down_said else [])]), data=data)
             # Honest empty — a search that found nothing SUCCEEDED. Saying so
             # plainly is what stops a model narrating a remembered answer.
+            # H-21: by words only when the search model did not answer.
+            empty = ("No past conversation matched that search "
+                     "(nothing indexed matches those words/filters).")
             return ToolResult(
                 ok=True,
-                output=(
-                    "No past conversation matched that search "
-                    "(nothing indexed matches those words/filters)."
-                ),
+                output=f"{empty} {down_said}" if down_said else empty,
                 data=data,
             )
         return ToolResult(ok=True, output="\n".join(lines), data=data)

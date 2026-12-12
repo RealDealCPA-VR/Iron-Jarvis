@@ -3138,6 +3138,14 @@ UNDO_SAID = "Undid Keep of the attempt on {label}: every file it wrote or remove
 UNDO_NOT_KEPT = "Nothing was kept from these attempts, so there is nothing to undo."
 #: Review 2 of 23-d: Undo Keep while the council's own message still runs.
 UNDO_RUNNING = "Undo Keep waits until every attempt has ended. Nothing was changed."
+#: H-21 (23-d): Chat › Code's Undo Keep while the session answers another
+#: message, or while another change of this session is under way. True in a
+#: plain folder and on a PC without Git: no branch, no git action named.
+UNDO_ANSWERING = (
+    "This session is still answering. Wait for the reply, or stop it, before you undo Keep. Nothing was "
+    "changed."
+)
+UNDO_BUSY = "This session is busy with another change right now. Try Undo Keep again in a moment. Nothing was changed."
 
 
 def _plain_what(written: int, removed: int) -> str:

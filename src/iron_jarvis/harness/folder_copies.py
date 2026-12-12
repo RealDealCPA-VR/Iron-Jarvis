@@ -125,6 +125,21 @@ NOTHING_CHANGED = "Nothing was changed."
 PUT_BACK = "Every file it had written was put back as it was."
 NOT_PUT_BACK = "Some files could not be put back: {names}. Their earlier copies are in {trash}."
 OUTSIDE = "A file of that attempt would land outside your folder ({name}), so nothing was kept. Nothing was changed."
+#: H-21 (23-d): Keep refused: a folder on the way to a file of the attempt
+#: is a file in your folder now (never "outside your folder": it is not).
+NOT_A_FOLDER = (
+    "{where} in your folder is not a folder any more, so the attempt's {name} could not be written there. "
+    "Nothing was kept. Nothing was changed."
+)
+#: H-21 (23-d): Keep refused: the attempt renamed a file by the case of its
+#: letters only ("calc.py" to "Calc.py"), on a disk that treats both names
+#: as one file (Windows, and a Mac as it comes): your folder cannot take
+#: that as a change, so nothing is written (never "your folder changed": it
+#: did not). Keep does not rename it.
+CASE_ONLY = (
+    "The attempt renamed {names}, a change in the case of the letters only, and this folder treats both "
+    "names as the same file, so it cannot take that rename. Nothing was written. Nothing was changed."
+)
 UNDO_NONE = "There is nothing to undo: Keep did not copy files into this folder."
 UNDO_DONE_ALREADY = "Keep was already undone."
 UNDO_CHANGED = (
@@ -150,6 +165,13 @@ UNDO_OUTSIDE = (
     "A file Keep wrote would now land outside your folder ({name}), so Undo did not touch it. Nothing was "
     "changed."
 )
+#: H-21 (23-d): Undo refused: a folder Keep wrote into is a file now, so the
+#: file Keep wrote is not where Keep wrote it (said, never "outside your
+#: folder": a link on the way still says that).
+UNDO_NOT_A_FOLDER = (
+    "{where} in your folder is not a folder any more, so {name} is not where Keep wrote it and Undo did "
+    "not touch it. Nothing was changed."
+)
 
 
 class CopyRefused(Exception):
@@ -158,6 +180,16 @@ class CopyRefused(Exception):
     def __init__(self, detail: str, status: int = 409) -> None:
         super().__init__(detail)
         self.status = status
+
+
+class NotAFolder(CopyRefused):
+    """H-21: :func:`_target` refused because a folder on the way (``where``,
+    posix, inside the folder) is a file now: inside the folder, so never
+    said as "outside" it."""
+
+    def __init__(self, rel: str, where: str) -> None:
+        super().__init__(NOT_A_FOLDER.format(where=where, name=rel))
+        self.where = where
 
 
 # --------------------------------------------------------------------------- #
@@ -741,10 +773,13 @@ def _target(folder: Path, rel: str) -> Path:
         raise CopyRefused(OUTSIDE.format(name=rel))
     out = folder.joinpath(*pure.parts)
     cur = folder
-    for part in pure.parts[:-1]:
+    for i, part in enumerate(pure.parts[:-1]):
         cur = cur / part
-        if cur.exists() and (_is_link(cur) or not cur.is_dir()):
+        if cur.exists() and _is_link(cur):
             raise CopyRefused(OUTSIDE.format(name=rel))
+        if cur.exists() and not cur.is_dir():
+            # H-21: a folder that became a file is IN the folder: said so.
+            raise NotAFolder(rel, "/".join(pure.parts[: i + 1]))
     if out.exists() and _is_link(out):
         raise CopyRefused(OUTSIDE.format(name=rel))
     if not _under(out.parent if out.parent.exists() else folder, folder):
@@ -805,6 +840,12 @@ def keep(home: Path, facts: "dict[str, str] | None", label: str) -> dict[str, An
     if not todo:
         raise CopyRefused(NOTHING.format(label=label))
     targets = {rel: _target(folder, rel) for rel in todo}
+    # H-21: a rename by the case of its letters only, on a disk that treats
+    # both names as one file: said so (the new name "is there" because it is
+    # the old file, never "your folder changed"), nothing written.
+    by_case = _case_only(got, targets)
+    if by_case:
+        raise CopyRefused(CASE_ONLY.format(names=_names(by_case)))
     moved_on = [rel for rel in todo if _now_hash(targets[rel]) != start.get(rel)]
     if moved_on:
         # A NEW file whose name the copy left out (too large, or it looks
@@ -870,6 +911,30 @@ def keep(home: Path, facts: "dict[str, str] | None", label: str) -> dict[str, An
             "removed": [r["path"] for r in rows if r["kind"] == "removed"],
             "trash": str(trash), "record": str(trash / "keep.json"), "record_sha": sha,
             "left_out": list(got["left_out"])}
+
+
+def _case_only(got: dict[str, Any], targets: dict[str, Path]) -> list[str]:
+    """H-21: "old to New" for each file the attempt renamed by the case of
+    its letters only (a NEW name and a REMOVED name equal but for case)
+    where your folder's disk takes both names as ONE file (Windows, a Mac
+    as it comes). [] on a disk that tells case apart (Linux): there the
+    rename is two plain changes and Keep makes it."""
+    removed: dict[str, list[str]] = {}
+    for rel in got["removed"]:
+        removed.setdefault(rel.lower(), []).append(rel)
+    out: list[str] = []
+    for rel in got["new"]:
+        for old in removed.get(rel.lower(), ()):
+            if old == rel:
+                continue
+            a, b = targets.get(rel), targets.get(old)
+            try:
+                if a is not None and b is not None and os.path.lexists(a) and os.path.lexists(b) \
+                        and os.path.samefile(a, b):
+                    out.append(f"{old} to {rel}")
+            except OSError:
+                continue
+    return sorted(out)
 
 
 def _left_out_names(man: dict[str, Any]) -> list[str]:
@@ -995,6 +1060,8 @@ def undo(home: Path, kept: "dict[str, str] | None", folder: str) -> dict[str, An
     for r in rows:
         try:
             targets[r["path"]] = _target(where, r["path"])
+        except NotAFolder as exc:
+            raise CopyRefused(UNDO_NOT_A_FOLDER.format(where=exc.where, name=r["path"])) from None
         except CopyRefused:
             raise CopyRefused(UNDO_OUTSIDE.format(name=r["path"])) from None
     moved_on = [r["path"] for r in rows if _now_hash(targets[r["path"]]) != r.get("after")]
@@ -1095,7 +1162,7 @@ def trash_copy(home: Path, facts: "dict[str, str] | None") -> str:
 __all__ = [
     "CHANGED_SINCE", "CopyRefused", "GONE", "MAKE_REPO", "MAX_BYTES", "MAX_FILES", "NO_GIT_LEAD", "NOT_A_REPO", "PLAIN_WORDS",
     "TAMPERED", "TOO_BIG", "UNDO_CHANGED", "UNDO_FOLDER_GONE", "UNDO_LOST", "UNDO_NONE", "UNDO_OUTSIDE",
-    "UNDO_RECORD_GONE", "UNDO_TAMPERED", "can_copy", "change_text", "changed_lines",
+    "CASE_ONLY", "NOT_A_FOLDER", "NotAFolder", "UNDO_NOT_A_FOLDER", "UNDO_RECORD_GONE", "UNDO_TAMPERED", "can_copy", "change_text", "changed_lines",
     "changed_names", "changes", "clean", "clean_keep", "fits", "is_live", "keep", "make", "make_all",
     "plain_problem", "screened",
     "skipped", "skipped_dir", "trash_copy", "undo",

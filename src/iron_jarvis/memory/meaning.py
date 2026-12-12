@@ -1506,9 +1506,9 @@ def one_pass(d: Any) -> dict[str, Any]:
     # pass, whatever the state and whatever the read-again pass answers (also
     # while search by meaning is off, and while the chosen model does not
     # answer). Embeds nothing; bounded (``meaning_history.SWEEP_MAX``).
-    from .meaning_history import sweep_gone
+    from .meaning_history import sweep_pass
 
-    swept = sweep_gone(getattr(platform, "engine", None))
+    swept, sweep_more = sweep_pass(getattr(platform, "engine", None))
     if swept:
         out["swept"] = swept
     st = state(platform)
@@ -1531,6 +1531,13 @@ def one_pass(d: Any) -> dict[str, Any]:
         notice = negligible_on(d)
         if notice:
             out["noticed"] = notice
+    # H-21 (16-c): the sweep stopped at its cap with rows of a deleted chat
+    # still left: the next pass comes soon (``LOOP_PACE_S``, still paused
+    # while a reply is written), whatever the state, so a chat you delete
+    # is dropped within the hour however long it was. With no vector at
+    # all the sweep says nothing is left (search by meaning never on).
+    if sweep_more:
+        out["more"] = True
     return out
 
 

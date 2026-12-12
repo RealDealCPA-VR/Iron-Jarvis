@@ -1265,3 +1265,287 @@ def test_a_pass_over_one_settled_chat_of_one_repeated_text_stays_linear(hist):
     assert len(s.model.calls) == asked  # nothing was asked of the model
     assert len(_vectors(s.engine)) == LONG_CHAT + 1  # the pass drops only the other model's row
     assert steps < STEP_BUDGET, steps
+
+
+# --------------------------------------------------------------------------- #
+# H-21 (fix release for 16-c): a deleted long chat goes within the hour, and
+# every door that asks by meaning names a search model that did not answer
+# --------------------------------------------------------------------------- #
+class Down(Meaningful):
+    """The search model is down: every call fails as a refused connection."""
+
+    def embed(self, text: str) -> list[float]:
+        from iron_jarvis.memory.embeddings import EmbedderError
+
+        self.calls.append(text)
+        raise EmbedderError("connection refused")
+
+
+class _Stop(Exception):
+    """Ends a driven meaning loop (raised from its injected nap)."""
+
+
+async def _drive_loop(d, p, *, until_s: float, replying=None) -> list[tuple[float, int]]:
+    """The REAL meaning loop on an injected clock: ``(seconds, vectors left)``
+    after every pass, until the clock passes ``until_s``."""
+    clock = [0.0]
+    seen: list[tuple[float, int]] = []
+
+    async def nap(s: float) -> None:
+        clock[0] += float(s)
+        if clock[0] > until_s:
+            raise _Stop()
+
+    def tick(ok: bool, exc) -> None:
+        assert ok, exc
+        seen.append((clock[0], len(_vectors(p.engine))))
+
+    with pytest.raises(_Stop):
+        await M.meaning_loop(d, tick, sleep=nap)
+    return seen
+
+
+@pytest.mark.parametrize("state", ["off", "on"])
+async def test_a_deleted_long_chat_leaves_no_vector_within_the_hour(tmp_path, monkeypatch, state):
+    # H-21 item 5a: the sweep drops at most SWEEP_MAX rows a kind a pass. A
+    # deleted 1,200-message chat used to keep 700 vectors (200 while on) for
+    # a whole idle wait (an hour) after the look that saw it. Now a look that
+    # stops at its cap with rows left asks for the next one soon
+    # (LOOP_PACE_S), whatever the state: no vector of it is left within the
+    # hour of that look, nor a minute after it. The REAL loop, on an injected
+    # clock (no sleep).
+    from iron_jarvis.daemon.app import create_app
+
+    MH._MATRICES.clear()
+    app = create_app(str(tmp_path / "home"))
+    d, p = app.state.d, app.state.platform
+    ref = _long_settled_chat(SimpleNamespace(engine=p.engine), 1200, ref="t-big")
+    kept = _thread(SimpleNamespace(engine=p.engine, index=d.search_index), "Weekend", [BREAD, "Sounds good."])
+    if state == "on":
+        M.switch_of(p).switch(Meaningful())
+        assert MH.history_pass(p, pause=lambda: False)["embedded"] == 2
+        monkeypatch.setattr(M, "reread_pass", lambda _p: {"more": False})
+        assert M.state(p) == M.ON
+    else:
+        M.switch_of(p).switch(MockEmbedder())
+        assert M.state(p) == M.OFF
+    monkeypatch.setattr(M, "look_is_due", lambda *_a: False)
+    monkeypatch.setattr(M, "negligible_on", lambda *_a, **_k: None)
+    monkeypatch.setattr(M, "replying", lambda: False)
+    before = len(_vectors(p.engine))
+    assert before == 1200 + (2 if state == "on" else 0)
+    d.search_index.drop_thread(ref)
+    seen = await _drive_loop(d, p, until_s=M.LOOP_FIRST_S + M.LOOP_IDLE_S)
+    first_at, first_left = seen[0]
+    assert first_at == M.LOOP_FIRST_S and before - 1200 < first_left < before  # the look that saw it
+    within = [left for at, left in seen if at < first_at + M.LOOP_IDLE_S]
+    assert within[-1] == before - 1200, seen  # nothing of it left within the hour
+    gone_at = min(at for at, left in seen if left == before - 1200)
+    assert gone_at <= first_at + 2 * M.LOOP_PACE_S, seen
+    assert ref not in {r.ref for r in _vectors(p.engine)}
+    # Nothing else was dropped.
+    assert {r.ref for r in _vectors(p.engine)} == ({kept} if state == "on" else set())
+
+
+async def test_the_next_look_soon_still_waits_while_a_reply_is_written(tmp_path, monkeypatch):
+    # H-21 item 5a: the sooner look is still paused while a chat reply is
+    # written (it waits LOOP_PACE_S and asks again), and nothing of the
+    # sweep runs meanwhile.
+    from iron_jarvis.daemon.app import create_app
+
+    MH._MATRICES.clear()
+    app = create_app(str(tmp_path / "home"))
+    d, p = app.state.d, app.state.platform
+    ref = _long_settled_chat(SimpleNamespace(engine=p.engine), 1200, ref="t-big")
+    M.switch_of(p).switch(MockEmbedder())
+    monkeypatch.setattr(M, "look_is_due", lambda *_a: False)
+    monkeypatch.setattr(M, "negligible_on", lambda *_a, **_k: None)
+    d.search_index.drop_thread(ref)
+    # Replying at the first look, free at the second, replying at the third
+    # (one sweep between), then free.
+    answers = iter([True, False, True, True])
+    monkeypatch.setattr(M, "replying", lambda: next(answers, False))
+    seen = await _drive_loop(d, p, until_s=M.LOOP_FIRST_S + 4 * M.LOOP_PACE_S + 1)
+    t0 = M.LOOP_FIRST_S
+    assert seen[:2] == [(t0 + M.LOOP_PACE_S, 700), (t0 + 4 * M.LOOP_PACE_S, 200)], seen
+
+
+async def test_with_search_by_meaning_never_on_the_loop_keeps_its_idle_wait(tmp_path, monkeypatch):
+    # H-21 item 5a: no vector at all (search by meaning never turned on):
+    # nothing to sweep, so no sooner look; the loop waits its idle hour.
+    from iron_jarvis.daemon.app import create_app
+
+    app = create_app(str(tmp_path / "home"))
+    d, p = app.state.d, app.state.platform
+    d.search_index.sync_thread("t1", "chat", "Monday", "", [{"role": "user", "content": ANGRY}])
+    d.search_index.drop_thread("t1")
+    M.switch_of(p).switch(MockEmbedder())
+    monkeypatch.setattr(M, "look_is_due", lambda *_a: False)
+    monkeypatch.setattr(M, "negligible_on", lambda *_a, **_k: None)
+    monkeypatch.setattr(M, "replying", lambda: False)
+    assert MH.sweep_pass(p.engine) == (0, False)
+    seen = await _drive_loop(d, p, until_s=M.LOOP_FIRST_S + M.LOOP_IDLE_S + 1)
+    assert [at for at, _n in seen] == [M.LOOP_FIRST_S, M.LOOP_FIRST_S + M.LOOP_IDLE_S]
+
+
+# ---- H-21 item 5b: the search model is down at query time ----------------
+def _down_said(model) -> str:
+    return MH.DOWN_WORDS.format(name=MH.model_words(model))
+
+
+def test_the_down_sentence_names_the_model_and_says_words_only():
+    said = _down_said(Down())
+    assert MODEL in said and "on this PC" in said and "words only" in said and "did not answer" in said
+
+
+async def test_door_1_recall_names_the_model_that_did_not_answer(hist):
+    # Door 1 (memory/fabric.py: recall -> _sessions/_chats -> _by_meaning;
+    # the recall tool): the hits are the words' own (never a made-up hit),
+    # and the model is named.
+    from iron_jarvis.memory.recall import RecallTool
+
+    s = hist
+    _seed(s)
+    _drain(s.p)
+    words_only = s.fabric.recall(QUERY, k=5, sources=["chats", "sessions"], meaning=False)
+    down = Down()
+    s.sw.switch(down)
+    MH._QUERIES.clear()
+    notes: list[str] = []
+    got = s.fabric.recall(QUERY, k=5, sources=["chats", "sessions"], meaning_down=notes)
+    assert _as_rows(got) == _as_rows(words_only)
+    assert notes == [MH.model_words(down)]
+    MH._QUERIES.clear()
+    tool = await RecallTool(s.fabric).execute({"query": QUERY, "sources": ["chats"]},
+                                              SimpleNamespace(session_id="chat", thread_id=""))
+    assert tool.ok and tool.data["meaning_down"] == _down_said(down)
+    assert tool.output.endswith(_down_said(down))
+    # The control: the model answers, nothing is said.
+    s.sw.switch(Meaningful())
+    MH._QUERIES.clear()
+    fine = await RecallTool(s.fabric).execute({"query": QUERY, "sources": ["chats"]},
+                                              SimpleNamespace(session_id="chat", thread_id=""))
+    assert "meaning_down" not in fine.data and "did not answer" not in fine.output
+
+
+async def test_door_2_the_history_tool_names_the_model_and_never_says_no_match_alone(hist):
+    # Door 2 (search/tools.py: history_search): "No past conversation
+    # matched" is true for words only; the model that did not answer is
+    # named beside it.
+    s = hist
+    _seed(s)
+    _drain(s.p)
+    down = Down()
+    s.sw.switch(down)
+    MH._QUERIES.clear()
+    tool = HistorySearchTool(s.index, s.emb)
+    got = await tool.execute({"query": QUERY}, SimpleNamespace(session_id="chat", thread_id=""))
+    assert got.ok and got.data["hits"] == []
+    assert got.output == ("No past conversation matched that search (nothing indexed matches those "
+                          "words/filters). " + _down_said(down))
+    assert got.data["meaning_down"] == _down_said(down)
+    # Found by words: the hits are the words' own, the sentence under them.
+    MH._QUERIES.clear()
+    by_words = await tool.execute({"query": "bread"}, SimpleNamespace(session_id="chat", thread_id=""))
+    assert by_words.data["hits"] and by_words.output.endswith(_down_said(down))
+    # The control: the model answers, nothing is said.
+    s.sw.switch(Meaningful())
+    MH._QUERIES.clear()
+    fine = await tool.execute({"query": QUERY}, SimpleNamespace(session_id="chat", thread_id=""))
+    assert fine.data["hits"] and "meaning_down" not in fine.data and "did not answer" not in fine.output
+
+
+def test_doors_3_and_4_ctrl_k_and_search_all_name_the_model(tmp_path):
+    # Door 3 (daemon/routes/search.py: /search/history) and door 4
+    # (search/unified.py: find_history, /search/all's conversation lane).
+    from iron_jarvis.daemon.app import create_app
+
+    MH._MATRICES.clear()
+    MH._QUERIES.clear()
+    app = create_app(str(tmp_path / "home"))
+    d, p = app.state.d, app.state.platform
+    client = TestClient(app)
+    d.search_index.sync_thread("thread-angry", "chat", "Monday", "", [{"role": "user", "content": ANGRY}])
+    M.switch_of(p).switch(Meaningful())
+    assert MH.history_pass(p, pause=lambda: False)["embedded"] == 1
+    fine = client.get("/search/history", params={"q": QUERY}).json()
+    assert fine["hits"] and "meaning_down" not in fine
+    down = Down()
+    M.switch_of(p).switch(down)
+    MH._QUERIES.clear()
+    got = client.get("/search/history", params={"q": QUERY}).json()
+    assert got["hits"] == [] and got["meaning_down"] == _down_said(down)
+    MH._QUERIES.clear()
+    lane = client.get("/search/all", params={"q": QUERY}).json()
+    assert lane["history"] == [] and lane["meaning_down"] == _down_said(down)
+
+
+def test_door_1_the_memory_pages_recall_names_the_model(tmp_path):
+    # Door 1 on the owner's own screen (daemon/routes/learning.py:
+    # /memory/recall, the Memory page's Recall).
+    from iron_jarvis.daemon.app import create_app
+
+    MH._MATRICES.clear()
+    MH._QUERIES.clear()
+    app = create_app(str(tmp_path / "home"))
+    d, p = app.state.d, app.state.platform
+    client = TestClient(app)
+    d.search_index.sync_thread("thread-angry", "chat", "Monday", "", [{"role": "user", "content": ANGRY}])
+    M.switch_of(p).switch(Meaningful())
+    MH.history_pass(p, pause=lambda: False)
+    fine = client.get("/memory/recall", params={"q": QUERY, "sources": "chats"}).json()
+    assert "meaning_down" not in fine
+    down = Down()
+    M.switch_of(p).switch(down)
+    MH._QUERIES.clear()
+    got = client.get("/memory/recall", params={"q": QUERY, "sources": "chats"}).json()
+    assert got["meaning_down"] == _down_said(down)
+
+
+async def test_door_5_ask_the_record_names_the_model_that_did_not_answer(record):
+    # Door 5 (workmap/lookup.py: _meaning_matches -> work_matches; the
+    # work_history tool's answer).
+    s = record
+    _work_chat(s, "Reply to the furious courier complaint", PLAIN, hours_ago=3)
+    _work_chat(s, "Weekend bread recipe", PLAIN, hours_ago=1)
+    s.wm.refresh(force=True)
+    _drain(s.p)
+    down = Down()
+    s.sw.switch(down)
+    MH._QUERIES.clear()
+    got = await _ask(s, args={"query": "upset shipping"})
+    assert _titles(got) == []  # by words alone, as before: never a made-up hit
+    assert got.data["meaning_down"] == _down_said(down) and got.output.endswith(_down_said(down))
+    MH._QUERIES.clear()
+    found = await _ask(s, args={"query": "bread recipe"})
+    assert _titles(found) == ["Weekend bread recipe"] and _down_said(down) in found.output
+    # The control: the model answers.
+    s.sw.switch(Meaningful())
+    MH._QUERIES.clear()
+    fine = await _ask(s, args={"query": "upset shipping"})
+    assert _titles(fine) == ["Reply to the furious courier complaint"]
+    assert "meaning_down" not in fine.data and "did not answer" not in fine.output
+
+
+async def test_a_chosen_model_held_since_it_did_not_answer_is_named_too(hist):
+    # The chosen model did not answer at start (held: the stand-in serves for
+    # it, ``meaning.HELD_NO_ANSWER``): every door names IT, by its choice.
+    s = hist
+    _seed(s)
+    _drain(s.p)
+    choice = M.choice_id(M.KIND_OLLAMA, MODEL, WHERE)
+    s.sw.switch(MockEmbedder(), held=choice, held_why=M.HELD_NO_ANSWER)
+    MH._QUERIES.clear()
+    name = M.choice_words(choice)
+    assert name and MODEL in name
+    notes: list[str] = []
+    s.fabric.recall(QUERY, k=5, sources=["chats"], meaning_down=notes)
+    assert notes == [name]
+    tool = await HistorySearchTool(s.index, s.emb).execute({"query": QUERY},
+                                                           SimpleNamespace(session_id="chat", thread_id=""))
+    assert tool.data["meaning_down"] == MH.DOWN_WORDS.format(name=name)
+    # Held while it waits for its first try (not a model that failed): not said.
+    s.sw.switch(MockEmbedder(), held=choice, held_why=M.HELD_WAITING)
+    notes = []
+    s.fabric.recall(QUERY, k=5, sources=["chats"], meaning_down=notes)
+    assert notes == []
