@@ -1,7 +1,7 @@
 # Iron Jarvis — The Handbook
 
 *The user guide. What this app is, how to work it daily, and the rules it
-holds itself to. Current as of v1.730.0 (2026-11-19).*
+holds itself to. Current as of v1.731.0 (2026-11-19).*
 
 ---
 
@@ -129,7 +129,7 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
-## Type into a document beside the chat, and look back through its versions (v1.728.0)
+## Type into a document beside the chat, and look back through its versions (v1.731.0)
 
 The canvas beside the chat (a Word document or a markdown file, see "Change
 one part of a document, beside the chat") now takes your own typing too, and
