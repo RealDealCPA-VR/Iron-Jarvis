@@ -429,10 +429,12 @@ def register(app: FastAPI, d) -> None:
             return
         rec = await asyncio.to_thread(_vw.recognizer, model)
         await ws.accept()
-        await ws.send_json({"ready": True})
+        # Counted as listening from here (before "ready", so a reading taken
+        # the moment the page hears it already sees this stream).
         _vw.METER.started()
         last_wake = float("-inf")
         try:
+            await ws.send_json({"ready": True})
             while True:
                 msg = await ws.receive()
                 if msg["type"] == "websocket.disconnect":
@@ -447,9 +449,7 @@ def register(app: FastAPI, d) -> None:
                 hit, cpu = await asyncio.to_thread(_vw.feed, rec, pcm)
                 _vw.METER.add(cpu)
                 if hit:
-                    import time as _time
-
-                    now = _time.monotonic()
+                    now = _vw.now()
                     if now - last_wake >= _vw.COOLDOWN_S:
                         last_wake = now
                         await ws.send_json({"wake": True})

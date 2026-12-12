@@ -45,6 +45,11 @@ PAUSED_OFF = "off"
 PAUSED_EMERGENCY = "emergency_stop"
 
 
+def now() -> float:
+    """The clock the socket's cooldown reads (tests put their own in)."""
+    return time.monotonic()
+
+
 def grammar_json() -> str:
     """The grammar as the recognizer takes it (a JSON list)."""
     return json.dumps(list(WAKE_GRAMMAR))
