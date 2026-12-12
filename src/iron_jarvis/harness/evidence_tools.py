@@ -275,7 +275,11 @@ async def hold(svc: Any, live: Any, turn: Any) -> None:
     if st is None or st.turn_id != str(getattr(turn, "id", "")) or st.held or not st.take:
         return
     st.held = True
-    if st.early is None:
+    if st.early is None or _emergency(svc.platform):
+        # Emergency stop (on as the message began, or pressed since): the
+        # before is never kept, nor taken again.
+        if st.early is not None and not st.early.done():
+            st.early.cancel()
         st.before_note = EMERGENCY_BEFORE_WORDS
         return
     try:

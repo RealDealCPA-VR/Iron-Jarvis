@@ -46,7 +46,10 @@ from tests import _sealed_room_fake as F
 
 from ._build_app_helpers_v1409 import client, stop_all
 from .test_build_app_history_v1418 import FakeDriver, fake_tool, until
-from .test_reply_evidence import _PageBackend, browsers  # noqa: F401 — the fixture
+from . import test_reply_evidence as _RE
+from .test_reply_evidence import _PageBackend
+
+browsers = _RE.browsers  # 27-a's fixture: the agent browser's one-shot with a stand-in page
 
 #: A FAILURE bound for anything that waits on real work (git, a child), never
 #: a speed claim.
@@ -248,6 +251,29 @@ async def test_nothing_is_pictured_when_emergency_stop_was_on_from_the_start(app
     [ev] = pictures(svc, row.id)
     assert ev["evidence"]["items"] == [] and ev["evidence"]["note"] == ET.EMERGENCY_PICTURES_WORDS
     assert browsers.made == []
+    await stop_all(app)
+
+
+async def test_emergency_stop_pressed_as_the_message_begins_keeps_no_before(app, work, browsers, monkeypatch):
+    """Pressed while the before picture is being taken (before the tool hears
+    the message): that picture is never kept, and no after is taken."""
+    name_page(app, work)
+    _PageBackend.watch = work / "App.tsx"
+    cfg = app.state.platform.config
+    real_early = E._early_take
+
+    async def pressed(address):
+        cfg.autonomy_kill_switch = True
+        return await real_early(address)
+
+    monkeypatch.setattr(E, "_early_take", pressed)
+    svc, row, _drivers = await started(app, monkeypatch, work, "show me it works")
+    wrote(svc, row.id, work, "App.tsx", "new")
+    await reply(svc, row.id)
+    [ev] = pictures(svc, row.id)
+    assert ev["evidence"]["items"] == [] and ev["evidence"]["note"] == ET.EMERGENCY_PICTURES_WORDS
+    assert E.picture_file(app.state.platform.config.home, row.id, "t1", "before") is None
+    assert len(browsers.made) <= 1  # at most the one started before the stop
     await stop_all(app)
 
 
