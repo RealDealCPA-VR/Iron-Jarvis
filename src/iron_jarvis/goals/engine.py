@@ -1293,7 +1293,7 @@ class GoalEngine:
                 raise  # the rehearsal itself is being stopped
             return {"ok": False, "goal_id": goal.id, "session_id": session.id, "status": "cancelled"}
         except Exception as exc:  # noqa: BLE001 — a crashed try is a failed rehearsal
-            row = self._session_row(session.id) or session
+            row = await asyncio.to_thread(self._session_row, session.id) or session
             return {"ok": False, "goal_id": goal.id, "session_id": session.id, "status": "failed",
                     "reason": _breaker_reason(exc, row, self.p)}
         finally:
@@ -1599,8 +1599,10 @@ class GoalEngine:
             # failure — a cancel is the user's decision, not evidence the
             # world is broken.
             elapsed, _waited = self._worked_s(started, session.id)
-            row = self._session_row(session.id) or session
-            self._settle_spend(goal, row, elapsed)
+            # Leap 08-d (review): the row and every run of the try are read
+            # off the loop, as the completed ending reads them.
+            row = await asyncio.to_thread(self._session_row, session.id) or session
+            await asyncio.to_thread(self._settle_spend, goal, row, elapsed)
             checkpoint.pop("running_session_id", None)
             checkpoint["last_session_id"] = session.id
             self.store.set_checkpoint(goal.id, checkpoint)
@@ -1634,7 +1636,8 @@ class GoalEngine:
             # is the goal-side half, and it returns the honest failure dict
             # rather than re-raising, exactly like a failed-but-completed run.
             elapsed, _waited = self._worked_s(started, session.id)
-            row = self._session_row(session.id) or session
+            # Leap 08-d (review): off the loop, as in the other endings.
+            row = await asyncio.to_thread(self._session_row, session.id) or session
             # Readiness 12A review (G28): the breaker's reason — shown
             # verbatim on the Autonomy page and sent to the phone ("Goal
             # breaker tripped: … — <reason>") — is the run's ONE rule
@@ -1643,7 +1646,7 @@ class GoalEngine:
             # on the run itself (its page's folded Details); the checkpoint
             # names that run (`last_session_id`).
             reason = _breaker_reason(exc, row, self.p)
-            self._settle_spend(goal, row, elapsed)
+            await asyncio.to_thread(self._settle_spend, goal, row, elapsed)
             checkpoint.pop("running_session_id", None)
             checkpoint["last_session_id"] = session.id
             self.store.set_checkpoint(goal.id, checkpoint)

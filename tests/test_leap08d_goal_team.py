@@ -59,7 +59,9 @@ class _Team(MockLLMAdapter):
     async def complete(self, *, system, messages, tools, **kw):
         _Team.systems.append(system)
         tool_msgs = [m for m in messages if m.role == "tool"]
-        if "As the Supervisor" in system:
+        # The Planner holds ``delegate`` too: one agent that hands parts of
+        # its work to helpers (a goal worked by it is not the team's).
+        if "As the Supervisor" in system or "As the Planner" in system:
             if tool_msgs:
                 return LLMResponse(text=REPORT, finish_reason="stop", usage=dict(LEAD_USAGE))
             return LLMResponse(
@@ -152,6 +154,13 @@ async def test_a_team_try_is_one_objective_and_costs_the_sum_of_its_runs(engine,
     assert spent["dollars"] == pytest.approx(sum(float(r.cost_usd or 0) for r in runs))
     assert spent["tokens"] == sum(int(r.input_tokens or 0) + int(r.output_tokens or 0) for r in runs)
     assert spent["dollars"] > float(root.cost_usd or 0)  # never the coordinator's alone
+    # Review: the exact figures the scripted model reported (two coordinator
+    # calls, two member calls), so a member's cost rolled up into the
+    # coordinator's row (counted twice) goes red here.
+    assert float(root.cost_usd or 0) == pytest.approx(2 * LEAD_USAGE["cost_usd"])
+    assert int(root.input_tokens or 0) + int(root.output_tokens or 0) == 2 * 1100
+    assert spent["dollars"] == pytest.approx(2 * LEAD_USAGE["cost_usd"] + 2 * MEMBER_USAGE["cost_usd"])
+    assert spent["tokens"] == 2 * 1100 + 2 * 440
     assert spent["iterations"] == 1
     started = _events(platform, "goal.iteration_started", goal.id)
     assert started and started[-1].payload["agent"] == "team"
@@ -209,6 +218,166 @@ async def test_the_check_reads_the_objectives_ledger(engine, platform):
     # when the member worked in a folder of its own, so the next try finds it).
     files = engine.store.get(goal.id).decoded_checkpoint()["files"]
     assert any(f.replace("\\", "/").endswith("/notes.md") or f == "notes.md" for f in files), files
+
+
+async def test_a_chat_goals_done_when_check_reads_every_run_of_the_try(engine, platform):
+    """Review: a goal made in chat with a real model gets the ``adversarial``
+    checker, whose checks read the goal-wide candidates
+    (``_goal_try_files`` -> ``_kept_by_try``), not tier 1's. A file the
+    MEMBER made passes its "Done when" check; with no real model the judge
+    is pending (never a made-up verdict), so nothing is unmet."""
+    goal = await engine.create_goal(
+        name="prices", contract_text="Keep the supplier price list current.", budget=BUDGET, agent_name="team",
+        verifier={"kind": "adversarial", "checks": [{"files": ["notes.md"]}]},
+    )
+    assert goal.decoded_verifier()["kind"] == "adversarial"
+    result = await engine.run_iteration(goal.id)
+    assert result["ok"] is True and result["status"] == "completed", result
+    assert "unmet" not in result, result  # the member's notes.md passed the check
+    assert result.get("pending"), result  # the judge could not run: pending
+    assert result["satisfied"] is False
+    root = _tries(platform, goal.id)[0]
+    from iron_jarvis.agents.outcome import files_kept
+
+    assert not [n for n, _p in files_kept(platform.engine, root.id) if n.endswith("notes.md")]
+
+
+async def test_a_local_only_goal_says_only_the_failed_members_name_in_an_ordinary_chat(engine, platform):
+    """Review: a Local only goal reporting into a chat that is NOT Local only
+    keeps the failed member's own words home: the report says exactly
+    "<Name> failed." (its name is not the goal's words)."""
+    from iron_jarvis.agents.chat_delivery import report_lead
+    from iron_jarvis.core.models import ChatThreadRecord
+
+    _Team.fail_member = True
+    tid = "thread-l08d-plain"
+    with session_scope(platform.engine) as db:
+        db.add(ChatThreadRecord(id=tid, title="Plain", messages_json="[]", setup_json="{}"))
+        db.commit()
+    goal = await engine.create_goal(
+        name="prices PROBE-NAME", contract_text="Keep the supplier price list current.", budget=BUDGET,
+        agent_name="team", chat_thread_id=tid, local_only=True, origin="chat",
+    )
+    result = await engine.run_iteration(goal.id, by_person=True)
+    assert result["member_failed"] is True, result
+    assert result["reason"].startswith("Builder failed: "), result["reason"]  # the goal's own record keeps it
+    with session_scope(platform.engine) as db:
+        msgs = json.loads(db.get(ChatThreadRecord, tid).messages_json or "[]")
+    (line,) = [m for m in msgs if isinstance(m, dict) and m.get("reportFrom")]
+    assert line["reportFrom"]["outcome"] == "Failed", line
+    assert line["content"].splitlines()[0] == f"{report_lead('goal', '')} Builder failed.", line["content"]
+    assert "stopped answering" not in line["content"] and "PROBE-NAME" not in line["content"], line["content"]
+
+
+async def test_a_team_try_whose_runs_cannot_be_read_is_a_failed_try(engine, platform, monkeypatch):
+    """Review: a TEAM try whose run tree cannot be read is never "done" over
+    runs nobody read: it fails in ``TEAM_UNREAD_WORDS``, strikes the breaker
+    and satisfies nothing."""
+    from iron_jarvis.goals.engine import TEAM_UNREAD_WORDS
+
+    def unreadable(session_id):
+        raise RuntimeError("database is locked")
+
+    goal = await engine.create_goal(
+        name="prices", contract_text="Keep the supplier price list current.", budget=BUDGET, agent_name="team",
+        verifier={"kind": "checks", "checks": [{"files": ["notes.md"]}]},
+    )
+    monkeypatch.setattr(engine, "_members_of", unreadable)
+    result = await engine.run_iteration(goal.id)
+    assert result["ok"] is False and result["status"] == "failed", result
+    assert result["reason"] == TEAM_UNREAD_WORDS and result["satisfied"] is False
+    after = engine.store.get(goal.id)
+    assert after.state == "active" and int(after.decoded_breaker().get("consecutive") or 0) == 1
+    assert after.decoded_breaker().get("last_reason") == TEAM_UNREAD_WORDS
+
+
+async def test_a_solo_try_whose_runs_cannot_be_read_keeps_its_own_verdict(engine, platform, monkeypatch):
+    """The other side of the same guard: a try of ONE agent (not the team)
+    whose tree cannot be read keeps the verdict it had before 08-d."""
+
+    def unreadable(session_id):
+        raise RuntimeError("database is locked")
+
+    goal = await engine.create_goal(name="notes", contract_text="Tidy the notes folder.", budget=BUDGET)
+    monkeypatch.setattr(engine, "_members_of", unreadable)
+    result = await engine.run_iteration(goal.id)
+    assert result["ok"] is True and result["status"] == "completed", result
+
+
+async def test_a_goal_whose_own_agent_hands_work_to_helpers_counts_them_and_fails_with_them(engine, platform):
+    """Review: a goal worked by ONE agent that hands parts to helpers (the
+    Planner holds ``delegate``) is not the team's (no objective), yet its
+    try's cost is every run's and a helper that failed fails the try."""
+    goal = await engine.create_goal(
+        name="plan", contract_text="Keep the supplier price list current.", budget=BUDGET, agent_type="planner"
+    )
+    result = await engine.run_iteration(goal.id)
+    assert result["ok"] is True, result
+    root = _tries(platform, goal.id)[0]
+    assert root.agent_type is AgentType.PLANNER
+    assert not json.loads(root.options_json or "{}").get("deliverable")  # not an objective
+    helpers = _members(platform, root.id)
+    assert helpers and all(h.status is SessionStatus.COMPLETED for h in helpers)
+    spent = engine.store.get(goal.id).decoded_spent()
+    assert spent["dollars"] == pytest.approx(2 * LEAD_USAGE["cost_usd"] + 2 * MEMBER_USAGE["cost_usd"])
+
+    _Team.fail_member = True
+    failing = await engine.create_goal(
+        name="plan2", contract_text="Keep the supplier price list current.", budget=BUDGET, agent_type="planner"
+    )
+    result = await engine.run_iteration(failing.id)
+    assert _tries(platform, failing.id)[0].status is SessionStatus.COMPLETED  # the planner finished...
+    assert result["ok"] is False and result["reason"].startswith("Builder failed"), result
+    assert int(engine.store.get(failing.id).decoded_breaker().get("consecutive") or 0) == 1
+
+
+@pytest.mark.parametrize("ending", ["completed", "crashed", "cancelled"])
+async def test_every_ending_settles_the_tries_spend_off_the_loop(engine, platform, monkeypatch, ending):
+    """Review: ``_settle_spend`` reads every run of the try (several SELECTs
+    per depth), so EVERY ending calls it off the event loop."""
+    import asyncio
+
+    seen: list[str] = []
+    real = engine._settle_spend
+
+    def settle(*a, **k):
+        try:
+            asyncio.get_running_loop()
+            seen.append("loop")
+        except RuntimeError:
+            seen.append("thread")
+        return real(*a, **k)
+
+    monkeypatch.setattr(engine, "_settle_spend", settle)
+    if ending != "completed":
+        async def run_session(session):
+            if ending == "crashed":
+                raise RuntimeError("the model went away")
+            raise asyncio.CancelledError()
+
+        monkeypatch.setattr(engine, "_run_session", run_session)
+    goal = await engine.create_goal(
+        name="prices", contract_text="Keep the supplier price list current.", budget=BUDGET, agent_name="team"
+    )
+    result = await engine.run_iteration(goal.id)
+    assert result["status"] == {"completed": "completed", "crashed": "failed", "cancelled": "cancelled"}[ending]
+    assert seen == ["thread"], seen
+
+
+async def test_chat_names_the_team_one_way_in_the_goal_list(engine, platform, monkeypatch):
+    """Review: the goal list chat reads names the team as goal_start does
+    ("the team"), never the stored "team"."""
+    from iron_jarvis.goals.tools import TEAM_WORKER_WORDS
+    from iron_jarvis.settings.records_history import contract_lines, contract_rows
+
+    goal = await engine.create_goal(
+        name="prices", contract_text="Keep the supplier price list current.", budget=BUDGET, agent_name="team"
+    )
+    assert goal.agent_name == "team"
+    monkeypatch.setattr(platform, "goal_engine", engine)
+    (line,) = [ln for ln in contract_lines(contract_rows(platform)) if goal.id in ln]
+    assert f"who works on it: {TEAM_WORKER_WORDS}" in line and TEAM_WORKER_WORDS == "the team", line
+    assert "who works on it: team" not in line
 
 
 async def test_a_goal_is_made_for_the_team_and_a_supervisor_goal_runs_as_one(engine, platform):

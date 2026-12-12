@@ -393,6 +393,9 @@ def contract_lines(rows: list[dict[str, Any]]) -> list[str]:
     decides it is done, with the checker's part of the spend."""
     if not rows:
         return []
+    from ..goals.models import names_the_team
+    from ..goals.tools import TEAM_WORKER_WORDS
+
     lines = [
         "Goals from chat (each runs as agent work; pause, resume, stop or delete one by its id; "
         "add budget to one that paused at its budget; mark done one only you can finish):"
@@ -400,7 +403,10 @@ def contract_lines(rows: list[dict[str, Any]]) -> list[str]:
     for r in rows:
         tail = f", on schedule {r['schedule']}" if r["schedule"] else ""
         line = f"- [goal from chat, {r['state_words']}] {r['name']} (id {r['id']}){tail}"
-        extra = [f"who works on it: {r.get('agent') or 'Iron Jarvis'}"]
+        who = r.get("agent") or "Iron Jarvis"
+        if names_the_team(who):
+            who = TEAM_WORKER_WORDS  # leap 08-d: one way to name the team
+        extra = [f"who works on it: {who}"]
         if r.get("done_when"):
             extra.append(f"done when: {r['done_when']}")
         if r.get("used"):
