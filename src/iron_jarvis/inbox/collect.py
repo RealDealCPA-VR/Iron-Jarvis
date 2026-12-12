@@ -1989,13 +1989,14 @@ SOURCES: tuple[tuple[tuple[str, ...], Source], ...] = (
     ((KIND_MISSING,), _missing),
     ((KIND_WENT_WRONG,), _went_wrong),
     ((KIND_ASKED,), _asked),
-    ((KIND_NOTED,), _noted),
     ((KIND_REPORT,), _reports),
     ((KIND_SELF_FIX,), _self_fixes),
     ((KIND_NOTICE_OFFER,), _notice_offers),
     ((KIND_NOTICED,), _noticed),
     ((KIND_WANTS,), _wants),
     ((KIND_UNASKED,), _unasked),
+    # 20-c: last, as on the page (a store it cannot read is named last too).
+    ((KIND_NOTED,), _noted),
 )
 
 

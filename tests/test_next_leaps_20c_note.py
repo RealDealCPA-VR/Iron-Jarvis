@@ -495,6 +495,40 @@ def test_a_list_that_refuses_writes_neither_the_fix_nor_its_task(desk, tmp_path,
     assert it["accept"]["label"] == "Build it tonight", "nothing was written: it can be pressed again"
 
 
+def test_the_fix_and_its_night_task_are_one_write(desk, tmp_path, monkeypatch):
+    """ONE transaction: the night task's own write failing after the fix was
+    added leaves neither (a build is never "queued" over no task)."""
+    app, _client = desk
+    platform = app.state.platform
+    source = _ready(app, tmp_path)
+    gid = _noted(platform.engine)
+
+    def broken(_db):
+        raise RuntimeError("the task could not be written")
+
+    monkeypatch.setattr(N, "_queued_rows", broken)
+    with pytest.raises(RuntimeError):
+        SF.build_from_note(platform.engine, platform.config, gid, folder=str(source))
+    assert _fixes(platform.engine) == [] and _tasks(platform.engine) == []
+
+
+def test_the_arming_words_are_linear_on_long_input():
+    """The two new arming patterns over 60,000 characters of their own words
+    with no sentence end: bounded gaps, so well under a second each."""
+    import time
+
+    from iron_jarvis.inbox import tools as IT
+
+    for rx in (IT._NOTED_WORDS, IT._BUILD_NOTE_WORDS):
+        for piece in ("build the note ", "next version ", "notes for the ", "build that "):
+            text = (piece * (60_000 // len(piece) + 1))[:60_000]
+            started = time.perf_counter()
+            rx.search(text)
+            rx.search(text + "!")
+            assert time.perf_counter() - started < 2.0, (rx.pattern[:40], piece)
+    assert IT._NOTED_WORDS in IT.ALL_PATTERNS and IT._BUILD_NOTE_WORDS in IT.ALL_PATTERNS
+
+
 def test_a_note_with_nothing_a_coding_model_may_be_sent_cannot_be_built(desk, tmp_path):
     app, client = desk
     engine = app.state.platform.engine
@@ -529,6 +563,8 @@ def test_its_build_ends_through_21bs_answers_and_says_so_on_the_note(desk, tmp_p
     (it,) = _items(client)
     assert it["accept"] is None and "A fix is ready on its own branch" in it["why"], it["why"]
     assert client.post(f"/self-fixes/{fix.id}/keep").status_code == 200
+    kept = client.post(f"/capability/misses/{gid}/build")
+    assert kept.status_code == 409 and kept.json()["detail"] == SF.BUILD_KEPT, kept.text
     (it,) = _items(client)
     assert it["accept"] is None and "ij/build-fax" in it["why"] and "kept" in it["why"], it["why"]
     with session_scope(engine) as db:

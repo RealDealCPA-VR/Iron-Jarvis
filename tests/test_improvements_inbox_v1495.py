@@ -306,6 +306,19 @@ def seed_missing(desk) -> str:
     return gid
 
 
+def seed_missing_note(desk) -> str:
+    """Next leaps 20-c: a thing asked for twice, kept as a note for the next
+    version (another request than :func:`seed_missing`'s)."""
+    from iron_jarvis.capability_search import misses
+
+    gid = ""
+    for words in ("book me a flight to Rome", "book a flight for Tuesday"):
+        gid = misses.keep(desk.engine, words=words, query="book a flight / airline tickets / flight reservation",
+                          kind="unknown", unknown=["flight"], surface="chat")
+    misses.answer(desk.engine, gid, misses.NOTED)
+    return gid
+
+
 def seed_went_wrong(desk) -> str:
     """Intent-first release 6: two requests of one kind that went wrong (the
     kind is listed from two in 30 days)."""
@@ -386,6 +399,7 @@ def seed_everything(desk):
         "wants": seed_wants(desk),
         "unasked": seed_goal_with_approved_asks(desk),
         "asked": seed_asked(desk),
+        "missing_note": seed_missing_note(desk),
     }
 
 
@@ -412,14 +426,18 @@ def test_every_kind_is_listed_once_in_the_pages_order(desk):
     assert [g["label"] for g in got["groups"]] == [label for _k, label in C.KINDS]
     # Moved on purpose (intent-first release 6): "How you ask for things" is
     # listed but waits for nothing (C.QUIET_KINDS): it is not in the total,
-    # and its one way of asking comes with one Forget all line.
+    # and its one way of asking comes with one Forget all line. 20-c: so is
+    # "Asked for, not in Iron Jarvis yet" (one kept note, one line), last.
     waiting = [g for g in got["groups"] if g["kind"] not in C.QUIET_KINDS]
     assert all(g["count"] == 1 and g["shown"] == 1 for g in waiting)
-    assert [g.get("quiet") for g in got["groups"] if g["kind"] in C.QUIET_KINDS] == [True]
-    assert [(g["count"], g["shown"]) for g in got["groups"] if g["kind"] in C.QUIET_KINDS] == [(1, 2)]
+    assert [g.get("quiet") for g in got["groups"] if g["kind"] in C.QUIET_KINDS] == [True, True]
+    assert [(g["kind"], g["count"], g["shown"]) for g in got["groups"] if g["kind"] in C.QUIET_KINDS] == [
+        ("asked", 1, 2), ("missing_note", 1, 1)]
+    assert got["groups"][-1]["kind"] == "missing_note"
     assert got["total"] == len(waiting) == len(C.KINDS) - len(C.QUIET_KINDS) and got["unreadable"] == []
     ids = [i["id"] for i in got["items"]]
-    assert len(ids) == len(set(ids)) == len(C.KINDS) + len(C.QUIET_KINDS)
+    # One item per kind, plus the asked group's Forget all line.
+    assert len(ids) == len(set(ids)) == len(C.KINDS) + 1
     # Items come grouped in the same order as the groups (the quiet group's
     # two lines sit together).
     assert list(dict.fromkeys(i["kind"] for i in got["items"])) == kinds
@@ -597,6 +615,8 @@ def test_every_home_link_is_the_screen_the_suggestion_lives_on(desk):
         # Intent-first release 6: both live on Improvements itself.
         "went_wrong": None,
         "asked": None,
+        # 20-c: a kept note lives on Improvements itself.
+        "missing_note": None,
         # Problem reports 2c: a problem to send lives on Improvements itself.
         "report": None,
         # 21-a: the page that changes why Fix it tonight waits (Self-development
@@ -803,12 +823,13 @@ TABLES = [
     (MemoryProposalRecord, ["memory"]),
     (CapabilityProposalRecord, ["tool"]),
     (CapabilityMiss, ["missing"]),
-    (MissGroup, ["missing"]),
+    (MissGroup, ["missing", "missing_note"]),
     (WentWrong, ["went_wrong"]),
     (WentWrongGroup, ["went_wrong"]),
     (AskedExample, ["asked"]),
     (ProblemReportRecord, ["report"]),
-    (SelfFixRecord, ["self_fix"]),
+    # 20-c: a note's build is read from the fixes too (never offered unread).
+    (SelfFixRecord, ["self_fix", "missing_note"]),
     (ProposalRecord, ["noticed", "wants"]),
     (GoalContractRecord, ["unasked"]),
     (EventRecord, ["unasked"]),
