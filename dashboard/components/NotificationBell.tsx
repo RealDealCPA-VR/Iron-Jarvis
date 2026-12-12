@@ -3306,6 +3306,7 @@ export function NotificationBell() {
 
       {open && (
         <div
+          data-testid="bell-dropdown"
           className="absolute right-0 z-50 mt-2 w-80 origin-top-right"
           // v1.369.0 review: a row that opens a Build session, pressed while
           // Build is already open, tells Build which session (the same-page
@@ -3328,7 +3329,17 @@ export function NotificationBell() {
             announceChatThreadLink(href);
           }}
         >
-          <div className="card-surface overflow-hidden">
+          {/* Next leaps 11-c (seen in a real browser at 390 px and 1280 px):
+              the title bar's own backdrop blur is the backdrop root of
+              everything inside it, so this panel's glass could not blur the
+              page under it and the chat page showed through, sharp, at half
+              strength. The panel is the card surface's own colour, solid
+              (each theme's --ink-850). e2e/phone-door.spec.ts pins it. */}
+          <div
+            data-testid="bell-panel"
+            className="card-surface overflow-hidden"
+            style={{ backgroundColor: "rgb(var(--ink-850))" }}
+          >
             <header className="flex items-center justify-between border-b hairline px-4 py-2.5">
               <span className="flex items-center gap-2 text-[13px] font-semibold text-zinc-200">
                 <Bell size={14} className="text-accent-soft/80" />

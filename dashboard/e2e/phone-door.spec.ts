@@ -362,3 +362,269 @@ test("11-b: last night's coding work opens on the phone at 375 and 390 px and at
     expect(await sidewaysOverflow(page, '[data-testid="pane-changes"]'), `Changes at ${width} px`).toEqual([]);
   }
 });
+
+/**
+ * Next leaps 11-c ("On the home screen, with alerts that open the right
+ * page"), LOOKED AT in the same real browser at 390 × 844 and 1280 × 800:
+ *
+ *  1. On the paired phone, through the door: an approval alert's link
+ *     (`/chat?card=<id>`) opens the bell by itself with THAT card marked
+ *     (`data-linked`) and in view, the address drops `card`, and nothing
+ *     runs past the screen sideways; a card no longer waiting says so.
+ *     The waiting cards are answered in the browser (`page.route` on the
+ *     door's own `/api/chat/approvals/pending`), the rest is the real door
+ *     and the real chat page.
+ *  2. On the PC, Settings › Connections › Your phone in each secure-address
+ *     state (GET /phone and GET /phone/secure answered in the browser; no
+ *     Tailscale here): the offer, the ask, the address in use and Stop's
+ *     "Stop it?", and an address left at the door's old port with its Stop.
+ *     A long name wraps; nothing runs past the screen sideways, every press
+ *     is inside the window, and nothing is posted.
+ * `IJ_11C_OUT=<folder>` writes a screenshot per case.
+ */
+const DESK_API = Number(process.env.IJ_E2E_DAEMON_PORT) || 8807;
+const OUT_11C = process.env.IJ_11C_OUT || "";
+const LONG = "a-rather-long-computer-name-for-the-phone.tail-abcdef123456.ts.net";
+
+async function shot(page: Page, name: string): Promise<void> {
+  if (!OUT_11C) return;
+  mkdirSync(OUT_11C, { recursive: true });
+  await page.screenshot({ path: join(OUT_11C, `${name}.png`), fullPage: false });
+}
+
+async function insideWindow(page: Page, selector: string, what: string): Promise<void> {
+  const boxes = await page.evaluate((sel) => {
+    return Array.from(document.querySelectorAll(sel)).map((el) => {
+      const r = el.getBoundingClientRect();
+      return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, w: r.width };
+    });
+  }, selector);
+  expect(boxes.length, `${what}: ${selector} is on the page`).toBeGreaterThan(0);
+  const width = await page.evaluate(() => document.documentElement.clientWidth);
+  for (const b of boxes) {
+    expect(b.left, `${what}: ${selector} left`).toBeGreaterThanOrEqual(-0.5);
+    expect(b.right, `${what}: ${selector} right`).toBeLessThanOrEqual(width + 0.5);
+  }
+}
+
+async function noSidewaysPan(page: Page, what: string): Promise<void> {
+  const pan = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+  expect(pan, `${what}: sideways pan`).toBeLessThanOrEqual(0);
+}
+
+test("11-c: an alert's card link opens the bell on that card on the phone, at 390 px and at desktop width", async ({ page }) => {
+  test.setTimeout(300_000);
+  await pc("PUT", "/settings/values", { values: { phone_access: true, phone_port: DOOR } });
+  await waitFor("the phone's door", async () => (await pc<{ running: boolean }>("GET", "/phone")).running, 30_000);
+  const shown = await pc<{ code: { shown: string } | null }>("POST", "/phone/code");
+  const code = (shown.code?.shown || "").replace(/\s/g, "");
+  await page.goto(`${PHONE}/pair`);
+  await page.locator("#code").fill(code);
+  await page.locator("#name").fill("Pocket");
+  await Promise.all([
+    page.waitForURL(`${PHONE}/chat`, { timeout: 30_000 }),
+    page.getByRole("button", { name: "Pair" }).click(),
+  ]);
+
+  const now = new Date().toISOString();
+  const row = (id: string, task: string) => ({
+    id,
+    tool: "write_file",
+    session_id: `run_${id}`,
+    requested_at: now,
+    timeout_s: 600,
+    task,
+    reversible: true,
+  });
+  const asks = [
+    row("apr_e2e_1", "Write the weekly summary into notes/summary.md"),
+    row("apr_e2e_2", "Save the cleaned list of addresses as a new file in the project folder, next to the old one"),
+  ];
+  await page.route("**/api/chat/approvals/pending*", (route) =>
+    route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ approvals: asks }) }),
+  );
+
+  for (const [width, height] of [[390, 844], [1280, 800]] as const) {
+    await page.setViewportSize({ width, height });
+    await page.goto(`${PHONE}/chat?card=apr_e2e_2`);
+    const linked = page.locator('[data-testid="bell-agent-approval"][data-ask-id="apr_e2e_2"]');
+    await expect(linked).toBeVisible({ timeout: 120_000 });
+    await expect(linked).toHaveAttribute("data-linked", "true");
+    await expect(page.locator('[data-testid="bell-agent-approval"][data-ask-id="apr_e2e_1"]')).not.toHaveAttribute(
+      "data-linked",
+      "true",
+    );
+    // The address dropped `card` (a reload does not open it again).
+    await expect.poll(() => new URL(page.url()).search, { timeout: 10_000 }).not.toContain("card=");
+    expect(new URL(page.url()).pathname).toBe("/chat");
+    await page.waitForTimeout(500);
+    // In view: the marked row is inside the window, top to bottom.
+    const box = await linked.boundingBox();
+    expect(box, `the linked row at ${width} px`).toBeTruthy();
+    expect(box!.y, `linked row top at ${width} px`).toBeGreaterThanOrEqual(0);
+    expect(box!.y + box!.height, `linked row bottom at ${width} px`).toBeLessThanOrEqual(height);
+    await noSidewaysPan(page, `the bell at ${width} px`);
+    await insideWindow(page, '[data-testid="bell-dropdown"]', `the bell at ${width} px`);
+    expect(await sidewaysOverflow(page, '[data-testid="bell-dropdown"]'), `the bell at ${width} px`).toEqual([]);
+    // The panel is solid (the chat page does not show through it) and on top:
+    // what is drawn at the middle of each of its parts is the panel's own.
+    const bg = await page.getByTestId("bell-panel").evaluate((el) => getComputedStyle(el).backgroundColor);
+    expect(bg, `the bell's panel colour at ${width} px`).toMatch(/^rgb\(\d+, \d+, \d+\)$/);
+    const onTop = await page.evaluate(() => {
+      const panel = document.querySelector('[data-testid="bell-panel"]');
+      const parts = Array.from(document.querySelectorAll('[data-testid="bell-panel"] header, [data-ask-id] button'));
+      const box = panel ? panel.getBoundingClientRect() : null;
+      return parts
+        .map((el) => {
+          const r = el.getBoundingClientRect();
+          const x = r.left + r.width / 2;
+          const y = r.top + r.height / 2;
+          const hit = document.elementFromPoint(x, y);
+          // Only a part whose middle is inside the panel and the window (a
+          // row scrolled out of the list is the list's business).
+          const shown = !!box && x > box.left && x < box.right && y > box.top && y < box.bottom && y > 0 && y < window.innerHeight;
+          return { part: (el.textContent || "").trim().slice(0, 30), ours: !!hit && !!panel && panel.contains(hit), shown };
+        })
+        .filter((x) => x.shown);
+    });
+    expect(onTop.length, `parts of the bell measured at ${width} px`).toBeGreaterThan(2);
+    expect(onTop.filter((x) => !x.ours), `parts of the bell drawn under something at ${width} px`).toEqual([]);
+    // Its answers are inside the window too.
+    const buttons = linked.getByRole("button");
+    expect(await buttons.count()).toBeGreaterThan(0);
+    for (let j = 0; j < (await buttons.count()); j++) {
+      const b = await buttons.nth(j).boundingBox();
+      expect(b?.x ?? -1, `an answer on the card at ${width} px`).toBeGreaterThanOrEqual(0);
+      expect((b?.x ?? 0) + (b?.width ?? 0), `an answer on the card at ${width} px`).toBeLessThanOrEqual(width);
+    }
+    await shot(page, `card-link-${width}`);
+
+    // A card no longer waiting says so, in words, inside the window.
+    await page.goto(`${PHONE}/chat?card=apr_gone_1`);
+    const gone = page.getByTestId("bell-card-gone");
+    await expect(gone).toBeVisible({ timeout: 120_000 });
+    await expect(gone).toHaveText(
+      "That card is no longer waiting: it was answered here or elsewhere, or its time ran out.",
+    );
+    await page.waitForTimeout(300);
+    await noSidewaysPan(page, `the gone line at ${width} px`);
+    expect(await sidewaysOverflow(page, '[data-testid="bell-dropdown"]'), `the gone line at ${width} px`).toEqual([]);
+    await shot(page, `card-gone-${width}`);
+  }
+});
+
+test("11-c: Your phone's secure address, in each state, at 390 px and at desktop width", async ({ page }) => {
+  test.setTimeout(300_000);
+  const desk = `http://127.0.0.1:${WEB}`;
+  const PCIP = "100.100.1.1";
+  const ask =
+    `Use a secure address? Tailscale gives the door for your phone the address https://${LONG}, which works on ` +
+    `your Tailscale network only. Your PC's name (${LONG}) then appears in public certificate records, where ` +
+    "anyone can read it. Alerts then link to the new address, so add each phone again there.";
+  const base = {
+    on: true,
+    running: true,
+    port: 8789,
+    error: "",
+    addresses: [PCIP],
+    pair_urls: [`http://${PCIP}:8789/pair`],
+    secure_address: "",
+    code: null,
+    phones: [],
+    tailscale: true,
+    words: "",
+  };
+  const inUse = { ...base, secure_address: `https://${LONG}`, addresses: [LONG], pair_urls: [`https://${LONG}/pair`] };
+  const offer = { program: true, running: true, name: LONG, https: true, serving: false, taken: false, address: "", words: "", ask, stale: false };
+  const states: { name: string; phone: unknown; secure: unknown }[] = [
+    { name: "offer", phone: base, secure: offer },
+    { name: "in-use", phone: inUse, secure: { ...offer, address: `https://${LONG}`, serving: true } },
+    {
+      name: "old-port",
+      phone: base,
+      secure: {
+        ...offer,
+        stale: true,
+        words:
+          "The secure address still leads to the door for your phone at its old port, so phones cannot use it. " +
+          "Press Stop using the secure address, then Use a secure address again.",
+      },
+    },
+  ];
+  const posts: string[] = [];
+  let current = states[0];
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  await page.route(
+    (url) => url.port === String(DESK_API) && (url.pathname === "/phone" || url.pathname === "/phone/secure"),
+    (route) => {
+      if (route.request().method() !== "GET") {
+        posts.push(`${route.request().method()} ${new URL(route.request().url()).pathname}`);
+        return route.fulfill({ status: 409, contentType: "application/json", body: JSON.stringify({ detail: "no" }) });
+      }
+      const path = new URL(route.request().url()).pathname;
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify(path === "/phone" ? current.phone : current.secure),
+      });
+    },
+  );
+
+  for (const [width, height] of [[390, 844], [1280, 800]] as const) {
+    await page.setViewportSize({ width, height });
+    for (const state of states) {
+      current = state;
+      await page.goto(`${desk}/settings?section=connections-phone`);
+      const card = page.getByTestId("your-phone");
+      await expect(card).toBeVisible({ timeout: 180_000 });
+      const what = `${state.name} at ${width} px`;
+      if (state.name === "offer") {
+        const use = page.getByTestId("phone-secure-use");
+        await expect(use).toBeVisible({ timeout: 60_000 });
+        await use.scrollIntoViewIfNeeded();
+        await page.waitForTimeout(300);
+        await noSidewaysPan(page, what);
+        await insideWindow(page, '[data-testid="phone-secure-offer"]', what);
+        expect(await sidewaysOverflow(page, '[data-testid="your-phone"]'), what).toEqual([]);
+        await shot(page, `secure-offer-${width}`);
+        // The ask: shown first, nothing posted.
+        await use.click();
+        const asking = page.getByTestId("phone-secure-ask");
+        await expect(asking).toBeVisible();
+        await expect(asking).toContainText(`https://${LONG}`);
+        await asking.scrollIntoViewIfNeeded();
+        await page.waitForTimeout(300);
+        await noSidewaysPan(page, `the ask at ${width} px`);
+        await insideWindow(page, '[data-testid="phone-secure-ask"]', `the ask at ${width} px`);
+        await insideWindow(page, '[data-testid="phone-secure-yes"]', `the ask at ${width} px`);
+        await insideWindow(page, '[data-testid="phone-secure-no"]', `the ask at ${width} px`);
+        expect(await sidewaysOverflow(page, '[data-testid="your-phone"]'), `the ask at ${width} px`).toEqual([]);
+        await shot(page, `secure-ask-${width}`);
+      } else {
+        const rowId = state.name === "in-use" ? "phone-secure" : "phone-secure-stale";
+        const stopId = state.name === "in-use" ? "phone-secure-stop" : "phone-secure-stale-stop";
+        const row = page.getByTestId(rowId);
+        await expect(row).toBeVisible({ timeout: 60_000 });
+        await row.scrollIntoViewIfNeeded();
+        await page.waitForTimeout(300);
+        await noSidewaysPan(page, what);
+        await insideWindow(page, `[data-testid="${rowId}"]`, what);
+        await insideWindow(page, `[data-testid="${stopId}"]`, what);
+        expect(await sidewaysOverflow(page, '[data-testid="your-phone"]'), what).toEqual([]);
+        await expect(page.getByTestId("phone-secure-use")).toHaveCount(0);
+        await shot(page, `secure-${state.name}-${width}`);
+        // Stop asks once: its "Stop it?" is inside the window, nothing posted.
+        await page.getByTestId(stopId).click();
+        await expect(page.getByTestId(stopId)).toContainText("Stop it?");
+        await page.waitForTimeout(300);
+        await noSidewaysPan(page, `Stop it? (${what})`);
+        await insideWindow(page, `[data-testid="${stopId}"]`, `Stop it? (${what})`);
+        expect(await sidewaysOverflow(page, '[data-testid="your-phone"]'), `Stop it? (${what})`).toEqual([]);
+        await shot(page, `secure-${state.name}-stop-${width}`);
+      }
+    }
+  }
+  expect(posts).toEqual([]);
+  expect(errors).toEqual([]);
+});
