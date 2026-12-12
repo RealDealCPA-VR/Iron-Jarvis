@@ -446,6 +446,37 @@ def test_watch_reports_each_cycle_off_the_loop_and_clears_when_off():
 _BUNDLE = Path(__file__).resolve().parents[1] / "desktop" / "vendor" / "iron-proxy" / "iron-proxy.mjs"
 
 
+def _start_words(s, st: dict, tmp_path, began: float) -> str:
+    """What a start that did not answer left to read (H-20). tests.yml
+    48577401700's attempt said only "did not answer within 60 seconds; its log
+    is at <a runner's temp folder>". These words add how long the start took,
+    what proxy.json said (never its token), whether a health check answers
+    now, and the log's last lines, every line naming a token left out."""
+    from iron_jarvis.detections.redact import mask
+
+    parts = [json.dumps(st, default=str), f"start() took {time.monotonic() - began:.1f} s"]
+    desc_path = tmp_path / "ipd" / "proxy.json"
+    token = ""
+    try:
+        desc = json.loads(desc_path.read_text(encoding="utf-8"))
+        token = str(desc.get("token") or "")
+        parts.append(f"proxy.json: pid {desc.get('pid')}, url {desc.get('url')}, "
+                     f"pid alive {psutil.pid_exists(int(desc.get('pid') or 0))}")
+        health = svc_mod._health(str(desc.get("url") or ""), 5.0)
+        parts.append(f"a health check now: {'answers' if health else 'no answer in 5 s'}")
+    except FileNotFoundError:
+        parts.append("no proxy.json was written")
+    except Exception as exc:  # noqa: BLE001 — words only
+        parts.append(f"proxy.json could not be read ({type(exc).__name__})")
+    try:
+        lines = Path(s.log_path()).read_text(encoding="utf-8", errors="replace").splitlines()[-25:]
+        kept = [ln for ln in lines if "token" not in ln.lower() and (not token or token not in ln)]
+        parts.append("the log's last lines:\n" + mask("\n".join(kept)))
+    except Exception as exc:  # noqa: BLE001
+        parts.append(f"the log could not be read ({type(exc).__name__})")
+    return "; ".join(parts)
+
+
 @pytest.mark.timeout(120)
 @pytest.mark.skipif(not _BUNDLE.is_file(), reason="Iron-Proxy bundle not vendored")
 @pytest.mark.skipif(__import__("shutil").which("node") is None, reason="node is not on PATH")
@@ -464,9 +495,10 @@ def test_the_real_bundle_through_the_service(tmp_path, monkeypatch):
     monkeypatch.setattr(svc_mod._health, "__defaults__", (30.0,))
     s = IronProxyService(_cfg(tmp_path), register=False)
     assert s.bundled() is True
+    began = time.monotonic()
     st = s.start()
     try:
-        assert st["running"] is True and st["owned"] is True, json.dumps(st, default=str)
+        assert st["running"] is True and st["owned"] is True, _start_words(s, st, tmp_path, began)
         assert st["version"] == s._bundle_version() and st["version"]
         assert st["error"] is None and s._outdated is False  # executor-v1 detected
         desc = _descriptor(tmp_path)

@@ -26,6 +26,7 @@ Every request and file name here is made up.
 
 from __future__ import annotations
 
+import asyncio
 import json
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
@@ -55,12 +56,28 @@ EXPLICIT = ["read_document", "list_files", "image_info"]
 THREAD = "chat_if2_understood"
 
 
+#: The waits the reply gives the understanding step before it begins
+#: (``route.head_start_s``): 1.5 s, or 4 s (6 at most) on a model of the
+#: user's own, which "tiny" on Ollama is.
+_HEAD_STARTS = ("HEAD_START_S", "OWN_MODEL_WAIT_S", "OWN_MODEL_WAIT_MAX_S")
+
+
 @pytest.fixture()
-def desk(tmp_path):
+def desk(tmp_path, monkeypatch):
     """Both lookup settings on, a scripted model standing in for a real one
-    (route-first's own desk: the demo model is never asked)."""
+    (route-first's own desk: the demo model is never asked).
+
+    H-20: the scripted step answers at once, but on a loaded runner its own
+    preparation outlasted the reply's 4 s wait and the reply began without
+    it (Release 48118656840: "The understanding step did not answer in
+    time"). These tests pin what the record and the report say of an answer,
+    not how fast a runner prepares one: every head start gets room only a
+    broken run reaches, and the wait ends the moment the step is in. The
+    tests of a late answer set their own (``_quick_head_start``)."""
     from iron_jarvis.daemon.app import create_app
 
+    for name in _HEAD_STARTS:
+        monkeypatch.setattr(RT, name, 60.0)
     app = create_app(str(tmp_path / "home"))
     ws = tmp_path / "work"
     ws.mkdir()
@@ -71,6 +88,32 @@ def desk(tmp_path):
     J.FOUND.clear()
     yield app, ws
     J.FOUND.clear()
+
+
+def _quick_head_start(monkeypatch) -> None:
+    """A reply that begins before the step answers, whichever model it is."""
+    for name in _HEAD_STARTS:
+        monkeypatch.setattr(RT, name, 0.05)
+
+
+def _slower_than_the_products_wait(monkeypatch) -> None:
+    """A runner slower than every head start the product ships (6 s at most):
+    the reply's wait for the step runs out before the step is in, as it did
+    on Release 48118656840. Any longer wait waits for real."""
+    from iron_jarvis.daemon import chat_turn
+
+    real = chat_turn.RouteFirst.__init__
+
+    async def busy(tasks, timeout=None):
+        if timeout is not None and timeout <= 6.0:
+            return set(), set(tasks)
+        return await asyncio.wait(tasks, timeout=timeout)
+
+    def init(self, task):
+        real(self, task)
+        self.waiter = busy
+
+    monkeypatch.setattr(chat_turn.RouteFirst, "__init__", init)
 
 
 def _weak(app, monkeypatch) -> None:
@@ -314,7 +357,7 @@ async def test_a_pick_that_arrives_after_the_reply_began_is_told_in_a_note_of_ir
     lane that dropped it would say "not among this reply's tools" instead of
     the full limit."""
     app, ws = desk
-    monkeypatch.setattr(RT, "HEAD_START_S", 0.05)
+    _quick_head_start(monkeypatch)
     _weak(app, monkeypatch)
     (ws / "notes.txt").write_text("hello\n", encoding="utf-8")
 
@@ -420,8 +463,11 @@ def test_a_name_off_the_list_is_counted_and_never_kept():
 # it survives a restart; an older database gains the column
 # =========================================================================== #
 @pytest.mark.asyncio
-async def test_the_record_survives_a_restart(desk, monkeypatch):
+@pytest.mark.parametrize("runner", ["as_it_comes", "slower_than_the_products_wait"])
+async def test_the_record_survives_a_restart(desk, monkeypatch, runner):
     app, ws = desk
+    if runner == "slower_than_the_products_wait":
+        _slower_than_the_products_wait(monkeypatch)
     body, _model, start, end = await _weak_turn(app, ws, monkeypatch)
     engine = app.state.platform.engine
     _save_chat(engine, body, start=start, end=end)
@@ -564,7 +610,7 @@ async def test_a_late_pick_in_a_chat_whose_tool_list_leaves_the_lookup_out_is_to
 
     app, ws = desk
     p = app.state.platform
-    monkeypatch.setattr(RT, "HEAD_START_S", 0.05)
+    _quick_head_start(monkeypatch)
     (ws / "notes.txt").write_text("hello\n", encoding="utf-8")
 
     def first(m):

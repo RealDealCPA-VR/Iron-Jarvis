@@ -203,6 +203,9 @@ class CodeHosts:
         self.homes: list[Path] = []
         self.pids: set[int] = set()
         self.logs: list[Path] = []
+        #: H-20: tools a test's ``RemoteProcess`` started HERE (no host link):
+        #: quitting a host ends none of them, so teardown stops each.
+        self.locals: list[Any] = []
         self._before = {p.pid for p in psutil.process_iter()}
 
     def home(self, path: Path) -> Path:
@@ -226,6 +229,8 @@ class CodeHosts:
 
     def teardown(self) -> list[int]:
         self.note()
+        for local in self.locals:
+            local.stop(graceful=False)
         for h in self.homes:
             try:
                 HL.quit_host(h, 30)

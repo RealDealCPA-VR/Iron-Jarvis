@@ -413,6 +413,51 @@ def _printed(s: TerminalSession, label: str) -> int | None:
     return int(found.group(1)) if found else None
 
 
+def _watched_powershell(cwd) -> TerminalSession:
+    """A real Windows PowerShell pane in ConPTY, started with what its failure
+    words need (H-20): when it started, and each DA1 answer the session gave
+    its console (ConPTY holds the shell's output until one comes)."""
+    s = TerminalSession(
+        argv=["powershell.exe", "-NoLogo", "-NoProfile"], cwd=str(cwd), backend=B.ConPtyBackend(),
+    )
+    answers: list[float] = []
+    real = s._answer_da1
+
+    def answer() -> None:
+        answers.append(time.monotonic())
+        real()
+
+    s._answer_da1 = answer
+    s._h20 = (time.monotonic(), answers)
+    return s.start()
+
+
+def _conpty_words(s: TerminalSession) -> str:
+    """What a real pane had done when a wait for its output ran out (H-20).
+    tests.yml 48775625694 waited 60 s for TK and PING, and the failure's words
+    were the pane's text, which was EMPTY: not even a prompt. Not found in a
+    bounded look; these words say whether any byte came, whether the console's
+    DA1 question was answered, and what the shell was doing."""
+    began, answers = getattr(s, "_h20", (None, []))
+    now = time.monotonic()
+    raw = bytes(s._tail)
+    pid = getattr(s.backend, "pid", None)
+    try:
+        import psutil
+
+        p = psutil.Process(pid)
+        t = p.cpu_times()
+        shell = (f"the shell (pid {pid}) is {p.status()} with {t.user + t.system:.1f} s of CPU; "
+                 f"its children: {[c.name() for c in p.children()] or 'none'}")
+    except Exception as exc:  # noqa: BLE001 — words only
+        shell = f"the shell (pid {pid}) could not be read ({type(exc).__name__})"
+    since = f"{now - began:.1f} s after the start" if began else "after the start"
+    last = f"the last output {now - s.last_output_at:.1f} s ago" if s.last_output_at else "no output at all"
+    da1 = ", ".join(f"{a - began:.1f} s" for a in answers) if began else str(len(answers))
+    return (f"{since}: {len(raw)} bytes in {s.output_seq} chunks, {last}; DA1 answered at: {da1 or 'never'}; "
+            f"{shell}; the last bytes: {raw[-300:]!r}; its text: {s.output_tail()[-300:]!r}")
+
+
 @real_conpty
 def test_real_conpty_closing_a_pane_stops_its_hidden_process_and_never_a_window(tmp_path):
     """A real pane (PowerShell in ConPTY, in its job) starts a HIDDEN ping
@@ -432,10 +477,7 @@ def test_real_conpty_closing_a_pane_stops_its_hidden_process_and_never_a_window(
         "r.title('ij-v1333-test')\nr.after(120000, r.destroy)\nr.mainloop()\n",
         encoding="utf-8",
     )
-    s = TerminalSession(
-        argv=["powershell.exe", "-NoLogo", "-NoProfile"], cwd=str(tmp_path),
-        backend=B.ConPtyBackend(),
-    ).start()
+    s = _watched_powershell(tmp_path)
     be = s.backend
     ping = tk = None
     try:
@@ -446,9 +488,7 @@ def test_real_conpty_closing_a_pane_stops_its_hidden_process_and_never_a_window(
         )
         s.write(f"$w = Start-Process '{_ps(str(pyw))}' -ArgumentList '\"{_ps(str(win))}\"'"
                 " -PassThru; 'TK=' + $w.Id\r")
-        assert _wait(lambda: _printed(s, "TK") and _printed(s, "PING"), 60), (
-            s.output_tail()[-500:]
-        )
+        assert _wait(lambda: _printed(s, "TK") and _printed(s, "PING"), 60), _conpty_words(s)
         ping, tk = _printed(s, "PING"), _printed(s, "TK")
         # The window is up: some member below the launcher owns it.
         def window_up() -> bool:
@@ -489,10 +529,7 @@ def test_real_conpty_a_crash_record_names_the_hidden_process_and_the_boot_stops_
     console) and not the shell. The boot sweep stops only an EXACT
     (pid, start time) match."""
     psutil = pytest.importorskip("psutil")
-    s = TerminalSession(
-        argv=["powershell.exe", "-NoLogo", "-NoProfile"], cwd=str(tmp_path),
-        backend=B.ConPtyBackend(),
-    ).start()
+    s = _watched_powershell(tmp_path)
     be = s.backend
     ping = att = None
     try:
@@ -504,9 +541,7 @@ def test_real_conpty_a_crash_record_names_the_hidden_process_and_the_boot_stops_
             "$a = Start-Process -NoNewWindow ping -ArgumentList '-n','600','127.0.0.1'"
             " -PassThru; 'ATT=' + $a.Id\r"
         )
-        assert _wait(lambda: _printed(s, "ATT") and _printed(s, "PING"), 60), (
-            s.output_tail()[-500:]
-        )
+        assert _wait(lambda: _printed(s, "ATT") and _printed(s, "PING"), 60), _conpty_words(s)
         ping, att = _printed(s, "PING"), _printed(s, "ATT")
         recorded = be.background_members()
         pids = [p for p, _ in recorded]
@@ -840,17 +875,14 @@ def test_real_conpty_a_hidden_background_child_leaves_the_shell_idle_and_an_atta
     tmp_path,
 ):
     psutil = pytest.importorskip("psutil")
-    s = TerminalSession(
-        argv=["powershell.exe", "-NoLogo", "-NoProfile"], cwd=str(tmp_path),
-        backend=B.ConPtyBackend(),
-    ).start()
+    s = _watched_powershell(tmp_path)
     hid = att = None
     try:
         s.write(
             "$p = Start-Process -WindowStyle Hidden ping -ArgumentList '-n','600','127.0.0.1'"
             " -PassThru; 'HID=' + $p.Id\r"
         )
-        assert _wait(lambda: _printed(s, "HID"), 60), s.output_tail()[-500:]
+        assert _wait(lambda: _printed(s, "HID"), 60), _conpty_words(s)
         hid = _printed(s, "HID")
         assert hid in [c.pid for c in psutil.Process(s.shell_pid).children()]
         s._child_check = None
@@ -859,7 +891,7 @@ def test_real_conpty_a_hidden_background_child_leaves_the_shell_idle_and_an_atta
             "$a = Start-Process -NoNewWindow ping -ArgumentList '-n','600','127.0.0.1'"
             " -PassThru; 'ATT=' + $a.Id\r"
         )
-        assert _wait(lambda: _printed(s, "ATT"), 60), s.output_tail()[-500:]
+        assert _wait(lambda: _printed(s, "ATT"), 60), _conpty_words(s)
         att = _printed(s, "ATT")
         s._child_check = None
         assert s._shell_is_idle() is False  # this one shares the pane's console

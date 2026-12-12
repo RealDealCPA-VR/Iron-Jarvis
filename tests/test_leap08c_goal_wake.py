@@ -97,13 +97,42 @@ async def _goal(p, wake_on, **kw):
     )
 
 
-async def _waker(p):
+async def _waker(p, **kw):
     import asyncio
 
-    waker = W.GoalWaker(p)
+    waker = W.GoalWaker(p, **kw)
     waker.start(asyncio.get_running_loop())
     await waker.settle()
     return waker
+
+
+class _Parked:
+    """The waker loop's waits (its ``sleeper``) for a test that looks with
+    ``tick()`` itself: every wait parks until the waker stops (its task is
+    cancelled), so the test's look is the only one. ``parks`` counts them.
+
+    H-20: without it the loop, kicked by a refresh nobody awaits (a goal's
+    record changed on a worker thread: ``note_changed``), looked on the
+    test's clock between the clock's move past the gap and the test's own
+    ``tick()``, and started the held try itself: ``out["held"]`` was [] while
+    that try ran (tests.yml 48639276548)."""
+
+    def __init__(self) -> None:
+        self.parks = 0
+
+    async def __call__(self, seconds: float, kicks: bool) -> None:
+        self.parks += 1
+        await asyncio.Event().wait()
+
+
+async def _until(fn, seconds: float = 30.0):
+    """Wait for what the test is about to assert (a liveness bound, never a speed claim)."""
+    import time
+
+    end = time.monotonic() + seconds
+    while not fn():
+        assert time.monotonic() < end, "waited 30 s"
+        await asyncio.sleep(0.01)
 
 
 async def _email(p, subject):
@@ -146,11 +175,18 @@ async def test_a_matching_start_wakes_one_try_that_says_why_fenced_and_careful(d
         await waker.stop()
 
 
-async def test_two_starts_inside_the_gap_start_one_try_and_the_held_one_starts_once_after(desk, monkeypatch):
+@pytest.mark.parametrize("order", ["as_it_comes", "the_loop_kicked_past_the_gap"])
+async def test_two_starts_inside_the_gap_start_one_try_and_the_held_one_starts_once_after(desk, monkeypatch, order):
+    """The test's ``tick()`` is the waker's only look (``_Parked``). The
+    second order kicks the loop once the clock has passed the gap and waits
+    until it either looked or is parked: a loop that could look there takes
+    the held start before the test does (H-20)."""
     app, p, clock = desk
     monkeypatch.setattr(p.orchestrator, "run_session", _completing_run(p))
     goal = await _goal(p, [{"kind": "email", "match": "invoice"}])
-    waker = await _waker(p)
+    parked = _Parked()
+    looks: list = []
+    waker = await _waker(p, sleeper=parked, on_tick=lambda ok, exc: looks.append(ok))
     try:
         await _email(p, "Invoice 1")
         await waker.settle()
@@ -169,10 +205,14 @@ async def test_two_starts_inside_the_gap_start_one_try_and_the_held_one_starts_o
         assert out["held"] == [] and len(_tries(p, goal.id)) == 1, "not before the gap has passed"
 
         clock[0] = T0 + timedelta(seconds=W.MIN_GAP_S + 1)
+        if order == "the_loop_kicked_past_the_gap":
+            waker._kick()  # what a refresh nobody awaits does
+            await _until(lambda: looks or (waker.loop_running() and parked.parks))
         out = await waker.tick()
         await waker.settle()
         tries = _tries(p, goal.id)
         assert out["held"] == [goal.id] and len(tries) == 2
+        assert looks == [], "the waker's loop looked on the test's clock"
         assert "Invoice 2" in tries[1].task
         st = p.goal_engine.store.get(goal.id).decoded_wake_state()
         assert (st["heard"], st["ran"]) == (2, 2) and not st.get("held")

@@ -25,7 +25,26 @@ class BlockingMock(MockLLMAdapter):
         return await super().complete(**kw)
 
 
-async def _until(predicate, *, what: str, timeout: float = 10.0) -> None:
+def _awaiting(task) -> str:
+    """Where a task's coroutine chain is parked: each frame's function and
+    line, outermost first (``Task.get_stack`` gives one frame for a suspended
+    coroutine; this follows ``cr_await`` down)."""
+    if task is None:
+        return "no task"
+    if task.done():
+        return "the task has ended"
+    out, coro = [], task.get_coro()
+    while coro is not None and len(out) < 40:
+        frame = getattr(coro, "cr_frame", None) or getattr(coro, "gi_frame", None)
+        if frame is not None:
+            out.append(f"{Path(frame.f_code.co_filename).name}:{frame.f_lineno} {frame.f_code.co_name}")
+        else:  # a future or a task, the end of what a frame can show
+            out.append(f"a {type(coro).__name__}")
+        coro = getattr(coro, "cr_await", None) or getattr(coro, "gi_yieldfrom", None)
+    return " > ".join(out) or "no frame"
+
+
+async def _until(predicate, *, what: str, timeout: float = 10.0, more=None) -> None:
     """Wait for the condition a test is about to ASSERT — never for a clock.
 
     v1.257.0: these tests slept a fixed 0.05 s between starting a background run
@@ -41,11 +60,12 @@ async def _until(predicate, *, what: str, timeout: float = 10.0) -> None:
         if predicate():
             return
         if time.monotonic() >= deadline:
-            raise AssertionError(f"timed out after {timeout:g}s waiting for {what}")
+            words = f"; {more()}" if more is not None else ""
+            raise AssertionError(f"timed out after {timeout:g}s waiting for {what}{words}")
         await asyncio.sleep(0.01)
 
 
-async def _until_run_row(platform, session_id: str) -> None:
+async def _until_run_row(platform, session_id: str, task=None) -> None:
     """Wait until the run is UNDERWAY: its AgentRun row exists and has moved
     past CREATED — which is what the old comment "let the run reach the blocking
     await" actually meant.
@@ -73,7 +93,14 @@ async def _until_run_row(platform, session_id: str) -> None:
             rows = list(db.exec(select(AgentRun).where(AgentRun.session_id == session_id)))
         return bool(rows) and any(r.state is not AgentState.CREATED for r in rows)
 
-    await _until(underway, what=f"session {session_id}'s run to get past CREATED")
+    def seen() -> str:
+        # H-20: tests.yml 47226410594 ran out here with nothing but
+        # "session.created" in the log; these words say where the run was.
+        with session_scope(platform.engine) as db:
+            states = [r.state.value for r in db.exec(select(AgentRun).where(AgentRun.session_id == session_id))]
+        return f"its rows: {states or 'none'}; the run was waiting at: {_awaiting(task)}"
+
+    await _until(underway, what=f"session {session_id}'s run to get past CREATED", more=seen)
 
 
 async def test_cancel_running_session(platform):
@@ -92,7 +119,7 @@ async def test_cancel_running_session(platform):
     # so shrinking this to `sleep(0)` stays green — the mutation that
     # falsifies THIS wait is deleting it. (The sibling test below needs more:
     # the AgentRun row itself, which is why both share this helper.)
-    await _until_run_row(platform, sess.id)
+    await _until_run_row(platform, sess.id, task)
 
     orch.cancel_session(sess.id)
     with pytest.raises(asyncio.CancelledError):
@@ -115,7 +142,7 @@ async def test_cancel_settles_agent_run(platform):
     sess = await orch.create_session("x", AgentType.BUILDER, provider="blk3")
     task = asyncio.create_task(orch.run_session(sess.id))
     orch.register_running(sess.id, task)
-    await _until_run_row(platform, sess.id)
+    await _until_run_row(platform, sess.id, task)
     orch.cancel_session(sess.id)
     with pytest.raises(asyncio.CancelledError):
         await task

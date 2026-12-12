@@ -119,13 +119,32 @@ def test_the_desktop_reads_the_hosts_record_and_refuses_a_broken_one(tmp_path):
     assert got["no_token"] is None and got["bad_port"] is None
 
 
+#: How long this test gives the code host to come up: room only a broken
+#: run reaches (the product's own wait, ``hostlink.START_WAIT_S``, is 20 s).
+_HOST_UP_S = 90.0
+
+
 @requires_node
 @pytest.mark.skipif(sys.platform != "win32", reason="the product's restart path is Windows")
-@pytest.mark.timeout(120)
-def test_quit_from_the_desktop_stops_a_real_host_and_its_tool(hosts, tmp_path):
+@pytest.mark.timeout(180)
+@pytest.mark.parametrize("host_start", ["as_it_comes", "slower_than_the_products_wait"])
+def test_quit_from_the_desktop_stops_a_real_host_and_its_tool(hosts, tmp_path, monkeypatch, host_start):
+    """H-20: tests.yml 48566863393 saw the host gone and the tool alive 20 s
+    after the quit, and the fixture could not end it either: the tool was
+    the TEST's child. A host slower to come up than the product's 20 s wait
+    makes ``RemoteProcess.start`` run the tool here instead (by design: the
+    tool still starts), and quitting the host then ends nothing of it. The
+    test starts the host itself first, with its own bound, and checks the
+    tool runs in it. ``slower_than_the_products_wait``: the product's wait
+    is 0 s, so a tool that was not given the host's link runs here."""
     import asyncio
 
+    if host_start == "slower_than_the_products_wait":
+        monkeypatch.setitem(HL.link_for.__kwdefaults__, "wait_s", 0.0)
     home = hosts.home(tmp_path / "home")
+    assert HL.link_for(home, start=True, wait_s=_HOST_UP_S) is not None, (
+        f"the code host did not come up within {_HOST_UP_S:.0f} s"
+    )
     tool_py = tmp_path / "tool.py"
     tool_py.write_text("import sys\nfor line in sys.stdin:\n    pass\n", encoding="utf-8")
     proc = HL.RemoteProcess([sys.executable, str(tool_py)], env=dict(os.environ), cwd=str(tmp_path), name="t",
@@ -133,6 +152,9 @@ def test_quit_from_the_desktop_stops_a_real_host_and_its_tool(hosts, tmp_path):
     proc.start(asyncio.new_event_loop(), lambda o: None, lambda c: None)
     hosts.note()
     hosts.pids.add(proc.pid)
+    if proc.local is not None:
+        hosts.locals.append(proc.local)
+    assert proc.in_host, "the tool was started by this test, not by the code host (no link to it)"
     host = CH.read_record(home)["pid"]
     out = _node(_lifted() + f"\nquitCodeHost({json.dumps(str(home))}, 15000).then((v) => "
                 "console.log(JSON.stringify({answered: v})));", tmp_path)

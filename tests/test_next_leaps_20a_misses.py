@@ -72,6 +72,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
 from datetime import timedelta
 
 import pytest
@@ -122,6 +123,68 @@ BUDGET_SAID = (
 FILL = "Fake" + "Example" + "0123456789" + "NotReal"
 
 
+class _Keeps:
+    """Every miss kept (``misses.keep``), counted as it starts and as it
+    ends, so a read of the kept rows waits for the writes it reads.
+
+    H-20: a lane waits at most ``chat_turn.MISS_KEEP_S`` (2 s) for its keep
+    and the write goes on after that; on a loaded Linux runner the keep took
+    longer ("keeping a request ... took longer than 2 s") and the test read
+    the rows before the third one was written (Linux release 48137438833:
+    ``assert 1 == 2``). ``hold`` (a ``threading.Event``) makes every keep
+    wait until the test reads: the order that run had, every time."""
+
+    def __init__(self) -> None:
+        self.cv = threading.Condition()
+        self.started = 0
+        self.ended = 0
+        self.hold: "threading.Event | None" = None
+
+    def wrap(self, real):
+        def keep(*args, **kwargs):
+            with self.cv:
+                self.started += 1
+                self.cv.notify_all()
+                hold = self.hold
+            try:
+                if hold is not None:
+                    hold.wait(10)
+                return real(*args, **kwargs)
+            finally:
+                with self.cv:
+                    self.ended += 1
+                    self.cv.notify_all()
+
+        return keep
+
+    def begun(self, n: int) -> None:
+        with self.cv:
+            assert self.cv.wait_for(lambda: self.started >= n, timeout=60), f"keep {n} never began"
+
+    def written(self) -> None:
+        """The test reads now: a held keep goes on, and every keep begun is waited for."""
+        if self.hold is not None:
+            self.hold.set()
+        with self.cv:
+            assert self.cv.wait_for(lambda: self.ended == self.started, timeout=60), (
+                f"{self.started - self.ended} kept miss(es) still being written after 60 s"
+            )
+
+
+_KEEPS: "list[_Keeps]" = []
+
+
+@pytest.fixture(autouse=True)
+def _count_keeps(monkeypatch):
+    from iron_jarvis.capability_search import misses as M
+
+    keeps = _Keeps()
+    monkeypatch.setattr(M, "keep", keeps.wrap(M.keep))
+    _KEEPS.append(keeps)
+    yield keeps
+    _KEEPS.remove(keeps)
+
+
 @pytest.fixture()
 def desk(tmp_path):
     app = create_app(str(tmp_path / "home"))
@@ -135,7 +198,9 @@ def desk(tmp_path):
 
 def _misses(app) -> list[dict]:
     """The kept misses, read with plain SQL (no import of the module that
-    keeps them), oldest first."""
+    keeps them), oldest first, once every keep begun has been written."""
+    for keeps in _KEEPS:
+        keeps.written()
     with session_scope(app.state.platform.engine) as db:
         try:
             rows = db.exec(sql(
@@ -180,6 +245,8 @@ async def _asgi(app, method: str, path: str, payload: dict | None = None) -> tup
 
 
 async def _missing_items(app) -> list[dict]:
+    for keeps in _KEEPS:
+        await asyncio.to_thread(keeps.written)
     status, inbox = await _asgi(app, "GET", "/improvements")
     assert status == 200, inbox
     return [i for i in inbox["items"] if i["kind"] == "missing"]
@@ -1111,18 +1178,30 @@ async def test_three_fax_asks_in_different_words_make_one_group_and_show_on_impr
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("order", ["as_it_comes", "written_after_the_reply"])
 @pytest.mark.parametrize("lane", ["stream", "post"])
-async def test_try_again_with_the_same_words_in_the_same_chat_is_one_ask(desk, lane):
+async def test_try_again_with_the_same_words_in_the_same_chat_is_one_ask(desk, lane, order, _count_keeps,
+                                                                        monkeypatch):
     """Review round 3 (should): the chat page's Try again resends the same
     words as a new turn. One real ask and its Try again are ONE ask: one
     row, nothing listed. The control: the same words in another chat are a
-    second ask."""
+    second ask. ``written_after_the_reply`` (H-20): the third keep is written
+    only once its reply went out, past the lane's own wait."""
     app, ws = desk
     for _ in range(2):
         await _turn(app, ws, lane, FAX_ASKS[0], _lookup_then_say(FAX_QUERIES[0], FAX_LIMIT), thread_id="thread-one")
     assert [r["words"] for r in _misses(app)] == [FAX_ASKS[0]], _misses(app)
     assert await _missing_items(app) == []
+    before = _count_keeps.started
+    if order == "written_after_the_reply":
+        from iron_jarvis.daemon import chat_turn
+
+        monkeypatch.setattr(chat_turn, "MISS_KEEP_S", 0.05)
+        _count_keeps.hold = threading.Event()
     await _turn(app, ws, lane, FAX_ASKS[0], _lookup_then_say(FAX_QUERIES[0], FAX_LIMIT), thread_id="thread-two")
+    if _count_keeps.hold is not None:
+        await asyncio.to_thread(_count_keeps.begun, before + 1)
+        assert _count_keeps.ended == before, "the keep is still held: its reply went out first"
     assert len(_misses(app)) == 2, _misses(app)
     items = await _missing_items(app)
     assert [i["title"] for i in items] == ["Asked 2 times, no tool: send a fax"], items
