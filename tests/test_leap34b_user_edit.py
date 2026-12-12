@@ -692,6 +692,7 @@ def test_the_lines_routes_keep_the_canvas_gates(app, tmp_path):
         "Quarterly report", "Fees are 100 a month.", "Item | Q1 | Q2", "Fees | 100 | 200", "Closing words.",
         "Header: Letterhead",
     ]
+    assert re.fullmatch(r"[0-9a-f]{64}", got["unread"])
 
 
 W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
@@ -848,6 +849,358 @@ def test_a_header_word_renames_moves_no_line_and_a_second_section_is_read_too(ap
         for n, data in renamed.items():
             z.writestr(n, data)
     assert compare_lines(g) == (lines, False)
+
+
+# ------------------------------------- round 4: what no line used to read ---
+
+NO_CHANGE = "No words changed in version 2 compared with version 1 (only the look or the settings may differ)."
+OTHER_CHANGE = (
+    "The words Compare reads are the same in version 2 and version 1, but something else in the file "
+    "changed that Compare does not read, such as a picture, a link or embedded content."
+)
+
+
+def _compare_two(a, platform, ctx, f: Path, before: bytes, after: bytes):
+    """Keep *before* and *after* as versions 1 and 2 of *f* (which holds
+    *after*), then compare them in the chat and read both ``/lines`` routes."""
+    home = platform.config.home
+    f.write_bytes(after)
+    V.record(platform.engine, home, f, before, made_by="you", words=V.FIRST_WORDS)
+    V.record(platform.engine, home, f, after, made_by="you", words=V.CHANGED_WORDS)
+    res = call(platform, ctx, "document_versions", {"path": str(f), "compare": 2})
+    assert res.ok, res.error
+    client = TestClient(a)
+    rows = V.versions_of(platform.engine, f)
+    one = client.get(f"/documents/versions/{rows[0].id}/lines").json()
+    two = client.get(f"/documents/versions/{rows[1].id}/lines").json()
+    now = client.get("/documents/lines", params={"path": str(f)}).json()
+    assert now["lines"] == two["lines"] and now["unread"] == two["unread"]
+    return res, one, two
+
+
+def _rezip(path: Path, edit) -> None:
+    with zipfile.ZipFile(path) as z:
+        items = {i.filename: z.read(i.filename) for i in z.infolist()}
+    edit(items)
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+        for n, data in items.items():
+            z.writestr(n, data)
+
+
+def _sym_run(code: str):
+    from docx.oxml import parse_xml
+
+    return parse_xml(f'<w:r xmlns:w="{W_NS}"><w:sym w:font="Wingdings" w:char="{code}"/></w:r>')
+
+
+def _png(rgb: "tuple[int, int, int]") -> bytes:
+    """A two-pixel picture of one colour (the same size whatever the colour)."""
+    import struct
+    import zlib
+
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
+
+    raw = b"\x00" + bytes(rgb) * 2
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 2, 1, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+
+
+#: Text a Word file keeps as a file of its own (Word's "alternative format"
+#: chunks), by content type, with the word that changes.
+CHUNKS = {
+    "an HTML chunk": ("text/html", "<html><head><title>Kept</title></head><body><p>Hello {w}</p></body></html>"),
+    "an RTF chunk": ("application/rtf",
+                     r"{\rtf1\ansi{\fonttbl{\f0 Arial;}}{\colortbl;\red0\green0\blue0;}\f0\fs20 Hello {w}\par}"),
+    "a plain text chunk": ("text/plain", "Hello {w}"),
+    "a web archive chunk": ("message/rfc822", (
+        'MIME-Version: 1.0\r\nContent-Type: multipart/related; boundary="b1"\r\n\r\n--b1\r\n'
+        'Content-Type: text/html; charset="utf-8"\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n'
+        "<html><body><p>Hello=20{w}</p></body></html>\r\n--b1--\r\n"
+    )),
+}
+
+
+def _round4_file(ws: Path, kind: str, side: str) -> "tuple[Path, bytes]":
+    """The file of *kind* (version A or B): the words read the same apart
+    from what *kind* changes."""
+    if kind == "markdown that is not UTF-8":
+        f = ws / "prices.md"
+        data = ("Price: 100 " + ("\x80" if side == "A" else "\xa3") + "\n").encode("latin-1")
+        return f, data
+    f = ws / "round4.docx"
+    d = docx.Document()
+    d.add_paragraph("The body stays the same.")
+    code = "F0A8" if side == "A" else "F0FE"  # Wingdings: an empty box, a ticked box
+    if kind == "a symbol in the body":
+        d.add_paragraph("Done: ")._p.append(_sym_run(code))
+    elif kind == "a symbol in a table":
+        t = d.add_table(rows=1, cols=2)
+        t.cell(0, 0).text = "Done"
+        t.cell(0, 1).paragraphs[0]._p.append(_sym_run(code))
+    elif kind == "a symbol in a header":
+        hp = d.sections[0].header.paragraphs[0]
+        hp.text = "Done: "
+        hp._p.append(_sym_run(code))
+    elif kind == "a picture swapped":
+        import io
+
+        d.add_picture(io.BytesIO(_png((255, 0, 0) if side == "A" else (0, 128, 0))))
+    elif kind == "a link's address":
+        from docx.opc.constants import RELATIONSHIP_TYPE as RT
+        from docx.oxml import parse_xml
+
+        rid = d.part.relate_to(f"https://example.com/{side.lower()}", RT.HYPERLINK, is_external=True)
+        p = d.add_paragraph("See ")
+        p._p.append(parse_xml(
+            f'<w:hyperlink xmlns:w="{W_NS}" xmlns:r="{REL[:-1]}" r:id="{rid}"><w:r><w:t>the site</w:t></w:r>'
+            "</w:hyperlink>"
+        ))
+    elif kind == "a word made bold":
+        p = d.add_paragraph("Fees are ")
+        p.add_run("100").bold = side == "B"
+        p.add_run(" a month.")
+    elif kind == "Word's own marks":
+        from docx.oxml import parse_xml
+
+        p = d.add_paragraph()
+        if side == "B":  # what Word writes on a save: ids, spelling marks, its "_GoBack" bookmark
+            p._p.set(qn("w:rsidR"), "00AB12CD")
+            p._p.set("{http://schemas.microsoft.com/office/word/2010/wordml}paraId", "1A2B3C4D")
+            p._p.append(parse_xml(f'<w:proofErr xmlns:w="{W_NS}" w:type="spellStart"/>'))
+            p.add_run("Fees are ")._r.set(qn("w:rsidR"), "00112233")
+            p._p.append(parse_xml(f'<w:bookmarkStart xmlns:w="{W_NS}" w:id="0" w:name="_GoBack"/>'))
+            p._p.append(parse_xml(f'<w:bookmarkEnd xmlns:w="{W_NS}" w:id="0"/>'))
+            p.add_run("100 a month.")
+            p._p.append(parse_xml(f'<w:proofErr xmlns:w="{W_NS}" w:type="spellEnd"/>'))
+        else:
+            p.add_run("Fees are 100 a month.")
+    d.save(str(f))
+    if kind in CHUNKS:
+        ctype, text = CHUNKS[kind]
+        _add_part(f, "afchunk.dat", ctype, "aFChunk", text.replace("{w}", side))
+
+        def put_chunk(items: dict) -> None:
+            body = items["word/document.xml"].decode()
+            items["word/document.xml"] = body.replace(
+                "<w:sectPr", f'<w:altChunk xmlns:r="{REL[:-1]}" r:id="rIdZ34"/><w:sectPr', 1
+            ).encode()
+
+        _rezip(f, put_chunk)
+    elif kind == "a part that cannot be read":
+        _add_part(f, "notes.xml", "application/vnd.example.notes+xml", "customNotes", f"<notes><n>{side}</notes")
+    elif kind == "an embedded file":
+        _add_part(f, "embeddings/data.bin", "application/vnd.openxmlformats-officedocument.oleObject",
+                  "oleObject", f"OLE data {side}")
+    return f, f.read_bytes()
+
+
+#: Changes Compare now reads as lines: (the line before, the line after).
+READ_AS_LINES = {
+    "a symbol in the body": ("Done: [symbol: Wingdings 168]", "Done: [symbol: Wingdings 254]"),
+    "a symbol in a table": ("Done | [symbol: Wingdings 168]", "Done | [symbol: Wingdings 254]"),
+    "a symbol in a header": ("Header: Done: [symbol: Wingdings 168]", "Header: Done: [symbol: Wingdings 254]"),
+    **{k: ("Other text: Hello A", "Other text: Hello B") for k in CHUNKS},
+    "markdown that is not UTF-8": ("Price: 100 €", "Price: 100 £"),
+}
+
+
+@pytest.mark.parametrize("kind", list(READ_AS_LINES))
+def test_a_symbol_an_embedded_text_or_a_byte_that_is_not_utf8_is_read_as_a_line(app, kind):
+    """34-b review (round 4): a box ticked with Insert > Symbol (``w:sym``),
+    text Word keeps as a chunk of HTML, RTF, plain text or a web archive, and
+    a markdown file's byte that is not UTF-8 (a euro sign changed to a pound
+    sign) used to read as the same lines, so the chat and the canvas said "No
+    words changed". Each is now a line of its own, in the chat and in both
+    ``/lines`` routes."""
+    a, platform, ctx, _p = app
+    ws = Path(ctx.workspace)
+    f, before = _round4_file(ws, kind, "A")
+    _f, after = _round4_file(ws, kind, "B")
+    res, one, two = _compare_two(a, platform, ctx, f, before, after)
+    gone, new = READ_AS_LINES[kind]
+    said = res.output.splitlines()
+    assert "No words changed" not in res.output and OTHER_CHANGE not in res.output, res.output[-600:]
+    assert f"- {gone}" in said and f"+ {new}" in said, res.output[-600:]
+    assert gone in one["lines"] and new in two["lines"] and gone not in two["lines"]
+
+
+#: Changes no line reads: the words stay the same, and the unread mark says
+#: something else changed.
+UNREAD_KINDS = ["a picture swapped", "a link's address", "a part that cannot be read", "an embedded file"]
+
+
+@pytest.mark.parametrize("kind", UNREAD_KINDS)
+def test_a_change_compare_does_not_read_is_never_called_no_change(app, kind):
+    """34-b review (round 4): the kind closed at the sentence. When the lines
+    are the same but anything Compare does not read differs (beyond the
+    look, the settings and the properties: a picture's bytes, a link's
+    address, a part that cannot be read, an embedded file), the chat and the
+    canvas's marks say so, never "No words changed"."""
+    a, platform, ctx, _p = app
+    ws = Path(ctx.workspace)
+    f, before = _round4_file(ws, kind, "A")
+    _f, after = _round4_file(ws, kind, "B")
+    assert before != after
+    res, one, two = _compare_two(a, platform, ctx, f, before, after)
+    assert one["lines"] == two["lines"]
+    assert one["unread"] != two["unread"] and re.fullmatch(r"[0-9a-f]{64}", one["unread"])
+    assert OTHER_CHANGE in res.output and "No words changed" not in res.output, res.output[-600:]
+    if kind == "a part that cannot be read":
+        # Plain words on screen, never a hash.
+        assert "Other text: (a part Compare could not read)" in two["lines"]
+        assert not any(re.search(r"[0-9a-f]{12}", line) for line in two["lines"])
+
+
+LOOK_KINDS = ["a word made bold", "Word's own marks", "markdown line ends"]
+
+
+@pytest.mark.parametrize("kind", LOOK_KINDS)
+def test_a_change_to_the_look_alone_still_says_no_words_changed(app, kind):
+    """The mark leaves the look out: a word made bold, the ids, spelling
+    marks and "_GoBack" bookmark Word writes on every save, and a markdown
+    file's line ends, blank lines and byte order mark give the same mark,
+    so "No words changed" is still said where it is true."""
+    a, platform, ctx, _p = app
+    ws = Path(ctx.workspace)
+    if kind == "markdown line ends":
+        f = ws / "notes.md"
+        before = b"# Notes\n\nFees are 100 a month.\n"
+        after = b"\xef\xbb\xbf# Notes\r\n\r\n\r\nFees are 100 a month.\r\n\r\n"
+    else:
+        f, before = _round4_file(ws, kind, "A")
+        _f, after = _round4_file(ws, kind, "B")
+    assert before != after
+    res, one, two = _compare_two(a, platform, ctx, f, before, after)
+    assert one["lines"] == two["lines"] and one["unread"] == two["unread"]
+    assert NO_CHANGE in res.output, res.output[-600:]
+
+
+# ----------------------------------------- round 4: both diffs are bounded ---
+
+
+def _bounded_spy(monkeypatch) -> "list[tuple[int, int]]":
+    """Every ``difflib`` comparison of two lists, by size; one bigger than
+    ``DIFF_PIECE_MAX`` a side fails at once (before it can run for minutes)."""
+    import difflib
+
+    real = difflib.SequenceMatcher
+    seen: list[tuple[int, int]] = []
+
+    def spy(isjunk=None, a="", b="", autojunk=True):
+        if isinstance(a, list) and isinstance(b, list):
+            assert len(a) <= V.DIFF_PIECE_MAX and len(b) <= V.DIFF_PIECE_MAX, (len(a), len(b))
+            seen.append((len(a), len(b)))
+        return real(isjunk, a, b, autojunk)
+
+    monkeypatch.setattr(difflib, "SequenceMatcher", spy)
+    return seen
+
+
+def _valid(ops, a, b) -> None:
+    """The opcodes cover both sides once, in order, and "equal" is equal."""
+    i = j = 0
+    for tag, i1, i2, j1, j2 in ops:
+        assert (i1, j1) == (i, j), ops
+        if tag == "equal":
+            assert a[i1:i2] == b[j1:j2]
+        i, j = i2, j2
+    assert (i, j) == (len(a), len(b))
+
+
+def _rewritten(n: int, side: str) -> "list[str]":
+    """*n* lines, every other one "." (repeated, as blank lines are), the
+    rest different on each side: difflib's worst case."""
+    return ["Same first line."] + ["." if i % 2 else f"{side} line {i}." for i in range(1, n)]
+
+
+def test_the_chats_compare_of_a_long_rewritten_document_is_bounded(app, monkeypatch):
+    """34-b review (round 4): every line of a 5,000-line version rewritten,
+    with a repeated line between each, took difflib 202 s while the chat's
+    turn waited. The diff now gives difflib at most ``DIFF_PIECE_MAX`` lines a
+    side and ``DIFF_CELLS_MAX`` in all; what is left is one change, every
+    line of both sides once. One changed line in the same long version is
+    still exactly one line."""
+    a, platform, ctx, _p = app
+    seen = _bounded_spy(monkeypatch)
+    f = Path(ctx.workspace) / "long.md"
+    before = "\n".join(_rewritten(5000, "Old")).encode() + b"\n"
+    after = "\n".join(_rewritten(5000, "New")).encode() + b"\n"
+    res, one, two = _compare_two(a, platform, ctx, f, before, after)
+    assert len(one["lines"]) == len(two["lines"]) == 5000
+    # The first two lines and the last are the same; the 4,997 between, each side once.
+    assert res.data["compare"]["removed"] == res.data["compare"]["added"] == 4997
+    assert "No words changed" not in res.output and "- Old line 2." in res.output.splitlines()
+    assert sum(x * y for x, y in seen) <= V.DIFF_CELLS_MAX
+    one_line = _rewritten(5000, "Old")
+    one_line[2501] = "Changed in another program."
+    V.record(platform.engine, platform.config.home, f, "\n".join(one_line).encode() + b"\n",
+             made_by="you", words=V.CHANGED_WORDS)
+    res = call(platform, ctx, "document_versions", {"path": str(f), "compare": 3})
+    assert res.data["compare"] == {"n": 3, "before": 2, "removed": 4997, "added": 4997, "more": 9794, "cut": False}
+    V.record(platform.engine, platform.config.home, f, before, made_by="you", words=V.CHANGED_WORDS)
+    res = call(platform, ctx, "document_versions", {"path": str(f), "compare": 4})
+    assert res.data["compare"]["removed"] == res.data["compare"]["added"] == 1
+    assert "- Changed in another program." in res.output.splitlines()
+
+
+def test_the_bounded_diff_keeps_to_its_budget_and_gives_every_line_once(monkeypatch):
+    """Sixty stretches of difflib's worst case, between lines that occur once
+    on each side: the anchors cut them apart, difflib gets stretches until
+    ``DIFF_CELLS_MAX`` is spent, and the rest are each one change."""
+    seen = _bounded_spy(monkeypatch)
+    a: list[str] = []
+    b: list[str] = []
+    for k in range(60):
+        a += [f"Anchor {k}."] + ["." if i % 2 == 0 else f"a{k} line {i}" for i in range(150)]
+        b += [f"Anchor {k}."] + ["." if i % 2 == 0 else f"b{k} line {i}" for i in range(150)]
+    ops = V.bounded_opcodes(a, b)
+    _valid(ops, a, b)
+    assert sum(x * y for x, y in seen) <= V.DIFF_CELLS_MAX
+    assert 0 < len(seen) < 60  # some stretches went to difflib, the rest are one change each
+    kept = {a[i] for tag, i1, i2, _j1, _j2 in ops if tag == "equal" for i in range(i1, i2)}
+    assert all(f"Anchor {k}." in kept for k in range(60))
+
+
+@pytest.mark.parametrize("a,b", [
+    ([], []), (["x"], []), ([], ["y"]), (["x", "y", "z"], ["x", "q", "z"]),
+    (list("abcabba"), list("cbabac")), ([".", "."] * 300, [".", "!"] * 300),
+])
+def test_the_bounded_diff_is_difflibs_answer_on_small_inputs(a, b):
+    ops = V.bounded_opcodes(a, b)
+    _valid(ops, a, b)
+    changed = sum(i2 - i1 + j2 - j1 for tag, i1, i2, j1, j2 in ops if tag != "equal")
+    import difflib
+
+    best = sum(i2 - i1 + j2 - j1 for tag, i1, i2, j1, j2 in
+               difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes() if tag != "equal")
+    assert changed <= best or len(a) > V.DIFF_PIECE_MAX
+
+
+def test_retyping_a_long_paragraph_is_bounded_and_saves_what_was_typed(app, monkeypatch):
+    """34-b review (round 4): the word diff of what the user types runs under
+    the file's lock; a 19,000-character paragraph retyped word for word took
+    59 s. It is bounded the same way, and the paragraph reads what was typed."""
+    a, _platform, ctx, _p = app
+    old = " ".join(f"w{i}" for i in range(1500))  # 3,000 words and spaces a side, under WORD_DIFF_MAX in all
+    new = " ".join(f"v{i}" for i in range(1500))
+    assert len(old) + len(new) < U.WORD_DIFF_MAX
+    seen = _bounded_spy(monkeypatch)
+    changes = U._changes(old, new)
+    assert sum(x * y for x, y in seen) <= V.DIFF_CELLS_MAX
+    text = old
+    for start, end, mid in reversed(changes):
+        text = text[:start] + mid + text[end:]
+    assert text == new
+    f = Path(ctx.workspace) / "long-paragraph.docx"
+    d = docx.Document()
+    d.add_paragraph(old)
+    d.save(str(f))
+    seen.clear()
+    got = type_in(TestClient(a), f, "p:1", new)
+    assert got.status_code == 200, got.text
+    assert block(f, "p:1")["text"] == new
+    assert sum(x * y for x, y in seen) <= V.DIFF_CELLS_MAX
 
 
 def test_a_file_changed_outside_the_canvas_is_kept_with_words_that_say_so(app):

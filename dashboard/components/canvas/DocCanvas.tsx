@@ -91,8 +91,10 @@ export type CanvasTree = {
 /** 34-b review: a file or a kept version line by line, read WHOLE by the
  *  daemon (GET /documents/lines, /documents/versions/{id}/lines: the reader
  *  the chat's compare uses too), never the capped block tree. `cut`: even
- *  that read stopped early (a very long document). */
-export type CanvasLines = { lines: string[]; cut: boolean };
+ *  that read stopped early (a very long document). `unread` (round 4): a mark
+ *  of what the lines leave out besides the look, the settings and the
+ *  properties; "No words changed" is said only over two equal marks. */
+export type CanvasLines = { lines: string[]; cut: boolean; unread?: string };
 
 /** 34-b: what is being typed into: a block, or one cell of a table (from 1),
  *  and where it was double-clicked (to put the caret there). */
@@ -338,7 +340,10 @@ export function DocCanvas({ path, onClose }: { path: string; onClose: () => void
   const [copied, setCopied] = useState(false);
   const [listOpen, setListOpen] = useState(false);
   // `cut`: how many lines were read of a version too long to read whole (0: all).
-  const [compare, setCompare] = useState<{ title: string; lines: DiffLine[]; cut: number } | null>(null);
+  // `other`: something Compare does not read differs (the two `unread` marks).
+  const [compare, setCompare] = useState<{ title: string; lines: DiffLine[]; cut: number; other: boolean } | null>(
+    null,
+  );
   const [comparing, setComparing] = useState(false);
   const typingElRef = useRef<HTMLElement | null>(null);
   const typingRef = useRef<Typing | null>(null);
@@ -687,7 +692,9 @@ export function DocCanvas({ path, onClose }: { path: string; onClose: () => void
     const read = (v: CanvasVersion) => get<CanvasLines>(`/documents/versions/${encodeURIComponent(v.id)}/lines`);
     const showDiff = (title: string, a: CanvasLines, b: CanvasLines) => {
       const cutAt = [a, b].filter((x) => x.cut).map((x) => x.lines.length);
-      setCompare({ title, lines: diffLines(a.lines, b.lines), cut: cutAt.length ? Math.min(...cutAt) : 0 });
+      // 34-b review (round 4): a mark that is missing is never taken as equal.
+      const other = !(a.unread && b.unread && a.unread === b.unread);
+      setCompare({ title, lines: diffLines(a.lines, b.lines), cut: cutAt.length ? Math.min(...cutAt) : 0, other });
     };
     setComparing(true);
     try {
@@ -898,7 +905,13 @@ export function DocCanvas({ path, onClose }: { path: string; onClose: () => void
       )}
 
       {compare ? (
-        <VersionCompare title={compare.title} lines={compare.lines} cut={compare.cut} onBack={() => setCompare(null)} />
+        <VersionCompare
+          title={compare.title}
+          lines={compare.lines}
+          cut={compare.cut}
+          otherChanged={compare.other}
+          onBack={() => setCompare(null)}
+        />
       ) : (
       <div className="min-h-0 flex-1 overflow-y-auto rounded-xl bg-white text-[#141414]">
         {!shown && !error ? (

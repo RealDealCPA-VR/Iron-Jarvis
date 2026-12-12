@@ -591,6 +591,15 @@ class DocumentVersionsTool(Tool):
                     f"{part} In those lines, version {diff['n']} has the same words as version "
                     f"{diff['before']}: what changed may be in the rest."
                 )
+            elif not diff["lines"] and diff.get("other_changed"):
+                # 34-b review (round 4): the same words, but something
+                # Compare does not read (beyond the look and the settings)
+                # differs: never "No words changed" over it.
+                lines.append(
+                    f"The words Compare reads are the same in version {diff['n']} and version "
+                    f"{diff['before']}, but something else in the file changed that Compare does not "
+                    "read, such as a picture, a link or embedded content."
+                )
             elif not diff["lines"]:
                 lines.append(
                     f"No words changed in version {diff['n']} compared with version {diff['before']} "

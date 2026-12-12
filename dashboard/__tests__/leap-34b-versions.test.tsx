@@ -17,7 +17,8 @@
  *   /documents/versions/{id}/lines, /documents/lines), never the block tree,
  *   and a document too long even for that never reads "No words changed".
  *   Word closing the document is noticed on the next double-click and on
- *   coming back to the window.
+ *   coming back to the window. Round 4: the same words over different
+ *   `unread` marks say something Compare does not read changed.
  */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -36,7 +37,14 @@ vi.mock("@/components/chat/DocPreview", () => ({ DocPreview: () => <div data-tes
 
 import { ApiError } from "@/lib/api";
 import { DocCanvas, typedText } from "@/components/canvas/DocCanvas";
-import { NO_WORDS_CHANGED, SAME_IN_PART, compactDiff, compareTitle, cutWords } from "@/components/canvas/CanvasVersions";
+import {
+  NO_WORDS_CHANGED,
+  OTHER_CHANGED,
+  SAME_IN_PART,
+  compactDiff,
+  compareTitle,
+  cutWords,
+} from "@/components/canvas/CanvasVersions";
 import { canType, resetCanvasSelectionForTests } from "@/lib/canvasSelection";
 import { diffLines } from "@/lib/diff";
 
@@ -74,7 +82,7 @@ const V2 = AT([TREE.blocks[0], TREE.blocks[1], { ...TREE.blocks[2], rows: [["Ite
 const V3 = AT([TREE.blocks[0], TREE.blocks[1], TREE.blocks[2]]);
 /** The same versions as the daemon reads them whole for Compare (one line per
  *  paragraph line, a table row as its cells joined by " | "). */
-const L = (lines: string[], cut = false) => ({ lines, cut });
+const L = (lines: string[], cut = false, unread: string | undefined = "same-unread") => ({ lines, cut, unread });
 const LINES: Record<string, ReturnType<typeof L>> = {
   v1: L(["Quarterly report", "Fees are 90 a month.", "Item | Q1", "Fees | 100"]),
   v2: L(["Quarterly report", "Fees are 100 a month.", "Item | Q1", "Fees | 90"]),
@@ -486,6 +494,31 @@ describe("the versions list and Compare", () => {
     const view = await screen.findByTestId("canvas-compare");
     expect(view.textContent).toContain("No words changed. Only the look or the settings may differ.");
     expect(screen.queryByTestId("canvas-compare-cut")).toBeNull();
+  });
+
+  it.each([
+    ["something Compare does not read changed", "unread-of-v3"],
+    ["a mark is missing", undefined],
+  ])("the same words never read No words changed when %s", async (_why, unread) => {
+    // 34-b review (round 4): a picture swapped, a link's address changed or
+    // a part that cannot be read changed leave the lines as they were; the
+    // daemon's `unread` marks then differ (or one is missing), and the canvas
+    // says so instead of "No words changed".
+    H.get.mockImplementation((url: string) => {
+      if (url === "/documents/versions/v2/lines") return Promise.resolve(L(LINES.v3.lines));
+      if (url === "/documents/versions/v3/lines") return Promise.resolve(L(LINES.v3.lines, false, unread));
+      return answer(url);
+    });
+    await open();
+    fireEvent.click(await screen.findByRole("button", { name: "Versions" }));
+    const list = await screen.findByTestId("canvas-version-list");
+    fireEvent.click(within(within(list).getAllByRole("listitem")[0]).getByRole("button", { name: "Compare" }));
+    const view = await screen.findByTestId("canvas-compare");
+    expect(within(view).getByTestId("canvas-compare-same").textContent).toBe(OTHER_CHANGED);
+    expect(view.textContent).not.toContain("No words changed");
+    expect(OTHER_CHANGED).toBe(
+      "The words Compare reads are the same, but something else in the file changed that Compare does not read, such as a picture, a link or embedded content.",
+    );
   });
 
   it("a document too long to read whole is compared in its first part, and never reads No words changed", async () => {

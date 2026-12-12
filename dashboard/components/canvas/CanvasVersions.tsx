@@ -15,7 +15,9 @@
  *   with a few lines around them; a long stretch with no change is one line
  *   that says how long. A comparison with no changed words SAYS so; one over
  *   a document too long to read whole says only its first lines were
- *   compared, and never that no words changed.
+ *   compared, and never that no words changed; one whose words are the same
+ *   while something Compare does not read changed (a picture, a link: the
+ *   daemon's `unread` marks differ, or one is missing) says that instead.
  * - Calm: quiet text buttons only (the one main button, "Restore this version"
  *   while an earlier version is shown, stays on the version line); colour only
  *   on the +/- counts and the changed lines, each also marked + or −.
@@ -159,17 +161,25 @@ export function cutWords(n: number): string {
 }
 export const SAME_IN_PART = "In those lines the words are the same: what changed may be in the rest.";
 export const NO_WORDS_CHANGED = "No words changed. Only the look or the settings may differ.";
+/** 34-b review (round 4): the same words, but something Compare does not read
+ *  (beyond the look and the settings) differs: never "No words changed". */
+export const OTHER_CHANGED =
+  "The words Compare reads are the same, but something else in the file changed that Compare does not read, such as a picture, a link or embedded content.";
 
 export function VersionCompare({
   title,
   lines,
   cut = 0,
+  otherChanged = true,
   onBack,
 }: {
   title: string;
   lines: DiffLine[];
   /** How many lines were read of a version too long to read whole; 0: all. */
   cut?: number;
+  /** Something Compare does not read differs (the daemon's `unread` marks);
+   *  "No words changed" is said only when this is false. */
+  otherChanged?: boolean;
   onBack: () => void;
 }) {
   const added = lines.filter((l) => l.kind === "added").length;
@@ -198,7 +208,9 @@ export function VersionCompare({
         </p>
       )}
       {added + removed === 0 ? (
-        <p className="text-[12px] text-zinc-400">{cut > 0 ? SAME_IN_PART : NO_WORDS_CHANGED}</p>
+        <p className="text-[12px] text-zinc-400" data-testid="canvas-compare-same">
+          {cut > 0 ? SAME_IN_PART : otherChanged ? OTHER_CHANGED : NO_WORDS_CHANGED}
+        </p>
       ) : (
         <div className="min-h-0 flex-1 overflow-y-auto font-mono text-[12px] leading-relaxed">
           {rows.map((r, k) =>

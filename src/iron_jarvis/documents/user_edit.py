@@ -185,7 +185,10 @@ def _new_words_look(p: Any) -> Any:
 
 
 #: Above this many characters (old and new together) a paragraph is compared
-#: as one changed stretch instead of word by word (the word diff is quadratic).
+#: as one changed stretch instead of word by word. 34-b review (round 4):
+#: below it the word diff is ``versions.bounded_opcodes`` (at most
+#: ``DIFF_PIECE_MAX`` words a side per comparison, ``DIFF_CELLS_MAX`` in
+#: all), so a long paragraph rewritten never holds the file's lock for long.
 WORD_DIFF_MAX = 20_000
 _TOKEN_RX = re.compile(r"\w+|\s+|[^\w\s]")
 
@@ -193,7 +196,8 @@ _TOKEN_RX = re.compile(r"\w+|\s+|[^\w\s]")
 def _changes(old: str, new: str) -> "list[tuple[int, int, str]]":
     """What turns *old* into *new*: ``(start, end, text)`` stretches of *old*
     to replace, word by word (whole words stay whole, so a word keeps its own
-    look), earliest first."""
+    look), earliest first. Bounded (``versions.bounded_opcodes``): a stretch
+    past its bounds is one change, in the look of its first word."""
     if len(old) + len(new) > WORD_DIFF_MAX:
         a = 0
         while a < len(old) and a < len(new) and old[a] == new[a]:
@@ -202,8 +206,6 @@ def _changes(old: str, new: str) -> "list[tuple[int, int, str]]":
         while s < len(old) - a and s < len(new) - a and old[-1 - s] == new[-1 - s]:
             s += 1
         return [(a, len(old) - s, new[a:len(new) - s])]
-    import difflib
-
     ta, tb = _TOKEN_RX.findall(old), _TOKEN_RX.findall(new)
     oa, ob = [0], [0]
     for t in ta:
@@ -211,7 +213,7 @@ def _changes(old: str, new: str) -> "list[tuple[int, int, str]]":
     for t in tb:
         ob.append(ob[-1] + len(t))
     out: list[tuple[int, int, str]] = []
-    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, ta, tb, autojunk=False).get_opcodes():
+    for tag, i1, i2, j1, j2 in versions.bounded_opcodes(ta, tb):
         if tag != "equal":
             out.append((oa[i1], oa[i2], new[ob[j1]:ob[j2]]))
     return out

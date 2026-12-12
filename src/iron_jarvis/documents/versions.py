@@ -31,6 +31,7 @@ BLOCKING throughout: callers hop off the loop.
 
 from __future__ import annotations
 
+import difflib
 import hashlib
 import logging
 import os
@@ -301,21 +302,157 @@ def read_copy(v: DocVersion) -> bytes:
 #: Lines a comparison names before it says how many more there are.
 COMPARE_LINES_MAX = 200
 
+#: 34-b review (round 4): the most items (lines, or a paragraph's words) a
+#: side that one ``difflib`` comparison is given. Its matcher grows with the
+#: cube of a side when items repeat (blank lines, spaces): 200 a side takes
+#: about 0.04 s at worst here, 5,000 took 202 s...
+DIFF_PIECE_MAX = 200
+#: ...and the most cells (items a side multiplied) all its comparisons in one
+#: diff are given together (about 0.4 s at worst). A stretch past either is
+#: one change: every item of both sides once, coarser and never wrong.
+DIFF_CELLS_MAX = 400_000
+#: How deep the stretches between anchor lines are split again.
+_DIFF_DEPTH_MAX = 64
 
-def version_lines(v: DocVersion) -> "tuple[list[str], bool]":
+
+def bounded_opcodes(a: "list[Any]", b: "list[Any]") -> "list[tuple[str, int, int, int, int]]":
+    """34-b review (round 4): ``difflib``'s opcodes for *a* → *b*, in a
+    bounded time whatever the input, for both diffs this phase runs (the
+    chat's Compare, :func:`compare`, and the word diff of what the user types,
+    ``user_edit._changes``, under the file's lock). The items both sides share
+    at the start and at the end are set aside first; a middle of at most
+    :data:`DIFF_PIECE_MAX` items a side goes through ``difflib`` while
+    :data:`DIFF_CELLS_MAX` lasts; a longer middle is cut at the items that
+    occur once on each side, in the same order (the longest such chain, as
+    the canvas's ``lib/diff`` does), and each stretch between them is diffed
+    the same way. Anything left is one ``replace``. Neighbouring changes are
+    joined, as ``difflib`` gives them."""
+    budget = [DIFF_CELLS_MAX]
+    out: list[tuple[str, int, int, int, int]] = []
+    _diff_into(out, a, b, 0, len(a), 0, len(b), budget, 0)
+    return _joined(out)
+
+
+def _diff_into(out: "list[Any]", a: "list[Any]", b: "list[Any]", i0: int, i1: int, j0: int, j1: int,
+               budget: "list[int]", depth: int) -> None:
+    h = 0
+    while i0 + h < i1 and j0 + h < j1 and a[i0 + h] == b[j0 + h]:
+        h += 1
+    if h:
+        out.append(("equal", i0, i0 + h, j0, j0 + h))
+    i0, j0 = i0 + h, j0 + h
+    t = 0
+    while i0 < i1 - t and j0 < j1 - t and a[i1 - 1 - t] == b[j1 - 1 - t]:
+        t += 1
+    _diff_middle(out, a, b, i0, i1 - t, j0, j1 - t, budget, depth)
+    if t:
+        out.append(("equal", i1 - t, i1, j1 - t, j1))
+
+
+def _diff_middle(out: "list[Any]", a: "list[Any]", b: "list[Any]", i0: int, i1: int, j0: int, j1: int,
+                 budget: "list[int]", depth: int) -> None:
+    n, m = i1 - i0, j1 - j0
+    if not n and not m:
+        return
+    if not n:
+        out.append(("insert", i0, i0, j0, j1))
+        return
+    if not m:
+        out.append(("delete", i0, i1, j0, j0))
+        return
+    if n <= DIFF_PIECE_MAX and m <= DIFF_PIECE_MAX:
+        if n * m <= budget[0]:
+            budget[0] -= n * m
+            matcher = difflib.SequenceMatcher(None, a[i0:i1], b[j0:j1], autojunk=False)
+            for tag, a1, a2, b1, b2 in matcher.get_opcodes():
+                out.append((tag, i0 + a1, i0 + a2, j0 + b1, j0 + b2))
+            return
+    elif depth < _DIFF_DEPTH_MAX:
+        chain = _anchors(a, b, i0, i1, j0, j1)
+        if chain:
+            pi, pj = i0, j0
+            for i, j in chain:
+                _diff_into(out, a, b, pi, i, pj, j, budget, depth + 1)
+                out.append(("equal", i, i + 1, j, j + 1))
+                pi, pj = i + 1, j + 1
+            _diff_into(out, a, b, pi, i1, pj, j1, budget, depth + 1)
+            return
+    out.append(("replace", i0, i1, j0, j1))
+
+
+def _anchors(a: "list[Any]", b: "list[Any]", i0: int, i1: int, j0: int, j1: int) -> "list[tuple[int, int]]":
+    """The items that occur exactly once in ``a[i0:i1]`` and once in
+    ``b[j0:j1]``, as the longest chain whose places rise on both sides
+    (patience sorting)."""
+    import bisect
+
+    once_a: dict[Any, int] = {}
+    for i in range(i0, i1):
+        once_a[a[i]] = -1 if a[i] in once_a else i
+    once_b: dict[Any, int] = {}
+    for j in range(j0, j1):
+        once_b[b[j]] = -1 if b[j] in once_b else j
+    pairs = [(i, once_b[x]) for x, i in once_a.items() if i >= 0 and once_b.get(x, -1) >= 0]
+    pairs.sort()
+    tails: list[int] = []  # the j of the last pair of the best chain of each length
+    tail_at: list[int] = []  # ...and that pair's index
+    before = [-1] * len(pairs)
+    for k, (_i, j) in enumerate(pairs):
+        pos = bisect.bisect_left(tails, j)
+        if pos:
+            before[k] = tail_at[pos - 1]
+        if pos == len(tails):
+            tails.append(j)
+            tail_at.append(k)
+        else:
+            tails[pos] = j
+            tail_at[pos] = k
+    chain: list[tuple[int, int]] = []
+    k = tail_at[-1] if tail_at else -1
+    while k >= 0:
+        chain.append(pairs[k])
+        k = before[k]
+    return chain[::-1]
+
+
+def _joined(ops: "list[tuple[str, int, int, int, int]]") -> "list[tuple[str, int, int, int, int]]":
+    out: list[tuple[str, int, int, int, int]] = []
+    for op in ops:
+        if op[1] == op[2] and op[3] == op[4]:
+            continue
+        if out and (out[-1][0] == "equal") == (op[0] == "equal"):
+            _tag, i1, _i2, j1, _j2 = out[-1]
+            i2, j2 = op[2], op[4]
+            tag = "equal" if op[0] == "equal" else (
+                "replace" if i2 > i1 and j2 > j1 else "delete" if i2 > i1 else "insert"
+            )
+            out[-1] = (tag, i1, i2, j1, j2)
+        else:
+            out.append(op)
+    return out
+
+
+def version_read(v: DocVersion) -> "tuple[list[str], bool, str]":
     """A kept version's text, line by line, read WHOLE from its sha-checked
-    copy (``blocks.compare_lines``): ``(lines, cut)``. 34-b review: never
-    the canvas's capped tree, so a change past its 3000th part or a table's
-    400th row is compared too."""
+    copy (``blocks.compare_read``): ``(lines, cut, unread)``. 34-b review:
+    never the canvas's capped tree, so a change past its 3000th part or a
+    table's 400th row is compared too; round 4: ``unread`` marks what the
+    lines leave out, apart from the look, the settings and the properties."""
     import tempfile
 
-    from .blocks import compare_lines
+    from .blocks import compare_read
 
     data = read_copy(v)
     with tempfile.TemporaryDirectory(prefix="ij-version-") as tmp:
         copy = Path(tmp) / f"v{v.n}{Path(v.path).suffix.lower()}"
         copy.write_bytes(data)
-        return compare_lines(copy)
+        return compare_read(copy)
+
+
+def version_lines(v: DocVersion) -> "tuple[list[str], bool]":
+    """``(lines, cut)`` of :func:`version_read`."""
+    lines, cut, _unread = version_read(v)
+    return lines, cut
 
 
 def compare(engine: Any, path: "str | Path", n: int) -> "dict[str, Any]":
@@ -326,10 +463,13 @@ def compare(engine: Any, path: "str | Path", n: int) -> "dict[str, Any]":
     rest). Both versions are read whole; ``cut`` says one was longer than
     ``blocks.COMPARE_MAX_LINES`` lines (or ``COMPARE_MAX_CHARS``) and only
     its first ``compared`` lines were read, so the answer covers only the
-    first part (and must never say no words changed). Raises
-    ``LookupError`` in words when there is no such version or none before it."""
-    import difflib
-
+    first part (and must never say no words changed). Round 4: the diff is
+    :func:`bounded_opcodes` (bounded whatever the two versions hold), and
+    ``other_changed`` says the lines are the same but what Compare does not
+    read (besides the look, the settings and the properties) is not
+    (``blocks.compare_read``'s mark), so "No words changed" is never said
+    over it. Raises ``LookupError`` in words when there is no such version
+    or none before it."""
     rows = versions_of(engine, path)
     name = Path(str(path)).name
     idx = next((i for i, r in enumerate(rows) if r.n == n), None)
@@ -339,13 +479,13 @@ def compare(engine: Any, path: "str | Path", n: int) -> "dict[str, Any]":
     if idx == 0:
         raise LookupError(f"version {n} is the first kept version of {name}, so there is none before it to compare with")
     before, after = rows[idx - 1], rows[idx]
-    (a, cut_a), (b, cut_b) = version_lines(before), version_lines(after)
+    (a, cut_a, unread_a), (b, cut_b, unread_b) = version_read(before), version_read(after)
     cut = cut_a or cut_b
     # How many lines were read of the version(s) that were cut short.
     compared = min(len(x) for x, c in ((a, cut_a), (b, cut_b)) if c) if cut else max(len(a), len(b))
     lines: list[tuple[str, str]] = []
     removed = added = 0
-    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes():
+    for tag, i1, i2, j1, j2 in bounded_opcodes(a, b):
         if tag == "equal":
             continue
         for line in a[i1:i2]:
@@ -358,6 +498,7 @@ def compare(engine: Any, path: "str | Path", n: int) -> "dict[str, Any]":
         "n": after.n, "before": before.n, "removed": removed, "added": added,
         "lines": lines[:COMPARE_LINES_MAX], "more": max(0, len(lines) - COMPARE_LINES_MAX),
         "cut": cut, "compared": compared,
+        "other_changed": not cut and not lines and unread_a != unread_b,
     }
 
 
