@@ -998,14 +998,20 @@ def test_every_text_a_runs_model_was_handed_up_to_the_lookup_is_in_what_keep_saw
     calls = _seen_by_keep(monkeypatch)
     script: list = [_call(1, CT_TOOL.NAME, query="send a fax / fax machine"),
                     _call(2, CT_TOOL.NAME, query=VALUE_QUERY), SAYS_CANNOT]
-    _p, handed = _run_lane(tmp_path, script, note=STEER_NOTE + PLAIN)
+    p, handed = _run_lane(tmp_path, script, note=STEER_NOTE + PLAIN)
     (kept,) = calls
     assert kept["query"] == VALUE_QUERY, kept
     _assert_keep_saw_every_text_handed(handed, 1, kept.get("seen"))
     assert any(PLAIN in c for c in _texts_handed(handed[1][1])), "the control: step 2 was handed the note"
+    # The run's record went with its end (only THIS run's: the record is the
+    # process's, and another test's run may still hold one).
     from iron_jarvis.capability_search import handed as H
+    from iron_jarvis.core.models import Session
 
-    assert not [k for k in H.HANDED._by if k.startswith("run\x1f")], "the run's record went with its end"
+    with session_scope(p.engine) as db:
+        ours = {H.run_key(s.id) for s in db.exec(select(Session))}
+    assert ours, "the control: the run's session is there"
+    assert not [k for k in H.HANDED._by if k in ours], "the run's record went with its end"
 
 
 def test_the_record_of_what_the_model_was_handed_reads_up_to_the_lookup_and_fails_closed():
