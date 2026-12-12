@@ -1449,7 +1449,8 @@ class ExcelApplySpecTool(Tool):
             return ToolResult(ok=False, error=str(exc))
         # Idea 30-c (D-30.2): a figure link a model put in the spec (a
         # formula, a value) is turned back into its words: the file holds none.
-        spec = _doc_links.clean(args.get("spec"))
+        # On the worker: it walks every string of every cell.
+        spec = await asyncio.to_thread(_doc_links.clean, args.get("spec"))
         if not isinstance(spec, dict) or not isinstance(spec.get("cells"), dict):
             return ToolResult(ok=False, error="spec must be an excel_sheet_spec object")
         if target.suffix.lower() not in (".xlsx", ".xlsm"):
@@ -1588,14 +1589,16 @@ class ExcelApplySpecTool(Tool):
         out += f"\nSaved to: {_abs}"
         # Idea 30-c: a cell this call wrote whose result the turn read (or
         # worked out) keeps its link in the file beside the workbook.
-        written = {
-            (str(data["sheet"]), str(ref).replace("$", "").upper())
-            for ref, entry in spec["cells"].items()
-            if isinstance(entry, dict) and isinstance(entry.get("formula"), str)
-        }
-        kept = await asyncio.to_thread(
-            _doc_links.keep, ctx, target, None, writer=self.name, cells=written,
-        ) if written else None
+        def _keep() -> "dict[str, Any] | None":
+            # On the worker, as the cleaning: one entry per cell of the spec.
+            written = {
+                (str(data["sheet"]), str(ref).replace("$", "").upper())
+                for ref, entry in spec["cells"].items()
+                if isinstance(entry, dict) and isinstance(entry.get("formula"), str)
+            }
+            return _doc_links.keep(ctx, target, None, writer=self.name, cells=written) if written else None
+
+        kept = await asyncio.to_thread(_keep)
         out += _doc_links.kept_words(kept)
         return ToolResult(ok=True, output=out, data={
             "path": rel, "abs_path": _abs, **data, **({"figure_links": kept} if kept else {})})

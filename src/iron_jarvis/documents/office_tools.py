@@ -168,7 +168,9 @@ class DocxEditTool(Tool):
         from .docx_edit import DocxEditError, edit_docx
 
         raw = args.get("operations")
-        operations = _written_operations([op for op in (raw or []) if isinstance(op, dict)])
+        # Idea 30-c: cleaned on the worker (every string of every operation).
+        operations = await asyncio.to_thread(
+            _written_operations, [op for op in (raw or []) if isinstance(op, dict)])
         if not operations:
             return ToolResult(ok=False, error="pass at least one operation (replace, set_cell, insert_after, set_header_footer)")
         try:
@@ -206,8 +208,17 @@ class DocxEditTool(Tool):
         if target.suffix.lower() != ".docx":
             return ToolResult(ok=False, error="the output name must end in .docx")
         existed = target.is_file()
+        links: dict[str, Any] = {}
+
+        def _edit() -> "list[str]":
+            # Idea 30-c: what the file held where a figure may sit, read
+            # just before the edit (only when a figure it writes has a
+            # record), so only a place the edit makes is linked.
+            self._before(ctx, source, operations, links)
+            return edit_docx(source, target, operations)
+
         try:
-            lines = await asyncio.to_thread(edit_docx, source, target, operations)
+            lines = await asyncio.to_thread(_edit)
         except DocxEditError as exc:
             return ToolResult(ok=False, error=str(exc))
         except PermissionError as exc:
@@ -215,7 +226,7 @@ class DocxEditTool(Tool):
         except Exception as exc:  # noqa: BLE001 — a real file must never crash the runtime
             return ToolResult(ok=False, error=f"{type(exc).__name__}: {exc}")
         abs_path = str(target.resolve())
-        kept = await self._keep_links(ctx, target, operations)
+        kept = await self._keep_links(ctx, target, links)
         return ToolResult(
             ok=True,
             output=f"edited {source.name}: " + "; ".join(lines) + f"\nSaved to: {abs_path}"
@@ -225,12 +236,30 @@ class DocxEditTool(Tool):
             created_paths=None if existed else [abs_path],
         )
 
+    @staticmethod
+    def _before(ctx: ToolContext, source: Path, operations: "list[dict[str, Any]]",
+                links: "dict[str, Any]") -> None:
+        """Idea 30-c, on the worker just before the edit: the figures the
+        operations write that the turn has a record of (``keys``) and, when
+        there are any, what the file holds where a figure may sit
+        (``before``). Never raises: a link is never worth a failed edit."""
+        try:
+            keys = _doc_links.linkable_keys(ctx, operations, skip=_FINDS)
+            links["keys"] = keys
+            links["before"] = _doc_links.place_texts(source) if keys else None
+        except Exception:  # noqa: BLE001
+            links["keys"] = set()
+
     async def _keep_links(self, ctx: ToolContext, target: Path,
-                          operations: "list[dict[str, Any]]") -> "dict[str, Any] | None":
+                          links: "dict[str, Any]") -> "dict[str, Any] | None":
         """Idea 30-c: the figures the operations wrote that the turn read keep
-        their links beside the file (off the loop; never fails the edit)."""
-        keys = _doc_links.written_keys(operations, skip=_FINDS)
-        return await asyncio.to_thread(_doc_links.keep, ctx, target, keys, writer=self.name)
+        their links beside the file, only in the places the edit made (off the
+        loop; never fails the edit)."""
+        keys = links.get("keys") or set()
+        if not keys:
+            return None
+        return await asyncio.to_thread(
+            _doc_links.keep, ctx, target, keys, writer=self.name, before=links.get("before"))
 
     async def _scoped(
         self, args: dict[str, Any], ctx: ToolContext, source: Path, target: Path,
@@ -259,6 +288,7 @@ class DocxEditTool(Tool):
         base = str(args.get("base_sha256") or "").strip().lower()
         engine = ctx.engine
         home = ctx.config.home
+        links: dict[str, Any] = {}
 
         def _run() -> "tuple[list[str], Any]":
             if base and file_sha256(source) != base:
@@ -269,6 +299,8 @@ class DocxEditTool(Tool):
             # The file as it is now is kept first (as yours), so the change
             # can be stepped back from on the canvas.
             versions.keep_current(engine, home, source)
+            # Idea 30-c: what it held where a figure may sit, just before.
+            self._before(ctx, source, operations, links)
             if suffix == ".docx":
                 done = edit_docx(source, target, operations, scope_blocks=scope)
             else:
@@ -288,7 +320,7 @@ class DocxEditTool(Tool):
         except Exception as exc:  # noqa: BLE001 — a real file must never crash the runtime
             return ToolResult(ok=False, error=f"{type(exc).__name__}: {exc}")
         abs_path = str(target.resolve())
-        kept = await self._keep_links(ctx, target, operations)
+        kept = await self._keep_links(ctx, target, links)
         try:
             await ctx.event_bus.publish(
                 "document.version", {"path": abs_path, "n": getattr(row, "n", 0)},

@@ -366,9 +366,16 @@ def deliver_session_line(
                     engine, kind, rid, str(getattr(session, "id", "") or ""), after=str(source.get("was") or ""),
                 )
             return out
+        linked = _linked_line(engine, session, thread_id, line)
         out = _chat_append.append_to_chat_thread(
-            engine, thread_id, [_linked_line(engine, session, thread_id, line)], event_bus=event_bus, who=who
+            engine, thread_id, [linked], event_bus=event_bus, who=who
         )
+        if out.get("ok") and (out.get("appended") or 0) > 0 and linked is not line:
+            # Idea 30-c: the line LANDED, so the rows its links name keep this
+            # chat (every other row of the run goes after two days).
+            from .outcome import home_linked_words
+
+            home_linked_words(engine, linked.get("content"), thread_id)
         if out.get("refused"):
             # Next leaps 41-d: the run a handed-over coding session started
             # answers in that session, through its own writer (only the run

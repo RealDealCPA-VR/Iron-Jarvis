@@ -17,13 +17,18 @@ it read, never from what a model wrote.
   in it has its place in the NEW file (``{paragraph}``, ``{table, row,
   col}``, ``{page, line}``, ``{line}``, ``{row, col}``, ``{sheet, cell}``).
   A figure is linked only when (a) the call itself wrote that value (its key
-  is in the content or the operations' new words: :func:`written_keys`; for
-  a workbook, it sits in a cell the call wrote), and (b) the turn (a chat
-  reply, or an agent run) has a record of it: a mark of the turn's own reads
-  or calculations, matched by value (``sources._places``), never a record of
-  the written file itself. A value the call wrote links wherever it sits in
-  the new file, as a reply's figure links wherever it was read. Nothing is
-  dotted as having no record: D-30.1's dotted line is for replies.
+  is in the content or the operations' new words: :func:`written_keys`) AND
+  wrote that place: a whole file written (``write_document``) is all the
+  call's; in a file the call CHANGED, a figure counts only in a place whose
+  words the change made (``docx_edit``: a paragraph or line whose words were
+  not in the file before, a table cell whose words changed, read by
+  :func:`place_texts` just before the edit; ``excel_apply_spec``: a cell it
+  wrote), so a figure the user's document already held is never said to
+  come from a file Iron Jarvis read; and (b) the turn (a chat reply, or an
+  agent run) has a record of it: a mark of the turn's own reads or
+  calculations, matched by value (``sources._places``), never a record of
+  the written file itself. Nothing is dotted as having no record: D-30.1's
+  dotted line is for replies.
 * WHAT THE FILE HOLDS: any figure link a model put in the content
   (``[48,210](#source/…)``, a cell's ``#excel/…``) is turned back into its
   words before the write (:func:`clean`), whatever the turn read.
@@ -33,8 +38,14 @@ it read, never from what a model wrote.
   again, and a file changed since shows none. It holds the figure as the new
   file writes it, its place there and the record ids: never a line of the
   file it was read from (those stay in the record, behind the read policy).
-  Read and written under ONE lock, written atomically; a file of that name
-  that is not Iron Jarvis's is never read, written over or removed.
+  The figures are read from ONE read of the file's bytes (a copy of exactly
+  those bytes), and kept under their sha256 only when the file still holds
+  those bytes, checked under the same lock the file beside is read and
+  written under (written atomically); a file of that name that is not Iron
+  Jarvis's is never read, written over or removed.
+* THE RECORD IT NAMES lasts as long as the chat: rows a run wrote have no
+  chat (they go after ``source_store.ORPHAN_DAYS``), so the rows a file
+  beside names are given the chat of the call (``source_store.home_marks``).
 * WHAT THE PAGE IS GIVEN (:func:`links_for`): only the entry for the file's
   bytes NOW; each id must be a record that still exists whose value is the
   figure's, and the figure's words must key to that value, so a file beside
@@ -43,16 +54,23 @@ it read, never from what a model wrote.
   its file beside it goes too; a file put back to earlier bytes keeps only
   the entry for those bytes.
 
-BLOCKING throughout (file reads, hashing, SQLite): callers hop off the loop.
+BLOCKING throughout (file reads, hashing, SQLite, and :func:`clean` and
+:func:`written_keys`, which walk every string of a content that may hold
+40,000 rows): callers hop off the loop, each door's cleaning and keying
+included (``tests/test_leap30c_sidecar.py::
+test_no_door_cleans_or_keys_on_the_event_loop``).
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
 import re
+import tempfile
 import threading
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
@@ -131,12 +149,104 @@ def _strings(value: Any, *, skip: "frozenset[str]" = frozenset()) -> Iterable[st
 def written_keys(value: Any, *, skip: "Iterable[str]" = ()) -> "set[str]":
     """The figures (as compared) in what a call wrote: every string and
     number inside ``value``, leaving out the keys named in ``skip`` (what an
-    operation FINDS, never what it writes)."""
+    operation FINDS, never what it writes). BLOCKING (a regex over every
+    string): on the worker thread only."""
     out: set[str] = set()
     for text in _strings(value, skip=frozenset(skip)):
         if text:
             out.update(f.key for f in figures(text))
     return out
+
+
+def _turn_marks(ctx: Any) -> "list[dict]":
+    from .sources import SourceTurn
+
+    turn = getattr(ctx, "source_turn", None)
+    if not isinstance(turn, SourceTurn):
+        return []
+    marks, _reads = turn.snapshot()
+    return marks
+
+
+def linkable_keys(ctx: Any, written: Any, *, skip: "Iterable[str]" = ()) -> "set[str]":
+    """The figures of what a call wrote (``written``) that the turn has a
+    record of; empty, without walking ``written``, when the turn has none.
+    BLOCKING: on the worker thread only."""
+    from .sources import _places
+
+    marks = _turn_marks(ctx)
+    if not marks:
+        return set()
+    return written_keys(written, skip=skip) & set(_places(marks))
+
+
+@dataclass(frozen=True)
+class Places:
+    """What a document holds where a figure may sit (idea 30-c): the words of
+    each paragraph and of each line by number, and of each table cell by
+    its table, row and column. Read just before an edit, it says which
+    places the edit made: a paragraph or a line whose words the file did not
+    hold before (an inserted paragraph moves the numbers of the rest, so
+    these are compared by their words), a table cell whose words changed
+    (an edit moves no cell)."""
+
+    paragraphs: "dict[int, str]" = field(default_factory=dict)
+    lines: "dict[int, str]" = field(default_factory=dict)
+    cells: "dict[tuple[int, int, int], str]" = field(default_factory=dict)
+
+
+def place_texts(path: "str | Path") -> "Places | None":
+    """The :class:`Places` of the file at ``path``: a Word document's
+    paragraphs and table cells by the canvas's own numbers (``blocks``, the
+    numbers the readers give a figure's place), any other file's lines as
+    the reader numbers them. None when it cannot be read. BLOCKING."""
+    p = Path(str(path))
+    try:
+        if p.suffix.lower() == ".docx":
+            from .blocks import docx_blocks
+
+            paragraphs: dict[int, str] = {}
+            cells: dict[tuple[int, int, int], str] = {}
+            for b in docx_blocks(p):
+                kind, _, num = str(b.get("id") or "").partition(":")
+                if not num.isdigit():
+                    continue
+                if kind == "p":
+                    paragraphs[int(num)] = str(b.get("text") or "")
+                elif kind == "t":
+                    for r, row in enumerate(b.get("rows") or [], start=1):
+                        for c, cell in enumerate(row, start=1):
+                            cells[(int(num), r, c)] = str(cell)
+            return Places(paragraphs=paragraphs, cells=cells)
+        from .readers import extract_text
+
+        text = extract_text(p)
+        return Places(lines={i: ln.rstrip("\r") for i, ln in enumerate(text.split("\n"), start=1)})
+    except Exception:  # noqa: BLE001 — an unreadable file: which places changed is not known
+        log.info("could not read the places of %s", p, exc_info=True)
+        return None
+
+
+def _made_by_edit(now: Places, before: Places):
+    """``where -> bool``: did the edit make that place (its words are new)?
+    A place of any other kind, or one that cannot be found, is not."""
+    old_paragraphs = set(before.paragraphs.values())
+    old_lines = set(before.lines.values())
+
+    def made(where: "dict[str, Any]") -> bool:
+        if "paragraph" in where:
+            text = now.paragraphs.get(int(where["paragraph"]))
+            return text is not None and text not in old_paragraphs
+        if "table" in where and "row" in where and "col" in where:
+            key = (int(where["table"]), int(where["row"]), int(where["col"]))
+            text = now.cells.get(key)
+            return text is not None and before.cells.get(key) != text
+        if "line" in where:
+            text = now.lines.get(int(where["line"]))
+            return text is not None and text not in old_lines
+        return False
+
+    return made
 
 
 # --------------------------------------------------------------------------- #
@@ -182,30 +292,48 @@ def _clean_place(where: Any) -> "dict[str, Any]":
     return out
 
 
+#: ``keep``/``build``'s ``before`` for a call that wrote the WHOLE file
+#: (``write_document``): every place in it is the call's.
+WHOLE_FILE: Any = object()
+
+
 def build(path: "str | Path", turn_marks: "list[dict]", keys: "set[str] | None", *,
-          cells: "set[tuple[str, str]] | None" = None) -> "list[dict[str, Any]]":
+          cells: "set[tuple[str, str]] | None" = None, before: Any = WHOLE_FILE,
+          read_from: "str | Path | None" = None) -> "list[dict[str, Any]]":
     """The figures of the written file at ``path`` that link: each whose key
     the call wrote (``keys``) AND the turn has a record of (``turn_marks``,
     not counting a record of this very file), with its place in the new file
     and the record ids (at most :data:`sources.MAX_IDS_PER_LINK`). ``cells``
     (a workbook): only these ``(sheet, cell)`` the call wrote; ``keys`` None
-    then means whatever those cells hold (a formula's result)."""
+    then means whatever those cells hold (a formula's result). ``before``
+    (an edit): the :class:`Places` of the file just before it, so only a
+    place the edit made links; None (they could not be read) links nothing.
+    ``read_from``: the bytes to read (a copy of exactly the bytes kept)."""
     from .sources import _places
 
-    if keys is None and cells is None:
+    if (keys is None and cells is None) or before is None:
         return []
     target = Path(str(path))
+    source = Path(str(read_from)) if read_from is not None else target
     marks = [m for m in turn_marks if not _same_file(str(m.get("path") or ""), target)]
     by_key = _places(marks)
     want = set(by_key) if keys is None else {k for k in keys if k in by_key}
     if not want:
         return []
+    made = None
+    if before is not WHOLE_FILE:
+        now = place_texts(source)
+        if not isinstance(before, Places) or now is None:
+            return []
+        made = _made_by_edit(now, before)
     out: list[dict[str, Any]] = []
-    for m in figures_in_file(target):
+    for m in figures_in_file(source):
         if m.key not in want:
             continue
         where = _clean_place(m.locator)
         if cells is not None and (str(where.get("sheet") or ""), str(where.get("cell") or "")) not in cells:
+            continue
+        if made is not None and not made(where):
             continue
         out.append({"shown": m.shown, "key": m.key, "where": where, "ids": list(by_key[m.key])})
         if len(out) >= MAX_FIGURES:
@@ -247,34 +375,56 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
-def keep(ctx: Any, path: "str | Path", keys: "set[str] | None", *, writer: str,
-         cells: "set[tuple[str, str]] | None" = None) -> "dict[str, Any] | None":
+_UNSET: Any = object()
+
+
+def keep(ctx: Any, path: "str | Path", keys: "set[str] | None" = None, *, writer: str,
+         cells: "set[tuple[str, str]] | None" = None, written: Any = _UNSET,
+         skip: "Iterable[str]" = (), before: Any = WHOLE_FILE) -> "dict[str, Any] | None":
     """After ``writer`` wrote ``path``: the links of the figures it wrote,
-    kept in the file beside it, for these bytes. None when nothing links
-    (no turn record, no figure it wrote that the turn has a record of), in
-    which case the file beside is left as it is (its entries are for other
-    bytes and show nothing for these). Never raises: a link is never worth a
-    failed write. Returns ``{"path": <the file beside, absolute>, "figures":
-    n}``."""
-    from .sources import SourceTurn, file_hash
+    kept in the file beside it, for these bytes. ``keys`` are the figures it
+    wrote, or ``written`` what it wrote (its keys are worked out HERE, on the
+    worker thread, leaving out ``skip``). ``cells`` and ``before`` as
+    :func:`build`. None when nothing links (no turn record, no figure it
+    wrote that the turn has a record of, the file changed while it was
+    read), in which case the file beside is left as it is (its entries are
+    for other bytes and show nothing for these). Never raises: a link is
+    never worth a failed write. Returns ``{"path": <the file beside,
+    absolute>, "figures": n}``. BLOCKING."""
+    from .sources import HASH_MAX_BYTES, SourceTurn, file_hash
 
     try:
         turn = getattr(ctx, "source_turn", None)
-        if not isinstance(turn, SourceTurn) or (keys is not None and not keys) or (keys is None and not cells):
+        if not isinstance(turn, SourceTurn):
             return None
         marks, _reads = turn.snapshot()
         if not marks:
             return None
+        if written is not _UNSET:
+            keys = written_keys(written, skip=skip)
+        if (keys is not None and not keys) or (keys is None and not cells) or before is None:
+            return None
         target = Path(str(path)).resolve()
-        found = build(target, marks, keys, cells=cells)
+        if target.stat().st_size > HASH_MAX_BYTES:
+            return None
+        # ONE read of the bytes: the figures are read from a copy of exactly
+        # these bytes and kept under their hash, so a write of the same file
+        # meanwhile can never put one call's links under the other's bytes.
+        raw = target.read_bytes()
+        sha = hashlib.sha256(raw).hexdigest()
+        with tempfile.TemporaryDirectory(prefix="ij-links-") as tmp:
+            copy = Path(tmp) / target.name
+            copy.write_bytes(raw)
+            del raw
+            found = build(target, marks, keys, cells=cells, before=before, read_from=copy)
         if not found:
             return None
         sc = sidecar_path(target)
         with _LOCK:
-            # The bytes are hashed under the lock, so two writes of one file
-            # never keep one's links under the other's bytes.
-            sha = file_hash(target)
-            if not sha:
+            if file_hash(target) != sha:
+                # Written again while its figures were read: these links are
+                # for bytes the file no longer holds (that write keeps its own).
+                log.info("kept no links for %s: it changed while it was read", target)
                 return None
             data = _read(sc) if sc.exists() else None
             if sc.exists() and data is None:
@@ -283,18 +433,33 @@ def keep(ctx: Any, path: "str | Path", keys: "set[str] | None", *, writer: str,
                 return None
             data = data or {"kind": SIDECAR_KIND, "version": SIDECAR_VERSION, "written": {}}
             data["file"] = target.name
-            written = dict(data.get("written") or {})
-            written.pop(sha, None)
-            written[sha] = {"made_by": str(writer), "at": _now(), "figures": found}
-            if len(written) > MAX_VERSIONS:
+            versions = dict(data.get("written") or {})
+            versions.pop(sha, None)
+            versions[sha] = {"made_by": str(writer), "at": _now(), "figures": found}
+            if len(versions) > MAX_VERSIONS:
                 # Newest kept (insertion order is the order they were written).
-                written = dict(list(written.items())[-MAX_VERSIONS:])
-            data["written"] = written
+                versions = dict(list(versions.items())[-MAX_VERSIONS:])
+            data["written"] = versions
             _write(sc, data)
+        _home(ctx, turn, found)
         return {"path": str(sc), "figures": len(found)}
     except Exception:  # noqa: BLE001
         log.warning("could not keep the figure links of %s", path, exc_info=True)
         return None
+
+
+def _home(ctx: Any, turn: Any, found: "list[dict[str, Any]]") -> None:
+    """The rows a file beside names last as long as the call's chat: a row
+    an agent run wrote has no chat (``AgentRuntime._source_turn_for``), so
+    it is given the run's (``ctx.thread_id``); a run with no chat leaves
+    them to go after ``source_store.ORPHAN_DAYS``, and its links with them."""
+    from .source_store import home_marks
+
+    chat = str(turn.chat() or "") or str(getattr(ctx, "thread_id", "") or "")
+    if not chat:
+        return
+    ids = [str(i) for f in found for i in (f.get("ids") or [])]
+    home_marks(getattr(ctx, "engine", None) or turn.engine, ids, chat)
 
 
 def kept_words(kept: "dict[str, Any] | None") -> str:
@@ -428,7 +593,7 @@ def link_lines(text: str, found: "list[dict[str, Any]]", *, first_line: int = 1)
 
 
 __all__ = [
-    "MAX_FIGURES", "MAX_SIDECAR_BYTES", "MAX_VERSIONS", "SIDECAR_KIND", "SIDECAR_SUFFIX", "WRITERS",
-    "after_undo", "after_undo_of", "build", "clean", "figures_in_file", "keep", "kept_words",
-    "link_lines", "links_for", "sidecar_path", "written_keys",
+    "MAX_FIGURES", "MAX_SIDECAR_BYTES", "MAX_VERSIONS", "SIDECAR_KIND", "SIDECAR_SUFFIX", "WHOLE_FILE", "WRITERS",
+    "Places", "after_undo", "after_undo_of", "build", "clean", "figures_in_file", "keep", "kept_words",
+    "link_lines", "linkable_keys", "links_for", "place_texts", "sidecar_path", "written_keys",
 ]

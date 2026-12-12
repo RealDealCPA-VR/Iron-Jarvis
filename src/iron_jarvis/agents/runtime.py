@@ -5969,12 +5969,15 @@ class AgentRuntime:
 
     def _source_turn_for(self, run: AgentRun, session: Session) -> Any:
         """Idea 30-c: the run's ONE record of what it read, made at its first
-        step and kept until the run ends (``self._source_turns``): its chat
-        is the chat the run was asked in ("" for a run no chat waits on: its
-        rows are swept with the others that never got a chat), its turn the
-        run id. The figures of the run's result are linked from it when its
-        line comes home (``agents/outcome.linked_run_words``). None for the
-        chat lanes' own "chat" id (a chat reply brings its own)."""
+        step and kept until the run ends (``self._source_turns``), its turn
+        the run id. Its rows are written with NO chat, even for a run asked
+        in one (G7: an unattended run reading a big sheet every hour must not
+        keep every row for as long as its chat lives): they go after
+        ``source_store.ORPHAN_DAYS``, except the rows its line links when it
+        lands in the chat (``outcome.home_linked_words``) and the rows a
+        document it wrote names (``doc_links.keep``), which are given the
+        run's chat. None for the chat lanes' own "chat" id (a chat reply
+        brings its own)."""
         sid = str(getattr(session, "id", "") or "")
         if sid in ("", "chat"):
             return None
@@ -5982,9 +5985,7 @@ class AgentRuntime:
 
         turn = self._source_turns.get(sid)
         if turn is None or turn.turn_id != str(run.id):
-            turn = SourceTurn(
-                thread_id=_chat_delivery.chat_thread_of(session), turn_id=str(run.id), engine=self.p.engine,
-            )
+            turn = SourceTurn(thread_id="", turn_id=str(run.id), engine=self.p.engine)
             self._source_turns[sid] = turn
         return turn
 

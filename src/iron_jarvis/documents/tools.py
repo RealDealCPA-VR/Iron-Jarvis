@@ -513,27 +513,34 @@ class WriteDocumentTool(Tool):
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         # Fold the flat `theme` shortcut into the options dict; with neither,
         # options stays None and the writer takes its exact legacy path.
-        # Idea 30-c (D-30.2): a figure link a model put in the content or the
-        # options is turned back into its words: the file holds none.
-        opts = _doc_links.clean(dict(args["options"])) if isinstance(args.get("options"), dict) else {}
+        opts = dict(args["options"]) if isinstance(args.get("options"), dict) else {}
         if str(args.get("theme") or "").strip():
             opts["theme"] = str(args["theme"]).strip()
-        content = _doc_links.clean(args["content"])
         warns: list[str] = []
+        written: dict[str, Any] = {}
+
+        def _clean_and_write() -> Path:
+            # Idea 30-c (D-30.2): a figure link a model put in the content or
+            # the options is turned back into its words: the file holds none.
+            # Here, on the worker: the cleaning walks every string of a
+            # content that may hold 40,000 rows.
+            written["content"] = _doc_links.clean(args["content"])
+            cleaned = _doc_links.clean(opts) if opts else opts
+            return write_document(
+                target,
+                written["content"],
+                kind=args.get("kind"),
+                options=cleaned or None,
+                warnings=warns,
+            )
+
         try:
             target = safe_path(ctx.workspace, args["path"])
             # The render is CPU-bound (docx/xlsx/pdf generation) — off the loop,
             # exactly as ConvertDocumentTool always did (v1.167.0: a 40k-row
             # workbook rendered inline froze the whole daemon for ~2s, the
             # "Daemon offline" class the v1.153.1 hard rule exists to prevent).
-            out = await asyncio.to_thread(
-                write_document,
-                target,
-                content,
-                kind=args.get("kind"),
-                options=opts or None,
-                warnings=warns,
-            )
+            out = await asyncio.to_thread(_clean_and_write)
         except PermissionError as exc:
             # v1.228.0: the OS refusing the write used to reach the model as
             # "Permission denied: '...\\.<name>.docx.tmp-4711'" — a hidden
@@ -587,9 +594,10 @@ class WriteDocumentTool(Tool):
         # in the workspace root, and the model relays it to the user verbatim.
         _abs = str(target.resolve())
         # Idea 30-c: the figures this call wrote that the turn read (or worked
-        # out) keep their links in the file beside it (never in the file).
+        # out) keep their links in the file beside it (never in the file);
+        # what it wrote is keyed on the worker too.
         kept = await asyncio.to_thread(
-            _doc_links.keep, ctx, out, _doc_links.written_keys(content), writer=self.name,
+            _doc_links.keep, ctx, out, written=written.get("content"), writer=self.name,
         )
         return ToolResult(
             ok=True,

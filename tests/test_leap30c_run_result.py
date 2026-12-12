@@ -119,8 +119,9 @@ def test_a_run_records_what_it_read_and_its_chat_line_links_it(client, tmp_path)
     s = _run(client, tmp_path, [_read_call(stmt), FINAL], tid=tid)
     run_id = _run_id(p.engine, s.id)
     rows = _marks_of(p.engine, run_id)
-    # Written under the run (its id) and the chat it was asked in.
-    assert {(r.key, r.path, r.thread_id) for r in rows} >= {("48210", str(stmt), tid), ("3500", str(stmt), tid)}
+    # Written under the run (its id). Only the row its line links was given
+    # the chat when the line landed; the rest keep none and go after two days.
+    assert {(r.key, r.path, r.thread_id) for r in rows} >= {("48210", str(stmt), tid), ("3500", str(stmt), "")}
     wid = next(r.id for r in rows if r.key == "48210")
     line = _messages(p.engine, tid)[-1]
     assert line["sessionId"] == s.id
@@ -170,20 +171,25 @@ def test_a_link_a_model_wrote_in_a_run_is_never_a_link(client, tmp_path):
     assert r["summary_linked"] == "Wages came to 48,210.00."
 
 
-def test_a_run_that_writes_a_document_keeps_its_links_beside_it(client, tmp_path):
+@pytest.mark.parametrize("in_chat", (False, True))
+def test_a_run_that_writes_a_document_keeps_its_links_beside_it(client, tmp_path, in_chat):
     p = client.app.state.platform
     stmt = _statement(tmp_path)
+    tid = _thread(p.engine) if in_chat else ""
     s = _run(client, tmp_path, [
         _read_call(stmt),
         [ToolCall(id="w1", name="write_document", arguments={
             "path": "pay.docx", "content": f"Wages were [48,210.00](#source/{FORGED}) in all."})],
         "Wrote pay.docx.",
-    ])
+    ], tid=tid)
     (doc,) = list((tmp_path / "home").rglob("pay.docx"))
     data = json.loads(doc_links.sidecar_path(doc).read_text(encoding="utf-8"))
     (entry,) = data["written"].values()
-    wid = next(r.id for r in _marks_of(p.engine, _run_id(p.engine, s.id)) if r.key == "48210")
-    assert [(f["shown"], f["ids"]) for f in entry["figures"]] == [("48,210.00", [wid])]
+    rows = {r.key: r for r in _marks_of(p.engine, _run_id(p.engine, s.id))}
+    assert [(f["shown"], f["ids"]) for f in entry["figures"]] == [("48,210.00", [rows["48210"].id])]
+    # The row the file beside names keeps the run's chat (so the link lasts
+    # as long as the chat); a row nothing names keeps none.
+    assert rows["48210"].thread_id == tid and rows["3500"].thread_id == ""
 
 
 def test_each_run_has_its_own_record_and_the_runtime_forgets_it_when_the_run_ends(client, tmp_path):
@@ -200,7 +206,8 @@ def test_each_run_has_its_own_record_and_the_runtime_forgets_it_when_the_run_end
 # where the words stay plain
 # --------------------------------------------------------------------------- #
 def _finished(engine, tid: str, summary: str, *, options: "dict | None" = None) -> Session:
-    """A finished run's rows, and a record of 48,210.00 under its run."""
+    """A finished run's rows, and a record of 48,210.00 under its run, with
+    no chat (as a run writes its rows)."""
     opts = {"chat_thread_id": tid, **(options or {})}
     with session_scope(engine) as db:
         db.add(Session(id="sess_pay", task="t", status=SessionStatus.COMPLETED, provider="mock",
@@ -208,11 +215,16 @@ def _finished(engine, tid: str, summary: str, *, options: "dict | None" = None) 
         db.add(AgentRun(id="run_pay", session_id="sess_pay"))
         db.commit()
     write_marks(engine, [Mark({"line": 2}, "48,210.00", "48210", "Wages 48,210.00")],
-                path="statement.txt", kind="text", thread_id=tid, turn_id="run_pay")
+                path="statement.txt", kind="text", thread_id="", turn_id="run_pay")
     with session_scope(engine) as db:
         row = db.get(Session, "sess_pay")
         db.expunge(row)
         return row
+
+
+def _chats_of(engine, turn_id: str) -> dict:
+    with session_scope(engine) as db:
+        return {r.key: r.thread_id for r in db.exec(select(SourceMark).where(SourceMark.turn_id == turn_id)).all()}
 
 
 def test_the_linker_reads_only_this_sessions_runs(client):
@@ -250,3 +262,69 @@ def test_the_chat_page_line_is_linked_in_a_chat_of_the_user(client):
     assert chat_delivery.deliver_session_line(engine, row)["ok"] is True
     content = _messages(engine, tid)[-1]["content"]
     assert [t for t, _ids in _LINK.findall(content)] == ["48,210.00"]
+    # The row the landed line links keeps the chat.
+    assert _chats_of(engine, "run_pay") == {"48210": tid}
+
+
+def test_a_reports_line_carries_words_only_and_keeps_no_row(client):
+    """A schedule's or a goal's run reports into its chat (idea 39): the
+    report is words only, a model's link turned back into its words, and
+    no row of the run is given the chat (they go after two days)."""
+    engine = client.app.state.platform.engine
+    tid = _thread(engine)
+    row = _finished(engine, tid, f"Wages came to [48,210.00](#source/{FORGED}).",
+                    options={"report_from": {"kind": "run", "name": "pay", "id": "rep_pay"}})
+    out = chat_delivery.deliver_session_line(engine, row)
+    assert out["ok"] is True and out.get("appended") == 1, out
+    last = _messages(engine, tid)[-1]
+    assert last.get("reportFrom", {}).get("kind") == "run", last
+    assert "Wages came to 48,210.00." in last["content"]
+    assert "#source" not in last["content"] and FORGED not in last["content"]
+    assert _chats_of(engine, "run_pay") == {"48210": ""}
+
+
+def test_a_line_handed_to_a_coding_session_carries_words_only(client, monkeypatch):
+    """The run a handed-over coding session started answers in that session
+    (41-d), through its own writer: words only."""
+    from iron_jarvis.agents import hand_over_code
+    from iron_jarvis.daemon import chat_append
+
+    engine = client.app.state.platform.engine
+    tid = _thread(engine)
+    row = _finished(engine, tid, f"Wages came to [48,210.00](#source/{FORGED}).")
+    handed: list = []
+    monkeypatch.setattr(chat_append, "append_to_chat_thread", lambda *a, **k: {
+        "ok": False, "refused": True, "why": "a coding session", "appended": 0, "skipped": 0})
+    monkeypatch.setattr(hand_over_code, "deliver_run_line", lambda e, s, t, line: handed.append(line) or True)
+    assert chat_delivery.deliver_session_line(engine, row)["ok"] is True
+    (line,) = handed
+    assert "Wages came to 48,210.00." in line["content"]
+    assert "#source" not in line["content"] and FORGED not in line["content"]
+    assert _chats_of(engine, "run_pay") == {"48210": ""}
+
+
+def test_a_runs_rows_nothing_links_go_after_two_days_and_the_linked_ones_stay(client):
+    """G7: a run's rows keep no chat, so the next write sweeps them after
+    two days; the rows its landed line links (and a calculation's inputs)
+    keep the chat for as long as it lives."""
+    from datetime import timedelta
+
+    from sqlalchemy import update as sa_update
+
+    from iron_jarvis.core.ids import utcnow
+    from iron_jarvis.documents.source_store import ORPHAN_DAYS, home_marks
+
+    engine = client.app.state.platform.engine
+    tid = _thread(engine)
+    write_marks(engine, [Mark({"line": 3}, "3,500.00", "3500", "Bonus 3,500.00")],
+                path="statement.txt", kind="text", turn_id="run_pay")
+    (inp,) = write_marks(engine, [Mark({"line": 4}, "1,000.00", "1000", "Gift 1,000.00")],
+                         path="statement.txt", kind="text", turn_id="run_pay")
+    (calc,) = write_marks(engine, [Mark({"expression": "3500+1000", "inputs": [
+        {"shown": "1,000.00", "ids": [inp["id"]]}]}, "4,500.00", "4500", "3500+1000 = 4,500.00", "", "calc")],
+        path="", kind="calc", turn_id="run_pay")
+    assert home_marks(engine, [calc["id"]], tid) == 2  # the calculation and its input
+    with engine.begin() as conn:
+        conn.execute(sa_update(SourceMark).values(created_at=utcnow() - timedelta(days=ORPHAN_DAYS + 1)))
+    write_marks(engine, [Mark({"line": 1}, "9,999.00", "9999", "x")], path="other.txt", kind="text", turn_id="r2")
+    assert _chats_of(engine, "run_pay") == {"4500": tid, "1000": tid}
