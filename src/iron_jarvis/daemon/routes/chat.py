@@ -2765,6 +2765,7 @@ def register(app: FastAPI, d) -> None:
         )
 
         saved_turns: set[str] = set()
+        run_lines: "tuple[list, str] | None" = None
 
         # v1.499.3: before the transaction (a CREATE inside it would wait on it).
         older_ok = ensure_older_table(d.platform.engine)
@@ -2879,6 +2880,12 @@ def register(app: FastAPI, d) -> None:
                 # dropped; with no ``turnId`` it is the very same list.
                 kept = list(one_reply_per_turn(list(msgs)))
                 saved_turns = reply_turn_ids(kept)
+                # Idea 30-c: a run's line the page composed with its figures
+                # linked: the rows it links are given this chat after the save.
+                from ...agents.outcome import has_linked_run_line
+
+                if has_linked_run_line(kept):
+                    run_lines = (list(kept), r.messages_json or "[]")
                 if len(kept) > _LIVE_MAX and older_ok:
                     try:
                         stored_live = json.loads(r.messages_json or "[]")
@@ -2976,6 +2983,12 @@ def register(app: FastAPI, d) -> None:
         # merges a reply into the next and keeps only the newest turn's name).
         if saved_turns:
             _durable.mark_home(d.platform.engine, saved_turns)
+        if run_lines is not None:
+            # Idea 30-c: the links of a run's line the page composed last as
+            # long as this chat (never raises; off the loop: a sync route).
+            from ...agents.outcome import home_saved_run_lines
+
+            home_saved_run_lines(d.platform.engine, r.id, *run_lines)
         return {
             "id": r.id, "title": r.title, "project_id": r.project_id,
             "updated_at": r.updated_at.isoformat() if r.updated_at else None,

@@ -739,6 +739,74 @@ def home_linked_words(engine: Any, words: Any, thread_id: str) -> int:
         return 0
 
 
+#: The most run lines one chat save gives a chat to (idea 30-c).
+MAX_SAVED_RUN_LINES = 20
+
+
+def _linked_run_lines(messages: Any) -> "dict[tuple[str, str], str]":
+    """``(session id, words) -> words`` for each line of an agent run in
+    ``messages`` (``fromSession`` or ``sessionId``) whose words carry a
+    record link."""
+    out: dict[tuple[str, str], str] = {}
+    for m in messages if isinstance(messages, list) else []:
+        if not isinstance(m, dict) or str(m.get("role") or "") != "assistant":
+            continue
+        sid = str(m.get("fromSession") or m.get("sessionId") or "").strip()
+        words = m.get("content")
+        if sid and isinstance(words, str) and "](#source/" in words:
+            out[(sid, words)] = words
+    return out
+
+
+def has_linked_run_line(messages: Any) -> bool:
+    """Does ``messages`` hold a run's line with a record link? Pure."""
+    return bool(_linked_run_lines(messages))
+
+
+def home_saved_run_lines(engine: Any, thread_id: str, messages: Any, before: Any) -> int:
+    """Idea 30-c: the chat page composed a run's line itself, with its
+    figures linked (``GET /sessions/{id}/result``'s ``summary_linked``), and
+    saved the chat ``thread_id`` (``PUT /chat/threads/{id}``): the rows the
+    line links are given that chat, as :func:`home_linked_words` does for the
+    line Iron Jarvis delivers (once the page's line is in the chat, that
+    delivery is skipped: one line per run). Only a line that is NEW in this
+    save (not in ``before``, the chat as it was stored: a list, or its stored
+    JSON); only a run asked in
+    THIS chat or in none (``chat_delivery.chat_thread_of``); only rows a run
+    of that session or of its team wrote, checked in the very statement that
+    gives the chat (``source_store.home_marks(turns=...)``). BLOCKING; never
+    raises; returns how many rows."""
+    try:
+        new = _linked_run_lines(messages)
+        if not new or not thread_id:
+            return 0
+        if isinstance(before, str):
+            try:
+                before = json.loads(before or "[]")
+            except ValueError:  # a stored copy that cannot be read: every line is new
+                before = []
+        for key in _linked_run_lines(before):
+            new.pop(key, None)
+        from ..documents.source_store import home_marks
+        from .chat_delivery import chat_thread_of
+
+        homed = 0
+        for (sid, words) in list(new)[:MAX_SAVED_RUN_LINES]:
+            ids = [i for m in _RUN_LINK_IDS.finditer(words) for i in m.group(1).split(",")]
+            if not ids:
+                continue
+            with session_scope(engine) as db:
+                row = db.get(Session, sid)
+                if row is None or chat_thread_of(row) not in ("", str(thread_id)):
+                    continue
+                runs = _team_run_ids(db, sid)
+            homed += home_marks(engine, ids, str(thread_id), turns=runs)
+        return homed
+    except Exception:  # noqa: BLE001 — a chat save never fails for its links
+        log.warning("could not keep the record a saved run line links", exc_info=True)
+        return 0
+
+
 def without_home_lines(result: dict[str, Any]) -> dict[str, Any]:
     """``result`` without :data:`HOME_LINE_KEYS` (a new dict). Pure."""
     return {k: v for k, v in result.items() if k not in HOME_LINE_KEYS}

@@ -21,10 +21,12 @@ it read, never from what a model wrote.
   wrote that place: a whole file written (``write_document``) is all the
   call's; in a file the call CHANGED, a figure counts only in a place whose
   words the change made (``docx_edit``: a paragraph or line whose words were
-  not in the file before, a table cell whose words changed, read by
-  :func:`place_texts` just before the edit; ``excel_apply_spec``: a cell it
-  wrote), so a figure the user's document already held is never said to
-  come from a file Iron Jarvis read; and (b) the turn (a chat reply, or an
+  not in the file before, a cell of a table the edit made or a cell whose
+  words it changed, the table matched to the one it was by its words, never
+  by its number, read by :func:`place_texts` just before the edit;
+  ``excel_apply_spec``: a cell it wrote), so a figure the user's document
+  already held is never said to come from a file Iron Jarvis read; and (b)
+  the turn (a chat reply, or an
   agent run) has a record of it: a mark of the turn's own reads or
   calculations, matched by value (``sources._places``), never a record of
   the written file itself. Nothing is dotted as having no record: D-30.1's
@@ -183,16 +185,16 @@ def linkable_keys(ctx: Any, written: Any, *, skip: "Iterable[str]" = ()) -> "set
 @dataclass(frozen=True)
 class Places:
     """What a document holds where a figure may sit (idea 30-c): the words of
-    each paragraph and of each line by number, and of each table cell by
-    its table, row and column. Read just before an edit, it says which
-    places the edit made: a paragraph or a line whose words the file did not
-    hold before (an inserted paragraph moves the numbers of the rest, so
-    these are compared by their words), a table cell whose words changed
-    (an edit moves no cell)."""
+    each paragraph and of each line by number, and of each table, row by
+    row, by number. Read just before an edit, it says which places the edit
+    made (:func:`_made_by_edit`). Nothing is compared by its number alone:
+    an edit can add or take away a paragraph or a table (``insert_after``,
+    ``replace_block`` turning a paragraph into a table or a table into
+    words), which moves the number of every one after it."""
 
     paragraphs: "dict[int, str]" = field(default_factory=dict)
     lines: "dict[int, str]" = field(default_factory=dict)
-    cells: "dict[tuple[int, int, int], str]" = field(default_factory=dict)
+    tables: "dict[int, tuple[tuple[str, ...], ...]]" = field(default_factory=dict)
 
 
 def place_texts(path: "str | Path") -> "Places | None":
@@ -206,7 +208,7 @@ def place_texts(path: "str | Path") -> "Places | None":
             from .blocks import docx_blocks
 
             paragraphs: dict[int, str] = {}
-            cells: dict[tuple[int, int, int], str] = {}
+            tables: dict[int, tuple[tuple[str, ...], ...]] = {}
             for b in docx_blocks(p):
                 kind, _, num = str(b.get("id") or "").partition(":")
                 if not num.isdigit():
@@ -214,10 +216,8 @@ def place_texts(path: "str | Path") -> "Places | None":
                 if kind == "p":
                     paragraphs[int(num)] = str(b.get("text") or "")
                 elif kind == "t":
-                    for r, row in enumerate(b.get("rows") or [], start=1):
-                        for c, cell in enumerate(row, start=1):
-                            cells[(int(num), r, c)] = str(cell)
-            return Places(paragraphs=paragraphs, cells=cells)
+                    tables[int(num)] = tuple(tuple(str(c) for c in row) for row in (b.get("rows") or []))
+            return Places(paragraphs=paragraphs, tables=tables)
         from .readers import extract_text
 
         text = extract_text(p)
@@ -227,20 +227,91 @@ def place_texts(path: "str | Path") -> "Places | None":
         return None
 
 
+#: A table left alone by the edit: none of its cells is the edit's.
+_LEFT: Any = object()
+#: The most (changed table, earlier table) pairs :func:`_table_counterparts`
+#: weighs; past it, a changed table with no counterpart yet links nothing.
+MAX_TABLE_PAIRS = 20_000
+
+
+def _shape(rows: "tuple[tuple[str, ...], ...]") -> "tuple[int, ...]":
+    return tuple(len(r) for r in rows)
+
+
+def _table_counterparts(now: "dict[int, tuple]", before: "dict[int, tuple]") -> "dict[int, Any]":
+    """Each table of the new file, by its number there, mapped to what it was
+    before the edit, by its WORDS (an edit that adds or takes away a table
+    renumbers every one after it):
+
+    * :data:`_LEFT`: its rows are those of a table the file held before (the
+      edit left it alone, wherever it now sits): none of its cells is the
+      edit's;
+    * the rows of the table it was: a table the edit changed in place (a
+      cell set, words replaced), matched among the tables that are not in
+      the new file as they were, of the same shape, with the most cells
+      equal at the same row and column (never by number or order alone);
+    * None: a table the edit made (no earlier table of its shape is left to
+      match): every cell is the edit's."""
+    old_rows = set(before.values())
+    new_rows = set(now.values())
+    out: dict[int, Any] = {}
+    pending = []
+    for n, rows in now.items():
+        if rows in old_rows:
+            out[n] = _LEFT
+        else:
+            pending.append(n)
+    if not pending:
+        return out
+    changed = {o: rows for o, rows in before.items() if rows not in new_rows}
+    if len(pending) * max(1, len(changed)) > MAX_TABLE_PAIRS:
+        # Too many to weigh: a changed table links nothing (a link is never
+        # worth one the user's own cell does not deserve).
+        return {**out, **{n: _LEFT for n in pending}}
+    pairs = []
+    for n in pending:
+        rows = now[n]
+        for o, old in changed.items():
+            if _shape(old) != _shape(rows):
+                continue
+            same = sum(1 for a, b in zip(rows, old) for x, y in zip(a, b) if x == y)
+            pairs.append((-same, abs(n - o), n, o))
+    pairs.sort()
+    taken: set[int] = set()
+    for _same, _apart, n, o in pairs:
+        if n in out or o in taken:
+            continue
+        out[n] = changed[o]
+        taken.add(o)
+    for n in pending:
+        out.setdefault(n, None)
+    return out
+
+
 def _made_by_edit(now: Places, before: Places):
-    """``where -> bool``: did the edit make that place (its words are new)?
-    A place of any other kind, or one that cannot be found, is not."""
+    """``where -> bool``: did the edit make that place? A paragraph or a line
+    whose words the file did not hold before; a table cell of a table the
+    edit made, or, in a table it changed in place, whose words differ from
+    the same row and column of the table it was (:func:`_table_counterparts`:
+    a table is matched by its words, never by its number). A place of any
+    other kind, or one that cannot be found, is not."""
     old_paragraphs = set(before.paragraphs.values())
     old_lines = set(before.lines.values())
+    tables = _table_counterparts(now.tables, before.tables) if now.tables else {}
 
     def made(where: "dict[str, Any]") -> bool:
         if "paragraph" in where:
             text = now.paragraphs.get(int(where["paragraph"]))
             return text is not None and text not in old_paragraphs
         if "table" in where and "row" in where and "col" in where:
-            key = (int(where["table"]), int(where["row"]), int(where["col"]))
-            text = now.cells.get(key)
-            return text is not None and before.cells.get(key) != text
+            t, r, c = int(where["table"]), int(where["row"]), int(where["col"])
+            rows = now.tables.get(t) or ()
+            if not (0 < r <= len(rows) and 0 < c <= len(rows[r - 1])):
+                return False
+            was = tables.get(t, _LEFT)
+            if was is _LEFT:
+                return False
+            return was is None or was[r - 1][c - 1] != rows[r - 1][c - 1]
         if "line" in where:
             text = now.lines.get(int(where["line"]))
             return text is not None and text not in old_lines
@@ -377,6 +448,65 @@ def _now() -> str:
 
 _UNSET: Any = object()
 
+#: The folder name a copy of a written file's bytes is read from (in the
+#: system's temp folder; :func:`keep`).
+COPY_PREFIX = "ij-links-"
+#: A copy folder Windows would not let go of (a scanner or a reader still
+#: held the copy) is removed by a later write once it is this old.
+STALE_COPY_SECONDS = 60 * 60
+#: How often a write looks for such folders.
+COPY_SWEEP_EVERY = 10 * 60
+_sweep_lock = threading.Lock()
+_last_sweep = [0.0]
+
+
+def _copy_root() -> str:
+    return tempfile.gettempdir()
+
+
+def _remove_copy(folder: str) -> None:
+    """Remove the copy of a written file (it may be a client's document).
+    When Windows will not let go of it, say so in the log: a later write
+    removes it (:func:`_sweep_copies`). Never raises."""
+    import shutil
+
+    try:
+        shutil.rmtree(folder)
+    except OSError as exc:
+        log.warning("could not remove the copy of a written file in %s (%s); a later write removes it",
+                    folder, type(exc).__name__)
+
+
+def _sweep_copies(*, now: "float | None" = None) -> int:
+    """Remove the copy folders (``ij-links-*`` in the temp folder, and only
+    those) older than :data:`STALE_COPY_SECONDS`: one a write could not
+    remove when it was done. At most once every :data:`COPY_SWEEP_EVERY`
+    seconds. Returns how many were removed. Never raises."""
+    import shutil
+    import time
+
+    clock = time.time() if now is None else now
+    with _sweep_lock:
+        if clock - _last_sweep[0] < COPY_SWEEP_EVERY:
+            return 0
+        _last_sweep[0] = clock
+    removed = 0
+    try:
+        with os.scandir(_copy_root()) as entries:
+            for e in entries:
+                try:
+                    if not e.name.startswith(COPY_PREFIX) or not e.is_dir(follow_symlinks=False):
+                        continue
+                    if clock - e.stat(follow_symlinks=False).st_mtime < STALE_COPY_SECONDS:
+                        continue
+                    shutil.rmtree(e.path)
+                    removed += 1
+                except OSError:
+                    continue  # still held: the next sweep tries again
+    except OSError:
+        log.info("could not look for old copies of written files", exc_info=True)
+    return removed
+
 
 def keep(ctx: Any, path: "str | Path", keys: "set[str] | None" = None, *, writer: str,
          cells: "set[tuple[str, str]] | None" = None, written: Any = _UNSET,
@@ -415,12 +545,15 @@ def keep(ctx: Any, path: "str | Path", keys: "set[str] | None" = None, *, writer
         # meanwhile can never put one call's links under the other's bytes.
         raw = target.read_bytes()
         sha = hashlib.sha256(raw).hexdigest()
-        # (A reader that held the copy open on Windows never costs the links.)
-        with tempfile.TemporaryDirectory(prefix="ij-links-", ignore_cleanup_errors=True) as tmp:
+        _sweep_copies()
+        tmp = tempfile.mkdtemp(prefix=COPY_PREFIX, dir=_copy_root())
+        try:
             copy = Path(tmp) / target.name
             copy.write_bytes(raw)
             del raw
             found = build(target, marks, keys, cells=cells, before=before, read_from=copy)
+        finally:
+            _remove_copy(tmp)
         if not found:
             return None
         sc = sidecar_path(target)
