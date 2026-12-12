@@ -129,6 +129,39 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## Hold to talk, and "Hey Jarvis" if you want it (v1.727.0)
+
+Two more ways to talk to Iron Jarvis from any program. Both start off, and
+both are in the desktop app only.
+
+- **Hold to talk.** Turn on **Hold to talk** in **Settings › System ›
+  Desktop app** (it needs the talk key above it), or ask in chat ("turn on
+  hold to talk"; it asks you first). Then hold the talk key down in any
+  program, say what you want while it is down, and let go: what you said is
+  sent, the answer is shown and read aloud. While the key is down a pause
+  sends nothing, and Quick Ask says "listening… let go to send". A quick tap
+  still works the old way: press once to talk, again (or pause) to send.
+  While Hold to talk is on, Iron Jarvis watches the keyboard for the talk key
+  only; no other key is read or kept. If it cannot start on your PC, the line
+  under the Desktop app section says so, and the talk key keeps working by
+  pressing it twice. Turn it off and the keyboard is not watched at all.
+- **"Hey Jarvis".** Turn on **Voice: listen for "Hey Jarvis"** in
+  **Settings › Models › Voice**, or ask in chat ("listen for hey jarvis"; it
+  asks you first). The microphone then stays open on this PC and listens for
+  that phrase only; say it and Quick Ask opens listening, as the talk key
+  does. While it listens, the Iron Jarvis icon in the tray (by the clock) is
+  a microphone and says **Listening for "Hey Jarvis"**. What it hears is
+  turned into words on this PC, by the offline speech model, and only the
+  phrase is ever recognised: nothing else said is written down, kept or sent.
+  It pauses, with the microphone closed, while **Emergency stop** is on,
+  while the PC is locked, and on battery below 20%. The line under the Voice
+  section says whether it is listening or paused and why, and how much of
+  this PC's processor listening takes, as Iron Jarvis measured it.
+- **Undo.** Like every setting, turning either on or off has Undo, and the
+  desktop app picks the change up within about 15 seconds.
+
+---
+
 ## Run your saved workflows, and redact a PDF, from Claude desktop, Claude Code or Codex (v1.728.0)
 
 With **Let Claude desktop hand Jarvis tasks** turned on, on that app's row
