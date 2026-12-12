@@ -39,6 +39,7 @@ from .build_evidence import (
 
 ARCHIVED = "This session is archived. Bring it back to take pictures."
 RUNNING = "A reply is still running in this session. Press Show me when it has finished."
+DELETED = "This session was deleted, so the picture was not kept."
 
 #: One Show me at a time per session (a second press waits for the first).
 _LOCKS: dict[str, asyncio.Lock] = {}
@@ -104,6 +105,8 @@ def register(app: FastAPI, d: Any) -> None:
 
         async def still() -> str:
             # Asked again once the picture is taken, before it is kept.
+            if service.live.get(sid) is not live:
+                return DELETED  # its pictures went to the trash meanwhile
             if _busy(live, sid):
                 return STARTED_MEANWHILE
             if ET._emergency(d.platform):  # noqa: SLF001

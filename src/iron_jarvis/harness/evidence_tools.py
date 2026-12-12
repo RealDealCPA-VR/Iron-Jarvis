@@ -338,6 +338,20 @@ def after_turn(svc: Any, live: Any, turn: Any, done: "dict[str, Any] | None") ->
         log.warning("a Build › Code reply's pictures could not be finished", exc_info=True)
 
 
+def forget(sid: str) -> None:
+    """A deleted session: the pictures being taken for it stop (its message's
+    before and its reply's after), so none is kept once its pictures have
+    gone to the trash. Never raises."""
+    sid = str(sid or "")
+    st = _TURNS.pop(sid, None)
+    if st is not None and st.early is not None and not st.early.done():
+        st.early.cancel()
+    got = _AFTER.pop(sid, None)
+    if got is not None and not got[0].done():
+        got[1].released = True
+        got[0].cancel()
+
+
 async def _drop(home: Any, st: _Turn) -> None:
     if st.before is not None:
         await asyncio.to_thread(E._drop_before, home, st.sid, st.turn_id)  # noqa: SLF001
@@ -844,7 +858,7 @@ def morning_picture(raw: Any) -> "dict[str, str] | None":
 
 
 __all__ = [
-    "EVENT", "after_night_task", "after_turn", "begin", "branched_event", "door_address", "hold",
+    "EVENT", "after_night_task", "after_turn", "begin", "branched_event", "door_address", "forget", "hold",
     "morning_picture", "night_picture", "night_screens", "page_of", "page_port", "picturing", "records_of",
     "screen_changes", "write_record",
 ]

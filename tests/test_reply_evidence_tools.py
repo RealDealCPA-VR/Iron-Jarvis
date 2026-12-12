@@ -28,6 +28,7 @@ from __future__ import annotations
 import asyncio
 import socket
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -200,6 +201,76 @@ async def test_a_reply_that_did_not_ask_is_marked_and_show_me_takes_the_after(ap
     await svc.delete(row.id)
     assert not folder.exists()
     assert list((home / "trash").glob(f"*/{E.DIRNAME}/{folder.name}/t1/after.png"))
+    await stop_all(app)
+
+
+async def test_a_session_deleted_while_its_after_picture_is_taken_keeps_no_picture(app, work, browsers, monkeypatch):
+    """Deleted while the reply's after picture is under way: that picture is
+    stopped, so nothing of the session is kept outside the trash."""
+    name_page(app, work)
+    _PageBackend.watch = work / "App.tsx"
+    # The browser's one-shot runs on a loop of its own: a thread's event,
+    # never an asyncio one, holds it.
+    gate = threading.Event()
+    real_shot = _PageBackend.screenshot
+    calls = {"n": 0}
+
+    async def shot(self, *, jpeg):
+        calls["n"] += 1
+        if calls["n"] == 2:  # the after: held until the session is deleted
+            await asyncio.to_thread(gate.wait, WAIT_S)
+        return await real_shot(self, jpeg=jpeg)
+
+    monkeypatch.setattr(_PageBackend, "screenshot", shot)
+    svc, row, _drivers = await started(app, monkeypatch, work, "show me it works")
+    wrote(svc, row.id, work, "App.tsx", "new")
+    live = svc.live[row.id]
+    replied = live.turn
+    svc._emit(live, make("text_done", item="a1", text="Done."))
+    svc._emit(live, make("done", stop="completed"))
+    await until(lambda: live.turn is not replied and calls["n"] == 2, timeout=WAIT_S)
+    home = Path(app.state.platform.config.home)
+    folder = E.session_folder(home, row.id)
+    await svc.delete(row.id)
+    gate.set()
+    await until(lambda: not ET.picturing(row.id), timeout=WAIT_S)
+    # Let anything the cancelled picture still had in hand settle (a few turns
+    # of the loop, never a time).
+    for _ in range(20):
+        await asyncio.sleep(0)
+    assert not folder.exists(), list(folder.rglob("*"))
+    assert list((home / "trash").glob(f"*/{E.DIRNAME}/{folder.name}/t1/before.png"))
+    await stop_all(app)
+
+
+async def test_a_show_me_press_under_way_when_the_session_is_deleted_keeps_nothing(app, work, browsers, monkeypatch):
+    from iron_jarvis.daemon.routes import build_app_evidence as BAE
+
+    name_page(app, work)
+    _PageBackend.watch = work / "App.tsx"
+    svc, row, _drivers = await started(app, monkeypatch, work, "add a sign-up button")
+    wrote(svc, row.id, work, "App.tsx", "new")
+    await reply(svc, row.id)
+    gate = threading.Event()  # the browser's one-shot runs on a loop of its own
+    real_shot = _PageBackend.screenshot
+    calls = {"n": 0}
+
+    async def shot(self, *, jpeg):
+        calls["n"] += 1
+        await asyncio.to_thread(gate.wait, WAIT_S)
+        return await real_shot(self, jpeg=jpeg)
+
+    monkeypatch.setattr(_PageBackend, "screenshot", shot)
+    home = Path(app.state.platform.config.home)
+    folder = E.session_folder(home, row.id)
+    async with client(app) as c:
+        press = asyncio.ensure_future(c.post(f"/build/app/sessions/{row.id}/evidence", json={"turn_id": "t1"}))
+        await until(lambda: calls["n"] == 1, timeout=WAIT_S)
+        await svc.delete(row.id)
+        gate.set()
+        got = await press
+    assert got.status_code == 409 and got.json()["detail"] == BAE.DELETED
+    assert not folder.exists(), list(folder.rglob("*"))
     await stop_all(app)
 
 

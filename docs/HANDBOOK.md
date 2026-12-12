@@ -172,9 +172,10 @@ Code, Codex, Pi, OpenCode, Grok or Antigravity), and on a night task's row in
   is taken, at night or in Build › Code.
 - **Good to know.** The pictures go to you only: never to a model, and never
   in the morning message on your phone. They are kept with the session (its
-  newest 40 replies) and go to the trash when you delete it. A session
-  branched from another keeps the mark under the reply; the pictures stay
-  with the session they were taken in.
+  newest 40 replies) and go to the trash when you delete it; a picture
+  still being taken then is not kept. A session branched from another keeps
+  the mark under the reply; the pictures stay with the session they were
+  taken in.
 
 ---
 

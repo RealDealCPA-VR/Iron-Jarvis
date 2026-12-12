@@ -2930,9 +2930,13 @@ class HostedService:
             await asyncio.to_thread(self._drop_own_folder, row)
             moved = await asyncio.to_thread(self._trash_events, sid)
             # 27-c (D-27.2): its before and after pictures go to the trash
-            # with it (moved, never deleted: they can show its page's data).
+            # with it (moved, never deleted: they can show its page's data);
+            # a picture still being taken for it is stopped first, so none is
+            # kept after the move.
             from ..harness import evidence as _E
+            from ..harness import evidence_tools as _ET
 
+            _ET.forget(sid)
             await asyncio.to_thread(_E.trash_session_evidence, self.home, sid)
             # v1.425.0 (C3): the session's kept index (a cache of its folder,
             # ``panes.kept_index``) goes with it.
