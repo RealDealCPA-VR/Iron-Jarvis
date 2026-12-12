@@ -674,6 +674,25 @@ async def test_a_proposed_command_is_shown_first_and_runs_only_on_its_yes(app, r
         app.state.platform.terminals.kill(tid)
 
 
+async def test_a_proposed_command_no_card_can_show_exactly_never_runs_from_a_press(app, repo, tools, _clean):
+    """H-25: the press asks the one rule (``proof.why_not_shown_exactly``): a
+    command the side line cannot show exactly as it runs is refused in its
+    words, whether the press names it or not, and nothing runs."""
+    hdir = repo / ".ironjarvis" / "harness"
+    hdir.mkdir(parents=True)
+    cmd = command(tools) + " `quick`"
+    (hdir / "plugins.toml").write_text(f"[[checks]]\ncommand = '{cmd}'\n", encoding="utf-8")
+    assert PROOF.decide(app.state.platform.engine, str(repo)) == {"state": "ask", "command": cmd}
+    async with client(app) as c:
+        tid = await open_terminal(c, repo)
+        first = await c.post(f"/terminals/{tid}/check")
+        named = await c.post(f"/terminals/{tid}/check", json={"command": cmd})
+        assert first.status_code == 409 and first.json()["detail"] == PROOF.NOT_SHOWN_BACKTICK
+        assert named.status_code == 409 and named.json()["detail"] == PROOF.NOT_SHOWN_BACKTICK
+        assert runs(tools) == 0
+        app.state.platform.terminals.kill(tid)
+
+
 async def test_not_now_takes_the_question_away_and_runs_nothing(app, repo, tools, _clean):
     hdir = repo / ".ironjarvis" / "harness"
     hdir.mkdir(parents=True)

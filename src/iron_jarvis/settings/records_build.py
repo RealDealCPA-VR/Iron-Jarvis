@@ -2503,11 +2503,6 @@ class BuildChecksSetTool(_FolderTool):
 
         if not isinstance(args.get("run"), bool):
             return ToolResult(ok=False, error="Say whether tests should run after replies there (on or off).")
-        named = " ".join(str(args.get("command") or "").split())
-        if args["run"] and named and PROOF.why_not_shown_exactly(named):
-            # H-25: refused before anything is read or kept (``spend_check``
-            # showed no card for it).
-            return ToolResult(ok=False, error=PROOF.why_not_shown_exactly(named))
         folder, problem = await asyncio.to_thread(_existing_folder, self.platform, ctx, args.get("folder"))
         if problem:
             return ToolResult(ok=False, error=problem)

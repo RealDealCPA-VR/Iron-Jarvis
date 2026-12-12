@@ -1396,7 +1396,9 @@ stays offered for the changes it never checked. A `cd` typed inside the terminal
 already said yes to for that folder in Build › Code. Otherwise the line asks
 *Run `npm test` in this folder?* with **Run** and **Not now**. Run runs
 exactly that command, and Iron Jarvis remembers that yes for that terminal.
-It does not turn on checks after each Build › Code reply in that folder:
+A command the line cannot show exactly as it would run (one with a backtick,
+for example) is never run from it, and the line says why. It does not turn
+on checks after each Build › Code reply in that folder:
 Build › Code still asks its own question. A folder whose own finish.toml
 turns checks off is not checked, and the line says so.
 
@@ -11596,7 +11598,9 @@ everything it started).
 
 **From chat.** Say *stop running tests after replies here*, or name the
 command: *run the tests after each reply in D:\code\shop with pytest -q* (the
-card shows that command and what it costs). Say *run tests after replies
+card shows that command exactly and what it costs; a command no card can show
+exactly, one with a backtick for example, is refused in words and nothing is
+kept, and the card under a reply never runs one either). Say *run tests after replies
 here* without a command and nothing is kept from chat: a folder you turned
 off is asked about again, with the exact command, under its next reply that
 changes files. Every change has an Undo. Ask *did the tests pass on Codex's

@@ -111,7 +111,7 @@ async def test_the_page_card_shows_the_command_exactly_as_it_is_kept(app, tmp_pa
 async def test_from_chat_a_page_command_no_card_can_show_is_refused_with_no_card(tmp_path):
     """Through the REAL stream lane (a scripted model): the user is never
     shown a card for it, the reply carries the refusal, nothing is kept."""
-    from tests.test_chat_approvals_v1187 import _drive_stream
+    from tests.test_chat_approvals_v1187 import _asgi_post, _drive_stream
     from tests.test_records_build_v14380 import _words
     from tests.test_settings_chat_tools_v1321 import _body
     from tests.test_settings_records_v1321 import _app
@@ -124,8 +124,11 @@ async def test_from_chat_a_page_command_no_card_can_show_is_refused_with_no_card
     asked: list[dict] = []
 
     async def approve(data):
+        # Recorded and DENIED (a raise here would leave the turn waiting on its
+        # card): no card may be shown for a command no card can show exactly.
         asked.append(dict(data))
-        raise AssertionError("no card may be shown for a command no card can show exactly")
+        status, _ = await _asgi_post(app, f"/chat/approvals/{data['id']}", {"decision": "deny"})
+        assert status == 200
 
     frames = await _drive_stream(app, _body(f"this folder's page is {PAGE}, started with {command} ({folder})"),
                                  approve)
@@ -153,7 +156,7 @@ async def test_a_check_command_no_card_can_show_exactly_gets_no_card_and_is_refu
 
 @pytest.mark.asyncio
 async def test_from_chat_a_check_command_no_card_can_show_is_refused_with_no_card(tmp_path):
-    from tests.test_chat_approvals_v1187 import _drive_stream
+    from tests.test_chat_approvals_v1187 import _asgi_post, _drive_stream
     from tests.test_records_build_v14380 import _words
     from tests.test_settings_chat_tools_v1321 import _body
     from tests.test_settings_records_v1321 import _app
@@ -165,8 +168,11 @@ async def test_from_chat_a_check_command_no_card_can_show_is_refused_with_no_car
     asked: list[dict] = []
 
     async def approve(data):
+        # Recorded and DENIED (a raise here would leave the turn waiting on its
+        # card): no card may be shown for a command no card can show exactly.
         asked.append(dict(data))
-        raise AssertionError("no card may be shown for a command no card can show exactly")
+        status, _ = await _asgi_post(app, f"/chat/approvals/{data['id']}", {"decision": "deny"})
+        assert status == 200
 
     frames = await _drive_stream(app, _body(f"run the tests after each reply in {folder} with {command}"), approve)
     assert asked == []
