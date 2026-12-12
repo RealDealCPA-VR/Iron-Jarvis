@@ -582,7 +582,7 @@ def test_a_workflow_pinned_to_a_clients_project_is_never_offered(scene, tmp_path
     _save(scene, WF)
     _save(scene, "Year end", project_id=_project(scene, "Books", clients))  # its project's folder is a client's
     _save(scene, "Named", project_id=_project(scene, "Hartleys", plain))  # its project's name names one
-    _save(scene, "Briefed", project_id=_project(scene, "Books", plain, brief="The Hartleys accounts"))
+    _save(scene, "Briefed", project_id=_project(scene, "Books", plain, brief="The Hartleys letters"))
     _save(scene, "Told", project_id=_project(scene, "Books", plain, instructions="Write as the Hartleys do."))
     _save(scene, "Inbox sweep", project_id=_project(scene, "Inbox", plain))  # a plain project: offered
 
@@ -790,8 +790,8 @@ def test_a_tool_step_that_read_a_clients_name_keeps_the_result(scene, tmp_path, 
 
 
 #: What a past run in an unconfirmed client's folder said; it names nobody.
-PAST_WORDS = "Prepared the quarterly figures"
-LOOK = {"query": "quarterly figures", "kind": "session"}
+PAST_WORDS = "Prepared the garden plans"
+LOOK = {"query": "garden plans", "kind": "session"}
 
 
 def _past_run_in_an_unconfirmed_clients_folder(scene) -> str:
@@ -959,13 +959,16 @@ PLAIN_CODE = "Inbox filing script"
 NAMED_RUN = ("Wrote the letters", "Call Hartleys about March.")
 NAMED_CHAT = "Hartleys letters"
 NAMED_NOTE = ("Letters", "Write to Hartleys every month.")
+#: A note whose NAME alone names the client (its text names nobody).
+TITLED_NOTE = ("Hartleys schedule", "Send the letters every second Monday.")
 
 
 def _a_project_of_every_kind(scene, monkeypatch):
     """:func:`_pinned_project_with_owned_work`, with Hartleys confirmed, its
     brief pointing into the client's folder (owned by its path) and plain
     instructions, plus one run, chat, coding session and note of each kind
-    that no wall keeps, and one of each that names Hartleys."""
+    that no wall keeps, one of each that names Hartleys, and a note whose
+    name alone names Hartleys."""
     from iron_jarvis.core.models import BUILD_SURFACE, ChatThreadRecord
     from iron_jarvis.projects.knowledge import add_knowledge
 
@@ -987,11 +990,12 @@ def _a_project_of_every_kind(scene, monkeypatch):
                                 setup_json=json.dumps({"workspace_dir": str(tools)})))
         db.commit()
     add_knowledge(scene.platform, pid, *NAMED_NOTE)
+    add_knowledge(scene.platform, pid, *TITLED_NOTE)
     return pid, plain, smith
 
 
 def _owned(smith) -> list[str]:
-    return [PROJECT_SUMMARY, PAST_WORDS, OWNED_CHAT, OWNED_CODE, OWNED_NOTE, str(smith), "Hartleys"]
+    return [PROJECT_SUMMARY, PAST_WORDS, OWNED_CHAT, OWNED_CODE, OWNED_NOTE, str(smith), "Hartleys", TITLED_NOTE[1]]
 
 
 def _unowned(plain) -> list[str]:
@@ -1066,6 +1070,82 @@ def test_the_projects_own_words_reach_an_apps_run_only_through_that_apps_wall(sc
         assert theirs == ""
 
 
+#: Past work of the project that worked in its PLAIN folder, but whose work
+#: record lists a file it used in the unconfirmed ``Clients/Smith``: its words
+#: name nobody and its folder has no owner, so only the record's files say
+#: whose work it is (round 5's review: no test reached that read).
+FILED_RUN = ("Sorted the photos", "Seven photos filed under travel.")
+FILED_CHAT = "Photo captions"
+FILED_CODE = "Photo resize script"
+#: Past work whose own WORDS hold a full path into that folder (no file listed).
+PATHED_RUN = ("Tidied the shared drafts", "Moved them to ")
+
+
+def _work_that_used_a_clients_file(scene, monkeypatch) -> tuple[str, object, object]:
+    """Project "Books" at ``<tmp>/Plain`` with a run, a chat and a coding
+    session in ``Plain`` (the coding session in ``Plain/scripts``), each with
+    a work-record row whose files point into ``<tmp>/Clients/Smith``; a run
+    in ``Plain`` whose summary names a path in that folder; and one plain
+    run, chat and coding session (the control of each kind). Six lines at
+    most, under the block's cap (``recent_activity.RECENT_MAX``), so the
+    owner's own run is told every one. ``(project id, plain, smith)``."""
+    from iron_jarvis.core.models import BUILD_SURFACE, ChatThreadRecord
+    from iron_jarvis.workmap.models import KIND_CHAT, KIND_CODE, KIND_RUN, WorkEntry
+
+    hartleys = scene.tmp / "Clients" / "Hartleys"
+    hartleys.mkdir(parents=True)
+    monkeypatch.setattr(store, "load_map", lambda engine: make_map(confirmed=[(H_ID, "Hartleys", [str(hartleys)])]))
+    plain = scene.tmp / "Plain"
+    scripts = plain / "scripts"
+    scripts.mkdir(parents=True)
+    smith = scene.tmp / "Clients" / "Smith"
+    smith.mkdir(parents=True)
+    pid = _project(scene, "Books", plain)
+    run = Session(task=FILED_RUN[0], summary=FILED_RUN[1], workspace_path=str(plain), project_id=pid,
+                  status=SessionStatus.COMPLETED, origin="chat")
+    chat = ChatThreadRecord(title=FILED_CHAT, project_id=pid, setup_json=json.dumps({"workspace_dir": str(plain)}))
+    code = ChatThreadRecord(title=FILED_CODE, surface=BUILD_SURFACE,
+                            setup_json=json.dumps({"workspace_dir": str(scripts)}))
+    refs = [(KIND_RUN, run.id, "photo.jpg"), (KIND_CHAT, chat.id, "captions.txt"), (KIND_CODE, code.id, "resize.py")]
+    with session_scope(scene.engine) as db:
+        db.add_all([run, chat, code])
+        db.add(Session(task=PATHED_RUN[0], summary=PATHED_RUN[1] + str(smith / "drafts"), workspace_path=str(plain),
+                       project_id=pid, status=SessionStatus.COMPLETED, origin="chat"))
+        db.add(Session(task=PLAIN_RUN[0], summary=PLAIN_RUN[1], workspace_path=str(plain), project_id=pid,
+                       status=SessionStatus.COMPLETED, origin="chat"))
+        db.add(ChatThreadRecord(title=PLAIN_CHAT, project_id=pid, setup_json=json.dumps({"workspace_dir": str(plain)})))
+        db.add(ChatThreadRecord(title=PLAIN_CODE, surface=BUILD_SURFACE,
+                                setup_json=json.dumps({"workspace_dir": str(scripts)})))
+        for n, (kind, ref, name) in enumerate(refs):
+            db.add(WorkEntry(id=f"we_filed_{n}", kind=kind, ref=ref, folder=str(plain), project_id=pid,
+                             files_json=json.dumps([str(smith / name)]), files_total=1))
+        db.commit()
+    return pid, plain, smith
+
+
+def test_past_work_whose_work_record_lists_a_clients_file_reaches_an_apps_run_only_through_that_apps_wall(
+        scene, monkeypatch):
+    """``AppTold.rows`` reads the work record's FILES of each recent run,
+    chat and coding session (``wall.work_files``), and a line's own words for
+    full paths: a run, a chat and a coding session that worked in the
+    project's plain folder but used a file in an unconfirmed client's folder,
+    and a run whose summary names a path there, are not told to a step of a
+    run another app started; the plain run, chat and coding session are. The
+    owner's own run of the same project is told every one (the control)."""
+    from iron_jarvis.agents.orchestrator import APP_STARTED_OPTION
+
+    pid, plain, smith = _work_that_used_a_clients_file(scene, monkeypatch)
+    owned = [FILED_RUN[0], FILED_RUN[1], FILED_CHAT, FILED_CODE, PATHED_RUN[0], str(smith)]
+    unowned = [PLAIN_RUN[0], PLAIN_RUN[1], PLAIN_CHAT, PLAIN_CODE, f"Project folder: {plain}"]
+    rt = scene.platform.orchestrator.runtime
+    base = {"task": STEP_TASK, "project_id": pid, "workspace_path": str(plain), "origin": f"workflow:{WF}"}
+    mine = rt._project_context(Session(**base))
+    theirs = rt._project_context(Session(**base, options_json=json.dumps({APP_STARTED_OPTION: "app:" + CLAUDE})))
+    assert all(w in mine for w in owned + unowned), ("the control", mine)
+    assert all(w in theirs for w in unowned), theirs
+    assert not any(w in theirs for w in owned), theirs
+
+
 def test_an_apps_run_is_told_no_recent_activity_when_its_reader_fails(scene, monkeypatch):
     """The block's own fallback (``recent_activity.recent_lines`` raised)
     lists the runs as they are for the owner's run, and nothing for another
@@ -1103,14 +1183,16 @@ def test_what_an_apps_run_recalls_of_its_project_is_only_what_that_apps_wall_tel
         return " ".join(f"{h.title} {h.snippet}" for h in hits)
 
     mine = recalled()
-    for word in (OWNED_NOTE, str(smith), PLAIN_NOTE, *NAMED_NOTE):
+    for word in (OWNED_NOTE, str(smith), PLAIN_NOTE, *NAMED_NOTE, *TITLED_NOTE):
         assert word in mine, ("the control", word, mine)
     with wall.turn_scope(TurnWall(outside=True)):
         theirs = recalled()
         with wall.owner_screen():
             assert OWNED_NOTE in recalled()
     assert PLAIN_NOTE in theirs, theirs
-    for word in (OWNED_NOTE, str(smith), *NAMED_NOTE):
+    # Each judged by its name AND its text: owned by its path (text), by a
+    # name in its text, by a name in its name.
+    for word in (OWNED_NOTE, str(smith), *NAMED_NOTE, *TITLED_NOTE):
         assert word not in theirs, (word, theirs)
     with monkeypatch.context() as m, wall.turn_scope(TurnWall(outside=True)):
         m.setattr(store, "load_map", lambda engine: (_ for _ in ()).throw(RuntimeError("locked")))
@@ -1241,7 +1323,7 @@ def test_a_pinned_workflows_step_another_app_started_is_not_told_the_projects_ow
 
 #: How a step quotes that past run (the start of its words; in no step's
 #: arguments and no condition).
-PAST_QUOTED = "Prepared the quarterly"
+PAST_QUOTED = "Prepared the garden"
 #: A "Wait until" whose check looks up past work: it passes once that work is found.
 FOUND_IT = {"check": {"tool": "history_search", "args": LOOK,
                       "condition": {"left": "{{result}}", "op": "contains", "right": "open items"}}}
