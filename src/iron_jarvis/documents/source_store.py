@@ -251,7 +251,61 @@ def home_turn(engine: Any, turn_id: str, thread_id: str) -> int:
     return int(res.rowcount or 0)
 
 
+#: How many steps of a calculation's inputs (an input worked out itself has
+#: inputs too) are followed when its row is given a chat (idea 30-c).
+MAX_HOME_DEPTH = 4
+
+
+def home_marks(engine: Any, ids: "Iterable[str]", thread_id: str, *, cap: int = MAX_TURN_LOOKUP) -> int:
+    """Idea 30-c: give the rows ``ids`` that have no chat yet the chat
+    ``thread_id``, and the rows each calculation among them was made from
+    (its inputs, and theirs, at most :data:`MAX_HOME_DEPTH` steps), so what
+    a link names outlives the :data:`ORPHAN_DAYS` a row with no chat is kept.
+    An agent run's rows are written with no chat; only the rows its line in
+    the chat or a file beside links are given one. A row that has a chat
+    keeps it. One transaction; at most ``cap`` rows looked at. Returns how
+    many rows were given the chat."""
+    from sqlalchemy import select as sa_select
+
+    wanted = [str(i) for i in dict.fromkeys(ids) if i]
+    if not wanted or not thread_id or not ensure_table(engine):
+        return 0
+    seen: set[str] = set()
+    homed = 0
+    level = wanted
+    with engine.begin() as conn:
+        for _step in range(MAX_HOME_DEPTH + 1):
+            level = [i for i in dict.fromkeys(level) if i not in seen][:max(0, int(cap) - len(seen))]
+            if not level:
+                break
+            seen.update(level)
+            nxt: list[str] = []
+            for start in range(0, len(level), 400):
+                chunk = level[start:start + 400]
+                res = conn.execute(
+                    sa_update(SourceMark)
+                    .where(SourceMark.id.in_(chunk), SourceMark.thread_id == "")  # type: ignore[attr-defined]
+                    .values(thread_id=str(thread_id))
+                )
+                homed += int(res.rowcount or 0)
+                for (loc,) in conn.execute(
+                    sa_select(SourceMark.locator_json)
+                    # ``sources.CALC``: a worked-out figure, its inputs in its locator.
+                    .where(SourceMark.id.in_(chunk), SourceMark.kind == "calc")  # type: ignore[attr-defined]
+                ):
+                    try:
+                        inputs = (json.loads(loc or "{}") or {}).get("inputs") or []
+                    except (ValueError, AttributeError):
+                        continue
+                    for inp in inputs if isinstance(inputs, list) else []:
+                        if isinstance(inp, dict):
+                            nxt.extend(str(i) for i in (inp.get("ids") or []) if isinstance(i, str) and i)
+            level = nxt
+    return homed
+
+
 __all__ = [
-    "MAX_INPUT_LOOKUP", "MAX_LOOKUP", "MAX_TURN_LOOKUP", "ORPHAN_DAYS", "SourceMark", "as_dict", "drop_kept_paths",
-    "drop_thread", "ensure_table", "get_marks", "home_turn", "marks_of_turns", "new_mark_id", "write_marks",
+    "MAX_HOME_DEPTH", "MAX_INPUT_LOOKUP", "MAX_LOOKUP", "MAX_TURN_LOOKUP", "ORPHAN_DAYS", "SourceMark", "as_dict",
+    "drop_kept_paths", "drop_thread", "ensure_table", "get_marks", "home_marks", "home_turn", "marks_of_turns",
+    "new_mark_id", "write_marks",
 ]

@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -674,21 +675,19 @@ def _team_run_ids(db, session_id: str) -> list[str]:
         return own
 
 
-def linked_run_words(engine: Any, session: Any, words: str, *, home: bool = True) -> str:
+def linked_run_words(engine: Any, session: Any, words: str) -> str:
     """Idea 30-c: a run's words (``words``: what its chat line shows) with
     each figure linked to where a run of THIS session, or a worker of its
     team, read it or worked it out, from the record those runs wrote
     (``documents/sources.SourceTurn``, one per run, its turn the run id). As
     in a reply (30-a), a link a model wrote is turned back into its words;
     unlike a reply, no figure is called one with no record, because what the
-    model was given is not known afterwards. ``home`` (the line is being
-    delivered): the rows that have no chat yet (a worker's) get the chat of
-    the line (``source_store.home_turn``), so the links last as long as the
-    chat; a read (``GET /sessions/{id}/result``) changes nothing. BLOCKING
-    (SQLite); never raises (the words without any model link when the record
-    cannot be read)."""
+    model was given is not known afterwards. Changes nothing: the rows the
+    words link are given the chat only when the line lands there
+    (:func:`home_linked_words`). BLOCKING (SQLite); never raises (the words
+    without any model link when the record cannot be read)."""
     from ..core.numbers import figures
-    from ..documents.source_store import home_turn, marks_of_turns
+    from ..documents.source_store import marks_of_turns
     from ..documents.sources import has_figure_link, link_reply, strip_model_links
 
     text = str(words or "")
@@ -705,12 +704,6 @@ def linked_run_words(engine: Any, session: Any, words: str, *, home: bool = True
         marks = marks_of_turns(engine, runs, keys) if runs else []
         if not marks:
             return plain
-        from .chat_delivery import chat_thread_of
-
-        chat = chat_thread_of(session) if home else ""
-        if chat:
-            for run_id in runs:
-                home_turn(engine, run_id, chat)
         return link_reply(plain, marks, read_any=False, dot=False)
     except Exception:  # noqa: BLE001 — the words are never lost to their links
         log.warning("could not link the figures of run %s", getattr(session, "id", ""), exc_info=True)
@@ -720,6 +713,30 @@ def linked_run_words(engine: Any, session: Any, words: str, *, home: bool = True
             return _strip(text)
         except Exception:  # noqa: BLE001
             return text
+
+
+#: A link :func:`linked_run_words` wrote: ``](#source/<id>[,<id>…])``.
+_RUN_LINK_IDS = re.compile(r"\]\(#source/(src_[0-9a-f]{8,32}(?:,src_[0-9a-f]{8,32})*)\)")
+
+
+def home_linked_words(engine: Any, words: Any, thread_id: str) -> int:
+    """Idea 30-c: a run's linked line LANDED in the chat ``thread_id``: the
+    rows its links name (and what a calculation among them was made from)
+    are given that chat (``source_store.home_marks``), so the links last as
+    long as the chat. Every other row the run wrote keeps no chat and goes
+    after ``source_store.ORPHAN_DAYS`` (G7: a schedule that reads a big
+    sheet every hour keeps two days of rows, not every row for as long as
+    its chat lives). BLOCKING; never raises; returns how many rows."""
+    try:
+        ids = [i for m in _RUN_LINK_IDS.finditer(str(words or "")) for i in m.group(1).split(",")]
+        if not ids or not thread_id:
+            return 0
+        from ..documents.source_store import home_marks
+
+        return home_marks(engine, ids, thread_id)
+    except Exception:  # noqa: BLE001 — a link that goes after two days is not worth a failed delivery
+        log.warning("could not keep the record a run's line links", exc_info=True)
+        return 0
 
 
 def without_home_lines(result: dict[str, Any]) -> dict[str, Any]:

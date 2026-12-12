@@ -96,6 +96,20 @@ def _paragraph_of(path: Path, words: str) -> int:
     return int(block["id"][2:])
 
 
+def _docx_bytes_hold(path: Path, needle: bytes) -> bool:
+    """Does any part of the Word file (its text, its link targets) hold
+    ``needle``? The text a reader gives back never shows a hyperlink's
+    address, so a file's cleanliness is read from its bytes."""
+    import zipfile
+
+    with zipfile.ZipFile(path) as z:
+        return any(needle in z.read(name) for name in z.namelist())
+
+
+def _docx_is_clean(path: Path) -> bool:
+    return not _docx_bytes_hold(path, b"#source/") and not _docx_bytes_hold(path, b"src_")
+
+
 REPORT = ("# Year in review\n\nWages were [48,210.00](#source/" + FORGED + ") last year.\n\n"
           "Planned savings 7,777.77 next year.")
 
@@ -112,9 +126,11 @@ def test_a_written_docx_links_the_figures_it_read_and_the_file_holds_no_link(tmp
     assert res.ok, res.error
     report = tmp_path / "report.docx"
     text = extract_text(report)
-    # The file you send: the figure as words, no link, no record id.
+    # The file you send: the figure as words, no link, no record id, in its
+    # text and in its bytes (a hyperlink's address is in the bytes only).
     assert "Wages were 48,210.00 last year." in text
     assert "#source" not in text and "src_" not in text and "](" not in text
+    assert _docx_is_clean(report)
     side = doc_links.sidecar_path(report)
     assert side.is_file()
     data = _sidecar(report)
@@ -140,6 +156,7 @@ def test_with_no_record_no_file_beside_and_the_model_link_still_goes(tmp_path, c
     assert res.ok, res.error
     report = tmp_path / "report.docx"
     assert "#source" not in extract_text(report)
+    assert _docx_is_clean(report)
     assert not doc_links.sidecar_path(report).exists()
     assert "sources.json" not in res.output
 
@@ -283,16 +300,62 @@ def test_docx_edit_links_only_what_its_operations_wrote(tmp_path, client):
     out = tmp_path / "letter (edited).docx"
     text = extract_text(out)
     assert "Wages: 48,210.00" in text and "#source" not in text
+    assert _docx_is_clean(out)
     figs = _entry(out)["figures"]
     got = sorted((f["shown"], f["where"]["paragraph"], tuple(f["ids"])) for f in figs)
-    # "Ref 48,210.00" was in the letter already: the same value is linked in
-    # every place it now sits (the record is by value), the edit wrote it.
+    # "Ref 48,210.00 TBC" was in the letter already, the same value the edit
+    # wrote elsewhere: the user's own figure is never said to come from the
+    # statement. Only the paragraphs the edit made link.
     assert got == sorted([
         ("48,210.00", _paragraph_of(out, "Wages:"), (marks["48210"]["id"],)),
-        ("48,210.00", _paragraph_of(out, "Ref"), (marks["48210"]["id"],)),
         ("3,500.00", _paragraph_of(out, "Bonus"), (marks["3500"]["id"],)),
     ])
+    assert _paragraph_of(out, "Ref") not in {f["where"]["paragraph"] for f in figs}
     assert _entry(out)["made_by"] == "docx_edit"
+
+
+def test_docx_edit_links_a_table_cell_it_changed_never_one_it_left(tmp_path, client):
+    """A table cell is compared at its own place: the cell the edit set
+    links, the cell that already held the same value does not."""
+    from docx import Document
+
+    platform = client.app.state.platform
+    turn = SourceTurn(engine=platform.engine)
+    marks = _read_statement(tmp_path, platform, turn)
+    doc = Document()
+    doc.add_paragraph("Pay")
+    table = doc.add_table(rows=3, cols=2)
+    for r, (a, b) in enumerate([("Item", "Amount"), ("Fee", "48,210.00"), ("Wages", "TBD")]):
+        table.cell(r, 0).text, table.cell(r, 1).text = a, b
+    doc.save(str(tmp_path / "pay.docx"))
+    res = _invoke(platform, "docx_edit", {"path": "pay.docx", "operations": [
+        {"op": "set_cell", "table": 1, "row": 3, "column": 2, "value": "48,210.00"}]},
+        _ctx(tmp_path, platform, turn))
+    assert res.ok, res.error
+    figs = _entry(tmp_path / "pay (edited).docx")["figures"]
+    assert [(f["where"], f["ids"]) for f in figs] == [
+        ({"table": 1, "row": 3, "col": 2}, [marks["48210"]["id"]])]
+
+
+def test_a_canvas_change_of_a_selected_part_keeps_its_links(tmp_path, client):
+    """The canvas's own door (``scope_blocks``): the part rebuilt with a
+    figure the turn read keeps its link; the part left alone does not."""
+    platform = client.app.state.platform
+    turn = SourceTurn(engine=platform.engine)
+    marks = _read_statement(tmp_path, platform, turn)
+    letter = _letter(tmp_path / "letter.docx")
+    block = f"p:{_paragraph_of(letter, 'Wages: TBD')}"
+    res = _invoke(platform, "docx_edit", {"path": "letter.docx", "scope_blocks": [block], "operations": [
+        {"op": "replace_block", "block": block, "markdown": f"Wages: [48,210.00](#source/{FORGED})"}]},
+        _ctx(tmp_path, platform, turn))
+    assert res.ok, res.error
+    assert "Everything else in the file is unchanged" in res.output
+    assert _docx_is_clean(letter)
+    figs = _entry(letter)["figures"]
+    assert [(f["shown"], f["where"], f["ids"]) for f in figs] == [
+        ("48,210.00", {"paragraph": _paragraph_of(letter, "Wages:")}, [marks["48210"]["id"]])]
+    assert _entry(letter)["made_by"] == "docx_edit"
+    assert str(doc_links.sidecar_path(letter).resolve()) in res.output
 
 
 def test_docx_edit_that_wrote_no_read_figure_keeps_nothing(tmp_path, client):
@@ -343,6 +406,101 @@ def test_excel_apply_spec_links_only_the_cells_it_wrote(tmp_path, client):
     figs = _entry(tmp_path / "summary.xlsx")["figures"]
     assert [(f["where"], f["ids"]) for f in figs] == [({"sheet": "Summary", "cell": "B2"}, [marks["48210"]["id"]])]
     assert _entry(tmp_path / "summary.xlsx")["made_by"] == "excel_apply_spec"
+
+
+def test_excel_apply_spec_writes_a_figure_link_in_its_spec_as_words(tmp_path, client):
+    """A link a model put in a formula or a chart title is turned back into
+    its words before the workbook is written: the file holds none."""
+    import zipfile
+
+    from openpyxl import load_workbook
+
+    platform = client.app.state.platform
+    turn = SourceTurn(engine=platform.engine)
+    _read_statement(tmp_path, platform, turn)
+    res = _invoke(platform, "excel_apply_spec", {"path": "book.xlsx", "spec": {
+        "sheet": "Pay", "cells": {
+            "B2": {"formula": f"=[48210](#source/{FORGED})+0"},
+            "B3": {"formula": f'="Wages [48,210.00](#source/{FORGED})"'}}}},
+        _ctx(tmp_path, platform, turn))
+    assert res.ok, res.error
+    ws = load_workbook(str(tmp_path / "book.xlsx"))["Pay"]
+    assert ws["B2"].value == "=48210+0"
+    assert ws["B3"].value == '="Wages 48,210.00"'
+    with zipfile.ZipFile(tmp_path / "book.xlsx") as z:
+        assert not any(b"#source/" in z.read(n) or FORGED.encode() in z.read(n) for n in z.namelist())
+
+
+def test_a_file_written_again_while_its_figures_are_read_keeps_no_links_for_it(tmp_path, client, monkeypatch):
+    """Two writes of one file at once: the figures are read from one read of
+    the bytes and kept under THEIR hash only while the file still holds
+    them, so one call's links never land under the other's bytes."""
+    platform = client.app.state.platform
+    turn = SourceTurn(engine=platform.engine)
+    _read_statement(tmp_path, platform, turn)
+    ctx = _ctx(tmp_path, platform, turn)
+    real = doc_links.figures_in_file
+    target = tmp_path / "pay.md"
+    seen: list[str] = []
+
+    def another_write_meanwhile(path):
+        seen.append(str(path))
+        # The other call's bytes, holding the same figure at another place.
+        target.write_text("Total so far\n48,210.00 again.\n", encoding="utf-8")
+        return real(path)
+
+    monkeypatch.setattr(doc_links, "figures_in_file", another_write_meanwhile)
+    res = _invoke(platform, "write_document", {"path": "pay.md", "content": "Wages 48,210.00 in all.\n"}, ctx)
+    assert res.ok, res.error
+    # The figures were read from a copy of the bytes this call wrote, never
+    # from the file itself, and nothing was kept: not under the other bytes,
+    # not under these (the file no longer holds them).
+    assert seen and all(Path(p).resolve() != target.resolve() for p in seen)
+    assert target.read_text(encoding="utf-8") == "Total so far\n48,210.00 again.\n"
+    assert not doc_links.sidecar_path(target).exists()
+    assert "sources.json" not in res.output
+
+
+def test_no_door_cleans_or_keys_on_the_event_loop(tmp_path, client, monkeypatch):
+    """Cleaning and keying walk every string of what a call wrote (a
+    40,000-row workbook is a second of work): each door does them on its
+    worker thread, never on the daemon's loop."""
+    platform = client.app.state.platform
+    turn = SourceTurn(engine=platform.engine)
+    _read_statement(tmp_path, platform, turn)
+    ctx = _ctx(tmp_path, platform, turn)
+    calls: dict[str, int] = {}
+    on_loop: list[str] = []
+
+    def watch(name):
+        real = getattr(doc_links, name)
+
+        def wrapped(*a, **kw):
+            calls[name] = calls.get(name, 0) + 1
+            try:
+                asyncio.get_running_loop()
+                on_loop.append(name)
+            except RuntimeError:
+                pass
+            return real(*a, **kw)
+
+        monkeypatch.setattr(doc_links, name, wrapped)
+
+    for name in ("clean", "written_keys", "linkable_keys", "place_texts", "figures_in_file"):
+        watch(name)
+    link = f"[48,210.00](#source/{FORGED})"
+    assert _invoke(platform, "write_document", {"path": "report.docx", "content": f"Wages {link}.",
+                                                "options": {"subtitle": f"Pay {link}"}}, ctx).ok
+    letter = _letter(tmp_path / "letter.docx")
+    assert _invoke(platform, "docx_edit", {"path": "letter.docx", "operations": [
+        {"op": "replace", "find": "TBD", "replace": link}]}, ctx).ok
+    block = f"p:{_paragraph_of(letter, 'Ref')}"
+    assert _invoke(platform, "docx_edit", {"path": "letter.docx", "scope_blocks": [block], "operations": [
+        {"op": "replace_block", "block": block, "markdown": f"Ref {link} confirmed"}]}, ctx).ok
+    assert _invoke(platform, "excel_apply_spec", {"path": "book.xlsx", "spec": {
+        "sheet": "Pay", "cells": {"B2": {"formula": "=48210"}}}}, ctx).ok
+    assert on_loop == []
+    assert {"clean", "written_keys", "linkable_keys", "place_texts", "figures_in_file"} <= set(calls), calls
 
 
 # --------------------------------------------------------------------------- #
@@ -514,5 +672,6 @@ def test_both_chat_lanes_keep_the_links_of_a_document_written_in_a_reply(tmp_pat
         assert re.fullmatch(r"src_[0-9a-f]{16}", figs[0]["ids"][0]) and figs[0]["ids"][0] != FORGED
         assert mark_key(figs[0]["shown"]) == figs[0]["key"]
         assert "#source" not in extract_text(report)
+        assert _docx_is_clean(report)
     finally:
         c.close()

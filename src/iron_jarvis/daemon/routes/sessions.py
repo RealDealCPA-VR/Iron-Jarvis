@@ -1422,7 +1422,8 @@ def register(app: FastAPI, d) -> None:
             # Whole words or none: a cut summary would replace the run's line
             # with part of it (the page shows this instead of ``summary``).
             if row is not None and words and len(words) <= MAX_LINKED_SUMMARY:
-                result["summary_linked"] = linked_run_words(d.platform.engine, row, words, home=False)
+                # A read changes nothing (no row is given a chat here).
+                result["summary_linked"] = linked_run_words(d.platform.engine, row, words)
         return result
 
     @app.get("/sessions/{session_id}/plan")
