@@ -149,6 +149,32 @@ async def test_the_budget_check_before_the_next_try_reads_an_interrupted_tries_s
     assert engine.store.get(goal.id).paused_for_budget()
 
 
+@pytest.mark.parametrize("who", ["team", "one agent"])
+async def test_last_24h_counts_an_interrupted_try_as_the_goals_budget_does(engine, platform, orchestrator, who):
+    """Review 1: Autonomy's Last 24h priced each session from its ROW only,
+    so the try the daemon died under showed $0.00 there while the goal's
+    budget counted every run of it. Now both read one rule
+    (``objective.session_spend``: the larger of the row and its runs' own
+    records). MUTATION (red): ``compose_digest`` pricing the rows alone."""
+    from iron_jarvis.goals.digest import compose_digest
+
+    kw = {"agent_name": "team"} if who == "team" else {}
+    goal = await engine.create_goal(name="prices", contract_text="Keep the supplier price list current.",
+                                    budget=BUDGET, **kw)
+    await engine.run_iteration(goal.id)
+    (root,) = _tries(platform, goal.id)
+    _crash_mid_try(platform, goal.id, root.id)
+    _restart(engine, orchestrator, goal.id, root.id)
+
+    want_dollars, want_tokens = (TEAM_DOLLARS, TEAM_TOKENS) if who == "team" else (SOLO_DOLLARS, SOLO_TOKENS)
+    books = engine.store.get(goal.id).decoded_spent()
+    (row,) = [g for g in compose_digest(platform, 24)["goals"] if g["id"] == goal.id]
+    assert row["spent"]["dollars"] == pytest.approx(want_dollars) and books["dollars"] == pytest.approx(want_dollars), \
+        (row["spent"], books)
+    assert row["spent"]["tokens"] == want_tokens == books["tokens"], (row["spent"], books)
+    assert row["spent"]["words"] == f"${want_dollars:.2f} spent", row["spent"]
+
+
 async def test_every_ending_bills_the_runs_record_when_the_row_holds_less(engine, platform):
     """The other endings read the same rule: a try whose rows hold less than
     its runs' records (a cancelled member's row carries no tokens: they are
@@ -259,8 +285,10 @@ def _member_of_its_own_model(platform, member_id: str) -> int:
 
 
 async def test_d2_a_member_with_no_recorded_cost_is_priced_by_its_own_model(engine, platform):
-    """MUTATION (red): price a member by the try's own session's provider and
-    model in ``_settle_spend`` (the scripted model: $0 by the table)."""
+    """MUTATION (red): price every row and run by the try's own provider and
+    model (the scripted model: $0 by the table); since review 1 that rule is
+    ``agents/objective._usage``, which ``_settle_spend`` reads through
+    ``session_spend``."""
     goal = await engine.create_goal(name="prices", contract_text="Keep the supplier price list current.",
                                     budget=BUDGET, agent_name="team")
     await engine.run_iteration(goal.id)
@@ -283,7 +311,10 @@ async def test_d2_a_member_with_no_recorded_cost_is_priced_by_its_own_model(engi
 
 async def test_d3_the_autonomy_digest_keeps_each_members_model(engine, platform):
     """MUTATION (red): ``goals/digest._cost_row`` dropping the member's
-    provider and model (it is then priced as nothing)."""
+    provider and model (it is then priced as nothing). Since review 1 the
+    digest also reads the member's runs (``session_spend``), so here only its
+    ROW holds its usage, as a member of an older row would: the break of
+    ``_cost_row`` cannot hide behind the runs."""
     from iron_jarvis.goals.digest import compose_digest
 
     goal = await engine.create_goal(name="prices", contract_text="Keep the supplier price list current.",
@@ -292,6 +323,11 @@ async def test_d3_the_autonomy_digest_keeps_each_members_model(engine, platform)
     (root,) = _tries(platform, goal.id)
     (member,) = _members(platform, root.id)
     _member_of_its_own_model(platform, member.id)
+    with session_scope(platform.engine) as db:
+        for run in db.exec(select(AgentRun).where(AgentRun.session_id == member.id)):
+            run.input_tokens = run.output_tokens = 0
+            db.add(run)
+        db.commit()
     own = pricing.cost_for(MEMBER_PROVIDER, MEMBER_MODEL, 2 * 400, 2 * 40)
     (row,) = [g for g in compose_digest(platform, 24)["goals"] if g["id"] == goal.id]
     assert row["spent"]["dollars"] == pytest.approx(2 * LEAD_USAGE["cost_usd"] + own), row["spent"]

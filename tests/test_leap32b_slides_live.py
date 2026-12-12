@@ -1253,10 +1253,14 @@ async def test_a_removal_asks_every_time_keeps_a_copy_and_has_no_undo(child, tmp
     assert check.ask and check.once_only and "removes slide 2" in check.words
     child.plan = dict(FakeChild().plan, path=r"C:\Work\Deck.pptx", removes=1, texts=0)
     tool._plans.clear()
-    assert await tool.capture_undo(_j(REMOVE), _ctx(tmp_path)) is None, "no Undo button anywhere promises one"
+    # H-23 review 1: as every lane runs it, ONE arguments object from the
+    # check to the change (a removal no check carded is refused).
+    args = _j(REMOVE)
+    assert (await tool.spend_check(args, _ctx(tmp_path))).once_only
+    assert await tool.capture_undo(args, _ctx(tmp_path)) is None, "no Undo button anywhere promises one"
     child.apply = dict(child.apply, steps=[{"n": 1, "op": "delete_slide", "summary": "slide 2 removed"}], texts=0,
                        removed=[{"slide": 2, "title": "Plan"}], changes=[{"where": "slide 2 removed", "before": "Plan", "after": ""}])
-    res = await tool.execute(_j(REMOVE), _ctx(tmp_path))
+    res = await tool.execute(args, _ctx(tmp_path))
     copy = child.asked[-1]["copy_path"]
     assert Path(copy).parent == tmp_path / "office-live" / "copies" and copy.endswith(" Deck.pptx")
     assert copy not in O._COPIES_HELD, "the place is let go once the removal has answered"

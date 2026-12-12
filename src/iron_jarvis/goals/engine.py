@@ -808,26 +808,6 @@ class GoalEngine:
         for a try that handed none. BLOCKING; raises on a database fault."""
         return [r for r in self._try_runs(session_id) if r.id != session_id]
 
-    def _runs_by_session(self, session_ids: list[str]) -> "dict[str, list[Any]]":
-        """H-23: ``{session id: [its AgentRun records, DETACHED]}`` for the
-        sessions of one try (a fixed number of statements, ``IN`` chunked as
-        ``agents/objective._walk`` does). A run's record is saved after every
-        step, so it holds what the run spent even when its session's row does
-        not (a run cut off by a restart). BLOCKING; raises on a database
-        fault."""
-        from sqlmodel import select
-
-        from ..core.models import AgentRun
-
-        ids = list(dict.fromkeys(str(s or "") for s in session_ids if str(s or "")))
-        out: dict[str, list[Any]] = {}
-        with session_scope(self.p.engine) as db:
-            for i in range(0, len(ids), 400):
-                chunk = ids[i:i + 400]
-                for r in db.exec(select(AgentRun).where(AgentRun.session_id.in_(chunk))):  # type: ignore[attr-defined]
-                    out.setdefault(str(r.session_id), []).append(AgentRun(**r.model_dump()))
-        return out
-
     def _failed_member(self, session_id: str, *, team: bool) -> str:
         """Leap 08-d: "<member> failed: <its reason>" for the FIRST run under
         this try that failed (the order they were handed work), else "". Read
@@ -1922,21 +1902,11 @@ class GoalEngine:
         and dollars reach its session ROW only when the run is finalized (its
         tokens only on success), so a try the daemon died under (``rehydrate``)
         or a member a stop cut short holds less on its row than its runs
-        spent. Runs that cannot be read leave the rows billed (logged).
+        spent. Runs that cannot be read leave the rows billed (logged). The
+        rule is ``agents/objective.session_spend``, the one Autonomy's Last
+        24h reads too (review 1), so the two never differ.
         BLOCKING (SQLite): async callers hop it off the loop."""
-        from ..eval import pricing
-
-        def _cost(row: Any) -> tuple[int, float]:
-            in_tok = int(getattr(row, "input_tokens", 0) or 0)
-            out_tok = int(getattr(row, "output_tokens", 0) or 0)
-            # v1.300.0: the row's own recorded cost (a Claude-subscription
-            # iteration is charged the CLI's figure, cache-aware), else the
-            # table over its tokens for an older row, by the row's OWN
-            # provider and model (08-d: a member's, never the try's).
-            return in_tok + out_tok, pricing.recorded_cost(
-                getattr(row, "provider", "") or "", getattr(row, "model", "") or "", in_tok, out_tok,
-                getattr(row, "cost_usd", 0.0),
-            )
+        from ..agents.objective import runs_by_session, session_spend
 
         try:
             members = self._members_of(session.id)
@@ -1944,16 +1914,17 @@ class GoalEngine:
             log.warning("goal %s: the runs try %s handed work to were not read", goal.id, session.id, exc_info=True)
             members = []
         try:
-            runs = self._runs_by_session([session.id, *[m.id for m in members]])
+            runs = runs_by_session(self.p.engine, [session.id, *[m.id for m in members]])
         except Exception:  # noqa: BLE001 — the rows are still billed
             log.warning("goal %s: the run records of try %s were not read", goal.id, session.id, exc_info=True)
             runs = {}
         tokens, dollars = 0, 0.0
         for row in (session, *members):
-            row_tokens, row_dollars = _cost(row)
-            recorded = [_cost(r) for r in runs.get(row.id, ())]
-            tokens += max(row_tokens, sum(t for t, _d in recorded))
-            dollars += max(row_dollars, sum(d for _t, d in recorded))
+            # v1.300.0: each row's (and run's) recorded cost, else the table
+            # over its tokens, by its OWN provider and model (08-d).
+            row_tokens, parts = session_spend(row, runs.get(row.id, ()))
+            tokens += row_tokens
+            dollars += sum(d for d, _p, _m in parts)
         self.store.add_spend(
             goal.id,
             tokens=tokens,

@@ -321,8 +321,8 @@ page.
   goal's list is the team's list: every agent of a try works the same items.
   On Autonomy, **Last 24h** counts every agent's run too: a goal's line adds
   up what every agent's run for it spent and counts the files any of them
-  made. It reads what each run recorded when it ended, so a try that was
-  stopped or cut off can show less there than the goal's budget counts.
+  made, the same way the goal's budget counts them, a try that was stopped
+  or cut off included.
 - **One failed agent fails the try.** When any agent the team handed work to
   fails, the try is a failed try, in that agent's words ("Builder failed:
   …"), and it counts toward the goal's stop after repeated failures, even if
@@ -458,8 +458,11 @@ PowerPoint. The chat lists the change with **Undo**.
 - **It changes only the deck it looked at.** Every change, with a card or
   without, lands only on the deck Jarvis looked at in this chat. If you
   brought another deck to the front since, or closed that one, nothing is
-  changed and Jarvis says so: it looks again first. With two decks of the
-  same name open, it asks which by its full path.
+  changed and Jarvis says so: it looks again first. A change asked for
+  before Jarvis had looked (in the same breath as the look, say, or after
+  Iron Jarvis restarted) is not made; it is asked again once Jarvis has
+  looked. If Jarvis looked at two decks of the same name, a change that
+  names one only by its name asks which, by its full path.
 - **What it can change.** A shape's words (the new words keep the look of its
   first words), a slide's speaker notes, a copy of a slide right after it, a
   new slide with a layout the deck has, and a slide's place. It asks before it
@@ -483,7 +486,9 @@ PowerPoint. The chat lists the change with **Undo**.
   embedded object stays: Jarvis cannot check it for changes, so it tells you,
   and you remove it in PowerPoint if you do not want it.
 - **Removing a slide cannot be undone.** Jarvis asks every time, the card says
-  so, and a copy of the whole deck as it was is kept first on this PC for two
+  so (a removal that could not show its card, say because the deck was
+  behind another when Jarvis checked, removes nothing and is asked again),
+  and a copy of the whole deck as it was is kept first on this PC for two
   weeks (never over an earlier copy). A removal is always a change of its own,
   never mixed with others, and is tied to the very slide Jarvis looked at, not
   only to its number and title, so a different slide that took its place is
@@ -5374,7 +5379,10 @@ letter I have open in Word" or, while Word is open, "this paragraph".
   the chat (**Don't ask** skips it).
 - Every change lands only on the document Jarvis read in this chat, with
   a card or without. If you brought another document to the front since, or closed that
-  one, nothing is changed and Jarvis says so: it reads again first.
+  one, nothing is changed and Jarvis says so: it reads again first. A change
+  asked for before Jarvis had read the document is not made; it is asked
+  again once Jarvis has read it, and one of more than three paragraphs runs
+  only after its card.
 - It changes the text in place and keeps its look: the paragraph's style and
   its formatting stay. It can also add a paragraph after one, set a heading
   style, or change one table cell.

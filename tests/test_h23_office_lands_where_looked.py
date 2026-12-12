@@ -333,6 +333,160 @@ async def test_an_answer_for_another_document_than_the_look_read_is_refused(monk
     assert "apply" not in asked
 
 
+# ------------------------------------- a change runs only as it was checked --
+#
+# Review 1: the lanes check every call of a round (its card) BEFORE the round
+# runs, then run the calls in the model's order. A round [look, change] with no
+# look kept yet (after any restart: looks live in memory) checked the change
+# against no look, so no card, and the change then found the look that had
+# just run and landed: a removal with no card. A change now runs only against
+# what its check decided: checked before any look, it is refused; a change its
+# plan says asks on a card (a removal, more than three paragraphs or shapes)
+# runs only when its own check gave that card.
+
+REMOVE_3 = {"op": "delete_slide", "slide": 3, "id": 258, "expect": "Thanks"}
+
+
+async def test_a_removal_checked_before_any_look_never_runs_after_a_look_in_the_same_round(monkeypatch, tmp_path):
+    """The reviewer's probe: the round's cards are worked out first (no look
+    kept: no card), then the look runs, then the removal: nothing is removed
+    and nothing is asked of PowerPoint for it. Asked again (checked after the
+    look), the removal is carded and runs. MUTATION (red): keep no decision
+    when the check finds no look (execute then finds the look made after it)."""
+    mine = FakePres(DECK)
+    asked = _decks(monkeypatch, [mine])
+    ctx = _ctx(tmp_path)
+    tool = O.SlidesLiveEditTool()
+    args = {"ops": [dict(REMOVE_3)]}
+    check = await tool.spend_check(args, ctx)  # the round's cards, before the round runs
+    assert (await O.SlidesLiveLookTool().execute({}, ctx)).ok  # then the round, in the model's order
+    await tool.capture_undo(args, ctx)
+    res = await tool.execute(args, ctx)
+    assert check is None, check
+    assert not res.ok and res.error.startswith(O.SLIDES_UNCHANGED_LEAD), res
+    assert "checked before a look in this chat had read the deck" in res.error, res.error
+    assert mine.ids() == [256, 257, 258] and not mine.copies, "nothing was removed"
+    assert [r["op"] for r in asked] == ["look"], "nothing was asked of PowerPoint for the removal"
+
+    again = {"ops": [dict(REMOVE_3)]}
+    check, res = await _change(tool, again, ctx)
+    assert check.ask and check.once_only and check.irreversible, check
+    assert res.ok and mine.ids() == [256, 257], res.error
+
+    # A one-shape change (no card either way) in another chat's first round
+    # [look, change] is refused the same way: it never lands unchecked.
+    other = _ctx(tmp_path)
+    other.thread_id = "another chat"
+    words = {"ops": [dict(SET_BODY)]}
+    assert await tool.spend_check(words, other) is None
+    assert (await O.SlidesLiveLookTool().execute({"slide": 2}, other)).ok
+    await tool.capture_undo(words, other)
+    res = await tool.execute(words, other)
+    assert not res.ok and "checked before a look in this chat had read the deck" in res.error, res
+    assert _body_of(mine) == BODY_NOW, "the words were not changed"
+
+
+async def test_a_word_change_checked_before_any_look_never_runs_after_a_look_in_the_same_round(monkeypatch, tmp_path):
+    """The Word twin (Word's more-than-three-paragraphs card was lost the same
+    way): a change checked before any look is refused after the look; checked
+    again, it lands. MUTATION (red): Word's check keeps no decision."""
+    mine = _Doc(LETTER)
+    asked = _docs(monkeypatch, [mine])
+    ctx = _ctx(tmp_path)
+    tool = O.WordLiveEditTool()
+    args = {"ops": [dict(REWRITE_P2)]}
+    assert await tool.spend_check(args, ctx) is None
+    assert (await O.WordLiveLookTool().execute({}, ctx)).ok
+    await tool.capture_undo(args, ctx)
+    res = await tool.execute(args, ctx)
+    assert not res.ok and res.error.startswith(O.UNCHANGED_LEAD), res
+    assert "checked before a look in this chat had read the document" in res.error, res.error
+    assert mine.text == TEXT and [r["op"] for r in asked] == ["look"]
+
+    _check, res = await _change(tool, {"ops": [dict(REWRITE_P2)]}, ctx)
+    assert res.ok and "The schedule moved." in mine.text, res.error
+
+
+async def test_a_removal_whose_check_showed_no_card_never_runs_when_its_deck_comes_back(monkeypatch, tmp_path):
+    """The check found the looked deck behind another (no card: it would be
+    refused), the user brought it back to the front, and the plan behind the
+    check is older than its 20 s: the removal still never runs without its
+    card. MUTATION (red): drop the "asks on a card, none shown" refusal in
+    ``SlidesLiveEditTool.execute``."""
+    mine, copy = FakePres(DECK), FakePres(DECK_V2)
+    order = [mine, copy]
+    _decks(monkeypatch, order)
+    ctx = _ctx(tmp_path)
+    assert (await O.SlidesLiveLookTool().execute({}, ctx)).ok
+    order.reverse()
+    tool = O.SlidesLiveEditTool()
+    args = {"ops": [dict(REMOVE_3)]}
+    assert await tool.spend_check(args, ctx) is None, "no card for a removal from a deck behind another"
+    order.reverse()  # Deck is in front again
+    tool._plans.clear()  # the plan behind the check is older than its 20 s
+    await tool.capture_undo(args, ctx)
+    res = await tool.execute(args, ctx)
+    assert not res.ok and res.error.startswith(O.SLIDES_UNCHANGED_LEAD), res
+    assert "no card was shown for this call" in res.error, res.error
+    assert mine.ids() == copy.ids() == [256, 257, 258] and not mine.copies
+
+
+async def test_a_removal_no_check_ever_saw_is_refused(monkeypatch, tmp_path):
+    """A removal run with no check of its own (a copy of its arguments made
+    between the check and the run, or a door that checks nothing) is refused,
+    never made unasked. MUTATION (red): the same refusal dropped."""
+    mine = FakePres(DECK)
+    asked = _decks(monkeypatch, [mine])
+    ctx = _ctx(tmp_path)
+    assert (await O.SlidesLiveLookTool().execute({}, ctx)).ok
+    res = await O.SlidesLiveEditTool().execute({"ops": [dict(REMOVE_3)]}, ctx)
+    assert not res.ok and "Removing a slide is asked on a card of its own" in res.error, res
+    assert mine.ids() == [256, 257, 258] and "apply" not in [r["op"] for r in asked]
+
+
+async def test_a_change_the_check_could_not_plan_never_skips_the_card_its_run_would_need(monkeypatch, tmp_path):
+    """Word did not answer the check's plan (no card), and the run's plan
+    replaces 4 paragraphs: refused, never made without the card. The same in
+    PowerPoint with the words of 4 shapes. MUTATION (red): drop the refusal
+    in ``WordLiveEditTool.execute`` (Word half) or in
+    ``SlidesLiveEditTool.execute`` (PowerPoint half)."""
+    from tests.test_leap32a_word_live import EDIT as WORD_EDIT
+    from tests.test_leap32a_word_live import FakeChild as WordChild
+    from tests.test_leap32b_slides_live import EDIT as SLIDES_EDIT
+    from tests.test_leap32b_slides_live import FakeChild as SlidesChild
+
+    word = WordChild()
+    monkeypatch.setattr(O, "_ask_worker", word)
+    ctx = _ctx(tmp_path)
+    assert (await O.WordLiveLookTool().execute({}, ctx)).ok
+    tool = O.WordLiveEditTool()
+    args = json.loads(json.dumps(WORD_EDIT))
+    word.plan = {"ok": False, "code": "busy", "error": "Word is busy"}
+    assert await tool.spend_check(args, ctx) is None
+    word.plan = dict(WordChild().plan, paragraphs=4)
+    tool._plans.clear()
+    await tool.capture_undo(args, ctx)
+    res = await tool.execute(args, ctx)
+    assert not res.ok and res.error.startswith(O.UNCHANGED_LEAD), res
+    assert "more than 3 paragraphs is asked on a card first" in res.error, res.error
+    assert "apply" not in [r["op"] for r in word.asked]
+
+    deck = SlidesChild()
+    monkeypatch.setattr(O, "_ask_worker", deck)
+    assert (await O.SlidesLiveLookTool().execute({}, ctx)).ok
+    tool = O.SlidesLiveEditTool()
+    args = json.loads(json.dumps(SLIDES_EDIT))
+    deck.plan = {"ok": False, "code": "busy", "error": "PowerPoint is busy"}
+    assert await tool.spend_check(args, ctx) is None
+    deck.plan = dict(SlidesChild().plan, texts=4)
+    tool._plans.clear()
+    await tool.capture_undo(args, ctx)
+    res = await tool.execute(args, ctx)
+    assert not res.ok and res.error.startswith(O.SLIDES_UNCHANGED_LEAD), res
+    assert "more than 3 shapes is asked on a card first" in res.error, res.error
+    assert "apply" not in deck.ops()
+
+
 # ------------------------------------------------------- the two green breaks --
 
 

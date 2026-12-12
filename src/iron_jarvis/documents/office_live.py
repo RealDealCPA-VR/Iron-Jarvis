@@ -409,22 +409,64 @@ def looked_for(ctx: Any, book: "dict", named: Any, *, thing: str) -> "tuple[dict
     return dict(hits[0]), ""
 
 
-def _keep_looked(store: "dict[int, tuple[dict[str, Any], dict[str, Any]]]", args: dict[str, Any],
-                 looked: dict[str, Any]) -> None:
-    """Keep the document the card was worked out for, for ``execute`` (the
-    registry calls both with the SAME args object). The args object is kept
-    beside it, so its id cannot be given to another call's args while it
-    waits; at most 64 wait."""
-    store[id(args)] = (args, looked)
+#: H-23 review 1: the lanes work out every card of a round BEFORE the round
+#: runs, then run its calls in the model's order, so a round [look, change]
+#: checked the change against no look. Such a change is refused, whatever is
+#: looked at before it runs: it is asked again, checked against that look.
+LOOKED_AFTER_WORDS = ("This change was checked before a look in this chat had read the {thing}, so it was not made: "
+                      "a change lands only on a {thing} a look had read when the change was checked. Ask for it again.")
+#: A change its plan says asks on a card runs only when ITS check gave that
+#: card (none shown: the deck was behind another then, the program did not
+#: answer the plan, or no check saw the call at all).
+UNASKED_WORDS = {
+    "removal": ("Removing a slide is asked on a card of its own every time, and no card was shown for this call, "
+                "so nothing was removed. Ask for the removal again."),
+    "paragraphs": ("A change of more than {n} paragraphs is asked on a card first, and no card was shown for this "
+                   "call, so it was not made. Ask for it again."),
+    "texts": ("A change of the words of more than {n} shapes is asked on a card first, and no card was shown for "
+              "this call, so it was not made. Ask for it again."),
+}
+
+
+def _keep_check(store: "dict[int, tuple[dict[str, Any], dict[str, Any]]]", args: dict[str, Any],
+                looked: "dict[str, Any] | None", *, carded: bool = False) -> None:
+    """Keep what THIS call's check decided, for its ``execute``: the document
+    the look had read when the call was checked (None: no look had), and
+    whether the check gave a card. Every lane hands the SAME args object to
+    the check and to the run (the H-16 rule: ``tools/base.spend_checks_for``
+    takes ``tc.arguments`` and the lanes invoke with it), so two calls of one
+    round each keep their own. The args object is kept beside it, so its id
+    cannot be given to another call's args while it waits; at most 64 wait."""
+    store.pop(id(args), None)
+    store[id(args)] = (args, {"looked": looked, "carded": bool(carded)})
     while len(store) > 64:
         store.pop(next(iter(store)))
 
 
-def _take_looked(store: "dict[int, tuple[dict[str, Any], dict[str, Any]]]",
-                 args: dict[str, Any]) -> "dict[str, Any] | None":
-    """The document kept for THIS args object, else None."""
+def _take_check(store: "dict[int, tuple[dict[str, Any], dict[str, Any]]]",
+                args: dict[str, Any]) -> "dict[str, Any] | None":
+    """What the check decided for THIS args object, taken; None when no check
+    saw it."""
     held = store.pop(id(args), None)
     return held[1] if held is not None and held[0] is args else None
+
+
+def _looked_as_checked(ctx: Any, book: "dict", store: "dict[int, tuple[dict[str, Any], dict[str, Any]]]",
+                       args: dict[str, Any], named: Any, *,
+                       thing: str) -> "tuple[dict[str, Any] | None, dict[str, Any] | None, str]":
+    """(the document THIS call lands on, what its check decided, "") or (None,
+    the check, why not). A call its check saw lands on the document the look
+    had read THEN, never on one a later look read; checked before any look,
+    it lands nowhere. A call no check saw lands on the one the last look read
+    (``execute`` refuses it if it would have needed a card)."""
+    check = _take_check(store, args)
+    if check is not None and check["looked"] is None:
+        now, why = looked_for(ctx, book, named, thing=thing)
+        return None, check, LOOKED_AFTER_WORDS.format(thing=thing) if now is not None else why
+    if check is not None:
+        return check["looked"], check, ""
+    looked, why = looked_for(ctx, book, named, thing=thing)
+    return looked, None, why
 
 
 def other_document(answer: dict, looked: dict, *, program: str, thing: str) -> str:
@@ -526,9 +568,10 @@ class WordLiveEditTool(Tool):
         # SAME args object (the excel_live_edit pattern).
         self._pending: dict[int, dict[str, str]] = {}
         self._plans: dict[str, tuple[float, dict]] = {}
-        # H-23: the document the look read, as the card was worked out for
-        # (spend_check -> execute, the same args object): a look made while
-        # the card waits never moves the change to another document.
+        # H-23: what each call's check decided (the document the look had
+        # read, and whether it gave a card), spend_check -> execute by the
+        # same args object: a look made after the check never moves the
+        # change, and a change that asks on a card never runs without it.
         self._looked: dict[int, tuple[dict[str, Any], dict[str, Any]]] = {}
 
     @staticmethod
@@ -551,13 +594,22 @@ class WordLiveEditTool(Tool):
         """A change that replaces more than three paragraphs is shown on a
         card even when edits are already allowed in this chat. Everything else
         follows the ordinary approval. H-23: worked out for the document the
-        look read; with none read, no card (execute says why)."""
+        look read; with none read, no card, and the call is refused when it
+        runs (review 1: even after a look made in its own round). What it
+        decides is kept for THIS call's run (:func:`_keep_check`)."""
         if not isinstance(args.get("ops"), list) or not args["ops"]:
             return None
         looked, _why = looked_for(ctx, _LOOKS, args.get("document"), thing="document")
+        _keep_check(self._looked, args, looked)
         if looked is None:
-            return None  # execute says why
-        _keep_looked(self._looked, args, looked)
+            return None  # execute refuses it, whatever is looked at meanwhile
+        check = await self._card(args, looked)
+        if check is not None and check.ask:
+            _keep_check(self._looked, args, looked, carded=True)
+        return check
+
+    async def _card(self, args: dict[str, Any], looked: dict[str, Any]) -> "SpendCheck | None":
+        """The card for a change to ``looked``, or None."""
         out = await self._plan(args, looked)
         if not out.get("ok") or other_document(out, looked, program="Word", thing="document"):
             return None  # execute says why
@@ -605,13 +657,12 @@ class WordLiveEditTool(Tool):
         if not isinstance(ops, list) or not ops:
             return ToolResult(ok=False, error="give the steps to make in 'ops'")
         await asyncio.to_thread(sweep, ctx.config.home)
-        # H-23: the document the look read (as the card was shown for it),
-        # never "whichever is in front now"; with none read, nothing is asked.
-        looked = _take_looked(self._looked, args)
+        # H-23: the document the look had read when this call was checked (as
+        # its card was shown for it), never "whichever is in front now" nor
+        # one a later look read; with none read then, nothing is asked.
+        looked, check, why = _looked_as_checked(ctx, _LOOKS, self._looked, args, args.get("document"), thing="document")
         if looked is None:
-            looked, why = looked_for(ctx, _LOOKS, args.get("document"), thing="document")
-            if looked is None:
-                return self._unchanged(ctx, why)
+            return self._unchanged(ctx, why)
         plan = await self._plan(args, looked)
         # A refusal can quote the document's words: for a document in a folder
         # Jarvis may not read, only that is said.
@@ -623,6 +674,10 @@ class WordLiveEditTool(Tool):
         other = other_document(plan, looked, program="Word", thing="document")
         if other:
             return self._unchanged(ctx, other)
+        if int(plan.get("paragraphs") or 0) > PARAGRAPHS_CARD and not (check and check["carded"]):
+            # H-23 review 1: this change asks on a card, and its check gave
+            # none (Word did not answer that plan, or no check saw the call).
+            return self._unchanged(ctx, UNASKED_WORDS["paragraphs"].format(n=PARAGRAPHS_CARD))
         name = str(plan.get("document") or "document")
         self._plans.clear()
         # The child changes ONLY the document the look read, and refuses when
@@ -1130,8 +1185,9 @@ class SlidesLiveEditTool(Tool):
         # capture_undo -> execute hand-off (the word_live_edit pattern).
         self._pending: dict[int, dict[str, str]] = {}
         self._plans: dict[str, tuple[float, dict]] = {}
-        # H-23: the deck the look read, as the card was worked out for
-        # (spend_check -> execute, the same args object).
+        # H-23: what each call's check decided (the deck the look had read,
+        # and whether it gave a card), spend_check -> execute by the same args
+        # object (the word_live_edit pattern).
         self._looked: dict[int, tuple[dict[str, Any], dict[str, Any]]] = {}
 
     @staticmethod
@@ -1156,13 +1212,24 @@ class SlidesLiveEditTool(Tool):
         the words of more than three shapes. Everything else follows the
         ordinary approval. H-23: worked out for the deck the look read; with
         none read, or that deck gone or no longer in front, no card (nothing
-        will be changed; execute says why)."""
+        will be changed; execute says why). What it decides is kept for THIS
+        call's run (:func:`_keep_check`): a call checked before any look is
+        refused when it runs (review 1: even after a look made in its own
+        round), and a removal, or a change of more than three shapes, runs
+        only when this check gave its card."""
         if not isinstance(args.get("ops"), list) or not args["ops"]:
             return None
         looked, _why = looked_for(ctx, _DECK_LOOKS, args.get("presentation"), thing="deck")
+        _keep_check(self._looked, args, looked)
         if looked is None:
-            return None
-        _keep_looked(self._looked, args, looked)
+            return None  # execute refuses it, whatever is looked at meanwhile
+        check = await self._card(args, looked)
+        if check is not None and check.ask:
+            _keep_check(self._looked, args, looked, carded=True)
+        return check
+
+    async def _card(self, args: dict[str, Any], looked: dict[str, Any]) -> "SpendCheck | None":
+        """The card for a change to ``looked``, or None."""
         out = await self._plan(args, looked)
         if other_document(out, looked, program="PowerPoint", thing="deck"):
             return None
@@ -1224,13 +1291,13 @@ class SlidesLiveEditTool(Tool):
         if not isinstance(ops, list) or not ops:
             return ToolResult(ok=False, error="give the steps to make in 'ops'")
         await asyncio.to_thread(sweep, ctx.config.home)
-        # H-23: the deck the look read (as the card was shown for it), never
-        # "whichever is in front now"; with none read, nothing is asked.
-        looked = _take_looked(self._looked, args)
+        # H-23: the deck the look had read when this call was checked (as its
+        # card was shown for it), never "whichever is in front now" nor one a
+        # later look read; with none read then, nothing is asked.
+        looked, check, why = _looked_as_checked(ctx, _DECK_LOOKS, self._looked, args, args.get("presentation"),
+                                                thing="deck")
         if looked is None:
-            looked, why = looked_for(ctx, _DECK_LOOKS, args.get("presentation"), thing="deck")
-            if looked is None:
-                return self._unchanged(ctx, why)
+            return self._unchanged(ctx, why)
         plan = await self._plan(args, looked)
         bad = await asyncio.to_thread(_read_refusal, str(plan.get("path") or ""))
         if bad:
@@ -1240,8 +1307,16 @@ class SlidesLiveEditTool(Tool):
         other = other_document(plan, looked, program="PowerPoint", thing="deck")
         if other:
             return self._unchanged(ctx, other)
-        name = str(plan.get("presentation") or "presentation")
         removal = is_removal(ops)
+        if not (check and check["carded"]):
+            # H-23 review 1: a change that asks on a card runs only when ITS
+            # check gave that card (none: the deck was behind another then,
+            # PowerPoint did not answer that plan, or no check saw the call).
+            if removal:
+                return self._unchanged(ctx, UNASKED_WORDS["removal"])
+            if int(plan.get("texts") or 0) > TEXTS_CARD:
+                return self._unchanged(ctx, UNASKED_WORDS["texts"].format(n=TEXTS_CARD))
+        name = str(plan.get("presentation") or "presentation")
         copy = ""
         if removal:
             stamp = time.strftime("%Y-%m-%d %H%M%S")
