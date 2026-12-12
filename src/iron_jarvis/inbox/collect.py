@@ -1808,7 +1808,7 @@ def _missing(d: Any) -> Read:
 NOTED_COPY_LABEL = "Copy for the makers"
 NOTED_WHY = (
     "Kept as a note for the next version on {day}. Copy for the makers copies the request, how many times you "
-    "asked and the words Iron Jarvis looked it up with, never your own words, and you send it yourself: Iron "
+    "asked and the words Iron Jarvis looked it up with, not your messages, and you send it yourself: Iron "
     "Jarvis sends nothing."
 )
 NOTED_BUILD_STATE = "Its build is under Fixes to Iron Jarvis itself: {words}"
@@ -1821,7 +1821,7 @@ def noted_item(view: dict[str, Any], gate: Any = None, fix: Any = None, *, build
     """20-c: ONE kept note ("Asked 3 times: send a fax") at the foot of
     Improvements. It waits for nothing (:data:`QUIET_KINDS`). "Copy for the
     makers" reads ``extra.note_path`` (``misses.note_text``: the request, its
-    count and the lookup's own words; never the owner's). ``gate`` (read only
+    count and the lookup's own words, not the owner's messages). ``gate`` (read only
     when a source folder is named, ``self_fix.build_gate``) None: no Build it
     tonight at all. Else Build it tonight, two presses with what it does,
     spends and sends, ``blocked`` with the gate's sentence (or ``buildable``,

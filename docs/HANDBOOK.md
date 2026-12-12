@@ -146,7 +146,14 @@ times: send a fax". It waits for nothing, so it is in no count.
   with a capital partway through, or reads like an order to a model is left
   out, and the note says how many were; anything that looks like a password
   or a key is hidden. Each way is checked in full before a long one is
-  shortened, and it is shortened where a word ends. If the note cannot be
+  shortened, and it is shortened where a word ends. Your messages are kept
+  for 90 days, a long one only up to its first 300 characters, so the check
+  cannot always see all of one: while it cannot, a way of five words or
+  more is left out, and so is a way of three words or more that Iron Jarvis
+  looked up for a message with a password hidden in it. Once a message is
+  removed, the request's own words stay in the note only if they were
+  checked against that message before it went. A shorter way that happens
+  to match a message removed after 90 days is not caught. If the note cannot be
   checked just now, nothing is copied or queued, and it says so. Iron Jarvis
   sends nothing: you send it yourself, or not at all.
 - **Build it tonight.** If you have named a copy of Iron Jarvis's source
