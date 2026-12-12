@@ -1014,6 +1014,256 @@ def test_every_text_a_runs_model_was_handed_up_to_the_lookup_is_in_what_keep_saw
     assert not [k for k in H.HANDED._by if k in ours], "the run's record went with its end"
 
 
+# --------------------------------------------------------------------------- #
+# 20-c review 6: EVERY call that offers the model tools records what it hands
+# (the look-first check too), and a record that went while its reply ran is
+# never made again as if it were whole
+# --------------------------------------------------------------------------- #
+#: A reply that claims a change no tool made: the look-first check asks.
+CLAIM = "Got it, I'll remember that from now on."
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("lane", ["stream", "post"])
+async def test_every_text_the_look_first_check_handed_the_model_is_in_what_keep_saw(
+        lanes, tmp_path, monkeypatch, lane):
+    """20-c review 6 (the reviewer's probe, through each REAL lane; only the
+    model is scripted). The look-first check (``chat_turn.look_first_call``)
+    is a SECOND model call of a reply, made with the reply's tools; its answer
+    is kept when it is a lookup. Round 1 claims a change no tool made, the
+    check is handed Iron Jarvis's note beside the reply and answers with a
+    lookup that writes the earlier message's password bare, and the next round
+    says it cannot. Every text the check handed the model is in what ``keep``
+    saw, and the value is hidden in the row, the note and the night task."""
+    from iron_jarvis.capability_search import tool as CT_TOOL
+    from tests.test_script_power_lanes_v1473 import _body, _call, _post, _stream
+
+    app, ws = lanes
+    engine = app.state.platform.engine
+    gid = _noted(engine, FAX_ASKS[:2], FAX_QUERIES[:2])
+    app.state.platform.config.capability_look_first = True
+    calls = _seen_by_keep(monkeypatch)
+    messages = [{"role": "user", "content": EARLIER + PLAIN}, {"role": "assistant", "content": "Noted."},
+                {"role": "user", "content": FAX_LAST}]
+    body = _body(ws, FAX_LAST, messages=messages)
+    model = _recording_model([CLAIM, _call(1, CT_TOOL.NAME, query=VALUE_QUERY), SAYS_CANNOT, SAYS_CANNOT])
+    # The check is ONE ``router.complete`` in both lanes (the stream lane's
+    # rounds stream; its check does not).
+    app.state.platform.router.complete = model.complete
+    if lane == "stream":
+        await _stream(app, body, model)
+    else:
+        await _post(app, body, model)
+    (kept,) = calls
+    assert kept["query"] == VALUE_QUERY, kept
+    assert len(model.handed) >= 2 and model.handed[1][0], "the control: the check (call 2) offered tools"
+    check_note = _texts_handed(model.handed[1][1], ("user",))[-1]
+    assert check_note not in _texts_handed(model.handed[0][1]), "the control: the check handed a text round 1 did not"
+    _assert_keep_saw_every_text_handed(model.handed, 1, kept.get("seen"))
+    _assert_kept_clean(app, tmp_path, gid, f"look-first-{lane}")
+
+
+#: The four files whose model calls hand a reply's or a run's model its
+#: tools: the lookup it writes is checked against what those calls handed.
+_MODEL_CALL_FILES = ("daemon/chat_turn.py", "daemon/routes/chat.py", "daemon/chat_stream.py",
+                     "agents/runtime.py")
+
+
+def _model_call_misses() -> "tuple[list[str], set[str]]":
+    """Every model call of :data:`_MODEL_CALL_FILES` that may offer tools and
+    records nothing of what it hands, and the functions found to make one.
+
+    A model call is ``<…>router.complete(``, ``<…>router.stream(``,
+    ``getattr(<…>router, "stream"|"complete")``, or a call of a function
+    found (to a fixed point) to make one with its caller's keywords or to
+    record under a ``handed_key`` its caller passes. A DIRECT call is fine
+    when it passes ``tools=[]`` (no tool, no lookup) or sits in a function
+    that calls ``<…>.note(`` on the record (``HANDED`` or an alias). A call
+    of a function that records under ``handed_key`` is fine when it passes
+    ``tools=[]`` or ``handed_key=``. A call that is neither and forwards
+    ``**kwargs`` makes its own function one that makes a model call, checked
+    at each of ITS callers; any other is a miss."""
+    import ast
+    from pathlib import Path
+
+    import iron_jarvis
+
+    root = Path(iron_jarvis.__file__).parent
+
+    def _tail(node) -> str:
+        if isinstance(node, ast.Name):
+            return node.id
+        if isinstance(node, ast.Attribute):
+            return node.attr
+        return ""
+
+    def _direct(call: ast.Call) -> bool:
+        f = call.func
+        if isinstance(f, ast.Attribute) and f.attr in ("complete", "stream") and _tail(f.value).endswith("router"):
+            return True
+        return (isinstance(f, ast.Name) and f.id == "getattr" and len(call.args) >= 2
+                and _tail(call.args[0]).endswith("router") and isinstance(call.args[1], ast.Constant)
+                and call.args[1].value in ("complete", "stream"))
+
+    def _own(fn) -> list:
+        """The nodes of *fn* outside the functions defined inside it."""
+        inner = {id(n) for sub in ast.walk(fn) if sub is not fn
+                 and isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef)) for n in ast.walk(sub)}
+        return [n for n in ast.walk(fn) if id(n) not in inner]
+
+    def _notes(nodes) -> bool:
+        aliases = {"HANDED"} | {a.asname or a.name for n in nodes if isinstance(n, ast.ImportFrom)
+                                for a in n.names if a.name == "HANDED"}
+        return any(isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "note"
+                   and _tail(n.func.value) in aliases for n in nodes)
+
+    def _stores(nodes) -> set:
+        return {n.id for n in nodes if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
+
+    # (where, name, chain of enclosing functions innermost first, calls)
+    funcs: list[tuple[str, str, list, list]] = []
+    keyed: set[str] = set()  # functions that record under the handed_key their caller passes
+
+    def _visit(rel: str, node, chain: list) -> None:
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                nodes = _own(child)
+                info = {"name": child.name, "noted": _notes(nodes), "stores": _stores(nodes),
+                        "kwarg": child.args.kwarg.arg if child.args.kwarg else None}
+                if info["noted"] and "handed_key" in {a.arg for a in [*child.args.args, *child.args.kwonlyargs]}:
+                    keyed.add(child.name)
+                here = [info, *chain]
+                funcs.append((f"{rel}:{child.name}", child.name, here,
+                              [n for n in nodes if isinstance(n, ast.Call)]))
+                _visit(rel, child, here)
+            else:
+                _visit(rel, child, chain)
+
+    for rel in _MODEL_CALL_FILES:
+        _visit(rel, ast.parse((root / rel).read_text(encoding="utf-8").replace("\r\n", "\n")), [])
+    forwarders: set[str] = set()  # functions that make a model call with their caller's keywords
+    while True:
+        grew, misses = False, []
+        for where, _name, chain, calls in funcs:
+            noted = any(f["noted"] for f in chain)
+            for call in calls:
+                direct = _direct(call)
+                if not (direct or _tail(call.func) in forwarders | keyed):
+                    continue
+                kw = {k.arg: k.value for k in call.keywords if k.arg}
+                tools = kw.get("tools")
+                if isinstance(tools, ast.List) and not tools.elts:
+                    continue
+                if (noted and (direct or _tail(call.func) in forwarders)) or (
+                        _tail(call.func) in keyed and "handed_key" in kw):
+                    continue
+                spread = [k.value for k in call.keywords if k.arg is None]
+                if spread or (direct and not call.keywords):
+                    # The function whose keywords it forwards: the nearest
+                    # one that takes them (``**name``) or makes them.
+                    var = _tail(spread[0]) if spread else ""
+                    owner = next((f for f in chain if var and (f["kwarg"] == var or var in f["stores"])),
+                                 chain[0])
+                    if owner["name"] not in forwarders:
+                        forwarders.add(owner["name"])
+                        grew = True
+                    continue
+                misses.append(f"{where} line {call.lineno}")
+        if not grew:
+            return misses, keyed | forwarders
+
+
+def test_every_model_call_of_a_reply_or_a_run_that_offers_tools_records_what_it_hands():
+    """THE KIND (20-c review 6): a lookup can be written by ANY call that
+    offers the model tools, not only a round's (the look-first check was one
+    no record read). Every such call in the two chat lanes, the browser
+    sidebar's seam and an agent run records what it hands the model, or the
+    function it is in does, or it offers no tools. It goes red the day a new
+    call that offers tools records nothing."""
+    misses, found = _model_call_misses()
+    assert misses == [], misses
+    # The control: it SEES the calls it is about. The round calls of both
+    # lanes (and their shrunk retries) and the look-first check record under
+    # the key their caller passes; the stream lane's one-attempt and bounded
+    # calls forward their caller's keywords (the bounded ones pass no tools).
+    assert {"_complete_refitting", "_router_frames", "look_first_call", "_router_frames_once",
+            "_bounded_frames"} <= found, found
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("lane", ["stream", "post"])
+async def test_a_reply_stopped_mid_round_leaves_no_record_of_what_its_model_was_handed(lanes, lane):
+    """Stop pressed while a round runs ends the reply before its end seam
+    (where ``keep_lookup_miss`` drops the record). Both lanes drop it where
+    the turn is released, whichever way it ends."""
+    from iron_jarvis.capability_search import handed as H
+    from iron_jarvis.capability_search import tool as CT_TOOL
+    from iron_jarvis.core.turns import TURNS
+    from tests.test_chat_approvals_v1187 import _asgi_post, _drive_stream
+    from tests.test_script_power_lanes_v1473 import _answer, _body, _call
+
+    app, ws = lanes
+    body = _body(ws, FAX_LAST)
+    stopped: list = []
+
+    def first(model):
+        stopped.append(TURNS.stop(body["turn_id"]))
+        stopped.append(bool([k for k in H.HANDED._by if k.endswith("\x1f" + body["turn_id"])]))
+        return _call(1, CT_TOOL.NAME, query="send a fax / fax machine")
+
+    model = _recording_model([first, SAYS_CANNOT, SAYS_CANNOT])
+    if lane == "stream":
+        app.state.platform.router.stream = model.stream
+        await _drive_stream(app, body, _answer(app, [], "once"))
+    else:
+        app.state.platform.router.complete = model.complete
+        status, _raw = await _asgi_post(app, "/chat", body)
+        assert status == 200, _raw
+    assert stopped == [True, True], "the control: Stop landed while round 1 ran, its record already made"
+    assert len(model.handed) == 1, "the control: the reply ended at its Stop"
+    assert not [k for k in H.HANDED._by if k.endswith("\x1f" + body["turn_id"])], lane
+
+
+def test_a_record_that_went_while_its_reply_ran_is_never_made_again_as_if_whole():
+    """The record holds :data:`MAX_KEYS` replies (FOUND's 256); past that the
+    oldest goes. A reply whose record went and that hands the model more is
+    UNCHECKED from then on (``texts`` is None): what it was handed before is
+    no longer in the record. Its end (``forget``) or a new turn of its id
+    (``forget_turn``) starts it afresh."""
+    from iron_jarvis.capability_search import handed as H
+    from iron_jarvis.capability_search import join as J
+    from iron_jarvis.providers.adapters.base import LLMMessage
+
+    assert H.MAX_KEYS == J.MAX_KEYS == 256
+    rec = H._Handed()
+    key = "chat\x1fturn-went"
+    rec.note(key, [LLMMessage(role="user", content=STEER_NOTE + PLAIN)])
+    for n in range(H.MAX_KEYS):
+        rec.note(f"run\x1fother-{n}", [LLMMessage(role="user", content="x")])
+    assert key not in rec._by, "the control: its record went"
+    rec.note(key, [LLMMessage(role="user", content="a later round's list, the note no longer in it")])
+    rec.mark(key)
+    assert rec.texts(key) is None, "made again from a later list, it would vouch for less than was handed"
+    # A new turn of the same id starts afresh; so does a run after its end.
+    rec.forget_turn("turn-went")
+    rec.note(key, [LLMMessage(role="user", content="a new turn")])
+    rec.mark(key)
+    assert rec.texts(key) == ["a new turn"]
+    run = "run\x1fother-0"
+    assert run not in rec._by, "the control: the oldest run's record went too"
+    rec.note(run, [LLMMessage(role="user", content="more")])
+    rec.mark(run)
+    assert rec.texts(run) is None
+    rec.forget(run)
+    rec.note(run, [LLMMessage(role="user", content="a run started again")])
+    rec.mark(run)
+    assert rec.texts(run) == ["a run started again"]
+    # What went is remembered within a bound of its own.
+    for n in range(H.MAX_GONE + H.MAX_KEYS + 1):
+        rec.note(f"chat\x1fbulk-{n}", [LLMMessage(role="user", content="z")])
+    assert len(rec._gone) <= H.MAX_GONE and len(rec._by) <= H.MAX_KEYS
+
+
 def test_the_record_of_what_the_model_was_handed_reads_up_to_the_lookup_and_fails_closed():
     """``capability_search/handed`` on its own: the user and tool texts of
     every list noted (never the model's own replies), each once, up to where
