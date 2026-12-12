@@ -1006,8 +1006,9 @@ def test_a_rename_by_case_only_is_refused_in_true_words_where_the_disk_ignores_c
     # else. On a disk that ignores case (Windows, where this PC and CI's
     # Windows runners are) Keep is refused in TRUE words, nothing written:
     # never "Your folder changed since" (it did not). On a disk that tells
-    # case apart (CI's Linux runners) the rename is two plain changes and
-    # Keep makes it: Calc.py written, calc.py removed, the bytes kept.
+    # case apart (the Linux release gate, linux-release.yml: tests.yml runs
+    # this file on Windows only) the rename is two plain changes and Keep
+    # makes it: Calc.py written, calc.py removed, the bytes kept.
     home = tmp_path / "home"
     folder = make_plain(tmp_path / "plain")
     got = FC.make(home, str(folder), "c21", 1)
