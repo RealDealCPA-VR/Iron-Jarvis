@@ -1296,8 +1296,16 @@ async def start_workflow(platform: Any, app: str, name: str) -> dict[str, Any]:
                                                            link=WORKFLOWS_LINK))
     if card:
         return await _not_started(WORKFLOW_CARD_NOT_COUNTED.format(label=label, name=shown, link=WORKFLOWS_LINK))
-    answer = await door.ask_once(platform, TOOL_WORKFLOW, {"name": shown}, PANE_PREFIX + app,
-                                 WORKFLOW_CARD.format(label=label, name=shown))
+    try:
+        answer = await door.ask_once(platform, TOOL_WORKFLOW, {"name": shown}, PANE_PREFIX + app,
+                                     WORKFLOW_CARD.format(label=label, name=shown))
+    except asyncio.CancelledError:
+        # The app hung up, or the call's own time limit ran out, while the
+        # card waited (``ask_once`` dropped the card): nothing starts, and
+        # today's task goes back even so (shielded: a second cancel must not
+        # leave it taken).
+        await asyncio.shield(asyncio.to_thread(give_back, home, app, "tasks"))
+        raise
     if answer == door.ASK_DENIED:
         return await _not_started(WORKFLOW_DENIED.format(name=shown))
     if answer == door.ASK_NO_SURFACE:

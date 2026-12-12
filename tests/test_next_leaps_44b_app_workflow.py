@@ -345,6 +345,27 @@ def test_a_workflow_removed_while_the_card_waits_starts_nothing(scene):
     assert _wf_runs(scene) == []
 
 
+def test_an_app_that_hangs_up_while_the_card_waits_starts_nothing_and_its_task_goes_back(scene):
+    _on(scene)
+    _save(scene)
+
+    async def go():
+        call = asyncio.ensure_future(app_work.start_workflow(scene.platform, CLAUDE, WF))
+        for _ in range(500):
+            if scene.platform.approvals.pending_ids():
+                break
+            await asyncio.sleep(0.01)
+        assert scene.platform.approvals.pending_ids(), "the card was filed"
+        call.cancel()  # the app hung up (or the call's time limit ran out)
+        with pytest.raises(asyncio.CancelledError):
+            await call
+
+    asyncio.run(go())
+    assert scene.platform.approvals.pending_ids() == [], "the card never outlives the call"
+    assert _wf_runs(scene) == []
+    assert _counts(scene) == {"tasks": 0, "cards": 1}, "the card was shown; the task goes back"
+
+
 def test_a_workflow_moved_into_a_clients_folder_while_the_card_waits_starts_nothing(scene, tmp_path, monkeypatch):
     clients = tmp_path / "Clients" / "Hartleys"
     clients.mkdir(parents=True)
