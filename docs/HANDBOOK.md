@@ -166,7 +166,8 @@ linked the same way.
   the change wrote is linked: in a workbook the cells it filled in, in a
   Word document the paragraphs and table cells it changed. A figure in a
   paragraph or cell the change left alone is never linked, even when it is
-  the same number.
+  the same number, and even when the change moved its table further up or
+  down the document.
 - The file beside it links only the document exactly as Iron Jarvis wrote
   it. Change the document afterwards (you edit it, or another tool writes
   it) and its links are no longer shown. **Undo** keeps that file in step:

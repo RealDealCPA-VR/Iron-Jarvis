@@ -445,6 +445,20 @@ def test_an_edit_that_turns_a_table_into_words_never_links_a_later_table_it_left
         ({"paragraph": _paragraph_of(out, "Wages came")}, [marks["48210"]["id"]])]
 
 
+@pytest.mark.parametrize("scoped", (True, False), ids=("canvas", "operations"))
+def test_a_table_replaced_by_a_bigger_one_links_its_new_cells(tmp_path, client, scoped):
+    """A table replaced by one of another size is a table the edit made:
+    its cells are the edit's, the row it added included."""
+    platform = client.app.state.platform
+    turn = SourceTurn(engine=platform.engine)
+    marks = _read_statement(tmp_path, platform, turn)
+    pay = _doc_of(tmp_path / "pay.docx", ["Pay", [["Item", "Amount"], ["Wages", "TBD"]]])
+    out = _replace_block(platform, _ctx(tmp_path, platform, turn), pay, "t:1",
+                         "| Item | Amount |\n|---|---|\n| Other | 1.25 |\n| Wages | 48,210.00 |", scoped)
+    assert [(f["where"], f["ids"]) for f in _entry(out)["figures"]] == [
+        ({"table": 1, "row": 3, "col": 2}, [marks["48210"]["id"]])]
+
+
 def test_a_table_changed_in_place_beside_a_new_table_links_only_the_cell_it_set(tmp_path, client):
     """One edit sets a cell of the user's table AND puts a new table of the
     same size before it: the changed table is matched to the one it was by
@@ -641,6 +655,7 @@ def test_a_copy_that_could_not_be_removed_is_logged_and_removed_by_a_later_write
     assert held[0].is_dir()
     old = time.time() - doc_links.STALE_COPY_SECONDS - 60
     os.utime(held[0], (old, old))
+    os.utime(not_ours, (old, old))  # as old, but not a copy: never touched
     write("Wages 48,210.00 once more.\n")
     assert not held[0].exists()
     assert sorted(p.name for p in root.iterdir()) == ["ij-other"]
