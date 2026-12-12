@@ -488,6 +488,22 @@ describe("RunHistory (via the page)", () => {
     expect(screen.queryByText("Resume")).toBeNull();
   });
 
+  // Next leaps 44-b: a run another app started after the owner's card says
+  // which app, in the origin chip's words; any other run says nothing.
+  it("a run another app started says so under its name; a person's or a schedule's says nothing", async () => {
+    api.responses[RUNS_PATH] = {
+      runs: [
+        run({ id: "r1", started_by: "app:claude-desktop" }),
+        run({ id: "r2", started_by: "person" }),
+        run({ id: "r3", started_by: "" }),
+        run({ id: "r4", started_by: "app:not-an-app" }),
+      ],
+    };
+    renderHistory();
+    await waitFor(() => expect(screen.getAllByText("intake")).toHaveLength(4));
+    expect(screen.getAllByTestId("run-from-app").map((n) => n.textContent)).toEqual(["From Claude desktop"]);
+  });
+
   // v1.455.0 (Wave F, item 16): a failed row says why without being opened,
   // and starts again from here.
   it("a failed row shows its FIRST failed step's words collapsed, and Run again posts the saved workflow with its inputs", async () => {

@@ -10,6 +10,7 @@ import { couldnt, couldntLoad, couldntWhileNoAnswer, failureOf, serverSentence }
 import { summaryLine } from "@/lib/plainText";
 import type { WorkflowRun, WorkflowStep } from "@/lib/types";
 import { ReportsTo } from "@/components/ReportsTo";
+import { appOriginLabel } from "@/lib/appTasks";
 import {
   STARTERS,
   isLiveRun,
@@ -867,6 +868,15 @@ function RunHistory() {
                       </td>
                       <td className="px-2 py-2.5 text-zinc-100">
                         {r.workflow_name || "—"}
+                        {/* Next leaps 44-b: a run another app (Claude
+                            desktop, Claude Code, Codex) started after your
+                            card says so ("From Claude desktop", the origin
+                            chip's words), from its record's started_by. */}
+                        {appOriginLabel(String(r.started_by ?? "")) ? (
+                          <span data-testid="run-from-app" className="ml-2 text-xs text-zinc-500">
+                            {appOriginLabel(String(r.started_by ?? ""))}
+                          </span>
+                        ) : null}
                         {/* Idea 39 (39-a): run from a chat, its end is
                             reported there; while it runs, Stop reporting. */}
                         {isLiveRun(r) && r.id != null ? (
