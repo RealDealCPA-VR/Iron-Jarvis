@@ -2,22 +2,19 @@
  * The hidden "Hey Jarvis" listening page (next leaps 37-c, R5.30, D-37.3).
  *
  * desktop/main.js builds ONE hidden window on wake.html while the `wake_word`
- * setting is on (off until the user turns it on) and tells this page whether
- * to listen (`wake:run {run, why}`): paused under Emergency stop, while the
- * PC is locked and on battery below 20%. While told to listen:
- *  1. it opens Iron Jarvis's `/voice/wake` socket FIRST (the address, with the
- *     token, comes from main), and opens the microphone only once Iron Jarvis
- *     answered `{ready: true}`: a socket that refuses (`{paused: "off" |
- *     "emergency_stop"}`) or has no speech model never gets a microphone;
- *  2. it streams 16 kHz mono PCM16, a quarter of a second at a time. The
- *     offline model there knows two phrases only ("hey jarvis" and "not the
- *     phrase"), and says `{wake: true}` when it hears it: this page then tells
- *     main (`wake:heard`), which opens Quick Ask listening;
- *  3. it tells main whether its microphone is really open (`wake:state {mic,
+ * setting is on (off until the user turns it on). This page holds only the
+ * MICROPHONE: main holds Iron Jarvis's `/voice/wake` socket, and tells this
+ * page to listen (`wake:run {run: true}`) only once that socket is ready and
+ * nothing pauses it (Emergency stop, the PC locked, on battery below 20%).
+ * While told to listen:
+ *  1. it opens the microphone and hands main 16 kHz mono PCM16, a quarter of
+ *     a second at a time (`wake:frame`); main passes it on, and the offline
+ *     model there knows two phrases only ("hey jarvis" and "not the phrase");
+ *  2. it tells main whether its microphone is really open (`wake:state {mic,
  *     why}`): the tray shows the microphone exactly while it is, and the
  *     battery as it changes (`wake:battery`).
- * Told to pause, or when the socket closes, the microphone closes at once.
- * Nothing here keeps, shows or sends anything else.
+ * Told to pause, the microphone closes at once. This page reaches nothing
+ * over the network (its CSP allows nothing) and never sees the token.
  *
  * Shaped so the node pins load it as a module (tests/test_leap37c_wake_word.py
  * runs `createListener` against stand-ins); in the window it boots itself.
@@ -29,10 +26,10 @@
 })(typeof window !== "undefined" ? window : this, function () {
   const SAMPLE_RATE = 16000;
   const FRAME = 4096;
-  //: After a microphone or model that could not open, wait this long before trying again.
+  //: After a microphone that could not open, wait this long before trying again.
   const RETRY_AFTER_MS = 60000;
   //: Why the microphone is closed, in the words main accepts (main.js WAKE_PAGE_WHY).
-  const WHY = Object.freeze({ emergency: "emergency_stop", off: "off", noMic: "no-mic", noModel: "no-model", lost: "lost" });
+  const WHY = Object.freeze({ noMic: "no-mic" });
 
   /** Float32 microphone audio to 16 kHz mono PCM16 (little-endian), as the
    *  chat's offline dictation sends it (dashboard/lib/useDictation). */
@@ -54,11 +51,11 @@
   }
 
   /** The listener, against what it needs: `bridge` (the preload's `wake`),
-   *  `WebSocket`, `getUserMedia(constraints)`, `AudioContext`, and
-   *  optionally `getBattery()` and `now()`. */
+   *  `getUserMedia(constraints)`, `AudioContext`, and optionally
+   *  `getBattery()` and `now()`. */
   function createListener(env) {
     const now = typeof env.now === "function" ? env.now : () => Date.now();
-    const st = { want: false, ws: null, stream: null, ctx: null, src: null, proc: null, mic: false, said: null, gen: 0, retryAt: 0 };
+    const st = { want: false, stream: null, ctx: null, src: null, proc: null, mic: false, said: null, gen: 0, retryAt: 0 };
 
     function report(mic, why) {
       const key = `${mic}|${why || ""}`;
@@ -111,27 +108,20 @@
       }
     }
 
-    /** Close the socket and the microphone; say so (with why). */
+    /** Close the microphone; say so (with why). */
     function stop(why, retry) {
       st.want = false;
       st.gen += 1;
       if (retry) st.retryAt = now() + RETRY_AFTER_MS;
-      const ws = st.ws;
-      st.ws = null;
-      if (ws) {
-        try {
-          ws.onclose = null;
-          ws.onmessage = null;
-          ws.close();
-        } catch {
-          /* already closed */
-        }
-      }
       closeMic();
       report(false, why);
     }
 
-    async function openMic(gen, ws) {
+    async function start() {
+      if (st.want) return; // already listening, or on its way
+      if (now() < st.retryAt) return;
+      st.want = true;
+      const gen = ++st.gen;
       let stream;
       try {
         stream = await env.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } });
@@ -167,13 +157,13 @@
       const src = ctx.createMediaStreamSource(stream);
       const proc = ctx.createScriptProcessor(FRAME, 1, 1);
       proc.onaudioprocess = (e) => {
-        if (gen !== st.gen || ws.readyState !== 1) return;
+        if (gen !== st.gen) return;
         const pcm = floatTo16kPCM(e.inputBuffer.getChannelData(0), ctx.sampleRate);
         if (!pcm.byteLength) return;
         try {
-          ws.send(pcm);
+          env.bridge.frame(pcm);
         } catch {
-          /* socket closing */
+          /* main gone */
         }
       };
       src.connect(proc);
@@ -185,73 +175,14 @@
       report(true, "");
     }
 
-    async function start() {
-      if (st.want) return; // already listening, or on its way
-      if (now() < st.retryAt) return;
-      st.want = true;
-      const gen = ++st.gen;
-      let url = null;
-      try {
-        url = await env.bridge.address();
-      } catch {
-        url = null;
-      }
-      if (gen !== st.gen) return;
-      if (typeof url !== "string" || !url) {
-        stop(WHY.off);
-        return;
-      }
-      let ws;
-      try {
-        ws = new env.WebSocket(url);
-      } catch {
-        stop(WHY.lost, true);
-        return;
-      }
-      ws.binaryType = "arraybuffer";
-      st.ws = ws;
-      ws.onmessage = (ev) => {
-        if (gen !== st.gen) return;
-        let m;
-        try {
-          m = JSON.parse(String(ev.data));
-        } catch {
-          return;
-        }
-        if (!m || typeof m !== "object") return;
-        if (m.ready === true) {
-          if (!st.mic) openMic(gen, ws);
-          return;
-        }
-        if (m.wake === true) {
-          if (!st.mic) return;
-          try {
-            const r = env.bridge.heard();
-            if (r && typeof r.catch === "function") r.catch(() => {});
-          } catch {
-            /* main gone */
-          }
-          return;
-        }
-        if (typeof m.paused === "string") {
-          stop(m.paused === "emergency_stop" ? WHY.emergency : WHY.off);
-          return;
-        }
-        if (m.error) stop(WHY.noModel, true);
-      };
-      ws.onclose = () => {
-        if (st.ws === ws) stop(WHY.lost);
-      };
-      ws.onerror = () => {};
-    }
-
-    /** main's word: listen now, or pause (the microphone closes at once). */
+    /** main's word: listen now (its socket to Iron Jarvis is ready), or pause
+     *  (the microphone closes at once). */
     function onRun(r) {
       if (r && r.run === true) {
         start();
         return;
       }
-      if (st.want || st.mic || st.ws) stop("");
+      if (st.want || st.mic) stop("");
     }
 
     async function watchBattery() {
@@ -281,7 +212,6 @@
   function boot(win) {
     const listener = createListener({
       bridge: win.wake,
-      WebSocket: win.WebSocket,
       getUserMedia: (c) => win.navigator.mediaDevices.getUserMedia(c),
       AudioContext: win.AudioContext || win.webkitAudioContext,
       getBattery: win.navigator.getBattery ? () => win.navigator.getBattery() : null,

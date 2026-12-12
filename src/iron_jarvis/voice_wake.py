@@ -1,8 +1,9 @@
 """Listen for "Hey Jarvis" (next leaps 37-c, R5.30, D-37.3).
 
 OFF UNTIL THE USER TURNS IT ON (``Config.wake_word``). While it is on, the
-desktop shell keeps one hidden window whose microphone streams 16 kHz mono
-PCM16 to the ``/voice/wake`` socket (daemon/routes/voice.py). There the
+desktop shell keeps one hidden window that holds the microphone, and its
+main process streams that microphone's 16 kHz mono PCM16 to the
+``/voice/wake`` socket (daemon/routes/voice.py). There the
 bundled offline speech model listens with a TWO-PHRASE grammar,
 ``["hey jarvis", "[unk]"]``: it can only ever say "hey jarvis" or "I don't
 know", so nothing else that is said is turned into words at all, and nothing

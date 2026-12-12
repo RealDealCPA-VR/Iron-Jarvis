@@ -4716,13 +4716,19 @@ function watchQuickListening(win) {
 // (`shellState().talkHold`); the doctor reads the same report
 // (`writeHoldReport`: <home>/hold-to-talk.json).
 // "HEY JARVIS": off until the user turns it on (`wake_word`, D-37.3). While
-// it is on there is ONE hidden window (`wake.html` + `wake-page.js`) whose
-// microphone streams to Iron Jarvis's `/voice/wake` (the offline model, with
-// a two-phrase grammar); hearing the phrase is a press of the talk key
-// (`wakeHeard`). It is PAUSED, its microphone closed, under Emergency stop,
-// while the PC is locked and on battery below 20% (`wakePauseWhy`); while
-// its microphone is really open (the page says so, `wakeReport`) the tray is
-// the microphone with a line saying so (`trayWordsNow`, `trayPictureNow`).
+// it is on there is ONE hidden window (`wake.html` + `wake-page.js`) that
+// holds the microphone, and THIS process holds Iron Jarvis's `/voice/wake`
+// socket (`openWakeSocket`: the offline model, with a two-phrase grammar).
+// The page never reaches the network (its CSP allows nothing) and never sees
+// the token: it hands its audio frames here (`wake:frame`), and this process
+// passes them on. (A socket opened by a `file://` page would carry an Origin
+// Iron Jarvis refuses; one opened here carries none.) Hearing the phrase is a
+// press of the talk key (`wakeHeard`). It is PAUSED, socket and microphone
+// closed, under Emergency stop, while the PC is locked and on battery below
+// 20% (`wakePauseWhy`); the page is told to listen only once the socket is
+// ready. While its microphone is really open (the page says so,
+// `wakeReport`) the tray is the microphone with a line saying so
+// (`trayWordsNow`, `trayPictureNow`).
 
 //: The settings this shell reads (settings/schema.py; Emergency stop's own row).
 const TALK_HOLD_SETTING = "talk_hold";
@@ -4750,10 +4756,16 @@ const WAKE_COOLDOWN_MS = 3000;
 //: A listening window that crashed this often is not built again until the setting changes.
 const WAKE_CRASHES_MAX = 3;
 //: Why the page's microphone is closed, in the page's words (wake-page.js).
-const WAKE_PAGE_WHY = Object.freeze(["emergency_stop", "off", "no-mic", "no-model", "lost"]);
-//: "Hey Jarvis" as this shell holds it.
-const wakeState = { wanted: false, emergency: false, locked: false, battery: null, mic: false, why: null, pageWhy: null, heardAt: 0, crashes: 0, loaded: false };
+const WAKE_PAGE_WHY = Object.freeze(["no-mic"]);
+//: The largest audio frame passed on (one second of 16 kHz PCM16; Iron Jarvis drops bigger ones too).
+const WAKE_FRAME_MAX = 32000;
+//: After Iron Jarvis's socket closed by itself, it is opened again only after this; after "no speech model", after WAKE_NO_MODEL_RETRY_MS.
+const WAKE_SOCKET_RETRY_MS = 15000;
+const WAKE_NO_MODEL_RETRY_MS = 60000;
+//: "Hey Jarvis" as this shell holds it. `socket`: "closed" | "opening" | "ready"; `socketWhy`: why Iron Jarvis's socket is not listening ("off" | "emergency" | "no-model" | "lost").
+const wakeState = { wanted: false, emergency: false, locked: false, battery: null, mic: false, why: null, pageWhy: null, heardAt: 0, crashes: 0, loaded: false, socket: "closed", socketWhy: null, retryAt: 0 };
 let wakeWin = null;
+let wakeSocket = null;
 let _voiceSwitchesTimer = null;
 
 //: The three switches as Iron Jarvis would read them (the state home's
@@ -5044,16 +5056,116 @@ function setWakeMic(on) {
   return want;
 }
 
-//: Tell the listening page whether to listen now (`wake:run {run, why}`).
-//: Said again on every read of the settings, so a page that lost Iron
-//: Jarvis's socket starts again by itself; the page does nothing on a repeat.
-function tellWake() {
+//: Iron Jarvis's `/voice/wake` socket, opened by THIS process (Node's own
+//: WebSocket sends no Origin, and the token stays here). Opened only while
+//: "Hey Jarvis" is on and not paused, and not before `retryAt`. Never throws.
+function openWakeSocket(now = Date.now()) {
+  if (wakeSocket || !wakeState.wanted || wakePauseWhy(wakeState) !== null || now < wakeState.retryAt) return false;
+  const WS = typeof WebSocket === "function" ? WebSocket : null;
+  if (!WS) {
+    // Not in this build (Electron's Node has had it since Node 22): said as
+    // "could not reach Iron Jarvis", tried again after the wait.
+    wakeState.socketWhy = "lost";
+    wakeState.retryAt = now + WAKE_SOCKET_RETRY_MS;
+    return false;
+  }
+  let ws;
+  try {
+    ws = new WS(`ws://127.0.0.1:${DAEMON_PORT}/voice/wake?token=${encodeURIComponent(authToken || "")}`);
+  } catch {
+    wakeState.socketWhy = "lost";
+    wakeState.retryAt = now + WAKE_SOCKET_RETRY_MS;
+    return false;
+  }
+  ws.binaryType = "arraybuffer";
+  wakeSocket = ws;
+  wakeState.socket = "opening";
+  ws.onmessage = (ev) => wakeSocketSaid(ws, ev && ev.data);
+  ws.onclose = () => wakeSocketClosed(ws);
+  ws.onerror = () => {}; // a close follows
+  return true;
+}
+
+//: One word from Iron Jarvis's socket: ready, the phrase, paused or no model.
+function wakeSocketSaid(ws, data, now = Date.now()) {
+  if (ws !== wakeSocket) return null;
+  let m = null;
+  try {
+    m = JSON.parse(String(data));
+  } catch {
+    return null;
+  }
+  if (!m || typeof m !== "object") return null;
+  if (m.ready === true) {
+    wakeState.socket = "ready";
+    wakeState.socketWhy = null;
+    tellWake();
+    return "ready";
+  }
+  if (m.wake === true) return wakeHeard(now) ? "pressed" : "ignored";
+  if (typeof m.paused === "string") {
+    wakeState.socketWhy = m.paused === "emergency_stop" ? "emergency" : "off";
+    wakeState.retryAt = now + WAKE_SOCKET_RETRY_MS;
+    closeWakeSocket();
+    tellWake(now); // the page's microphone closes at once
+    return "paused";
+  }
+  if (m.error) {
+    wakeState.socketWhy = "no-model";
+    wakeState.retryAt = now + WAKE_NO_MODEL_RETRY_MS;
+    closeWakeSocket();
+    tellWake(now);
+    return "no-model";
+  }
+  return null;
+}
+
+//: The socket closed by itself (Iron Jarvis restarting, a bad frame): the
+//: page is told to stop at once, and it is opened again after a moment.
+function wakeSocketClosed(ws, now = Date.now()) {
+  if (ws !== wakeSocket) return false;
+  wakeSocket = null;
+  wakeState.socket = "closed";
+  if (!wakeState.socketWhy) wakeState.socketWhy = "lost";
+  wakeState.retryAt = Math.max(wakeState.retryAt, now + WAKE_SOCKET_RETRY_MS);
+  tellWake(now);
+  return true;
+}
+
+//: Close the socket (paused, turned off, quitting). Never throws.
+function closeWakeSocket() {
+  const ws = wakeSocket;
+  wakeSocket = null;
+  wakeState.socket = "closed";
+  if (!ws) return false;
+  ws.onmessage = null;
+  ws.onclose = null;
+  try {
+    ws.close();
+  } catch {
+    /* already closed */
+  }
+  return true;
+}
+
+//: Tell the listening page whether to listen now (`wake:run {run, why}`):
+//: to listen only while nothing pauses it AND Iron Jarvis's socket is ready
+//: (opened here when it may be; closed here when it is paused). Said again
+//: on every read of the settings; the page does nothing on a repeat.
+function tellWake(now = Date.now()) {
   const why = wakePauseWhy(wakeState);
   wakeState.why = why;
+  if (why !== null) {
+    closeWakeSocket();
+    if (why !== "off") wakeState.retryAt = 0; // released: try at once
+  } else if (wakeState.socket === "closed") {
+    openWakeSocket(now);
+  }
+  const run = why === null && wakeState.socket === "ready";
   const win = liveWake();
   if (!win || !wakeState.loaded) return false;
   try {
-    win.webContents.send("wake:run", { run: why === null, why });
+    win.webContents.send("wake:run", { run, why: run ? null : why || wakeState.socketWhy || "starting" });
     return true;
   } catch {
     return false; /* mid-teardown */
@@ -5070,7 +5182,7 @@ function wakeGone(win) {
 
 //: The ONE hidden listening window, built while "Hey Jarvis" is on. It is
 //: never shown, has no taskbar button and takes no focus; it loads only the
-//: app's own page and never another.
+//: app's own page and never another, and it reaches nothing over the network.
 function ensureWakeWindow() {
   if (liveWake()) return wakeWin;
   if (wakeState.crashes >= WAKE_CRASHES_MAX) return null;
@@ -5116,8 +5228,10 @@ function ensureWakeWindow() {
   return win;
 }
 
-//: Close the listening window: its microphone closes with it, and the sign goes.
+//: Close the listening window and Iron Jarvis's socket: the microphone
+//: closes with them, and the sign goes.
 function closeWakeWindow() {
+  closeWakeSocket();
   const win = liveWake();
   wakeWin = null;
   wakeState.loaded = false;
@@ -5141,6 +5255,8 @@ function applyWakeWord(sw) {
     closeWakeWindow();
     wakeState.crashes = 0;
     wakeState.pageWhy = null;
+    wakeState.socketWhy = null;
+    wakeState.retryAt = 0;
     wakeState.why = "off";
     return false;
   }
@@ -5149,11 +5265,20 @@ function applyWakeWord(sw) {
   return true;
 }
 
-//: `wake:address`: where the page's microphone streams, with the token. Only
-//: the listening window, and only while "Hey Jarvis" is on.
-function wakeAddress(event) {
-  if (!isFromWake(event) || !wakeState.wanted) return null;
-  return `ws://127.0.0.1:${DAEMON_PORT}/voice/wake?token=${encodeURIComponent(authToken || "")}`;
+//: `wake:frame`: one frame of the page's microphone, passed on to Iron
+//: Jarvis's socket. Only from the listening window, only while it may listen
+//: and its microphone is open, at most WAKE_FRAME_MAX bytes. Never logged.
+function wakeFrame(event, buf) {
+  if (!isFromWake(event) || !wakeSocket || wakeState.socket !== "ready") return false;
+  if (!wakeState.mic || wakePauseWhy(wakeState) !== null) return false;
+  const n = buf && typeof buf.byteLength === "number" ? buf.byteLength : 0;
+  if (!n || n > WAKE_FRAME_MAX) return false;
+  try {
+    wakeSocket.send(buf);
+    return true;
+  } catch {
+    return false; /* closing: its close says so */
+  }
 }
 
 //: `wake:state {mic, why}`: the page's microphone, open or not, and why not.
@@ -5180,11 +5305,11 @@ function wakeBattery(event, raw) {
   return true;
 }
 
-//: `wake:heard`: the phrase was heard. It is a press of the talk key, unless
-//: it is off or paused, its microphone is not open, it opened Quick Ask a
-//: moment ago, or the talk key is already listening (never a send).
-function wakeHeard(event, now = Date.now()) {
-  if (!isFromWake(event)) return false;
+//: The phrase was heard (Iron Jarvis's socket said so). It is a press of the
+//: talk key, unless it is off or paused, its microphone is not open, it
+//: opened Quick Ask a moment ago, or the talk key is already listening (never
+//: a send).
+function wakeHeard(now = Date.now()) {
   if (!wakeState.wanted || wakePauseWhy(wakeState) !== null || !wakeState.mic) return false;
   if (now - wakeState.heardAt < WAKE_COOLDOWN_MS) return false;
   if (quickListenWanted || quickListenActive || quickMicOpen) return false;
@@ -5197,13 +5322,12 @@ function wakeHeard(event, now = Date.now()) {
 //: labels and reasons, never a key's number.
 function voiceSwitchState() {
   const pause = wakeState.wanted ? wakePauseWhy(wakeState) : null;
-  const pageWhy = wakeState.pageWhy === "emergency_stop" ? "emergency" : wakeState.pageWhy;
   return {
     talkHold: { on: holdState.wanted === true, live: holdState.live === true, why: holdState.why ?? null },
     wakeWord: {
       on: wakeState.wanted === true,
       listening: wakeSignOn(),
-      why: !wakeState.wanted || wakeSignOn() ? null : pause || pageWhy || null,
+      why: !wakeState.wanted || wakeSignOn() ? null : pause || wakeState.socketWhy || wakeState.pageWhy || null,
     },
   };
 }
@@ -6278,12 +6402,12 @@ function installSpotlightIpc() {
   // 37-c: Hold to talk and "Hey Jarvis" read again now (Settings, just after a
   // change), and what this shell holds. Any dashboard frame of ours may ask.
   ipcMain.handle("voice-switches:refresh", (event) => voiceSwitchesRefresh(event));
-  // 37-c: the hidden listening window's page (wake.html), and ONLY it: where
-  // its microphone streams, whether it is open, the battery, the phrase heard.
-  ipcMain.handle("wake:address", (event) => wakeAddress(event));
+  // 37-c: the hidden listening window's page (wake.html), and ONLY it: its
+  // microphone's frames (passed on to Iron Jarvis's socket, which THIS
+  // process holds), whether the microphone is open, and the battery.
+  ipcMain.on("wake:frame", (event, buf) => wakeFrame(event, buf));
   ipcMain.handle("wake:state", (event, raw) => wakeReport(event, raw));
   ipcMain.handle("wake:battery", (event, raw) => wakeBattery(event, raw));
-  ipcMain.handle("wake:heard", (event) => wakeHeard(event));
   // 36-a review: the main window's preload takes a door's hand-over before
   // its page runs. Synchronous, so it must always answer.
   ipcMain.on("quick-ask:carry", (event) => {
