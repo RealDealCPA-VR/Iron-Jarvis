@@ -4698,7 +4698,10 @@ function watchQuickListening(win) {
 //    box, the talk key, "New question" in the window, or "Continue in the
 //    main window" (the chat is the main window's then). It is remembered for
 //    QUICK_REMEMBER_MS after the answer ended or the window was last on
-//    screen, whichever is later; the dot goes with the memory;
+//    screen, whichever is later; the dot goes with the memory. An answer let
+//    go stays let go (`quickLetGo`): those presses only HIDE the window, so a
+//    reply still being written finishes in its page, and that page's word
+//    brings back no dot, no bar, no notice and no flash;
 //  * the dot, the progress and a flash are cleared the moment the window is
 //    on screen (`quickSeen`).
 // THE DEFAULT IS THE DOT ALONE (master plan R4.42 and its table of notices):
@@ -4742,6 +4745,10 @@ let quickChat = null;
 //: The chat the answer window's page last said it shows ("" = none, or unknown).
 let quickWindowThread = "";
 let quickTurnIds = [];
+//: The newest turns Quick Ask let go (forgetQuickChat), at most
+//: QUICK_TURN_IDS_MAX: a later word from a page that names one brings back
+//: nothing (noteQuickTurn), since the window only hides.
+let quickLetGo = [];
 let quickDotOn = false;
 let quickProgressOn = false;
 let quickFlashing = false;
@@ -4880,12 +4887,16 @@ function quickSigns() {
   }
 }
 
-//: Let the remembered answer go (its dot, its progress, its flash). With
-//: `release` (it went on in the main window) its turn is an ordinary chat's
-//: again, for the tray's long-reply notice.
+//: Let the remembered answer go (its dot, its progress, its flash), for good:
+//: its turn joins `quickLetGo`, so a later word from its page (the window
+//: only hides, so a reply still being written goes on there and says its
+//: end) never brings it back. With `release` (it went on in the main
+//: window) its turn is an ordinary chat's again, for the tray's long-reply
+//: notice.
 function forgetQuickChat(opts) {
   const c = quickChat;
   quickChat = null;
+  if (c) quickLetGo = [...quickLetGo.filter((t) => t !== c.turn), c.turn].slice(-QUICK_TURN_IDS_MAX);
   if (c && opts && opts.release) quickTurnIds = quickTurnIds.filter((t) => t !== c.turn);
   if (_quickForgetTimer) clearTimeout(_quickForgetTimer);
   _quickForgetTimer = null;
@@ -5065,10 +5076,14 @@ function quickPollTick() {
 //: What the answer window's page said (`{turn, thread, running}`, ids
 //: checked). A new turn is the answer the hotkey shows from now on (the one
 //: before it, and its dot, are let go); the chat a turn was given first is
-//: kept (a later chat opened in the window is not that answer's).
+//: kept (a later chat opened in the window is not that answer's). A turn
+//: already let go (`quickLetGo`: New question, Continue in the main window,
+//: a fresh answer window) stays let go: its page's later words, running or
+//: ended, bring back no answer, no bar, no dot and no notice, and do not
+//: hand it back to Quick Ask's notice (`quickTurnIds`).
 function noteQuickTurn(r, now) {
   quickWindowThread = r.thread;
-  if (!r.turn) return;
+  if (!r.turn || quickLetGo.includes(r.turn)) return;
   let c = quickChat;
   if (!c || c.turn !== r.turn) {
     forgetQuickChat();

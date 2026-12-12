@@ -74,6 +74,7 @@ _DECLS_36C = [
     "quickChat",
     "quickWindowThread",
     "quickTurnIds",
+    "quickLetGo",
     "quickDotOn",
     "quickProgressOn",
     "quickFlashing",
@@ -543,6 +544,20 @@ _NOTICE = (
   turns.t5 = { turn_id: "t5", status: "error", running: false, thread_id: "c5" };
   await tickPolls();
   out.failed = { title: last(notices).o.title, overlay: last(overlay), count: notices.length };
+  // Cut off (an Iron Jarvis restart ended the turn: "interrupted"): it could
+  // not finish either, so the same dot, its own words and one flash.
+  win = ask();
+  const flashesBeforeCut = flashes.filter((f) => f === true).length;
+  say(win, "t5r", "c5r", true);
+  win.hide();
+  turns.t5r = { turn_id: "t5r", status: "interrupted", running: false, thread_id: "c5r" };
+  await tickPolls();
+  out.interrupted = {
+    title: last(notices).o.title,
+    overlay: last(overlay),
+    count: notices.length,
+    flashes: flashes.filter((f) => f === true).length - flashesBeforeCut,
+  };
   // Stopped: no dot, no notice.
   win = ask();
   say(win, "t6", "c6", true);
@@ -607,14 +622,16 @@ def test_the_notice_and_the_flash_come_only_under_the_row_once_per_answer_in_the
     # A new question lets the last answer go, its dot at once.
     assert out["newAskClears"] == {"overlay": [None, ""], "img": "TRAY"}
     assert out["failed"] == {"title": "Your quick answer could not finish", "overlay": dot, "count": 2}
-    assert out["stopped"]["count"] == 2
+    # An answer an Iron Jarvis restart cut off could not finish either.
+    assert out["interrupted"] == {"title": "Your quick answer could not finish", "overlay": dot, "count": 3, "flashes": 1}
+    assert out["stopped"]["count"] == 3
     assert out["stopped"]["overlay"] == [None, ""] and out["stopped"]["progress"] == -1
     assert out["noKey"] == {"title": "Your quick answer is ready", "body": "Open Quick Ask from the tray icon to read it."}
     assert out["letGo"] == {"chat": True, "overlay": [None, ""], "img": "TRAY", "tip": "Iron Jarvis — running"}
     # Ended on screen: asked once (the page said it stopped), nothing shown.
     assert out["seen"] == {"asked": "GET /chat/turns/t8", "notices": 0, "overlays": 0, "flashes": 0, "polling": 0}
     # The state home's "false" wins over the global file's "true".
-    assert out["offAgain"] == {"count": 3, "overlay": dot}
+    assert out["offAgain"] == {"count": 4, "overlay": dot}
 
 
 # ---------------------------------------------------------------------------
@@ -1055,6 +1072,121 @@ def test_only_the_answer_window_names_its_turn_and_new_or_continue_let_the_answe
         "loaded": "http://localhost:8788/chat?new=1&compact=1&popout=1&listen=1",
     }
     assert out["idsKept"] == 20 and out["oldestGone"] is True
+
+
+# ---------------------------------------------------------------------------
+# An answer you let go stays let go (review of 36-c, round 2). The window
+# only HIDES on "Continue in the main window", on "New question" and when a
+# fresh answer window takes its place, so a reply still being written goes on
+# in its page, which then says its end. That word names a turn Quick Ask let
+# go: it brings back no answer, no bar, no dot, no notice and no flash, and
+# the key opens (or closes) the empty box, not the old answer. Every press of
+# that kind is one order below, with the Notifications row ON (a wrong
+# "unseen" would show a notice and a flash too).
+# ---------------------------------------------------------------------------
+
+_LET_GO = (
+    _STUBS
+    + """
+(async () => {
+  const out = {};
+  FILES["HOME/config.toml"] = "quick_ask_notice = true\\n";
+  const count = () => ({
+    bars: progress.filter((p) => p === 2).length,
+    dots: overlay.filter((o) => o[0] === "D/assets/ready-dot.png").length,
+    trayDots: images.filter((p) => p === "D/assets/tray-ready.png").length,
+    notices: notices.length,
+    flashes: flashes.filter((f) => f === true).length,
+  });
+  const since = (b) => {
+    const n = count();
+    return {
+      bars: n.bars - b.bars, dots: n.dots - b.dots, trayDots: n.trayDots - b.trayDots,
+      notices: n.notices - b.notices, flashes: n.flashes - b.flashes,
+    };
+  };
+  const ended = (id) => ({ turn_id: id, status: "done", running: false, thread_id: "m" });
+  const asks = (id) => asked.filter((a) => a.endsWith("/" + id)).length;
+  const owned = (id) => quickOwnsOutcome({ type: "chat.turn_finished", payload: { turn_id: id } });
+
+  // 1. "Continue in the main window" mid-answer. The hidden page goes on: a
+  //    running word, then the record ends and the page says its end.
+  let win = ask();
+  let b = count();
+  say(win, "y1", "m1", true);
+  let opened = boxOpened;
+  quickAskToMain(ev(win), { thread: "m1" });
+  out.continued = { chat: quickChat, visible: win.visible, owned: owned("y1") };
+  say(win, "y1", "m1", true);
+  turns.y1 = ended("y1");
+  say(win, "y1", "m1", false);
+  await flush();
+  await tickPolls();
+  out.continuedEnd = { ...since(b), chat: quickChat, owned: owned("y1"), asks: asks("y1"), polling: liveIntervals().length };
+  // The key: the empty box, not the answer the main window has now.
+  toggleSpotlight();
+  out.continuedKey = { opened: boxOpened - opened, box: box.visible, answer: win.visible };
+  box.visible = false;
+
+  // 2. "New question" mid-answer: the box opens; the hidden page says its
+  //    end; then the key, pressed in the open box, closes the box.
+  win = ask();
+  b = count();
+  say(win, "y2", "m2", true);
+  opened = boxOpened;
+  quickAskNew(ev(win));
+  out.newQuestion = { chat: quickChat, visible: win.visible, box: box.visible, opened: boxOpened - opened };
+  turns.y2 = ended("y2");
+  say(win, "y2", "m2", false);
+  await flush();
+  await tickPolls();
+  out.newQuestionEnd = { ...since(b), chat: quickChat, owned: owned("y2"), asks: asks("y2"), polling: liveIntervals().length };
+  box.isFocused = () => true;
+  toggleSpotlight();
+  out.newQuestionKey = { box: box.visible, answer: win.visible, opened: boxOpened - opened };
+  box.isFocused = () => false;
+  box.visible = false;
+
+  // 3. A fresh answer window (the talk key; the box's Enter goes through the
+  //    same openQuickAnswer) while an answer is written out of sight: the
+  //    old page's last word lands before the new page has drawn.
+  win = ask();
+  say(win, "y3", "m3", true);
+  win.hide();
+  out.talk = pressTalkKey();
+  b = count();
+  turns.y3 = ended("y3");
+  say(win, "y3", "m3", false);
+  await flush();
+  await tickPolls();
+  out.freshEnd = { ...since(b), chat: quickChat, asks: asks("y3"), polling: liveIntervals().length };
+  // The new page's own turn is remembered as any answer is.
+  win.webContents.emit("did-finish-load");
+  say(win, "y4", "m4", true);
+  out.newTurn = quickChat ? quickChat.turn : null;
+  console.log(JSON.stringify(out));
+})();
+"""
+)
+
+
+@requires_node
+def test_an_answer_you_let_go_stays_let_go_when_its_hidden_page_says_its_end(tmp_path):
+    out = _run(_LET_GO.replace("__LIFTED__", _lifted()), tmp_path, "let_go")
+    nothing = {"bars": 0, "dots": 0, "trayDots": 0, "notices": 0, "flashes": 0}
+    # 1. Continue: the main window has the chat; its end rings there, as any
+    # chat's does (the tray's long-reply notice may say it), never here.
+    assert out["continued"] == {"chat": None, "visible": False, "owned": False}
+    assert out["continuedEnd"] == {**nothing, "chat": None, "owned": False, "asks": 0, "polling": 0}
+    assert out["continuedKey"] == {"opened": 1, "box": True, "answer": False}
+    # 2. New question: the answer put aside stays aside; the key closes the box.
+    assert out["newQuestion"] == {"chat": None, "visible": False, "box": True, "opened": 1}
+    assert out["newQuestionEnd"] == {**nothing, "chat": None, "owned": True, "asks": 0, "polling": 0}
+    assert out["newQuestionKey"] == {"box": False, "answer": False, "opened": 1}
+    # 3. A fresh answer window: the old page's last word brings nothing back.
+    assert out["talk"] == "open"
+    assert out["freshEnd"] == {**nothing, "chat": None, "asks": 0, "polling": 0}
+    assert out["newTurn"] == "y4"
 
 
 # ---------------------------------------------------------------------------

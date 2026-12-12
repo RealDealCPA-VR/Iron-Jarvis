@@ -152,7 +152,8 @@ back to it, it is there.
   opens an empty box again; the answer is still in your chat list in the
   main window. To ask something else, press **New question** at the top of
   the window; asking in the box, the talk key and **Continue in the main
-  window** start over too.
+  window** start over too. An answer you leave that way gets no dot later,
+  even if it was still being written when you left it.
 - **Quiet by default.** The dot is all you get unless you turn on **Tell me
   when a quick answer is ready** in Settings › Connections › Notifications
   (card **On this PC**), or ask in chat ("tell me when my quick answer is
