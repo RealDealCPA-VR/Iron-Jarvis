@@ -193,8 +193,9 @@ so Iron Jarvis does not spend the rest of your window for you.
 **Asked in chat.** Say "ask the council tonight" (with the tools or models
 you want). The card you approve names who is asked ("Ask the council:
 Claude Code, Codex"; a model by where it runs, like "Ollama · qwen3"), and
-says the coding tools run on your plan. The same rules hold: a tool that cannot work at night is not
-queued, and you are told why.
+says the coding tools start only if Iron Jarvis can tell they are on your
+plan. The same rules hold: a tool that cannot work at night is not queued,
+and you are told why.
 
 **The check at night.** The check runs only if you have already said yes to
 it in that folder. If you have not, it is not run, and the card says "No

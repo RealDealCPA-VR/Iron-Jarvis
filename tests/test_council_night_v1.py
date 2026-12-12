@@ -662,7 +662,8 @@ async def test_tonights_council_list_says_which_tools_may_work_at_night_and_why_
 
 
 # --------------------------------------------------------------------------- #
-# review: chat's card names the council and says the tools run on your plan
+# review: chat's card names the council and says the tools start only if
+# Iron Jarvis can tell they are on your plan
 # --------------------------------------------------------------------------- #
 
 
