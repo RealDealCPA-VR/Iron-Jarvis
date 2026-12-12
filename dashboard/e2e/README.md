@@ -92,6 +92,15 @@ the box, its words and the row line inside the window.
 `IJ_SEND_FILES_FIT_OUT=<folder>` writes the measurements and a screenshot
 per case.
 
+`e2e/other-computers-code-fit.spec.ts` (next leaps 12-c) opens Settings ›
+Connections › Your other computers at 390 × 844 and 1280 × 800 with one
+paired computer opened to its switches, "Start coding work here" on and two
+folders, one a long Windows path with spaces (only `GET /peers` and the
+card's `POST /peers/check` are stubbed, in the browser; nothing is pressed
+that writes). No sideways pan, the folder list, each Remove, the box and Add
+inside the window, and the page threw nothing. `IJ_PEER_CODE_FIT_OUT=<folder>`
+writes the measurements, a screenshot per size and the console errors.
+
 `e2e/ready-to-rehearse-fit.spec.ts` (leap 06-c) opens "Ready to rehearse"
 at 390 × 844 and 1440 × 900: the card under a reply that made a rule in
 chat (a saved chat stubbed with the daemon's card), and the row line on
