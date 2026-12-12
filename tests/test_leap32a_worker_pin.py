@@ -81,7 +81,10 @@ def test_the_child_never_starts_opens_saves_or_closes_and_never_switches_track_c
             targets = node.targets if isinstance(node, ast.Assign) else [node.target]
             for t in targets:
                 if isinstance(t, ast.Attribute):
-                    assert t.attr not in _NEVER_SET, f"the child sets {t.attr}"
+                    # 32-b: a paragraph's bullet is shown or hidden on Undo
+                    # (``<format>.Bullet.Visible``); a program's window never is.
+                    bullet = t.attr == "Visible" and isinstance(t.value, ast.Attribute) and t.value.attr == "Bullet"
+                    assert bullet or t.attr not in _NEVER_SET, f"the child sets {t.attr}"
     assert not (called & _NEVER_CALLED), called & _NEVER_CALLED
     assert "GetActiveObject" in called, "it attaches to what is running"
 
@@ -136,10 +139,12 @@ def test_the_routes_answer_in_front_and_undo_by_the_kind():
     assert '"excel_live_restore", "office_live_restore"' in settings, "a change card's Undo finds its change"
 
 
-@pytest.mark.parametrize("op", ["look", "plan", "apply", "restore"])
+@pytest.mark.parametrize("op", ["look", "plan", "apply"])
 def test_a_program_that_is_not_word_or_powerpoint_is_refused(op):
-    """32-b: PowerPoint is worked in; any other program is still refused."""
+    """32-b: PowerPoint is worked in; any other program is still refused,
+    before the child asks Windows for anything. (An Undo goes to the program
+    its own record names: tests/test_leap32b_slides_live.py.)"""
     from iron_jarvis import office_worker as W
 
     assert W.answer({"op": op, "app": "keynote"})["code"] == "bad_request"
-    assert W.answer({"op": op, "app": "powerpoint"})["code"] != "bad_request" or op == "restore"
+    assert set(W.APPS) == {"word", "powerpoint"}

@@ -623,10 +623,13 @@ def test_a_moved_slide_goes_back_only_while_the_order_is_as_the_change_left_it(d
 
 
 def test_steps_find_their_slides_by_what_was_read_even_after_an_earlier_step_moved_them(deck, tmp_path):
-    out = _apply(tmp_path, [{"op": "move_slide", "slide": 2, "expect": "Plan", "to": 1},
+    # Slide 1 moves to the end first: "slide 3" in the next step is still the
+    # slide that was third when the deck was read ("Thanks"), not the one that
+    # is third after the move.
+    out = _apply(tmp_path, [{"op": "move_slide", "slide": 1, "expect": "Quarterly plan", "to": 3},
                             {"op": "set_text", "slide": 3, "shape": 1, "expect": "Thanks", "text": "Thank you"}])
-    assert out["ok"] and deck.ids() == [257, 256, 258] and deck.shape(3, 1).chars.text == "Thank you"
-    assert deck.shape(2, 1).chars.text == "Quarterly plan", "never written on the slide that moved into place 3's... place"
+    assert out["ok"] and deck.ids() == [257, 258, 256] and deck.shape(2, 1).chars.text == "Thank you"
+    assert deck.shape(3, 1).chars.text == "Quarterly plan", "never written on the slide that moved into place 3"
     back = _restore(out["_undo"])
     assert back["restored"] == 2 and deck.ids() == [256, 257, 258] and deck.shape(3, 1).chars.text == "Thanks"
 
@@ -978,6 +981,9 @@ ONLY_WHILE_OPEN = [
 NEVER = [
     "the slide in the playground is fun", "write me a new presentation about birds", "summarize deck.pptx",
     "convert these notes to a PowerPoint", "Q3 revenue was up", "make me a slide deck on rivers",
+    # Slide talk that is about a NAMED file or a NEW deck: the file tools' work.
+    "summarize slide 3 of deck.pptx", "make me a new presentation and add a slide about birds",
+    "convert my deck to a PowerPoint file",
 ]
 
 
