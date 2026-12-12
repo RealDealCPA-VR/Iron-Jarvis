@@ -1243,6 +1243,8 @@ async def test_open_in_terminal_makes_one_card_through_the_real_door_and_a_phone
         assert [(x["id"], x["lane"], x.get("terminal_id")) for x in body["cards"]] == [
             (f"tool:{row.id}", BD.NEEDS_YOU, tid)]
         assert body["counts"][BD.NEEDS_YOU] == 1 and body["counts"][BD.READY] == 0
+        # Like a session whose own reply runs, it can still go on Tonight's list.
+        assert (body["cards"][0]["tonight"], body["cards"][0]["merge"]) == (True, False)
         tool = next(t for t in RB.build_record_tools(platform) if t.name == "coding_board")
         got = await tool.execute({}, None)
         assert got.ok and "Needs you 1" in got.output and "Ready to review 0" in got.output, got.output

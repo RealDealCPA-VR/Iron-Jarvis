@@ -159,6 +159,18 @@ model; they are not coding tools), or a terminal whose tool has exited and
 whose shell's prompt is back, whatever the tool's last screen above it still
 says.
 
+**A coding session you opened in a terminal stays one card.** When you
+press **Open in terminal** on a Build › Code session, or a terminal's tool is
+running that session's conversation, the board shows the session's own card,
+never a second card for the terminal. Its lane follows the terminal: **Needs
+you** while the tool asks you something or its limit is on screen, **Working**
+while it works (or *Can't tell what it is doing.*), **Ready to review** when
+the tool changed its folder, and **Needs you** when a check of its folder
+failed. **Answer** opens that terminal, **Check this folder** is on the
+card, and **Merge** is not offered while the tool runs there. Once the
+shell's prompt is back, the card is back where the session's own work puts
+it. On a paired phone the session shows in its own lane, with no terminal.
+
 **Setting up is not on the board.** A terminal opened by **Download a starter
 model**, **Install Claude Code for me** (or Codex), an app's **Sign in** or a
 coding tool's own **Sign in** stays off the board, even while its screen asks
