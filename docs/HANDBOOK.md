@@ -1,7 +1,7 @@
 # Iron Jarvis — The Handbook
 
 *The user guide. What this app is, how to work it daily, and the rules it
-holds itself to. Current as of v1.721.1 (2026-11-19).*
+holds itself to. Current as of v1.721.2 (2026-11-19).*
 
 ---
 
@@ -237,7 +237,7 @@ in the Jarvis browser itself.
   chat on your PC asks for a site's yes and your phone shows that card, only
   its **Deny** works there: an **Allow** pressed on the phone, or a
   reply from Slack, Telegram or email, gives no yes and the card waits for
-  your PC. Taking a yes back asks
+  your PC. Taking a yes back in these words asks
   nothing ("stop letting the Jarvis browser act on mail.example with nobody
   there"), in a chat on your PC or on a paired phone. From Telegram, Slack or
   email it is not done: say it in a chat on your PC or on your paired phone
