@@ -107,6 +107,13 @@ def _defang(text: str) -> str:
     return defang(text)
 
 
+async def _defanged(text: str) -> str:
+    """:func:`_defang` off the event loop (H-24 review): the check reads
+    every character of the text, and a reply or a remote agent's line can be
+    long. Every coroutine here that sends words to a phone uses this."""
+    return await asyncio.to_thread(_defang, text)
+
+
 #: Wire copy for the messaging surfaces (v1.136.0) — pinned here so the poller,
 #: the desktop fan-out route, and the tests all speak the same words.
 NEW_THREAD_REPLY = "Fresh start — next message begins a new conversation."
@@ -850,7 +857,7 @@ class InboundPoller:
                 await self.send_chunked(ch, summary, chat_id=msg.reply_to)
             else:
                 # The one-shot lane's historical wire shape: prefixed + capped.
-                body = _defang(f"{self.reply_prefix}{summary}")[: self.max_reply_chars]
+                body = await self._oneshot_body(summary)
                 await asyncio.to_thread(ch.send, body, chat_id=msg.reply_to)
             if ran:
                 # 10-b: what the finished run made goes back after its words
@@ -999,10 +1006,17 @@ class InboundPoller:
         limit = int(getattr(ch, "chunk_limit", 3500) or 3500)
         ok = True
         lead = self.reply_prefix if prefix is None else prefix
-        for chunk in split_message(_defang(f"{lead}{reply}"), limit):
+        for chunk in split_message(await _defanged(f"{lead}{reply}"), limit):
             res = await asyncio.to_thread(ch.send, chunk, chat_id=chat_id)
             ok = ok and bool(res.get("ok"))
         return ok
+
+    async def _oneshot_body(self, text: str) -> str:
+        """The one-shot lane's historical wire shape (two-way chat off):
+        prefixed, defanged off the loop (H-24), then capped at
+        ``max_reply_chars``. A run's summary, a command's answer and a rule's
+        answer all go out through this."""
+        return (await _defanged(f"{self.reply_prefix}{text}"))[: self.max_reply_chars]
 
     async def _say_receipt(
         self, name: str, ch: Channel, msg: InboundMessage, words: str, *, limited: bool
@@ -1715,7 +1729,7 @@ class InboundPoller:
                 if chat_on:
                     # The desktop sees the command exchange too — cheap, honest.
                     self._append_exchange(name, msg, display, text, reply)
-                body = _defang(f"{self.reply_prefix}{reply}")[: self.max_reply_chars]
+                body = await self._oneshot_body(reply)
                 send_res = await asyncio.to_thread(ch.send, body, chat_id=msg.reply_to)
                 await self._publish(
                     EventType.COMM_RECEIVED,
@@ -1835,7 +1849,7 @@ class InboundPoller:
                 if chat_on:
                     # The reflex exchange lands on the thread too.
                     self._append_exchange(name, msg, display, text, summary)
-                body = _defang(f"{self.reply_prefix}{summary}")[: self.max_reply_chars]
+                body = await self._oneshot_body(summary)
                 send_res = await asyncio.to_thread(ch.send, body, chat_id=msg.reply_to)
                 return {
                     "channel": name,
@@ -3406,7 +3420,9 @@ class InboundPoller:
         asked = f"{question} {files_back.answer_hint(len(going))}"
         try:
             if getattr(ch, "supports_buttons", False):
-                res = await asyncio.to_thread(ch.send, f"{self.reply_prefix}{asked}", chat_id=msg.reply_to,
+                # H-24 review: defanged like its fallback (send_chunked).
+                said = await _defanged(f"{self.reply_prefix}{asked}")
+                res = await asyncio.to_thread(ch.send, said, chat_id=msg.reply_to,
                                               buttons=prompt_buttons(rec.id, FILE_SEND_OPTIONS))
                 if not (res or {}).get("ok"):
                     await self.send_chunked(ch, asked, chat_id=msg.reply_to)
@@ -3532,7 +3548,10 @@ class InboundPoller:
         asked = f"{card.words}\n{card.hint}" if card.hint else card.words
         try:
             if getattr(ch, "supports_buttons", False) and card.prompt_id and card.options:
-                res = await asyncio.to_thread(ch.send, f"{self.reply_prefix}{asked}", chat_id=msg.reply_to,
+                # H-24 review: a coding session's own question is outside
+                # text: defanged like its fallback (send_chunked).
+                said = await _defanged(f"{self.reply_prefix}{asked}")
+                res = await asyncio.to_thread(ch.send, said, chat_id=msg.reply_to,
                                               buttons=prompt_buttons(card.prompt_id, list(card.options)))
                 if (res or {}).get("ok"):
                     return True

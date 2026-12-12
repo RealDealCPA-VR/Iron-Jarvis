@@ -96,19 +96,22 @@ describe("the alert links' lines on Your phone", () => {
     for (const p of Array.from(block.querySelectorAll("p"))) expect(p.className).toContain("break-words");
   });
 
+  // H-24 review: each waits for what the LOADED view renders (the open
+  // door's "Add your phone", the switch reading off), never an earlier
+  // signal such as the request going out.
   it("says nothing of links while no link would open", async () => {
     H.view = view({ link_lines: [] });
     render(<YourPhone />);
-    await screen.findByTestId("your-phone");
-    await waitFor(() => expect(H.gets).toContain("/phone"));
+    await screen.findByTestId("phone-add");
     expect(screen.queryByTestId("phone-link-lines")).toBeNull();
   });
 
   it("says nothing of links while the door is closed", async () => {
     H.view = view({ on: false, running: false, addresses: [], pair_urls: [], tailscale: false });
     render(<YourPhone />);
-    await screen.findByTestId("your-phone");
-    await waitFor(() => expect(H.gets).toContain("/phone"));
+    await waitFor(() =>
+      expect(screen.getByTestId("phone-access-switch").getAttribute("aria-checked")).toBe("false"),
+    );
     expect(screen.queryByTestId("phone-link-lines")).toBeNull();
   });
 

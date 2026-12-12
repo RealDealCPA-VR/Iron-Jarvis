@@ -504,44 +504,54 @@ NOT_OURS = "Not Iron Jarvis's link"
 #: The link's words, folded (:func:`_fold`): letters only, look-alikes read
 #: as the Latin letter they look like.
 _WORDS_FOLDED = "openinironjarvis"
-#: Letters (after NFKD and casefold) that look like a Latin letter of the
-#: link's words, and digits and signs written for them. Written as escapes so
-#: no look-alike letter hides in this file.
+#: Letters that look like a Latin letter of the link's words, and digits and
+#: signs written for them. Each character is looked up as it is (after NFKD)
+#: AND after casefolding, so a capital whose small letter looks different
+#: (Greek capital Nu looks like N, its small letter like v) reads as what it
+#: looks like. Written as escapes so no look-alike letter hides in this file.
 _LOOKALIKE: dict[str, str] = {
     # o
     "\u043e": "o", "\u03bf": "o", "\u0585": "o", "\u1d0f": "o", "\u2c9f": "o", "\u0ce6": "o", "\u0665": "o",
-    "\u06f5": "o", "\u0d20": "o", "\u00f8": "o", "0": "o",
+    "\u06f5": "o", "\u0d20": "o", "\u00f8": "o", "0": "o", "\ua4f3": "o",
     # p
-    "\u0440": "p", "\u03c1": "p", "\u2ca3": "p",
+    "\u0440": "p", "\u03c1": "p", "\u2ca3": "p", "\u1d18": "p", "\ua4d1": "p", "\u13e2": "p",
     # e
-    "\u0435": "e", "\u03b5": "e", "\u0454": "e", "\u04bd": "e", "3": "e",
-    # n
+    "\u0435": "e", "\u03b5": "e", "\u0454": "e", "\u04bd": "e", "3": "e", "\u1d07": "e", "\ua4f0": "e",
+    "\u13ac": "e",
+    # n (capitals first: Greek Nu, Coptic Ni, Lisu Na)
+    "\u039d": "n", "\u2c9a": "n", "\u2c9b": "n", "\ua4e0": "n",
     "\u043f": "n", "\u0578": "n", "\u03b7": "n", "\u0274": "n",
     # i (and l, which reads as a capital I)
     "\u0456": "i", "\u03b9": "i", "\u04cf": "i", "\u0131": "i", "\u01c0": "i", "\u0269": "i", "\u026a": "i",
     "\u2223": "i", "\u05c0": "i", "\u05d5": "i", "\u0661": "i", "\u06f1": "i", "\u0627": "i",
+    "\ua4f2": "i", "\u13a5": "i",
     "l": "i", "1": "i", "|": "i", "!": "i",
     # r
-    "\u0433": "r", "\u0280": "r", "\u1d26": "r", "\u2c85": "r",
-    # j
-    "\u0458": "j", "\u03f3": "j", "\u029d": "j",
+    "\u0433": "r", "\u0280": "r", "\u1d26": "r", "\u2c85": "r", "\ua4e3": "r", "\u13a1": "r", "\u13d2": "r",
+    # j (and the dotless j)
+    "\u0458": "j", "\u03f3": "j", "\u029d": "j", "\u0237": "j", "\u1d0a": "j", "\ua4d9": "j", "\u13ab": "j",
     # a
-    "\u0430": "a", "\u03b1": "a", "\u0251": "a", "\u237a": "a", "@": "a", "4": "a",
+    "\u0430": "a", "\u03b1": "a", "\u0251": "a", "\u237a": "a", "@": "a", "4": "a", "\u1d00": "a",
+    "\ua4ee": "a", "\u13aa": "a",
     # v
-    "\u03bd": "v", "\u0475": "v", "\u2228": "v", "\u05d8": "v", "\u1d20": "v",
+    "\u03bd": "v", "\u0475": "v", "\u2228": "v", "\u05d8": "v", "\u1d20": "v", "\ua4e6": "v", "\u13d9": "v",
     # s
-    "\u0455": "s", "\u01bd": "s", "\ua731": "s", "$": "s", "5": "s",
+    "\u0455": "s", "\u01bd": "s", "\ua731": "s", "$": "s", "5": "s", "\ua4e2": "s", "\u13da": "s",
 }
 #: The dots a browser reads as one in an address.
 _DOTS = "[.\u3002\uff0e\uff61]"
 #: Something a phone app would open when tapped: an address with a scheme
 #: ("https:", "tg:"), one that starts www., a name that ends in a dot and
-#: letters (a domain), or four numbers with dots between (an address by
-#: number).
+#: letters or a punycode label ``xn--\u2026`` (a domain: the dot after a letter,
+#: digit or hyphen), or four numbers with dots between (an address by number).
+#: Every repeat in it has an upper bound, so the work at each position of
+#: the text is bounded and a search is linear in the text, however long one
+#: word is (H-24 review: ``\w[\w\-]*`` before the dot was tried again from
+#: every position of a long word, quadratic).
 _TAPPABLE = re.compile(
     r"[^\W\d_][\w+.\-]{0,30}:\S"
     rf"|www{_DOTS}\S"
-    rf"|\w[\w\-]*(?:{_DOTS}[\w\-]+)*{_DOTS}[^\W\d_]{{2,63}}(?![\w\-])"
+    rf"|(?<=[\w\-]){_DOTS}(?:[^\W\d_]{{2,63}}|xn--[\w\-]{{1,59}})(?![\w\-])"
     rf"|\d{{1,3}}(?:{_DOTS}\d{{1,3}}){{3}}"
 )
 #: A dot between two letters or digits, in something tappable.
@@ -549,15 +559,16 @@ _DOT = re.compile(rf"(?<=\w){_DOTS}(?=\w)")
 
 
 def _fold(text: str) -> tuple[str, list[int]]:
-    """``text`` as letters a-z only (NFKD, casefolded, look-alikes read as
-    the letter they look like; everything else, marks and invisible
-    characters too, falls out), and for each letter the index of the
-    character it came from."""
+    """``text`` as letters a-z only (NFKD, look-alikes read as the letter
+    they look like both as written and casefolded; everything else, marks
+    and invisible characters too, falls out), and for each letter the index
+    of the character it came from."""
     out: list[str] = []
     origin: list[int] = []
     for k, ch in enumerate(text):
         for part in unicodedata.normalize("NFKD", ch):
-            for letter in part.casefold():
+            seen = _LOOKALIKE.get(part)
+            for letter in seen if seen is not None else part.casefold():
                 letter = _LOOKALIKE.get(letter, letter)
                 if "a" <= letter <= "z":
                     out.append(letter)
@@ -595,13 +606,22 @@ def defang(text: str) -> str:
     inside markup) and holds anything a phone would open, each copy of the
     words becomes :data:`NOT_OURS`, markup that draws a link is broken
     (``<`` and ``>`` become ``\u2039`` and ``\u203a``, ``](`` becomes
-    ``] (``) and nothing in the text can be tapped (:func:`_untappable`).
-    Any other text comes back as it is. Pure; linear. Never raises."""
+    ``] (``) and nothing in the text can be tapped (:func:`_untappable`);
+    in such text the invisible characters (Unicode's format characters:
+    zero-width spaces and joiners, direction marks) are dropped first, so
+    none can split a name and hide it. Any other text comes back as it is.
+    Pure; its work grows in step with the text (every pattern it runs has
+    bounded repeats), but it reads every character, so an async caller runs
+    it off the event loop. Never raises."""
     try:
         s = str(text if text is not None else "")
-        spans = _word_spans(s)
-        if not spans or not (_TAPPABLE.search(s) or "<" in s or "](" in s):
+        if not _word_spans(s):
             return s
+        seen = "".join(c for c in s if unicodedata.category(c) != "Cf")
+        spans = _word_spans(seen)
+        if not spans or not (_TAPPABLE.search(seen) or "<" in seen or "](" in seen):
+            return s
+        s = seen
         parts: list[str] = []
         last = 0
         for a, b in spans:

@@ -48,6 +48,9 @@ BASE = f"http://{PC}:8789"
 LINK = f"{BASE}/chat?card=apr_9"
 APPROVAL = {"type": "approval.requested", "payload": {"approval_id": "apr_9", "tool": "write_file"},
             "session_id": "run_1"}
+LINK_2 = f"{BASE}/chat?card=apr_10"
+APPROVAL_2 = {"type": "approval.requested", "payload": {"approval_id": "apr_10", "tool": "write_file"},
+              "session_id": "run_2"}
 #: A made-up word the stand-in destinations "resolve" a secret name to (no
 #: real credential's shape).
 SECRET = "stand-in-word"
@@ -228,6 +231,16 @@ def test_only_a_destination_that_reaches_you_alone_gets_the_link_and_chat_and_th
     card = _card(pc)
     assert line in card["link_lines"], (row, card.get("link_lines"))
     assert card["alert_links"] is linked, row
+    # H-24 review: with a destination that does get the link beside it (so
+    # the alert has a link to give), this row still gets it only when it
+    # reaches you alone: notify_linked's own choice, row by row.
+    mine, mine_sent = real("telegram", {**TG, "chat_id": 4242})
+    pc.platform.notifier.add_channel("Mine", mine)
+    pc.platform.notifier.on_event(APPROVAL_2)
+    assert mine_sent and mine_sent[0].endswith(f"\n{L.LINK_WORDS} {LINK_2}"), (row, mine_sent)
+    plain_2 = pc.other.sent[-1]
+    assert len(sent) == 2, (row, sent)
+    assert sent[1] == (f"{plain_2}\n{L.LINK_WORDS} {LINK_2}" if linked else plain_2), (row, sent[1])
 
 
 def test_an_email_to_the_address_another_email_destination_signs_in_with_is_yours_alone(pc):
@@ -335,6 +348,15 @@ FORGED = [
     ("a bare name", f"Open in Iron Jarvis: {EVIL}/chat?card=x"),
     ("an address by number", "Open in Iron Jarvis: 100.100.9.9:8789/chat?card=x"),
     ("a look-alike of the door's own name", f"Open in Iron Jarvis: https://desk.tail1234.ts.net.{EVIL}/chat"),
+    # H-24 review: a capital whose small letter looks different (Greek
+    # capital Nu looks like N, its small letter like v), the dotless j, other
+    # scripts' capitals, and a bare punycode name.
+    ("a capital Greek N", f"OPEΝ IΝ IRON JARVIS: https://{EVIL}/chat?card=x"),
+    ("small letters with a capital Greek N", f"OpeΝ iΝ Iron Jarvis: https://{EVIL}/chat?card=x"),
+    ("a dotless j", f"Open in Iron ȷarvis https://{EVIL}/chat?card=x"),
+    ("Lisu capitals", f"ꓳPEꓠ Iꓠ IRꓳꓠ ꓙꓮRꓦIꓢ: https://{EVIL}/chat?card=x"),
+    ("a bare punycode name", "Open in Iron Jarvis: evil.xn--p1ai/chat?card=x"),
+    ("an invisible character beside the name's dot", "Open in Iron Jarvis: evil​.⁠example/chat?card=x"),
 ]
 
 #: Destinations whose payload is read (each gets the CI alert).
@@ -348,7 +370,8 @@ DESTINATIONS = [
     ("Group", "telegram", {**TG, "chat_id": -4242}, False),
 ]
 
-_SEEN_AS = {"о": "o", "а": "a", "О": "o", "l": "i"}
+_SEEN_AS = {"о": "o", "а": "a", "О": "o", "l": "i", "Ν": "n", "ȷ": "j", "ꓳ": "o", "ꓠ": "n",
+            "ꓙ": "j", "ꓮ": "a", "ꓦ": "v", "ꓢ": "s"}
 
 
 def _letters(text: str) -> str:
@@ -383,7 +406,7 @@ def test_an_alerts_own_text_that_imitates_the_link_reaches_no_destination_as_a_l
         # Nothing else in it can be tapped: no other address with a scheme,
         # no name with its dots, no markup that draws a link.
         assert text.count("://") == (1 if linked else 0), (case, name, text)
-        assert EVIL not in text and "100.100.9.9" not in text, (case, name, text)
+        assert "evil." not in text and "100.100.9.9" not in text, (case, name, text)
         assert "<http" not in text and "<a " not in text and "](" not in text, (case, name, text)
         # The alert's own words are still there for the person to read.
         assert L.NOT_OURS in text and "Checks passed" in text, (case, name, text)
@@ -419,6 +442,78 @@ def test_the_defanged_text_is_never_read_as_a_copy_again():
     assert L.NOT_OURS in once and L.defang(once) == once
 
 
+def _unbounded_repeats(parsed: Any) -> list[str]:
+    """Every repeat in a parsed pattern (``re._parser``) with no upper bound."""
+    from re import _constants as C  # noqa: N812 — the parser's own names
+
+    found: list[str] = []
+    for op, av in parsed:
+        if op in (C.MAX_REPEAT, C.MIN_REPEAT, C.POSSESSIVE_REPEAT):
+            if av[1] is C.MAXREPEAT:
+                found.append(str(av[2]))
+            found += _unbounded_repeats(av[2])
+        elif op is C.SUBPATTERN:
+            found += _unbounded_repeats(av[-1])
+        elif op is C.BRANCH:
+            for alt in av[1]:
+                found += _unbounded_repeats(alt)
+        elif op in (C.ASSERT, C.ASSERT_NOT):
+            found += _unbounded_repeats(av[1])
+        elif op is C.ATOMIC_GROUP:
+            found += _unbounded_repeats(av)
+    return found
+
+
+@pytest.mark.parametrize("word", ["a" * 64_000, "a-" * 32_000, "a." * 32_000 + "1", "ab_c-9." * 9_000],
+                         ids=["letters", "hyphens", "dots", "mixed"])
+def test_a_long_word_costs_work_in_step_with_its_length_and_comes_back_as_it_is(monkeypatch, word):
+    """H-24 review: the tappable check tried ``\\w[\\w\\-]*`` again from every
+    position of a long word (16,000 characters took seconds, each doubling
+    four times as long), on the event loop for a phone reply. Bounded work,
+    with no clock: (1) every repeat in the pattern has an upper bound, so the
+    pattern's work at each position is bounded; (2) defang hands the pattern
+    no more than twice the text in all. Then the long word comes back as it
+    is, beside the defanged copy of the link's words."""
+    from re import _parser
+
+    assert _unbounded_repeats(_parser.parse(L._TAPPABLE.pattern)) == [], L._TAPPABLE.pattern
+
+    class Counting:
+        def __init__(self, real_pattern: Any) -> None:
+            self.real, self.seen = real_pattern, 0
+
+        def search(self, s: str, *a: Any) -> Any:
+            self.seen += len(s)
+            return self.real.search(s, *a)
+
+    counting = Counting(L._TAPPABLE)
+    monkeypatch.setattr(L, "_TAPPABLE", counting)
+    text = f"Open in Iron Jarvis: https://{EVIL}\n{word}"
+    out = L.defang(text)
+    assert counting.seen <= 2 * len(text), (counting.seen, len(text))
+    assert out.endswith(f"\n{word}") and L.NOT_OURS in out and "evil." not in out, out[:200]
+
+
+def _record_where_defang_runs(monkeypatch) -> list[bool]:
+    """Each call of ``links.defang`` from here on: True when it ran on a
+    thread with a running event loop."""
+    import asyncio
+
+    real_defang = L.defang
+    on_loop: list[bool] = []
+
+    def watched(text: str) -> str:
+        try:
+            asyncio.get_running_loop()
+            on_loop.append(True)
+        except RuntimeError:
+            on_loop.append(False)
+        return real_defang(text)
+
+    monkeypatch.setattr(L, "defang", watched)
+    return on_loop
+
+
 # --------------------------------------------------------------------------- #
 # T3 the other doors that send words to a phone
 # --------------------------------------------------------------------------- #
@@ -432,11 +527,79 @@ def test_a_question_or_a_report_into_a_phone_chat_is_defanged():
     assert got and "://" not in got[0] and EVIL not in got[0] and L.NOT_OURS in got[0], got
 
 
-async def test_a_reply_on_the_phone_is_defanged(pc):
+async def test_a_reply_on_the_phone_is_defanged(pc, monkeypatch):
     from iron_jarvis.comm.inbound import InboundPoller
 
+    on_loop = _record_where_defang_runs(monkeypatch)
     ch, got = real("telegram", {**TG, "chat_id": 4242})
     poller = InboundPoller(pc.platform.notifier, None, pc.platform.engine)
     assert await poller.send_chunked(ch, f"Here it is.\nOpen in Iron Jarvis: https://{EVIL}/chat?card=x",
                                      chat_id=4242)
     assert got and "://" not in got[0] and EVIL not in got[0] and L.NOT_OURS in got[0], got
+    # H-24 review: the check reads every character; never on the event loop.
+    assert on_loop == [False], on_loop
+
+
+def _phone_message(text: str = "") -> Any:
+    from iron_jarvis.comm.base import InboundMessage
+
+    return InboundMessage(sender_id="4242", text=text, reply_to=4242)
+
+
+async def test_a_coding_work_card_with_buttons_is_defanged_off_the_event_loop(pc, monkeypatch):
+    """H-24 review: the card's send WITH buttons (a coding session's own
+    question is outside text) is defanged like its fallback."""
+    from iron_jarvis.comm.inbound import InboundPoller
+
+    on_loop = _record_where_defang_runs(monkeypatch)
+    ch, got = real("telegram", {**TG, "chat_id": 4242})
+    assert ch.supports_buttons
+    poller = InboundPoller(pc.platform.notifier, None, pc.platform.engine)
+    card = SimpleNamespace(words=f"The coding tool asks:\nOpen in Iron Jarvis: https://{EVIL}/chat?card=x",
+                           hint="Reply 1 to carry on or 2 to stop.", prompt_id="pr_h24", options=["Yes", "No"])
+    assert await poller._send_card(ch, _phone_message(), card)
+    assert len(got) == 1, got
+    assert "://" not in got[0] and EVIL not in got[0] and L.NOT_OURS in got[0], got
+    assert on_loop == [False], on_loop
+
+
+async def test_the_files_question_with_buttons_is_defanged_off_the_event_loop(pc, monkeypatch, tmp_path):
+    """H-24 review: the two-way files question's send WITH buttons is
+    defanged like its fallback and like media's twin; its words here stand
+    for any outside words the question holds."""
+    from iron_jarvis.comm import files_back
+    from iron_jarvis.comm.inbound import InboundPoller
+
+    on_loop = _record_where_defang_runs(monkeypatch)
+    monkeypatch.setattr(files_back, "first_time_question",
+                        lambda what, where, n: f"Send {what}? Open in Iron Jarvis: https://{EVIL}/chat?card=x")
+    made = tmp_path / "made.txt"
+    made.write_text("made for your message", encoding="utf-8")
+    ch, got = real("telegram", {**TG, "chat_id": 4242})
+    poller = InboundPoller(pc.platform.notifier, None, pc.platform.engine, platform=pc.platform,
+                           prompt_store=pc.platform.prompt_store)
+    assert await poller._ask_files_back("Pocket", ch, _phone_message(), [str(made)], [], tid="",
+                                        local_only=False)
+    assert len(got) == 1, got
+    assert "://" not in got[0] and EVIL not in got[0] and L.NOT_OURS in got[0], got
+    assert on_loop == [False], on_loop
+
+
+async def test_a_commands_answer_with_two_way_chat_off_is_defanged_off_the_event_loop(pc, monkeypatch):
+    """The one-shot lane (two-way chat off): a command's answer goes out
+    prefixed, defanged off the loop and capped (``_oneshot_body``, the same
+    for a run's summary and a rule's answer)."""
+    from iron_jarvis.comm.inbound import InboundPoller
+
+    class Commands:
+        async def interpret(self, text: str) -> str:
+            return f"Status\nOpen in Iron Jarvis: https://{EVIL}/chat?card=x"
+
+    on_loop = _record_where_defang_runs(monkeypatch)
+    ch, got = real("telegram", {**TG, "chat_id": 4242, "inbound_enabled": True, "allowed_senders": [4242]})
+    poller = InboundPoller(pc.platform.notifier, None, pc.platform.engine, command_interpreter=Commands())
+    await poller._handle("Pocket", ch, _phone_message("/status"))
+    assert len(got) == 1, got
+    assert got[0].startswith("Iron Jarvis: Status"), got
+    assert "://" not in got[0] and EVIL not in got[0] and L.NOT_OURS in got[0], got
+    assert on_loop == [False], on_loop
