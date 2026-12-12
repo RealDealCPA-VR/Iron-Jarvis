@@ -363,6 +363,53 @@ PowerPoint installed.
 
 ---
 
+## Iron Jarvis on your phone's home screen, with alerts that open the right page (v1.722.0)
+
+With a **paired phone** (*Open Iron Jarvis on your phone* below), an alert
+on your phone destination now ends with a link that opens the page it is
+about in Iron Jarvis on that phone, and Iron Jarvis can sit on the phone's
+home screen with its own icon.
+
+- **Alerts that open the right page.** An alert on Slack, Telegram, Discord
+  or email ends with **Open in Iron Jarvis:** and a link. A card an agent run
+  is waiting on opens the bell on that card, where you answer it; a chat
+  opens that chat; a coding session opens it in Chat › Code; the night's
+  summary opens that night. A card that was answered meanwhile says **That
+  card is no longer waiting**. The link is there only while **Let a paired
+  phone reach this PC** is on and a paired phone is not switched off, and
+  only on a phone destination ("This PC" never gets one). It holds the
+  page's address only, never a title or what the work said. Local only work
+  keeps its title-only line, with the link. An alert about a page the phone
+  does not open yet (an agent run's own page, Build) has no link. A schedule
+  set up from a chat ends its line with that chat's link.
+- **On the home screen.** Once Iron Jarvis opens on your phone, **Add to
+  Home Screen** in the phone's browser (on an iPhone: Share, then Add to
+  Home Screen) puts it there with the app's own icon, and it opens full
+  screen. An iPhone keeps a home-screen app's sign-in apart from Safari's,
+  so the first time you open it from the home screen it may ask you to add
+  the phone again: press **Add your phone** on your PC and type the new code
+  in it. A link in an alert opens in the phone's browser, signed in there.
+- **A secure address (optional).** Iron Jarvis opens on your phone at a
+  plain address inside your tailnet; Tailscale already encrypts it. To use
+  an https address instead, press **Use a secure address** on **Settings ›
+  Connections › Your phone**. It first shows the address, for example
+  `https://desk.your-tailnet.ts.net`, and says that your PC's name then
+  appears in public certificate records, where anyone can read it; only
+  **Use it** goes on. Tailscale then gives the door for your phone that
+  address (inside your tailnet only), the card shows it, and Add your phone
+  leads there. Alerts then link to the secure address, so add each phone
+  again there (a phone added before still opens the plain address). It
+  needs Tailscale's **HTTPS Certificates** turned on in its admin console;
+  when Tailscale is missing, not running, has no name for your PC, or
+  already uses that https port for something else, the card says so and
+  nothing is changed. **Stop using the secure address** asks once and
+  removes only that address (if you made Tailscale serve more there, it
+  says so and leaves it); phones open the plain address again. Chat says
+  whether the secure address is in use ("is my phone connected?") and opens
+  the card for it; the press itself is yours.
+
+---
+
 ## Search by meaning finds past chats and past work too (v1.721.0)
 
 With **search by meaning** on, Iron Jarvis now finds an old conversation, an

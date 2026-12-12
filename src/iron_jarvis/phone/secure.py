@@ -86,6 +86,10 @@ NOT_SERVED = (
     "Nothing was changed."
 )
 OFF_FAILED = "Tailscale could not stop the secure address: {why}"
+MORE_ON_443 = (
+    "Tailscale serves more than the door for your phone on that https address, so Iron Jarvis leaves it as it "
+    "is: change it in Tailscale on this PC. Nothing was changed."
+)
 UNREAD = "Iron Jarvis could not read what Tailscale serves. Open Tailscale on this PC, then press Stop again."
 GONE = (
     "Tailscale no longer gives the door for your phone its secure address, so phones open it at its "
@@ -103,7 +107,7 @@ def ask_words(name: str) -> str:
     return (
         f"Use a secure address? Tailscale gives the door for your phone the address {where}, which works inside "
         f"your tailnet only. Your PC's name ({who}) then appears in public certificate records, where anyone "
-        "can read it. Phones you added before are added again on the new address."
+        "can read it. Alerts then link to the new address, so add each phone again there."
     )
 
 
@@ -194,11 +198,13 @@ def read_serving(program: str) -> dict[str, Any]:
     tcp = data.get("TCP") if isinstance(data.get("TCP"), dict) else {}
     web = data.get("Web") if isinstance(data.get("Web"), dict) else {}
     proxies: dict[str, str] = {}
+    paths: dict[str, list[str]] = {}
     for host, conf in web.items():
         handlers = conf.get("Handlers") if isinstance(conf, dict) and isinstance(conf.get("Handlers"), dict) else {}
         root = handlers.get("/") if isinstance(handlers.get("/"), dict) else {}
         proxies[str(host).lower()] = str(root.get("Proxy") or "")
-    return {"port443": str(HTTPS_PORT) in {str(k) for k in tcp}, "proxies": proxies, "read": True}
+        paths[str(host).lower()] = sorted(str(p) for p in handlers)
+    return {"port443": str(HTTPS_PORT) in {str(k) for k in tcp}, "proxies": proxies, "paths": paths, "read": True}
 
 
 def pair_url(name: str) -> str:
@@ -458,6 +464,10 @@ def turn_off(platform: Any) -> dict[str, Any]:
             # and the press says so (it is pressed again once Tailscale runs).
             raise SecureError(OFF_FAILED.format(why=UNREAD))
         if name and port and _serves_door(serving, name, port):
+            # ``serve --https=443 off`` ends everything on that address: only
+            # when the door is all it serves there.
+            if (serving.get("paths") or {}).get(f"{name}:{HTTPS_PORT}", ["/"]) != ["/"]:
+                raise SecureError(MORE_ON_443)
             code, out, err, late = _run([program, "serve", f"--https={HTTPS_PORT}", "off"], SERVE_TIMEOUT_S)
             if late:
                 raise SecureError(TIMED_OUT.format(s=int(SERVE_TIMEOUT_S)))

@@ -41,6 +41,8 @@ describe("the home-screen icons", () => {
   it("the layout names the apple-touch-icon, a 180 px file of public/", () => {
     const layout = readFileSync(join(DASH, "app", "layout.tsx"), "utf8").replace(/\r\n/g, "\n");
     expect(layout).toContain('apple: [{ url: "/apple-touch-icon.png", sizes: "180x180", type: "image/png" }]');
+    // Naming icons replaces Next's link from app/icon.svg: the tab's icon is named beside it.
+    expect(layout).toContain('icon: [{ url: "/icon.svg", type: "image/svg+xml", sizes: "any" }]');
     expect(pngSize(join(DASH, "public", "apple-touch-icon.png"))).toEqual([180, 180]);
   });
 });

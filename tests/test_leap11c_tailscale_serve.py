@@ -302,6 +302,16 @@ def test_stop_leaves_anything_else_on_443_alone(pc):
     assert S.recorded(pc.platform) is None
 
 
+def test_stop_leaves_an_address_that_serves_more_than_the_door(pc):
+    S._save(S._home(pc.platform), {"name": NAME, "port": 8789, "target": TARGET})
+    pc.ts.serving_door()
+    pc.ts.web[f"{NAME}:443"]["Handlers"]["/files"] = {"Path": "/srv/files"}
+    r = pc.client.post("/phone/secure/off")
+    assert r.status_code == 409 and _detail(r) == S.MORE_ON_443, r.text
+    assert OFF not in pc.ts.calls
+    assert S.recorded(pc.platform) == {"name": NAME, "port": 8789, "target": TARGET}
+
+
 def test_stop_keeps_the_record_when_tailscale_cannot_be_read(pc):
     S._save(S._home(pc.platform), {"name": NAME, "port": 8789, "target": TARGET})
     pc.ts.serving_door()
