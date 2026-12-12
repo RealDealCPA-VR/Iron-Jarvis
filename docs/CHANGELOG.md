@@ -2,9 +2,13 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.723.0
+
+**The council at night.** On **Coding sessions › Tonight**, the "Runs on" choice that read "Try it on several models" is now **Ask the council**.
+
 ## v1.722.0
 
-**The council at night.** On **Coding sessions › Tonight**, the "Runs on" choice that read "Try it on several models" is now **Ask the council**. **Change the deck open in PowerPoint, slide by slide.** With a deck open in PowerPoint, say "tighten the words on this slide" or "add a slide after this one like it" in Chat, and Jarvis does it right there in PowerPoint.
+**Change the deck open in PowerPoint, slide by slide.** With a deck open in PowerPoint, say "tighten the words on this slide" or "add a slide after this one like it" in Chat, and Jarvis does it right there in PowerPoint.
 
 ## v1.721.0
 
@@ -77,7 +81,3 @@
 ## v1.705.0
 
 **Try a new model on your last five questions.** A model you downloaded can now be tried on the last five questions of one of your chats, with its answers shown beside the ones you got.
-
-## v1.704.0
-
-**An agent run on your own model, or on your plan, works until it is done.** v1.699.0 took the fixed number of steps off chat replies on a model of your own or on your plan.

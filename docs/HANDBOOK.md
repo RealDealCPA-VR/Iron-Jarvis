@@ -129,7 +129,7 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
-## The council at night (v1.722.0)
+## The council at night (v1.723.0)
 
 On **Coding sessions › Tonight**, the "Runs on" choice that read "Try it on
 several models" is now **Ask the council**. Its list has your **Coding
