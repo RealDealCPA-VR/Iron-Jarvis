@@ -252,3 +252,14 @@ where it was). The Code view's routes, the night's summary (the contract
 fixture) and the kept pictures are stubbed; nothing starts a coding tool or
 a page. No sideways pan, every part inside the window.
 `IJ_27C_FIT_OUT=<folder>` writes the measurements and a screenshot per case.
+
+`e2e/app-workflow-fit.spec.ts` (next leaps 44-b) opens, at 390 × 844 and
+1280 × 800: the Workflows page's run history, where a run Claude desktop
+started reads "From Claude desktop" under its long name (a person's run says
+nothing there), then the bell's card for Claude desktop asking to run a saved
+workflow: who asks, the sentence with the saved name, how long the app waits,
+Allow once, Deny, "Stop requests from Claude desktop" and "Open Workflows".
+The pending asks and the run history are stubbed; nothing connects a real
+app, nothing runs and nothing is pressed. No sideways pan, every part inside
+the window. `IJ_44B_FIT_OUT=<folder>` writes the measurements and a
+screenshot per case.
