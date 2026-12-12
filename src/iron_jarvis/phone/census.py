@@ -731,6 +731,7 @@ ALLOWED: frozenset[tuple[str, str]] = frozenset({
     ('GET', '/voice/status'),
     ('WS', '/voice/stream'),
     ('POST', '/voice/transcribe'),
+    ('GET', '/voice/wake/status'),
     ('GET', '/webhooks'),
     ('GET', '/work-record/entries'),
     ('GET', '/work-record/folders'),

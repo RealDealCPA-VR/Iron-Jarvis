@@ -59,7 +59,7 @@ PACKAGE_AREAS: dict[str, list[str]] = {
     "build": ["codehost.py", "fsbrowser", "git", "harness", "harness_bench", "hosted",
               "terminals"],
     "chat": ["capability_search", "checks", "deliverables", "search", "tts_worker.py", "voice.py",
-             "voice_g2p.py", "voice_model.py", "voice_speak.py"],
+             "voice_g2p.py", "voice_model.py", "voice_speak.py", "voice_wake.py"],
     "ci": ["changelog.py"],
     "connections": ["connections", "connectors", "integrations", "mcp", "mcpserver"],
     "context": ["context", "repl"],
