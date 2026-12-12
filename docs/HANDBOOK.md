@@ -129,6 +129,57 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## Start coding work on another of your computers (v1.728.0)
+
+Coding work you start from your phone can now run on another computer you
+paired with this one. Send `/code shop on desk: fix the contact form`, or say
+"on the desk, in shop, fix the contact form" in a phone chat. The work runs on
+the desk, in its own shop folder, and you get the same card and the same
+ending as coding work on this PC.
+
+**Switch it on there first.** On the computer that will do the work (the
+desk), open Settings › Connections › Your other computers, open the line of
+the computer that will ask (the laptop), turn on **Start coding work here**,
+and under **Folders it may start coding work in** add each folder by its full
+path on the desk (**Add**, **Remove**). The switch starts off. The desk tells
+the laptop each folder's name and the last two parts of its path, never the
+whole path, and a folder that is not on its list is refused there.
+
+**One card on your phone.** The laptop asks the desk which folders it may use
+and what the card should say, then shows one card: "On desk: Start coding
+work in shop (code/shop) now? …", with the exact words that will be queued,
+and **Start** and **Not now**. If two folders on the desk share the name, you
+are asked which one first, by number. Nothing starts until you press
+**Start**. Say "tonight" and it waits for the desk's night window instead.
+
+**It runs there, under the desk's own rules.** The desk runs it as a night
+task, inside its own night-shift limits, on a branch of its own: committed
+there, not pushed, not merged. Its row on the desk's Coding sessions ›
+Tonight says **From laptop**. When the work starts, the desk checks again: the
+pairing, the switch, the folder still on its list, and every check a night
+task gets. If the desk has Emergency stop on, it refuses the card.
+
+**How it ends.** When the work ends, your phone hears one message, read from
+the desk's records: "On desk: Done in shop …". If the laptop is asleep or
+away, the desk keeps the ending and tries again after a minute, five minutes
+and half an hour; after that it waits until the laptop is next heard from
+(for example when you start more work on the desk), for up to seven days.
+
+**Local only.** A Local only chat asks a computer only when its address is on
+your own network. Otherwise it asks nothing, and says so.
+
+**Turn it off.** Turn off **Start coding work here** for the laptop, or remove
+the pairing, and the desk refuses the next request and stops the work from the
+laptop that is still waiting or running. Remove one folder from the list and
+work for it that has not started yet does not start. Work that the laptop
+started cannot be removed from the desk's Tonight while it waits: cancel it
+first, and the laptop hears it was stopped.
+
+**Not yet.** `/code` on your phone lists only the coding work this PC runs;
+follow work on the desk on the desk (Coding sessions › Tonight).
+
+---
+
 ## Run your saved workflows, and redact a PDF, from Claude desktop, Claude Code or Codex (v1.728.0)
 
 With **Let Claude desktop hand Jarvis tasks** turned on, on that app's row
