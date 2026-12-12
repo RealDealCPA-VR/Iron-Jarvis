@@ -154,7 +154,8 @@ def test_quit_from_the_desktop_stops_a_real_host_and_its_tool(hosts, tmp_path, m
     hosts.pids.add(proc.pid)
     if proc.local is not None:
         hosts.locals.append(proc.local)
-    assert proc.in_host, "the tool was started by this test, not by the code host (no link to it)"
+    assert proc.in_host, ("the tool was started by this test, not by the code host (no link to it within "
+                          "hostlink.START_WAIT_S, or the host did not answer the start within STOP_REPLY_S)")
     host = CH.read_record(home)["pid"]
     out = _node(_lifted() + f"\nquitCodeHost({json.dumps(str(home))}, 15000).then((v) => "
                 "console.log(JSON.stringify({answered: v})));", tmp_path)

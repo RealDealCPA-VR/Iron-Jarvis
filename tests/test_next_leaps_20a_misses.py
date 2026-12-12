@@ -177,9 +177,17 @@ _KEEPS: "list[_Keeps]" = []
 @pytest.fixture(autouse=True)
 def _count_keeps(monkeypatch):
     from iron_jarvis.capability_search import misses as M
+    from iron_jarvis.daemon import chat_turn
 
     keeps = _Keeps()
     monkeypatch.setattr(M, "keep", keeps.wrap(M.keep))
+    # The lane's own wait gets room a busy runner never reaches (the v1.690.1
+    # shape; the wait ends the moment the keep is in). ``written`` sees a keep
+    # only once ``misses.keep`` has begun, and the lane's thread runs
+    # ``extensions.directory_for`` before it; a keep still queued when the
+    # lane's wait runs out is cancelled and never written.
+    # ``written_after_the_reply`` sets 0.05 s itself.
+    monkeypatch.setattr(chat_turn, "MISS_KEEP_S", 60.0)
     _KEEPS.append(keeps)
     yield keeps
     _KEEPS.remove(keeps)
