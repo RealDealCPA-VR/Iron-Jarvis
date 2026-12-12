@@ -27,7 +27,7 @@ PROTOCOL = 1
 
 __all__ = [
     "PAIR_PATH", "UNPAIR_PATH", "PROTOCOL", "LinkFailed", "pair", "check", "they_allow", "tell_allows",
-    "answer", "unpair", "load", "hand_over", "hand_over_piece",
+    "answer", "unpair", "load", "hand_over", "hand_over_piece", "code_folders", "code",
 ]
 
 #: What the Host guard answers for an address this computer does not answer
@@ -370,6 +370,35 @@ async def hand_over_piece(address: str, token: str, hid: str, n: int, at: int, d
         headers={"Content-Type": "application/octet-stream", "X-Piece-Sha256": sha256},
         seconds=HAND_OVER_TIMEOUT_S,
     )
+    return status, _json_of(text)
+
+
+#: Next leaps 12-c: asking a paired computer for its folders, a card's facts,
+#: or to start coding work, gets this long in all.
+CODE_TIMEOUT_S = 15.0
+
+
+async def code_folders(address: str, token: str) -> tuple[int, dict[str, Any]]:
+    """Next leaps 12-c: the folders the paired computer at ``address`` lets
+    this one start coding work in (its ``GET /peer/v1/code/folders``).
+    ``(status, its answer)``, ``detail`` masked; raises LinkFailed (in words)
+    when nothing answered."""
+    from ..daemon.auth import PEER_CODE_FOLDERS_PATH
+
+    status, text = await _request("GET", address.rstrip("/") + PEER_CODE_FOLDERS_PATH, address=address,
+                                  token=token, seconds=CODE_TIMEOUT_S)
+    return status, _json_of(text)
+
+
+async def code(address: str, token: str, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+    """Next leaps 12-c: one card's facts (``check``) or the start of coding
+    work on the paired computer at ``address`` (its ``POST /peer/v1/code``).
+    ``(status, its answer)``, ``detail`` masked; raises LinkFailed (in words)
+    when nothing answered."""
+    from ..daemon.auth import PEER_CODE_PATH
+
+    status, text = await _request("POST", address.rstrip("/") + PEER_CODE_PATH, address=address,
+                                  token=token, body=body, seconds=CODE_TIMEOUT_S)
     return status, _json_of(text)
 
 

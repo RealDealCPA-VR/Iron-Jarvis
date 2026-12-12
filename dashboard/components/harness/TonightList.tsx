@@ -44,6 +44,7 @@ import type { ModelOption } from "@/lib/types";
 import {
   EMERGENCY_LINE,
   FROM_PHONE_WORDS,
+  fromComputerWords,
   NIGHT_POLL_MS,
   START_ANYWAY,
   WAIT_FOR_RESET,
@@ -518,6 +519,11 @@ function TaskRow({
         {/* Next leaps 12-a: started from the phone with Start (it runs now,
             not in the night window; its ending goes to the phone). */}
         {task.fromPhone ? <span data-testid={`tonight-from-phone-${task.id}`}>{` · ${FROM_PHONE_WORDS}`}</span> : null}
+        {/* Next leaps 12-c: started by a paired computer (its ending goes
+            home to it). */}
+        {task.fromComputer ? (
+          <span data-testid={`tonight-from-computer-${task.id}`}>{` · ${fromComputerWords(task.fromComputer)}`}</span>
+        ) : null}
         {/* 26-c: made from a GitHub issue — its number, its title (plain
             text) and its page; the issue's words are only for the model. */}
         {task.issue ? (

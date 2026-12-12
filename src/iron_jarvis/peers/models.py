@@ -125,3 +125,41 @@ class HandOverRecord(SQLModel, table=True):
     sent_at: datetime | None = None
     back_at: datetime | None = None
     updated_at: datetime = Field(default_factory=utcnow, index=True)
+
+
+class PeerCodeRecord(SQLModel, table=True):
+    """Next leaps 12-c: coding work this computer asked a paired computer to
+    run (``harness/peer_code``), on the computer that ASKED (the laptop).
+
+    The work itself is a night task on the other computer; this row is what
+    the asking side keeps so its ending, when it comes home through the room
+    (``room_id``), reaches the phone chat that pressed Start (``report_json``,
+    12-a's shape) ONCE: ``state`` moves to "ended" in one guarded update.
+    Never a token."""
+
+    __tablename__ = "peercoderecord"
+
+    id: str = Field(default_factory=lambda: new_id("pc"), primary_key=True)
+    #: The pairing it went to, by id, and its name at the time.
+    peer_id: str = Field(default="", index=True)
+    peer_name: str = ""
+    #: The room the ending comes home through.
+    room_id: str = Field(default="", index=True)
+    #: The folder there, as that computer named it, and the last two parts of
+    #: its path; the words that were queued; "now" or "tonight".
+    folder_name: str = ""
+    folder_where: str = ""
+    words: str = ""
+    when: str = "now"
+    #: Where the ending is told (12-a's ``{channel, sender_id, thread_id,
+    #: reply_to, name}``).
+    report_json: str = "{}"
+    local_only: bool = False
+    #: sending | sent | refused | ended
+    state: str = Field(default="sending", index=True)
+    #: The other computer's id for the task; how it ended there.
+    their_id: str = ""
+    outcome: str = ""
+    created_at: datetime = Field(default_factory=utcnow)
+    updated_at: datetime = Field(default_factory=utcnow)
+    ended_at: datetime | None = None

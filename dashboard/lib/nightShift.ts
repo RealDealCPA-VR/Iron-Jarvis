@@ -56,6 +56,9 @@ export interface NightTask {
   /** Next leaps 12-a: started from the phone with Start (its row says
    *  "From your phone"); an older Iron Jarvis sends none (false). */
   fromPhone: boolean;
+  /** Next leaps 12-c: started by a paired computer (its name; "" = none):
+   *  the row says "From laptop"; its ending goes home to that computer. */
+  fromComputer: string;
   /** 12-a: it starts now, not in the night window. */
   startNow: boolean;
   /** 26-c: made from a GitHub issue ("From issue #12"): its number (0 =
@@ -136,6 +139,10 @@ export function asksWait(t: Pick<NightTask, "state" | "forecast">): boolean {
 
 /** 12-a: the words a row started from the phone carries. */
 export const FROM_PHONE_WORDS = "From your phone";
+/** 12-c: the words a row a paired computer started carries ("From laptop"). */
+export function fromComputerWords(name: string): string {
+  return `From ${name}`;
+}
 
 /** The note the row shows OPEN when the main folder changed (the daemon's
  *  "outside" note), else "" — never folded under "What happened". */
@@ -219,6 +226,7 @@ export function decodeTask(raw: unknown): NightTask | null {
     notes: (Array.isArray(r.notes) ? (r.notes as unknown[]) : []).map(decodeNote).filter((n): n is NightNote => n !== null),
     mainChanged: r.main_changed === true,
     fromPhone: r.from_phone === true,
+    fromComputer: r.from_peer === true ? str(r.from_computer, 80) : "",
     startNow: r.start_now === true,
     issue:
       r.source === "github_issue" && typeof r.issue === "number" && Number.isInteger(r.issue) && r.issue > 0

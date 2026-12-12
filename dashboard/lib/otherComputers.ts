@@ -51,6 +51,9 @@ export interface Peer {
   /** Next leaps 42-b: THIS computer's own switch for it, "Send it my queued
    *  tasks when it is free" (off at first; PATCH /peers/{name}/send-queued). */
   sendQueued: boolean;
+  /** Next leaps 12-c: the folders it may start coding work in here (the
+   *  "Start coding work here" switch's list; absolute folders on this PC). */
+  codeFolders: string[];
 }
 
 /** One switch, as the daemon's one table says it (peers/allows.SWITCHES). */
@@ -120,6 +123,19 @@ export const HAND_OVER_HINT =
   "“Hand me a whole chat” lets it send you a chat with its history and up to 20 files (100 MB in all). " +
   "It carries on here as a new chat, in a new folder, and the result goes back. The chat and its files " +
   "travel unencrypted unless both computers are on Tailscale.";
+/** Next leaps 12-c: under "Start coding work here", and its folder list. */
+export const CODE_HINT =
+  "“Start coding work here” lets it start coding work in the folders below, from your phone or its chat. " +
+  "The work runs here as a night task, on a branch of its own: committed, never pushed or merged.";
+export const CODE_FOLDERS_LABEL = "Folders it may start coding work in";
+export const CODE_FOLDER_PLACEHOLDER = "The folder's full path on this computer";
+export const NO_CODE_FOLDERS = "No folder yet, so it can start nothing here.";
+export const ADD_FOLDER = "Add";
+export const REMOVE_FOLDER = "Remove";
+/** The accessible name of one folder's Remove: "Remove C:\\code\\shop". */
+export function removeFolderLabel(folder: string): string {
+  return `${REMOVE_FOLDER} ${folder}`;
+}
 export const KEPT_NOTE_OK = "OK";
 /** The switch's accessible name: "Send me tasks, for desk". */
 export function switchLabel(name: string, label: string): string {
@@ -243,6 +259,14 @@ function decodeAllows(raw: unknown): Record<string, boolean> {
   return out;
 }
 
+function decodeFolders(raw: unknown): string[] {
+  const r = record(raw) ?? {};
+  return (Array.isArray(r.code_folders) ? r.code_folders : [])
+    .filter((f): f is string => typeof f === "string" && !!f.trim())
+    .slice(0, 20)
+    .map((f) => f.slice(0, 400));
+}
+
 function decodeTheyAllow(raw: unknown): Peer["theyAllow"] {
   const r = record(raw) ?? {};
   return {
@@ -282,6 +306,7 @@ function decodePeer(raw: unknown): Peer | null {
     theyLine: text(r.they_line, 300),
     keptNote: text(r.kept_note, 300),
     sendQueued: r.send_queued === true,
+    codeFolders: decodeFolders(r.allows),
   };
 }
 

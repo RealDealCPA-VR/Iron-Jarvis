@@ -3891,6 +3891,12 @@ def register(app: FastAPI, d) -> None:
             from ...assignments.pool import finish_from_answer
 
             await finish_from_answer(d.platform, room.id, name, kind, ending, message, documents)
+            # Next leaps 12-c: the ending of coding work this computer asked
+            # that computer to run reaches the phone chat that pressed Start,
+            # once (``peer_code.ending_came_home``: only this room's row).
+            from ...harness.peer_code import ending_came_home
+
+            await ending_came_home(d, room.id, name, message, ending)
         # A PHONE conversation hears it too — on the thread and on the phone.
         phoned = False
         phone_rate_limited = False

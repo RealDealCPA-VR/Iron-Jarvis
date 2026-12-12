@@ -1279,6 +1279,13 @@ def create_app(project_root: str | None = None) -> FastAPI:
 
         if getattr(event, "type", "") != _PHONE_CODE_EVENT:
             return
+        from ..harness.peer_code import ending_rung as _peer_ending_rung
+
+        # Next leaps 12-c: a task a paired computer started sends its ending
+        # home (its own tracked try, the kept answer's ladder); any other
+        # task is not its business.
+        if _peer_ending_rung(event, platform):
+            return
         _deliver_phone_code(
             event, notifier=platform.notifier, thread_store=comm_thread_store,
             engine=platform.engine, config=platform.config,
