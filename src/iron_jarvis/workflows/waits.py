@@ -1535,6 +1535,10 @@ class WaitKeeper:
             return await self._resume(rid, "timeout" if final else "bound", {})
         self._busy.add(rid)
         try:
+            # A fresh engine: the look's call still meets the wall of whoever
+            # started the run, read from its record (next leaps 44-b,
+            # ``engine._app_wall``: a run another app started is told nothing
+            # that has an owner, look after look).
             engine = WorkflowEngine(self.platform, self.orchestrator)
             if w.get("until") == "file":
                 ws = str(w.get("workspace") or "") or None

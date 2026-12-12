@@ -1198,19 +1198,41 @@ class WorkflowEngine:
         #: Leap 06-b review: the steps a rehearsal held so far, in order, by
         #: run id (a read that fails after one ends the rehearsal).
         self._held_steps: dict[str, list[str]] = {}
-        #: Next leaps 44-b: the app that started each run this engine drives
-        #: (``app:<app>``), by run id, read from the RECORD when its drive
-        #: starts (:meth:`run_record`); absent for every other run.
+        #: Next leaps 44-b: who started each run this engine drives, by run
+        #: id, read from the RECORD when its drive starts (:meth:`run_record`):
+        #: ``app:<app>`` for a run another app started, "" for every other
+        #: run. A run it does not drive (a "Wait until"'s later look, made by
+        #: a fresh engine) is absent: :meth:`_app_wall` reads its record.
         self._app_runs: dict[str, str] = {}
 
     def rehearsal_of(self, run_id: str) -> str:
         """The rehearsal the run ``run_id`` belongs to ("" for a real run)."""
         return self._rehearsals.get(str(run_id or ""), "")
 
-    def app_of_run(self, run_id: str) -> str:
-        """``app:<app>`` when another app started the run ``run_id`` (next
-        leaps 44-b), else ""."""
-        return self._app_runs.get(str(run_id or ""), "")
+    def _app_of_record(self, run_id: str) -> str:
+        """``app:<app>`` when the run ``run_id``'s RECORD says another app
+        started it, else "" (no such run, or no database). RAISES when the
+        record cannot be read. BLOCKING."""
+        engine = getattr(self.platform, "engine", None)
+        rid = str(run_id or "")
+        if engine is None or not rid:
+            return ""
+        with session_scope(engine) as db:
+            rec = db.get(WorkflowRunRecord, rid)
+            starter = str(getattr(rec, "started_by", "") or "") if rec is not None else ""
+        return starter if starter.startswith("app:") else ""
+
+    async def _app_started(self, run_id: str) -> str:
+        """``app:<app>`` when another app started the run ``run_id``, else "":
+        the RUN's own, whichever engine asks. Noted when this engine's drive
+        of it began (:meth:`run_record`), else read from its record off the
+        loop (a "Wait until"'s later look is made by a fresh engine). RAISES
+        when the record cannot be read."""
+        rid = str(run_id or "")
+        app = self._app_runs.get(rid)
+        if app is None:
+            app = await asyncio.to_thread(self._app_of_record, rid)
+        return app or ""
 
     async def _app_wall(self, run_id: str) -> Any:
         """The client wall a TOOL step of the run ``run_id`` runs behind: for
@@ -1219,12 +1241,24 @@ class WorkflowEngine:
         so a lookup step (``history_search``, the records) cannot put owned
         work into what goes back to the app (D-44.1); None for every other
         run (its tool steps read as before). Off the loop; never raises (a
-        wall that cannot be read is the outside wall failing closed)."""
-        if not self.app_of_run(run_id):
-            return None
+        wall that cannot be read is the outside wall failing closed).
+
+        Who started the run is the RUN's, never this engine's: for a run this
+        engine drives it was read from the record when the drive began
+        (:meth:`run_record`); for any other (a "Wait until"'s later look, a
+        file's or a check's, made by a fresh engine, ``waits.WaitKeeper``)
+        the record is read here, and a record that cannot be read is the
+        outside wall too."""
         from ..workmap.clients import TurnWall
         from ..workmap.clients import wall as _wall
 
+        try:
+            app = await self._app_started(run_id)
+        except Exception:  # noqa: BLE001 — unsure who started it: nothing that has an owner
+            log.warning("who started the workflow run %s could not be read", run_id, exc_info=True)
+            return TurnWall(ok=False, outside=True)
+        if not app:
+            return None
         try:
             turn, _cmap = await asyncio.to_thread(_wall.outside_and_map, getattr(self.platform, "engine", None))
         except Exception:  # noqa: BLE001 — unsure: nothing that has an owner, nothing at all
@@ -1390,11 +1424,12 @@ class WorkflowEngine:
             self._rehearsals[record.id] = rehearsal
         # Next leaps 44-b: a run another app started (its record says so, so
         # a resume of it says so too) runs every step behind the wall that
-        # app meets (``_run_agent_step``, ``_run_tool_step``).
+        # app meets (``_run_agent_step``, ``_run_tool_step``). Every run this
+        # engine drives is noted, "" for one no app started, so its tool
+        # steps never read the record again (``_app_wall``).
         app = str(getattr(record, "started_by", "") or "")
         app = app if app.startswith("app:") else ""
-        if app:
-            self._app_runs[record.id] = app
+        self._app_runs[record.id] = app
         # H-1: a Local only run (its record says so, ``create_record``) is
         # driven inside a Local only scope, so every run its steps create is
         # Local only (``orchestrator.create_session``, refused by name off
@@ -1415,8 +1450,7 @@ class WorkflowEngine:
                     ),
                 )
         finally:
-            if app:
-                self._app_runs.pop(record.id, None)
+            self._app_runs.pop(record.id, None)
             if rehearsal:
                 self._rehearsals.pop(record.id, None)
                 self._held_steps.pop(record.id, None)
@@ -3247,8 +3281,13 @@ class WorkflowEngine:
         step_options: dict = {}
         if self.rehearsal_of(run_id):
             step_options[_rehearsal_option()] = self.rehearsal_of(run_id)
-        if self.app_of_run(run_id):
-            step_options[APP_STARTED_OPTION] = self.app_of_run(run_id)
+        try:
+            started_by_app = await self._app_started(run_id)
+        except Exception:  # noqa: BLE001 — unsure who started it: the narrower wall
+            log.warning("who started the workflow run %s could not be read", run_id, exc_info=True)
+            started_by_app = "app:"
+        if started_by_app:
+            step_options[APP_STARTED_OPTION] = started_by_app
         # The def's explicit pin (None for unpinned workflows) grounds each
         # step in the project — its instructions/knowledge inject at run
         # time — and, when the project has a valid folder, runs the step

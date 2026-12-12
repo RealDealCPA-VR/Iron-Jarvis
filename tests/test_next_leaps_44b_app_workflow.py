@@ -880,6 +880,149 @@ def test_a_helper_an_app_started_step_starts_is_never_told_more_than_the_step():
     assert wall.narrowed(TurnWall(), TurnWall()).outside is False, "the control"
 
 
+#: How a step quotes that past run (the start of its words; in no step's
+#: arguments and no condition).
+PAST_QUOTED = "Prepared the quarterly"
+#: A "Wait until" whose check looks up past work: it passes once that work is found.
+FOUND_IT = {"check": {"tool": "history_search", "args": LOOK,
+                      "condition": {"left": "{{result}}", "op": "contains", "right": "open items"}}}
+
+
+async def _both_parked(scene, app: McpApp) -> tuple[WorkflowRunRecord, WorkflowRunRecord]:
+    """The owner presses Run on ``WF``, then the app starts it (Allowed);
+    each run ends or parks before the next begins."""
+    r = await app.owner("POST", "/workflows/run", {"name": WF})
+    assert r.status_code == 200, r.text
+    mine = await _ended(scene, r.json()["id"])
+    call = _start(app, {"name": WF})
+    await _answer(app, await _card(app), "once")
+    assert (await call)["isError"] is False
+    [theirs] = [x for x in _wf_runs(scene, WF) if x.started_by == "app:" + CLAUDE]
+    return mine, await _ended(scene, theirs.id)
+
+
+def _ledger(scene, run_id: str, tool: str) -> list[str]:
+    with session_scope(scene.engine) as db:
+        return [r.output or "" for r in db.exec(select(ToolInvocation)) if r.session_id == run_id and r.tool == tool]
+
+
+def test_a_wait_until_check_of_a_run_another_app_started_is_told_nothing_that_has_an_owner_look_after_look(scene):
+    """D-44.1 at every look of a "Wait until" check. Its first look is made
+    while the run is driven; every later one by the keeper
+    (``waits.WaitKeeper._look``) on a FRESH engine, which reads who started
+    the run from its record. The past work appears after both runs parked:
+    the owner's own run's later look finds it and carries on (the control);
+    the app's is told nothing of it, so nothing can carry it back."""
+    from iron_jarvis.search.tools import left_out_sentence
+    from iron_jarvis.workflows import waits
+    from iron_jarvis.workflows.models import WAITING_UNTIL
+
+    plain = scene.tmp / "Plain"
+    plain.mkdir()
+    _on(scene)
+    _save(scene, folder=str(plain), steps=[{"name": "Wait", "kind": "wait_until", "until": FOUND_IT}])
+
+    async def go():
+        async with McpApp(scene, _key(scene, CLAUDE)) as app:
+            mine, theirs = await _both_parked(scene, app)
+            assert mine.status == theirs.status == WAITING_UNTIL, (mine.outputs_json, theirs.outputs_json)
+            _past_run_in_an_unconfirmed_clients_folder(scene)
+            keeper = waits.WaitKeeper(scene.platform)
+            await keeper.arm_all()
+            looked = {rid: await keeper._look(rid, keeper._armed[rid], waits.now()) for rid in (mine.id, theirs.id)}
+            await keeper.settle()
+            checked = await app.call(app_work.TOOL_CHECK, {"id": theirs.id, "wait_s": 0})
+            return mine.id, theirs.id, looked, checked
+
+    mine, theirs, looked, checked = asyncio.run(go())
+    assert looked == {mine: True, theirs: False}, looked
+    assert any(PAST_WORDS in o for o in _ledger(scene, mine, "history_search")), "the control: the owner's run finds it"
+    [own] = [r for r in _wf_runs(scene) if r.id == mine]
+    assert own.status == "completed" and PAST_QUOTED in own.outputs_json, ("the control", own.outputs_json)
+    said = _ledger(scene, theirs, "history_search")
+    assert len(said) == 2, said
+    assert not any(PAST_WORDS in o for o in said), said
+    assert sum(left_out_sentence(1, in_client=False) in o for o in said) == 1, ("the later look", said)
+    [row] = [r for r in _wf_runs(scene) if r.id == theirs]
+    assert row.status == WAITING_UNTIL and PAST_QUOTED not in (row.waiting_json or "") + (row.outputs_json or "")
+    assert PAST_QUOTED not in _text(checked)
+
+
+@pytest.mark.parametrize("kind", ["a For each over a folder", "a Wait until a file"])
+def test_a_folder_listing_of_a_run_another_app_started_is_made_behind_that_apps_wall(scene, monkeypatch, kind):
+    """A For each's listing, and a "Wait until" a file's first look and its
+    keeper's later look (a FRESH engine), list the folder through the
+    registry's ``list_folder`` inside the wall of whoever started the run:
+    the app's (told nothing that has an owner) for its run, the owner's for
+    their own (the control)."""
+    from iron_jarvis.workflows import waits
+    from iron_jarvis.workflows.models import WAITING_UNTIL
+
+    plain = scene.tmp / "Plain"
+    plain.mkdir()
+    (plain / "notes.txt").write_text("Weekly notes.", encoding="utf-8")
+    seen: list[tuple[str, bool]] = []
+    lister = scene.platform.registry.get("list_folder")
+    real = lister.execute
+
+    async def spy(args, ctx):
+        seen.append((str(ctx.session_id), wall.current().outside))
+        return await real(args, ctx)
+
+    monkeypatch.setattr(lister, "execute", spy)
+    _on(scene)
+    if kind == "a For each over a folder":
+        steps = [{"name": "Each", "kind": "for_each", "over": {"files": {"folder": str(plain), "glob": "*.txt"}},
+                  "steps": [{"name": "read", "kind": "tool", "tool": "read_file", "args": {"path": "{{item}}"}}]}]
+    else:
+        steps = [{"name": "Wait", "kind": "wait_until", "until": {"file": {"folder": str(plain), "glob": "*.pdf"}}}]
+    _save(scene, folder=str(plain), steps=steps)
+
+    async def go():
+        async with McpApp(scene, _key(scene, CLAUDE)) as app:
+            mine, theirs = await _both_parked(scene, app)
+            if kind == "a Wait until a file":
+                assert mine.status == theirs.status == WAITING_UNTIL, (mine.outputs_json, theirs.outputs_json)
+                keeper = waits.WaitKeeper(scene.platform)
+                await keeper.arm_all()
+                for rid in (mine.id, theirs.id):
+                    assert await keeper._look(rid, keeper._armed[rid], waits.now()) is False
+            else:
+                assert mine.status == theirs.status == "completed", (mine.outputs_json, theirs.outputs_json)
+            return mine.id, theirs.id
+
+    mine, theirs = asyncio.run(go())
+    looks = 2 if kind == "a Wait until a file" else 1
+    assert [o for rid, o in seen if rid == mine] == [False] * looks, ("the control", seen)
+    assert [o for rid, o in seen if rid == theirs] == [True] * looks, seen
+
+
+def test_who_started_a_run_is_read_from_its_record_by_any_engine_and_unsure_is_the_outside_wall(scene, monkeypatch):
+    """``engine._app_wall`` on an engine that is not driving the run (as the
+    keeper's): an app's run meets the app's wall, a person's or a missing
+    run reads as before (None), and a record that cannot be read is the
+    outside wall (failing closed)."""
+    from iron_jarvis.workflows.engine import STARTED_BY_PERSON, WorkflowEngine
+
+    _save(scene)
+    theirs = _record(scene)
+    mine = _record(scene, started_by=STARTED_BY_PERSON)
+
+    def fresh():
+        return WorkflowEngine(scene.platform, scene.platform.orchestrator)
+
+    assert asyncio.run(fresh()._app_wall(theirs.id)).outside is True
+    assert asyncio.run(fresh()._app_wall(mine.id)) is None
+    assert asyncio.run(fresh()._app_wall("wfrun_gone")) is None
+
+    def unreadable(self, run_id):
+        raise RuntimeError("database is locked")
+
+    monkeypatch.setattr(WorkflowEngine, "_app_of_record", unreadable)
+    got = asyncio.run(fresh()._app_wall(mine.id))
+    assert got is not None and got.outside is True and got.ok is False
+
+
 @pytest.mark.parametrize("where", ["its saved folder", "its project's folder"])
 def test_a_run_of_tool_steps_only_in_a_folder_that_became_a_clients_answers_the_link_only(
         scene, tmp_path, monkeypatch, where):
