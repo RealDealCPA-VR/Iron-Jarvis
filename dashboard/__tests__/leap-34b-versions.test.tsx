@@ -506,7 +506,9 @@ describe("the versions list and Compare", () => {
     // says so instead of "No words changed".
     H.get.mockImplementation((url: string) => {
       if (url === "/documents/versions/v2/lines") return Promise.resolve(L(LINES.v3.lines));
-      if (url === "/documents/versions/v3/lines") return Promise.resolve(L(LINES.v3.lines, false, unread));
+      if (url === "/documents/versions/v3/lines") {
+        return Promise.resolve(unread ? L(LINES.v3.lines, false, unread) : { lines: LINES.v3.lines, cut: false });
+      }
       return answer(url);
     });
     await open();

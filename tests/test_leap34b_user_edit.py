@@ -928,6 +928,10 @@ def _round4_file(ws: Path, kind: str, side: str) -> "tuple[Path, bytes]":
         f = ws / "prices.md"
         data = ("Price: 100 " + ("\x80" if side == "A" else "\xa3") + "\n").encode("latin-1")
         return f, data
+    if kind == "a euro sign as UTF-8 and as a Windows byte":
+        # Both read "Price: 100 €"; only the bytes differ.
+        f = ws / "euro.md"
+        return f, "Price: 100 €\n".encode("utf-8") if side == "A" else b"Price: 100 \x80\n"
     f = ws / "round4.docx"
     d = docx.Document()
     d.add_paragraph("The body stays the same.")
@@ -975,6 +979,11 @@ def _round4_file(ws: Path, kind: str, side: str) -> "tuple[Path, bytes]":
             p._p.append(parse_xml(f'<w:proofErr xmlns:w="{W_NS}" w:type="spellEnd"/>'))
         else:
             p.add_run("Fees are 100 a month.")
+        t = d.add_table(rows=1, cols=1)
+        t.cell(0, 0).text = "Fees"
+        if side == "B":
+            t._tbl.tr_lst[0].set(qn("w:rsidR"), "00AB12CD")
+            t._tbl.tr_lst[0].set("{http://schemas.microsoft.com/office/word/2010/wordml}paraId", "5E6F7A8B")
     d.save(str(f))
     if kind in CHUNKS:
         ctype, text = CHUNKS[kind]
@@ -1027,7 +1036,10 @@ def test_a_symbol_an_embedded_text_or_a_byte_that_is_not_utf8_is_read_as_a_line(
 
 #: Changes no line reads: the words stay the same, and the unread mark says
 #: something else changed.
-UNREAD_KINDS = ["a picture swapped", "a link's address", "a part that cannot be read", "an embedded file"]
+UNREAD_KINDS = [
+    "a picture swapped", "a link's address", "a part that cannot be read", "an embedded file",
+    "a euro sign as UTF-8 and as a Windows byte",
+]
 
 
 @pytest.mark.parametrize("kind", UNREAD_KINDS)
@@ -1035,8 +1047,8 @@ def test_a_change_compare_does_not_read_is_never_called_no_change(app, kind):
     """34-b review (round 4): the kind closed at the sentence. When the lines
     are the same but anything Compare does not read differs (beyond the
     look, the settings and the properties: a picture's bytes, a link's
-    address, a part that cannot be read, an embedded file), the chat and the
-    canvas's marks say so, never "No words changed"."""
+    address, a part that cannot be read, an embedded file, a markdown file's
+    bytes), the chat and the canvas's marks say so, never "No words changed"."""
     a, platform, ctx, _p = app
     ws = Path(ctx.workspace)
     f, before = _round4_file(ws, kind, "A")
