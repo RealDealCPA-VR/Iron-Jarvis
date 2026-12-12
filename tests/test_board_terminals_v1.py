@@ -19,7 +19,9 @@ by the board's ONE rule (``board.lane_of``):
 A plain shell, a closed terminal, a sign-in terminal, a terminal whose tool
 went back to the shell's own prompt (whatever its last screen read), a
 terminal reopened by a restart whose tool was not started again from the app,
-and Creative Studio's terminal are no card. A terminal is never carried on
+a terminal a set-up press opened (a model download, an installer, an app's or
+a coding tool's Sign in) until a tool is started there from the app, a chat
+with a model (Ollama, llm), and Creative Studio's terminal are no card. A terminal is never carried on
 tonight and never merged from the board; a paired phone never sees one.
 
 What stays open is pinned too: after a tool exits, a long command in the same
@@ -36,6 +38,7 @@ repositories; the one check runs a REAL command through ``core/procs``.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import os
@@ -516,7 +519,11 @@ def test_chat_says_a_terminals_card_by_lane_and_never_offers_it_for_tonight(engi
 # Through the real app: the route, a real check, the doors, the phone
 # --------------------------------------------------------------------------- #
 @pytest.fixture
-def app(tmp_path):
+def app(tmp_path, monkeypatch):
+    # Its own account manager's folder, never the PC's (``docs/rules/ci.md``).
+    monkeypatch.setenv("IRON_PROXY_DATA_DIR", str(tmp_path / "ipd"))
+    monkeypatch.setenv("IRONJARVIS_IRON_PROXY_BUNDLE", str(tmp_path / "no-bundle.mjs"))
+    monkeypatch.delenv("IRONJARVIS_IRON_PROXY_NODE", raising=False)
     return create_app(str(tmp_path / "home"))
 
 
@@ -657,6 +664,215 @@ async def test_creative_studios_terminal_is_no_card(app, repo, tmp_path, monkeyp
         assert [card["terminal_id"] for card in terminal_cards((await board(c)).json())] == [tid]
         app.state.platform.terminals.kill(studio.id)
         app.state.platform.terminals.kill(tid)
+
+
+# --------------------------------------------------------------------------- #
+# Set-up and chats with a model are not coding work: every door of the kind
+# --------------------------------------------------------------------------- #
+#: The Launch catalog's coding tools; ``BD.NOT_CODING_TOOLS`` holds the rest.
+CODING_TOOLS = frozenset({"claude", "codex", "grok", "opencode", "pi", "agy", "gemini", "cursor-agent",
+                          "aider", "crush", "goose", "qwen"})
+#: Tails in each program's shape (each test asserts what ``agent_state`` reads
+#: from it, so the guard under test is the only thing that keeps the card off).
+OLLAMA_PULL = "pulling manifest\npulling dde5aa3fc5ff:  45% ▕████████        ▏ 913 MB/2.0 GB\n"
+OLLAMA_CHAT = ">>> Send a message (/? for help)\n"
+LLM_CHAT = "Chatting with a local model\nType 'exit' or 'quit' to exit\nType '!multi' to enter multiple lines\n"
+CLAUDE_INSTALL = "Setting up Claude Code...\n" + SPINNER
+CODEX_INSTALL = "Installing Codex CLI\n⠋ Downloading codex\n"
+SIGN_IN_SCREEN = "Select login method:\n ❯ 1. Claude account with subscription\n   2. Anthropic Console account\n"
+
+
+def close_all(app) -> None:
+    terminals = app.state.platform.terminals
+    for s in list(terminals.sessions()):
+        terminals.kill(s.id)
+
+
+def test_every_launch_catalog_program_is_a_coding_tool_or_a_chat_with_a_model():
+    """A program added to the Launch catalog is decided here, never let onto
+    the board by default."""
+    from iron_jarvis.terminals.ai_clis import AI_CLIS
+
+    assert {str(c["id"]) for c in AI_CLIS} == CODING_TOOLS | BD.NOT_CODING_TOOLS
+    assert not CODING_TOOLS & BD.NOT_CODING_TOOLS
+
+
+@pytest.mark.parametrize("cli", sorted(CODING_TOOLS))
+def test_each_coding_tool_on_the_launch_menu_is_a_card(engine, repo, cli):
+    m, s = terminal(repo, cli=cli)
+    feed(s, WORKING)
+    [card] = terminal_cards(BD.cards(engine, None, terminals=m))
+    assert (card["tool"], card["lane"]) == (cli, BD.WORKING)
+
+
+def test_every_set_up_job_is_a_set_up_press_whatever_its_body():
+    """``routes/terminals.set_up_press``: each of the catalog's set-up jobs
+    (a model download, an installer, an app's Sign in), however it is asked
+    for."""
+    from iron_jarvis.daemon.routes.terminals import set_up_press
+    from iron_jarvis.daemon.schemas import TerminalLaunch
+    from iron_jarvis.terminals.ai_clis import SETUP_LAUNCHES, launch_entry
+
+    jobs = [str(j["id"]) for j in SETUP_LAUNCHES]
+    assert {"ollama-starter", "claude-code-install", "codex-install", "microsoft-365-signin"} <= set(jobs)
+    for job in jobs:
+        cat = launch_entry(job)
+        for body in (TerminalLaunch(cli=job), TerminalLaunch(cli=job, cwd="C:/work", near="term_1", account="acc_1")):
+            assert set_up_press(cat, body) is True, (job, body)
+            assert set_up_press(cat, body, command="x") is True, (job, body)
+
+
+def test_a_coding_tool_is_a_set_up_press_only_when_started_alone_on_this_pcs_login():
+    """Each condition of the Sign in press's shape, one at a time: a folder,
+    a terminal beside it, an account of the account manager, a line of the
+    caller's own or Iron Jarvis's tools makes it coding work."""
+    from iron_jarvis.daemon.routes.terminals import set_up_press
+    from iron_jarvis.daemon.schemas import TerminalLaunch
+    from iron_jarvis.terminals.ai_clis import launch_entry
+
+    for cli in ("claude", "codex", "grok", "agy"):
+        cat = launch_entry(cli)
+        assert set_up_press(cat, TerminalLaunch(cli=cli, account="default")), cli
+        assert set_up_press(cat, TerminalLaunch(cli=cli)), cli
+        assert not set_up_press(cat, TerminalLaunch(cli=cli, account="default", near="term_1")), cli
+        assert not set_up_press(cat, TerminalLaunch(cli=cli, cwd="C:/work")), cli
+        assert not set_up_press(cat, TerminalLaunch(cli=cli, account="acc_1")), cli
+        assert not set_up_press(cat, TerminalLaunch(cli=cli), command=f"{cli} --resume s1"), cli
+        assert not set_up_press(cat, TerminalLaunch(cli=cli), tools={"memory": True}), cli
+
+
+@pytest.mark.parametrize(("job", "tail", "sniffed"), [
+    ("ollama-starter", OLLAMA_PULL, "ollama"),
+    ("claude-code-install", CLAUDE_INSTALL, "claude"),
+    ("codex-install", CODEX_INSTALL, "codex"),
+])
+async def test_a_set_up_jobs_terminal_is_no_card(app, repo, job, tail, sniffed):
+    """"Download a starter model" and "Install Claude Code / Codex for me"
+    open a Build terminal through the real ``POST /terminals/launch``: set-up,
+    not coding work. Its output reads as a tool (so without the mark it would
+    be a card); a Build terminal beside it still is one."""
+    async with client(app) as c:
+        r = await c.post("/terminals/launch", json={"cli": job})
+        assert r.status_code == 200, r.text
+        s = app.state.platform.terminals.get(r.json()["id"])
+        assert s.setup_job == job
+        feed(s, "\n" * 30 + tail)
+        act = s.activity()
+        assert act.cli == sniffed and act.state.value in ("working", "unknown"), (act.cli, act.state)
+        tid = await open_terminal(c, repo)
+        feed(app.state.platform.terminals.get(tid), WORKING)
+        assert [card["terminal_id"] for card in terminal_cards((await board(c)).json())] == [tid]
+        close_all(app)
+
+
+async def test_an_apps_sign_in_terminal_is_no_card(app, repo, monkeypatch):
+    """An app's Sign in (Settings › Connections, ``microsoft-365-signin``)
+    is a set-up job too: its terminal is marked and is no card."""
+    from iron_jarvis.connectors import service as CS
+
+    monkeypatch.setattr(CS, "locked_signin", lambda platform, cid: (["node", "server.js", "--login"], {}, ""))
+    async with client(app) as c:
+        r = await c.post("/terminals/launch", json={"cli": "microsoft-365-signin"})
+        assert r.status_code == 200, r.text
+        s = app.state.platform.terminals.get(r.json()["id"])
+        assert s.setup_job == "microsoft-365-signin"
+        feed(s, "\n" * 30 + "To sign in, open the page in your browser and enter the code ABCD-1234.\n" + BLOCKED)
+        tid = await open_terminal(c, repo)
+        feed(app.state.platform.terminals.get(tid), BLOCKED)
+        assert [card["terminal_id"] for card in terminal_cards((await board(c)).json())] == [tid]
+        close_all(app)
+
+
+@pytest.mark.parametrize("body", [
+    {"cli": "claude", "account": "default"},
+    {"cli": "codex", "account": "default"},
+    {"cli": "grok", "account": "default"},
+    {"cli": "agy"},
+], ids=["claude", "codex", "grok", "antigravity"])
+async def test_a_coding_tools_sign_in_terminal_is_no_card_until_a_tool_is_started_there(app, repo, monkeypatch, body):
+    """The Sign in presses (the connect door, Settings › Connections, a failed
+    reply's press: ``lib/cliSignIn``) start the tool alone, on this PC's own
+    login, to sign in: set-up, not coding work, even while its screen asks.
+    Once Resume or the Launch menu starts a tool there (``PATCH
+    /terminals/{id}``), it is coding work and a card again."""
+    from iron_jarvis.terminals import signin_watch as SW
+
+    monkeypatch.setattr(SW, "watch_default_login", lambda *a, **k: None)  # never the PC's own CLI
+    cli = body["cli"]
+    async with client(app) as c:
+        r = await c.post("/terminals/launch", json=body)
+        assert r.status_code == 200, r.text
+        s = app.state.platform.terminals.get(r.json()["id"])
+        assert s.setup_job == cli
+        feed(s, "\n" * 30 + SIGN_IN_SCREEN)
+        assert (s.activity().cli, s.activity().state.value) == (cli, "blocked")
+        assert terminal_cards((await board(c)).json()) == []
+        r = await c.patch(f"/terminals/{s.id}", json={"name": "renamed"})
+        assert r.status_code == 200 and s.setup_job == cli, "a rename starts no tool"
+        r = await c.patch(f"/terminals/{s.id}", json={"agent_cli": cli})
+        assert r.status_code == 200, r.text
+        assert s.setup_job is None
+        feed(s, "\n" * 30 + WORKING)
+        [card] = terminal_cards((await board(c)).json())
+        assert (card["terminal_id"], card["lane"]) == (s.id, BD.WORKING)
+        close_all(app)
+
+
+async def test_every_door_that_opens_a_tool_for_coding_still_makes_a_card(app, repo, monkeypatch):
+    """The other side of ``set_up_press``, door by door: a terminal opened
+    beside another (the account chip, "continue on the next account"), in a
+    folder, with Build › Code's own line, or on an account of the account
+    manager (Open in Build) is coding work."""
+    from iron_jarvis.daemon.routes.terminals import launch_pane
+    from iron_jarvis.daemon.schemas import TerminalLaunch
+    from iron_jarvis.terminals import signin_watch as SW
+    from iron_jarvis.terminals.pane_accounts import PaneAccounts
+
+    monkeypatch.setattr(SW, "watch_default_login", lambda *a, **k: None)
+    platform = app.state.platform
+    async with client(app) as c:
+        near = await open_terminal(c, repo)
+        r = await c.post("/terminals/launch", json={"cli": "claude", "account": "default", "near": near})
+        assert r.status_code == 200, r.text
+        chip = r.json()["id"]
+        r = await c.post("/terminals/launch", json={"cli": "codex", "cwd": str(repo)})
+        assert r.status_code == 200, r.text
+        folder = r.json()["id"]
+        hosted = await asyncio.to_thread(launch_pane, platform, TerminalLaunch(cli="codex", cwd=str(repo)),
+                                         command="codex resume s1")
+        on_account = await asyncio.to_thread(launch_pane, platform, TerminalLaunch(cli="claude", account="acc_1"),
+                                             accounts=PaneAccounts())
+        ids = [chip, folder, hosted.id, on_account.id]
+        for tid in ids:
+            s = platform.terminals.get(tid)
+            assert s.setup_job is None, tid
+            feed(s, "\n" * 30 + BLOCKED)
+        got = {card["terminal_id"]: card["lane"] for card in terminal_cards((await board(c)).json())}
+        assert all(got.get(tid) == BD.NEEDS_YOU for tid in ids), got
+        close_all(app)
+
+
+@pytest.mark.parametrize(("cli", "tail"), [("ollama", OLLAMA_CHAT), ("llm", LLM_CHAT)])
+async def test_a_chat_with_a_model_is_no_card(app, repo, cli, tail):
+    """Ollama and llm on the Launch menu chat with a model; they are not
+    coding tools. Opened from the Launch menu in a new terminal or named in
+    one already open, they are no card, while a coding tool beside them is."""
+    platform = app.state.platform
+    async with client(app) as c:
+        r = await c.post("/terminals/launch", json={"cli": cli, "cwd": str(repo)})
+        assert r.status_code == 200, r.text
+        launched = platform.terminals.get(r.json()["id"])
+        assert launched.setup_job is None
+        named = await open_terminal(c, repo)
+        r = await c.patch(f"/terminals/{named}", json={"agent_cli": cli})
+        assert r.status_code == 200, r.text
+        for s in (launched, platform.terminals.get(named)):
+            feed(s, "\n" * 30 + tail)
+            assert (s.activity().cli, s.activity().state.value) == (cli, "unknown")
+        coding = await open_terminal(c, repo)
+        feed(platform.terminals.get(coding), WORKING)
+        assert [card["terminal_id"] for card in terminal_cards((await board(c)).json())] == [coding]
+        close_all(app)
 
 
 def _as_phone(app):

@@ -461,6 +461,42 @@ def _record(platform, kind: str, payload: dict[str, Any]) -> None:
         )
 
 
+def set_up_press(
+    cat: dict[str, Any],
+    body: TerminalLaunch,
+    *,
+    command: str | None = None,
+    tools: dict[str, Any] | None = None,
+) -> bool:
+    """24-c: did a SET-UP press open this terminal? Set-up is not coding
+    work, so the board's Coding view shows no card for it (``harness/board``,
+    ``TerminalSession.setup_job``). Pure.
+
+    * A set-up job, whatever the body (``terminals/ai_clis.SETUP_LAUNCHES``:
+      "Download a starter model", "Install Claude Code / Codex for me", an
+      app's Sign in).
+    * A coding tool started on its own to sign in: the body names no folder,
+      no terminal beside it and no account but this PC's own login
+      (``"default"``), and the caller types nothing of its own (no
+      ``command``, no ``tools``). Those are the Sign in presses
+      (``lib/cliSignIn.launchSignIn``: ``{cli, account: "default"}`` for
+      Claude Code, Codex and Grok; ``launchAppSignIn``: ``{cli: "agy"}`` for
+      Antigravity) and the set-up jobs (``lib/cliInstall``). Every door that
+      opens a tool for coding names a folder (Build › Code's ``cwd`` and its
+      own line), a terminal beside it (``near``: the account chip, "continue
+      on the next account") or an account (``iron_proxy``'s Open in Build).
+    """
+    from ...terminals.ai_clis import SETUP_LAUNCHES
+
+    if any(job["id"] == cat.get("id") for job in SETUP_LAUNCHES):
+        return True
+    if command is not None or tools is not None:
+        return False
+    if (body.cwd or "").strip() or (body.near or "").strip():
+        return False
+    return (body.account or "").strip() in ("", "default")
+
+
 def launch_pane(
     platform,
     body: TerminalLaunch,
@@ -510,6 +546,9 @@ def launch_pane(
         raise HTTPException(
             status_code=400, detail=f'"{body.cli}" is not a CLI on the Launch menu.'
         )
+    # 24-c: decided from what the CALLER asked for (``command`` is filled in
+    # below for Claude Code): a set-up press's terminal is no card.
+    set_up = set_up_press(cat, body, command=command, tools=tools)
     # v1.356.0 (G60): an app sign-in's pane starts with its card's settings
     # (the pack's own, plus the account kind chosen) on top of the daemon's
     # environment, so the login asks for what the pack will use. None for
@@ -594,6 +633,8 @@ def launch_pane(
                     {"capabilities": dict(tools), "recipe": cli_id, "recipe_required": True}
                     if tools is not None else {}
                 ),
+                # 24-c: marked inside the create, before the pane is registered.
+                **({"setup_job": cat["id"]} if set_up else {}),
             )
         except RecipeNotSetUp as refused:  # nothing spawned, no live token
             raise HTTPException(
@@ -1365,6 +1406,10 @@ def register(app: FastAPI, d) -> None:
             session.pane_name = body.name.strip() or None
         if body.agent_cli is not None:
             session.agent_cli = body.agent_cli.strip() or None
+            if session.agent_cli:
+                # 24-c: Resume or the Launch menu started a tool here: a
+                # set-up press's terminal is coding work from now on.
+                session.setup_job = None
         if body.resume_cli is not None:  # v1.245.0: Resume/Dismiss clear it
             session.resume_cli = body.resume_cli.strip() or None
         if body.capabilities is not None:
