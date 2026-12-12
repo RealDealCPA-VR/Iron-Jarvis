@@ -1,7 +1,7 @@
 # Iron Jarvis — The Handbook
 
 *The user guide. What this app is, how to work it daily, and the rules it
-holds itself to. Current as of v1.724.0 (2026-11-19).*
+holds itself to. Current as of v1.725.0 (2026-11-19).*
 
 ---
 
@@ -129,7 +129,7 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
-## Close Quick Ask mid-answer and it keeps going (v1.722.0)
+## Close Quick Ask mid-answer and it keeps going (v1.725.0)
 
 Ask Quick Ask something, then close its window (Esc, or its close button)
 before the answer is done. The answer carries on without you. When you come

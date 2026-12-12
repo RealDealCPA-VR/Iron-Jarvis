@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.725.0
+
+**Close Quick Ask mid-answer and it keeps going.** Ask Quick Ask something, then close its window (Esc, or its close button) before the answer is done.
+
 ## v1.724.0
 
 **Give a goal to the team.** A goal you set in chat can now be worked by **the team** instead of one agent.
@@ -77,7 +81,3 @@
 ## v1.707.0
 
 **Jarvis can act in a program's window you allowed, and you can stop it at any time.** In a chat in Iron Jarvis on Windows, Jarvis can now do things in another program's window, not only read it: press a button, type in a box, choose an item in a list, or press a key.
-
-## v1.706.0
-
-**Ask your phone about one folder.** Text "in the website folder, what is left to do?" from your phone (Telegram, Slack or email, whichever you set up) and Jarvis answers knowing what was done in that folder before, newest first, the way a chat in that folder is told.
