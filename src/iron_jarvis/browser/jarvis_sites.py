@@ -49,21 +49,60 @@ class JarvisBrowserSite(SQLModel, table=True):
     last_used_at: datetime | None = None
 
 
+def ascii_host(host: str) -> str:
+    """H-23: a host as a browser holds it. A name with letters that are not
+    plain a to z (another alphabet's, which can look just like a known
+    site's: a Cyrillic "а" in "exаmple.com") is written in its plain-letter
+    form (``xn--exmple-4nf.com``), the form the page's address carries, so a
+    row and its card never show a look-alike of another site's name. "" when
+    the name has no such form. Pure."""
+    text = str(host or "")
+    if text.isascii():
+        return text
+    try:
+        return text.encode("idna").decode("ascii").lower()
+    except (UnicodeError, ValueError):
+        return ""
+
+
+def spelled_out(host: str) -> bool:
+    """Whether ``host`` is a name of other letters written in plain letters
+    (a part that starts ``xn--``). Pure."""
+    return any(part.startswith("xn--") for part in str(host or "").split("."))
+
+
+#: H-23: said beside a site's name written in plain letters, so the owner
+#: never takes it for the site it looks like.
+SPELLED_OUT_NOTE = (
+    " (its name is written in plain letters because it uses letters from another alphabet, which can "
+    "make it look like a different site's name)"
+)
+
+
+def shown_host(host: str) -> str:
+    """A site's name as a card or an answer says it: as it is, with
+    :data:`SPELLED_OUT_NOTE` after a name written in plain letters. Pure."""
+    text = str(host or "")
+    return f"{text}{SPELLED_OUT_NOTE}" if spelled_out(text) else text
+
+
 def host_of(url: str) -> str:
-    """The host of ``url`` (lower case, no port, no ``www.`` dropped), or
-    "" when it has none (``about:blank``, a ``data:`` page)."""
+    """The host of ``url`` (lower case, no port, no ``www.`` dropped, H-23:
+    in plain letters, :func:`ascii_host`), or "" when it has none
+    (``about:blank``, a ``data:`` page)."""
     try:
         parts = urlsplit(str(url or "").strip())
     except ValueError:
         return ""
     if parts.scheme not in ("http", "https"):
         return ""
-    return (parts.hostname or "").strip().lower().rstrip(".")
+    return ascii_host((parts.hostname or "").strip().lower().rstrip("."))
 
 
 def clean_host(raw: str) -> str:
     """A host typed or sent by a route: an address is read for its host,
-    a bare name is lower-cased. "" when nothing usable is left."""
+    a bare name is lower-cased (H-23: and written in plain letters,
+    :func:`ascii_host`). "" when nothing usable is left."""
     text = str(raw or "").strip().lower()
     if not text:
         return ""
@@ -72,7 +111,7 @@ def clean_host(raw: str) -> str:
     text = text.split("/", 1)[0].split(":", 1)[0].rstrip(".")
     if not text or any(ch.isspace() for ch in text):
         return ""
-    return text
+    return ascii_host(text)
 
 
 def _row(rec: JarvisBrowserSite) -> dict[str, Any]:
@@ -243,6 +282,11 @@ class JarvisSites:
             return False
         with Session(self._engine) as db:
             rec = db.get(JarvisBrowserSite, key)
+            raw = str(host or "").strip().lower()
+            if rec is None and raw and raw != key:
+                # H-23: a row written before names were kept in plain letters
+                # (``ascii_host``) is still taken away by the name it shows.
+                rec = db.get(JarvisBrowserSite, raw)
             if rec is None:
                 return False
             db.delete(rec)

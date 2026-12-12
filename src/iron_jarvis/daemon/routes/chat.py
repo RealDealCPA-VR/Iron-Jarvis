@@ -6068,6 +6068,7 @@ async def chat_stream(
     # Round 3: what can be known before the card is read once per round, off
     # the loop (`_jarvis_pre`): a refusal, or the site a page opened would ask
     # about, which the ONE card then names.
+    from ...browser.jarvis_sites import shown_host as _shown_host
     from ...browser.tools import JARVIS_ASK_SITE as _JARVIS_ASK_SITE
     from ...browser.tools import JarvisPrecheck as _JarvisPrecheck
     from ...browser.tools import JARVIS_SITE_FROM_PHONE as _JARVIS_SITE_FROM_PHONE
@@ -8225,7 +8226,8 @@ async def chat_stream(
                                 # Jarvis browser on a site with no row yet:
                                 # this card IS the site question, by name (its
                                 # "Allow once" writes the row below).
-                                _frame["why"] = _JARVIS_ASK_SITE.format(host=_jarvis_site(tc))
+                                # H-23: a name in plain letters says why.
+                                _frame["why"] = _JARVIS_ASK_SITE.format(host=_shown_host(_jarvis_site(tc)))
                             if _use_ext is not None:
                                 # Next leaps 20-b: the extension the card asks
                                 # to use in this chat ({id, name}); the page

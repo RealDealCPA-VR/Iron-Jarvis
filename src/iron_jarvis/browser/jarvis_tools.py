@@ -256,8 +256,17 @@ SITE_CHANGED = (
 _SITE_CARD = "jarvis_site"
 
 
+def _named(host: str) -> str:
+    """The site's name as a card or an answer says it (H-23: a name written
+    in plain letters says why, ``jarvis_sites.shown_host``). Pure."""
+    from .jarvis_sites import shown_host
+
+    return shown_host(host)
+
+
 def _site_card_words(host: str, after: "tuple[str, bool]") -> str:
     """The card's words for the row the change leaves (``after``)."""
+    host = _named(host)
     access, nobody_there = after
     if access == "read":
         return f"Let the Jarvis browser open and read {host}"
@@ -428,6 +437,7 @@ class JarvisBrowserSiteTool(Tool):
                 text = SITE_CHANGED.format(host=host)
                 return ToolResult(ok=False, error=text, output=text)
             return ToolResult(ok=False, error=NOT_A_RUN, output=NOT_A_RUN)
+        host = _named(host)
         if row.get("access") == "off":
             text = f"The Jarvis browser will not open {host} now."
         elif row.get("access") == "read":

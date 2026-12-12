@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import sys
 import threading
 import time
@@ -446,21 +447,44 @@ def test_watch_reports_each_cycle_off_the_loop_and_clears_when_off():
 _BUNDLE = Path(__file__).resolve().parents[1] / "desktop" / "vendor" / "iron-proxy" / "iron-proxy.mjs"
 
 
+#: H-23: a secret is hidden by its SHAPE, never by a word near it: a Bearer
+#: line's value, any URL query, any ``key=value`` and any ``key: value``.
+_SECRET_SHAPES = (
+    (re.compile(r"(?i)\b(bearer)\s+\S+"), r"\1 <hidden>"),
+    (re.compile(r"\?[^\s\"']*"), "?<hidden>"),
+    (re.compile(r"([A-Za-z0-9_.\-]+)=[^\s&\"',;]+"), r"\1=<hidden>"),
+    (re.compile(r"(?i)\b([a-z][a-z0-9_\-]*):[ \t]+\S+"), r"\1: <hidden>"),
+)
+
+
+def _hidden(text: str, *values: str) -> str:
+    """``text`` with every secret-shaped part hidden (and any known value)."""
+    from iron_jarvis.detections.redact import mask
+
+    out = str(text)
+    for value in values:
+        if value:
+            out = out.replace(value, "<hidden>")
+    for rx, sub in _SECRET_SHAPES:
+        out = rx.sub(sub, out)
+    return mask(out)
+
+
 def _start_words(s, st: dict, tmp_path, began: float) -> str:
     """What a start that did not answer left to read (H-20). tests.yml
     48577401700's attempt said only "did not answer within 60 seconds; its log
     is at <a runner's temp folder>". These words add how long the start took,
     what proxy.json said (never its token), whether a health check answers
-    now, and the log's last lines, every line naming a token left out."""
-    from iron_jarvis.detections.redact import mask
-
-    parts = [json.dumps(st, default=str), f"start() took {time.monotonic() - began:.1f} s"]
+    now, and the log's last lines. H-23: every secret hidden by its shape
+    (:func:`_hidden`), so a half-written proxy.json (no token known) or a log
+    line that says "Bearer ..." or "key=..." leaks nothing."""
+    parts = [_hidden(json.dumps(st, default=str)), f"start() took {time.monotonic() - began:.1f} s"]
     desc_path = tmp_path / "ipd" / "proxy.json"
     token = ""
     try:
         desc = json.loads(desc_path.read_text(encoding="utf-8"))
         token = str(desc.get("token") or "")
-        parts.append(f"proxy.json: pid {desc.get('pid')}, url {desc.get('url')}, "
+        parts.append(f"proxy.json: pid {desc.get('pid')}, url {_hidden(str(desc.get('url')), token)}, "
                      f"pid alive {psutil.pid_exists(int(desc.get('pid') or 0))}")
         health = svc_mod._health(str(desc.get("url") or ""), 5.0)
         parts.append(f"a health check now: {'answers' if health else 'no answer in 5 s'}")
@@ -470,11 +494,39 @@ def _start_words(s, st: dict, tmp_path, began: float) -> str:
         parts.append(f"proxy.json could not be read ({type(exc).__name__})")
     try:
         lines = Path(s.log_path()).read_text(encoding="utf-8", errors="replace").splitlines()[-25:]
-        kept = [ln for ln in lines if "token" not in ln.lower() and (not token or token not in ln)]
-        parts.append("the log's last lines:\n" + mask("\n".join(kept)))
+        parts.append("the log's last lines:\n" + _hidden("\n".join(lines), token))
     except Exception as exc:  # noqa: BLE001
         parts.append(f"the log could not be read ({type(exc).__name__})")
     return "; ".join(parts)
+
+
+#: A made-up plain value standing in for the token (never credential-shaped).
+_PLAIN = "madeupplainvalue77"
+
+
+@pytest.mark.parametrize("desc", ["readable", "half_written", "missing", "url_holds_it"])
+def test_the_failure_words_hide_a_secret_by_its_shape(tmp_path, desc):
+    """H-23 (the H-20 validator's probe): whatever proxy.json holds (read,
+    half written so no token is known, missing, a token in its address's
+    query) and whatever the log says ("Bearer ...", "Token: ...",
+    "key=..."), the failure words never carry the value, and still say what
+    is useful. MUTATION (red): hide lines by the word 'token' and the known
+    value only (the H-20 words)."""
+    ipd = tmp_path / "ipd"
+    ipd.mkdir(exist_ok=True)
+    if desc == "readable":
+        (ipd / "proxy.json").write_text(json.dumps({"url": "http://127.0.0.1:5555", "token": _PLAIN, "pid": 0}))
+    elif desc == "half_written":
+        (ipd / "proxy.json").write_text('{"url": "http://127.0.0.1:5555", "token": "' + _PLAIN)
+    elif desc == "url_holds_it":
+        (ipd / "proxy.json").write_text(json.dumps({"url": f"http://127.0.0.1:5555/?k={_PLAIN}", "token": _PLAIN, "pid": 0}))
+    log = tmp_path / "proxy.log"
+    log.write_text("\n".join(["ready on 127.0.0.1:5555", f"auth header Bearer {_PLAIN}", f"Token: {_PLAIN}",
+                               f"key={_PLAIN}", "done"]) + "\n", encoding="utf-8")
+    words = _start_words(SimpleNamespace(log_path=lambda: log), {"running": False, "owned": False, "error": "x"},
+                         tmp_path, 0.0)
+    assert _PLAIN not in words, words
+    assert "ready on 127.0.0.1:5555" in words and "done" in words and "Bearer <hidden>" in words, words
 
 
 @pytest.mark.timeout(120)

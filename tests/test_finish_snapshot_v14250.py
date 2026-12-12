@@ -99,10 +99,26 @@ def _met(model: Model) -> str:
 # --------------------------------------------------------------------------- #
 
 
+def _steady_clock(step: float = 0.001):
+    """H-23: a clock that moves ``step`` on every read, whatever the machine
+    is doing. tests.yml on a loaded Windows runner read these 5,010 files in
+    4.4 s, past the snapshot's 3 s deadline ("reading this folder took longer
+    than 3 s"), and the test passed only on its retry: the CAP is what it
+    pins, so the deadline must never decide it."""
+    now = [0.0]
+
+    def clock() -> float:
+        now[0] += step
+        return now[0]
+
+    return clock
+
+
 def test_a_repository_past_the_old_cap_is_read_whole(tmp_path):
     """5,010 files in a repository (list_files' cap is 5,000). OLD CODE: "this
     folder has more than 5000 files to compare" — no picture, so a command's
-    change went unchecked."""
+    change went unchecked. H-23: the time is the injected clock's, and git's
+    own wait is a 60 s hang bound, not a speed bar."""
     from iron_jarvis.tools import builtins as B
 
     repo = _repo(tmp_path / "repo")
@@ -111,13 +127,14 @@ def test_a_repository_past_the_old_cap_is_read_whole(tmp_path):
     _git(repo, "commit", "-qm", "init")
     _many(repo, 5009)
     assert 5009 + 1 > B._MAX_WALK_ENTRIES
-    snap = FC.take(repo)
+    snap = FC.take(repo, deadline_s=60.0, clock=_steady_clock())
     assert snap.usable, snap.problem
     assert snap.how == "git"
     assert len(snap.files) == 5010 and "app.py" in snap.files and "gen/d000/f00000.txt" in snap.files
     # ...and the walk of the same folder still stops at its cap (a folder that
     # is NOT a repository keeps it).
-    assert FC.take(repo, how="walk").problem == FC.PROBLEM_TOO_MANY.format(limit=B._MAX_WALK_ENTRIES)
+    walk = FC.take(repo, how="walk", deadline_s=60.0, clock=_steady_clock())
+    assert walk.problem == FC.PROBLEM_TOO_MANY.format(limit=B._MAX_WALK_ENTRIES)
 
 
 def test_the_snapshot_is_git_s_listing_under_the_walk_s_pruning(tmp_path):

@@ -325,6 +325,118 @@ def change_summary(out: dict) -> str:
     return "; ".join(parts)[:200] or "1 change"
 
 
+# ------------------------------------------------- the document the look read --
+
+#: H-23: per conversation, the documents a look READ in Word (and, apart from
+#: them, the decks a look read in PowerPoint), the last one last. A change
+#: names one of them to the child (``looked``) and lands only there: the child
+#: refuses, changing nothing, when that document is gone or, for a look of
+#: "the one in front", when another one is in front now. In memory and bounded:
+#: after a restart a change asks for a look first.
+_LOOKS: "dict[tuple[str, str, str], dict[str, dict[str, Any]]]" = {}
+_DECK_LOOKS: "dict[tuple[str, str, str], dict[str, dict[str, Any]]]" = {}
+_LOOKS_KEPT = 256
+_LOOKED_PER_CHAT = 8
+_DOC_ENDINGS = re.compile(r"\.(?:docx|docm|doc|dotx|dotm|dot|rtf|odt|txt)$", re.I)
+NO_LOOK_WORDS = {
+    "document": ("No look has read a document open in Word in this chat yet. Look first (word_live_look): a change "
+                 "lands only on the document a look read."),
+    "deck": ("No look has read a deck open in PowerPoint in this chat yet. Look first (slides_live_look): a change "
+             "lands only on the deck a look read."),
+}
+NOT_LOOKED_WORDS = "'{name}' is not a {thing} a look read in this chat. Look at it first, then change it."
+TWO_LOOKED_WORDS = "More than one {thing} a look read in this chat is called '{name}'. Give its full path."
+OTHER_DOC_WORDS = ("{program} answered for '{got}', not '{name}', the {thing} the look read, so nothing was asked of it. "
+                   "Look again.")
+
+
+def _chat_key(ctx: Any) -> "tuple[str, str, str]":
+    """One conversation: the app's home, the session and the chat thread."""
+    cfg = getattr(ctx, "config", None)
+    return (str(getattr(cfg, "home", "") or ""), str(getattr(ctx, "session_id", "") or ""),
+            str(getattr(ctx, "thread_id", "") or ""))
+
+
+def _same_doc(a: str, b: str) -> bool:
+    return os.path.normcase(os.path.normpath(a)) == os.path.normcase(os.path.normpath(b))
+
+
+def note_look(ctx: Any, book: "dict", *, path: str, name: str, front: bool) -> None:
+    """Remember the document a look just read in this conversation: its full
+    path (Word's and PowerPoint's own name for it; "" only from a stand-in),
+    its name, and ``front``: the look named no document, so it read the one in
+    front. Bounded; never raises."""
+    try:
+        path, name = str(path or "").strip(), str(name or "").strip() or os.path.basename(str(path or ""))
+        if not (path or name):
+            return
+        key = _chat_key(ctx)
+        seen = book.pop(key, {})
+        ident = os.path.normcase(os.path.normpath(path)) if path else "name:" + name.lower()
+        seen.pop(ident, None)
+        seen[ident] = {"path": path, "name": name, "front": bool(front)}
+        while len(seen) > _LOOKED_PER_CHAT:
+            seen.pop(next(iter(seen)))
+        book[key] = seen
+        while len(book) > _LOOKS_KEPT:
+            book.pop(next(iter(book)))
+    except Exception:  # noqa: BLE001 — a change then asks for a look
+        log.debug("a look was not remembered", exc_info=True)
+
+
+def looked_for(ctx: Any, book: "dict", named: Any, *, thing: str) -> "tuple[dict[str, Any] | None, str]":
+    """(the document a change in this conversation lands on, "") or (None,
+    why not). With no name: the one the last look read. With a name (a full
+    path, a file name or a name without its ending): the looked document it
+    names, and only one. Pure."""
+    seen = list((book.get(_chat_key(ctx)) or {}).values())
+    if not seen:
+        return None, NO_LOOK_WORDS[thing]
+    want = str(named or "").strip()
+    if not want:
+        return dict(seen[-1]), ""
+    endings = _DECK_ENDINGS if thing == "deck" else _DOC_ENDINGS
+    base = os.path.basename(want.replace("\\", "/")).lower()
+    hits = [v for v in seen if v["path"] and _same_doc(v["path"], want)]
+    if not hits:
+        hits = [v for v in seen if v["name"].lower() in (want.lower(), base)]
+    if not hits:
+        hits = [v for v in seen if endings.sub("", v["name"].lower()) == endings.sub("", base)]
+    if len(hits) > 1:
+        return None, TWO_LOOKED_WORDS.format(name=want, thing=thing)
+    if not hits:
+        return None, NOT_LOOKED_WORDS.format(name=want, thing=thing)
+    return dict(hits[0]), ""
+
+
+def _keep_looked(store: "dict[int, tuple[dict[str, Any], dict[str, Any]]]", args: dict[str, Any],
+                 looked: dict[str, Any]) -> None:
+    """Keep the document the card was worked out for, for ``execute`` (the
+    registry calls both with the SAME args object). The args object is kept
+    beside it, so its id cannot be given to another call's args while it
+    waits; at most 64 wait."""
+    store[id(args)] = (args, looked)
+    while len(store) > 64:
+        store.pop(next(iter(store)))
+
+
+def _take_looked(store: "dict[int, tuple[dict[str, Any], dict[str, Any]]]",
+                 args: dict[str, Any]) -> "dict[str, Any] | None":
+    """The document kept for THIS args object, else None."""
+    held = store.pop(id(args), None)
+    return held[1] if held is not None and held[0] is args else None
+
+
+def other_document(answer: dict, looked: dict, *, program: str, thing: str) -> str:
+    """The words when the child answered for a document other than the one
+    the look read (a belt: the child itself finds only that one), else ""."""
+    got, want = str(answer.get("path") or ""), str(looked.get("path") or "")
+    if got and want and not _same_doc(got, want):
+        name = str(looked.get("name") or os.path.basename(want))
+        return OTHER_DOC_WORDS.format(program=program, got=os.path.basename(got.replace("\\", "/")), name=name, thing=thing)
+    return ""
+
+
 # ---------------------------------------------------------------------- tools --
 
 
@@ -353,6 +465,11 @@ class WordLiveLookTool(Tool):
         out = await ask(req, LOOK_S)
         if not out.get("ok"):
             return ToolResult(ok=False, error=str(out.get("error") or NO_ANSWER))
+        sel = out.get("selection")
+        if isinstance(sel, dict):
+            # H-23: the document this look read is the one a change lands on.
+            note_look(ctx, _LOOKS, path=str(sel.get("path") or ""), name=str(sel.get("document") or ""),
+                      front=args.get("document") in (None, ""))
         await asyncio.to_thread(hide_unreadable, out)
         data = {k: out[k] for k in ("word_open", "documents", "selection", "protected_view") if k in out}
         return ToolResult(ok=True, output=render_look(out), data=data)
@@ -383,7 +500,7 @@ class WordLiveEditTool(Tool):
     input_schema = {
         "type": "object",
         "properties": {
-            "document": {"type": "string", "description": "File name or full path of an open document (default: the one in front)"},
+            "document": {"type": "string", "description": "File name or full path of a document a look read (default: the one the last look read; a change lands only there)"},
             "ops": {
                 "type": "array",
                 "description": "The steps (at most 30)",
@@ -409,20 +526,22 @@ class WordLiveEditTool(Tool):
         # SAME args object (the excel_live_edit pattern).
         self._pending: dict[int, dict[str, str]] = {}
         self._plans: dict[str, tuple[float, dict]] = {}
-        # The document a call's card was shown for (its full path): "the
-        # document in front" is worked out ONCE, for the card.
-        self._targets: dict[str, str] = {}
+        # H-23: the document the look read, as the card was worked out for
+        # (spend_check -> execute, the same args object): a look made while
+        # the card waits never moves the change to another document.
+        self._looked: dict[int, tuple[dict[str, Any], dict[str, Any]]] = {}
 
     @staticmethod
     def _key(args: dict[str, Any]) -> str:
         return json.dumps([args.get("document"), args.get("ops")], sort_keys=True, default=str)
 
-    async def _plan(self, args: dict[str, Any], document: str = "") -> dict:
-        key = self._key(args)
+    async def _plan(self, args: dict[str, Any], looked: dict[str, Any]) -> dict:
+        key = self._key(args) + json.dumps(looked, sort_keys=True)
         held = self._plans.get(key)
         if held and time.monotonic() - held[0] < 20:
             return held[1]
-        out = await ask({"op": "plan", "document": document or args.get("document") or "", "ops": args.get("ops")}, PLAN_S)
+        out = await ask({"op": "plan", "document": looked.get("path") or looked.get("name") or "", "looked": looked,
+                         "ops": args.get("ops")}, PLAN_S)
         if len(self._plans) > 32:
             self._plans.clear()
         self._plans[key] = (time.monotonic(), out)
@@ -431,18 +550,17 @@ class WordLiveEditTool(Tool):
     async def spend_check(self, args: dict[str, Any], ctx: ToolContext) -> "SpendCheck | None":
         """A change that replaces more than three paragraphs is shown on a
         card even when edits are already allowed in this chat. Everything else
-        follows the ordinary approval."""
+        follows the ordinary approval. H-23: worked out for the document the
+        look read; with none read, no card (execute says why)."""
         if not isinstance(args.get("ops"), list) or not args["ops"]:
             return None
-        key = self._key(args)
-        self._targets.pop(key, None)  # each call's card names its document afresh
-        out = await self._plan(args)
-        if not out.get("ok"):
+        looked, _why = looked_for(ctx, _LOOKS, args.get("document"), thing="document")
+        if looked is None:
             return None  # execute says why
-        if out.get("path"):
-            if len(self._targets) > 64:
-                self._targets.pop(next(iter(self._targets)))
-            self._targets[key] = str(out["path"])
+        _keep_looked(self._looked, args, looked)
+        out = await self._plan(args, looked)
+        if not out.get("ok") or other_document(out, looked, program="Word", thing="document"):
+            return None  # execute says why
         if await asyncio.to_thread(_read_refusal, str(out.get("path") or "")):
             return None
         n = int(out.get("paragraphs") or 0)
@@ -487,8 +605,14 @@ class WordLiveEditTool(Tool):
         if not isinstance(ops, list) or not ops:
             return ToolResult(ok=False, error="give the steps to make in 'ops'")
         await asyncio.to_thread(sweep, ctx.config.home)
-        # The document the card was shown for, not "whichever is in front now".
-        plan = await self._plan(args, self._targets.pop(self._key(args), ""))
+        # H-23: the document the look read (as the card was shown for it),
+        # never "whichever is in front now"; with none read, nothing is asked.
+        looked = _take_looked(self._looked, args)
+        if looked is None:
+            looked, why = looked_for(ctx, _LOOKS, args.get("document"), thing="document")
+            if looked is None:
+                return self._unchanged(ctx, why)
+        plan = await self._plan(args, looked)
         # A refusal can quote the document's words: for a document in a folder
         # Jarvis may not read, only that is said.
         bad = await asyncio.to_thread(_read_refusal, str(plan.get("path") or ""))
@@ -496,10 +620,15 @@ class WordLiveEditTool(Tool):
             return self._unchanged(ctx, bad)
         if not plan.get("ok"):
             return self._unchanged(ctx, str(plan.get("error") or NO_ANSWER))
+        other = other_document(plan, looked, program="Word", thing="document")
+        if other:
+            return self._unchanged(ctx, other)
         name = str(plan.get("document") or "document")
         self._plans.clear()
-        out = await ask({"op": "apply", "document": plan.get("path") or args.get("document") or "", "ops": ops,
-                         "undo_path": held["undo_path"]}, APPLY_S)
+        # The child changes ONLY the document the look read, and refuses when
+        # it is gone or (a look of the one in front) no longer in front.
+        out = await ask({"op": "apply", "document": looked.get("path") or looked.get("name") or "", "looked": looked,
+                         "ops": ops, "undo_path": held["undo_path"]}, APPLY_S)
         if out.get("timed_out"):
             if not await asyncio.to_thread(lambda: Path(held["undo_path"]).is_file()):
                 # The child writes its undo record before its first step: with
@@ -718,6 +847,9 @@ REMOVE_CARD = (
     "In the deck open in PowerPoint: this removes {what}. This cannot be undone; "
     "a copy of the deck as it is now is kept first."
 )
+#: The child's refusals that no card can change: a removal refused for one of
+#: these gets no card. H-23: the deck the look read gone, or no longer in front.
+_NO_REMOVAL_CARD = frozenset({"bad_step", "looked_gone", "looked_moved"})
 
 
 def is_removal(ops: Any) -> bool:
@@ -932,6 +1064,11 @@ class SlidesLiveLookTool(Tool):
         out = await ask(req, LOOK_S)
         if not out.get("ok"):
             return ToolResult(ok=False, error=str(out.get("error") or PPT_NO_ANSWER))
+        deck = out.get("deck")
+        if isinstance(deck, dict):
+            # H-23: the deck this look read is the one a change lands on.
+            note_look(ctx, _DECK_LOOKS, path=str(deck.get("path") or ""), name=str(deck.get("presentation") or ""),
+                      front=args.get("presentation") in (None, ""))
         await asyncio.to_thread(hide_unreadable_deck, out)
         data = {k: out[k] for k in ("powerpoint_open", "presentations", "deck", "protected_view") if k in out}
         return ToolResult(ok=True, output=render_slides_look(out), data=data)
@@ -966,7 +1103,7 @@ class SlidesLiveEditTool(Tool):
     input_schema = {
         "type": "object",
         "properties": {
-            "presentation": {"type": "string", "description": "File name or full path of an open deck (default: the one in front)"},
+            "presentation": {"type": "string", "description": "File name or full path of a deck a look read (default: the one the last look read; a change lands only there)"},
             "ops": {
                 "type": "array",
                 "description": "The steps (at most 30)",
@@ -993,20 +1130,21 @@ class SlidesLiveEditTool(Tool):
         # capture_undo -> execute hand-off (the word_live_edit pattern).
         self._pending: dict[int, dict[str, str]] = {}
         self._plans: dict[str, tuple[float, dict]] = {}
-        # The deck a call's card was shown for (its full path).
-        self._targets: dict[str, str] = {}
+        # H-23: the deck the look read, as the card was worked out for
+        # (spend_check -> execute, the same args object).
+        self._looked: dict[int, tuple[dict[str, Any], dict[str, Any]]] = {}
 
     @staticmethod
     def _key(args: dict[str, Any]) -> str:
         return json.dumps([args.get("presentation"), args.get("ops")], sort_keys=True, default=str)
 
-    async def _plan(self, args: dict[str, Any], presentation: str = "") -> dict:
-        key = self._key(args)
+    async def _plan(self, args: dict[str, Any], looked: dict[str, Any]) -> dict:
+        key = self._key(args) + json.dumps(looked, sort_keys=True)
         held = self._plans.get(key)
         if held and time.monotonic() - held[0] < 20:
             return held[1]
-        out = await ask({"op": "plan", "app": "powerpoint", "presentation": presentation or args.get("presentation") or "",
-                         "ops": args.get("ops")}, PLAN_S)
+        out = await ask({"op": "plan", "app": "powerpoint", "presentation": looked.get("path") or looked.get("name") or "",
+                         "looked": looked, "ops": args.get("ops")}, PLAN_S)
         if len(self._plans) > 32:
             self._plans.clear()
         self._plans[key] = (time.monotonic(), out)
@@ -1016,23 +1154,26 @@ class SlidesLiveEditTool(Tool):
         """Two cards shown even when edits are already allowed: a removal
         (Allow once only, every time, decided by the steps), and a change of
         the words of more than three shapes. Everything else follows the
-        ordinary approval."""
+        ordinary approval. H-23: worked out for the deck the look read; with
+        none read, or that deck gone or no longer in front, no card (nothing
+        will be changed; execute says why)."""
         if not isinstance(args.get("ops"), list) or not args["ops"]:
             return None
-        key = self._key(args)
-        self._targets.pop(key, None)  # each call's card names its deck afresh
-        out = await self._plan(args)
-        if out.get("ok") and out.get("path"):
-            if len(self._targets) > 64:
-                self._targets.pop(next(iter(self._targets)))
-            self._targets[key] = str(out["path"])
+        looked, _why = looked_for(ctx, _DECK_LOOKS, args.get("presentation"), thing="deck")
+        if looked is None:
+            return None
+        _keep_looked(self._looked, args, looked)
+        out = await self._plan(args, looked)
+        if other_document(out, looked, program="PowerPoint", thing="deck"):
+            return None
         hidden = bool(out.get("path")) and bool(await asyncio.to_thread(_read_refusal, str(out.get("path") or "")))
-        if is_removal(args["ops"]) and ((not out.get("ok") and out.get("code") == "bad_step") or (out.get("ok") and hidden)):
+        if is_removal(args["ops"]) and ((not out.get("ok") and out.get("code") in _NO_REMOVAL_CARD) or (out.get("ok") and hidden)):
             # Refused for the steps themselves (a removal mixed with other
-            # steps, one without its slide's id, two on one slide), or a deck
-            # open from a folder Jarvis may not read: refused again however
-            # long the card waits, so no card promises a removal that will
-            # never happen; execute says why.
+            # steps, one without its slide's id, two on one slide), for the
+            # deck the look read being gone or no longer in front (H-23), or
+            # a deck open from a folder Jarvis may not read: refused again
+            # however long the card waits, so no card promises a removal
+            # that will never happen; execute says why.
             return None
         if is_removal(args["ops"]):
             words = REMOVE_CARD.format(what=_removed_words(args["ops"]))
@@ -1083,13 +1224,22 @@ class SlidesLiveEditTool(Tool):
         if not isinstance(ops, list) or not ops:
             return ToolResult(ok=False, error="give the steps to make in 'ops'")
         await asyncio.to_thread(sweep, ctx.config.home)
-        # The deck the card was shown for, not "whichever is in front now".
-        plan = await self._plan(args, self._targets.pop(self._key(args), ""))
+        # H-23: the deck the look read (as the card was shown for it), never
+        # "whichever is in front now"; with none read, nothing is asked.
+        looked = _take_looked(self._looked, args)
+        if looked is None:
+            looked, why = looked_for(ctx, _DECK_LOOKS, args.get("presentation"), thing="deck")
+            if looked is None:
+                return self._unchanged(ctx, why)
+        plan = await self._plan(args, looked)
         bad = await asyncio.to_thread(_read_refusal, str(plan.get("path") or ""))
         if bad:
             return self._unchanged(ctx, bad)
         if not plan.get("ok"):
             return self._unchanged(ctx, str(plan.get("error") or PPT_NO_ANSWER))
+        other = other_document(plan, looked, program="PowerPoint", thing="deck")
+        if other:
+            return self._unchanged(ctx, other)
         name = str(plan.get("presentation") or "presentation")
         removal = is_removal(ops)
         copy = ""
@@ -1098,8 +1248,10 @@ class SlidesLiveEditTool(Tool):
             copy = await asyncio.to_thread(lambda: _free_copy_path(live_dir(ctx.config.home, "copies"), stamp, name))
         self._plans.clear()
         try:
-            out = await ask({"op": "apply", "app": "powerpoint", "presentation": plan.get("path") or args.get("presentation") or "",
-                             "ops": ops, "undo_path": held["undo_path"], "copy_path": copy}, APPLY_S)
+            # The child changes ONLY the deck the look read, and refuses when
+            # it is gone or (a look of the one in front) no longer in front.
+            out = await ask({"op": "apply", "app": "powerpoint", "presentation": looked.get("path") or looked.get("name") or "",
+                             "looked": looked, "ops": ops, "undo_path": held["undo_path"], "copy_path": copy}, APPLY_S)
         finally:
             if copy:
                 _release_copy_path(copy)  # written by now, or never will be (the child is gone)

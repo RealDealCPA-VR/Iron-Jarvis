@@ -15,6 +15,9 @@ Two ways to use it:
   ``FAKE_IRON_PROXY_EXIT`` (exit immediately with that code) and
 ``FAKE_IRON_PROXY_OLD`` (serve as a pre-executor Iron-Proxy: no ``features``
 on health, ``/iron/pick`` 404). In-process: ``FakeIronProxy(..., features=None)``.
+``FAKE_IRON_PROXY_HELPER`` (H-23: a file path) starts a helper whose parent
+exits at once, so it is in no process's tree; its pid is in that file before
+the fake listens, and it ends by itself within two minutes.
 
 Errors use the Iron-Proxy ``json`` dialect written by
 ``packages/proxy/src/server.ts::errorBody``: ``{"error": {"message", "code"},
@@ -568,6 +571,30 @@ class FakeIronProxy:
             self.server = None
 
 
+#: The helper: waits at most two minutes (never longer), then ends.
+_HELPER = (
+    "import time\n"
+    "end = time.monotonic() + 120\n"
+    "while time.monotonic() < end:\n"
+    "    time.sleep(0.5)\n"
+)
+
+
+def _start_orphan_helper(pid_file: str) -> None:
+    """H-23: start a helper through a middle process that exits at once, so
+    the helper's parent is gone and no tree walk from this process finds it
+    (only its Job on Windows, its session's group elsewhere, still holds it)."""
+    import subprocess
+
+    middle = (
+        "import subprocess, sys\n"
+        "p = subprocess.Popen([sys.executable, '-c', sys.argv[1], sys.argv[2]],\n"
+        "                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\n"
+        "open(sys.argv[2], 'w').write(str(p.pid))\n"
+    )
+    subprocess.run([sys.executable, "-c", middle, _HELPER, pid_file], timeout=60, check=False)
+
+
 def main(argv: list[str]) -> int:
     if "--version" in argv:
         print(FAKE_VERSION)
@@ -589,6 +616,9 @@ def main(argv: list[str]) -> int:
     delay = float(os.environ.get("FAKE_IRON_PROXY_START_DELAY") or 0)
     if delay:
         time.sleep(delay)
+    helper = os.environ.get("FAKE_IRON_PROXY_HELPER")
+    if helper:
+        _start_orphan_helper(helper)
     # v1.368.0: FAKE_IRON_PROXY_FEATURES (comma list) — a spawned fake that
     # advertises e.g. Iron-Proxy 1b1ea71's "pick-pinned,plan-usage".
     listed = [f for f in os.environ.get("FAKE_IRON_PROXY_FEATURES", "").split(",") if f.strip()]

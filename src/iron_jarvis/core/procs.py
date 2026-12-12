@@ -42,8 +42,9 @@ defects lived at every hand-rolled spawn site before this:
   assignment.
 
 Two kinds of child are deliberately different. Iron-Proxy's process must
-survive a daemon crash (the next daemon re-adopts it), so it never comes
-through here. And a child that can open WINDOWS for the user (the shell
+survive a daemon crash (the next daemon re-adopts it), so it comes through
+here with ``outlives_daemon=True`` (H-23): its job has no kill-on-close, but
+stopping it still ends its whole tree at once. And a child that can open WINDOWS for the user (the shell
 tool's ``start notepad``, a script that opens a browser) gets a job WITHOUT
 kill-on-close (``keep_windows=True``): the user's newly opened app is never
 killed with the command that opened it. Such a call that TIMES OUT or is
@@ -304,6 +305,10 @@ class _Job:
         self.closed = False
         #: Handed to the keeper (:func:`release`): the keeper alone closes it.
         self.kept = False
+        #: H-23: a child that must outlive a daemon crash (Iron-Proxy): no
+        #: kill-on-close, yet :func:`kill_tree` ends the WHOLE job and
+        #: :func:`release` only lets go of the handle (no keeper, no sweep).
+        self.outlives = False
 
     @classmethod
     def create(cls, *, kill_on_close: bool, below_normal: bool, breakaway_ok: bool = True) -> "_Job | None":
@@ -823,9 +828,15 @@ def spawn(
     no_window: bool = True,
     keep_windows: bool = False,
     breakaway_ok: bool = True,
+    outlives_daemon: bool = False,
     **popen_kw: Any,
 ) -> subprocess.Popen:
     """Start a child for a caller that streams its pipes itself.
+
+    ``outlives_daemon`` (H-23, Iron-Proxy's child): a job WITHOUT
+    kill-on-close, so a daemon that dies leaves it running for the next
+    daemon to re-adopt, while :func:`kill_tree` still ends every member at
+    once and :func:`release` only closes the handle.
 
     Same contract as ``subprocess.Popen(argv, **popen_kw)`` plus, on Windows:
     ``CREATE_NO_WINDOW`` (unless ``no_window=False`` — the shell and script
@@ -851,7 +862,9 @@ def spawn(
     flags = int(popen_kw.pop("creationflags", 0) or 0) | priority_flags(bg)
     if no_window:
         flags |= CREATE_NO_WINDOW
-    job = _Job.create(kill_on_close=not keep_windows, below_normal=bg, breakaway_ok=breakaway_ok)
+    job = _Job.create(kill_on_close=not (keep_windows or outlives_daemon), below_normal=bg, breakaway_ok=breakaway_ok)
+    if job is not None and outlives_daemon:
+        job.outlives = True
     try:
         proc = subprocess.Popen(  # noqa: S603 — callers own argv
             argv, creationflags=flags | (CREATE_SUSPENDED if job else 0), **popen_kw
@@ -899,7 +912,7 @@ def release(proc: Any, *, stop_windowless: bool = False) -> None:
     if job is None or job.closed or getattr(job, "kept", False):
         return  # a second release of a kept job must not keep it twice
     fin = getattr(proc, "_ij_job_release", None)
-    if not job.kill_on_close:
+    if not job.kill_on_close and not getattr(job, "outlives", False):
         if stop_windowless:
             _sweep_windowless(job)
         elif _windowless_members(job):
@@ -948,12 +961,13 @@ def kill_tree(proc: Any) -> None:
 
     A child from :func:`spawn` with a kill-on-close job: ``TerminateJobObject``
     — every member at once, including one that re-parented itself away from
-    the PID tree. A keep-windows job: only the members that show the user
-    nothing (see :func:`_sweep_windowless`). Anything else (no job, a job that
-    could not be made, Iron-Proxy's child): the plain tree kill."""
+    the PID tree; so does an ``outlives_daemon`` job (H-23, Iron-Proxy's
+    child). A keep-windows job: only the members that show the user nothing
+    (see :func:`_sweep_windowless`). Anything else (no job, a job that could
+    not be made): the plain tree kill."""
     job = _job_of(proc)
     if job is not None and not job.closed:
-        if not job.kill_on_close:
+        if not job.kill_on_close and not getattr(job, "outlives", False):
             _sweep_windowless(job)
             return
         if job.terminate():

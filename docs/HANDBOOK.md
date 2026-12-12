@@ -313,15 +313,21 @@ page.
 - **One budget for all of it.** A try costs the goal what every run of it
   cost: Jarvis's own and each agent's it handed work to, each priced by its
   own model. So the goal's spend and its budget cover every run of the
-  team, never Jarvis's run alone (what is not a run is listed below). The
+  team, never Jarvis's run alone (what is not a run is listed below). It
+  counts however the try ended: finished, failed, stopped by you, stopped
+  by a time limit, or cut off when Iron Jarvis closed or restarted (then
+  it is counted at the next start, once), so the budget check before the
+  next try sees it. The
   goal's list is the team's list: every agent of a try works the same items.
-  On Autonomy, **Last 24h** counts the same way: a goal's line adds up what
-  every agent's run for it spent and counts the files any of them made.
+  On Autonomy, **Last 24h** counts every agent's run too: a goal's line adds
+  up what every agent's run for it spent and counts the files any of them
+  made. It reads what each run recorded when it ended, so a try that was
+  stopped or cut off can show less there than the goal's budget counts.
 - **One failed agent fails the try.** When any agent the team handed work to
   fails, the try is a failed try, in that agent's words ("Builder failed:
   …"), and it counts toward the goal's stop after repeated failures, even if
   Jarvis wrote a result. A part you stopped yourself does not count as a
-  failure.
+  failure; a part a time limit stopped does, in that agent's words.
 - **The check reads the whole team's work.** "Done when" a file is made
   counts a file any agent of the try made.
 - **Telling you counts the whole team too.** A try you did not start
@@ -449,6 +455,11 @@ PowerPoint. The chat lists the change with **Undo**.
   (in a deck of more than 200 slides, the first 200 and the slide in front or
   asked for), the slide in front with its words and notes, and the layouts a
   new slide can have. Looking needs no card.
+- **It changes only the deck it looked at.** Every change, with a card or
+  without, lands only on the deck Jarvis looked at in this chat. If you
+  brought another deck to the front since, or closed that one, nothing is
+  changed and Jarvis says so: it looks again first. With two decks of the
+  same name open, it asks which by its full path.
 - **What it can change.** A shape's words (the new words keep the look of its
   first words), a slide's speaker notes, a copy of a slide right after it, a
   new slide with a layout the deck has, and a slide's place. It asks before it
@@ -603,6 +614,11 @@ in the Jarvis browser itself.
   email it is not done: say it in a chat on your PC or on your paired phone
   instead, or use the site's switch on the Jarvis browser card. On the Jarvis browser card the site
   shows **May run with nobody there** while it may.
+  A yes for a site is for that name only, never for the sites under it (a
+  yes for example.com is not one for mail.example.com). A site name that
+  uses letters from another alphabet, which can make it look like another
+  site's name, is shown and kept in plain letters (xn--...), and the card
+  says why.
 - **A card answered away from your PC gives no work the Jarvis browser.**
   When a chat on your PC asks to make a schedule, a rule or a goal that uses
   the Jarvis browser and you answer its card from your phone or from
@@ -5356,6 +5372,9 @@ letter I have open in Word" or, while Word is open, "this paragraph".
   before it changes anything, like any other change. A change of more than
   three paragraphs shows its card first even when you allowed changes for
   the chat (**Don't ask** skips it).
+- Every change lands only on the document Jarvis read in this chat, with
+  a card or without. If you brought another document to the front since, or closed that
+  one, nothing is changed and Jarvis says so: it reads again first.
 - It changes the text in place and keeps its look: the paragraph's style and
   its formatting stay. It can also add a paragraph after one, set a heading
   style, or change one table cell.

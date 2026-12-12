@@ -1,0 +1,367 @@
+"""H-23, item 4: a live Office change lands ONLY on the document its look
+read, in PowerPoint and in Word, carded or not.
+
+32-b's validator: two decks open with the same slides, the look read one,
+the other came to the front before the change, and a one-shape change (no
+card) landed in the one in front. The card's own target was worked out from
+"whichever is in front" when the card was planned, so every call that showed
+no card, or planned after the user switched, went to the wrong deck.
+
+Now each look remembers, per conversation, the document it read (its full
+place, and whether it was "the one in front"); a change names it to the child
+(``looked``) and the child changes only that one: gone, or (a look of the one
+in front) no longer in front, it refuses before anything is changed and the
+reply leads "NOTHING WAS CHANGED". A change with no look in the chat asks for
+one. Through the daemon's REAL tools talking to the child's REAL logic
+(``office_worker.answer``) in this process, over the suite's stand-in deck and
+document (``FakePres``, ``FakeDoc``): never real Office, never a child.
+
+Also two breaks that stayed green in 32-b: the child is asked OFF the event
+loop (``office_live.ask``), and a change tool's answer is fenced as outside
+text (it quotes the document's words).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from iron_jarvis import office_worker as W
+from iron_jarvis.documents import office_live as O
+
+from tests.test_leap32a_word_live import TEXT, FakeDoc
+from tests.test_leap32b_slides_live import BODY_OLD, SET_BODY, FakePres, _App, _ctx
+
+#: Places spelled for the computer the test runs on (C:\Work\... on Windows,
+#: /Work/... on Linux).
+WORK = Path(os.path.abspath(os.sep)) / "Work"
+DECK, DECK_V2 = str(WORK / "Deck.pptx"), str(WORK / "Deck v2.pptx")
+LETTER, LETTER_V2 = str(WORK / "Letter.docx"), str(WORK / "Letter v2.docx")
+BODY_NOW = BODY_OLD.replace("\n", "\r")
+P2_OLD = "We are writing about the schedule."
+REWRITE_P2 = {"op": "replace_range", "start": 17, "end": 51, "expect": P2_OLD, "text": "The schedule moved."}
+
+
+def _windows(monkeypatch):
+    """The child's ``answer`` as it runs on Windows, with a stand-in for its
+    COM bridge, so it reads the same on every computer the suite runs on."""
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(W, "_com", lambda: (SimpleNamespace(CoInitialize=lambda: None, CoUninitialize=lambda: None), None))
+
+
+def _child(monkeypatch) -> "list[dict]":
+    asked: list[dict] = []
+
+    def child(request, timeout):
+        asked.append(json.loads(json.dumps(request)))
+        return json.loads(json.dumps(W.answer(json.loads(json.dumps(request)))))
+
+    monkeypatch.setattr(O, "_ask_worker", child)
+    return asked
+
+
+def _decks(monkeypatch, order: list) -> "list[dict]":
+    """PowerPoint with the decks in ``order``, front-most first, read afresh
+    on every request (the user can bring another to the front between them)."""
+    _windows(monkeypatch)
+    monkeypatch.setattr(W, "_ppt", lambda: (_App(), list(order), []))
+    return _child(monkeypatch)
+
+
+class _Doc(FakeDoc):
+    def __init__(self, full: str) -> None:
+        super().__init__(TEXT, full)
+        self.Name = full.replace("\\", "/").rsplit("/", 1)[-1]
+        self.ActiveWindow = SimpleNamespace(Selection=SimpleNamespace(Start=17, End=51))
+
+
+def _docs(monkeypatch, order: list) -> "list[dict]":
+    _windows(monkeypatch)
+    monkeypatch.setattr(W, "_docs", lambda: ([(d.Application, d) for d in order], [], True))
+    return _child(monkeypatch)
+
+
+async def _change(tool, args, ctx):
+    """A change as the registry makes it: card check, undo record, change."""
+    check = await tool.spend_check(args, ctx)
+    await tool.capture_undo(args, ctx)
+    return check, await tool.execute(args, ctx)
+
+
+def _body_of(p) -> str:
+    return p.shape(2, 2).chars.text
+
+
+# --------------------------------------------------------------- PowerPoint --
+
+
+async def test_a_one_shape_change_never_lands_on_the_deck_that_came_to_the_front(monkeypatch, tmp_path):
+    """The validator's probe, now refused: the look read Deck, Deck v2 (the
+    same slides) came to the front, a one-shape change (no card): NEITHER deck
+    changes and the reply says why. Looked at again, the change lands on the
+    deck the new look read. MUTATION (red): the child finds the deck as
+    before (``_deck_of`` -> ``_find_deck``); the daemon plans for "the one in
+    front" (``looked`` dropped from the request)."""
+    mine, copy = FakePres(DECK), FakePres(DECK_V2)
+    order = [mine, copy]
+    asked = _decks(monkeypatch, order)
+    ctx = _ctx(tmp_path)
+    assert (await O.SlidesLiveLookTool().execute({"slide": 2}, ctx)).ok
+    order.reverse()  # the user brings Deck v2 to the front before the change
+    tool = O.SlidesLiveEditTool()
+    check, res = await _change(tool, {"ops": [dict(SET_BODY)]}, ctx)
+    assert check is None, "a one-shape change shows no card"
+    assert not res.ok and res.error.startswith(O.SLIDES_UNCHANGED_LEAD), res
+    assert "'Deck.pptx', the deck the look read, is no longer the one in front in PowerPoint" in res.error, res.error
+    assert "'Deck v2.pptx' is in front now" in res.error
+    assert _body_of(mine) == _body_of(copy) == BODY_NOW, "neither deck changed"
+    assert all(r["looked"] == {"path": DECK, "name": "Deck.pptx", "front": True}
+               for r in asked if r["op"] in ("plan", "apply")), asked
+
+    assert (await O.SlidesLiveLookTool().execute({"slide": 2}, ctx)).ok
+    _check, res = await _change(tool, {"ops": [dict(SET_BODY)]}, ctx)
+    assert res.ok, res.error
+    assert _body_of(copy) != BODY_NOW and _body_of(mine) == BODY_NOW, "only the deck the second look read"
+
+
+async def test_a_carded_removal_from_a_deck_no_longer_in_front_gets_no_card_and_removes_nothing(monkeypatch, tmp_path):
+    """Carded or not: a removal (always carded) from the deck the look read,
+    now behind another, shows no card (it would be refused however long the
+    card waited) and removes nothing from either deck."""
+    mine, copy = FakePres(DECK), FakePres(DECK_V2)
+    order = [mine, copy]
+    _decks(monkeypatch, order)
+    ctx = _ctx(tmp_path)
+    await O.SlidesLiveLookTool().execute({"slide": 3}, ctx)
+    order.reverse()
+    check, res = await _change(O.SlidesLiveEditTool(), {"ops": [{"op": "delete_slide", "slide": 3, "id": 258, "expect": "Thanks"}]}, ctx)
+    assert check is None and not res.ok and res.error.startswith(O.SLIDES_UNCHANGED_LEAD), (check, res)
+    assert mine.ids() == copy.ids() == [256, 257, 258] and not mine.copies and not copy.copies
+
+
+async def test_the_card_names_the_deck_the_look_read_and_the_change_lands_there(monkeypatch, tmp_path):
+    """A removal looked at while Deck was in front: the card names Deck, and
+    the change, made while it is still in front, removes the slide from Deck
+    only."""
+    mine, copy = FakePres(DECK), FakePres(DECK_V2)
+    _decks(monkeypatch, [mine, copy])
+    ctx = _ctx(tmp_path)
+    await O.SlidesLiveLookTool().execute({}, ctx)
+    check, res = await _change(O.SlidesLiveEditTool(), {"ops": [{"op": "delete_slide", "slide": 3, "id": 258, "expect": "Thanks"}]}, ctx)
+    assert check.ask and check.words.startswith("In Deck.pptx, open in PowerPoint: this removes slide 3"), check
+    assert res.ok, res.error
+    assert mine.ids() == [256, 257] and copy.ids() == [256, 257, 258]
+
+
+async def test_a_deck_moved_behind_while_the_card_waited_is_not_changed(monkeypatch, tmp_path):
+    """The child checks again when it CHANGES, not only when it plans: the
+    plan behind the card found Deck in front, the user brought Deck v2 to the
+    front while the card waited, and the change (its plan reused) changes
+    neither deck. MUTATION (red): the change's request without ``looked``
+    (it then goes to Deck by its place though Deck is no longer in front)."""
+    mine, copy = FakePres(DECK), FakePres(DECK_V2)
+    order = [mine, copy]
+    asked = _decks(monkeypatch, order)
+    ctx = _ctx(tmp_path)
+    await O.SlidesLiveLookTool().execute({"slide": 2}, ctx)
+    tool = O.SlidesLiveEditTool()
+    args = {"ops": [dict(SET_BODY)]}
+    assert await tool.spend_check(args, ctx) is None
+    order.reverse()  # while the card (here: the ordinary approval) waits
+    await tool.capture_undo(args, ctx)
+    res = await tool.execute(args, ctx)
+    assert [r["op"] for r in asked] == ["look", "plan", "apply"], "the plan was reused; the change checked again"
+    assert not res.ok and "no longer the one in front" in res.error, res
+    assert _body_of(mine) == _body_of(copy) == BODY_NOW
+
+
+async def test_a_closed_deck_is_never_replaced_by_the_one_open_now(monkeypatch, tmp_path):
+    mine, copy = FakePres(DECK), FakePres(DECK_V2)
+    order = [mine, copy]
+    _decks(monkeypatch, order)
+    ctx = _ctx(tmp_path)
+    await O.SlidesLiveLookTool().execute({}, ctx)
+    order.remove(mine)  # the user closed the deck the look read
+    _check, res = await _change(O.SlidesLiveEditTool(), {"ops": [dict(SET_BODY)]}, ctx)
+    assert not res.ok and "'Deck.pptx', the deck the look read, is no longer open in PowerPoint" in res.error, res
+    assert _body_of(copy) == BODY_NOW
+
+
+async def test_a_deck_the_look_named_is_changed_though_another_is_in_front(monkeypatch, tmp_path):
+    """The look NAMED its deck (it did not read "the one in front"): the
+    change lands on that deck, by its place, wherever it is in the order. A
+    change naming a deck no look read asks for a look."""
+    mine, copy = FakePres(DECK), FakePres(DECK_V2)
+    _decks(monkeypatch, [copy, mine])
+    ctx = _ctx(tmp_path)
+    await O.SlidesLiveLookTool().execute({"presentation": "Deck.pptx"}, ctx)
+    _check, res = await _change(O.SlidesLiveEditTool(), {"presentation": "Deck.pptx", "ops": [dict(SET_BODY)]}, ctx)
+    assert res.ok, res.error
+    assert _body_of(mine) != BODY_NOW and _body_of(copy) == BODY_NOW
+    _check, res = await _change(O.SlidesLiveEditTool(), {"presentation": "Deck v2.pptx", "ops": [dict(SET_BODY)]}, ctx)
+    assert not res.ok and "'Deck v2.pptx' is not a deck a look read in this chat" in res.error, res
+    assert _body_of(copy) == BODY_NOW
+
+
+async def test_a_change_with_no_look_in_the_chat_asks_nothing_of_powerpoint(monkeypatch, tmp_path):
+    """MUTATION (red): fall back to "the one in front" when no look was
+    made. A look in ANOTHER chat is not this chat's look."""
+    mine = FakePres(DECK)
+    asked = _decks(monkeypatch, [mine])
+    other_chat = _ctx(tmp_path)
+    other_chat.thread_id = "another chat"
+    await O.SlidesLiveLookTool().execute({}, other_chat)
+    asked.clear()
+    check, res = await _change(O.SlidesLiveEditTool(), {"ops": [dict(SET_BODY)]}, _ctx(tmp_path))
+    assert check is None and not res.ok and res.error == f"{O.SLIDES_UNCHANGED_LEAD} {O.NO_LOOK_WORDS['deck']}", res
+    assert asked == [] and _body_of(mine) == BODY_NOW
+
+
+# --------------------------------------------------------------------- Word --
+
+
+async def test_a_word_change_never_lands_on_the_document_that_came_to_the_front(monkeypatch, tmp_path):
+    """The same in Word: two letters with the same words, the look read
+    Letter, Letter v2 came to the front: neither changes. Looked at again, the
+    change lands on the one the new look read. MUTATION (red): the child finds
+    the document as before (``_doc_of`` -> ``_find_doc``)."""
+    mine, copy = _Doc(LETTER), _Doc(LETTER_V2)
+    order = [mine, copy]
+    asked = _docs(monkeypatch, order)
+    ctx = _ctx(tmp_path)
+    assert (await O.WordLiveLookTool().execute({}, ctx)).ok
+    order.reverse()
+    tool = O.WordLiveEditTool()
+    check, res = await _change(tool, {"ops": [dict(REWRITE_P2)]}, ctx)
+    assert check is None and not res.ok and res.error.startswith(O.UNCHANGED_LEAD), res
+    assert "'Letter.docx', the document the look read, is no longer the one in front in Word" in res.error, res.error
+    assert mine.text == copy.text == TEXT
+    assert all(r["looked"]["path"] == LETTER for r in asked if r["op"] in ("plan", "apply"))
+
+    await O.WordLiveLookTool().execute({}, ctx)
+    _check, res = await _change(tool, {"ops": [dict(REWRITE_P2)]}, ctx)
+    assert res.ok, res.error
+    assert "The schedule moved." in copy.text and mine.text == TEXT
+
+
+async def test_a_closed_word_document_is_never_replaced_and_no_look_asks_nothing(monkeypatch, tmp_path):
+    mine, copy = _Doc(LETTER), _Doc(LETTER_V2)
+    order = [mine, copy]
+    asked = _docs(monkeypatch, order)
+    check, res = await _change(O.WordLiveEditTool(), {"ops": [dict(REWRITE_P2)]}, _ctx(tmp_path))
+    assert check is None and res.error == f"{O.UNCHANGED_LEAD} {O.NO_LOOK_WORDS['document']}" and asked == [], res
+    await O.WordLiveLookTool().execute({}, _ctx(tmp_path))
+    order.remove(mine)
+    _check, res = await _change(O.WordLiveEditTool(), {"ops": [dict(REWRITE_P2)]}, _ctx(tmp_path))
+    assert not res.ok and "'Letter.docx', the document the look read, is no longer open in Word" in res.error, res
+    assert copy.text == TEXT
+
+
+async def test_a_word_document_moved_behind_while_the_card_waited_is_not_changed(monkeypatch, tmp_path):
+    """MUTATION (red): Word's change request without ``looked``."""
+    mine, copy = _Doc(LETTER), _Doc(LETTER_V2)
+    order = [mine, copy]
+    asked = _docs(monkeypatch, order)
+    ctx = _ctx(tmp_path)
+    await O.WordLiveLookTool().execute({}, ctx)
+    tool = O.WordLiveEditTool()
+    args = {"ops": [dict(REWRITE_P2)]}
+    await tool.spend_check(args, ctx)
+    order.reverse()
+    await tool.capture_undo(args, ctx)
+    res = await tool.execute(args, ctx)
+    assert [r["op"] for r in asked] == ["look", "plan", "apply"]
+    assert not res.ok and "no longer the one in front" in res.error and mine.text == copy.text == TEXT, res
+
+
+async def test_a_change_never_moves_to_a_document_a_later_look_read_while_its_card_waited(monkeypatch, tmp_path):
+    """The card was worked out for the document the look read; a look of
+    ANOTHER document made while the card waited (the same chat) does not move
+    the change: it lands where the card said."""
+    mine, copy = _Doc(LETTER), _Doc(LETTER_V2)
+    _docs(monkeypatch, [mine, copy])
+    ctx = _ctx(tmp_path)
+    await O.WordLiveLookTool().execute({}, ctx)
+    tool = O.WordLiveEditTool()
+    args = {"ops": [dict(REWRITE_P2)]}
+    await tool.spend_check(args, ctx)
+    await O.WordLiveLookTool().execute({"document": "Letter v2.docx"}, ctx)
+    await tool.capture_undo(args, ctx)
+    res = await tool.execute(args, ctx)
+    assert res.ok and "The schedule moved." in mine.text and copy.text == TEXT, res
+
+
+async def test_a_name_two_looked_documents_share_is_never_guessed(monkeypatch, tmp_path):
+    """Two letters called Letter.docx in two folders, both looked at: a change
+    naming "Letter.docx" changes neither and asks for the full path; naming
+    the full path changes only that one."""
+    other = str(Path(os.path.abspath(os.sep)) / "Other" / "Letter.docx")
+    mine, theirs = _Doc(LETTER), _Doc(other)
+    _docs(monkeypatch, [mine, theirs])
+    ctx = _ctx(tmp_path)
+    await O.WordLiveLookTool().execute({"document": other}, ctx)
+    await O.WordLiveLookTool().execute({"document": LETTER}, ctx)
+    _check, res = await _change(O.WordLiveEditTool(), {"document": "Letter.docx", "ops": [dict(REWRITE_P2)]}, ctx)
+    assert not res.ok and "More than one document a look read in this chat is called 'Letter.docx'" in res.error, res
+    assert mine.text == theirs.text == TEXT
+    _check, res = await _change(O.WordLiveEditTool(), {"document": other, "ops": [dict(REWRITE_P2)]}, ctx)
+    assert res.ok and "The schedule moved." in theirs.text and mine.text == TEXT, res
+
+
+async def test_an_answer_for_another_document_than_the_look_read_is_refused(monkeypatch, tmp_path):
+    """A belt beside the child's own check: a plan answered for another place
+    than the look read is never followed by a change."""
+    asked: list[str] = []
+    look = {"ok": True, "word_open": True, "protected_view": [], "documents": [],
+            "selection": {"document": "Letter.docx", "path": LETTER, "start": 17, "end": 51, "text": P2_OLD}}
+    plan = {"ok": True, "document": "Letter v2.docx", "path": LETTER_V2, "paragraphs": 1, "steps": []}
+
+    def child(request, timeout):
+        asked.append(request["op"])
+        return json.loads(json.dumps(look if request["op"] == "look" else plan))
+
+    monkeypatch.setattr(O, "_ask_worker", child)
+    await O.WordLiveLookTool().execute({}, _ctx(tmp_path))
+    res = await O.WordLiveEditTool().execute({"ops": [dict(REWRITE_P2)]}, _ctx(tmp_path))
+    assert not res.ok and "Word answered for 'Letter v2.docx', not 'Letter.docx'" in res.error, res
+    assert "apply" not in asked
+
+
+# ------------------------------------------------------- the two green breaks --
+
+
+async def test_the_child_is_asked_off_the_event_loop(monkeypatch):
+    """``ask`` hands the child's request to a worker thread: on the loop, a
+    request waits up to its time limit and freezes the daemon. MUTATION
+    (red): ``return _ask_worker(request, timeout)`` straight from ``ask``."""
+    seen: list[bool] = []
+
+    def child(request, timeout):
+        try:
+            asyncio.get_running_loop()
+            seen.append(True)
+        except RuntimeError:
+            seen.append(False)
+        return {"ok": True}
+
+    monkeypatch.setattr(O, "_ask_worker", child)
+    assert await O.ask({"op": "look"}, 1.0) == {"ok": True}
+    assert seen == [False], "the child was asked on the event loop"
+
+
+@pytest.mark.parametrize("tool", [O.WordLiveEditTool(), O.SlidesLiveEditTool()], ids=["word", "powerpoint"])
+async def test_a_change_tools_answer_is_fenced_as_outside_text(tool):
+    """The answer quotes the document's own words (before -> after), so the
+    chat lanes fence it like any outside text (``_fence_tool_output``).
+    MUTATION (red): drop ``returns_untrusted_content`` from the tool."""
+    from iron_jarvis.daemon.chat_turn import _fence_tool_output
+
+    answer = "Changed Deck.pptx.\nwhat changed (before -> after):\n  slide 2: Grow the list -> Grow it"
+    fenced = await _fence_tool_output(None, {}, {}, tool.name, tool, answer)
+    assert fenced != answer and answer in fenced, fenced

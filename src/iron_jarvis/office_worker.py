@@ -395,6 +395,45 @@ def _find_doc(docs: "list[tuple[Any, Any]]", ref: Any, protected: "list[str]", *
     return hits[0]
 
 
+def _looked_doc(docs: "list[tuple[Any, Any]]", looked: dict, protected: "list[str]", *, program: str = "Word",
+                thing: str = "document", none_code: str = "no_word", stem: Any = None) -> "tuple[Any, Any]":
+    """H-23: the document the daemon's look READ, and only it: open from
+    exactly the place the look named (by its name only for a stand-in that
+    gave no place). Gone: refused. A look of "the one in front" (``front``)
+    whose document is no longer in front: refused, never moved to the one in
+    front now. Before anything is changed."""
+    stem = stem or doc_stem
+    path = str(looked.get("path") or "").strip()
+    name = str(looked.get("name") or "").strip() or os.path.basename(path)
+    if not docs:
+        if protected:
+            raise Refusal(f"The only {thing} open in {program} is in Protected View. Press Enable Editing in {program} first.", "protected_view")
+        raise Refusal(f"No {thing} is open in {program} on this PC. Open it in {program} first.", none_code)
+    if path:
+        hits = [(a, d) for a, d in docs if _same_path(str(d.FullName), path)]
+    else:
+        hits = [(a, d) for a, d in docs if str(d.Name).lower() == name.lower()]
+    if not hits:
+        if any(p == name or stem(p) == stem(name) for p in protected):
+            raise Refusal(f"'{name}' is open in Protected View. Press Enable Editing in {program} first.", "protected_view")
+        raise Refusal(f"'{name}', the {thing} the look read, is no longer open in {program}. Look again.", "looked_gone")
+    if len(hits) > 1:
+        raise Refusal(f"More than one open {thing} is called '{name}'. Give its full path.", "ambiguous_document")
+    if looked.get("front") and hits[0][1] is not docs[0][1]:
+        raise Refusal(f"'{name}', the {thing} the look read, is no longer the one in front in {program} "
+                      f"('{docs[0][1].Name}' is in front now). Look again before changing it.", "looked_moved")
+    return hits[0]
+
+
+def _doc_of(req: dict, docs: "list[tuple[Any, Any]]", protected: "list[str]") -> "tuple[Any, Any]":
+    """The document a plan or a change is for: the one the look read when the
+    daemon names it (``looked``, H-23), else as ``document`` names it."""
+    looked = req.get("looked")
+    if isinstance(looked, dict):
+        return _looked_doc(docs, looked, protected)
+    return _find_doc(docs, req.get("document"), protected)
+
+
 def _guard_doc(doc: Any) -> None:
     if bool(doc.ReadOnly):
         raise Refusal(f"'{doc.Name}' is open read-only in Word, so it cannot be changed.", "read_only")
@@ -1070,7 +1109,7 @@ def _checked(doc: Any, cx: Cx, ops: "list[dict]") -> None:
 def op_plan(req: dict) -> dict:
     ops = check_steps(req.get("ops"))
     docs, protected, _running = _docs()
-    app, doc = _find_doc(docs, req.get("document"), protected)
+    app, doc = _doc_of(req, docs, protected)
     _guard_doc(doc)
     cx = Cx(app, doc, planning=True)
     _checked(doc, cx, ops)
@@ -1103,7 +1142,7 @@ class _Record:
 def op_apply(req: dict) -> dict:
     ops = check_steps(req.get("ops"))
     docs, protected, _running = _docs()
-    app, doc = _find_doc(docs, req.get("document"), protected)
+    app, doc = _doc_of(req, docs, protected)
     _guard_doc(doc)
     # Everything is checked before anything is changed.
     _checked(doc, Cx(app, doc, planning=True), ops)
@@ -1539,6 +1578,16 @@ def _ppt() -> "tuple[Any, list[Any], list[str]]":
 def _find_deck(ref: Any, *, exact: bool = False) -> "tuple[Any, Any]":
     app, decks, protected = _ppt()
     return _find_doc([(app, p) for p in decks], ref, protected, exact=exact, stem=deck_stem, **_PPT_FIND)
+
+
+def _deck_of(req: dict) -> "tuple[Any, Any]":
+    """The deck a plan or a change is for: the one the look read when the
+    daemon names it (``looked``, H-23), else as ``presentation`` names it."""
+    looked = req.get("looked")
+    if isinstance(looked, dict):
+        app, decks, protected = _ppt()
+        return _looked_doc([(app, p) for p in decks], looked, protected, stem=deck_stem, **{**_PPT_FIND, "thing": "deck"})
+    return _find_deck(req.get("presentation"))
 
 
 def _guard_deck(pres: Any) -> None:
@@ -2477,7 +2526,7 @@ def _slides_checked(pres: Any, cx: SlideCx, ops: "list[dict]") -> None:
 
 def op_slides_plan(req: dict) -> dict:
     ops = check_slide_steps(req.get("ops"))
-    _app, pres = _find_deck(req.get("presentation"))
+    _app, pres = _deck_of(req)
     _guard_deck(pres)
     cx = SlideCx(pres, planning=True)
     _slides_checked(pres, cx, ops)
@@ -2501,7 +2550,7 @@ def _keep_copy(pres: Any, path: str) -> None:
 
 def op_slides_apply(req: dict) -> dict:
     ops = check_slide_steps(req.get("ops"))
-    _app, pres = _find_deck(req.get("presentation"))
+    _app, pres = _deck_of(req)
     _guard_deck(pres)
     # Everything is checked before anything is changed.
     _slides_checked(pres, SlideCx(pres, planning=True), ops)
