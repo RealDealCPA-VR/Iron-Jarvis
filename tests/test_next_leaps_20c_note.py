@@ -7,8 +7,10 @@ yet" at the FOOT of Improvements: listed, never waiting (in no count).
 
 * "Copy for the makers" copies ``misses.note_text``: the group's title, its
   count and the lookup's own words ONLY. Never the owner's own message,
-  never a client's name (the wall's name list), never a name, never a secret
-  (masked again). Nothing is sent anywhere by Iron Jarvis (D-20.2).
+  never a client on the list (the wall's name list, in any case, checked on
+  each WHOLE way before it is cut), never a secret (masked again); a name
+  written with a capital partway through is left out too (one on a way's
+  first word is not seen). Nothing is sent anywhere by Iron Jarvis (D-20.2).
 * With an Iron Jarvis source folder named (idea 21), "Build it tonight"
   makes it a fix to Iron Jarvis itself and queues it through 21-b's queue:
   the same gate (each refusal in one sentence that names Build it tonight),

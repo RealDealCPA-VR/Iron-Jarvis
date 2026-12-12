@@ -145,7 +145,9 @@ times: send a fax". It waits for nothing, so it is in no count.
   more), names a client on your list (in any case), has a name written
   with a capital partway through, or reads like an order to a model is left
   out, and the note says how many were; anything that looks like a password
-  or a key is hidden. Iron Jarvis
+  or a key is hidden. Each way is checked in full before a long one is
+  shortened, and it is shortened where a word ends. If the note cannot be
+  checked just now, nothing is copied or queued, and it says so. Iron Jarvis
   sends nothing: you send it yourself, or not at all.
 - **Build it tonight.** If you have named a copy of Iron Jarvis's source
   code (Settings › System, **Iron Jarvis source folder**), the note has a
