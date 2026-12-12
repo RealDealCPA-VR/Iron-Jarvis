@@ -625,7 +625,12 @@ def keep(engine: Any, *, words: Any, query: Any, kind: str, entry_id: str = "",
     Next leaps 20-b: *extensions* (``extensions.directory_for``: the Directory
     extensions that can do it) are kept on the group (``extensions_json``)
     when there are any; an ask that found none leaves what an earlier ask
-    found."""
+    found.
+
+    20-c review 2: when the title changes, ``title_clear`` is True (it is
+    checked before each removal from now on, :func:`prune`), or False when
+    an ask of the group was removed already (never checked against it)."""
+    from sqlalchemy import func
     from sqlmodel import select
 
     from ..core.db import session_scope
@@ -680,6 +685,11 @@ def keep(engine: Any, *, words: Any, query: Any, kind: str, entry_id: str = "",
                 group = MissGroup(first_at=at, last_at=at, count=0)
                 db.add(group)
                 db.flush()
+            # 20-c review 2: was any of the group's asks removed already (its
+            # count is more than the asks it keeps)?
+            removed = int(group.count or 0) > int(db.exec(
+                select(func.count()).select_from(CapabilityMiss).where(CapabilityMiss.group_id == group.id)
+            ).one() or 0)
             unknown_text = " ".join(sorted(mine_unknown))
             db.add(CapabilityMiss(
                 words=kept_words, query=kept_query, kind=kind, entry_id=str(entry_id or "")[:120],
@@ -696,9 +706,10 @@ def keep(engine: Any, *, words: Any, query: Any, kind: str, entry_id: str = "",
             was_title = str(group.title or "")
             group.title = title or title_of(kept_query)
             if group.title.casefold() != was_title.casefold():
-                # 20-c review 2: a new title has had no ask removed while it
-                # was the title (``prune`` checks it before each removal).
-                group.title_clear = True
+                # 20-c review 2: a new title is checked before each removal
+                # from now on (``prune``); one chosen after an ask was
+                # removed was never checked against that ask's words.
+                group.title_clear = not removed
             group.title_local_only = title_local if title else bool(local_only)
             group.key = " ".join(sorted(search_words(title_query or kept_query)))
             group.unknown = title_unknown if title_query else unknown_text
