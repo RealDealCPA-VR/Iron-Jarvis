@@ -17,23 +17,36 @@ marks how far the record went when it ran (``mark``, in
 user and tool text the model had read when it wrote the lookup, whatever
 way it got there, a way added later included, with no list to remember.
 
-* The chat lanes note at their round's ONE call (``chat_turn._complete_refitting``
-  and ``routes/chat._router_frames``, ``handed_key=``), the shrunk retry of a
-  too-long request too; the browser sidebar runs the stream lane. An agent run
-  notes at its step's ONE call (``AgentRuntime._route_stream``).
+* The chat lanes note at EVERY call that offers the model tools: the round's
+  call (``chat_turn._complete_refitting`` and ``routes/chat._router_frames``,
+  ``handed_key=``), the shrunk retry of a too-long request too, and the
+  look-first check (``chat_turn.look_first_call``, review 6: a second call of
+  the reply whose answer is kept when it is a lookup); the browser sidebar
+  runs the stream lane. An agent run notes at its step's ONE call
+  (``AgentRuntime._route_stream``). A call that offers no tools cannot write
+  a lookup. ``tests/test_next_leaps_20c_note.py`` reads the four files and
+  goes red on a call that offers tools and records nothing.
 * Roles ``user`` and ``tool``: the owner's messages and notes, the app's own
   notes beside them (an attached file's text, what was remembered for the
   question), and what a tool brought back. Never the instructions (the system
   prompt: memory, project instructions) and never the model's own replies.
 * FAIL CLOSED. ``texts`` is None, and ``keep`` stores the ask UNCHECKED (its
   ways never reach the note or a night task), when the record holds nothing for
-  the key, no lookup marked it, or a note could not be read whole.
+  the key, no lookup marked it, a note could not be read whole, or the record
+  went while the reply still ran (below).
 
-Bounded: :data:`MAX_KEYS` replies at once (the oldest goes first; a reply whose
-record went is unchecked), and a record stops growing once it holds more than
+Bounded: :data:`MAX_KEYS` replies at once (as ``join.FOUND``; the oldest goes
+first), and a record stops growing once it holds more than
 ``misses.HIDDEN_SCAN_CHARS`` characters (``keep`` then keeps no ask at all).
-The texts are references to the lane's own strings, dropped at the reply's end
-(``forget``). Every read and write is under one lock. Never raises.
+A record that WENT while its reply still ran is never made again as if it
+were whole (review 6): its key is remembered (the last :data:`MAX_GONE` that
+went), and the next note for it makes a SPOILED record, so its lookup is
+kept unchecked. The texts are references to the lane's own strings, dropped
+when the reply ends: ``keep_lookup_miss`` at the end seam, and the turn's
+release in both chat lanes and a run's ``finally`` whichever way it ends
+(Stop, an error); that end (``forget``, ``forget_turn``) also forgets that
+the key's record went, so a new turn of the same id starts afresh. Every
+read and write is under one lock. Never raises.
 """
 
 from __future__ import annotations
@@ -45,8 +58,11 @@ from typing import Any
 
 log = logging.getLogger("iron_jarvis.capability_search.handed")
 
-#: Replies (chat turns and agent runs) recorded at once, at most.
-MAX_KEYS = 32
+#: Replies (chat turns and agent runs) recorded at once, at most (as
+#: ``join.MAX_KEYS``).
+MAX_KEYS = 256
+#: Keys whose record went while their reply ran, remembered at most.
+MAX_GONE = 4096
 #: The roles whose texts are read: what the conversation handed the model.
 ROLES = ("user", "tool")
 
@@ -101,14 +117,25 @@ class _Handed:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._by: "OrderedDict[str, dict[str, Any]]" = OrderedDict()
+        #: Keys whose record went (the oldest of more than MAX_KEYS) before
+        #: their reply ended: a record made again for one is spoiled.
+        self._gone: "OrderedDict[str, None]" = OrderedDict()
 
     def _entry(self, key: str) -> dict[str, Any]:
+        """The record of *key*, made when there is none. Called under the
+        lock."""
         entry = self._by.get(key)
         if entry is None:
             while len(self._by) >= MAX_KEYS:
-                self._by.popitem(last=False)
+                went, _ = self._by.popitem(last=False)
+                self._gone[went] = None
+                self._gone.move_to_end(went)
+                while len(self._gone) > MAX_GONE:
+                    self._gone.popitem(last=False)
+            # A record made again after it went would hold only what is
+            # handed from now on and vouch for less than the model read.
             entry = self._by[key] = {"texts": [], "seen": set(), "chars": 0, "full": False,
-                                     "spoiled": False, "upto": None}
+                                     "spoiled": key in self._gone, "upto": None}
         else:
             self._by.move_to_end(key)
         return entry
@@ -168,30 +195,35 @@ class _Handed:
             return list(entry["texts"][:entry["upto"]])
 
     def forget(self, key: str) -> None:
-        """The reply of *key* ended: its record goes."""
+        """The reply of *key* ended: its record goes, and so does the mark
+        that it went (a later reply of the same key starts afresh)."""
         if not key:
             return
         with self._lock:
             self._by.pop(key, None)
+            self._gone.pop(key, None)
 
     def forget_turn(self, turn_id: Any) -> None:
-        """Whatever an EARLIER chat turn of this id left (one stopped before
-        its end), dropped before this turn records anything (as
-        ``join.FOUND.forget_turn``)."""
+        """Whatever a chat turn of this id left, and the mark that its record
+        went: dropped before a turn records anything (as
+        ``join.FOUND.forget_turn``) and when the turn is released, however
+        it ended (both lanes, review 6)."""
         turn = str(turn_id or "").strip()
         if not turn:
             return
         tail = "\x1f" + turn
         with self._lock:
-            for key in [k for k in self._by if k.endswith(tail) and not k.startswith("run\x1f")]:
-                del self._by[key]
+            for book in (self._by, self._gone):
+                for key in [k for k in book if k.endswith(tail) and not k.startswith("run\x1f")]:
+                    del book[key]
 
     def clear(self) -> None:
         with self._lock:
             self._by.clear()
+            self._gone.clear()
 
 
 HANDED = _Handed()
 
 
-__all__ = ["HANDED", "MAX_KEYS", "ROLES", "key_of", "run_key"]
+__all__ = ["HANDED", "MAX_GONE", "MAX_KEYS", "ROLES", "key_of", "run_key"]

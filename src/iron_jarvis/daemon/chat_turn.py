@@ -5783,6 +5783,18 @@ def _owner_words_of_turn(body: Any) -> str:
     return text
 
 
+def _forget_handed_turn(turn_id: Any) -> None:
+    """20-c review 6: drop whatever this chat turn recorded of what its model
+    was handed (``capability_search/handed``), at the turn's release in both
+    lanes, however it ended. Never raises."""
+    try:
+        from ..capability_search.handed import HANDED
+
+        HANDED.forget_turn(turn_id)
+    except Exception:  # noqa: BLE001 — a record left is dropped by its bound
+        pass
+
+
 def handed_key_of(ctx: Any) -> str:
     """20-c review 5: the key both lanes record what the model is handed under
     (``capability_search/handed``), the turn's own (``join.turn_key``); ""
@@ -9651,9 +9663,14 @@ async def look_first_call(
     tally: "UsageTally | None" = None,
     router_kw: "dict[str, Any] | None" = None,
     note: str = "",
+    handed_key: str = "",
 ) -> tuple[Any, list, int, int, int]:
     """Ask the model ONCE whether its reply should stand or it should look
-    first. ``router_kw`` is what the lane's own round call spreads into the
+    first. ``handed_key`` (20-c review 6): the turn's ``handed_key_of(ctx)``,
+    passed by both lanes. The check offers the reply's tools and its answer is
+    kept when it is a lookup, so what it hands the model is recorded like a
+    round's call (``capability_search/handed``): the lookup's words are
+    checked against it. ``router_kw`` is what the lane's own round call spreads into the
     router beside these (the turn's reasoning level, ``_reasoning_kw``): the
     check's answer becomes a turn of the transcript, so it is made the way
     the rounds are made (v1.480.0 review: a thinking tool loop is one mode
@@ -9668,6 +9685,7 @@ async def look_first_call(
     as the model wrote it, then the note). The transcript is fitted like
     every completion of a tool loop (``_fit_turn_transcript``). Never raises
     (a cancel passes through: Stop ends the turn)."""
+    from ..capability_search.handed import HANDED
     from ..capability_search.join import NAME as _cap_name
     from ..providers.adapters.base import LLMMessage
 
@@ -9686,6 +9704,9 @@ async def look_first_call(
         send, send_system = _fit_turn_transcript(
             d, [*msgs, *asked], system, provider, model, head=head, tools=tools,
         )
+        # 20-c review 6: what this call hands the model, recorded BEFORE it
+        # is sent (lock-step: both lanes' round calls).
+        HANDED.note(handed_key, send)
         async with asyncio.timeout(LOOK_FIRST_TIMEOUT_S):
             route = await d.platform.router.complete(
                 provider=provider or None,
@@ -14940,6 +14961,11 @@ def _registers_its_turn(turn):
                 state["over"] = True
                 watcher.cancel()
         finally:
+            # 20-c review 6: the turn's record of what its model was handed
+            # goes with the turn, whichever way it ends (Stop and an error
+            # never reach ``keep_lookup_miss``). MIRROR NOTE (lock-step): the
+            # stream lane's ``_tracked``.
+            _forget_handed_turn(turn_id)
             TURNS.release(turn_id, handle)
 
     return registered
@@ -17023,6 +17049,9 @@ async def run_chat_turn(
                     # Review: the turn's reasoning level, like the round's own
                     # call (lock-step: the stream lane).
                     router_kw=_reasoning_kw(body), note=_rf_note or _cant_note,
+                    # 20-c review 6: what the check hands the model is recorded
+                    # for this turn (lock-step: the stream lane's check).
+                    handed_key=handed_key_of(ctx),
                 )
                 usage_in += _lf_in
                 usage_out += _lf_out
@@ -17085,6 +17114,7 @@ async def run_chat_turn(
                         head=_head, tools=tool_specs, reply=route.response.text or "",
                         raw_blocks=getattr(route.response, "raw_blocks", None), tally=_tally,
                         router_kw=_reasoning_kw(body), note=_side,
+                        handed_key=handed_key_of(ctx),  # 20-c review 6 (lock-step)
                     )
                     usage_in += _sd_in
                     usage_out += _sd_out

@@ -4569,6 +4569,10 @@ async def stream_chat_turn(
                 async for chunk in inner:
                     yield chunk
         finally:
+            # 20-c review 6: the turn's record of what its model was handed
+            # goes with the turn, whichever way it ends. MIRROR NOTE
+            # (lock-step): chat_turn's ``registered``.
+            _chat_turn._forget_handed_turn(turn_id)
             TURNS.release(turn_id, handle)
 
     tracked = _tracked()
@@ -7093,6 +7097,9 @@ async def chat_stream(
                         # Review: the turn's reasoning level, like the round's
                         # own call (lock-step: chat_turn).
                         router_kw=_reasoning_kw(body), note=_rf_note or _cant_note,
+                        # 20-c review 6: what the check hands the model is
+                        # recorded for this turn (lock-step: chat_turn's check).
+                        handed_key=_chat_turn.handed_key_of(ctx),
                     ))
                     if _lf_out is _PREP_STOPPED:
                         _persist_once(AgentState.CANCELLED)
@@ -7170,6 +7177,7 @@ async def chat_stream(
                             model=model_choice, head=_head, tools=tool_specs, reply=reply_text,
                             raw_blocks=getattr(final_resp, "raw_blocks", None), tally=_tally,
                             router_kw=_reasoning_kw(body), note=_side,
+                            handed_key=_chat_turn.handed_key_of(ctx),  # 20-c review 6 (lock-step)
                         ))
                         if _sd_out is _PREP_STOPPED:
                             _persist_once(AgentState.CANCELLED)
