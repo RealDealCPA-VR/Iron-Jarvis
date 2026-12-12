@@ -41,7 +41,15 @@
  *   who made each version, Compare and Restore this version.
  */
 
-import { useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
+  type PointerEvent as ReactPointerEvent,
+} from "react";
 import { ChevronLeft, ChevronRight, ExternalLink, FileText, Loader2, Lock, X } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -101,6 +109,9 @@ export const TYPE_CELL_HINT = "Double-click a cell to type into it.";
 export const OPEN_IN_WORD_LINE = "Open in Word: change it there.";
 export const SAVING_WORDS = "Saving…";
 export const COPY_TYPED = "Copy what you typed";
+/** 34-b review: two taps on a phone, at most this far apart in time and place. */
+export const DOUBLE_TAP_MS = 400;
+export const DOUBLE_TAP_PX = 24;
 
 /** 34-b: the text typed into `el`, read the way the daemon compares it: one
  *  kind of line end, and no line end the browser added after the last line
@@ -470,6 +481,27 @@ export function DocCanvas({ path, onClose }: { path: string; onClose: () => void
   const typable = (b: CanvasBlock) =>
     !!tree && !viewing && !tree.open_in_word && !saving && canType(b, tree.kind);
 
+  /** 34-b review: two taps on a phone type too, whether or not its browser
+   *  sends a double-click for them (not every phone's browser does). The
+   *  second tap must land on the same part, near the first, within
+   *  DOUBLE_TAP_MS; a browser that also sends the double-click finds the
+   *  typing already started and does nothing more. */
+  const lastTapRef = useRef<{ id: string; at: number; x: number; y: number } | null>(null);
+  function tapBlock(e: ReactPointerEvent<HTMLElement>, b: CanvasBlock) {
+    if (e.pointerType !== "touch") return;
+    const last = lastTapRef.current;
+    const now = e.timeStamp;
+    if (
+      last && last.id === b.id && now - last.at <= DOUBLE_TAP_MS &&
+      Math.abs(e.clientX - last.x) <= DOUBLE_TAP_PX && Math.abs(e.clientY - last.y) <= DOUBLE_TAP_PX
+    ) {
+      lastTapRef.current = null;
+      startTyping(e, b);
+      return;
+    }
+    lastTapRef.current = { id: b.id, at: now, x: e.clientX, y: e.clientY };
+  }
+
   /** A double-click puts the caret in the part (a table: in the cell). */
   function startTyping(e: ReactMouseEvent<HTMLElement>, b: CanvasBlock) {
     if (!tree || !typable(b) || typing) return;
@@ -634,8 +666,9 @@ export function DocCanvas({ path, onClose }: { path: string; onClose: () => void
 
   const versions = listing?.versions ?? [];
   const currentIdx = listing ? versions.findIndex((v) => v.n === listing.current_n) : -1;
-  // The file changed after its newest version (in Word, by an Undo): it
-  // stands one past the list, and the arrow back reaches every version.
+  // The file changed after its newest version, outside the canvas (in Word,
+  // by an Undo, by a change from the chat to the whole file): it stands one
+  // past the list, and the arrow back reaches every version.
   const changedSince = versions.length > 0 && currentIdx < 0;
   const pos = viewing ? versions.findIndex((v) => v.id === viewing.id) : changedSince ? versions.length : currentIdx;
   const lastPos = changedSince ? versions.length : versions.length - 1;
@@ -817,9 +850,10 @@ export function DocCanvas({ path, onClose }: { path: string; onClose: () => void
                   data-selected={on ? "1" : undefined}
                   onClick={(e) => pressBlock(e, b.id)}
                   onDoubleClick={(e) => startTyping(e, b)}
+                  onPointerUp={(e) => tapBlock(e, b)}
                   title={b.locked ? `This part can't be changed here: ${b.locked}` : undefined}
                   className={[
-                    // touch-manipulation: on a phone a double tap types instead of zooming.
+                    // touch-manipulation: on a phone two taps type (tapBlock) instead of zooming.
                     "relative touch-manipulation rounded-md px-1.5 py-0.5 transition-colors",
                     viewing ? "" : "cursor-text",
                     on ? "bg-sky-100 ring-2 ring-sky-400" : b.locked ? "opacity-60" : viewing ? "" : "hover:bg-zinc-100",

@@ -17,7 +17,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, createEvent, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 
 const H = vi.hoisted(() => ({
   get: vi.fn(),
@@ -457,6 +457,53 @@ describe("at 390 px", () => {
   it("a double tap on a phone types instead of zooming", async () => {
     await open();
     expect(block("p:2").className.split(" ")).toContain("touch-manipulation");
+  });
+
+  /** One touch lifted off `el` at `x, y`, at `ms` on the page's clock. */
+  const tap = (el: HTMLElement, x: number, y: number, ms: number, pointerType = "touch") => {
+    const ev = createEvent.pointerUp(el, { pointerType, clientX: x, clientY: y, bubbles: true });
+    Object.defineProperty(ev, "timeStamp", { value: ms });
+    fireEvent(el, ev);
+  };
+
+  it("two taps on a phone type, whether or not its browser sends a double-click", async () => {
+    await open();
+    tap(block("p:2"), 40, 60, 1000);
+    await act(async () => {});
+    expect(typingEl()).toBeNull();
+    tap(block("p:2"), 46, 64, 1300);
+    await waitFor(() => expect(typingEl()).not.toBeNull());
+    expect(typingEl()!.closest("[data-block]")?.getAttribute("data-block")).toBe("p:2");
+    // A browser that also sends the double-click starts nothing more.
+    fireEvent.doubleClick(typingEl()!);
+    await act(async () => {});
+    expect(document.querySelectorAll("[data-typing]")).toHaveLength(1);
+  });
+
+  it("a table cell takes two taps too, and the save names the cell", async () => {
+    await open();
+    const cell = block("t:1").querySelectorAll("td")[3] as HTMLElement;
+    tap(cell, 80, 120, 2000);
+    tap(cell, 82, 121, 2200);
+    await waitFor(() => expect(typingEl()?.tagName).toBe("TD"));
+    typingEl()!.textContent = "120";
+    fireEvent.blur(typingEl()!);
+    await waitFor(() => expect(edits()).toHaveLength(1));
+    expect(edits()[0][1]).toMatchObject({ block: "t:1", text: "120", row: 2, column: 2 });
+  });
+
+  it("a mouse, two parts, taps too slow or too far apart: no typing", async () => {
+    await open();
+    tap(block("p:2"), 40, 60, 1000, "mouse");
+    tap(block("p:2"), 40, 60, 1100, "mouse");
+    tap(block("p:1"), 40, 20, 2000);
+    tap(block("p:2"), 40, 24, 2100);
+    tap(block("p:2"), 40, 60, 3000);
+    tap(block("p:2"), 40, 60, 3401);
+    tap(block("p:2"), 40, 60, 5000);
+    tap(block("p:2"), 90, 60, 5100);
+    await act(async () => {});
+    expect(typingEl()).toBeNull();
   });
 
   it("the list's rows and the compared lines wrap instead of panning", () => {
