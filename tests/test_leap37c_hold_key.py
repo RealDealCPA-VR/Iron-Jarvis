@@ -322,6 +322,24 @@ _keyHookHandlers = { down() {}, up() {} };
 stopKeyHook();
 out.sentOnStop = win.webContents.sent.slice(beforeStop);
 out.liveAfterStop = holdState.live;
+page(win, false, false);
+// 5. Held, and the page ends listening itself (Esc in it, or the microphone
+// could not open) while the key is still down: nothing is held any more, so
+// a page that asks again sends on a pause.
+holdState.live = true;
+out.endDown = onTalkHookEvent("keydown", TALK, 30000);
+page(win, true, true);
+out.heldBeforePageEnd = quickAskHeld(ev(win));
+page(win, false, false);
+out.heldAfterPageEnd = quickAskHeld(ev(win));
+onTalkHookEvent("keyup", key(57), 31000);
+page(win, false, false);
+// 6. Held, and the window goes (hidden, crashed, closed): nothing is held.
+out.goneDown = onTalkHookEvent("keydown", TALK, 40000);
+page(win, true, true);
+out.heldBeforeGone = quickAskHeld(ev(win));
+endQuickListening(win, "hide");
+out.heldAfterGone = quickAskHeld(ev(win));
 console.log(JSON.stringify(out));
 """
 
@@ -381,6 +399,11 @@ def test_down_opens_up_sends_and_a_tap_keeps_the_press_twice_rule(tmp_path):
     assert out["stopDown"] == "listen"
     assert out["sentOnStop"] == ["quick-ask:stop-listening"]
     assert out["liveAfterStop"] is False
+    # 5. and 6. Whatever ends the listening ends the hold: the page's own end
+    # (the key still down) and the window going.
+    assert out["endDown"] in ("listen", "open") and out["goneDown"] in ("listen", "open")
+    assert out["heldBeforePageEnd"] is True and out["heldAfterPageEnd"] is False
+    assert out["heldBeforeGone"] is True and out["heldAfterGone"] is False
 
 
 _ONLY = """
