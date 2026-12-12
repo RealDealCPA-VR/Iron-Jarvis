@@ -258,23 +258,27 @@ def _cell_text(tc: Any) -> str:
     return "\n".join("".join(r["t"] for r in paragraph_runs(p)) for p in tc.iter(_w("p")))
 
 
-def _table_rows(tbl: Any) -> "tuple[list[list[str]], bool]":
+def _table_rows(tbl: Any, whole: bool = False) -> "tuple[list[list[str]], bool]":
+    """A table's cell texts, row by row: the first :data:`MAX_TABLE_ROWS` rows
+    and :data:`MAX_TABLE_COLS` columns for the canvas, every one when *whole*
+    (Compare, 34-b review)."""
     rows: list[list[str]] = []
     cut = False
     for tr in tbl.iterchildren(_w("tr")):
-        if len(rows) >= MAX_TABLE_ROWS:
+        if not whole and len(rows) >= MAX_TABLE_ROWS:
             cut = True
             break
         cells = [_cell_text(tc) for tc in tr.iterchildren(_w("tc"))]
-        if len(cells) > MAX_TABLE_COLS:
+        if not whole and len(cells) > MAX_TABLE_COLS:
             cut = True
             cells = cells[:MAX_TABLE_COLS]
         rows.append(cells)
     return rows, cut
 
 
-def docx_block(doc: Any, unit: Unit) -> "dict[str, Any]":
-    """One block as the canvas draws it (JSON only)."""
+def docx_block(doc: Any, unit: Unit, whole: bool = False) -> "dict[str, Any]":
+    """One block as the canvas draws it (JSON only). *whole*: every row and
+    column of a table, for Compare (:func:`compare_lines`)."""
     out: dict[str, Any] = {"id": unit.id, "type": unit.kind}
     why = unit_lock(unit)
     if why:
@@ -294,7 +298,7 @@ def docx_block(doc: Any, unit: Unit) -> "dict[str, Any]":
         elif style.lower().startswith("list"):
             out["list"] = True
     elif unit.kind == "table":
-        rows, cut = _table_rows(unit.el)
+        rows, cut = _table_rows(unit.el, whole)
         out["style"] = _style_name(doc, unit.el, "tblPr", "tblStyle")
         out["rows"] = rows
         if cut:
@@ -314,9 +318,9 @@ def load_docx(path: Path) -> Any:
     return docx.Document(str(path))
 
 
-def docx_blocks(path: Path) -> "list[dict[str, Any]]":
+def docx_blocks(path: Path, whole: bool = False) -> "list[dict[str, Any]]":
     doc = load_docx(path)
-    return [docx_block(doc, u) for u in docx_units(doc) if u.kind != "section"]
+    return [docx_block(doc, u, whole) for u in docx_units(doc) if u.kind != "section"]
 
 
 # -------------------------------------------------------------- markdown ---
@@ -495,8 +499,8 @@ def block_markdown(block: "dict[str, Any]") -> str:
 def text_lines(tree: "dict[str, Any]") -> "list[str]":
     """34-b: a block tree as lines of plain text, for comparing two versions:
     each line of a paragraph or markdown block, and each row of a table as its
-    cells joined by " | ". The canvas's Compare reads a tree the same way
-    (``dashboard/lib/canvasSelection.blockLines``)."""
+    cells joined by " | ". Both compares read a file through it, whole
+    (:func:`compare_lines`)."""
     out: list[str] = []
     for b in tree.get("blocks") or []:
         if b.get("type") == "table" and "rows" in b:
@@ -504,6 +508,43 @@ def text_lines(tree: "dict[str, Any]") -> "list[str]":
         else:
             out.extend(str(b.get("text") or "").split("\n"))
     return out
+
+
+#: 34-b review: Compare reads a document WHOLE (every part, every row and
+#: column of a table), past the canvas's :data:`MAX_BLOCKS`,
+#: :data:`MAX_TEXT_CHARS` and table caps, up to this many lines...
+COMPARE_MAX_LINES = 50_000
+#: ...and this much text. Past either, only the first part is compared, and
+#: both compares say so: never "No words changed" over lines nobody read.
+COMPARE_MAX_CHARS = 5_000_000
+
+
+def compare_lines(path: "str | Path") -> "tuple[list[str], bool]":
+    """34-b review: the text of *path* line by line, read the way
+    :func:`text_lines` reads a tree, but from EVERY part of the file:
+    ``(lines, cut)``. ``cut`` is True when the file is longer than
+    :data:`COMPARE_MAX_LINES` lines or :data:`COMPARE_MAX_CHARS` characters
+    and only its first lines are returned. The one reader of both compares:
+    the chat's ``document_versions`` (``versions.compare``) and the canvas's
+    Compare (``GET /documents/lines``, ``/documents/versions/{id}/lines``)."""
+    p = Path(path)
+    suffix = p.suffix.lower()
+    if suffix not in CANVAS_SUFFIXES:
+        raise ValueError(f"the canvas opens Word documents and markdown files, not {suffix or p.name}")
+    blocks = docx_blocks(p, whole=True) if suffix == ".docx" else md_blocks(p)
+    lines = text_lines({"blocks": blocks})
+    cut = False
+    if len(lines) > COMPARE_MAX_LINES:
+        lines = lines[:COMPARE_MAX_LINES]
+        cut = True
+    total = 0
+    for i, line in enumerate(lines):
+        total += len(line) + 1
+        if total > COMPARE_MAX_CHARS:
+            lines = lines[:i]
+            cut = True
+            break
+    return lines, cut
 
 
 def selected_markdown(path: "str | Path", ids: "list[str]", cap: int = 12_000) -> "tuple[str, list[str], str]":

@@ -10,9 +10,12 @@
  *   the one before it) and "Restore this version". The one the file holds now
  *   says so; a file changed after its newest version gets a row of its own.
  * - Compare draws the line diff of lib/diff.diffLines over the two versions'
- *   text (lib/canvasSelection.blockLines), changed lines with a few lines
- *   around them; a long stretch with no change is one line that says how
- *   long. A comparison with no changed words SAYS so.
+ *   text, read whole by the daemon (GET /documents/versions/{id}/lines and
+ *   /documents/lines, the reader the chat's compare uses too), changed lines
+ *   with a few lines around them; a long stretch with no change is one line
+ *   that says how long. A comparison with no changed words SAYS so; one over
+ *   a document too long to read whole says only its first lines were
+ *   compared, and never that no words changed.
  * - Calm: quiet text buttons only (the one main button, "Restore this version"
  *   while an earlier version is shown, stays on the version line); colour only
  *   on the +/- counts and the changed lines, each also marked + or −.
@@ -149,13 +152,24 @@ export function VersionList({
   );
 }
 
+/** 34-b review: a version too long to read whole is compared in its first
+ *  `n` lines, and Compare says so (never "No words changed" over the rest). */
+export function cutWords(n: number): string {
+  return `This document is long, so only its first ${n.toLocaleString("en-US")} lines were compared; the rest was not read.`;
+}
+export const SAME_IN_PART = "In those lines the words are the same: what changed may be in the rest.";
+export const NO_WORDS_CHANGED = "No words changed. Only the look or the settings may differ.";
+
 export function VersionCompare({
   title,
   lines,
+  cut = 0,
   onBack,
 }: {
   title: string;
   lines: DiffLine[];
+  /** How many lines were read of a version too long to read whole; 0: all. */
+  cut?: number;
   onBack: () => void;
 }) {
   const added = lines.filter((l) => l.kind === "added").length;
@@ -178,8 +192,13 @@ export function VersionCompare({
           Back to the canvas
         </button>
       </div>
+      {cut > 0 && (
+        <p className="shrink-0 text-[12px] text-zinc-400" data-testid="canvas-compare-cut">
+          {cutWords(cut)}
+        </p>
+      )}
       {added + removed === 0 ? (
-        <p className="text-[12px] text-zinc-400">No words changed. Only the look or the settings may differ.</p>
+        <p className="text-[12px] text-zinc-400">{cut > 0 ? SAME_IN_PART : NO_WORDS_CHANGED}</p>
       ) : (
         <div className="min-h-0 flex-1 overflow-y-auto font-mono text-[12px] leading-relaxed">
           {rows.map((r, k) =>

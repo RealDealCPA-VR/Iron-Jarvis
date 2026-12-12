@@ -302,25 +302,31 @@ def read_copy(v: DocVersion) -> bytes:
 COMPARE_LINES_MAX = 200
 
 
-def version_lines(v: DocVersion) -> "list[str]":
-    """A kept version's text, line by line (``blocks.text_lines``), read from
-    its sha-checked copy."""
+def version_lines(v: DocVersion) -> "tuple[list[str], bool]":
+    """A kept version's text, line by line, read WHOLE from its sha-checked
+    copy (``blocks.compare_lines``): ``(lines, cut)``. 34-b review: never
+    the canvas's capped tree, so a change past its 3000th part or a table's
+    400th row is compared too."""
     import tempfile
 
-    from .blocks import blocks_of, text_lines
+    from .blocks import compare_lines
 
     data = read_copy(v)
     with tempfile.TemporaryDirectory(prefix="ij-version-") as tmp:
         copy = Path(tmp) / f"v{v.n}{Path(v.path).suffix.lower()}"
         copy.write_bytes(data)
-        return text_lines(blocks_of(copy))
+        return compare_lines(copy)
 
 
 def compare(engine: Any, path: "str | Path", n: int) -> "dict[str, Any]":
     """34-b: what changed in version *n* of *path*, compared with the kept
     version before it, line by line: ``{n, before, removed, added, lines,
-    more}`` where ``lines`` is ``[("-" | "+", text)]`` in document order (at
-    most :data:`COMPARE_LINES_MAX`; ``more`` counts the rest). Raises
+    more, cut, compared}`` where ``lines`` is ``[("-" | "+", text)]`` in
+    document order (at most :data:`COMPARE_LINES_MAX`; ``more`` counts the
+    rest). Both versions are read whole; ``cut`` says one was longer than
+    ``blocks.COMPARE_MAX_LINES`` lines (or ``COMPARE_MAX_CHARS``) and only
+    its first ``compared`` lines were read, so the answer covers only the
+    first part (and must never say no words changed). Raises
     ``LookupError`` in words when there is no such version or none before it."""
     import difflib
 
@@ -333,7 +339,10 @@ def compare(engine: Any, path: "str | Path", n: int) -> "dict[str, Any]":
     if idx == 0:
         raise LookupError(f"version {n} is the first kept version of {name}, so there is none before it to compare with")
     before, after = rows[idx - 1], rows[idx]
-    a, b = version_lines(before), version_lines(after)
+    (a, cut_a), (b, cut_b) = version_lines(before), version_lines(after)
+    cut = cut_a or cut_b
+    # How many lines were read of the version(s) that were cut short.
+    compared = min(len(x) for x, c in ((a, cut_a), (b, cut_b)) if c) if cut else max(len(a), len(b))
     lines: list[tuple[str, str]] = []
     removed = added = 0
     for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes():
@@ -348,6 +357,7 @@ def compare(engine: Any, path: "str | Path", n: int) -> "dict[str, Any]":
     return {
         "n": after.n, "before": before.n, "removed": removed, "added": added,
         "lines": lines[:COMPARE_LINES_MAX], "more": max(0, len(lines) - COMPARE_LINES_MAX),
+        "cut": cut, "compared": compared,
     }
 
 

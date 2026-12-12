@@ -669,6 +669,25 @@ def register(app: FastAPI, d) -> None:
             tree["open_in_word"] = open_in_word(p)
         return tree
 
+    @app.get("/documents/lines")
+    def document_lines(path: str) -> dict[str, Any]:
+        """34-b review: the file as it is now, line by line and WHOLE
+        (``documents/blocks.compare_lines``), for the canvas's Compare: the
+        block tree above stops at 3000 parts and a table's first 400 rows,
+        so a compare over it could miss a change. ``cut`` says even this read
+        stopped early. Sync: FastAPI runs it on the threadpool."""
+        from ...documents.blocks import compare_lines, file_sha256, is_canvas_file
+
+        p = _preview_path(path)
+        if not is_canvas_file(p):
+            raise HTTPException(status_code=422, detail="The canvas opens Word documents and markdown files.")
+        try:
+            lines, cut = compare_lines(p)
+            sha = file_sha256(p)
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(status_code=422, detail=plain_failure("That file could not be read.", exc))
+        return {"path": str(p), "lines": lines, "cut": cut, "sha256": sha}
+
     @app.post("/documents/blocks/edit")
     async def document_blocks_edit(body: BlockEditBody) -> dict[str, Any]:
         """34-b: what the user typed into one part of a document on the canvas
@@ -747,6 +766,22 @@ def register(app: FastAPI, d) -> None:
             except Exception as exc:  # noqa: BLE001
                 raise HTTPException(status_code=422, detail=plain_failure("That version could not be read.", exc))
         return {**tree, "path": v.path, "name": Path(v.path).name, "version": v.n}
+
+    @app.get("/documents/versions/{version_id}/lines")
+    def document_version_lines(version_id: str) -> dict[str, Any]:
+        """34-b review: one kept version line by line and WHOLE
+        (``versions.version_lines``, the reader the chat's compare uses
+        too), for the canvas's Compare. ``cut`` says the read stopped early."""
+        from ...documents.versions import version_lines
+
+        v = _version_or_404(version_id)
+        try:
+            lines, cut = version_lines(v)
+        except (OSError, ValueError) as exc:
+            raise HTTPException(status_code=410, detail=plain_failure("That version could not be read.", exc))
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(status_code=422, detail=plain_failure("That version could not be read.", exc))
+        return {"path": v.path, "version": v.n, "lines": lines, "cut": cut}
 
     @app.post("/documents/versions/{version_id}/restore")
     async def document_version_restore(version_id: str) -> dict[str, Any]:

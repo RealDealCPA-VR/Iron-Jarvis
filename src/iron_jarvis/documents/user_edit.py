@@ -573,7 +573,10 @@ def type_into(
             if _md_block(p, block) == typed.rstrip("\n"):
                 return {"changed": False, "path": str(p), "sha256": base, "version": None, "words": ""}
             first, last = block[2:].split("-")
-            words = "typed into " + (f"line {first}" if first == last else f"lines {first} to {last}")
+            # 34-b review: an emptied block says so, like an emptied paragraph.
+            words = ("typed into " if typed.strip() else "emptied ") + (
+                f"line {first}" if first == last else f"lines {first} to {last}"
+            )
             _keep_first(engine, home, p)
             try:
                 edit_markdown(p, p, [{"op": "replace_block", "block": block, "markdown": typed}], [block])

@@ -13,6 +13,11 @@
  *   has open (which says "Open in Word: change it there.").
  * - The quiet "Versions" list says who made each version, with Compare (the
  *   lines it changed) and "Restore this version"; never "Step back".
+ * - 34-b review: Compare reads both sides WHOLE from the daemon (GET
+ *   /documents/versions/{id}/lines, /documents/lines), never the block tree,
+ *   and a document too long even for that never reads "No words changed".
+ *   Word closing the document is noticed on the next double-click and on
+ *   coming back to the window.
  */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -31,8 +36,8 @@ vi.mock("@/components/chat/DocPreview", () => ({ DocPreview: () => <div data-tes
 
 import { ApiError } from "@/lib/api";
 import { DocCanvas, typedText } from "@/components/canvas/DocCanvas";
-import { compactDiff, compareTitle } from "@/components/canvas/CanvasVersions";
-import { blockLines, canType, resetCanvasSelectionForTests } from "@/lib/canvasSelection";
+import { NO_WORDS_CHANGED, SAME_IN_PART, compactDiff, compareTitle, cutWords } from "@/components/canvas/CanvasVersions";
+import { canType, resetCanvasSelectionForTests } from "@/lib/canvasSelection";
 import { diffLines } from "@/lib/diff";
 
 const PATH = "C:\\work\\report.docx";
@@ -67,6 +72,15 @@ const AT = (blocks: unknown[]) => ({ ...TREE, blocks });
 const V1 = AT([TREE.blocks[0], { ...TREE.blocks[1], text: "Fees are 90 a month." }, TREE.blocks[2]]);
 const V2 = AT([TREE.blocks[0], TREE.blocks[1], { ...TREE.blocks[2], rows: [["Item", "Q1"], ["Fees", "90"]] }]);
 const V3 = AT([TREE.blocks[0], TREE.blocks[1], TREE.blocks[2]]);
+/** The same versions as the daemon reads them whole for Compare (one line per
+ *  paragraph line, a table row as its cells joined by " | "). */
+const L = (lines: string[], cut = false) => ({ lines, cut });
+const LINES: Record<string, ReturnType<typeof L>> = {
+  v1: L(["Quarterly report", "Fees are 90 a month.", "Item | Q1", "Fees | 100"]),
+  v2: L(["Quarterly report", "Fees are 100 a month.", "Item | Q1", "Fees | 90"]),
+  v3: L(["Quarterly report", "Fees are 100 a month.", "Item | Q1", "Fees | 100"]),
+};
+const NOW_LINES = L(["Quarterly report", "Fees are 100 a month.", "Item | Q1", "Fees | 100", "See the site"]);
 
 function answer(url: string) {
   if (url.startsWith("/documents/blocks?")) return Promise.resolve(TREE);
@@ -74,6 +88,9 @@ function answer(url: string) {
   if (url === "/documents/versions/v1/blocks") return Promise.resolve(V1);
   if (url === "/documents/versions/v2/blocks") return Promise.resolve(V2);
   if (url === "/documents/versions/v3/blocks") return Promise.resolve(V3);
+  const m = /^\/documents\/versions\/(v\d)\/lines$/.exec(url);
+  if (m && LINES[m[1]]) return Promise.resolve(LINES[m[1]]);
+  if (url.startsWith("/documents/lines?")) return Promise.resolve(NOW_LINES);
   return Promise.reject(new Error(`unexpected ${url}`));
 }
 
@@ -240,8 +257,112 @@ describe("typing into a part", () => {
     const line = await screen.findByTestId("canvas-selection");
     expect(line.textContent).not.toContain("Double-click");
     fireEvent.doubleClick(block("p:2"));
+    // It asks the daemon again (Word may have closed it), and Word still has it.
+    await waitFor(() => expect(reads("/documents/blocks?")).toBe(2));
     await act(async () => {});
     expect(typingEl()).toBeNull();
+    expect(screen.getByTestId("canvas-open-in-word").textContent).toBe("Open in Word: change it there.");
+  });
+
+  it("once Word lets the document go, a double-click types into it", async () => {
+    // 34-b review: the line was read when the canvas opened; the user closes
+    // Word and double-clicks. The canvas asks again, the line goes, and the
+    // typing starts on the part, saved with the file's sha.
+    let n = 0;
+    H.get.mockImplementation((url: string) => {
+      if (url.startsWith("/documents/blocks?")) {
+        n += 1;
+        return Promise.resolve({ ...TREE, open_in_word: n === 1 });
+      }
+      return answer(url);
+    });
+    await open();
+    await screen.findByTestId("canvas-open-in-word");
+    fireEvent.doubleClick(block("p:2"));
+    await waitFor(() => expect(typingEl()).not.toBeNull());
+    expect(screen.queryByTestId("canvas-open-in-word")).toBeNull();
+    expect(reads("/documents/blocks?")).toBe(2);
+    const el = typingEl()!;
+    expect(el.textContent).toBe("Fees are 100 a month.");
+    el.textContent = "Fees are 120 a month.";
+    fireEvent.blur(el);
+    await waitFor(() => expect(edits()).toHaveLength(1));
+    expect(edits()[0][1]).toMatchObject({ block: "p:2", text: "Fees are 120 a month.", base_sha256: SHA });
+  });
+
+  it("a table cell takes typing too once Word lets the document go", async () => {
+    let n = 0;
+    H.get.mockImplementation((url: string) => {
+      if (url.startsWith("/documents/blocks?")) {
+        n += 1;
+        return Promise.resolve({ ...TREE, open_in_word: n === 1 });
+      }
+      return answer(url);
+    });
+    await open();
+    await screen.findByTestId("canvas-open-in-word");
+    const cell = block("t:1").querySelector('td[data-row="2"][data-column="2"]') as HTMLElement;
+    fireEvent.doubleClick(cell);
+    await waitFor(() => expect(typingEl()).not.toBeNull());
+    const el = typingEl()!;
+    expect(el.textContent).toBe("100");
+    el.textContent = "120";
+    fireEvent.blur(el);
+    await waitFor(() => expect(edits()).toHaveLength(1));
+    expect(edits()[0][1]).toMatchObject({ block: "t:1", row: 2, column: 2, text: "120", base_sha256: SHA });
+  });
+
+  it("a file Word changed before letting it go is drawn again, and nothing types into the old words", async () => {
+    let n = 0;
+    H.get.mockImplementation((url: string) => {
+      if (url.startsWith("/documents/blocks?")) {
+        n += 1;
+        return Promise.resolve(n === 1 ? { ...TREE, open_in_word: true } : { ...TREE, sha256: "c".repeat(64) });
+      }
+      return answer(url);
+    });
+    await open();
+    await screen.findByTestId("canvas-open-in-word");
+    fireEvent.doubleClick(block("p:2"));
+    // Read again in full (the file and its versions), and drawn without the line.
+    await waitFor(() => expect(screen.queryByTestId("canvas-open-in-word")).toBeNull());
+    await waitFor(() => expect(reads("/documents/versions?")).toBe(2));
+    expect(typingEl()).toBeNull();
+    // The next double-click types, with the new file's sha.
+    const el = await startTyping("p:2");
+    el.textContent = "Fees are 120 a month.";
+    fireEvent.blur(el);
+    await waitFor(() => expect(edits()).toHaveLength(1));
+    expect(edits()[0][1]).toMatchObject({ base_sha256: "c".repeat(64) });
+  });
+
+  it("coming back to the window asks Word again, and the line goes when it is no longer true", async () => {
+    let n = 0;
+    H.get.mockImplementation((url: string) => {
+      if (url.startsWith("/documents/blocks?")) {
+        n += 1;
+        return Promise.resolve({ ...TREE, open_in_word: n <= 2 });
+      }
+      return answer(url);
+    });
+    await open();
+    await screen.findByTestId("canvas-open-in-word");
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    await waitFor(() => expect(reads("/documents/blocks?")).toBe(2));
+    expect(screen.getByTestId("canvas-open-in-word")).not.toBeNull();
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    await waitFor(() => expect(screen.queryByTestId("canvas-open-in-word")).toBeNull());
+    expect(reads("/documents/blocks?")).toBe(3);
+    // Once the line is gone, coming back reads nothing.
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    await act(async () => {});
+    expect(reads("/documents/blocks?")).toBe(3);
   });
 
   it("the selection says how to type, once", async () => {
@@ -305,8 +426,12 @@ describe("the versions list and Compare", () => {
     fireEvent.click(within(row3).getByRole("button", { name: "Compare" }));
     const view = await screen.findByTestId("canvas-compare");
     expect(view.textContent).toContain("Version 3 compared with version 2");
-    expect(H.get).toHaveBeenCalledWith("/documents/versions/v2/blocks");
-    expect(H.get).toHaveBeenCalledWith("/documents/versions/v3/blocks");
+    // Read whole from the daemon, never from the block tree (which stops at
+    // 3000 parts and a table's first 400 rows).
+    expect(H.get).toHaveBeenCalledWith("/documents/versions/v2/lines");
+    expect(H.get).toHaveBeenCalledWith("/documents/versions/v3/lines");
+    expect(H.get).not.toHaveBeenCalledWith("/documents/versions/v2/blocks");
+    expect(H.get).not.toHaveBeenCalledWith("/documents/versions/v3/blocks");
     const changed = [...view.querySelectorAll("[data-kind]")]
       .filter((r) => r.getAttribute("data-kind") !== "same")
       .map((r) => [r.getAttribute("data-kind"), r.textContent]);
@@ -331,9 +456,11 @@ describe("the versions list and Compare", () => {
 
   it("a file changed after its newest version compares the file now with it", async () => {
     const now = AT([TREE.blocks[0], { ...TREE.blocks[1], text: "Fees are 100 a month.\nTyped in Word." }, TREE.blocks[2]]);
+    const nowLines = L(["Quarterly report", "Fees are 100 a month.", "Typed in Word.", "Item | Q1", "Fees | 100"]);
     H.get.mockImplementation((url: string) => {
       if (url.startsWith("/documents/versions?")) return Promise.resolve({ ...LISTING, current_n: 0 });
       if (url.startsWith("/documents/blocks?")) return Promise.resolve(now);
+      if (url.startsWith("/documents/lines?")) return Promise.resolve(nowLines);
       return answer(url);
     });
     await open();
@@ -344,12 +471,13 @@ describe("the versions list and Compare", () => {
     fireEvent.click(within(top).getByRole("button", { name: "Compare" }));
     const view = await screen.findByTestId("canvas-compare");
     expect(view.textContent).toContain("The file now compared with version 3");
+    expect(H.get).toHaveBeenCalledWith(`/documents/lines?path=${encodeURIComponent(PATH)}`);
     expect([...view.querySelectorAll('[data-kind="added"]')].map((r) => r.textContent)).toEqual(["+Added: Typed in Word."]);
   });
 
   it("a comparison with no changed words says so", async () => {
     H.get.mockImplementation((url: string) =>
-      url === "/documents/versions/v2/blocks" ? Promise.resolve(V3) : answer(url),
+      url === "/documents/versions/v2/lines" ? Promise.resolve(LINES.v3) : answer(url),
     );
     await open();
     fireEvent.click(await screen.findByRole("button", { name: "Versions" }));
@@ -357,18 +485,58 @@ describe("the versions list and Compare", () => {
     fireEvent.click(within(within(list).getAllByRole("listitem")[0]).getByRole("button", { name: "Compare" }));
     const view = await screen.findByTestId("canvas-compare");
     expect(view.textContent).toContain("No words changed. Only the look or the settings may differ.");
+    expect(screen.queryByTestId("canvas-compare-cut")).toBeNull();
+  });
+
+  it("a document too long to read whole is compared in its first part, and never reads No words changed", async () => {
+    // 34-b review: the daemon reads a version whole up to 50,000 lines; past
+    // that `cut` says only the first lines were read, and the rest may hold
+    // the change.
+    const first = Array.from({ length: 60 }, (_, i) => `Line ${i + 1} of the report.`);
+    H.get.mockImplementation((url: string) => {
+      if (url === "/documents/versions/v2/lines") return Promise.resolve(L(first, true));
+      if (url === "/documents/versions/v3/lines") return Promise.resolve(L(first, true));
+      return answer(url);
+    });
+    await open();
+    fireEvent.click(await screen.findByRole("button", { name: "Versions" }));
+    const list = await screen.findByTestId("canvas-version-list");
+    fireEvent.click(within(within(list).getAllByRole("listitem")[0]).getByRole("button", { name: "Compare" }));
+    const view = await screen.findByTestId("canvas-compare");
+    expect(within(view).getByTestId("canvas-compare-cut").textContent).toBe(
+      "This document is long, so only its first 60 lines were compared; the rest was not read.",
+    );
+    expect(view.textContent).toContain(SAME_IN_PART);
+    expect(view.textContent).not.toContain("No words changed");
+    expect(cutWords(50000)).toBe("This document is long, so only its first 50,000 lines were compared; the rest was not read.");
+    expect(NO_WORDS_CHANGED).toBe("No words changed. Only the look or the settings may differ.");
+  });
+
+  it("a long document cut short still shows the changes it read, and says the rest was not read", async () => {
+    const first = Array.from({ length: 60 }, (_, i) => `Line ${i + 1} of the report.`);
+    const typed = first.map((l, i) => (i === 30 ? "Line 31, typed." : l));
+    H.get.mockImplementation((url: string) => {
+      if (url === "/documents/versions/v2/lines") return Promise.resolve(L(first, true));
+      if (url === "/documents/versions/v3/lines") return Promise.resolve(L(typed, false));
+      return answer(url);
+    });
+    await open();
+    fireEvent.click(await screen.findByRole("button", { name: "Versions" }));
+    const list = await screen.findByTestId("canvas-version-list");
+    fireEvent.click(within(within(list).getAllByRole("listitem")[0]).getByRole("button", { name: "Compare" }));
+    const view = await screen.findByTestId("canvas-compare");
+    expect(within(view).getByTestId("canvas-compare-cut").textContent).toContain("only its first 60 lines were compared");
+    expect([...view.querySelectorAll('[data-kind="added"]')].map((r) => r.textContent)).toEqual(["+Added: Line 31, typed."]);
   });
 
   it("a long document compares exactly: one word typed into one paragraph reads +1 −1", async () => {
     // 34-b review: past 1500 lines lib/diff used to give up and read every
     // line as taken out and put in. The canvas compares whole versions.
     const long = (changed: string) =>
-      AT(Array.from({ length: 2000 }, (_, i) => ({
-        id: `p:${i + 1}`, type: "paragraph", text: i === 1200 ? changed : `Line ${i + 1} of the report.`,
-      })));
+      L(Array.from({ length: 2000 }, (_, i) => (i === 1200 ? changed : `Line ${i + 1} of the report.`)));
     H.get.mockImplementation((url: string) => {
-      if (url === "/documents/versions/v2/blocks") return Promise.resolve(long("Fees are 100 a month."));
-      if (url === "/documents/versions/v3/blocks") return Promise.resolve(long("Fees are 120 a month."));
+      if (url === "/documents/versions/v2/lines") return Promise.resolve(long("Fees are 100 a month."));
+      if (url === "/documents/versions/v3/lines") return Promise.resolve(long("Fees are 120 a month."));
       return answer(url);
     });
     await open();
@@ -390,18 +558,6 @@ describe("the versions list and Compare", () => {
 });
 
 describe("the words Compare reads", () => {
-  it("reads a version the way the chat's compare does (documents/blocks.text_lines)", () => {
-    expect(
-      blockLines([
-        { id: "p:1", type: "paragraph", text: "One\nTwo" },
-        { id: "t:1", type: "table", rows: [["A", "B\nC"], ["1", "2"]], text: "" },
-        { id: "p:2", type: "paragraph", text: "" },
-      ] as never),
-    ).toEqual(["One", "Two", "A | B C", "1 | 2", ""]);
-    const py = readFileSync(join(__dirname, "..", "..", "src", "iron_jarvis", "documents", "blocks.py"), "utf-8").replace(/\r\n/g, "\n");
-    expect(py).toContain('" | ".join(str(c).replace("\\n", " ") for c in row)');
-  });
-
   it("keeps a few lines around each change and counts the rest", () => {
     const lines = diffLines(["a", "b", "c", "d", "e", "f", "g", "h"], ["a", "b", "c", "d", "E", "f", "g", "h"]);
     expect(compactDiff(lines).map((r) => (r.kind === "gap" ? `gap ${r.count}` : `${r.kind} ${r.text}`))).toEqual([

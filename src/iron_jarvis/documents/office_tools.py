@@ -248,8 +248,17 @@ class DocxEditTool(Tool):
                         "Open it again on the canvas and select the part"
                     )
                 # The file as it is now is kept first (as yours), so the change
-                # can be stepped back from on the canvas.
-                versions.keep_current(engine, home, source)
+                # can be stepped back from on the canvas. 34-b review: like
+                # typing and a restore, a change is never written over a state
+                # kept nowhere.
+                if (
+                    versions.keep_current(engine, home, source) is None
+                    and versions._lock_key(source) == versions._lock_key(target)
+                ):
+                    raise ScopeError(
+                        "the file as it is now could not be kept as a version first, so nothing "
+                        "was changed"
+                    )
                 if suffix == ".docx":
                     done = edit_docx(source, target, operations, scope_blocks=scope)
                 else:
@@ -570,12 +579,26 @@ class DocumentVersionsTool(Tool):
             except Exception as exc:  # noqa: BLE001 — a lookup never crashes the runtime
                 return ToolResult(ok=False, error=f"version {n} could not be compared: {exc}")
             lines.append("")
-            if not diff["lines"]:
+            # 34-b review: a version longer than Compare reads is compared in
+            # its first part only, and the words say so; "No words changed"
+            # is never said over lines nobody read.
+            part = (
+                f"This document is long, so only its first {diff['compared']:,} lines were compared; "
+                "the rest was not read."
+            ) if diff.get("cut") else ""
+            if not diff["lines"] and part:
+                lines.append(
+                    f"{part} In those lines, version {diff['n']} has the same words as version "
+                    f"{diff['before']}: what changed may be in the rest."
+                )
+            elif not diff["lines"]:
                 lines.append(
                     f"No words changed in version {diff['n']} compared with version {diff['before']} "
                     "(only the look or the settings may differ)."
                 )
             else:
+                if part:
+                    lines.append(part)
                 lines.append(
                     f"What changed in version {diff['n']}, compared with version {diff['before']} "
                     f"({diff['removed']} line{'s' if diff['removed'] != 1 else ''} taken out, "
@@ -584,7 +607,7 @@ class DocumentVersionsTool(Tool):
                 lines += [f"{sign} {text}" for sign, text in diff["lines"]]
                 if diff["more"]:
                     lines.append(f"(and {diff['more']} more changed lines)")
-            data["compare"] = {k: diff[k] for k in ("n", "before", "removed", "added", "more")}
+            data["compare"] = {k: diff[k] for k in ("n", "before", "removed", "added", "more", "cut")}
         return ToolResult(ok=True, output="\n".join(lines), data=data)
 
 

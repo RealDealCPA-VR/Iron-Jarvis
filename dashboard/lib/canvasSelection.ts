@@ -101,22 +101,6 @@ export function selectionWords(ids: string[], blocks: CanvasBlock[]): string {
   return bits.length === 1 ? bits[0] : `${bits.slice(0, -1).join(", ")} and ${bits[bits.length - 1]}`;
 }
 
-/** 34-b: a version's blocks as lines of plain text, for Compare: each line of
- *  a paragraph or markdown block, and each row of a table as its cells joined
- *  by " | " (the daemon's `documents/blocks.text_lines`, which the chat's
- *  `document_versions` compares by, reads a tree the same way). */
-export function blockLines(blocks: CanvasBlock[]): string[] {
-  const out: string[] = [];
-  for (const b of blocks) {
-    if (b.type === "table" && b.rows) {
-      for (const row of b.rows) out.push(row.map((c) => String(c).replace(/\n/g, " ")).join(" | "));
-    } else {
-      out.push(...String(b.text ?? "").split("\n"));
-    }
-  }
-  return out;
-}
-
 /** 34-b: whether the user can type into this block of a file the canvas shows
  *  (a table: into its cells). A locked part, an earlier version and a Word
  *  document open in Word never are. */

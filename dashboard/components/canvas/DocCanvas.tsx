@@ -37,6 +37,12 @@
  *   React never redraws over what the browser changed while typing.
  * - A Word document Word has open says "Open in Word: change it there" and
  *   takes no typing; an earlier version and a locked part take none either.
+ *   Word may close it later: a double-click on a part asks the daemon again
+ *   and types once Word has let it go, and coming back to the window asks
+ *   again too, so the line goes when it is no longer true.
+ * - Compare reads both sides whole from the daemon (GET /documents/lines and
+ *   /documents/versions/{id}/lines), never from the block tree, which stops
+ *   at 3000 parts and a table's first 400 rows.
  * - The version line's quiet "Versions" opens the list (CanvasVersions):
  *   who made each version, Compare and Restore this version.
  */
@@ -58,7 +64,6 @@ import { ApiError, get, post } from "@/lib/api";
 import { diffLines, type DiffLine } from "@/lib/diff";
 import { useEvents } from "@/lib/useEvents";
 import {
-  blockLines,
   blocksBetween,
   canType,
   clearCanvasSelection,
@@ -82,6 +87,12 @@ export type CanvasTree = {
   /** 34-b: Word has this document open (a .docx only). */
   open_in_word?: boolean;
 };
+
+/** 34-b review: a file or a kept version line by line, read WHOLE by the
+ *  daemon (GET /documents/lines, /documents/versions/{id}/lines: the reader
+ *  the chat's compare uses too), never the capped block tree. `cut`: even
+ *  that read stopped early (a very long document). */
+export type CanvasLines = { lines: string[]; cut: boolean };
 
 /** 34-b: what is being typed into: a block, or one cell of a table (from 1),
  *  and where it was double-clicked (to put the caret there). */
@@ -326,7 +337,8 @@ export function DocCanvas({ path, onClose }: { path: string; onClose: () => void
   const [typeError, setTypeError] = useState<{ words: string; text: string } | null>(null);
   const [copied, setCopied] = useState(false);
   const [listOpen, setListOpen] = useState(false);
-  const [compare, setCompare] = useState<{ title: string; lines: DiffLine[] } | null>(null);
+  // `cut`: how many lines were read of a version too long to read whole (0: all).
+  const [compare, setCompare] = useState<{ title: string; lines: DiffLine[]; cut: number } | null>(null);
   const [comparing, setComparing] = useState(false);
   const typingElRef = useRef<HTMLElement | null>(null);
   const typingRef = useRef<Typing | null>(null);
@@ -334,6 +346,8 @@ export function DocCanvas({ path, onClose }: { path: string; onClose: () => void
   // What the part held and which file the canvas showed when typing began.
   const startRef = useRef<{ before: string; sha: string } | null>(null);
   const savingRef = useRef(false);
+  // A double-click on a document open in Word is asking the daemon again.
+  const recheckingRef = useRef(false);
   const cancelRef = useRef(false);
   // A change to this file that arrived while typing: read once typing ends.
   const pendingReloadRef = useRef(false);
@@ -502,17 +516,71 @@ export function DocCanvas({ path, onClose }: { path: string; onClose: () => void
     lastTapRef.current = { id: b.id, at: now, x: e.clientX, y: e.clientY };
   }
 
+  /** 34-b review: "Open in Word" was read when the canvas read the file, and
+   *  Word may have closed the document since. Read the file again: the tree
+   *  to type into when Word no longer has it, else null (a file changed
+   *  meanwhile is read and drawn again, and the next double-click types). */
+  const recheckWord = useCallback(async (): Promise<CanvasTree | null> => {
+    try {
+      const t = await get<CanvasTree>(`/documents/blocks?path=${encodeURIComponent(path)}`);
+      if (t.sha256 !== shaRef.current) {
+        await load();
+        return null;
+      }
+      setTree(t);
+      return t.open_in_word ? null : t;
+    } catch {
+      return null;
+    }
+  }, [path, load]);
+
+  // Coming back to the window after closing the document in Word: the line
+  // goes as soon as it is no longer true. Only while the line shows; no timer.
+  const inWord = !!tree?.open_in_word;
+  useEffect(() => {
+    if (!inWord) return;
+    const again = () => void recheckWord();
+    window.addEventListener("focus", again);
+    return () => window.removeEventListener("focus", again);
+  }, [inWord, recheckWord]);
+
+  /** Where a double-click lands: the part, and in a Word table the cell. */
+  function typingAt(e: ReactMouseEvent<HTMLElement>, b: CanvasBlock, kind: "docx" | "md"): Typing | null {
+    const at: Typing = { id: b.id, x: e.clientX, y: e.clientY };
+    if (b.type !== "table" || kind !== "docx") return at;
+    const td = (e.target as HTMLElement).closest?.("td[data-row]") as HTMLElement | null;
+    return td ? { ...at, row: Number(td.dataset.row), column: Number(td.dataset.column) } : null;
+  }
+
   /** A double-click puts the caret in the part (a table: in the cell). */
   function startTyping(e: ReactMouseEvent<HTMLElement>, b: CanvasBlock) {
-    if (!tree || !typable(b) || typing) return;
-    let at: Typing = { id: b.id, x: e.clientX, y: e.clientY };
-    if (b.type === "table" && tree.kind === "docx") {
-      const td = (e.target as HTMLElement).closest?.("td[data-row]") as HTMLElement | null;
-      if (!td) return;
-      at = { ...at, row: Number(td.dataset.row), column: Number(td.dataset.column) };
+    if (!tree || typing) return;
+    if (tree.open_in_word && !viewing && !saving && canType(b, tree.kind)) {
+      // Word had it when the canvas read it: ask again, and type if Word has
+      // let it go (the daemon checks once more when it saves).
+      const at = typingAt(e, b, tree.kind);
+      if (!at || recheckingRef.current) return;
+      e.preventDefault();
+      recheckingRef.current = true;
+      void recheckWord()
+        .then((t) => {
+          if (t && !typingRef.current && !savingRef.current) beginTyping(t, b, at);
+        })
+        .finally(() => {
+          recheckingRef.current = false;
+        });
+      return;
     }
+    if (!typable(b)) return;
+    const at = typingAt(e, b, tree.kind);
+    if (!at) return;
     e.preventDefault();
-    startRef.current = { before: typingStartText(b, at), sha: tree.sha256 };
+    beginTyping(tree, b, at);
+  }
+
+  function beginTyping(t: CanvasTree, b: CanvasBlock, at: Typing) {
+    const part = t.blocks.find((x) => x.id === b.id) ?? b;
+    startRef.current = { before: typingStartText(part, at), sha: t.sha256 };
     cancelRef.current = false;
     setTypeError(null);
     setCopied(false);
@@ -611,23 +679,32 @@ export function DocCanvas({ path, onClose }: { path: string; onClose: () => void
     }
   }
 
-  /** Compare a version with the one before it, or the file now with the newest. */
+  /** Compare a version with the one before it, or the file now with the newest.
+   *  34-b review: both sides are read whole by the daemon, never from the
+   *  block tree, which stops at 3000 parts and a table's first 400 rows. */
   async function compareAt(i: number | "now") {
     const vs = listing?.versions ?? [];
-    const read = (v: CanvasVersion) => get<CanvasTree>(`/documents/versions/${encodeURIComponent(v.id)}/blocks`);
+    const read = (v: CanvasVersion) => get<CanvasLines>(`/documents/versions/${encodeURIComponent(v.id)}/lines`);
+    const showDiff = (title: string, a: CanvasLines, b: CanvasLines) => {
+      const cutAt = [a, b].filter((x) => x.cut).map((x) => x.lines.length);
+      setCompare({ title, lines: diffLines(a.lines, b.lines), cut: cutAt.length ? Math.min(...cutAt) : 0 });
+    };
     setComparing(true);
     try {
       if (i === "now") {
         const last = vs[vs.length - 1];
-        if (!last || !tree) return;
-        const before = await read(last);
-        setCompare({ title: compareTitle("now", last.n), lines: diffLines(blockLines(before.blocks), blockLines(tree.blocks)) });
+        if (!last) return;
+        const [before, now] = await Promise.all([
+          read(last),
+          get<CanvasLines>(`/documents/lines?path=${encodeURIComponent(path)}`),
+        ]);
+        showDiff(compareTitle("now", last.n), before, now);
       } else {
         const v = vs[i];
         const prev = vs[i - 1];
         if (!v || !prev) return;
         const [a, b] = await Promise.all([read(prev), read(v)]);
-        setCompare({ title: compareTitle(v.n, prev.n), lines: diffLines(blockLines(a.blocks), blockLines(b.blocks)) });
+        showDiff(compareTitle(v.n, prev.n), a, b);
       }
     } catch (e) {
       setError(errorWords(e));
@@ -821,7 +898,7 @@ export function DocCanvas({ path, onClose }: { path: string; onClose: () => void
       )}
 
       {compare ? (
-        <VersionCompare title={compare.title} lines={compare.lines} onBack={() => setCompare(null)} />
+        <VersionCompare title={compare.title} lines={compare.lines} cut={compare.cut} onBack={() => setCompare(null)} />
       ) : (
       <div className="min-h-0 flex-1 overflow-y-auto rounded-xl bg-white text-[#141414]">
         {!shown && !error ? (

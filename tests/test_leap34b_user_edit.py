@@ -203,6 +203,16 @@ def test_typing_into_a_markdown_block_keeps_every_other_line_byte_for_byte(app, 
     assert [(v.made_by, v.words) for v in rows] == [("you", V.FIRST_WORDS), ("you", "typed into lines 3 to 4")]
 
 
+def test_an_emptied_markdown_block_says_so_like_an_emptied_paragraph(app, tmp_path):
+    a, platform, _ctx, _p = app
+    md = tmp_path / "work" / "plan.md"
+    md.write_bytes(b"# Plan\n\nThe middle.\n\nThe end.\n")
+    res = type_in(TestClient(a), md, "l:3-3", "")
+    assert res.status_code == 200, res.text
+    assert res.json()["words"] == "emptied line 3"
+    assert V.versions_of(platform.engine, md)[-1].words == "emptied line 3"
+
+
 # ------------------------------------------------------------ the refusals ---
 
 
@@ -433,6 +443,95 @@ def test_a_jarvis_change_and_a_restore_take_the_same_lock(app, monkeypatch):
     assert held and all(held), held
 
 
+def test_a_jarvis_change_to_a_selected_part_checks_the_file_under_its_lock(app, monkeypatch):
+    """34-b review: the scoped ``docx_edit`` asks "is it open in Word?" and
+    "has it changed since the part was selected?" while it holds the file's
+    lock, not only when it keeps a version."""
+    from iron_jarvis.documents import blocks as B
+
+    _a, platform, ctx, p = app
+    seen: list[tuple[str, bool]] = []
+    real_sha, real_word = B.file_sha256, V.open_in_word
+
+    def sha_spy(path):
+        seen.append(("changed?", V.file_lock(p)._is_owned()))  # type: ignore[attr-defined]
+        return real_sha(path)
+
+    def word_spy(path):
+        seen.append(("in Word?", V.file_lock(p)._is_owned()))  # type: ignore[attr-defined]
+        return real_word(path)
+
+    monkeypatch.setattr(B, "file_sha256", sha_spy)
+    monkeypatch.setattr(V, "open_in_word", word_spy)
+    res = call(platform, ctx, "docx_edit", {
+        "path": str(p), "scope_blocks": ["t:1"], "base_sha256": real_sha(p),
+        "operations": [{"op": "replace_block", "block": "t:1", "markdown": SPLIT}],
+    })
+    assert res.ok, res.error
+    assert ("in Word?", True) in seen and ("changed?", True) in seen, seen
+    assert ("in Word?", False) not in seen, seen
+
+
+def test_a_typed_save_and_a_jarvis_change_from_the_same_selection_never_both_write(app, monkeypatch):
+    """A typed save is in the middle of its write when Jarvis changes the
+    same part from the same selected version. Jarvis waits for the lock,
+    then finds the file changed and is refused: only the typed text is
+    written, and it is kept."""
+    _a, platform, ctx, p = app
+    home = platform.config.home
+    base = file_sha256(p)
+    entered, release = threading.Event(), threading.Event()
+    real_keep = V.keep_current
+    calls = {"n": 0}
+
+    def held_keep(*args, **kwargs):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            entered.set()
+            assert release.wait(30), "the test released the typed save"
+        return real_keep(*args, **kwargs)
+
+    monkeypatch.setattr(V, "keep_current", held_keep)
+    results: dict = {}
+
+    def typed() -> None:
+        results["typed"] = U.type_into(platform.engine, home, p, block="p:3", text="Closing words, typed.", base_sha256=base)
+
+    def jarvis() -> None:
+        results["jarvis"] = call(platform, ctx, "docx_edit", {
+            "path": str(p), "scope_blocks": ["p:3"], "base_sha256": base,
+            "operations": [{"op": "replace_block", "block": "p:3", "markdown": "Closing words, by Jarvis."}],
+        })
+
+    first = threading.Thread(target=typed)
+    second = threading.Thread(target=jarvis)
+    first.start()
+    assert entered.wait(30), "the typed save reached the middle of its write"
+    second.start()
+    second.join(2.0)
+    still_waiting = second.is_alive()
+    release.set()
+    first.join(30)
+    second.join(30)
+    assert still_waiting, "Jarvis's change waited for the typed save"
+    assert results["typed"]["changed"] is True
+    assert not results["jarvis"].ok and "the file changed after the part was selected" in results["jarvis"].error
+    assert block(p, "p:3")["text"] == "Closing words, typed."
+    assert [v.words for v in V.versions_of(platform.engine, p)] == [V.FIRST_WORDS, 'typed into a paragraph ("Closing words, typed.")']
+
+
+def test_a_jarvis_change_is_never_written_over_a_state_kept_nowhere(app, monkeypatch):
+    """34-b review: like typing (``KEEP_FAILED``) and a restore, a Jarvis
+    change to a selected part is refused when the file as it is now could
+    not be kept first."""
+    _a, platform, ctx, p = app
+    data = p.read_bytes()
+    monkeypatch.setattr(V, "keep_current", lambda *_a, **_k: None)
+    res = jarvis_change(platform, ctx, p)
+    assert not res.ok and "could not be kept as a version first, so nothing was changed" in res.error
+    assert p.read_bytes() == data and V.versions_of(platform.engine, p) == []
+
+
 # ------------------------------------------------------- versions from chat ---
 
 
@@ -447,11 +546,149 @@ def test_the_chat_says_who_made_each_version_and_what_changed_in_one(app):
     assert 'typed into a paragraph ("Closing words, kindly.")' in out and "- version 3 (made by Jarvis" in out
     assert "What changed in version 2, compared with version 1 (1 line taken out, 1 put in):" in out
     assert "- Closing words." in out.splitlines() and "+ Closing words, kindly." in out.splitlines()
-    assert res.data["compare"] == {"n": 2, "before": 1, "removed": 1, "added": 1, "more": 0}
+    assert res.data["compare"] == {"n": 2, "before": 1, "removed": 1, "added": 1, "more": 0, "cut": False}
     first = call(platform, ctx, "document_versions", {"path": str(p), "compare": 1})
     assert not first.ok and "none before it" in first.error
     gone = call(platform, ctx, "document_versions", {"path": str(p), "compare": 9})
     assert not gone.ok and "has no version 9" in gone.error
+
+
+def _long_docx(path: Path, paras: int, change: "tuple[int, str] | None" = None) -> bytes:
+    d = docx.Document()
+    for i in range(1, paras + 1):
+        d.add_paragraph(change[1] if change and change[0] == i else f"Paragraph {i}.")
+    d.save(str(path))
+    return path.read_bytes()
+
+
+def _long_table(path: Path, rows: int, cols: int, change: "tuple[int, int, str] | None" = None) -> bytes:
+    d = docx.Document()
+    d.add_paragraph("A long table.")
+    t = d.add_table(rows=rows, cols=cols)
+    tbl = t._tbl
+    for r, tr in enumerate(tbl.tr_lst, start=1):
+        for c, tc in enumerate(tr.tc_lst, start=1):
+            word = change[2] if change and (r, c) == change[:2] else f"r{r}c{c}"
+            tc.p_lst[0].append(_run(word))
+    d.save(str(path))
+    return path.read_bytes()
+
+
+def _run(text: str):
+    r = OxmlElement("w:r")
+    t = OxmlElement("w:t")
+    t.text = text
+    r.append(t)
+    return r
+
+
+def _long_md(paras: int, change: "tuple[int, str] | None" = None) -> bytes:
+    return "\n\n".join(
+        change[1] if change and change[0] == i else f"Paragraph {i}." for i in range(1, paras + 1)
+    ).encode() + b"\n"
+
+
+@pytest.mark.parametrize("kind", ["paragraph 3003 of 3005", "table row 450", "table column 45", "markdown block 3003"])
+def test_a_change_past_what_the_canvas_draws_is_compared_and_never_called_no_change(app, kind):
+    """34-b review: the canvas draws the first 3000 parts and a table's first
+    400 rows and 40 columns. A change past them (made in Word, kept as its
+    own version by the next canvas save) is still compared, by the chat and
+    by the canvas, and never reads "No words changed"."""
+    a, platform, ctx, _p = app
+    home = platform.config.home
+    ws = Path(ctx.workspace)
+    if kind.startswith("paragraph"):
+        f = ws / "long.docx"
+        before = _long_docx(f, 3005)
+        after = _long_docx(f, 3005, (3003, "Paragraph 3003, changed in Word."))
+        gone, new = "Paragraph 3003.", "Paragraph 3003, changed in Word."
+    elif kind == "table row 450":
+        f = ws / "rows.docx"
+        before = _long_table(f, 450, 2)
+        after = _long_table(f, 450, 2, (450, 2, "changed"))
+        gone, new = "r450c1 | r450c2", "r450c1 | changed"
+    elif kind == "table column 45":
+        f = ws / "cols.docx"
+        before = _long_table(f, 2, 45)
+        after = _long_table(f, 2, 45, (2, 45, "changed"))
+        row = [f"r2c{c}" for c in range(1, 46)]
+        gone, new = " | ".join(row), " | ".join(row[:-1] + ["changed"])
+    else:
+        f = ws / "long.md"
+        before = _long_md(3005)
+        after = _long_md(3005, (3003, "Paragraph 3003, changed elsewhere."))
+        gone, new = "Paragraph 3003.", "Paragraph 3003, changed elsewhere."
+        f.write_bytes(after)
+    # The canvas's own tree stops short of the change (what the bug read).
+    assert blocks_of(f)["truncated"] or any(b.get("cut") for b in blocks_of(f)["blocks"])
+    V.record(platform.engine, home, f, before, made_by="you", words=V.FIRST_WORDS)
+    V.record(platform.engine, home, f, after, made_by="you", words=V.CHANGED_WORDS)
+    res = call(platform, ctx, "document_versions", {"path": str(f), "compare": 2})
+    assert res.ok, res.error
+    assert "No words changed" not in res.output
+    assert f"- {gone}" in res.output.splitlines() and f"+ {new}" in res.output.splitlines(), res.output[-800:]
+    assert res.data["compare"] == {"n": 2, "before": 1, "removed": 1, "added": 1, "more": 0, "cut": False}
+    # The canvas's Compare reads the same whole lines (both versions, and the file now).
+    client = TestClient(a)
+    rows = V.versions_of(platform.engine, f)
+    one = client.get(f"/documents/versions/{rows[0].id}/lines").json()
+    two = client.get(f"/documents/versions/{rows[1].id}/lines").json()
+    now = client.get("/documents/lines", params={"path": str(f)}).json()
+    assert gone in one["lines"] and new in two["lines"] and new in now["lines"]
+    assert one["cut"] is False and two["cut"] is False and now["cut"] is False
+    assert now["lines"] == two["lines"] and now["sha256"] == file_sha256(f)
+
+
+@pytest.mark.parametrize("cap", ["lines", "characters"])
+def test_a_document_longer_than_compare_reads_says_so_and_never_no_words_changed(app, monkeypatch, cap):
+    """Past ``COMPARE_MAX_LINES`` (or ``COMPARE_MAX_CHARS``) only the first
+    part is read: the chat says so, never "No words changed", even when the
+    part it read is the same."""
+    from iron_jarvis.documents import blocks as B
+
+    a, platform, ctx, _p = app
+    home = platform.config.home
+    f = Path(ctx.workspace) / "long.docx"
+    before = _long_docx(f, 40)
+    after = _long_docx(f, 40, (35, "Paragraph 35, changed."))
+    if cap == "lines":
+        monkeypatch.setattr(B, "COMPARE_MAX_LINES", 20)
+    else:
+        monkeypatch.setattr(B, "COMPARE_MAX_CHARS", 20 * len("Paragraph 10.\n"))
+    V.record(platform.engine, home, f, before, made_by="you", words=V.FIRST_WORDS)
+    V.record(platform.engine, home, f, after, made_by="you", words=V.CHANGED_WORDS)
+    res = call(platform, ctx, "document_versions", {"path": str(f), "compare": 2})
+    assert res.ok, res.error
+    assert "No words changed" not in res.output
+    read = 20 if cap == "lines" else len(B.compare_lines(f)[0])
+    assert read < 35
+    assert (
+        f"This document is long, so only its first {read:,} lines were compared; the rest was not read. "
+        "In those lines, version 2 has the same words as version 1: what changed may be in the rest."
+    ) in res.output, res.output[-600:]
+    assert res.data["compare"]["cut"] is True
+    rows = V.versions_of(platform.engine, f)
+    got = TestClient(a).get(f"/documents/versions/{rows[1].id}/lines").json()
+    assert got["cut"] is True and len(got["lines"]) == read
+    # A change inside the part read is shown, with the words that say the rest was not read.
+    after2 = _long_docx(f, 40, (5, "Paragraph 5, changed."))
+    V.record(platform.engine, home, f, after2, made_by="you", words=V.CHANGED_WORDS)
+    res = call(platform, ctx, "document_versions", {"path": str(f), "compare": 3})
+    assert "No words changed" not in res.output and "+ Paragraph 5, changed." in res.output.splitlines()
+    assert f"only its first {read:,} lines were compared" in res.output
+
+
+def test_the_lines_routes_keep_the_canvas_gates(app, tmp_path):
+    a, platform, _ctx, p = app
+    client = TestClient(a)
+    assert client.get("/documents/lines", params={"path": "report.docx"}).status_code == 400
+    pdf = tmp_path / "work" / "x.pdf"
+    pdf.write_bytes(b"%PDF-1.4\n")
+    assert client.get("/documents/lines", params={"path": str(pdf)}).status_code == 422
+    assert client.get("/documents/lines", params={"path": str(tmp_path / "work" / "gone.docx")}).status_code == 404
+    assert client.get("/documents/versions/ver_nope/lines").status_code == 404
+    got = client.get("/documents/lines", params={"path": str(p)}).json()
+    assert got["lines"] == ["Quarterly report", "Fees are 100 a month.", "Item | Q1 | Q2", "Fees | 100 | 200", "Closing words."]
 
 
 def test_a_file_changed_outside_the_canvas_is_kept_with_words_that_say_so(app):
