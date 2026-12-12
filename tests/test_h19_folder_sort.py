@@ -173,6 +173,64 @@ def test_a_plan_is_never_made_from_a_phones_message_chat(platform, tmp_path):
     assert planner.calls == []
 
 
+def test_sort_this_folder_from_a_phones_message_makes_no_plan_through_the_real_door(tmp_path, monkeypatch):
+    """H-19 review 2: the same half through the REAL phone door (the daemon's
+    inbound poller reading a fake Telegram, the real chat turn and the real
+    ``stack_plan``): a folder named from a phone's message chat gets no plan
+    and no planning call, and the phone is told where it is done. Only the
+    model (a script) and Telegram's far end are stand-ins. MUTATION (red):
+    drop the ``_answers_the_phone()`` check of ``StackPlanTool._plan_folder``
+    -> a plan is kept and the planning model is asked."""
+    from iron_jarvis.daemon.app import create_app
+    from iron_jarvis.documents import folder_sort as F
+
+    from ._fakes.phone_files import FakeTelegram, document, telegram
+    from .test_leap31a_boundaries import _text_pdf
+    from .test_script_power_lanes_v1473 import Model, _call
+
+    app = create_app(str(tmp_path / "home"))
+    d = app.state.d
+    platform = d.platform
+    files_root = tmp_path / "Documents" / "Iron Jarvis"
+    platform.config.chat_files_root = str(files_root)
+    planner = FolderPlanner()
+
+    def plan_it(_m):
+        # The folder the phone's file was saved in: the phone chat's own.
+        return _call(1, "stack_plan", path=str(next(files_root.rglob("pile.pdf")).parent))
+
+    def answer(m):
+        said = [t for texts in m.tool_texts for t in texts if t]
+        return said[-1] if said else "no tool result"
+
+    model = Model([plan_it, answer, answer, answer])
+
+    async def complete(**kw):
+        if kw.get("system") in (S.PLAN_SYSTEM, F.PLAN_SYSTEM):
+            return await planner.complete(**kw)
+        return await model.complete(**kw)
+
+    monkeypatch.setattr(platform.router, "complete", complete)
+    fake = FakeTelegram([document(10, "D1", name="pile.pdf", caption="sort this folder")],
+                        files={"D1": _text_pdf()})
+    poll = d.inbound_poller
+    poll.notifier.add_channel("tg", telegram(fake))
+
+    async def go():
+        res = await poll.poll_once()
+        await poll.drain()
+        return res
+
+    results = asyncio.run(go())
+    row = next(r for r in results if r.get("channel") == "tg")
+    assert row["status"] == "chat", row
+    assert model.offered and "stack_plan" in model.offered[0], "the phone's words reach the plan tool"
+    assert planner.calls == [], "no planning call for a card nobody can see"
+    assert not list(S.plans_dir(platform.config.home).glob("stk_*.json")), "no plan is kept"
+    said = fake.texts[-1]
+    assert "Sorting the folder" in said and "Iron Jarvis on this PC" in said, said
+
+
 # --------------------------------------------------------------------------- #
 # (d) what the model is offered: never files_move, by words or by a lookup
 # --------------------------------------------------------------------------- #

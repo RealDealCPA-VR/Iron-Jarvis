@@ -221,6 +221,11 @@ YES_ON_PC = (
     "A site's yes for the Jarvis browser is given in a chat on your PC, not from your phone. Nothing was "
     "changed. Open this on your PC."
 )
+#: H-19 review 2: the ``reason`` of the no-card verdict for such a yes. The
+#: stream lane reads it so that no card at all is shown for the call, not even
+#: the forced card of a tool a lookup brought (``routes/chat._no_card_here``):
+#: the write refuses it in :data:`YES_ON_PC` and changes nothing.
+REFUSED_ON_PHONE = "jarvis_site_on_pc"
 
 
 def _from_phone() -> bool:
@@ -372,9 +377,10 @@ class JarvisBrowserSiteTool(Tool):
             # 07-c review 4: a yes is never given from a paired phone. No
             # card (an Allow pressed there could not be kept): the call runs
             # and :meth:`execute` refuses it in :data:`YES_ON_PC`, writing
-            # nothing.
+            # nothing. H-19 review 2: said by :data:`REFUSED_ON_PHONE`, so
+            # no card is forced for it where a lookup brought the tool.
             _note_card(key, None)
-            return SpendCheck(ask=False, cost_note="a site's yes is given on your PC")
+            return SpendCheck(ask=False, cost_note="a site's yes is given on your PC", reason=REFUSED_ON_PHONE)
         _note_card(key, after)
         return SpendCheck(
             # 07-c review 5: the kind a phone's Allow never answers

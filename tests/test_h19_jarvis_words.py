@@ -279,6 +279,74 @@ async def test_brought_by_a_lookup_its_card_keeps_the_pc_only_kind(tmp_path):
     assert platform.jarvis_browser.sites.get("example.com") is None
 
 
+async def _say_by_lookup(app, platform, words: str, args: dict, *, turn_id: str):
+    """*words* the matcher does not know, in a default chat with the lookup
+    on: the model looks it up, then calls ``jarvis_browser_site`` with
+    *args*. Every card is answered Allow."""
+    from iron_jarvis.capability_search import join as J
+    from iron_jarvis.capability_search import tool as CT_TOOL
+
+    platform.config.capability_search = True
+    J.FOUND.clear()
+    try:
+        return await _say(
+            app, platform, words,
+            [(CT_TOOL.NAME, {"query": "give the Jarvis browser a yes for this site"}),
+             ("jarvis_browser_site", {"site": "example.com", **args})],
+            turn_id=turn_id,
+        )
+    finally:
+        J.FOUND.clear()
+
+
+@pytest.mark.asyncio
+async def test_on_a_paired_phone_a_yes_the_lookup_brought_shows_no_card(tmp_path):
+    """H-19 review 2: in a paired phone's chat the lookup may bring the tool,
+    but a site's yes shows NO card there (its Allow could never be kept: the
+    write refuses a yes from a phone) and is refused in 07-c's words
+    (``YES_ON_PC``), as when the words armed it. Before the fix the forced
+    card of a tool a lookup brought ("looked_up") was shown on the phone.
+    MUTATION (red): drop ``and not _no_card_here(...)`` from ``_night_card``
+    in ``routes/chat.py`` -> one "looked_up" card."""
+    app, platform, _host = _app(tmp_path)
+    try:
+        with as_phone("ph1", "Pocket", True):
+            offered, cards, text = await _say_by_lookup(
+                app, platform, "give the Jarvis browser a yes for example.com", {"may": "read"},
+                turn_id="t-h19-phone-lookup",
+            )
+        row = platform.jarvis_browser.sites.get("example.com")
+    finally:
+        platform.jarvis_browser.backend.shutdown()
+    assert "jarvis_browser_site" not in offered, "the control: the words alone did not bring it"
+    assert cards == [], [(c.get("tool"), c.get("_kind")) for c in cards]
+    assert JT.YES_ON_PC in text, text
+    assert row is None
+
+
+@pytest.mark.asyncio
+async def test_on_a_paired_phone_a_take_back_the_lookup_brought_keeps_its_card(tmp_path):
+    """The control for the case above: only a call that is refused there
+    skips the card. A take-back (allowed from a phone) that a lookup brought
+    still shows the forced card of a tool the model chose (capability search,
+    decision 1), and Allow takes "with nobody there" away."""
+    app, platform, _host = _app(tmp_path)
+    sites = platform.jarvis_browser.sites
+    sites.set_access("example.com", "act")
+    sites.set_unattended("example.com", True)
+    try:
+        with as_phone("ph1", "Pocket", True):
+            offered, cards, text = await _say_by_lookup(
+                app, platform, "the Jarvis browser should wait for me on example.com",
+                {"may": "act", "nobody_there": False}, turn_id="t-h19-phone-lookup-back",
+            )
+        row = sites.get("example.com")
+    finally:
+        platform.jarvis_browser.backend.shutdown()
+    assert [(c["tool"], c["_kind"]) for c in cards] == [("jarvis_browser_site", "looked_up")], (cards, text)
+    assert (row["access"], row["unattended"]) == ("act", False), (row, text)
+
+
 # --------------------------------------------------------------------------- #
 # the other sentences of 07-a, 07-b and 07-c's Handbook
 # --------------------------------------------------------------------------- #

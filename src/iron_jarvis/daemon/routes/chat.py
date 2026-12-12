@@ -6067,6 +6067,7 @@ async def chat_stream(
     # answered (`phone/context.answered_away`), so the writes judge that too.
     from ...phone.allowed import JARVIS_SITE_CARD as _JARVIS_SITE_CARD
     from ...phone.context import answered_away as _answered_away
+    from ...browser.jarvis_tools import REFUSED_ON_PHONE as _REFUSED_ON_PHONE
     from ...browser.tools import jarvis_asks_every_time as _jarvis_asks
     from ...browser.tools import jarvis_here as _jarvis_here
     from ...browser.tools import jarvis_precheck as _jarvis_precheck
@@ -7424,6 +7425,21 @@ async def chat_stream(
                     _s = _spend.get(id(_c))
                     return bool(_s is not None and _s.ask and getattr(_s, "once_only", False))
 
+                def _no_card_here(_c) -> bool:
+                    # H-19 review 2: a call its own check answers with no card
+                    # because its write refuses it here and changes nothing (a
+                    # site's yes for the Jarvis browser from a paired phone,
+                    # `jarvis_tools.REFUSED_ON_PHONE`) shows no card at all,
+                    # not even the forced card of a tool a lookup brought: an
+                    # Allow there could never be kept. MIRROR NOTE:
+                    # `_would_card` and the per-call branch read it the same;
+                    # the POST lane never brings or arms the tool.
+                    _s = _spend.get(id(_c))
+                    return bool(
+                        _s is not None and not _s.ask
+                        and getattr(_s, "reason", "") == _REFUSED_ON_PHONE
+                    )
+
                 def _jarvis_once(_c) -> bool:
                     # Next leaps 07-a (review): a call that changes something
                     # in the Jarvis browser, where the user is signed in (a
@@ -7494,7 +7510,7 @@ async def chat_stream(
                         # PG1: its own card, in every posture (MIRROR NOTE:
                         # the per-call branch's `_held_card`).
                         return "" if _cm is PermissionMode.DENY else _ask_first_key(_c, _cp)
-                    if _night_asks(_c.name) and _cm is not PermissionMode.DENY:
+                    if _night_asks(_c.name) and _cm is not PermissionMode.DENY and not _no_card_here(_c):
                         # v1.398.0 review: THE NIGHT ALLOW-LIST — the per-call
                         # branch below decides (MIRROR NOTE).
                         return _cp
@@ -7935,6 +7951,9 @@ async def chat_stream(
                     _night_card = (
                         not _unarmed and _night_asks(tc.name)
                         and _mode is not PermissionMode.DENY
+                        # H-19 review 2: never for a call refused here
+                        # (MIRROR NOTE: `_would_card`).
+                        and not _no_card_here(tc)
                     )
                     if _night_card:
                         _needs_card = True
