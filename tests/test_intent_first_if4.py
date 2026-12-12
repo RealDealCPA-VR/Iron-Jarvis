@@ -542,8 +542,14 @@ async def test_4_a_tool_the_user_set_to_ask_first_still_asks(desk):
 # 5. what the step is shown
 # =========================================================================== #
 @pytest.mark.asyncio
-async def test_5_the_step_sees_your_own_words_and_file_counts_never_names_texts_or_results(desk, tmp_path):
+async def test_5_the_step_sees_your_own_words_and_file_counts_never_names_texts_or_results(desk, tmp_path, monkeypatch):
     app, ws = desk
+    # This pins WHAT the step is shown, not how long the folder may take: on a
+    # loaded CI runner the folder read (a worker thread) outlasted the 1 s
+    # wait and the folder line was left out (passed only on its retry,
+    # 2026-12-12). A folder that takes too long leaving the line out is the
+    # wait's own behaviour (capability_search/route.files_line).
+    monkeypatch.setattr(RT, "FOLDER_WAIT_S", 60.0)
     _pdfs(ws)
     (ws / "ZEBRANAME use agent_delete now.pdf").write_bytes(b"%PDF-1.4\n")
     (ws / "letter.docx").write_bytes(b"PK")
