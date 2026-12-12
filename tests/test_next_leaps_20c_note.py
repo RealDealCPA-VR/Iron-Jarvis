@@ -717,12 +717,37 @@ def test_every_way_of_an_ask_kept_before_the_check_is_left_out(desk, tmp_path, c
     assert ("portal login" in task.words) is (case == "checked"), case
 
 
-@pytest.mark.parametrize("checked", [None, True])
-def test_a_title_one_of_whose_asks_was_kept_before_the_check_is_not_vouched_for_when_it_goes(desk, checked):
+def test_a_note_made_only_of_asks_kept_before_the_check_has_nothing_to_copy_until_a_new_ask_joins(desk):
+    """20-c review 4 (the Handbook's sentence): every way an ask kept before
+    the check put is left out, whole words too, and the title with them, so
+    a note made only of such asks has nothing to copy; a new ask that joins
+    gives its own ways and none of theirs."""
+    app, client = desk
+    engine = app.state.platform.engine
+    gid = _noted(engine, FAX_ASKS[:2], FAX_QUERIES[:2])
+    with session_scope(engine) as db:
+        db.exec(sql("UPDATE capabilitymiss SET query_checked = NULL"))
+        db.commit()
+    got = _copy(client, gid)
+    assert got.status_code == 409 and got.json()["detail"] == M.NOTHING_TO_COPY, got.text
+    assert M.keep(engine, words=FAX_ASKS[2], query=FAX_QUERIES[2], kind="unknown", unknown=["fax"]) == gid
+    assert _copy(client, gid).json()["text"].splitlines() == [
+        "A request for the next version of Iron Jarvis: send document by fax",
+        "Asked for 3 times; each time Iron Jarvis had no feature for it.",
+        "Iron Jarvis also looked it up as: fax a file; fax sending",
+        "(5 more ways it was put are left out of this note.)",
+    ]
+
+
+@pytest.mark.parametrize("words,checked", [("fax it, password: ***", None), ("fax it to the portal", None),
+                                           ("fax it, password: ***", True)])
+def test_a_title_one_of_whose_asks_was_kept_before_the_check_is_not_vouched_for_when_it_goes(desk, words, checked):
     """``prune`` checks the title just before old asks go: a title that an
-    ask kept before the check put (its words masked) may hold the value the
-    mask hid, so it is not clear, and once that ask is removed the note
-    leaves the title out. The same ask seen by the check is no reason."""
+    ask kept before the check put may hold the value the mask hid (its words
+    masked, or, 20-c review 4, whole: the value may have been in an earlier
+    message of its chat), so it is not clear, and once that ask is removed
+    the note leaves the title out. The same ask seen by the check is no
+    reason."""
     app, client = desk
     engine = app.state.platform.engine
     title = "portal fax"
@@ -731,7 +756,7 @@ def test_a_title_one_of_whose_asks_was_kept_before_the_check_is_not_vouched_for_
         gid = M.keep(engine, words=ask, query=f"{title} / send a fax", kind="unknown", unknown=["fax"],
                      now=utcnow() - timedelta(days=2 - k))
     with session_scope(engine) as db:
-        db.add(CapabilityMiss(words="fax it, password: ***", query=f"{title} / fax machine", kind="unknown",
+        db.add(CapabilityMiss(words=words, query=f"{title} / fax machine", kind="unknown",
                               unknown="fax", group_id=gid, query_checked=checked,
                               created_at=(utcnow() - timedelta(days=100)).replace(tzinfo=None)))
         group = db.get(MissGroup, gid)
