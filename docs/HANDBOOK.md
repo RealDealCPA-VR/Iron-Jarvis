@@ -487,8 +487,9 @@ account group, is never swapped for another. If none of your accounts for
 it can be used (each must sign in again or is turned off) and none is at its
 limit or at 95%, it works on this PC's own sign-in, as a new session would.
 When none has room, it does not start: its row says "Did not start" with the account and the percent, and
-the others run. Nobody is there at night to see the percent, so Iron Jarvis
-does not spend the rest of your window for you.
+the others run. If Iron Jarvis cannot read which account the tool would work
+on, it does not start either. Nobody is there at night to see the percent, so
+Iron Jarvis does not spend the rest of your window for you.
 
 **Asked in chat.** Say "ask the council tonight" (with the tools or models
 you want). The card you approve names who is asked ("Ask the council:
