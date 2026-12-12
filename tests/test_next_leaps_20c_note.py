@@ -418,6 +418,187 @@ def test_a_short_way_of_an_ask_whose_words_are_not_kept_whole_is_left_out(desk, 
     ], (case, text)
 
 
+#: 20-c review 3: a value the mask hides in the owner's words by its label
+#: ("password: X"), built at run time from plain pieces (no credential shape).
+PLAIN = "plain" + "word" + "4417"
+
+
+def _last_row(engine, gid: str) -> CapabilityMiss:
+    with session_scope(engine) as db:
+        row = list(db.exec(select(CapabilityMiss).where(CapabilityMiss.group_id == gid)
+                           .order_by(CapabilityMiss.created_at, sql("rowid"))))[-1]
+        db.expunge(row)
+        return row
+
+
+@pytest.mark.parametrize("label", ["password: ", "pwd=", "token: "])
+def test_a_value_the_mask_hid_in_the_message_is_hidden_in_the_lookups_words(desk, tmp_path, label):
+    """20-c review 3 (the reviewer's probe, through the real keep): the mask
+    rules that read a label hide the value in the owner's words only; the
+    lookup wrote it with no label, in a way of TWO words. ``keep`` hides it
+    in the query before it is kept, so neither "Copy for the makers" nor
+    Build it tonight's night task holds it, and it is never kept as a word
+    no entry knows."""
+    app, client = desk
+    engine = app.state.platform.engine
+    gid = _noted(engine, FAX_ASKS[:2], FAX_QUERIES[:2])
+    from iron_jarvis.capability_search import index as I
+
+    words = f"please fax the lease, the portal {label}{PLAIN}"
+    query = f"send a fax / {PLAIN} portal / fax machine"
+    assert PLAIN not in M.clean_words(words), "the mask hides it in the owner's words"
+    assert PLAIN in M._clean(query, M.QUERY_CHARS), "and cannot see it in the lookup's"
+    assert M.keep(engine, words=words, query=query, kind="unknown", unknown=["fax", *I.tokens(PLAIN)]) == gid
+    row = _last_row(engine, gid)
+    assert (row.query, row.unknown, row.query_checked) == ("send a fax / *** portal / fax machine", "fax", True)
+    text = _copy(client, gid).json()["text"]
+    # "send a fax" is out: a way of three words its lookup put for a masked
+    # message (review 2's rule); the two-word way is copied, hidden.
+    assert text.splitlines() == [
+        "A request for the next version of Iron Jarvis: fax a document",
+        "Asked for 3 times; each time Iron Jarvis had no feature for it.",
+        "Iron Jarvis also looked it up as: fax machine; fax service; *** portal",
+        "(2 more ways it was put are left out of this note.)",
+    ], text
+    _ready(app, tmp_path)
+    assert client.post(f"/capability/misses/{gid}/build").status_code == 200
+    (task,) = _tasks(engine)
+    assert PLAIN not in task.words and "fax service; *** portal" in task.words
+
+
+def test_a_value_the_mask_hid_never_becomes_the_title_or_a_word_the_page_or_chat_says(desk):
+    """The value in the FIRST way the lookup wrote (the group's title, the
+    words no entry knows the page names) is hidden too: nowhere on
+    Improvements (whose items chat's list reads), nor in the note."""
+    app, client = desk
+    engine = app.state.platform.engine
+    from iron_jarvis.capability_search import index as I
+
+    query = f"{PLAIN} fax / send a fax / fax machine"
+    gid = ""
+    for k, ask in enumerate(("fax it, password: ", "fax it now, pwd=", "fax it today, token: ")):
+        gid = M.keep(engine, words=ask + PLAIN, query=query, kind="unknown", unknown=["fax", *I.tokens(PLAIN)],
+                     now=utcnow() - timedelta(days=3 - k))
+    with session_scope(engine) as db:
+        group = db.get(MissGroup, gid)
+        assert group.title == "*** fax", group.title
+        assert PLAIN not in group.key + group.unknown
+    page = client.get("/improvements").text
+    assert '"kind":"missing"' in page.replace(" ", "") and PLAIN not in page.casefold()
+    M.answer(engine, gid, M.NOTED)
+    assert PLAIN not in client.get("/improvements").text.casefold()
+    text = _copy(client, gid).json()["text"]
+    # "send a fax": three words its lookup put for masked messages; "fax
+    # machine": the last way of a query the mask changed (it may be cut).
+    assert text.splitlines() == [
+        "A request for the next version of Iron Jarvis: *** fax",
+        "Asked for 3 times; each time Iron Jarvis had no feature for it.",
+        "(2 more ways it was put are left out of this note.)",
+    ], text
+
+
+def test_the_words_the_mask_hid_are_read_from_the_whole_message_and_hidden_in_any_word_holding_one():
+    """A run the masked message holds FEWER times than the message (a value
+    that is also a word said elsewhere, "lease"); a word of the lookup's
+    that holds one, or is part of one, at 4 letters or more. A message too
+    long to be masked whole keeps no miss."""
+    words = f"fax the lease to the office, my password: lease and the portal pwd={PLAIN}"
+    hidden = M.hidden_runs(words)
+    assert hidden == {"lease", PLAIN}, hidden
+    assert M.hide_runs(f"fax the lease / portal{PLAIN} / {PLAIN[:9]} login / Lease papers / please fax", hidden) \
+        == "fax the *** / *** / *** login / *** papers / *** fax"
+    assert M.hidden_runs("send a fax to the office") == frozenset()
+    with pytest.raises(ValueError):
+        M.hidden_runs("x" * (M.HIDDEN_SCAN_CHARS + 1))
+
+
+def test_a_message_too_long_to_be_masked_whole_keeps_no_miss(desk):
+    app, _client = desk
+    engine = app.state.platform.engine
+    words = "please fax this " + "word " * (M.HIDDEN_SCAN_CHARS // 5)
+    assert len(words) > M.HIDDEN_SCAN_CHARS
+    with pytest.raises(ValueError):
+        M.keep(engine, words=words, query=FAX_QUERIES[0], kind="unknown", unknown=["fax"])
+    with session_scope(engine) as db:
+        assert list(db.exec(select(CapabilityMiss))) == [] and list(db.exec(select(MissGroup))) == []
+
+
+@pytest.mark.parametrize("case", ["masked", "cut", "nothing_kept", "checked"])
+def test_every_way_of_an_ask_kept_before_the_check_whose_words_are_not_whole_is_left_out(desk, tmp_path, case):
+    """An ask kept before ``keep`` hid the mask's values in the query
+    (``query_checked`` None) may hold one in ANY way, a two-word one too,
+    when its words may be less than its message: masked, cut at 300 (a value
+    hidden past the cut leaves no ``***`` in what is kept), or empty. Every
+    way its lookup put is left out of the note and of Build it tonight's
+    night task. An ask the check DID see (``checked``) keeps its short way."""
+    app, client = desk
+    engine = app.state.platform.engine
+    gid = _noted(engine, FAX_ASKS[:2], FAX_QUERIES[:2])
+    way = "portal login" if case == "checked" else f"{PLAIN} portal"
+    words = {
+        "masked": f"please fax the lease, the portal password: {PLAIN}",
+        "cut": LONG_CONTEXT + f"and the portal password: {PLAIN}",
+        "nothing_kept": "",
+        "checked": f"please fax the lease, the portal password: {PLAIN}",
+    }[case]
+    kept_words = M.clean_words(words) if words else ""
+    assert PLAIN not in kept_words
+    if case == "cut":
+        assert len(kept_words) >= M.WORDS_CHARS - 1 and "***" not in kept_words, kept_words[-40:]
+    with session_scope(engine) as db:
+        db.add(CapabilityMiss(words=kept_words, query=f"fax over a line / {way}", kind="unknown", unknown="fax",
+                              group_id=gid, created_at=utcnow().replace(tzinfo=None),
+                              query_checked=True if case == "checked" else None))
+        db.commit()
+    text = _copy(client, gid).json()["text"]
+    lines = text.splitlines()
+    assert PLAIN not in text and "fax over a line" not in text, (case, text)
+    if case == "checked":
+        # Its own 4-word way is out (its words are masked: they may be a
+        # short whole message); its 2-word way stays.
+        assert lines[2:] == ["Iron Jarvis also looked it up as: fax a document; fax machine; fax service; portal login",
+                             "(2 more ways it was put are left out of this note.)"], (case, text)
+    else:
+        assert lines[2:] == ["Iron Jarvis also looked it up as: fax a document; fax machine; fax service",
+                             "(3 more ways it was put are left out of this note.)"], (case, text)
+    _ready(app, tmp_path)
+    assert client.post(f"/capability/misses/{gid}/build").status_code == 200
+    (task,) = _tasks(engine)
+    assert PLAIN not in task.words and "fax over a line" not in task.words, case
+    assert ("portal login" in task.words) is (case == "checked"), case
+
+
+@pytest.mark.parametrize("checked", [None, True])
+def test_a_title_one_of_whose_asks_was_kept_before_the_check_is_not_vouched_for_when_it_goes(desk, checked):
+    """``prune`` checks the title just before old asks go: a title that an
+    ask kept before the check put (its words masked) may hold the value the
+    mask hid, so it is not clear, and once that ask is removed the note
+    leaves the title out. The same ask seen by the check is no reason."""
+    app, client = desk
+    engine = app.state.platform.engine
+    title = "portal fax"
+    gid = ""
+    for k, ask in enumerate(("fax it", "fax it now")):
+        gid = M.keep(engine, words=ask, query=f"{title} / send a fax", kind="unknown", unknown=["fax"],
+                     now=utcnow() - timedelta(days=2 - k))
+    with session_scope(engine) as db:
+        db.add(CapabilityMiss(words="fax it, password: ***", query=f"{title} / fax machine", kind="unknown",
+                              unknown="fax", group_id=gid, query_checked=checked,
+                              created_at=(utcnow() - timedelta(days=100)).replace(tzinfo=None)))
+        group = db.get(MissGroup, gid)
+        assert (group.title, group.title_clear) == (title, True)
+        group.count = 3
+        db.add(group)
+        db.commit()
+    assert M.prune(engine) == 1
+    with session_scope(engine) as db:
+        assert db.get(MissGroup, gid).title_clear is (checked is True)
+    M.answer(engine, gid, M.NOTED)
+    first = _copy(client, gid).json()["text"].splitlines()[0]
+    assert first == ("A request for the next version of Iron Jarvis: "
+                     + (title if checked else "send a fax")), (checked, first)
+
+
 def _old_ask(engine, words: str, query: str, *, days: int = 100) -> str:
     """An ask kept *days* ago: the keep's own pass removes its row at once
     (past 90 days), as the daily pass does; the group and its count stay."""
