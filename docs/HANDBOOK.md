@@ -129,7 +129,7 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
-## Figures in a document Iron Jarvis wrote link to where they were read (v1.732.0)
+## Figures in a document Iron Jarvis wrote link to where they were read (v1.733.0)
 
 When Iron Jarvis writes a document from files it read, the figures it
 copied into the document are links in the file beside the chat, the same as
@@ -1514,7 +1514,7 @@ words.
 - Figures worked out in other ways (a column's statistics, a comparison of
   two lists, a sum in a script) are not linked to how they were built yet.
 - An input past the first forty is counted ("and 12 more"), not listed.
-- Since v1.732.0 figures from an agent run and figures in a document Iron
+- Since v1.733.0 figures from an agent run and figures in a document Iron
   Jarvis writes are linked too (see "Figures in a document Iron Jarvis
   wrote link to where they were read").
 
@@ -11482,7 +11482,7 @@ pick one.
   the chat (a cell that holds a line break is still one row).
 - The record stays on this PC and is deleted with its chat. Since v1.710.0
   a sum or an average Iron Jarvis works out is linked to how it was worked
-  out (see "Press a total to see how it was worked out"); since v1.732.0 a
+  out (see "Press a total to see how it was worked out"); since v1.733.0 a
   figure from an agent run and the figures in a document Iron Jarvis writes
   are linked too.
 - **Copy message** copies the words without the links, and a reply sent to
