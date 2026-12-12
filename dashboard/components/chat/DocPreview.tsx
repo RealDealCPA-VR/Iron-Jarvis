@@ -43,6 +43,7 @@ import {
 import { diffLines, type DiffLine } from "@/lib/diff";
 import { ErrorNote, LoaderInline } from "@/components/ui";
 import { FilePickerModal } from "@/components/FilePickerModal";
+import { MediaPreview } from "@/components/chat/MediaPreview";
 // v1.450.0 (Wave D, item 37): "Replace it?" is the panel's own question.
 import { PageQuestion, usePageQuestion } from "@/components/PageQuestion";
 
@@ -54,7 +55,9 @@ interface SavePlace {
 }
 
 export interface PreviewData {
-  kind: "sheet" | "pdf" | "html" | "markdown" | "text" | "image";
+  kind: "sheet" | "pdf" | "html" | "markdown" | "text" | "image" | "media";
+  /** 33-b: a recording plays here ("media"): with its picture, or as sound. */
+  media?: "audio" | "video";
   name: string;
   path: string;
   suffix: string;
@@ -796,7 +799,7 @@ export function DocPreview({
       </div>
       {/* A FIGURE'S PLACE (v1.549.0, idea 30-a): where in this file the
           pressed figure was read, and the line it sat on with it lit. */}
-      {at && (
+      {at && at.time === undefined && (
         <div
           data-testid="doc-preview-place"
           className="shrink-0 rounded-xl border border-white/[0.06] bg-ink-850/60 px-3 py-2"
@@ -1105,6 +1108,17 @@ export function DocPreview({
               ))}
             </div>
           </div>
+        ) : data.kind === "media" ? (
+          // 33-b: a recording plays here, from the pressed time, with its
+          // transcript lit at that line.
+          <MediaPreview
+            media={data.media === "video" ? "video" : "audio"}
+            fileUrl={fileUrl}
+            name={name}
+            time={at?.time}
+            recording={at?.recording}
+            openWith={appLabelFor(path)}
+          />
         ) : data.kind === "image" ? (
           // Pixels straight off GET /documents/file (inline since v1.166.0) on
           // a checkered backdrop so transparency reads as transparency.

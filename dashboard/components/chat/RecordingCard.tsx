@@ -35,7 +35,11 @@ import {
   decodeRecordingCard,
   notesBody,
   offerWords,
+  playElsewhereWords,
+  playFromWords,
   progressShare,
+  STOP_WORDS,
+  STOPPING_WORDS,
   stillWorking,
   workingWords,
   type RecordingCard as Card,
@@ -162,6 +166,37 @@ export function RecordingCard({
     }
   }
 
+  /** 33-b: open the recording beside the chat, playing from `seconds`. */
+  function playFrom(seconds: number) {
+    setNote("");
+    const shown = !!card.source && openPlace(card.source, { time: seconds, recording: id });
+    if (!shown) setNote(playElsewhereWords(card.source_name));
+  }
+
+  /** 33-b: the card's Stop. The record answers at once ("Stopping…"); the
+   *  card goes on reading it until the recording has ended. */
+  async function stopIt() {
+    setBusy(true);
+    setError("");
+    setNote("");
+    try {
+      const res = await post<{ ok?: boolean; why?: string; card?: unknown }>(
+        `/documents/recording/${encodeURIComponent(id)}/stop`,
+        {},
+      );
+      const fresh = decodeRecordingCard(res.card);
+      if (!res.ok && res.why) setNote(res.why);
+      if (fresh) {
+        setCard(fresh);
+        if (!stillWorking(fresh)) settled.current(fresh);
+      }
+    } catch (err) {
+      setError(errorWords(err, "It was not stopped. Try again."));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   const head = (
     <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5">
       <span className="inline-flex min-w-0 max-w-full items-center gap-1.5 font-semibold text-zinc-100">
@@ -197,7 +232,32 @@ export function RecordingCard({
       )}
       {working && (
         <div data-testid="recording-working" className="space-y-1.5">
-          <p className="text-[12px] text-zinc-300 [overflow-wrap:anywhere]">{workingWords(card)}</p>
+          <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+            <p className="min-w-0 flex-1 basis-48 text-[12px] text-zinc-300 [overflow-wrap:anywhere]">
+              {workingWords(card)}
+            </p>
+            {card.stopping ? (
+              <span data-testid="recording-stopping" className="text-[12px] text-zinc-400">
+                {STOPPING_WORDS}
+              </span>
+            ) : card.stoppable ? (
+              // A quiet button: the card's one main button stays "Write the notes".
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => void stopIt()}
+                disabled={busy}
+                data-testid="recording-stop"
+                title={
+                  card.status === "notes"
+                    ? "Stop writing the notes: the transcript stays"
+                    : "Stop here: the part heard so far is kept as the transcript"
+                }
+              >
+                {STOP_WORDS}
+              </Button>
+            ) : null}
+          </div>
           {card.status === "hearing" && card.total_s > 0 && (
             <div
               className="h-1 w-full overflow-hidden rounded-full bg-white/[0.06]"
@@ -229,7 +289,18 @@ export function RecordingCard({
                     // The time stays beside its item; a long item wraps in its
                     // own column (seen at 390 px: it used to drop below).
                     <li key={`${kind}-${i}`} className="flex min-w-0 gap-x-1.5 text-[13px] text-zinc-200">
-                      <span className="shrink-0 tabular-nums text-zinc-500">[{it.time}]</span>
+                      {/* 33-b: the time plays the recording from that second,
+                          beside the chat, its transcript lit at that line. */}
+                      <button
+                        type="button"
+                        data-testid="recording-time"
+                        onClick={() => playFrom(it.seconds)}
+                        aria-label={playFromWords(card.source_name, it.time)}
+                        title={playFromWords(card.source_name, it.time)}
+                        className="shrink-0 tabular-nums text-accent-soft hover:underline"
+                      >
+                        [{it.time}]
+                      </button>
                       <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{it.note}</span>
                     </li>
                   ))}

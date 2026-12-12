@@ -43,6 +43,7 @@ job itself is a task on the daemon's loop.
 from __future__ import annotations
 
 import asyncio
+import copy
 import hashlib
 import json
 import os
@@ -92,9 +93,14 @@ RUNNING = (STATUS_HEARING, STATUS_NOTES)
 
 #: Why a job was stopped when the reply waiting for it was STOPPED (the
 #: user's Stop, or the call's own deadline, whose record says the call was
-#: stopped): :func:`reply_stopped`. (``undo``: its Undo; ``stall`` /
-#: ``deadline``: the worker's own bounds; ``shutdown``: Iron Jarvis closing.)
+#: stopped): :func:`reply_stopped`. (``undo``: its Undo; ``shutdown``: Iron
+#: Jarvis closing.)
 STOP_REPLY = "reply"
+#: The card's Stop (or "stop it" in chat) while the NOTES are written (33-b):
+#: nothing more is sent, the transcript stays. While the recording is being
+#: HEARD the same press only ends the hearing (``Job.cut_short``): the part
+#: heard so far is kept and its notes follow.
+STOP_USER = "you"
 
 #: The clock and the sleep a job waits with (tests inject both).
 _clock: Callable[[], float] = time.monotonic
@@ -141,6 +147,39 @@ def progress_path(home: "str | Path", rid: str) -> Path:
     return jobs_dir(home) / f"{rid}.progress.json"
 
 
+def partial_path(home: "str | Path", rid: str) -> Path:
+    """The lines heard so far, one JSON line each, written by the worker as it
+    hears them (33-b): a recording stopped part way keeps them. Removed when
+    the hearing ends."""
+    return jobs_dir(home) / f"{rid}.partial.jsonl"
+
+
+def read_partial(home: "str | Path", rid: str) -> "tuple[list[R.Line], float]":
+    """The lines the worker kept before it was stopped, and where the last of
+    them ended (seconds). A line the stop cut in half is skipped. BLOCKING."""
+    raw: list[dict[str, Any]] = []
+    end = 0.0
+    try:
+        with open(partial_path(home, rid), encoding="ascii", errors="replace") as fh:
+            for i, text in enumerate(fh):
+                if i > 20000:
+                    break
+                try:
+                    item = json.loads(text)
+                except ValueError:
+                    continue
+                if isinstance(item, dict):
+                    raw.append(item)
+                    try:
+                        end = max(end, float(item.get("end") or item.get("start") or 0.0))
+                    except (TypeError, ValueError):
+                        pass
+    except OSError:
+        return [], 0.0
+    lines = R.clean_lines(raw)
+    return lines, min(end, float(R.MAX_AUDIO_S))
+
+
 def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
@@ -155,17 +194,19 @@ def save_state(home: "str | Path", state: "dict[str, Any]") -> None:
     tmp.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
     os.replace(tmp, target)
     cutoff = time.time() - RECORDING_DAYS * 86400
-    try:
-        for i, old in enumerate(folder.glob("rec_*.json")):
-            if i > 2000:
-                break
-            try:
-                if not old.name.startswith(state["id"]) and old.stat().st_mtime < cutoff:
-                    old.unlink()
-            except OSError:
-                continue
-    except OSError:
-        pass
+    # (33-b: a part heard that a closed process left is swept with them.)
+    for pattern in ("rec_*.json", "rec_*.partial.jsonl"):
+        try:
+            for i, old in enumerate(folder.glob(pattern)):
+                if i > 2000:
+                    break
+                try:
+                    if not old.name.startswith(state["id"]) and old.stat().st_mtime < cutoff:
+                        old.unlink()
+                except OSError:
+                    continue
+        except OSError:
+            pass
 
 
 def load_state(home: "str | Path", rid: str) -> "dict[str, Any] | None":
@@ -239,6 +280,19 @@ def _masked(text: str) -> str:
         return text
 
 
+def part_words(state: "dict[str, Any]") -> str:
+    """How much of the recording was turned into text when it was not all of
+    it, from the record: why the hearing ended part way (33-b: the user's
+    Stop, a stall, a failure), or the bound. "" when it was heard whole."""
+    if state.get("ended_words"):
+        return str(state["ended_words"])
+    if state.get("cut"):
+        heard = float(state.get("heard_s") or 0.0)
+        return (f"Only the first {R.length_words(heard)} of "
+                f"{R.length_words(float(state.get('duration') or 0.0))} were turned into text.")
+    return ""
+
+
 def card_of(state: "dict[str, Any]") -> "dict[str, Any]":
     """What the card shows, from the job's own record (never the model's
     words). Items are secret-masked."""
@@ -273,9 +327,13 @@ def card_of(state: "dict[str, Any]") -> "dict[str, Any]":
         "notes": str(state.get("notes") or "") if state.get("notes_written") else "",
         "words": int(state.get("words") or 0),
         "length_words": R.length_words(float(state.get("duration") or total or heard)),
-        "cut_words": (f"Only the first {R.length_words(heard)} of "
-                      f"{R.length_words(float(state.get('duration') or 0.0))} were turned into text."
-                      if state.get("cut") else ""),
+        "cut_words": part_words(state),
+        # 33-b: the card's Stop (while it is heard or its notes are written),
+        # and "Stopping" once it was pressed, until the record moves on.
+        "stoppable": status in RUNNING and not state.get("stop_asked"),
+        "stopping": status in RUNNING and bool(state.get("stop_asked")),
+        # 33-b: how the panel beside the chat plays it (a time is pressed).
+        "media": R.media_kind(str(state.get("source_name") or "")),
         "notes_by": str(state.get("notes_by") or ""),
         "counts": {k: int(counts.get(k) or 0) for k in (*R.KINDS, "dropped")},
         "counts_words": R.counts_words(counts) if state.get("notes_written") else "",
@@ -503,6 +561,16 @@ class Job:
     #: Waiting for a free worker (:data:`MAX_WORKERS`): the stall and the
     #: deadline count from when its own worker starts.
     waiting: bool = False
+    #: 33-b: the HEARING was ended part way, and why (``R.ENDED_YOU``: the
+    #: user's Stop; ``R.ENDED_STALL`` / ``R.ENDED_DEADLINE``: the worker's
+    #: own bounds). Unlike ``stopped`` it ends only the hearing: the part
+    #: heard so far is kept and its notes follow.
+    cut_short: str = ""
+    #: Saves of this job's record, one at a time (:func:`_save`), per loop.
+    save_lock: "tuple[Any, asyncio.Lock] | None" = None
+    #: Its task was cancelled after a Stop and it ended in words as it
+    #: unwound (:func:`_end_stopped`); :func:`_stopped` saves and reports it.
+    ended_by_stop: bool = False
 
     @property
     def id(self) -> str:
@@ -540,8 +608,24 @@ def live_ids() -> list[str]:
     return [rid for rid, job in _LIVE.items() if job.task is not None and not job.task.done()]
 
 
+def _lock_of(job: Job) -> asyncio.Lock:
+    loop = asyncio.get_running_loop()
+    held = job.save_lock
+    if held is None or held[0] is not loop:
+        held = job.save_lock = (loop, asyncio.Lock())
+    return held[1]
+
+
 async def _save(job: Job) -> None:
-    await asyncio.to_thread(save_state, job.env.home, job.state)
+    """Write the job's record, ONE save at a time and each from a copy taken
+    when its turn comes (33-b): a save started by the card's Stop and one by
+    the job itself never land out of order (an older record written last
+    would bring back a step the job had left), and the record is never read
+    by the writing thread while the loop changes it."""
+    async with _lock_of(job):
+        snap = copy.deepcopy(job.state)
+        await asyncio.to_thread(save_state, job.env.home, snap)
+        job.state["updated_at"] = snap.get("updated_at")
 
 
 def new_state(*, source: Path, sha256: str, workspace: Path, thread_id: str, turn_id: str,
@@ -600,16 +684,24 @@ async def wait_inline(job: Job, timeout: float) -> bool:
     return False
 
 
-async def _run(job: Job) -> None:
+async def _run(job: Job, kept: "tuple[list[R.Line], float, float, bool, str] | None" = None) -> None:
+    """The job's steps. ``kept`` (33-b): the part heard before a Stop that
+    Iron Jarvis closed on (:func:`_end_asked_stop`): nothing is heard again."""
     try:
-        await _hear(job)
+        if kept is None:
+            await _hear(job)
+        else:
+            await _keep_heard(job, kept)
         if job.state.get("status") == STATUS_NOTES:
             await _notes(job)
         if _end_stopped(job):
             await _save(job)
     except asyncio.CancelledError:
         # The daemon is stopping: the state stays "hearing" or "notes", and
-        # the next boot starts it again (MAX_ATTEMPTS).
+        # the next boot starts it again (MAX_ATTEMPTS). A job a Stop cancelled
+        # ends in words NOW, before anyone waiting on it reads it
+        # (``_stopped`` saves and reports it).
+        job.ended_by_stop = _end_stopped(job)
         job.done.set()
         raise
     except Exception as exc:  # noqa: BLE001 — a job always ends in words
@@ -661,16 +753,22 @@ def _end_stopped(job: Job) -> bool:
     written stays ("The transcript is saved"; the notes were not written),
     otherwise nothing was saved. True when it ended here (the caller saves)."""
     st = job.state
-    if job.stopped != STOP_REPLY or _undone(job) or st.get("status") not in RUNNING:
+    if job.stopped not in (STOP_REPLY, STOP_USER) or _undone(job) or st.get("status") not in RUNNING:
         return False
     if st.get("transcript_written"):
         st["status"] = STATUS_DONE
         st["offer"] = None
+        st["stop_asked"] = False
         if not st.get("notes_written"):
-            st["notes_why"] = "The notes were not written: the reply was stopped. The transcript is saved."
+            st["notes_why"] = (STOPPED_NOTES_WORDS if job.stopped == STOP_USER else
+                               "The notes were not written: the reply was stopped. The transcript is saved.")
     else:
         _fail(job, _stopped_words(job))
     return True
+
+
+#: 33-b: the notes stopped by the card's Stop (or "stop it" in chat).
+STOPPED_NOTES_WORDS = "The notes were not written: you stopped them. The transcript is saved."
 
 
 # -- hearing ------------------------------------------------------------------
@@ -713,20 +811,21 @@ async def _take_place(job: Job) -> "asyncio.Semaphore | None":
     """Wait, on the loop and in the order the jobs asked, for one of the
     :data:`MAX_WORKERS` places; None when the job was stopped meanwhile (it
     starts nothing). The caller gives back the place it got."""
-    if job.stopped:
+    if job.stopped or job.cut_short:
         return None
     places = _places()
     take = asyncio.ensure_future(places.acquire())
     job.waiting = True
     try:
-        while not take.done() and not job.stopped:
+        while not take.done() and not job.stopped and not job.cut_short:
             await asyncio.wait({take}, timeout=WAIT_POLL_S)
     except BaseException:  # the daemon stopping while it waits
         _let_go(places, take)
         raise
     finally:
         job.waiting = False
-    if job.stopped:
+    if job.stopped or job.cut_short:
+        # Stopped while it waited (33-b: the card's Stop too): it starts nothing.
         _let_go(places, take)
         return None
     return places
@@ -760,7 +859,7 @@ def _run_worker(job: Job, request: dict, timeout: float) -> "dict | None":
 
     def _spawned(proc: Any) -> bool:
         job.proc = proc
-        return bool(job.stopped)
+        return bool(job.stopped or job.cut_short)
 
     try:
         with procs.background_lane(True):
@@ -782,6 +881,21 @@ def _run_worker(job: Job, request: dict, timeout: float) -> "dict | None":
 
 def _stop_worker(job: Job, why: str) -> None:
     job.stopped = job.stopped or why
+    proc = job.proc
+    if proc is not None:
+        from ..core import procs
+
+        procs.kill_tree(proc)
+
+
+def _stop_hearing(job: Job, why: str) -> None:
+    """End the HEARING part way (33-b): the worker's tree is killed (or, for
+    a speech server, no further piece is sent), and the lines heard so far
+    are kept (:func:`_part_heard`). ``why``: ``R.ENDED_YOU`` (the card's
+    Stop, or "stop it" in chat), ``R.ENDED_STALL`` or ``R.ENDED_DEADLINE``.
+    The first reason stays. Called on the loop, with no await between the
+    look and the mark."""
+    job.cut_short = job.cut_short or why
     proc = job.proc
     if proc is not None:
         from ..core import procs
@@ -820,24 +934,44 @@ async def _watch(job: Job, fut: "asyncio.Future") -> None:
                 job.state["heard_s"] = heard
         total = float(job.state.get("total_s") or 0.0)
         limit = WORKER_START_S + (total or R.MAX_AUDIO_S) * RTF_CAP + DEADLINE_SLACK_S
+        # 33-b: the worker's own bounds end the HEARING; what it heard before
+        # them is kept (``_part_heard``), as for the card's Stop.
         if now - started > limit:
-            _stop_worker(job, "deadline")
+            _stop_hearing(job, R.ENDED_DEADLINE)
         elif now - last_move > STALL_S + (WORKER_START_S if last_heard < 0 else 0.0):
-            _stop_worker(job, "stall")
+            _stop_hearing(job, R.ENDED_STALL)
 
 
 def _stopped_words(job: Job) -> str:
+    """A job stopped with NOTHING kept: a take-back (its Undo, its reply's
+    Stop), or a hearing ended part way before a line was heard (33-b)."""
     name = job.state.get("source_name")
     at = R.minutes_words(float(job.state.get("heard_s") or 0.0), float(job.state.get("total_s") or 0.0))
     if job.stopped == "undo":
         return f"Stopped: the transcript of {name} was undone."
     if job.stopped == STOP_REPLY:
         return f"Turning {name} into text was stopped with the reply, after {at}. Nothing was saved."
-    if job.stopped == "deadline":
+    if job.cut_short == R.ENDED_YOU:
+        return f"You stopped turning {name} into text before any words were heard in it. Nothing was saved."
+    if job.cut_short == R.ENDED_DEADLINE:
         return (f"The offline speech model took too long on {name} and was stopped after {at}. "
                 "Nothing was saved.")
     return (f"The offline speech model stopped making progress on {name} after {at}, and was stopped. "
             "Nothing was saved.")
+
+
+def _part_heard(job: Job, lines: "list[R.Line]", end: float, why: str, *,
+                detail: str = "") -> "tuple[list[R.Line], float, float, bool, str] | None":
+    """33-b: hearing ended part way (``why``). The lines heard so far are
+    kept, with words saying why it ended and how much was heard: the job goes
+    on to the transcript and the notes as for a whole recording. None (the
+    job FAILS in words, nothing saved) when no line was heard."""
+    st = job.state
+    if not lines:
+        return None
+    heard = max(float(st.get("heard_s") or 0.0), float(end or 0.0), lines[-1].start)
+    duration = max(float(st.get("total_s") or 0.0), float(st.get("duration") or 0.0), heard)
+    return lines, heard, duration, True, R.ended_words(why, heard, duration, detail=detail)
 
 
 async def _hear(job: Job) -> None:
@@ -849,50 +983,101 @@ async def _hear(job: Job) -> None:
         got = await _hear_here(job, tr)
     else:
         got = await _hear_by_service(job, tr)
+    await _keep_heard(job, got)
+
+
+async def _keep_heard(job: Job, got: "tuple[list[R.Line], float, float, bool, str] | None") -> None:
+    """What was heard becomes the transcript (the whole recording, or, 33-b,
+    the part heard before it ended early), then the job moves to its notes."""
     if got is None:
         await _save(job)
         return
-    lines, heard, duration, cut = got
+    lines, heard, duration, cut, ended = got
     if job.stopped:
         _fail(job, _stopped_words(job))
         await _save(job)
         return
     job.state.update({"heard_s": heard, "duration": duration, "total_s": duration if duration else heard,
-                      "cut": bool(cut), "words": R.word_count(lines), "lines": len(lines)})
+                      "cut": bool(cut), "words": R.word_count(lines), "lines": len(lines),
+                      # 33-b: the hearing ended part way, why, and in what words
+                      # ("" = it was heard to its end, or to the bound).
+                      "ended_early": bool(ended), "ended_words": ended,
+                      "ended_by": (job.cut_short or R.ENDED_FAILED) if ended else ""})
     await asyncio.to_thread(_write_transcript, job, lines)
+    # 33-b: a Stop of the hearing is answered now (the hearing is over); one
+    # pressed while the transcript was written came after the hearing, so the
+    # notes go on and the card offers Stop for them. With no await between
+    # this and the status, the card never shows "Stopping" over the notes.
+    job.state["stop_asked"] = False
+    job.cut_short = ""
     # An Undo pressed while the transcript was being written: undone, and no
     # notes are written (``_run`` goes on to the notes only from "notes").
     _set_status(job, STATUS_NOTES)
     await _save(job)
 
 
-async def _hear_here(job: Job, tr: R.Transcriber) -> "tuple[list[R.Line], float, float, bool] | None":
+async def _hear_here(job: Job, tr: R.Transcriber) -> "tuple[list[R.Line], float, float, bool, str] | None":
+    """The offline model, in its own process. Returns ``(lines, heard,
+    duration, cut, ended)``; ``ended`` (33-b) says in words why the hearing
+    ended part way ("" when the worker heard it to its end or its bound).
+    None when the job failed (its words are set)."""
     home = job.env.home
-    await asyncio.to_thread(lambda: jobs_dir(home).mkdir(parents=True, exist_ok=True))
+
+    def _clear() -> None:
+        jobs_dir(home).mkdir(parents=True, exist_ok=True)
+        partial_path(home, job.id).unlink(missing_ok=True)  # never an earlier try's lines
+
+    await asyncio.to_thread(_clear)
     request = {
         "op": "transcribe_timed", "path": job.state["source"], "model": tr.model,
         "max_audio_s": R.MAX_AUDIO_S, "piece_s": R.PIECE_S, "progress": str(progress_path(home, job.id)),
+        "partial": str(partial_path(home, job.id)),
     }
     hard = WORKER_START_S + R.MAX_AUDIO_S * RTF_CAP + 60.0
     fut = asyncio.ensure_future(_work(job, request, hard))
     await _watch(job, fut)
     out = await fut
+    # 33-b: ended part way (the card's Stop, a stall, the deadline, or a
+    # worker that failed after hearing some of it): what it heard is kept.
+    # Read before the files are tidied (a restart leaves them to the next
+    # try, which empties them first).
+    ended = not job.stopped and (out is None or bool(out.get("error")))
+    heard, end = await asyncio.to_thread(read_partial, home, job.id) if ended else ([], 0.0)
+
+    def _tidy() -> None:
+        progress_path(home, job.id).unlink(missing_ok=True)
+        partial_path(home, job.id).unlink(missing_ok=True)
+
     try:
-        await asyncio.to_thread(lambda: progress_path(home, job.id).unlink(missing_ok=True))
+        await asyncio.to_thread(_tidy)
     except OSError:
         pass
     if job.stopped:
         _fail(job, _stopped_words(job))
         return None
+    if not ended:
+        # Heard to its end (or its bound): a Stop that came as it ended asks
+        # nothing more of the hearing.
+        lines = R.clean_lines(out.get("lines"))
+        return (lines, float(out.get("seconds") or 0.0), float(out.get("duration") or 0.0),
+                bool(out.get("cut")), "")
+    if job.cut_short:
+        got = _part_heard(job, heard, end, job.cut_short)
+        if got is None:
+            _fail(job, _stopped_words(job))
+        return got
+    name = job.state.get("source_name")
     if out is None:
-        _fail(job, f"The offline speech model could not read {job.state.get('source_name')}: its process "
-                   "ended without an answer. Nothing was saved.")
-        return None
-    if out.get("error"):
-        _fail(job, _worker_error_words(job, str(out["error"])))
-        return None
-    lines = R.clean_lines(out.get("lines"))
-    return lines, float(out.get("seconds") or 0.0), float(out.get("duration") or 0.0), bool(out.get("cut"))
+        detail = f"The offline speech model's process ended without an answer while reading {name}"
+        words = (f"The offline speech model could not read {name}: its process ended without an answer. "
+                 "Nothing was saved.")
+    else:
+        detail = f"{name} could not be read to its end ({str(out['error'])[:160]})"
+        words = _worker_error_words(job, str(out["error"]))
+    got = _part_heard(job, heard, end, R.ENDED_FAILED, detail=detail)
+    if got is None:
+        _fail(job, words)
+    return got
 
 
 def _worker_error_words(job: Job, error: str) -> str:
@@ -914,7 +1099,7 @@ def _service_key(backend: Any) -> str:
         return ""
 
 
-async def _hear_by_service(job: Job, tr: R.Transcriber) -> "tuple[list[R.Line], float, float, bool] | None":
+async def _hear_by_service(job: Job, tr: R.Transcriber) -> "tuple[list[R.Line], float, float, bool, str] | None":
     """The speech service chosen for voice, a piece at a time, through the
     real ``transcribe_clip`` (Local only refuses one off the network there
     too). Each piece goes only while that service is still the one chosen
@@ -937,7 +1122,9 @@ async def _hear_by_service(job: Job, tr: R.Transcriber) -> "tuple[list[R.Line], 
             "op": "pieces", "path": job.state["source"], "out_dir": str(folder),
             "max_audio_s": R.MAX_AUDIO_S, "piece_s": R.PIECE_S,
         }, hard)
-        if job.stopped:
+        if job.stopped or (job.cut_short and (out is None or out.get("error"))):
+            # (33-b: the card's Stop while the pieces were being cut: nothing
+            # was sent yet, and the words say it was the Stop.)
             _fail(job, _stopped_words(job))
             return None
         if out is None or out.get("error"):
@@ -947,42 +1134,71 @@ async def _hear_by_service(job: Job, tr: R.Transcriber) -> "tuple[list[R.Line], 
         duration = float(out.get("duration") or 0.0)
         # What will be sent (a recording past the bound is cut there).
         job.state["total_s"] = float(out.get("seconds") or 0.0)
+        job.state["duration"] = duration
         await _save(job)
         want = f"{tr.label}|{tr.url}"
         lines: list[dict[str, Any]] = []
+        sent_to = 0.0  # where the pieces turned into text so far end
+        # 33-b: a speech SERVER is asked for timed segments (kept as lines at
+        # their own time); one that refuses the ask is not asked again.
+        timed = tr.label == "stt"
+        who = tr.who[:1].upper() + tr.who[1:]
+        name = job.state.get("source_name")
+
+        def _ended(detail: str, nothing: str) -> "tuple[list[R.Line], float, float, bool, str] | None":
+            # 33-b: the pieces turned into text before the failure are kept;
+            # with none, the job fails in the words it always had.
+            got = _part_heard(job, R.clean_lines(lines), sent_to, R.ENDED_FAILED, detail=detail)
+            if got is None:
+                _fail(job, nothing)
+            return got
+
         for piece in pieces:
             if job.stopped:
                 _fail(job, _stopped_words(job))
                 return None
+            if job.cut_short:
+                # 33-b: the card's Stop: no further piece is sent, and the
+                # pieces already turned into text are kept.
+                got = _part_heard(job, R.clean_lines(lines), sent_to, job.cut_short)
+                if got is None:
+                    _fail(job, _stopped_words(job))
+                return got
             backend = await asyncio.to_thread(deps._voice_backend)
             if _service_key(backend) != want:
-                _fail(job, (f"The speech service chosen for voice changed while {job.state.get('source_name')} "
-                            f"was being sent to {tr.who}, so nothing more was sent. Nothing was saved."))
-                return None
+                changed = (f"The speech service chosen for voice changed while {name} was being sent to "
+                           f"{tr.who}, so nothing more was sent")
+                return _ended(changed, f"{changed}. Nothing was saved.")
             # H-14: read fail closed (a switch that cannot be read sends no piece).
             local_only = bool(job.state.get("local_only")) or await asyncio.to_thread(
                 thread_local_only_or_unread, job.env.engine, job.state.get("thread_id") or "")
             data = await asyncio.to_thread(Path(str(piece.get("path"))).read_bytes)
+            start = float(piece.get("start") or 0.0)
             try:
-                got = await voice_routes.transcribe_clip(deps, data=data, mime="audio/wav", local_only=local_only)
+                got = await voice_routes.transcribe_clip(deps, data=data, mime="audio/wav", local_only=local_only,
+                                                         timed=timed)
             except voice_routes.SpeechKeptHere as exc:
-                _fail(job, f"{exc} Nothing more was sent. Nothing was saved.")
-                return None
+                return _ended(f"{exc} Nothing more was sent", f"{exc} Nothing more was sent. Nothing was saved.")
             except HTTPException as exc:
-                _fail(job, (f"{tr.who[:1].upper() + tr.who[1:]} could not turn the piece at "
-                            f"{R.stamp(float(piece.get('start') or 0))} into text: {exc.detail} Nothing else "
-                            "was tried. Nothing was saved."))
-                return None
+                failed = f"{who} could not turn the piece at {R.stamp(start)} into text: {exc.detail} Nothing else was tried"
+                return _ended(failed, f"{failed}. Nothing was saved.")
             except Exception as exc:  # noqa: BLE001 — never a crash over a recording
-                _fail(job, (f"{tr.who[:1].upper() + tr.who[1:]} did not answer ({type(exc).__name__}). "
-                            "Nothing else was tried. Nothing was saved."))
-                return None
-            text = " ".join(str((got or {}).get("text") or "").split())
-            if text:
-                lines.append({"start": float(piece.get("start") or 0.0), "text": text})
-            job.state["heard_s"] = float(piece.get("start") or 0.0) + float(piece.get("seconds") or 0.0)
+                failed = f"{who} did not answer ({type(exc).__name__}). Nothing else was tried"
+                return _ended(failed, f"{failed}. Nothing was saved.")
+            got = got if isinstance(got, dict) else {}
+            seconds = float(piece.get("seconds") or 0.0)
+            segments = R.clean_segments(got.get("segments"), start=start, seconds=seconds)
+            text = " ".join(str(got.get("text") or "").split())
+            if segments:
+                lines.extend(segments)
+            elif text:
+                lines.append({"start": start, "text": text})
+            if got.get("timed_refused"):
+                timed = False
+            sent_to = start + seconds
+            job.state["heard_s"] = sent_to
             await asyncio.to_thread(lambda p=piece: Path(str(p.get("path"))).unlink(missing_ok=True))
-        return (R.clean_lines(lines), float(out.get("seconds") or 0.0), duration, bool(out.get("cut")))
+        return (R.clean_lines(lines), float(out.get("seconds") or 0.0), duration, bool(out.get("cut")), "")
     finally:
         await asyncio.to_thread(shutil.rmtree, folder, True)
 
@@ -1001,7 +1217,7 @@ def _write_transcript(job: Job, lines: "list[R.Line]") -> None:
     text = R.transcript_markdown(
         st["source_name"], lines, who=str(tr.get("who") or ""), on_this_pc=tr.get("kind") == R.THIS_PC,
         duration=float(st.get("duration") or st.get("heard_s") or 0.0), heard=float(st.get("heard_s") or 0.0),
-        cut=bool(st.get("cut")),
+        cut=bool(st.get("cut")), ended=str(st.get("ended_words") or ""),
     )
     save_lines(job.env.home, job.id, lines)
     target = write_new(Path(st["transcript"]), text)
@@ -1191,7 +1407,7 @@ async def write_notes(job: Job, choice: "dict[str, Any]", *, local_only: bool) -
     tr = st.get("transcriber") or {}
     made_by = (str(tr.get("who") or "the offline speech model on this PC"))
     text = R.notes_markdown(st["source_name"], checked, writer=str(choice.get("name") or "a model"),
-                            made_by=made_by, duration=duration)
+                            made_by=made_by, duration=duration, part=part_words(st))
 
     def _write() -> None:
         target = write_new(Path(st["notes"]), text)
@@ -1278,7 +1494,10 @@ async def notes_after_yes(env: Env, rid: str, *, provider: str, model: Any, thre
 async def _notes_task(job: Job, choice: "dict[str, Any]", local_only: bool) -> None:
     try:
         await write_notes(job, choice, local_only=local_only)
+        if _end_stopped(job):  # 33-b: the card's Stop, seen between two parts
+            await _save(job)
     except asyncio.CancelledError:
+        job.ended_by_stop = _end_stopped(job)
         job.done.set()
         raise
     except Exception as exc:  # noqa: BLE001
@@ -1413,13 +1632,61 @@ async def _stopped(job: Job) -> None:
         return
     except asyncio.TimeoutError:
         job.task.cancel()
-    if job.stopped != STOP_REPLY:
+    if job.stopped not in (STOP_REPLY, STOP_USER):
         return
     await asyncio.wait({job.task}, timeout=STOP_WAIT_S)
-    if _end_stopped(job):
+    if job.ended_by_stop or _end_stopped(job):
         await _save(job)
         if job.detached:
             await _report(job)
+
+
+async def stop_by_user(env: Env, rid: str) -> "dict[str, Any]":
+    """The card's Stop, or "stop it" in chat (33-b): ``{"ok", "card",
+    "why"}``, at once (it never waits for the job to end).
+
+    While the recording is HEARD, the hearing ends: the worker's tree is
+    killed (a speech server is sent no further piece), the lines heard so far
+    are kept as the transcript of that part, and its notes follow by the
+    usual rules. While the NOTES are written, nothing more is sent and the
+    transcript stays. A recording waiting for a free place starts nothing.
+    The press is kept in the record, so a restart in that moment does not
+    start it again (:func:`reconcile_at_boot`)."""
+    job = _LIVE.get(rid)
+    if job is None or job.task is None or job.task.done():
+        state = await asyncio.to_thread(load_state, env.home, rid)
+        if state is None:
+            return {"ok": False, "why": "That recording is no longer kept."}
+        return {"ok": False, "why": "It is not being worked on now, so there is nothing to stop.",
+                "card": card_of(state)}
+    st = job.state
+    if st.get("status") not in RUNNING or job.stopped:
+        return {"ok": False, "why": "It is not being worked on now, so there is nothing to stop.",
+                "card": card_of(st)}
+    if not st.get("stop_asked"):
+        st["stop_asked"] = True
+        if st.get("status") == STATUS_HEARING:
+            _stop_hearing(job, R.ENDED_YOU)
+        else:
+            _stop_worker(job, STOP_USER)
+            _spawn(_stopped(job))
+        await _save(job)
+    return {"ok": True, "card": card_of(st)}
+
+
+def running_for(source: Path, workspace: Path, sha256: str = "") -> "Job | None":
+    """The job being worked on now for this recording in this folder (33-b:
+    "stop it" in chat names the recording, not its id): the same file, or
+    the same bytes."""
+    for job in list(_LIVE.values()):
+        st = job.state
+        if job.task is None or job.task.done() or st.get("status") not in RUNNING:
+            continue
+        if Path(str(st.get("workspace") or "")) != workspace:
+            continue
+        if Path(str(st.get("source") or "")) == source or (sha256 and st.get("sha256") == sha256):
+            return job
+    return None
 
 
 #: Stops and reports started while a call's cancel unwinds (held so they run
@@ -1498,7 +1765,13 @@ async def reconcile_at_boot(env: Env) -> int:
         st["attempts"] = attempts
         job = Job(state=st, env=env)
         job.detached = True
+        if st.get("stop_asked"):
+            # 33-b: the user pressed Stop and Iron Jarvis closed before it
+            # ended: it is never started again.
+            started += int(await _end_asked_stop(job))
+            continue
         if attempts > MAX_ATTEMPTS + 1 or not Path(str(st.get("source") or "")).is_file():
+            await asyncio.to_thread(_tidy_hearing, env.home, job.id)
             _fail(job, (f"Turning {st.get('source_name')} into text stopped when Iron Jarvis restarted, and "
                         "it was not started again. Nothing was saved. Ask again to start over."))
             await _save(job)
@@ -1526,10 +1799,53 @@ async def reconcile_at_boot(env: Env) -> int:
     return started
 
 
+def _tidy_hearing(home: "str | Path", rid: str) -> None:
+    for path in (progress_path(home, rid), partial_path(home, rid)):
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+async def _end_asked_stop(job: Job) -> bool:
+    """33-b: a job whose Stop was pressed before Iron Jarvis closed. Being
+    heard: the part heard on this PC (the worker's lines file) becomes its
+    transcript and its notes follow (True: started); with nothing kept it
+    ends in words. Its notes being written: they end, the transcript stays.
+    Nothing is heard or sent again."""
+    st = job.state
+    home = job.env.home
+    if st.get("status") == STATUS_HEARING and not st.get("transcript_written"):
+        lines, end = await asyncio.to_thread(read_partial, home, job.id)
+        await asyncio.to_thread(_tidy_hearing, home, job.id)
+        got = _part_heard(job, lines, end, R.ENDED_YOU)
+        if got is not None:
+            job.cut_short = R.ENDED_YOU
+            _track(job)
+            job.task = asyncio.get_running_loop().create_task(_run(job, got), name=f"recording:{job.id}")
+            return True
+        _fail(job, (f"You stopped turning {st.get('source_name')} into text, and Iron Jarvis closed before any "
+                    "of it was saved. Nothing was saved. Ask again to start over."))
+    elif st.get("transcript_written"):
+        st["status"] = STATUS_DONE
+        st["offer"] = None
+        if not st.get("notes_written"):
+            st["notes_why"] = STOPPED_NOTES_WORDS
+    else:
+        _fail(job, f"You stopped turning {st.get('source_name')} into text. Nothing was saved.")
+    st["stop_asked"] = False
+    await _save(job)
+    await _report(job)
+    return False
+
+
 async def _notes_again(job: Job) -> None:
     try:
         await _notes(job)
+        if _end_stopped(job):  # 33-b: the card's Stop, seen between two parts
+            await _save(job)
     except asyncio.CancelledError:
+        job.ended_by_stop = _end_stopped(job)
         job.done.set()
         raise
     except Exception:  # noqa: BLE001
@@ -1608,4 +1924,6 @@ __all__ = [
     "new_state", "nobody_words", "notes_after_yes", "notes_choice", "notes_outlook", "reconcile_at_boot",
     "reply_stopped", "report_words",
     "save_state", "start", "stop", "undo_refused", "voice_deps", "wait_inline", "write_new", "write_notes",
+    "STOP_USER", "STOPPED_NOTES_WORDS", "part_words", "partial_path", "read_partial", "running_for",
+    "stop_by_user",
 ]

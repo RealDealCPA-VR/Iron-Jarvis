@@ -54,6 +54,10 @@ export type SourceAt = {
    *  no cell or line by its position (what is there now may be another
    *  figure). */
   changed?: boolean;
+  /** 33-b: a recording plays from this second (a pressed "[23:05]"), and
+   *  the recording's id names the transcript lines shown beside it. */
+  time?: number;
+  recording?: string;
 };
 
 export interface SourceMark {
@@ -272,7 +276,8 @@ export function withoutPlaceLinks(text: string): string {
 /** A stable key for a place (the preview remounts when it changes). */
 export function placeKey(at: SourceAt | null | undefined): string {
   if (!at) return "";
-  return [at.page, at.line, at.col, at.paragraph, at.table, at.row, at.sheet, at.cell]
+  // (33-b: a recording's time too: another time pressed plays from there.)
+  return [at.page, at.line, at.col, at.paragraph, at.table, at.row, at.sheet, at.cell, at.time]
     .map((v) => (v === undefined ? "" : String(v)))
     .join("|");
 }

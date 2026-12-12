@@ -101,7 +101,15 @@ export interface RecordingCard {
   /** Why there are no notes, in words. */
   notes_why: string;
   error: string;
+  /** 33-b: the card's Stop is offered (while it is heard or its notes are
+   *  written), and "Stopping…" once it was pressed. */
+  stoppable: boolean;
+  stopping: boolean;
+  /** 33-b: how the panel beside the chat plays it when a time is pressed. */
+  media: RecordingMedia;
 }
+
+export type RecordingMedia = "audio" | "video" | "";
 
 const ID_RX = /^rec_[0-9a-f]{16}$/;
 const STATUSES: readonly RecordingStatus[] = ["hearing", "notes", "ask", "done", "failed", "undone"];
@@ -158,7 +166,7 @@ export function decodeRecordingCard(raw: unknown): RecordingCard | null {
     notes: str(r.notes, 1000),
     words: num(r.words),
     length_words: str(r.length_words, 40),
-    cut_words: str(r.cut_words, 200),
+    cut_words: str(r.cut_words, 600),
     notes_by: str(r.notes_by, 80),
     counts: {
       decisions: num(counts.decisions),
@@ -173,7 +181,82 @@ export function decodeRecordingCard(raw: unknown): RecordingCard | null {
     offer,
     notes_why: str(r.notes_why, 400),
     error: str(r.error, 600),
+    stoppable: r.stoppable === true && (status === "hearing" || status === "notes"),
+    stopping: r.stopping === true && (status === "hearing" || status === "notes"),
+    media: r.media === "audio" || r.media === "video" ? r.media : "",
   };
+}
+
+// --- A time you can press (33-b) --------------------------------------------
+// Pressing "[23:05]" beside an item opens the recording beside the chat,
+// playing from that second, with its transcript lit at that line
+// (DocPreview's media view, GET /documents/recording/{id}/lines).
+
+/** "Stop" on the card while it works; "Stopping…" once it was pressed. */
+export const STOP_WORDS = "Stop";
+export const STOPPING_WORDS = "Stopping…";
+
+/** A time as the transcript writes it (twin of documents/recording.stamp):
+ *  "23:05", or "1:02:03" past an hour (every line of a long one, `long`). */
+export function clockOf(seconds: number, long = false): string {
+  const s = Math.max(0, Math.floor(Number.isFinite(seconds) ? seconds : 0));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const sec = s % 60;
+  const two = (n: number) => String(n).padStart(2, "0");
+  return h || long ? `${h}:${two(m)}:${two(sec)}` : `${two(m)}:${two(sec)}`;
+}
+
+/** The pressable time's label: "Play meeting.mp4 from 23:05". */
+export function playFromWords(name: string, time: string): string {
+  return `Play ${name} from ${time}`;
+}
+
+/** Said on the card when the panel could not open (the Quick Ask window). */
+export function playElsewhereWords(name: string): string {
+  return `${name} plays beside the chat in the main window.`;
+}
+
+/** The player's address: the file, from `time` seconds on (`#t=`). */
+export function mediaSrc(fileUrl: string, time?: number): string {
+  return typeof time === "number" && Number.isFinite(time) && time > 0 ? `${fileUrl}#t=${Math.floor(time)}` : fileUrl;
+}
+
+export interface RecordingLine {
+  start: number;
+  /** "23:05", as the transcript writes it. */
+  time: string;
+  text: string;
+}
+
+const MAX_LINES = 5000;
+
+/** The lines answer of GET /documents/recording/{id}/lines, whitelisted. */
+export function decodeRecordingLines(raw: unknown): { lines: RecordingLine[]; truncated: boolean } {
+  const r = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+  const out: RecordingLine[] = [];
+  if (Array.isArray(r.lines)) {
+    for (const one of r.lines.slice(0, MAX_LINES)) {
+      if (!one || typeof one !== "object") continue;
+      const l = one as Record<string, unknown>;
+      const time = str(l.time, 12);
+      if (!/^\d{1,2}(?::\d{2}){1,2}$/.test(time)) continue;
+      out.push({ start: num(l.start), time, text: str(l.text, 2000) });
+    }
+  }
+  return { lines: out, truncated: r.truncated === true };
+}
+
+/** The line being said at `time`: the last that starts at or before it
+ *  (-1 when none does). */
+export function lineAt(lines: readonly RecordingLine[], time: number | undefined): number {
+  if (typeof time !== "number" || !Number.isFinite(time)) return -1;
+  let found = -1;
+  for (let i = 0; i < lines.length; i++) {
+    if (lines[i].start <= time + 0.25) found = i;
+    else break;
+  }
+  return found;
 }
 
 /** Still working: the card reads the record again (only while on screen). */

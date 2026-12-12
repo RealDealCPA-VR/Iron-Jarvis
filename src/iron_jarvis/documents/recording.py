@@ -46,10 +46,12 @@ AUDIO_SUFFIXES: frozenset[str] = frozenset({
 VIDEO_SUFFIXES: frozenset[str] = frozenset({".mp4", ".mov", ".m4v", ".mkv", ".webm", ".avi", ".wmv"})
 RECORDING_SUFFIXES: frozenset[str] = AUDIO_SUFFIXES | VIDEO_SUFFIXES
 
-#: The most of one recording turned into text in this version, in seconds.
-#: Longer ones are turned into text up to here, and the card and both files
-#: say so (a long meeting in pieces, with Stop, is 33-b).
-MAX_AUDIO_S = 2 * 3600
+#: The most of one recording turned into text, in seconds (33-b: a
+#: three-hour meeting is heard whole; 33-a stopped at two hours). Longer ones
+#: are turned into text up to here, and the card and both files say so. A
+#: long one can be stopped part way (the card's Stop): the part heard so far
+#: is kept, a line at a time (``audio_worker`` ``partial``).
+MAX_AUDIO_S = 4 * 3600
 #: Progress is written after each piece of this many seconds of audio, and a
 #: speech server is sent the recording in pieces of this length.
 PIECE_S = 60
@@ -92,6 +94,55 @@ class RecordingRefused(Exception):
 
 def is_recording(path: "str | Path") -> bool:
     return Path(str(path or "")).suffix.lower() in RECORDING_SUFFIXES
+
+
+def media_kind(path: "str | Path") -> str:
+    """``"video"``, ``"audio"`` or ``""``: how the panel beside the chat plays
+    a recording (33-b: a video with its picture, a sound file as sound)."""
+    suffix = Path(str(path or "")).suffix.lower()
+    if suffix in VIDEO_SUFFIXES:
+        return "video"
+    return "audio" if suffix in AUDIO_SUFFIXES else ""
+
+
+#: How each recording is served to the panel's player (33-b). Named here, not
+#: guessed: ``mimetypes`` reads the Windows registry, which differs per PC.
+MEDIA_TYPES: "dict[str, str]" = {
+    ".m4a": "audio/mp4", ".mp3": "audio/mpeg", ".wav": "audio/wav", ".ogg": "audio/ogg", ".oga": "audio/ogg",
+    ".opus": "audio/ogg", ".flac": "audio/flac", ".aac": "audio/aac", ".wma": "audio/x-ms-wma",
+    ".weba": "audio/webm", ".mp4": "video/mp4", ".mov": "video/quicktime", ".m4v": "video/mp4",
+    ".mkv": "video/x-matroska", ".webm": "video/webm", ".avi": "video/x-msvideo", ".wmv": "video/x-ms-wmv",
+}
+
+
+#: At most this many timed lines are kept from one speech server answer.
+MAX_SEGMENTS = 400
+
+
+def clean_segments(raw: Any, *, start: float, seconds: float) -> "list[dict[str, Any]]":
+    """A speech server's timed segments for one piece (33-b), as transcript
+    lines at the RECORDING's own time: ``start`` (where the piece begins) plus
+    each segment's own start, kept inside the piece. Words only; anything
+    else is dropped. ``[]`` when the server gave none (the piece is then one
+    line at its start, as in 33-a)."""
+    out: list[dict[str, Any]] = []
+    if not isinstance(raw, list):
+        return out
+    top = max(0.0, float(seconds or 0.0))
+    for seg in raw[:MAX_SEGMENTS]:
+        if not isinstance(seg, dict):
+            continue
+        try:
+            rel = float(seg.get("start") or 0.0)
+        except (TypeError, ValueError):
+            continue
+        if rel != rel or rel < 0:  # NaN or before the piece
+            continue
+        text = " ".join(str(seg.get("text") or "").split())
+        if not text:
+            continue
+        out.append({"start": round(float(start) + min(rel, top), 2), "text": text[:2000]})
+    return out
 
 
 def new_recording_id() -> str:
@@ -145,6 +196,36 @@ def length_words(seconds: float) -> str:
     if m:
         return f"{m} min {sec} s" if sec else f"{m} min"
     return f"{sec} s"
+
+
+#: Why hearing ended part way (33-b): the user's Stop, the worker's own
+#: bounds, or a failure after some of it was heard. The part heard is kept.
+ENDED_YOU = "you"
+ENDED_STALL = "stall"
+ENDED_DEADLINE = "deadline"
+ENDED_FAILED = "failed"
+
+
+def _part_of(heard: float, duration: float) -> str:
+    if duration and duration > heard + 0.5:
+        return f"{length_words(heard)} of {length_words(duration)}"
+    return length_words(heard)
+
+
+def ended_words(why: str, heard: float, duration: float, *, detail: str = "") -> str:
+    """What the card, the report and the transcript say when hearing ended
+    part way (33-b), from the record: why, and how much was heard."""
+    part = _part_of(heard, duration)
+    if why == ENDED_YOU:
+        return f"You stopped it after {part}: only that part was turned into text."
+    if why == ENDED_STALL:
+        return (f"The offline speech model stopped making progress after {part}: only that part was turned "
+                "into text.")
+    if why == ENDED_DEADLINE:
+        return f"The offline speech model took too long and was stopped after {part}: only that part was turned into text."
+    lead = " ".join(str(detail or "").split())
+    lead = (lead.rstrip(".") + ". ") if lead else ""
+    return f"{lead}Only the first {part} was turned into text."
 
 
 def minutes_words(heard_s: float, total_s: float) -> str:
@@ -324,16 +405,20 @@ def word_count(lines: "Iterable[Line]") -> int:
 
 def transcript_markdown(
     source_name: str, lines: "list[Line]", *, who: str, on_this_pc: bool, duration: float,
-    heard: float, cut: bool,
+    heard: float, cut: bool, ended: str = "",
 ) -> str:
     """``<name> transcript.md``: a heading, who made it, then one line a
-    time mark."""
+    time mark. ``ended`` (33-b): why hearing ended part way (the user's Stop,
+    a stall...), said in place of the plain "only the first" line."""
     long = duration >= 3600
     head = [f"# Transcript: {Path(source_name).stem}", ""]
     made = SMALL_MODEL_WORDS if on_this_pc else (
         f"Turned into text by {who}, chosen in Settings. It cannot tell voices apart.")
     head.append(f"From {source_name} ({length_words(duration)}). {made}")
-    if cut:
+    if ended:
+        head.append("")
+        head.append(ended)
+    elif cut:
         head.append("")
         head.append(f"Only the first {length_words(heard)} of {length_words(duration)} were turned into text.")
     head.append("")
@@ -524,12 +609,17 @@ def counts_words(counts: dict[str, int]) -> str:
             f"{t} thing{'' if t == 1 else 's'} they owe")
 
 
-def notes_markdown(source_name: str, checked: Checked, *, writer: str, made_by: str, duration: float) -> str:
-    """``<name> notes.md``."""
+def notes_markdown(source_name: str, checked: Checked, *, writer: str, made_by: str, duration: float,
+                   part: str = "") -> str:
+    """``<name> notes.md``. ``part`` (33-b): how much of the recording was
+    turned into text when it was not all of it, so the notes never read as
+    the whole meeting's."""
     out = [f"# Notes: {Path(source_name).stem}", "",
            f"From {source_name} ({length_words(duration)}). The words were turned into text by {made_by}; "
            f"these notes were written by {writer} and each item was checked against the transcript: its "
            "words were said near its time.", "", WHO_OWES_WORDS, ""]
+    if part:
+        out[4:4] = [part, ""]
     for kind in KINDS:
         out.append(f"## {KIND_WORDS[kind]}")
         out.append("")
@@ -547,7 +637,9 @@ def notes_markdown(source_name: str, checked: Checked, *, writer: str, made_by: 
 
 
 __all__ = [
-    "AUDIO_SUFFIXES", "Checked", "KINDS", "KIND_WORDS", "Line", "MAX_AUDIO_S", "MAX_ITEMS", "NOTES_PART_S",
+    "AUDIO_SUFFIXES", "Checked", "KINDS", "KIND_WORDS", "Line", "MAX_AUDIO_S", "MAX_ITEMS", "MAX_SEGMENTS",
+    "MEDIA_TYPES", "NOTES_PART_S", "clean_segments", "media_kind",
+    "ENDED_DEADLINE", "ENDED_FAILED", "ENDED_STALL", "ENDED_YOU", "ended_words",
     "NOTES_SYSTEM", "PICKS", "PICK_SAME_AS_VOICE", "PICK_THIS_PC", "PICK_VOICE_SERVICE", "PIECE_S",
     "QUOTE_MIN_WORDS", "QUOTE_WINDOW_S", "RECORDING_SUFFIXES", "RecordingRefused", "SMALL_MODEL_WORDS",
     "SPEECH_SERVER", "THIS_PC", "Transcriber", "VIDEO_SUFFIXES", "VOICE_SERVICE", "WHO_OWES_WORDS",

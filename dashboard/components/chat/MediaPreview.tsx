@@ -1,0 +1,203 @@
+"use client";
+
+/**
+ * A recording beside the chat (idea 33, phase 33-b): DocPreview's audio and
+ * video view.
+ *
+ *   ▶ ───●──────────── 23:05 / 1:12:40        (a video shows its picture)
+ *   Playing from 23:05
+ *   Transcript
+ *   [22:51] so the plan is to wait for the numbers
+ *   [23:05] we decided to move the launch to May      ← lit, scrolled to
+ *   [23:19] Maria will check the budget by Friday
+ *
+ * Pressing "[23:05]" beside a decision on the recording's card opens this
+ * panel at that second: the player's address carries `#t=23:05` in seconds
+ * (GET /documents/file serves the recording inline and by range, so the
+ * browser fetches only from there), it starts playing, and the transcript's
+ * line for that moment is lit and scrolled into view
+ * (GET /documents/recording/{id}/lines). Each line's time plays from there.
+ * Nothing loads or plays until the panel is opened; at 390 px the player is
+ * the panel's width and every line wraps.
+ */
+
+import { useEffect, useRef, useState } from "react";
+import { get } from "@/lib/api";
+import {
+  clockOf,
+  decodeRecordingLines,
+  lineAt,
+  mediaSrc,
+  playFromWords,
+  type RecordingLine,
+} from "@/lib/recording";
+
+export const PLAYING_FROM = "Playing from";
+export const TRANSCRIPT_HEADING = "Transcript";
+export const NO_LINES_WORDS = "The transcript is not ready yet.";
+
+export function MediaPreview({
+  media,
+  fileUrl,
+  name,
+  time,
+  recording,
+  openWith,
+}: {
+  media: "audio" | "video";
+  /** GET /documents/file for this recording (token included). */
+  fileUrl: string;
+  name: string;
+  /** The second it plays from (a pressed time), if any. */
+  time?: number;
+  /** The recording's id: its transcript lines are shown beside it. */
+  recording?: string;
+  /** "Open in …" words, for a file this panel cannot play. */
+  openWith: string;
+}) {
+  const player = useRef<HTMLMediaElement | null>(null);
+  const litRef = useRef<HTMLLIElement | null>(null);
+  const [lines, setLines] = useState<RecordingLine[]>([]);
+  const [truncated, setTruncated] = useState(false);
+  const [linesError, setLinesError] = useState("");
+  const [loaded, setLoaded] = useState(false);
+  const [now, setNow] = useState<number | undefined>(time);
+  const [failed, setFailed] = useState(false);
+  const scrollNext = useRef(true);
+  const from = typeof time === "number" && Number.isFinite(time) && time > 0 ? time : undefined;
+  const src = mediaSrc(fileUrl, from);
+  const longOne = lines.some((l) => l.time.split(":").length === 3);
+
+  // The transcript's lines, once per recording.
+  useEffect(() => {
+    if (!recording) return;
+    let alive = true;
+    setLinesError("");
+    get<unknown>(`/documents/recording/${encodeURIComponent(recording)}/lines`)
+      .then((raw) => {
+        if (!alive) return;
+        const got = decodeRecordingLines(raw);
+        setLines(got.lines);
+        setTruncated(got.truncated);
+        setLoaded(true);
+      })
+      .catch((err: unknown) => {
+        if (!alive) return;
+        const msg = (err as { message?: string })?.message;
+        setLinesError(typeof msg === "string" && msg.trim() ? msg : "The transcript could not be shown.");
+        setLoaded(true);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [recording]);
+
+  const lit = lineAt(lines, now);
+
+  // The lit line into view: at the start, and after a line's time is
+  // pressed (never while it plays: that would fight the user's own scroll).
+  useEffect(() => {
+    if (!scrollNext.current || lit < 0) return;
+    scrollNext.current = false;
+    litRef.current?.scrollIntoView?.({ block: "center" });
+  }, [lit, lines]);
+
+  function startAt(seconds: number | undefined) {
+    const el = player.current;
+    if (!el) return;
+    if (typeof seconds === "number" && Number.isFinite(seconds)) {
+      try {
+        el.currentTime = seconds;
+      } catch {
+        // Not seekable yet: the address's #t= starts it there.
+      }
+      setNow(seconds);
+    }
+    // A press is the user's own: the browser lets it play. A refusal leaves
+    // the player paused at that second, its own Play button ready.
+    void el.play?.()?.catch?.(() => undefined);
+  }
+
+  function playLine(line: RecordingLine) {
+    scrollNext.current = true;
+    startAt(line.start);
+  }
+
+  const shared = {
+    ref: (el: HTMLMediaElement | null) => {
+      player.current = el;
+    },
+    src,
+    controls: true,
+    preload: "metadata" as const,
+    "data-testid": "media-preview-player",
+    onLoadedMetadata: () => {
+      if (from !== undefined) startAt(from);
+    },
+    onTimeUpdate: () => {
+      const t = player.current?.currentTime;
+      if (typeof t === "number" && Number.isFinite(t)) setNow(t);
+    },
+    onError: () => setFailed(true),
+  };
+
+  return (
+    <div data-testid="media-preview" className="flex h-full min-h-0 flex-col gap-2 overflow-hidden">
+      {failed ? (
+        <p role="alert" className="text-[12px] text-zinc-400 [overflow-wrap:anywhere]">
+          {name} could not be played here. Try Download or Open in {openWith}.
+        </p>
+      ) : media === "video" ? (
+        // (The transcript below is its words.)
+        <video {...shared} className="max-h-[50vh] w-full shrink-0 rounded-lg bg-black" />
+      ) : (
+        <audio {...shared} className="w-full shrink-0" />
+      )}
+      {from !== undefined && (
+        <p data-testid="media-preview-from" className="shrink-0 text-[12px] text-zinc-300">
+          {PLAYING_FROM} {clockOf(from, longOne)}
+        </p>
+      )}
+      {recording && (
+        <section className="flex min-h-0 flex-1 flex-col">
+          <h4 className="shrink-0 text-[11px] font-medium uppercase tracking-wide text-zinc-500">{TRANSCRIPT_HEADING}</h4>
+          {linesError ? (
+            <p className="text-[12px] text-zinc-400 [overflow-wrap:anywhere]">{linesError}</p>
+          ) : loaded && !lines.length ? (
+            <p className="text-[12px] text-zinc-400">{NO_LINES_WORDS}</p>
+          ) : (
+            <ul data-testid="media-preview-lines" className="mt-1 min-h-0 flex-1 space-y-0.5 overflow-y-auto pr-1">
+              {lines.map((line, i) => (
+                <li
+                  key={`${line.start}-${i}`}
+                  ref={i === lit ? litRef : undefined}
+                  data-lit={i === lit ? "true" : undefined}
+                  className={`flex min-w-0 gap-x-1.5 rounded px-1 text-[13px] ${
+                    i === lit ? "bg-accent/15 text-zinc-100" : "text-zinc-300"
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => playLine(line)}
+                    aria-label={playFromWords(name, line.time)}
+                    title={playFromWords(name, line.time)}
+                    className="shrink-0 tabular-nums text-accent-soft hover:underline"
+                  >
+                    [{line.time}]
+                  </button>
+                  <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{line.text}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+          {truncated && (
+            <p className="shrink-0 text-[11px] text-zinc-500">
+              Only the first {lines.length.toLocaleString("en-US")} lines are shown here; the whole transcript is in
+              its file.
+            </p>
+          )}
+        </section>
+      )}
+    </div>
+  );
+}

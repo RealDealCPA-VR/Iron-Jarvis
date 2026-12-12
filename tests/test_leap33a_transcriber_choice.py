@@ -215,9 +215,14 @@ def test_a_change_of_the_voice_service_midway_sends_nothing_more(tmp_path, monke
     monkeypatch.setattr(voice_routes, "transcribe_clip", fake_clip)
     asyncio.run(J._run(job))
     assert len(sent) == 1, "nothing went to the service chosen since"
-    assert job.state["status"] == J.STATUS_FAILED
-    assert "changed" in job.state["error"] and "nothing more was sent" in job.state["error"]
-    assert not Path(job.state["transcript"]).exists()
+    # 33-b: the piece turned into text before the change is KEPT (nothing is
+    # lost), and the transcript says why the rest of it is not there.
+    assert job.state["status"] == J.STATUS_DONE, job.state.get("error")
+    text = Path(job.state["transcript"]).read_text(encoding="utf-8")
+    assert "[00:00] first piece" in text
+    assert "changed" in text and "nothing more was sent" in text
+    assert "Only the first 1 min of 2 min 30 s was turned into text." in text
+    assert J.card_of(job.state)["cut_words"].startswith("The speech service chosen for voice changed")
 
 
 def test_a_chat_made_local_only_midway_is_refused_by_the_real_transcribe_clip(tmp_path, monkeypatch):
@@ -242,9 +247,12 @@ def test_a_chat_made_local_only_midway_is_refused_by_the_real_transcribe_clip(tm
     monkeypatch.setattr(egress, "thread_local_only_read", lambda engine, tid: local["on"])
     asyncio.run(J._run(job))
     assert calls == [False, True]
-    assert job.state["status"] == J.STATUS_FAILED
-    assert "local only" in job.state["error"].lower() and "OpenAI" in job.state["error"]
-    assert "Nothing more was sent" in job.state["error"]
+    # 33-b: the piece turned into text before Local only came on is kept;
+    # the refusal by name says why nothing more is there.
+    assert job.state["status"] == J.STATUS_DONE, job.state.get("error")
+    said = J.card_of(job.state)["cut_words"]
+    assert "local only" in said.lower() and "OpenAI" in said and "Nothing more was sent" in said
+    assert "[00:00] first piece" in Path(job.state["transcript"]).read_text(encoding="utf-8")
 
 
 def test_the_job_state_never_holds_a_key():

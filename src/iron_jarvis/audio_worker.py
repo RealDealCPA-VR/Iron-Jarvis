@@ -25,7 +25,13 @@ Protocol: stdin = one JSON object, stdout = one JSON object (ASCII).
   "duration": s, "cut": bool, "decoder": str}``: Vosk with WORD timings, one
   recognizer over the whole recording (so every time is the recording's own),
   and after each ``piece_s`` seconds of audio ``{"heard_s", "total_s"}`` is
-  written to ``progress`` (replaced whole, never half-written);
+  written to ``progress`` (replaced whole, never half-written). With
+  ``"partial": file`` (33-b) each line is ALSO added to that file as one JSON
+  line the moment it is heard, so a recording stopped part way (the user's
+  Stop, a stall, the deadline) keeps every line heard before it. A video is
+  read the same way: its sound only (the first audio track), and when that
+  track starts after the video does, the gap is heard as silence so every
+  time is the video's own;
 * ``{"op": "pieces", "path": p, "out_dir": dir, "max_audio_s": n,
   "piece_s": 60}`` (33-a, a speech server chosen for recordings) → the
   recording as 16 kHz mono WAV files of ``piece_s`` seconds in ``out_dir``:
@@ -65,8 +71,40 @@ def _frame_pcm(out: Any) -> bytes:
     return bytes(out.planes[0])[: int(out.samples) * 2]
 
 
+#: A video's sound that starts after its picture is heard from the video's own
+#: start (the gap as silence), up to this many seconds of gap (33-b).
+LEAD_MAX_S = 600.0
+
+
+def _seconds(value: Any, base: Any) -> "float | None":
+    """``value`` in ``base`` units as seconds, or None when either is unknown."""
+    try:
+        if value is None or base is None:
+            return None
+        return float(value * base)
+    except Exception:  # noqa: BLE001 — a time we cannot read is "not known"
+        return None
+
+
+def _lead_s(container: Any, stream: Any, frame: Any) -> float:
+    """How long after the file's own start the sound track begins (33-b): a
+    video whose sound starts late is heard from the video's start, so a time
+    in the transcript is the time in the video. 0.0 when not known."""
+    first = _seconds(getattr(frame, "pts", None), getattr(frame, "time_base", None))
+    if first is None:
+        first = _seconds(getattr(stream, "start_time", None), getattr(stream, "time_base", None))
+    if first is None:
+        return 0.0
+    start = getattr(container, "start_time", None)
+    zero = float(start) / 1_000_000.0 if isinstance(start, (int, float)) else 0.0
+    lead = first - zero
+    return lead if 0.0 < lead <= LEAD_MAX_S else 0.0
+
+
 def _pcm_pyav(path: str, max_s: float) -> Iterator[bytes]:
-    """16 kHz mono 16-bit PCM from any file PyAV can open, in chunks."""
+    """16 kHz mono 16-bit PCM from any file PyAV can open, in chunks. A video
+    gives its SOUND only: the first audio track is decoded and the picture is
+    never decoded (33-b)."""
     import av  # noqa: PLC0415 — native, only in this child
 
     limit = int(max_s * RATE)
@@ -76,7 +114,16 @@ def _pcm_pyav(path: str, max_s: float) -> Iterator[bytes]:
         if stream is None:
             raise ValueError("the file has no sound in it")
         resampler = av.AudioResampler(format="s16", layout="mono", rate=RATE)
+        first = True
         for frame in container.decode(stream):
+            if first:
+                first = False
+                gap = min(int(_lead_s(container, stream, frame) * RATE), limit)
+                while gap > 0:
+                    take = min(gap, RATE * WAVE_BLOCK_S)
+                    gap -= take
+                    done += take
+                    yield b"\x00\x00" * take
             for out in resampler.resample(frame) or []:
                 raw = _frame_pcm(out)
                 take = min(len(raw) // 2, limit - done)
@@ -226,6 +273,23 @@ def _write_progress(target: str, heard_s: float, total_s: float, *, done: bool =
         pass
 
 
+def _keep_lines(target: str, lines: "list[dict[str, Any]]", *, start: bool = False) -> None:
+    """Add ``lines`` to ``target``, one JSON object a line, at once (33-b): a
+    worker stopped part way leaves every line heard before the stop. A line
+    cut in half by the stop is skipped by the reader. ``start``: an empty
+    file first (a recording heard again never keeps an earlier try's lines).
+    Never raises: keeping the lines is a courtesy, the answer is the record."""
+    if not target:
+        return
+    try:
+        with open(target, "w" if start else "a", encoding="ascii") as fh:
+            for line in lines:
+                fh.write(json.dumps(line) + "\n")
+            fh.flush()
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def _lines_of(result: dict, fallback_start: float) -> "list[dict[str, Any]]":
     """One recognizer result as transcript lines: a new line after
     :data:`LINE_WORDS` words or a pause of :data:`LINE_GAP_S`. A result with
@@ -265,8 +329,10 @@ def _transcribe_timed(req: dict) -> dict[str, Any]:
     max_s = float(req.get("max_audio_s") or 600)
     piece_s = max(1.0, float(req.get("piece_s") or 60))
     progress = str(req.get("progress") or "")
+    partial = str(req.get("partial") or "")
     total = _duration(path)
     _write_progress(progress, 0.0, min(total, max_s) if total else 0.0)
+    _keep_lines(partial, [], start=True)
     vosk.SetLogLevel(-1)
     model = vosk.Model(str(req.get("model") or ""))
     rec = vosk.KaldiRecognizer(model, RATE)
@@ -284,12 +350,16 @@ def _transcribe_timed(req: dict) -> dict[str, Any]:
             part = chunk[i:i + FEED_BYTES]
             fed += len(part) // 2
             if rec.AcceptWaveform(part):
-                lines.extend(_lines_of(json.loads(rec.Result()), said_from))
+                got = _lines_of(json.loads(rec.Result()), said_from)
+                lines.extend(got)
+                _keep_lines(partial, got)
                 said_from = fed / RATE
             if fed >= next_mark:
                 _write_progress(progress, fed / RATE, min(total, max_s) if total else 0.0)
                 next_mark += int(piece_s * RATE)
-    lines.extend(_lines_of(json.loads(rec.FinalResult()), said_from))
+    got = _lines_of(json.loads(rec.FinalResult()), said_from)
+    lines.extend(got)
+    _keep_lines(partial, got)
     heard = fed / RATE
     _write_progress(progress, heard, min(total, max_s) if total else heard, done=True)
     return {

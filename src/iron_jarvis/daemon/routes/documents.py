@@ -543,6 +543,13 @@ def register(app: FastAPI, d) -> None:
             return out
         if suffix == ".pdf":
             return {**base, "kind": "pdf"}
+        from ...documents import recording as _rec
+
+        if suffix in _rec.RECORDING_SUFFIXES:
+            # 33-b: a recording PLAYS in the panel (a pointer only: the bytes
+            # come from /documents/file, served inline and by range, so the
+            # player can start at a time).
+            return {**base, "kind": "media", "media": _rec.media_kind(p)}
         if suffix in _IMAGE_SUFFIXES:
             # A pointer only — no bytes in the JSON. The client loads the
             # pixels via /documents/file (served inline for image suffixes).
@@ -626,21 +633,32 @@ def register(app: FastAPI, d) -> None:
 
         from fastapi.responses import FileResponse
 
+        from ...documents import recording as _rec
+
         p = _preview_path(path)
         suffix = p.suffix.lower()
+        headers: dict[str, str] = {}
+        playable = suffix in _rec.MEDIA_TYPES
         if suffix == ".pdf":
             media = "application/pdf"
         elif suffix in _IMAGE_SUFFIXES:
             guessed, _enc = mimetypes.guess_type(p.name)
             media = guessed or "application/octet-stream"
+        elif playable:
+            # 33-b: a recording plays in the panel. Its type is NAMED (never
+            # guessed from the PC's registry), the browser is told not to
+            # guess another, and a Range request (a time pressed) is answered
+            # with just that part (Starlette's FileResponse).
+            media = _rec.MEDIA_TYPES[suffix]
+            headers["X-Content-Type-Options"] = "nosniff"
         else:
             media = "application/octet-stream"
         disposition = (
-            "inline" if not download and suffix in _INLINE_SUFFIXES
+            "inline" if not download and (suffix in _INLINE_SUFFIXES or playable)
             else "attachment"
         )
         return FileResponse(str(p), media_type=media, filename=p.name,
-                            content_disposition_type=disposition)
+                            content_disposition_type=disposition, headers=headers or None)
 
     # ------------------------------------------------------------------ #
     # The canvas (next leaps 34-a): a document as blocks the user can select

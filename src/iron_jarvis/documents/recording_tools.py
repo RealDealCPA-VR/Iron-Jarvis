@@ -119,6 +119,11 @@ def find_earlier(home: Path, sha256: str, workspace: Path) -> "dict[str, Any] | 
         status = st.get("status")
         if status in (J.STATUS_FAILED, J.STATUS_UNDONE):
             continue
+        if st.get("ended_early") and st.get("ended_by") != R.ENDED_YOU:
+            # 33-b: heard only part way because it stalled, ran out of time or
+            # failed: handing it again hears it again. (One the user stopped
+            # is theirs: it is reused, and the words say how to hear it all.)
+            continue
         if status not in J.RUNNING and not (st.get("transcript_written") and Path(str(st.get("transcript"))).is_file()):
             continue
         if best is None or str(st.get("created_at") or "") > str(best.get("created_at") or ""):
@@ -387,12 +392,15 @@ class TranscribeRecordingTool(Tool):
         "turned into text on this PC by the offline speech model (or by the speech service the user chose "
         "for recordings in Settings). Both are saved as NEW files in the chat's folder. A long recording "
         "keeps working after your reply and comes back to this chat by itself. Use it when the user hands "
-        "you a recording or asks what was said or decided in one."
+        "you a recording or asks what was said or decided in one. With stop: true it STOPS the recording "
+        "being worked on (the user said stop): the part heard so far is kept as its transcript."
     )
     input_schema = {
         "type": "object",
         "properties": {
             "path": {"type": "string", "description": "The recording (absolute, or in the chat's folder)."},
+            "stop": {"type": "boolean",
+                     "description": "True only when the user asks to stop the recording being worked on."},
         },
         "required": ["path"],
     }
@@ -409,6 +417,8 @@ class TranscribeRecordingTool(Tool):
                      router_resolver=self._router_resolver)
 
     async def capture_undo(self, args: dict[str, Any], ctx: ToolContext) -> "dict[str, Any] | None":
+        if isinstance(args, dict) and args.get("stop") is True:
+            return None  # 33-b: a stop makes no file, so it has no Undo
         desc = {
             "kind": "files_delete",
             "reversible": True,
@@ -448,9 +458,43 @@ class TranscribeRecordingTool(Tool):
         raw = str(args.get("path") or "").strip() if isinstance(args, dict) else ""
         return self._gate(raw, ctx, state=not after_held)[1]
 
+    async def _stop(self, raw: str, ctx: ToolContext) -> ToolResult:
+        """33-b: "stop it" in chat: the same Stop as the card's
+        (:func:`recording_jobs.stop_by_user`), for the recording named."""
+        found, problem = await asyncio.to_thread(self._gate, raw, ctx, state=False)
+        if found is None:
+            return ToolResult(ok=False, error=problem)
+        workspace = Path(ctx.workspace).resolve()
+        source = found.resolve()
+
+        def _sha() -> str:
+            try:
+                return J.file_sha256(source)
+            except OSError:
+                return ""
+
+        job = J.running_for(source, workspace, await asyncio.to_thread(_sha))
+        if job is None:
+            return ToolResult(ok=False, error=(f"{found.name} is not being turned into text in this chat's folder "
+                                               "now, so there is nothing to stop."))
+        env = self._env(ctx)
+        out = await J.stop_by_user(env, job.id)
+        card = out.get("card") or J.card_of(job.state)
+        if not out.get("ok"):
+            return ToolResult(ok=False, error=str(out.get("why") or "It could not be stopped."))
+        what = ("Writing its notes is being stopped: nothing more is sent, and the transcript stays."
+                if card.get("status") == J.STATUS_NOTES else
+                "Turning it into text is being stopped: the part heard so far is kept as its transcript, and "
+                "its notes follow as usual.")
+        return ToolResult(ok=True, output=(f"Stopped {found.name}. {what} The card shows when it has ended, and "
+                                           "its end comes to the chat it was handed to. Tell the user that."),
+                          data={"recording": card, "recording_id": job.id})
+
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         desc = self._pending.pop(id(args), None)
         raw = str(args.get("path") or "").strip()
+        if args.get("stop") is True:
+            return await self._stop(raw, ctx)
         found, problem = await asyncio.to_thread(self._gate, raw, ctx)
         if found is None:
             return ToolResult(ok=False, error=problem)
@@ -476,6 +520,9 @@ class TranscribeRecordingTool(Tool):
             words = ("This recording was already handed to this chat's folder, so nothing new was made. "
                      + await asyncio.to_thread(lambda: result_words(earlier, finished=finished, phone=phone,
                                                                     outlook=outlook, other_chat=other)))
+            if finished and earlier.get("ended_by") == R.ENDED_YOU:
+                words += ("\nThe user stopped it part way. To turn all of it into text, they can take back that "
+                          "transcript with its Undo and hand the recording again.")
             return ToolResult(ok=True, output=words,
                               data={"recording": J.card_of(earlier), "recording_id": earlier["id"]})
         try:

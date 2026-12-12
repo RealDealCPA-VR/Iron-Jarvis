@@ -149,9 +149,35 @@ def _refuse_off_network(label: str, url: str) -> None:
     raise SpeechKeptHere(label, who)
 
 
+#: At most this many timed segments are kept from one answer (33-b).
+MAX_SEGMENTS = 400
+
+
+def _segments_of(body: Any) -> "list[dict[str, Any]]":
+    """The timed segments of a speech server's answer (33-b), each
+    ``{"start", "end", "text"}`` in seconds from the clip's start; ``[]`` when
+    it gave none. Anything else in the answer is dropped."""
+    raw = body.get("segments") if isinstance(body, dict) else None
+    out: list[dict[str, Any]] = []
+    if not isinstance(raw, list):
+        return out
+    for seg in raw[:MAX_SEGMENTS]:
+        if not isinstance(seg, dict):
+            continue
+        try:
+            start = float(seg.get("start") or 0.0)
+            end = float(seg.get("end") or start)
+        except (TypeError, ValueError):
+            continue
+        text = " ".join(str(seg.get("text") or "").split())
+        if text:
+            out.append({"start": start, "end": end, "text": text[:2000]})
+    return out
+
+
 async def transcribe_clip(
     d, *, audio_b64: str = "", mime: str = "audio/webm", language: str = "",
-    local_only: bool = False, data: bytes | None = None,
+    local_only: bool = False, data: bytes | None = None, timed: bool = False,
 ) -> dict[str, Any]:
     """Transcribe one finished clip through the configured HTTP backend (v1.269.0: shared).
 
@@ -167,6 +193,13 @@ async def transcribe_clip(
 
     ``data`` (10-a): the clip as bytes, in place of ``audio_b64`` (a voice
     note from the phone, read from the chat's folder; ``comm/voice_note``).
+
+    ``timed`` (33-b, a recording's piece sent to a speech server): the answer
+    with times is asked for (``response_format=verbose_json``); the
+    ``segments`` it gives are returned with the text. A server that refuses
+    that ask is asked again plainly, and the answer says so
+    (``timed_refused``: the recording asks it no more). Segments a server
+    sends unasked are kept too.
     """
     backend = d._voice_backend()
     if backend is None:
@@ -246,38 +279,57 @@ async def transcribe_clip(
             ]
             seen: set[str] = set()
             models = [m for m in discovered + ladder if not (m in seen or seen.add(m))]
+        given_up = False
         for model in models:
-            form: dict[str, Any] = {"model": model}
-            if language.strip():
-                form["language"] = language.strip()
-            try:
-                resp = await client.post(
-                    url,
-                    headers=headers,
-                    data=form,
-                    files={
-                        "file": (
-                            f"dictation.{ext}",
-                            data,
-                            mime or "application/octet-stream",
-                        )
-                    },
-                )
-            except httpx.HTTPError as exc:
-                raise HTTPException(
-                    status_code=424,
-                    detail=plain_failure(f"{label} transcription could not be reached. Check your connection and try again.", exc),
-                )
-            if resp.status_code == 200:
+            # 33-b ``timed``: the timed answer is asked first; a server that
+            # refuses that ask (400) is asked once more, plainly.
+            for with_times in ((True, False) if timed else (False,)):
+                form: dict[str, Any] = {"model": model}
+                if language.strip():
+                    form["language"] = language.strip()
+                if with_times:
+                    form["response_format"] = "verbose_json"
                 try:
-                    text = str(resp.json().get("text", "")).strip()
-                except Exception:  # noqa: BLE001 - some servers reply text/plain
-                    text = resp.text.strip()
-                return {"text": text, "backend": label, "model": model}
-            # A server may echo the key it was sent; never show it.
-            last_err = scrub_sent_credentials(resp.text, resp)[:300]
-            if resp.status_code not in (400, 404):
-                break  # auth/rate/server trouble — a different model won't help
+                    resp = await client.post(
+                        url,
+                        headers=headers,
+                        data=form,
+                        files={
+                            "file": (
+                                f"dictation.{ext}",
+                                data,
+                                mime or "application/octet-stream",
+                            )
+                        },
+                    )
+                except httpx.HTTPError as exc:
+                    raise HTTPException(
+                        status_code=424,
+                        detail=plain_failure(f"{label} transcription could not be reached. Check your connection and try again.", exc),
+                    )
+                if resp.status_code == 200:
+                    body: Any = None
+                    try:
+                        body = resp.json()
+                        text = str(body.get("text", "")).strip()
+                    except Exception:  # noqa: BLE001 - some servers reply text/plain
+                        text = resp.text.strip()
+                    out: dict[str, Any] = {"text": text, "backend": label, "model": model}
+                    segments = _segments_of(body)
+                    if segments:
+                        out["segments"] = segments
+                    if timed and not with_times:
+                        out["timed_refused"] = True
+                    return out
+                # A server may echo the key it was sent; never show it.
+                last_err = scrub_sent_credentials(resp.text, resp)[:300]
+                if resp.status_code not in (400, 404):
+                    given_up = True  # auth/rate/server trouble — a different model won't help
+                    break
+                if resp.status_code == 404 or not with_times:
+                    break  # this model is not served here: the next one
+            if given_up:
+                break
     guidance = (
         ""
         if label == "openai"
