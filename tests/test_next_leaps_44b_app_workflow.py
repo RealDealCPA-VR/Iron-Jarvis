@@ -27,7 +27,7 @@ from sqlmodel import select
 from iron_jarvis.agents.orchestrator import EMERGENCY_STOP_REFUSAL, person_started
 from iron_jarvis.core.db import session_scope
 from iron_jarvis.core.events import EventType
-from iron_jarvis.core.models import EventRecord, Session, ToolInvocation
+from iron_jarvis.core.models import EventRecord, Project, Session, ToolInvocation
 from iron_jarvis.mcpserver import app_work, server
 from iron_jarvis.mcpserver.server import MCP_APP_LINE
 from iron_jarvis.providers.adapters.base import ToolCall
@@ -120,6 +120,37 @@ def _start(app: McpApp, args: dict):
 
 def _not_offered(listing: str) -> str:
     return app_work.WORKFLOW_NOT_OFFERED.format(label=LABEL, listing=listing, link=app_work.WORKFLOWS_LINK)
+
+
+def _project(scene, name: str, root, **kw) -> str:
+    p = Project(name=name, root=str(root), **kw)
+    pid = p.id
+    with session_scope(scene.engine) as db:
+        db.add(p)
+        db.commit()
+    return pid
+
+
+def _hartleys(tmp_path, monkeypatch):
+    """A confirmed client's folder, and a plain folder beside it."""
+    clients = tmp_path / "Clients" / "Hartleys"
+    clients.mkdir(parents=True)
+    plain = tmp_path / "Plain"
+    plain.mkdir()
+    monkeypatch.setattr(store, "load_map", lambda engine: make_map(confirmed=[(H_ID, "Hartleys", [str(clients)])]))
+    return clients, plain
+
+
+async def _run_and_check(scene, app: McpApp, name: str = WF) -> tuple[str, dict]:
+    """Start ``name`` from the app, Allow its card, wait for the run to end,
+    then ask ``jarvis_task_check`` about it."""
+    call = _start(app, {"name": name})
+    await _answer(app, await _card(app), "once")
+    got = await call
+    assert got["isError"] is False, got
+    [run] = _wf_runs(scene, name)
+    await _ended(scene, run.id)
+    return run.id, await app.call(app_work.TOOL_CHECK, {"id": run.id, "wait_s": 0})
 
 
 # --------------------------------------------------------------------------- #
@@ -488,6 +519,297 @@ def test_the_app_is_told_and_its_door_cards_name_it(scene):
     assert server.door_asker_words(d, "app:" + CLAUDE) == LABEL
     start = scene.platform.registry.get(app_work.TOOL_START)
     assert server.door_card_words(d, start, app_work.TOOL_START, {}, "app:codex").startswith("Codex wants to ")
+
+
+def test_a_workflow_pinned_to_a_clients_project_is_never_offered(scene, tmp_path, monkeypatch):
+    """The engine runs a pinned workflow in its project's folder first
+    (``engine._project_folder``), with the project's words in every step: the
+    pin is asked about through the same wall as the workflow's own folder."""
+    clients, plain = _hartleys(tmp_path, monkeypatch)
+    _on(scene)
+    _save(scene, WF)
+    _save(scene, "Year end", project_id=_project(scene, "Books", clients))  # its project's folder is a client's
+    _save(scene, "Named", project_id=_project(scene, "Hartleys", plain))  # its project's name names one
+    _save(scene, "Briefed", project_id=_project(scene, "Books", plain, brief="The Hartleys accounts"))
+    _save(scene, "Told", project_id=_project(scene, "Books", plain, instructions="Write as the Hartleys do."))
+    _save(scene, "Inbox sweep", project_id=_project(scene, "Inbox", plain))  # a plain project: offered
+
+    async def go():
+        async with McpApp(scene, _key(scene, CLAUDE)) as app:
+            return [await app.call(TOOL, {"name": n}) for n in ("Year end", "Named", "Briefed", "Told")]
+
+    want = _not_offered(f"The ones {LABEL} may start: “{WF}”, “Inbox sweep”.")
+    for got in asyncio.run(go()):
+        assert got["isError"] is True and _text(got) == want
+    assert _cards_filed(scene) == [] and _wf_runs(scene) == []
+    assert _counts(scene) == {"tasks": 0, "cards": 0}
+
+
+def test_a_workflow_pinned_to_a_clients_project_while_the_card_waits_starts_nothing(scene, tmp_path, monkeypatch):
+    clients, _plain = _hartleys(tmp_path, monkeypatch)
+    _on(scene)
+    _save(scene)
+    pid = _project(scene, "Books", clients)
+
+    async def go():
+        async with McpApp(scene, _key(scene, CLAUDE)) as app:
+            call = _start(app, {"name": WF})
+            card = await _card(app)
+            # Still saved, same steps, same folder: only the new pin, asked
+            # about again after the card, keeps it from another app now.
+            await asyncio.to_thread(_save, scene, WF, None, project_id=pid)
+            await _answer(app, card, "once")
+            return await call
+
+    got = asyncio.run(go())
+    assert _text(got) == app_work.WORKFLOW_GONE.format(name=WF, label=LABEL)
+    assert _wf_runs(scene) == []
+    assert _counts(scene)["tasks"] == 0
+
+
+def test_settings_turning_the_tool_off_while_the_card_waits_starts_nothing(scene, monkeypatch):
+    _on(scene)
+    _save(scene)
+
+    async def go():
+        async with McpApp(scene, _key(scene, CLAUDE)) as app:
+            call = _start(app, {"name": WF})
+            card = await _card(app)
+            monkeypatch.setitem(scene.platform.permissions._base, TOOL, "deny")
+            await _answer(app, card, "once")
+            return await call
+
+    got = asyncio.run(go())
+    assert _text(got) == app_work.WORKFLOW_SETTINGS_OFF.format(name=WF)
+    assert _wf_runs(scene) == []
+    assert _counts(scene)["tasks"] == 0
+
+
+@pytest.mark.parametrize("where", ["the second look", "making the run's record"])
+def test_a_call_cancelled_after_allow_runs_nothing_gives_the_task_back_and_leaves_no_running_record(
+        scene, monkeypatch, where):
+    """The app hangs up (or the call's time limit runs out) after the owner's
+    Allow, while the tool reads everything again or writes the run's record
+    in a worker thread: nothing runs, today's task goes back, and a record
+    the thread wrote anyway reads interrupted, never running."""
+    import threading
+
+    from iron_jarvis.workflows.engine import WorkflowEngine
+
+    _on(scene)
+    _save(scene)
+    entered, release = threading.Event(), threading.Event()
+    if where == "the second look":
+        real_offered, seen = app_work.offered_workflows, []
+
+        def offered(platform):
+            seen.append(1)
+            if len(seen) == 2:
+                entered.set()
+                release.wait(10)
+            return real_offered(platform)
+
+        monkeypatch.setattr(app_work, "offered_workflows", offered)
+    else:
+        real_create = WorkflowEngine.create_record
+
+        def create(self, *a, **k):
+            entered.set()
+            release.wait(10)
+            return real_create(self, *a, **k)
+
+        monkeypatch.setattr(WorkflowEngine, "create_record", create)
+
+    async def go():
+        call = asyncio.ensure_future(app_work.start_workflow(scene.platform, CLAUDE, WF))
+        for _ in range(500):
+            if scene.platform.approvals.pending_ids():
+                break
+            await asyncio.sleep(0.01)
+        [aid] = scene.platform.approvals.pending_ids()
+        assert scene.platform.approvals.resolve(aid, "once")
+        for _ in range(500):
+            if entered.is_set():
+                break
+            await asyncio.sleep(0.01)
+        assert entered.is_set(), "the call is inside the window after the Allow"
+        call.cancel()
+        await asyncio.sleep(0.05)
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await call
+
+    asyncio.run(go())
+    runs = _wf_runs(scene)
+    if where == "the second look":
+        assert runs == []
+    else:
+        assert [r.status for r in runs] == ["interrupted"], "made in the window, never left running"
+    with session_scope(scene.engine) as db:
+        assert [s for s in db.exec(select(Session)) if s.origin == f"workflow:{WF}"] == [], "nothing ran"
+    assert _counts(scene) == {"tasks": 0, "cards": 1}
+
+
+# --------------------------------------------------------------------------- #
+# D-44.1: the workflow's result goes back to the app, except client and Local
+# only work, through the same wall as a task's
+# --------------------------------------------------------------------------- #
+def test_done_after_allow_the_app_gets_the_workflows_result_back(scene):
+    _on(scene)
+    _save(scene)
+    _script(scene, ["Wrote the weekly summary to summary.txt."])
+
+    async def go():
+        async with McpApp(scene, _key(scene, CLAUDE)) as app:
+            call = _start(app, {"name": WF})
+            await _answer(app, await _card(app), "once")
+            got = await call
+            [run] = _wf_runs(scene)
+            # The check waits for the run itself (no wait of the test's own).
+            return run.id, got, await app.call(app_work.TOOL_CHECK, {"id": run.id})
+
+    rid, got, checked = asyncio.run(go())
+    assert f'Call jarvis_task_check with id="{rid}"' in _text(got)
+    text = _text(checked)
+    assert checked["isError"] is False, checked
+    assert text.startswith(app_work.WORKFLOW_HEAD.format(id=rid, name=WF, words="Done")), text
+    assert app_work.FROM_WORKFLOW in text and "Wrote the weekly summary to summary.txt." in text
+    assert app_work.OPEN_LINE.format(link=app_work.WORKFLOWS_LINK) in text
+    assert _wf_runs(scene)[0].status == "completed"
+
+
+@pytest.mark.parametrize("forced_open", [False, True])
+def test_a_step_that_read_a_clients_file_answers_the_app_with_the_link_only(scene, tmp_path, monkeypatch,
+                                                                            forced_open):
+    """The workflow names no client (so it is offered); its step's run READ a
+    client's file. The link-only answer is the WALL's decision: forced open,
+    the very run answers with its words."""
+    clients, plain = _hartleys(tmp_path, monkeypatch)
+    (clients / "notes.txt").write_text("1,2,3", encoding="utf-8")
+    if forced_open:
+        monkeypatch.setattr(wall, "may_tell", lambda *a, **k: True)
+    _on(scene)
+    _save(scene, folder=str(plain))
+    _script(scene, [
+        [ToolCall(id="r1", name="read_file", arguments={"path": str(clients / "notes.txt")})],
+        "Wrote the weekly summary: 3 open items.",
+    ])
+
+    async def go():
+        async with McpApp(scene, _key(scene, CLAUDE)) as app:
+            return await _run_and_check(scene, app)
+
+    rid, checked = asyncio.run(go())
+    text = _text(checked)
+    with session_scope(scene.engine) as db:
+        steps = [s.id for s in db.exec(select(Session)) if s.origin == f"workflow:{WF}"]
+        assert [r.tool for r in db.exec(select(ToolInvocation)) if r.session_id in steps] == ["read_file"]
+    if forced_open:
+        assert "Wrote the weekly summary: 3 open items." in text
+    else:
+        assert text == app_work.HELD_CLIENT.format(words="Done", link=app_work.WORKFLOWS_LINK)
+
+
+def test_a_tool_step_that_read_a_clients_name_keeps_the_result(scene, tmp_path, monkeypatch):
+    """A tool step is on the ledger under the RUN's id (no session of its
+    own). Its answer names a client past what the step's summary keeps; the
+    last step's words name nobody."""
+    _clients, plain = _hartleys(tmp_path, monkeypatch)
+    (plain / "notes.txt").write_text("Weekly notes.\n" + "x" * 1600 + "\nCall Hartleys about March.\n",
+                                     encoding="utf-8")
+    _on(scene)
+    _save(scene, folder=str(plain), steps=[
+        {"name": "read", "kind": "tool", "tool": "read_file", "args": {"path": "notes.txt"}},
+        {"name": "summary", "task": STEP_TASK},
+    ])
+    _script(scene, ["Wrote the weekly summary."])
+
+    async def go():
+        async with McpApp(scene, _key(scene, CLAUDE)) as app:
+            return await _run_and_check(scene, app)
+
+    rid, checked = asyncio.run(go())
+    with session_scope(scene.engine) as db:
+        rows = [r for r in db.exec(select(ToolInvocation)) if r.session_id == rid]
+    assert [r.tool for r in rows] == ["read_file"] and "Hartleys" in (rows[0].output or "")
+    rec = _wf_runs(scene)[0]
+    assert "Hartleys" not in json.dumps(json.loads(rec.outputs_json)["read"].get("summary", ""))
+    assert _text(checked) == app_work.HELD_CLIENT.format(words="Done", link=app_work.WORKFLOWS_LINK)
+
+
+def _record(scene, name: str = WF, *, started_by: str = "app:" + CLAUDE, status: str = "running", **kw):
+    from iron_jarvis.workflows.engine import WorkflowEngine
+
+    wf = WorkflowStore(scene.engine).load_def(name)
+    rec = WorkflowEngine(scene.platform, scene.platform.orchestrator).create_record(wf, started_by=started_by)
+    with session_scope(scene.engine) as db:
+        row = db.get(WorkflowRunRecord, rec.id)
+        row.status = status
+        for k, v in kw.items():
+            setattr(row, k, v)
+        db.add(row)
+        db.commit()
+        db.refresh(row)
+        db.expunge(row)
+    return row
+
+
+def test_a_local_only_run_and_a_record_that_cannot_be_read_stay_in_iron_jarvis(scene):
+    _save(scene)
+    local = _record(scene, status="completed", local_only=True,
+                    outputs_json=json.dumps({"summary": {"status": "completed", "summary": "Wrote it."}}))
+    got = app_work.workflow_answer_for(scene.platform, local)
+    assert got["held"] == "local_only"
+    assert got["words"] == app_work.HELD_LOCAL.format(words="Done", link=app_work.WORKFLOWS_LINK)
+    plain = _record(scene, status="completed",
+                    outputs_json=json.dumps({"summary": {"status": "completed", "summary": "Wrote it."}}))
+    assert app_work.workflow_answer_for(scene.platform, plain)["held"] == "", "the control"
+    gone = _record(scene, status="completed", session_ids_json=json.dumps(["session_gone"]),
+                   outputs_json=json.dumps({"summary": {"status": "completed", "summary": "Wrote it."}}))
+    got = app_work.workflow_answer_for(scene.platform, gone)
+    assert got["words"] == app_work.HELD_UNSURE.format(words="Done", link=app_work.WORKFLOWS_LINK)
+    many = _record(scene, status="completed",
+                   session_ids_json=json.dumps([f"s{i}" for i in range(app_work.WORKERS_MAX + 1)]))
+    assert app_work.workflow_answer_for(scene.platform, many)["held"] == "unsure"
+
+
+def test_a_failed_run_says_which_step_ended_it(scene):
+    _save(scene)
+    failed = _record(scene, status="failed", outputs_json=json.dumps(
+        {"summary": {"status": "failed", "summary": "The notes folder was empty."}}))
+    got = app_work.workflow_answer_for(scene.platform, failed)
+    assert got["state"] == "failed"
+    assert got["words"].startswith(app_work.WORKFLOW_HEAD.format(id=failed.id, name=WF, words="Failed")
+                                   + " " + app_work.WORKFLOW_STEP_FAILED.format(name="summary"))
+    assert "The notes folder was empty." in got["words"]
+
+
+def test_check_says_where_a_workflow_run_stands_only_to_the_app_that_started_it(scene):
+    from iron_jarvis.workflows.models import WAITING_UNTIL
+
+    _on(scene)
+    _door(scene, "codex")
+    assert _switch(scene, "codex", True).status_code == 200
+    _save(scene)
+    running = _record(scene)
+    asking = _record(scene, status="waiting")
+    until = _record(scene, status=WAITING_UNTIL)
+    codex = _record(scene, started_by="app:codex", status="completed")
+    person = _record(scene, started_by="person", status="completed")
+
+    def words(app, rid):
+        return asyncio.run(app_work.check(scene.platform, app, rid, 0))["words"]
+
+    assert words(CLAUDE, running.id) == app_work.WORKFLOW_STILL_WORKING.format(id=running.id)
+    assert words(CLAUDE, asking.id) == app_work.WORKFLOW_WAITING_ANSWER.format(id=asking.id)
+    assert words(CLAUDE, until.id) == app_work.WORKFLOW_WAITING_UNTIL.format(id=until.id)
+    not_yours = app_work.NOT_YOURS.format(label=LABEL)
+    assert words(CLAUDE, codex.id) == not_yours and words(CLAUDE, person.id) == not_yours
+    assert words("codex", codex.id).startswith(app_work.WORKFLOW_HEAD.format(id=codex.id, name=WF, words="Done"))
+    stopped = asyncio.run(app_work.stop(scene.platform, CLAUDE, running.id))
+    assert stopped == {"ok": False, "stopped": False,
+                       "words": app_work.WORKFLOW_STOP_THERE.format(id=running.id, link=app_work.WORKFLOWS_LINK)}
+    assert asyncio.run(app_work.stop(scene.platform, CLAUDE, person.id))["words"] == not_yours
 
 
 def test_a_run_another_app_started_keeps_the_apps_name_and_is_never_a_persons(scene):
