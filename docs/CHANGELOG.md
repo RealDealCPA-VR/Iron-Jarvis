@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.724.0
+
+**Give a goal to the team.** A goal you set in chat can now be worked by **the team** instead of one agent.
+
 ## v1.723.0
 
 **The council at night.** On **Coding sessions › Tonight**, the "Runs on" choice that read "Try it on several models" is now **Ask the council**.
@@ -77,7 +81,3 @@
 ## v1.706.0
 
 **Ask your phone about one folder.** Text "in the website folder, what is left to do?" from your phone (Telegram, Slack or email, whichever you set up) and Jarvis answers knowing what was done in that folder before, newest first, the way a chat in that folder is told.
-
-## v1.705.0
-
-**Try a new model on your last five questions.** A model you downloaded can now be tried on the last five questions of one of your chats, with its answers shown beside the ones you got.
