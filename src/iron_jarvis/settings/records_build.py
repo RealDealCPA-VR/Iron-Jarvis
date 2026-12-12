@@ -3859,7 +3859,8 @@ class CodingBoardTool(Tool):
     name = "coding_board"
     description = (
         "Say what is on the board's Coding view: every piece of coding work (Chat › Code and Build › Code "
-        "sessions, night tasks, their pull requests) by lane: Queued, Working, Needs you, Ready to review, "
+        "sessions, night tasks, their pull requests, and coding tools running in Build terminals) by lane: "
+        "Queued, Working, Needs you, Ready to review, "
         "Merged, with counts and why each is where it is. Read from Iron Jarvis's own records, never a "
         "coding tool's words. `folder` (a full path) keeps one folder's work; leave it out for all of it. "
         "The board itself is the Board page (Agent runs › Board › Coding)."
@@ -3892,12 +3893,18 @@ class CodingBoardTool(Tool):
 
 
 def coding_board_view(platform: Any, folder: str = "") -> dict[str, Any]:
-    """BLOCKING: the board's Coding view, as ``GET /board/coding`` reads it."""
+    """BLOCKING: the board's Coding view, as ``GET /board/coding`` reads it.
+    24-c: the Build terminals' coding tools through the same
+    ``board.terminal_source`` (a turn from a paired phone lists none)."""
     from ..core.turns import TURNS
     from ..harness import board as BD
 
-    return BD.cards(_engine(platform), getattr(platform, "hosted", None), folder=folder,
-                    states=TURNS.thread_states())
+    terminals, hidden = BD.terminal_source(platform)
+    view = BD.cards(_engine(platform), getattr(platform, "hosted", None), folder=folder,
+                    states=TURNS.thread_states(), terminals=terminals)
+    if hidden:
+        view["terminals_hidden"] = True
+    return view
 
 
 def build_record_tools(platform: Any) -> list[Tool]:

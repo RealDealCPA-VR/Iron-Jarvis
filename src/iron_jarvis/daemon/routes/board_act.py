@@ -52,6 +52,11 @@ ARCHIVED_WORK = "That session is archived. Unarchive it first."
 NO_FOLDER_WORK = "This session has no folder of its own, so a night task has nowhere to work."
 PR_CARD = "This pull request's session is archived, so it is not carried on tonight. Unarchive the session first."
 ATTEMPT_CARD = "One attempt of several is not queued on its own: keep the one you want, then queue its session."
+#: 24-c: a coding tool in a Build terminal is a card the board only SHOWS.
+TERMINAL_CARD = (
+    "A coding tool in a Build terminal is not carried on tonight: Iron Jarvis cannot see what it did there. "
+    "Add a task for its folder on Tonight's list instead."
+)
 ISSUE_AGAIN = "A task made from a GitHub issue is queued again from the issue: queue issue #{n} for tonight."
 #: Next leaps 21-b review: a fix to Iron Jarvis itself's night task (source
 #: ``self_fix``) is never "a GitHub issue #0": its own item queues it again.
@@ -99,11 +104,12 @@ class _Refusal(Exception):
 
 def parse_card(card: Any) -> "tuple[str, str]":
     """``("code", "<thread>")`` from a card's id (``code:<thread>``); the
-    attempt's id keeps its item (``attempt:<thread>:<item>``). ("", "") for
-    anything else. Pure."""
+    attempt's id keeps its item (``attempt:<thread>:<item>``); 24-c: a
+    terminal's card is ``terminal:<id>`` (each door then refuses it in
+    words). ("", "") for anything else. Pure."""
     text = str(card or "").strip()
     kind, _, rest = text.partition(":")
-    if kind not in ("code", "tool", "night", "pr", "attempt") or not rest or len(rest) > 300:
+    if kind not in ("code", "tool", "night", "pr", "attempt", "terminal") or not rest or len(rest) > 300:
         return "", ""
     return kind, rest
 
@@ -141,6 +147,8 @@ async def plan_from_card(d: Any, kind: str, cid: str, *, handoff: bool = True) -
         raise N.NightRefused(PR_CARD, 409)
     if kind == "attempt":
         raise N.NightRefused(ATTEMPT_CARD, 409)
+    if kind == "terminal":
+        raise N.NightRefused(TERMINAL_CARD, 409)
     from_card = f"{kind}:{cid}"
     base: dict[str, Any] = {"from_card": from_card, "continue_thread": "", "branch": "", "start_from": "",
                             "start_base": "", "model_note": "", "provider": "", "model": "", "team": False,
@@ -461,6 +469,7 @@ def register(app: FastAPI, d: Any) -> None:
 
 
 __all__ = [
-    "CARRY_ON", "CONTINUE_SEALED", "LOOK_FIRST", "MERGE_ONLY_READY", "merge", "merge_view", "parse_card",
+    "CARRY_ON", "CONTINUE_SEALED", "LOOK_FIRST", "MERGE_ONLY_READY", "TERMINAL_CARD", "merge", "merge_view",
+    "parse_card",
     "plan_from_card", "register", "tonight_view",
 ]

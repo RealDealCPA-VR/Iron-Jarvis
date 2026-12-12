@@ -1,0 +1,537 @@
+"""24-c (R5.16): terminals on the board (``harness/board``).
+
+A coding tool the user runs in a Build terminal (Claude Code, Codex, any tool
+the Launch catalog names) is a card of the board's Coding view, worked out
+from the terminal's own ``agent_state`` (``terminals/agent_state.classify``)
+by the board's ONE rule (``board.lane_of``):
+
+* working -> Working ("Working on a reply.");
+* blocked (a question or approval on screen) -> Needs you ("Waiting for your
+  answer.");
+* unknown -> Working with "Can't tell what it is doing." — NEVER Ready to
+  review or Merged: a state Iron Jarvis cannot read does not prove the work
+  ended (``agent_state.py``'s own rule);
+* quiet at its prompt -> on the board only when 22-d's paced folder read says
+  its folder changed (Ready to review, with "Check this folder" on the card)
+  or 22-d's check of it stands (passed: Ready to review; failed: Needs you);
+* an account limit on screen -> Needs you.
+
+A plain shell, a closed terminal, a sign-in terminal and a terminal whose tool
+went back to the shell's own prompt are no card. A terminal is never carried
+on tonight and never merged from the board; a paired phone never sees one.
+
+Terminals are real ``TerminalSession`` objects on the in-process
+``FakeBackend`` (never a real shell or coding tool, ``docs/rules/ci.md``), fed
+recorded tails through the session's own ``_ingest``; the folders are real git
+repositories; the one check runs a REAL command through ``core/procs``.
+"""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import httpx
+import pytest
+from sqlmodel import create_engine
+
+from iron_jarvis.core.db import init_db
+from iron_jarvis.daemon.app import create_app
+from iron_jarvis.harness import board as BD
+from iron_jarvis.harness import folder_defaults as FD
+from iron_jarvis.phone import context as PC
+from iron_jarvis.terminals import TerminalManager
+from iron_jarvis.terminals import folder_check as FC
+from iron_jarvis.terminals.backend import FakeBackend
+from iron_jarvis.terminals.handoff import _prompt_kind
+
+from ._build_app_helpers_v1409 import client, until
+
+#: A FAILURE bound for a wait on a real check run, never a speed claim.
+WAIT_S = 120.0
+
+#: Recorded tails (``tests/test_build_panes_v1217.py``'s captures, as 22-d's
+#: tests use them).
+WORKING = "Thinking…\n· Editing src/app.py…\n  esc to interrupt\n"
+IDLE = "Updated src/app.py and added test_new.py.\nAll set — the tests pass.\n> "
+BLOCKED = "Edit src/app.py?\n  1. Yes\n  2. No\n"
+UNKNOWN = "compiled 3 modules\nwrote build/out.js\nsize 12 kB\ngzip 4 kB\n"
+#: Claude Code's account limit line (``terminals/limit_state``'s capture).
+LIMIT = "You've hit your session limit · resets 3:45pm (America/New_York)\n"
+
+FAILING_CHECK = (
+    "import sys\n"
+    "print('F')\n"
+    "print('=========================== 1 failed in 0.01s ===========================')\n"
+    "sys.exit(1)\n"
+)
+
+
+@pytest.fixture(autouse=True)
+def _clean(monkeypatch):
+    """No real shells, a clock the test moves, and no state between tests."""
+    monkeypatch.setattr("iron_jarvis.terminals.session.default_backend", lambda: FakeBackend())
+    clock = SimpleNamespace(t=1000.0)
+    monkeypatch.setattr(FC, "_now", lambda: clock.t)
+    FC.reset()
+    BD.forget_cache()
+    yield clock
+    FC.reset()
+
+
+@pytest.fixture()
+def engine(tmp_path):
+    eng = create_engine(f"sqlite:///{(tmp_path / 'ij.db').as_posix()}")
+    init_db(eng)
+    return eng
+
+
+def git(folder: Path, *args: str) -> None:
+    subprocess.run(["git", "-c", "user.email=t@example.invalid", "-c", "user.name=T", *args], cwd=folder,
+                   check=True, capture_output=True)
+
+
+@pytest.fixture
+def repo(tmp_path):
+    folder = tmp_path / "work"
+    folder.mkdir()
+    git(folder, "init", "-q")
+    (folder / "app.py").write_text("x = 1\n", encoding="utf-8")
+    git(folder, "add", "-A")
+    git(folder, "commit", "-q", "-m", "start")
+    return folder
+
+
+def terminal(folder: Path, cli: "str | None" = "claude", manager: "TerminalManager | None" = None):
+    m = manager or TerminalManager()
+    return m, m.create(cwd=str(folder), backend=FakeBackend(), agent_cli=cli)
+
+
+def feed(session, text: str) -> None:
+    session._ingest(text.encode("utf-8"))
+
+
+def change(folder: Path) -> None:
+    (folder / "app.py").write_text("x = 2\n", encoding="utf-8")
+    (folder / "test_new.py").write_text("def test_x():\n    assert True\n", encoding="utf-8")
+
+
+def terminal_cards(view: dict) -> list[dict]:
+    return [c for c in view["cards"] if c["kind"] == BD.KIND_TERMINAL]
+
+
+def same_folder(a: str, b: "str | Path") -> bool:
+    return os.path.normcase(os.path.normpath(str(a))) == os.path.normcase(os.path.normpath(str(b)))
+
+
+def shell_prompt(session) -> str:
+    """The terminal's own shell prompt, as ``terminals/handoff`` reads it."""
+    return {"powershell": "PS C:\\work> ", "cmd": "C:\\work>", "posix": "user@host:~/work$ "}[
+        _prompt_kind(session.shell)]
+
+
+# --------------------------------------------------------------------------- #
+# The ONE rule, from a terminal's state (pure)
+# --------------------------------------------------------------------------- #
+PASSED = {"state": "done", "tests": "passed", "line": "Checked by Iron Jarvis: 2 tests ran, 2 passed."}
+FAILED = {"state": "done", "tests": "failed", "line": "Checked by Iron Jarvis: 1 test ran, 0 passed."}
+NOT_RUN = {"state": "done", "tests": "not_run", "line": "Not checked: no test command."}
+ASK = {"state": "ask", "command": "npm test", "line": "Run `npm test` in this folder?"}
+CHECKING = {"state": "checking", "command": "npm test", "line": "Iron Jarvis is checking this folder."}
+OFFER = {"offer": True}
+
+
+@pytest.mark.parametrize(("state", "check", "limit", "lane", "why"), [
+    ("working", None, False, BD.WORKING, BD.W_RUNNING),
+    ("blocked", None, False, BD.NEEDS_YOU, BD.W_ASKING),
+    ("unknown", None, False, BD.WORKING, BD.W_CANT_TELL),
+    ("idle", None, False, "", ""),
+    ("done", None, False, "", ""),
+    ("idle", OFFER, False, BD.READY, BD.W_TERM_UNCHECKED),
+    ("done", OFFER, False, BD.READY, BD.W_TERM_UNCHECKED),
+    ("idle", PASSED, False, BD.READY, BD.W_TERM_PASSED),
+    ("idle", FAILED, False, BD.NEEDS_YOU, BD.W_TESTS_FAILED),
+    ("idle", NOT_RUN, False, BD.READY, BD.W_TERM_UNCHECKED),
+    ("idle", ASK, False, BD.READY, BD.W_TERM_UNCHECKED),
+    ("idle", CHECKING, False, BD.WORKING, BD.W_CHECKING),
+    ("working", PASSED, False, BD.WORKING, BD.W_RUNNING),
+    ("blocked", PASSED, False, BD.NEEDS_YOU, BD.W_ASKING),
+    ("unknown", CHECKING, False, BD.WORKING, BD.W_CHECKING),
+    # An account limit on screen: the user is next, unless the tool is
+    # visibly working or asking.
+    ("unknown", None, True, BD.NEEDS_YOU, BD.W_LIMIT),
+    ("idle", None, True, BD.NEEDS_YOU, BD.W_LIMIT),
+    ("idle", PASSED, True, BD.NEEDS_YOU, BD.W_LIMIT),
+    ("working", None, True, BD.WORKING, BD.W_RUNNING),
+    ("blocked", None, True, BD.NEEDS_YOU, BD.W_ASKING),
+])
+def test_each_terminal_state_lands_in_its_lane(state, check, limit, lane, why):
+    facts = BD.terminal_facts(state, limit=limit, check=check)
+    got = BD.lane_of(facts)
+    assert got == lane
+    assert BD.why_of(facts, got) == why
+
+
+@pytest.mark.parametrize("state", ["unknown", "", "something new"])
+@pytest.mark.parametrize("check", [None, OFFER, ASK, CHECKING, PASSED, FAILED, NOT_RUN,
+                                   {"state": "done", "tests": "none", "line": "x"},
+                                   {"state": "done", "tests": "off", "line": "x"}])
+@pytest.mark.parametrize("limit", [False, True])
+def test_a_state_iron_jarvis_cannot_read_never_lands_in_ready_to_review_or_merged(state, check, limit):
+    """It never says finished from a guess: an unreadable terminal is Working
+    (or Needs you for a limit on screen), whatever its folder's check says."""
+    facts = BD.terminal_facts(state, limit=limit, check=check)
+    lane = BD.lane_of(facts)
+    assert lane not in (BD.READY, BD.MERGED, "")
+    assert lane in (BD.WORKING, BD.NEEDS_YOU)
+
+
+def test_a_terminal_card_is_never_carried_on_tonight_merged_or_stopped_from_the_board():
+    for lane in BD.LANES:
+        acts = BD.acts_of(BD.KIND_TERMINAL, lane)
+        assert acts == {"tonight": False, "merge": False, "stop": ""}
+
+
+# --------------------------------------------------------------------------- #
+# Through the board's read, with real terminals
+# --------------------------------------------------------------------------- #
+def test_a_terminal_waiting_on_a_question_shows_in_needs_you(engine, repo):
+    """The phase's "done when"."""
+    m, s = terminal(repo)
+    feed(s, WORKING)
+    feed(s, BLOCKED)
+    assert s.activity().state.value == "blocked"
+    view = BD.cards(engine, None, terminals=m)
+    [card] = terminal_cards(view)
+    assert card["lane"] == BD.NEEDS_YOU and card["why"] == BD.W_ASKING
+    assert card["id"] == f"terminal:{s.id}" and card["terminal_id"] == s.id
+    assert card["tool"] == "claude" and card["tool_name"] == "Claude Code"
+    assert card["title"] == "Claude Code"
+    assert same_folder(card["folder"], repo) and card["folder_name"] == "work"
+    assert card["branch"] == "" and card["pr"] is None and card["check"] == ""
+    assert (card["tonight"], card["merge"], card["stop"]) == (False, False, "")
+    assert view["counts"][BD.NEEDS_YOU] == 1
+    # The terminal's own name is its title.
+    s.pane_name = "Claude Code · fix the cart"
+    [card] = terminal_cards(BD.cards(engine, None, terminals=m))
+    assert card["title"] == "Claude Code · fix the cart"
+
+
+def test_a_working_terminal_is_working_and_one_that_cannot_be_read_says_so(engine, repo):
+    m, s = terminal(repo)
+    feed(s, WORKING)
+    [card] = terminal_cards(BD.cards(engine, None, terminals=m))
+    assert (card["lane"], card["why"]) == (BD.WORKING, BD.W_RUNNING)
+
+    feed(s, "\n" * 30 + UNKNOWN)
+    assert s.activity().state.value == "unknown"
+    [card] = terminal_cards(BD.cards(engine, None, terminals=m))
+    assert (card["lane"], card["why"]) == (BD.WORKING, BD.W_CANT_TELL)
+    assert card["why"] == "Can't tell what it is doing."
+
+
+def test_a_codex_terminal_names_its_tool(engine, repo):
+    m, s = terminal(repo, cli="codex")
+    feed(s, WORKING)
+    [card] = terminal_cards(BD.cards(engine, None, terminals=m))
+    assert (card["tool"], card["tool_name"], card["lane"]) == ("codex", "Codex", BD.WORKING)
+
+
+def test_a_quiet_terminal_is_a_card_only_when_its_folder_changed(engine, repo, _clean):
+    m, s = terminal(repo)
+    feed(s, WORKING)
+    BD.cards(engine, None, terminals=m)  # the first look takes the folder's state
+    feed(s, IDLE)
+    _clean.t += FC.READ_EVERY_S + 1
+    assert terminal_cards(BD.cards(engine, None, terminals=m)) == [], "quiet, nothing changed: no card"
+
+    feed(s, "\n" + WORKING)
+    change(repo)
+    feed(s, IDLE)
+    _clean.t += FC.READ_EVERY_S + 1
+    [card] = terminal_cards(BD.cards(engine, None, terminals=m))
+    assert (card["lane"], card["why"]) == (BD.READY, BD.W_TERM_UNCHECKED)
+    # 22-d's "Check this folder" is on the card: the same offer the
+    # terminal's header reads.
+    assert card["term_check"] == {"offer": True}
+    assert FC.state_of(s.id) == {"offer": True}
+
+
+def test_reading_the_board_reads_the_folder_at_the_terminals_own_pace(engine, repo, _clean, monkeypatch):
+    """The board drives 22-d's paced read (``row_for``): one git read per
+    terminal at most every READ_EVERY_S, none while nothing printed, and
+    never a check started."""
+    calls: list[str] = []
+    real = FC.snapshot
+
+    def counted(folder):
+        calls.append(folder)
+        return real(folder)
+
+    monkeypatch.setattr(FC, "snapshot", counted)
+
+    async def never(*a, **k):  # pragma: no cover — reading never presses
+        raise AssertionError("the board started a check")
+
+    monkeypatch.setattr(FC, "press", never)
+    m, s = terminal(repo)
+    feed(s, WORKING)
+    BD.cards(engine, None, terminals=m)
+    assert len(calls) == 1  # the first look
+    change(repo)
+    feed(s, IDLE)
+    for _ in range(3):
+        BD.cards(engine, None, terminals=m)
+    assert len(calls) == 1, "within READ_EVERY_S of the last look: no git read"
+    _clean.t += FC.READ_EVERY_S + 1
+    for _ in range(3):
+        BD.cards(engine, None, terminals=m)
+    assert len(calls) == 2, "one look after the pace, then none while nothing printed"
+    _clean.t += FC.READ_EVERY_S + 1
+    BD.cards(engine, None, terminals=m)
+    assert len(calls) == 2
+    view = FC.state_of(s.id) or {}
+    assert view.get("state") != "checking"
+
+
+def test_a_limit_on_screen_is_needs_you(engine, repo):
+    m, s = terminal(repo)
+    feed(s, "\n" * 30 + LIMIT)
+    assert s.limit_info() is not None
+    [card] = terminal_cards(BD.cards(engine, None, terminals=m))
+    assert (card["lane"], card["why"]) == (BD.NEEDS_YOU, BD.W_LIMIT)
+
+
+def test_a_plain_shell_a_closed_terminal_and_a_sign_in_terminal_are_no_card(engine, repo):
+    m = TerminalManager()
+    _m, shell = terminal(repo, cli=None, manager=m)
+    feed(shell, "PS C:\\work> dir\napp.py\n")
+    assert shell.activity().cli is None
+    _m, closed = terminal(repo, manager=m)
+    feed(closed, BLOCKED)
+    m.kill(closed.id)
+    assert m.get(closed.id) is not None and not closed.alive  # kept a while, closed
+    _m, signin = terminal(repo, manager=m)
+    signin.signin_for = "anthropic"
+    feed(signin, BLOCKED)
+    _m, live = terminal(repo, manager=m)
+    feed(live, BLOCKED)
+    assert [c["terminal_id"] for c in terminal_cards(BD.cards(engine, None, terminals=m))] == [live.id]
+
+
+def test_a_tool_that_went_back_to_the_shell_prompt_is_no_card(engine, repo):
+    """The Launch catalog's tool exited (Build's "Open in Code view"
+    reading): the terminal is a shell again, so nothing is said about it."""
+    m, s = terminal(repo)
+    feed(s, WORKING)
+    # The tool's own last lines scroll away, then the shell's prompt is back.
+    feed(s, UNKNOWN + UNKNOWN + "Bye!\n" + shell_prompt(s))
+    assert s.activity().state.value == "unknown"
+    assert terminal_cards(BD.cards(engine, None, terminals=m)) == []
+    # The same tail without the prompt (the tool still drawing): Can't tell.
+    _m, still = terminal(repo, manager=m)
+    feed(still, WORKING)
+    feed(still, UNKNOWN + UNKNOWN + "Bye!\n")
+    [card] = terminal_cards(BD.cards(engine, None, terminals=m))
+    assert (card["terminal_id"], card["why"]) == (still.id, BD.W_CANT_TELL)
+    m.kill(still.id)
+    # Started again and working: a card again.
+    feed(s, "claude\n" + WORKING)
+    [card] = terminal_cards(BD.cards(engine, None, terminals=m))
+    assert card["lane"] == BD.WORKING
+
+
+def test_the_folder_filter_keeps_a_terminals_card_and_more_terminals_than_the_bound_say_so(
+        engine, repo, tmp_path, monkeypatch):
+    other = tmp_path / "other"
+    other.mkdir()
+    m = TerminalManager()
+    _m, here = terminal(repo, manager=m)
+    feed(here, WORKING)
+    _m, there = terminal(other, manager=m)
+    feed(there, WORKING)
+    got = BD.cards(engine, None, folder=str(repo), terminals=m)
+    assert [c["terminal_id"] for c in terminal_cards(got)] == [here.id]
+    assert got["truncated"] is False
+
+    monkeypatch.setattr(BD, "MAX_PER_KIND", 1)
+    got = BD.cards(engine, None, terminals=m)
+    assert len(terminal_cards(got)) == 1 and got["truncated"] is True
+
+
+def test_one_terminal_that_cannot_be_read_never_empties_the_board(engine, repo, monkeypatch):
+    m = TerminalManager()
+    _m, bad = terminal(repo, manager=m)
+    _m, good = terminal(repo, manager=m)
+    feed(good, BLOCKED)
+    feed(bad, BLOCKED)
+
+    def broken(*a, **k):
+        raise RuntimeError("cannot read")
+
+    monkeypatch.setattr(bad, "activity", broken)
+    assert [c["terminal_id"] for c in terminal_cards(BD.cards(engine, None, terminals=m))] == [good.id]
+
+
+def test_chat_says_a_terminals_card_by_lane_and_never_offers_it_for_tonight(engine, repo):
+    m, s = terminal(repo)
+    feed(s, BLOCKED)
+    view = BD.cards(engine, None, terminals=m)
+    said = BD.words(view)
+    assert "Needs you 1" in said
+    assert "\"Claude Code\" (work): Waiting for your answer" in said
+    assert "Can go on Tonight's list" not in said
+
+
+# --------------------------------------------------------------------------- #
+# Through the real app: the route, a real check, the doors, the phone
+# --------------------------------------------------------------------------- #
+@pytest.fixture
+def app(tmp_path):
+    return create_app(str(tmp_path / "home"))
+
+
+async def open_terminal(c, folder: Path) -> str:
+    r = await c.post("/terminals", json={"cwd": str(folder), "agent_cli": "claude"})
+    assert r.status_code == 200, r.text
+    return r.json()["id"]
+
+
+async def board(c, **params) -> httpx.Response:
+    r = await c.get("/board/coding", params=params)
+    assert r.status_code == 200, r.text
+    return r
+
+
+async def test_the_route_shows_a_terminal_and_a_failed_check_of_its_folder_is_needs_you(
+        app, repo, tmp_path, _clean):
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    (tools / "check.py").write_text(FAILING_CHECK, encoding="utf-8")
+    FD.save_checks(app.state.platform.engine, str(repo), {
+        "command": f'"{sys.executable}" "{tools / "check.py"}"', "confirmed_at": "2026-12-10T10:00:00Z",
+        "source": "chat"})
+    async with client(app) as c:
+        tid = await open_terminal(c, repo)
+        s = app.state.platform.terminals.get(tid)
+        feed(s, BLOCKED)
+        r1 = await board(c)
+        [card] = terminal_cards(r1.json())
+        assert (card["lane"], card["terminal_id"]) == (BD.NEEDS_YOU, tid)
+        etag = r1.headers.get("etag")
+        r2 = await c.get("/board/coding", headers={"If-None-Match": etag})
+        assert r2.status_code == 304 and r2.content == b""
+
+        feed(s, "\n" * 30 + WORKING)
+        r3 = await board(c)
+        assert r3.headers.get("etag") != etag
+        [card] = terminal_cards(r3.json())
+        assert card["lane"] == BD.WORKING
+
+        change(repo)
+        feed(s, IDLE)
+        _clean.t += FC.READ_EVERY_S + 1
+        [card] = terminal_cards((await board(c)).json())
+        assert card["lane"] == BD.READY and card["term_check"] == {"offer": True}
+
+        # The card's press is the terminal's own route (22-d).
+        r = await c.post(f"/terminals/{tid}/check")
+        assert r.status_code == 200 and r.json()["check"]["state"] == "checking"
+        [card] = terminal_cards((await board(c)).json())
+        assert (card["lane"], card["why"]) == (BD.WORKING, BD.W_CHECKING)
+
+        async def ended():
+            got = terminal_cards((await board(c)).json())
+            return got[0] if got and (got[0].get("term_check") or {}).get("state") == "done" else None
+
+        card = await until(ended, timeout=WAIT_S)
+        assert (card["lane"], card["why"]) == (BD.NEEDS_YOU, BD.W_TESTS_FAILED)
+        assert card["term_check"]["tests"] == "failed"
+        assert card["term_check"]["line"].startswith("Checked by Iron Jarvis: 1 test ran, 0 passed.")
+        app.state.platform.terminals.kill(tid)
+
+
+async def test_a_terminal_card_is_refused_in_words_at_every_door_that_acts(app, repo):
+    from iron_jarvis.daemon.routes import board_act as BA
+    from iron_jarvis.settings import records_build as RB
+
+    assert BA.parse_card("terminal:term_ab12") == ("terminal", "term_ab12")
+    async with client(app) as c:
+        tid = await open_terminal(c, repo)
+        card = f"terminal:{tid}"
+        r = await c.get("/board/coding/tonight", params={"card": card})
+        assert r.status_code == 200 and r.json()["refused"] == BA.TERMINAL_CARD
+        r = await c.post("/build/night", json={"from": {"kind": "terminal", "id": tid}})
+        assert r.status_code == 409 and r.json()["detail"] == BA.TERMINAL_CARD
+        r = await c.get("/board/coding/merge", params={"card": card})
+        assert r.status_code == 409 and r.json()["detail"] == BA.MERGE_SESSIONS_ONLY
+        r = await c.post("/board/coding/merge", json={"card": card, "preview_id": "x"})
+        assert r.status_code == 409 and r.json()["detail"] == BA.MERGE_SESSIONS_ONLY
+        tool = next(t for t in RB.build_record_tools(app.state.platform) if t.name == "night_task_add")
+        res = await tool.execute({"card": card}, None)
+        assert not res.ok and res.error == BA.TERMINAL_CARD
+        from iron_jarvis.harness import night as N
+
+        assert N.list_tasks(app.state.platform.engine) == []
+        app.state.platform.terminals.kill(tid)
+
+
+def _as_phone(app):
+    """The phone's door, as ``phone/door.py`` makes it: the phone's id on the
+    request's scope."""
+    async def door(scope, receive, send):
+        if scope.get("type") in ("http", "websocket"):
+            scope = {**scope, "ij_phone": "phone_1"}
+        await app(scope, receive, send)
+
+    return door
+
+
+async def test_a_paired_phone_never_sees_a_terminal_on_the_board(app, repo):
+    from iron_jarvis.settings import records_build as RB
+
+    async with client(app) as c:
+        tid = await open_terminal(c, repo)
+        feed(app.state.platform.terminals.get(tid), BLOCKED)
+        assert terminal_cards((await board(c)).json())
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=_as_phone(app)),
+                                     base_url="http://testserver", timeout=60.0) as phone:
+            r = await phone.get("/board/coding")
+            assert r.status_code == 200, r.text
+            body = r.json()
+            assert terminal_cards(body) == [] and body.get("terminals_hidden") is True
+            assert tid not in r.text and str(repo) not in r.text
+
+        tool = next(t for t in RB.build_record_tools(app.state.platform) if t.name == "coding_board")
+        got = await tool.execute({}, None)
+        assert got.ok and "\"Claude Code\"" in got.output
+        token = PC.FROM_PHONE.set("phone_1")
+        try:
+            got = await tool.execute({}, None)
+        finally:
+            PC.FROM_PHONE.reset(token)
+        assert got.ok and "\"Claude Code\"" not in got.output
+        assert BD.TERMINALS_ON_PC_WORDS in got.output
+        assert all(c["id"] != f"terminal:{tid}" for c in got.data["cards"])
+        app.state.platform.terminals.kill(tid)
+
+
+def test_the_board_reads_terminals_only_through_the_one_source(monkeypatch):
+    """Both readers (the route and chat's ``coding_board``) ask
+    ``board.terminal_source``: the app's terminals, none for a phone (scope
+    or context), none when the phone's mark cannot be read (fails closed)."""
+    mgr = object()
+    platform = SimpleNamespace(terminals=mgr)
+    assert BD.terminal_source(platform) == (mgr, False)
+    assert BD.terminal_source(platform, {"ij_phone": "phone_1"}) == (None, True)
+    token = PC.FROM_PHONE.set("phone_1")
+    try:
+        assert BD.terminal_source(platform) == (None, True)
+    finally:
+        PC.FROM_PHONE.reset(token)
+    assert BD.terminal_source(SimpleNamespace()) == (None, False)
+    monkeypatch.setattr(PC, "from_phone", lambda scope=None: PC.UNREADABLE)
+    assert BD.terminal_source(platform) == (None, True)
