@@ -189,6 +189,24 @@ describe("the preview of a document Jarvis wrote", () => {
     await waitFor(() => expect(H.get).toHaveBeenCalledWith(`/sources/${W}`));
   });
 
+  it("keeps a long line of figures to 96 px that scroll, under a Word page and a PDF", async () => {
+    // 400 figures (the most kept): the line must never take the page's room.
+    const many = Array.from({ length: 400 }, (_, i) => ({
+      shown: `${(10_000 + i).toLocaleString("en-US")}.00`, key: String(10_000 + i), where: { paragraph: i + 1 }, ids: [W],
+    }));
+    for (const [kind, suffix] of [["html", ".docx"], ["pdf", ".pdf"]] as const) {
+      answering({ kind, name: `r${suffix}`, path: `C:\\r${suffix}`, suffix, html: "<p>x</p>", links: many });
+      const view = render(<DocPreview path={`C:\\r${suffix}`} onClose={() => {}} />);
+      const line = await screen.findByTestId("doc-preview-figures");
+      expect(line.className).toMatch(/\bmax-h-24\b/);
+      expect(line.className).toMatch(/\boverflow-y-auto\b/);
+      expect(line.className).toMatch(/\bshrink-0\b/);
+      // The page's frame keeps the rest of the panel.
+      expect(screen.getByTitle(`Preview of r${suffix}`).className).toMatch(/\bflex-1\b/);
+      view.unmount();
+    }
+  });
+
   it("draws no line under a page with no links", async () => {
     answering({ kind: "html", name: "a.docx", path: "C:\\a.docx", suffix: ".docx", html: "<p>x 48,210.00</p>", links: [] });
     render(<DocPreview path={"C:\\a.docx"} onClose={() => {}} />);

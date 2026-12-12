@@ -89,12 +89,18 @@ export interface PreviewData {
 }
 
 /** Idea 30-c: the line of presses under a Word page or a PDF, whose frame
- *  takes no presses: each linked figure once. */
+ *  takes no presses: each linked figure once. At most 96 px tall (it
+ *  scrolls inside itself past that), so a document with hundreds of linked
+ *  figures never squeezes the page it sits under out of a phone's panel
+ *  (e2e/doc-figures-line-fit.spec.ts, at 390 and 1280 px). */
 function FiguresLine({ links }: { links: DocLink[] | undefined }) {
   const figs = figuresOnce(links);
   if (!figs.length) return null;
   return (
-    <p data-testid="doc-preview-figures" className="shrink-0 px-2 py-1.5 text-[11px] text-zinc-400">
+    <p
+      data-testid="doc-preview-figures"
+      className="max-h-24 shrink-0 overflow-y-auto px-2 py-1.5 text-[11px] text-zinc-400"
+    >
       {FIGURES_WITH_SOURCE}{" "}
       {figs.map((f, i) => (
         <span key={f.shown} className="text-zinc-200">

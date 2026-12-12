@@ -138,21 +138,22 @@ linked the same way.
 
 - **A document it wrote.** When Iron Jarvis writes a Word document, a
   markdown or text file, changes a Word document, or fills in a workbook,
-  and a figure it writes there is one it read in that turn, it notes where
+  and a figure it writes there is one it read in that turn, it keeps where
   each figure came from in a small file beside the document, named after it:
   `report.docx.sources.json`. The document itself holds no links, so the
   file you send is clean. Its answer says how many figures were linked and
-  where that note is kept.
+  where the file beside it is kept.
 - **Beside the chat.** Open the document beside the chat. On the canvas
   (a Word document or a markdown file) each such figure is a link: press it
   and the file it came from opens at its page, line or cell. Pressing a
   figure does not select its paragraph. In a workbook the figure in its cell
   is the link, in a text file the figure on its line. Under a Word page or a PDF in
   **Page view**, one line says **Where its figures came from:** and lists
-  each figure.
-- **An agent run.** An agent run now notes what it reads, the same as a
-  chat. When it finishes, the line it leaves in the chat links the figures
-  it read, and so does its result when the chat shows it.
+  each figure; a long list scrolls inside that line, so the page keeps its
+  room.
+- **An agent run.** An agent run now keeps a record of what it reads, the
+  same as a chat. When it finishes, the line it leaves in the chat links the
+  figures it read, and so does its result when the chat shows it.
 
 **Good to know.**
 
@@ -161,19 +162,27 @@ linked the same way.
   calculator (pressing that one shows **How this was worked out**). A figure
   it rounded or wrote itself stays plain, and a link the model writes is
   turned back into plain words before it reaches the file.
-- In a workbook only the cells that change filled in are linked, never a
-  figure that was already there.
-- The note links only the document exactly as Iron Jarvis wrote it. Change
-  the document afterwards (you edit it, or another tool writes it) and its
-  links are no longer shown. **Undo** keeps the note in step: an undone new
-  document loses its note, an undone change shows the earlier links again.
+- When Iron Jarvis changes a document rather than writing it new, only what
+  the change wrote is linked: in a workbook the cells it filled in, in a
+  Word document the paragraphs and table cells it changed. A figure in a
+  paragraph or cell the change left alone is never linked, even when it is
+  the same number.
+- The file beside it links only the document exactly as Iron Jarvis wrote
+  it. Change the document afterwards (you edit it, or another tool writes
+  it) and its links are no longer shown. **Undo** keeps that file in step:
+  an undone new document loses it, an undone change shows the earlier links
+  again.
 - A file of the same name that Iron Jarvis did not write is never written
   over.
-- A copy of the document carries no links; they stay in the note beside the
+- A copy of the document carries no links; they stay in the file beside the
   original.
+- An agent run keeps its record of what it read for two days. What its line
+  in the chat links, and what a document it wrote links, is kept as long as
+  that chat.
 - Not yet: writing a plain file, editing the document open in Word and
-  converting a document keep no note; a panel of agents is not linked; an
-  agent run that has no chat keeps its record for two days.
+  converting a document keep no links; a panel of agents is not linked; a
+  document written by an agent run that has no chat keeps its links for two
+  days; a run's own page shows its result without links.
 - A reply sent to your phone has no links, and neither has a run's line in a
   conversation with your phone.
 
