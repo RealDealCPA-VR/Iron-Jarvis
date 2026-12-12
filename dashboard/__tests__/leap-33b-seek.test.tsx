@@ -33,16 +33,26 @@ vi.mock("@/lib/api", () => {
   return { API_BASE: "http://api.test", get: H.get, post: H.post, ApiError, ijToken: () => "tok" };
 });
 
+// The real words, counted: a transcript row asks for its "Play … from …"
+// words each time it is drawn (light on the PC, below).
+vi.mock("@/lib/recording", async (importOriginal) => {
+  const real = await importOriginal<typeof import("@/lib/recording")>();
+  return { ...real, playFromWords: vi.fn(real.playFromWords) };
+});
+
+import { Profiler } from "react";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { RecordingCard } from "@/components/chat/RecordingCard";
 import { DocPreview } from "@/components/chat/DocPreview";
+import { MediaPreview } from "@/components/chat/MediaPreview";
 import {
   clockOf,
   decodeRecordingCard,
   decodeRecordingLines,
   lineAt,
   mediaSrc,
+  playFromWords,
   type RecordingCard as Card,
 } from "@/lib/recording";
 import { OPEN_PLACE_EVENT, openPlace, placeKey, type SourceAt } from "@/lib/sourceLink";
@@ -229,6 +239,37 @@ describe("the panel plays it from that second", () => {
     // Another file's time is not this player's.
     openPlace("C:\\Work\\other.mp4", { time: 10, recording: ID });
     expect(video.currentTime).toBe(1385);
+  });
+
+  it("light on the PC: a time inside the lit line draws nothing again; the next line redraws two rows", async () => {
+    routeGets({});
+    let commits = 0;
+    const { container } = render(
+      <Profiler id="panel" onRender={() => { commits += 1; }}>
+        <MediaPreview media="video" path={VIDEO} fileUrl="http://api.test/f" name="call.mp4" time={1385}
+                      recording={ID} openWith="Films & TV" />
+      </Profiler>,
+    );
+    const row = (await screen.findByText("we decided to move the launch to may")).closest("li") as HTMLElement;
+    await waitFor(() => expect(row.getAttribute("data-lit")).toBe("true"));
+    const video = container.querySelector("video") as HTMLVideoElement;
+    const before = commits;
+    vi.mocked(playFromWords).mockClear();
+    // It plays on inside the same line (the player says so ~4 times a second).
+    for (const t of [1386, 1389.5, 1393.25, 1398.7]) {
+      video.currentTime = t;
+      fireEvent.timeUpdate(video);
+    }
+    expect(commits).toBe(before);
+    expect(playFromWords).not.toHaveBeenCalled();
+    // Into the next line: one draw, and only the two rows whose light changed.
+    video.currentTime = 1400;
+    fireEvent.timeUpdate(video);
+    const next = screen.getByText("maria will check the budget by friday").closest("li") as HTMLElement;
+    expect(next.getAttribute("data-lit")).toBe("true");
+    expect(row.getAttribute("data-lit")).toBeNull();
+    expect(commits).toBe(before + 1);
+    expect(playFromWords).toHaveBeenCalledTimes(2);
   });
 
   it("before its transcript is ready it says so, and still plays", async () => {

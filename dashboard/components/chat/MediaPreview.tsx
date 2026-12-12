@@ -19,9 +19,15 @@
  * (GET /documents/recording/{id}/lines). Each line's time plays from there.
  * Nothing loads or plays until the panel is opened; at 390 px the player is
  * the panel's width and every line wraps.
+ *
+ * Light on the PC (G7): while it plays, the player says where it is about
+ * four times a second, and a 3-hour meeting has thousands of lines. The panel
+ * keeps WHICH line is lit, not the time, so it draws again only when the lit
+ * line changes, and then only the two rows whose light changed (each row is
+ * memoised).
  */
 
-import { useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useRef, useState, type RefObject } from "react";
 import { get } from "@/lib/api";
 import {
   clockOf,
@@ -65,12 +71,27 @@ export function MediaPreview({
   const [truncated, setTruncated] = useState(false);
   const [linesError, setLinesError] = useState("");
   const [loaded, setLoaded] = useState(false);
-  const [now, setNow] = useState<number | undefined>(time);
+  // The lit line's index (-1: none). The time itself is kept in a ref: a
+  // time inside the same line changes no state, so nothing is drawn again.
+  const [lit, setLit] = useState(-1);
+  const litIndex = useRef(-1);
+  const nowRef = useRef<number | undefined>(time);
+  const linesRef = useRef<RecordingLine[]>([]);
   const [failed, setFailed] = useState(false);
   const scrollNext = useRef(true);
   const from = typeof time === "number" && Number.isFinite(time) && time > 0 ? time : undefined;
   const src = mediaSrc(fileUrl, from);
   const longOne = lines.some((l) => l.time.split(":").length === 3);
+
+  /** The player is at `t`: the lit line follows, drawn only when it moves. */
+  const follow = useCallback((t: number | undefined) => {
+    nowRef.current = t;
+    const i = lineAt(linesRef.current, t);
+    if (i !== litIndex.current) {
+      litIndex.current = i;
+      setLit(i);
+    }
+  }, []);
 
   // The transcript's lines, once per recording.
   useEffect(() => {
@@ -81,9 +102,11 @@ export function MediaPreview({
       .then((raw) => {
         if (!alive) return;
         const got = decodeRecordingLines(raw);
+        linesRef.current = got.lines;
         setLines(got.lines);
         setTruncated(got.truncated);
         setLoaded(true);
+        follow(nowRef.current);
       })
       .catch((err: unknown) => {
         if (!alive) return;
@@ -94,9 +117,7 @@ export function MediaPreview({
     return () => {
       alive = false;
     };
-  }, [recording]);
-
-  const lit = lineAt(lines, now);
+  }, [recording, follow]);
 
   // The lit line into view: at the start, and after a line's time is
   // pressed (never while it plays: that would fight the user's own scroll).
@@ -106,21 +127,24 @@ export function MediaPreview({
     litRef.current?.scrollIntoView?.({ block: "center" });
   }, [lit, lines]);
 
-  function startAt(seconds: number | undefined) {
-    const el = player.current;
-    if (!el) return;
-    if (typeof seconds === "number" && Number.isFinite(seconds)) {
-      try {
-        el.currentTime = seconds;
-      } catch {
-        // Not seekable yet: the address's #t= starts it there.
+  const startAt = useCallback(
+    (seconds: number | undefined) => {
+      const el = player.current;
+      if (!el) return;
+      if (typeof seconds === "number" && Number.isFinite(seconds)) {
+        try {
+          el.currentTime = seconds;
+        } catch {
+          // Not seekable yet: the address's #t= starts it there.
+        }
+        follow(seconds);
       }
-      setNow(seconds);
-    }
-    // A press is the user's own: the browser lets it play. A refusal leaves
-    // the player paused at that second, its own Play button ready.
-    void el.play?.()?.catch?.(() => undefined);
-  }
+      // A press is the user's own: the browser lets it play. A refusal leaves
+      // the player paused at that second, its own Play button ready.
+      void el.play?.()?.catch?.(() => undefined);
+    },
+    [follow],
+  );
 
   // The same time pressed again on the card opens the same place (the panel
   // is not opened anew), so this player answers it: back to that second.
@@ -136,10 +160,14 @@ export function MediaPreview({
     return () => window.removeEventListener(OPEN_PLACE_EVENT, onPlace);
   });
 
-  function playLine(line: RecordingLine) {
-    scrollNext.current = true;
-    startAt(line.start);
-  }
+  // Stable, so a row's memo holds while the lit line moves.
+  const playLine = useCallback(
+    (line: RecordingLine) => {
+      scrollNext.current = true;
+      startAt(line.start);
+    },
+    [startAt],
+  );
 
   const shared = {
     ref: (el: HTMLMediaElement | null) => {
@@ -154,7 +182,7 @@ export function MediaPreview({
     },
     onTimeUpdate: () => {
       const t = player.current?.currentTime;
-      if (typeof t === "number" && Number.isFinite(t)) setNow(t);
+      if (typeof t === "number" && Number.isFinite(t)) follow(t);
     },
     onError: () => setFailed(true),
   };
@@ -186,25 +214,14 @@ export function MediaPreview({
           ) : (
             <ul data-testid="media-preview-lines" className="mt-1 min-h-0 flex-1 space-y-0.5 overflow-y-auto pr-1">
               {lines.map((line, i) => (
-                <li
+                <TranscriptRow
                   key={`${line.start}-${i}`}
-                  ref={i === lit ? litRef : undefined}
-                  data-lit={i === lit ? "true" : undefined}
-                  className={`flex min-w-0 gap-x-1.5 rounded px-1 text-[13px] ${
-                    i === lit ? "bg-accent/15 text-zinc-100" : "text-zinc-300"
-                  }`}
-                >
-                  <button
-                    type="button"
-                    onClick={() => playLine(line)}
-                    aria-label={playFromWords(name, line.time)}
-                    title={playFromWords(name, line.time)}
-                    className="shrink-0 tabular-nums text-accent-soft hover:underline"
-                  >
-                    [{line.time}]
-                  </button>
-                  <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{line.text}</span>
-                </li>
+                  line={line}
+                  isLit={i === lit}
+                  name={name}
+                  litRef={litRef}
+                  onPlay={playLine}
+                />
               ))}
             </ul>
           )}
@@ -219,3 +236,41 @@ export function MediaPreview({
     </div>
   );
 }
+
+/** One transcript line: its time plays from there. Drawn again only when
+ *  its own light (or its words) change. */
+const TranscriptRow = memo(function TranscriptRow({
+  line,
+  isLit,
+  name,
+  litRef,
+  onPlay,
+}: {
+  line: RecordingLine;
+  isLit: boolean;
+  name: string;
+  litRef: RefObject<HTMLLIElement | null>;
+  onPlay: (line: RecordingLine) => void;
+}) {
+  const words = playFromWords(name, line.time);
+  return (
+    <li
+      ref={isLit ? litRef : undefined}
+      data-lit={isLit ? "true" : undefined}
+      className={`flex min-w-0 gap-x-1.5 rounded px-1 text-[13px] ${
+        isLit ? "bg-accent/15 text-zinc-100" : "text-zinc-300"
+      }`}
+    >
+      <button
+        type="button"
+        onClick={() => onPlay(line)}
+        aria-label={words}
+        title={words}
+        className="shrink-0 tabular-nums text-accent-soft hover:underline"
+      >
+        [{line.time}]
+      </button>
+      <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{line.text}</span>
+    </li>
+  );
+});
