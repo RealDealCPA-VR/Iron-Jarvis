@@ -95,8 +95,8 @@ import { StartComposer, lastPick } from "@/components/buildCode/StartComposer";
 import { SessionEditorProvider } from "@/components/harness/OpenInEditor";
 import { scrollToLatest } from "@/lib/transcriptRepin";
 import { HARNESS_COLUMN, HARNESS_COMPOSER_BOX } from "@/components/harness/harnessLook";
-import { CodeConversation, newestPicturesRow, type MessageActions } from "@/components/buildCode/CodeConversation";
-import { isShowMeOnly, requestShowMe } from "@/lib/replyPictures";
+import { CodeConversation, typedShowMeTurn, worksInOwnCopy, type MessageActions } from "@/components/buildCode/CodeConversation";
+import { requestShowMe } from "@/lib/replyPictures";
 import type { ProofActions } from "@/components/buildCode/ProofLine";
 import type { CiActions } from "@/lib/buildCodeCi";
 import { checkAnswerPath, proofShape } from "@/lib/buildAppProof";
@@ -1364,17 +1364,15 @@ function SessionPane({
     // 27-c (R5.18): "show me it works" typed ALONE presses Show me under the
     // newest reply's pictures (one press path: that row's own), as in Chat ›
     // Code. With anything else in the box it is an ordinary message.
-    if (
-      handed === undefined && !uploads.length && !picks.length && isShowMeOnly(words) &&
-      getComments(buildCodeCommentsKey(session.id)).length === 0
-    ) {
-      const items = convItemsRef.current;
-      const at = newestPicturesRow(items);
-      const row = at >= 0 ? items[at] : null;
-      if (row && row.kind === "pictures" && requestShowMe(session.id, row.forTurn)) {
-        setText("");
-        return;
-      }
+    const showMeTurn = typedShowMeTurn(words, {
+      handed: handed !== undefined,
+      files: uploads.length + picks.length,
+      comments: handed === undefined ? getComments(buildCodeCommentsKey(session.id)).length : 0,
+      ownCopy: worksInOwnCopy(session),
+    }, convItemsRef.current);
+    if (showMeTurn && requestShowMe(session.id, showMeTurn)) {
+      setText("");
+      return;
     }
     const sent = handed === undefined ? [...uploads.map((f) => f.path), ...picks] : (handedFiles ?? []);
     const commentsKeyNow = buildCodeCommentsKey(session.id);
@@ -2630,6 +2628,7 @@ function SessionPane({
                 sessionId={session.id}
                 running={running}
                 archived={isArchived(session)}
+                ownCopy={worksInOwnCopy(session)}
               />
             )}
             {gitKey ? (

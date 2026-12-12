@@ -29,8 +29,11 @@ screen file (git's own record of the message's changes, else the tool's own
 file steps) is marked or pictured; any other one keeps nothing (a before taken
 for it is removed). A reply that did not ask is only MARKED, and Show me under
 the newest one takes the after picture then (``routes/build_app_evidence``).
-A folder that names no page gets nothing (said nowhere: calm). Never under
-Emergency stop. The record is ONE ``pictures`` event in the session's log
+A folder that names no page gets nothing (said nowhere: calm). A session on
+its own branch (22-b) works in its own copy of the folder, and the folder's
+page shows the folder itself: nothing is pictured — asked for, its record
+says so (:data:`OWN_COPY_WORDS`, no Show me), else nothing. Never under
+Emergency stop, read again before each picture is kept. The record is ONE ``pictures`` event in the session's log
 (:data:`EVENT`, ``for_turn`` names its reply; a newer one for the same reply
 replaces it on screen). The pictures are kept with the session's other
 pictures (``reply-evidence/<session>``, newest 40 replies, D-27.2) and go to
@@ -46,8 +49,13 @@ picture itself and stops what it started (the whole tree). The task's model
 never gets a page tool for this. A page the task's own programs already serve
 on that port is pictured as it is; anything else answering there is NEVER
 pictured (the main folder's own dev server, another program: not the task's
-work). The picture lands on the task's reply line (Chat › Code shows it) and
-on its morning row; a missing one says why.
+work). Emergency stop is read on every turn of the start's wait, right
+before the picture and again before it is kept. Before the page's command
+starts, the task's changes are set aside (:func:`set_aside`); once the page
+is stopped, whatever its command changed in the copy is put back
+(:func:`put_back`) and said on the row, so the night's commit holds only the
+task's own work. The picture lands on the task's reply line (Chat › Code
+shows it) and on its morning row; a missing one says why.
 
 SEALED NIGHT TASKS. The page starts INSIDE the task's sealed room (the room's
 own program line, ``sandbox/room.Room.program_argv``) and the picture comes
@@ -81,8 +89,11 @@ EVENT = "pictures"
 
 #: The page started for a night picture must listen within this long.
 PAGE_START_S = 60.0
-#: How often the start is looked at again meanwhile.
+#: How often the start is looked at again meanwhile (this PC's own ports).
 LOOK_S = 0.25
+#: How often a SEALED room's ports are looked at again: each look is one
+#: engine program, so far less often (G7: light on the PC).
+ROOM_LOOK_S = 1.5
 #: How long a stopped page's tree is waited for after the kill.
 STOP_WAIT_S = 5.0
 #: The clock and the pause of the start's wait (tests move the clock).
@@ -95,7 +106,21 @@ EMERGENCY_BEFORE_WORDS = "No before picture: Emergency stop is on."
 EMERGENCY_PICTURES_WORDS = "No pictures: Emergency stop is on."
 NEW_MESSAGE_AFTER_WORDS = "No after picture: a new message reached the tool before it was taken."
 EMERGENCY_WORDS = "No picture: Emergency stop is on, so the page was not started."
+#: Pressed once the page was started for the picture (while it started, or
+#: right before the picture): the page is stopped, nothing is pictured.
+EMERGENCY_STOPPED_WORDS = "No picture: Emergency stop was pressed, so the page was stopped before its picture."
+#: Pressed while the picture itself was taken: it is not kept.
+EMERGENCY_NOT_KEPT_WORDS = "No picture: Emergency stop was pressed while it was taken, so it was not kept."
 STOPPED_WORDS = "No picture: the task was stopped, so its page was not started."
+#: The task's changes could not be set aside before its page started, so
+#: what the page's command writes could not be told apart from them.
+COPY_NOT_KEPT_WORDS = "No picture: the task's changes could not be set aside first, so its page was not started."
+#: 22-b: a Build › Code session on its own branch works in its own copy of
+#: the folder; the folder's page serves the folder itself, not that copy.
+OWN_COPY_WORDS = (
+    "No pictures: this session works in its own copy of the folder, and the folder's page shows the folder "
+    "itself, not this session's changes."
+)
 #: The row's own words (R5.18's calm note).
 SEALED_NO_ROOM_WORDS = "No picture: the page was not started outside the sealed room."
 NO_PAGE_NAMED_WORDS = (
@@ -159,6 +184,20 @@ def _picked(row: Any) -> str:
         return folder
 
 
+def own_copy(row: Any) -> bool:
+    """Does this Build › Code session work in its OWN copy of the folder it
+    was picked for (22-b, a session on its own branch)? Then the folder's
+    page shows the picked folder, never this session's changes: no picture
+    of it is the reply's. Pure (no git call)."""
+    import os
+
+    folder = str(getattr(row, "folder", "") or "")
+    picked = _picked(row)
+    if not folder or not picked:
+        return False
+    return os.path.normcase(os.path.normpath(folder)) != os.path.normcase(os.path.normpath(picked))
+
+
 def page_of(engine: Any, folder: str) -> "dict[str, str] | None":
     """The folder's page (``folder_defaults.read_page``), or None. BLOCKING;
     never raises."""
@@ -205,6 +244,9 @@ class _Turn:
     #: The next message stopped waiting for this reply's after picture (the
     #: tool may change the page now): a late after is not kept.
     released: bool = False
+    #: 22-b: the session works in its own copy of the folder — the message
+    #: asked for pictures, and none is taken (:data:`OWN_COPY_WORDS`).
+    copy: bool = False
 
 
 #: session id -> the message whose pictures are being taken now.
@@ -237,6 +279,14 @@ async def begin(svc: Any, live: Any, row: Any, turn: Any, text: str, *, carry: "
         setting = getattr(getattr(svc.platform, "config", None), "reply_pictures", None)
         carried = bool(carry) and str((carry or {}).get("why") or "") in ("restart", "reset", "move")
         why = E.no_before_words(setting, text, address, by_person=not carry, carried=carried)
+        if own_copy(row):
+            # 22-b: the folder's page shows the picked folder, never this
+            # session's own copy — no picture of it is this reply's. Asked
+            # for, the reply says so (no Show me: it would show the same);
+            # not asked, nothing at all (calm, as a folder with no page).
+            if not why:
+                _TURNS[sid] = _Turn(sid, str(turn.id), address, take=False, why=OWN_COPY_WORDS, copy=True)
+            return
         st = _Turn(sid, str(turn.id), address, take=not why, why=why)
         _TURNS[sid] = st
         if st.take and not _emergency(svc.platform):
@@ -290,10 +340,12 @@ async def hold(svc: Any, live: Any, turn: Any) -> None:
             got = await asyncio.wait_for(E._take(st.address, limit_s=E.BEFORE_WAIT_S), E.BEFORE_WAIT_S)  # noqa: SLF001
         else:
             got = await asyncio.wait_for(early, E.BEFORE_WAIT_S)
+        if _emergency(svc.platform):
+            # Pressed while the before was being taken: never kept.
+            st.before_note = EMERGENCY_BEFORE_WORDS
+            return
         png, blocked, at = got
-        st.before = await asyncio.to_thread(
-            E._save, svc.home, sid, st.turn_id, "before", png, st.address, blocked, at=at,  # noqa: SLF001
-        )
+        st.before = await asyncio.to_thread(_keep, svc.home, sid, st.turn_id, "before", png, st.address, blocked, at)
     except (TimeoutError, asyncio.TimeoutError):
         st.before_note = E.BEFORE_SLOW_WORDS
     except E.PictureProblem as exc:
@@ -338,11 +390,37 @@ def after_turn(svc: Any, live: Any, turn: Any, done: "dict[str, Any] | None") ->
         log.warning("a Build › Code reply's pictures could not be finished", exc_info=True)
 
 
+#: Sessions deleted while this Iron Jarvis runs (:func:`forget`): a picture a
+#: thread was still keeping for one when it was deleted follows its pictures
+#: to the trash (:func:`_keep`, and Show me's own check after it keeps).
+_GONE: set[str] = set()
+
+
+def gone(sid: str) -> bool:
+    """Was this session deleted (its pictures moved to the trash)?"""
+    return str(sid or "") in _GONE
+
+
+def _keep(home: Any, sid: str, turn_id: str, item: str, png: bytes, address: str, blocked: list[str],
+          at: str) -> dict[str, Any]:
+    """BLOCKING: keep one picture of a Build › Code reply (27-a's store). The
+    session deleted while it was kept: its pictures go to the trash again —
+    a cancelled task cannot stop a thread already writing — and nothing is
+    kept (:class:`evidence.PictureProblem`)."""
+    saved = E._save(home, sid, turn_id, item, png, address, blocked, at=at)  # noqa: SLF001
+    if gone(sid):
+        E.trash_session_evidence(home, sid)
+        raise E.PictureProblem("its session was deleted")
+    return saved
+
+
 def forget(sid: str) -> None:
     """A deleted session: the pictures being taken for it stop (its message's
     before and its reply's after), so none is kept once its pictures have
     gone to the trash. Never raises."""
     sid = str(sid or "")
+    if sid:
+        _GONE.add(sid)
     st = _TURNS.pop(sid, None)
     if st is not None and st.early is not None and not st.early.done():
         st.early.cancel()
@@ -409,6 +487,11 @@ async def _after(svc: Any, live: Any, turn: Any, done: dict[str, Any], st: _Turn
             await _drop(home, st)  # no screen file changed: no mark, no before
             return
         if not st.take:
+            if st.copy:
+                # 22-b: asked for, and none is taken — said, with no Show me
+                # (the screen offers none in a session on its own copy).
+                _write(svc, live, turn_id, {"kind": E.KIND, "screen": True, "items": [], "note": OWN_COPY_WORDS})
+                return
             mark: dict[str, Any] = {"kind": E.KIND, "screen": True, "items": [], "note": ""}
             if st.why:
                 mark["beforeNote"] = st.why
@@ -417,21 +500,11 @@ async def _after(svc: Any, live: Any, turn: Any, done: dict[str, Any], st: _Turn
         items = [st.before] if st.before else []
         after_note = ""
         before_note = st.before_note
-        if _emergency(svc.platform):
-            if before_note == EMERGENCY_BEFORE_WORDS:
-                before_note, after_note = "", EMERGENCY_PICTURES_WORDS  # one sentence for both
-            else:
-                after_note = EMERGENCY_AFTER_WORDS
-        else:
+        got: "tuple[bytes, list[str], str] | None" = None
+        if not _emergency(svc.platform):
             try:
-                png, blocked, at = await asyncio.wait_for(
+                got = await asyncio.wait_for(
                     E._take(st.address, limit_s=E.AFTER_WAIT_S), E.AFTER_WAIT_S)  # noqa: SLF001
-                if st.released:
-                    after_note = NEW_MESSAGE_AFTER_WORDS
-                else:
-                    items.append(await asyncio.to_thread(
-                        E._save, home, sid, turn_id, "after", png, st.address, blocked, at=at,  # noqa: SLF001
-                    ))
             except (TimeoutError, asyncio.TimeoutError):
                 after_note = "No after picture: the page did not answer in time."
             except E.PictureProblem as exc:
@@ -441,6 +514,25 @@ async def _after(svc: Any, live: Any, turn: Any, done: dict[str, Any], st: _Turn
             except Exception:  # noqa: BLE001
                 log.warning("a Build › Code reply's after picture failed", exc_info=True)
                 after_note = "No after picture: it could not be taken."
+        if not after_note:
+            # Read again once the picture is taken: on before it, or pressed
+            # while it was taken, it is never kept.
+            if _emergency(svc.platform):
+                if before_note == EMERGENCY_BEFORE_WORDS:
+                    before_note, after_note = "", EMERGENCY_PICTURES_WORDS  # one sentence for both
+                else:
+                    after_note = EMERGENCY_AFTER_WORDS
+            elif st.released:
+                after_note = NEW_MESSAGE_AFTER_WORDS
+            elif got is not None:
+                png, blocked, at = got
+                try:
+                    items.append(await asyncio.to_thread(
+                        _keep, home, sid, turn_id, "after", png, st.address, blocked, at,
+                    ))
+                except Exception:  # noqa: BLE001
+                    log.warning("a Build › Code reply's after picture could not be kept", exc_info=True)
+                    after_note = "No after picture: it could not be kept on this PC."
         rec = E._record(items, before_note=before_note, folder=E.reply_folder(home, sid, turn_id),  # noqa: SLF001
                         after_note=after_note)
         if items:
@@ -602,19 +694,249 @@ def _stop(proc: Any) -> None:
         procs.release(proc)
 
 
-async def _wait_until(check: Callable[[], bool], proc: Any) -> str:
+async def _wait_until(check: Callable[[], bool], proc: Any, platform: Any, look_s: float = LOOK_S) -> str:
     """Wait, bounded by :data:`PAGE_START_S` on :data:`CLOCK`, until
     ``check()`` (BLOCKING, run off the loop) says the page listens. "" when
-    it does; else why not."""
+    it does; else why not. Emergency stop is read on EVERY turn: pressed
+    while the page starts, the wait ends at once (the caller stops it)."""
     end = CLOCK() + PAGE_START_S
     while True:
+        if _emergency(platform):
+            return EMERGENCY_STOPPED_WORDS
         if await asyncio.to_thread(check):
             return ""
         if proc is not None and proc.poll() is not None:
             return ENDED_WORDS
         if CLOCK() >= end:
             return NOT_STARTED_WORDS.format(s=int(PAGE_START_S))
-        await PAUSE(LOOK_S)
+        await PAUSE(look_s)
+
+
+# ---- what the page's own command writes into the task's copy is put back ----
+#: The most changed files of a night task's copy set aside before its page
+#: starts; past it the page is not started (:data:`COPY_NOT_KEPT_WORDS`).
+KEEP_MAX_FILES = 5000
+#: Why a path was not put back, said on the morning row with its name.
+PUT_BACK_WORDS = (
+    "Starting the page for its picture changed {names} in the task's copy of the folder; Iron Jarvis put "
+    "{them} back, so the commit holds only the task's own work."
+)
+NOT_PUT_BACK_WORDS = (
+    "Starting the page for its picture changed {names} in the task's copy of the folder, and Iron Jarvis "
+    "could not put {them} back, so the commit may hold {them}."
+)
+UNCHECKED_WORDS = (
+    "Iron Jarvis could not check whether starting the page for its picture changed the task's copy of the "
+    "folder, so the commit may hold a change the page made."
+)
+_STATUS_ARGS = ["-c", "core.quotepath=off", "status", "--porcelain=v1", "-z", "--untracked-files=all",
+                "--no-renames", "--ignore-submodules=all"]
+
+
+def _copy_git(args: list[str], worktree: str, *, data: "bytes | None" = None, keep_bytes: bool = False) -> Any:
+    """Iron Jarvis's own guarded git in a night task's copy (the same guard
+    as ``night_room._git``: hooks off, no file system monitor, refused when
+    the copy's ``.git`` link is not git's own). BLOCKING; raises."""
+    from pathlib import Path
+
+    from ..git.integration import run_git
+    from ..sandbox.room import guard_host_git, host_git_args
+    from .branches import git_env
+
+    guard_host_git(worktree)
+    return run_git([*host_git_args(), *args], Path(worktree), timeout=120.0, env=git_env(), identity=False,
+                   encoding="utf-8", input=data, keep_bytes=keep_bytes)
+
+
+def _changed_paths(worktree: str) -> "dict[str, str] | None":
+    """BLOCKING: ``{path: git's two-letter status}`` of every changed, new or
+    removed path of the copy that a night commit could take (a new file in a
+    dependency or cache folder never is: ``night_commit``'s own rule). None
+    when git cannot say."""
+    from pathlib import Path
+
+    from . import night_commit as NC
+
+    got = _copy_git(_STATUS_ARGS, worktree)
+    if not got.ok:
+        return None
+    out: dict[str, str] = {}
+    for ent in got.out.split("\0"):
+        if len(ent) < 4 or ent[2] != " ":
+            continue
+        rel = ent[3:]
+        if ent[:2] == "??" and NC._heavy(rel, Path(worktree)):  # noqa: SLF001
+            continue
+        out[rel] = ent[:2]
+    return out
+
+
+def _held(worktree: str, paths: list[str], *, keep: bool) -> "dict[str, str] | None":
+    """BLOCKING: what each path holds now — "" not there, ``dir:`` a
+    folder, ``link:<target>`` a link, ``big:<size>`` past the size a night
+    commit takes (never committed, so never kept), else the git name of its
+    EXACT bytes; ``keep`` writes those bytes into git's own store so they can
+    be put back. None when git cannot say."""
+    import os
+
+    from . import night_commit as NC
+
+    out: dict[str, str] = {}
+    files: list[str] = []
+    for rel in paths:
+        if "\n" in rel or "\r" in rel:
+            return None
+        p = os.path.join(worktree, rel)
+        try:
+            if os.path.islink(p):
+                out[rel] = "link:" + os.readlink(p)
+            elif not os.path.lexists(p):
+                out[rel] = ""
+            elif os.path.isdir(p):
+                out[rel] = "dir:"
+            elif os.path.getsize(p) > NC.MAX_COMMIT_FILE_BYTES:
+                out[rel] = f"big:{os.path.getsize(p)}"
+            else:
+                files.append(rel)
+        except OSError:
+            return None
+    if files:
+        got = _copy_git(["hash-object", "--no-filters", "--stdin-paths", *(["-w"] if keep else [])], worktree,
+                        data="\n".join(files).encode("utf-8"))
+        names = got.out.split() if got.ok else []
+        if len(names) != len(files):
+            return None
+        out.update(zip(files, names))
+    return out
+
+
+def set_aside(worktree: str) -> "dict[str, str] | None":
+    """BLOCKING: the task's copy as it is BEFORE its page starts — every
+    changed, new or removed path and what it holds (:func:`_held`, its bytes
+    kept in git's own store). None when that cannot be made sure of (the page
+    is then not started). Never raises."""
+    try:
+        status = _changed_paths(worktree)
+        if status is None or len(status) > KEEP_MAX_FILES:
+            return None
+        return _held(worktree, sorted(status), keep=True)
+    except Exception:  # noqa: BLE001
+        log.warning("a night task's changes could not be set aside before its page started", exc_info=True)
+        return None
+
+
+def _to_trash(home: Any, thread: str, worktree: str, rel: str) -> bool:
+    """BLOCKING: MOVE a file the page's command made into the trash
+    (``<home>/trash/<stamp>/night-page/<task's session>/<path>``)."""
+    import os
+    import shutil
+    from pathlib import Path
+
+    from ..maintenance import TRASH_DIRNAME, trash_stamp
+
+    src = Path(worktree) / rel
+    dest = Path(home) / TRASH_DIRNAME / trash_stamp() / "night-page" / (E._clean_id(thread) or "task") / rel  # noqa: SLF001
+    try:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        if dest.exists():
+            dest = dest.with_name(f"{dest.name}-{secrets.token_hex(3)}")
+        shutil.move(str(src), str(dest))
+        return not os.path.lexists(src)
+    except OSError:
+        return False
+
+
+def put_back(worktree: str, before: dict[str, str], *, home: Any, thread: str) -> dict[str, Any]:
+    """BLOCKING: once the page is stopped, every path its command changed in
+    the task's copy is put back as :func:`set_aside` found it — a file it
+    made goes to the trash, one it changed or removed is written back from
+    git's own store (or, untouched by the task, from git's index) — and then
+    read again to prove it. ``{"put_back": [...], "not_put_back": [...],
+    "unchecked": bool}``. Never raises."""
+    import os
+
+    out: dict[str, Any] = {"put_back": [], "not_put_back": [], "unchecked": False}
+    try:
+        status = _changed_paths(worktree)
+        if status is None:
+            out["unchecked"] = True
+            return out
+        paths = sorted(set(status) | set(before))
+        now = _held(worktree, paths, keep=False)
+        if now is None:
+            out["unchecked"] = True
+            return out
+        changed = [rel for rel in paths
+                   if (rel not in before and rel in status) or (rel in before and now.get(rel) != before[rel])]
+        for rel in changed:
+            was = before.get(rel)
+            ok = False
+            try:
+                if was is None:
+                    if status.get(rel) == "??":
+                        ok = _to_trash(home, thread, worktree, rel)  # made by the page's command
+                    else:  # untouched by the task: git's index holds it as it was
+                        ok = _copy_git(["--literal-pathspecs", "checkout", "--", rel], worktree).ok
+                elif was == "":
+                    ok = _to_trash(home, thread, worktree, rel)  # the task removed it; the page made it again
+                elif was.startswith("big:"):
+                    continue  # never committed (night_commit leaves it out): nothing to claim
+                elif was.startswith(("link:", "dir:")):
+                    ok = False
+                else:
+                    blob = _copy_git(["cat-file", "blob", was], worktree, keep_bytes=True)
+                    if blob.ok:
+                        p = os.path.join(worktree, rel)
+                        if os.path.isdir(p) and not os.path.islink(p):
+                            ok = False
+                        else:
+                            if os.path.islink(p):
+                                os.unlink(p)
+                            os.makedirs(os.path.dirname(p) or worktree, exist_ok=True)
+                            with open(p, "wb") as fh:
+                                fh.write(blob.stdout)
+                            ok = True
+            except Exception:  # noqa: BLE001 — said on the row, never a claim
+                ok = False
+            (out["put_back"] if ok else out["not_put_back"]).append(rel)
+        if out["put_back"]:
+            # Read again: only what now holds what it held before is "put back".
+            again = _changed_paths(worktree) or {}
+            held = _held(worktree, out["put_back"], keep=False) or {}
+            for rel in list(out["put_back"]):
+                was = before.get(rel)
+                fine = (rel not in again) if was is None else held.get(rel) == was
+                if not fine:
+                    out["put_back"].remove(rel)
+                    out["not_put_back"].append(rel)
+    except Exception:  # noqa: BLE001
+        log.warning("what a night task's page changed could not be put back", exc_info=True)
+        out["unchecked"] = True
+    return out
+
+
+def _names(paths: list[str], cap: int = 5) -> str:
+    shown = [f'"{p}"' for p in paths[:cap]]
+    more = len(paths) - len(shown)
+    if more > 0:
+        shown.append(f"{more} more")
+    return shown[0] if len(shown) == 1 else ", ".join(shown[:-1]) + " and " + shown[-1]
+
+
+def put_back_words(report: "dict[str, Any] | None") -> list[str]:
+    """The morning row's sentences for :func:`put_back`'s report (none when
+    the page changed nothing). Pure."""
+    if not report:
+        return []
+    out: list[str] = []
+    done, left = list(report.get("put_back") or []), list(report.get("not_put_back") or [])
+    if done:
+        out.append(PUT_BACK_WORDS.format(names=_names(done), them="it" if len(done) == 1 else "them"))
+    if left:
+        out.append(NOT_PUT_BACK_WORDS.format(names=_names(left), them="it" if len(left) == 1 else "them"))
+    if report.get("unchecked"):
+        out.append(UNCHECKED_WORDS)
+    return out
 
 
 def _room_for(thread: str, spec: dict[str, Any], home: Any, engine: Any) -> Any:
@@ -655,9 +977,13 @@ def _why(exc: BaseException) -> str:
 
 
 async def _sealed_shot(platform: Any, thread: str, spec: dict[str, Any], page: dict[str, str], worktree: str,
-                       local_only: bool) -> "tuple[bytes, list[str], str] | str":
+                       local_only: bool, report: "dict[str, Any] | None" = None,
+                       ) -> "tuple[bytes, list[str], str] | str":
     """The picture of the page served IN the task's sealed room, through its
-    page door; words when there is none. Nothing starts on this PC."""
+    page door; words when there is none. Nothing starts on this PC.
+    ``report`` (a git copy): the task's changes are set aside before the
+    page starts and what its command changed is put back once it is stopped
+    (:func:`put_back`'s answer lands in it)."""
     from ..core import procs
     from ..sandbox import room as R
     from ..sandbox.room_door import Door
@@ -671,12 +997,17 @@ async def _sealed_shot(platform: Any, thread: str, spec: dict[str, Any], page: d
     proc: Any = None
     token = ""
     door: Any = None
+    before: "dict[str, str] | None" = None
     try:
         if port not in await asyncio.to_thread(room.listening):
             if not start:
                 return NO_START_WORDS
             if _emergency(platform):
                 return EMERGENCY_WORDS
+            if report is not None:
+                before = await asyncio.to_thread(set_aside, worktree)
+                if before is None:
+                    return COPY_NOT_KEPT_WORDS
             token = secrets.token_hex(8)
             try:
                 # BLOCKING: the line asks the engine's status.
@@ -688,9 +1019,11 @@ async def _sealed_shot(platform: Any, thread: str, spec: dict[str, Any], page: d
                 procs.spawn, argv, shell=False, env=R.engine_env(), background=True,
                 stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             )
-            why = await _wait_until(lambda: port in room.listening(), proc)
+            why = await _wait_until(lambda: port in room.listening(), proc, platform, ROOM_LOOK_S)
             if why:
                 return why
+        if _emergency(platform):  # read again right before the picture
+            return EMERGENCY_STOPPED_WORDS if token else EMERGENCY_WORDS
         try:
             door = await asyncio.to_thread(Door, _PageRoom(room, port))
             host_port = door.ports().get(port)
@@ -711,13 +1044,17 @@ async def _sealed_shot(platform: Any, thread: str, spec: dict[str, Any], page: d
             await asyncio.to_thread(room.kill_command, token)
         if proc is not None:
             await asyncio.to_thread(_stop, proc)
+        if before is not None and report is not None:
+            report.update(await asyncio.to_thread(put_back, worktree, before, home=platform.config.home,
+                                                  thread=thread))
 
 
 async def _pc_shot(platform: Any, page: dict[str, str], worktree: str, session_id: str,
-                   env: "dict[str, str] | None", local_only: bool) -> "tuple[bytes, list[str], str] | str":
+                   env: "dict[str, str] | None", local_only: bool, report: "dict[str, Any] | None" = None,
+                   thread: str = "") -> "tuple[bytes, list[str], str] | str":
     """The picture of the page started from the task's copy of the folder on
     this PC (or already served by the task's own programs); words when there
-    is none."""
+    is none. ``report``: as :func:`_sealed_shot`'s."""
     from ..core import procs
 
     address, start = page["address"], str(page.get("start") or "")
@@ -726,12 +1063,17 @@ async def _pc_shot(platform: Any, page: dict[str, str], worktree: str, session_i
     if state == "other":
         return PORT_TAKEN_WORDS.format(where=E.where_of(address).split("/", 1)[0])
     proc: Any = None
+    before: "dict[str, str] | None" = None
     try:
         if state == "free":
             if not start:
                 return NO_START_WORDS
             if _emergency(platform):
                 return EMERGENCY_WORDS
+            if report is not None:
+                before = await asyncio.to_thread(set_aside, worktree)
+                if before is None:
+                    return COPY_NOT_KEPT_WORDS
             if env is None:
                 from ..sandbox.native import build_env
 
@@ -740,9 +1082,11 @@ async def _pc_shot(platform: Any, page: dict[str, str], worktree: str, session_i
                 procs.spawn, start, shell=True, cwd=worktree, env=env, background=True,
                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             )
-            why = await _wait_until(lambda: _tree_listens(proc, port), proc)
+            why = await _wait_until(lambda: _tree_listens(proc, port), proc, platform)
             if why:
                 return why
+        if _emergency(platform):  # read again right before the picture
+            return EMERGENCY_STOPPED_WORDS if proc is not None else EMERGENCY_WORDS
         try:
             return await _take(address, local_only)
         except Exception as exc:  # noqa: BLE001
@@ -752,28 +1096,45 @@ async def _pc_shot(platform: Any, page: dict[str, str], worktree: str, session_i
     finally:
         if proc is not None:
             await asyncio.to_thread(_stop, proc)
+        if before is not None and report is not None:
+            report.update(await asyncio.to_thread(put_back, worktree, before, home=platform.config.home,
+                                                  thread=thread))
 
 
 async def night_picture(platform: Any, *, thread: str, turn_id: str, page: "dict[str, str] | None",
-                        worktree: str, sealed_spec: "dict[str, Any] | None", session_id: str, local_only: bool, env: "dict[str, str] | None",
-                        stopped: str = "") -> dict[str, Any]:
+                        worktree: str, sealed_spec: "dict[str, Any] | None", session_id: str, local_only: bool,
+                        env: "dict[str, str] | None", stopped: str = "", copy: bool = False) -> dict[str, Any]:
     """The after picture of a night task that changed a screen file:
     ``{"picture": the item the morning row shows, or None, "note": why there
-    is none ("" when there is one)}``. Kept with the task's session and put
-    on its reply line. Never raises (a Stop still cancels)."""
+    is none ("" when there is one)}``, and ``"put_back"`` (:func:`put_back`'s
+    report) when the page's command changed the task's copy. ``copy``: the
+    worktree is the task's own git copy — its changes are set aside before
+    the page starts and what the page changed is put back, so the night's
+    commit never claims it. Kept with the task's session and put on its reply
+    line. Never raises (a Stop still cancels)."""
+    report: "dict[str, Any] | None" = {} if copy else None
+
+    def answer(picture: "dict[str, Any] | None", note: str) -> dict[str, Any]:
+        out: dict[str, Any] = {"picture": picture, "note": note}
+        if report and (report.get("put_back") or report.get("not_put_back") or report.get("unchecked")):
+            out["put_back"] = report
+        return out
+
     try:
         if stopped:
-            return {"picture": None, "note": stopped}
+            return answer(None, stopped)
         if not page or not page.get("address"):
-            return {"picture": None, "note": NO_PAGE_NAMED_WORDS}
+            return answer(None, NO_PAGE_NAMED_WORDS)
         if _emergency(platform):
-            return {"picture": None, "note": EMERGENCY_WORDS}
+            return answer(None, EMERGENCY_WORDS)
         if sealed_spec is not None:
-            got = await _sealed_shot(platform, thread, sealed_spec, page, worktree, local_only)
+            got = await _sealed_shot(platform, thread, sealed_spec, page, worktree, local_only, report)
         else:
-            got = await _pc_shot(platform, page, worktree, session_id, env, local_only)
+            got = await _pc_shot(platform, page, worktree, session_id, env, local_only, report, thread)
         if isinstance(got, str):
-            return {"picture": None, "note": got}
+            return answer(None, got)
+        if _emergency(platform):  # pressed while the picture was taken: not kept
+            return answer(None, EMERGENCY_NOT_KEPT_WORDS)
         png, blocked, at = got
         home = platform.config.home
         try:
@@ -781,18 +1142,17 @@ async def night_picture(platform: Any, *, thread: str, turn_id: str, page: "dict
                                            blocked, at=at)
         except Exception:  # noqa: BLE001
             log.warning("a night task's picture could not be kept", exc_info=True)
-            return {"picture": None, "note": NOT_KEPT_WORDS}
+            return answer(None, NOT_KEPT_WORDS)
         rec = E._record([item], before_note=E.NIGHT_WORDS, folder=E.reply_folder(home, thread, turn_id))  # noqa: SLF001
         await asyncio.to_thread(E._write_note, home, thread, turn_id, rec["note"])  # noqa: SLF001
         await asyncio.to_thread(_onto_line, platform.engine, thread, turn_id, rec)
-        return {"picture": {"thread_id": thread, "turn": turn_id, "id": "after", "where": item["where"],
-                            "at": item["at"], "sha": item["sha"]},
-                "note": ""}
+        return answer({"thread_id": thread, "turn": turn_id, "id": "after", "where": item["where"],
+                       "at": item["at"], "sha": item["sha"]}, "")
     except asyncio.CancelledError:
         raise
     except Exception:  # noqa: BLE001 — the morning stands; the picture is only missing
         log.warning("a night task's picture failed", exc_info=True)
-        return {"picture": None, "note": "No picture: it could not be taken."}
+        return answer(None, "No picture: it could not be taken.")
 
 
 def _onto_line(engine: Any, thread: str, turn_id: str, rec: dict[str, Any]) -> bool:
@@ -830,8 +1190,9 @@ async def after_night_task(platform: Any, *, task: dict[str, Any], thread: str, 
         from .sessions import session_id_for
 
         return await night_picture(
-            platform, thread=thread, turn_id=turn_id, page=page, worktree=worktree, sealed_spec=sealed_spec, session_id=session_id_for(thread), local_only=local_only, env=env,
-            stopped=stopped,
+            platform, thread=thread, turn_id=turn_id, page=page, worktree=worktree, sealed_spec=sealed_spec,
+            session_id=session_id_for(thread), local_only=local_only, env=env, stopped=stopped,
+            copy=bool((git or {}).get("worktree")) and worktree == str((git or {}).get("worktree")),
         )
     except asyncio.CancelledError:
         raise
@@ -858,7 +1219,7 @@ def morning_picture(raw: Any) -> "dict[str, str] | None":
 
 
 __all__ = [
-    "EVENT", "after_night_task", "after_turn", "begin", "branched_event", "door_address", "forget", "hold",
-    "morning_picture", "night_picture", "night_screens", "page_of", "page_port", "picturing", "records_of",
-    "screen_changes", "write_record",
+    "EVENT", "after_night_task", "after_turn", "begin", "branched_event", "door_address", "forget", "gone", "hold",
+    "morning_picture", "night_picture", "night_screens", "own_copy", "page_of", "page_port", "picturing",
+    "put_back", "put_back_words", "records_of", "screen_changes", "set_aside", "write_record",
 ]

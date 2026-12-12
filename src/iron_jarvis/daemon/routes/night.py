@@ -1050,6 +1050,11 @@ async def settle_running(d: Any) -> list[str]:
             env=page_env,
             stopped=ET.EMERGENCY_WORDS if by_emergency else ET.STOPPED_WORDS if N.task_has_stop(task) else "",
         )
+        # What the page's own command changed in the task's copy was put back
+        # before the commit below (``evidence_tools.put_back``): said on the
+        # row, so the commit's file count is the task's own work.
+        for said in ET.put_back_words((picture or {}).get("put_back")):
+            notes.append(("info", said))
         # v1.398.0 review: a night task that ENDED leaves nothing running —
         # a dev server or a watcher its commands started in the background
         # ran on all night and into the morning (and Emergency stop stopped

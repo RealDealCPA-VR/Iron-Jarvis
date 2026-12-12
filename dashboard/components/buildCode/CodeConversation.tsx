@@ -49,6 +49,7 @@ import { MENU_BUTTON_HOVER_FADE, useMenuClose } from "@/components/buildCode/use
 import { HandoffRow } from "@/components/buildCode/ToolSwitch";
 import { ProofLine, type ProofActions } from "@/components/buildCode/ProofLine";
 import { ReplyPictures } from "@/components/harness/ReplyPictures";
+import { isShowMeOnly } from "@/lib/replyPictures";
 import { CiLine } from "@/components/buildCode/CiLine";
 import { CodeCouncilCard } from "@/components/council/CodeCouncil";
 import { ciOfferLive, type CiActions } from "@/lib/buildCodeCi";
@@ -965,6 +966,7 @@ export const CodeConversation = memo(function CodeConversation({
   sessionId = "",
   running = false,
   archived = false,
+  ownCopy = false,
 }: {
   items: readonly ConvItem[];
   /** v1.473.0: the first row drawn (earlier rows wait behind "Show
@@ -1018,6 +1020,9 @@ export const CodeConversation = memo(function CodeConversation({
   running?: boolean;
   /** 27-c: the session is archived (Show me is not offered). */
   archived?: boolean;
+  /** 27-c (22-b): the session works in its own copy of the folder — the
+   *  folder's page shows the folder itself, so Show me is not offered. */
+  ownCopy?: boolean;
 }) {
   // v1.545.0: a session can switch its coding tool, so each row is named for
   // the tool that wrote ITS turn (the fold reads it off the record;
@@ -1121,7 +1126,7 @@ export const CodeConversation = memo(function CodeConversation({
           picturesSession={item.kind === "pictures" ? sessionId : undefined}
           picturesBusy={item.kind === "pictures" ? running : undefined}
           picturesArchived={item.kind === "pictures" ? archived : undefined}
-          picturesNewest={item.kind === "pictures" ? i === newestPictures : undefined}
+          picturesNewest={item.kind === "pictures" ? i === newestPictures && !ownCopy : undefined}
           actions={
             messageActions && item.kind === "user" && !item.carry && item.at &&
             (messageActions.facts.at.has(item.at) || messageActions.facts.filesAt.has(item.at))
@@ -1136,6 +1141,33 @@ export const CodeConversation = memo(function CodeConversation({
 });
 
 export default CodeConversation;
+
+/** 27-c (22-b): does the session work in its OWN copy of the folder it was
+ *  picked for (a session on its own branch)? The folder's page then shows
+ *  the picked folder, never the session's changes (the daemon's twin is
+ *  `evidence_tools.own_copy`). */
+export function worksInOwnCopy(s: { folder?: string; checkout?: string; git?: { checkout?: string } | null }): boolean {
+  const flat = (p: string) => p.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+  const picked = s.checkout || s.git?.checkout || "";
+  return !!picked && !!s.folder && flat(picked) !== flat(s.folder);
+}
+
+/** 27-c (R5.18): the reply that "show me it works" typed ALONE presses Show
+ *  me for (the newest reply's pictures row, `newestPicturesRow`), or null:
+ *  the words are then an ordinary message. Only the words — never a handed
+ *  message, never with files, pictures or comments beside them — and never
+ *  in a session on its own copy (no Show me there). Build › Code's send
+ *  asks this before anything is sent. */
+export function typedShowMeTurn(
+  words: string,
+  beside: { handed: boolean; files: number; comments: number; ownCopy: boolean },
+  items: readonly ConvItem[],
+): string | null {
+  if (beside.handed || beside.files > 0 || beside.comments > 0 || beside.ownCopy || !isShowMeOnly(words)) return null;
+  const at = newestPicturesRow(items);
+  const row = at >= 0 ? items[at] : null;
+  return row && row.kind === "pictures" ? row.forTurn : null;
+}
 
 /** 27-c (R5.18): the index of the NEWEST reply's pictures row (-1 = none):
  *  after the last message, and with that message's reply ENDED before it (a

@@ -433,6 +433,185 @@ async def test_emergency_stop_pressed_as_the_message_begins_keeps_no_before(app,
     await stop_all(app)
 
 
+async def test_emergency_stop_pressed_while_the_before_is_taken_keeps_no_before(app, work, browsers, monkeypatch):
+    """Pressed AFTER hold read the stop (off) and while it waits for the
+    before picture: that picture is never kept, and no after is taken."""
+    name_page(app, work)
+    _PageBackend.watch = work / "App.tsx"
+    cfg = app.state.platform.config
+    real_early = E._early_take
+
+    async def pressed_meanwhile(address):
+        got = await real_early(address)
+        # hold has set ``held`` and read the stop in the same step, and now
+        # waits for this picture: the stop is pressed only then.
+        await until(lambda: any(st.held for st in ET._TURNS.values()), timeout=WAIT_S)
+        cfg.autonomy_kill_switch = True
+        return got
+
+    monkeypatch.setattr(E, "_early_take", pressed_meanwhile)
+    svc, row, _drivers = await started(app, monkeypatch, work, "show me it works")
+    wrote(svc, row.id, work, "App.tsx", "new")
+    await reply(svc, row.id)
+    [ev] = pictures(svc, row.id)
+    assert ev["evidence"]["items"] == [] and ev["evidence"]["note"] == ET.EMERGENCY_PICTURES_WORDS
+    assert E.picture_file(app.state.platform.config.home, row.id, "t1", "before") is None
+    assert len(browsers.made) == 1  # only the before, taken before the stop
+    await stop_all(app)
+
+
+async def test_emergency_stop_pressed_while_the_after_is_taken_keeps_no_after(app, work, browsers, monkeypatch):
+    name_page(app, work)
+    _PageBackend.watch = work / "App.tsx"
+    cfg = app.state.platform.config
+    real_shot = _PageBackend.screenshot
+    calls = {"n": 0}
+
+    async def shot(self, *, jpeg):
+        calls["n"] += 1
+        got = await real_shot(self, jpeg=jpeg)
+        if calls["n"] == 2:  # the after: the stop is pressed while it is taken
+            cfg.autonomy_kill_switch = True
+        return got
+
+    monkeypatch.setattr(_PageBackend, "screenshot", shot)
+    svc, row, _drivers = await started(app, monkeypatch, work, "show me it works")
+    wrote(svc, row.id, work, "App.tsx", "new")
+    await reply(svc, row.id)
+    assert calls["n"] == 2
+    [ev] = pictures(svc, row.id)
+    assert [i["id"] for i in ev["evidence"]["items"]] == ["before"]
+    assert ET.EMERGENCY_AFTER_WORDS in ev["evidence"]["note"]
+    assert E.picture_file(app.state.platform.config.home, row.id, "t1", "after") is None
+    await stop_all(app)
+
+
+async def test_emergency_stop_pressed_while_show_me_takes_the_picture_keeps_nothing(app, work, browsers, monkeypatch):
+    name_page(app, work)
+    _PageBackend.watch = work / "App.tsx"
+    svc, row, _drivers = await started(app, monkeypatch, work, "add a sign-up button")
+    wrote(svc, row.id, work, "App.tsx", "new")
+    await reply(svc, row.id)  # a mark: Show me is offered
+    cfg = app.state.platform.config
+    real_shot = _PageBackend.screenshot
+
+    async def shot(self, *, jpeg):
+        got = await real_shot(self, jpeg=jpeg)
+        cfg.autonomy_kill_switch = True
+        return got
+
+    monkeypatch.setattr(_PageBackend, "screenshot", shot)
+    async with client(app) as c:
+        got = await c.post(f"/build/app/sessions/{row.id}/evidence", json={"turn_id": "t1"})
+    assert got.status_code == 409 and got.json()["detail"] == ET.SHOW_ME_EMERGENCY
+    assert E.picture_file(app.state.platform.config.home, row.id, "t1", "after") is None
+    assert len(browsers.made) == 1
+    await stop_all(app)
+
+
+async def test_a_session_on_its_own_copy_of_the_folder_is_never_pictured(app, work, tmp_path, browsers, monkeypatch):
+    """22-b: a session on its own branch works in its own copy; the folder's
+    page shows the picked folder itself. Asked for, the reply says so (and
+    Show me is refused in words); not asked, nothing at all."""
+    import json
+
+    name_page(app, work)  # the folder the user PICKED names its page
+    copy = tmp_path / "copy"
+    copy.mkdir()
+    (copy / "App.tsx").write_text("old", encoding="utf-8")
+    _PageBackend.watch = work / "App.tsx"
+    svc = S.service_for(app.state.platform)
+    drivers = fake_tool(svc, monkeypatch)
+    facts = {"worktree": str(copy), "repo": str(work), "branch": "ij/make-it-blue", "checkout": str(work)}
+    row = store.create(app.state.platform.engine, harness="claude-code", folder=str(copy), git_json=json.dumps(facts))
+    assert ET.own_copy(row) and ET._picked(row) == str(work)
+    await svc.start_turn(row.id, "make it blue and show me it works", "t1")
+    await until(lambda: row.id in drivers and drivers[row.id].sent, timeout=WAIT_S)
+    wrote(svc, row.id, copy, "App.tsx", "new")
+    await reply(svc, row.id)
+    [ev] = pictures(svc, row.id)
+    assert ev["evidence"] == {"kind": "pictures", "screen": True, "items": [], "note": ET.OWN_COPY_WORDS}
+    assert browsers.made == []
+    async with client(app) as c:
+        got = await c.post(f"/build/app/sessions/{row.id}/evidence", json={"turn_id": "t1"})
+        assert got.status_code == 409 and got.json()["detail"] == ET.OWN_COPY_WORDS
+        await svc.start_turn(row.id, "now make it red", "t2")
+        await until(lambda: svc.live[row.id].turn is not None and svc.live[row.id].turn.running, timeout=WAIT_S)
+        wrote(svc, row.id, copy, "App.tsx", "red", item="w2")
+        await reply(svc, row.id)
+        # Not asked: no mark (its Show me would show the folder itself).
+        assert [e["for_turn"] for e in pictures(svc, row.id)] == ["t1"]
+        refused = await c.post(f"/build/app/sessions/{row.id}/evidence", json={"turn_id": "t2"})
+        assert refused.status_code == 409 and refused.json()["detail"] == ET.OWN_COPY_WORDS
+    assert browsers.made == []
+    await stop_all(app)
+
+
+async def test_the_folders_page_is_never_set_through_the_defaults_route(app, tmp_path):
+    """Its start command runs by itself at night: it is named in chat only,
+    on the card that shows the command (the defaults route refuses it)."""
+    from iron_jarvis.daemon.routes import build_folder_defaults as BFD
+
+    folder = tmp_path / "proj"
+    folder.mkdir()
+    url = "/build/folders/defaults"
+    async with client(app) as c:
+        for defaults in ({"address": "http://localhost:5173", "start": "echo page-ran"},
+                         {"address": "http://localhost:5173"}, None):
+            got = await c.put(url, json={"folder": str(folder), "view": "page", "defaults": defaults})
+            assert got.status_code == 400 and got.json()["detail"] == BFD.PAGE_IN_CHAT, defaults
+        # Every other view still saves there.
+        kept = await c.put(url, json={"folder": str(folder), "view": "branch", "defaults": {"work": "branch"}})
+        assert kept.status_code == 200, kept.text
+    assert FD.read_page(app.state.platform.engine, str(folder)) is None
+
+
+def test_a_picture_kept_for_a_session_deleted_meanwhile_follows_it_to_the_trash(tmp_path):
+    """A cancelled task cannot stop a thread already keeping a picture: once
+    the session is deleted, what that thread kept goes to the trash too."""
+    home = tmp_path / "home"
+    sid = "app_deleted_meanwhile"
+    ET.forget(sid)
+    try:
+        with pytest.raises(E.PictureProblem):
+            ET._keep(home, sid, "t1", "after", b"PIC:new", PAGE, [], "2026-12-12T00:00:00")
+        assert not E.session_folder(home, sid).exists()
+        assert list((home / "trash").glob(f"*/{E.DIRNAME}/*/t1/after.png"))
+    finally:
+        ET._GONE.discard(sid)
+
+
+async def test_show_me_kept_as_its_session_is_deleted_keeps_nothing(app, work, browsers, monkeypatch):
+    """Deleted after Show me's last look and before its picture is kept:
+    what was kept follows the session's pictures to the trash."""
+    from iron_jarvis.daemon.routes import build_app_evidence as BAE
+
+    name_page(app, work)
+    _PageBackend.watch = work / "App.tsx"
+    svc, row, _drivers = await started(app, monkeypatch, work, "add a sign-up button")
+    wrote(svc, row.id, work, "App.tsx", "new")
+    await reply(svc, row.id)
+    home = Path(app.state.platform.config.home)
+    real_save = E._save
+
+    def deleted_then_kept(h, thread_id, *a, **k):
+        # The delete's two steps land just before the picture does.
+        ET.forget(thread_id)
+        E.trash_session_evidence(h, thread_id)
+        return real_save(h, thread_id, *a, **k)
+
+    monkeypatch.setattr(E, "_save", deleted_then_kept)
+    try:
+        async with client(app) as c:
+            got = await c.post(f"/build/app/sessions/{row.id}/evidence", json={"turn_id": "t1"})
+        assert got.status_code == 409 and got.json()["detail"] == BAE.DELETED
+        assert not E.session_folder(home, row.id).exists()
+        assert list((home / "trash").glob(f"*/{E.DIRNAME}/*/t1/after.png"))
+    finally:
+        ET._GONE.discard(row.id)
+    await stop_all(app)
+
+
 async def test_a_reply_that_did_not_finish_keeps_no_picture(app, work, browsers, monkeypatch):
     name_page(app, work)
     _PageBackend.watch = work / "App.tsx"
@@ -449,28 +628,44 @@ async def test_a_reply_that_did_not_finish_keeps_no_picture(app, work, browsers,
 async def test_the_next_message_waits_for_the_reply_befores_after_picture(app, work, browsers, monkeypatch):
     """The next message reaches the tool only once the reply before it has its
     after picture, so that picture shows the page as THAT reply left it. The
-    after picture here waits for the next message to be sent (at most 3 s, a
-    failure bound): kept in order, the message is sent after it."""
+    after picture is held back until the next message's hold has run as far
+    as it can by itself (turns of the loop, never a time): that hold must
+    still be WAITING for the picture then; released, the picture is kept and
+    the message is sent after it."""
     name_page(app, work)
     _PageBackend.watch = work / "App.tsx"
     order: list[str] = []
     real_shot = _PageBackend.screenshot
     calls = {"n": 0}
+    # The browser's one-shot runs on a loop of its own: a thread's event.
+    release = threading.Event()
 
     async def shot(self, *, jpeg):
         calls["n"] += 1
         if calls["n"] != 2:
             return await real_shot(self, jpeg=jpeg)
         order.append("after-start")
-        loop = asyncio.get_running_loop()
-        t0 = loop.time()
-        while order.count("sent") < 2 and loop.time() - t0 < 3.0:
-            await asyncio.sleep(0.05)
+        assert await asyncio.to_thread(release.wait, WAIT_S), "the after picture was never released"
         got = await real_shot(self, jpeg=jpeg)
         order.append("after-done")
         return got
 
+    real_hold = ET.hold
+
+    async def watched_hold(svc, live, turn):
+        if str(getattr(turn, "id", "")) != "t2":
+            return await real_hold(svc, live, turn)
+        held = asyncio.ensure_future(real_hold(svc, live, turn))
+        for _ in range(200):  # as far as it runs by itself
+            if held.done():
+                break
+            await asyncio.sleep(0)
+        order.append("hold-done-early" if held.done() else "hold-waiting")
+        release.set()
+        await held
+
     monkeypatch.setattr(_PageBackend, "screenshot", shot)
+    monkeypatch.setattr(ET, "hold", watched_hold)
     svc, row, _drivers = await started(app, monkeypatch, work, "add the button and show me it works", order=order)
     wrote(svc, row.id, work, "App.tsx", "new")
     live = svc.live[row.id]
@@ -480,6 +675,7 @@ async def test_the_next_message_waits_for_the_reply_befores_after_picture(app, w
     await until(lambda: live.turn is not replied and "after-start" in order, timeout=WAIT_S)
     await svc.start_turn(row.id, "now make it blue", "t2")
     await until(lambda: order.count("sent") == 2, timeout=WAIT_S)
+    assert "hold-waiting" in order, order
     sent = [i for i, x in enumerate(order) if x == "sent"]
     assert order.index("after-done") < sent[1], order
     await until(lambda: not ET.picturing(row.id), timeout=WAIT_S)
@@ -668,7 +864,10 @@ async def test_a_sealed_night_tasks_picture_comes_through_the_page_door(tmp_path
     # The page "in the room" says it listens the way the fake engine reads a
     # room's ports (its /proc/net/tcp), and ends by itself after 20 s.
     listening = eng.state / "listening.txt"
-    start = _cmd(f"import time;open(r'{listening}','w').write('5173');time.sleep(20)")
+    # Its start also writes a file of its own into the task's copy (the room
+    # works on that copy): put back once it is stopped, never committed.
+    start = _cmd(f"import time;open(r'{listening}','w').write('5173');open('page-made.txt','w').write('x');"
+                 "time.sleep(20)")
     name_page(app, repo, "http://localhost:5173/shop", start)
     status, _view = await asgi(app, "POST", "/build/night/room", {
         "folder": str(repo), "answer": "yes", "image": "alpine:3.20", "prepare": "", "dep_paths": []})
@@ -690,6 +889,11 @@ async def test_a_sealed_night_tasks_picture_comes_through_the_page_door(tmp_path
     assert ":5173" not in b.url()
     row = M.summary_row(done)
     assert row["picture"] and row["picture"]["where"] == "localhost:5173/shop", row["picture_note"]
+    commit = done["morning"]["commit"]
+    assert commit and _git_out(repo, "show", "--name-only", "--format=", commit["sha"]).split() == ["page.html"]
+    said = " ".join(str(n) for n in done["notes"])
+    assert 'changed "page-made.txt"' in said and "put it back" in said, said
+    assert list((Path(app.state.platform.config.home) / "trash").glob("*/night-page/*/page-made.txt"))
 
 
 async def test_a_sealed_task_with_no_room_never_starts_the_page_on_this_pc(tmp_path, app, browsers, monkeypatch):
@@ -788,6 +992,227 @@ async def test_emergency_stop_pressed_while_the_page_is_looked_at_starts_nothing
             worktree=str(tmp_path), sealed_spec=sealed, session_id="build:t-e", local_only=False, env=None)
         assert got == {"picture": None, "note": ET.EMERGENCY_WORDS}, sealed
     assert spawned == [] and browsers.made == []
+
+
+class _StartedPage:
+    """A started page's handle (nothing runs): the wait reads ``poll``."""
+
+    pid = 4_000_000
+    stdin = None
+
+    def poll(self):
+        return None
+
+    def wait(self, timeout=None):
+        return 0
+
+
+class _Room:
+    """A sealed room whose ports are read by ``listening`` (each read is
+    counted); the page is started in it once."""
+
+    name = "ij-room-x"
+
+    def __init__(self, on_look):
+        self.looks = 0
+        self.on_look = on_look
+        self.killed: list[str] = []
+
+    def listening(self):
+        self.looks += 1
+        return [] if self.looks == 1 else self.on_look()
+
+    def program_argv(self, start, *, cwd, token):
+        return ["engine", "exec", "-i", self.name, "sh", "-c", start, token]
+
+    def kill_command(self, token):
+        self.killed.append(token)
+
+
+@pytest.mark.parametrize("listens", [False, True])
+@pytest.mark.parametrize("sealed", [False, True])
+async def test_emergency_stop_pressed_while_the_started_page_comes_up_takes_no_picture(
+        tmp_path, app, browsers, monkeypatch, sealed, listens):
+    """Pressed AFTER the page was started for the picture — while it comes up
+    (``listens`` False: the next look of the wait sees the stop) or as it
+    first answers (True: the look right before the picture sees it): the page
+    is stopped at once and nothing is pictured, on this PC and in the room.
+    A sealed room's ports are looked at every ``ROOM_LOOK_S``, this PC's every
+    ``LOOK_S``."""
+    from iron_jarvis.core import procs
+
+    cfg = app.state.platform.config
+    cfg.autonomy_kill_switch = False
+    started_pages: list = []
+    stopped: list = []
+    pauses: list[float] = []
+
+    def spawn(*a, **k):
+        started_pages.append(a)
+        return _StartedPage()
+
+    async def pause(s):
+        pauses.append(s)
+
+    def press_and_answer():
+        cfg.autonomy_kill_switch = True
+        return listens
+
+    monkeypatch.setattr(procs, "spawn", spawn)
+    monkeypatch.setattr(ET, "_stop", lambda proc: stopped.append(proc))
+    monkeypatch.setattr(ET, "PAUSE", pause)
+    room = _Room(lambda: [5173] if press_and_answer() else [])
+    monkeypatch.setattr(ET, "_room_for", lambda *a, **k: room)
+    monkeypatch.setattr(ET, "_port_state", lambda port, session_id: "free")
+    monkeypatch.setattr(ET, "_tree_listens", lambda proc, port: press_and_answer())
+    got = await ET.night_picture(
+        app.state.platform, thread="t-e", turn_id="turn-1", page={"address": PAGE, "start": "npm run dev"},
+        worktree=str(tmp_path), sealed_spec={"image": "alpine:3.20", "deps": []} if sealed else None,
+        session_id="build:t-e", local_only=False, env={})
+    assert got == {"picture": None, "note": ET.EMERGENCY_STOPPED_WORDS}
+    assert len(started_pages) == 1 and len(stopped) == 1  # started once, and stopped
+    assert browsers.made == []
+    if sealed:
+        assert len(room.killed) == 1  # its tree in the room stopped by its token
+    assert pauses == ([] if listens else [ET.ROOM_LOOK_S if sealed else ET.LOOK_S])
+    assert ET.ROOM_LOOK_S >= 1.0  # one engine program per look: never four a second
+
+
+async def test_emergency_stop_pressed_while_the_night_picture_is_taken_keeps_nothing(tmp_path, app, browsers,
+                                                                                    monkeypatch):
+    cfg = app.state.platform.config
+
+    async def take(address, local_only):
+        cfg.autonomy_kill_switch = True
+        return b"PIC:x", [], "2026-12-12T00:00:00"
+
+    monkeypatch.setattr(ET, "_take", take)
+    monkeypatch.setattr(ET, "_port_state", lambda port, session_id: "task")  # the task's own page: nothing starts
+    got = await ET.night_picture(
+        app.state.platform, thread="t-e", turn_id="turn-1", page={"address": PAGE, "start": "npm run dev"},
+        worktree=str(tmp_path), sealed_spec=None, session_id="build:t-e", local_only=False, env={})
+    assert got == {"picture": None, "note": ET.EMERGENCY_NOT_KEPT_WORDS}
+    assert E.picture_file(app.state.platform.config.home, "t-e", "turn-1", "after") is None
+
+
+def _page_command_that_writes(port: int, marker: Path, scripts: Path) -> str:
+    """The page of ``_page_command`` whose start ALSO writes into its folder
+    the way a real dev server does (a file of its own, a tracked file
+    rewritten, the task's own change rewritten, a tracked file removed). Its
+    code is a file outside the task's copy (a start command is one short
+    line)."""
+    script = scripts / "page_that_writes.py"
+    script.write_text(
+        "import http.server as h, os, sys, threading, time\n"
+        "open(sys.argv[2], 'w').write(str(os.getpid()))\n"
+        "open('page-made.txt', 'w').write('made by the page')\n"
+        "open('README.md', 'w').write('rewritten by the page')\n"
+        "open('index.html', 'w').write('rewritten by the page')\n"
+        "os.remove('app.py')\n"
+        "s = h.HTTPServer(('127.0.0.1', int(sys.argv[1])), h.SimpleHTTPRequestHandler)\n"
+        "threading.Thread(target=s.serve_forever, daemon=True).start()\n"
+        "time.sleep(20)\n",
+        encoding="utf-8",
+    )
+    return f'"{sys.executable}" "{script}" {port} "{marker}"'
+
+
+def _git_out(repo: Path, *args: str) -> str:
+    import subprocess
+
+    return subprocess.run(["git", *args], cwd=str(repo), capture_output=True, text=True, check=True).stdout
+
+
+async def test_what_the_pages_command_writes_into_the_tasks_copy_is_never_committed(tmp_path, night_app, browsers,
+                                                                                   monkeypatch):
+    """The page's start command writes into the task's copy (real dev servers
+    do: next-env.d.ts, a rewritten tsconfig.json): everything it changed is
+    put back once it is stopped — its own file to the trash, a tracked file
+    and the task's own change as they were — so the night's commit and its
+    file count hold only the task's own work, and the row says so."""
+    from iron_jarvis.core import procs
+    from tests.test_build_git_v1375 import make_repo
+
+    app, _eng = night_app
+    held: list = []
+    real_spawn = procs.spawn
+
+    def keep(*a, **k):
+        proc = real_spawn(*a, **k)
+        held.append(proc)
+        return proc
+
+    monkeypatch.setattr(procs, "spawn", keep)
+    repo = make_repo(tmp_path / "proj")
+    port = _free_port()
+    marker = tmp_path / "page-pid.txt"
+    name_page(app, repo, f"http://127.0.0.1:{port}/", _page_command_that_writes(port, marker, tmp_path))
+    task, night_routes = await _night_task(app, repo, "PAGE-WRITES: change the page", "index.html")
+    _PageBackend.watch = None
+    try:
+        await night_routes.night_pass(app.state.d)
+        done = await _ended(app, task["id"])
+        assert marker.exists(), done["notes"]  # the page really started (and wrote)
+        assert [b.url() for b in browsers.made] == [f"http://127.0.0.1:{port}/"]
+        commit = done["morning"]["commit"]
+        assert commit and commit["files"] == 1, (commit, done["notes"])
+        assert _git_out(repo, "show", "--name-only", "--format=", commit["sha"]).split() == ["index.html"]
+        assert _git_out(repo, "show", f"{commit['sha']}:index.html") == "new"
+        said = " ".join(str(n) for n in done["notes"])
+        assert "Starting the page for its picture changed" in said and "put them back" in said, said
+        assert '"README.md", "app.py", "index.html" and "page-made.txt"' in said, said
+        assert "could not put" not in said and ET.UNCHECKED_WORDS not in said
+        home = Path(app.state.platform.config.home)
+        assert list((home / "trash").glob("*/night-page/*/page-made.txt"))
+        assert M.summary_row(done)["picture"], M.summary_row(done)["picture_note"]
+    finally:
+        for proc in held:
+            procs.kill_tree(proc)
+            procs.release(proc)
+
+
+def test_put_back_claims_only_what_it_read_back(tmp_path, monkeypatch):
+    """Put back is read again before it is said: a restore git answered
+    "ok" for but that left the file as the page made it is "could not put it
+    back", never "put it back"; a new file in a dependency folder (never
+    committed) is left alone."""
+    from tests.test_build_git_v1375 import make_repo
+
+    main = make_repo(tmp_path / "proj")
+    repo = tmp_path / "copy"  # a night task's copy is a linked worktree (its .git is git's own link)
+    _git_out(main, "worktree", "add", "-q", "-b", "ij/page", str(repo))
+    (repo / "index.html").write_text("the task's work", encoding="utf-8")
+    before = ET.set_aside(str(repo))
+    assert before is not None and set(before) == {"index.html"}
+    # The page's command: rewrites a tracked file, the task's own change, and
+    # fills a dependency folder.
+    (repo / "README.md").write_text("rewritten by the page", encoding="utf-8")
+    (repo / "index.html").write_text("rewritten by the page", encoding="utf-8")
+    (repo / "node_modules" / ".vite").mkdir(parents=True)
+    (repo / "node_modules" / ".vite" / "deps.json").write_text("{}", encoding="utf-8")
+    real_git = ET._copy_git
+
+    def checkout_that_does_nothing(args, worktree, **k):
+        if "checkout" in args:
+            return real_git(["status"], worktree)  # answers ok, changes nothing
+        return real_git(args, worktree, **k)
+
+    monkeypatch.setattr(ET, "_copy_git", checkout_that_does_nothing)
+    got = ET.put_back(str(repo), before, home=tmp_path / "home", thread="t-x")
+    assert got == {"put_back": ["index.html"], "not_put_back": ["README.md"], "unchecked": False}
+    assert (repo / "index.html").read_text(encoding="utf-8") == "the task's work"
+    assert (repo / "node_modules" / ".vite" / "deps.json").exists()
+
+
+def test_the_put_back_words_name_what_changed():
+    assert ET.put_back_words(None) == [] and ET.put_back_words({"put_back": [], "not_put_back": []}) == []
+    one = ET.put_back_words({"put_back": ["next-env.d.ts"], "not_put_back": []})
+    assert one == ['Starting the page for its picture changed "next-env.d.ts" in the task\'s copy of the folder; '
+                   "Iron Jarvis put it back, so the commit holds only the task's own work."]
+    many = ET.put_back_words({"put_back": [f"f{i}" for i in range(7)], "not_put_back": ["a.lnk"], "unchecked": True})
+    assert '"f0", "f1", "f2", "f3", "f4" and 2 more' in many[0] and "put them back" in many[0]
+    assert '"a.lnk"' in many[1] and "could not put it back, so the commit may hold it" in many[1]
+    assert many[2] == ET.UNCHECKED_WORDS
 
 
 def test_the_morning_row_reads_the_picture_and_the_notice_never_carries_it():

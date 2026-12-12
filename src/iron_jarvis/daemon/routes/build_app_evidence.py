@@ -94,6 +94,10 @@ def register(app: FastAPI, d: Any) -> None:
             return JSONResponse(status_code=409, content={"detail": RUNNING})
         if ET._emergency(d.platform):  # noqa: SLF001 — nothing starts under it
             return JSONResponse(status_code=409, content={"detail": ET.SHOW_ME_EMERGENCY})
+        if ET.own_copy(row):
+            # 22-b: the folder's page shows the picked folder, never this
+            # session's own copy (the screen offers no Show me here).
+            return JSONResponse(status_code=409, content={"detail": ET.OWN_COPY_WORDS})
         why = not_offered(await _events(live), body.turn_id, after_too=False)
         if why:
             return JSONResponse(status_code=404 if why == NO_REPLY else 409, content={"detail": why})
@@ -129,6 +133,11 @@ def register(app: FastAPI, d: Any) -> None:
                 return JSONResponse(status_code=409, content={
                     "detail": "No picture: it could not be taken. Try again in a moment.",
                 })
+            if service.live.get(sid) is not live or ET.gone(sid):
+                # Deleted while the picture was being kept (after ``still``):
+                # what was kept follows its pictures to the trash.
+                await asyncio.to_thread(E.trash_session_evidence, home, sid)
+                return JSONResponse(status_code=409, content={"detail": DELETED})
             if not ET.write_record(service, sid, body.turn_id, rec):
                 return JSONResponse(status_code=409, content={
                     "detail": "The picture was taken but could not be kept on the reply. Try again.",
