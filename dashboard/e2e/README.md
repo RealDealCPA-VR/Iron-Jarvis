@@ -253,6 +253,17 @@ fixture) and the kept pictures are stubbed; nothing starts a coding tool or
 a page. No sideways pan, every part inside the window.
 `IJ_27C_FIT_OUT=<folder>` writes the measurements and a screenshot per case.
 
+`e2e/hold-and-wake-lines-fit.spec.ts` (next leaps 37-c) opens, at 390 × 844
+and 1280 × 800: Settings › System › Desktop app with Hold to talk's line
+(on and started, and the longest one, a Linux Wayland desktop where pressing
+twice is how the key works) under the talk key's line; then Settings ›
+Models › Voice with the "Hey Jarvis" line listening with its processor
+share, not available on this system (Linux) and stopped after three
+failures. The desktop bridge and `/voice/wake/status` are stubbed; nothing
+listens and no keyboard is watched. No sideways pan, each line inside the
+window, its words the state's own. `IJ_VOICE_FIT_OUT=<folder>` writes the
+measurements and a screenshot per case.
+
 `e2e/app-workflow-fit.spec.ts` (next leaps 44-b) opens, at 390 × 844 and
 1280 × 800: the Workflows page's run history, where a run Claude desktop
 started reads "From Claude desktop" under its long name (a person's run says

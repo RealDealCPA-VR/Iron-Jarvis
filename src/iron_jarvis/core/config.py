@@ -1156,7 +1156,8 @@ class Config(BaseModel):
     #: the user turns it on. While on, the desktop shell keeps one hidden
     #: window whose microphone feeds ``/voice/wake`` (voice_wake.py: the
     #: bundled offline model with a two-phrase grammar); paused under
-    #: Emergency stop, while the PC is locked and on battery below 20%.
+    #: Emergency stop, while the PC is locked and on battery below 20%, and
+    #: never listening on a system whose lock the shell cannot hear (Linux).
     wake_word: bool = False
     # Where a chat with NO project keeps the files it was handed and the files
     # it makes (v1.244.0): one dated folder per conversation, so the work lands
