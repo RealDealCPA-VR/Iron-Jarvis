@@ -1135,6 +1135,26 @@ async def run_tool(platform: Any, plan: Any, a: Any, queue: "asyncio.Queue") -> 
 
         queue.put_nowait(("frame", a.id, "error", json.dumps({
             "detail": plain_failure("The attempt stopped on an internal error.", exc)})))
+    finally:
+        if sid and getattr(run, "night", False):
+            await close_at_night(svc, sid)
+
+
+async def close_at_night(svc: Any, sid: str) -> None:
+    """H-22: a NIGHT tool attempt that ended (finished, at its time limit,
+    stopped, Emergency stop) leaves nothing running: its coding tool and
+    everything it started stop — ``close_tool``, the tree kill through
+    ``core/procs`` that "Close it now" uses — as the night task's own
+    session's programs end with it. The conversation stays (the next message
+    resumes it). Bounded by :data:`STOP_WAIT_S`; never raises but
+    ``CancelledError`` (a tool still working by itself refuses the close; the
+    idle stop ends it later)."""
+    try:
+        await asyncio.shield(asyncio.wait_for(svc.close_tool(sid), timeout=STOP_WAIT_S))
+    except asyncio.CancelledError:
+        raise
+    except Exception:  # noqa: BLE001 — said in the log, never on the row
+        log.info("a night council tool's session (%s) could not be closed", sid, exc_info=True)
 
 
 def night_paid(run: Any, svc: Any, sid: str, a: Any, turn: Any) -> str:

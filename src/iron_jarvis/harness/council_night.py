@@ -48,6 +48,12 @@ What is different at night, and only at night:
   its usage limit, or at or past ``build_accounts.TAKEOVER_MAX_PERCENT`` of a
   window, when the night starts it does not start (the same floor as a model
   seat's ``model_team.floor_refusal``) — nobody sees the percent at night.
+  H-22: every rule that depends on the account (its limit and the floor,
+  signed in, turned off, listed, how Codex signs in) is judged on THE
+  account the tool will run on: :func:`night_login` chooses it (the seat's
+  own account, else the first of the tool's accounts that passes, else this
+  PC's own login), the seat is kept on it (its session is made there), and
+  it is read again on the seat as it will run (:func:`account_refusal`).
 * **The list** (:func:`night_tools`): Tonight lists only the tools the
   night's rules let work, and says why for the others.
 * **The start**: queued on Tonight (or from chat), it starts inside the
@@ -66,6 +72,7 @@ import asyncio
 import json
 import logging
 import time
+from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import Any
 
@@ -109,6 +116,22 @@ NIGHT_AT_LIMIT = "{label} would run on {name}, which is at its usage limit{until
 NIGHT_NEAR_LIMIT = (
     "{label} would run on {name}, which is at {percent}% {where} — nothing new starts on an account at "
     "{floor} or more.{reset} Nothing started."
+)
+#: H-22: the account a night tool seat would run on must sign in again, is
+#: turned off, or is not one of the tool's accounts (:func:`account_refusal`).
+NIGHT_ACCOUNT_SIGN_IN = (
+    "{label} would run on {name}, which must sign in again — nothing new starts there. Nothing started."
+)
+NIGHT_ACCOUNT_OFF = (
+    "{label} would run on {name}, which is turned off in your accounts (Settings › Connections). Nothing started."
+)
+NIGHT_ACCOUNT_GONE = (
+    "{label} would run on an account that is not one of your {label} accounts (Settings › Connections). "
+    "Nothing started."
+)
+#: ...and which account it would run on could not be read ("cannot tell").
+NIGHT_ACCOUNT_UNREAD = (
+    "Iron Jarvis could not read which account {label} would run on when the night started it. Nothing started."
 )
 #: D-23.3: a tool on its plan that would still be billed per use, by the
 #: credential's NAME (never its value). "Can use": a seat on one of the
@@ -242,18 +265,227 @@ def night_tool_seat(platform: Any, svc: Any, want: str, *, rows: list[dict[str, 
 
     label = W.label(want)
     mode = _night_rules(platform, want, rows, local_only=local_only, at_start=True)
-    seat = C.tool_seat(platform, svc, want, rows=rows, local_only=False, approval_mode=NIGHT_LEVEL,
+    # H-22: "signed in" is judged below, on the login the tool will run on
+    # (this tool's row says only whether THIS PC's own login is signed in).
+    here = [dict(r, signed_in=True) if r.get("id") == want else r for r in rows]
+    seat = C.tool_seat(platform, svc, want, rows=here, local_only=False, approval_mode=NIGHT_LEVEL,
                        caller_pin=caller_pin, parent=parent)
     # The seat as it will run: read again, never looser than what was said.
     if seat.mode != mode or seat.cost not in ("plan", "free"):
         raise C.CouncilRefused(NIGHT_PAY.format(label=label) if seat.cost not in ("plan", "free")
                                else NIGHT_NO_MODE.format(label=label))
-    floor = window_refusal(platform, want, seat.account)
-    if floor:
-        raise C.CouncilRefused(floor)
+    try:
+        login = night_login(platform, want, seat.account, seat.account_name)
+    except C.CouncilRefused:
+        raise
+    except Exception:  # noqa: BLE001 — unsure: it does not start
+        log.debug("could not read which account a night tool seat runs on", exc_info=True)
+        raise C.CouncilRefused(NIGHT_ACCOUNT_UNREAD.format(label=label)) from None
+    row = next((r for r in rows if r.get("id") == want), {})
+    if not login.listed and row.get("signed_in") is False:
+        raise C.CouncilRefused(C.TOOL_SIGNED_OUT.format(label=label))
+    seat = _kept_on(platform, seat, login)
     if want in ASKED_AT_START:
-        seat = start_sign_in(platform, seat)
+        seat = start_sign_in(platform, seat, login=login)
+    # The account the seat will run on, read again after every step that can
+    # change it (never one the night's rules refuse).
+    said = account_refusal(platform, want, seat.account)
+    if said:
+        raise C.CouncilRefused(said)
     return seat
+
+
+@dataclass(frozen=True)
+class Login:
+    """H-22: the login a night tool seat's session starts on
+    (:func:`night_login`). ``accounts``: ``pane_accounts.PaneAccounts`` for
+    ``hosted.process.build_env`` (None = this PC's environment as it is);
+    ``pin``: what the seat is kept on, so its session is made there (an
+    account's id, ``pane_accounts.DEFAULT`` for this PC's own login, "" =
+    nothing to keep: no account manager, or no account of this tool in it);
+    ``listed``: one of the user's accounts in the account manager (its own
+    sign-in is read there, never this PC's)."""
+
+    accounts: Any = None
+    pin: str = ""
+    title: str = ""
+    listed: bool = False
+
+
+def _account_name(row: Any) -> str:
+    """An account row's name as the night's words say it ("Codex (Plus)")."""
+    from . import build_accounts as BA
+
+    vendor_label = BA.VENDORS.get(str(row.get("vendor") or ""), {}).get("label") or "its account"
+    return f"{vendor_label} ({row.get('name')})" if row.get("name") else vendor_label
+
+
+def _verdict(platform: Any, want: str, row: Any, *, limits: bool, now: Any = None) -> "tuple[str, str]":
+    """``(kind, words)`` for one account row of ``want``'s vendor ("", "" =
+    the night may run it there): ``off``, ``sign_in``, or ``limit`` (its
+    usage limit or the floor, read only when ``limits``)."""
+    from ..hosted import words as W
+    from . import build_accounts as BA
+
+    label = W.label(want)
+    status = row.get("status")
+    if status == BA.OFF:
+        return "off", NIGHT_ACCOUNT_OFF.format(label=label, name=_account_name(row))
+    if status == BA.NEEDS_SIGN_IN:
+        return "sign_in", NIGHT_ACCOUNT_SIGN_IN.format(label=label, name=_account_name(row))
+    if limits:
+        said = window_refusal(platform, want, str(row.get("id") or ""), now)
+        if said:
+            return "limit", said
+    return "", ""
+
+
+def account_refusal(platform: Any, want: str, account: str, *, limits: bool = True, now: Any = None) -> str:
+    """H-22: why a night tool seat may not run on ``account``, in words ("" =
+    it may): not one of ``want``'s accounts, turned off, must sign in again,
+    and (``limits``) at its usage limit or the floor (:func:`window_refusal`).
+    "" for no account or this PC's own login (``pane_accounts.DEFAULT``:
+    this PC's sign-in is the tool row's), and when the account manager's list
+    is not read (the same rule as :func:`window_refusal`: the account's own
+    limit decides; the session's own pick of a named account reads the list
+    again, live). Cached reads only; never raises."""
+    from ..terminals import pane_accounts as PA
+
+    if not account or account == PA.DEFAULT:
+        return ""
+    try:
+        from ..hosted import words as W
+        from . import build_accounts as BA
+
+        provider = W.PROVIDERS.get(want, "")
+        vendor = BA.vendor_of(platform, provider) if provider else ""
+        svc = getattr(platform, "iron_proxy", None)
+        if not vendor or BA.snapshot(svc) is None:
+            return ""
+        row = BA.find(svc, account)
+        if row is None or row.get("vendor") != vendor:
+            return NIGHT_ACCOUNT_GONE.format(label=W.label(want))
+        return _verdict(platform, want, row, limits=limits, now=now)[1]
+    except Exception:  # noqa: BLE001 — unsure about the numbers: the account's own limit decides
+        log.debug("night tool seat account read failed", exc_info=True)
+        return ""
+
+
+def night_login(platform: Any, want: str, account: str = "", account_name: str = "", *,
+                limits: bool = True) -> Login:
+    """H-22, THE one choice of the login a night tool seat runs on, judged by
+    the night's rules (:func:`account_refusal`) on that login itself:
+
+    * ``account`` named (the seat's own, from ``council.tool_seat``): that
+      account, or :class:`council.CouncilRefused` in its words — it is never
+      swapped for another (a group's or a session's account is the user's
+      choice). ``pane_accounts.DEFAULT``: this PC's own login.
+    * none: the first of the tool's accounts in the account manager's order
+      that passes every rule and has a home to run from (a new session's own
+      pick, ``pane_accounts._first_free_from_cache``, skips signed-out,
+      turned-off and parked accounts but not the floor: the night skips
+      those too, and the floor). None passes: when one was refused by its
+      usage limit or the floor, that refusal (this PC's own login is never a
+      way round a limit seen on one of the user's accounts: it may be the
+      same account); else this PC's own login, as a new session's.
+    * no account manager, or no account of this tool in it: ``Login()`` —
+      the session starts on this PC's own login, as it does today.
+
+    ``limits`` False (Tonight's list and the queue): the usage limit and the
+    floor are not read (a window may reset by night); the start reads them.
+    BLOCKING (cached reads only); raises only :class:`council.CouncilRefused`
+    or what a broken cache raises (the start refuses, "cannot tell")."""
+    from collections.abc import Mapping
+
+    from ..hosted import words as W
+    from ..iron_proxy import accounts as _acc
+    from ..terminals import pane_accounts as PA
+    from . import build_accounts as BA
+
+    provider = W.PROXY.get(want, "")
+    if provider not in PA.SPECS:
+        return Login()
+    unset = sorted(PA.PANE_OWN_KEYS.get(provider, ()))
+    if account == PA.DEFAULT:
+        got = PA.PaneAccounts()
+        got.use_default(provider)
+        return Login(got, PA.DEFAULT, PA.DEFAULT_TITLE)
+    proxy = getattr(platform, "iron_proxy", None)
+    snap = BA.snapshot(proxy)
+    if account:
+        said = account_refusal(platform, want, account, limits=limits)
+        if said:
+            raise C.CouncilRefused(said)
+        row = BA.find(proxy, account) if snap is not None else None
+        title = str((row or {}).get("name") or account_name or account)
+        home = BA.home_of(snap, account)
+        accounts = PA.from_recorded({provider: {"id": account, "title": title, "home": home,
+                                                "unset": unset}})[0] if home else None
+        return Login(accounts, account, title, listed=True)
+    if proxy is None or not getattr(proxy, "enabled", False):
+        return Login()
+    if snap is None:
+        # On, not read yet: the session's own choice (this PC's login, with a note).
+        got = PA.PaneAccounts()
+        PA._first_free_from_cache(proxy, [provider], got)  # noqa: SLF001 — the session's own choice
+        return Login(got, PA.DEFAULT, PA.DEFAULT_TITLE) if got.records.get(provider) else Login()
+    vendor = BA.VENDOR_OF_PROXY.get(provider, "")
+    rows = {r["id"]: r for r in BA.vendor_rows(snap, vendor, include_off=True)} if vendor else {}
+    mine = sorted((p for p in snap[0] if p.get("provider") == provider and (p.get("lane") or "cli") == "cli"
+                   and p.get("enabled") is not False), key=lambda p: p.get("order") or 0)
+    if not mine:
+        return Login()  # no account of this tool: exactly a new session's choice
+    refused = ""
+    for prof in mine:
+        pid = str(prof.get("id") or "")
+        row = rows.get(pid)
+        if row is None:
+            continue
+        kind, said = _verdict(platform, want, row, limits=limits)
+        if said:
+            refused = refused or (said if kind == "limit" else "")
+            continue
+        cli =prof.get("cli") if isinstance(prof.get("cli"), Mapping) else {}
+        home = str(cli.get("home") or "").strip()
+        if not home:
+            continue
+        title = str(prof.get("title") or pid)
+        got = PA.PaneAccounts()
+        got.use_lease(provider, _acc.make_lease(PA.SPECS[provider], pid, title, home, unset))
+        return Login(got, pid, title, listed=True)
+    if refused:
+        raise C.CouncilRefused(refused)
+    got = PA.PaneAccounts()
+    got.use_default(provider)
+    return Login(got, PA.DEFAULT, PA.DEFAULT_TITLE)
+
+
+def _preview_login(platform: Any, want: str) -> Login:
+    """The login a new session of ``want`` would run on, for Tonight's list
+    and the queue (:func:`night_login` without the limits); ``Login()`` when
+    it cannot be read (this PC's own sign-in then decides). Never raises."""
+    try:
+        return night_login(platform, want, limits=False)
+    except Exception:  # noqa: BLE001
+        log.debug("could not read which account a night tool would run on", exc_info=True)
+        return Login()
+
+
+def _kept_on(platform: Any, seat: "C.Seat", login: Login) -> "C.Seat":
+    """The seat kept on ``login`` (its session is made there), with the card's
+    account name and window read for THAT account."""
+    from dataclasses import replace
+
+    if not login.pin or login.pin == seat.account:
+        return seat
+    window = None
+    if login.listed:
+        from ..agents import model_team as MT
+
+        usage = MT.usage_for(platform, seat.provider, login.pin) or {}
+        if isinstance(usage.get("percent"), int):
+            window = {"percent": usage["percent"], "window": str(usage.get("window") or "")}
+    return replace(seat, account=login.pin, account_name=login.title or seat.account_name, window=window)
 
 
 def _home_in(env: Any, name: str) -> str:
@@ -272,14 +504,13 @@ def _same_home(a: str, b: str) -> bool:
 
 def _start_login(platform: Any, seat: "C.Seat", unread: str) -> "tuple[Any, str, str]":
     """``(accounts, pin, title)`` a night tool seat's session will start on,
-    chosen exactly as ``hosted.service._resolve_account`` chooses it when the
-    session is made: the seat's own account (its home from the account
-    manager's cached list), else the first account that can take work
-    (``pane_accounts._first_free_from_cache``, the SAME cached choice, no
-    call), else this PC's own login. ``accounts`` is None when no account
-    applies; ``pin`` is what the seat is kept on so the session starts on the
-    login that was read ("" = it already is, or nothing to keep). BLOCKING
-    (cached reads)."""
+    when :func:`start_sign_in` is not handed the login :func:`night_tool_seat`
+    chose: the seat's own account (its home from the account manager's cached
+    list; none is "cannot tell"), this PC's own login for
+    ``pane_accounts.DEFAULT``, else :func:`night_login`'s choice (the SAME
+    rules the night judges). ``accounts`` is None when no account applies;
+    ``pin`` is what the seat is kept on ("" = it already is, or nothing to
+    keep). BLOCKING (cached reads)."""
     from ..hosted import words as W
     from ..terminals import pane_accounts as PA
     from . import build_accounts as BA
@@ -288,6 +519,10 @@ def _start_login(platform: Any, seat: "C.Seat", unread: str) -> "tuple[Any, str,
     provider = W.PROXY.get(seat.tool, "")
     if provider not in PA.SPECS:
         return None, "", ""
+    if seat.account == PA.DEFAULT:
+        got = PA.PaneAccounts()
+        got.use_default(provider)
+        return got, "", ""
     if seat.account:
         home = BA.home_of(BA.snapshot(proxy), seat.account)
         if not home:
@@ -295,15 +530,8 @@ def _start_login(platform: Any, seat: "C.Seat", unread: str) -> "tuple[Any, str,
         record = {"id": seat.account, "title": seat.account_name or seat.account, "home": home,
                   "unset": sorted(PA.PANE_OWN_KEYS.get(provider, ()))}
         return PA.from_recorded({provider: record})[0], "", ""
-    got = PA.PaneAccounts()
-    if proxy is not None and getattr(proxy, "enabled", False):
-        PA._first_free_from_cache(proxy, [provider], got)  # noqa: SLF001 — the session's own choice
-    record = got.records.get(provider)
-    if not record:
-        return None, "", ""
-    pid = str(record.get("id") or "")
-    # No id: the session starts on this PC's own login ("default" keeps it there).
-    return got, (pid or PA.DEFAULT), (str(record.get("title") or "") if pid else PA.DEFAULT_TITLE)
+    login = night_login(platform, seat.tool)
+    return login.accounts, login.pin, login.title
 
 
 def codex_words(label: str, status: Any) -> "str | None":
@@ -320,13 +548,15 @@ def codex_words(label: str, status: Any) -> "str | None":
     return None
 
 
-def start_sign_in(platform: Any, seat: "C.Seat") -> "C.Seat":
+def start_sign_in(platform: Any, seat: "C.Seat", *, login: "Login | None" = None) -> "C.Seat":
     """D-23.3 at the night's START (in :func:`prepare_night`'s worker thread):
     a tool in :data:`ASKED_AT_START` is asked NOW how it signs in — its own
     status command, run with the environment and home its session will start
-    with (:func:`_start_login`, ``hosted.process.build_env``), never a reading
-    kept from earlier (it may be minutes or days old, and a seat on one of
-    the user's accounts signs in from that account's home, not this PC's).
+    with (``login``, the one :func:`night_tool_seat` chose with
+    :func:`night_login`, else :func:`_start_login`; ``hosted.process.build_env``),
+    never a reading kept from earlier (it may be minutes or days old, and a
+    seat on one of the user's accounts signs in from that account's home, not
+    this PC's).
     Your plan: the seat, kept on the login that was read (so the session
     cannot start on another account meanwhile). An API key: refused. No
     answer it knows: refused ("cannot tell"). The reading also becomes the
@@ -344,7 +574,12 @@ def start_sign_in(platform: Any, seat: "C.Seat") -> "C.Seat":
     label = W.label(seat.tool)
     unread = NIGHT_SIGN_IN_UNREAD.format(label=label)
     try:
-        accounts, pin, title = _start_login(platform, seat, unread)
+        if login is None:
+            accounts, pin, title = _start_login(platform, seat, unread)
+        elif login.listed and login.accounts is None:
+            raise C.CouncilRefused(unread)  # one of your accounts with no home to ask in
+        else:
+            accounts, pin, title = login.accounts, login.pin, login.title
         env = build_env(accounts)
         spec = PA.SPECS.get(W.PROXY.get(seat.tool, ""))
         var = spec.home_var if spec is not None else ""
@@ -360,7 +595,8 @@ def start_sign_in(platform: Any, seat: "C.Seat") -> "C.Seat":
         raise C.CouncilRefused(unread)
     if said:
         raise C.CouncilRefused(said)
-    return replace(seat, account=pin, account_name=title or seat.account_name) if pin else seat
+    return replace(seat, account=pin, account_name=title or seat.account_name) if pin and pin != seat.account \
+        else seat
 
 
 def window_refusal(platform: Any, want: str, account: str, now: Any = None) -> str:
@@ -389,8 +625,7 @@ def window_refusal(platform: Any, want: str, account: str, now: Any = None) -> s
         if row is None:
             return ""
         label = W.label(want)
-        vendor_label = BA.VENDORS.get(str(row.get("vendor") or ""), {}).get("label") or "its account"
-        name = f"{vendor_label} ({row.get('name')})" if row.get("name") else vendor_label
+        name = _account_name(row)
         if row.get("status") == BA.LIMIT:
             when = MT._reset_words(row.get("resets_at"))  # noqa: SLF001
             return NIGHT_AT_LIMIT.format(label=label, name=name, until=f" until {when}" if when else "")
@@ -411,21 +646,28 @@ def window_refusal(platform: Any, want: str, account: str, now: Any = None) -> s
 
 
 def _night_rules(platform: Any, want: str, rows: list[dict[str, Any]], *, local_only: bool,
-                 at_start: bool = False) -> str:
+                 at_start: bool = False, login: "Login | None" = None) -> str:
     """The night's rules for one tool, in order (the queue and the start read
     the SAME ones): installed, signed in, never under Local only, the night's
     mode, and on a plan or local. Returns its mode; raises
-    :class:`council.CouncilRefused` with the words. ``at_start``: a tool in
-    :data:`ASKED_AT_START` is not judged by the kept reading of its sign-in
-    (:func:`night_tool_seat` asks it again, now). BLOCKING (cached reads)."""
+    :class:`council.CouncilRefused` with the words. H-22: "signed in" and
+    Codex's kept sign-in reading are judged on the login a new session
+    would run on (``login``, else :func:`_preview_login`): one of the user's
+    accounts that can run it is signed in (as Build › Code offers it), and
+    the kept reading (THIS PC's login's) judges only a tool that would run on
+    this PC's login. ``at_start``: neither is read here — :func:`night_tool_seat`
+    judges both on the login the seat will run on (it asks Codex again, now,
+    there). BLOCKING (cached reads)."""
     from ..hosted import words as W
 
     label = W.label(want)
     row = next((r for r in rows if r.get("id") == want), None)
     if row is None or not row.get("installed"):
         raise C.CouncilRefused(C.TOOL_NOT_INSTALLED.format(label=label))
-    if row.get("signed_in") is False:
-        raise C.CouncilRefused(C.TOOL_SIGNED_OUT.format(label=label))
+    if not at_start:
+        login = login if login is not None else _preview_login(platform, want)
+        if not login.listed and row.get("signed_in") is False:
+            raise C.CouncilRefused(C.TOOL_SIGNED_OUT.format(label=label))
     if local_only:
         raise C.CouncilRefused(NIGHT_LOCAL_ONLY.format(label=label) if want in C.CLOUD_TOOLS
                                else C.TOOL_LOCAL_UNSURE.format(label=label))
@@ -435,7 +677,8 @@ def _night_rules(platform: Any, want: str, rows: list[dict[str, Any]], *, local_
         raise C.CouncilRefused(NIGHT_OWN.format(label=label))
     if cost not in ("plan", "free"):
         raise C.CouncilRefused(NIGHT_PAY.format(label=label))
-    said = sign_in_refusal(want, kept=not (at_start and want in ASKED_AT_START))
+    kept = not (want in ASKED_AT_START and (at_start or (login is not None and login.listed)))
+    said = sign_in_refusal(want, kept=kept)
     if said:
         raise C.CouncilRefused(said)
     return mode
@@ -575,7 +818,9 @@ _NOT_STARTED_TAIL = " Nothing started."
 
 def night_tools(platform: Any) -> list[dict[str, Any]]:
     """Tonight's council list of coding tools (``GET /build/night/council-tools``):
-    each tool that is installed and not signed out, ``{id, label, night,
+    each tool that is installed and signed in where a new session would sign
+    in (H-22: this PC's own login, or one of the user's accounts that can run
+    it), ``{id, label, night,
     why}`` — ``night`` True when the night's own rules (:func:`_night_rules`,
     the SAME ones the queue and the start read) let it work at night, else
     ``why`` says why in words. Raises what ``service.harnesses`` raises (the
@@ -587,11 +832,16 @@ def night_tools(platform: Any) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     for row in rows:
         want = str(row.get("id") or "")
-        if want not in W.LABELS or not row.get("installed") or row.get("signed_in") is False:
+        if want not in W.LABELS or not row.get("installed"):
+            continue
+        # H-22: signed in where a new session would sign in (this PC's own
+        # login, or one of the user's accounts that can run it).
+        login = _preview_login(platform, want)
+        if not login.listed and row.get("signed_in") is False:
             continue
         why = ""
         try:
-            _night_rules(platform, want, rows, local_only=False)
+            _night_rules(platform, want, rows, local_only=False, login=login)
         except C.CouncilRefused as exc:
             why = str(exc).removesuffix(_NOT_STARTED_TAIL)
         out.append({"id": want, "label": W.label(want), "night": not why, "why": why})
@@ -812,4 +1062,7 @@ __all__ = [
     "NONE_STARTED", "NO_CONFIRMED_PICK", "NightCards", "PER_USE_STATUS", "TOOL_UNKNOWN", "ask_words", "codex_words",
     "env_names", "night_mode", "night_tool_seat", "per_use_said", "prepare_night", "queue_problem",
     "sign_in_refusal", "start_sign_in", "tool_picks",
+    # H-22
+    "Login", "NIGHT_ACCOUNT_GONE", "NIGHT_ACCOUNT_OFF", "NIGHT_ACCOUNT_SIGN_IN", "NIGHT_ACCOUNT_UNREAD",
+    "account_refusal", "night_login",
 ]
