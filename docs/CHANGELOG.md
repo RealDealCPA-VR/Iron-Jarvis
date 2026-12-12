@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.726.0
+
+**Iron Jarvis on your phone's home screen, with alerts that open the right page.** With a **paired phone** (*Open Iron Jarvis on your phone* below), an alert on your phone destination now ends with a link that opens the page it is about in Iron Jarvis on that phone, and Iron Jarvis can sit on the phone's home screen with its own icon.
+
 ## v1.725.0
 
 **Close Quick Ask mid-answer and it keeps going.** Ask Quick Ask something, then close its window (Esc, or its close button) before the answer is done.
@@ -77,7 +81,3 @@
 ## v1.707.5
 
 **A helper that only wrote its command down no longer ends "Done".** When a helper, a teammate or an agent run replies with only the command it meant to run, written as text instead of run, Jarvis now tells it so, and if it does that again the run ends **Failed**, no longer **Done** with that text as its report.
-
-## v1.707.0
-
-**Jarvis can act in a program's window you allowed, and you can stop it at any time.** In a chat in Iron Jarvis on Windows, Jarvis can now do things in another program's window, not only read it: press a button, type in a box, choose an item in a list, or press a key.

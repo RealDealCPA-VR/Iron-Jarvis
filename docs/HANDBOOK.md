@@ -1,7 +1,7 @@
 # Iron Jarvis — The Handbook
 
 *The user guide. What this app is, how to work it daily, and the rules it
-holds itself to. Current as of v1.725.0 (2026-11-19).*
+holds itself to. Current as of v1.726.0 (2026-11-19).*
 
 ---
 
@@ -129,7 +129,7 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
-## Iron Jarvis on your phone's home screen, with alerts that open the right page (v1.722.0)
+## Iron Jarvis on your phone's home screen, with alerts that open the right page (v1.726.0)
 
 With a **paired phone** (*Open Iron Jarvis on your phone* below), an alert
 on your phone destination now ends with a link that opens the page it is
