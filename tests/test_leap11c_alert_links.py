@@ -23,11 +23,17 @@ dashboard behind the door.
      turn ends, and a schedule's outcome line when it reports to a chat.
   L7 only a phone destination gets the link ("This PC" and the stand-ins
      never), and every kind of destination is classed.
+  L8 (review round 1) a link opened where the phone's sign-in is not (a
+     browser of Telegram's or Slack's own, or a web mail page's link, opened
+     without it): the pairing page says why and offers "Open the page" (only
+     a page of this door the phone opens, escaped), which a browser that
+     holds the sign-in opens; every kind of page an alert links to gets it.
 """
 
 from __future__ import annotations
 
 import inspect
+from html import escape as html_escape
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Any
@@ -384,3 +390,111 @@ def test_this_pc_never_gets_the_link(pc, monkeypatch):
     pc.platform.notifier.on_event(_ev("chat.turn_finished", {"thread_id": "chat_d1", "seconds": 900}))
     assert _link_line(_last(pc.phone)) == f"{BASE}/chat?thread=chat_d1"
     assert sunk and all(L.LINK_WORDS not in s for s in sunk), sunk
+
+
+# --------------------------------------------------------------------------- #
+# L8 (review round 1) a link opened where the phone's sign-in is not
+# --------------------------------------------------------------------------- #
+
+
+def _door_with_dashboard(pc) -> tuple[PhoneDoor, list[str]]:  # noqa: ANN001
+    seen: list[str] = []
+
+    def dashboard(request: httpx.Request) -> httpx.Response:
+        seen.append(str(request.url.raw_path, "latin-1"))
+        return httpx.Response(200, headers={"content-type": "text/html"}, stream=httpx.ByteStream(b"<html>ok</html>"))
+
+    door = PhoneDoor(pc.platform, pc.app)
+    door._http = httpx.AsyncClient(transport=httpx.MockTransport(dashboard), base_url="http://127.0.0.1:8788")
+    return door, seen
+
+
+def _client(door: PhoneDoor) -> httpx.AsyncClient:
+    transport = httpx.ASGITransport(app=door, client=(PHONE, 51000))
+    return httpx.AsyncClient(transport=transport, base_url=BASE, follow_redirects=False)
+
+
+async def test_a_link_opened_without_the_phones_sign_in_says_why_and_offers_the_page_again(pc):
+    """A browser of Telegram's or Slack's own holds no sign-in, and a web
+    mail page's link is opened without it (it is sent only from the door's
+    own pages): the pairing page says why, and "Open the page", a link from
+    the door's own page, opens the card in the browser that holds it."""
+    from iron_jarvis.phone import door as DOOR
+
+    door, seen = _door_with_dashboard(pc)
+    path = "/chat?card=apr_1"
+    async with _client(door) as signed_in, _client(door) as elsewhere:
+        code, _ = door.codes.make()
+        r = await signed_in.post("/pair", data={"code": code, "name": "Pocket"}, headers={"Origin": BASE})
+        assert r.status_code == 303, r.text
+        # The link with no sign-in: the pairing page, told which page it was.
+        r = await elsewhere.get(path)
+        assert r.status_code == 303
+        assert r.headers["location"] == "/pair?why=link&next=%2Fchat%3Fcard%3Dapr_1", r.headers
+        page = await elsewhere.get(r.headers["location"])
+        assert page.status_code == 200
+        body = page.text
+        assert html_escape(DOOR.LINKED) in body
+        assert f'<a class="b" href="{html_escape(path)}">{DOOR.OPEN_AGAIN}</a>' in body, body
+        assert 'action="/pair"' in body, "a new code can still be typed"
+        # "Open the page" in the browser that holds the sign-in opens the card.
+        opened = await signed_in.get(path)
+        assert opened.status_code == 200, opened.text
+        assert seen == [path], seen
+        # Where there is no sign-in it comes back to the same page (a press
+        # each time, never a loop).
+        again = await elsewhere.get(path)
+        assert again.status_code == 303 and again.headers["location"].startswith("/pair?why=link&next=")
+    await door._http.aclose()
+
+
+@pytest.mark.parametrize("event,path", PAGES, ids=[e["type"] + ":" + p for e, p in PAGES])
+async def test_every_kind_of_alert_link_opened_without_the_sign_in_is_offered_again(pc, event, path):
+    from urllib.parse import quote
+
+    door, _seen = _door_with_dashboard(pc)
+    async with _client(door) as c:
+        r = await c.get(L.page_path(event))
+        assert r.status_code == 303
+        assert r.headers["location"] == f"/pair?why=link&next={quote(path, safe='')}"
+        page = await c.get(r.headers["location"])
+        assert f'href="{html_escape(path)}"' in page.text
+    await door._http.aclose()
+
+
+@pytest.mark.parametrize("asked", ["/", "/chat", "/chat?", "/settings?section=connections-phone"])
+async def test_a_page_without_an_alerts_query_or_one_the_phone_does_not_open_goes_to_the_plain_pairing_page(
+        pc, asked):
+    door, _seen = _door_with_dashboard(pc)
+    async with _client(door) as c:
+        r = await c.get(asked)
+        assert r.status_code == 303 and r.headers["location"] == "/pair", (asked, r.headers)
+    await door._http.aclose()
+
+
+@pytest.mark.parametrize("bad", [
+    "//elsewhere.example/chat?card=x", "https://elsewhere.example/chat?card=x", "/api/health?x=1",
+    "/pair?why=link", "/settings?section=connections-phone", "/chat?card=x\\y", "javascript:alert(1)",
+    "/chat?card=" + "x" * 700, "chat?card=x", "/_next/static/x.js?y=1",
+])
+async def test_the_pairing_page_offers_only_a_page_of_this_door_the_phone_opens(pc, bad):
+    from urllib.parse import quote
+
+    door, _seen = _door_with_dashboard(pc)
+    async with _client(door) as c:
+        page = await c.get(f"/pair?why=link&next={quote(bad, safe='')}")
+        assert page.status_code == 200
+        assert 'class="b"' not in page.text, page.text
+    await door._http.aclose()
+
+
+async def test_the_offered_page_is_escaped_where_it_is_written(pc):
+    from urllib.parse import quote
+
+    door, _seen = _door_with_dashboard(pc)
+    nasty = '/chat?thread=a"onmouseover="x<b>'
+    async with _client(door) as c:
+        page = await c.get(f"/pair?why=link&next={quote(nasty, safe='')}")
+        assert 'href="/chat?thread=a&quot;onmouseover=&quot;x&lt;b&gt;"' in page.text, page.text
+        assert 'onmouseover="x' not in page.text
+    await door._http.aclose()

@@ -1,8 +1,10 @@
 """A secure address for your phone (next leaps 11-c): Tailscale's own https name.
 
 The door for your phone (``phone/door.py``) answers plain http on this PC's
-Tailscale address. Tailscale can give it an https name inside your tailnet
-(``https://<pc>.<tailnet>.ts.net``) with ``tailscale serve``: Tailscale holds
+Tailscale address. Tailscale can give it an https name on your Tailscale
+network (``https://<pc>.<network>.ts.net``; on screen it is always "your
+Tailscale network", never Tailscale's own word for it) with ``tailscale
+serve``: Tailscale holds
 the certificate and hands each request to the door at this PC's own Tailscale
 address, so the door's rule stands unchanged (both ends of every request it
 serves are on Tailscale, read off the socket, never a header).
@@ -15,7 +17,11 @@ serves are on Tailscale, read off the socket, never a header).
   address and says that the PC's name then appears in public certificate
   records. Only a press that says yes (``confirm``) runs :func:`turn_on`.
 * :func:`turn_off` ("Stop using the secure address") removes exactly the
-  door's own entry (port 443), nothing else of Tailscale's.
+  door's own entry (port 443), nothing else of Tailscale's; the record says
+  which entry is Iron Jarvis's own, so a door whose port moved since keeps
+  its record (``stale``) and Stop still removes that entry.
+* Each press returns ``changed``, decided under the press lock, and the
+  route writes the activity record only on it.
 
 Every ``tailscale`` call goes through ``core/procs`` (bounded, killed as a
 tree), off the event loop. Nothing here runs on its own: a call happens only
@@ -58,16 +64,22 @@ NOT_RUNNING = (
     "secure address again. Nothing was changed."
 )
 NO_NAME = (
-    "Tailscale did not give this PC a name in your tailnet. Turn on MagicDNS in Tailscale's admin console, "
-    "then press Use a secure address again. Nothing was changed."
+    "Tailscale did not give this PC a name on your Tailscale network. Turn on MagicDNS in Tailscale's admin "
+    "console, then press Use a secure address again. Nothing was changed."
 )
 NO_HTTPS = (
-    "HTTPS certificates are off for your tailnet. Turn on HTTPS Certificates on the DNS page of Tailscale's "
-    "admin console, then press Use a secure address again. Nothing was changed."
+    "HTTPS certificates are off for your Tailscale network. Turn on HTTPS Certificates on the DNS page of "
+    "Tailscale's admin console, then press Use a secure address again. Nothing was changed."
 )
 PORT_TAKEN = (
-    "Tailscale already gives something else on this PC a secure address on port 443, and Iron Jarvis leaves "
-    "it as it is. Nothing was changed."
+    "Tailscale already gives something else on this PC that https address, and Iron Jarvis leaves it as it "
+    "is. Nothing was changed."
+)
+#: The door's port changed after the secure address was given: Tailscale's
+#: entry (Iron Jarvis's own, by its record) still leads to the old port.
+STALE = (
+    "The secure address still leads to the door for your phone at its old port, so phones cannot use it. "
+    "Press Stop using the secure address, then Use a secure address again."
 )
 NO_DOOR = (
     "Turn on “Let a paired phone reach this PC” first: the secure address leads to the door for your phone. "
@@ -105,8 +117,8 @@ def ask_words(name: str) -> str:
     where = f"https://{name}" if name else "an https address"
     who = name or "your PC's name"
     return (
-        f"Use a secure address? Tailscale gives the door for your phone the address {where}, which works inside "
-        f"your tailnet only. Your PC's name ({who}) then appears in public certificate records, where anyone "
+        f"Use a secure address? Tailscale gives the door for your phone the address {where}, which works on "
+        f"your Tailscale network only. Your PC's name ({who}) then appears in public certificate records, where anyone "
         "can read it. Alerts then link to the new address, so add each phone again there."
     )
 
@@ -229,13 +241,30 @@ def _serves_door(serving: dict[str, Any], name: str, port: int) -> bool:
     return bool(host) and p == str(int(port)) and N.allowed(host)
 
 
+def _own_old_entry(serving: dict[str, Any], name: str, rec: dict[str, Any] | None, port: int | None) -> bool:
+    """Is Tailscale's entry for ``https://name`` Iron Jarvis's own (it leads
+    exactly where the record says the press sent it) for a door that has
+    since moved to another port? Then the record is kept (Stop removes that
+    entry), never forgotten."""
+    if not rec or not name or str(rec.get("name") or "") != name:
+        return False
+    rec_port = int(rec.get("port") or 0)
+    if not rec_port or (port is not None and rec_port == int(port)):
+        return False
+    target = str(rec.get("target") or "").rstrip("/")
+    proxy = str((serving.get("proxies") or {}).get(f"{name}:{HTTPS_PORT}") or "").rstrip("/")
+    return bool(target) and proxy == target and _serves_door(serving, name, rec_port)
+
+
 # ----------------------------------------------------------------- the record
 #: THE PRESS LOCK: one change to the secure address at a time. A press (and
 #: the card's read that puts the record right) holds it from its first look
 #: at Tailscale to its last write, so its check and its write are one step.
 _PRESS = threading.Lock()
-#: The record's own lock: held only to read or write the record (never
-#: around a Tailscale call), so the door and an alert read it at once.
+#: The record's own lock: held only to read the record into the cache or to
+#: swap the cache (never around a Tailscale call, never around a write to
+#: disk: the file is written under :data:`_PRESS` alone), so the door, which
+#: reads it on the event loop, never waits for a press.
 _LOCK = threading.Lock()
 #: home -> the record read from disk (None = no address), read once.
 _CACHE: dict[str, dict[str, Any] | None] = {}
@@ -273,14 +302,19 @@ def _load(home: str) -> dict[str, Any] | None:
 
 
 def _save(home: str, rec: dict[str, Any] | None) -> None:
-    """Write (or remove) the record. Called with :data:`_PRESS` held (the
-    check that decided it came under the same hold)."""
+    """Write (or remove) the record, then swap the cache. Called with
+    :data:`_PRESS` held (the check that decided it came under the same hold,
+    and every writer holds it, so two writes never cross). The file is
+    written (atomically) OUTSIDE :data:`_LOCK`, which is taken only to swap
+    the cache: a reader on the event loop never waits for the disk."""
+    _write_file(home, rec)
     with _LOCK:
-        _save_locked(home, rec)
+        _CACHE[home] = rec
 
 
-def _save_locked(home: str, rec: dict[str, Any] | None) -> None:
-    """Write (or remove) the record. Called with :data:`_LOCK` held."""
+def _write_file(home: str, rec: dict[str, Any] | None) -> None:
+    """The record's file (``rec`` None removes it). Called with :data:`_PRESS`
+    held, never :data:`_LOCK`."""
     if home:
         p = _path(home)
         if rec is None:
@@ -293,7 +327,6 @@ def _save_locked(home: str, rec: dict[str, Any] | None) -> None:
             tmp = p.with_name(p.name + ".tmp")
             tmp.write_text(json.dumps(rec), encoding="utf-8")
             os.replace(tmp, p)
-    _CACHE[home] = rec
 
 
 def recorded(platform: Any) -> dict[str, Any] | None:
@@ -347,10 +380,10 @@ def offer(platform: Any) -> dict[str, Any]:
 
 def _offer_pressed(platform: Any) -> dict[str, Any]:
     view: dict[str, Any] = {"program": False, "running": False, "name": "", "https": False, "serving": False,
-                            "taken": False, "address": "", "words": "", "ask": ""}
+                            "taken": False, "address": "", "words": "", "ask": "", "stale": False}
     rec = recorded(platform)
     port = _door_port(platform)
-    if rec:
+    if rec and port is not None and int(rec.get("port") or 0) == port:
         view["address"] = f"https://{rec['name']}"
     program = find_program()
     if not program:
@@ -376,6 +409,11 @@ def _offer_pressed(platform: Any) -> dict[str, Any]:
         if now != want:
             _save(home, want)
         view["address"] = f"https://{st['name']}"
+    elif _own_old_entry(serving, st["name"], now, port):
+        # The door moved to another port after the press: Tailscale's entry
+        # is still Iron Jarvis's own (by the record), so the record is kept
+        # and the card offers Stop, which removes that entry.
+        view.update(address="", taken=False, stale=True, words=STALE)
     elif now is not None:
         _save(home, None)
         view["address"] = ""
@@ -422,11 +460,20 @@ def turn_on(platform: Any, *, confirmed: bool, run_check: Callable[[], str] | No
         if not ips:
             raise SecureError(NO_TAILSCALE_ADDRESS)
         target = door_target(ips[0], port)
+        home = _home(platform)
+        had = _load(home)
         before = read_serving(program)
         if _serves_door(before, st["name"], port):
-            _save(_home(platform), {"name": st["name"], "port": port,
-                                    "target": str(before["proxies"].get(f"{st['name']}:443"))})
-            return {"name": st["name"], "address": f"https://{st['name']}", "said": ON_WORDS.format(name=st["name"])}
+            # Tailscale already leads it to the door: adopted. ``changed``
+            # (decided here, under the press lock) says whether the record
+            # moved, so the activity record is written once, never twice.
+            want = {"name": st["name"], "port": port, "target": str(before["proxies"].get(f"{st['name']}:443"))}
+            if had != want:
+                _save(home, want)
+            return {"name": st["name"], "address": f"https://{st['name']}", "said": ON_WORDS.format(name=st["name"]),
+                    "changed": had != want}
+        if _own_old_entry(before, st["name"], had, port):
+            raise SecureError(STALE)
         if before.get("port443"):
             raise SecureError(PORT_TAKEN)
         code, out, err, late = _run([program, "serve", "--bg", f"--https={HTTPS_PORT}", target], SERVE_TIMEOUT_S)
@@ -437,8 +484,10 @@ def turn_on(platform: Any, *, confirmed: bool, run_check: Callable[[], str] | No
         after = read_serving(program)
         if not _serves_door(after, st["name"], port):
             raise SecureError(NOT_SERVED)
-        _save(_home(platform), {"name": st["name"], "port": port, "target": target})
-        return {"name": st["name"], "address": f"https://{st['name']}", "said": ON_WORDS.format(name=st["name"])}
+        want = {"name": st["name"], "port": port, "target": target}
+        _save(home, want)
+        return {"name": st["name"], "address": f"https://{st['name']}", "said": ON_WORDS.format(name=st["name"]),
+                "changed": had != want}
 
 
 def turn_off(platform: Any) -> dict[str, Any]:
@@ -450,10 +499,13 @@ def turn_off(platform: Any) -> dict[str, Any]:
     home = _home(platform)
     with _PRESS:
         rec = _load(home)
+        # ``changed`` (decided here, under the press lock): THIS press forgot
+        # a record or removed Tailscale's entry, so the activity record is
+        # written once, never for a press that found nothing to stop.
         if not program:
             if rec is not None:
                 _save(home, None)
-            return {"said": OFF_WORDS}
+            return {"said": OFF_WORDS, "changed": rec is not None}
         st = read_status(program)
         name = st["name"] or (rec or {}).get("name") or ""
         port = int((rec or {}).get("port") or 0) or _door_port(platform) or 0
@@ -463,6 +515,7 @@ def turn_off(platform: Any) -> dict[str, Any]:
             # answer): its entry may still be there, so the record stays
             # and the press says so (it is pressed again once Tailscale runs).
             raise SecureError(OFF_FAILED.format(why=UNREAD))
+        removed = False
         if name and port and _serves_door(serving, name, port):
             # ``serve --https=443 off`` ends everything on that address: only
             # when the door is all it serves there.
@@ -476,5 +529,7 @@ def turn_off(platform: Any) -> dict[str, Any]:
             again = read_serving(program)
             if _serves_door(again, name, port):
                 raise SecureError(OFF_FAILED.format(why="it still shows the address."))
-        _save(home, None)
-        return {"said": OFF_WORDS}
+            removed = True
+        if rec is not None:
+            _save(home, None)
+        return {"said": OFF_WORDS, "changed": rec is not None or removed}

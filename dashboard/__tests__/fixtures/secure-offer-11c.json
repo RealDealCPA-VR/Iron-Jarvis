@@ -1,0 +1,75 @@
+{
+  "_about": "Next leaps 11-c: when chat names the press Use a secure address, and when the card Your phone shows it. ONE table for both sides. tests/test_leap11c_tailscale_serve.py builds each case's setup in the real app (the tailscale program and Tailscale's answers are stand-ins), checks that GET /phone and GET /phone/secure answer `card` and `secure`, and that phone_status says `chat` (offer: SECURE_OFFER, on: SECURE_ON, moved: SECURE_MOVED, none: none of them), read before the card's read. dashboard/__tests__/leap-11c-secure-address.test.tsx renders the card from `card` and `secure` and checks that it shows Use a secure address exactly when `offer`, and Stop exactly when `stop`. The name is desk.tail1234.ts.net; the door is on 8789; an old port is 8790.",
+  "cases": [
+    {
+      "case": "the door is closed",
+      "setup": {"access": false, "door": false, "addresses": true, "program": true, "backend": "Running", "dns": true, "certs": true, "serving": "none", "record": "none"},
+      "card": {"on": false, "running": false, "tailscale": true, "secure_address": ""},
+      "secure": {"program": true, "running": false, "name": "", "https": false, "address": "", "stale": false},
+      "chat": "none", "offer": false, "stop": false
+    },
+    {
+      "case": "this PC has no Tailscale address",
+      "setup": {"access": true, "door": true, "addresses": false, "program": true, "backend": "Running", "dns": true, "certs": true, "serving": "none", "record": "none"},
+      "card": {"on": true, "running": true, "tailscale": false, "secure_address": ""},
+      "secure": {"program": true, "running": true, "name": "desk.tail1234.ts.net", "https": true, "address": "", "stale": false},
+      "chat": "none", "offer": false, "stop": false
+    },
+    {
+      "case": "the tailscale program is not on this PC",
+      "setup": {"access": true, "door": true, "addresses": true, "program": false, "backend": "Running", "dns": true, "certs": true, "serving": "none", "record": "none"},
+      "card": {"on": true, "running": true, "tailscale": true, "secure_address": ""},
+      "secure": {"program": false, "running": false, "name": "", "https": false, "address": "", "stale": false},
+      "chat": "none", "offer": false, "stop": false
+    },
+    {
+      "case": "Tailscale is stopped (the press says so)",
+      "setup": {"access": true, "door": true, "addresses": true, "program": true, "backend": "Stopped", "dns": true, "certs": true, "serving": "none", "record": "none"},
+      "card": {"on": true, "running": true, "tailscale": true, "secure_address": ""},
+      "secure": {"program": true, "running": false, "name": "desk.tail1234.ts.net", "https": true, "address": "", "stale": false},
+      "chat": "offer", "offer": true, "stop": false
+    },
+    {
+      "case": "Tailscale gave this PC no name (the press says so)",
+      "setup": {"access": true, "door": true, "addresses": true, "program": true, "backend": "Running", "dns": false, "certs": true, "serving": "none", "record": "none"},
+      "card": {"on": true, "running": true, "tailscale": true, "secure_address": ""},
+      "secure": {"program": true, "running": true, "name": "", "https": false, "address": "", "stale": false},
+      "chat": "offer", "offer": true, "stop": false
+    },
+    {
+      "case": "HTTPS certificates are off (the press says so)",
+      "setup": {"access": true, "door": true, "addresses": true, "program": true, "backend": "Running", "dns": true, "certs": false, "serving": "none", "record": "none"},
+      "card": {"on": true, "running": true, "tailscale": true, "secure_address": ""},
+      "secure": {"program": true, "running": true, "name": "desk.tail1234.ts.net", "https": false, "address": "", "stale": false},
+      "chat": "offer", "offer": true, "stop": false
+    },
+    {
+      "case": "ready to ask",
+      "setup": {"access": true, "door": true, "addresses": true, "program": true, "backend": "Running", "dns": true, "certs": true, "serving": "none", "record": "none"},
+      "card": {"on": true, "running": true, "tailscale": true, "secure_address": ""},
+      "secure": {"program": true, "running": true, "name": "desk.tail1234.ts.net", "https": true, "address": "", "stale": false},
+      "chat": "offer", "offer": true, "stop": false
+    },
+    {
+      "case": "the secure address is in use",
+      "setup": {"access": true, "door": true, "addresses": true, "program": true, "backend": "Running", "dns": true, "certs": true, "serving": "door", "record": "door"},
+      "card": {"on": true, "running": true, "tailscale": true, "secure_address": "https://desk.tail1234.ts.net"},
+      "secure": {"program": true, "running": true, "name": "desk.tail1234.ts.net", "https": true, "address": "https://desk.tail1234.ts.net", "stale": false},
+      "chat": "on", "offer": false, "stop": true
+    },
+    {
+      "case": "the door's port moved after the press (Tailscale still leads to the old one)",
+      "setup": {"access": true, "door": true, "addresses": true, "program": true, "backend": "Running", "dns": true, "certs": true, "serving": "old", "record": "old"},
+      "card": {"on": true, "running": true, "tailscale": true, "secure_address": ""},
+      "secure": {"program": true, "running": true, "name": "desk.tail1234.ts.net", "https": true, "address": "", "stale": true},
+      "chat": "moved", "offer": false, "stop": true
+    },
+    {
+      "case": "the door's port moved and Tailscale no longer serves it (the card's read forgets it)",
+      "setup": {"access": true, "door": true, "addresses": true, "program": true, "backend": "Running", "dns": true, "certs": true, "serving": "none", "record": "old"},
+      "card": {"on": true, "running": true, "tailscale": true, "secure_address": ""},
+      "secure": {"program": true, "running": true, "name": "desk.tail1234.ts.net", "https": true, "address": "", "stale": false},
+      "chat": "moved", "offer": true, "stop": false
+    }
+  ]
+}

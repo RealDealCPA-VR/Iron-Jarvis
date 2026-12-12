@@ -12,9 +12,18 @@
  *  - In use: the address, and "Stop using the secure address" asks once.
  *  - Without the tailscale program nothing is offered.
  *  - Long addresses wrap (390 px); the home-screen tip is under the code.
+ *  - Review round 1: the card shows "Use a secure address" (and Stop) from
+ *    the SAME table chat is checked against
+ *    (fixtures/secure-offer-11c.json; tests/test_leap11c_tailscale_serve.py
+ *    proves the daemon answers each case's `card` and `secure`): a Tailscale
+ *    that is stopped or gave no name still shows the press, which says why
+ *    in words; an address left at the door's old port shows Stop, never Use.
+ *  - No word of the card is Tailscale's own name for the network, nor a port.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 
 const H = vi.hoisted(() => ({
   view: {} as unknown,
@@ -58,6 +67,8 @@ vi.mock("@/lib/useEvents", () => ({
 
 import { ApiError } from "@/lib/api";
 import { YourPhone } from "@/components/settings/YourPhone";
+import * as YP from "@/lib/yourPhone";
+import * as PL from "@/lib/phoneLinks";
 import {
   HOME_SCREEN_TIP,
   SECURE_LABEL,
@@ -69,7 +80,7 @@ import {
 
 const PC = "100.100.1.1";
 const NAME = "desk.tail1234.ts.net";
-const ASK = `Use a secure address? Tailscale gives the door for your phone the address https://${NAME}, which works inside your tailnet only. Your PC's name (${NAME}) then appears in public certificate records, where anyone can read it.`;
+const ASK = `Use a secure address? Tailscale gives the door for your phone the address https://${NAME}, which works on your Tailscale network only. Your PC's name (${NAME}) then appears in public certificate records, where anyone can read it.`;
 
 function view(over: Record<string, unknown> = {}) {
   return {
@@ -141,7 +152,7 @@ describe("the secure address", () => {
 
   it("without HTTPS certificates the press asks the PC, which says why in words", async () => {
     H.secure = secure({ https: false });
-    const words = "HTTPS certificates are off for your tailnet. Nothing was changed.";
+    const words = "HTTPS certificates are off for your Tailscale network. Nothing was changed.";
     H.postAnswer = () => {
       throw new ApiError(words, 409);
     };
@@ -199,5 +210,98 @@ describe("the secure address", () => {
       view({ code: { shown: "482 917", expires_at: new Date(Date.now() + 600_000).toISOString() } });
     fireEvent.click(add);
     expect((await screen.findByTestId("phone-home-screen-tip")).textContent).toBe(HOME_SCREEN_TIP);
+  });
+});
+
+type TableCase = {
+  case: string;
+  card: { on: boolean; running: boolean; tailscale: boolean; secure_address: string };
+  secure: { program: boolean; running: boolean; name: string; https: boolean; address: string; stale: boolean };
+  offer: boolean;
+  stop: boolean;
+};
+const TABLE: TableCase[] = JSON.parse(
+  readFileSync(join(__dirname, "fixtures", "secure-offer-11c.json"), "utf-8").replace(/\r\n/g, "\n"),
+).cases;
+
+describe("Use a secure address: one table with chat (fixtures/secure-offer-11c.json)", () => {
+  it("reads every case", () => {
+    expect(TABLE.length).toBeGreaterThanOrEqual(10);
+    expect(TABLE.some((c) => c.offer)).toBe(true);
+    expect(TABLE.some((c) => c.secure.stale && c.stop)).toBe(true);
+  });
+
+  for (const c of TABLE) {
+    it(`${c.case}: Use ${c.offer ? "shown" : "not shown"}, Stop ${c.stop ? "shown" : "not shown"}`, async () => {
+      H.view = view({
+        on: c.card.on,
+        running: c.card.running,
+        tailscale: c.card.tailscale,
+        addresses: c.card.tailscale ? [PC] : [],
+        pair_urls: c.card.tailscale ? [`http://${PC}:8789/pair`] : [],
+        secure_address: c.card.secure_address,
+      });
+      H.secure = {
+        ...c.secure,
+        ask: c.secure.name && c.secure.running ? ASK : "",
+        words: c.secure.stale ? "The secure address still leads to the door for your phone at its old port." : "",
+      };
+      render(<YourPhone />);
+      await screen.findByTestId("your-phone");
+      const doorReady = c.card.on && c.card.running && c.card.tailscale;
+      if (doorReady) {
+        await waitFor(() => expect(H.gets).toContain("/phone/secure"));
+      } else {
+        await waitFor(() => expect(H.gets).toContain("/phone"));
+      }
+      // The secure read has landed (its mock answers at once): let React apply it.
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 0));
+      });
+      if (!doorReady) expect(H.gets).not.toContain("/phone/secure");
+      if (c.offer) {
+        expect((await screen.findByTestId("phone-secure-use")).textContent).toBe(SECURE_LABEL);
+      } else {
+        expect(screen.queryByTestId("phone-secure-use")).toBeNull();
+      }
+      const stop = () => screen.queryByTestId("phone-secure-stop") ?? screen.queryByTestId("phone-secure-stale-stop");
+      if (c.stop) {
+        await waitFor(() => expect(stop()).not.toBeNull());
+        expect(stop()!.textContent).toContain(SECURE_STOP);
+      } else {
+        expect(stop()).toBeNull();
+      }
+      expect(H.posts).toEqual([]);
+    });
+  }
+
+  it("an address left at the door's old port: Stop asks once, then runs Stop", async () => {
+    const old = TABLE.find((c) => c.secure.stale)!;
+    H.view = view({ secure_address: old.card.secure_address });
+    H.secure = { ...old.secure, ask: ASK, words: "The secure address still leads to the door for your phone at its old port." };
+    render(<YourPhone />);
+    const row = await screen.findByTestId("phone-secure-stale");
+    expect(row.textContent).toContain("old port");
+    expect(screen.queryByTestId("phone-note")?.textContent ?? "").not.toContain("old port");
+    fireEvent.click(screen.getByTestId("phone-secure-stale-stop"));
+    expect(H.posts).toEqual([]);
+    H.postAnswer = () => ({ ...secure(), said: "The secure address is no longer used." });
+    fireEvent.click(screen.getByTestId("phone-secure-stale-stop"));
+    await waitFor(() => expect(H.posts).toEqual([{ path: "/phone/secure/off", body: undefined }]));
+    await waitFor(() => expect(screen.queryByTestId("phone-secure-stale")).toBeNull());
+  });
+});
+
+describe("the card's words", () => {
+  it("no word is Tailscale's own name for the network, nor a port", () => {
+    const words = [...Object.values(YP), ...Object.values(PL)].flatMap((v) =>
+      typeof v === "string" ? [v] : Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [],
+    );
+    words.push(secureLine("https://desk.tail1234.ts.net"));
+    expect(words.length).toBeGreaterThan(20);
+    for (const w of words) {
+      expect(w.toLowerCase()).not.toContain("tailnet");
+      expect(w).not.toContain("443");
+    }
   });
 });

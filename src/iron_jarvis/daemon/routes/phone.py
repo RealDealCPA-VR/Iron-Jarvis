@@ -18,7 +18,7 @@ the door puts on what it hands in (``phone.context.from_phone``).
   /phone/devices/{id}``.
 * Next leaps 11-c, the secure address (``phone/secure``): ``GET
   /phone/secure`` (whether the ``tailscale`` program is here, this PC's name
-  in the tailnet, whether the door already has its https address; read only
+  on the Tailscale network, whether the door already has its https address; read only
   while the door is open), ``POST /phone/secure {confirm}`` (ASKS FIRST:
   without ``confirm`` it answers 409 with the ask and runs nothing; a
   Tailscale that is missing, stopped or without HTTPS certificates is refused
@@ -216,19 +216,22 @@ def register(app: FastAPI, d: Any) -> None:
             got = await asyncio.to_thread(lambda: S.turn_on(d.platform, confirmed=body.confirm, run_check=_check))
         except S.SecureError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from None
-        await _secure_changed(d, True)
+        # Written only when THIS press changed the record (``changed`` is
+        # decided under the press lock): an address the card's read already
+        # adopted, or a second press, writes no second row.
+        if got.get("changed"):
+            await _secure_changed(d, True)
         view_now = await asyncio.to_thread(S.offer, d.platform)
         return {**view_now, "said": got["said"]}
 
     @app.post("/phone/secure/off")
     async def phone_secure_off(request: Request) -> dict[str, Any]:
         _refuse_phone(request)
-        had = await asyncio.to_thread(S.recorded, d.platform)
         try:
             got = await asyncio.to_thread(S.turn_off, d.platform)
         except S.SecureError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from None
-        if had:
+        if got.get("changed"):
             await _secure_changed(d, False)
         view_now = await asyncio.to_thread(S.offer, d.platform)
         return {**view_now, "said": got["said"]}

@@ -28,12 +28,22 @@ Tailscale), this PC's Tailscale address, and the door's running state.
      address is "last used from"; a phone that sends that Host itself is
      not https.
   S8 every secure-address route is refused to a paired phone.
+  S9 (review round 1) chat names "Use a secure address" exactly when the card
+     shows it, from ONE table both sides read
+     (``dashboard/__tests__/fixtures/secure-offer-11c.json``); a door whose
+     port moved keeps Iron Jarvis's own Tailscale entry on record, so Stop
+     still removes it; the activity record is written only by the press that
+     changed the record (decided under the press lock); the door reads the
+     record while a press writes its file; no word on screen is Tailscale's
+     own name for the network, nor a port number; alerts' links are said
+     only when a phone destination is set up.
 """
 
 from __future__ import annotations
 
 import json
 import threading
+from pathlib import Path
 import time
 from types import SimpleNamespace
 from typing import Any
@@ -42,6 +52,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+from iron_jarvis.comm.channels import MockChannel
 from iron_jarvis.daemon.app import create_app
 from iron_jarvis.phone import devices as D
 from iron_jarvis.phone import network as N
@@ -57,6 +68,12 @@ PROGRAM = "tailscale-stand-in"
 TARGET = f"http://{PC}:8789"
 SERVE = [PROGRAM, "serve", "--bg", "--https=443", TARGET]
 OFF = [PROGRAM, "serve", "--https=443", "off"]
+
+
+class PhoneKind(MockChannel):
+    """A phone destination stand-in (Telegram's kind); sends nothing anywhere."""
+
+    name = "telegram"
 
 
 class OpenDoor(PhoneDoor):
@@ -82,9 +99,9 @@ class FakeTailscale:
         self.serve_status_fails = False
         self.gate: threading.Event | None = None
 
-    def serving_door(self) -> None:
+    def serving_door(self, target: str = TARGET) -> None:
         self.tcp = {"443": {"HTTPS": True}}
-        self.web = {f"{NAME}:443": {"Handlers": {"/": {"Proxy": TARGET}}}}
+        self.web = {f"{NAME}:443": {"Handlers": {"/": {"Proxy": target}}}}
 
     def run(self, argv: list[str], timeout: float) -> tuple[int, str, str, bool]:
         self.calls.append(list(argv))
@@ -101,7 +118,7 @@ class FakeTailscale:
             if self.serve_hangs:
                 return -1, "", "", True
             if self.serve_code == 0 and self.serve_takes_effect:
-                self.serving_door()
+                self.serving_door(argv[-1])
             return self.serve_code, "", self.serve_err, False
         if argv[1:] == ["serve", "--https=443", "off"]:
             self.tcp, self.web = {}, {}
@@ -356,8 +373,12 @@ def test_the_cards_main_read_and_chat_never_ask_tailscale(pc, monkeypatch):
         raise AssertionError("asked Tailscale")
 
     monkeypatch.setattr(S, "_run", boom)
-    monkeypatch.setattr(S, "find_program", boom)
+    # Chat looks for the program (PATH and a few known places), which is no
+    # call to Tailscale; GET /phone does not even look.
+    looked: list[int] = []
+    monkeypatch.setattr(S, "find_program", lambda: looked.append(1) or PROGRAM)
     assert pc.client.get("/phone").status_code == 200
+    assert looked == []
     st = RP._status(pc.platform)
     assert st["secure_address"] == ""
 
@@ -540,6 +561,7 @@ async def test_phone_status_says_the_secure_address_and_the_alerts_links(pc):
     from iron_jarvis.tools.base import ToolContext
 
     D.store_for(pc.platform).add("Pocket", user_agent="test", address=PHONE)
+    pc.platform.notifier.add_channel("pocket", PhoneKind())
     tool = RP.PhoneStatusTool(pc.platform)
     p = pc.platform
     ctx = ToolContext(workspace=p.config.home, session_id="chat", agent_run_id="", config=p.config,
@@ -567,3 +589,234 @@ def test_chat_words_about_the_secure_address_or_the_home_screen_bring_the_cards_
     step = P.page_step(text)
     assert step is not None and step.id == "pair_phone", (text, step)
     assert "Use a secure address" in step.line and "Add to Home Screen" in step.line
+
+
+# --------------------------------------------------------------------------- #
+# S9 review round 1
+# --------------------------------------------------------------------------- #
+
+OLD_PORT = 8790
+OLD_TARGET = f"http://{PC}:{OLD_PORT}"
+TABLE = json.loads(
+    (Path(__file__).resolve().parent.parent / "dashboard" / "__tests__" / "fixtures" / "secure-offer-11c.json")
+    .read_text(encoding="utf-8")
+)["cases"]
+
+
+def _phone_status_text(pc) -> str:  # noqa: ANN001
+    import asyncio
+
+    from iron_jarvis.tools.base import ToolContext
+
+    p = pc.platform
+    ctx = ToolContext(workspace=p.config.home, session_id="chat", agent_run_id="", config=p.config,
+                      event_bus=p.event_bus, engine=p.engine)
+    got = asyncio.run(RP.PhoneStatusTool(p).execute({}, ctx))
+    assert got.ok, got.error
+    return got.output
+
+
+def _chat_says(text: str) -> str:
+    said = [k for k, words in (("offer", RP.SECURE_OFFER), ("on", RP.SECURE_ON.format(name=NAME)),
+                               ("moved", RP.SECURE_MOVED)) if words in text]
+    assert len(said) <= 1, text
+    return said[0] if said else "none"
+
+
+@pytest.mark.parametrize("case", TABLE, ids=[c["case"] for c in TABLE])
+def test_chat_names_use_a_secure_address_exactly_when_the_card_shows_it(pc, monkeypatch, case):
+    """One table for both sides: the dashboard's twin
+    (``leap-11c-secure-address.test.tsx``) renders the card from the same
+    ``card`` and ``secure`` this test proves the daemon answers."""
+    s = case["setup"]
+    pc.platform.config.phone_access = s["access"]
+    if not s["door"]:
+        pc.platform.phone_door = None
+    if not s["addresses"]:
+        monkeypatch.setattr(N, "tailscale_addresses", lambda: [])
+    if not s["program"]:
+        monkeypatch.setattr(S, "find_program", lambda: "")
+    pc.ts.backend = s["backend"]
+    pc.ts.dns = NAME + "." if s["dns"] else ""
+    pc.ts.certs = [NAME] if s["certs"] else []
+    if s["serving"] == "door":
+        pc.ts.serving_door()
+    elif s["serving"] == "old":
+        pc.ts.tcp = {"443": {"HTTPS": True}}
+        pc.ts.web = {f"{NAME}:443": {"Handlers": {"/": {"Proxy": OLD_TARGET}}}}
+    if s["record"] == "door":
+        S._save(S._home(pc.platform), {"name": NAME, "port": 8789, "target": TARGET})
+    elif s["record"] == "old":
+        S._save(S._home(pc.platform), {"name": NAME, "port": OLD_PORT, "target": OLD_TARGET})
+    # Chat first (it reads the record only, before the card's read puts it right).
+    assert _chat_says(_phone_status_text(pc)) == case["chat"], case["case"]
+    card = pc.client.get("/phone").json()
+    assert {k: card[k] for k in case["card"]} == case["card"], card
+    view = pc.client.get("/phone/secure").json()
+    assert {k: view[k] for k in case["secure"]} == case["secure"], view
+    assert pc.ts.serves() == [], "the card's reads and chat never run a serve"
+
+
+def test_a_door_whose_port_moved_keeps_its_record_and_stop_removes_tailscales_entry(pc):
+    # Given at 8789, then the door's port moved to 8790.
+    assert pc.client.post("/phone/secure", json={"confirm": True}).status_code == 200
+    pc.door.port = OLD_PORT
+    view = pc.client.get("/phone/secure").json()
+    assert view["stale"] is True and view["words"] == S.STALE and view["address"] == "", view
+    assert view["taken"] is False
+    assert S.recorded(pc.platform) == {"name": NAME, "port": 8789, "target": TARGET}, "kept, never forgotten"
+    assert S.recorded_name(pc.platform, OLD_PORT) == "", "the moved door does not use it"
+    assert RP.SECURE_MOVED in _phone_status_text(pc)
+    # Use a secure address now says to Stop first, and runs nothing.
+    before = len(pc.ts.serves())
+    r = pc.client.post("/phone/secure", json={"confirm": True})
+    assert r.status_code == 409 and _detail(r) == S.STALE, r.text
+    assert len(pc.ts.serves()) == before
+    # Stop removes Iron Jarvis's own entry, proves it, and forgets the record.
+    pc.events.clear()
+    r = pc.client.post("/phone/secure/off")
+    assert r.status_code == 200, r.text
+    assert pc.ts.calls.count(OFF) == 1 and pc.ts.web == {}
+    assert S.recorded(pc.platform) is None
+    assert [ev.payload for ev in pc.events] == [{"on": False}]
+    # Now Use a secure address gives the moved door its address.
+    r = pc.client.post("/phone/secure", json={"confirm": True})
+    assert r.status_code == 200, r.text
+    assert S.recorded(pc.platform) == {"name": NAME, "port": OLD_PORT, "target": OLD_TARGET}
+
+
+def test_someone_elses_entry_at_the_old_port_is_not_taken_for_iron_jarviss_own(pc):
+    """The record names the target the press sent; an entry that leads
+    elsewhere is not Iron Jarvis's, so the record is forgotten (GONE)."""
+    S._save(S._home(pc.platform), {"name": NAME, "port": OLD_PORT, "target": OLD_TARGET})
+    pc.ts.tcp = {"443": {"HTTPS": True}}
+    pc.ts.web = {f"{NAME}:443": {"Handlers": {"/": {"Proxy": f"http://{PC}:9999"}}}}
+    view = pc.client.get("/phone/secure").json()
+    assert view["stale"] is False and view["words"] == S.GONE and view["taken"] is True, view
+    assert S.recorded(pc.platform) is None
+
+
+def test_the_activity_record_is_written_only_by_the_press_that_changed_the_record(pc):
+    # Tailscale already serves the door; the card's read adopts it.
+    pc.ts.serving_door()
+    assert pc.client.get("/phone/secure").json()["address"] == f"https://{NAME}"
+    r = pc.client.post("/phone/secure", json={"confirm": True})
+    assert r.status_code == 200, r.text
+    assert pc.events == [], "the press changed nothing: no row"
+    assert S.turn_on(pc.platform, confirmed=True)["changed"] is False
+    # Stop: one row; a second Stop finds nothing to stop and writes none.
+    assert pc.client.post("/phone/secure/off").status_code == 200
+    assert pc.client.post("/phone/secure/off").status_code == 200
+    assert [ev.payload for ev in pc.events] == [{"on": False}]
+    # A real Use it: one row.
+    assert pc.client.post("/phone/secure", json={"confirm": True}).status_code == 200
+    assert [ev.payload for ev in pc.events] == [{"on": False}, {"on": True}]
+
+
+def test_two_stops_at_once_write_one_row(pc, monkeypatch):
+    """The second Stop reaches its route while the first is still removing
+    Tailscale's entry: only the press that forgot the record writes a row."""
+    assert pc.client.post("/phone/secure", json={"confirm": True}).status_code == 200
+    pc.events.clear()
+    in_off, release, second_in = threading.Event(), threading.Event(), threading.Event()
+    real_run = pc.ts.run
+    looks: list[int] = []
+
+    def run(argv, timeout):  # noqa: ANN001
+        if argv[-1] == "off":
+            in_off.set()
+            release.wait(10)
+        return real_run(argv, timeout)
+
+    def find() -> str:
+        looks.append(1)
+        if len(looks) == 2:
+            second_in.set()  # the second press is in turn_off, past anything its route read before it
+        return PROGRAM
+
+    monkeypatch.setattr(S, "_run", run)
+    monkeypatch.setattr(S, "find_program", find)
+    codes: list[int] = []
+    first = threading.Thread(target=lambda: codes.append(pc.client.post("/phone/secure/off").status_code))
+    first.start()
+    try:
+        assert in_off.wait(10), "the first Stop did not reach Tailscale"
+        second = threading.Thread(target=lambda: codes.append(pc.client.post("/phone/secure/off").status_code))
+        second.start()
+        assert second_in.wait(10), "the second Stop did not reach its press"
+    finally:
+        release.set()
+    first.join(10)
+    second.join(10)
+    assert codes == [200, 200]
+    assert [ev.payload for ev in pc.events] == [{"on": False}]
+
+
+def test_the_door_reads_the_record_while_a_press_writes_its_file(pc, monkeypatch):
+    """The record's file is written under the press lock alone: a reader (the
+    door, on the event loop) never waits for the disk."""
+    S._save(S._home(pc.platform), {"name": NAME, "port": 8789, "target": TARGET})
+    entered, release = threading.Event(), threading.Event()
+    real_replace = S.os.replace
+
+    def slow_replace(a, b):  # noqa: ANN001
+        if str(b).endswith(S.RECORD_FILE):
+            entered.set()
+            release.wait(10)
+        return real_replace(a, b)
+
+    monkeypatch.setattr(S.os, "replace", slow_replace)
+    writer = threading.Thread(target=lambda: S._save(S._home(pc.platform),
+                                                     {"name": NAME, "port": 8789, "target": TARGET + "/"}))
+    writer.start()
+    try:
+        assert entered.wait(10), "the write did not start"
+        got: list[str] = []
+        reader = threading.Thread(target=lambda: got.append(S.recorded_name(pc.platform, 8789)))
+        reader.start()
+        reader.join(5)
+        alive = reader.is_alive()
+    finally:
+        release.set()
+        writer.join(10)
+    assert not alive, "the reader waited for the press's write"
+    assert got == [NAME]
+    assert S.recorded(pc.platform)["target"] == TARGET + "/"
+
+
+def _handbook_section() -> str:
+    text = (Path(__file__).resolve().parent.parent / "docs" / "HANDBOOK.md").read_text(encoding="utf-8")
+    text = text.replace("\r\n", "\n")
+    start = text.index("\n## Iron Jarvis on your phone's home screen")
+    end = text.index("\n---", start)
+    return text[start:end]
+
+
+def test_no_word_on_screen_is_tailscales_own_name_for_the_network_or_a_port():
+    """G8: one plain name, "your Tailscale network". Every 11-c sentence a
+    person reads: the secure address's words and its ask, chat's lines, the
+    page door, the door's pairing page, and the Handbook section."""
+    from iron_jarvis.daemon import page_doors as P
+    from iron_jarvis.phone import door as DOOR
+
+    words = [v for k, v in vars(S).items() if k.isupper() and isinstance(v, str) and " " in v]
+    words += [S.ask_words(NAME), S.ask_words("")]
+    words += [RP.SECURE_ON, RP.SECURE_OFFER, RP.SECURE_MOVED, RP.LINKS_ON]
+    words += [P.page_step("give my phone a secure address").line, DOOR.LINKED, DOOR.OPEN_AGAIN]
+    words += [_handbook_section()]
+    assert len(words) > 20
+    for w in words:
+        assert "tailnet" not in w.lower(), w
+        assert "443" not in w, w
+
+
+def test_phone_status_says_alerts_carry_a_link_only_when_a_phone_destination_is_set_up(pc):
+    D.store_for(pc.platform).add("Pocket", user_agent="test", address=PHONE)
+    from iron_jarvis.phone import links as L
+
+    assert not L.has_phone_destination(pc.platform)
+    assert RP._status(pc.platform)["alert_links"] is False
+    assert RP.LINKS_ON not in _phone_status_text(pc)
+    pc.platform.notifier.add_channel("pocket", PhoneKind())
+    assert RP._status(pc.platform)["alert_links"] is True
+    assert RP.LINKS_ON in _phone_status_text(pc)

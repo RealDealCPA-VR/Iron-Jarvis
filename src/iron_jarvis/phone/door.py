@@ -38,6 +38,10 @@ D-11.1). In order:
   from the secure address (``phone/secure``: both ends of the socket are
   this PC's one Tailscale address, and the Host is the recorded name,
   :func:`via_secure_address`) is https for the Origin check and the cookie.
+  A page named with a query (an alert's link) asked for with no sign-in goes
+  to ``/pair?why=link&next=<that page>``: the pairing page says why and
+  offers "Open the page" (:func:`linked_page`: a page this door lets a phone
+  open, never another site), which a browser holding the sign-in opens.
 """
 
 from __future__ import annotations
@@ -49,7 +53,7 @@ import os
 import socket
 from http.cookies import SimpleCookie
 from typing import Any, Awaitable, Callable
-from urllib.parse import parse_qs, parse_qsl, urlencode
+from urllib.parse import parse_qs, parse_qsl, quote, urlencode
 
 from . import allowed as A
 from . import devices as D
@@ -92,8 +96,39 @@ TOO_MANY = "Too many tries. Wait a minute and try again."
 ONLY_READS = "Your phone can only open pages here."
 
 
+#: Next leaps 11-c: a link (an alert's, which always names its page with a
+#: query) opened where this phone's sign-in is not: a browser of Telegram's
+#: or Slack's own, or a web mail page whose link the browser opens without
+#: the sign-in (it is sent only from the door's own pages). "Open the page"
+#: opens the same page again from here, so a browser that holds the sign-in
+#: sends it.
+LINKED = (
+    "This browser opened the link without this phone's sign-in. If you added the phone in this browser, "
+    "press Open the page. If not, open the link in the browser you added it in (Telegram and Slack can open "
+    "links in a browser of their own; their menu opens it in yours), or type a new code below."
+)
+OPEN_AGAIN = "Open the page"
+#: ``?why=`` of a link opened without the sign-in, and the page it named.
+WHY_LINK = "link"
+NEXT_MAX = 600
+
 #: What the pairing page says to a phone the door signed out.
-PAIR_WHY = {D.OFF: SWITCHED_OFF, D.IDLE: IDLE_WORDS}
+PAIR_WHY = {D.OFF: SWITCHED_OFF, D.IDLE: IDLE_WORDS, WHY_LINK: LINKED}
+
+
+def linked_page(target: str) -> str:
+    """``target`` when it is a page on this door a phone opens (a path with
+    its query, never another site), else "". Read on both ends: the
+    redirect that names it and the pairing page that links to it."""
+    t = str(target or "")
+    if not t or len(t) > NEXT_MAX or not t.startswith("/") or t.startswith("//") or "\\" in t:
+        return ""
+    if any(ord(c) < 0x21 or ord(c) == 0x7F for c in t):
+        return ""
+    path, _, query = t.partition("?")
+    if path == "/pair" or A.is_asset(path) or path == "/api" or path.startswith("/api/"):
+        return ""
+    return t if A.page_allowed(path, parse_qs(query)) else ""
 
 
 def why_words(why: str) -> str:
@@ -374,14 +409,20 @@ def _page(title: str, body: str) -> bytes:
     ).encode("utf-8")
 
 
-def pair_page(words: str = "") -> bytes:
-    """The pairing page: the six digits and a name for the phone. No script."""
+def pair_page(words: str = "", again: str = "") -> bytes:
+    """The pairing page: the six digits and a name for the phone. No script.
+    ``again`` (11-c): the page a link named, offered as "Open the page" (a
+    plain link from the door's own page, so a browser that holds the sign-in
+    sends it)."""
     warn = f"<p class=\"w\" role=\"alert\">{html.escape(words)}</p>" if words else ""
+    target = linked_page(again)
+    back = (f"<p><a class=\"b\" href=\"{html.escape(target, quote=True)}\">{html.escape(OPEN_AGAIN)}</a></p>"
+            if target else "")
     return _page(
         "Pair this phone with Iron Jarvis",
         "<h1>Pair this phone with Iron Jarvis</h1>"
         "<p class=\"q\">Type the six digits shown on your PC, in Settings › Connections › Your phone.</p>"
-        f"{warn}<form method=\"post\" action=\"/pair\">"
+        f"{warn}{back}<form method=\"post\" action=\"/pair\">"
         "<label for=\"code\">Code from your PC</label>"
         "<input id=\"code\" name=\"code\" inputmode=\"numeric\" autocomplete=\"one-time-code\" maxlength=\"9\" required>"
         "<label for=\"name\">Name this phone</label>"
@@ -684,7 +725,11 @@ class PhoneDoor:
             # ``?why=idle`` (``_no_cookie``) and is told why.
             query = parse_qs((scope.get("query_string") or b"").decode("latin-1"))
             why = (query.get("why") or [""])[-1]
-            await _html(send, 200, pair_page(PAIR_WHY.get(why, "")))
+            # 11-c: a link opened without the sign-in (``?why=link``) is
+            # offered again as "Open the page" (only a page this door lets
+            # a phone open, ``linked_page``).
+            again = (query.get("next") or [""])[-1] if why == WHY_LINK else ""
+            await _html(send, 200, pair_page(PAIR_WHY.get(why, ""), again=again))
             return
         if method != "POST":
             await _html(send, 405, pair_page(ONLY_READS))
@@ -758,9 +803,17 @@ class PhoneDoor:
         if A.is_asset(path):
             await _plain(send, 401, words)
             return
+        where = b"/pair" + (f"?why={why}".encode() if why in (D.OFF, D.IDLE) else b"")
+        if why not in (D.OFF, D.IDLE):
+            # 11-c: a page named with a query (an alert's link) opened with
+            # no sign-in: the pairing page says why and offers it again.
+            query = (scope.get("query_string") or b"").decode("latin-1")
+            target = linked_page(f"{path}?{query}") if query else ""
+            if target:
+                where = f"/pair?why={WHY_LINK}&next={quote(target, safe='')}".encode("latin-1")
         await send({
             "type": "http.response.start", "status": 303,
-            "headers": [(b"location", b"/pair" + (f"?why={why}".encode() if why in (D.OFF, D.IDLE) else b"")),
+            "headers": [(b"location", where),
                         (b"cache-control", b"no-store"), (b"content-length", b"0"),
                         *([clear_cookie_header()] if clear else [])],
         })

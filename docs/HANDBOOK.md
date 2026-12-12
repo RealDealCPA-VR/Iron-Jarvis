@@ -382,31 +382,42 @@ home screen with its own icon.
   keeps its title-only line, with the link. An alert about a page the phone
   does not open yet (an agent run's own page, Build) has no link. A schedule
   set up from a chat ends its line with that chat's link.
-- **On the home screen.** Once Iron Jarvis opens on your phone, **Add to
-  Home Screen** in the phone's browser (on an iPhone: Share, then Add to
-  Home Screen) puts it there with the app's own icon, and it opens full
-  screen. An iPhone keeps a home-screen app's sign-in apart from Safari's,
-  so the first time you open it from the home screen it may ask you to add
-  the phone again: press **Add your phone** on your PC and type the new code
-  in it. A link in an alert opens in the phone's browser, signed in there.
+- **When a link opens the pairing page.** A link opens Iron Jarvis in the
+  browser you added the phone in. Telegram and Slack can open links in a
+  browser of their own, and a link in web mail opens without the phone's
+  sign-in; then the pairing page says so and offers **Open the page**, which
+  opens it where you are signed in. In Telegram or Slack, open the link from
+  its menu in your phone's own browser, or type a new code there to add that
+  browser too.
+- **On the home screen.** **Add to Home Screen** in the phone's browser (on
+  an iPhone: Share, then Add to Home Screen) puts Iron Jarvis there with the
+  app's own icon, and it opens full screen. An iPhone keeps a home-screen
+  app's sign-in apart from Safari's: open Iron Jarvis from the icon and type
+  the code from your PC there (press **Add your phone** on your PC for a new
+  code). The card says so under the code.
 - **A secure address (optional).** Iron Jarvis opens on your phone at a
-  plain address inside your tailnet; Tailscale already encrypts it. To use
-  an https address instead, press **Use a secure address** on **Settings ›
-  Connections › Your phone**. It first shows the address, for example
-  `https://desk.your-tailnet.ts.net`, and says that your PC's name then
-  appears in public certificate records, where anyone can read it; only
-  **Use it** goes on. Tailscale then gives the door for your phone that
-  address (inside your tailnet only), the card shows it, and Add your phone
-  leads there. Alerts then link to the secure address, so add each phone
-  again there (a phone added before still opens the plain address). It
-  needs Tailscale's **HTTPS Certificates** turned on in its admin console;
-  when Tailscale is missing, not running, has no name for your PC, or
-  already uses that https port for something else, the card says so and
-  nothing is changed. **Stop using the secure address** asks once and
-  removes only that address (if you made Tailscale serve more there, it
-  says so and leaves it); phones open the plain address again. Chat says
-  whether the secure address is in use ("is my phone connected?") and opens
-  the card for it; the press itself is yours.
+  plain address on your Tailscale network; Tailscale already encrypts it. To
+  use an https address instead, press **Use a secure address** on
+  **Settings › Connections › Your phone**. It first shows the address, for
+  example `https://desk.tail1234.ts.net`, and says that your PC's name then
+  appears in public certificate records, where anyone can read it; nothing
+  runs until you press **Use it**. Tailscale then gives the door for your
+  phone that address (it works on your Tailscale network), the card shows
+  it, and Add your phone leads there. Alerts then link to the secure
+  address, so add each phone again there (a phone added before still opens
+  the plain address). It needs Tailscale's **HTTPS Certificates** turned on
+  in its admin console; when Tailscale is not running, has no name for your
+  PC, has HTTPS Certificates off, or already gives that https address to
+  something else, the press says so and nothing is changed. **Stop using the
+  secure address** asks once and removes that address and nothing else of
+  Tailscale's (if you made Tailscale serve more there, it says so and leaves
+  it); phones open the plain address again. If the door for your phone moves
+  to another port afterwards, the card says the secure address still leads
+  to the old one and offers Stop; then press **Use a secure address** again.
+  Chat says whether the secure address is in use ("is my phone connected?"),
+  names the press when the card shows it, and opens the card; the press
+  itself is yours. Chat says alerts carry the link when a phone destination
+  is set up.
 
 ---
 

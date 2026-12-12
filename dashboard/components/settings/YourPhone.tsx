@@ -16,7 +16,8 @@
  * 4. Next leaps 11-c, the secure address (optional): "Use a secure address"
  *    shows what it does first (the PC's name then appears in public
  *    certificate records) and runs only on "Use it"; "Stop using the secure
- *    address" asks once. Read (GET /phone/secure, which asks Tailscale) only
+ *    address" asks once (also on the row of an address left at the door's
+ *    old port, `stale`). Read (GET /phone/secure, which asks Tailscale) only
  *    while the door is open with Tailscale, once, and after its presses.
  *
  * Reads: on mount, after the daemon comes back, after a press, on a
@@ -307,7 +308,9 @@ export function YourPhone() {
         const got = decodeSecure(await get<unknown>("/phone/secure"));
         if (!live) return;
         setSecure(got);
-        if (got.words) setNote(got.words);
+        // A secure address left at the door's old port says its words on
+        // its own row (with Stop), not in the note.
+        if (got.words && !got.stale) setNote(got.words);
         // Tailscale put the record right (it stopped serving, or serves it
         // now): the card's own view follows.
         if (got.address !== shownRef.current) void load();
@@ -321,8 +324,9 @@ export function YourPhone() {
   }, [doorReady, epoch, load]);
 
   async function secureOn() {
-    // Without a name or https certificates the press asks the PC, which
-    // answers in words and runs nothing; with them the card shows the ask.
+    // With Tailscale stopped, or without a name or https certificates, the
+    // press asks the PC, which answers in words and runs nothing; with them
+    // the card shows the ask.
     if (secure && secure.ask && secure.https) {
       setAsking(true);
       return;
@@ -472,6 +476,21 @@ export function YourPhone() {
                   confirmLabel={SECURE_STOP_CONFIRM}
                   title={SECURE_STOP}
                   testId="phone-secure-stop"
+                  disabled={busy}
+                  onConfirm={secureOff}
+                />
+              </div>
+            )}
+            {doorReady && !view.secureAddress && secure?.stale && (
+              <div className="flex flex-wrap items-center gap-2" data-testid="phone-secure-stale">
+                <p className="min-w-0 flex-1 break-words text-zinc-300" data-testid="phone-secure-stale-line">
+                  {secure.words}
+                </p>
+                <ConfirmButton
+                  label={SECURE_STOP}
+                  confirmLabel={SECURE_STOP_CONFIRM}
+                  title={SECURE_STOP}
+                  testId="phone-secure-stale-stop"
                   disabled={busy}
                   onConfirm={secureOff}
                 />

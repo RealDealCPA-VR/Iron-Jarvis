@@ -48,9 +48,18 @@ PRESS_TO_UNDO = (
 FROM_PHONE_UNDO = "A switched-off phone is let in again on your PC, not from a phone. Nothing was changed."
 #: Next leaps 11-c: the secure address, and the alerts' links.
 SECURE_ON = "Phones open it at its secure address, https://{name}."
+#: Said only when the card shows that press (``dashboard/lib/yourPhone.
+#: canOfferSecure``: the door is open with Tailscale and the tailscale
+#: program is on this PC); the shared table is
+#: ``dashboard/__tests__/fixtures/secure-offer-11c.json``.
 SECURE_OFFER = (
-    f"For an https address inside your tailnet, press Use a secure address in {PLACE}: it asks first, "
+    f"For an https address on your Tailscale network, press Use a secure address in {PLACE}: it asks first, "
     "because your PC's name then appears in public certificate records."
+)
+#: The record names an address given to the door before its port changed.
+SECURE_MOVED = (
+    f"The secure address was made for the door's old port, so phones cannot use it now. {PLACE} says what to "
+    "press."
 )
 LINKS_ON = "Alerts on your phone destination end with a link that opens their page on a paired phone."
 SCAN_CHARS = 2000
@@ -119,16 +128,30 @@ def _status(platform: Any) -> dict[str, Any]:
     state = door.view() if door is not None else {"running": False, "error": ""}
     running = bool(state.get("running"))
     port = getattr(door, "port", None) if door is not None else None
+    on = bool(getattr(cfg, "phone_access", False))
+    tailscale = bool(N.tailscale_addresses())
+    # 11-c: the secure address (the record only: never a Tailscale call from
+    # chat). ``secure_moved``: the record names the door's old port.
+    rec = S.recorded(platform) if running and port else None
+    secure = str(rec.get("name") or "") if rec and int(rec.get("port") or 0) == int(port or 0) else ""
+    moved = bool(rec) and not secure
+    # The card offers "Use a secure address" only while the door is open with
+    # Tailscale and the tailscale program is on this PC (a look at PATH and a
+    # few known places, never a call to Tailscale), so chat names that press
+    # only then.
+    can_offer = on and running and tailscale and not rec and bool(S.find_program())
     return {
-        "on": bool(getattr(cfg, "phone_access", False)),
+        "on": on,
         "running": running,
         "error": state.get("error") or "",
-        "tailscale": bool(N.tailscale_addresses()),
+        "tailscale": tailscale,
         "phones": _store(platform).list(),
-        # 11-c: the secure address (the record only: never a Tailscale call
-        # from chat) and whether alerts carry the link now.
-        "secure_address": (S.recorded_name(platform, port) if running and port else ""),
-        "alert_links": bool(L.door_address(platform)),
+        "secure_address": secure,
+        "secure_moved": moved,
+        "secure_offer": can_offer,
+        # Alerts carry the link only on a phone destination, so this is said
+        # only when one is set up and a link would open now.
+        "alert_links": L.has_phone_destination(platform) and bool(L.door_address(platform)),
     }
 
 
@@ -189,7 +212,9 @@ class PhoneStatusTool(Tool):
         lines = [head, *(_line(p) for p in phones)] if phones else [head, NO_PHONES]
         if st.get("secure_address"):
             lines.append(SECURE_ON.format(name=st["secure_address"]))
-        elif st["on"] and st["running"]:
+        elif st.get("secure_moved"):
+            lines.append(SECURE_MOVED)
+        elif st.get("secure_offer"):
             lines.append(SECURE_OFFER)
         if st.get("alert_links"):
             lines.append(LINKS_ON)

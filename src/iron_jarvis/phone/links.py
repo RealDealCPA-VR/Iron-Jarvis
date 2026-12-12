@@ -244,3 +244,15 @@ def is_phone_destination(channel: Any) -> bool:
     if channel is None:
         return False
     return str(getattr(channel, "name", "") or "") in PHONE_KINDS
+
+
+def has_phone_destination(platform: Any) -> bool:
+    """Is any destination set up on this PC a phone destination (so an alert
+    could carry the link at all)? Never raises."""
+    try:
+        notifier = getattr(platform, "notifier", None)
+        if notifier is None:
+            return False
+        return any(is_phone_destination(notifier.get(n)) for n in notifier.channels())
+    except Exception:  # noqa: BLE001 — cannot tell: say nothing of links
+        return False

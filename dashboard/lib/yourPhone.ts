@@ -51,9 +51,11 @@ export const ON_YOUR_PC = "Open this on your PC";
 /** The events that change what the card shows (core/events.py). */
 export const PHONE_EVENT_TYPES = ["phone.paired", "phone.changed", "phone.code_ended", "phone.secure_address"];
 
-/** Next leaps 11-c: "Add to Home Screen", said once under the code. */
+/** Next leaps 11-c: "Add to Home Screen", said once under the code. An
+ *  iPhone keeps a home-screen app's sign-in apart from Safari's, so there
+ *  the code is typed in the app opened from the icon. */
 export const HOME_SCREEN_TIP =
-  "Once it opens on your phone, Add to Home Screen in the phone's browser (Share on an iPhone) puts Iron Jarvis there with its icon.";
+  "Add to Home Screen in the phone's browser (Share on an iPhone) puts Iron Jarvis there with its icon. On an iPhone, open it from the icon and type the code there: it keeps its own sign-in.";
 
 /** Next leaps 11-c: the secure address (phone/secure.py; GET /phone/secure). */
 export const SECURE_LABEL = "Use a secure address";
@@ -61,16 +63,16 @@ export const SECURE_YES = "Use it";
 export const SECURE_NO = "Not now";
 export const SECURE_STOP = "Stop using the secure address";
 export const SECURE_STOP_CONFIRM = "Stop it?";
-export const SECURE_HINT = "An https address inside your tailnet, from Tailscale. It asks first.";
+export const SECURE_HINT = "An https address on your Tailscale network. It asks first.";
 
 export interface SecureView {
   /** The tailscale program is on this PC. */
   program: boolean;
   /** Tailscale runs and is signed in. */
   running: boolean;
-  /** This PC's name in the tailnet ("" when Tailscale gave none). */
+  /** This PC's name on the Tailscale network ("" when Tailscale gave none). */
   name: string;
-  /** The tailnet gives this PC https certificates. */
+  /** The Tailscale network gives this PC https certificates. */
   https: boolean;
   /** "https://<name>" while the door has its secure address, else "". */
   address: string;
@@ -78,6 +80,9 @@ export interface SecureView {
   words: string;
   /** What the card says before anything is run, or "". */
   ask: string;
+  /** Tailscale's entry (Iron Jarvis's own, by its record) still leads to
+   *  the door's old port: the card offers Stop, never Use. */
+  stale: boolean;
 }
 
 /** GET /phone/secure (and its presses), read safely: anything missing reads
@@ -93,13 +98,18 @@ export function decodeSecure(raw: unknown): SecureView {
     address: address.startsWith("https://") ? address : "",
     words: str(r.words),
     ask: str(r.ask),
+    stale: r.stale === true,
   };
 }
 
-/** Is there a secure address to offer (Tailscale is here, runs and named
- *  this PC), with none in use yet? */
+/** Is "Use a secure address" offered? Whenever the tailscale program is on
+ *  this PC and no address is in use (or left at the door's old port): a
+ *  Tailscale that is stopped, has no name for this PC or no https
+ *  certificates is said in words by the press, which runs nothing. Chat names
+ *  the press on the same terms (settings/records_phone.SECURE_OFFER; the
+ *  shared table is __tests__/fixtures/secure-offer-11c.json). */
 export function canOfferSecure(s: SecureView | null): boolean {
-  return !!s && s.program && s.running && !!s.name && !s.address;
+  return !!s && s.program && !s.address && !s.stale;
 }
 
 /** The line while the secure address is in use. */

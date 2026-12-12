@@ -1,8 +1,8 @@
 /**
  * Next leaps 11-c: "Add to Home Screen" gives a real Iron Jarvis icon.
  *
- *  - The manifest names 192 and 512 px PNG icons (Android draws a PNG); the
- *    SVG stays for the browsers that read it.
+ *  - The manifest names 192 and 512 px PNG icons (Android draws a PNG),
+ *    listed before the SVG, which stays for the browsers that read it.
  *  - The layout names an apple-touch-icon (iOS never uses the SVG).
  *  - Each icon is a file of `public/` (made by scripts/make_phone_icons.py;
  *    `tests/test_leap11c_home_screen.py` checks its pixels and that the door
@@ -36,6 +36,16 @@ describe("the home-screen icons", () => {
     }
     expect(manifest().start_url).toBe("/");
     expect(manifest().display).toBe("standalone");
+  });
+
+  it("lists the PNGs before the SVG (a browser that takes the first icon it can draw gets a PNG)", () => {
+    const srcs = (manifest().icons ?? []).map((i) => i.src);
+    const svg = srcs.indexOf("/icon.svg");
+    expect(svg).toBeGreaterThanOrEqual(0);
+    expect(srcs.indexOf("/icon-192.png")).toBeGreaterThanOrEqual(0);
+    expect(srcs.indexOf("/icon-192.png")).toBeLessThan(svg);
+    expect(srcs.indexOf("/icon-512.png")).toBeGreaterThanOrEqual(0);
+    expect(srcs.indexOf("/icon-512.png")).toBeLessThan(svg);
   });
 
   it("the layout names the apple-touch-icon, a 180 px file of public/", () => {
