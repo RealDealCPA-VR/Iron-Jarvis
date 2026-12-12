@@ -6506,6 +6506,7 @@ const TOOL_WORDS_BUILTIN = {
   jarvis_task_check: "check on a task another app handed in",
   jarvis_task_start: "start a task another app handed in",
   jarvis_task_stop: "stop a task another app handed in",
+  jarvis_workflow_start: "run a saved workflow another app asked for",
   kept_result_read: "read more of a long result",
   lesson_add: "add a lesson to your preferences",
   list_agents: "list the agents",
@@ -6730,6 +6731,44 @@ function askTaskWords(ask) {
   return flat.length > 80 ? `${flat.slice(0, 79).trimEnd()}…` : flat;
 }
 
+// Next leaps 44-b: the apps that can ask through the tools door, by the
+// daemon's id (mcpserver/apps.LABELS; the bell's lib/appTasks APP_LABELS).
+const DOOR_APP_LABELS = { "claude-desktop": "Claude desktop", "claude-code": "Claude Code", codex: "Codex" };
+//: The tool an app asks to run a saved workflow with (app_work.TOOL_WORKFLOW).
+const DOOR_APP_WORKFLOW_TOOL = "jarvis_workflow_start";
+
+// The door an ask came through (`mcp:<grant>`), or null for any other ask:
+// {title, sentence, where, target}. The sentence is the daemon's own (`why`,
+// masked and cut there), cut again to one short line.
+function doorOfAsk(ask) {
+  const sid = ask && typeof ask.session_id === "string" ? ask.session_id : "";
+  if (!sid.startsWith("mcp:")) return null;
+  const grant = sid.slice("mcp:".length);
+  const raw = ask && typeof ask.why === "string" ? ask.why : "";
+  // eslint-disable-next-line no-control-regex
+  const flat = raw.replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim();
+  const sentence = flat.length > 200 ? `${flat.slice(0, 199).trimEnd()}…` : flat;
+  if (grant.startsWith("app:")) {
+    const label = DOOR_APP_LABELS[grant.slice("app:".length)] || "Another app";
+    const workflow = ask.tool === DOOR_APP_WORKFLOW_TOOL;
+    return {
+      title: `${label} is asking permission`,
+      sentence,
+      where: workflow ? "Workflows" : "Other tools",
+      target: { href: workflow ? "/workflows" : "/chat" },
+    };
+  }
+  if (grant.startsWith("code:")) {
+    return {
+      title: "A coding tool is asking permission",
+      sentence,
+      where: "the coding session",
+      target: { href: `/terminals?view=code&code=${encodeURIComponent(grant.slice("code:".length))}` },
+    };
+  }
+  return { title: "A coding tool is asking permission", sentence, where: "the terminal", target: { paneId: grant } };
+}
+
 // WHAT TO SAY, and to whom — pure, so the schedule is testable without toasts.
 // While a window is open the page's bell owns the announcing: the ask is still
 // RECORDED here (so closing the window later does not re-announce it), but
@@ -6769,7 +6808,14 @@ function planAskNotifications(seen, approvals, now, windowOpen) {
     // window says what the run is, not only what it wants to do.
     const task = isChat ? "" : askTaskWords(ask);
     const summary = task ? `${plainAskSummary(ask)} for “${task}”` : plainAskSummary(ask);
-    const sessionId = !isChat && typeof ask.session_id === "string" ? ask.session_id : "";
+    // Next leaps 44-b: an ask through Iron Jarvis's tools door is filed under
+    // `mcp:<grant>`: a connected app (`mcp:app:<app>`, its ask to run a saved
+    // workflow), a Build › Code session (`mcp:code:<id>`) or a Build terminal
+    // (`mcp:<pane>`). It is no run (there is no /sessions/mcp:… page): it says
+    // who asks, in the daemon's own sentence, and opens where that is, as the
+    // bell's door card does.
+    const door = !isChat ? doorOfAsk(ask) : null;
+    const sessionId = !isChat && !door && typeof ask.session_id === "string" ? ask.session_id : "";
     const threadId = isChat && typeof ask.thread_id === "string" ? ask.thread_id : "";
     // v1.372.0: a Build session's HELPER agent names the session it works
     // for (`build_session`); its click opens THAT session (Chat › Code), where
@@ -6778,11 +6824,13 @@ function planAskNotifications(seen, approvals, now, windowOpen) {
       !isChat && typeof ask.build_session === "string" ? ask.build_session.trim() : "";
     // v1.357.0 (G76): the canon's words — the click opens the RUN that is
     // waiting (the bell's "Open run"), never the retired "job".
-    const where = isBuild || isApp || helperOf ? "the session" : isChat ? "the chat" : "the run";
+    const where = door ? door.where : isBuild || isApp || helperOf ? "the session" : isChat ? "the chat" : "the run";
     // A chat parked on an app's question names no tool: say what to do, not
     // "use a tool".
     const what = isChat && !hasTool ? "" : `${summary} — `;
-    const target = isApp
+    const target = door
+      ? door.target
+      : isApp
       ? { href: `/terminals?view=code&code=${encodeURIComponent(appId)}` }
       : isBuild
       ? { chat: true, build: true, threadId }
@@ -6799,14 +6847,18 @@ function planAskNotifications(seen, approvals, now, windowOpen) {
           id,
           sessionId,
           ...target,
-          title: isApp
+          title: door
+            ? door.title
+            : isApp
             ? `${appName} is waiting for your OK`
             : isBuild
             ? "A coding session is waiting for your OK"
             : isChat
               ? "A chat is waiting for your OK"
               : "Jarvis is waiting for you",
-          body: what ? `${what}click to open ${where}.` : `Click to open ${where}.`,
+          body: door && door.sentence
+            ? `${door.sentence} Click to open ${where}.`
+            : what ? `${what}click to open ${where}.` : `Click to open ${where}.`,
         });
         rec.sent = 1;
       }

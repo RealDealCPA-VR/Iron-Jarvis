@@ -182,7 +182,7 @@ function runs.
 | `connectors` | connections | 7 | **7**: capability_search, daemon, mcp, onboarding, settings, terminals, tools | core, mcp | daemon, detections, ltm, providers, tools |
 | `deliverables` | chat | 5 | **7**: agents, checks, daemon, desktop, harness, reflex, tools | core | detections |
 | `ltm` | memory | 16 | **7**: brain, connectors, daemon, memory, platform, providers, settings | core, documents, tools | detections, mcp, providers |
-| `mcpserver` | connections | 7 | **7**: agents, daemon, hosted, onboarding, platform, settings, workmap | __init__, core, hosted, mcp, tools, workmap | agents, browser, computeruse, daemon, detections, platform, projects |
+| `mcpserver` | connections | 7 | **7**: agents, daemon, hosted, onboarding, platform, settings, workmap | __init__, core, hosted, mcp, tools, workmap | agents, browser, computeruse, daemon, detections, platform, projects, workflows |
 | `personas` | memory | 5 | **7**: agents, daemon, fleet, guide, harness_bench, platform, settings | core | none |
 | `profile` | memory | 8 | **7**: agents, core, daemon, learning, memory, platform, settings | core | detections, iron_proxy, learning, terminals |
 | `webhooks` | automations | 7 | **7**: comm, daemon, integrations, peers, platform, scheduling, settings | core, tools | reflex, settings, triggers |

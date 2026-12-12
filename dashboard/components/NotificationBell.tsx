@@ -1899,6 +1899,10 @@ export interface DoorAsk {
   terminal: string;
   /** The Build › Code session's id ("" for a terminal). */
   codeSession: string;
+  /** Next leaps 44-b: the connected app that asks (`mcp:app:<app>`, e.g.
+   *  "claude-desktop": Claude desktop asks to run a saved workflow).
+   *  Absent for a terminal or a Build › Code session. */
+  app?: string;
 }
 
 const DOOR_PREFIX = "mcp:";
@@ -1909,6 +1913,9 @@ export function doorAskOf(sessionId: string, why: unknown): DoorAsk | null {
   if (!sessionId.startsWith(DOOR_PREFIX)) return null;
   const grant = sessionId.slice(DOOR_PREFIX.length);
   const sentence = typeof why === "string" ? why.trim() : "";
+  // 44-b: an app's grant is `app:<app>`, the same shape as its tasks' origin.
+  const app = appOfOrigin(grant);
+  if (app) return { sentence, terminal: "", codeSession: "", app };
   return grant.startsWith(DOOR_CODE_PREFIX)
     ? { sentence, terminal: "", codeSession: grant.slice(DOOR_CODE_PREFIX.length) }
     : { sentence, terminal: grant, codeSession: "" };
@@ -1917,28 +1924,50 @@ export function doorAskOf(sessionId: string, why: unknown): DoorAsk | null {
 /** The door card's title. */
 export const DOOR_TITLE = "A coding tool is asking permission";
 
+/** The title of a door card: the app by name when an app asks (44-b). */
+export function doorTitle(door: DoorAsk): string {
+  return door.app ? `${appLabel(door.app)} is asking permission` : DOOR_TITLE;
+}
+
+/** Who waits on a door card, as a sentence starts. */
+function doorAsker(door?: DoorAsk): string {
+  return door?.app ? appLabel(door.app) : "The coding tool";
+}
+
 /** What the door card says the tool wants, with no sentence from the daemon
  *  (an older one): the tool in plain words, never "An agent run". */
 export function doorAskWords(ask: { tool: string; door?: DoorAsk }): string {
   const said = ask.door?.sentence ?? "";
-  return said || `A coding tool wants to ${askPhrase(ask.tool)}.`;
+  if (said) return said;
+  return ask.door?.app
+    ? `${appLabel(ask.door.app)} wants to ${askPhrase(ask.tool)}.`
+    : `A coding tool wants to ${askPhrase(ask.tool)}.`;
 }
 
-/** How long the coding tool waits for the answer: the daemon's own number
- *  (it cannot wait longer than the tool waits for its reply). */
-export function doorWaitLine(timeoutS?: number): string {
+/** How long the coding tool (or the app) waits for the answer: the daemon's
+ *  own number (it cannot wait longer than the tool waits for its reply). */
+export function doorWaitLine(timeoutS?: number, door?: DoorAsk): string {
+  const who = doorAsker(door);
   return timeoutS && timeoutS > 0
-    ? `The coding tool waits ${Math.round(timeoutS)} seconds for your answer, then nothing is done.`
-    : "The coding tool is waiting for you.";
+    ? `${who} waits ${Math.round(timeoutS)} seconds for your answer, then nothing is done.`
+    : `${who} is waiting for you.`;
 }
 
-/** Where a door ask opens: the Build › Code session, else the terminal. */
-export function doorAskHref(door: DoorAsk): string {
+/** 44-b: the tool an app asks to run a saved workflow with
+ *  (`mcpserver/app_work.TOOL_WORKFLOW`). */
+export const APP_WORKFLOW_TOOL = "jarvis_workflow_start";
+
+/** Where a door ask opens: the Build › Code session, else the terminal; an
+ *  app's ask to run a saved workflow opens Workflows, any other app ask the
+ *  place its row is (Other tools, at the foot of the chat list). */
+export function doorAskHref(door: DoorAsk, tool = ""): string {
+  if (door.app) return tool === APP_WORKFLOW_TOOL ? "/workflows" : "/chat";
   return door.codeSession ? buildCodeHref(door.codeSession) : paneWaitingHref({ id: door.terminal });
 }
 
 /** The words of that link. */
-export function doorOpenWords(door: DoorAsk): string {
+export function doorOpenWords(door: DoorAsk, tool = ""): string {
+  if (door.app) return tool === APP_WORKFLOW_TOOL ? "Open Workflows" : "Open Other tools";
   return door.codeSession ? "Open the coding session" : "Open the terminal";
 }
 
@@ -2215,7 +2244,7 @@ export function newAskWords(
 function agentAskHref(ask: PendingAgentApproval): string | null {
   // MC2: a coding tool's ask opens its terminal or coding session, never a
   // run page (it is no run: /sessions/mcp:… is a page that does not exist).
-  if (ask.door) return doorAskHref(ask.door);
+  if (ask.door) return doorAskHref(ask.door, ask.tool);
   if (ask.missionId) return missionPath(ask.missionId, ask.projectId ?? "");
   if (ask.buildSession) return buildSessionHref(ask.buildSession);
   return ask.sessionId ? `/sessions/${encodeURIComponent(ask.sessionId)}` : null;
@@ -2248,7 +2277,9 @@ function AgentApprovalRow({
   // Next leaps 44-a: a task another AI app handed in (`app:<app>`) carries
   // "Stop requests from <app>" on its card: it turns that app's switch off,
   // and the daemon declines this card (and the app's other waiting ones).
-  const fromApp = appOfOrigin(ask.origin);
+  // 44-b: and an app's own ask through the tools door (its ask to run a
+  // saved workflow): the same press, the same switch.
+  const fromApp = appOfOrigin(ask.origin) || ask.door?.app || "";
 
   async function stopRequests() {
     if (busy || !fromApp) return;
@@ -2309,7 +2340,7 @@ function AgentApprovalRow({
         </span>
         <div className="min-w-0 flex-1">
           <span className="block text-sm font-medium text-zinc-100">
-            {door ? DOOR_TITLE : "An agent is asking permission"}
+            {door ? doorTitle(door) : "An agent is asking permission"}
           </span>
           <p data-testid="bell-approval-line" className="mt-0.5 text-[12px] leading-snug text-tone-warn">
             {door ? (
@@ -2317,7 +2348,7 @@ function AgentApprovalRow({
                 <span data-testid="bell-door-line" title={`The exact tool: ${ask.tool}`}>
                   {doorAskWords(ask)}
                 </span>{" "}
-                {doorWaitLine(ask.timeoutS)}
+                {doorWaitLine(ask.timeoutS, door)}
               </>
             ) : planAsk ? (
               // v1.350.0: the plan approval is not a tool to run.
@@ -2467,10 +2498,10 @@ function AgentApprovalRow({
             // MC2: the terminal or coding session that asks.
             <Link
               data-testid="bell-door-open"
-              href={doorAskHref(door)}
+              href={doorAskHref(door, ask.tool)}
               className="mt-1 inline-block text-[12px] text-accent-soft transition-colors hover:text-accent"
             >
-              {doorOpenWords(door)} →
+              {doorOpenWords(door, ask.tool)} →
             </Link>
           ) : null}
           <span className="mt-1 flex items-center gap-1.5 font-mono text-[10px] text-zinc-600 empty:hidden">
@@ -2527,7 +2558,9 @@ function AgentAnsweredRow({
           className="min-w-0 flex-1 pt-1.5 text-[12px] leading-snug text-zinc-300"
         >
           {/* MC2: a coding tool's ask is no run: its own words and link. */}
-          {ask.door && outcome === "approved" ? "Allowed once. The coding tool carries on" : answeredLine(outcome)}
+          {ask.door && outcome === "approved"
+            ? `Allowed once. ${ask.door.app ? appLabel(ask.door.app) : "The coding tool"} carries on`
+            : answeredLine(outcome)}
           {outcome === "approved" && !href ? "." : null}
           {outcome === "approved" && href ? (
             <>
@@ -2537,7 +2570,7 @@ function AgentAnsweredRow({
                 href={href}
                 className="text-accent-soft transition-colors hover:text-accent"
               >
-                {ask.door ? doorOpenWords(ask.door) : "Open run"}
+                {ask.door ? doorOpenWords(ask.door, ask.tool) : "Open run"}
               </Link>
             </>
           ) : null}

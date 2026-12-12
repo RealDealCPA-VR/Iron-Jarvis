@@ -1241,8 +1241,9 @@ class WorkflowEngine:
 
         ``started_by`` (v1.352.0): ``STARTED_BY_PERSON`` when a person pressed
         Run — the record carries it, so the run's agent steps (and a resume
-        of it) are admitted under Emergency stop. Every other door leaves it
-        ``""``.
+        of it) are admitted under Emergency stop. A rule's start names the
+        rule (``rule:…``) and another app's the app (``app:<app>``, next
+        leaps 44-b); neither is admitted. Every other door leaves it ``""``.
 
         ``rehearsal_id`` (leap 06-b): this run is a REHEARSAL
         (``tools/rehearsal_runs``, the only caller that passes it). It is
@@ -1284,9 +1285,12 @@ class WorkflowEngine:
             # ``triggers/starts.rule_started_by``), so its end never starts
             # that rule again and a run_ended rule's run starts no other.
             # Only the person's mark admits a run under Emergency stop.
+            # Next leaps 44-b: a run another app asked for, and the owner
+            # allowed on its card, names that app ("app:<app>",
+            # ``mcpserver/app_work``); it runs as a schedule's would.
             started_by=(
                 STARTED_BY_PERSON if started_by == STARTED_BY_PERSON
-                else started_by[:120] if str(started_by or "").startswith("rule:")
+                else started_by[:120] if str(started_by or "").startswith(("rule:", "app:"))
                 else ""
             ),
             # Idea 39 (39-a): run from a chat, its end is reported there.

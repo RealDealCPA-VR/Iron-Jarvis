@@ -330,7 +330,10 @@ MCP_APP_LINE = (
     "user's clients is kept inside Iron Jarvis and is never shared with other apps. "
     # Next leaps 44-a: the one sentence for the "work" box (its tools say it too).
     "When the user asks you to have Jarvis do something and jarvis_task_start is in your tools, "
-    "start it with jarvis_task_start and wait for the result with jarvis_task_check."
+    "start it with jarvis_task_start and wait for the result with jarvis_task_check. "
+    # Next leaps 44-b: one sentence for the saved workflows (its tool says it too).
+    "When the user asks Jarvis to run one of their saved workflows, call jarvis_workflow_start with "
+    "its name; Iron Jarvis asks the user first, every time."
 )
 
 #: The instructions are a SNAPSHOT, and say so (v1.238.0 review). MCP gives a
@@ -845,6 +848,13 @@ def door_asker_words(d, pane_id: str) -> str:
     from ..hosted.jarvis_tools import session_of
 
     platform = getattr(d, "platform", None)
+    app = app_of_grant(pane_id)
+    if app:
+        # Next leaps 44-b: a connected app (Claude desktop, Claude Code, Codex)
+        # asks by its own name, never as "A Build terminal".
+        from .apps import LABELS
+
+        return LABELS.get(app, app)
     try:
         code = session_of(pane_id)
         if code:
@@ -1031,8 +1041,46 @@ async def _ask_the_user(d, tool, name: str, perm: str, arguments: dict[str, Any]
         safe = tool.redact_args(arguments) if tool is not None else dict(arguments)
     except Exception:  # noqa: BLE001 - a redactor must never decide the call
         safe = {}
-    session_id = harness_session_id(pane_id)
     why = door_card_words(d, tool, name, safe, pane_id)
+    answer = await ask_once(platform, name, safe, pane_id, why)
+    if answer == ASK_ALLOWED:
+        # BOTH names, because the engine authorises on ``perm_key()`` while the
+        # roster gate matches on the tool NAME (the v1.187.0 lesson). This one
+        # call only, whatever wider answer arrived (MC2).
+        return "", {name, perm}
+    if answer == ASK_DENIED:
+        return MCP_ASK_DENIED_MESSAGE, set()
+    if answer == ASK_NO_SURFACE:
+        return MCP_NO_ASK_SURFACE_MESSAGE, set()
+    return MCP_ASK_TIMEOUT_MESSAGE, set()
+
+
+#: What :func:`ask_once` answers.
+ASK_ALLOWED = "once"
+ASK_DENIED = "deny"
+ASK_TIMED_OUT = "timeout"
+ASK_NO_SURFACE = ""
+
+
+async def ask_once(platform, name: str, safe: dict[str, Any], pane_id: str, why: str) -> str:
+    """THE door's card (MC2), for every caller: file ONE ask under the
+    caller's ledger session (``harness_session_id(pane_id)``), "Allow once"
+    and "Deny" only (``once_only``), with ``why`` as its one sentence;
+    announce it as ``approval.requested`` (the bell lists only announced
+    asks); wait at most :data:`MCP_APPROVAL_TIMEOUT_S`; drop it; announce the
+    answer. Returns :data:`ASK_ALLOWED` for any Allow (a wider answer is
+    honoured as once), :data:`ASK_DENIED`, :data:`ASK_TIMED_OUT`, or
+    :data:`ASK_NO_SURFACE` when this install has no approval registry.
+    ``safe`` must already be redacted (the event row keeps it).
+
+    Callers: :func:`_ask_the_user` (an ask-tier tool through the door) and a
+    tool that asks on its own card every time whatever its tier (next leaps
+    44-b, ``app_work.jarvis_workflow_start``)."""
+    approvals = getattr(platform, "approvals", None)
+    request = getattr(approvals, "request", None)
+    if approvals is None or not callable(request):
+        return ASK_NO_SURFACE
+    session_id = harness_session_id(pane_id)
     approval_id, fut = approvals.request(name, safe, session_id=session_id,
                                          once_only=True, why=why)
     decision = "timeout"
@@ -1068,13 +1116,10 @@ async def _ask_the_user(d, tool, name: str, perm: str, arguments: dict[str, Any]
         session_id,
     )
     if decision in _ALLOW_ANSWERS:
-        # BOTH names, because the engine authorises on ``perm_key()`` while the
-        # roster gate matches on the tool NAME (the v1.187.0 lesson). This one
-        # call only, whatever wider answer arrived (MC2).
-        return "", {name, perm}
+        return ASK_ALLOWED
     if decision == "deny":
-        return MCP_ASK_DENIED_MESSAGE, set()
-    return MCP_ASK_TIMEOUT_MESSAGE, set()
+        return ASK_DENIED
+    return ASK_TIMED_OUT
 
 
 async def _publish(platform, event_name: str, payload: dict[str, Any],

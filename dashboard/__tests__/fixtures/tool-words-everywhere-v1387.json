@@ -154,6 +154,7 @@
     "jarvis_task_check",
     "jarvis_task_start",
     "jarvis_task_stop",
+    "jarvis_workflow_start",
     "kept_result_read",
     "lesson_add",
     "list_agents",
@@ -471,6 +472,7 @@
     "jarvis_task_check": "check on a task another app handed in",
     "jarvis_task_start": "start a task another app handed in",
     "jarvis_task_stop": "stop a task another app handed in",
+    "jarvis_workflow_start": "run a saved workflow another app asked for",
     "kept_result_read": "read more of a long result",
     "lesson_add": "add a lesson to your preferences",
     "list_agents": "list the agents",
@@ -1134,6 +1136,10 @@
     "jarvis_task_stop": [
       "Stopped a task another app handed in",
       "Stopping a task another app handed in"
+    ],
+    "jarvis_workflow_start": [
+      "Ran a saved workflow another app asked for",
+      "Running a saved workflow another app asked for"
     ],
     "kept_result_read": [
       "Read more of a long result",
@@ -1830,6 +1836,7 @@
     "jarvis_task_check": "",
     "jarvis_task_start": "",
     "jarvis_task_stop": "",
+    "jarvis_workflow_start": "",
     "kept_result_read": "",
     "lesson_add": "",
     "list_agents": "",

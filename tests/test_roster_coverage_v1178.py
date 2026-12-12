@@ -196,6 +196,8 @@ _OFF_ROSTER_BY_DESIGN = {
     # connected, through its "work" box while the owner's switch for that app
     # is on (mcpserver/app_work); no roster carries them.
     "jarvis_task_start", "jarvis_task_check", "jarvis_task_stop",
+    # Next leaps 44-b: the same box, the same reason.
+    "jarvis_workflow_start",
     # Reached through `with_worklist`, not through a roster — asserted in §3.
     "worklist_add", "worklist_next", "worklist_done", "worklist_status",
     # YOUR BROWSER (v1.235.0) — reached from CHAT and, from Ship 4, from an

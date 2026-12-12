@@ -162,6 +162,8 @@ const AGENT_TOOLS: Readonly<Record<string, AgentToolWords>> = {
   jarvis_task_start: { did: "Started a task another app handed in", noun: "task from another app" },
   jarvis_task_check: { did: "Checked on a task another app handed in", noun: "task check" },
   jarvis_task_stop: { did: "Stopped a task another app handed in", noun: "task stop" },
+  // Next leaps 44-b: another app asks to run one of your saved workflows.
+  jarvis_workflow_start: { did: "Ran a saved workflow another app asked for", noun: "workflow from another app" },
   work_history: { did: "Looked up earlier work", noun: "work lookup" },
   // The intelligence plan, release 6.
   chat_fullness: { did: "Looked up what is filling this chat", noun: "fullness lookup" },

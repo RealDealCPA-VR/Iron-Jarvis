@@ -129,6 +129,52 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## Run your saved workflows, and redact a PDF, from Claude desktop, Claude Code or Codex (v1.722.0)
+
+With **Let Claude desktop hand Jarvis tasks** turned on (see "Have Jarvis do
+it from Claude desktop, Claude Code or Codex" below), you can now say in that
+app "have Jarvis run my Monday workflow" or "have Jarvis redact this PDF".
+
+**Your workflow, after you say yes.** Iron Jarvis asks you first, in the
+bell: **Claude desktop is asking permission** and "Claude desktop asks to run
+your workflow “Monday report”.", with **Allow once** and **Deny**. It asks
+every time: there is no "always" for it. After **Allow once** the workflow
+runs here with its own saved steps, as it would on its schedule. Claude
+desktop is told it started, and the result stays in Iron Jarvis, on the
+**Workflows** page (the card's **Open Workflows** goes there).
+
+**Only the name travels.** Nothing else Claude desktop sends reaches the
+workflow: no extra words, no values, no folder. Its steps run as yours do
+when it runs on its schedule, not at the low trust of a task an app hands in.
+
+**Which workflows.** Claude desktop can start a workflow that has nothing to
+do with a client and is not Local only. A workflow that works in a client's
+folder, or names a client in its name, its description or its steps, is
+started in Iron Jarvis. A name that is not one it can start gets the list of
+the ones it can, and you are not asked anything.
+
+**When nothing starts.** You do not answer within 45 seconds (the app is told
+to ask again); you press **Deny**, or **Stop requests from Claude desktop** on
+the card (it also turns that app's switch off); the switch is turned off, or
+the workflow removed, while the card waits; or Emergency stop is on. Each
+start counts as one of the 20 tasks a day from that app, and its card as one
+of the 10 cards. A workflow that did not start gives its task back.
+
+**Redact this PDF.** Say it with the file's full path. It runs as a task in
+that file's folder: the redaction writes a new file beside the original
+(`letter.redacted.pdf`), the original stays as it was, and Claude desktop gets
+the new file's full path. Work in a client's folder still stays in Iron
+Jarvis with a link.
+
+**With the window closed,** the tray says "Claude desktop is asking
+permission" and opens Workflows, where the card is in the bell.
+
+**Not checked yet.** This was tested with a scripted stand-in for the app,
+not with the real Claude desktop, Claude Code or Codex. The first real use is
+yours.
+
+---
+
 ## Before and after pictures under every coding tool, and at night (v1.727.0)
 
 The **before and after pictures** you know from Chat › Code (v1.553.0) now

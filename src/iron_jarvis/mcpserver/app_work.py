@@ -52,6 +52,18 @@ words, never carded. Every card from an app's task carries "Stop requests
 from <app>", which turns the switch off and declines that app's waiting
 cards (``routes/work_map``). Chat can turn the switch off too
 (``settings/records_app_tasks``), never on.
+
+A SAVED WORKFLOW (next leaps 44-b). ``jarvis_workflow_start {name}`` runs one
+of the owner's own saved workflows (:func:`start_workflow`): only its name
+comes from the app, the owner is asked on a card EVERY time (the door's own
+card, ``server.ask_once``, filed under the app's ledger session
+``mcp:app:<app>``), and after an Allow the run is the workflow's saved steps
+with no inputs, started as a schedule starts it. A workflow the outside wall
+keeps from another app, or a Local only one, is never offered or started
+from here. The same day's counts and the same "Stop requests" hold. "Redact
+this PDF" needs no tool of its own: it is a task (``jarvis_task_start``
+with the file's path), and the redaction tool reports the new file by its
+full path.
 """
 
 from __future__ import annotations
@@ -76,7 +88,9 @@ WORK = "work"
 TOOL_START = "jarvis_task_start"
 TOOL_CHECK = "jarvis_task_check"
 TOOL_STOP = "jarvis_task_stop"
-TOOL_NAMES: frozenset[str] = frozenset({TOOL_START, TOOL_CHECK, TOOL_STOP})
+#: Next leaps 44-b: run one of the owner's own saved workflows, after a card.
+TOOL_WORKFLOW = "jarvis_workflow_start"
+TOOL_NAMES: frozenset[str] = frozenset({TOOL_START, TOOL_CHECK, TOOL_STOP, TOOL_WORKFLOW})
 
 #: The origin kind: a task from another app is ``app:<app>``.
 ORIGIN_KIND = "app"
@@ -191,6 +205,57 @@ CARD_CAP = (
 CARD_NOT_COUNTED = (
     "Iron Jarvis could not keep today's count of what tasks from {label} asked the user, so this step "
     "was not done."
+)
+#: Next leaps 44-b: a saved workflow another app asks to run.
+#: Where the owner's saved workflows are (``desktop/main.js``'s scheme).
+WORKFLOWS_LINK = "ironjarvis://workflows"
+#: How many names an answer lists, and how much of one name it repeats.
+WORKFLOWS_LISTED = 30
+WORKFLOW_NAME_CHARS = 120
+WORKFLOW_EMPTY = "Say which of the user's saved workflows to run (name)."
+WORKFLOW_NOT_OFFERED = (
+    "Nothing was started: that is not one of the saved workflows {label} may start. {listing} Workflows for "
+    "clients and Local only workflows are started in Iron Jarvis: {link}"
+)
+WORKFLOW_LISTING = "The ones {label} may start: {names}."
+WORKFLOW_LISTING_MORE = "The ones {label} may start: {names}, and {more} more."
+WORKFLOW_LISTING_NONE = "There are none {label} may start."
+WORKFLOW_UNSURE = (
+    "Nothing was started: Iron Jarvis could not check which saved workflows are for clients. The user can "
+    "start it in Iron Jarvis: {link}"
+)
+#: The card's one sentence: the owner's own name for it, never the app's words.
+WORKFLOW_CARD = "{label} asks to run your workflow “{name}”."
+WORKFLOW_CARD_CAP = (
+    "{label} has asked the user {n} times today, the most Iron Jarvis asks for one app in a day, so the "
+    "workflow “{name}” was not started. The user can start it in Iron Jarvis: {link}"
+)
+WORKFLOW_CARD_NOT_COUNTED = (
+    "Iron Jarvis could not keep today's count of what {label} asked the user, so the workflow “{name}” was "
+    "not started. The user can start it in Iron Jarvis: {link}"
+)
+WORKFLOW_DENIED = (
+    "The user declined running the workflow “{name}” when Iron Jarvis asked them, so nothing was started."
+)
+WORKFLOW_TIMEOUT = (
+    "Iron Jarvis asked the user whether to run the workflow “{name}” and they did not answer within {s} "
+    "seconds, so nothing was started. Ask the user to watch for the card in Iron Jarvis (the bell), then "
+    "call again: each call asks again."
+)
+WORKFLOW_NO_SURFACE = "Iron Jarvis cannot ask the user just now, so the workflow “{name}” was not started."
+WORKFLOW_SWITCHED_OFF = (
+    "The user allowed it, but {label} may no longer hand Iron Jarvis tasks (the user turned it off), so the "
+    "workflow “{name}” was not started."
+)
+WORKFLOW_GONE = (
+    "The user allowed it, but the workflow “{name}” can no longer be started from {label}, so nothing was "
+    "started."
+)
+WORKFLOW_CANNOT_RUN = "The workflow “{name}” cannot run as it is saved, so nothing was started. {why}"
+WORKFLOW_NOT_STARTED = "Iron Jarvis could not start the workflow “{name}” just now, so nothing was started."
+WORKFLOW_STARTED = (
+    "Started the user's workflow “{name}” ({steps}) in Iron Jarvis as run {id}. It runs there with its own "
+    "saved steps, as it would on its schedule, and its result stays in Iron Jarvis: {link}"
 )
 #: What a task says about itself, under the app's words.
 TASK_NOTE = (
@@ -351,6 +416,33 @@ def switch_on(platform: Any, app: str) -> bool:
         return False
 
 
+#: What :func:`take_card` says when no card may be filed.
+CARD_OFF = "off"
+CARD_CAPPED = "capped"
+CARD_UNCOUNTED = "uncounted"
+
+
+def take_card(platform: Any, app: str) -> str:
+    """May ``app`` put one more card in the bell? "" = yes, and today's
+    count of its cards went up by one; :data:`CARD_OFF` (the owner's switch
+    is off), :data:`CARD_CAPPED` (today's cards reached
+    :data:`CARDS_PER_DAY`) or :data:`CARD_UNCOUNTED` (the count could not be
+    kept) = no. Every card an app's work files goes through here: a step of
+    its task (:func:`card_refusal`) and its ask to run a saved workflow
+    (:func:`start_workflow`). BLOCKING; never raises."""
+    if not switch_on(platform, app):
+        return CARD_OFF
+    try:
+        taken = take(_home(platform), app, "cards", CARDS_PER_DAY)
+    except Exception:  # noqa: BLE001 — a count that cannot be kept: quiet
+        taken = TAKE_UNCOUNTED
+    if taken == TAKE_CAPPED:
+        return CARD_CAPPED
+    if taken < 0:
+        return CARD_UNCOUNTED
+    return ""
+
+
 def card_refusal(platform: Any, app: str) -> str:
     """Why a step of ``app``'s task is NOT put in the bell ("" = card it,
     and today's count of cards from that app went up by one): the owner
@@ -358,15 +450,12 @@ def card_refusal(platform: Any, app: str) -> str:
     app reached :data:`CARDS_PER_DAY`. The runtime refuses the step in these
     words through its deny seam (``_pause_for_approval``). BLOCKING."""
     label = _label(app)
-    if not switch_on(platform, app):
+    why = take_card(platform, app)
+    if why == CARD_OFF:
         return CARD_SWITCH_OFF.format(label=label)
-    try:
-        taken = take(_home(platform), app, "cards", CARDS_PER_DAY)
-    except Exception:  # noqa: BLE001 — a count that cannot be kept: quiet
-        taken = TAKE_UNCOUNTED
-    if taken == TAKE_CAPPED:
+    if why == CARD_CAPPED:
         return CARD_CAP.format(label=label, n=CARDS_PER_DAY)
-    if taken < 0:
+    if why:
         return CARD_NOT_COUNTED.format(label=label)
     return ""
 
@@ -1040,7 +1129,9 @@ def decline_waiting_cards(platform: Any, app: str) -> int:
     if approvals is None:
         return 0
     n = 0
-    for sid in running_tasks(platform, app):
+    # Next leaps 44-b: and the cards the app's own calls wait on (its ask to
+    # run a saved workflow), filed under its ledger session.
+    for sid in [*running_tasks(platform, app), _SESSION_PREFIX + app]:
         try:
             for ask in approvals.pending_for(sid):
                 if approvals.resolve(str(ask.get("approval_id") or ""), "deny", actor="app"):
@@ -1048,6 +1139,222 @@ def decline_waiting_cards(platform: Any, app: str) -> int:
         except Exception:  # noqa: BLE001 — one run's card never stops the rest
             log.warning("could not decline a card of a task from %s", _label(app), exc_info=True)
     return n
+
+
+# --------------------------------------------------------------------------- #
+# a saved workflow (next leaps 44-b)
+# --------------------------------------------------------------------------- #
+def _workflow_told(wall: Any, turn: Any, cmap: Any, rec: Any) -> bool:
+    """May another app be told about the saved workflow ``rec`` (and start
+    it)? Its folder (it, or a folder it holds, has an owner), every name in
+    its name, description and steps, and every path its steps name, through
+    the wall another app's asker meets (the :func:`held_back` readers).
+    Never raises (unsure is no)."""
+    try:
+        folder = str(getattr(rec, "folder", "") or "").strip()
+        if not wall.may_tell(turn, cmap, folder=folder) or (folder and cmap.spans(folder)):
+            return False
+        try:
+            steps = json.loads(getattr(rec, "steps_json", "") or "[]")
+        except (TypeError, ValueError):
+            return False
+        names = _Names(wall, turn, cmap)
+        for text in [str(getattr(rec, "name", "") or ""), str(getattr(rec, "description", "") or ""),
+                     *_strings(steps)]:
+            names.read(text)
+        paths = _Paths()
+        paths.args(steps, base=folder)
+        return _paths_told(wall, turn, cmap, paths)
+    except (_Owned, _TooMuch):
+        return False
+    except Exception:  # noqa: BLE001 — unsure: not offered
+        log.debug("could not tell whether a saved workflow may be offered", exc_info=True)
+        return False
+
+
+def offered_workflows(platform: Any) -> tuple[list[Any], bool]:
+    """``(rows, ok)``: the owner's saved workflows another app may start,
+    oldest first: never a Local only one, and none the outside wall keeps
+    from another app (:func:`_workflow_told`; D-44.1). ``ok`` False when the
+    clients map cannot be read: then none is offered. BLOCKING; never
+    raises."""
+    try:
+        from ..workflows.store import WorkflowStore
+        from ..workmap.clients import wall
+
+        engine = getattr(platform, "engine", None)
+        rows = WorkflowStore(engine).list()
+        turn, cmap = wall.outside_and_map(engine)
+        if not turn.ok:
+            return [], False
+        return [r for r in rows if r.local_only is not True and _workflow_told(wall, turn, cmap, r)], True
+    except Exception:  # noqa: BLE001 — unsure: none offered
+        log.warning("could not read the saved workflows for another app", exc_info=True)
+        return [], False
+
+
+def _flat(text: Any) -> str:
+    return " ".join(str(text or "").split())
+
+
+def _shown_name(name: Any) -> str:
+    """A workflow's name as an answer or a card says it: one line, masked,
+    cut."""
+    from ..detections.redact import mask
+
+    text = _flat(mask(_flat(name)) or "")
+    return text if len(text) <= WORKFLOW_NAME_CHARS else text[: WORKFLOW_NAME_CHARS - 1].rstrip() + "…"
+
+
+def pick_workflow(rows: list[Any], asked: str) -> Any:
+    """The one row of ``rows`` named ``asked``: exactly, else the one whose
+    name matches it in any case and spacing; None for no match or two."""
+    want = _flat(asked)
+    for r in rows:
+        if str(r.name) == want or _flat(r.name) == want:
+            return r
+    loose = [r for r in rows if _flat(r.name).casefold() == want.casefold()]
+    return loose[0] if len(loose) == 1 else None
+
+
+def workflow_listing(label: str, rows: list[Any]) -> str:
+    if not rows:
+        return WORKFLOW_LISTING_NONE.format(label=label)
+    names = ", ".join(f"“{_shown_name(r.name)}”" for r in rows[:WORKFLOWS_LISTED])
+    if len(rows) > WORKFLOWS_LISTED:
+        return WORKFLOW_LISTING_MORE.format(label=label, names=names, more=len(rows) - WORKFLOWS_LISTED)
+    return WORKFLOW_LISTING.format(label=label, names=names)
+
+
+def _steps_words(n: int) -> str:
+    return "1 step" if n == 1 else f"{n} steps"
+
+
+async def start_workflow(platform: Any, app: str, name: str) -> dict[str, Any]:
+    """Run ONE of the owner's saved workflows for ``app`` (D-44.1/D-44.2,
+    next leaps 44-b). Only its NAME comes from the app: nothing else the app
+    sends reaches the run (no inputs, no words, no folder), so the run is the
+    owner's own saved steps, started as a schedule starts it
+    (``started_by`` ``app:<app>``: never admitted under Emergency stop), and
+    the app's low trust never reaches them.
+
+    In this order: the switch; the workflow (one the app may be told about,
+    :func:`offered_workflows`; any other name answers the list, and no card);
+    Emergency stop; today's tasks (:data:`TASKS_PER_DAY`) and cards
+    (:data:`CARDS_PER_DAY`); THE CARD, every time ("Claude desktop asks to run
+    your workflow “Monday report”", ``server.ask_once``: "Allow once" and
+    "Deny" only, 45 seconds); after an Allow, all of it read again; then the
+    run. A run that does not start gives today's task back. Returns ``{ok,
+    words, run_id?, name?}``; never raises."""
+    from ..workflows.engine import UnknownStepKind, WorkflowEngine, _workflow_origin
+    from ..workflows.store import WorkflowStore
+    from ..workflows.validate import count_steps
+    from . import server as door
+    from .apps import PANE_PREFIX
+
+    label = _label(app)
+    asked = _flat(name)
+    if not asked:
+        return {"ok": False, "words": WORKFLOW_EMPTY}
+    if not await asyncio.to_thread(switch_on, platform, app):
+        return {"ok": False, "words": SWITCH_OFF.format(label=label)}
+    offered, ok = await asyncio.to_thread(offered_workflows, platform)
+    if not ok:
+        return {"ok": False, "words": WORKFLOW_UNSURE.format(link=WORKFLOWS_LINK)}
+    rec = pick_workflow(offered, asked)
+    if rec is None:
+        return {"ok": False, "words": WORKFLOW_NOT_OFFERED.format(
+            label=label, listing=workflow_listing(label, offered), link=WORKFLOWS_LINK)}
+    saved = str(rec.name)
+    shown = _shown_name(saved)
+    orch = getattr(platform, "orchestrator", None)
+    origin = _workflow_origin(saved)
+
+    def _stopped() -> str:
+        reason = getattr(orch, "emergency_stop_reason", None)
+        return str(reason(origin) or "") if callable(reason) else ""
+
+    stop = _stopped()
+    if stop:
+        return {"ok": False, "words": stop}
+    home = _home(platform)
+    taken = await asyncio.to_thread(take, home, app, "tasks", TASKS_PER_DAY)
+    if taken == TAKE_CAPPED:
+        return {"ok": False, "words": TOO_MANY_TODAY.format(label=label, n=TASKS_PER_DAY)}
+    if taken < 0:
+        return {"ok": False, "words": NOT_COUNTED.format(label=label)}
+
+    async def _not_started(words: str) -> dict[str, Any]:
+        await asyncio.to_thread(give_back, home, app, "tasks")
+        return {"ok": False, "words": words}
+
+    card = await asyncio.to_thread(take_card, platform, app)
+    if card == CARD_OFF:
+        return await _not_started(SWITCH_OFF.format(label=label))
+    if card == CARD_CAPPED:
+        return await _not_started(WORKFLOW_CARD_CAP.format(label=label, n=CARDS_PER_DAY, name=shown,
+                                                           link=WORKFLOWS_LINK))
+    if card:
+        return await _not_started(WORKFLOW_CARD_NOT_COUNTED.format(label=label, name=shown, link=WORKFLOWS_LINK))
+    answer = await door.ask_once(platform, TOOL_WORKFLOW, {"name": shown}, PANE_PREFIX + app,
+                                 WORKFLOW_CARD.format(label=label, name=shown))
+    if answer == door.ASK_DENIED:
+        return await _not_started(WORKFLOW_DENIED.format(name=shown))
+    if answer == door.ASK_NO_SURFACE:
+        return await _not_started(WORKFLOW_NO_SURFACE.format(name=shown))
+    if answer != door.ASK_ALLOWED:
+        return await _not_started(WORKFLOW_TIMEOUT.format(name=shown, s=int(door.MCP_APPROVAL_TIMEOUT_S)))
+    # CHECKED AGAIN AFTER THE CARD: it may have waited 45 seconds.
+    if not await asyncio.to_thread(switch_on, platform, app):
+        return await _not_started(WORKFLOW_SWITCHED_OFF.format(label=label, name=shown))
+    stop = _stopped()
+    if stop:
+        return await _not_started(stop)
+    offered, ok = await asyncio.to_thread(offered_workflows, platform)
+    if not ok or not any(str(r.name) == saved for r in offered):
+        return await _not_started(WORKFLOW_GONE.format(name=shown, label=label))
+    try:
+        wf = await asyncio.to_thread(WorkflowStore(platform.engine).load_def, saved)
+    except UnknownStepKind as exc:
+        return await _not_started(WORKFLOW_CANNOT_RUN.format(name=shown, why=str(exc)))
+    if wf is None:
+        return await _not_started(WORKFLOW_GONE.format(name=shown, label=label))
+    engine = WorkflowEngine(platform, orch)
+    try:
+        # No inputs, ever: only the owner's saved steps run.
+        run = await asyncio.to_thread(engine.create_record, wf, started_by=app_origin(app))
+    except ValueError as exc:
+        return await _not_started(WORKFLOW_CANNOT_RUN.format(name=shown, why=str(exc)))
+    except Exception:  # noqa: BLE001 — said in words, never a traceback to another app
+        log.warning("could not start the workflow %s for %s", saved, label, exc_info=True)
+        return await _not_started(WORKFLOW_NOT_STARTED.format(name=shown))
+    # In a context of its own: nothing of this call (the door's scope, the
+    # app's ledger session) rides into the run, as nothing does into a
+    # schedule's.
+    import contextvars
+
+    coro = engine.run_record(run, wf)
+    spawn = getattr(orch, "spawn_managed", None)
+    if callable(spawn):
+        task = contextvars.Context().run(spawn, run.id, coro)
+    else:
+        task = contextvars.Context().run(asyncio.ensure_future, coro)
+    if task is None:
+        # The managed spawner refused (Iron Jarvis is shutting down): the
+        # record must never read as running for a run that will not run.
+        from ..core.ids import utcnow
+
+        try:
+            outs = json.loads(run.outputs_json or "{}")
+        except (TypeError, ValueError):
+            outs = {}
+        outs.setdefault("__launch__", {"status": "failed", "summary": NOT_STARTED, "kind": "system"})
+        await engine._persist(run.id, status="failed", outputs=outs, finished_at=utcnow())
+        return await _not_started(WORKFLOW_NOT_STARTED.format(name=shown))
+    log.info("%s started the workflow %s as run %s after the owner allowed it", label, saved, run.id)
+    return {"ok": True, "run_id": run.id, "name": saved,
+            "words": WORKFLOW_STARTED.format(name=shown, steps=_steps_words(count_steps(wf.steps)),
+                                             id=run.id, link=WORKFLOWS_LINK)}
 
 
 # --------------------------------------------------------------------------- #
@@ -1175,15 +1482,60 @@ class JarvisTaskStopTool(_AppWorkTool):
         return ToolResult(ok=True, output=got["words"], data={"stopped": got["stopped"]})
 
 
+class JarvisWorkflowStartTool(_AppWorkTool):
+    """Next leaps 44-b: run one of the owner's saved workflows by name. It
+    asks the owner on its OWN card every time (:func:`start_workflow`),
+    whatever its tier in Settings, so its default is allow (the door would
+    otherwise ask twice)."""
+
+    name = TOOL_WORKFLOW
+    permission_key = TOOL_WORKFLOW
+    # It starts the owner's saved steps: nothing undoes the start itself
+    # (each step keeps its own Undo and asks where it must).
+    reversibility = Reversibility.IRREVERSIBLE
+    risk_class = RiskClass.PAGE_ACTION
+    description = (
+        "Run one of the user's own saved workflows in Jarvis (Iron Jarvis, on the user's own PC) by its "
+        "name, when the user asks you to have Jarvis run it (\"run my Monday workflow\"). Iron Jarvis asks "
+        "the user first, every time, and waits up to 45 seconds for the answer. The workflow runs there "
+        "with its own saved steps, as it would on its schedule; nothing else you send reaches it, and its "
+        "result stays in Iron Jarvis. A name that is not one you may start answers with the ones you may."
+    )
+    input_schema = {
+        "type": "object",
+        "properties": {
+            "name": {"type": "string", "description": "The saved workflow's name, as the user calls it."},
+        },
+        "required": ["name"],
+    }
+
+    def redact_args(self, args: dict[str, Any]) -> dict[str, Any]:
+        """The ledger keeps the name, masked and cut, and nothing else the
+        app sent."""
+        return {"name": _shown_name((args or {}).get("name"))}
+
+    async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+        app = self._app(ctx)
+        if not app:
+            return ToolResult(ok=False, error=NOT_AN_APP)
+        got = await start_workflow(self.platform, app, str((args or {}).get("name") or ""))
+        if not got.get("ok"):
+            return ToolResult(ok=False, error=got["words"])
+        return ToolResult(ok=True, output=got["words"], data={"run_id": got["run_id"], "workflow": got["name"]})
+
+
 def app_work_tools(platform: Any) -> list[Tool]:
-    return [JarvisTaskStartTool(platform), JarvisTaskCheckTool(platform), JarvisTaskStopTool(platform)]
+    return [JarvisTaskStartTool(platform), JarvisTaskCheckTool(platform), JarvisTaskStopTool(platform),
+            JarvisWorkflowStartTool(platform)]
 
 
 __all__ = [
     "CARDS_PER_DAY", "CHECK_WAIT_MAX_S", "HELD_CLIENT", "HELD_LOCAL", "HELD_UNSURE", "ORIGIN_KIND", "RUN_LINK",
-    "SWITCH_OFF", "TASKS_PER_DAY", "TOOL_CHECK", "TOOL_NAMES", "TOOL_START", "TOOL_STOP", "WORK",
-    "JarvisTaskCheckTool", "JarvisTaskStartTool", "JarvisTaskStopTool", "answer_for", "app_of_call",
-    "app_of_origin", "app_origin", "app_work_tools", "card_refusal", "check", "counts",
-    "decline_waiting_cards", "held_back", "run_link", "running_tasks", "start", "stop", "switch_on",
-    "take", "task_folder", "task_text",
+    "SWITCH_OFF", "TASKS_PER_DAY", "TOOL_CHECK", "TOOL_NAMES", "TOOL_START", "TOOL_STOP", "TOOL_WORKFLOW",
+    "WORK", "WORKFLOWS_LINK",
+    "JarvisTaskCheckTool", "JarvisTaskStartTool", "JarvisTaskStopTool", "JarvisWorkflowStartTool",
+    "answer_for", "app_of_call", "app_of_origin", "app_origin", "app_work_tools", "card_refusal", "check",
+    "counts", "decline_waiting_cards", "held_back", "offered_workflows", "pick_workflow", "run_link",
+    "running_tasks", "start", "start_workflow", "stop", "switch_on", "take", "take_card", "task_folder",
+    "task_text", "workflow_listing",
 ]

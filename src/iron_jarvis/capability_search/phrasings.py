@@ -2372,6 +2372,16 @@ PHRASINGS: dict[str, tuple[str, ...]] = {
         'abort that Jarvis job',
         'cancel my task in Jarvis',
     ),
+    'jarvis_workflow_start': (
+        'have Jarvis run my Monday workflow',
+        'run my saved routine in Jarvis',
+        'ask Jarvis to start my usual steps',
+        'get Jarvis to do my weekly routine',
+        'start one of my saved workflows',
+        'run that workflow on my PC',
+        'tell Jarvis to run my checklist',
+        'kick off my saved routine by name',
+    ),
     'keep_awake': (
         'Stop my PC going to sleep while working',
         "Don't let the computer sleep during tasks",

@@ -211,6 +211,10 @@ def default_permissions() -> dict[str, str]:
         "jarvis_task_start": "allow",
         "jarvis_task_check": "allow",
         "jarvis_task_stop": "allow",
+        # Next leaps 44-b: the same switch, and the tool asks the owner on
+        # its OWN card every time it would start a saved workflow (so the
+        # door does not ask a second time).
+        "jarvis_workflow_start": "allow",
         # v1.547.0 (next leaps 13-a): the owner's own turns ask the work
         # record. Read-only, behind the turn's client wall; without "allow" a
         # headless run's ask is a deny and agents could never ask it.

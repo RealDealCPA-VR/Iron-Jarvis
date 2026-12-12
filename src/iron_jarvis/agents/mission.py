@@ -552,6 +552,9 @@ _RUN_TOOL_WORDS: dict[str, tuple[str, str]] = {
     "jarvis_task_start": ("started a task another app handed in", "task from another app"),
     "jarvis_task_check": ("checked on a task another app handed in", "task check"),
     "jarvis_task_stop": ("stopped a task another app handed in", "task stop"),
+    # Next leaps 44-b: another app asks to run one of the owner's saved
+    # workflows (it asks on a card first). Twin: lib/runWords.ts AGENT_TOOLS.
+    "jarvis_workflow_start": ("ran a saved workflow another app asked for", "workflow from another app"),
     # v1.547.0 (next leaps 13-a): the same lookup, asked by the owner's own
     # chats and agents (workmap/tools.py).
     "work_history": ("looked up earlier work", "work lookup"),

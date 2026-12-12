@@ -208,7 +208,7 @@ def test_the_switch_is_per_app_needs_a_connected_app_and_a_disconnect_turns_it_o
     assert r.status_code == 200, r.text
     assert r.json()["work"] is True and "can now hand Jarvis tasks" in r.json()["words"]
     assert claude.names() == ["chat_record", "jarvis_task_check", "jarvis_task_start", "jarvis_task_stop",
-                              "work_search"]
+                              "jarvis_workflow_start", "work_search"]
     assert codex.names() == ["chat_record", "work_search"], "one app's switch is never another's"
     # A second Connect press (a new key for the same app) keeps the switch.
     assert _connect(scene, CLAUDE).status_code == 200
