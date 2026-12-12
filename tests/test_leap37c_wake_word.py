@@ -513,10 +513,10 @@ out.openAfterWait = openWakeSocket(61001);
 const s5 = sockets[5];
 say(s5, { ready: true });
 out.runBeforeLost = lastRun(win);
+const before = sockets.length;
 s5.onclose();
 out.runLost = lastRun(win);
 out.stateLost = voiceSwitchState().wakeWord;
-const before = sockets.length;
 syncVoiceSwitches();
 out.reopenedAtOnce = sockets.length - before;
 // 10. The talk key's sign stays in front while its microphone is open.
