@@ -129,7 +129,7 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
-## A note for the next version, ready to send to the makers (v1.722.0)
+## A note for the next version, ready to send to the makers (v1.727.0)
 
 Something you asked for that Iron Jarvis can't do yet, and kept with **Keep
 as a note for the next version**, no longer disappears. It moves to the foot
@@ -9213,7 +9213,7 @@ you work.
   accountant", "send the letter by fax" and "can you fax the form" are
   counted together; "book a flight" is a line of its own.
 - **Your answers.** **Keep as a note for the next version** keeps it on
-  this PC as a note (since v1.722.0 it moves to **Asked for, not in Iron
+  this PC as a note (since v1.727.0 it moves to **Asked for, not in Iron
   Jarvis yet**, where **Copy for the makers** copies it for you to send
   yourself). **Not needed** takes it off the list
   for good, and later asks for the same thing are not listed again. Iron

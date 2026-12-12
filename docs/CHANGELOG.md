@@ -24,7 +24,7 @@
 
 ## v1.722.0
 
-**A note for the next version, ready to send to the makers.** Something you asked for that Iron Jarvis can't do yet, and kept with **Keep as a note for the next version**, no longer disappears. **Change the deck open in PowerPoint, slide by slide.** With a deck open in PowerPoint, say "tighten the words on this slide" or "add a slide after this one like it" in Chat, and Jarvis does it right there in PowerPoint.
+**Change the deck open in PowerPoint, slide by slide.** With a deck open in PowerPoint, say "tighten the words on this slide" or "add a slide after this one like it" in Chat, and Jarvis does it right there in PowerPoint.
 
 ## v1.721.0
 
