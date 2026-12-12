@@ -519,14 +519,22 @@ describe('Settings › Voice: "Hey Jarvis", as it really is', () => {
     expect(SECTION_LINES.Voice).toBe(VoiceSectionLines);
   });
 
-  it("listening, with the processor share Iron Jarvis measured", async () => {
-    withShell({ ...SHELL, wakeWord: { on: true, listening: true, why: null } });
+  it("listening, with the processor share measured: the speech model's and the listening window's, added", async () => {
+    withShell({ ...SHELL, wakeWord: { on: true, listening: true, why: null, cpu: 0.2 } });
     H.api.getResponses["/voice/wake/status"] = {
       on: true, paused: "", listening: true, cpu_percent: 0.42, measured_seconds: 60,
     };
+    const v1 = render(<WakeWordLine />);
+    expect((await screen.findByTestId("wake-word-line")).textContent).toBe(
+      'Listening for "Hey Jarvis". The speech model and the hidden window that holds the microphone take about 0.6% of this PC\'s processor.',
+    );
+    v1.unmount();
+    // The listening window not measured yet: the speech model's share alone
+    // is never shown as what listening takes.
+    withShell({ ...SHELL, wakeWord: { on: true, listening: true, why: null } });
     render(<WakeWordLine />);
     expect((await screen.findByTestId("wake-word-line")).textContent).toBe(
-      'Listening for "Hey Jarvis". It takes about 0.4% of this PC\'s processor.',
+      'Listening for "Hey Jarvis". Its share of this PC\'s processor shows here within half a minute.',
     );
   });
 
@@ -628,8 +636,13 @@ describe("the pure parts", () => {
     expect(voiceSwitchesOf({ talkKey: {} })).toEqual({ talkHold: null, wakeWord: null });
     expect(voiceSwitchesOf({ talkHold: { on: "yes", live: 1, why: "nonsense" }, wakeWord: { on: true, why: "<b>" } })).toEqual({
       talkHold: { on: false, live: false, why: null },
-      wakeWord: { on: true, listening: false, why: null },
+      wakeWord: { on: true, listening: false, why: null, cpu: null },
     });
+    // The listening window's share: a number of zero or more, else none.
+    expect(voiceSwitchesOf({ wakeWord: { on: true, listening: true, cpu: 0.25 } }).wakeWord?.cpu).toBe(0.25);
+    for (const cpu of [-1, "1", Number.NaN, Infinity, null, undefined]) {
+      expect(voiceSwitchesOf({ wakeWord: { on: true, listening: true, cpu } }).wakeWord?.cpu).toBeNull();
+    }
   });
 
   it("holdWords: nothing while off, and never says on unless it started", () => {
@@ -646,17 +659,26 @@ describe("the pure parts", () => {
     expect(cpuWords(0.42)).toBe("about 0.4%");
     expect(cpuWords(12.6)).toBe("about 13%");
     expect(wakeWords(null, null)).toBeNull();
-    expect(wakeWords({ on: true, listening: true, why: null }, null)).toContain("shows here after a few seconds");
-    expect(wakeWords({ on: true, listening: false, why: "no-mic" }, null)).toContain("the microphone could not open");
+    expect(wakeWords({ on: true, listening: true, why: null, cpu: 0.2 }, null)).toContain("shows here within half a minute");
+    expect(wakeWords({ on: true, listening: false, why: "no-mic", cpu: null }, null)).toContain("the microphone could not open");
     // The desktop app's word on the microphone wins over Iron Jarvis's count.
     const counted = { on: true, paused: "", listening: true, cpu_percent: 0.3, measured_seconds: 60 };
-    expect(wakeWords({ on: true, listening: false, why: null }, counted)).toContain("Turning on");
-    expect(wakeWords({ on: true, listening: true, why: null }, counted)).toContain("about 0.3%");
-    // An older desktop app that does not say: Iron Jarvis's word is all there is.
-    expect(wakeWords(null, counted)).toContain("about 0.3%");
+    expect(wakeWords({ on: true, listening: false, why: null, cpu: null }, counted)).toContain("Turning on");
+    // What is shown is the two measured parts, added, and the words say what they are.
+    expect(wakeWords({ on: true, listening: true, why: null, cpu: 0.1 }, counted)).toBe(
+      'Listening for "Hey Jarvis". The speech model and the hidden window that holds the microphone take about 0.4% of this PC\'s processor.',
+    );
+    expect(wakeWords({ on: true, listening: true, why: null, cpu: 0 }, { ...counted, cpu_percent: 0.04 })).toContain("less than 0.1%");
+    // Only one part measured: no share is shown as the whole.
+    expect(wakeWords({ on: true, listening: true, why: null, cpu: null }, counted)).toContain("within half a minute");
+    expect(wakeWords({ on: true, listening: true, why: null, cpu: 0.1 }, { ...counted, cpu_percent: null })).toContain(
+      "within half a minute",
+    );
+    // An older desktop app that does not say: the speech model's share, said as that.
+    expect(wakeWords(null, counted)).toBe('Listening for "Hey Jarvis". The speech model takes about 0.3% of this PC\'s processor.');
     for (const why of ["unsupported", "failed"] as const) {
       expect(voiceSwitchesOf({ wakeWord: { on: true, listening: false, why } }).wakeWord?.why).toBe(why);
-      expect(wakeWords({ on: true, listening: false, why }, counted)).not.toContain("Listening");
+      expect(wakeWords({ on: true, listening: false, why, cpu: null }, counted)).not.toContain("Listening");
     }
   });
 });

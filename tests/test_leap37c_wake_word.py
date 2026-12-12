@@ -381,7 +381,14 @@ function updateChannelHome() { return HOME; }
 function globalConfigFile() { return ""; }
 const intervals = [];
 function setInterval(fn, ms) { const t = { fn, ms, unref() { this.unrefd = true; } }; intervals.push(t); return t; }
-const powerMonitor = { h: {}, on(ev, fn) { this.h[ev] = fn; } };
+// The system's lock as getSystemIdleState says it ("throw": the read fails).
+const powerMonitor = {
+  h: {}, idle: "active", reads: 0, threshold: null,
+  on(ev, fn) { this.h[ev] = fn; },
+  getSystemIdleState(t) { this.reads += 1; this.threshold = t; if (this.idle === "throw") throw new Error("no reading"); return this.idle; },
+};
+// No process figures here (the listening window's share is run on its own).
+const app = { getAppMetrics() { return []; } };
 __LIFTED__
 // Steps 1-12 run on a system whose lock this shell hears (Windows); step 13
 // on Linux, where it cannot.
@@ -459,6 +466,7 @@ wakeState.heardAt = 0;
 // 5. The PC locked: paused, the socket closed, the page told to stop; no
 // frame is passed on and the phrase does nothing. Unlocked: a new socket,
 // and the page listens again once it is ready.
+powerMonitor.idle = "locked";
 powerMonitor.h["lock-screen"]();
 out.runLocked = lastRun(win);
 out.lockedClosed = sockets[0].closed;
@@ -467,6 +475,7 @@ out.heardLocked = say(sockets[0], { wake: true }, 90000);
 wakeReport(from(win), { mic: false, why: "" });
 out.signLocked = sign();
 out.stateLocked = voiceSwitchState().wakeWord;
+powerMonitor.idle = "active";
 powerMonitor.h["unlock-screen"]();
 out.runUnlocked = lastRun(win);
 out.socketsUnlocked = sockets.length;
@@ -584,6 +593,7 @@ out.afterResetState = voiceSwitchState().wakeWord;
 const linuxBuilt = built.length;
 const linuxSockets = sockets.length;
 const linuxWin = built[built.length - 1];
+const lockReadsLinux = powerMonitor.reads;
 wakeState.platform = "linux";
 syncVoiceSwitches();
 syncVoiceSwitches();
@@ -594,10 +604,73 @@ out.linux = { destroyed: linuxWin.destroyed, wakeWin: wakeWin === null, socket: 
               built: built.length - linuxBuilt, sockets: sockets.length - linuxSockets,
               heard: wakeHeard(7000000), open: openWakeSocket(7000000), presses: presses - pressesLinux,
               sign: (wakeState.mic = false, setWakeMic(false), sign()), state: voiceSwitchState().wakeWord };
-// The lock events never arrive there; the phrase from a socket never opened is nothing.
+// The lock events never arrive there, and the lock is not read; the phrase
+// from a socket never opened is nothing.
+out.linux.lockReads = powerMonitor.reads - lockReadsLinux;
 out.linux.saidStale = say(sockets[sockets.length - 1], { wake: true }, 8000000);
 console.log(JSON.stringify(out));
 })("D");
+"""
+
+# The same stand-ins, for a run of its own (the steps above start with it off).
+_SHELL_HEAD = _SHELL.split("// 1. Never turned on:")[0]
+_SHELL_TAIL = 'console.log(JSON.stringify(out));\n})("D");\n'
+
+# The app STARTS at a PC that is already locked, with "Hey Jarvis" on: no lock
+# event ever comes (an update that installed itself overnight restarts it
+# there). The lock is read from the system on every read of the settings.
+_LOCKED_AT_START = """
+powerMonitor.idle = "locked";
+write("wake_word = true\\n");
+installVoiceSwitches();
+const win = built[0];
+win.webContents.emit("did-finish-load");
+out.start = { reads: powerMonitor.reads, threshold: powerMonitor.threshold, built: built.length, sockets: sockets.length,
+              run: lastRun(win), state: voiceSwitchState().wakeWord };
+// A page that says its microphone is open anyway: nothing passes, the phrase is no press.
+wakeReport(from(win), { mic: true });
+out.start.heard = wakeHeard(50000);
+out.start.frame = wakeFrame(from(win), frame(8192));
+out.start.presses = presses;
+wakeReport(from(win), { mic: false, why: "" });
+// Still locked at the next read: still nothing.
+syncVoiceSwitches();
+out.stillLocked = { sockets: sockets.length, run: lastRun(win) };
+// Unlocked with no event (one missed): the next read opens the socket, and
+// the page listens once it is ready.
+powerMonitor.idle = "active";
+syncVoiceSwitches();
+out.unlocked = { sockets: sockets.length, run: lastRun(win) };
+say(sockets[0], { ready: true });
+out.unlockedReady = lastRun(win);
+// Away but not locked ("idle"): it keeps listening.
+powerMonitor.idle = "idle";
+syncVoiceSwitches();
+out.idle = { run: lastRun(win), closed: sockets[0].closed };
+// Locked with the event missed: the next read pauses it and closes the socket.
+powerMonitor.idle = "locked";
+syncVoiceSwitches();
+out.lockedMissed = { run: lastRun(win), closed: sockets[0].closed, state: voiceSwitchState().wakeWord };
+// No reading ("unknown", or the read failing): what was last known stands.
+powerMonitor.idle = "unknown";
+syncVoiceSwitches();
+out.unknownLocked = lastRun(win);
+powerMonitor.idle = "throw";
+syncVoiceSwitches();
+out.throwLocked = lastRun(win);
+// The unlock event still counts, and "unknown" then keeps it unlocked.
+powerMonitor.h["unlock-screen"]();
+out.eventUnlocked = { sockets: sockets.length, run: lastRun(win) };
+powerMonitor.idle = "unknown";
+syncVoiceSwitches();
+out.unknownUnlocked = { sockets: sockets.length, closed: sockets[1].closed };
+// While it is off, the lock is never read.
+const readsOff = powerMonitor.reads;
+write("wake_word = false\\n");
+syncVoiceSwitches();
+syncVoiceSwitches();
+syncVoiceSwitches();
+out.readsOff = powerMonitor.reads - readsOff;
 """
 
 
@@ -619,6 +692,8 @@ def _shell_lifted() -> str:
             _decl("WAKE_SOCKET_RETRY_MS"),
             _decl("WAKE_NO_MODEL_RETRY_MS"),
             _decl("wakeState"),
+            _decl("WAKE_CPU_WINDOW_MS"),
+            _decl("wakeCpu"),
             _decl("wakeWin"),
             _decl("wakeSocket"),
             _decl("_voiceSwitchesTimer"),
@@ -641,6 +716,10 @@ def _shell_lifted() -> str:
             _lift("function isFromWake("),
             _lift("function redrawTraySign("),
             _lift("function setWakeMic("),
+            _lift("function wakeCpuCores("),
+            _lift("function wakeWindowCpu("),
+            _lift("function sampleWakeCpu("),
+            _lift("function wakeCpuShare("),
             _lift("function openWakeSocket("),
             _lift("function wakeSocketSaid("),
             _lift("function wakeSocketClosed("),
@@ -650,6 +729,7 @@ def _shell_lifted() -> str:
             _lift("function ensureWakeWindow("),
             _lift("function closeWakeWindow("),
             _lift("function applyWakeWord("),
+            _lift("function lockedNow("),
             _lift("function wakeFrame("),
             _lift("function wakeReport("),
             _lift("function wakeBattery("),
@@ -681,7 +761,7 @@ def test_the_desktop_app_listens_only_while_on_pauses_when_it_must_and_the_tray_
     # 1. Off by default: no window, no socket, the tray as it was, one 15-second read.
     assert out["off"]["built"] == 0 and out["off"]["sockets"] == 0 and out["off"]["wanted"] is False
     assert out["off"]["sign"] == {"tip": running, "img": "none"}
-    assert out["off"]["state"] == {"on": False, "listening": False, "why": None}
+    assert out["off"]["state"] == {"on": False, "listening": False, "why": None, "cpu": None}
     assert out["off"]["intervals"] == [[15000, True]]
     assert out["off"]["lockWatched"] == "function"
     assert out["off"]["holds"] == [False]
@@ -703,7 +783,7 @@ def test_the_desktop_app_listens_only_while_on_pauses_when_it_must_and_the_tray_
     assert on["runsBeforeLoad"] == 0
     # Loaded but the socket not yet ready: the page is told to wait.
     assert out["runBeforeReady"] == {"run": False, "why": "starting"}
-    assert out["stateBeforeReady"] == {"on": True, "listening": False, "why": None}
+    assert out["stateBeforeReady"] == {"on": True, "listening": False, "why": None, "cpu": None}
     assert out["saidReady"] == "ready" and out["runAfterReady"] == listen
     assert out["staleSaid"] is None
     # The tray says it listens exactly while the page's microphone is open.
@@ -711,7 +791,7 @@ def test_the_desktop_app_listens_only_while_on_pauses_when_it_must_and_the_tray_
     assert out["frameBeforeMic"] is False
     assert out["reportOther"] is False and out["signAfterOther"] == out["signBeforeMic"]
     assert out["signListening"] == {"tip": listening, "img": badge}
-    assert out["stateListening"] == {"on": True, "listening": True, "why": None}
+    assert out["stateListening"] == {"on": True, "listening": True, "why": None, "cpu": None}
     # 3. Only the listening window's frames, at most a second each, reach Iron Jarvis.
     assert out["frames"] == [True, False, False, False, False]
     assert out["sent"] == [8192]
@@ -721,14 +801,14 @@ def test_the_desktop_app_listens_only_while_on_pauses_when_it_must_and_the_tray_
     assert out["presses"] == 3
     # 4b. The page's microphone not open: the phrase is no press.
     assert out["heardNoMic"] == "ignored" and out["pressesNoMic"] == 3
-    assert out["stateNoMic"] == {"on": True, "listening": False, "why": "no-mic"}
+    assert out["stateNoMic"] == {"on": True, "listening": False, "why": "no-mic", "cpu": None}
     # 5. Locked: paused, socket closed, deaf; the sign goes once the microphone closes.
     assert out["runLocked"] == {"run": False, "why": "locked"}
     assert out["lockedClosed"] == 1
     assert out["frameLocked"] is False
     assert out["heardLocked"] is None
     assert out["signLocked"] == {"tip": running, "img": "TRAY"}
-    assert out["stateLocked"] == {"on": True, "listening": False, "why": "locked"}
+    assert out["stateLocked"] == {"on": True, "listening": False, "why": "locked", "cpu": None}
     assert out["runUnlocked"] == {"run": False, "why": "starting"}
     assert out["socketsUnlocked"] == 2
     assert out["runUnlockedReady"] == listen
@@ -744,18 +824,18 @@ def test_the_desktop_app_listens_only_while_on_pauses_when_it_must_and_the_tray_
     assert out["runEmergency"] == {"run": False, "why": "emergency"}
     assert out["emergencyClosed"] == 1
     assert out["heardEmergency"] is False
-    assert out["stateEmergency"] == {"on": True, "listening": False, "why": "emergency"}
+    assert out["stateEmergency"] == {"on": True, "listening": False, "why": "emergency", "cpu": None}
     assert out["signEmergency"] == {"tip": running, "img": "TRAY"}
     # 8. Iron Jarvis's own refusal and a missing model: closed, told, waited on.
     assert out["saidPaused"] == "paused"
     assert out["runServerPaused"] == {"run": False, "why": "emergency"}
     assert out["serverPausedClosed"] == 1
     assert out["retryPaused"] == 1000 + 15000
-    assert out["stateServerPaused"] == {"on": True, "listening": False, "why": "emergency"}
+    assert out["stateServerPaused"] == {"on": True, "listening": False, "why": "emergency", "cpu": None}
     assert out["saidNoModel"] == "no-model"
     assert out["runNoModel"] == {"run": False, "why": "no-model"}
     assert out["retryNoModel"] == 1000 + 60000
-    assert out["stateNoModel"] == {"on": True, "listening": False, "why": "no-model"}
+    assert out["stateNoModel"] == {"on": True, "listening": False, "why": "no-model", "cpu": None}
     assert out["openInWait"] is False and out["openAfterWait"] is True
     # 9. Lost: told to stop at once, and not opened again at once.
     assert out["runBeforeLost"] == listen
@@ -768,7 +848,7 @@ def test_the_desktop_app_listens_only_while_on_pauses_when_it_must_and_the_tray_
     off = out["offAgain"]
     assert off["destroyed"] is True and off["wakeWin"] is True and off["socketClosed"] == 1
     assert off["sign"] == {"tip": running, "img": "TRAY"}
-    assert off["state"] == {"on": False, "listening": False, "why": None}
+    assert off["state"] == {"on": False, "listening": False, "why": None, "cpu": None}
     assert off["frame"] is False and off["heard"] is False
     assert off["socketsLater"] == off["socketsAfterOff"]
     # 12. Three crashes, then no more windows until the setting changes; each
@@ -776,7 +856,7 @@ def test_the_desktop_app_listens_only_while_on_pauses_when_it_must_and_the_tray_
     assert out["crashBuilt"] == 1 + 3
     assert out["crashListening"] == 3 and out["crashSocketGone"] == 3
     assert out["crashSockets"] == 3 and out["crashOpen"] == 0 and out["crashWakeSocket"] is True
-    assert out["crashState"] == {"on": True, "listening": False, "why": "failed"}
+    assert out["crashState"] == {"on": True, "listening": False, "why": "failed", "cpu": None}
     assert out["crashSign"] == {"tip": running, "img": "TRAY"}
     assert out["crashHeard"] is False and out["crashOpenNow"] is False
     assert out["afterReset"] == 1 + 3 + 1
@@ -787,8 +867,149 @@ def test_the_desktop_app_listens_only_while_on_pauses_when_it_must_and_the_tray_
     assert lx["built"] == 0 and lx["sockets"] == 0
     assert lx["heard"] is False and lx["open"] is False and lx["presses"] == 0
     assert lx["sign"] == {"tip": running, "img": "TRAY"}
-    assert lx["state"] == {"on": True, "listening": False, "why": "unsupported"}
+    assert lx["state"] == {"on": True, "listening": False, "why": "unsupported", "cpu": None}
     assert lx["saidStale"] is None
+    assert lx["lockReads"] == 0
+
+
+@requires_node
+def test_an_app_started_at_a_locked_pc_never_listens_until_the_system_says_it_is_unlocked(tmp_path):
+    """No lock event comes for a PC that was locked before the app started
+    (an update that installed itself overnight restarts the app there): the
+    lock is read from the system (getSystemIdleState) on every read of the
+    settings while "Hey Jarvis" is on, which also covers a missed event."""
+    home = tmp_path / "home"
+    home.mkdir()
+    f = tmp_path / "locked.js"
+    f.write_text((_SHELL_HEAD + _LOCKED_AT_START + _SHELL_TAIL).replace("__LIFTED__", _shell_lifted()), encoding="utf-8")
+    proc = subprocess.run(["node", str(f), str(home)], capture_output=True, text=True, encoding="utf-8", timeout=60)
+    assert proc.returncode == 0, proc.stderr
+    out = json.loads(proc.stdout.strip().splitlines()[-1])
+    locked = {"run": False, "why": "locked"}
+    listen = {"run": True, "why": None}
+    # Started locked: the window is built and told to stay closed; no socket,
+    # nothing passed on, the phrase is no press, and Settings says why.
+    s = out["start"]
+    assert s["reads"] >= 1 and s["threshold"] == 1
+    assert s["built"] == 1 and s["sockets"] == 0
+    assert s["run"] == locked
+    assert s["state"] == {"on": True, "listening": False, "why": "locked", "cpu": None}
+    assert s["heard"] is False and s["frame"] is False and s["presses"] == 0
+    assert out["stillLocked"] == {"sockets": 0, "run": locked}
+    # Unlocked (the event missed): the next read opens the socket; ready: it listens.
+    assert out["unlocked"] == {"sockets": 1, "run": {"run": False, "why": "starting"}}
+    assert out["unlockedReady"] == listen
+    # Away but not locked: it keeps listening on the same socket.
+    assert out["idle"] == {"run": listen, "closed": 0}
+    # Locked with the event missed: the next read pauses it and closes the socket.
+    assert out["lockedMissed"] == {"run": locked, "closed": 1,
+                                   "state": {"on": True, "listening": False, "why": "locked", "cpu": None}}
+    # No reading: the last word stands, either way.
+    assert out["unknownLocked"] == locked and out["throwLocked"] == locked
+    assert out["eventUnlocked"] == {"sockets": 2, "run": {"run": False, "why": "starting"}}
+    assert out["unknownUnlocked"] == {"sockets": 2, "closed": 0}
+    # Off: the lock is never read.
+    assert out["readsOff"] == 0
+
+
+_CPU = """
+const metrics = { list: [] };
+const app = { getAppMetrics() { return metrics.list; } };
+class Win {
+  constructor(pid) { this.pid = pid; this.destroyed = false; this.webContents = { getOSProcessId: () => this.pid }; }
+  isDestroyed() { return this.destroyed; }
+}
+__LIFTED__
+wakeState.platform = "win32";
+wakeState.wanted = true;
+const out = { cores: wakeCpuCores() };
+wakeWin = new Win(4242);
+metrics.list = [{ pid: 4242, cpu: { cumulativeCPUUsage: 10 } }, { pid: 1, cpu: { cumulativeCPUUsage: 999 } }];
+// Its microphone not open: nothing is sampled.
+out.notListening = [sampleWakeCpu(1000), wakeCpu.samples.length, voiceSwitchState().wakeWord.cpu];
+// Listening: one sample is not a share yet; two are.
+wakeState.mic = true;
+out.first = [sampleWakeCpu(1000), voiceSwitchState().wakeWord.cpu];
+metrics.list[0].cpu.cumulativeCPUUsage = 10.5;
+out.second = sampleWakeCpu(16000);
+out.state = voiceSwitchState().wakeWord;
+// Five more reads 15 seconds apart: only the last minute counts.
+for (const [i, s] of [[1, 10.75], [2, 11], [3, 11.25], [4, 11.5], [5, 14.5]]) {
+  metrics.list[0].cpu.cumulativeCPUUsage = s;
+  sampleWakeCpu(16000 + i * 15000);
+}
+out.windowed = { share: wakeCpuShare(), oldest: wakeCpu.samples[0].t, newest: wakeCpu.samples[wakeCpu.samples.length - 1].t,
+                 n: wakeCpu.samples.length };
+// The same moment again: no new sample.
+out.sameMoment = [sampleWakeCpu(91000), wakeCpu.samples.length];
+// A new listening window (a new process): a new count.
+wakeWin = new Win(5151);
+metrics.list = [{ pid: 5151, cpu: { cumulativeCPUUsage: 2 } }];
+out.newWindow = [sampleWakeCpu(100000), wakeCpu.samples.length, wakeCpu.pid];
+// No figure for it, or no figures at all: no share is made up.
+metrics.list = [{ pid: 5151, cpu: {} }];
+out.noFigure = [sampleWakeCpu(115000), wakeCpu.samples.length];
+app.getAppMetrics = () => { throw new Error("gone"); };
+out.throws = sampleWakeCpu(130000);
+// Its microphone closed: the count goes, and Settings is told no share.
+app.getAppMetrics = () => metrics.list;
+wakeState.mic = false;
+out.closed = [sampleWakeCpu(145000), wakeCpu.samples.length, voiceSwitchState().wakeWord.cpu];
+console.log(JSON.stringify(out));
+"""
+
+
+def _js_share(used: float, span_ms: float, cores: int) -> float:
+    """wakeCpuShare's own arithmetic, in the same order (JS Math.round)."""
+    import math
+
+    return math.floor((used / (span_ms / 1000) / cores) * 100 * 100 + 0.5) / 100
+
+
+@requires_node
+def test_the_listening_windows_own_processor_share_is_measured_while_it_listens(tmp_path):
+    """Settings shows what listening takes: the speech model's share (Iron
+    Jarvis measures it) PLUS the hidden listening window's, which the desktop
+    app measures from that window's own process (app.getAppMetrics), over the
+    last minute, only while its microphone is open."""
+    lifted = "\n".join(
+        [
+            _decl("holdState"),
+            _decl("WAKE_LOW_BATTERY"),
+            _decl("WAKE_CRASHES_MAX"),
+            _decl("WAKE_LOCK_PLATFORMS"),
+            _decl("wakeState"),
+            _decl("WAKE_CPU_WINDOW_MS"),
+            _decl("wakeCpu"),
+            _decl("wakeWin"),
+            _lift("function wakePauseWhy("),
+            _lift("function wakeSignOn("),
+            _lift("function liveWake("),
+            _lift("function wakeCpuCores("),
+            _lift("function wakeWindowCpu("),
+            _lift("function sampleWakeCpu("),
+            _lift("function wakeCpuShare("),
+            _lift("function voiceSwitchState("),
+        ]
+    )
+    out = _run(_CPU.replace("__LIFTED__", lifted), tmp_path, "cpu")
+    cores = out["cores"]
+    assert isinstance(cores, int) and cores >= 1
+    assert out["notListening"] == [None, 0, None]
+    assert out["first"] == [None, None]
+    assert out["second"] == _js_share(0.5, 15000, cores)
+    assert out["state"] == {"on": True, "listening": True, "why": None, "cpu": _js_share(0.5, 15000, cores)}
+    # Seven samples taken; the two older than a minute went.
+    assert out["windowed"] == {"share": _js_share(14.5 - 10.75, 60000, cores), "oldest": 31000, "newest": 91000, "n": 5}
+    assert out["sameMoment"] == [out["windowed"]["share"], 5]
+    assert out["newWindow"] == [None, 1, 5151]
+    assert out["noFigure"] == [None, 1]
+    assert out["throws"] is None
+    assert out["closed"] == [None, 0, None]
+    # It is sampled when the microphone opens and on every read of the settings.
+    assert "sampleWakeCpu();" in _lift("function setWakeMic(")
+    sync = _lift("function syncVoiceSwitches(")
+    assert sync.index("applyWakeWord(sw);") < sync.index("sampleWakeCpu();") < sync.index("return voiceSwitchState();")
 
 
 def test_the_wake_window_is_wired_and_packed():

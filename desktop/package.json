@@ -82,6 +82,9 @@
       "allowToChangeInstallationDirectory": true,
       "include": "installer.nsh"
     },
+    "deb": {
+      "recommends": ["libappindicator3-1", "libxt6"]
+    },
     "publish": [
       {
         "provider": "github",

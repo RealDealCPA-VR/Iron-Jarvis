@@ -6,8 +6,9 @@
  * "Hey Jarvis"', off until turned on, with Undo like every row).
  *
  * The row says what was picked; this line says what really happens
- * (lib/voiceSwitches): listening, with the share of this PC's processor it
- * takes as Iron Jarvis measured it, or paused and why (Emergency stop, the PC
+ * (lib/voiceSwitches): listening, with the share of this PC's processor the
+ * speech model and the hidden listening window take as measured (Iron Jarvis
+ * measures the first, the desktop app the second), or paused and why (Emergency stop, the PC
  * locked, on battery below 20%, no microphone). Nothing while it is off. Read
  * when the section opens, again when a change names its row or Emergency
  * stop, and every 15 seconds while it is on and this line is on screen.
