@@ -142,9 +142,10 @@ times: send a fax". It waits for nothing, so it is in no count.
   looked it up with ("fax a document; fax machine"). It is made from those
   lookup words only, never from your messages, and a way of putting it that
   repeats your words (five in a row, or a whole message of three words or
-  more), names a client on your list (in any case) or has a name written
-  with a capital partway through is left out, and the note says how many
-  were; anything that looks like a password or a key is hidden. Iron Jarvis
+  more), names a client on your list (in any case), has a name written
+  with a capital partway through, or reads like an order to a model is left
+  out, and the note says how many were; anything that looks like a password
+  or a key is hidden. Iron Jarvis
   sends nothing: you send it yourself, or not at all.
 - **Build it tonight.** If you have named a copy of Iron Jarvis's source
   code (Settings › System, **Iron Jarvis source folder**), the note has a

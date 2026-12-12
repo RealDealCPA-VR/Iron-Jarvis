@@ -897,6 +897,15 @@ def _client_tables(engine: Any) -> list[Any]:
     return [t for t in (getattr(cmap, "names", None), getattr(cmap, "waiting_names", None)) if t]
 
 
+def _reads_as_an_order(part: str) -> bool:
+    """20-c: True when the prompt-injection scan flags *part* (the scan
+    ``fix_request.clean`` runs on 21-a's report). ``strict``: a scan that
+    cannot run RAISES, so the note is not given at all."""
+    from ..core.promptguard import scan_context
+
+    return bool(scan_context(part, source="a note for the next version", cap=None, strict=True).blocked)
+
+
 def note_text(engine: Any, group_id: str, *, local_only_ok: bool = True, tables: Any = None) -> str:
     """20-c, "Copy for the makers": the note of ONE kept group (status
     :data:`NOTED`), in plain words, for the owner to send themselves
@@ -909,13 +918,16 @@ def note_text(engine: Any, group_id: str, *, local_only_ok: bool = True, tables:
     a mask that faults RAISES) and LEFT OUT when it names a client (the
     wall's name list, confirmed and waiting, in any case: what is sent
     somewhere), holds a name (:func:`name_words`), repeats one of the owner's
-    own messages (:func:`_repeats_owner`), or, with ``local_only_ok`` False
+    own messages (:func:`_repeats_owner`), reads as an order to a model
+    (:func:`_reads_as_an_order`: Build it tonight pastes the note into a
+    coding model's task, as 21-a's report is scanned), or, with
+    ``local_only_ok`` False
     (a reader that may not be told Local only work: a turn that does not stay
     on this network, a coding model), was said only in Local only chats. The
     last line says how many were left out. ``tables``: the client name tables
     already read (one read for a list). BLOCKING. Raises :class:`NotFound`,
-    :class:`NotNoted`, :class:`NothingToCopy`, and whatever the client list
-    or the mask raised."""
+    :class:`NotNoted`, :class:`NothingToCopy`, and whatever the client list,
+    the mask or the scan raised (a note is never given unchecked)."""
     from sqlalchemy import text as sql_text
     from sqlmodel import select
 
@@ -953,7 +965,7 @@ def note_text(engine: Any, group_id: str, *, local_only_ok: bool = True, tables:
         part = _clean(raw, NOTE_PART_CHARS)
         if (not part or (local and not local_only_ok) or name_words(part)
                 or any(client_names.named_in(part, t, any_case=True) for t in walls)
-                or _repeats_owner(_note_words(part), asks)):
+                or _repeats_owner(_note_words(part), asks) or _reads_as_an_order(part)):
             left += 1
             continue
         if part.casefold() not in {k.casefold() for k in kept}:
