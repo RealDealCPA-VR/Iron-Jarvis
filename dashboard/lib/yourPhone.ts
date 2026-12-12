@@ -148,6 +148,9 @@ export interface PhoneView {
   phones: PairedPhone[];
   tailscale: boolean;
   words: string;
+  /** H-24: which destinations' alerts end with the link, and why each other
+   *  one does not (the same sentences chat says); [] while no link opens. */
+  linkLines: string[];
 }
 
 function str(v: unknown): string {
@@ -188,6 +191,7 @@ export function decodeView(raw: unknown): PhoneView {
       })),
     tailscale: r.tailscale === true,
     words: str(r.words),
+    linkLines: strs(r.link_lines),
   };
 }
 

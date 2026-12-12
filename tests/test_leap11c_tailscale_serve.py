@@ -71,9 +71,17 @@ OFF = [PROGRAM, "serve", "--https=443", "off"]
 
 
 class PhoneKind(MockChannel):
-    """A phone destination stand-in (Telegram's kind); sends nothing anywhere."""
+    """A phone destination stand-in (Telegram's kind, a private chat: H-24
+    links only a destination that reaches you alone); sends nothing anywhere."""
 
     name = "telegram"
+
+    def __init__(self, config: dict[str, Any] | None = None, *a: Any, **k: Any) -> None:
+        super().__init__({"chat_id": 4242} if config is None else config, *a, **k)
+
+
+#: What chat and the card say of the stand-in's alerts (H-24).
+POCKET_LINKS = RP.LINKS_ON.format(names="pocket (Telegram)")
 
 
 class OpenDoor(PhoneDoor):
@@ -98,6 +106,8 @@ class FakeTailscale:
         self.serve_takes_effect = True
         self.serve_status_fails = False
         self.gate: threading.Event | None = None
+        #: H-24 (B9): every call's time limit, as the runner was given it.
+        self.timeouts: list[tuple[list[str], Any]] = []
 
     def serving_door(self, target: str = TARGET) -> None:
         self.tcp = {"443": {"HTTPS": True}}
@@ -105,6 +115,7 @@ class FakeTailscale:
 
     def run(self, argv: list[str], timeout: float) -> tuple[int, str, str, bool]:
         self.calls.append(list(argv))
+        self.timeouts.append((list(argv), timeout))
         if argv[1:] == ["status", "--json"]:
             return 0, json.dumps({"BackendState": self.backend, "Self": {"DNSName": self.dns},
                                   "CertDomains": self.certs}), "", False
@@ -116,6 +127,10 @@ class FakeTailscale:
             if self.gate is not None:
                 self.gate.wait(5)
             if self.serve_hangs:
+                # A real hang ends only at the time limit it was given: with
+                # none it would never end (H-24, B9).
+                if not (isinstance(timeout, (int, float)) and 0 < timeout <= S.SERVE_TIMEOUT_S):
+                    raise AssertionError(f"an unbounded tailscale call would hang for ever: {argv}")
                 return -1, "", "", True
             if self.serve_code == 0 and self.serve_takes_effect:
                 self.serving_door(argv[-1])
@@ -273,6 +288,48 @@ def test_a_serve_that_hangs_is_stopped_in_words(pc):
     r = pc.client.post("/phone/secure", json={"confirm": True})
     assert r.status_code == 409 and _detail(r) == S.TIMED_OUT.format(s=int(S.SERVE_TIMEOUT_S)), r.text
     assert S.recorded(pc.platform) is None
+
+
+def test_each_tailscale_call_the_presses_make_is_given_its_time_limit(pc):
+    """H-24 (B9): Use it's ``tailscale serve`` gets SERVE_TIMEOUT_S, every read
+    READ_TIMEOUT_S, and Stop's call SERVE_TIMEOUT_S: none goes unbounded."""
+    assert pc.client.post("/phone/secure", json={"confirm": True}).status_code == 200
+    assert pc.client.post("/phone/secure/off").status_code == 200
+    given = {(tuple(argv[1:3]) if argv[1:3] == ["serve", "--bg"] else tuple(argv[1:])): t
+             for argv, t in pc.ts.timeouts}
+    assert given[("serve", "--bg")] == S.SERVE_TIMEOUT_S, pc.ts.timeouts
+    assert given[("serve", "--https=443", "off")] == S.SERVE_TIMEOUT_S, pc.ts.timeouts
+    assert given[("status", "--json")] == S.READ_TIMEOUT_S, pc.ts.timeouts
+    assert given[("serve", "status", "--json")] == S.READ_TIMEOUT_S, pc.ts.timeouts
+
+
+@pytest.mark.parametrize("press,fn", [("/phone/secure", "turn_on"), ("/phone/secure/off", "turn_off"),
+                                      ("GET /phone/secure", "offer")])
+def test_each_press_and_read_waits_for_tailscale_off_the_event_loop(pc, monkeypatch, press, fn):
+    """H-24 (B10): Use it, Stop and the card's read run Tailscale's calls on a
+    worker thread, never on the event loop the whole daemon shares."""
+    import asyncio
+
+    real = getattr(S, fn)
+    where: list[str] = []
+
+    def watched(*a: Any, **k: Any) -> Any:
+        try:
+            asyncio.get_running_loop()
+            where.append("on the event loop")
+        except RuntimeError:
+            where.append("off the event loop")
+        return real(*a, **k)
+
+    if fn == "turn_off":
+        assert pc.client.post("/phone/secure", json={"confirm": True}).status_code == 200
+    monkeypatch.setattr(S, fn, watched)
+    if press.startswith("GET "):
+        r = pc.client.get(press[4:])
+    else:
+        r = pc.client.post(press, json={"confirm": True})
+    assert r.status_code == 200, r.text
+    assert where and set(where) == {"off the event loop"}, where
 
 
 def test_every_tailscale_call_is_bounded_through_procs(monkeypatch):
@@ -498,6 +555,44 @@ async def test_through_the_secure_address_a_forwarded_address_off_tailscale_is_n
     assert phone["last_address"] == PC
 
 
+async def test_through_the_secure_address_last_used_from_is_the_address_tailscale_wrote(pc):
+    """H-24 (item 4): a phone can send its own X-Forwarded-For; Tailscale's
+    proxy on this PC writes the phone's real address LAST. "Last used from"
+    is that one, never the first a phone put in front of it."""
+    S._save(S._home(pc.platform), {"name": NAME, "port": 8789, "target": TARGET})
+    door = pc.door
+    async with _via_secure(door) as c:
+        code, _ = door.codes.make()
+        r = await c.post("/pair", data={"code": code, "name": "Pocket"},
+                         headers={"Origin": f"https://{NAME}", "X-Forwarded-For": f"100.64.9.9, {PHONE}"})
+        assert r.status_code == 303, r.text
+    [phone] = D.store_for(pc.platform).list()
+    assert phone["last_address"] == PHONE
+
+
+@pytest.mark.parametrize("server,client,forwarded,want", [
+    # Through the secure address (both ends this PC's own address, its name):
+    # the last address, Tailscale's own.
+    ((PC, 8789), (PC, 50000), "100.64.9.9, 100.64.0.5", "100.64.0.5"),
+    ((PC, 8789), (PC, 50000), "100.64.0.5", "100.64.0.5"),
+    ((PC, 8789), (PC, 50000), "100.64.0.5, 203.0.113.7", PC),
+    ((PC, 8789), (PC, 50000), "", PC),
+    # A phone dialling the door itself: its own address, whatever it sends.
+    ((PC, 8789), (PHONE, 50000), "100.64.9.9", PHONE),
+    ((PC, 8789), (PHONE, 50000), "100.64.9.9, 100.64.0.7", PHONE),
+])
+def test_last_used_from_trusts_the_forwarded_address_only_from_this_pcs_own_proxy(pc, server, client, forwarded,
+                                                                                   want):
+    from iron_jarvis.phone import door as DOOR
+
+    S._save(S._home(pc.platform), {"name": NAME, "port": 8789, "target": TARGET})
+    scope = {"server": server, "client": client}
+    headers = {"host": NAME, "x-forwarded-for": forwarded} if forwarded else {"host": NAME}
+    secure = pc.door._via_secure(scope, headers)
+    assert secure is (client[0] == PC)
+    assert DOOR._caller_address(scope, headers, secure) == want
+
+
 def test_the_secure_address_is_one_address_at_both_ends_and_its_own_name():
     from iron_jarvis.phone.door import via_secure_address
 
@@ -585,14 +680,14 @@ async def test_phone_status_says_the_secure_address_and_the_alerts_links(pc):
                       event_bus=p.event_bus, engine=p.engine)
     got = await tool.execute({}, ctx)
     assert got.ok, got.error
-    assert RP.SECURE_OFFER in got.output and RP.LINKS_ON in got.output, got.output
+    assert RP.SECURE_OFFER in got.output and POCKET_LINKS in got.output, got.output
     assert pc.ts.calls == [], "chat never asks Tailscale"
     S._save(S._home(pc.platform), {"name": NAME, "port": 8789, "target": TARGET})
     got = await tool.execute({}, ctx)
     assert RP.SECURE_ON.format(name=NAME) in got.output and RP.SECURE_OFFER not in got.output, got.output
     pc.platform.phone_door = None
     got = await tool.execute({}, ctx)
-    assert RP.LINKS_ON not in got.output and NAME not in got.output, got.output
+    assert "Alerts on" not in got.output and NAME not in got.output, got.output
 
 
 @pytest.mark.parametrize("text", [
@@ -827,7 +922,10 @@ def test_no_word_on_screen_is_tailscales_own_name_for_the_network_or_a_port():
 
     words = [v for k, v in vars(S).items() if k.isupper() and isinstance(v, str) and " " in v]
     words += [S.ask_words(NAME), S.ask_words("")]
-    words += [RP.SECURE_ON, RP.SECURE_OFFER, RP.SECURE_MOVED, RP.LINKS_ON]
+    words += [RP.SECURE_ON, RP.SECURE_OFFER, RP.SECURE_MOVED, RP.LINKS_ON, RP.NO_LINK]
+    from iron_jarvis.phone import links as L
+
+    words += [v for k, v in vars(L).items() if k.startswith("WHY_") and isinstance(v, str)]
     words += [P.page_step("give my phone a secure address").line, DOOR.LINKED, DOOR.OPEN_AGAIN]
     words += [_handbook_section()]
     assert len(words) > 20
@@ -842,7 +940,13 @@ def test_phone_status_says_alerts_carry_a_link_only_when_a_phone_destination_is_
 
     assert not L.has_phone_destination(pc.platform)
     assert RP._status(pc.platform)["alert_links"] is False
-    assert RP.LINKS_ON not in _phone_status_text(pc)
+    assert "Alerts on" not in _phone_status_text(pc)
     pc.platform.notifier.add_channel("pocket", PhoneKind())
     assert RP._status(pc.platform)["alert_links"] is True
-    assert RP.LINKS_ON in _phone_status_text(pc)
+    assert POCKET_LINKS in _phone_status_text(pc)
+    # H-24: a Telegram group is a phone destination too, and is said with
+    # why it has no link; the private chat keeps its link.
+    pc.platform.notifier.add_channel("team", PhoneKind({"chat_id": -4242}))
+    text = _phone_status_text(pc)
+    assert POCKET_LINKS in text, text
+    assert RP.NO_LINK.format(name="team (Telegram)", why=L.WHY_TELEGRAM_GROUP) in text, text

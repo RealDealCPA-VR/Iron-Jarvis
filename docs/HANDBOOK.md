@@ -132,18 +132,28 @@ job waiting for an answer — one quiet line appears above the chat box, with
 ## Iron Jarvis on your phone's home screen, with alerts that open the right page (v1.726.0)
 
 With a **paired phone** (*Open Iron Jarvis on your phone* below), an alert
-on your phone destination now ends with a link that opens the page it is
-about in Iron Jarvis on that phone, and Iron Jarvis can sit on the phone's
-home screen with its own icon.
+that reaches only you now ends with a link that opens the page it is about
+in Iron Jarvis on that phone, and Iron Jarvis can sit on the phone's home
+screen with its own icon.
 
-- **Alerts that open the right page.** An alert on Slack, Telegram, Discord
-  or email ends with **Open in Iron Jarvis:** and a link. A card an agent run
+- **Alerts that open the right page.** An alert that reaches only you ends
+  with **Open in Iron Jarvis:** and a link: on a Slack direct message, a
+  Telegram private chat, or an email to the address your email account signs
+  in with. The link holds your PC's address on your Tailscale network, so a
+  channel or a group others can read never gets it, nor an email to anyone
+  else or to several people, nor Discord (it posts through a webhook into a
+  server channel), nor a destination Iron Jarvis cannot tell is yours alone:
+  their alerts arrive as before, without the link. While a link would open,
+  **Settings › Connections › Your phone** says why for each. A card an agent run
   is waiting on opens the bell on that card, where you answer it; a chat
   opens that chat; a coding session opens it in Chat › Code; the night's
   summary opens that night. A card that was answered meanwhile says **That
   card is no longer waiting**. The link is there only while **Let a paired
-  phone reach this PC** is on and a paired phone is not switched off, and
-  only on a phone destination ("This PC" never gets one). It holds the
+  phone reach this PC** is on and a paired phone is not switched off ("This
+  PC" never gets one). Alert text is never read as the link: if it copies
+  the link's words and holds an address, those words become **Not Iron
+  Jarvis's link** and nothing in it can be tapped, so the link Iron Jarvis
+  adds, always the last line, is the only one. It holds the
   page's address only, never a title or what the work said. Local only work
   keeps its title-only line, with the link. An alert about a page the phone
   does not open yet (an agent run's own page, Build) has no link. A schedule
@@ -187,8 +197,9 @@ home screen with its own icon.
   to the old one and offers Stop; then press **Use a secure address** again.
   Chat says whether the secure address is in use ("is my phone connected?"),
   names the press when the card shows it, and opens the card; the press
-  itself is yours. Chat says alerts carry the link when a phone destination
-  is set up.
+  itself is yours. While a link would open, chat and the card say which
+  destinations' alerts end with the link, and why each other one does not
+  (for example, "this destination is a Slack channel others can read").
 
 ---
 

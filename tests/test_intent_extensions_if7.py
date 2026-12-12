@@ -93,8 +93,23 @@ def _connect(platform, app: str = APP, tools: dict | None = None, calls: list | 
     return row
 
 
+#: H-24: the route's head starts (``route.head_start_s``).
+_HEAD_STARTS = ("HEAD_START_S", "OWN_MODEL_WAIT_S", "OWN_MODEL_WAIT_MAX_S")
+
+
 @pytest.fixture()
-def desk(tmp_path):
+def desk(tmp_path, monkeypatch):
+    """H-24: the stand-in step answers at once, but on a loaded runner its
+    own preparation outlasted the reply's 1.5 s head start (tests.yml
+    48909816443): the reply's first round went without the extension's tool,
+    its call was refused as not one of the reply's tools, and no card came.
+    These tests pin what the step's answer joins, not how fast a runner
+    prepares it: every head start gets room only a broken run reaches, and
+    the wait ends the moment the step is in (as ``test_intent_understood_if2``
+    and ``test_route_first_v1489`` do). The slow runner itself is
+    ``_slower_than_the_products_wait``."""
+    for name in _HEAD_STARTS:
+        monkeypatch.setattr(RT, name, 60.0)
     app = create_app(str(tmp_path / "home"))
     ws = tmp_path / "work"
     ws.mkdir()
@@ -197,6 +212,43 @@ async def test_1_a_new_chats_first_message_gets_the_card_too(desk):
     assert [c.get("tool") for c in cards] == [SEND] and cards[0].get("use_extension"), cards
     assert calls == []
     assert X.USE.state(f"turn\x1f{body['turn_id']}", APP) == X.NO
+
+
+def _slower_than_the_products_wait(monkeypatch) -> None:
+    """A runner slower than every head start the product ships (6 s at most):
+    the reply's wait for the step runs out before the step is in, as it did
+    on tests.yml 48909816443. Any longer wait waits for real."""
+    from iron_jarvis.daemon import chat_turn
+
+    real = chat_turn.RouteFirst.__init__
+
+    async def busy(tasks, timeout=None):
+        if timeout is not None and timeout <= 6.0:
+            return set(), set(tasks)
+        return await asyncio.wait(tasks, timeout=timeout)
+
+    def init(self, task):
+        real(self, task)
+        self.waiter = busy
+
+    monkeypatch.setattr(chat_turn.RouteFirst, "__init__", init)
+
+
+@pytest.mark.asyncio
+async def test_1_a_new_chats_first_message_gets_the_card_on_a_slow_runner_too(desk, monkeypatch):
+    """H-24: the retry-only failure made to happen every time (the runner
+    slower than the product's head start); the desk's head starts are what
+    keep the card."""
+    _slower_than_the_products_wait(monkeypatch)
+    app, ws = desk
+    calls: list = []
+    _connect(app.state.platform, calls=calls)
+    model = Routing([_call(1, SEND, to="bank", path="agreement.pdf"), "Not sent."], picks=[SEND])
+    body = _body(ws, ASK)
+    _frames, cards, _done = await _stream_lane(app, body, model, decision="deny")
+    assert [c.get("tool") for c in cards] == [SEND], (
+        f"the reply's first round began before the step was in (head start {RT.HEAD_START_S} s); cards: {cards}")
+    assert calls == []
 
 
 @pytest.mark.asyncio

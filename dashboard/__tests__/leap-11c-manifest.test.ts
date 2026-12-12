@@ -38,6 +38,28 @@ describe("the home-screen icons", () => {
     expect(manifest().display).toBe("standalone");
   });
 
+  it("its scope keeps the start page, the pairing page and every page an alert links to inside the phone door (H-24)", () => {
+    // A page outside the scope opens in a browser tab instead of the app on
+    // the home screen. The pages an alert links to are phone/links.py's own.
+    const m = manifest();
+    const scope = m.scope ?? "";
+    expect(scope.startsWith("/") && !scope.startsWith("//"), scope).toBe(true);
+    const base = "https://door.invalid";
+    const scopePath = new URL(scope, base).pathname;
+    const inside = (page: string) => {
+      const url = new URL(page, base);
+      return url.origin === base && url.pathname.startsWith(scopePath);
+    };
+    const links = readFileSync(join(DASH, "..", "src", "iron_jarvis", "phone", "links.py"), "utf8").replace(/\r\n/g, "\n");
+    const linked = [...links.matchAll(/^(?:CODE_SESSION|CODE_NIGHT|CHAT) = "([^"]+)"$/gm)].map((g) => g[1] + "x");
+    const card = links.match(/^CARD_PARAM = "([^"]+)"$/m);
+    expect(linked.length, "the link pages were found in phone/links.py").toBe(3);
+    expect(card, "CARD_PARAM was found in phone/links.py").toBeTruthy();
+    for (const page of [m.start_url ?? "", "/pair", `/chat?${card![1]}=apr_1`, ...linked]) {
+      expect(inside(page), `${page} is inside the scope ${scope}`).toBe(true);
+    }
+  });
+
   it("lists the PNGs before the SVG (a browser that takes the first icon it can draw gets a PNG)", () => {
     const srcs = (manifest().icons ?? []).map((i) => i.src);
     const svg = srcs.indexOf("/icon.svg");

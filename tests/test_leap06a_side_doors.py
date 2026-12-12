@@ -454,9 +454,9 @@ REVIEWED_DOORS: dict[tuple[str, str], tuple[int, str]] = {
         2, "Notifier.notify's own fan-out to each destination (its callers are listed), on one "
            "line: with an approval's Approve and Deny buttons (10-b) or without"),
     ("comm/notifier.py", "notify"): (
-        4, "11-c: Notifier.notify_linked's own two lines (with buttons or without, each said twice: "
-           "the destinations that get the link and the rest), reached only through the three "
-           "notify_linked calls listed under direct_send"),
+        3, "11-c: Notifier.notify_linked's own three lines (with buttons or without when there is no "
+           "link; and one line said twice, H-24: the destinations that reach you alone get the link, "
+           "the rest none), reached only through the three notify_linked calls listed under direct_send"),
     ("comm/notifier.py", "direct_send"): (
         3, "10-c: Notifier.notify_file's channel.send_files, called only by comm/media."
            "send_to_phone (its callers are listed there); and 11-c's two notify_linked calls, the "

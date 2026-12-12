@@ -24,6 +24,7 @@ import json
 import re
 from typing import Any
 
+from ..phone import links as _LINKS
 from ..tools.base import Reversibility, RiskClass, Tool, ToolContext, ToolResult
 from . import records as R
 
@@ -61,7 +62,12 @@ SECURE_MOVED = (
     f"The secure address was made for the door's old port, so phones cannot use it now. {PLACE} says what to "
     "press."
 )
-LINKS_ON = "Alerts on your phone destination end with a link that opens their page on a paired phone."
+#: H-24: what is said of the links (``phone/links.LINKS_ON`` and
+#: ``phone/links.NO_LINK``, one sentence per destination: which end with
+#: the link, and why each other one does not) is ``phone/links.link_lines``,
+#: the same lines the Your phone card shows.
+LINKS_ON = _LINKS.LINKS_ON
+NO_LINK = _LINKS.NO_LINK
 SCAN_CHARS = 2000
 
 
@@ -140,6 +146,7 @@ def _status(platform: Any) -> dict[str, Any]:
     # few known places, never a call to Tailscale), so chat names that press
     # only then.
     can_offer = on and running and tailscale and not rec and bool(S.find_program())
+    link_lines = L.link_lines(platform)
     return {
         "on": on,
         "running": running,
@@ -149,9 +156,11 @@ def _status(platform: Any) -> dict[str, Any]:
         "secure_address": secure,
         "secure_moved": moved,
         "secure_offer": can_offer,
-        # Alerts carry the link only on a phone destination, so this is said
-        # only when one is set up and a link would open now.
-        "alert_links": L.has_phone_destination(platform) and bool(L.door_address(platform)),
+        # H-24: alerts carry the link only where Iron Jarvis can tell the
+        # destination reaches you alone; these lines say which do and why
+        # each other phone destination does not, while a link would open.
+        "link_lines": link_lines,
+        "alert_links": bool(link_lines) and L.any_link_destination(getattr(platform, "notifier", None)),
     }
 
 
@@ -216,8 +225,7 @@ class PhoneStatusTool(Tool):
             lines.append(SECURE_MOVED)
         elif st.get("secure_offer"):
             lines.append(SECURE_OFFER)
-        if st.get("alert_links"):
-            lines.append(LINKS_ON)
+        lines.extend(st.get("link_lines") or [])
         lines.append(ADD_IS_A_PRESS)
         return ToolResult(ok=True, output="\n".join(lines), data={**st, "door": HREF})
 

@@ -1100,14 +1100,17 @@ def _bind(port: int) -> socket.socket:
 
 def _caller_address(scope: dict[str, Any], headers: dict[str, str], secure: bool) -> str:
     """The phone's address for "last used from": the caller's own (read off
-    the socket). 11-c: through the secure address the caller is this PC
-    itself, so the phone's Tailscale address Tailscale names in
-    ``X-Forwarded-For`` is used, only when it is on the allowed network."""
+    the socket). 11-c: through the secure address (``secure``: the request
+    came from this PC's own Tailscale proxy, both ends of the socket one
+    address, ``via_secure_address``) the caller is this PC itself, so the
+    phone's Tailscale address Tailscale names in ``X-Forwarded-For`` is used,
+    only when it is on the allowed network. H-24: the LAST address there,
+    the one that proxy wrote; anything before it the phone may have sent."""
     own = str((scope.get("client") or ("",))[0] or "")
     if not secure:
         return own
-    first = headers.get("x-forwarded-for", "").split(",")[0].strip()
-    return first if first and N.allowed(first) else own
+    last = headers.get("x-forwarded-for", "").split(",")[-1].strip()
+    return last if last and N.allowed(last) else own
 
 
 def _check_and_touch(store: D.PhoneDevices, cookie: str, address: str) -> tuple[D.Seen, bool]:

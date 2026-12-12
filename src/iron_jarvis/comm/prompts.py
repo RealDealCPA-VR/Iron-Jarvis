@@ -882,11 +882,15 @@ def _question_from_record(engine: Engine, run_id: str) -> str:
 
 def _send_chunked_sync(ch: Any, body: str, *, chat_id: Any) -> bool:
     """Synchronous chunked send (bus handlers already run off the loop via
-    ``to_thread``, so blocking here is fine). True iff every chunk reported ok."""
+    ``to_thread``, so blocking here is fine). True iff every chunk reported ok.
+    H-24: the body is data; a copy of the phone link's words in it is made
+    harmless first (``phone/links.defang``)."""
     try:
+        from ..phone.links import defang
+
         limit = int(getattr(ch, "chunk_limit", 3500) or 3500)
         ok = True
-        for chunk in split_message(body, limit):
+        for chunk in split_message(defang(body), limit):
             res = ch.send(chunk, chat_id=chat_id)
             ok = ok and bool((res or {}).get("ok"))
         return ok

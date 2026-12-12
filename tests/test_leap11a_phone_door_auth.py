@@ -269,6 +269,13 @@ async def test_a_signed_out_phone_is_told_why_on_the_pairing_page(setup, monkeyp
         page = await c.get(home.headers["location"])
         assert page.status_code == 200 and words in page.text.replace("&#x27;", "'")
         assert "Code from your PC" in page.text  # and the form to pair again
+        # H-24 (B3): an alert's link opened on it is told the same, never
+        # that it was opened without this phone's sign-in.
+        linked = await c.get("/chat?card=apr_1")
+        assert linked.status_code == 303 and linked.headers["location"] == f"/pair?why={why}", linked.headers
+        page = await c.get(linked.headers["location"])
+        text = page.text.replace("&#x27;", "'")
+        assert words in text and "without this phone's sign-in" not in text and PD.OPEN_AGAIN not in text, text
     async with phone_client(door) as fresh:
         plain = await fresh.get("/pair")
         assert plain.status_code == 200 and words not in plain.text and 'role="alert"' not in plain.text

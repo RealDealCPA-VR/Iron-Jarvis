@@ -2340,8 +2340,8 @@ def build_platform(
         if not chat:
             return ""
         try:
-            notifier = platform.notifier
-            if not any(_links.is_phone_destination(notifier.get(n)) for n in notifier.channels()):
+            # H-24: only a destination that reaches you alone gets a link.
+            if not _links.any_link_destination(platform.notifier):
                 return ""
             return await asyncio.to_thread(_links.chat_link, platform, chat)
         except Exception:  # noqa: BLE001 — a line never fails over its link

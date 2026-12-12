@@ -4,7 +4,7 @@
 
 ## v1.726.0
 
-**Iron Jarvis on your phone's home screen, with alerts that open the right page.** With a **paired phone** (*Open Iron Jarvis on your phone* below), an alert on your phone destination now ends with a link that opens the page it is about in Iron Jarvis on that phone, and Iron Jarvis can sit on the phone's home screen with its own icon.
+**Iron Jarvis on your phone's home screen, with alerts that open the right page.** With a **paired phone** (*Open Iron Jarvis on your phone* below), an alert that reaches only you now ends with a link that opens the page it is about in Iron Jarvis on that phone, and Iron Jarvis can sit on the phone's home screen with its own icon.
 
 ## v1.725.0
 
