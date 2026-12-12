@@ -492,6 +492,20 @@ def block_markdown(block: "dict[str, Any]") -> str:
     return text
 
 
+def text_lines(tree: "dict[str, Any]") -> "list[str]":
+    """34-b: a block tree as lines of plain text, for comparing two versions:
+    each line of a paragraph or markdown block, and each row of a table as its
+    cells joined by " | ". The canvas's Compare reads a tree the same way
+    (``dashboard/lib/canvasSelection.blockLines``)."""
+    out: list[str] = []
+    for b in tree.get("blocks") or []:
+        if b.get("type") == "table" and "rows" in b:
+            out.extend(" | ".join(str(c).replace("\n", " ") for c in row) for row in b["rows"])
+        else:
+            out.extend(str(b.get("text") or "").split("\n"))
+    return out
+
+
 def selected_markdown(path: "str | Path", ids: "list[str]", cap: int = 12_000) -> "tuple[str, list[str], str]":
     """The selected blocks of *path* as markdown, read from the file itself:
     ``(text, ids found, sha256)``. Ids the file does not hold are left out.

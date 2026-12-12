@@ -17,6 +17,13 @@ changed since, counts as yours), the chat turn, and one line of what changed.
   days, on this PC only: ``<home>/versions`` is left out of backups
   (``maintenance.py``). The newest version of a document is always kept. The
   sweep runs when a version is written and in the daily tidy (``daemon/app``).
+* 34-b: every writer of a canvas file (what the user types,
+  ``documents/user_edit``; a change Jarvis makes to a selected part,
+  ``office_tools.DocxEditTool._scoped``; a restore, here) checks the file and
+  writes it under ONE lock per file (:func:`file_lock`), so two of them never
+  both pass the "has it changed?" check and both write. A Word document open
+  in Word is not written here at all: Word holds it ("Open in Word: change
+  it there", ``office_live.word_has_open``).
 
 BLOCKING throughout: callers hop off the loop.
 """
@@ -27,6 +34,7 @@ import hashlib
 import logging
 import os
 import shutil
+import threading
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -47,6 +55,63 @@ KEEP_DAYS = 30
 MAX_COPY_BYTES = 200 * 1024 * 1024
 
 MADE_BY = ("jarvis", "you")
+
+#: 34-b: the words of a kept state nobody on the canvas made: the file before
+#: its first change here, and the file as it was found changed since.
+FIRST_WORDS = "as it was before the first change here"
+CHANGED_WORDS = "changed outside the canvas (in another program, or by an Undo)"
+
+#: 34-b: what a restore says when Word has the document open.
+RESTORE_IN_WORD = (
+    "This document is open in Word, so it was not changed here: close it in Word "
+    "first, then restore this version."
+)
+
+
+class OpenInWord(OSError):
+    """A canvas write refused because Word has the document open (34-b). Its
+    message is a sentence for the user (``core/failures.own_sentence`` keeps
+    it: the class lives in this package)."""
+
+
+_LOCKS_GUARD = threading.Lock()
+_LOCKS: "dict[str, threading.RLock]" = {}
+
+
+def _lock_key(path: "str | Path") -> str:
+    """The file itself, whatever the spelling: links followed, case folded on
+    Windows (the canvas, the chat's folder and a version's row may spell one
+    file three ways)."""
+    try:
+        p = os.path.realpath(os.path.abspath(str(path)))
+    except (OSError, ValueError):
+        p = os.path.abspath(str(path))
+    return os.path.normcase(os.path.normpath(p))
+
+
+def file_lock(path: "str | Path") -> "threading.RLock":
+    """34-b: THE lock every canvas writer holds while it checks the file and
+    writes it (``with file_lock(path): ...``). One per file, kept for the
+    process's life (a few bytes each). Re-entrant, so a writer may call
+    another that takes it too."""
+    key = _lock_key(path)
+    with _LOCKS_GUARD:
+        lock = _LOCKS.get(key)
+        if lock is None:
+            lock = threading.RLock()
+            _LOCKS[key] = lock
+        return lock
+
+
+def open_in_word(path: "str | Path") -> bool:
+    """Whether Word has *path* open now (``office_live.word_has_open``).
+    Never raises: a check that cannot answer says no."""
+    try:
+        from .office_live import word_has_open
+
+        return bool(word_has_open(path))
+    except Exception:  # noqa: BLE001
+        return False
 
 
 class DocVersion(SQLModel, table=True):
@@ -82,6 +147,11 @@ def path_key(path: "str | Path") -> str:
 
 def _sha(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
+
+
+def as_dict(v: DocVersion) -> "dict[str, Any]":
+    """One version as the canvas and the tools read it."""
+    return _row(v)
 
 
 def _row(v: DocVersion) -> "dict[str, Any]":
@@ -164,12 +234,18 @@ def record(
 
 def keep_current(engine: Any, home: "str | Path", path: "str | Path") -> "DocVersion | None":
     """Before a change: keep the file as it is now, as YOURS, when no version
-    holds it yet (the first change, or the file changed elsewhere since)."""
+    holds it yet (the first change, or the file changed elsewhere since). 34-b:
+    it says which of the two it is, so the Versions list never shows a
+    nameless row."""
     try:
         data = Path(path).read_bytes()
     except OSError:
         return None
-    return record(engine, home, path, data, made_by="you")
+    try:
+        had = bool(versions_of(engine, path))
+    except Exception:  # noqa: BLE001 — record() says so if the store is down
+        had = False
+    return record(engine, home, path, data, made_by="you", words=CHANGED_WORDS if had else FIRST_WORDS)
 
 
 def listing(engine: Any, path: "str | Path") -> "dict[str, Any]":
@@ -196,6 +272,59 @@ def read_copy(v: DocVersion) -> bytes:
     return data
 
 
+#: Lines a comparison names before it says how many more there are.
+COMPARE_LINES_MAX = 200
+
+
+def version_lines(v: DocVersion) -> "list[str]":
+    """A kept version's text, line by line (``blocks.text_lines``), read from
+    its sha-checked copy."""
+    import tempfile
+
+    from .blocks import blocks_of, text_lines
+
+    data = read_copy(v)
+    with tempfile.TemporaryDirectory(prefix="ij-version-") as tmp:
+        copy = Path(tmp) / f"v{v.n}{Path(v.path).suffix.lower()}"
+        copy.write_bytes(data)
+        return text_lines(blocks_of(copy))
+
+
+def compare(engine: Any, path: "str | Path", n: int) -> "dict[str, Any]":
+    """34-b: what changed in version *n* of *path*, compared with the kept
+    version before it, line by line: ``{n, before, removed, added, lines,
+    more}`` where ``lines`` is ``[("-" | "+", text)]`` in document order (at
+    most :data:`COMPARE_LINES_MAX`; ``more`` counts the rest). Raises
+    ``LookupError`` in words when there is no such version or none before it."""
+    import difflib
+
+    rows = versions_of(engine, path)
+    name = Path(str(path)).name
+    idx = next((i for i, r in enumerate(rows) if r.n == n), None)
+    if idx is None:
+        have = ", ".join(str(r.n) for r in rows) or "none"
+        raise LookupError(f"{name} has no version {n} (kept: {have})")
+    if idx == 0:
+        raise LookupError(f"version {n} is the first kept version of {name}, so there is none before it to compare with")
+    before, after = rows[idx - 1], rows[idx]
+    a, b = version_lines(before), version_lines(after)
+    lines: list[tuple[str, str]] = []
+    removed = added = 0
+    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes():
+        if tag == "equal":
+            continue
+        for line in a[i1:i2]:
+            lines.append(("-", line))
+            removed += 1
+        for line in b[j1:j2]:
+            lines.append(("+", line))
+            added += 1
+    return {
+        "n": after.n, "before": before.n, "removed": removed, "added": added,
+        "lines": lines[:COMPARE_LINES_MAX], "more": max(0, len(lines) - COMPARE_LINES_MAX),
+    }
+
+
 def restore(engine: Any, home: "str | Path", version_id: str) -> "dict[str, Any]":
     """Write a version back to its file as a NEW version. The file as it is
     now is kept first when no version holds it, so the restore can be undone
@@ -204,8 +333,17 @@ def restore(engine: Any, home: "str | Path", version_id: str) -> "dict[str, Any]
     v = get_version(engine, version_id)
     if v is None:
         raise LookupError("that version is not kept any more")
-    data = read_copy(v)
     target = Path(v.path)
+    # 34-b: the check and the write under the file's one lock, and never a
+    # write over a Word document that Word has open.
+    with file_lock(target):
+        if open_in_word(target):
+            raise OpenInWord(RESTORE_IN_WORD)
+        return _restore_locked(engine, home, v, target)
+
+
+def _restore_locked(engine: Any, home: "str | Path", v: DocVersion, target: Path) -> "dict[str, Any]":
+    data = read_copy(v)
     if keep_current(engine, home, target) is None and target.exists():
         # 34-a review: the file as it is now could not be kept (too large, a
         # read or disk fault). Writing over it would leave it kept nowhere, so

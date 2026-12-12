@@ -375,6 +375,7 @@ ALLOWED: frozenset[tuple[str, str]] = frozenset({
     ('POST', '/documents/batch'),
     ('POST', '/documents/batch/preview'),
     ('GET', '/documents/blocks'),
+    ('POST', '/documents/blocks/edit'),
     ('POST', '/documents/enhance'),
     ('GET', '/documents/file'),
     ('POST', '/documents/folder-check'),

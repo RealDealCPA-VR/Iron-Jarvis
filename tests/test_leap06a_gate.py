@@ -292,7 +292,10 @@ LETS_RUN: dict[str, str] = {
         "check setting (22-a), or of a Build terminal's (22-d); runs no test and writes nothing"
     ),
     "compare_documents": _DOCS,
-    "document_versions": _RECORDS,
+    "document_versions": (
+        "lists Iron Jarvis's own record of a document's versions and, with compare (34-b), reads "
+        "two kept copies line by line; changes nothing"
+    ),
     "computer_use_status": _SELF,
     "config_list": _RECORDS,
     "config_secret": "shows the secure card: only the person's own typing stores a key, never this call",

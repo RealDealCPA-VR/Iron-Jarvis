@@ -17,6 +17,7 @@ from ...core.failures import plain_failure
 from .. import app as _app
 from ..schemas import (
     BatchFolderBody,
+    BlockEditBody,
     DocEnhanceBody,
     DocumentOpenBody,
     ExcelGotoBody,
@@ -657,9 +658,55 @@ def register(app: FastAPI, d) -> None:
         if not is_canvas_file(p):
             raise HTTPException(status_code=422, detail="The canvas opens Word documents and markdown files.")
         try:
-            return blocks_of(p)
+            tree = blocks_of(p)
         except Exception as exc:  # noqa: BLE001
             raise HTTPException(status_code=422, detail=plain_failure("That file could not be read.", exc))
+        if p.suffix.lower() == ".docx":
+            # 34-b: Word holds a document it has open; the canvas then says
+            # "Open in Word: change it there" and nothing types into it here.
+            from ...documents.versions import open_in_word
+
+            tree["open_in_word"] = open_in_word(p)
+        return tree
+
+    @app.post("/documents/blocks/edit")
+    async def document_blocks_edit(body: BlockEditBody) -> dict[str, Any]:
+        """34-b: what the user typed into one part of a document on the canvas
+        (``documents/user_edit.type_into``): only that part changes, in its
+        own look; the file as it was is kept as a version first and the typed
+        change is a version made by you. 409 when the file changed after the
+        canvas showed it (``base_sha256``) or Word has it open; 422 for a part
+        that cannot be typed into. Off the loop."""
+        from ...documents.user_edit import TypedEditRefused, type_into
+
+        p = await asyncio.to_thread(_preview_path, body.path)
+        try:
+            out = await asyncio.to_thread(
+                type_into, d.platform.engine, d.platform.config.home, p,
+                block=body.block, text=body.text, base_sha256=body.base_sha256,
+                row=body.row, column=body.column,
+            )
+        except TypedEditRefused as exc:
+            code = 409 if exc.code in ("changed", "open_in_word") else 422
+            raise HTTPException(status_code=code, detail=plain_failure("What you typed could not be saved.", exc))
+        except PermissionError as exc:
+            raise HTTPException(status_code=409, detail=plain_failure(
+                "This file could not be written, so what you typed was not saved. If it is open in "
+                "another program, close it there and try again.", exc,
+            ))
+        except Exception as exc:  # noqa: BLE001 — a real file must never crash the route
+            raise HTTPException(status_code=422, detail=plain_failure(
+                "What you typed could not be saved. Nothing was changed.", exc,
+            ))
+        if out.get("changed"):
+            try:
+                await d.platform.event_bus.publish(
+                    "document.version",
+                    {"path": out["path"], "n": (out.get("version") or {}).get("n", 0)},
+                )
+            except Exception:  # noqa: BLE001 — the canvas reads it again anyway
+                pass
+        return out
 
     @app.get("/documents/versions")
     def document_versions(path: str) -> dict[str, Any]:

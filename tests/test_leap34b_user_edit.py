@@ -1,0 +1,471 @@
+"""Next leaps 34-b: type into a document on the canvas yourself, and step
+through its versions.
+
+Double-click a paragraph or a table cell on the canvas, type, and leave it:
+``POST /documents/blocks/edit`` writes only that part, in its own look, and
+keeps the change as a version made by you. A typed change and a change Jarvis
+makes are two versions, and restoring the first gives back its exact bytes. A
+file that changed after the canvas read it is refused, a Word document Word
+has open is changed there and never here, and two saves at once never both
+write.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import threading
+import zipfile
+from pathlib import Path
+
+import docx
+import pytest
+from docx.oxml import OxmlElement
+from docx.oxml.ns import qn
+from fastapi.testclient import TestClient
+
+from iron_jarvis.daemon.app import create_app
+from iron_jarvis.documents import user_edit as U
+from iron_jarvis.documents import versions as V
+from iron_jarvis.documents.block_edit import _body_child_spans
+from iron_jarvis.documents.blocks import blocks_of, file_sha256
+from iron_jarvis.tools.base import ToolContext
+
+SPLIT = "| Item | Q1 |\n|---|---|\n| Fees | 100 |\n\n| Item | Q2 |\n|---|---|\n| Fees | 200 |"
+
+
+def report(path: Path) -> Path:
+    d = docx.Document()
+    d.add_heading("Quarterly report", level=1)
+    p = d.add_paragraph()
+    p.add_run("Fees are ")
+    bold = p.add_run("100")
+    bold.bold = True
+    it = p.add_run(" a month.")
+    it.italic = True
+    t = d.add_table(rows=2, cols=3)
+    for r, row in enumerate([["Item", "Q1", "Q2"], ["Fees", "100", "200"]]):
+        for c, v in enumerate(row):
+            t.cell(r, c).text = v
+    t.cell(1, 1).paragraphs[0].runs[0].bold = True
+    d.add_paragraph("Closing words.")
+    d.sections[0].header.paragraphs[0].text = "Letterhead"
+    d.save(str(path))
+    return path
+
+
+@pytest.fixture()
+def app(tmp_path):
+    a = create_app(str(tmp_path / "home"))
+    ws = tmp_path / "work"
+    ws.mkdir()
+    platform = a.state.platform
+    ctx = ToolContext(
+        workspace=ws, session_id="chat", agent_run_id="chat", config=platform.config,
+        event_bus=platform.event_bus, engine=platform.engine, turn_id="turn-34b",
+    )
+    return a, platform, ctx, report(ws / "report.docx")
+
+
+def type_in(client: TestClient, p: Path, block: str, text: str, *, base: str | None = None, **cell):
+    body = {"path": str(p), "block": block, "text": text,
+            "base_sha256": base if base is not None else file_sha256(p), **cell}
+    return client.post("/documents/blocks/edit", json=body)
+
+
+def jarvis_change(platform, ctx, p: Path, md: str = SPLIT, block: str = "t:1"):
+    return asyncio.run(platform.registry.invoke(
+        "docx_edit",
+        {"path": str(p), "scope_blocks": [block], "operations": [{"op": "replace_block", "block": block, "markdown": md}]},
+        ctx, platform.permissions, session_allow=["docx_edit"],
+    ))
+
+
+def call(platform, ctx, tool: str, args: dict):
+    return asyncio.run(platform.registry.invoke(tool, args, ctx, platform.permissions, session_allow=[tool]))
+
+
+def block(p: Path, bid: str) -> dict:
+    return next(b for b in blocks_of(p)["blocks"] if b["id"] == bid)
+
+
+def spans(p: Path) -> "list[bytes]":
+    """Each body element's bytes as the file holds them."""
+    with zipfile.ZipFile(p) as z:
+        xml = z.read("word/document.xml")
+    return [xml[a:b] for a, b, _n in _body_child_spans(xml)]
+
+
+def parts(p: Path) -> "dict[str, bytes]":
+    with zipfile.ZipFile(p) as z:
+        return {i.filename: z.read(i.filename) for i in z.infolist() if i.filename != "word/document.xml"}
+
+
+# ------------------------------------------------------------- the promise ---
+
+
+def test_a_typed_change_and_a_jarvis_change_are_two_versions_and_the_first_comes_back_exactly(app):
+    a, platform, ctx, p = app
+    client = TestClient(a)
+    original = p.read_bytes()
+    res = type_in(client, p, "p:2", "Fees are 120 a month, paid in advance.")
+    assert res.status_code == 200, res.text
+    out = res.json()
+    assert out["changed"] is True and out["version"]["n"] == 2 and out["version"]["made_by"] == "you"
+    typed = p.read_bytes()
+    assert out["sha256"] == file_sha256(p)
+    assert jarvis_change(platform, ctx, p).ok
+    rows = V.versions_of(platform.engine, p)
+    assert [(v.n, v.made_by) for v in rows] == [(1, "you"), (2, "you"), (3, "jarvis")]
+    assert rows[0].words == V.FIRST_WORDS
+    assert rows[1].words == "typed into a paragraph (p:2)"
+    assert Path(rows[1].copy_path).read_bytes() == typed
+    # Restore the typed version: its exact bytes, as a new version.
+    listing = client.get("/documents/versions", params={"path": str(p)}).json()
+    assert listing["current_n"] == 3
+    back = client.post(f"/documents/versions/{rows[1].id}/restore")
+    assert back.status_code == 200, back.text
+    assert p.read_bytes() == typed and back.json()["version"]["n"] == 4
+    # And the very first: the file as it was before anything changed.
+    assert client.post(f"/documents/versions/{rows[0].id}/restore").status_code == 200
+    assert p.read_bytes() == original
+
+
+def test_typing_changes_only_that_paragraph_and_keeps_its_look(app):
+    a, _platform, _ctx, p = app
+    before, other = spans(p), parts(p)
+    res = type_in(TestClient(a), p, "p:2", "Fees are 120 a month, paid in advance.")
+    assert res.status_code == 200, res.text
+    after = spans(p)
+    assert len(after) == len(before)
+    changed = [i for i, (x, y) in enumerate(zip(before, after)) if x != y]
+    assert changed == [1], "only the typed paragraph (the second body element) differs"
+    assert parts(p) == other, "the header, styles and every other part are byte for byte as they were"
+    runs = block(p, "p:2")["runs"]
+    # The changed word keeps the look of the word it replaced; the words put in
+    # take the look of the word before them.
+    assert runs == [
+        {"t": "Fees are "}, {"t": "120", "b": True}, {"t": " a month, paid in advance.", "i": True},
+    ], runs
+
+
+def test_typing_into_a_table_cell_changes_only_that_cell_in_its_look(app):
+    a, _platform, _ctx, p = app
+    client = TestClient(a)
+    before = spans(p)
+    res = type_in(client, p, "t:1", "120", row=2, column=2)
+    assert res.status_code == 200, res.text
+    assert block(p, "t:1")["rows"] == [["Item", "Q1", "Q2"], ["Fees", "120", "200"]]
+    cell = docx.Document(str(p)).tables[0].cell(1, 1).paragraphs[0]
+    assert [r.bold for r in cell.runs] == [True], "the cell's bold is kept"
+    after = spans(p)
+    assert [i for i, (x, y) in enumerate(zip(before, after)) if x != y] == [2]
+    assert V.versions_of(_platform.engine, p)[-1].words == "typed into a table (t:1), row 2, column 2"
+    # A new line in a cell is a new paragraph of the cell, in the look of the one before.
+    res = type_in(client, p, "t:1", "120\nper month", row=2, column=2)
+    assert res.status_code == 200, res.text
+    cell = docx.Document(str(p)).tables[0].cell(1, 1)
+    assert [x.text for x in cell.paragraphs] == ["120", "per month"]
+    assert [r.bold for r in cell.paragraphs[1].runs] == [True]
+    # And taking the line away takes its paragraph.
+    assert type_in(client, p, "t:1", "120", row=2, column=2).status_code == 200
+    assert [x.text for x in docx.Document(str(p)).tables[0].cell(1, 1).paragraphs] == ["120"]
+
+
+def test_what_is_already_there_writes_nothing_and_keeps_no_version(app):
+    a, platform, _ctx, p = app
+    seen: list = []
+    platform.event_bus.add_handler(lambda e: seen.append(e.type) if e.type == "document.version" else None)
+    data = p.read_bytes()
+    res = type_in(TestClient(a), p, "p:3", "Closing words.")
+    assert res.status_code == 200 and res.json()["changed"] is False
+    assert p.read_bytes() == data and V.versions_of(platform.engine, p) == [] and seen == []
+
+
+def test_a_save_tells_the_canvas_there_is_a_new_version(app):
+    a, platform, _ctx, p = app
+    seen: list = []
+    platform.event_bus.add_handler(
+        lambda e: seen.append(dict(e.payload)) if e.type == "document.version" else None
+    )
+    assert type_in(TestClient(a), p, "p:3", "Closing words, kindly.").status_code == 200
+    assert seen and seen[-1]["path"] == str(p) and seen[-1]["n"] == 2
+
+
+def test_typing_into_a_markdown_block_keeps_every_other_line_byte_for_byte(app, tmp_path):
+    a, platform, _ctx, _p = app
+    md = tmp_path / "work" / "plan.md"
+    md.write_bytes(b"# Plan\r\n\r\nKeep this line.\r\nAnd this one.\r\n\r\nThe end.\r\n")
+    res = type_in(TestClient(a), md, "l:3-4", "Keep this line, kindly.\nAnd this one.")
+    assert res.status_code == 200, res.text
+    assert md.read_bytes() == b"# Plan\r\n\r\nKeep this line, kindly.\r\nAnd this one.\r\n\r\nThe end.\r\n"
+    rows = V.versions_of(platform.engine, md)
+    assert [(v.made_by, v.words) for v in rows] == [("you", V.FIRST_WORDS), ("you", "typed into lines 3 to 4")]
+
+
+# ------------------------------------------------------------ the refusals ---
+
+
+def test_a_file_that_changed_after_the_canvas_read_it_is_refused_and_nothing_is_written(app):
+    a, platform, _ctx, p = app
+    seen = file_sha256(p)
+    d = docx.Document(str(p))
+    d.add_paragraph("Typed in another window.")
+    d.save(str(p))
+    now = p.read_bytes()
+    res = type_in(TestClient(a), p, "p:3", "Mine.", base=seen)
+    assert res.status_code == 409, res.text
+    assert res.json()["detail"] == U.CHANGED
+    assert p.read_bytes() == now and V.versions_of(platform.engine, p) == []
+    no_base = type_in(TestClient(a), p, "p:3", "Mine.", base="")
+    assert no_base.status_code == 409 and no_base.json()["detail"] == U.NO_BASE
+
+
+def test_a_locked_part_is_refused_in_words(app):
+    a, platform, _ctx, p = app
+    d = docx.Document(str(p))
+    para = d.paragraphs[-1]._p
+    link = OxmlElement("w:hyperlink")
+    run = OxmlElement("w:r")
+    t = OxmlElement("w:t")
+    t.text = " (see the site)"
+    run.append(t)
+    link.append(run)
+    para.append(link)
+    d.save(str(p))
+    res = type_in(TestClient(a), p, "p:3", "Closing words.")
+    assert res.status_code == 422, res.text
+    assert res.json()["detail"] == "This part can't be changed here: It holds a link."
+    assert V.versions_of(platform.engine, p) == []
+
+
+@pytest.mark.parametrize("body,status,words", [
+    ({"block": "drop table"}, 422, U.GONE),
+    ({"block": "p:99"}, 422, U.GONE),
+    ({"block": "l:1-1"}, 422, U.GONE),
+    ({"block": "p:3", "row": 1, "column": 1}, 422, U.GONE),
+    ({"block": "t:1"}, 422, "Say which cell of the table was typed into."),
+    ({"block": "t:1", "row": 9, "column": 1}, 422, U.GONE),
+    ({"block": "p:3", "text": "x" * (U.MAX_TYPED_CHARS + 1)}, 422, "too long for one part"),
+])
+def test_what_cannot_be_typed_is_refused_with_nothing_written(app, body, status, words):
+    a, platform, _ctx, p = app
+    data = p.read_bytes()
+    payload = {"path": str(p), "text": "x", "base_sha256": file_sha256(p), **body}
+    res = TestClient(a).post("/documents/blocks/edit", json=payload)
+    assert res.status_code == status, res.text
+    assert words in res.json()["detail"], res.json()
+    assert p.read_bytes() == data and V.versions_of(platform.engine, p) == []
+
+
+def test_a_file_the_canvas_does_not_open_is_refused(app, tmp_path):
+    a, _platform, _ctx, _p = app
+    other = tmp_path / "work" / "notes.txt"
+    other.write_text("plain\n", encoding="utf-8")
+    res = TestClient(a).post("/documents/blocks/edit", json={
+        "path": str(other), "block": "l:1-1", "text": "x", "base_sha256": file_sha256(other)})
+    assert res.status_code == 422 and other.read_text(encoding="utf-8") == "plain\n"
+
+
+# ------------------------------------------------------ open in Word (32) ---
+
+
+@pytest.mark.parametrize("name,owner", [
+    ("memo.docx", "~$memo.docx"),
+    ("quarterly.docx", "~$arterly.docx"),
+    ("letter1.docx", "~$tter1.docx"),
+    ("letter2.docx", "~$etter2.docx"),
+])
+def test_a_document_open_in_word_is_changed_there_and_never_here(app, monkeypatch, name, owner):
+    a, platform, ctx, p = app
+    client = TestClient(a)
+    doc = p.with_name(name)
+    doc.write_bytes(p.read_bytes())
+    assert jarvis_change(platform, ctx, doc).ok, "a version to restore"
+    monkeypatch.setenv("IRONJARVIS_OFFICE_SEEN", "word")
+    assert client.get("/documents/blocks", params={"path": str(doc)}).json()["open_in_word"] is False
+    (doc.parent / owner).write_bytes(b"\x05owner")
+    data = doc.read_bytes()
+    kept = len(V.versions_of(platform.engine, doc))
+    assert client.get("/documents/blocks", params={"path": str(doc)}).json()["open_in_word"] is True
+    # Every door that writes a canvas file says so, and writes nothing.
+    typed = type_in(client, doc, "p:3", "Mine.")
+    assert typed.status_code == 409 and typed.json()["detail"] == U.OPEN_IN_WORD
+    first = V.versions_of(platform.engine, doc)[0]
+    restored = client.post(f"/documents/versions/{first.id}/restore")
+    assert restored.status_code == 409 and restored.json()["detail"] == V.RESTORE_IN_WORD
+    by_jarvis = jarvis_change(platform, ctx, doc, md="Closing words, kindly.", block="p:3")
+    assert not by_jarvis.ok and "open in Word" in by_jarvis.error
+    by_chat = call(platform, ctx, "restore_document_version", {"path": str(doc), "version": 1})
+    assert not by_chat.ok and "open in Word" in by_chat.error
+    assert doc.read_bytes() == data and len(V.versions_of(platform.engine, doc)) == kept
+    # An owner file a closed Word left behind does not count.
+    monkeypatch.setenv("IRONJARVIS_OFFICE_SEEN", "0")
+    assert client.get("/documents/blocks", params={"path": str(doc)}).json()["open_in_word"] is False
+    assert type_in(client, doc, "p:3", "Mine.").status_code == 200
+
+
+def test_a_markdown_file_is_never_open_in_word(app, monkeypatch, tmp_path):
+    _a, _platform, _ctx, _p = app
+    md = tmp_path / "work" / "plan.md"
+    md.write_text("# Plan\n", encoding="utf-8")
+    (md.parent / "~$plan.md").write_bytes(b"x")
+    monkeypatch.setenv("IRONJARVIS_OFFICE_SEEN", "word")
+    assert V.open_in_word(md) is False
+    assert "open_in_word" not in TestClient(_a).get("/documents/blocks", params={"path": str(md)}).json()
+
+
+# ---------------------------------------------------------------- the lock ---
+
+
+def test_two_saves_at_once_never_both_write(app, monkeypatch):
+    """Two windows type into the same file from the same version. The second
+    waits for the first under the file's one lock, then finds the file
+    changed: it is refused, and only the first is written and kept."""
+    _a, platform, _ctx, p = app
+    home = platform.config.home
+    base = file_sha256(p)
+    entered, release = threading.Event(), threading.Event()
+    real_keep = V.keep_current
+    calls = {"n": 0}
+
+    def held_keep(*args, **kwargs):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            entered.set()
+            assert release.wait(30), "the test released the first save"
+        return real_keep(*args, **kwargs)
+
+    monkeypatch.setattr(V, "keep_current", held_keep)
+    results: dict = {}
+
+    def save(name: str, text: str) -> None:
+        try:
+            results[name] = U.type_into(platform.engine, home, p, block="p:3", text=text, base_sha256=base)
+        except U.TypedEditRefused as exc:
+            results[name] = exc
+
+    first = threading.Thread(target=save, args=("first", "Closing words, first."))
+    second = threading.Thread(target=save, args=("second", "Closing words, second."))
+    first.start()
+    assert entered.wait(30), "the first save reached the middle of its write"
+    second.start()
+    second.join(2.0)
+    still_waiting = second.is_alive()
+    release.set()
+    first.join(30)
+    second.join(30)
+    assert still_waiting, "the second save waited for the first"
+    assert results["first"]["changed"] is True
+    assert isinstance(results["second"], U.TypedEditRefused) and results["second"].code == "changed"
+    assert block(p, "p:3")["text"] == "Closing words, first."
+    assert [v.words for v in V.versions_of(platform.engine, p)] == [V.FIRST_WORDS, "typed into a paragraph (p:3)"]
+
+
+def test_one_lock_per_file_whatever_the_spelling(tmp_path):
+    f = tmp_path / "a" / "report.docx"
+    f.parent.mkdir()
+    f.write_bytes(b"x")
+    assert V.file_lock(f) is V.file_lock(tmp_path / "a" / ".." / "a" / "report.docx")
+    assert V.file_lock(f) is not V.file_lock(tmp_path / "a" / "other.docx")
+
+
+def test_a_jarvis_change_and_a_restore_take_the_same_lock(app, monkeypatch):
+    """Every canvas writer holds the file's lock while it checks and writes:
+    a Jarvis change to a selected part and a restore, beside typing."""
+    _a, platform, ctx, p = app
+    held: list[bool] = []
+    real_record = V.record
+
+    def record_spy(engine, home, path, *args, **kwargs):
+        # Does THIS thread hold the file's lock while it keeps a version?
+        held.append(V.file_lock(path)._is_owned())  # type: ignore[attr-defined]
+        return real_record(engine, home, path, *args, **kwargs)
+
+    monkeypatch.setattr(V, "record", record_spy)
+    assert jarvis_change(platform, ctx, p).ok
+    first = V.versions_of(platform.engine, p)[0]
+    V.restore(platform.engine, platform.config.home, first.id)
+    assert held and all(held), held
+
+
+# ------------------------------------------------------- versions from chat ---
+
+
+def test_the_chat_says_who_made_each_version_and_what_changed_in_one(app):
+    a, platform, ctx, p = app
+    assert type_in(TestClient(a), p, "p:3", "Closing words, kindly.").status_code == 200
+    assert jarvis_change(platform, ctx, p).ok
+    res = call(platform, ctx, "document_versions", {"path": str(p), "compare": 2})
+    assert res.ok, res.error
+    out = res.output
+    assert f"- version 1 (yours" in out and V.FIRST_WORDS in out
+    assert "typed into a paragraph (p:3)" in out and "- version 3 (made by Jarvis" in out
+    assert "What changed in version 2, compared with version 1 (1 line taken out, 1 put in):" in out
+    assert "- Closing words." in out.splitlines() and "+ Closing words, kindly." in out.splitlines()
+    assert res.data["compare"] == {"n": 2, "before": 1, "removed": 1, "added": 1, "more": 0}
+    first = call(platform, ctx, "document_versions", {"path": str(p), "compare": 1})
+    assert not first.ok and "none before it" in first.error
+    gone = call(platform, ctx, "document_versions", {"path": str(p), "compare": 9})
+    assert not gone.ok and "has no version 9" in gone.error
+
+
+def test_a_file_changed_outside_the_canvas_is_kept_with_words_that_say_so(app):
+    a, platform, _ctx, p = app
+    client = TestClient(a)
+    assert type_in(client, p, "p:3", "Closing words, kindly.").status_code == 200
+    d = docx.Document(str(p))
+    d.add_paragraph("Typed in Word.")
+    d.save(str(p))
+    assert type_in(client, p, "p:1", "Quarterly report, final").status_code == 200
+    assert [v.words for v in V.versions_of(platform.engine, p)] == [
+        V.FIRST_WORDS, "typed into a paragraph (p:3)", V.CHANGED_WORDS, "typed into a paragraph (p:1)",
+    ]
+
+
+# ------------------------------------------------------------ the helpers ---
+
+
+def _para(*runs: "tuple[str, dict]"):
+    d = docx.Document()
+    p = d.add_paragraph()
+    for text, look in runs:
+        r = p.add_run(text)
+        r.bold = look.get("b")
+        r.italic = look.get("i")
+    return p._p
+
+
+@pytest.mark.parametrize("new,expected", [
+    ("Fees are 100 a month.", None),
+    ("Total: Fees are 100 a month.", [{"t": "Total: Fees are "}, {"t": "100", "b": True}, {"t": " a month.", "i": True}]),
+    ("Fees are 100", [{"t": "Fees are "}, {"t": "100", "b": True}]),
+    ("Fees\tare 100\na month.", [{"t": "Fees\tare "}, {"t": "100", "b": True}, {"t": "\na month.", "i": True}]),
+    ("", []),
+])
+def test_only_the_words_that_changed_are_rewritten(new, expected):
+    from iron_jarvis.documents.blocks import paragraph_runs
+
+    p = _para(("Fees are ", {}), ("100", {"b": True}), (" a month.", {"i": True}))
+    changed = U.set_paragraph_text(p, new)
+    assert changed is (expected is not None)
+    if expected is not None:
+        assert paragraph_runs(p) == expected
+    assert U.paragraph_text(p) == new
+
+
+def test_an_empty_paragraph_takes_its_marks_look():
+    from iron_jarvis.documents.blocks import paragraph_runs
+
+    d = docx.Document()
+    p = d.add_paragraph()._p
+    ppr = p.get_or_add_pPr()
+    rpr = OxmlElement("w:rPr")
+    rpr.append(OxmlElement("w:b"))
+    ppr.append(rpr)
+    assert U.set_paragraph_text(p, "Hello") is True
+    assert paragraph_runs(p) == [{"t": "Hello", "b": True}]
+    assert p.find(qn("w:r")).find(qn("w:rPr")) is not None
+
+
+def test_typed_text_is_made_writable():
+    assert U.clean_typed("a\r\nb\rc\x00d\x0be\ud800f\tg") == "a\nb\ncdef\tg"
