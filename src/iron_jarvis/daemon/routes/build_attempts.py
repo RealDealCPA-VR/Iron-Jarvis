@@ -696,6 +696,11 @@ def register(app: FastAPI, d: Any) -> None:
         except Exception as exc:  # noqa: BLE001 — GitRefused from a lock wait
             status = getattr(exc, "status", None)
             if isinstance(status, int):
+                # H-21 review 2: the session's lock held past the wait ends in
+                # the git lock's own words ("branch", "git action"), untrue in
+                # a plain folder: said as another change of the session.
+                if str(exc) == GIT_BUSY:
+                    return JSONResponse(status_code=409, content={"detail": A.UNDO_BUSY})
                 return JSONResponse(status_code=status, content={"detail": plain_failure("That could not be done right now. Try again in a moment.", exc)})
             raise
         finally:
