@@ -82,7 +82,12 @@ export function moveChoices(card: CodingCardView): MoveChoice[] {
 /** The ONE main button of a card's lane (Needs you: Answer; Ready to
  *  review: Merge), or null. */
 export function mainButton(card: CodingCardView): { label: string; act: "open" | "land" } | null {
-  if (card.lane === "needs_you" && (card.kind === "code" || card.kind === "tool" || card.kind === "night")) {
+  // 24-c: a terminal waiting on its coding tool's question is answered in
+  // the terminal itself (Answer opens it on Build).
+  if (
+    card.lane === "needs_you" &&
+    (card.kind === "code" || card.kind === "tool" || card.kind === "night" || card.kind === "terminal")
+  ) {
     return { label: ANSWER_LABEL, act: "open" };
   }
   if (card.lane === "ready" && card.merge) return { label: MERGE_LABEL, act: "land" };

@@ -7,6 +7,7 @@ import { ChevronDown, ChevronRight, FolderOpen, GitBranch, GitPullRequest } from
 import { timeAgo } from "@/lib/format";
 import { cardHref, cardToolWords, prWords, type CodingCardView } from "@/lib/codingBoard";
 import { MOVE_TO_LABEL, mainButton, moveChoices, openHref, type MoveChoice } from "@/lib/codingBoardActs";
+import { CheckFolderButton, PaneCheckLine, usePaneCheck } from "@/components/terminal/PaneCheck";
 
 const QUIET =
   "inline-flex min-h-7 items-center rounded-lg px-2 py-1 text-[12px] text-zinc-400 transition-colors hover:bg-white/[0.06] hover:text-zinc-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/60 disabled:opacity-40";
@@ -115,6 +116,40 @@ function MoveMenu({
 }
 
 /**
+ * 24-c (R5.16): 22-d's "Check this folder" on a terminal's card — the
+ * terminal's OWN press and side line (components/terminal/PaneCheck) through
+ * the terminal's own route (`POST /terminals/{id}/check`): offered only while
+ * the daemon offers it, a command not said yes to is shown first with Run and
+ * Not now, and the line is the check's own record.
+ */
+function TerminalCheck({ card }: { card: CodingCardView }) {
+  const id = card.terminal_id as string;
+  const check = usePaneCheck(id, card.term_check ?? null);
+  const view = check.view;
+  if (!view?.offer && !view?.state && !check.error) return null;
+  return (
+    <div
+      data-testid={`coding-terminal-check-${card.id}`}
+      className="mt-2 min-w-0 overflow-hidden rounded-lg"
+      {...noDrag}
+    >
+      {view?.offer ? (
+        <CheckFolderButton paneId={id} busy={check.busy} onPress={() => void check.press()} />
+      ) : null}
+      <PaneCheckLine
+        paneId={id}
+        view={view}
+        busy={check.busy}
+        error={check.error}
+        onRun={(command) => void check.run(command)}
+        onStop={() => void check.stop()}
+        onDismiss={() => void check.dismiss()}
+      />
+    </div>
+  );
+}
+
+/**
  * One card of the Board's Coding view (24-a). It names its tool ("Coding
  * session (Codex)"), its folder, its branch, its pull request and checks,
  * the newest check in the record's own words and why it is where it is; a
@@ -124,6 +159,10 @@ function MoveMenu({
  * the arrow keys, Space) onto Queued or, from Ready to review, onto Merged.
  * ONE main button per lane (Needs you: Answer; Ready to review: Merge); the
  * rest are in Move to…, the keyboard and touch way to every drop.
+ *
+ * 24-c: a terminal's card ("Terminal (Claude Code)") opens the terminal on
+ * Build, is never dragged (no drop acts on it), answers in the terminal and
+ * carries "Check this folder" while the daemon offers it.
  */
 export function CodingCard({
   card,
@@ -144,20 +183,22 @@ export function CodingCard({
   onAct?: (act: CardAct, card: CodingCardView) => void;
 }) {
   const pr = prWords(card.pr ?? null);
+  // 24-c: no drop acts on a terminal's card, so it is never dragged.
+  const movable = !!onAct && card.kind !== "terminal";
   const { setNodeRef, listeners, attributes, isDragging } = useDraggable({
     id: card.id,
     data: { lane: card.lane, card },
-    disabled: !onAct,
+    disabled: !movable,
   });
   const main = onAct ? mainButton(card) : null;
   const choices = onAct ? moveChoices(card) : [];
   return (
     <div
       ref={setNodeRef}
-      {...(onAct ? listeners : {})}
-      {...(onAct ? attributes : {})}
-      aria-roledescription={onAct ? "Card you can move" : undefined}
-      aria-label={onAct ? `${card.title}. ${card.why}` : undefined}
+      {...(movable ? listeners : {})}
+      {...(movable ? attributes : {})}
+      aria-roledescription={movable ? "Card you can move" : undefined}
+      aria-label={movable ? `${card.title}. ${card.why}` : undefined}
       data-testid={`coding-card-${card.id}`}
       data-lane={card.lane}
       style={depth > 0 ? { marginLeft: `${Math.min(depth, 3) * 14}px` } : undefined}
@@ -210,6 +251,7 @@ export function CodingCard({
           <span className="truncate">{pr}</span>
         </a>
       ) : null}
+      {card.kind === "terminal" && card.terminal_id ? <TerminalCheck card={card} /> : null}
       {main || choices.length ? (
         <div className="mt-2 flex flex-wrap items-center justify-between gap-1">
           {main ? (
