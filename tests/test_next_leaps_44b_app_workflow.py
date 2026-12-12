@@ -1044,8 +1044,9 @@ def test_the_projects_own_words_reach_an_apps_run_only_through_that_apps_wall(sc
     (``AppTold.folder``), each the only one that sees its case: its owner
     (a client's folder whose name has a space, which the path reader cuts
     at the space), whether it HOLDS clients' folders (``ClientMap.spans``),
-    and its words (a folder named "Hartleys old" is no client's folder, but
-    it names one). The owner's own run is told them (control)."""
+    and its words (a folder named "To Hartleys - March" is no client's
+    folder, and no part of its path is a name as a whole, but it names one).
+    The owner's own run is told them (control)."""
     from iron_jarvis.agents.orchestrator import APP_STARTED_OPTION
 
     hartleys = scene.tmp / "Clients" / "Hartleys"
@@ -1070,7 +1071,7 @@ def test_the_projects_own_words_reach_an_apps_run_only_through_that_apps_wall(sc
                 "its folder is a client's, with a space in its name": club,
                 # no owner of its own: it HOLDS them (``ClientMap.spans``)
                 "its folder holds the clients' folders": scene.tmp / "Clients",
-                "its folder's name holds a client's name": scene.tmp / "Archive" / "Hartleys old"}[what]
+                "its folder's name holds a client's name": scene.tmp / "Archive" / "To Hartleys - March"}[what]
         project["root"], owned = root, f"Project folder: {root}"
         kept += ["Write plainly."]
     pid = _project(scene, project.pop("name"), project.pop("root"), **project)
@@ -1175,17 +1176,18 @@ def test_the_judge_reads_each_piece_of_past_work_three_ways_each_the_only_one_fo
     as text (names and full paths). Each case below is seen by ONE of them:
     a file in a client's folder whose name has a space (the path reader cuts
     at the space; the row's owners read its folder whole), a file in a
-    folder named "Hartleys old" (no client's folder, no whole segment that
-    is a name; only the text read sees the name), a run in such a folder
-    (only the folder's own words), and a run in the folder that holds the
-    clients' folders (only ``ClientMap.spans``). The plain run is told."""
+    folder named "To Hartleys - March" (no client's folder, and no part of
+    its path is a name as a whole; only the text read sees the name), a run
+    in such a folder (only the folder's own words), and a run in the folder
+    that holds the clients' folders (only ``ClientMap.spans``). The plain
+    run is told."""
     from iron_jarvis.workmap.models import KIND_RUN, WorkEntry
 
     hartleys = scene.tmp / "Clients" / "Hartleys"
     hartleys.mkdir(parents=True)
     club = scene.tmp / "Work" / "Boat Club"  # Hartleys' second folder: its name names nobody
     club.mkdir(parents=True)
-    old = scene.tmp / "Archive" / "Hartleys old"
+    old = scene.tmp / "Archive" / "To Hartleys - March"
     old.mkdir(parents=True)
     plain = scene.tmp / "Plain"
     plain.mkdir()
