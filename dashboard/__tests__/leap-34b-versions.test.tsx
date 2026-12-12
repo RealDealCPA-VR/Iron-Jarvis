@@ -1,0 +1,394 @@
+/**
+ * Next leaps 34-b: type into a document on the canvas yourself, and step
+ * through its versions (components/canvas/DocCanvas, CanvasVersions,
+ * lib/canvasSelection).
+ *
+ * - A double-click on a paragraph, a table cell or a markdown block puts the
+ *   caret there; leaving it (or Enter) saves it through POST
+ *   /documents/blocks/edit with the sha256 the canvas showed when typing
+ *   began; Escape puts it back; nothing typed, nothing sent.
+ * - A refused save says why, keeps what was typed to copy, and shows the file
+ *   as it is now.
+ * - No typing into a locked part, an earlier version, or a Word document Word
+ *   has open (which says "Open in Word: change it there.").
+ * - The quiet "Versions" list says who made each version, with Compare (the
+ *   lines it changed) and "Restore this version"; never "Step back".
+ */
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+
+const H = vi.hoisted(() => ({
+  get: vi.fn(),
+  post: vi.fn(),
+  events: [] as { id: string; type: string; session_id: null; ts: string; payload: Record<string, unknown> }[],
+}));
+
+vi.mock("@/lib/api", async (orig) => ({ ...(await orig<object>()), get: H.get, post: H.post }));
+vi.mock("@/lib/useEvents", () => ({ useEvents: () => ({ events: H.events, connected: true }) }));
+vi.mock("@/components/chat/DocPreview", () => ({ DocPreview: () => <div data-testid="page-view-stub" /> }));
+
+import { ApiError } from "@/lib/api";
+import { DocCanvas, typedText } from "@/components/canvas/DocCanvas";
+import { compactDiff, compareTitle } from "@/components/canvas/CanvasVersions";
+import { blockLines, canType, resetCanvasSelectionForTests } from "@/lib/canvasSelection";
+import { diffLines } from "@/lib/diff";
+
+const PATH = "C:\\work\\report.docx";
+const SHA = "a".repeat(64);
+const TREE = {
+  kind: "docx",
+  path: PATH,
+  name: "report.docx",
+  sha256: SHA,
+  truncated: false,
+  blocks: [
+    { id: "p:1", type: "paragraph", level: 1, text: "Quarterly report", runs: [{ t: "Quarterly report" }] },
+    {
+      id: "p:2", type: "paragraph", text: "Fees are 100 a month.",
+      runs: [{ t: "Fees are " }, { t: "100", b: true }, { t: " a month.", i: true }],
+    },
+    { id: "t:1", type: "table", rows: [["Item", "Q1"], ["Fees", "100"]], text: "Item\tQ1\nFees\t100" },
+    { id: "p:3", type: "paragraph", text: "See the site", runs: [{ t: "See the site" }], locked: "It holds a link." },
+  ],
+};
+const V = (id: string, n: number, made_by: "jarvis" | "you", words: string) => ({ id, n, made_by, words, created_at: "" });
+const LISTING = {
+  versions: [
+    V("v1", 1, "you", "as it was before the first change here"),
+    V("v2", 2, "you", "typed into a paragraph (p:2)"),
+    V("v3", 3, "jarvis", "changed a table (t:1)"),
+  ],
+  current_sha256: SHA,
+  current_n: 3,
+};
+const AT = (blocks: unknown[]) => ({ ...TREE, blocks });
+const V1 = AT([TREE.blocks[0], { ...TREE.blocks[1], text: "Fees are 90 a month." }, TREE.blocks[2]]);
+const V2 = AT([TREE.blocks[0], TREE.blocks[1], { ...TREE.blocks[2], rows: [["Item", "Q1"], ["Fees", "90"]] }]);
+const V3 = AT([TREE.blocks[0], TREE.blocks[1], TREE.blocks[2]]);
+
+function answer(url: string) {
+  if (url.startsWith("/documents/blocks?")) return Promise.resolve(TREE);
+  if (url.startsWith("/documents/versions?")) return Promise.resolve(LISTING);
+  if (url === "/documents/versions/v1/blocks") return Promise.resolve(V1);
+  if (url === "/documents/versions/v2/blocks") return Promise.resolve(V2);
+  if (url === "/documents/versions/v3/blocks") return Promise.resolve(V3);
+  return Promise.reject(new Error(`unexpected ${url}`));
+}
+
+beforeEach(() => {
+  H.get.mockReset();
+  H.get.mockImplementation(answer);
+  H.post.mockReset();
+  H.post.mockResolvedValue({ changed: true, sha256: "b".repeat(64), version: { n: 4 } });
+  H.events = [];
+  resetCanvasSelectionForTests();
+});
+afterEach(() => cleanup());
+
+async function open(path = PATH) {
+  const view = render(<DocCanvas path={path} onClose={() => {}} />);
+  await screen.findByText("Quarterly report");
+  return view;
+}
+
+const block = (id: string) => document.querySelector(`[data-block="${id}"]`) as HTMLElement;
+const typingEl = () => document.querySelector("[data-typing]") as HTMLElement | null;
+const reads = (p: string) => H.get.mock.calls.filter(([u]) => String(u).startsWith(p)).length;
+const edits = () => H.post.mock.calls.filter(([u]) => u === "/documents/blocks/edit");
+
+async function startTyping(id: string, target?: HTMLElement) {
+  fireEvent.doubleClick(target ?? block(id));
+  await waitFor(() => expect(typingEl()).not.toBeNull());
+  return typingEl()!;
+}
+
+describe("typing into a part", () => {
+  it("a double-click puts the part's words, in their look, where they can be typed into", async () => {
+    await open();
+    const el = await startTyping("p:2");
+    expect(el.getAttribute("contenteditable")).toBe("plaintext-only");
+    expect(el.closest("[data-block]")?.getAttribute("data-block")).toBe("p:2");
+    expect(el.textContent).toBe("Fees are 100 a month.");
+    expect([...el.querySelectorAll("span")].map((s) => [s.textContent, s.className])).toEqual([
+      ["Fees are ", ""], ["100", "font-semibold"], [" a month.", "italic"],
+    ]);
+  });
+
+  it("leaving it saves it, with the version of the file the typing began on", async () => {
+    await open();
+    const el = await startTyping("p:2");
+    el.textContent = "Fees are 120 a month, paid in advance.";
+    fireEvent.blur(el);
+    await waitFor(() => expect(edits()).toHaveLength(1));
+    expect(edits()[0][1]).toEqual({
+      path: PATH, block: "p:2", text: "Fees are 120 a month, paid in advance.", base_sha256: SHA,
+    });
+    await waitFor(() => expect(reads("/documents/blocks?")).toBe(2));
+    await waitFor(() => expect(typingEl()).toBeNull());
+  });
+
+  it("Enter saves too; nothing typed sends nothing; Escape puts it back", async () => {
+    await open();
+    let el = await startTyping("p:1");
+    fireEvent.keyDown(el, { key: "Enter" });
+    await waitFor(() => expect(typingEl()).toBeNull());
+    expect(edits()).toHaveLength(0);
+    el = await startTyping("p:1");
+    el.textContent = "Quarterly report, kept back";
+    fireEvent.keyDown(el, { key: "Escape" });
+    fireEvent.blur(el);
+    await waitFor(() => expect(typingEl()).toBeNull());
+    expect(edits()).toHaveLength(0);
+    expect(block("p:1").textContent).toBe("Quarterly report");
+    el = await startTyping("p:1");
+    el.textContent = "Quarterly report, final";
+    fireEvent.keyDown(el, { key: "Enter" });
+    await waitFor(() => expect(edits()).toHaveLength(1));
+    expect(edits()[0][1]).toMatchObject({ block: "p:1", text: "Quarterly report, final" });
+  });
+
+  it("a table takes typing one cell at a time, and the save names the cell", async () => {
+    await open();
+    const cell = block("t:1").querySelectorAll("td")[3];
+    const el = await startTyping("t:1", cell);
+    expect(el.tagName).toBe("TD");
+    expect(el.textContent).toBe("100");
+    el.textContent = "120";
+    fireEvent.blur(el);
+    await waitFor(() => expect(edits()).toHaveLength(1));
+    expect(edits()[0][1]).toEqual({ path: PATH, block: "t:1", text: "120", base_sha256: SHA, row: 2, column: 2 });
+  });
+
+  it("what the browser typed is read back as it was typed", () => {
+    const el = document.createElement("p");
+    el.textContent = "one\r\ntwo\n";
+    expect(typedText(el, "one")).toBe("one\ntwo");
+    expect(typedText(el, "one\n")).toBe("one\ntwo\n");
+  });
+
+  it("the typing stays while the page redraws around it", async () => {
+    const view = await open();
+    const el = await startTyping("p:2");
+    el.textContent = "Fees are 120";
+    view.rerender(<DocCanvas path={PATH} onClose={() => {}} />);
+    await act(async () => {});
+    expect(typingEl()).toBe(el);
+    expect(el.textContent).toBe("Fees are 120");
+  });
+
+  it("a change to this file while typing waits until the typing ends", async () => {
+    const view = await open();
+    const el = await startTyping("p:2");
+    el.textContent = "Fees are 120";
+    H.events = [{ id: "e1", type: "document.version", session_id: null, ts: "", payload: { path: PATH, n: 4 } }];
+    view.rerender(<DocCanvas path={PATH} onClose={() => {}} />);
+    await act(async () => {});
+    expect(reads("/documents/blocks?")).toBe(1);
+    expect(el.textContent).toBe("Fees are 120");
+    fireEvent.keyDown(el, { key: "Escape" });
+    await waitFor(() => expect(reads("/documents/blocks?")).toBe(2));
+  });
+
+  it("a refused save says why, keeps what was typed to copy, and shows the file as it is now", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    const words = "This file changed after the canvas showed it, so what you typed was not saved. The canvas shows the file as it is now.";
+    H.post.mockRejectedValue(new ApiError(words, 409));
+    await open();
+    const el = await startTyping("p:2");
+    el.textContent = "Mine, typed with care.";
+    fireEvent.blur(el);
+    const note = await screen.findByTestId("canvas-type-error");
+    expect(within(note).getByRole("alert").textContent).toContain(words);
+    await waitFor(() => expect(reads("/documents/blocks?")).toBe(2));
+    fireEvent.click(within(note).getByRole("button", { name: "Copy what you typed" }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith("Mine, typed with care."));
+    await within(note).findByRole("button", { name: "Copied" });
+    fireEvent.click(within(note).getByRole("button", { name: "Clear" }));
+    expect(screen.queryByTestId("canvas-type-error")).toBeNull();
+  });
+
+  it("a part the canvas can't type into takes no typing", async () => {
+    await open();
+    fireEvent.doubleClick(block("p:3"));
+    await act(async () => {});
+    expect(typingEl()).toBeNull();
+    expect(canType(TREE.blocks[3] as never, "docx")).toBe(false);
+    expect(canType({ id: "x:1", type: "other" } as never, "docx")).toBe(false);
+    expect(canType({ id: "l:1-2", type: "table" } as never, "md")).toBe(true);
+  });
+
+  it("an earlier version takes no typing", async () => {
+    await open();
+    await screen.findByText("Version 3 of 3");
+    fireEvent.click(screen.getByRole("button", { name: "Earlier version" }));
+    await screen.findByText("Version 2 of 3");
+    fireEvent.doubleClick(block("p:2"));
+    await act(async () => {});
+    expect(typingEl()).toBeNull();
+  });
+
+  it("a document open in Word says to change it there, and takes no typing", async () => {
+    H.get.mockImplementation((url: string) =>
+      url.startsWith("/documents/blocks?") ? Promise.resolve({ ...TREE, open_in_word: true }) : answer(url),
+    );
+    await open();
+    expect((await screen.findByTestId("canvas-open-in-word")).textContent).toBe("Open in Word: change it there.");
+    fireEvent.click(block("p:2"));
+    const line = await screen.findByTestId("canvas-selection");
+    expect(line.textContent).not.toContain("Double-click");
+    fireEvent.doubleClick(block("p:2"));
+    await act(async () => {});
+    expect(typingEl()).toBeNull();
+  });
+
+  it("the selection says how to type, once", async () => {
+    await open();
+    expect(screen.queryByTestId("canvas-open-in-word")).toBeNull();
+    fireEvent.click(block("p:2"));
+    await screen.findByText(/Selected: 1 paragraph\. Ask in the chat to change only this part\. Double-click to type into it\./);
+    fireEvent.click(block("t:1"));
+    await screen.findByText(/Selected: 1 table\. Ask in the chat to change only this part\. Double-click a cell to type into it\./);
+    fireEvent.click(block("p:1"), { ctrlKey: true });
+    await screen.findByText(/Selected: 1 table and 1 paragraph\./);
+    expect(screen.getByTestId("canvas-selection").textContent).not.toContain("Double-click");
+  });
+
+  it("a markdown block is typed into as the file holds it", async () => {
+    const md = {
+      kind: "md", path: "C:\\work\\plan.md", name: "plan.md", sha256: SHA, truncated: false,
+      blocks: [
+        { id: "l:1-1", type: "heading", level: 1, text: "# Quarterly report" },
+        { id: "l:3-4", type: "paragraph", text: "Keep **this**.\nAnd this." },
+      ],
+    };
+    H.get.mockImplementation((url: string) =>
+      url.startsWith("/documents/blocks?") ? Promise.resolve(md) : Promise.resolve({ versions: [], current_sha256: SHA, current_n: 0 }),
+    );
+    await open("C:\\work\\plan.md");
+    const el = await startTyping("l:3-4");
+    expect(el.textContent).toBe("Keep **this**.\nAnd this.");
+    el.textContent = "Keep **this**, kindly.\nAnd this.";
+    fireEvent.blur(el);
+    await waitFor(() => expect(edits()).toHaveLength(1));
+    expect(edits()[0][1]).toEqual({
+      path: "C:\\work\\plan.md", block: "l:3-4", text: "Keep **this**, kindly.\nAnd this.", base_sha256: SHA,
+    });
+  });
+});
+
+describe("the versions list and Compare", () => {
+  it("lists who made each version, newest first, and never says Step back", async () => {
+    await open();
+    const toggle = await screen.findByRole("button", { name: "Versions" });
+    expect(screen.queryByTestId("canvas-version-list")).toBeNull();
+    fireEvent.click(toggle);
+    const list = await screen.findByTestId("canvas-version-list");
+    const rows = within(list).getAllByRole("listitem");
+    expect(rows.map((r) => r.getAttribute("data-version"))).toEqual(["3", "2", "1"]);
+    expect(rows[0].textContent).toContain("made by Jarvis");
+    expect(rows[0].textContent).toContain("(the file now)");
+    expect(rows[1].textContent).toContain("yours");
+    expect(rows[1].textContent).toContain("typed into a paragraph (p:2)");
+    expect(within(rows[0]).queryByRole("button", { name: "Restore this version" })).toBeNull();
+    expect(within(rows[2]).queryByRole("button", { name: "Compare" })).toBeNull();
+    expect(screen.queryByText(/Step back/i)).toBeNull();
+  });
+
+  it("Compare shows the lines a version changed, against the one before it", async () => {
+    await open();
+    fireEvent.click(await screen.findByRole("button", { name: "Versions" }));
+    const list = await screen.findByTestId("canvas-version-list");
+    const row3 = within(list).getAllByRole("listitem")[0];
+    fireEvent.click(within(row3).getByRole("button", { name: "Compare" }));
+    const view = await screen.findByTestId("canvas-compare");
+    expect(view.textContent).toContain("Version 3 compared with version 2");
+    expect(H.get).toHaveBeenCalledWith("/documents/versions/v2/blocks");
+    expect(H.get).toHaveBeenCalledWith("/documents/versions/v3/blocks");
+    const changed = [...view.querySelectorAll("[data-kind]")]
+      .filter((r) => r.getAttribute("data-kind") !== "same")
+      .map((r) => [r.getAttribute("data-kind"), r.textContent]);
+    expect(changed).toEqual([["removed", "−Taken out: Fees | 90"], ["added", "+Added: Fees | 100"]]);
+    expect(view.textContent).toContain("+1");
+    expect(view.textContent).toContain("−1");
+    fireEvent.click(within(view).getByRole("button", { name: "Back to the canvas" }));
+    await waitFor(() => expect(screen.queryByTestId("canvas-compare")).toBeNull());
+    expect(block("p:2")).not.toBeNull();
+  });
+
+  it("Restore this version from the list writes that version back", async () => {
+    H.post.mockResolvedValue({ restored: 1 });
+    await open();
+    fireEvent.click(await screen.findByRole("button", { name: "Versions" }));
+    const list = await screen.findByTestId("canvas-version-list");
+    const row1 = within(list).getAllByRole("listitem")[2];
+    fireEvent.click(within(row1).getByRole("button", { name: "Restore this version" }));
+    await waitFor(() => expect(H.post).toHaveBeenCalledWith("/documents/versions/v1/restore", {}));
+    await waitFor(() => expect(reads("/documents/blocks?")).toBe(2));
+  });
+
+  it("a file changed after its newest version compares the file now with it", async () => {
+    const now = AT([TREE.blocks[0], { ...TREE.blocks[1], text: "Fees are 100 a month.\nTyped in Word." }, TREE.blocks[2]]);
+    H.get.mockImplementation((url: string) => {
+      if (url.startsWith("/documents/versions?")) return Promise.resolve({ ...LISTING, current_n: 0 });
+      if (url.startsWith("/documents/blocks?")) return Promise.resolve(now);
+      return answer(url);
+    });
+    await open();
+    fireEvent.click(await screen.findByRole("button", { name: "Versions" }));
+    const list = await screen.findByTestId("canvas-version-list");
+    const top = within(list).getAllByRole("listitem")[0];
+    expect(top.textContent).toContain("The file now");
+    fireEvent.click(within(top).getByRole("button", { name: "Compare" }));
+    const view = await screen.findByTestId("canvas-compare");
+    expect(view.textContent).toContain("The file now compared with version 3");
+    expect([...view.querySelectorAll('[data-kind="added"]')].map((r) => r.textContent)).toEqual(["+Added: Typed in Word."]);
+  });
+
+  it("a comparison with no changed words says so", async () => {
+    H.get.mockImplementation((url: string) =>
+      url === "/documents/versions/v2/blocks" ? Promise.resolve(V3) : answer(url),
+    );
+    await open();
+    fireEvent.click(await screen.findByRole("button", { name: "Versions" }));
+    const list = await screen.findByTestId("canvas-version-list");
+    fireEvent.click(within(within(list).getAllByRole("listitem")[0]).getByRole("button", { name: "Compare" }));
+    const view = await screen.findByTestId("canvas-compare");
+    expect(view.textContent).toContain("No words changed. Only the look or the settings may differ.");
+  });
+});
+
+describe("the words Compare reads", () => {
+  it("reads a version the way the chat's compare does (documents/blocks.text_lines)", () => {
+    expect(
+      blockLines([
+        { id: "p:1", type: "paragraph", text: "One\nTwo" },
+        { id: "t:1", type: "table", rows: [["A", "B\nC"], ["1", "2"]], text: "" },
+        { id: "p:2", type: "paragraph", text: "" },
+      ] as never),
+    ).toEqual(["One", "Two", "A | B C", "1 | 2", ""]);
+    const py = readFileSync(join(__dirname, "..", "..", "src", "iron_jarvis", "documents", "blocks.py"), "utf-8").replace(/\r\n/g, "\n");
+    expect(py).toContain('" | ".join(str(c).replace("\\n", " ") for c in row)');
+  });
+
+  it("keeps a few lines around each change and counts the rest", () => {
+    const lines = diffLines(["a", "b", "c", "d", "e", "f", "g", "h"], ["a", "b", "c", "d", "E", "f", "g", "h"]);
+    expect(compactDiff(lines).map((r) => (r.kind === "gap" ? `gap ${r.count}` : `${r.kind} ${r.text}`))).toEqual([
+      "gap 2", "same c", "same d", "removed e", "added E", "same f", "same g", "gap 1",
+    ]);
+    expect(compareTitle(3, 2)).toBe("Version 3 compared with version 2");
+    expect(compareTitle("now", 3)).toBe("The file now compared with version 3");
+  });
+});
+
+describe("at 390 px", () => {
+  const src = readFileSync(join(__dirname, "..", "components", "canvas", "CanvasVersions.tsx"), "utf-8");
+  it("the list's rows and the compared lines wrap instead of panning", () => {
+    expect(src.match(/role="listitem"[^>]*className="flex flex-wrap/g)?.length).toBe(1);
+    expect(src).toContain('className={`flex flex-wrap items-center gap-x-2 gap-y-1 px-1 py-1.5');
+    expect(src).toContain("whitespace-pre-wrap break-words");
+    expect(src).not.toMatch(/\bw-\[\d{3,}px\]|min-w-\[\d{3,}px\]/);
+  });
+});

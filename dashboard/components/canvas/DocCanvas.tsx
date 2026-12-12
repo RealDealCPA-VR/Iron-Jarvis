@@ -23,17 +23,36 @@
  *   web (components/Markdown's gate), like a picture in a reply.
  * - At 390 px the chat's file panel is the whole width over the chat, and so
  *   is the canvas in it; a wide table scrolls inside its own box.
+ *
+ * 34-b, type into it yourself:
+ * - A double-click on a paragraph, a table cell or (in a markdown file) a
+ *   block puts the caret there; type, and leaving it (or Enter; Shift+Enter
+ *   is a new line, Escape puts it back) saves it through POST
+ *   /documents/blocks/edit with the sha256 the canvas showed when the typing
+ *   began, so a file changed meanwhile is refused and what was typed can be
+ *   copied. The daemon keeps the look and keeps the change as a version
+ *   "yours".
+ * - The element being typed into has NO React children: its words are put in
+ *   when it mounts, and it is a different element from the drawn block, so
+ *   React never redraws over what the browser changed while typing.
+ * - A Word document Word has open says "Open in Word: change it there" and
+ *   takes no typing; an earlier version and a locked part take none either.
+ * - The version line's quiet "Versions" opens the list (CanvasVersions):
+ *   who made each version, Compare and Restore this version.
  */
 
-import { useCallback, useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent } from "react";
 import { ChevronLeft, ChevronRight, ExternalLink, FileText, Loader2, Lock, X } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { MarkdownMedia, mediaUrlTransform } from "@/components/Markdown";
-import { get, post } from "@/lib/api";
+import { ApiError, get, post } from "@/lib/api";
+import { diffLines, type DiffLine } from "@/lib/diff";
 import { useEvents } from "@/lib/useEvents";
 import {
+  blockLines,
   blocksBetween,
+  canType,
   clearCanvasSelection,
   samePath,
   selectionWords,
@@ -42,6 +61,7 @@ import {
 } from "@/lib/canvasSelection";
 import { ErrorNote, LoaderInline } from "@/components/ui";
 import { DocPreview } from "@/components/chat/DocPreview";
+import { VERSIONS_LABEL, VersionCompare, VersionList, compareTitle } from "./CanvasVersions";
 
 export type CanvasTree = {
   kind: "docx" | "md";
@@ -51,7 +71,13 @@ export type CanvasTree = {
   blocks: CanvasBlock[];
   truncated: boolean;
   version?: number;
+  /** 34-b: Word has this document open (a .docx only). */
+  open_in_word?: boolean;
 };
+
+/** 34-b: what is being typed into: a block, or one cell of a table (from 1),
+ *  and where it was double-clicked (to put the caret there). */
+export type Typing = { id: string; row?: number; column?: number; x?: number; y?: number };
 
 export type CanvasVersion = {
   id: string;
@@ -69,6 +95,87 @@ export type CanvasListing = {
 
 export const CANVAS_HINT = "Ask in the chat to change only this part.";
 export const RESTORE_LABEL = "Restore this version";
+/** 34-b: the words that say a part can be typed into. */
+export const TYPE_HINT = "Double-click to type into it.";
+export const TYPE_CELL_HINT = "Double-click a cell to type into it.";
+export const OPEN_IN_WORD_LINE = "Open in Word: change it there.";
+export const SAVING_WORDS = "Saving…";
+export const COPY_TYPED = "Copy what you typed";
+
+/** 34-b: the text typed into `el`, read the way the daemon compares it: one
+ *  kind of line end, and no line end the browser added after the last line
+ *  when the part did not end with one (`before`). */
+export function typedText(el: HTMLElement, before: string): string {
+  const inner = (el as HTMLElement & { innerText?: unknown }).innerText;
+  let t = (typeof inner === "string" ? inner : el.textContent ?? "").replace(/\r\n?/g, "\n");
+  if (!before.endsWith("\n") && t.endsWith("\n")) t = t.slice(0, -1);
+  return t;
+}
+
+/** 34-b: the words a part shows when typing into it starts. */
+export function typingStartText(block: CanvasBlock, typing: Typing): string {
+  if (typing.row && typing.column) return block.rows?.[typing.row - 1]?.[typing.column - 1] ?? "";
+  return block.text ?? "";
+}
+
+const RUN_CLASS = (r: { b?: boolean; i?: boolean; u?: boolean }) =>
+  [r.b ? "font-semibold" : "", r.i ? "italic" : "", r.u ? "underline" : ""].join(" ").trim();
+
+/** Put the part's words into the element being typed into (it has no React
+ *  children), a paragraph's runs with their look, and the caret where the
+ *  double-click was (at the end when the browser cannot say). */
+function fillForTyping(el: HTMLElement, block: CanvasBlock, typing: Typing, md: boolean) {
+  if (!md && !typing.row && block.runs?.length) {
+    el.replaceChildren(
+      ...block.runs.map((r) => {
+        const s = document.createElement("span");
+        s.textContent = r.t;
+        const cls = RUN_CLASS(r);
+        if (cls) s.className = cls;
+        return s;
+      }),
+    );
+  } else {
+    el.textContent = typingStartText(block, typing);
+  }
+  el.focus();
+  const sel = typeof window !== "undefined" ? window.getSelection() : null;
+  if (!sel) return;
+  let range: Range | null = null;
+  const doc = document as Document & { caretRangeFromPoint?: (x: number, y: number) => Range | null };
+  if (typing.x !== undefined && typing.y !== undefined && typeof doc.caretRangeFromPoint === "function") {
+    const at = doc.caretRangeFromPoint(typing.x, typing.y);
+    if (at && el.contains(at.startContainer)) range = at;
+  }
+  if (!range) {
+    range = document.createRange();
+    range.selectNodeContents(el);
+    range.collapse(false);
+  }
+  sel.removeAllRanges();
+  sel.addRange(range);
+}
+
+/** How the element being typed into behaves (one set for every kind of part). */
+type TypingProps = {
+  typing: Typing;
+  saving: boolean;
+  mount: (el: HTMLElement | null) => void;
+  onBlur: () => void;
+  onKeyDown: (e: ReactKeyboardEvent<HTMLElement>) => void;
+};
+
+function typingAttrs(t: TypingProps) {
+  return {
+    ref: t.mount,
+    contentEditable: (t.saving ? "false" : "plaintext-only") as "false" | "plaintext-only",
+    suppressContentEditableWarning: true,
+    "data-typing": "1",
+    "aria-label": "Type here",
+    onBlur: t.onBlur,
+    onKeyDown: t.onKeyDown,
+  };
+}
 
 function errorWords(e: unknown): string {
   return e instanceof Error && e.message ? e.message : "That file could not be read.";
@@ -107,7 +214,17 @@ function Runs({ block }: { block: CanvasBlock }) {
 
 const MD_CANVAS = { img: MarkdownMedia };
 
-function BlockBody({ block, md }: { block: CanvasBlock; md: boolean }) {
+function BlockBody({ block, md, typing }: { block: CanvasBlock; md: boolean; typing?: TypingProps }) {
+  const typingKey = typing ? `typing-${typing.typing.id}-${typing.typing.row ?? 0}-${typing.typing.column ?? 0}` : undefined;
+  if (md && typing) {
+    return (
+      <div
+        key={typingKey}
+        {...typingAttrs(typing)}
+        className="min-h-[1.5em] whitespace-pre-wrap rounded font-mono text-[12.5px] leading-relaxed outline-none"
+      />
+    );
+  }
   if (md) {
     return (
       <div className="ij-canvas-md text-[13px] leading-relaxed">
@@ -128,14 +245,17 @@ function BlockBody({ block, md }: { block: CanvasBlock; md: boolean }) {
           <tbody>
             {rows.map((row, r) => (
               <tr key={r}>
-                {row.map((cell, c) => (
-                  <td
-                    key={c}
-                    className={`border border-zinc-300 px-2 py-1 align-top whitespace-pre-wrap ${r === 0 ? "font-semibold" : ""}`}
-                  >
-                    {cell}
-                  </td>
-                ))}
+                {row.map((cell, c) => {
+                  const cls = `border border-zinc-300 px-2 py-1 align-top whitespace-pre-wrap ${r === 0 ? "font-semibold" : ""}`;
+                  if (typing && typing.typing.row === r + 1 && typing.typing.column === c + 1) {
+                    return <td key={typingKey} {...typingAttrs(typing)} className={`${cls} min-w-[3rem] outline-none ring-2 ring-inset ring-sky-400`} />;
+                  }
+                  return (
+                    <td key={c} data-row={r + 1} data-column={c + 1} className={cls}>
+                      {cell}
+                    </td>
+                  );
+                })}
               </tr>
             ))}
           </tbody>
@@ -147,6 +267,15 @@ function BlockBody({ block, md }: { block: CanvasBlock; md: boolean }) {
   if (block.type === "paragraph") {
     const level = block.level ?? 0;
     const size = level === 1 ? "text-[19px] font-semibold" : level === 2 ? "text-[16px] font-semibold" : level ? "text-[14px] font-semibold" : "text-[13px]";
+    if (typing) {
+      return (
+        <p
+          key={typingKey}
+          {...typingAttrs(typing)}
+          className={`${size} min-h-[1.5em] whitespace-pre-wrap leading-relaxed outline-none ${block.list ? "pl-4" : ""}`}
+        />
+      );
+    }
     return (
       <p className={`${size} whitespace-pre-wrap leading-relaxed ${block.list ? "pl-4" : ""}`}>
         {block.list && <span aria-hidden="true" className="-ml-3 mr-1.5">•</span>}
@@ -180,6 +309,23 @@ export function DocCanvas({ path, onClose }: { path: string; onClose: () => void
   const [restoring, setRestoring] = useState(false);
   const [opening, setOpening] = useState(false);
   const [pageView, setPageView] = useState(false);
+  // 34-b: typing into a part, the versions list and Compare.
+  const [typing, setTyping] = useState<Typing | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [typeError, setTypeError] = useState<{ words: string; text: string } | null>(null);
+  const [copied, setCopied] = useState(false);
+  const [listOpen, setListOpen] = useState(false);
+  const [compare, setCompare] = useState<{ title: string; lines: DiffLine[] } | null>(null);
+  const [comparing, setComparing] = useState(false);
+  const typingElRef = useRef<HTMLElement | null>(null);
+  const typingRef = useRef<Typing | null>(null);
+  typingRef.current = typing;
+  // What the part held and which file the canvas showed when typing began.
+  const startRef = useRef<{ before: string; sha: string } | null>(null);
+  const savingRef = useRef(false);
+  const cancelRef = useRef(false);
+  // A change to this file that arrived while typing: read once typing ends.
+  const pendingReloadRef = useRef(false);
   const bodyRef = useRef<HTMLDivElement>(null);
   const name = path.split(/[\\/]/).filter(Boolean).pop() ?? path;
 
@@ -229,8 +375,15 @@ export function DocCanvas({ path, onClose }: { path: string; onClose: () => void
   useEffect(() => {
     if (!newest || newest.id === seenRef.current) return;
     seenRef.current = newest.id;
+    const mine = newest.type === "document.version" && samePath(String(newest.payload?.path ?? ""), path);
+    if (typingRef.current && (mine || newest.type === "action.reverted")) {
+      // Never redraw under the caret: what is being typed stays, and the save
+      // is checked against the file the typing began on.
+      pendingReloadRef.current = true;
+      return;
+    }
     if (newest.type === "action.reverted") void reloadIfChanged();
-    else if (samePath(String(newest.payload?.path ?? ""), path)) void load();
+    else if (mine) void load();
   }, [newest, path, load, reloadIfChanged]);
 
   // What the chat sends: only while the current file is shown.
@@ -246,6 +399,8 @@ export function DocCanvas({ path, onClose }: { path: string; onClose: () => void
   const shown = viewing ? viewTree : tree;
   const blocks = shown?.blocks ?? [];
   const md = shown?.kind === "md";
+  const shownRef = useRef<CanvasTree | null>(null);
+  shownRef.current = shown;
 
   function choose(ids: string[], text: string) {
     const byId = new Map(blocks.map((b) => [b.id, b]));
@@ -270,7 +425,7 @@ export function DocCanvas({ path, onClose }: { path: string; onClose: () => void
 
   /** A press on a block selects it; Ctrl or Shift adds it to the selection. */
   function pressBlock(e: ReactMouseEvent<HTMLElement>, id: string) {
-    if (viewing) return;
+    if (viewing || typing) return;
     if (readSelection()) return;
     const add = e.ctrlKey || e.metaKey || e.shiftKey;
     const next = add ? (selected.includes(id) ? selected.filter((x) => x !== id) : [...selected, id]) : [id];
@@ -298,16 +453,154 @@ export function DocCanvas({ path, onClose }: { path: string; onClose: () => void
     }
   }
 
-  async function restore() {
-    if (!viewing) return;
+  async function restore(v: CanvasVersion | null = viewing) {
+    if (!v) return;
     setRestoring(true);
     try {
-      await post(`/documents/versions/${encodeURIComponent(viewing.id)}/restore`, {});
+      await post(`/documents/versions/${encodeURIComponent(v.id)}/restore`, {});
       await load();
     } catch (e) {
       setError(errorWords(e));
     } finally {
       setRestoring(false);
+    }
+  }
+
+  /** Whether a double-click on this block starts typing (34-b). */
+  const typable = (b: CanvasBlock) =>
+    !!tree && !viewing && !tree.open_in_word && !saving && canType(b, tree.kind);
+
+  /** A double-click puts the caret in the part (a table: in the cell). */
+  function startTyping(e: ReactMouseEvent<HTMLElement>, b: CanvasBlock) {
+    if (!tree || !typable(b) || typing) return;
+    let at: Typing = { id: b.id, x: e.clientX, y: e.clientY };
+    if (b.type === "table" && tree.kind === "docx") {
+      const td = (e.target as HTMLElement).closest?.("td[data-row]") as HTMLElement | null;
+      if (!td) return;
+      at = { ...at, row: Number(td.dataset.row), column: Number(td.dataset.column) };
+    }
+    e.preventDefault();
+    startRef.current = { before: typingStartText(b, at), sha: tree.sha256 };
+    cancelRef.current = false;
+    setTypeError(null);
+    setCopied(false);
+    choose([b.id], "");
+    setTyping(at);
+  }
+
+  // The element being typed into has no React children: fill it once, when it
+  // appears (a new `typing` each time), and never again while it is open.
+  useEffect(() => {
+    const el = typingElRef.current;
+    if (!typing || !el || !shownRef.current) return;
+    const b = shownRef.current.blocks.find((x) => x.id === typing.id);
+    if (b) fillForTyping(el, b, typing, shownRef.current.kind === "md");
+  }, [typing]);
+
+  const mountTyping = useCallback((el: HTMLElement | null) => {
+    typingElRef.current = el;
+  }, []);
+
+  function stopTyping() {
+    setTyping(null);
+    if (pendingReloadRef.current) {
+      pendingReloadRef.current = false;
+      void load();
+    }
+  }
+
+  async function saveTyping() {
+    const t = typingRef.current;
+    const el = typingElRef.current;
+    const start = startRef.current;
+    if (!t || !el || !start || savingRef.current) return;
+    if (cancelRef.current) {
+      cancelRef.current = false;
+      stopTyping();
+      return;
+    }
+    const text = typedText(el, start.before);
+    if (text === start.before) {
+      stopTyping();
+      return;
+    }
+    savingRef.current = true;
+    setSaving(true);
+    try {
+      await post("/documents/blocks/edit", {
+        path,
+        block: t.id,
+        text,
+        base_sha256: start.sha,
+        ...(t.row ? { row: t.row, column: t.column } : {}),
+      });
+      pendingReloadRef.current = false;
+      setTyping(null);
+      await load();
+    } catch (e) {
+      // Nothing was saved: say why, keep what was typed to copy, and show the
+      // file as it is now when it changed under the typing.
+      setTypeError({ words: errorWords(e), text });
+      setTyping(null);
+      if ((e instanceof ApiError && e.status === 409) || pendingReloadRef.current) {
+        pendingReloadRef.current = false;
+        await load();
+      }
+    } finally {
+      savingRef.current = false;
+      setSaving(false);
+    }
+  }
+
+  function typingKeys(e: ReactKeyboardEvent<HTMLElement>) {
+    if (e.key === "Escape") {
+      // Put it back: nothing is saved.
+      e.preventDefault();
+      cancelRef.current = true;
+      e.currentTarget.blur();
+      if (cancelRef.current) {
+        cancelRef.current = false;
+        stopTyping();
+      }
+    } else if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+      e.preventDefault();
+      e.currentTarget.blur();
+      void saveTyping();
+    }
+  }
+
+  async function copyTyped() {
+    if (!typeError) return;
+    try {
+      await navigator.clipboard.writeText(typeError.text);
+      setCopied(true);
+    } catch {
+      /* the words stay on screen in the error note's place until dismissed */
+    }
+  }
+
+  /** Compare a version with the one before it, or the file now with the newest. */
+  async function compareAt(i: number | "now") {
+    const vs = listing?.versions ?? [];
+    const read = (v: CanvasVersion) => get<CanvasTree>(`/documents/versions/${encodeURIComponent(v.id)}/blocks`);
+    setComparing(true);
+    try {
+      if (i === "now") {
+        const last = vs[vs.length - 1];
+        if (!last || !tree) return;
+        const before = await read(last);
+        setCompare({ title: compareTitle("now", last.n), lines: diffLines(blockLines(before.blocks), blockLines(tree.blocks)) });
+      } else {
+        const v = vs[i];
+        const prev = vs[i - 1];
+        if (!v || !prev) return;
+        const [a, b] = await Promise.all([read(prev), read(v)]);
+        setCompare({ title: compareTitle(v.n, prev.n), lines: diffLines(blockLines(a.blocks), blockLines(b.blocks)) });
+      }
+    } catch (e) {
+      setError(errorWords(e));
+    } finally {
+      setComparing(false);
     }
   }
 
@@ -346,6 +639,10 @@ export function DocCanvas({ path, onClose }: { path: string; onClose: () => void
   const changedSince = versions.length > 0 && currentIdx < 0;
   const pos = viewing ? versions.findIndex((v) => v.id === viewing.id) : changedSince ? versions.length : currentIdx;
   const lastPos = changedSince ? versions.length : versions.length - 1;
+  // One part selected that can take typing: say how, once, in the hint.
+  const onlyOne = selected.length === 1 && !typing ? blocks.find((b) => b.id === selected[0]) : undefined;
+  const typeHint =
+    onlyOne && typable(onlyOne) ? (onlyOne.type === "table" && !md ? TYPE_CELL_HINT : TYPE_HINT) : "";
 
   return (
     <div className="flex h-full min-h-0 flex-col gap-2" data-testid="doc-canvas">
@@ -419,6 +716,14 @@ export function DocCanvas({ path, onClose }: { path: string; onClose: () => void
           >
             <ChevronRight size={14} />
           </button>
+          <button
+            type="button"
+            aria-expanded={listOpen}
+            onClick={() => setListOpen((o) => !o)}
+            className="rounded-md px-1.5 py-0.5 text-[12px] text-zinc-400 hover:bg-white/[0.06] hover:text-zinc-200"
+          >
+            {VERSIONS_LABEL}
+          </button>
           {viewing && (
             <button
               type="button"
@@ -433,8 +738,58 @@ export function DocCanvas({ path, onClose }: { path: string; onClose: () => void
         </div>
       )}
 
+      {listOpen && versions.length > 0 && (
+        <VersionList
+          versions={versions}
+          currentN={listing?.current_n ?? 0}
+          changedSince={changedSince}
+          viewingId={viewing?.id ?? null}
+          busy={restoring || comparing || saving}
+          onShow={(i) => void showVersion(i)}
+          onCompare={(i) => void compareAt(i)}
+          onRestore={(v) => void restore(v)}
+        />
+      )}
+
+      {tree?.open_in_word && !viewing && (
+        <p className="shrink-0 px-1 text-[12px] text-zinc-400" data-testid="canvas-open-in-word">
+          {OPEN_IN_WORD_LINE}
+        </p>
+      )}
+
       {error && <ErrorNote>{error}</ErrorNote>}
 
+      {typeError && (
+        <div className="flex shrink-0 flex-col gap-1" data-testid="canvas-type-error">
+          <ErrorNote>{typeError.words}</ErrorNote>
+          <div className="flex flex-wrap items-center gap-1 px-1">
+            <button
+              type="button"
+              onClick={() => void copyTyped()}
+              className="rounded-md px-2 py-0.5 text-[12px] text-accent-soft hover:bg-white/[0.06]"
+            >
+              {copied ? "Copied" : COPY_TYPED}
+            </button>
+            <button
+              type="button"
+              onClick={() => setTypeError(null)}
+              className="rounded-md px-2 py-0.5 text-[12px] text-zinc-400 hover:bg-white/[0.06] hover:text-zinc-200"
+            >
+              Clear
+            </button>
+          </div>
+        </div>
+      )}
+
+      {saving && (
+        <p className="shrink-0 px-1 text-[12px] text-zinc-400" role="status">
+          {SAVING_WORDS}
+        </p>
+      )}
+
+      {compare ? (
+        <VersionCompare title={compare.title} lines={compare.lines} onBack={() => setCompare(null)} />
+      ) : (
       <div className="min-h-0 flex-1 overflow-y-auto rounded-xl bg-white text-[#141414]">
         {!shown && !error ? (
           <div className="p-4 text-zinc-500">
@@ -445,14 +800,15 @@ export function DocCanvas({ path, onClose }: { path: string; onClose: () => void
             ref={bodyRef}
             className="mx-auto max-w-[816px] space-y-1 px-4 py-5 sm:px-10"
             onMouseUp={() => {
-              if (!viewing) readSelection();
+              if (!viewing && !typing) readSelection();
             }}
             onKeyUp={() => {
-              if (!viewing) readSelection();
+              if (!viewing && !typing) readSelection();
             }}
           >
             {blocks.map((b) => {
               const on = selected.includes(b.id);
+              const here = typing?.id === b.id;
               return (
                 <div
                   key={b.id}
@@ -460,6 +816,7 @@ export function DocCanvas({ path, onClose }: { path: string; onClose: () => void
                   data-locked={b.locked ? "1" : undefined}
                   data-selected={on ? "1" : undefined}
                   onClick={(e) => pressBlock(e, b.id)}
+                  onDoubleClick={(e) => startTyping(e, b)}
                   title={b.locked ? `This part can't be changed here: ${b.locked}` : undefined}
                   className={[
                     "relative rounded-md px-1.5 py-0.5 transition-colors",
@@ -472,7 +829,15 @@ export function DocCanvas({ path, onClose }: { path: string; onClose: () => void
                       <Lock size={11} />
                     </span>
                   )}
-                  <BlockBody block={b} md={md} />
+                  <BlockBody
+                    block={b}
+                    md={md}
+                    typing={
+                      here && typing
+                        ? { typing, saving, mount: mountTyping, onBlur: () => void saveTyping(), onKeyDown: typingKeys }
+                        : undefined
+                    }
+                  />
                   {b.locked && <span className="sr-only">This part can&apos;t be changed here: {b.locked}</span>}
                 </div>
               );
@@ -483,8 +848,9 @@ export function DocCanvas({ path, onClose }: { path: string; onClose: () => void
           </div>
         )}
       </div>
+      )}
 
-      {(selected.length > 0 || lockedNote) && !viewing && (
+      {(selected.length > 0 || lockedNote) && !viewing && !compare && (
         <div
           className="flex shrink-0 flex-wrap items-center gap-2 rounded-xl border border-sky-400/30 bg-sky-400/[0.07] px-3 py-2 text-[12px] text-zinc-200"
           data-testid="canvas-selection"
@@ -493,6 +859,7 @@ export function DocCanvas({ path, onClose }: { path: string; onClose: () => void
           {selected.length > 0 && (
             <span>
               Selected: {selectionWords(selected, blocks)}. {CANVAS_HINT}
+              {typeHint ? ` ${typeHint}` : ""}
             </span>
           )}
           {lockedNote && <span className="text-tone-warn">{lockedNote}</span>}

@@ -257,6 +257,31 @@ def test_what_cannot_be_typed_is_refused_with_nothing_written(app, body, status,
     assert p.read_bytes() == data and V.versions_of(platform.engine, p) == []
 
 
+def test_a_typed_change_is_never_written_over_a_state_kept_nowhere(app, monkeypatch):
+    # The file as it is now could not be kept as a version (a disk fault, or
+    # too large): what was typed is not written over it.
+    a, platform, _ctx, p = app
+    data = p.read_bytes()
+    monkeypatch.setattr(V, "keep_current", lambda *_a, **_k: None)
+    res = type_in(TestClient(a), p, "p:3", "Closing words, kindly.")
+    assert res.status_code == 422, res.text
+    assert res.json()["detail"] == U.KEEP_FAILED
+    assert p.read_bytes() == data and V.versions_of(platform.engine, p) == []
+
+
+def test_a_markdown_block_holding_bytes_that_are_not_text_is_refused(app, tmp_path):
+    a, platform, _ctx, _p = app
+    md = tmp_path / "work" / "odd.md"
+    md.write_bytes(b"# Odd\n\nCaf\xe9 menu.\n\nPlain.\n")
+    data = md.read_bytes()
+    res = type_in(TestClient(a), md, "l:3-3", "Cafe menu.")
+    assert res.status_code == 422, res.text
+    assert "characters the canvas can't show" in res.json()["detail"]
+    assert md.read_bytes() == data and V.versions_of(platform.engine, md) == []
+    assert type_in(TestClient(a), md, "l:5-5", "Plain, kindly.").status_code == 200
+    assert md.read_bytes() == b"# Odd\n\nCaf\xe9 menu.\n\nPlain, kindly.\n"
+
+
 def test_a_file_the_canvas_does_not_open_is_refused(app, tmp_path):
     a, _platform, _ctx, _p = app
     other = tmp_path / "work" / "notes.txt"
