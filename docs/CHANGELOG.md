@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.722.0
+
+**Change the deck open in PowerPoint, slide by slide.** With a deck open in PowerPoint, say "tighten the words on this slide" or "add a slide after this one like it" in Chat, and Jarvis does it right there in PowerPoint.
+
 ## v1.721.0
 
 **Search by meaning finds past chats and past work too.** With **search by meaning** on, Iron Jarvis now finds an old conversation, an agent run or a piece of work by what it was about, not only by its words.
@@ -77,7 +81,3 @@
 ## v1.704.0
 
 **An agent run on your own model, or on your plan, works until it is done.** v1.699.0 took the fixed number of steps off chat replies on a model of your own or on your plan.
-
-## v1.703.0
-
-**Moving a coding session to Grok just works.** A coding session ran out of usage on one account and was moved to Grok.

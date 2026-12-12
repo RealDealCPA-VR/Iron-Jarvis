@@ -129,6 +129,46 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## Change the deck open in PowerPoint, slide by slide (v1.722.0)
+
+With a deck open in PowerPoint, say "tighten the words on this slide" or "add
+a slide after this one like it" in Chat, and Jarvis does it right there in
+PowerPoint. The chat lists the change with **Undo**.
+
+- **Where you notice it.** In Chat, when you talk about a slide, its speaker
+  notes or "my deck" while PowerPoint is open, or say "the deck I have open in
+  PowerPoint" at any time. Jarvis looks at the deck first: every slide's title,
+  the slide in front with its words and notes, and the layouts a new slide can
+  have. Looking needs no card.
+- **What it can change.** A shape's words (the new words keep the look of its
+  first words), a slide's speaker notes, a copy of a slide right after it, a
+  new slide with a layout the deck has, and a slide's place. It asks before it
+  changes anything, like any other change, and a change of the words of more
+  than three shapes always shows its card first, even when you allowed changes
+  for the chat.
+- **All or nothing, and never saved.** If one part cannot be made, the parts
+  before it are put back and you are told nothing was changed. The deck then
+  has unsaved changes; you save it in PowerPoint.
+- **Undo.** Press Undo on the change in the chat. It writes the words back with
+  their look (fonts, bullets, levels) and takes away a slide it added or copied,
+  but only where the deck is still exactly as the change left it. A slide you
+  have written on since, or words you changed, are left as you made them, and
+  you are told which.
+- **Removing a slide cannot be undone.** Jarvis asks every time, the card says
+  so, and a copy of the whole deck as it was is kept first on this PC for two
+  weeks. A removal is always a change of its own, never mixed with others.
+- **What it will not change.** Tables, charts, SmartArt, pictures, grouped
+  shapes, words that hold a link, the slide number, date and footer PowerPoint
+  fills in, a deck open read-only or marked as final, and one in Protected View
+  (press Enable Editing in PowerPoint first). It says so in plain words. A deck
+  open from a folder Jarvis may not read is named only.
+
+Jarvis never starts PowerPoint and never opens, saves or closes a deck: it
+works only with what you have open, on this PC, in the Windows app with
+PowerPoint installed.
+
+---
+
 ## Search by meaning finds past chats and past work too (v1.721.0)
 
 With **search by meaning** on, Iron Jarvis now finds an old conversation, an
@@ -5021,7 +5061,7 @@ read is named only.
 
 Jarvis never starts Word and never opens, saves or closes a document: it works
 only with what you have open, on this PC, in the Windows app with Word
-installed. PowerPoint is next.
+installed. PowerPoint followed in v1.722.0.
 
 ## Chat beside any page (v1.626.0)
 
