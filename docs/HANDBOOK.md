@@ -702,7 +702,15 @@ counts its work **By month and by year**. You do nothing different.
   work's name, never the ask's own words ("compare", "last time", "the same
   time last year") or the words around it ("and draft the report"). One
   word left ("results") finds only work of exactly that name, never
-  "Survey results". When the ask itself names no work and other words come
+  "Survey results", even when "Survey results" is what you worked on last.
+  Asked that same ask again, on its first reply as on every later one, such
+  a chat is read by those words alone, as in any chat: when they find no
+  work, the reply asks you which work you mean, and it says there is no
+  earlier time only when every one of those words is in the name of the
+  newest work in this folder ("the garden photos" while you sort the
+  garden photos) and that work has none. A chat whose name is not such an
+  ask (one you renamed "Garden budget", say) is still read by its name.
+  When the ask itself names no work and other words come
   before it ("Draft the report and compare it with last time"), those words
   are the work's name: only work of exactly that name is found ("Draft the
   report"), and with none the reply asks you which work you mean, never
