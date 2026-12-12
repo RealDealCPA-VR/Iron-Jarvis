@@ -223,6 +223,23 @@ describe("the panel plays it from that second", () => {
     expect(row.getAttribute("data-lit")).toBe("true");
   });
 
+  it("a time at 00:00 plays from the start, and 'Playing from' follows the last time pressed", async () => {
+    routeGets({ kind: "media", media: "audio", name: "memo.m4a", path: "C:\\Work\\memo.m4a", suffix: ".m4a" });
+    const { container } = render(
+      <DocPreview path={"C:\\Work\\memo.m4a"} onClose={() => {}} at={{ time: 0, recording: ID }} />,
+    );
+    await screen.findByText("we decided to move the launch to may");
+    const audio = container.querySelector("audio") as HTMLAudioElement;
+    expect(audio.getAttribute("src")?.includes("#t=")).toBe(false);
+    expect(screen.getByTestId("media-preview-from").textContent).toBe("Playing from 00:00");
+    // Its metadata loads: a press at 00:00 plays, as any other press does.
+    fireEvent.loadedMetadata(audio);
+    expect(audio.currentTime).toBe(0);
+    expect(played).toContain(audio);
+    fireEvent.click(screen.getByRole("button", { name: "Play memo.m4a from 23:19" }));
+    expect(screen.getByTestId("media-preview-from").textContent).toBe("Playing from 23:19");
+  });
+
   it("the same time pressed again on the card plays from it again", async () => {
     routeGets({ kind: "media", media: "video", name: "call.mp4", path: VIDEO, suffix: ".mp4" });
     const { container } = render(

@@ -79,8 +79,11 @@ export function MediaPreview({
   const linesRef = useRef<RecordingLine[]>([]);
   const [failed, setFailed] = useState(false);
   const scrollNext = useRef(true);
-  const from = typeof time === "number" && Number.isFinite(time) && time > 0 ? time : undefined;
-  const src = mediaSrc(fileUrl, from);
+  // A pressed time, 0:00 included: it plays from there once it can.
+  const pressed = typeof time === "number" && Number.isFinite(time) && time >= 0 ? time : undefined;
+  const src = mediaSrc(fileUrl, pressed);
+  // "Playing from": the last time pressed, on the card or on a line here.
+  const [playingFrom, setPlayingFrom] = useState<number | undefined>(pressed);
   const longOne = lines.some((l) => l.time.split(":").length === 3);
 
   /** The player is at `t`: the lit line follows, drawn only when it moves. */
@@ -138,6 +141,7 @@ export function MediaPreview({
           // Not seekable yet: the address's #t= starts it there.
         }
         follow(seconds);
+        setPlayingFrom(seconds);
       }
       // A press is the user's own: the browser lets it play. A refusal leaves
       // the player paused at that second, its own Play button ready.
@@ -145,6 +149,11 @@ export function MediaPreview({
     },
     [follow],
   );
+
+  // Another time pressed for the same recording: the words say it at once.
+  useEffect(() => {
+    if (pressed !== undefined) setPlayingFrom(pressed);
+  }, [pressed]);
 
   // The same time pressed again on the card opens the same place (the panel
   // is not opened anew), so this player answers it: back to that second.
@@ -178,7 +187,7 @@ export function MediaPreview({
     preload: "metadata" as const,
     "data-testid": "media-preview-player",
     onLoadedMetadata: () => {
-      if (from !== undefined) startAt(from);
+      if (pressed !== undefined) startAt(pressed);
     },
     onTimeUpdate: () => {
       const t = player.current?.currentTime;
@@ -199,9 +208,9 @@ export function MediaPreview({
       ) : (
         <audio {...shared} className="w-full shrink-0" />
       )}
-      {from !== undefined && (
+      {playingFrom !== undefined && (
         <p data-testid="media-preview-from" className="shrink-0 text-[12px] text-zinc-300">
-          {PLAYING_FROM} {clockOf(from, longOne)}
+          {PLAYING_FROM} {clockOf(playingFrom, longOne)}
         </p>
       )}
       {recording && (
