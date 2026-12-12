@@ -1170,6 +1170,29 @@ def test_at_night_codex_on_one_of_your_accounts_is_asked_in_that_accounts_home_a
     assert START_READS[-1] == (STAND_IN_PROGRAM, home), START_READS
 
 
+async def test_at_night_codex_asked_on_one_of_your_accounts_is_started_on_that_account(tmp_path, monkeypatch):
+    """Through the real night start: the session Codex works in is made on
+    the account whose home it was asked in (never chosen again)."""
+    repo = make_calc_repo(tmp_path / "proj")
+    app = _app(tmp_path, monkeypatch)
+    _costs(monkeypatch)
+    svc = _tools(app)
+    status, task = await _queue(app, repo, TOOLS2)
+    assert status == 201, task
+    plus = _codex_account(tmp_path)
+    monkeypatch.setattr(app.state.platform, "iron_proxy", _AccountManager([plus]))
+    CODEX_SAYS[None] = API_KEY_SAYS  # this PC's own login: never the one asked
+    CODEX_SAYS[plus["cli"]["home"]] = "Logged in using ChatGPT"
+    await night_routes.night_pass(app.state.d)
+    ended = await _ended(app, task["id"], 120)
+    items = {i["tool"]: i for i in _card(app, ended)["items"]}
+    made = {b["harness"]: b for b in svc.created}
+    assert sorted(made) == ["claude-code", "codex"], svc.created
+    assert made["codex"]["account"] == "x-plus", made["codex"]
+    assert items["codex"]["state"] == "done", items["codex"]
+    assert START_READS == [(STAND_IN_PROGRAM, plus["cli"]["home"])], START_READS
+
+
 def test_at_night_codex_on_a_named_account_is_asked_in_its_home_and_one_not_listed_does_not_start(
     tmp_path, monkeypatch,
 ):
