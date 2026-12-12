@@ -131,9 +131,9 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ## Run your saved workflows, and redact a PDF, from Claude desktop, Claude Code or Codex (v1.722.0)
 
-With **Let Claude desktop hand Jarvis tasks** turned on (see "Have Jarvis do
-it from Claude desktop, Claude Code or Codex" below), you can now say in that
-app "have Jarvis run my Monday workflow" or "have Jarvis redact this PDF".
+With **Let Claude desktop hand Jarvis tasks** turned on, on that app's row
+under Other tools, you can now say in that app "have Jarvis run my Monday
+workflow" or "have Jarvis redact this PDF".
 
 **Your workflow, after you say yes.** Iron Jarvis asks you first, in the
 bell: **Claude desktop is asking permission** and "Claude desktop asks to run
