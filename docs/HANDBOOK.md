@@ -129,7 +129,7 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
-## Start coding work on another of your computers (v1.728.0)
+## Start coding work on another of your computers (v1.729.0)
 
 Coding work you start from your phone can now run on another computer you
 paired with this one. Send `/code shop on desk: fix the contact form`, or say
