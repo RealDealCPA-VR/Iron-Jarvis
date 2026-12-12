@@ -167,9 +167,20 @@ you** while the tool asks you something or its limit is on screen, **Working**
 while it works (or *Can't tell what it is doing.*), **Ready to review** when
 the tool changed its folder, and **Needs you** when a check of its folder
 failed. **Answer** opens that terminal, **Check this folder** is on the
-card, and **Merge** is not offered while the tool runs there. Once the
-shell's prompt is back, the card is back where the session's own work puts
-it. On a paired phone the session shows in its own lane, with no terminal.
+card, **Open a pull request** (under **Move to…**) opens the session itself,
+and **Merge** is not offered while the tool runs there. A session on its own
+branch works in its own copy of the folder, so when its tool changes
+something there the card says *Not merged yet.*, not that the changes are in
+your folder. Once the shell's prompt is back, the card is back where the
+session's own work puts it. On a paired phone the session shows in its own
+lane, with no terminal.
+
+**Continue on the next account** opens a second terminal on the same
+conversation and leaves the first one as it is. The session is still one
+card: **Needs you** while either terminal asks you something (**Answer**
+opens the one that asks), **Working** while either works (or Iron Jarvis
+cannot tell what one is doing), and otherwise **Needs you** for the first
+terminal's limit, still on its screen, until you close that terminal.
 
 **Setting up is not on the board.** A terminal opened by **Download a starter
 model**, **Install Claude Code for me** (or Codex), an app's **Sign in** or a
