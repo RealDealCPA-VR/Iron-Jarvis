@@ -580,15 +580,15 @@ def test_a_workflow_pinned_to_a_clients_project_is_never_offered(scene, tmp_path
     clients, plain = _hartleys(tmp_path, monkeypatch)
     _on(scene)
     _save(scene, WF)
-    _save(scene, "Year end", project_id=_project(scene, "Books", clients))  # its project's folder is a client's
+    _save(scene, "Spring clean", project_id=_project(scene, "Garden", clients))  # its project's folder is a client's
     _save(scene, "Named", project_id=_project(scene, "Hartleys", plain))  # its project's name names one
-    _save(scene, "Briefed", project_id=_project(scene, "Books", plain, brief="The Hartleys letters"))
-    _save(scene, "Told", project_id=_project(scene, "Books", plain, instructions="Write as the Hartleys do."))
+    _save(scene, "Briefed", project_id=_project(scene, "Garden", plain, brief="The Hartleys letters"))
+    _save(scene, "Told", project_id=_project(scene, "Garden", plain, instructions="Write as the Hartleys do."))
     _save(scene, "Inbox sweep", project_id=_project(scene, "Inbox", plain))  # a plain project: offered
 
     async def go():
         async with McpApp(scene, _key(scene, CLAUDE)) as app:
-            return [await app.call(TOOL, {"name": n}) for n in ("Year end", "Named", "Briefed", "Told")]
+            return [await app.call(TOOL, {"name": n}) for n in ("Spring clean", "Named", "Briefed", "Told")]
 
     want = _not_offered(f"The ones {LABEL} may start: “{WF}”, “Inbox sweep”.")
     for got in asyncio.run(go()):
@@ -601,7 +601,7 @@ def test_a_workflow_pinned_to_a_clients_project_while_the_card_waits_starts_noth
     clients, _plain = _hartleys(tmp_path, monkeypatch)
     _on(scene)
     _save(scene)
-    pid = _project(scene, "Books", clients)
+    pid = _project(scene, "Garden", clients)
 
     async def go():
         async with McpApp(scene, _key(scene, CLAUDE)) as app:
@@ -744,7 +744,7 @@ def test_a_step_that_read_a_clients_file_answers_the_app_with_the_link_only(scen
     _save(scene, folder=str(plain))
     _script(scene, [
         [ToolCall(id="r1", name="read_file", arguments={"path": str(clients / "notes.txt")})],
-        "Wrote the weekly summary: 3 open items.",
+        "Wrote the weekly summary: 3 open jobs.",
     ])
 
     async def go():
@@ -757,7 +757,7 @@ def test_a_step_that_read_a_clients_file_answers_the_app_with_the_link_only(scen
         steps = [s.id for s in db.exec(select(Session)) if s.origin == f"workflow:{WF}"]
         assert [r.tool for r in db.exec(select(ToolInvocation)) if r.session_id in steps] == ["read_file"]
     if forced_open:
-        assert "Wrote the weekly summary: 3 open items." in text
+        assert "Wrote the weekly summary: 3 open jobs." in text
     else:
         assert text == app_work.HELD_CLIENT.format(words="Done", link=app_work.WORKFLOWS_LINK)
 
@@ -802,7 +802,7 @@ def _past_run_in_an_unconfirmed_clients_folder(scene) -> str:
 
     smith = scene.tmp / "Clients" / "Smith"
     smith.mkdir(parents=True)
-    row = Session(task=PAST_WORDS, summary="Four open items.", workspace_path=str(smith),
+    row = Session(task=PAST_WORDS, summary="Four open jobs.", workspace_path=str(smith),
                   status=SessionStatus.COMPLETED, origin="chat")
     with session_scope(scene.engine) as db:
         db.add(row)
@@ -915,15 +915,15 @@ def test_an_app_started_steps_wall_that_cannot_be_read_is_still_that_apps(scene,
 # --------------------------------------------------------------------------- #
 #: What a past run of the project said in an unconfirmed client's folder; it
 #: names nobody (the review's probe).
-PROJECT_SUMMARY = "Four open items: overdue invoice 4,200 for the boat repair."
-OWNED_CHAT = "Boat repair invoice follow-up"
-OWNED_CODE = "Fix the boat repair invoice macro"
-OWNED_NOTE = "Invoice notes"
+PROJECT_SUMMARY = "Four open jobs: the boat repair is two weeks late."
+OWNED_CHAT = "Boat repair follow-up"
+OWNED_CODE = "Fix the boat repair photo script"
+OWNED_NOTE = "Boat notes"
 PLAIN_NOTE = "Use the weekly template for every summary."
 
 
 def _pinned_project_with_owned_work(scene, **project) -> tuple[str, object, object]:
-    """Project "Books" at ``<tmp>/Plain`` with a past run and a chat in the
+    """Project "Garden" at ``<tmp>/Plain`` with a past run and a chat in the
     unconfirmed ``<tmp>/Clients/Smith`` (walled before the owner answers), a
     coding session in ``Plain/Clients/Smith`` (inside the project's folder,
     so it is the project's), a note pointing into the client's folder and a
@@ -937,7 +937,7 @@ def _pinned_project_with_owned_work(scene, **project) -> tuple[str, object, obje
     smith.mkdir(parents=True, exist_ok=True)
     inner = plain / "Clients" / "Smith"
     inner.mkdir(parents=True, exist_ok=True)
-    pid = _project(scene, "Books", plain, **project)
+    pid = _project(scene, "Garden", plain, **project)
     with session_scope(scene.engine) as db:
         db.add(Session(task=PAST_WORDS, summary=PROJECT_SUMMARY, workspace_path=str(smith), project_id=pid,
                        status=SessionStatus.COMPLETED, origin="chat"))
@@ -946,7 +946,7 @@ def _pinned_project_with_owned_work(scene, **project) -> tuple[str, object, obje
         db.add(ChatThreadRecord(title=OWNED_CODE, surface=BUILD_SURFACE,
                                 setup_json=json.dumps({"workspace_dir": str(inner)})))
         db.commit()
-    add_knowledge(scene.platform, pid, OWNED_NOTE, f"The open invoices are in {smith / 'invoices'} now.")
+    add_knowledge(scene.platform, pid, OWNED_NOTE, f"The boat photos are in {smith / 'photos'} now.")
     add_knowledge(scene.platform, pid, "Template", PLAIN_NOTE)
     return pid, plain, smith
 
@@ -977,7 +977,7 @@ def _a_project_of_every_kind(scene, monkeypatch):
     monkeypatch.setattr(store, "load_map", lambda engine: make_map(confirmed=[(H_ID, "Hartleys", [str(hartleys)])]))
     smith = scene.tmp / "Clients" / "Smith"
     pid, plain, smith = _pinned_project_with_owned_work(
-        scene, brief=f"Last quarter's files are in {smith}.", instructions="Write plainly.")
+        scene, brief=f"Last spring's photos are in {smith}.", instructions="Write plainly.")
     tools = plain / "tools"
     tools.mkdir()
     with session_scope(scene.engine) as db:
@@ -999,7 +999,7 @@ def _owned(smith) -> list[str]:
 
 
 def _unowned(plain) -> list[str]:
-    return ["# Project context", "Books", "Write plainly.", f"Project folder: {plain}", PLAIN_NOTE,
+    return ["# Project context", "Garden", "Write plainly.", f"Project folder: {plain}", PLAIN_NOTE,
             PLAIN_RUN[0], PLAIN_RUN[1], PLAIN_CHAT, PLAIN_CODE]
 
 
@@ -1059,8 +1059,8 @@ def test_the_projects_own_words_reach_an_apps_run_only_through_that_apps_wall(sc
     plain.mkdir()
     smith = scene.tmp / "Clients" / "Smith"
     smith.mkdir(parents=True)
-    project = {"name": "Books", "root": plain, "brief": "Weekly.", "instructions": "Write plainly."}
-    owned, kept = "", ["# Project context", "Books", "Project brief: Weekly."]
+    project = {"name": "Garden", "root": plain, "brief": "Weekly.", "instructions": "Write plainly."}
+    owned, kept = "", ["# Project context", "Garden", "Project brief: Weekly."]
     if what == "its name names a client":
         project["name"], owned, kept = "Hartleys", "Hartleys", []
     elif what == "its instructions point into a client's folder":
@@ -1099,7 +1099,7 @@ SPAN_RUN = ("Renamed the folders", "Each folder now has its year.")
 
 
 def _work_that_used_a_clients_file(scene, monkeypatch) -> tuple[str, object, object]:
-    """Project "Books" at ``<tmp>/Plain`` with a run, a chat and a coding
+    """Project "Garden" at ``<tmp>/Plain`` with a run, a chat and a coding
     session in ``Plain`` (the coding session in ``Plain/scripts``), each with
     a work-record row whose files point into ``<tmp>/Clients/Smith``; a run
     in ``Plain`` whose summary names a path in that folder; a run in
@@ -1119,7 +1119,7 @@ def _work_that_used_a_clients_file(scene, monkeypatch) -> tuple[str, object, obj
     scripts.mkdir(parents=True)
     smith = scene.tmp / "Clients" / "Smith"
     smith.mkdir(parents=True)
-    pid = _project(scene, "Books", plain)
+    pid = _project(scene, "Garden", plain)
     run = Session(task=FILED_RUN[0], summary=FILED_RUN[1], workspace_path=str(plain), project_id=pid,
                   status=SessionStatus.COMPLETED, origin="chat")
     chat = ChatThreadRecord(title=FILED_CHAT, project_id=pid, setup_json=json.dumps({"workspace_dir": str(plain)}))
@@ -1248,7 +1248,7 @@ def test_what_an_apps_run_recalls_of_its_project_is_only_what_that_apps_wall_tel
     fabric = MemoryFabric(engine=scene.engine)
 
     def recalled() -> str:
-        hits = fabric.recall("invoices template summary letters", k=20, project_id=pid, sources=["knowledge"])
+        hits = fabric.recall("photos template summary letters", k=20, project_id=pid, sources=["knowledge"])
         return " ".join(f"{h.title} {h.snippet}" for h in hits)
 
     mine = recalled()
@@ -1395,7 +1395,7 @@ def test_a_pinned_workflows_step_another_app_started_is_not_told_the_projects_ow
 PAST_QUOTED = "Prepared the garden"
 #: A "Wait until" whose check looks up past work: it passes once that work is found.
 FOUND_IT = {"check": {"tool": "history_search", "args": LOOK,
-                      "condition": {"left": "{{result}}", "op": "contains", "right": "open items"}}}
+                      "condition": {"left": "{{result}}", "op": "contains", "right": "open jobs"}}}
 
 
 async def _both_parked(scene, app: McpApp) -> tuple[WorkflowRunRecord, WorkflowRunRecord]:
@@ -1550,7 +1550,7 @@ def test_a_run_of_tool_steps_only_in_a_folder_that_became_a_clients_answers_the_
         reversibility = Reversibility.READONLY
 
         async def execute(self, args, ctx):
-            return ToolResult(ok=True, output="Counted 3 open items.")
+            return ToolResult(ok=True, output="Counted 3 open jobs.")
 
     plain = tmp_path / "Plain"
     plain.mkdir()
@@ -1562,7 +1562,7 @@ def test_a_run_of_tool_steps_only_in_a_folder_that_became_a_clients_answers_the_
     if where == "its saved folder":
         _save(scene, steps=steps, folder=str(plain))
     else:
-        _save(scene, steps=steps, project_id=_project(scene, "Books", plain))
+        _save(scene, steps=steps, project_id=_project(scene, "Garden", plain))
 
     async def go():
         async with McpApp(scene, _key(scene, CLAUDE)) as app:
@@ -1574,7 +1574,7 @@ def test_a_run_of_tool_steps_only_in_a_folder_that_became_a_clients_answers_the_
     with session_scope(scene.engine) as db:
         assert [r.tool for r in db.exec(select(ToolInvocation)) if r.session_id == rid] == [Tally.name]
         assert [s for s in db.exec(select(Session)) if s.origin == f"workflow:{WF}"] == [], "no step run"
-    assert "Counted 3 open items." in _text(before), "the control: no client's folder yet"
+    assert "Counted 3 open jobs." in _text(before), "the control: no client's folder yet"
     assert _text(after) == app_work.HELD_CLIENT.format(words="Done", link=app_work.WORKFLOWS_LINK)
 
 
