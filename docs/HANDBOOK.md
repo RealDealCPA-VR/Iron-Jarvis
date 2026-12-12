@@ -151,18 +151,35 @@ coding sessions and night tasks. The card is named by its tool, **Terminal
   on the line of a check whose tests ran, and the card leaves the board until
   the tool changes the folder again.
 
-A terminal whose tool is quiet with nothing changed is not on the board, and
-neither is a plain shell, a terminal opened to sign in an account, a terminal
-whose tool has exited back to the shell's prompt, or a closed terminal.
+A terminal whose tool is quiet with nothing changed (and no limit on screen)
+is not on the board. Neither is a plain shell, a terminal opened to sign in an
+account, a closed terminal, Creative Studio's own terminal (its work is
+pictures, video and sound, not code), or a terminal whose tool has exited and whose
+shell's prompt is back, whatever the tool's last screen above it still says.
+
+**After a restart.** When Iron Jarvis restarts (after an update, say), the
+tools in your terminals end with it. A terminal comes back with its tool's
+last screen still showing, so it stays off the board until you start a tool
+there again with **Resume** or the **Launch** menu. What the tool changed
+stays in its folder.
+
+**When a tool has just exited.** Iron Jarvis knows a tool has exited when the
+shell's prompt is back on the terminal's last line. If you start something
+else there right away (a dev server, say), the card stays, still named by the
+tool, until that command ends and the prompt is back: at first it can still
+read the tool's last screen (its question or its work), then *Can't tell what
+it is doing.* A shell prompt Iron Jarvis does not recognise keeps the card
+until you close the terminal. A terminal whose recent output names a coding
+tool reads the same way while a command runs in it.
 
 **The board only shows a terminal.** A terminal's card cannot be dragged: it
 is never put on Tonight's list or merged from the board, because Iron Jarvis
 cannot see what the tool did there. Asked in chat, it says so.
 
-**Light on the PC.** The board looks at your terminals only when it reads,
-every 15 seconds while the Coding view is on screen. A terminal's folder is
-looked at no more than once every 10 seconds, and only after the terminal
-printed something.
+**Light on the PC.** The board looks at your terminals as part of its own
+read, every 15 seconds while the Coding view is on screen. After its first
+look at a terminal's folder, Iron Jarvis looks again no more than once every
+10 seconds, and only when the terminal printed something since.
 
 **Ask in chat.** "What is working on my code right now?" lists your
 terminals too. From a paired phone they are not listed: terminals open on
