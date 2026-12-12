@@ -75,23 +75,54 @@ SCRIPTS = {
 #: The sign-in reads the night started meanwhile (``codex login status``), by
 #: program: never a real one in a test.
 READS: list[str] = []
+#: What the stand-in ``codex login status`` says when the night's START reads
+#: it now (``cli_auth.CliAuthProbe.read_in``), by the ``CODEX_HOME`` it runs
+#: with (``None`` = this PC's own login; ``"*"`` = any home); a value that is
+#: an exception is raised. And every such read: ``(program, CODEX_HOME)``.
+CODEX_SAYS: dict[Any, Any] = {}
+START_READS: list[tuple[str, Any]] = []
+STAND_IN_PROGRAM = "stand-in-codex"
 
 
-def _codex_sign_in(monkeypatch, detail: "str | None") -> None:
-    """Codex's own ``codex login status`` as last read (None = not read yet)."""
+def _codex_sign_in(monkeypatch, detail: "str | None", *, age_s: float = 0.0) -> None:
+    """Codex's own ``codex login status`` as last read (None = not read yet),
+    ``age_s`` seconds ago."""
     probe = cli_auth.DEFAULT_PROBE
     if detail is None:
         monkeypatch.delitem(probe._cache, "codex", raising=False)  # noqa: SLF001
         return
     monkeypatch.setitem(probe._cache, "codex",  # noqa: SLF001
-                        cli_auth.CliAuthStatus("codex", True, True, detail, probe._clock()))  # noqa: SLF001
+                        cli_auth.CliAuthStatus("codex", True, True, detail, probe._clock() - age_s))  # noqa: SLF001
+
+
+def _home_of(env: dict[str, str]) -> Any:
+    return next((v for k, v in env.items() if k.upper() == "CODEX_HOME"), None)
+
+
+def _stand_in_status(argv: list[str], env: dict[str, str]) -> tuple[int, str, str]:
+    """The stand-in for ``codex login status`` run by the night's start: never
+    a real program (the program found is :data:`STAND_IN_PROGRAM`)."""
+    assert argv[0] == STAND_IN_PROGRAM and argv[1:] == ["login", "status"], argv
+    home = _home_of(env)
+    START_READS.append((argv[0], home))
+    said = CODEX_SAYS.get(home, CODEX_SAYS.get("*", "Logged in using ChatGPT"))
+    if isinstance(said, BaseException):
+        raise said
+    return (0, said, "") if "Logged in" in said else (1, said, "")
 
 
 @pytest.fixture(autouse=True)
 def _isolated(tmp_path, monkeypatch):
     no_real_gh(monkeypatch)
     READS.clear()
-    monkeypatch.setattr(cli_auth.DEFAULT_PROBE, "_start", READS.append)
+    START_READS.clear()
+    CODEX_SAYS.clear()
+    probe = cli_auth.DEFAULT_PROBE
+    monkeypatch.setattr(probe, "_start", READS.append)
+    # No real coding tool is ever asked how it signs in.
+    monkeypatch.setattr(probe, "_which", lambda binary: STAND_IN_PROGRAM if binary == "codex" else None)
+    monkeypatch.setattr(probe, "_runner", lambda argv: _stand_in_status(argv, {}))
+    monkeypatch.setattr(probe, "_env_runner", _stand_in_status, raising=False)
     _codex_sign_in(monkeypatch, "Logged in using ChatGPT")
     # None of the names that move a tool off its plan comes in from the
     # shell that runs the tests (a run started inside a coding tool has its
@@ -993,6 +1024,214 @@ async def test_in_the_day_a_tool_that_says_it_runs_on_an_api_key_is_not_stopped(
         assert "Stopped" not in str(claude.get("words") or ""), claude
     finally:
         fake.stop()
+
+
+# --------------------------------------------------------------------------- #
+# fifth review: THE KIND "the night decides plan or per use from something
+# that may be stale, or that it does not read". At the START Codex's own
+# ``codex login status`` is read NOW, with the environment and home its
+# session will run with; every tool but Claude Code and Codex never starts.
+# --------------------------------------------------------------------------- #
+
+API_KEY_SAYS = "Logged in using an API key - (masked)"
+#: Older than the cache's own trust (``cli_auth.VERDICT_TTL_S``), and well inside it.
+AGES = {"older_than_the_ttl": cli_auth.VERDICT_TTL_S + 60.0, "a_minute_old": 60.0}
+
+
+@pytest.mark.parametrize("age", list(AGES), ids=list(AGES))
+async def test_at_night_codex_is_asked_how_it_signs_in_when_the_night_starts_it(tmp_path, monkeypatch, age):
+    """Queued on ChatGPT. Since then Codex was switched to an API key (``codex
+    login --with-api-key``); the reading Iron Jarvis keeps still says
+    ChatGPT, read 16 minutes ago or one. The night's start asks Codex again:
+    it does not start, its row says why, and Claude Code runs."""
+    repo = make_calc_repo(tmp_path / "proj")
+    app = _app(tmp_path, monkeypatch)
+    _costs(monkeypatch)
+    svc = _tools(app)
+    status, task = await _queue(app, repo, TOOLS2)
+    assert status == 201, task
+    _codex_sign_in(monkeypatch, "Logged in using ChatGPT", age_s=AGES[age])
+    CODEX_SAYS["*"] = API_KEY_SAYS
+    await night_routes.night_pass(app.state.d)
+    ended = await _ended(app, task["id"], 120)
+    items = {i["tool"]: i for i in _card(app, ended)["items"]}
+    assert [b["harness"] for b in svc.created] == ["claude-code"], svc.created
+    assert items["codex"]["words"].startswith(
+        "Did not start: Codex is signed in with an API key, which is billed per use, and at night"), items["codex"]
+    assert items["claude-code"]["state"] == "done", items["claude-code"]
+    # Asked once, on this PC's own login (no home of an account), and the
+    # reading kept is the new one (Tonight's list goes by it now).
+    assert START_READS == [(STAND_IN_PROGRAM, None)], START_READS
+    kept = cli_auth.DEFAULT_PROBE.status("codex")
+    assert kept is not None and kept.detail == API_KEY_SAYS, kept
+
+
+async def test_at_night_codex_that_cannot_be_asked_how_it_signs_in_does_not_start(tmp_path, monkeypatch):
+    import subprocess
+
+    repo = make_calc_repo(tmp_path / "proj")
+    app = _app(tmp_path, monkeypatch)
+    _costs(monkeypatch)
+    svc = _tools(app)
+    status, task = await _queue(app, repo, TOOLS2)
+    assert status == 201, task
+    _codex_sign_in(monkeypatch, "Logged in using ChatGPT", age_s=AGES["older_than_the_ttl"])
+    CODEX_SAYS["*"] = subprocess.TimeoutExpired(STAND_IN_PROGRAM, cli_auth.PROBE_TIMEOUT_S)
+    await night_routes.night_pass(app.state.d)
+    ended = await _ended(app, task["id"], 120)
+    items = {i["tool"]: i for i in _card(app, ended)["items"]}
+    assert [b["harness"] for b in svc.created] == ["claude-code"], svc.created
+    assert items["codex"]["words"].startswith(
+        "Did not start: Iron Jarvis could not read how Codex is signed in when the night started it"), items
+    assert START_READS == [(STAND_IN_PROGRAM, None)], START_READS
+
+
+@pytest.mark.parametrize("kept", ["older_than_the_ttl", "none_since_a_restart"])
+async def test_at_night_codex_still_on_chatgpt_when_asked_runs(tmp_path, monkeypatch, kept):
+    repo = make_calc_repo(tmp_path / "proj")
+    app = _app(tmp_path, monkeypatch)
+    _costs(monkeypatch)
+    svc = _tools(app)
+    status, task = await _queue(app, repo, TOOLS2)
+    assert status == 201, task
+    # The kept reading is old, or there is none (Iron Jarvis restarted since
+    # the queue): the start asks Codex itself, so it is never "try again".
+    if kept == "none_since_a_restart":
+        _codex_sign_in(monkeypatch, None)
+    else:
+        _codex_sign_in(monkeypatch, "Logged in using ChatGPT", age_s=AGES["older_than_the_ttl"])
+    await night_routes.night_pass(app.state.d)
+    ended = await _ended(app, task["id"], 120)
+    items = {i["tool"]: i for i in _card(app, ended)["items"]}
+    assert sorted(b["harness"] for b in svc.created) == ["claude-code", "codex"], svc.created
+    assert items["codex"]["state"] == "done", items["codex"]
+    assert START_READS == [(STAND_IN_PROGRAM, None)], START_READS
+    # Nothing pinned while there is no account manager: the session's own choice.
+    assert next(b for b in svc.created if b["harness"] == "codex")["account"] == "", svc.created
+
+
+class _AccountManager:
+    """A stand-in for the account manager's cached list (no real one runs):
+    ``(profiles, states)``, turned on."""
+
+    enabled = True
+
+    def __init__(self, profiles: list[dict[str, Any]], states: "dict[str, Any] | None" = None) -> None:
+        self.profiles, self.states = profiles, states or {}
+
+    def cached_accounts(self) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+        return self.profiles, self.states
+
+    def running(self) -> bool:
+        return True
+
+    def has_feature(self, _name: str) -> bool:
+        return True
+
+
+def _codex_account(tmp_path: Path, pid: str = "x-plus", title: str = "Codex Plus", order: int = 0) -> dict[str, Any]:
+    home = tmp_path / "homes" / pid
+    home.mkdir(parents=True, exist_ok=True)
+    return {"id": pid, "provider": "openai", "title": title, "order": order, "cli": {"home": str(home)}}
+
+
+def _night_codex_seat(app) -> C.Seat:
+    svc = app.state.platform.hosted
+    return CN.night_tool_seat(app.state.platform, svc, "codex", rows=svc.harnesses(), local_only=False,
+                              caller_pin=None)
+
+
+def test_at_night_codex_on_one_of_your_accounts_is_asked_in_that_accounts_home_and_starts_there(
+    tmp_path, monkeypatch,
+):
+    """Several accounts on: a new Codex session starts on the first free
+    Codex account, in that account's own home. The night asks Codex THERE
+    (this PC's own login may say ChatGPT while the account is on a key), and
+    the seat is kept on the account it asked about."""
+    app = _app(tmp_path, monkeypatch)
+    _costs(monkeypatch)
+    _tools(app)
+    plus = _codex_account(tmp_path)
+    monkeypatch.setattr(app.state.platform, "iron_proxy", _AccountManager([plus]))
+    home = plus["cli"]["home"]
+    CODEX_SAYS[None] = "Logged in using ChatGPT"
+    CODEX_SAYS[home] = API_KEY_SAYS
+    with pytest.raises(C.CouncilRefused) as got:
+        _night_codex_seat(app)
+    assert str(got.value).startswith("Codex is signed in with an API key, which is billed per use"), got.value
+    assert START_READS == [(STAND_IN_PROGRAM, home)], START_READS
+    # The account's reading is not this PC's own: the kept one is unchanged.
+    assert cli_auth.DEFAULT_PROBE.status("codex").detail == "Logged in using ChatGPT"
+    # On ChatGPT there: it starts, kept on that account (the session is made
+    # with it, so it cannot start on another one meanwhile).
+    CODEX_SAYS[home] = "Logged in using ChatGPT"
+    seat = _night_codex_seat(app)
+    assert (seat.account, seat.account_name) == ("x-plus", "Codex Plus"), seat
+    assert START_READS[-1] == (STAND_IN_PROGRAM, home), START_READS
+
+
+def test_at_night_codex_on_a_named_account_is_asked_in_its_home_and_one_not_listed_does_not_start(
+    tmp_path, monkeypatch,
+):
+    app = _app(tmp_path, monkeypatch)
+    plus, team = _codex_account(tmp_path), _codex_account(tmp_path, "x-team", "Codex Team", 1)
+    monkeypatch.setattr(app.state.platform, "iron_proxy", _AccountManager([plus, team]))
+    CODEX_SAYS[team["cli"]["home"]] = API_KEY_SAYS
+    seat = C.Seat(label="Codex", kind=C.KIND_TOOL, tool="codex", provider="codex-cli", cost="plan",
+                  account="x-team", account_name="Codex Team", mode="edits")
+    with pytest.raises(C.CouncilRefused) as got:
+        CN.start_sign_in(app.state.platform, seat)
+    assert str(got.value).startswith("Codex is signed in with an API key"), got.value
+    assert START_READS == [(STAND_IN_PROGRAM, team["cli"]["home"])], START_READS
+    CODEX_SAYS[team["cli"]["home"]] = "Logged in using ChatGPT"
+    assert CN.start_sign_in(app.state.platform, seat) == seat
+    # An account the account manager does not list with a home: Iron Jarvis
+    # cannot tell where it would sign in, so it does not start (nothing run).
+    START_READS.clear()
+    gone = C.Seat(label="Codex", kind=C.KIND_TOOL, tool="codex", provider="codex-cli", cost="plan",
+                  account="x-gone", mode="edits")
+    with pytest.raises(C.CouncilRefused) as got:
+        CN.start_sign_in(app.state.platform, gone)
+    assert str(got.value).startswith("Iron Jarvis could not read how Codex is signed in"), got.value
+    assert START_READS == [], START_READS
+
+
+def test_at_night_codex_whose_account_must_sign_in_again_is_asked_on_this_pcs_login_and_kept_there(
+    tmp_path, monkeypatch,
+):
+    app = _app(tmp_path, monkeypatch)
+    _costs(monkeypatch)
+    _tools(app)
+    plus = _codex_account(tmp_path)
+    monkeypatch.setattr(app.state.platform, "iron_proxy",
+                        _AccountManager([plus], {"x-plus": {"status": "unauthenticated"}}))
+    CODEX_SAYS[None] = "Logged in using ChatGPT"
+    CODEX_SAYS[plus["cli"]["home"]] = API_KEY_SAYS
+    seat = _night_codex_seat(app)
+    # Asked on this PC's own login (where a new session starts when no
+    # account can take it) and kept there: "default" is that login, never an
+    # account that can take work a moment later.
+    assert START_READS == [(STAND_IN_PROGRAM, None)], START_READS
+    assert seat.account == "default", seat
+
+
+def test_every_coding_tool_but_claude_code_and_codex_never_starts_at_night(tmp_path, monkeypatch):
+    """The tools the night may start are Claude Code and Codex (each read
+    above). Every other one is refused by the night's rules — so by the list,
+    the queue and the start — even on a plan and with its mode: a tool that
+    one day passes them fails here until what bills it is read."""
+    from iron_jarvis.hosted import words as W
+
+    app = _app(tmp_path, monkeypatch)
+    _costs(monkeypatch, **{p: "plan" for p in W.PROVIDERS.values()})
+    others = [w for w in W.LABELS if w not in ("claude-code", "codex")]
+    assert set(others) >= {"pi", "grok", "opencode", "antigravity"}, others
+    rows = [{"id": w, "label": W.LABELS[w], "installed": True, "signed_in": True} for w in W.LABELS]
+    for want in others:
+        with pytest.raises(C.CouncilRefused):
+            CN._night_rules(app.state.platform, want, rows, local_only=False)  # noqa: SLF001
+    for want in ("claude-code", "codex"):
+        assert CN._night_rules(app.state.platform, want, rows, local_only=False) == "edits"  # noqa: SLF001
 
 
 # --------------------------------------------------------------------------- #

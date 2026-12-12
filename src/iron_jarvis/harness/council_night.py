@@ -16,15 +16,18 @@ What is different at night, and only at night:
   tool under Local only. A tool on its plan may still be billed per use
   (:func:`sign_in_refusal`): Claude Code with an API key, a gateway's
   address or a switch to another cloud in this PC's environment, and Codex
-  with its own key or token there, signed in with an API key, or not read
-  yet, do not start (:func:`env_names`, from the repository's own lists);
-  and a Claude Code that says at its start it runs on an API key (its
-  helper or a Console key) is stopped at once (read by
-  ``council.run_tool`` every second, :func:`per_use_said`). NOT seen: a
-  tool's own settings file choosing a key or another cloud (Claude Code is
-  stopped only if it then says so; Codex says nothing). Models keep
-  the night's own pay-per-use limit (``attempts.check_target(...,
-  every_pick=True)``, default $0).
+  with its own key or token there, do not start (:func:`env_names`, from
+  the repository's own lists); Codex is asked how it signs in NOW, when the
+  night starts it, with the environment and home its session will start
+  with (:func:`start_sign_in`: an API key, or no answer it knows, does not
+  start); and a Claude Code that says at its start it runs on an API key
+  (its helper or a Console key) is stopped at once (read by
+  ``council.run_tool`` every second, :func:`per_use_said`: Claude Code's own
+  status is not read before it starts). NOT seen: a tool's own settings
+  file choosing a key or another cloud (Claude Code is stopped only if it
+  then says so; Codex says nothing). Models keep the night's own
+  pay-per-use limit (``attempts.check_target(..., every_pick=True)``,
+  default $0).
 * **The mode** (:func:`night_mode`): the night's allow-list
   (``night.RUNS_UNASKED``: file changes in its own copy and its commands,
   everything else asks) mapped through ``handoff.MODE_STRICTNESS`` with
@@ -145,6 +148,19 @@ NIGHT_SIGN_IN_UNKNOWN = (
     "use), and at night the council works only on your plans and on models on this PC or your network; try "
     "again in a minute. Nothing started."
 )
+#: The night's START asks the tool itself (:func:`start_sign_in`) and gets no
+#: answer it knows (not installed there, no answer in time, words it does not
+#: know), or cannot tell where the tool would sign in.
+NIGHT_SIGN_IN_UNREAD = (
+    "Iron Jarvis could not read how {label} is signed in when the night started it (your plan, or an API key "
+    "billed per use), and at night the council works only on your plans and on models on this PC or your "
+    "network. Nothing started."
+)
+#: The tools whose own status command says plan or API key: asked again, NOW,
+#: when the night starts them (:func:`start_sign_in`). Claude Code's status is
+#: not read (its words were never measured on a real one): it is stopped once
+#: it says it runs on an API key (:func:`per_use_said`).
+ASKED_AT_START = ("codex",)
 #: The environment names that put Claude Code on an API key (its own
 #: ``apiKeySource`` "ANTHROPIC_API_KEY"; a token for a gateway is billed too).
 #: The switches that send it to another cloud are NOT copied here: they are
@@ -225,7 +241,7 @@ def night_tool_seat(platform: Any, svc: Any, want: str, *, rows: list[dict[str, 
     from ..hosted import words as W
 
     label = W.label(want)
-    mode = _night_rules(platform, want, rows, local_only=local_only)
+    mode = _night_rules(platform, want, rows, local_only=local_only, at_start=True)
     seat = C.tool_seat(platform, svc, want, rows=rows, local_only=False, approval_mode=NIGHT_LEVEL,
                        caller_pin=caller_pin, parent=parent)
     # The seat as it will run: read again, never looser than what was said.
@@ -235,7 +251,116 @@ def night_tool_seat(platform: Any, svc: Any, want: str, *, rows: list[dict[str, 
     floor = window_refusal(platform, want, seat.account)
     if floor:
         raise C.CouncilRefused(floor)
+    if want in ASKED_AT_START:
+        seat = start_sign_in(platform, seat)
     return seat
+
+
+def _home_in(env: Any, name: str) -> str:
+    """``name``'s value in ``env``, matched as Windows does (any case)."""
+    return next((str(v) for k, v in env.items() if str(k).upper() == name.upper() and str(v).strip()), "")
+
+
+def _same_home(a: str, b: str) -> bool:
+    import os
+
+    if not a or not b:
+        return not a and not b
+    return os.path.normcase(os.path.realpath(os.path.expanduser(a))) == \
+        os.path.normcase(os.path.realpath(os.path.expanduser(b)))
+
+
+def _start_login(platform: Any, seat: "C.Seat", unread: str) -> "tuple[Any, str, str]":
+    """``(accounts, pin, title)`` a night tool seat's session will start on,
+    chosen exactly as ``hosted.service._resolve_account`` chooses it when the
+    session is made: the seat's own account (its home from the account
+    manager's cached list), else the first account that can take work
+    (``pane_accounts._first_free_from_cache``, the SAME cached choice, no
+    call), else this PC's own login. ``accounts`` is None when no account
+    applies; ``pin`` is what the seat is kept on so the session starts on the
+    login that was read ("" = it already is, or nothing to keep). BLOCKING
+    (cached reads)."""
+    from ..hosted import words as W
+    from ..terminals import pane_accounts as PA
+    from . import build_accounts as BA
+
+    proxy = getattr(platform, "iron_proxy", None)
+    provider = W.PROXY.get(seat.tool, "")
+    if provider not in PA.SPECS:
+        return None, "", ""
+    if seat.account:
+        home = BA.home_of(BA.snapshot(proxy), seat.account)
+        if not home:
+            raise C.CouncilRefused(unread)
+        record = {"id": seat.account, "title": seat.account_name or seat.account, "home": home,
+                  "unset": sorted(PA.PANE_OWN_KEYS.get(provider, ()))}
+        return PA.from_recorded({provider: record})[0], "", ""
+    got = PA.PaneAccounts()
+    if proxy is not None and getattr(proxy, "enabled", False):
+        PA._first_free_from_cache(proxy, [provider], got)  # noqa: SLF001 — the session's own choice
+    record = got.records.get(provider)
+    if not record:
+        return None, "", ""
+    pid = str(record.get("id") or "")
+    # No id: the session starts on this PC's own login ("default" keeps it there).
+    return got, (pid or PA.DEFAULT), (str(record.get("title") or "") if pid else PA.DEFAULT_TITLE)
+
+
+def codex_words(label: str, status: Any) -> "str | None":
+    """Codex's ``codex login status`` reading in words: "" on ChatGPT (your
+    plan), :data:`NIGHT_API_KEY` on an API key, None when it says neither
+    (not read, not signed in, words it does not know: cannot tell)."""
+    if status is None or status.signed_in is not True:
+        return None
+    low = str(status.detail or "").lower()
+    if "chatgpt" in low:
+        return ""
+    if "api key" in low:
+        return NIGHT_API_KEY.format(label=label)
+    return None
+
+
+def start_sign_in(platform: Any, seat: "C.Seat") -> "C.Seat":
+    """D-23.3 at the night's START (in :func:`prepare_night`'s worker thread):
+    a tool in :data:`ASKED_AT_START` is asked NOW how it signs in — its own
+    status command, run with the environment and home its session will start
+    with (:func:`_start_login`, ``hosted.process.build_env``), never a reading
+    kept from earlier (it may be minutes or days old, and a seat on one of
+    the user's accounts signs in from that account's home, not this PC's).
+    Your plan: the seat, kept on the login that was read (so the session
+    cannot start on another account meanwhile). An API key: refused. No
+    answer it knows: refused ("cannot tell"). The reading also becomes the
+    kept one when it is this PC's own login. BLOCKING (one run of the tool's
+    status command, at most ``cli_auth.PROBE_TIMEOUT_S``, through
+    ``core.procs``)."""
+    import os
+    from dataclasses import replace
+
+    from ..hosted import words as W
+    from ..hosted.process import build_env
+    from ..providers.cli_auth import DEFAULT_PROBE
+    from ..terminals import pane_accounts as PA
+
+    label = W.label(seat.tool)
+    unread = NIGHT_SIGN_IN_UNREAD.format(label=label)
+    try:
+        accounts, pin, title = _start_login(platform, seat, unread)
+        env = build_env(accounts)
+        spec = PA.SPECS.get(W.PROXY.get(seat.tool, ""))
+        var = spec.home_var if spec is not None else ""
+        ours = not var or _same_home(_home_in(env, var), _home_in(os.environ, var))
+        status = DEFAULT_PROBE.read_in(W.CLI.get(seat.tool, seat.tool), env, keep=ours)
+    except C.CouncilRefused:
+        raise
+    except Exception:  # noqa: BLE001 — unsure: it does not start
+        log.debug("could not ask a coding tool how it signs in at the night's start", exc_info=True)
+        raise C.CouncilRefused(unread) from None
+    said = codex_words(label, status)
+    if said is None:
+        raise C.CouncilRefused(unread)
+    if said:
+        raise C.CouncilRefused(said)
+    return replace(seat, account=pin, account_name=title or seat.account_name) if pin else seat
 
 
 def window_refusal(platform: Any, want: str, account: str, now: Any = None) -> str:
@@ -285,11 +410,14 @@ def window_refusal(platform: Any, want: str, account: str, now: Any = None) -> s
         return ""
 
 
-def _night_rules(platform: Any, want: str, rows: list[dict[str, Any]], *, local_only: bool) -> str:
+def _night_rules(platform: Any, want: str, rows: list[dict[str, Any]], *, local_only: bool,
+                 at_start: bool = False) -> str:
     """The night's rules for one tool, in order (the queue and the start read
     the SAME ones): installed, signed in, never under Local only, the night's
     mode, and on a plan or local. Returns its mode; raises
-    :class:`council.CouncilRefused` with the words. BLOCKING (cached reads)."""
+    :class:`council.CouncilRefused` with the words. ``at_start``: a tool in
+    :data:`ASKED_AT_START` is not judged by the kept reading of its sign-in
+    (:func:`night_tool_seat` asks it again, now). BLOCKING (cached reads)."""
     from ..hosted import words as W
 
     label = W.label(want)
@@ -307,7 +435,7 @@ def _night_rules(platform: Any, want: str, rows: list[dict[str, Any]], *, local_
         raise C.CouncilRefused(NIGHT_OWN.format(label=label))
     if cost not in ("plan", "free"):
         raise C.CouncilRefused(NIGHT_PAY.format(label=label))
-    said = sign_in_refusal(want)
+    said = sign_in_refusal(want, kept=not (at_start and want in ASKED_AT_START))
     if said:
         raise C.CouncilRefused(said)
     return mode
@@ -371,20 +499,22 @@ def _env_refusal(want: str, label: str, env: Any) -> str:
     return ""
 
 
-def sign_in_refusal(want: str, environ: Any = None) -> str:
+def sign_in_refusal(want: str, environ: Any = None, *, kept: bool = True) -> str:
     """Why a tool on its plan would still be billed per use at night, in
     words ("" = it would not). First this PC's environment
     (:func:`env_names`: Claude Code's API key, gateway token, address or a
     switch to another cloud; Codex's own key or token), which the tool
-    reads before the signed-in account. Then, for Codex, its own ``codex
-    login status`` as last read (cached, never a probe here): "using
-    ChatGPT" is the plan, "using an API key" is pay per use, and anything
-    else — not read yet, or words it does not know — is "cannot tell", so
-    it does not start (a fresh read is started in the background). NOT
-    read: a tool's own settings file (Claude Code's or Codex's own settings
-    choosing a key or another cloud) — Claude Code is stopped if it then
-    says it runs on an API key (:func:`per_use_said`); Codex says nothing.
-    Never raises."""
+    reads before the signed-in account. Then, for Codex (``kept``: the list
+    and the queue), its own ``codex login status`` as last read (kept, never
+    a run here): "using ChatGPT" is the plan, "using an API key" is pay per
+    use, and anything else — not read yet, or words it does not know — is
+    "cannot tell", so it is not offered (a fresh read is started in the
+    background). The night's START does not go by that kept reading
+    (``kept=False``): :func:`start_sign_in` asks Codex again, now, where its
+    session will run. NOT read: a tool's own settings file (Claude Code's or
+    Codex's own settings choosing a key or another cloud) — Claude Code is
+    stopped if it then says it runs on an API key (:func:`per_use_said`);
+    Codex says nothing. Never raises."""
     import os
 
     from ..hosted import words as W
@@ -396,20 +526,17 @@ def sign_in_refusal(want: str, environ: Any = None) -> str:
     except Exception:  # noqa: BLE001 — unsure: it does not start
         log.debug("could not read a coding tool's environment", exc_info=True)
         return NIGHT_SIGN_IN_UNKNOWN.format(label=label) if want in ("claude-code", "codex") else ""
-    if said or want != "codex":
+    if said or want != "codex" or not kept:
         return said
     try:
         from ..providers.cli_auth import DEFAULT_PROBE, cached_verdicts
 
         cli = W.CLI.get(want, want)
         st = DEFAULT_PROBE.status(cli)
-        if st is not None and st.signed_in is True:
-            low = str(st.detail or "").lower()
-            if "chatgpt" in low:
-                return ""
-            if "api key" in low:
-                return NIGHT_API_KEY.format(label=label)
-        else:
+        words = codex_words(label, st)
+        if words is not None:
+            return words
+        if st is None or st.signed_in is not True:
             with cached_verdicts():
                 DEFAULT_PROBE.verdict(cli)  # a fresh read in the background, never a wait
     except Exception:  # noqa: BLE001 — unsure: it does not start
@@ -679,9 +806,10 @@ def _suppress() -> Any:
 
 
 __all__ = [
-    "ACTOR", "ASK_QUESTION", "ASK_TOOL", "NEEDS_YOU_WHY", "NEEDS_YOU_WORDS", "NIGHT_CLOCK", "NIGHT_LEVEL",
-    "NIGHT_API_KEY", "NIGHT_ENV_ADDRESS", "NIGHT_ENV_KEY", "NIGHT_ENV_TOKEN", "NIGHT_LOCAL_ONLY", "NIGHT_NO_MODE",
-    "NIGHT_OTHER_CLOUD", "NIGHT_OWN", "NIGHT_PAY", "NIGHT_SIGN_IN_UNKNOWN", "NONE_STARTED", "NO_CONFIRMED_PICK",
-    "NightCards", "PER_USE_STATUS", "TOOL_UNKNOWN", "ask_words", "env_names", "night_mode", "night_tool_seat",
-    "per_use_said", "prepare_night", "queue_problem", "sign_in_refusal", "tool_picks",
+    "ACTOR", "ASKED_AT_START", "ASK_QUESTION", "ASK_TOOL", "NEEDS_YOU_WHY", "NEEDS_YOU_WORDS", "NIGHT_CLOCK",
+    "NIGHT_LEVEL", "NIGHT_API_KEY", "NIGHT_ENV_ADDRESS", "NIGHT_ENV_KEY", "NIGHT_ENV_TOKEN", "NIGHT_LOCAL_ONLY",
+    "NIGHT_NO_MODE", "NIGHT_OTHER_CLOUD", "NIGHT_OWN", "NIGHT_PAY", "NIGHT_SIGN_IN_UNKNOWN", "NIGHT_SIGN_IN_UNREAD",
+    "NONE_STARTED", "NO_CONFIRMED_PICK", "NightCards", "PER_USE_STATUS", "TOOL_UNKNOWN", "ask_words", "codex_words",
+    "env_names", "night_mode", "night_tool_seat", "per_use_said", "prepare_night", "queue_problem",
+    "sign_in_refusal", "start_sign_in", "tool_picks",
 ]

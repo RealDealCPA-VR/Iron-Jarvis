@@ -184,10 +184,12 @@ class CliAuthStatus:
         }
 
 
-def _run_probe(argv: list[str]) -> tuple[int, str, str]:
+def _run_probe(argv: list[str], base: "dict[str, str] | None" = None) -> tuple[int, str, str]:
     # `core.procs.run` (v1.333.0): a timeout kills the probe's whole tree (an
     # npm .cmd shim's node held the pipe past `subprocess.run`'s kill) and
-    # still raises TimeoutExpired for the caller below.
+    # still raises TimeoutExpired for the caller below. ``base`` (next leaps
+    # 23-e): the environment the CLI will run with (an account's home, say)
+    # instead of the daemon's own.
     import os
 
     from ..core import procs
@@ -196,7 +198,7 @@ def _run_probe(argv: list[str]) -> tuple[int, str, str]:
     # v1.368.0: a daemon started from inside a Claude Code session must not
     # hand that session's markers (its messaging token among them) to the
     # status probe — the same leak v1.303.1 closed for panes and child_env.
-    env = drop_claude_session_markers(dict(os.environ))
+    env = drop_claude_session_markers(dict(os.environ if base is None else base))
     res = procs.run(argv, timeout=PROBE_TIMEOUT_S, env=env).check_timeout()  # argv list, no shell
     return res.returncode, procs.text(res.stdout, "utf-8"), procs.text(res.stderr, "utf-8")
 
@@ -325,8 +327,11 @@ class CliAuthProbe:
         which: Callable[[str], str | None] | None = None,
         ttl_s: float = VERDICT_TTL_S,
         clock: Callable[[], float] = time.monotonic,
+        env_runner: Callable[[list[str], dict[str, str]], tuple[int, str, str]] | None = None,
     ) -> None:
         self._runner = runner or _run_probe
+        #: :meth:`read_in`'s runner: ``(argv, environment)``.
+        self._env_runner = env_runner or _run_probe
         self._which = which or _which
         self.ttl_s = ttl_s
         self._clock = clock
@@ -335,28 +340,42 @@ class CliAuthProbe:
         self._inflight: set[str] = set()
 
     # --- blocking ---------------------------------------------------------
-    def refresh(self, binary: str) -> CliAuthStatus:
+    def _probe(self, binary: str, run: Callable[[list[str]], tuple[int, str, str]]) -> CliAuthStatus:
         exe = self._which(binary)
         now = self._clock()
         if not exe:
-            st = CliAuthStatus(binary, False, None, "not installed", now)
-        else:
-            probe = _PROBES.get(binary)
-            if probe is None:
-                st = CliAuthStatus(binary, True, None, "no status probe for this CLI", now)
-            else:
-                args, parse = probe
-                try:
-                    code, out, err = self._runner([exe] + args)
-                    signed, detail = parse(code, out, err)
-                except subprocess.TimeoutExpired:
-                    signed, detail = None, "status probe timed out"
-                except Exception as exc:  # noqa: BLE001 — a probe never raises into a caller
-                    signed, detail = None, f"status probe failed: {type(exc).__name__}"
-                st = CliAuthStatus(binary, True, signed, detail, self._clock())
+            return CliAuthStatus(binary, False, None, "not installed", now)
+        probe = _PROBES.get(binary)
+        if probe is None:
+            return CliAuthStatus(binary, True, None, "no status probe for this CLI", now)
+        args, parse = probe
+        try:
+            code, out, err = run([exe] + args)
+            signed, detail = parse(code, out, err)
+        except subprocess.TimeoutExpired:
+            signed, detail = None, "status probe timed out"
+        except Exception as exc:  # noqa: BLE001 — a probe never raises into a caller
+            signed, detail = None, f"status probe failed: {type(exc).__name__}"
+        return CliAuthStatus(binary, True, signed, detail, self._clock())
+
+    def refresh(self, binary: str) -> CliAuthStatus:
+        st = self._probe(binary, self._runner)
         with self._lock:
             self._cache[binary] = st
             self._inflight.discard(binary)
+        return st
+
+    def read_in(self, binary: str, env: dict[str, str], *, keep: bool = False) -> CliAuthStatus:
+        """BLOCKING (one CLI run, at most :data:`PROBE_TIMEOUT_S`, through
+        ``core.procs``): the CLI's own status read NOW with ``env`` — the
+        environment it will run with (one of the user's accounts' home, say)
+        — never from the cache (next leaps 23-e: the night's start). ``keep``:
+        ``env`` is this PC's own login as :meth:`refresh` reads it, so the
+        reading also becomes the cached verdict. Never raises."""
+        st = self._probe(binary, lambda argv: self._env_runner(argv, dict(env)))
+        if keep:
+            with self._lock:
+                self._cache[binary] = st
         return st
 
     def refresh_all(self) -> dict[str, CliAuthStatus]:
