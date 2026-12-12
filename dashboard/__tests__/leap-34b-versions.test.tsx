@@ -57,8 +57,8 @@ const V = (id: string, n: number, made_by: "jarvis" | "you", words: string) => (
 const LISTING = {
   versions: [
     V("v1", 1, "you", "as it was before the first change here"),
-    V("v2", 2, "you", "typed into a paragraph (p:2)"),
-    V("v3", 3, "jarvis", "changed a table (t:1)"),
+    V("v2", 2, "you", 'typed into a paragraph ("Fees are 100 a month.")'),
+    V("v3", 3, "jarvis", "replaced a table with 1 table"),
   ],
   current_sha256: SHA,
   current_n: 3,
@@ -291,7 +291,7 @@ describe("the versions list and Compare", () => {
     expect(rows[0].textContent).toContain("made by Jarvis");
     expect(rows[0].textContent).toContain("(the file now)");
     expect(rows[1].textContent).toContain("yours");
-    expect(rows[1].textContent).toContain("typed into a paragraph (p:2)");
+    expect(rows[1].textContent).toContain('typed into a paragraph ("Fees are 100 a month.")');
     expect(within(rows[0]).queryByRole("button", { name: "Restore this version" })).toBeNull();
     expect(within(rows[2]).queryByRole("button", { name: "Compare" })).toBeNull();
     expect(screen.queryByText(/Step back/i)).toBeNull();
@@ -358,6 +358,35 @@ describe("the versions list and Compare", () => {
     const view = await screen.findByTestId("canvas-compare");
     expect(view.textContent).toContain("No words changed. Only the look or the settings may differ.");
   });
+
+  it("a long document compares exactly: one word typed into one paragraph reads +1 −1", async () => {
+    // 34-b review: past 1500 lines lib/diff used to give up and read every
+    // line as taken out and put in. The canvas compares whole versions.
+    const long = (changed: string) =>
+      AT(Array.from({ length: 2000 }, (_, i) => ({
+        id: `p:${i + 1}`, type: "paragraph", text: i === 1200 ? changed : `Line ${i + 1} of the report.`,
+      })));
+    H.get.mockImplementation((url: string) => {
+      if (url === "/documents/versions/v2/blocks") return Promise.resolve(long("Fees are 100 a month."));
+      if (url === "/documents/versions/v3/blocks") return Promise.resolve(long("Fees are 120 a month."));
+      return answer(url);
+    });
+    await open();
+    fireEvent.click(await screen.findByRole("button", { name: "Versions" }));
+    const list = await screen.findByTestId("canvas-version-list");
+    fireEvent.click(within(within(list).getAllByRole("listitem")[0]).getByRole("button", { name: "Compare" }));
+    const view = await screen.findByTestId("canvas-compare");
+    const changed = [...view.querySelectorAll("[data-kind]")]
+      .filter((r) => r.getAttribute("data-kind") !== "same")
+      .map((r) => [r.getAttribute("data-kind"), r.textContent]);
+    expect(changed).toEqual([["removed", "−Taken out: Fees are 100 a month."], ["added", "+Added: Fees are 120 a month."]]);
+    const counts = [...view.querySelectorAll(".text-tone-success, .text-tone-danger")]
+      .filter((el) => el.tagName === "SPAN" && /^[+−]\d+$/.test(el.textContent ?? ""))
+      .map((el) => el.textContent);
+    expect(counts).toEqual(["+1", "−1"]);
+    expect(view.textContent).toContain("1198 lines the same");
+    expect(view.textContent).toContain("797 lines the same");
+  });
 });
 
 describe("the words Compare reads", () => {
@@ -381,10 +410,50 @@ describe("the words Compare reads", () => {
     expect(compareTitle(3, 2)).toBe("Version 3 compared with version 2");
     expect(compareTitle("now", 3)).toBe("The file now compared with version 3");
   });
+
+  it("sets the lines both sides share at the start and the end aside, at any length (every caller of lib/diff)", () => {
+    const doc = Array.from({ length: 2000 }, (_, i) => `line ${i}`);
+    const typed = doc.map((l, i) => (i === 1500 ? "line 1500, changed" : l));
+    const one = diffLines(doc, typed);
+    expect(one.filter((l) => l.kind !== "same")).toEqual([
+      { kind: "removed", text: "line 1500" }, { kind: "added", text: "line 1500, changed" },
+    ]);
+    expect(one.filter((l) => l.kind === "same")).toHaveLength(1999);
+    expect(one.map((l) => l.text).slice(1499, 1503)).toEqual(["line 1499", "line 1500", "line 1500, changed", "line 1501"]);
+    // A line put in and a line taken out, far apart, in a long text.
+    const moved = [...doc.slice(0, 10), "new near the top", ...doc.slice(10, 1990), ...doc.slice(1991)];
+    const two = diffLines(doc, moved);
+    expect(two.filter((l) => l.kind !== "same")).toEqual([
+      { kind: "added", text: "new near the top" }, { kind: "removed", text: "line 1990" },
+    ]);
+    // A middle past the guard with no line once on each side is still coarse there,
+    // and the shared start and end stay the same.
+    const middle = [...doc.slice(0, 3), ...Array.from({ length: 1600 }, (_, i) => `other ${i}`), ...doc.slice(-3)];
+    const three = diffLines(doc, middle);
+    expect(three.slice(0, 3).every((l) => l.kind === "same")).toBe(true);
+    expect(three.slice(-3).every((l) => l.kind === "same")).toBe(true);
+    expect(three.filter((l) => l.kind === "removed")).toHaveLength(1994);
+    expect(three.filter((l) => l.kind === "added")).toHaveLength(1600);
+    // A line moved far in a long text: every line of both sides once, in order.
+    const movedFar = [...doc.slice(1, 1800), doc[0], ...doc.slice(1800)];
+    const four = diffLines(doc, movedFar);
+    expect(four.filter((l) => l.kind !== "removed").map((l) => l.text)).toEqual(movedFar);
+    expect(four.filter((l) => l.kind !== "added").map((l) => l.text)).toEqual(doc);
+    expect(four.filter((l) => l.kind !== "same")).toEqual([
+      { kind: "removed", text: "line 0" }, { kind: "added", text: "line 0" },
+    ]);
+    // Lines that repeat (empty paragraphs) cut nothing: the shared start and
+    // end still make one change exact.
+    const blank = Array.from({ length: 2000 }, () => "");
+    const typedOnce = blank.map((l, i) => (i === 1000 ? "typed" : l));
+    expect(diffLines(blank, typedOnce).filter((l) => l.kind !== "same")).toEqual([
+      { kind: "removed", text: "" }, { kind: "added", text: "typed" },
+    ]);
+  });
 });
 
 describe("at 390 px", () => {
-  const src = readFileSync(join(__dirname, "..", "components", "canvas", "CanvasVersions.tsx"), "utf-8");
+  const src = readFileSync(join(__dirname, "..", "components", "canvas", "CanvasVersions.tsx"), "utf-8").replace(/\r\n/g, "\n");
   it("a double tap on a phone types instead of zooming", async () => {
     await open();
     expect(block("p:2").className.split(" ")).toContain("touch-manipulation");
