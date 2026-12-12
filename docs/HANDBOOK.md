@@ -129,7 +129,7 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
-## Press a time on a recording's card and it plays from there (v1.728.0)
+## Press a time on a recording's card and it plays from there (v1.729.0)
 
 A recording you hand to a chat (see *Hand Jarvis a recording*) now plays
 beside the chat, from the moment that matters.
@@ -9826,13 +9826,13 @@ You can ask in chat too: "keep my recordings on this PC".
 **Good to know.** The small offline speech model hears less well than a
 person and cannot tell voices apart, so who owes what is read from the
 words ("I will send the plan") and the card says so. Up to the first 4 hours
-of a recording are turned into text (2 before v1.728.0); a longer one says how much was. A rare file type that
+of a recording are turned into text (2 before v1.729.0); a longer one says how much was. A rare file type that
 this PC cannot read is said by its type; saving it again as .m4a or .mp3
 helps. In the Iron Jarvis app a recording larger than 20 MB is read where
 it is on this PC, never copied; in a web browser a file over 20 MB cannot be
 attached. Two recordings are turned into text at a time; one handed in while
 two are being heard waits its turn. If Iron Jarvis restarts while a recording
-is being heard, it starts it again once by itself; when it does not (v1.728.0),
+is being heard, it starts it again once by itself; when it does not (v1.729.0),
 the part heard on this PC is kept as its transcript. From your phone, a
 recording of up to a few minutes is answered there. A longer one keeps going
 on this PC and its transcript is saved in the chat's folder; no message comes
