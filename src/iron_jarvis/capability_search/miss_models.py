@@ -41,11 +41,12 @@ class CapabilityMiss(SQLModel, table=True):
     * ``thread_id`` (the saved chat, or the run's session), ``surface``
       (chat, run, build, pane, sidebar), ``local_only``.
     * ``query_checked`` (20-c review 3): True when ``misses.keep`` hid in the
-      query every word the mask hid in the owner's WHOLE message
+      query every word the mask hid in the owner's WHOLE message and (review
+      4) in every other message of the owner's the request carried
       (``misses.hidden_runs``); None for an ask kept before that check, whose
-      query may still hold a value the mask hid ("Copy for the makers" then
-      leaves out every way of it when its words may be less than the
-      message: ``misses.note_text``).
+      query may still hold a value the mask hid, maybe from an earlier
+      message never kept ("Copy for the makers" then leaves out every way
+      of it: ``misses.note_text``).
     """
 
     __tablename__ = "capabilitymiss"
