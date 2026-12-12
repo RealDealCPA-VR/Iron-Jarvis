@@ -592,7 +592,11 @@ def _powerpoint_now() -> dict:
     return out
 
 
-def _part(read: Any) -> dict:
+def _now_part(read: Any, program: str, busy_words: str) -> dict:
+    """One program's answer for the "In front" line, with the busy retries,
+    in that program's own words. (H-26: this was ``_part``, and 32-b's
+    ``_part(obj, attr)`` replaced it when the module loaded; a top-level name
+    defined twice is red in ``tests/test_h26_no_name_defined_twice.py``.)"""
     for attempt in range(3):
         try:
             return read()
@@ -601,22 +605,29 @@ def _part(read: Any) -> dict:
         except Exception as exc:  # noqa: BLE001
             if not _is_busy(exc) or attempt == 2:
                 return {"ok": False, "code": "busy" if _is_busy(exc) else "refused",
-                        "error": BUSY_WORDS if _is_busy(exc) else f"It did not answer: {_word_words(exc)}"}
+                        "error": busy_words if _is_busy(exc) else f"{program} did not answer: {_word_words(exc)}"}
             time.sleep(0.4 * (attempt + 1))
-    return {"ok": False, "code": "busy", "error": BUSY_WORDS}
+    return {"ok": False, "code": "busy", "error": busy_words}
 
 
 def op_now(req: dict) -> dict:
-    """Names only, for the apps the daemon saw running (one child for all three)."""
+    """Names only, for the apps the daemon saw running (one child for all
+    three). One program's fault is that program's answer: it never turns the
+    others' answers, or the whole answer, into a refusal."""
     asked = req.get("apps") if isinstance(req.get("apps"), list) else ["excel", "word", "powerpoint"]
     want = [a for a in asked if a in ("excel", "word", "powerpoint")]
+    reads = {"excel": ("Excel", _excel_now),
+             "word": ("Word", lambda: _now_part(_word_now, "Word", BUSY_WORDS)),
+             "powerpoint": ("PowerPoint", lambda: _now_part(_powerpoint_now, "PowerPoint", PPT_BUSY_WORDS))}
     out: dict[str, Any] = {"ok": True}
-    if "excel" in want:
-        out["excel"] = _excel_now()
-    if "word" in want:
-        out["word"] = _part(_word_now)
-    if "powerpoint" in want:
-        out["powerpoint"] = _part(_powerpoint_now)
+    for app, (program, read) in reads.items():
+        if app not in want:
+            continue
+        try:
+            out[app] = read()
+        except Exception as exc:  # noqa: BLE001 - a fault outside the program's own read
+            out[app] = {"ok": False, "code": f"{app}_refused",
+                        "error": f"Iron Jarvis could not read what is open in {program}: {_word_words(exc)}"}
     return out
 
 
