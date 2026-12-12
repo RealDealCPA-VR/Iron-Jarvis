@@ -111,8 +111,15 @@ def register(app: FastAPI, d: Any) -> None:
     from .store import store_for
 
     async def _heard(peer: Any, request: Request) -> None:
+        """That computer was just heard from: noted, and the endings this
+        computer still owes it are tried now (``task_door.retry_owed_soon``,
+        at most once a minute; its v1.509.0 rule: a request from another
+        address than the pairing's starts nothing)."""
+        source = _source(request)
         try:
-            await asyncio.to_thread(lambda: store_for(d.platform).note_heard(peer.id, _source(request)))
+            await asyncio.to_thread(lambda: store_for(d.platform).note_heard(peer.id, source))
+            if not td.came_from_elsewhere(source, getattr(peer, "address", "")):
+                td.retry_owed_soon(d.platform, peer_id=str(peer.id))
         except Exception:  # noqa: BLE001 — bookkeeping only
             pass
 

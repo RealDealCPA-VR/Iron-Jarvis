@@ -23,6 +23,7 @@ from __future__ import annotations
 import asyncio
 import json
 from datetime import timedelta
+from pathlib import Path
 from types import SimpleNamespace
 
 import httpx
@@ -357,8 +358,41 @@ async def test_the_ending_is_kept_and_tried_again_while_the_laptop_is_away(tmp_p
     await _home(b)
     [ending] = _endings(fake)
     assert ending.startswith("Iron Jarvis: On desk: Failed in shop"), ending
-    await _home(b)  # sent once: never again
+    await _home(b)  # sent once: never again, and never called "not told" afterwards
     assert len(_endings(fake)) == 1
+    answer = json.loads(report_json_of(b.state.platform, task["id"]))["answer"]
+    assert answer["state"] == td.REPLY_SENT, answer
+    notes = N.get_task(engine, task["id"])["notes"]
+    assert not [n for n in notes if "was not told" in n["text"]], notes
+
+
+async def test_after_its_tries_the_ending_waits_until_the_laptop_is_heard_from(tmp_path, monkeypatch, lan):
+    a, b, net, repo, fake, poll = await _rig(tmp_path, monkeypatch, lan,
+                                             folders=[str(tmp_path / "shop"), str(make_repo(tmp_path / "site"))])
+    await _started(poll, fake)
+    [task] = _desk_tasks(b)
+    engine = b.state.platform.engine
+    t0 = utcnow()
+    clock = {"now": t0}
+    b.state.platform.reply_clock = lambda: clock["now"]
+    net.down.add(A_HOST)
+    N.mark_running(engine, task["id"])
+    N.finish_task(engine, task["id"], N.DONE)
+    for secs in (0, 61, 61 + 301, 61 + 301 + 1801):  # the try, then after 1, 5 and 30 minutes
+        clock["now"] = t0 + timedelta(seconds=secs)
+        await _home(b)
+    answer = json.loads(report_json_of(b.state.platform, task["id"]))["answer"]
+    assert answer["state"] == td.REPLY_WAITING and answer["tries"] == td.REPLY_TRIES, answer
+    net.down.clear()
+    clock["now"] = t0 + timedelta(hours=3)
+    await _home(b)
+    assert _endings(fake) == [], "a waiting ending went without the laptop being heard from"
+    # The laptop is heard from: the user asks it for work on the desk again.
+    res = await _say(poll, fake, 5, "/code site on desk: something else")
+    assert res["status"] == "code_card", fake.texts
+    await td.drain_replies()
+    [ending] = _endings(fake)
+    assert ending.startswith("Iron Jarvis: On desk: Done in shop"), ending
 
 
 async def test_one_ending_is_told_once(tmp_path, monkeypatch, lan):
@@ -366,9 +400,11 @@ async def test_one_ending_is_told_once(tmp_path, monkeypatch, lan):
     await _started(poll, fake)
     [row] = _rows(a)
     d = a.state.d
+    # Another computer's answer for this room is not this work's ending.
+    assert await PCD.ending_came_home(d, row.room_id, "someone-else", "Done.", {}) is False
+    assert _endings(fake) == [] and _rows(a)[0].state != PCD.ENDED
     assert await PCD.ending_came_home(d, row.room_id, "desk", "Done in shop.", {"outcome": "done"}) is True
     assert await PCD.ending_came_home(d, row.room_id, "desk", "Done in shop.", {"outcome": "done"}) is False
-    assert await PCD.ending_came_home(d, row.room_id, "someone-else", "Done.", {}) is False
     assert _endings(fake) == ["Iron Jarvis: On desk: Done in shop."]
 
 
@@ -417,6 +453,9 @@ async def test_the_coding_doors_open_only_to_a_pairings_own_token_each_with_its_
                                  headers={"Authorization": f"Bearer {token}"}) as raw:
         r = await raw.get(PEER_CODE_FOLDERS_PATH)
         assert r.status_code == 403 and r.json()["detail"] == A.switch_off_words(A.CODE, "desk", "laptop")
+        r = await raw.post(PEER_CODE_PATH, json={"protocol": L.PROTOCOL, "folder": PCD.folder_id(str(repo)),
+                                                 "words": "x", "when": "now", "check": True})
+        assert r.status_code == 403 and r.json()["detail"] == A.switch_off_words(A.CODE, "desk", "laptop")
 
 
 def test_names_said_on_the_phone_find_the_computer_and_its_folder():
@@ -429,6 +468,56 @@ def test_names_said_on_the_phone_find_the_computer_and_its_folder():
     assert [f["id"] for f in PCD.match_folders(folders, "the shop folder")] == ["a" * 16, "b" * 16]
     assert [f["id"] for f in PCD.match_folders(folders, "old/shop")] == ["b" * 16]
     assert PCD.match_folders(folders, "nothing") == []
+
+
+async def test_two_folders_of_one_name_there_always_ask_which(tmp_path, monkeypatch, lan):
+    old = make_repo(tmp_path / "old" / "shop")
+    a, b, _net, repo, fake, poll = await _rig(tmp_path, monkeypatch, lan,
+                                              folders=[str(tmp_path / "shop"), str(old)])
+    res = await _say(poll, fake, 1, "/code shop on desk: fix it")
+    assert res["status"] == "code_card", fake.texts
+    assert "More than one folder on desk is called shop. Which one?" in fake.texts[-1], fake.texts[-1]
+    assert "1. shop (" in fake.texts[-1] and "2. shop (old/shop)" in fake.texts[-1], fake.texts[-1]
+    assert _desk_tasks(b) == []
+    res = await _say(poll, fake, 2, "2")
+    assert res["status"] == "code_card", fake.texts
+    assert "On desk: Start coding work in shop (old/shop)" in fake.texts[-1], fake.texts[-1]
+    assert _desk_tasks(b) == [], "the pick started something"
+    res = await _say(poll, fake, 3, "1")
+    assert res["status"] == "code_started", fake.texts
+    [task] = _desk_tasks(b)
+    assert Path(task["folder"]).resolve() == old.resolve()
+
+
+async def test_tonight_queues_it_for_the_desks_night_window(tmp_path, monkeypatch, lan):
+    a, b, _net, repo, fake, poll = await _rig(tmp_path, monkeypatch, lan)
+    res = await _say(poll, fake, 1, "/code shop on desk tonight: fix it")
+    assert res["status"] == "code_card", fake.texts
+    assert fake.texts[-1].startswith("Iron Jarvis: On desk: Queue coding work in shop"), fake.texts[-1]
+    assert "for tonight" in fake.texts[-1]
+    res = await _say(poll, fake, 2, "1")
+    assert res["status"] == "code_queued", fake.texts
+    assert fake.texts[-1].startswith("Iron Jarvis: → Queued for tonight in shop on desk"), fake.texts[-1]
+    [task] = _desk_tasks(b)
+    assert task["start_now"] is False and task["state"] == N.QUEUED and task["words"] == "fix it"
+
+
+def test_start_coding_work_here_starts_off_with_no_folder():
+    fresh = PeerRecord(name="laptop")
+    assert fresh.may_code is False and json.loads(fresh.code_folders_json or "[]") == []
+    assert A.may(fresh, A.CODE) is False
+
+
+async def test_the_switch_off_reaches_work_already_running(tmp_path, monkeypatch, lan):
+    a, b, _net, repo, fake, poll = await _rig(tmp_path, monkeypatch, lan)
+    await _started(poll, fake)
+    [task] = _desk_tasks(b)
+    N.mark_running(b.state.platform.engine, task["id"])
+    async with _client(B_HOST) as cb:
+        r = await cb.patch("/peers/laptop/allows", json={A.CODE: False})
+        assert r.status_code == 200 and r.json()["stopped"] == 1, r.text
+    notes = N.get_task(b.state.platform.engine, task["id"])["notes"]
+    assert any(n["text"] == N.CANCELLED_RUNNING for n in notes), notes
 
 
 # --------------------------------------------------------------------------- #
@@ -480,6 +569,25 @@ async def test_removing_the_pairing_stops_its_work_and_tells_nobody_else(tmp_pat
     notes = N.get_task(b.state.platform.engine, task["id"])["notes"]
     assert any(n["text"].startswith("laptop was not told how this ended") for n in notes), notes
     assert _endings(fake) == []
+
+
+async def test_chat_turns_the_switch_off_and_stops_the_work_waiting(tmp_path, monkeypatch, lan):
+    from iron_jarvis.settings import records_peers as RP
+
+    a, b, _net, repo, fake, poll = await _rig(tmp_path, monkeypatch, lan)
+    await _started(poll, fake)
+    [task] = _desk_tasks(b)
+    p = b.state.platform
+    ctx = ToolContext(workspace=p.config.home, session_id="chat", agent_run_id="chat", config=p.config,
+                      event_bus=p.event_bus, engine=p.engine, thread_id="chat_t1")
+    res = await p.registry.invoke(RP.WRITER, {"computer": "laptop", "switch": A.CODE}, ctx, p.permissions)
+    assert res.ok, res.error
+    card = res.data["record_change"]
+    assert (card["label"], card["old"], card["new"]) == ("“Start coding work here” for laptop", "on", "off")
+    assert N.get_task(p.engine, task["id"])["state"] == N.STOPPED
+    # The folders stay kept: a person's Undo puts the switch back with them.
+    (laptop,) = PCD._store(p).list()  # noqa: SLF001
+    assert A.folders_of(laptop.code_folders_json) == [str(Path(repo).resolve())]
 
 
 # --------------------------------------------------------------------------- #
