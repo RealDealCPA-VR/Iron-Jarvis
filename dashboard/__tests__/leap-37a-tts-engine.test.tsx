@@ -86,6 +86,7 @@ import {
   type SpeakStatus,
 } from "@/components/settings/NaturalVoiceLine";
 import { SECTION_LINES } from "@/components/settings/SettingsHome";
+import { VoiceSectionLines } from "@/components/settings/WakeWordLine";
 
 const COULD_NOT = `${COULD_NOT_START} (a file is missing), so this computer's own voice read it.`;
 const tick = () => new Promise<void>((r) => setTimeout(r, 0));
@@ -824,7 +825,12 @@ describe("Settings › Voice: the natural voice's line", () => {
   });
 
   it("is drawn in the Voice section, beside its everyday rows", () => {
-    expect(SECTION_LINES.Voice).toBe(NaturalVoiceLine);
+    // 37-c (moved on purpose): the Voice section draws its lines together,
+    // the natural voice first, then "Hey Jarvis"
+    // (__tests__/leap-37c-hold-and-wake.test.tsx).
+    expect(SECTION_LINES.Voice).toBe(VoiceSectionLines);
+    const lines = readFileSync(join(__dirname, "..", "components", "settings", "WakeWordLine.tsx"), "utf-8");
+    expect(lines).toMatch(/<NaturalVoiceLine \/>\s*<WakeWordLine \/>/);
     const src = readFileSync(join(__dirname, "..", "components", "settings", "SettingsHome.tsx"), "utf-8");
     expect(src).toMatch(/const Line = !q && sec \? SECTION_LINES\[sec\] : undefined;/);
     expect(src).toMatch(/const Line = sec && !sections\.includes\(sec\) \? SECTION_LINES\[sec\] : undefined;/);
