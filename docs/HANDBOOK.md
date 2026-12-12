@@ -559,12 +559,24 @@ Code, Codex, Pi, OpenCode, Grok or Antigravity), and on a night task's row in
 
 - **Name the folder's page once.** Say it in chat: "this folder's page is
   http://localhost:5173, started with npm run dev". The address must be on
-  this PC (localhost or 127.0.0.1). The command is optional; when you name
-  one, the card you approve shows it exactly, because Iron Jarvis runs it by
-  itself to take a night task's picture. That is why the page is named in
-  chat and nowhere else. Undo puts back what the folder had; "forget this
-  folder's page" removes it. A folder with no page named gets no pictures in
-  Build › Code, and nothing is said about it there.
+  this PC (localhost, 127.0.0.1, [::1] or a name ending in .localhost, which
+  is this PC under another name), and never one of Iron Jarvis's own
+  addresses (the app itself, its screens, Iron-Proxy or the phone's door):
+  that is refused in words, because its picture would show Iron Jarvis, not
+  your work. The command is optional; when you name one, the card you approve
+  shows it exactly, because Iron Jarvis runs it by itself to take a night
+  task's picture. That is why the page is named in chat and nowhere else.
+  Undo puts back what the folder had (the page it named before, or none);
+  "forget this folder's page" removes it. A folder with no page named gets no
+  pictures in Build › Code, and nothing is said about it there.
+- **A command a card cannot show exactly is refused.** A command
+  with a backtick (`), with text that looks like a password or a key, with a
+  character the screen does not show, or longer than 500 characters is never
+  shown on a card and never kept: chat says why in one sentence, and nothing
+  runs. Put the command in a script in the folder and name the script
+  instead. The same is true of the command you name for the tests after each
+  reply ("run the tests after each reply here with …"), and a command kept
+  before that a card could not show is no longer run.
 - **Build › Code, the same rules.** Pictures are taken by themselves only
   when your message asks ("make it blue and show me it works") or when **Take
   before and after pictures by themselves** is on. The before picture is
@@ -584,7 +596,10 @@ Code, Codex, Pi, OpenCode, Grok or Antigravity), and on a night task's row in
 - **At night.** When a night task whose work changed a screen file ends, and
   its folder names its page with a command, Iron Jarvis starts the page from
   the task's own copy of the folder, waits until it answers (at most a
-  minute), takes the after picture and stops the page again. The picture is
+  minute), takes the after picture and stops the page again. The command runs
+  in the top folder of that copy (where the repository starts), so for a page
+  that lives in a folder inside the repository, name it with the step into
+  that folder, for example "cd web && npm run dev". The picture is
   on the task's row in **Last night** and under its reply in Chat › Code. If
   another program already answers at the page's address (your own page from
   the main folder, for example), no picture is taken, because it would not

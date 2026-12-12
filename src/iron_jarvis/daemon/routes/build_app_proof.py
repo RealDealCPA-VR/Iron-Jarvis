@@ -15,8 +15,9 @@
   goes and the line under that reply says how to turn it back on.
 
 Consent is exactly what the card said (``docs/rules/build.md``, v1.511.0):
-a command the folder no longer proposes, or one the screen could not show
-in full, is never kept from a press. Everything blocking runs off the loop.
+a command the folder no longer proposes, or one the card could not show
+exactly as it runs (H-25: ``proof.why_not_shown_exactly``), is never kept
+from a press. Everything blocking runs off the loop.
 """
 
 from __future__ import annotations
@@ -43,10 +44,8 @@ FOLDER_FILE_OFF = (
     "This folder's own finish.toml (in its .ironjarvis folder) turns the check off, so nothing was kept. "
     "Change that file to let Iron Jarvis run its tests."
 )
-NOT_SHOWN_IN_FULL = (
-    "That command cannot be shown in full on the card, so it is not kept from a press. Ask in chat: "
-    "\"run tests after replies in <folder> with <command>\"."
-)
+#: (H-25: a command the card cannot show exactly is refused in the words of
+#: ``proof.why_not_shown_exactly``, the one rule; chat refuses it too.)
 NO_FOLDER = "This session has no folder yet, so there is nothing to check."
 NOT_ASKED = "Nothing is being asked for this folder now."
 
@@ -103,8 +102,9 @@ def register(app: FastAPI, d: Any) -> None:
                     "checking": False}
         if state != "ask" or not command:
             raise HTTPException(status_code=409, detail=NOT_ASKED)
-        if PROOF.shown_command(command) != command:
-            raise HTTPException(status_code=409, detail=NOT_SHOWN_IN_FULL)
+        why = PROOF.why_not_shown_exactly(command)
+        if why:
+            raise HTTPException(status_code=409, detail=why)
         if body.command != command:
             raise HTTPException(status_code=409, detail=COMMAND_CHANGED)
         try:

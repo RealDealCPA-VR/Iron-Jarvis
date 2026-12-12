@@ -531,7 +531,7 @@ def command_for(engine: Any, folder: str) -> dict[str, Any]:
     if state in ("run", "ask") and str(got.get("command") or "").strip():
         command = str(got["command"]).strip()
         shown = P.shown_command(command)
-        if shown != command:
+        if P.why_not_shown_exactly(command):  # H-25: the one rule
             return {"command": "", "timeout_s": 0,
                     "words": "The folder's test command cannot be shown whole, so no tests run after each merge."}
         return {"command": command, "timeout_s": int(got.get("timeout_s") or P.TIMEOUT_S),

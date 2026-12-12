@@ -590,6 +590,54 @@ def shown_command(command: str) -> str:
     return clip(mask(str(command or "")), COMMAND_CHARS).replace("`", "'")
 
 
+#: H-25: why a command the user named cannot be shown on a card EXACTLY as it
+#: would run (:func:`why_not_shown_exactly`); each ends the same way.
+_NOT_SHOWN_TAIL = (
+    "so it is not kept and nothing runs. Put the command in a script in the folder and name the script instead."
+)
+NOT_SHOWN_BACKTICK = (
+    "That command has a backtick (`), which a card cannot show as it is and a shell can run as a command of its "
+    "own, " + _NOT_SHOWN_TAIL
+)
+NOT_SHOWN_SECRET = (
+    "Part of that command looks like a password or a key, which a card never shows, " + _NOT_SHOWN_TAIL
+)
+NOT_SHOWN_INVISIBLE = "That command has a character the screen does not show, " + _NOT_SHOWN_TAIL
+NOT_SHOWN_LONG = f"That command is longer than {COMMAND_CHARS} characters, so a card cannot show it whole, " + \
+    _NOT_SHOWN_TAIL
+NOT_SHOWN_OTHER = "That command cannot be shown on a card exactly as it would run, " + _NOT_SHOWN_TAIL
+
+
+def why_not_shown_exactly(command: str) -> str:
+    """THE ONE RULE (H-25) for a command the user names that Iron Jarvis runs
+    later — the folder's page command, the check after each reply, a
+    proposed check a press says yes to: "" when the card can show it EXACTLY
+    as it will run, else the plain words why not. Exactly means
+    :func:`shown_command` gives back every character unchanged (no backtick
+    drawn as a quote, nothing masked as a secret, nothing cut) and no
+    character is one the screen does not draw as itself (a control or format
+    character, a zero-width space, a direction mark, a space other than the
+    plain space or a tab, which looks like one and runs as part of a word).
+    A command this refuses is never kept and never run; every writer and
+    every reader of a kept one asks it. Pure."""
+    import unicodedata
+
+    text = str(command or "")
+    if not text.strip():
+        return NOT_SHOWN_OTHER
+    if "`" in text:
+        return NOT_SHOWN_BACKTICK
+    if any(c not in " \t" and (unicodedata.category(c)[0] in ("C", "Z") or c.isspace()) for c in text):
+        return NOT_SHOWN_INVISIBLE
+    if mask(text) != text:
+        return NOT_SHOWN_SECRET
+    if len(text) > COMMAND_CHARS:
+        return NOT_SHOWN_LONG
+    if shown_command(text) != text:
+        return NOT_SHOWN_OTHER
+    return ""
+
+
 def _shown_name(name: str) -> str:
     return clip(mask(str(name or "")), NAME_CHARS).replace("`", "'")
 

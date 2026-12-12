@@ -732,9 +732,16 @@ def restore_build_defaults(platform: Any, folder: str, prior: Any, desc: dict[st
     current = snap_build_defaults(platform, folder)
     again = [v for v in views if current.get(v) != after.get(v) and current.get(v) != prior.get(v)]
     if again:
+        # H-25: the start box has no page (27-c: it is named in chat only), so
+        # the way to change the page is said apart from the others.
+        boxed = [v for v in again if v != FD_PAGE]
+        how = "; ".join(
+            ([f"change {'it' if len(boxed) == 1 else 'them'} in the start box instead"] if boxed else [])
+            + (["say the folder's page again in chat"] if FD_PAGE in again else [])
+        )
         raise R.RecordError(
             f"The defaults for new coding sessions in {folder} were changed again after this change "
-            f"({', '.join(VIEW_WORDS[v] for v in again)}), so Undo leaves them; change them in the start box instead."
+            f"({', '.join(VIEW_WORDS[v] for v in again)}), so Undo leaves them; {how}."
         )
     todo = [v for v in views if current.get(v) != prior.get(v)]
     if not todo:
@@ -1978,6 +1985,24 @@ _PAGE_REFUSAL = (
 )
 
 
+def _page_value(before: "dict[str, Any] | None", args: dict[str, Any]) -> dict[str, Any]:
+    """H-25: the folder's page this call would keep (before it is checked):
+    what the folder has, with the call's address and start command over it.
+    ONE function for the card (``spend_check``) and the write (``_set_page``),
+    so the card shows exactly what is kept. Pure."""
+    value = dict((before or {}).get(FD_PAGE) or {})
+    address = str(args.get("page_address") or "").strip()
+    start = args.get("page_start")
+    if address:
+        value["address"] = address
+    if start is not None:
+        if str(start).strip():
+            value["start"] = str(start)
+        else:
+            value.pop("start", None)
+    return value
+
+
 class BuildDefaultsSetTool(_FolderTool):
     name = "build_defaults_set"
     RECORD = "build_defaults"
@@ -2047,7 +2072,17 @@ class BuildDefaultsSetTool(_FolderTool):
         """27-c (R5.18): a folder's page WITH a start command says on the card
         the exact command, which then runs by itself for a night task's
         picture (as 22-a's check command does): a card in every posture but
-        "Don't ask". Anything else is the ordinary card."""
+        "Don't ask". Anything else is the ordinary card.
+
+        H-25: the card shows the command EXACTLY as it is kept and will run —
+        the page :func:`folder_defaults.clean_page` keeps from these very
+        arguments (the one rule, ``proof.why_not_shown_exactly``). A page it
+        refuses (a command no card can show exactly, an address that is not a
+        page of this PC or is Iron Jarvis's own) gets NO card: the call runs
+        straight to ``execute``, which refuses it in words and keeps
+        nothing."""
+        from ..harness import folder_defaults as FD
+
         try:
             if VIEW_OF.get(str(args.get("view") or "").strip()) != FD_PAGE:
                 return None
@@ -2057,11 +2092,18 @@ class BuildDefaultsSetTool(_FolderTool):
             folder, problem = await asyncio.to_thread(resolve_folder, self.platform, ctx, args.get("folder"))
             if problem:
                 return None  # execute refuses in words
+            before = await asyncio.to_thread(snap_build_defaults, self.platform, folder)
         except Exception:  # noqa: BLE001 — no opinion: the ordinary card
             return None
-        from ..hosted.proof import shown_command
-
-        return SpendCheck(ask=True, words=page_start_words(shown_command(start), folder), dont_ask_skips=True)
+        value = _page_value(before, args)
+        try:
+            kept = FD.clean_page(value)
+        except FD.DefaultsRefused:
+            return SpendCheck(ask=False)  # refused by execute in words: no card for what is never kept
+        command = str((kept or {}).get("start") or "")
+        if not command:
+            return None
+        return SpendCheck(ask=True, words=page_start_words(command, folder), dont_ask_skips=True)
 
     async def _set_page(self, args: dict[str, Any], folder: str) -> ToolResult:
         """27-c: the folder's page — its address, and the command that starts
@@ -2073,14 +2115,7 @@ class BuildDefaultsSetTool(_FolderTool):
         if not address and start is None:
             return ToolResult(ok=False, error=_PAGE_REFUSAL)
         before = await asyncio.to_thread(snap_build_defaults, self.platform, folder)
-        value = dict(before.get(FD_PAGE) or {})
-        if address:
-            value["address"] = address
-        if start is not None:
-            if str(start).strip():
-                value["start"] = str(start)
-            else:
-                value.pop("start", None)
+        value = _page_value(before, args)
         try:
             saved = await asyncio.to_thread(FD.save, _engine(self.platform), folder, FD_PAGE, value)
         except FD.DefaultsRefused as exc:
@@ -2442,7 +2477,13 @@ class BuildChecksSetTool(_FolderTool):
         the exact command and what it costs (D-22.2, G10): a card in every
         posture but "Don't ask". Off, or on with no command (nothing is kept
         from chat then: the card under the next reply asks), is the ordinary
-        card."""
+        card.
+
+        H-25: the card shows the command EXACTLY as it is kept and runs (the
+        one rule, ``proof.why_not_shown_exactly``); a command it refuses gets
+        NO card: ``execute`` refuses it in words and keeps nothing."""
+        from ..hosted import proof as PROOF
+
         try:
             command = " ".join(str(args.get("command") or "").split())
             if args.get("run") is not True or not command:
@@ -2452,10 +2493,9 @@ class BuildChecksSetTool(_FolderTool):
                 return None  # execute refuses in words
         except Exception:  # noqa: BLE001 — no opinion: the ordinary card
             return None
-        from ..hosted import proof as PROOF
-
-        return SpendCheck(ask=True, words=chat_checks_words(PROOF.shown_command(command), folder),
-                          dont_ask_skips=True)
+        if PROOF.why_not_shown_exactly(command):
+            return SpendCheck(ask=False)  # refused by execute in words: no card for what is never kept
+        return SpendCheck(ask=True, words=chat_checks_words(command, folder), dont_ask_skips=True)
 
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         from ..harness import folder_defaults as FD
@@ -2463,6 +2503,11 @@ class BuildChecksSetTool(_FolderTool):
 
         if not isinstance(args.get("run"), bool):
             return ToolResult(ok=False, error="Say whether tests should run after replies there (on or off).")
+        named = " ".join(str(args.get("command") or "").split())
+        if args["run"] and named and PROOF.why_not_shown_exactly(named):
+            # H-25: refused before anything is read or kept (``spend_check``
+            # showed no card for it).
+            return ToolResult(ok=False, error=PROOF.why_not_shown_exactly(named))
         folder, problem = await asyncio.to_thread(_existing_folder, self.platform, ctx, args.get("folder"))
         if problem:
             return ToolResult(ok=False, error=problem)

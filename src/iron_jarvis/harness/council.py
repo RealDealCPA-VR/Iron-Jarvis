@@ -191,6 +191,8 @@ CHECK_ASK = (
 CHECK_OFF_FOLDER = "No check: this folder's own settings turn its tests off."
 CHECK_OFF_YOU = "No check: you turned off running tests after replies in this folder."
 CHECK_NONE = "No check: Iron Jarvis found no test command in this folder."
+#: H-25: the folder's command cannot be shown exactly as it would run.
+CHECK_UNSHOWN = "No check: this folder's test command cannot be shown exactly as it would run, so it is not run."
 HANDOFF_WORDS = (
     "{tools} {verb} given a summary of this session so far, which Iron Jarvis writes from its own record."
 )
@@ -581,6 +583,8 @@ def check_words(check: dict[str, Any]) -> str:
         return CHECK_ASK.format(command=command)
     if state == "off":
         return CHECK_OFF_YOU if check.get("why") == "you" else CHECK_OFF_FOLDER
+    if check.get("unshown"):
+        return CHECK_UNSHOWN
     return CHECK_NONE
 
 
@@ -844,6 +848,11 @@ def the_check(engine: Any, row: Any) -> dict[str, Any]:
     got = PROOF.decide(engine, folder, key=S.checkout_of(row) or folder)
     if got.get("state") in ("run", "ask") and not str(got.get("command") or "").strip():
         return {"state": "none"}
+    if got.get("state") in ("run", "ask") and PROOF.why_not_shown_exactly(str(got.get("command") or "")):
+        # H-25: the start card shows the command and Start is its yes, so a
+        # command no card can show exactly as it runs is never run (the one
+        # rule, ``proof.why_not_shown_exactly``; a merge says the same).
+        return {"state": "none", "unshown": True}
     return got
 
 

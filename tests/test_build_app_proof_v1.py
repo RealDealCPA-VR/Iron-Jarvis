@@ -315,7 +315,8 @@ async def test_no_on_the_card_keeps_the_folder_off(app, work, tools, monkeypatch
 async def test_a_command_the_card_cannot_show_whole_is_never_kept_from_a_press(app, work, tools):
     """Review S3: consent is exactly what the card said. A proposed command
     the screen shows changed (a backtick is drawn as ') is refused, whether
-    the press names it exactly or as the card drew it; chat can keep it."""
+    the press names it exactly or as the card drew it (H-25: chat refuses it
+    too, in the same rule's words, ``proof.why_not_shown_exactly``)."""
     from iron_jarvis.daemon.routes import build_app_proof as R
 
     engine = app.state.platform.engine
@@ -330,8 +331,8 @@ async def test_a_command_the_card_cannot_show_whole_is_never_kept_from_a_press(a
         exact = await c.post(f"/build/app/sessions/{row.id}/checks", json={"command": raw, "run": True, "turn": "t1"})
         shown = await c.post(f"/build/app/sessions/{row.id}/checks",
                              json={"command": PROOF.shown_command(raw), "run": True, "turn": "t1"})
-    assert exact.status_code == 409 and exact.json()["detail"] == R.NOT_SHOWN_IN_FULL
-    assert shown.status_code == 409 and shown.json()["detail"] == R.NOT_SHOWN_IN_FULL
+    assert exact.status_code == 409 and exact.json()["detail"] == PROOF.NOT_SHOWN_BACKTICK
+    assert shown.status_code == 409 and shown.json()["detail"] == PROOF.NOT_SHOWN_BACKTICK
     assert FD.read_checks(engine, str(work)) is None and runs(tools) == 0
     await stop_all(app)
 

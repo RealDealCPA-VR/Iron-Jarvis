@@ -178,11 +178,66 @@ PAGE_REFUSED = (
 )
 
 
+#: H-25: an address of THIS PC on a port one of Iron Jarvis's own programs
+#: answers on (:func:`app_ports`) is never the folder's page.
+PAGE_OWN_APP = (
+    "That address is one of Iron Jarvis's own programs on this PC (port {port}), never a folder's page: its "
+    "picture would show Iron Jarvis itself, not the folder's work. Say the address the folder's own dev server "
+    "serves (for example http://localhost:5173)."
+)
+
+
+def app_ports() -> frozenset[int]:
+    """H-25: the ports Iron Jarvis's own programs answer on, read from where
+    the app keeps them: the daemon's and the dashboard's
+    (``browser.risk.own_app_ports``: their defaults and every port the launch
+    moved them to, ``IJ_DAEMON_PORT`` / ``IJ_DASHBOARD_PORT`` /
+    ``IRONJARVIS_PORT``), the ports the phone's door never takes because they
+    are the daemon's, the dashboard's and Iron-Proxy's
+    (``phone.door.RESERVED_PORTS``), and the door's own port
+    (``phone.door.DEFAULT_PORT``). Never raises (what cannot be read adds
+    nothing)."""
+    ports: set[int] = set()
+    try:
+        from ..browser.risk import own_app_ports
+
+        ports |= set(own_app_ports())
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        from ..phone.door import DEFAULT_PORT, RESERVED_PORTS
+
+        ports |= set(RESERVED_PORTS) | {int(DEFAULT_PORT)}
+    except Exception:  # noqa: BLE001
+        pass
+    return frozenset(ports)
+
+
+def _this_pc(host: str) -> bool:
+    """Is ``host`` a name of THIS PC's loopback (``localhost``, ``127.0.0.1``,
+    ``::1`` or a ``.localhost`` name)? Pure."""
+    return host in ("localhost", "127.0.0.1", "::1") or host.endswith(".localhost")
+
+
+def _port_of(clean: str) -> int:
+    """The port a page address names (80 / 443 when it names none). Pure;
+    raises ``ValueError`` for one that is not a number."""
+    from urllib.parse import urlsplit
+
+    parts = urlsplit(clean)
+    return int(parts.port or (443 if parts.scheme == "https" else 80))
+
+
 def page_address(raw: Any) -> str:
     """``raw`` as a page address of THIS PC (``localhost``, ``127.0.0.1``,
     ``::1`` or a ``.localhost`` name, http or https), "" for anything else —
     another computer's page is never the folder's page (a night picture of
-    it would show something the task's copy did not serve). Pure."""
+    it would show something the task's copy did not serve), and neither is
+    one of Iron Jarvis's own programs (H-25: :func:`app_ports`, on any of
+    those names). A ``.localhost`` name is this PC's loopback under another
+    name (the browser never asks the network for it): the same port as
+    ``localhost``, the name sent to the folder's own dev server as the page's
+    host. Pure but for reading which ports are the app's."""
     from urllib.parse import urlsplit
 
     from .preview import local_address
@@ -193,11 +248,31 @@ def page_address(raw: Any) -> str:
     try:
         parts = urlsplit(clean)
         host = (parts.hostname or "").lower()
-        _ = parts.port  # a port that is not a number raises: refused
+        port = _port_of(clean)  # a port that is not a number raises: refused
     except ValueError:
         return ""
-    if host in ("localhost", "127.0.0.1", "::1") or host.endswith(".localhost"):
-        return clean
+    if not _this_pc(host):
+        return ""
+    if port in app_ports():
+        return ""
+    return clean
+
+
+def _own_app_words(raw: Any) -> str:
+    """:data:`PAGE_OWN_APP` when ``raw`` is a page of this PC on one of Iron
+    Jarvis's own ports, else "". Pure but for :func:`app_ports`."""
+    from urllib.parse import urlsplit
+
+    from .preview import local_address
+
+    clean = local_address(str(raw or "").strip())
+    try:
+        host = (urlsplit(clean).hostname or "").lower() if clean else ""
+        port = _port_of(clean) if clean else 0
+    except ValueError:
+        return ""
+    if _this_pc(host) and port in app_ports():
+        return PAGE_OWN_APP.format(port=port)
     return ""
 
 
@@ -209,12 +284,22 @@ def clean_page(raw: Any) -> dict[str, str] | None:
         raise DefaultsRefused(PAGE_REFUSED)
     address = page_address(raw.get("address"))
     if not address:
-        raise DefaultsRefused(PAGE_REFUSED)
+        raise DefaultsRefused(_own_app_words(raw.get("address")) or PAGE_REFUSED)
     start = str(raw.get("start") or "")
     if len(start) > PAGE_START_CHARS or any(c in start for c in ("\n", "\r", "\x00")):
         raise DefaultsRefused(
             f"The page's start command must be one command on one line, at most {PAGE_START_CHARS} characters.")
     start = " ".join(start.split())
+    if start:
+        # H-25: the start command runs by itself at night, so it is kept only
+        # when the card can show it EXACTLY as it will run (one rule for every
+        # command the user names, ``proof.why_not_shown_exactly``). A stored
+        # one that no longer passes reads as no page: it never runs.
+        from ..hosted.proof import why_not_shown_exactly
+
+        why = why_not_shown_exactly(start)
+        if why:
+            raise DefaultsRefused(why)
     return {"address": address, **({"start": start} if start else {})}
 
 
@@ -341,6 +426,12 @@ def clean_checks(raw: Any) -> "dict[str, Any] | None":
     if (not command.strip() or len(command) > CHECK_COMMAND_CHARS or "\n" in command or "\r" in command
             or "\x00" in command or not at):
         return None
+    from ..hosted.proof import why_not_shown_exactly
+
+    if why_not_shown_exactly(command):
+        # H-25: a command no card could show exactly as it runs is never
+        # kept, and one kept before reads as nothing kept: it never runs.
+        return None
     try:
         timeout = int(raw.get("timeout_s") or CHECK_TIMEOUT_S)
     except (TypeError, ValueError):
@@ -394,6 +485,12 @@ def save_checks(engine: Any, folder: str, value: Any) -> "dict[str, Any] | None"
         raise DefaultsRefused("Say which folder the check is for.")
     clean = clean_checks(value) if value is not None else None
     if value is not None and clean is None:
+        from ..hosted.proof import why_not_shown_exactly
+
+        command = str(value.get("command") or "") if isinstance(value, dict) else ""
+        why = why_not_shown_exactly(command) if command.strip() and value.get("off") is not True else ""
+        if why:
+            raise DefaultsRefused(why)
         raise DefaultsRefused(
             "That check is not one Iron Jarvis can keep: one command on one line, at most "
             f"{CHECK_COMMAND_CHARS} characters."

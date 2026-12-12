@@ -87,10 +87,8 @@ COMMAND_CHANGED = (
     "to see the new one."
 )
 #: A command the side line cannot show whole is never run from a press.
-NOT_SHOWN_IN_FULL = (
-    "That command is too long to show in full here, so it does not run from a press. Ask in chat: "
-    "\"run tests after replies in <folder> with <command>\"."
-)
+#: (H-25: a command the side line cannot show exactly is refused in the words
+#: of ``proof.why_not_shown_exactly``, the one rule; chat refuses it too.)
 #: Chat's words when the folder changed after the check its line describes.
 CHANGED_SINCE_WORDS = "The folder changed after that check, so it does not cover what changed since."
 #: Chat's words beside a "Not checked" line when the press is offered again.
@@ -455,8 +453,8 @@ async def press(platform: Any, session: Any, command: "str | None" = None) -> "d
             return _finish_now(pid, folder, PROOF.TESTS_NOT_RUN, PROOF.WHY_NO_COMMAND)
     if command is not None and command != (kept or proposed):
         raise Refused(COMMAND_CHANGED)
-    if proposed and PROOF.shown_command(proposed) != proposed:
-        raise Refused(NOT_SHOWN_IN_FULL)
+    if proposed and PROOF.why_not_shown_exactly(proposed):
+        raise Refused(PROOF.why_not_shown_exactly(proposed))
     if _emergency(platform):
         return _finish_now(pid, folder, PROOF.TESTS_NOT_RUN, PROOF.WHY_EMERGENCY)
     seq = int(getattr(session, "output_seq", 0) or 0)
