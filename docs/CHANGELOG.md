@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.729.0
+
+**Start coding work on another of your computers.** Coding work you start from your phone can now run on another computer you paired with this one.
+
 ## v1.728.0
 
 **Run your saved workflows, and redact a PDF, from Claude desktop, Claude Code or Codex.** With **Let Claude desktop hand Jarvis tasks** turned on, on that app's row under Other tools, you can now say in that app "have Jarvis run my Monday workflow" or "have Jarvis redact this PDF".
@@ -77,7 +81,3 @@
 ## v1.710.0
 
 **Press a total to see how it was worked out.** A figure Iron Jarvis worked out in a chat is now a link too: a total it added up with its calculator, a cell of a workbook it followed down through the workbook's own formulas, or a sheet's sum, average or group total.
-
-## v1.709.0
-
-**Fix it tonight: a fix to Iron Jarvis runs at night on a branch of its own.** A fix under **Fixes to Iron Jarvis itself** on Improvements can now really be done for you.
