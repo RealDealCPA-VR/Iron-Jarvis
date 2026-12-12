@@ -880,12 +880,12 @@ describe("the conversation lane says when its search model did not answer", () =
     apiState.history.down = DOWN;
     render(<CommandPalette />);
     await open();
-    await type("s-corp");
+    await type("garden");
     await settle();
     expect(screen.getByTestId("palette-meaning-down")).toHaveTextContent(DOWN);
     // The model answers again: the line goes with the next answer.
     apiState.history.down = "";
-    await type("s-corp election");
+    await type("garden club");
     await settle();
     expect(screen.queryByTestId("palette-meaning-down")).not.toBeInTheDocument();
   });
@@ -893,7 +893,7 @@ describe("the conversation lane says when its search model did not answer", () =
   it("says nothing while the model answers, and nothing for an empty box", async () => {
     render(<CommandPalette />);
     await open();
-    await type("s-corp");
+    await type("garden");
     await settle();
     expect(screen.queryByTestId("palette-meaning-down")).not.toBeInTheDocument();
     apiState.history.down = DOWN;

@@ -619,9 +619,11 @@ def work_block(platform: Any, *, folder: str = "", query: str = "", exclude_ref:
     kept, at most ``compare.COMPARE_CHARS``); that piece is not told twice.
     ``compare_words``: the owner's own LAST message; only the words inside
     its ask say which work (``compare.ask_words``), never ``query`` (which
-    carries earlier messages too). ``compare_title`` (review 2 of H-21): on
-    a chat's FIRST turn, its name to be (``compare.title_to_be``), standing
-    in for the chat until the record has it.
+    carries earlier messages too). ``compare_title`` (review 2 of H-21; on
+    every turn since review 4): the name to be of the body's first message
+    (``compare.title_to_be``), standing in for the chat until the record
+    has it when no chat of ``exclude_ref`` is saved
+    (``compare.saved_name``).
     Only a piece in exactly the folder or the turn's own confirmed client's
     alone (D-04.2), asked again and walled; otherwise the turn is told
     ``compare.COMPARE_REFUSED`` (it names nothing). Never on the phone, for

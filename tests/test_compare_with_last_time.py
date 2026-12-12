@@ -1024,6 +1024,69 @@ def test_a_chats_first_turn_reads_its_name_to_be_through_both_lanes(scene, first
         check(told, path, "turn 2")
 
 
+#: Review 4 of H-21 (the rules entry of 04-d lists these rows; each is its own
+#: test): a LATER turn of a chat the record does not have yet. The chat's
+#: first message, the name it is saved under ("to be": the chat lane's name
+#: to be; "later": not saved yet when turn 2 is sent, then saved under its
+#: name to be; else the owner's rename), and the older chat of that work.
+LATER_TURN_ROWS = [
+    ("Write the budget report", "to be", "Write the budget report"),
+    ("Draft the report and compare it with last time", "to be", "Draft the report"),
+    # Renamed after its first message: the saved name is the chat's name, as
+    # the record will have it.
+    ("Hello there", "Write the budget report", "Write the budget report"),
+    # Turn 2 sent before the chat lane's save of turn 1 landed: the name to
+    # be of the body's first message stands in.
+    ("Write the budget report", "later", "Write the budget report"),
+]
+
+
+@pytest.mark.parametrize("first,saved,work", LATER_TURN_ROWS,
+                         ids=[f"later{i + 1}" for i in range(len(LATER_TURN_ROWS))])
+def test_a_later_turn_before_the_record_has_the_chat_reads_its_saved_name(scene, monkeypatch, first, saved, work):
+    # Review 4 of H-21: the chat lane saves a chat after its reply and a
+    # turn's own refresh of the record runs at most every REFRESH_EVERY_S, so
+    # a SECOND message sent inside that window reads a record without the
+    # chat. Its name was then known only on turn 1, and turn 2 told the
+    # newest OTHER piece in the folder (March's newsletter) as "an earlier
+    # time the same work was done". The window is held open here by the
+    # throttle itself (no clock is read, nothing sleeps); once the record has
+    # the chat, the same turn is told the same last time.
+    from iron_jarvis.workmap import index as I
+
+    right = _chat(scene, GARDEN, work, days_ago=35)
+    _recap(scene, right, "Decided: RIGHT WORK LINE")
+    _newsletters(scene)
+    scene.wm.refresh(force=True)
+    monkeypatch.setattr(I, "REFRESH_EVERY_S", 10.0 ** 9)
+    if saved == "later":
+        own = "chat_saved_after_turn_two"
+    else:
+        # Turn 1 happened; the chat lane saved the chat after its reply.
+        own = _chat(scene, GARDEN, C.title_to_be(first) if saved == "to be" else saved, days_ago=0.0001)
+    body = {"messages": [{"role": "user", "content": first}, {"role": "assistant", "content": "Done."},
+                         {"role": "user", "content": "Compare this with last time."}],
+            "workspace_dir": GARDEN, "auto_tools": False, "thread_id": own}
+    for turn in ("inside the window", "on record"):
+        if turn == "on record":
+            if saved == "later":
+                with session_scope(scene.engine) as db:
+                    db.add(ChatThreadRecord(
+                        id=own, title=C.title_to_be(first), setup_json=json.dumps({"workspace_dir": GARDEN}),
+                        messages_json=json.dumps(body["messages"][:2]),
+                        updated_at=utcnow() - timedelta(days=0.0001)))
+                    db.commit()
+            scene.wm.refresh(force=True)
+            assert any(r.get("ref") == own for r in scene.wm.for_folder(GARDEN, limit=20)[0]), turn
+        else:
+            assert not any(r.get("ref") == own for r in scene.wm.for_folder(GARDEN, limit=20)[0]), turn
+        for path, told in _both_lanes(scene, body).items():
+            assert C.COMPARE_LEAD in told, (turn, path, first)
+            part = _part(told)
+            assert "Decided: RIGHT WORK LINE" in part, (turn, path, part)
+            assert "Print 40 copies" not in part and "March newsletter" not in part, (turn, path, part)
+
+
 def test_a_name_with_no_word_and_no_other_work_in_the_folder_asks_which_work(scene):
     # H-21: a chat whose whole name is the ask, alone in its folder: no work
     # says which, so the turn asks which work (never "nothing on record").

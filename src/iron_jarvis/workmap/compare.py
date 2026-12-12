@@ -685,6 +685,38 @@ def title_to_be(first: object) -> str:
     return text[:TITLE_TO_BE_CHARS] + ("…" if len(text) > TITLE_TO_BE_CHARS else "")
 
 
+def saved_name(reader: Any, ref: str) -> str:
+    """Review 4 of H-21: the name the turn's own chat is SAVED under (its
+    first message as the chat lane names it, or the owner's rename), read as
+    the record will read it (``collect.thread_candidates``: one line, at most
+    ``collect.TITLE_CHARS``; a coding session's "New session" is no name).
+    "" when no chat of that id is saved or it cannot be read. BLOCKING
+    (SQLite); never raises."""
+    if not str(ref or "").strip():
+        return ""
+    try:
+        from sqlmodel import select
+
+        from ..core.models import BUILD_SURFACE, ChatThreadRecord as T
+        from ..harness.sessions import NEW_SESSION_TITLE
+        from .collect import TITLE_CHARS, _one_line
+
+        with session_scope(reader.engine) as db:
+            got = db.exec(select(T.title, T.surface, T.owner).where(T.id == str(ref))).first()
+        if not got:
+            return ""
+        title, surface, owner = got
+        if str(owner or "") == "daemon":
+            return ""  # a phone conversation: never on record
+        words = _one_line(title, TITLE_CHARS)
+        if str(surface or "") == BUILD_SURFACE and words == NEW_SESSION_TITLE:
+            return ""
+        return words
+    except Exception:  # noqa: BLE001 — the name to be stands in
+        log.debug("compare: the chat's saved name could not be read", exc_info=True)
+        return ""
+
+
 def _job_of(reader: Any, folder: str, exclude_ref: str, title: str = "", words: str = ""
             ) -> "dict[str, Any] | None":
     """The work an ask in the owner's words compares: the turn's own
@@ -711,13 +743,24 @@ def _job_of(reader: Any, folder: str, exclude_ref: str, title: str = "", words: 
     every later turn, the chat on record under that same name, told the
     right older chat: the first turn now reads the name as the record will.
     An ask that names work inside it ("compare the garden budget with last
-    time") reads as before: those words choose the work."""
+    time") reads as before: those words choose the work.
+
+    Review 4 of H-21: not only on the first turn. A LATER turn sent inside
+    the record's refresh window (a second message within 20 s of the last
+    refresh) reads a record without the chat too, and was told the newest
+    other piece in the folder. Whenever the record does not have the turn's
+    own chat, its name is the one it is SAVED under (:func:`saved_name`: the
+    record's own name for it once it catches up, a rename included), else
+    ``title`` (the chat lane passes the name to be of the body's first
+    message on every turn)."""
     own = _home_key(folder)
     rows, _n = reader.wm.for_folder(folder, limit=JOB_ROWS_READ)
     exact = [r for r in rows if _home_key(r.get("folder")) == own]
     mine = [r for r in exact if exclude_ref and str(r.get("ref") or "") == exclude_ref]
     if mine and name_words(mine[0].get("title"))[0]:
         return mine[0]
+    if not mine:
+        title = saved_name(reader, exclude_ref) or title
     if not mine and name_words(title)[0] and not _said_words(words):
         return {"id": None, "ref": exclude_ref, "title": str(title)}
     others = [r for r in exact if str(r.get("ref") or "") != exclude_ref and name_words(r.get("title"))[0]]
@@ -740,7 +783,8 @@ def compare_part(reader: Any, folder: str, now: datetime, *, compare_with: str =
     else ``ask`` (:func:`asked` of the owner's words) finds it with
     :func:`same_job`; ``words`` is the owner's OWN LAST MESSAGE, and only
     the words inside its ask may say which work (:func:`_wanted`); ``title``
-    a chat's name to be on its first turn (:func:`_job_of`). Nothing asked:
+    the name to be of the chat's first message, for when the record does
+    not have the chat (:func:`_job_of`). Nothing asked:
     ``([], 0, None, [])``. Never raises: a record that cannot be read says
     the piece cannot be told."""
     from . import block as _block

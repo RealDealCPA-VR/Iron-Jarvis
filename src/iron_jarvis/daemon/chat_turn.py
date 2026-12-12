@@ -14501,12 +14501,20 @@ async def _gather_grounding(
         # H-21 review 2: on a chat's FIRST turn the record does not have the
         # chat yet (it is saved after the reply), so its name to be (its
         # first message, as the chat lane names it) stands in for it.
+        # Review 4: on EVERY turn of a chat (a thread), since a later one
+        # sent inside the record's refresh window reads a record without the
+        # chat too (``compare._job_of`` prefers the name the chat is saved
+        # under). A body with no thread is no chat with a name: its earlier
+        # messages never choose the work (review 2 of 04-d), so only its
+        # first turn's message stands in, as before.
+        _msgs = list(getattr(body, "messages", None) or [])
         _user_turns = sum(
-            1 for m in (getattr(body, "messages", None) or [])
+            1 for m in _msgs
             if (getattr(m, "role", None) or (m.get("role") if isinstance(m, dict) else "")) == "user"
         )
-        if _user_turns == 1:
-            _compare_kw["compare_title"] = _compare_mod.title_to_be(_compare_last)
+        _first_user = _last_user_text(list(reversed(_msgs)))
+        if _first_user.strip() and (_user_turns == 1 or str(getattr(body, "thread_id", "") or "").strip()):
+            _compare_kw["compare_title"] = _compare_mod.title_to_be(_first_user)
 
     def _work() -> str:
         from ..workmap.block import work_block

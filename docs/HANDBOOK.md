@@ -707,7 +707,10 @@ counts its work **By month and by year**. You do nothing different.
   another piece in its place. Opening words that name no work ("Jarvis,",
   "Hello", "Great,") do not count. With no word left at all ("Compare this
   with last time", "Jarvis, compare this with last time", or "… and send
-  me a summary" after it) it is the newest work in this same folder. A
+  me a summary" after it) it is the newest work in this same folder. Every
+  reply reads the chat's own name, the one it is saved under (its first
+  message, or the name you gave it), even one sent seconds after the last
+  before Iron Jarvis has caught up with the chat. A
   long first message is cut short in the chat's name, and the first reply
   reads that name just as every later one does; when the cut falls inside
   the ask, only work of exactly the words before the cut is found, and
