@@ -42,7 +42,10 @@ pytestmark = pytest.mark.timeout(120)
 
 #: A worker that keeps the lines the request names as it "hears" them (as
 #: the real one does), reports 1:30 of 10 minutes heard, says it is ready,
-#: and then waits a minute: only a kill ends it sooner.
+#: and then waits a minute: only a kill ends it sooner. With
+#: ``IJ_TEST_END`` it FAILS part way instead, once the test lets it
+#: (``IJ_TEST_GO``, so the job has read its progress first): ``error``
+#: answers an error in words, ``die`` ends with no answer at all.
 HEARING_THEN_WAITING = r"""
 import json, os, sys, time
 req = json.loads(sys.stdin.read())
@@ -55,6 +58,16 @@ with open(req["progress"] + ".t", "w") as fh:
     fh.write(json.dumps({"heard_s": 90.0, "total_s": 600.0}))
 os.replace(req["progress"] + ".t", req["progress"])
 open(os.environ["IJ_TEST_READY"], "w").close()
+end, go = os.environ.get("IJ_TEST_END", ""), os.environ.get("IJ_TEST_GO", "")
+if end and go:
+    for _ in range(3000):
+        if os.path.exists(go):
+            break
+        time.sleep(0.02)
+    if end == "error":
+        print(json.dumps({"error": "the decoder broke part way"}))
+        sys.exit(0)
+    sys.exit(3)
 time.sleep(60)
 """
 
@@ -72,7 +85,7 @@ async def _until(cond, what: str, limit: float = 30.0) -> None:
         await asyncio.sleep(0.01)
 
 
-def _rig(tmp_path: Path, monkeypatch, *, lines: list, name: str = "call.wav") -> J.Job:
+def _rig(tmp_path: Path, monkeypatch, *, lines: list, name: str = "call.wav", router=None) -> J.Job:
     monkeypatch.setattr(J, "_worker_argv", lambda: [sys.executable, "-c", HEARING_THEN_WAITING])
     monkeypatch.setattr(J, "POLL_S", 0.05)
     monkeypatch.setenv("IJ_TEST_LINES", json.dumps(lines))
@@ -85,7 +98,8 @@ def _rig(tmp_path: Path, monkeypatch, *, lines: list, name: str = "call.wav") ->
     tr = R.Transcriber(R.THIS_PC, "the offline speech model on this PC", model="C:/fake")
     state = J.new_state(source=clip, sha256="x", workspace=ws, thread_id="thr_rec", turn_id="turn1",
                         local_only=False, transcriber=tr, transcript=t, notes=n)
-    env = J.Env(engine=None, event_bus=None, config=SimpleNamespace(home=tmp_path / "home"))
+    env = J.Env(engine=None, event_bus=None, config=SimpleNamespace(home=tmp_path / "home"),
+                router_resolver=(lambda: router) if router is not None else None)
     J.save_state(env.home, state)
     return J.Job(state=state, env=env, transcriber=tr)
 
@@ -354,6 +368,135 @@ def test_a_stop_pressed_before_a_restart_is_never_started_again(tmp_path, monkey
     assert len(notes.env.router().model.calls) == 0, "the notes were sent again after the Stop"
 
 
+# --------------------------------------------------------------------------- #
+# nothing heard is lost: every other way the hearing ends part way
+# --------------------------------------------------------------------------- #
+class _HeldClock:
+    """The job's clock (``J._clock``): it moves only when the test moves it."""
+
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def _kept_part_and_notes(live: J.Job, model: NotesModel, said: str, ended_by: str) -> None:
+    """The part heard is the transcript, saying why it ended and how much it
+    covers; its notes follow; handed again, it is heard again."""
+    from iron_jarvis.documents.recording_tools import find_earlier
+
+    st = live.state
+    assert st["status"] == J.STATUS_DONE, st.get("error")
+    assert st["ended_by"] == ended_by and st["ended_early"] is True
+    text = Path(st["transcript"]).read_text(encoding="utf-8")
+    assert "[00:00] good morning everyone" in text and "[01:10] we decided to move the launch to march" in text
+    assert "a line cut in" not in text
+    assert said in text and J.card_of(st)["cut_words"] == said
+    # The status moved on to the notes, and they say what part they cover.
+    assert st["notes_written"] is True and len(model.calls) == 1, st.get("notes_why")
+    assert said in Path(st["notes"]).read_text(encoding="utf-8")
+    assert J.load_state(live.env.home, live.id)["status"] == J.STATUS_DONE
+    assert not J.partial_path(live.env.home, live.id).exists()
+    home, ws = live.env.home, Path(st["workspace"])
+    assert find_earlier(home, "x", ws) is None, "one that ended early by itself is heard again"
+    J.save_state(home, {**st, "ended_by": R.ENDED_YOU})
+    assert find_earlier(home, "x", ws)["id"] == live.id, "(the same record, stopped by the user, is reused)"
+
+
+@pytest.mark.parametrize("why", [R.ENDED_STALL, R.ENDED_DEADLINE])
+def test_a_stall_or_the_deadline_part_way_keeps_the_part_heard_and_its_notes_follow(tmp_path, monkeypatch, why):
+    clock = _HeldClock()
+    monkeypatch.setattr(J, "_clock", clock)
+    monkeypatch.setattr(J, "notes_choice", lambda r, c, local_only, chat=None: dict(LOCAL_CHOICE))
+    model = NotesModel()
+    job = _rig(tmp_path, monkeypatch, lines=HEARD, router=_Router(model))
+
+    async def _go():
+        live = J.start(job.env, job.state, job.transcriber)
+        await _until(lambda: (tmp_path / "ready").exists() and live.state.get("heard_s") == 90.0,
+                     "the worker heard 1:30 and is waiting")
+        # Its progress has not moved for STALL_S, or it has worked past its
+        # deadline (10 min x RTF_CAP, plus the start and the slack).
+        deadline = J.WORKER_START_S + 600.0 * J.RTF_CAP + J.DEADLINE_SLACK_S
+        clock.now += (J.STALL_S + 1.0) if why == R.ENDED_STALL else (deadline + 1.0)
+        started = time.monotonic()
+        await asyncio.wait_for(live.done.wait(), 30)
+        return live, time.monotonic() - started
+
+    live, took = asyncio.run(_go())
+    assert took < 20, "the worker was not killed: it waits a minute"
+    said = {
+        R.ENDED_STALL: ("The offline speech model stopped making progress after 1 min 30 s of 10 min: only that "
+                        "part was turned into text."),
+        R.ENDED_DEADLINE: ("The offline speech model took too long and was stopped after 1 min 30 s of 10 min: "
+                           "only that part was turned into text."),
+    }[why]
+    _kept_part_and_notes(live, model, said, why)
+
+
+@pytest.mark.parametrize("end", ["error", "die"])
+def test_a_worker_that_fails_part_way_keeps_the_part_heard_and_its_notes_follow(tmp_path, monkeypatch, end):
+    monkeypatch.setenv("IJ_TEST_END", end)
+    monkeypatch.setenv("IJ_TEST_GO", str(tmp_path / "go"))
+    monkeypatch.setattr(J, "notes_choice", lambda r, c, local_only, chat=None: dict(LOCAL_CHOICE))
+    model = NotesModel()
+    job = _rig(tmp_path, monkeypatch, lines=HEARD, router=_Router(model))
+
+    async def _go():
+        live = J.start(job.env, job.state, job.transcriber)
+        await _until(lambda: (tmp_path / "ready").exists() and live.state.get("heard_s") == 90.0,
+                     "the worker heard 1:30 and is waiting")
+        (tmp_path / "go").write_text("", encoding="ascii")  # now it fails
+        await asyncio.wait_for(live.done.wait(), 30)
+        return live
+
+    live = asyncio.run(_go())
+    said = {
+        "error": ("call.wav could not be read to its end (the decoder broke part way). Only the first 1 min 30 s "
+                  "of 10 min was turned into text."),
+        "die": ("The offline speech model's process ended without an answer while reading call.wav. Only the "
+                "first 1 min 30 s of 10 min was turned into text."),
+    }[end]
+    _kept_part_and_notes(live, model, said, R.ENDED_FAILED)
+
+
+@pytest.mark.parametrize("fails", ["refused", "no_answer"])
+def test_a_speech_server_that_fails_part_way_keeps_the_pieces_heard(tmp_path, monkeypatch, fails):
+    """(A change of the voice service and Local only coming on part way are
+    pinned in test_leap33a_transcriber_choice.py.)"""
+    from fastapi import HTTPException
+
+    from iron_jarvis.daemon.routes import voice as voice_routes
+    from iron_jarvis.documents.recording_tools import find_earlier
+
+    job = _service_job(tmp_path, monkeypatch)
+    sent: list[int] = []
+
+    async def fake_clip(d, *, data=None, **kw):
+        sent.append(len(data or b""))
+        if len(sent) == 1:
+            return {"text": "first piece words"}
+        if fails == "refused":
+            raise HTTPException(status_code=502, detail="It answered 500.")
+        raise RuntimeError("the connection was reset")
+
+    monkeypatch.setattr(voice_routes, "transcribe_clip", fake_clip)
+    asyncio.run(J._run(job))
+    assert len(sent) == 2, "nothing else was tried after the failure"
+    st = job.state
+    assert st["status"] == J.STATUS_DONE, st.get("error")
+    assert st["ended_by"] == R.ENDED_FAILED
+    said = J.card_of(st)["cut_words"]
+    why = {"refused": ("The speech server at 192.168.1.20:9000 could not turn the piece at 01:00 into text: "
+                       "It answered 500. Nothing else was tried."),
+           "no_answer": "The speech server at 192.168.1.20:9000 did not answer (RuntimeError). Nothing else was tried."}
+    assert said == f"{why[fails]} Only the first 1 min of 2 min 30 s was turned into text."
+    text = Path(st["transcript"]).read_text(encoding="utf-8")
+    assert "[00:00] first piece words" in text and said in text
+    assert find_earlier(job.env.home, "x", Path(st["workspace"])) is None, "handed again, it is heard again"
+
+
 def test_two_saves_never_land_out_of_order(tmp_path, monkeypatch):
     """The card's Stop saves the record while the job saves it too: the
     older record is never written last (it would bring back a step the job
@@ -366,14 +509,18 @@ def test_two_saves_never_land_out_of_order(tmp_path, monkeypatch):
     real = J.save_state
     first_in = threading.Event()
     let_first_go = threading.Event()
+    second_written = threading.Event()
     calls: list[str] = []
 
     def slow_first(home_, state):
         calls.append(state["status"])
-        if len(calls) == 1:
+        n = len(calls)
+        if n == 1:
             first_in.set()
             let_first_go.wait(10)
         real(home_, state)
+        if n == 2:
+            second_written.set()
 
     monkeypatch.setattr(J, "save_state", slow_first)
 
@@ -382,10 +529,10 @@ def test_two_saves_never_land_out_of_order(tmp_path, monkeypatch):
         await asyncio.to_thread(first_in.wait, 10)
         job.state["status"] = J.STATUS_NOTES
         two = asyncio.ensure_future(J._save(job))
-        # The second save has its chance to write first (it must wait).
-        end = time.monotonic() + 0.5
-        while len(calls) < 2 and time.monotonic() < end:
-            await asyncio.sleep(0.01)
+        # The second save has its chance to WRITE first (with the lock it
+        # waits, so this bound passes; without it, it has written by now and
+        # the first save's older record then lands last).
+        await asyncio.to_thread(second_written.wait, 0.5)
         let_first_go.set()
         await asyncio.gather(one, two)
 
@@ -469,7 +616,9 @@ def test_the_cards_stop_route_answers_at_once_and_keeps_the_press(tmp_path, monk
         J._LIVE.pop(job.id, None)
 
 
-def test_stop_it_in_chat_stops_the_recording_named_and_makes_no_undo(tmp_path):
+def test_stop_it_in_chat_stops_the_recording_named_and_makes_no_undo(tmp_path, monkeypatch):
+    import shutil
+
     from iron_jarvis.documents.recording_tools import TranscribeRecordingTool
     from iron_jarvis.tools.base import ToolContext
 
@@ -479,6 +628,10 @@ def test_stop_it_in_chat_stops_the_recording_named_and_makes_no_undo(tmp_path):
     clip = wav(ws / "call.wav", 1.0)
     other = wav(ws / "other.wav", 2.0)
     job = _live_job(tmp_path, home, ws, clip)
+    copy = Path(shutil.copyfile(clip, ws / "call copy.wav"))
+    hashed: list[str] = []
+    real_sha = J.file_sha256
+    monkeypatch.setattr(J, "file_sha256", lambda p: hashed.append(Path(p).name) or real_sha(p))
     tool = TranscribeRecordingTool()
     ctx = ToolContext(workspace=ws, session_id="chat", agent_run_id="chat",
                       config=SimpleNamespace(home=home), event_bus=None, engine=None)
@@ -488,8 +641,19 @@ def test_stop_it_in_chat_stops_the_recording_named_and_makes_no_undo(tmp_path):
         res = asyncio.run(tool.execute(args, ctx))
         assert res.ok, res.error
         assert job.cut_short == R.ENDED_YOU and job.state["stop_asked"] is True
-        assert "the part heard so far is kept" in res.output
+        # The words say what the record says now: the Stop is pressed and it
+        # is ending (the card's "Stopping"); nothing has ended yet.
+        assert res.output.startswith("Stopping call.wav. Turning it into text is being stopped: the part heard so "
+                                     "far is kept as its transcript (if no words were heard yet, nothing is saved)"), \
+            res.output
+        assert "It has not ended yet" in res.output and "Stopped" not in res.output
+        assert J.card_of(job.state)["stopping"] is True and job.state["status"] == J.STATUS_HEARING
         assert res.data["recording_id"] == job.id
+        # The path named the job: the recording was not read for its hash.
+        assert hashed == []
+        # A copy of the same bytes elsewhere in the folder is the same job.
+        again = asyncio.run(tool.execute({"path": str(copy), "stop": True}, ctx))
+        assert again.ok and again.data["recording_id"] == job.id and hashed == ["call copy.wav"]
         none = asyncio.run(tool.execute({"path": str(other), "stop": True}, ctx))
         assert not none.ok and "nothing to stop" in none.error
     finally:

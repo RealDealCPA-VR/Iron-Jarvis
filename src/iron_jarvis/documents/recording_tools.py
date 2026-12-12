@@ -473,7 +473,9 @@ class TranscribeRecordingTool(Tool):
             except OSError:
                 return ""
 
-        job = J.running_for(source, workspace, await asyncio.to_thread(_sha))
+        # The same file first: a recording of several GB is read whole for
+        # its hash only when no job names its path (a copy of it elsewhere).
+        job = J.running_for(source, workspace) or J.running_for(source, workspace, await asyncio.to_thread(_sha))
         if job is None:
             return ToolResult(ok=False, error=(f"{found.name} is not being turned into text in this chat's folder "
                                                "now, so there is nothing to stop."))
@@ -482,12 +484,16 @@ class TranscribeRecordingTool(Tool):
         card = out.get("card") or J.card_of(job.state)
         if not out.get("ok"):
             return ToolResult(ok=False, error=str(out.get("why") or "It could not be stopped."))
+        # What the record says NOW: the Stop is pressed and the job is ending
+        # ("Stopping", as on the card); it has not ended yet, so these words
+        # never say it has.
         what = ("Writing its notes is being stopped: nothing more is sent, and the transcript stays."
                 if card.get("status") == J.STATUS_NOTES else
-                "Turning it into text is being stopped: the part heard so far is kept as its transcript, and "
-                "its notes follow as usual.")
-        return ToolResult(ok=True, output=(f"Stopped {found.name}. {what} The card shows when it has ended, and "
-                                           "its end comes to the chat it was handed to. Tell the user that."),
+                "Turning it into text is being stopped: the part heard so far is kept as its transcript (if no "
+                "words were heard yet, nothing is saved), and its notes follow as usual.")
+        return ToolResult(ok=True, output=(f"Stopping {found.name}. {what} It has not ended yet: the card shows "
+                                           "when it has, and its end comes to the chat it was handed to. Tell "
+                                           "the user that."),
                           data={"recording": card, "recording_id": job.id})
 
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
