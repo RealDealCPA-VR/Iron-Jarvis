@@ -156,7 +156,9 @@ keeps every change as a **version** you can look back through.
   double-click the part: the canvas asks again and you can type (coming back
   to the window asks again too, and the line goes). Restoring a version, and
   a change Jarvis makes to a selected part, are refused too while Word has it
-  open: close it in Word, then do it again.
+  open: close it in Word, then do it again. If Word stopped without letting
+  the document go (after a crash, say), the canvas keeps saying it is open
+  in Word while Word runs: close Word, then double-click the part.
 - **Versions.** Press **Versions** on the version line to see the list,
   newest first: who made each one (**yours** or **made by Jarvis**), when,
   and what changed, in words: *typed into a paragraph ("Fees are 120 a
@@ -166,9 +168,12 @@ keeps every change as a **version** you can look back through.
   the whole file).
   **Compare** shows the lines that version changed, against the one before
   it (or, when the file changed after its newest version, **The file now**
-  against it). It reads both whole, even the parts of a long document the
-  canvas does not show; a document longer than 50,000 lines is compared in
-  its first 50,000, and Compare says so instead of saying no words changed.
+  against it). It reads both whole, even what the canvas does not show: the
+  rest of a long document, and in a Word document its headers, footers,
+  footnotes, comments, equations and charts, each such line starting with
+  what it is (*Header: …*, *Footnote: …*). A document longer than 50,000
+  lines is compared in its first 50,000, and Compare says so instead of
+  saying no words changed.
   **Restore this version** writes that version back, exactly as it was, and
   keeps it as a new version, so a restore can be undone the same way.
 - **From the chat.** Ask "what changed in version 3 of my report?" and Jarvis
