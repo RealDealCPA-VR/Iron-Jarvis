@@ -1407,9 +1407,17 @@ def approved_entry(tool: str, decision: str, count: int = 1) -> "dict[str, Any] 
     return out
 
 
-async def _complete_refitting(router, *, refit=None, **kwargs):
+async def _complete_refitting(router, *, refit=None, handed_key: str = "", **kwargs):
     """``router.complete`` with ONE shrink-and-retry on a too-long refusal
-    (the POST lane's twin of ``routes.chat._router_frames(refit=)``)."""
+    (the POST lane's twin of ``routes.chat._router_frames(refit=)``).
+
+    20-c review 5: *handed_key* (the turn's ``join.turn_key``; the round's call
+    passes it) records every message list handed to the model, the shrunk one
+    too (``capability_search/handed``): what a lookup's words are checked
+    against. MIRROR NOTE (lock-step): ``routes.chat._router_frames``."""
+    from ..capability_search.handed import HANDED
+
+    HANDED.note(handed_key, kwargs.get("messages"))
     try:
         return await router.complete(**kwargs)
     except Exception as exc:
@@ -1418,6 +1426,7 @@ async def _complete_refitting(router, *, refit=None, **kwargs):
         fitted = refit(exc, kwargs.get("messages"), kwargs.get("system") or "")
         if fitted is None:
             raise
+        HANDED.note(handed_key, fitted[0])
         return await router.complete(**{**kwargs, "messages": fitted[0], "system": fitted[1]})
 
 
@@ -5774,12 +5783,22 @@ def _owner_words_of_turn(body: Any) -> str:
     return text
 
 
+def handed_key_of(ctx: Any) -> str:
+    """20-c review 5: the key both lanes record what the model is handed under
+    (``capability_search/handed``), the turn's own (``join.turn_key``); ""
+    for a turn with no id (its lookup's answer is not kept either)."""
+    from ..capability_search.join import turn_key
+
+    return turn_key(ctx)
+
+
 def _owner_texts_of_request(body: Any) -> list[str]:
-    """20-c review 4: EVERY text of the owner's this request carries, as the
-    model read it: each user message of the chat (the earlier ones too),
-    the words typed after a skill's name and a persona written out. Never
-    Iron Jarvis's own replies. ``misses.keep`` hides in the lookup's words
-    every value the mask hid in any of them (``misses.hidden_runs``)."""
+    """20-c review 4: the texts of the owner's this request carries: each user
+    message of the chat (the earlier ones too), the words typed after a
+    skill's name and a persona written out. Never Iron Jarvis's own replies.
+    20-c review 5: read BESIDE what the model was handed (a skill's words and a
+    persona ride the instructions, which that record does not read), never in
+    its place: ``keep_lookup_miss``."""
     out: list[str] = []
     for m in getattr(body, "messages", None) or ():
         role = getattr(m, "role", None) or (m.get("role") if isinstance(m, dict) else "")
@@ -5801,8 +5820,13 @@ async def keep_lookup_miss(d, body, ctx, *, tools_used: Any, trust_state: dict[s
     a word no entry knows, no call after it at all, whatever became of it:
     ``join.FOUND.tried_after``), ONE miss is kept, the owner's words masked
     (their names are never the words no entry knows), and every value the
-    mask hid in ANY text of the owner's the request carried hidden in the
-    lookup's words (:func:`_owner_texts_of_request`; 20-c review 4). A "Not offered" first
+    mask hid in any text the model had been HANDED when it wrote the lookup
+    (20-c review 5: ``capability_search/handed``, recorded by both lanes'
+    round call, whatever way the text got there) or the request carried
+    (:func:`_owner_texts_of_request`) hidden in the lookup's words; with no
+    record of what the model was handed the miss is kept UNCHECKED (its ways
+    never reach the note), and the record is dropped here, at the reply's
+    end. A "Not offered" first
     line counts only when its own rule holds on the owner's words
     (``misses.not_offered_holds``, review round 4). Every kind, that line
     included (review round 7: no line is the record on its own), only when the
@@ -5816,13 +5840,16 @@ async def keep_lookup_miss(d, body, ctx, *, tools_used: Any, trust_state: dict[s
     :data:`MISS_KEEP_S`; never raises and never changes the reply. Returns the
     miss's group id, or None. MIRROR NOTE (lock-step): both lanes call it at
     the same seam, right after the page door, with their settled reply."""
+    from ..capability_search.handed import HANDED
+
+    key = ""
     try:
+        key = handed_key_of(ctx)
         if escalate or finish_low_trust(trust_state) or ctx is None:
             return None
         from ..capability_search import join as _cj
         from ..capability_search import misses as _misses
 
-        key = _cj.turn_key(ctx)
         answer = _cj.FOUND.last_answer(key)
         words = _owner_words_of_turn(body)
         if not words:
@@ -5847,9 +5874,14 @@ async def keep_lookup_miss(d, body, ctx, *, tools_used: Any, trust_state: dict[s
         surface = surface_for(body) or current_surface()
         local_only = bool(egress.current_scope().on)
         query = str((answer or {}).get("query") or "")
-        # 20-c review 4: the lookup read every message of the chat, so a
-        # value the mask hid in an earlier one is hidden in its words too.
-        seen = _owner_texts_of_request(body)
+        # 20-c review 5: what the lookup's words are checked against is what
+        # the model had been HANDED when it wrote them (every user and tool
+        # text, a steer note and an earlier message included), with the
+        # request's own texts beside it (a skill's words and a persona ride
+        # the instructions). No record: nothing is passed as checked.
+        handed = HANDED.texts(key)
+        owner = _owner_texts_of_request(body)
+        seen = None if handed is None else [*handed, *owner]
 
         def _keep() -> Any:
             # Next leaps 20-b: the Directory extensions that can do it, named
@@ -5861,6 +5893,7 @@ async def keep_lookup_miss(d, body, ctx, *, tools_used: Any, trust_state: dict[s
                 d.platform.engine, words=words, query=query, kind=kind, entry_id=entry_id, unknown=unknown,
                 thread_id=str(getattr(body, "thread_id", "") or ""), surface=surface, local_only=local_only,
                 extensions=directory_for(d.platform, query, unknown), seen=seen,
+                also_hide=owner if seen is None else (),
             )
 
         return await asyncio.wait_for(asyncio.to_thread(_keep), timeout=MISS_KEEP_S)
@@ -5870,6 +5903,8 @@ async def keep_lookup_miss(d, body, ctx, *, tools_used: Any, trust_state: dict[s
     except Exception:  # noqa: BLE001 — a miss is never part of the reply
         log.warning("a request Iron Jarvis has no feature for could not be kept", exc_info=True)
         return None
+    finally:
+        HANDED.forget(key)
 
 
 async def learn_from_reply(d, body, ctx, *, understood: Any, tools_used: Any, failed: Any = (),
@@ -7825,9 +7860,12 @@ def _resolve_armed_tools(
         # (stopped mid-round, it never reached its join) is dropped before
         # this turn can look anything up.
         try:
+            from ..capability_search.handed import HANDED as _handed_record
             from ..capability_search.join import FOUND as _found_by_lookup
 
             _found_by_lookup.forget_turn(getattr(body, "turn_id", ""))
+            # 20-c review 5: and its record of what the model was handed.
+            _handed_record.forget_turn(getattr(body, "turn_id", ""))
         except Exception:  # noqa: BLE001
             pass
     auto = [t for t in auto if _not_denied(t)]
@@ -16711,6 +16749,9 @@ async def run_chat_turn(
                         d, msgs, system, provider_choice, model_choice, head=_head,
                         record=_refit_note, tools=tool_specs,
                     ),
+                    # 20-c review 5: what the model is handed is recorded for
+                    # this turn (lock-step: the stream lane's round call).
+                    handed_key=handed_key_of(ctx),
                     provider=provider_choice or None,
                     model=model_choice or None,
                     system=_send_system,

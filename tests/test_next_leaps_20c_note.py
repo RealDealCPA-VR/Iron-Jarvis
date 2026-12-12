@@ -85,7 +85,7 @@ def _noted(engine, asks=FAX_ASKS, queries=FAX_QUERIES, *, local_only=False) -> s
     gid = ""
     for k, (ask, query) in enumerate(zip(asks, queries)):
         lo = local_only[k] if isinstance(local_only, (list, tuple)) else local_only
-        gid = M.keep(engine, words=ask, query=query, kind="unknown", unknown=["fax"], surface="chat",
+        gid = M.keep(engine, seen=(), words=ask, query=query, kind="unknown", unknown=["fax"], surface="chat",
                      local_only=lo, now=utcnow() - timedelta(days=len(asks) - k))
     M.answer(engine, gid, M.NOTED)
     return gid
@@ -173,7 +173,7 @@ def test_the_note_counts_every_ask_the_group_ever_had(desk):
     engine = app.state.platform.engine
     gid = _noted(engine, FAX_ASKS[:2], FAX_QUERIES[:2])
     assert "Asked for 2 times;" in _copy(client, gid).json()["text"]
-    assert M.keep(engine, words=FAX_ASKS[2], query=FAX_QUERIES[2], kind="unknown", unknown=["fax"]) == gid
+    assert M.keep(engine, seen=(), words=FAX_ASKS[2], query=FAX_QUERIES[2], kind="unknown", unknown=["fax"]) == gid
     assert "Asked for 3 times;" in _copy(client, gid).json()["text"]
 
 
@@ -451,7 +451,7 @@ def test_a_value_the_mask_hid_in_the_message_is_hidden_in_the_lookups_words(desk
     query = f"send a fax / {PLAIN} portal / fax machine"
     assert PLAIN not in M.clean_words(words), "the mask hides it in the owner's words"
     assert PLAIN in M._clean(query, M.QUERY_CHARS), "and cannot see it in the lookup's"
-    assert M.keep(engine, words=words, query=query, kind="unknown", unknown=["fax", *I.tokens(PLAIN)]) == gid
+    assert M.keep(engine, seen=(), words=words, query=query, kind="unknown", unknown=["fax", *I.tokens(PLAIN)]) == gid
     row = _last_row(engine, gid)
     assert (row.query, row.unknown, row.query_checked) == ("send a fax / *** portal / fax machine", "fax", True)
     text = _copy(client, gid).json()["text"]
@@ -480,7 +480,7 @@ def test_a_value_the_mask_hid_never_becomes_the_title_or_a_word_the_page_or_chat
     query = f"{PLAIN} fax / send a fax / fax machine"
     gid = ""
     for k, ask in enumerate(("fax it, password: ", "fax it now, pwd=", "fax it today, token: ")):
-        gid = M.keep(engine, words=ask + PLAIN, query=query, kind="unknown", unknown=["fax", *I.tokens(PLAIN)],
+        gid = M.keep(engine, seen=(), words=ask + PLAIN, query=query, kind="unknown", unknown=["fax", *I.tokens(PLAIN)],
                      now=utcnow() - timedelta(days=3 - k))
     with session_scope(engine) as db:
         group = db.get(MissGroup, gid)
@@ -521,7 +521,7 @@ def test_a_message_too_long_to_be_masked_whole_keeps_no_miss(desk):
     words = "please fax this " + "word " * (M.HIDDEN_SCAN_CHARS // 5)
     assert len(words) > M.HIDDEN_SCAN_CHARS
     with pytest.raises(ValueError):
-        M.keep(engine, words=words, query=FAX_QUERIES[0], kind="unknown", unknown=["fax"])
+        M.keep(engine, seen=(), words=words, query=FAX_QUERIES[0], kind="unknown", unknown=["fax"])
     with session_scope(engine) as db:
         assert list(db.exec(select(CapabilityMiss))) == [] and list(db.exec(select(MissGroup))) == []
 
@@ -664,6 +664,354 @@ def test_a_follow_up_run_hides_a_value_the_mask_hid_in_its_earlier_task(tmp_path
     assert rows == [("send a fax / *** portal / fax machine", "run", True)], rows
 
 
+# --------------------------------------------------------------------------- #
+# 20-c review 5: keep() checks the lookup's words against what the model was
+# HANDED for the reply (every user and tool text of every message list a lane
+# hands the model, up to the lookup), never against a list of sources
+# --------------------------------------------------------------------------- #
+#: A note typed while the reply runs, the password written with its label.
+STEER_NOTE = "the portal login is bob, password: "
+FAX_LAST = "now fax the lease through the portal"
+VALUE_QUERY = f"send a fax / {PLAIN} portal / fax machine"
+HIDDEN_QUERY = "send a fax / *** portal / fax machine"
+
+
+def _recording_model(steps):
+    """The lanes' scripted model, also keeping every (tools, messages) it was
+    handed, in order."""
+    from tests.test_script_power_lanes_v1473 import Model
+
+    class Recording(Model):
+        def __init__(self, moves) -> None:
+            super().__init__(moves)
+            self.handed: list[tuple[list, list]] = []
+
+        def _see(self, system, messages, tools) -> None:
+            self.handed.append((list(tools or []), list(messages or [])))
+            super()._see(system, messages, tools)
+
+    return Recording(steps)
+
+
+def _texts_handed(messages, roles=("user", "tool")) -> list[str]:
+    from tests.test_script_power_lanes_v1473 import _text_of
+
+    return [c for r, c in map(_text_of, messages or []) if r in roles and c]
+
+
+def _value_was_handed(model) -> bool:
+    """The control: the value IS in a user text the model was handed in its
+    newest round."""
+    return any(PLAIN in c for c in _texts_handed(model.handed[-1][1], ("user",)))
+
+
+def _assert_kept_clean(app, tmp_path, gid, case) -> None:
+    """The row is checked with the value hidden; neither the group, the note
+    (Copy for the makers) nor Build it tonight's night task holds it."""
+    engine = app.state.platform.engine
+    row = _last_row(engine, gid)
+    assert (row.query, row.query_checked) == (HIDDEN_QUERY, True), (case, row.query, row.query_checked)
+    with session_scope(engine) as db:
+        group = db.get(MissGroup, gid)
+        assert int(group.count) == 3 and PLAIN not in group.title + group.key + group.unknown, case
+    text = M.note_text(engine, gid)
+    assert PLAIN not in text and "*** portal" in text, (case, text)
+    _ready(app, tmp_path)
+    got = TestClient(app).post(f"/capability/misses/{gid}/build")
+    assert got.status_code == 200, (case, got.text)
+    (task,) = _tasks(engine)
+    assert PLAIN not in task.words and "*** portal" in task.words, case
+
+
+@pytest.mark.asyncio
+async def test_a_password_in_a_note_typed_while_the_reply_runs_is_hidden_in_the_lookups_words(lanes, tmp_path):
+    """20-c review 5 (the reviewer's probe, through the REAL stream lane; only
+    the model is scripted): a note typed in the chat box while the reply runs
+    (a steer note), with the password's label, is queued during round 1 and
+    joins the model's messages at round 2's boundary, never the request's
+    body. Round 2's lookup writes the value bare, in a way of two words. It
+    is hidden before the query is kept, the row is checked, and neither the
+    note nor Build it tonight's night task holds it."""
+    from iron_jarvis.capability_search import tool as CT_TOOL
+    from iron_jarvis.core.turns import TURNS
+    from tests.test_script_power_lanes_v1473 import _body, _call, _stream
+
+    app, ws = lanes
+    engine = app.state.platform.engine
+    gid = _noted(engine, FAX_ASKS[:2], FAX_QUERIES[:2])
+    body = _body(ws, FAX_LAST)
+    queued: list = []
+
+    def first(model):
+        queued.append(TURNS.steer(body["turn_id"], STEER_NOTE + PLAIN))
+        return _call(1, CT_TOOL.NAME, query="send a fax / fax machine")
+
+    def second(model):
+        queued.append(_value_was_handed(model))
+        return _call(2, CT_TOOL.NAME, query=VALUE_QUERY)
+
+    await _stream(app, body, _recording_model([first, second, SAYS_CANNOT]))
+    assert queued == [True, True], "the control: the note was taken and handed to the model in round 2"
+    assert all(PLAIN not in m["content"] for m in body["messages"]), "never in the request's body"
+    _assert_kept_clean(app, tmp_path, gid, "steer")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ceiling", ["sidebar", "sidebar_with_the_lookup"])
+async def test_a_password_in_a_note_typed_in_the_browser_sidebar_is_hidden_in_the_lookups_words(
+        lanes, tmp_path, ceiling):
+    """The browser sidebar runs the same stream lane with ITS OWN steer source
+    (``PanelTurns.take_steer``) and its ceiling of browser tools. With the
+    sidebar's real ceiling the lookup is not one of its tools: the registry
+    refuses it, and no request is kept. With a ceiling that holds the lookup
+    too (as a later sidebar might), the note typed in the sidebar is in what
+    the model was handed, so the value is hidden as in chat."""
+    from iron_jarvis.browser.panel import PanelTurns, browser_tool_ceiling
+    from iron_jarvis.capability_search import tool as CT_TOOL
+    from iron_jarvis.daemon.chat_stream import stream_chat_turn
+    from iron_jarvis.daemon.schemas import ChatBody, ChatMessageBody
+    from iron_jarvis.phone.context import PC_STARTED
+    from tests.test_script_power_lanes_v1473 import _call
+
+    app, _ws = lanes
+    platform = app.state.platform
+    engine = platform.engine
+    gid = _noted(engine, FAX_ASKS[:2], FAX_QUERIES[:2])
+    panel = PanelTurns(platform)
+
+    async def quiet(*_a, **_k):
+        return None
+
+    panel.emit = quiet  # the sidebar's socket is not here; what it is told is not under test
+    allowed = browser_tool_ceiling(platform)
+    if ceiling == "sidebar_with_the_lookup":
+        allowed = frozenset(allowed | {CT_TOOL.NAME})
+    assert (CT_TOOL.NAME in allowed) is (ceiling == "sidebar_with_the_lookup")
+    seen: list = []
+
+    def first(model):
+        panel._steers.append({"id": "steer_1", "text": STEER_NOTE + PLAIN})
+        return _call(1, CT_TOOL.NAME, query="send a fax / fax machine")
+
+    def second(model):
+        seen.append(_value_was_handed(model))
+        return _call(2, CT_TOOL.NAME, query=VALUE_QUERY)
+
+    model = _recording_model([first, second, SAYS_CANNOT])
+    platform.router.stream = model.stream
+    body = ChatBody(messages=[ChatMessageBody(role="user", content=FAX_LAST)], auto_tools=True,
+                    turn_id=f"turn-sidebar-{new_id('t')}")
+    token = PC_STARTED.set(True)  # as the sidebar's own turn sets it
+    try:
+        gen = await stream_chat_turn(platform, {}, body, steer_source=panel.take_steer,
+                                     tool_ceiling=allowed, arm_family=allowed)
+        async for _chunk in gen:
+            pass
+    finally:
+        PC_STARTED.reset(token)
+    assert seen == [True] and panel._steers == [], "the control: the sidebar's note was handed in round 2"
+    if ceiling == "sidebar":
+        with session_scope(engine) as db:
+            rows = list(db.exec(select(CapabilityMiss)))
+            group = db.get(MissGroup, gid)
+            assert int(group.count) == 2, "the sidebar keeps no request: the lookup is not among its tools"
+        assert len(rows) == 2 and all(PLAIN not in r.query + r.words for r in rows), rows
+        return
+    _assert_kept_clean(app, tmp_path, gid, ceiling)
+
+
+def _run_lane(tmp_path, script, *, note: str = "", spy=None):
+    """One REAL agent run that looks things up (only the model is scripted):
+    the run's task is FAX_LAST; *note*, when given, is typed on the run's
+    live card during step 1 (``agents/run_notes``). Returns (platform, the
+    messages the model was handed per step)."""
+    from iron_jarvis.agents import run_notes as RN
+    from iron_jarvis.agents.orchestrator import Orchestrator
+    from iron_jarvis.agents.types import AgentDefinition, AgentType
+    from iron_jarvis.capability_search import tool as CT_TOOL
+    from iron_jarvis.platform import build_platform
+    from iron_jarvis.providers.adapters.base import LLMResponse
+    from iron_jarvis.providers.adapters.mock import MockLLMAdapter
+
+    p = build_platform(str(tmp_path / "home"))
+    ws = tmp_path / "work"
+    ws.mkdir()
+    handed: list[tuple[list, list]] = []
+    sid: list[str] = []
+
+    class Scripted(MockLLMAdapter):
+        async def complete(self, *, system, messages, tools, **kw):
+            handed.append((list(tools or []), list(messages or [])))
+            if note and len(handed) == 1:
+                RN.add_note(p.engine, sid[0], note)
+            move = script.pop(0) if script else "done"
+            if isinstance(move, list):
+                return LLMResponse(tool_calls=move, finish_reason="tool_use")
+            return LLMResponse(text=move, finish_reason="stop")
+
+    p.providers.register("mock", lambda model=None: Scripted())
+    orch = Orchestrator(p)
+    finder = AgentDefinition(type=AgentType.BUILDER, system_prompt="You look things up.", tools=[CT_TOOL.NAME])
+
+    async def go():
+        session = await orch.create_session(FAX_LAST, provider="mock", model="mock-1", workspace_root=str(ws))
+        sid.append(session.id)
+        await orch.run_session(session.id, finder)
+        if p.repl is not None:
+            await p.repl.dispose_all()
+
+    asyncio.run(go())
+    assert script == [], script
+    return p, handed
+
+
+def test_a_password_in_a_note_typed_on_a_runs_card_is_hidden_in_the_lookups_words(tmp_path):
+    """A note typed in the box of a run's live card (idea 39, 39-b) joins the
+    run's messages at the top of the next step, never its task. Step 2's
+    lookup writes the value bare; the run's request is kept checked with it
+    hidden."""
+    from iron_jarvis.capability_search import tool as CT_TOOL
+    from tests.test_script_power_lanes_v1473 import _call
+
+    script: list = [_call(1, CT_TOOL.NAME, query="send a fax / fax machine"),
+                    _call(2, CT_TOOL.NAME, query=VALUE_QUERY), SAYS_CANNOT]
+    p, handed = _run_lane(tmp_path, script, note=STEER_NOTE + PLAIN)
+    assert any(PLAIN in c for c in _texts_handed(handed[1][1], ("user",))), "the control: step 2 read the note"
+    with session_scope(p.engine) as db:
+        rows = [(r.words, r.query, r.surface, r.query_checked) for r in db.exec(select(CapabilityMiss))]
+    assert rows == [(FAX_LAST, HIDDEN_QUERY, "run", True)], rows
+
+
+def _seen_by_keep(monkeypatch) -> list[dict]:
+    """Every call of ``misses.keep``, its keywords as given (the original
+    still runs)."""
+    calls: list[dict] = []
+    real = M.keep
+
+    def spy(engine, **kw):
+        calls.append(dict(kw))
+        return real(engine, **kw)
+
+    monkeypatch.setattr(M, "keep", spy)
+    return calls
+
+
+def _assert_keep_saw_every_text_handed(handed, upto: int, seen) -> None:
+    """THE GUARD: every user and tool text of every message list the model
+    was handed with tools, up to the call that wrote the last lookup
+    (*upto*, counted from 0), is a text ``keep`` checked the lookup against."""
+    assert seen is not None, "keep was told nothing about what the model was handed"
+    texts = set(seen)
+    rounds = [msgs for tools, msgs in handed[:upto + 1] if tools]
+    assert len(rounds) == upto + 1, "every call up to the lookup offered tools"
+    missing = [c[:80] for msgs in rounds for c in _texts_handed(msgs) if c not in texts]
+    assert missing == [], missing
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("lane", ["stream", "post"])
+async def test_every_text_the_model_was_handed_up_to_the_lookup_is_in_what_keep_saw(lanes, monkeypatch, lane):
+    """The guard of the KIND (20-c review 5). Whatever way the owner's words
+    reach the model (every message of the chat, a note typed while the reply
+    runs, the words after a skill's name, a persona written out, what a
+    tool brought back, and any way added later), every user and tool text the
+    model was handed up to the lookup it wrote is in what ``keep`` checked
+    the lookup's words against. It goes red the day a lane hands the model a
+    text ``keep`` does not see."""
+    from iron_jarvis.capability_search import tool as CT_TOOL
+    from iron_jarvis.core.turns import TURNS
+    from tests.test_script_power_lanes_v1473 import _body, _call, _post, _stream
+
+    app, ws = lanes
+    calls = _seen_by_keep(monkeypatch)
+    messages = [{"role": "user", "content": EARLIER + PLAIN}, {"role": "assistant", "content": "Noted."},
+                {"role": "user", "content": FAX_LAST}]
+    body = _body(ws, FAX_LAST, messages=messages, skill_args="fax words, secret: skillvalue7",
+                 persona="A pirate, token: personavalue8")
+    steered: list = []
+
+    def first(model):
+        if lane == "stream":
+            steered.append(TURNS.steer(body["turn_id"], STEER_NOTE + "steervalue9"))
+        return _call(1, CT_TOOL.NAME, query="send a fax / fax machine")
+
+    model = _recording_model([first, _call(2, CT_TOOL.NAME, query=VALUE_QUERY), SAYS_CANNOT])
+    if lane == "stream":
+        await _stream(app, body, model)
+    else:
+        await _post(app, body, model)
+    (kept,) = calls
+    assert kept["query"] == VALUE_QUERY, kept
+    _assert_keep_saw_every_text_handed(model.handed, 1, kept.get("seen"))
+    handed_texts = [c for _t, msgs in model.handed[:2] for c in _texts_handed(msgs)]
+    assert any(PLAIN in c for c in handed_texts), "the control: the earlier message was handed"
+    if lane == "stream":
+        assert steered == [True] and any("steervalue9" in c for c in handed_texts), "the control: the note was handed"
+    assert _texts_handed(model.handed[1][1], ("tool",)), "the control: round 2 was handed a tool's answer"
+    # And what it saw hid each of them: the values the mask hides by their
+    # labels are hidden in the words it kept.
+    hidden = M.hidden_runs(FAX_LAST, kept["seen"])
+    assert {PLAIN, "skillvalue7", "personavalue8"} <= hidden, hidden
+    if lane == "stream":
+        assert "steervalue9" in hidden, hidden
+
+
+def test_every_text_a_runs_model_was_handed_up_to_the_lookup_is_in_what_keep_saw(tmp_path, monkeypatch):
+    """The same guard for an agent run: its task, a note typed on its card,
+    and what its tools brought back."""
+    from iron_jarvis.capability_search import tool as CT_TOOL
+    from tests.test_script_power_lanes_v1473 import _call
+
+    calls = _seen_by_keep(monkeypatch)
+    script: list = [_call(1, CT_TOOL.NAME, query="send a fax / fax machine"),
+                    _call(2, CT_TOOL.NAME, query=VALUE_QUERY), SAYS_CANNOT]
+    _p, handed = _run_lane(tmp_path, script, note=STEER_NOTE + PLAIN)
+    (kept,) = calls
+    assert kept["query"] == VALUE_QUERY, kept
+    _assert_keep_saw_every_text_handed(handed, 1, kept.get("seen"))
+    assert any(PLAIN in c for c in _texts_handed(handed[1][1])), "the control: step 2 was handed the note"
+
+
+@pytest.mark.asyncio
+async def test_a_lane_that_kept_no_record_of_what_the_model_was_handed_keeps_the_ask_unchecked(
+        lanes, tmp_path, monkeypatch):
+    """FAIL CLOSED: a lane whose record of what the model was handed is
+    missing (here the record is switched off) passes nothing as checked. The
+    ask is kept UNCHECKED, so every way its lookup put is left out of the
+    note and of Build it tonight's night task, whatever it holds."""
+    from iron_jarvis.capability_search import handed as H
+    from iron_jarvis.capability_search import tool as CT_TOOL
+    from tests.test_script_power_lanes_v1473 import _body, _call, _stream
+
+    app, ws = lanes
+    engine = app.state.platform.engine
+    gid = _noted(engine, FAX_ASKS[:2], FAX_QUERIES[:2])
+    monkeypatch.setattr(H.HANDED, "note", lambda *_a, **_k: None)
+    query = "send a fax / fax over a line / fax machine"
+    await _stream(app, _body(ws, FAX_LAST), _recording_model([_call(1, CT_TOOL.NAME, query=query), SAYS_CANNOT]))
+    row = _last_row(engine, gid)
+    assert (row.query, row.query_checked) == (query, False), (row.query, row.query_checked)
+    text = M.note_text(engine, gid)
+    assert "fax over a line" not in text, text
+    _ready(app, tmp_path)
+    assert TestClient(app).post(f"/capability/misses/{gid}/build").status_code == 200
+    (task,) = _tasks(engine)
+    assert "fax over a line" not in task.words
+
+
+def test_keep_told_nothing_about_what_the_model_was_handed_keeps_the_ask_unchecked(desk):
+    """``keep`` with no ``seen`` (a caller that cannot say what the model was
+    handed) stores the ask unchecked: it never vouches for words it did not
+    check. Told an empty list (the model was handed nothing else), it does."""
+    app, _client = desk
+    engine = app.state.platform.engine
+    M.keep(engine, words=FAX_LAST, query=FAX_QUERIES[0], kind="unknown", unknown=["fax"], thread_id="a")
+    M.keep(engine, words=FAX_LAST, query=FAX_QUERIES[1], kind="unknown", unknown=["fax"], thread_id="b", seen=())
+    with session_scope(engine) as db:
+        got = sorted((r.thread_id, r.query_checked) for r in db.exec(select(CapabilityMiss)))
+    assert got == [("a", False), ("b", True)], got
+
+
 @pytest.mark.parametrize("case", ["masked", "cut", "nothing_kept", "whole", "checked"])
 def test_every_way_of_an_ask_kept_before_the_check_is_left_out(desk, tmp_path, case):
     """An ask kept before ``keep`` hid the mask's values in the query
@@ -730,7 +1078,7 @@ def test_a_note_made_only_of_asks_kept_before_the_check_has_nothing_to_copy_unti
         db.commit()
     got = _copy(client, gid)
     assert got.status_code == 409 and got.json()["detail"] == M.NOTHING_TO_COPY, got.text
-    assert M.keep(engine, words=FAX_ASKS[2], query=FAX_QUERIES[2], kind="unknown", unknown=["fax"]) == gid
+    assert M.keep(engine, seen=(), words=FAX_ASKS[2], query=FAX_QUERIES[2], kind="unknown", unknown=["fax"]) == gid
     assert _copy(client, gid).json()["text"].splitlines() == [
         "A request for the next version of Iron Jarvis: send document by fax",
         "Asked for 3 times; each time Iron Jarvis had no feature for it.",
@@ -753,7 +1101,7 @@ def test_a_title_one_of_whose_asks_was_kept_before_the_check_is_not_vouched_for_
     title = "portal fax"
     gid = ""
     for k, ask in enumerate(("fax it", "fax it now")):
-        gid = M.keep(engine, words=ask, query=f"{title} / send a fax", kind="unknown", unknown=["fax"],
+        gid = M.keep(engine, seen=(), words=ask, query=f"{title} / send a fax", kind="unknown", unknown=["fax"],
                      now=utcnow() - timedelta(days=2 - k))
     with session_scope(engine) as db:
         db.add(CapabilityMiss(words=words, query=f"{title} / fax machine", kind="unknown",
@@ -776,7 +1124,7 @@ def test_a_title_one_of_whose_asks_was_kept_before_the_check_is_not_vouched_for_
 def _old_ask(engine, words: str, query: str, *, days: int = 100) -> str:
     """An ask kept *days* ago: the keep's own pass removes its row at once
     (past 90 days), as the daily pass does; the group and its count stay."""
-    return M.keep(engine, words=words, query=query, kind="unknown", unknown=["fax"], surface="chat",
+    return M.keep(engine, seen=(), words=words, query=query, kind="unknown", unknown=["fax"], surface="chat",
                   now=utcnow() - timedelta(days=days))
 
 
@@ -798,7 +1146,7 @@ def test_a_title_that_repeated_a_message_removed_after_90_days_stays_out(desk):
         assert db.get(MissGroup, gid).title_clear is False
     for k, (ask, query) in enumerate((("fax it please", "fax my lease papers / fax a document"),
                                       ("fax it now", FAX_QUERIES[0]))):
-        assert M.keep(engine, words=ask, query=query, kind="unknown", unknown=["fax"],
+        assert M.keep(engine, seen=(), words=ask, query=query, kind="unknown", unknown=["fax"],
                       now=utcnow() - timedelta(days=2 - k)) == gid
     M.answer(engine, gid, M.NOTED)
     with session_scope(engine) as db:
@@ -819,7 +1167,7 @@ def test_a_title_checked_clear_before_its_asks_were_removed_stays_in(desk, title
     gid = _old_ask(engine, "fax it", f"{title} / fax machine")
     with session_scope(engine) as db:
         assert db.get(MissGroup, gid).title_clear is True
-    assert M.keep(engine, words="fax it now", query=f"{title} / fax a document", kind="unknown",
+    assert M.keep(engine, seen=(), words="fax it now", query=f"{title} / fax a document", kind="unknown",
                   unknown=["fax"]) == gid
     M.answer(engine, gid, M.NOTED)
     lines = _copy(client, gid).json()["text"].splitlines()
@@ -867,7 +1215,7 @@ def test_a_title_chosen_after_an_ask_was_removed_is_left_out(desk):
     with session_scope(engine) as db:
         assert (db.get(MissGroup, gid).title, db.get(MissGroup, gid).title_clear) == ("send a fax", True)
     for k, query in enumerate(("fax a document / fax machine", "fax a document / fax service")):
-        assert M.keep(engine, words=f"fax it again {k}", query=query, kind="unknown", unknown=["fax"]) == gid
+        assert M.keep(engine, seen=(), words=f"fax it again {k}", query=query, kind="unknown", unknown=["fax"]) == gid
     M.answer(engine, gid, M.NOTED)
     with session_scope(engine) as db:
         group = db.get(MissGroup, gid)
@@ -888,7 +1236,7 @@ def test_once_an_ask_was_removed_a_way_of_five_words_or_more_is_left_out(desk):
     engine = app.state.platform.engine
     gid = _old_ask(engine, "fax it", "send a fax / fax machine")
     for k, query in enumerate(("send a fax / fax a signed form to an office", "send a fax / fax a document")):
-        assert M.keep(engine, words=f"fax it again {k}", query=query, kind="unknown", unknown=["fax"]) == gid
+        assert M.keep(engine, seen=(), words=f"fax it again {k}", query=query, kind="unknown", unknown=["fax"]) == gid
     M.answer(engine, gid, M.NOTED)
     text = _copy(client, gid).json()["text"]
     assert "signed form" not in text, text
@@ -936,7 +1284,7 @@ def test_only_a_noted_group_has_a_note(desk):
     engine = app.state.platform.engine
     gid = ""
     for ask, query in zip(FAX_ASKS[:2], FAX_QUERIES[:2]):
-        gid = M.keep(engine, words=ask, query=query, kind="unknown", unknown=["fax"])
+        gid = M.keep(engine, seen=(), words=ask, query=query, kind="unknown", unknown=["fax"])
     assert _copy(client, gid).status_code == 409  # still waiting for an answer
     M.answer(engine, gid, M.DECLINED)
     assert _copy(client, gid).status_code == 409  # Not needed
@@ -974,7 +1322,7 @@ def test_a_kept_note_moves_to_the_foot_of_improvements_and_is_in_no_count(desk):
     engine = app.state.platform.engine
     gid = ""
     for ask, query in zip(FAX_ASKS, FAX_QUERIES):
-        gid = M.keep(engine, words=ask, query=query, kind="unknown", unknown=["fax"])
+        gid = M.keep(engine, seen=(), words=ask, query=query, kind="unknown", unknown=["fax"])
     assert [i["ref"] for i in _items(client, "missing")] == [gid]
     pressed = client.post(f"/capability/misses/{gid}/note")
     assert pressed.status_code == 200, pressed.text
@@ -1002,14 +1350,14 @@ def test_the_list_holds_only_noted_groups_newest_note_first(desk):
     first = _noted(engine)
     flight = ""
     for ask in ("book me a flight to Rome", "book a flight for Tuesday"):
-        flight = M.keep(engine, words=ask, query="book a flight / airline tickets / flight reservation",
+        flight = M.keep(engine, seen=(), words=ask, query="book a flight / airline tickets / flight reservation",
                         kind="unknown", unknown=["flight"])
     assert [i["ref"] for i in _items(client)] == [first]
     M.answer(engine, flight, M.NOTED, now=utcnow() + timedelta(minutes=5))
     assert [i["ref"] for i in _items(client)] == [flight, first]
     declined = ""
     for ask in ("order a pizza", "order pizza for us"):
-        declined = M.keep(engine, words=ask, query="order a pizza / food delivery / pizza order",
+        declined = M.keep(engine, seen=(), words=ask, query="order a pizza / food delivery / pizza order",
                           kind="unknown", unknown=["pizza"])
     M.answer(engine, declined, M.DECLINED)
     assert declined not in [i["ref"] for i in _items(client)]

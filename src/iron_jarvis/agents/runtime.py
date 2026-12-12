@@ -2623,10 +2623,14 @@ class AgentRuntime:
             if self._effective_trust(session) == TRUST_LOW or self._has_read_flagged(session):
                 return
             from ..capability_search import misses as _misses
+            from ..capability_search.handed import HANDED, run_key
 
+            # 20-c review 5: what the run's model had been handed when its
+            # last lookup ran (None: no record, the ask is kept unchecked).
+            seen = HANDED.texts(run_key(session.id))
             await asyncio.wait_for(
                 asyncio.to_thread(_misses.keep_run_miss, self.p, session.id, words=words, local_only=local_only,
-                                  answer=str(answer or "")),
+                                  answer=str(answer or ""), seen=seen),
                 timeout=self.MISS_KEEP_S,
             )
         except asyncio.TimeoutError:
@@ -3215,7 +3219,14 @@ class AgentRuntime:
         text chunk over ``complete()`` so the non-streaming path is exactly preserved
         and the offline suite stays green regardless of merge order. Same kwargs as
         ``router.complete``.
+
+        20-c review 5: every message list a step hands the model is recorded
+        for the run (``capability_search/handed``, by its session): what a
+        lookup's words are checked against before the run's request is kept.
         """
+        from ..capability_search.handed import HANDED, run_key
+
+        HANDED.note(run_key(kwargs.get("session_id")), kwargs.get("messages"))
         streamer = getattr(self.p.router, "stream", None)
         if streamer is not None:
             async for ev in streamer(**kwargs):
@@ -3351,6 +3362,11 @@ class AgentRuntime:
                                              answer=getattr(_ran, "result", ""))
                 return _ran
             finally:
+                # 20-c review 5: the run's record of what its model was
+                # handed goes with its end, whichever way it ends.
+                from ..capability_search.handed import HANDED as _handed, run_key as _handed_key
+
+                _handed.forget(_handed_key(session.id))
                 try:
                     SKIP_MEMORY.reset(_skip_token)
                 except (ValueError, LookupError, RuntimeError):  # another context's token

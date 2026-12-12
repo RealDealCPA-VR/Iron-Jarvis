@@ -371,8 +371,14 @@ class FindCapabilityTool(Tool):
         # Left for THIS turn only: the lane joins what fits at the end of the
         # round (join.join_found). A turn with no id gets the answer alone.
         try:
+            from .handed import HANDED, key_of
             from .join import FOUND, turn_key
 
+            # 20-c review 5: FIRST, what the model had been handed when it
+            # wrote these words (``misses.keep`` checks them against it). A
+            # mark that fails leaves this lookup unnoted below, so the turn's
+            # last answer and its mark stay one pair.
+            HANDED.mark(key_of(ctx))
             FOUND.note(turn_key(ctx), data.get("matches"))
             # v1.506.0 (north-star plan 6.1): a page near the top of this
             # answer becomes a door under the reply (chat_turn.with_page_door).

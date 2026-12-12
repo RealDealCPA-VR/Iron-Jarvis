@@ -697,7 +697,7 @@ def _kept_extensions(extensions: Any) -> list[dict[str, str]]:
 def keep(engine: Any, *, words: Any, query: Any, kind: str, entry_id: str = "",
          unknown: Iterable[str] = (), thread_id: str = "", surface: str = "",
          local_only: bool = False, now: Any = None, extensions: Any = None,
-         seen: Iterable[Any] = ()) -> str:
+         seen: "Iterable[Any] | None" = None, also_hide: Iterable[Any] = ()) -> str:
     """Keep ONE miss and group it; returns its group's id. The same kept
     words again in the same *thread_id* (a Try again, an Edit and resend with
     nothing changed) are the ask already kept: nothing is written, the count
@@ -725,7 +725,17 @@ def keep(engine: Any, *, words: Any, query: Any, kind: str, entry_id: str = "",
     carried (each message of the chat, earlier ones included: the lookup
     read them all), is read the same way (:func:`hidden_runs`); with it
     longer than :data:`HIDDEN_SCAN_CHARS` together, no miss either. Only
-    *words* are kept."""
+    *words* are kept.
+
+    20-c review 5: *seen* is what the model had been HANDED when it wrote the
+    lookup (``capability_search/handed``: every user and tool text, recorded
+    by the lane, whatever way it got there), with the request's own texts.
+    None (the default: a caller that cannot say what the model was handed)
+    keeps the ask UNCHECKED (``query_checked`` False): it never vouches for
+    words it did not check, so every way of it is left out of the note
+    (:func:`note_text`) and of Build it tonight's night task. *also_hide*:
+    texts whose values are hidden too without vouching for anything (the
+    request's texts, when nothing says what the model was handed)."""
     from sqlalchemy import func
     from sqlmodel import select
 
@@ -734,7 +744,8 @@ def keep(engine: Any, *, words: Any, query: Any, kind: str, entry_id: str = "",
     if kind not in KINDS:
         raise ValueError(f"not a kind of miss: {kind!r}")
     at = _now(now)
-    hidden = hidden_runs(words, seen)
+    checked = seen is not None
+    hidden = hidden_runs(words, [*(seen or ()), *(also_hide or ())])
     kept_query = _clean(hide_runs(str(query or "")[:MASK_CHARS], hidden), QUERY_CHARS)
     if not _index.has_search_words(kept_query):
         raise ValueError("a miss needs the lookup's own words")
@@ -793,7 +804,7 @@ def keep(engine: Any, *, words: Any, query: Any, kind: str, entry_id: str = "",
             db.add(CapabilityMiss(
                 words=kept_words, query=kept_query, kind=kind, entry_id=str(entry_id or "")[:120],
                 unknown=unknown_text, thread_id=kept_thread, surface=str(surface or "")[:40],
-                local_only=bool(local_only), group_id=group.id, created_at=at, query_checked=True,
+                local_only=bool(local_only), group_id=group.id, created_at=at, query_checked=checked,
             ))
             group.count = int(group.count or 0) + 1
             first_at, last_at = naive(group.first_at), naive(group.last_at)
@@ -1408,7 +1419,7 @@ def answer_from_ledger(output: Any, args_json: Any, platform: Any = None) -> dic
 
 
 def keep_run_miss(platform: Any, session_id: str, *, words: Any, local_only: bool = False,
-                  answer: Any = "", now: Any = None) -> "str | None":
+                  answer: Any = "", now: Any = None, seen: "Iterable[Any] | None" = None) -> "str | None":
     """An agent run's miss, from its OWN ledger: its last successful lookup,
     and the calls after it (a successful one that changes something, read
     from the row's own ``reversibility``, means it was done another way; a
@@ -1417,10 +1428,13 @@ def keep_run_miss(platform: Any, session_id: str, *, words: Any, local_only: boo
     its own rule holds on *words*, :func:`miss_of`; and, for every kind, only
     when the run's final *answer* says it could not do it, :func:`reply_counts`). The caller
     checks whose words the task is, the run's trust and where it came from.
-    20-c review 4: *words* are the run's WHOLE task, the only text of the
-    owner's a run carries (a chat's hand-off puts the chat's recap in it, a
-    follow-up the earlier task), so :func:`keep` reads every value the mask
-    hid there. Returns the group's id, or None. BLOCKING; RAISES."""
+    20-c review 4: *words* are the run's WHOLE task (a chat's hand-off puts
+    the chat's recap in it, a follow-up the earlier task), so :func:`keep`
+    reads every value the mask hid there. 20-c review 5: *seen* is what the
+    run's model had been HANDED when its last lookup ran (``capability_search/
+    handed``: its task, a note typed on its card, what its tools brought back),
+    None when the run kept no record of it (the ask is then kept unchecked).
+    Returns the group's id, or None. BLOCKING; RAISES."""
     from sqlalchemy import text
     from sqlmodel import select
 
@@ -1460,7 +1474,7 @@ def keep_run_miss(platform: Any, session_id: str, *, words: Any, local_only: boo
 
     return keep(engine, words=words, query=record["query"], kind=kind, entry_id=entry_id, unknown=unknown,
                 thread_id=str(session_id), surface="run", local_only=local_only, now=now,
-                extensions=directory_for(platform, record["query"], unknown))
+                extensions=directory_for(platform, record["query"], unknown), seen=seen)
 
 
 __all__ = [
