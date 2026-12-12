@@ -145,15 +145,22 @@ times: send a fax". It waits for nothing, so it is in no count.
   more), names a client on your list (in any case), has a name written
   with a capital partway through, or reads like an order to a model is left
   out, and the note says how many were; anything that looks like a password
-  or a key is hidden. Each way is checked in full before a long one is
+  or a key is hidden. A password you wrote with its label ("password: …",
+  "pwd=…", "token: …") is hidden in your message, and wherever the lookup's
+  words repeat it, even without the label, it is hidden there too before
+  they are kept. Each way is checked in full before a long one is
   shortened, and it is shortened where a word ends. Your messages are kept
   for 90 days, a long one only up to its first 300 characters, so the check
   cannot always see all of one: while it cannot, a way of five words or
   more is left out, and so is a way of three words or more that Iron Jarvis
-  looked up for a message with a password hidden in it. Once a message is
-  removed, the request's own words stay in the note only if they were
-  checked against that message before it went. A shorter way that happens
-  to match a message removed after 90 days is not caught. If the note cannot be
+  looked up for a message with a password hidden in it. For a request asked
+  before this version whose message had a password hidden in it, was cut or
+  could not be kept, every way Iron Jarvis looked up for that message is
+  left out. Once a message is removed, the request's own words stay in the
+  note only if they were checked against that message before it went. A
+  shorter way, looked up for another message, that happens to match the
+  whole of a message removed after 90 days, one with a password hidden in
+  it, or one that could not be kept is not caught. If the note cannot be
   checked just now, nothing is copied or queued, and it says so. Iron Jarvis
   sends nothing: you send it yourself, or not at all.
 - **Build it tonight.** If you have named a copy of Iron Jarvis's source
