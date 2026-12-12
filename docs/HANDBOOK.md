@@ -129,7 +129,7 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
-## Press a time in your meeting notes and the recording plays from there (v1.726.0)
+## Press a time on a recording's card and it plays from there (v1.726.0)
 
 A recording you hand to a chat (see *Hand Jarvis a recording*) now plays
 beside the chat, from the moment that matters.
@@ -160,10 +160,11 @@ beside the chat, from the moment that matters.
   can ask in chat too: "stop turning meeting.mp4 into text". A Stop pressed
   just before Iron Jarvis closed is kept: the recording is not started again
   when it opens.
-- **Nothing heard is lost.** If the offline speech model stops making
-  progress, takes too long, or a speech server stops answering part way,
-  the part already turned into text is kept as the transcript and says how
-  much it covers (before, nothing was saved). Handing the same recording
+- **The part heard is kept.** If the offline speech model stops making
+  progress, takes too long or cannot read the rest of the file, or a speech
+  server stops answering part way, the part already turned into text is
+  kept as the transcript and says how much it covers (before, nothing was
+  saved); its notes then follow as usual. Handing the same recording
   again gives you the part you stopped; to turn all of it into text, take
   that transcript back with its Undo and hand the recording again. One that
   ended early for any other reason is turned into text again.

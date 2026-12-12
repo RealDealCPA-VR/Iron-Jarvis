@@ -251,7 +251,7 @@ export function RecordingCard({
                 title={
                   card.status === "notes"
                     ? "Stop writing the notes: the transcript stays"
-                    : "Stop here: the part heard so far is kept as the transcript"
+                    : "Stop here: the part heard so far is kept as the transcript, and its notes follow as usual"
                 }
               >
                 {STOP_WORDS}

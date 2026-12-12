@@ -307,6 +307,10 @@ describe("Stop", () => {
     render(<RecordingCard card={running} onSettle={() => {}} />);
     const stop = screen.getByRole("button", { name: "Stop" });
     expect(stop.className).not.toContain("btn-accent");
+    // Its notes still follow (by the usual rules), and the button says so.
+    expect(stop.getAttribute("title")).toBe(
+      "Stop here: the part heard so far is kept as the transcript, and its notes follow as usual",
+    );
     fireEvent.click(stop);
     await screen.findByText("Stopping…");
     expect(H.post).toHaveBeenCalledWith(`/documents/recording/${ID}/stop`, {});
@@ -337,7 +341,10 @@ describe("calm", () => {
     const vocab = readFileSync(join(DASH, "..", "VOCABULARY.md"), "utf-8");
     for (const w of ["Play meeting.mp4 from 23:05", "Playing from 23:05", "**Transcript**",
                      "The transcript is not ready yet.", "plays beside the chat in the main window.",
-                     "**Stopping…**", "You stopped it after", "The notes were not written: you stopped them."]) {
+                     "**Stopping…**", "You stopped it after", "The notes were not written: you stopped them.",
+                     "**Stopping meeting.mp4.**", "stopped making progress after", "took too long and was stopped after",
+                     "could not be played here. Try Download or Open in",
+                     "lines are shown here; the whole transcript is in its file."]) {
       expect(vocab).toContain(w);
     }
   });
