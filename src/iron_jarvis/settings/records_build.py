@@ -796,6 +796,16 @@ def chat_checks_words(command: str, folder: str) -> str:
     return f"Run `{command}` after each Build › Code reply in {folder} that changes files. {COST_WORDS}"
 
 
+#: H-25 review: what chat says of a folder whose proposed test command no
+#: card can show exactly (``proof.why_not_shown_exactly``): no card comes for
+#: it under a reply, and it never runs (``proof.WORDS[WHY_UNSHOWN]``, the
+#: reply's own line, says the same).
+UNSHOWN_PROPOSAL_WORDS = (
+    "This folder's test command cannot be shown on a card exactly as it would run, so it never runs. Put it in a "
+    "script in the folder and name the script instead."
+)
+
+
 #: 27-c (R5.18): what a folder's page start command costs, on its card.
 PAGE_START_COST_WORDS = (
     "It runs by itself, from a night task's copy of the folder, only to take that task's picture in the "
@@ -2552,6 +2562,10 @@ class BuildChecksSetTool(_FolderTool):
                 asks = (f"Iron Jarvis asks under the next Build › Code reply in {folder} that changes files, on a "
                         f"card that shows the exact command (`{PROOF.shown_command(proposed)}` is the one the "
                         "folder proposes now) and what it costs. Nothing runs before your yes there.")
+                if PROOF.why_not_shown_exactly(proposed):
+                    # H-25 review: no card comes for a proposal no card can
+                    # show exactly (``proof._check``), so none is promised.
+                    asks = UNSHOWN_PROPOSAL_WORDS
                 if before is None:
                     _note(after=None)
                     return ToolResult(ok=True, output=f"Nothing was changed: {asks}")
@@ -3044,6 +3058,8 @@ def _unchecked_words(facts: dict[str, Any], any_check: bool) -> str:
         return f"{said} This folder's own finish.toml (in its .ironjarvis folder) turns the check off."
     if state == "none":
         return f"{said} Iron Jarvis finds no test command in this folder."
+    if state == "ask" and PROOF.why_not_shown_exactly(str(plan.get("command") or "")):
+        return f"{said} {UNSHOWN_PROPOSAL_WORDS}"  # H-25 review: no card comes for it
     if state == "ask":
         return f"{said} It asks once, with the command, under the first reply that changes files."
     return f"{said} It checks a reply only when that reply changed files."

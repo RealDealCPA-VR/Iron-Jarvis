@@ -337,6 +337,60 @@ async def test_a_command_the_card_cannot_show_whole_is_never_kept_from_a_press(a
     await stop_all(app)
 
 
+@pytest.mark.parametrize("tail", ["`quick`", "--password=not-a-real-one"])
+async def test_a_proposal_no_card_can_show_exactly_draws_no_card_under_the_reply(app, work, tools, monkeypatch, tail):
+    """H-25 review: the card under a reply never shows a command other than
+    the folder's. A proposal no card can show exactly (a backtick drawn as ',
+    a part masked as a secret) is never drawn as a card with a Yes: the reply
+    gets a quiet "Not checked" line that says why, with no command on it, and
+    nothing runs."""
+    hdir = work / ".ironjarvis" / "harness"
+    hdir.mkdir(parents=True)
+    raw = f"{command(tools)} {tail}"
+    (hdir / "plugins.toml").write_text(f"[[checks]]\ncommand = '{raw}'\n", encoding="utf-8")
+    assert PROOF.decide(app.state.platform.engine, str(work)) == {"state": "ask", "command": raw}
+    svc, row, drivers = await started(app, monkeypatch, work)
+    wrote(svc, row.id, work, "limits.py", "LIMIT = 4\n")
+    reply(svc, row.id)
+    await settle(svc, row.id)
+    [rec] = proofs(svc, row.id)
+    assert rec["tests"] == PROOF.TESTS_NOT_RUN and rec["why"] == PROOF.WHY_UNSHOWN, rec
+    assert rec["command"] == "" and "detail" not in rec
+    assert rec["line"] == (f"{PROOF.NOT_CHECKED} {PROOF.WORDS[PROOF.WHY_UNSHOWN]} "
+                           "The tool reports 1 new file: `limits.py`.")
+    assert runs(tools) == 0 and FD.read_checks(app.state.platform.engine, str(work)) is None
+    await stop_all(app)
+
+
+def test_chat_never_promises_a_card_for_a_proposal_no_card_can_show(app, tmp_path):
+    """What chat says of the folder's check (H-25 review): a proposal no card
+    can show exactly is said to run never, not "it asks once, with the
+    command" — that card no longer comes."""
+    from iron_jarvis.settings import records_build as RB
+
+    raw = "python -m pytest -q `id`"
+    said = RB._unchecked_words({"plan": {"state": "ask", "command": raw}}, False)  # noqa: SLF001
+    assert said.endswith(RB.UNSHOWN_PROPOSAL_WORDS) and "asks once" not in said
+    # The reply's own line and chat say the same thing.
+    assert RB.UNSHOWN_PROPOSAL_WORDS == "T" + PROOF.WORDS[PROOF.WHY_UNSHOWN][1:]
+    shown = RB._unchecked_words({"plan": {"state": "ask", "command": "python -m pytest -q"}}, False)  # noqa: SLF001
+    assert shown.endswith("It asks once, with the command, under the first reply that changes files.")
+
+
+async def test_turning_the_check_on_with_no_command_never_promises_a_card_it_cannot_show(app, tmp_path):
+    from iron_jarvis.settings import records_build as RB
+
+    folder = tmp_path / "shop"
+    hdir = folder / ".ironjarvis" / "harness"
+    hdir.mkdir(parents=True)
+    (hdir / "plugins.toml").write_text("[[checks]]\ncommand = 'python -m pytest -q `id`'\n", encoding="utf-8")
+    tool = next(t for t in RB.build_record_tools(app.state.platform) if t.name == "build_checks_set")
+    res = await tool.execute({"folder": str(folder), "run": True}, None)
+    assert res.ok, res.error
+    assert RB.UNSHOWN_PROPOSAL_WORDS in res.output and "card that shows the exact command" not in res.output
+    assert FD.read_checks(app.state.platform.engine, str(folder)) is None
+
+
 async def test_a_yes_that_cannot_check_its_reply_now_still_answers_the_card(app, work, tools, monkeypatch):
     """Review S5: the card's reply is no longer the newest (the user sent
     another message that changed nothing), so the yes cannot check it now.

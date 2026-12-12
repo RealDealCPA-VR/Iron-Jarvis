@@ -126,6 +126,10 @@ WHY_NOT_FOUND = "not_found"
 WHY_NO_TESTS = "no_tests"
 WHY_START = "start"
 WHY_GONE = "gone"
+#: H-25 review: the folder's proposed command cannot be shown on a card
+#: exactly as it would run (:func:`why_not_shown_exactly`): no card with a Yes
+#: is drawn for it, and it never runs.
+WHY_UNSHOWN = "unshown"
 #: The card's yes was kept but that reply could not be checked now (it is no
 #: longer the newest, a reply runs, Emergency stop): the card goes and the
 #: line says the command runs from the next reply on.
@@ -185,6 +189,9 @@ WORDS = {
     WHY_BUSY: "another check of this folder was still running.",
     WHY_FOLDER: "the session's folder is not on this PC (or is a network share).",
     WHY_GONE: "the session was closed.",
+    # H-25 review (``records_build.UNSHOWN_PROPOSAL_WORDS`` says the same in chat).
+    WHY_UNSHOWN: ("this folder's test command cannot be shown on a card exactly as it would run, so it never runs. "
+                  "Put it in a script in the folder and name the script instead."),
 }
 
 
@@ -853,11 +860,19 @@ async def _check(svc: Any, sid: str, turn_id: str, turn_events: list[dict[str, A
     files = {"new_files": new_files, "new_source": source}
     if state == "off":
         proof = Proof(_record(turn_id, TESTS_OFF, str(plan.get("why") or WHY_FOLDER_FILE), **files))
+    elif state == "ask" and why_not_shown_exactly(str(plan.get("command") or "")):
+        # H-25 review: the card would draw another command than the folder's
+        # (a backtick as ', a part masked as a secret) beside a Yes that can
+        # only be refused. No card: a quiet line says why, with no command on
+        # it, and nothing runs (the council's start card and a merge say the
+        # same).
+        proof = Proof(_record(turn_id, TESTS_NOT_RUN, WHY_UNSHOWN, **files))
     elif state == "ask":
         command = str(plan.get("command") or "")
         proof = Proof(_record(turn_id, TESTS_ASK, WHY_ASK, command=command, detail=ask_detail(tool), **files))
-        # The exact command the card shows (masked only for the screen): the
-        # yes is checked against THIS, unmasked, at the route.
+        # The exact command the card shows (H-25: the one rule above makes
+        # it the folder's own, character for character): the yes is checked
+        # against THIS at the route.
     else:
         proof = await _run(svc, sid, live, turn_id, str(plan.get("command") or ""),
                            float(plan.get("timeout_s") or TIMEOUT_S), folder, files,
