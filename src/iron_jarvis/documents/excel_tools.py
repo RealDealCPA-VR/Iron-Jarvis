@@ -1455,11 +1455,19 @@ class ExcelApplySpecTool(Tool):
             return ToolResult(ok=False, error="spec must be an excel_sheet_spec object")
         if target.suffix.lower() not in (".xlsx", ".xlsm"):
             return ToolResult(ok=False, error=f"target must be a workbook: {target.name}")
+        links: dict[str, Any] = {}
 
         def _apply() -> dict[str, Any]:
             from openpyxl import Workbook, load_workbook
             from openpyxl.styles import Font, PatternFill
 
+            # Idea 30-c: what each cell held just before the write (only when
+            # the turn has a record), so a cell that already held the value
+            # it is given never links. Never fails the write.
+            try:
+                links["before"] = _doc_links.before_write(ctx, target)
+            except Exception:  # noqa: BLE001
+                links["before"] = None
             sheet_name = (
                 str(args.get("sheet") or "").strip()
                 or str(spec.get("sheet") or "").strip() or "Sheet1"
@@ -1588,7 +1596,8 @@ class ExcelApplySpecTool(Tool):
         _abs = str(target.resolve())
         out += f"\nSaved to: {_abs}"
         # Idea 30-c: a cell this call wrote whose result the turn read (or
-        # worked out) keeps its link in the file beside the workbook.
+        # worked out), and which did not hold that value before, keeps its
+        # link in the file beside the workbook.
         def _keep() -> "dict[str, Any] | None":
             # On the worker, as the cleaning: one entry per cell of the spec.
             written = {
@@ -1596,7 +1605,10 @@ class ExcelApplySpecTool(Tool):
                 for ref, entry in spec["cells"].items()
                 if isinstance(entry, dict) and isinstance(entry.get("formula"), str)
             }
-            return _doc_links.keep(ctx, target, None, writer=self.name, cells=written) if written else None
+            if not written:
+                return None
+            return _doc_links.keep(ctx, target, None, writer=self.name, cells=written,
+                                   before=links.get("before"))
 
         kept = await asyncio.to_thread(_keep)
         out += _doc_links.kept_words(kept)

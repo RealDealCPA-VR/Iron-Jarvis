@@ -18,15 +18,20 @@ it read, never from what a model wrote.
   col}``, ``{page, line}``, ``{line}``, ``{row, col}``, ``{sheet, cell}``).
   A figure is linked only when (a) the call itself wrote that value (its key
   is in the content or the operations' new words: :func:`written_keys`) AND
-  wrote that place: a whole file written (``write_document``) is all the
-  call's; in a file the call CHANGED, a figure counts only in a place whose
-  words the change made (``docx_edit``: a paragraph or line whose words were
-  not in the file before, a cell of a table the edit made or a cell whose
-  words it changed, the table matched to the one it was by its words, never
-  by its number, read by :func:`place_texts` just before the edit;
-  ``excel_apply_spec``: a cell it wrote), so a figure the user's document
-  already held is never said to come from a file Iron Jarvis read; and (b)
-  the turn (a chat reply, or an
+  ADDED it there: a whole file written (``write_document``, even over a file
+  that was there) is all the call's; in a file the call CHANGED, read by
+  :func:`place_texts` just before the change (``docx_edit``) or by
+  :func:`before_write` (``excel_apply_spec``), a figure counts only where
+  the change added that value (:func:`_made_by_edit`: each paragraph, line
+  and table row compared by its words, never its number; a place the file
+  held word for word is left alone; a figure links only when what the
+  change rewrote holds more copies of its value than what it took away, and
+  the place it rewrote did not hold that value; ``excel_apply_spec``: a
+  cell it wrote that did not hold that value), so a figure the user's
+  document already held, in a place the change left alone or carried into
+  what it wrote without adding a copy of its value, is not said to come
+  from a file Iron Jarvis read (when the change DID add a copy, which place
+  links follows :func:`_pairs`); and (b) the turn (a chat reply, or an
   agent run) has a record of it: a mark of the turn's own reads or
   calculations, matched by value (``sources._places``), never a record of
   the written file itself. Nothing is dotted as having no record: D-30.1's
@@ -184,31 +189,56 @@ def linkable_keys(ctx: Any, written: Any, *, skip: "Iterable[str]" = ()) -> "set
 
 @dataclass(frozen=True)
 class Places:
-    """What a document holds where a figure may sit (idea 30-c): the words of
-    each paragraph and of each line by number, and of each table, row by
-    row, by number. Read just before an edit, it says which places the edit
-    made (:func:`_made_by_edit`). Nothing is compared by its number alone:
-    an edit can add or take away a paragraph or a table (``insert_after``,
-    ``replace_block`` turning a paragraph into a table or a table into
-    words), which moves the number of every one after it."""
+    """What a document holds where a figure may sit (idea 30-c), read just
+    before a call changes it, so only a figure the change ADDED links
+    (:func:`_made_by_edit`): the words of each paragraph and of each line by
+    number, of each table, row by row, by number, and the order of a Word
+    document's paragraphs and tables (``order``: ``"p:1"``, ``"t:1"``...);
+    for a workbook, the figures each ``(sheet, cell)`` holds (``cells``).
+    Nothing in a document is compared by its number: an edit can add or take
+    away a paragraph, a row or a table (``insert_after``, ``replace_block``
+    turning a paragraph into a table, a table into words, or a table into a
+    bigger one), which moves the number of every one after it."""
 
     paragraphs: "dict[int, str]" = field(default_factory=dict)
     lines: "dict[int, str]" = field(default_factory=dict)
     tables: "dict[int, tuple[tuple[str, ...], ...]]" = field(default_factory=dict)
+    order: "tuple[str, ...]" = ()
+    cells: "dict[tuple[str, str], frozenset[str]] | None" = None
+
+
+def _workbook_cells(p: Path) -> "dict[tuple[str, str], frozenset[str]]":
+    """The figures each cell of a workbook holds, read by the reader every
+    read uses (a formula's kept result, or its words when it has none).
+    Raises when the workbook cannot be read."""
+    from .readers import extract_text
+    from .sources import marks_for_output, source_map_for
+
+    layout: dict[str, Any] = {}
+    text = extract_text(p, layout=layout)
+    smap = source_map_for(p, text, text, layout)
+    out: dict[tuple[str, str], set[str]] = {}
+    for m in (marks_for_output(text, smap) if smap else []):
+        where = _clean_place(m.locator)
+        out.setdefault((str(where.get("sheet") or ""), str(where.get("cell") or "")), set()).add(m.key)
+    return {k: frozenset(v) for k, v in out.items()}
 
 
 def place_texts(path: "str | Path") -> "Places | None":
     """The :class:`Places` of the file at ``path``: a Word document's
     paragraphs and table cells by the canvas's own numbers (``blocks``, the
-    numbers the readers give a figure's place), any other file's lines as
-    the reader numbers them. None when it cannot be read. BLOCKING."""
+    numbers the readers give a figure's place) in their order, a workbook's
+    figures by cell, any other file's lines as the reader numbers them. None
+    when it cannot be read. BLOCKING."""
     p = Path(str(path))
     try:
-        if p.suffix.lower() == ".docx":
+        suffix = p.suffix.lower()
+        if suffix == ".docx":
             from .blocks import docx_blocks
 
             paragraphs: dict[int, str] = {}
             tables: dict[int, tuple[tuple[str, ...], ...]] = {}
+            order: list[str] = []
             for b in docx_blocks(p):
                 kind, _, num = str(b.get("id") or "").partition(":")
                 if not num.isdigit():
@@ -217,7 +247,12 @@ def place_texts(path: "str | Path") -> "Places | None":
                     paragraphs[int(num)] = str(b.get("text") or "")
                 elif kind == "t":
                     tables[int(num)] = tuple(tuple(str(c) for c in row) for row in (b.get("rows") or []))
-            return Places(paragraphs=paragraphs, tables=tables)
+                else:
+                    continue
+                order.append(f"{kind}:{int(num)}")
+            return Places(paragraphs=paragraphs, tables=tables, order=tuple(order))
+        if suffix in (".xlsx", ".xlsm"):
+            return Places(cells=_workbook_cells(p))
         from .readers import extract_text
 
         text = extract_text(p)
@@ -227,97 +262,176 @@ def place_texts(path: "str | Path") -> "Places | None":
         return None
 
 
-#: A table left alone by the edit: none of its cells is the edit's.
-_LEFT: Any = object()
-#: The most (changed table, earlier table) pairs :func:`_table_counterparts`
-#: weighs; past it, a changed table with no counterpart yet links nothing.
-MAX_TABLE_PAIRS = 20_000
+def before_write(ctx: Any, path: "str | Path") -> Any:
+    """What the file at ``path`` holds, read just before a call changes it
+    (:func:`place_texts`), for ``keep``'s ``before``: :data:`WHOLE_FILE` when
+    there is no file yet (every place will be the call's); None, without
+    reading it, when the turn has no record (nothing will link) or when it
+    cannot be read (nothing links). BLOCKING."""
+    if not _turn_marks(ctx):
+        return None
+    p = Path(str(path))
+    if not p.exists():
+        return WHOLE_FILE
+    return place_texts(p)
 
 
-def _shape(rows: "tuple[tuple[str, ...], ...]") -> "tuple[int, ...]":
-    return tuple(len(r) for r in rows)
+#: The most (rewritten place, earlier place) pairs :func:`_pairs` weighs;
+#: past it, no place the edit rewrote links (a link is never worth one the
+#: user's own figure does not deserve).
+MAX_PAIRS = 200_000
+_WORDS_RX = re.compile(r"\w+(?:[.,]\w+)*")
 
 
-def _table_counterparts(now: "dict[int, tuple]", before: "dict[int, tuple]") -> "dict[int, Any]":
-    """Each table of the new file, by its number there, mapped to what it was
-    before the edit, by its WORDS (an edit that adds or takes away a table
-    renumbers every one after it):
+@dataclass(frozen=True)
+class _Unit:
+    """One place of a document compared as a whole: a paragraph, a line or
+    one table row (its cells), with its position in the document's order."""
 
-    * :data:`_LEFT`: its rows are those of a table the file held before (the
-      edit left it alone, wherever it now sits): none of its cells is the
-      edit's;
-    * the rows of the table it was: a table the edit changed in place (a
-      cell set, words replaced), matched among the tables that are not in
-      the new file as they were, of the same shape, with the most cells
-      equal at the same row and column (never by number or order alone);
-    * None: a table the edit made (no earlier table of its shape is left to
-      match): every cell is the edit's."""
-    old_rows = set(before.values())
-    new_rows = set(now.values())
-    out: dict[int, Any] = {}
-    pending = []
-    for n, rows in now.items():
-        if rows in old_rows:
-            out[n] = _LEFT
-        else:
-            pending.append(n)
-    if not pending:
-        return out
-    changed = {o: rows for o, rows in before.items() if rows not in new_rows}
-    if len(pending) * max(1, len(changed)) > MAX_TABLE_PAIRS:
-        # Too many to weigh: a changed table links nothing (a link is never
-        # worth one the user's own cell does not deserve).
-        return {**out, **{n: _LEFT for n in pending}}
-    pairs = []
-    for n in pending:
-        rows = now[n]
-        for o, old in changed.items():
-            if _shape(old) != _shape(rows):
-                continue
-            same = sum(1 for a, b in zip(rows, old) for x, y in zip(a, b) if x == y)
-            pairs.append((-same, abs(n - o), n, o))
-    pairs.sort()
-    taken: set[int] = set()
-    for _same, _apart, n, o in pairs:
-        if n in out or o in taken:
+    where: tuple  # ("p", n) | ("t", table, row) | ("l", n)
+    cells: "tuple[str, ...]"
+    pos: int
+
+    @property
+    def same(self) -> tuple:
+        return (self.where[0], self.cells)
+
+
+def _units(pl: Places) -> "list[_Unit]":
+    out: list[_Unit] = []
+    order = pl.order or tuple(
+        [f"p:{n}" for n in sorted(pl.paragraphs)] + [f"t:{n}" for n in sorted(pl.tables)])
+    for bid in order:
+        kind, _, num = bid.partition(":")
+        n = int(num)
+        if kind == "p" and n in pl.paragraphs:
+            out.append(_Unit(("p", n), (pl.paragraphs[n],), len(out)))
+        elif kind == "t" and n in pl.tables:
+            for r, row in enumerate(pl.tables[n], start=1):
+                out.append(_Unit(("t", n, r), tuple(row), len(out)))
+    for n in sorted(pl.lines):
+        out.append(_Unit(("l", n), (pl.lines[n],), len(out)))
+    return out
+
+
+def _keys(text: str) -> "set[str]":
+    return {f.key for f in figures(text)} if text else set()
+
+
+def _copies(units: "list[_Unit]") -> "dict[str, int]":
+    """How many copies of each figure (by its key) these places hold."""
+    out: dict[str, int] = {}
+    for u in units:
+        for c in u.cells:
+            for f in (figures(c) if c else ()):
+                out[f.key] = out.get(f.key, 0) + 1
+    return out
+
+
+def _pairs(made: "list[_Unit]", gone: "list[_Unit]") -> "dict[tuple, _Unit] | None":
+    """Each place the edit rewrote, paired with the earlier place it was:
+    among the places the edit took away (their words are not in the new file
+    as they were), the one sharing the largest part of their words, the
+    nearer first; each earlier place at most once; a place that shares no
+    word with any is new. None when there are more than :data:`MAX_PAIRS`
+    to weigh."""
+    if not made or not gone:
+        return {}
+    if len(made) * len(gone) > MAX_PAIRS:
+        return None
+
+    def words(u: _Unit) -> "frozenset[str]":
+        return frozenset(_WORDS_RX.findall(" ".join(u.cells).lower()))
+
+    old_words = [words(v) for v in gone]
+    candidates = []
+    for i, u in enumerate(made):
+        a = words(u)
+        if not a:
             continue
-        out[n] = changed[o]
-        taken.add(o)
-    for n in pending:
-        out.setdefault(n, None)
+        for j, b in enumerate(old_words):
+            shared = len(a & b)
+            if shared:
+                candidates.append((-shared / len(a | b), abs(u.pos - gone[j].pos), i, j))
+    candidates.sort()
+    out: dict[tuple, _Unit] = {}
+    taken: set[int] = set()
+    for _share, _apart, i, j in candidates:
+        if made[i].where in out or j in taken:
+            continue
+        out[made[i].where] = gone[j]
+        taken.add(j)
     return out
 
 
 def _made_by_edit(now: Places, before: Places):
-    """``where -> bool``: did the edit make that place? A paragraph or a line
-    whose words the file did not hold before; a table cell of a table the
-    edit made, or, in a table it changed in place, whose words differ from
-    the same row and column of the table it was (:func:`_table_counterparts`:
-    a table is matched by its words, never by its number). A place of any
-    other kind, or one that cannot be found, is not."""
-    old_paragraphs = set(before.paragraphs.values())
-    old_lines = set(before.lines.values())
-    tables = _table_counterparts(now.tables, before.tables) if now.tables else {}
+    """``(where, key) -> bool``: did the edit ADD the figure ``key`` at that
+    place? Each paragraph, line and table row is one place, compared by its
+    words, never by its number (an edit that adds or takes away one moves
+    every later number):
 
-    def made(where: "dict[str, Any]") -> bool:
+    * a place whose words the file held before (anywhere) is left alone:
+      nothing in it links, a row the edit wrote again word for word in a
+      table it rebuilt included;
+    * the GATE: a figure links only when the places the edit rewrote hold
+      more copies of its value than the places it took away did, so a
+      figure the user's document already held, carried into what the edit
+      wrote (a paragraph with one word changed, a table turned into words or
+      into a bigger table), never links when the edit added no copy of it;
+    * a rewritten place is paired with the earlier place it was
+      (:func:`_pairs`), and its figure links only when that place did not
+      hold the same value (in a row of as many cells, the same column;
+      otherwise anywhere in it); a place paired with none is new.
+
+    A place of any other kind, or one that cannot be found, is not."""
+    new_units, old_units = _units(now), _units(before)
+    old_same = {u.same for u in old_units}
+    new_same = {u.same for u in new_units}
+    made = [u for u in new_units if u.same not in old_same]
+    gone = [u for u in old_units if u.same not in new_same]
+    added = _copies(made)
+    for k, n in _copies(gone).items():
+        added[k] = added.get(k, 0) - n
+    pairs = _pairs(made, gone)
+    by_where = {u.where: u for u in made}
+
+    def made_fn(where: "dict[str, Any]", key: str) -> bool:
+        if pairs is None or added.get(key, 0) <= 0:
+            return False
+        col = 0
         if "paragraph" in where:
-            text = now.paragraphs.get(int(where["paragraph"]))
-            return text is not None and text not in old_paragraphs
-        if "table" in where and "row" in where and "col" in where:
-            t, r, c = int(where["table"]), int(where["row"]), int(where["col"])
-            rows = now.tables.get(t) or ()
-            if not (0 < r <= len(rows) and 0 < c <= len(rows[r - 1])):
-                return False
-            was = tables.get(t, _LEFT)
-            if was is _LEFT:
-                return False
-            return was is None or was[r - 1][c - 1] != rows[r - 1][c - 1]
-        if "line" in where:
-            text = now.lines.get(int(where["line"]))
-            return text is not None and text not in old_lines
-        return False
+            at: tuple = ("p", int(where["paragraph"]))
+        elif "table" in where and "row" in where and "col" in where:
+            at = ("t", int(where["table"]), int(where["row"]))
+            col = int(where["col"])
+        elif "line" in where:
+            at = ("l", int(where["line"]))
+        else:
+            return False
+        u = by_where.get(at)
+        if u is None or (col and not 0 < col <= len(u.cells)):
+            return False
+        was = pairs.get(at)
+        if was is None:
+            return True
+        if col and was.where[0] == "t" and len(was.cells) == len(u.cells):
+            held = _keys(was.cells[col - 1])
+        else:
+            held = set().union(*(_keys(c) for c in was.cells))
+        return key not in held
 
-    return made
+    return made_fn
+
+
+def _held_by_cell(before: Places):
+    """``(where, key) -> bool`` for a workbook: did the call add ``key`` at
+    that cell? Not when the cell held the same value before the write."""
+    cells = before.cells or {}
+
+    def made_fn(where: "dict[str, Any]", key: str) -> bool:
+        return key not in cells.get((str(where.get("sheet") or ""), str(where.get("cell") or "")), ())
+
+    return made_fn
 
 
 # --------------------------------------------------------------------------- #
@@ -377,9 +491,11 @@ def build(path: "str | Path", turn_marks: "list[dict]", keys: "set[str] | None",
     and the record ids (at most :data:`sources.MAX_IDS_PER_LINK`). ``cells``
     (a workbook): only these ``(sheet, cell)`` the call wrote; ``keys`` None
     then means whatever those cells hold (a formula's result). ``before``
-    (an edit): the :class:`Places` of the file just before it, so only a
-    place the edit made links; None (they could not be read) links nothing.
-    ``read_from``: the bytes to read (a copy of exactly the bytes kept)."""
+    (a change): the :class:`Places` of the file just before it, so only a
+    figure the change added links (:func:`_made_by_edit`; in a workbook, a
+    cell that did not hold that value: :func:`_held_by_cell`); None (they
+    could not be read) links nothing. ``read_from``: the bytes to read (a
+    copy of exactly the bytes kept)."""
     from .sources import _places
 
     if (keys is None and cells is None) or before is None:
@@ -393,10 +509,15 @@ def build(path: "str | Path", turn_marks: "list[dict]", keys: "set[str] | None",
         return []
     made = None
     if before is not WHOLE_FILE:
-        now = place_texts(source)
-        if not isinstance(before, Places) or now is None:
+        if not isinstance(before, Places):
             return []
-        made = _made_by_edit(now, before)
+        if before.cells is not None:
+            made = _held_by_cell(before)
+        else:
+            now = place_texts(source)
+            if now is None:
+                return []
+            made = _made_by_edit(now, before)
     out: list[dict[str, Any]] = []
     for m in figures_in_file(source):
         if m.key not in want:
@@ -404,7 +525,7 @@ def build(path: "str | Path", turn_marks: "list[dict]", keys: "set[str] | None",
         where = _clean_place(m.locator)
         if cells is not None and (str(where.get("sheet") or ""), str(where.get("cell") or "")) not in cells:
             continue
-        if made is not None and not made(where):
+        if made is not None and not made(where, m.key):
             continue
         out.append({"shown": m.shown, "key": m.key, "where": where, "ids": list(by_key[m.key])})
         if len(out) >= MAX_FIGURES:
@@ -448,8 +569,11 @@ def _now() -> str:
 
 _UNSET: Any = object()
 
-#: The folder name a copy of a written file's bytes is read from (in the
-#: system's temp folder; :func:`keep`).
+#: The folder of its own, in the system's temp folder, that holds the copies
+#: of written files' bytes (:func:`keep`). Only this folder is ever looked
+#: through: the temp folder itself can hold a million entries.
+COPY_FOLDER = "ij-links"
+#: The name of each copy's folder inside it.
 COPY_PREFIX = "ij-links-"
 #: A copy folder Windows would not let go of (a scanner or a reader still
 #: held the copy) is removed by a later write once it is this old.
@@ -461,7 +585,10 @@ _last_sweep = [0.0]
 
 
 def _copy_root() -> str:
-    return tempfile.gettempdir()
+    """:data:`COPY_FOLDER` in the system's temp folder, made when missing."""
+    root = os.path.join(tempfile.gettempdir(), COPY_FOLDER)
+    os.makedirs(root, exist_ok=True)
+    return root
 
 
 def _remove_copy(folder: str) -> None:
@@ -478,10 +605,11 @@ def _remove_copy(folder: str) -> None:
 
 
 def _sweep_copies(*, now: "float | None" = None) -> int:
-    """Remove the copy folders (``ij-links-*`` in the temp folder, and only
-    those) older than :data:`STALE_COPY_SECONDS`: one a write could not
-    remove when it was done. At most once every :data:`COPY_SWEEP_EVERY`
-    seconds. Returns how many were removed. Never raises."""
+    """Remove the copy folders (``ij-links-*`` in :func:`_copy_root`, and
+    only those; the temp folder itself is never looked through) older than
+    :data:`STALE_COPY_SECONDS`: one a write could not remove when it was
+    done. At most once every :data:`COPY_SWEEP_EVERY` seconds. Returns how
+    many were removed. Never raises."""
     import shutil
     import time
 
@@ -731,6 +859,7 @@ def link_lines(text: str, found: "list[dict[str, Any]]", *, first_line: int = 1)
 
 __all__ = [
     "MAX_FIGURES", "MAX_SIDECAR_BYTES", "MAX_VERSIONS", "SIDECAR_KIND", "SIDECAR_SUFFIX", "WHOLE_FILE", "WRITERS",
-    "Places", "after_undo", "after_undo_of", "build", "clean", "figures_in_file", "keep", "kept_words",
+    "Places", "after_undo", "after_undo_of", "before_write", "build", "clean", "figures_in_file", "keep",
+    "kept_words",
     "link_lines", "linkable_keys", "links_for", "place_texts", "sidecar_path", "written_keys",
 ]

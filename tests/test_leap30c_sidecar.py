@@ -10,8 +10,10 @@ comes only from the record (never from a model's words): a link a model put
 in the content is turned back into its words before the write (checked in
 the file's BYTES: a reader's text never shows a hyperlink's address), a
 figure the turn never read is not linked, and a figure the user's document
-already held is never linked. Each door cleans and keys on its worker
-thread, never on the daemon's loop.
+already held is not linked where the change left it, nor where the change
+carried it into what it wrote without adding a copy (each case of that kind
+pinned below). Each door cleans and keys on its worker thread, never on the
+daemon's loop.
 
 ``GET /documents/preview`` and ``GET /documents/blocks`` hand the page the
 links for the file's bytes NOW, each id checked against the record; a file
@@ -447,8 +449,8 @@ def test_an_edit_that_turns_a_table_into_words_never_links_a_later_table_it_left
 
 @pytest.mark.parametrize("scoped", (True, False), ids=("canvas", "operations"))
 def test_a_table_replaced_by_a_bigger_one_links_its_new_cells(tmp_path, client, scoped):
-    """A table replaced by one of another size is a table the edit made:
-    its cells are the edit's, the row it added included."""
+    """A table replaced by one of another size: the row whose words the
+    edit changed links its new figure, and the row it added would too."""
     platform = client.app.state.platform
     turn = SourceTurn(engine=platform.engine)
     marks = _read_statement(tmp_path, platform, turn)
@@ -482,6 +484,184 @@ def test_a_table_changed_in_place_beside_a_new_table_links_only_the_cell_it_set(
         ("3,500.00", (("col", 2), ("row", 2), ("table", 1)), (marks["3500"]["id"],)),
         ("48,210.00", (("col", 2), ("row", 3), ("table", 2)), (marks["48210"]["id"],)),
     ])
+
+
+# A figure the user's document already held, carried into what a change
+# rewrote, is the user's: each case of that kind, one test each.
+def _links(out: Path) -> list:
+    path = doc_links.sidecar_path(out)
+    if not path.exists() or file_hash(out) not in _sidecar(out)["written"]:
+        return []
+    return sorted((tuple(sorted(f["where"].items())), tuple(f["ids"])) for f in _entry(out)["figures"])
+
+
+@pytest.mark.parametrize("scoped", (True, False), ids=("canvas", "operations"))
+def test_a_table_rebuilt_with_a_row_added_never_links_the_rows_it_wrote_again(tmp_path, client, scoped):
+    """The usual "add a row" change on the canvas: the table is written
+    again with one more row, and the user's own row, written again word for
+    word, holds the same value as the new row. Only the new row links."""
+    platform = client.app.state.platform
+    turn = SourceTurn(engine=platform.engine)
+    marks = _read_statement(tmp_path, platform, turn)
+    pay = _doc_of(tmp_path / "pay.docx", ["Pay", [["Item", "Amount"], ["Fee", "48,210.00"]]])
+    out = _replace_block(platform, _ctx(tmp_path, platform, turn), pay, "t:1",
+                         "| Item | Amount |\n|---|---|\n| Fee | 48,210.00 |\n| Wages | 48,210.00 |", scoped)
+    assert _links(out) == [((("col", 2), ("row", 3), ("table", 1)), (marks["48210"]["id"],))]
+
+
+@pytest.mark.parametrize("scoped", (True, False), ids=("canvas", "operations"))
+def test_a_table_rebuilt_with_a_row_taken_away_links_only_the_row_it_changed(tmp_path, client, scoped):
+    """The reverse: one row taken away and one filled in. The user's row
+    left as it was never links; the row filled in does."""
+    platform = client.app.state.platform
+    turn = SourceTurn(engine=platform.engine)
+    marks = _read_statement(tmp_path, platform, turn)
+    pay = _doc_of(tmp_path / "pay.docx", [
+        "Pay", [["Item", "Amount"], ["Fee", "48,210.00"], ["Wages", "TBD"], ["Other", "5.00"]]])
+    out = _replace_block(platform, _ctx(tmp_path, platform, turn), pay, "t:1",
+                         "| Item | Amount |\n|---|---|\n| Fee | 48,210.00 |\n| Wages | 48,210.00 |", scoped)
+    assert _links(out) == [((("col", 2), ("row", 3), ("table", 1)), (marks["48210"]["id"],))]
+
+
+@pytest.mark.parametrize("scoped", (True, False), ids=("canvas", "operations"))
+def test_a_row_written_twice_word_for_word_never_links(tmp_path, client, scoped):
+    """A row whose words the document already held, written again (here a
+    second copy), is never linked: the user's words are not the edit's."""
+    platform = client.app.state.platform
+    turn = SourceTurn(engine=platform.engine)
+    _read_statement(tmp_path, platform, turn)
+    pay = _doc_of(tmp_path / "pay.docx", ["Pay", [["Item", "Amount"], ["Fee", "48,210.00"]]])
+    out = _replace_block(platform, _ctx(tmp_path, platform, turn), pay, "t:1",
+                         "| Item | Amount |\n|---|---|\n| Fee | 48,210.00 |\n| Fee | 48,210.00 |", scoped)
+    assert extract_text(out).count("48,210.00") == 2
+    assert _links(out) == []
+
+
+def test_a_word_changed_in_the_users_paragraph_never_links_its_figure(tmp_path, client):
+    """One edit fills in "Wages: TBD" with the figure it read AND changes a
+    word in the user's own "Ref 48,210.00 TBC": that paragraph is rewritten,
+    but its figure was the user's. Only the paragraph filled in links."""
+    platform = client.app.state.platform
+    turn = SourceTurn(engine=platform.engine)
+    marks = _read_statement(tmp_path, platform, turn)
+    _letter(tmp_path / "letter.docx")
+    res = _invoke(platform, "docx_edit", {"path": "letter.docx", "operations": [
+        {"op": "replace", "find": "Wages: TBD", "replace": "Wages: 48,210.00"},
+        {"op": "replace", "find": "TBC", "replace": "to be confirmed"},
+    ]}, _ctx(tmp_path, platform, turn))
+    assert res.ok, res.error
+    out = tmp_path / "letter (edited).docx"
+    assert "Ref 48,210.00 to be confirmed" in extract_text(out)
+    assert _links(out) == [((("paragraph", _paragraph_of(out, "Wages:")),), (marks["48210"]["id"],))]
+
+
+def test_a_new_paragraph_before_the_users_rewritten_one_is_the_one_that_links(tmp_path, client):
+    """A paragraph added AND a word changed in the user's paragraph after
+    it: the rewritten paragraph is paired with the one it was by its words,
+    never by order, so the new paragraph links and the user's does not."""
+    platform = client.app.state.platform
+    turn = SourceTurn(engine=platform.engine)
+    marks = _read_statement(tmp_path, platform, turn)
+    _doc_of(tmp_path / "letter.docx", ["Dear reader,", "Ref 48,210.00 TBC"])
+    res = _invoke(platform, "docx_edit", {"path": "letter.docx", "operations": [
+        {"op": "insert_after", "anchor": "Dear reader", "text": "Wages 48,210.00 this year."},
+        {"op": "replace", "find": "TBC", "replace": "to be confirmed"},
+    ]}, _ctx(tmp_path, platform, turn))
+    assert res.ok, res.error
+    out = tmp_path / "letter (edited).docx"
+    assert _links(out) == [((("paragraph", _paragraph_of(out, "Wages")),), (marks["48210"]["id"],))]
+
+
+def test_a_figure_the_edit_moved_from_one_paragraph_to_another_never_links(tmp_path, client):
+    """The user's figure taken out of one paragraph and put in another: the
+    edit added no copy of the value, so it never links, whichever earlier
+    paragraph the rewritten one is paired with."""
+    platform = client.app.state.platform
+    turn = SourceTurn(engine=platform.engine)
+    _read_statement(tmp_path, platform, turn)
+    _doc_of(tmp_path / "letter.docx", ["Fee: 48,210.00", "Wages: TBD"])
+    res = _invoke(platform, "docx_edit", {"path": "letter.docx", "operations": [
+        {"op": "replace", "find": "Fee: 48,210.00", "replace": "Fee: see below"},
+        {"op": "replace", "find": "Wages: TBD", "replace": "Wages: TBD; fee 48,210.00"},
+    ]}, _ctx(tmp_path, platform, turn))
+    assert res.ok, res.error
+    out = tmp_path / "letter (edited).docx"
+    assert "fee 48,210.00" in extract_text(out)
+    assert _links(out) == []
+
+
+def test_a_cell_whose_words_changed_keeps_the_users_figure_unlinked(tmp_path, client):
+    """In a table changed in place, a cell whose words the edit changed but
+    which held the same value is the user's; the cell filled in links. In a
+    row of as many cells as before, a cell is compared with the same column
+    only: the value next to it does not stop it linking."""
+    platform = client.app.state.platform
+    turn = SourceTurn(engine=platform.engine)
+    marks = _read_statement(tmp_path, platform, turn)
+    _doc_of(tmp_path / "pay.docx", ["Pay", [
+        ["Item", "Amount", "Paid"], ["Fee", "48,210.00", "TBD"], ["Wages", "TBD", "no"]]])
+    res = _invoke(platform, "docx_edit", {"path": "pay.docx", "operations": [
+        {"op": "set_cell", "table": 1, "row": 2, "column": 2, "value": "48,210.00 due"},
+        {"op": "set_cell", "table": 1, "row": 2, "column": 3, "value": "48,210.00"},
+        {"op": "set_cell", "table": 1, "row": 3, "column": 2, "value": "48,210.00"},
+    ]}, _ctx(tmp_path, platform, turn))
+    assert res.ok, res.error
+    out = tmp_path / "pay (edited).docx"
+    assert _links(out) == sorted([
+        ((("col", 3), ("row", 2), ("table", 1)), (marks["48210"]["id"],)),
+        ((("col", 2), ("row", 3), ("table", 1)), (marks["48210"]["id"],)),
+    ])
+
+
+@pytest.mark.parametrize("scoped", (True, False), ids=("canvas", "operations"))
+@pytest.mark.parametrize("parts,block,markdown", (
+    (["Pay", [["Item", "Amount"], ["Fee", "48,210.00"]]], "t:1", "Fee came to 48,210.00 this year."),
+    (["Pay", "Fee 48,210.00 paid"], "p:2", "| Item | Amount |\n|---|---|\n| Fee | 48,210.00 |"),
+), ids=("table-into-words", "words-into-a-table"))
+def test_the_users_figure_carried_into_another_kind_of_block_never_links(
+        tmp_path, client, scoped, parts, block, markdown):
+    """A table turned into words, or words into a table, carrying the
+    user's own figure: the edit added no copy of it, so it never links."""
+    platform = client.app.state.platform
+    turn = SourceTurn(engine=platform.engine)
+    _read_statement(tmp_path, platform, turn)
+    pay = _doc_of(tmp_path / "pay.docx", parts)
+    out = _replace_block(platform, _ctx(tmp_path, platform, turn), pay, block, markdown, scoped)
+    assert "48,210.00" in extract_text(out)
+    assert _links(out) == []
+
+
+def test_a_markdown_line_rewritten_keeps_the_users_figure_unlinked(tmp_path, client):
+    """The same in a markdown file changed on the canvas: of two lines
+    rewritten, only the one the change filled in links."""
+    platform = client.app.state.platform
+    turn = SourceTurn(engine=platform.engine)
+    marks = _read_statement(tmp_path, platform, turn)
+    md = tmp_path / "letter.md"
+    md.write_text("Wages: TBD\n\nRef 48,210.00 TBC\n", encoding="utf-8")
+    res = _invoke(platform, "docx_edit", {"path": "letter.md", "scope_blocks": ["l:1-1", "l:3-3"], "operations": [
+        {"op": "replace_block", "block": "l:1-1", "markdown": "Wages: 48,210.00"},
+        {"op": "replace_block", "block": "l:3-3", "markdown": "Ref 48,210.00 to be confirmed"},
+    ]}, _ctx(tmp_path, platform, turn))
+    assert res.ok, res.error
+    assert md.read_text(encoding="utf-8") == "Wages: 48,210.00\n\nRef 48,210.00 to be confirmed\n"
+    assert _links(md) == [((("line", 1),), (marks["48210"]["id"],))]
+
+
+def test_past_the_pairs_it_weighs_a_rewritten_place_links_nothing(tmp_path, client, monkeypatch):
+    """Too many rewritten and earlier places to weigh: no rewritten place
+    links (never a link the user's own figure does not deserve)."""
+    platform = client.app.state.platform
+    turn = SourceTurn(engine=platform.engine)
+    _read_statement(tmp_path, platform, turn)
+    _letter(tmp_path / "letter.docx")
+    monkeypatch.setattr(doc_links, "MAX_PAIRS", 1)
+    res = _invoke(platform, "docx_edit", {"path": "letter.docx", "operations": [
+        {"op": "replace", "find": "Wages: TBD", "replace": "Wages: 48,210.00"},
+        {"op": "replace", "find": "TBC", "replace": "to be confirmed"},
+    ]}, _ctx(tmp_path, platform, turn))
+    assert res.ok, res.error
+    assert _links(tmp_path / "letter (edited).docx") == []
 
 
 def test_a_canvas_change_of_a_selected_part_keeps_its_links(tmp_path, client):
@@ -553,6 +733,25 @@ def test_excel_apply_spec_links_only_the_cells_it_wrote(tmp_path, client):
     figs = _entry(tmp_path / "summary.xlsx")["figures"]
     assert [(f["where"], f["ids"]) for f in figs] == [({"sheet": "Summary", "cell": "B2"}, [marks["48210"]["id"]])]
     assert _entry(tmp_path / "summary.xlsx")["made_by"] == "excel_apply_spec"
+
+
+def test_excel_apply_spec_never_links_a_cell_that_already_held_the_value(tmp_path, client):
+    """A cell the spec writes again that already held the same value (typed
+    in, or a formula's kept result) is the user's; a cell that held another
+    value links."""
+    platform = client.app.state.platform
+    turn = SourceTurn(engine=platform.engine)
+    marks = _read_statement(tmp_path, platform, turn)
+    ctx = _ctx(tmp_path, platform, turn)
+    # The user's workbook: B2 typed in, B3 a formula with its result kept.
+    assert _invoke(platform, "write_document", {"path": "summary.xlsx", "content": {"sheets": {"Summary": [
+        ["Item", "Amount"], ["Wages", 48210], ["Fee", "=48000+210"], ["Bonus", 1]]}}}, ctx).ok
+    doc_links.sidecar_path(tmp_path / "summary.xlsx").unlink()
+    res = _invoke(platform, "excel_apply_spec", {"path": "summary.xlsx", "spec": {"sheet": "Summary", "cells": {
+        "B2": {"formula": "=48000+210"}, "B3": {"formula": "=48000+210"}, "B4": {"formula": "=48210"}}}}, ctx)
+    assert res.ok, res.error
+    assert [(f["where"], f["ids"]) for f in _entry(tmp_path / "summary.xlsx")["figures"]] == [
+        ({"sheet": "Summary", "cell": "B4"}, [marks["48210"]["id"]])]
 
 
 def test_excel_apply_spec_writes_a_figure_link_in_its_spec_as_words(tmp_path, client):
@@ -661,6 +860,46 @@ def test_a_copy_that_could_not_be_removed_is_logged_and_removed_by_a_later_write
     assert sorted(p.name for p in root.iterdir()) == ["ij-other"]
 
 
+def test_the_copies_have_a_folder_of_their_own_and_only_it_is_looked_through(tmp_path, client, monkeypatch):
+    """The system's temp folder can hold a million entries: the copies are
+    made in a folder of their own inside it, and a write's sweep looks
+    through that folder only, never the temp folder itself."""
+    import os
+    import tempfile
+
+    temp = tmp_path / "system-temp"
+    temp.mkdir()
+    (temp / "someone-elses-file.tmp").write_text("x", encoding="utf-8")
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(temp))
+    monkeypatch.setattr(doc_links, "_last_sweep", [0.0])
+    scanned: list[str] = []
+    made: list[str] = []
+    real_scandir, real_mkdtemp = os.scandir, tempfile.mkdtemp
+
+    def scandir(path=".", *a, **kw):
+        scanned.append(os.path.normcase(os.path.abspath(str(path))))
+        return real_scandir(path, *a, **kw)
+
+    def mkdtemp(*a, **kw):
+        out = real_mkdtemp(*a, **kw)
+        made.append(out)
+        return out
+
+    monkeypatch.setattr(os, "scandir", scandir)
+    monkeypatch.setattr(tempfile, "mkdtemp", mkdtemp)
+    platform = client.app.state.platform
+    turn = SourceTurn(engine=platform.engine)
+    _read_statement(tmp_path, platform, turn)
+    assert _invoke(platform, "write_document", {"path": "pay.md", "content": "Wages 48,210.00 in all.\n"},
+                   _ctx(tmp_path, platform, turn)).ok
+    own = temp / doc_links.COPY_FOLDER
+    assert [f["shown"] for f in _entry(tmp_path / "pay.md")["figures"]] == ["48,210.00"]
+    assert made and all(Path(m).parent == own for m in made), made
+    assert os.path.normcase(os.path.abspath(str(own))) in scanned
+    assert os.path.normcase(os.path.abspath(str(temp))) not in scanned
+    assert sorted(p.name for p in temp.iterdir()) == [doc_links.COPY_FOLDER, "someone-elses-file.tmp"]
+
+
 def test_no_door_cleans_or_keys_on_the_event_loop(tmp_path, client, monkeypatch):
     """Cleaning and keying walk every string of what a call wrote (a
     40,000-row workbook is a second of work): each door does them on its
@@ -686,7 +925,7 @@ def test_no_door_cleans_or_keys_on_the_event_loop(tmp_path, client, monkeypatch)
 
         monkeypatch.setattr(doc_links, name, wrapped)
 
-    for name in ("clean", "written_keys", "linkable_keys", "place_texts", "figures_in_file"):
+    for name in ("clean", "written_keys", "linkable_keys", "place_texts", "figures_in_file", "before_write"):
         watch(name)
     link = f"[48,210.00](#source/{FORGED})"
     assert _invoke(platform, "write_document", {"path": "report.docx", "content": f"Wages {link}.",
@@ -700,7 +939,7 @@ def test_no_door_cleans_or_keys_on_the_event_loop(tmp_path, client, monkeypatch)
     assert _invoke(platform, "excel_apply_spec", {"path": "book.xlsx", "spec": {
         "sheet": "Pay", "cells": {"B2": {"formula": "=48210"}}}}, ctx).ok
     assert on_loop == []
-    assert {"clean", "written_keys", "linkable_keys", "place_texts", "figures_in_file"} <= set(calls), calls
+    assert {"clean", "written_keys", "linkable_keys", "place_texts", "figures_in_file", "before_write"} <= set(calls), calls
 
 
 # --------------------------------------------------------------------------- #

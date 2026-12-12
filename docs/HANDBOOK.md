@@ -157,17 +157,23 @@ linked the same way.
 
 **Good to know.**
 
-- Only a figure Iron Jarvis has a record of in that turn and then wrote is
-  linked: one it read from a file, or a total it worked out with its
-  calculator (pressing that one shows **How this was worked out**). A figure
-  it rounded or wrote itself stays plain, and a link the model writes is
-  turned back into plain words before it reaches the file.
-- When Iron Jarvis changes a document rather than writing it new, only what
-  the change wrote is linked: in a workbook the cells it filled in, in a
-  Word document the paragraphs and table cells it changed. A figure in a
-  paragraph or cell the change left alone is never linked, even when it is
-  the same number, and even when the change moved its table further up or
-  down the document.
+- A figure is linked only when Iron Jarvis has a record of it in that turn
+  and wrote that number into the document: one it read from a file, or a
+  total it worked out with its calculator (pressing that one shows **How
+  this was worked out**). A figure it rounded or wrote itself stays plain,
+  and a link the model writes is turned back into plain words before it
+  reaches the file.
+- When Iron Jarvis changes a document rather than writing it new, only a
+  number the change added is linked: in a workbook, a cell it filled in that
+  did not already hold that number; in a Word document or a markdown file, a
+  paragraph, line or table cell it wrote. A number the document already held
+  is not linked where the change left it, even when the change moved its
+  table further up or down the document. Nor is it linked where the change
+  wrote it again without adding a copy: a table rebuilt with a row added or
+  taken away, a paragraph with one word changed, a table turned into words
+  or words into a table.
+- Writing a document over one that was there counts as writing it new:
+  every number it wrote that it has a record of is linked.
 - The file beside it links only the document exactly as Iron Jarvis wrote
   it. Change the document afterwards (you edit it, or another tool writes
   it) and its links are no longer shown. **Undo** keeps that file in step:
@@ -183,7 +189,12 @@ linked the same way.
 - Not yet: writing a plain file, editing the document open in Word and
   converting a document keep no links; a panel of agents is not linked; a
   document written by an agent run that has no chat keeps its links for two
-  days; a run's own page shows its result without links.
+  days; a run's own page shows its result without links. A number a change
+  writes into a paragraph, line or cell that already held it stays plain.
+  When one change adds a number AND rewrites a nearby paragraph or row that
+  already held the same number, the link can land on that paragraph or row
+  instead of the new one. A change that rewrites several hundred paragraphs
+  or rows at once may link nothing in what it rewrote.
 - A reply sent to your phone has no links, and neither has a run's line in a
   conversation with your phone.
 
