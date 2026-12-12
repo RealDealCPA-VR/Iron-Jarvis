@@ -1,0 +1,687 @@
+"""Hold to talk (next leaps 37-c, R5.30): down opens, up sends.
+
+Hold the talk key in any program, talk while it is down, let go to send what
+was heard. Electron's global keys report a press and never a release, so key
+UP needs a low-level keyboard hook (``uiohook-napi``). The master plan's calm
+note: THE KEYBOARD HOOK LOADS ONLY WHILE HOLD TO TALK IS ON, WHICH STARTS OFF.
+The hook hears every key the system hears; the shell acts on the talk key's
+own key and returns at once for any other (nothing read past its number,
+kept, counted or logged). A tap still works as the press-twice key, and if
+the hook cannot load, the press-twice key keeps working and Settings and the
+doctor say why.
+
+House idiom (``test_leap37b_talk_key.py``): the shipped functions are LIFTED
+out of ``desktop/main.js`` and run under node against stand-ins, never copied.
+"""
+
+from __future__ import annotations
+
+import importlib
+import json
+import subprocess
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+
+from iron_jarvis.core.config import Config, is_secret_config_key
+from iron_jarvis.daemon.app import create_app
+from iron_jarvis.settings import schema
+from tests.test_desktop_idle_v1333 import _decl, _lift, _run, _src, requires_node
+from tests.test_leap37b_talk_key import _PRESS, _press_lifted
+
+ROOT = Path(__file__).resolve().parents[1]
+# ``from iron_jarvis.onboarding import doctor`` hands back the doctor
+# FUNCTION (the package re-exports it), not the module.
+doctor = importlib.import_module("iron_jarvis.onboarding.doctor")
+
+
+def _read(rel: str) -> str:
+    return (ROOT / rel).read_text(encoding="utf-8").replace("\r\n", "\n")
+
+
+def _hold_decls() -> list[str]:
+    return [
+        _decl("TALK_HOLD_SETTING"),
+        _decl("WAKE_WORD_SETTING"),
+        _decl("EMERGENCY_STOP_SETTING"),
+        _decl("TALK_HOLD_KEYCODES"),
+        _decl("TALK_HOLD_MIN_MS"),
+        _decl("TALK_HOOK_GRACE_MS"),
+        _decl("holdState"),
+        _decl("_keyHook"),
+        _decl("_keyHookHandlers"),
+        _decl("_holdReported"),
+    ]
+
+
+def _hold_funcs() -> list[str]:
+    return [
+        _lift("function talkHoldCodes("),
+        _lift("function talkHoldMatch("),
+        _lift("function onTalkHookEvent("),
+        _lift("function releaseTalkKey("),
+        _lift("function holdTapped("),
+        _lift("function talkShortcutPressed("),
+        _lift("function quickAskHeld("),
+        _lift("function loadKeyHook("),
+        _lift("function holdFailed("),
+        _lift("function startKeyHook("),
+        _lift("function stopKeyHook("),
+        _lift("function writeHoldReport("),
+        _lift("function applyTalkHold("),
+    ]
+
+
+# ---------------------------------------------------------------------------
+# The hook loads only while Hold to talk is on (and a talk key is picked)
+# ---------------------------------------------------------------------------
+
+_LOAD = """
+const fs = require("fs");
+const path = require("path");
+const HOME = process.argv[2];
+const requested = [];
+let failLoad = false;
+const hook = {
+  listeners: { keydown: [], keyup: [] }, starts: 0, stops: 0,
+  on(ev, fn) { (this.listeners[ev] = this.listeners[ev] || []).push(fn); },
+  removeListener(ev, fn) { this.listeners[ev] = (this.listeners[ev] || []).filter((f) => f !== fn); },
+  start() { this.starts += 1; },
+  stop() { this.stops += 1; },
+};
+function fakeRequire(name) {
+  requested.push(name);
+  if (name !== "uiohook-napi") throw new Error("unexpected require " + name);
+  if (failLoad) throw new Error("Cannot find module 'uiohook-napi'");
+  return { uIOhook: hook, UiohookKey: { Space: 57 } };
+}
+(function (require) {
+  const logs = [];
+  function desktopLog(...a) { logs.push(a.join(" ")); }
+  function updateChannelHome() { return HOME; }
+  function globalConfigFile() { return path.join(HOME, "no-global.toml"); }
+  let presses = 0;
+  function pressTalkKey() { presses += 1; return "open"; }
+  function liveQuickAnswer() { return null; }
+  function sendToQuickAnswer() { return false; }
+  let quickHeld = false;
+  let quickListenWanted = false;
+  let quickListenActive = false;
+  let quickMicOpen = false;
+  let quickStopPending = false;
+  const hotkeyState = { talk: null, talkChoice: null };
+  __LIFTED__
+  const write = (text) => fs.writeFileSync(path.join(HOME, "config.toml"), text);
+  const report = () => { try { return JSON.parse(fs.readFileSync(path.join(HOME, "hold-to-talk.json"), "utf8")); } catch { return null; } };
+  const snap = () => ({
+    requested: requested.length, starts: hook.starts, stops: hook.stops,
+    downs: hook.listeners.keydown.length, ups: hook.listeners.keyup.length,
+    state: { wanted: holdState.wanted, live: holdState.live, why: holdState.why },
+    report: report(),
+  });
+  const out = {};
+  // Never turned on: nothing is required, nothing is put in, nothing written.
+  write("other = 1\\n");
+  out.read = [readVoiceSwitches(HOME).hold];
+  applyTalkHold(readVoiceSwitches(HOME).hold);
+  out.off = snap();
+  // Hand edits that are not a real true never turn it on.
+  for (const v of ['"true"', "1", "yes", "True"]) {
+    write("talk_hold = " + v + "\\n");
+    out.read.push(readVoiceSwitches(HOME).hold);
+  }
+  // On, but no talk key picked: still nothing loaded; why says so.
+  write("talk_hold = true\\n");
+  out.read.push(readVoiceSwitches(HOME).hold);
+  applyTalkHold(readVoiceSwitches(HOME).hold);
+  out.noKey = snap();
+  // A talk key picked: loaded once, put in once, listening for down and up.
+  hotkeyState.talkChoice = "ctrl+alt+space";
+  hotkeyState.talk = "CommandOrControl+Alt+Space";
+  applyTalkHold(true);
+  applyTalkHold(true);
+  out.on = snap();
+  // Off: taken out, both listeners gone.
+  applyTalkHold(false);
+  out.offAgain = snap();
+  // On again: put in again, the module NOT required again.
+  applyTalkHold(true);
+  out.onAgain = snap();
+  // The talk key turned off: Hold to talk has no key, the hook goes.
+  hotkeyState.talkChoice = "off";
+  hotkeyState.talk = null;
+  applyTalkHold(true);
+  out.keyOff = snap();
+  console.log(JSON.stringify({ out, logs }));
+})(fakeRequire);
+"""
+
+
+@requires_node
+def test_the_hook_loads_only_while_hold_to_talk_is_on_and_a_talk_key_is_picked(tmp_path):
+    lifted = "\n".join(
+        _hold_decls() + [_lift("function desktopSwitchSetting("), _lift("function readVoiceSwitches("),
+                         _decl("TALK_KEY_ACCELERATORS"), _lift("function talkLadder(")] + _hold_funcs()
+    )
+    home = tmp_path / "home"
+    home.mkdir()
+    f = tmp_path / "load.js"
+    f.write_text(_LOAD.replace("__LIFTED__", lifted), encoding="utf-8")
+    proc = subprocess.run(["node", str(f), str(home)], capture_output=True, text=True, encoding="utf-8", timeout=60)
+    assert proc.returncode == 0, proc.stderr
+    got = json.loads(proc.stdout.strip().splitlines()[-1])
+    out = got["out"]
+    # Not set, and every hand edit that is not a literal true, is off.
+    assert out["read"] == [False, False, False, False, False, True]
+    # Off (the default): the module is never required and nothing is put in;
+    # not even the doctor's file is written.
+    assert out["off"]["requested"] == 0 and out["off"]["starts"] == 0
+    assert out["off"]["state"] == {"wanted": False, "live": False, "why": None}
+    assert out["off"]["report"] is None
+    # On with no talk key: still nothing loaded, and why says so.
+    assert out["noKey"]["requested"] == 0 and out["noKey"]["starts"] == 0
+    assert out["noKey"]["state"] == {"wanted": True, "live": False, "why": "no-key"}
+    assert out["noKey"]["report"]["on"] is True and out["noKey"]["report"]["why"] == "no-key"
+    # A key picked: required once, put in once, listening for down and up.
+    assert out["on"]["requested"] == 1 and out["on"]["starts"] == 1
+    assert out["on"]["downs"] == 1 and out["on"]["ups"] == 1
+    assert out["on"]["state"] == {"wanted": True, "live": True, "why": None}
+    assert out["on"]["report"]["live"] is True
+    # Off: taken out of the system, and its listeners with it.
+    assert out["offAgain"]["stops"] == 1 and out["offAgain"]["downs"] == 0 and out["offAgain"]["ups"] == 0
+    assert out["offAgain"]["state"]["live"] is False
+    assert out["offAgain"]["report"] == {**out["offAgain"]["report"], "on": False, "live": False}
+    # On again: put in again; the module is not required a second time.
+    assert out["onAgain"]["requested"] == 1 and out["onAgain"]["starts"] == 2 and out["onAgain"]["downs"] == 1
+    # The talk key turned off: the hook goes.
+    assert out["keyOff"]["stops"] == 2 and out["keyOff"]["state"] == {"wanted": True, "live": False, "why": "no-key"}
+    # The log says on and off, never a key.
+    assert any("Hold to talk is on" in line for line in got["logs"])
+
+
+_FAIL = """
+const fs = require("fs");
+const path = require("path");
+const HOME = process.argv[2];
+const requested = [];
+function fakeRequire(name) { requested.push(name); throw new Error("Cannot find module 'uiohook-napi'"); }
+(function (require) {
+  const logs = [];
+  function desktopLog(...a) { logs.push(a.join(" ")); }
+  function updateChannelHome() { return HOME; }
+  let presses = 0;
+  function pressTalkKey() { presses += 1; return "open"; }
+  function liveQuickAnswer() { return null; }
+  function sendToQuickAnswer() { return false; }
+  let quickHeld = false, quickListenWanted = false, quickListenActive = false, quickMicOpen = false, quickStopPending = false;
+  const hotkeyState = { talk: "CommandOrControl+Alt+Space", talkChoice: "ctrl+alt+space" };
+  __LIFTED__
+  const out = {};
+  out.started = applyTalkHold(true);
+  out.state = { live: holdState.live, why: holdState.why, detail: holdState.detail };
+  out.report = JSON.parse(fs.readFileSync(path.join(HOME, "hold-to-talk.json"), "utf8"));
+  // The press-twice key keeps working: the global key presses at once.
+  out.shortcut = talkShortcutPressed(1000);
+  out.presses = presses;
+  // Not tried again every 15 seconds with the same key ...
+  applyTalkHold(true);
+  applyTalkHold(true);
+  out.requestedSameKey = requested.length;
+  // ... but again once the key changes.
+  hotkeyState.talkChoice = "ctrl+alt+enter";
+  hotkeyState.talk = "CommandOrControl+Alt+Enter";
+  applyTalkHold(true);
+  out.requestedNewKey = requested.length;
+  out.logs = logs;
+  console.log(JSON.stringify(out));
+})(fakeRequire);
+"""
+
+
+@requires_node
+def test_a_hook_that_cannot_load_leaves_the_press_twice_key_and_says_why(tmp_path):
+    lifted = "\n".join(_hold_decls() + [_decl("TALK_KEY_ACCELERATORS"), _lift("function talkLadder(")] + _hold_funcs())
+    home = tmp_path / "home"
+    home.mkdir()
+    f = tmp_path / "fail.js"
+    f.write_text(_FAIL.replace("__LIFTED__", lifted), encoding="utf-8")
+    proc = subprocess.run(["node", str(f), str(home)], capture_output=True, text=True, encoding="utf-8", timeout=60)
+    assert proc.returncode == 0, proc.stderr
+    out = json.loads(proc.stdout.strip().splitlines()[-1])
+    assert out["started"] is False
+    assert out["state"]["live"] is False and out["state"]["why"] == "failed"
+    assert "uiohook-napi" in out["state"]["detail"]
+    # The doctor reads the same report.
+    assert out["report"]["on"] is True and out["report"]["live"] is False and out["report"]["why"] == "failed"
+    assert "uiohook-napi" in out["report"]["detail"]
+    # The global key presses as before (press twice).
+    assert out["shortcut"] == "open" and out["presses"] == 1
+    assert out["requestedSameKey"] == 1
+    assert out["requestedNewKey"] == 2
+
+
+# ---------------------------------------------------------------------------
+# Down opens, up sends; a tap keeps the press-twice rule; only the talk key
+# ---------------------------------------------------------------------------
+
+_HOLD_STEPS = """
+const hotkeyState = { talk: "CommandOrControl+Alt+Space", talkChoice: "ctrl+alt+space" };
+trayImageBase = { p: "TRAY", isEmpty() { return false; } };
+keepTrayTip(tray);
+holdState.live = true; // the hook is in (startKeyHook is pinned on its own)
+const ev = (win) => ({ senderFrame: { url: "http://localhost:8788/chat" }, sender: win.webContents });
+const page = (win, active, mic) => quickAskListening(ev(win), { active, mic });
+const key = (code, mods = {}) => ({ keycode: code, ctrlKey: !!mods.ctrl, altKey: !!mods.alt, shiftKey: !!mods.shift, metaKey: !!mods.meta });
+const TALK = key(57, { ctrl: true, alt: true });
+const out = {};
+// 1. Down (another program in front): Quick Ask opens listening, held.
+out.down = onTalkHookEvent("keydown", TALK, 1000);
+const win = built[0];
+out.loaded = win.webContents.loaded.slice();
+win.webContents.emit("did-finish-load");
+out.heldAsked = quickAskHeld(ev(win));
+out.heldOther = quickAskHeld({ senderFrame: { url: "http://localhost:8788/chat" }, sender: { id: "main" } });
+page(win, true, true);
+// The key repeats while it is held: nothing more happens.
+out.repeats = [onTalkHookEvent("keydown", TALK, 1030), onTalkHookEvent("keydown", TALK, 1060)];
+out.sentWhileHeld = win.webContents.sent.slice();
+// Up after a real hold: what was heard is sent.
+out.up = onTalkHookEvent("keyup", key(57), 2500);
+out.sentAfterUp = win.webContents.sent.slice();
+out.heldAfterUp = quickAskHeld(ev(win));
+page(win, false, false);
+// 2. A tap: the press is the same, and the press-twice rule goes on.
+out.tapDown = onTalkHookEvent("keydown", TALK, 5000);
+out.heldOnTap = quickAskHeld(ev(win));
+out.tapUp = onTalkHookEvent("keyup", key(57, { ctrl: true }), 5200);
+out.heldAfterTap = quickAskHeld(ev(win));
+out.sentAfterTap = win.webContents.sent.slice(out.sentAfterUp.length);
+page(win, true, true);
+// The next down is the second press: it sends on the way down ...
+out.secondDown = onTalkHookEvent("keydown", TALK, 8000);
+out.sentAfterSecond = win.webContents.sent.slice(out.sentAfterUp.length);
+page(win, false, false);
+// ... and its up sends nothing more.
+out.secondUp = onTalkHookEvent("keyup", key(57), 9500);
+out.sentAfterSecondUp = win.webContents.sent.slice(out.sentAfterUp.length);
+// 3. Let go before the page said it listens: the send is said again once it does.
+win.hide();
+out.lateDown = onTalkHookEvent("keydown", TALK, 12000);
+win.webContents.emit("did-finish-load"); // shown again once drawn
+out.lateUp = onTalkHookEvent("keyup", key(57), 13000);
+const before = win.webContents.sent.length;
+page(win, true, true);
+out.stopSaidAgain = win.webContents.sent.slice(before);
+page(win, false, false);
+// 4. The hook taken out while the key is down: it counts as let go.
+out.stopDown = onTalkHookEvent("keydown", TALK, 20000);
+page(win, true, true);
+const beforeStop = win.webContents.sent.length;
+_keyHook = { removeListener() {}, stop() {} };
+_keyHookHandlers = { down() {}, up() {} };
+stopKeyHook();
+out.sentOnStop = win.webContents.sent.slice(beforeStop);
+out.liveAfterStop = holdState.live;
+console.log(JSON.stringify(out));
+"""
+
+
+def _hold_steps_lifted() -> str:
+    # The 37-b press harness already carries holdState, the wake word's state
+    # and talkShortcutPressed (test_leap37b_talk_key._voice_37c).
+    return "\n".join(
+        [_press_lifted()]
+        + [_decl("TALK_HOLD_KEYCODES"), _decl("TALK_HOLD_MIN_MS"), _decl("_keyHook"), _decl("_keyHookHandlers")]
+        + [
+            _lift("function talkHoldCodes("),
+            _lift("function talkHoldMatch("),
+            _lift("function onTalkHookEvent("),
+            _lift("function releaseTalkKey("),
+            _lift("function holdTapped("),
+            _lift("function quickAskHeld("),
+            _lift("function stopKeyHook("),
+        ]
+    )
+
+
+@requires_node
+def test_down_opens_up_sends_and_a_tap_keeps_the_press_twice_rule(tmp_path):
+    prelude = _PRESS.split("__LIFTED__")[0]
+    script = prelude + _hold_steps_lifted() + "\n" + _HOLD_STEPS
+    out = _run(script, tmp_path, "hold")
+    listen = "http://localhost:8788/chat?new=1&compact=1&popout=1&listen=1"
+    # 1. Down opens Quick Ask listening (a new chat, compact, never quick=1),
+    # and the page hears the key is held: it sends on the release, not a pause.
+    assert out["down"] == "open"
+    assert out["loaded"] == [listen]
+    assert out["heldAsked"] is True
+    assert out["heldOther"] is False  # only the answer window's own frame is told
+    # The key's own repeats while held do nothing.
+    assert out["repeats"] == [None, None]
+    assert out["sentWhileHeld"] == []
+    # Up after the hold sends exactly what was heard: the second press's send.
+    assert out["up"] == "send"
+    assert out["sentAfterUp"] == ["quick-ask:stop-listening"]
+    assert out["heldAfterUp"] is False
+    # 2. A tap is the same press, then the page sends on a pause again.
+    assert out["tapDown"] == "listen"
+    assert out["heldOnTap"] is True
+    assert out["tapUp"] == "tap"
+    assert out["heldAfterTap"] is False
+    assert out["sentAfterTap"] == ["quick-ask:listen", "quick-ask:hold"]
+    # The next down is the second press: it sends on the way down, its up sends nothing.
+    assert out["secondDown"] == "send"
+    assert out["sentAfterSecond"] == ["quick-ask:listen", "quick-ask:hold", "quick-ask:stop-listening"]
+    assert out["secondUp"] is None
+    assert out["sentAfterSecondUp"] == out["sentAfterSecond"]
+    # 3. Let go before the page listened: the send is said again once it does.
+    assert out["lateDown"] == "open" and out["lateUp"] == "send"
+    assert out["stopSaidAgain"] == ["quick-ask:stop-listening"]
+    # 4. The hook taken out while the key is down: what was heard is sent.
+    assert out["stopDown"] == "listen"
+    assert out["sentOnStop"] == ["quick-ask:stop-listening"]
+    assert out["liveAfterStop"] is False
+
+
+_ONLY = """
+const hotkeyState = { talk: "CommandOrControl+Alt+Space", talkChoice: "ctrl+alt+space" };
+holdState.live = true;
+const key = (code, mods = {}) => ({ keycode: code, ctrlKey: !!mods.ctrl, altKey: !!mods.alt, shiftKey: !!mods.shift, metaKey: !!mods.meta });
+const others = [
+  ["keydown", key(30, { ctrl: true, alt: true })],            // Ctrl+Alt+A
+  ["keydown", key(57)],                                       // Space alone (typing)
+  ["keydown", key(57, { ctrl: true })],                       // Ctrl+Space
+  ["keydown", key(57, { alt: true })],                        // Alt+Space
+  ["keydown", key(57, { ctrl: true, alt: true, shift: true })], // not the key picked
+  ["keydown", key(57, { ctrl: true, alt: true, meta: true })],  // the Windows key too
+  ["keydown", key(28, { ctrl: true, alt: true })],            // Ctrl+Alt+Enter: another choice
+  ["keyup", key(57)],                                         // a Space let go, nothing held
+  ["keyup", key(30)],
+  ["keydown", { x: 10, y: 20 }],                              // no key at all
+  ["keydown", null],
+  ["mousemove", key(57, { ctrl: true, alt: true })],          // not a key event
+];
+const before = JSON.stringify(holdState);
+const out = { results: others.map(([t, e]) => onTalkHookEvent(t, e, 1000)), presses, logs: logs.length };
+out.stateKept = JSON.stringify(holdState) === before;
+// The Enter choice: both Enter keys are the key; Space is not.
+hotkeyState.talkChoice = "ctrl+alt+enter";
+hotkeyState.talk = "CommandOrControl+Alt+Enter";
+out.enter = [
+  onTalkHookEvent("keydown", key(57, { ctrl: true, alt: true }), 2000),
+  onTalkHookEvent("keydown", key(28, { ctrl: true, alt: true }), 2000),
+];
+holdState.down = false;
+out.numpadEnter = onTalkHookEvent("keydown", key(3612, { ctrl: true, alt: true }), 3000);
+holdState.down = false;
+// A key another program holds is that program's: the hook does nothing.
+hotkeyState.talk = null;
+out.taken = onTalkHookEvent("keydown", key(28, { ctrl: true, alt: true }), 4000);
+// The hook out: nothing.
+hotkeyState.talk = "CommandOrControl+Alt+Enter";
+holdState.live = false;
+out.notLive = onTalkHookEvent("keydown", key(28, { ctrl: true, alt: true }), 5000);
+out.presses = presses;
+console.log(JSON.stringify(out));
+"""
+
+
+@requires_node
+def test_the_hook_reports_only_the_configured_key(tmp_path):
+    lifted = "\n".join(
+        [_decl("TALK_HOLD_KEYCODES"), _decl("TALK_HOLD_MIN_MS"), _decl("holdState")]
+        + [_lift("function talkHoldCodes("), _lift("function talkHoldMatch("), _lift("function onTalkHookEvent(")]
+    )
+    script = (
+        "const logs = []; function desktopLog(...a) { logs.push(a.join(' ')); }\n"
+        "let presses = 0; function pressTalkKey() { presses += 1; return 'open'; }\n"
+        "function releaseTalkKey() { return 'send'; } function holdTapped() { return 'tap'; }\n"
+        + lifted + "\n" + _ONLY
+    )
+    out = _run(script, tmp_path, "only")
+    # Every other key, every other combination, and anything that is not a
+    # key event: nothing happens, nothing is kept, nothing is logged.
+    assert out["results"] == [None] * 12
+    assert out["stateKept"] is True
+    assert out["logs"] == 0
+    # The Enter choice takes both Enter keys and not Space.
+    assert out["enter"] == [None, "open"]
+    assert out["numpadEnter"] == "open"
+    # A key another program holds, or the hook out: nothing.
+    assert out["taken"] is None and out["notLive"] is None
+    assert out["presses"] == 2
+
+
+def test_the_hook_keys_are_the_talk_key_choices():
+    # Every talk key has its own key's number, and nothing else does.
+    acc = _decl("TALK_KEY_ACCELERATORS")
+    codes = _decl("TALK_HOLD_KEYCODES")
+    import re
+
+    choices = re.findall(r'"([a-z+]+)": "CommandOrControl\+', acc)
+    held = re.findall(r'"([a-z+]+)": \[', codes)
+    assert held == choices
+    # Space is 57, Enter 28 and the number pad's Enter 3612 (the hook's numbers).
+    assert '"ctrl+alt+space": [57]' in codes and '"ctrl+alt+enter": [28, 3612]' in codes
+
+
+# ---------------------------------------------------------------------------
+# The global key and the hook are one press
+# ---------------------------------------------------------------------------
+
+_ONE = """
+let presses = 0;
+function pressTalkKey() { presses += 1; return "open"; }
+const timers = [];
+function setTimeout(fn, ms) { const t = { fn, ms, unref() {} }; timers.push(t); return t; }
+__LIFTED__
+const out = {};
+// Without the hook it is the press it always was.
+out.noHook = talkShortcutPressed(1000);
+out.pressesNoHook = presses;
+holdState.live = true;
+// The hook reported the down just before: the hook has this press.
+holdState.lastDownAt = 2000;
+out.afterHook = talkShortcutPressed(2100);
+// While the key is held (the key repeating), nothing.
+holdState.down = true;
+out.whileDown = talkShortcutPressed(2600);
+holdState.down = false;
+// No word from the hook: after the grace it is an ordinary press, once even
+// when the key repeats.
+out.wait = talkShortcutPressed(5000);
+out.repeat = talkShortcutPressed(5030);
+out.timers = timers.length;
+timers[0].fn();
+out.pressesAfterWait = presses;
+// The hook's down comes a moment AFTER the global key: the hook has it.
+out.wait2 = talkShortcutPressed(9000);
+holdState.lastDownAt = 9100;
+timers[timers.length - 1].fn();
+out.pressesAfterLateHook = presses;
+out.grace = timers.map((t) => t.ms);
+console.log(JSON.stringify(out));
+"""
+
+
+@requires_node
+def test_the_global_key_and_the_hook_are_one_press(tmp_path):
+    lifted = "\n".join([_decl("TALK_HOOK_GRACE_MS"), _decl("holdState"), _lift("function talkShortcutPressed(")])
+    out = _run(_ONE.replace("__LIFTED__", lifted), tmp_path, "one")
+    assert out["noHook"] == "open" and out["pressesNoHook"] == 1
+    assert out["afterHook"] == "hook" and out["whileDown"] == "hook"
+    assert out["wait"] == "wait" and out["repeat"] == "wait" and out["timers"] == 1
+    assert out["pressesAfterWait"] == 2
+    assert out["wait2"] == "wait" and out["pressesAfterLateHook"] == 2
+    assert out["grace"] == [250, 250]
+
+
+# ---------------------------------------------------------------------------
+# The wiring: the key, start-up, quit, IPC, the preload, the build
+# ---------------------------------------------------------------------------
+
+
+def test_the_key_start_up_quit_ipc_and_preload_are_wired():
+    src = _src()
+    # The global key presses through the one function that knows the hook.
+    assert "registerLadder(ladder, () => talkShortcutPressed())" in _lift("function applyTalkKey(")
+    # Armed once at start-up, after the talk key.
+    assert src.count("installVoiceSwitches();") == 1
+    assert src.index("installTalkKey(); //") < src.index("installVoiceSwitches();")
+    # Quit takes the system's hook out.
+    at = src.index('app.on("will-quit"')
+    assert "stopKeyHook();" in src[at : at + 300]
+    # The page asks whether the key is held, sender-checked.
+    assert 'ipcMain.handle("quick-ask:held", (event) => quickAskHeld(event));' in src
+    held = _lift("function quickAskHeld(")
+    assert "isTrustedDashboardSender(event)" in held and "isFromQuickAnswer(event)" in held
+    # A refresh from Settings re-reads Hold to talk at once.
+    at = src.index('ipcMain.handle("talk-key:refresh"')
+    assert "syncVoiceSwitches();" in src[at : at + 300]
+    assert 'ipcMain.handle("voice-switches:refresh", (event) => voiceSwitchesRefresh(event));' in src
+    assert "isTrustedDashboardSender(event)" in _lift("function voiceSwitchesRefresh(")
+    # The module is required in ONE place, and only from startKeyHook's loader.
+    assert src.count('require("uiohook-napi")') == 1
+    assert 'require("uiohook-napi")' in _lift("function loadKeyHook(")
+    assert "loadKeyHook()" in _lift("function startKeyHook(")
+    # The shell's state carries Hold to talk for Settings.
+    assert "...voiceSwitchState()," in _lift("function shellState(")
+    pre = _read("desktop/preload.js")
+    at = pre.index("quickAsk: {")
+    block = pre[at : pre.index("\n  },", at)]
+    assert 'held: () => ipcRenderer.invoke("quick-ask:held"),' in block
+    assert 'ipcRenderer.on("quick-ask:hold", handler);' in block
+    assert 'refresh: () => ipcRenderer.invoke("voice-switches:refresh"),' in pre
+
+
+def test_the_build_carries_the_hook_outside_the_archive_and_fails_without_it(tmp_path):
+    pkg = json.loads(_read("desktop/package.json"))
+    assert pkg["dependencies"]["uiohook-napi"].startswith("^1.5")
+    b = pkg["build"]
+    assert "**/node_modules/uiohook-napi/**" in b["asarUnpack"]
+    # The prebuilt file ships as is: no rebuild of it for Electron (it uses
+    # the stable add-on interface), and pnpm never runs its build script.
+    assert b["npmRebuild"] is False
+    assert pkg["pnpm"]["ignoredBuiltDependencies"] == ["uiohook-napi"]
+    lock = _read("desktop/pnpm-lock.yaml")
+    assert "  uiohook-napi@1.5.5:\n    resolution:" in lock
+    # afterPack fails the BUILD when the native file is not unpacked.
+    app = tmp_path / "out"
+    bridge = app / "resources" / "bridge"
+    bridge.mkdir(parents=True)
+    (bridge / "ironjarvis-bridge.exe").write_bytes(b"MZ")
+    (bridge / "bridge-id.txt").write_text("a" * 64, encoding="utf-8")
+    script = (
+        "const a = require(process.argv[2]);\n"
+        "const ctx = { appOutDir: process.argv[3], electronPlatformName: 'win32', arch: 1 };\n"
+        "a.default(ctx).then(() => console.log(JSON.stringify({ ok: true, file: a.holdHookFile('X', 'win32', a.holdHookArch(1)) })),\n"
+        "  (e) => console.log(JSON.stringify({ ok: false, error: String(e.message), file: a.holdHookFile('X', 'win32', a.holdHookArch(1)) })));\n"
+    )
+    f = tmp_path / "pack.js"
+    f.write_text(script, encoding="utf-8")
+    proc = subprocess.run(
+        ["node", str(f), str(ROOT / "desktop" / "afterPack.js"), str(app)],
+        capture_output=True, text=True, encoding="utf-8", timeout=60,
+    )
+    assert proc.returncode == 0, proc.stderr
+    out = json.loads(proc.stdout.strip().splitlines()[-1])
+    assert out["ok"] is False and "Hold to talk" in out["error"]
+    # The build checks the same place the doctor looks.
+    suffix = ["app.asar.unpacked", "node_modules", "uiohook-napi", "prebuilds", "win32-x64", "uiohook-napi.node"]
+    assert Path(out["file"].replace("\\", "/")).parts[-len(suffix):] == tuple(suffix)
+    assert list(doctor.HOLD_HOOK_PARTS) == suffix[:4] and doctor.HOLD_HOOK_FILE == suffix[-1]
+
+
+# ---------------------------------------------------------------------------
+# The setting: off by default, asked before it goes on, Undo, the shell reads it
+# ---------------------------------------------------------------------------
+
+
+def test_the_setting_starts_off_asks_before_it_goes_on_and_is_never_a_secret(tmp_path):
+    d = schema.get("talk_hold")
+    assert d.type == "bool" and d.section == "Desktop app" and d.group == "system"
+    assert d.label == "Hold to talk"
+    assert not is_secret_config_key(d.key)  # a secret has no Undo
+    assert d.tier_for(True) == "ask-floor" and d.tier_for(False) == "allow"
+    assert "no other key is read or kept" in d.help
+    cfg = Config(home=tmp_path, project_root=tmp_path)
+    assert cfg.talk_hold is False
+    for v in ("yes", 1, "true"):
+        assert Config(home=tmp_path, project_root=tmp_path, talk_hold=v).talk_hold is False
+    assert Config(home=tmp_path, project_root=tmp_path, talk_hold=True).talk_hold is True
+
+
+@requires_node
+def test_turning_it_on_in_settings_is_what_the_shell_reads_and_undo_turns_it_off(tmp_path):
+    app = create_app(str(tmp_path / "root"))
+    home = app.state.platform.config.home
+    client = TestClient(app)
+    res = client.put("/settings/values", json={"values": {"talk_hold": True}})
+    assert res.status_code == 200, res.text
+    action = res.json().get("action_id")
+    assert action
+    script = (
+        "const fs = require('fs'); const path = require('path');\n"
+        + "\n".join([_decl("TALK_HOLD_SETTING"), _decl("WAKE_WORD_SETTING"), _decl("EMERGENCY_STOP_SETTING")])
+        + "\n" + _lift("function desktopSwitchSetting(") + _lift("function readVoiceSwitches(")
+        + "\nconsole.log(JSON.stringify(readVoiceSwitches(process.argv[2], '')));\n"
+    )
+    f = tmp_path / "read.js"
+    f.write_text(script, encoding="utf-8")
+
+    def shell_reads() -> dict:
+        proc = subprocess.run(["node", str(f), str(home)], capture_output=True, text=True, encoding="utf-8", timeout=60)
+        assert proc.returncode == 0, proc.stderr
+        return json.loads(proc.stdout.strip().splitlines()[-1])
+
+    assert shell_reads()["hold"] is True
+    undo = client.post(f"/undo/{action}")
+    assert undo.status_code == 200, undo.text
+    assert shell_reads()["hold"] is False
+
+
+# ---------------------------------------------------------------------------
+# The doctor: the build carries the hook, and what the desktop app reported
+# ---------------------------------------------------------------------------
+
+
+class _Platform:
+    def __init__(self, home: Path, on: bool) -> None:
+        self.config = Config(home=home, project_root=home, talk_hold=on)
+
+
+def test_the_doctor_says_whether_the_hook_is_in_the_build_and_whether_it_started(tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    exe = tmp_path / "Iron Jarvis" / "resources" / "daemon" / "ironjarvis.exe"
+    exe.parent.mkdir(parents=True)
+    exe.write_bytes(b"")
+    hook = doctor.hold_hook_file(str(exe), "AMD64")
+    assert hook.parts[-6:-2] == tuple(doctor.HOLD_HOOK_PARTS)
+    assert hook.parents[5] == (tmp_path / "Iron Jarvis" / "resources").resolve()
+    assert hook.parent.name.endswith("-x64") and doctor.hold_hook_file(str(exe), "aarch64").parent.name.endswith("-arm64")
+    # From source: there is no build to look in.
+    assert doctor.hold_hook_file() is None
+    off = _Platform(home, False)
+    on = _Platform(home, True)
+    # An installed app without the native file: named, whether or not it is on.
+    row = doctor.check_hold_to_talk(off, executable=str(exe))
+    assert row["name"] == "hold_to_talk" and row["ok"] is False and "Reinstall" in row["fix"]
+    hook.parent.mkdir(parents=True)
+    hook.write_bytes(b"\x7fELF")
+    assert doctor.check_hold_to_talk(off, executable=str(exe))["ok"] is True
+    # On: the desktop app's own report says whether it really started.
+    assert "not said yet" in doctor.check_hold_to_talk(on, executable=str(exe))["detail"]
+    report = home / doctor.HOLD_REPORT_FILE
+    report.write_text(json.dumps({"on": True, "live": True, "why": None, "detail": ""}), encoding="utf-8")
+    assert doctor.check_hold_to_talk(on, executable=str(exe))["ok"] is True
+    report.write_text(json.dumps({"on": True, "live": False, "why": "no-key", "detail": ""}), encoding="utf-8")
+    row = doctor.check_hold_to_talk(on, executable=str(exe))
+    assert row["ok"] is False and "talk key" in row["fix"]
+    report.write_text(json.dumps({"on": True, "live": False, "why": "failed", "detail": "the system refused the hook"}), encoding="utf-8")
+    row = doctor.check_hold_to_talk(on, executable=str(exe))
+    assert row["ok"] is False and "the system refused the hook" in row["detail"] and "twice" in row["detail"]
+    assert row["level"] == doctor.RECOMMENDED
+    # It is one of the doctor's live checks.
+    names = [c["name"] for c in doctor.runtime_checks(_Platform(home, False), probe=False)]
+    assert "hold_to_talk" in names

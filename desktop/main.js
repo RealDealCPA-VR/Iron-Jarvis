@@ -4643,6 +4643,7 @@ function quickAskListening(event, raw) {
     // the second one). The page says nothing before its first press.
     quickListenWanted = false;
     quickStopPending = false;
+    quickHeld = false; // 37-c: nothing is listening, so nothing is held
   }
   if ((active || mic) && quickStopPending) {
     quickStopPending = false;
@@ -4668,6 +4669,7 @@ function endQuickListening(win, why) {
   quickListenActive = false;
   quickMicOpen = false;
   quickStopPending = false;
+  quickHeld = false; // 37-c
   setListeningSign(false);
 }
 
