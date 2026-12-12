@@ -1082,6 +1082,11 @@ class TerminalSession:
     #: daemon — so the pane can offer a one-click Resume instead of a chip
     #: claiming a CLI that is not running. Cleared on Resume or Dismiss.
     resume_cli: str | None = None
+    #: 24-c: True for a pane RESTORE reopened after a restart. Its scrollback
+    #: is the dead program's last screen, which can still read as a question
+    #: or as work; the board (``harness/board``) shows no card for it until
+    #: a tool is named again (``agent_cli``: Resume or Launch).
+    restored: bool = False
     #: v1.245.0: bumped on every non-empty read — how the periodic snapshot
     #: knows a pane printed since the last write.
     output_seq: int = 0

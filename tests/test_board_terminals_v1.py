@@ -16,9 +16,17 @@ by the board's ONE rule (``board.lane_of``):
   or 22-d's check of it stands (passed: Ready to review; failed: Needs you);
 * an account limit on screen -> Needs you.
 
-A plain shell, a closed terminal, a sign-in terminal and a terminal whose tool
-went back to the shell's own prompt are no card. A terminal is never carried
-on tonight and never merged from the board; a paired phone never sees one.
+A plain shell, a closed terminal, a sign-in terminal, a terminal whose tool
+went back to the shell's own prompt (whatever its last screen read), a
+terminal reopened by a restart whose tool was not started again from the app,
+and Creative Studio's terminal are no card. A terminal is never carried on
+tonight and never merged from the board; a paired phone never sees one.
+
+What stays open is pinned too: after a tool exits, a long command in the same
+terminal, or a shell prompt Iron Jarvis does not recognise, keeps the card in
+Working with "Can't tell what it is doing." until the prompt is back (or the
+terminal closes), and a shell whose recent output names a tool reads the same
+while a command runs in it.
 
 Terminals are real ``TerminalSession`` objects on the in-process
 ``FakeBackend`` (never a real shell or coding tool, ``docs/rules/ci.md``), fed
@@ -28,6 +36,8 @@ repositories; the one check runs a REAL command through ``core/procs``.
 
 from __future__ import annotations
 
+import base64
+import json
 import os
 import subprocess
 import sys
@@ -61,6 +71,11 @@ BLOCKED = "Edit src/app.py?\n  1. Yes\n  2. No\n"
 UNKNOWN = "compiled 3 modules\nwrote build/out.js\nsize 12 kB\ngzip 4 kB\n"
 #: Claude Code's account limit line (``terminals/limit_state``'s capture).
 LIMIT = "You've hit your session limit · resets 3:45pm (America/New_York)\n"
+#: Claude Code's welcome box: its name (what sniffing reads) and its own box
+#: lines (what ``pane_exited`` reads as Claude Code still drawing).
+BANNER = "╭──────────────────────────╮\n│ ✻ Welcome to Claude Code! │\n╰──────────────────────────╯\n"
+#: A working line that is not Claude Code's own screen furniture.
+SPINNER = "⠋ Running the tests\n"
 
 FAILING_CHECK = (
     "import sys\n"
@@ -189,6 +204,24 @@ def test_a_state_iron_jarvis_cannot_read_never_lands_in_ready_to_review_or_merge
     assert lane in (BD.WORKING, BD.NEEDS_YOU)
     # Its changes are never "to review": only a tool quiet at its prompt's are.
     assert facts["unsettled"] is False
+
+
+ALL_CHECKS = [None, OFFER, ASK, CHECKING, PASSED, FAILED, NOT_RUN]
+
+
+@pytest.mark.parametrize("state", ["working", "blocked", "idle", "done", "unknown", "", "something new"])
+def test_a_terminal_is_never_merged_and_quiet_with_nothing_changed_is_no_card(state):
+    """No state, check or limit puts a terminal in Merged: Iron Jarvis merges
+    nothing a terminal's tool did. Quiet at its prompt with nothing offered
+    and no check standing, it is no card unless a limit is on screen."""
+    for check in ALL_CHECKS:
+        for limit in (False, True):
+            facts = BD.terminal_facts(state, limit=limit, check=check)
+            lane = BD.lane_of(facts)
+            assert lane != BD.MERGED and not facts.get("merged_at"), (state, check, limit)
+    if state in BD.TERMINAL_QUIET:
+        assert BD.lane_of(BD.terminal_facts(state)) == ""
+        assert BD.lane_of(BD.terminal_facts(state, limit=True)) == BD.NEEDS_YOU
 
 
 def test_a_terminal_card_is_never_carried_on_tonight_merged_or_stopped_from_the_board():
@@ -346,6 +379,74 @@ def test_a_tool_that_went_back_to_the_shell_prompt_is_no_card(engine, repo):
     assert card["lane"] == BD.WORKING
 
 
+@pytest.mark.parametrize("last", [BLOCKED, SPINNER, LIMIT], ids=["question", "working", "limit"])
+def test_a_tool_that_exited_is_no_card_whatever_its_last_screen_read(engine, repo, last):
+    """The tool's last screen stays in the terminal after it exits. Once the
+    shell's own prompt is the last line, that screen is not the tool: no
+    card, even when it still reads as a question, as work or as a limit."""
+    m, s = terminal(repo)
+    feed(s, "\n" * 30 + last)
+    [card] = terminal_cards(BD.cards(engine, None, terminals=m))
+    assert card["lane"] in (BD.NEEDS_YOU, BD.WORKING)
+    feed(s, shell_prompt(s))
+    assert terminal_cards(BD.cards(engine, None, terminals=m)) == []
+
+
+def test_a_long_command_after_a_tool_exited_reads_cant_tell_until_the_prompt_is_back(engine, repo):
+    """LEFT OPEN, pinned: Iron Jarvis knows a tool exited only by the shell's
+    prompt on the last line. A dev server started after it keeps the card
+    under the tool's name, in Working with "Can't tell what it is doing."
+    (never Ready to review), until the prompt is back."""
+    m, s = terminal(repo)
+    feed(s, WORKING)
+    feed(s, UNKNOWN + UNKNOWN + "Bye!\n" + shell_prompt(s))
+    assert terminal_cards(BD.cards(engine, None, terminals=m)) == []
+    feed(s, "npm run dev\n" + UNKNOWN)
+    [card] = terminal_cards(BD.cards(engine, None, terminals=m))
+    assert (card["lane"], card["why"], card["tool_name"]) == (BD.WORKING, BD.W_CANT_TELL, "Claude Code")
+    feed(s, "^C\n" + shell_prompt(s))
+    assert terminal_cards(BD.cards(engine, None, terminals=m)) == []
+
+
+def test_an_exited_tool_under_a_prompt_iron_jarvis_does_not_recognise_stays_cant_tell(engine, repo):
+    """LEFT OPEN, pinned: a shell prompt ``handoff.at_shell_prompt`` does not
+    know keeps the card in Working, "Can't tell", until the terminal closes."""
+    m, s = terminal(repo)
+    feed(s, WORKING)
+    feed(s, UNKNOWN + UNKNOWN + "Bye!\nλ ")
+    [card] = terminal_cards(BD.cards(engine, None, terminals=m))
+    assert (card["lane"], card["why"]) == (BD.WORKING, BD.W_CANT_TELL)
+    m.kill(s.id)
+    assert terminal_cards(BD.cards(engine, None, terminals=m)) == []
+
+
+def test_a_shell_whose_output_names_a_tool_reads_cant_tell_while_a_command_runs(engine, repo):
+    """LEFT OPEN, pinned: a terminal nobody launched a tool in whose recent
+    output names one (``agent_state`` sniffs the scrollback, as Build's own
+    header does) is no card at its prompt, and Working with "Can't tell"
+    under that tool's name while a command runs in it."""
+    m, s = terminal(repo, cli=None)
+    feed(s, shell_prompt(s) + "type notes.txt\nAsk codex to tidy this.\n" + shell_prompt(s))
+    assert s.activity().cli == "codex"
+    assert terminal_cards(BD.cards(engine, None, terminals=m)) == []
+    feed(s, "npm run dev\n" + UNKNOWN)
+    [card] = terminal_cards(BD.cards(engine, None, terminals=m))
+    assert (card["lane"], card["why"], card["tool_name"]) == (BD.WORKING, BD.W_CANT_TELL, "Codex")
+
+
+def test_the_terminals_own_text_never_reaches_the_card_or_chat(engine, repo):
+    """The card's words are the board's own: the pane's text (its question,
+    the line ``agent_state`` read) is never on the card or in chat."""
+    m, s = terminal(repo)
+    feed(s, "Overwrite blue_heron_9431.txt?\n  1. Yes\n  2. No\n")
+    assert "blue_heron_9431" in (s.activity().line or "") + s.output_tail()
+    view = BD.cards(engine, None, terminals=m)
+    [card] = terminal_cards(view)
+    assert card["lane"] == BD.NEEDS_YOU
+    assert "blue_heron_9431" not in json.dumps(view)
+    assert "blue_heron_9431" not in BD.words(view)
+
+
 def test_the_folder_filter_keeps_a_terminals_card_and_more_terminals_than_the_bound_say_so(
         engine, repo, tmp_path, monkeypatch):
     other = tmp_path / "other"
@@ -360,8 +461,14 @@ def test_the_folder_filter_keeps_a_terminals_card_and_more_terminals_than_the_bo
     assert got["truncated"] is False
 
     monkeypatch.setattr(BD, "MAX_PER_KIND", 1)
-    got = BD.cards(engine, None, terminals=m)
-    assert len(terminal_cards(got)) == 1 and got["truncated"] is True
+    # Newest first: the bound keeps the terminal opened last.
+    from datetime import timedelta
+
+    for newest in (here, there):
+        older = there if newest is here else here
+        newest.created_at = older.created_at + timedelta(seconds=5)
+        got = BD.cards(engine, None, terminals=m)
+        assert [c["terminal_id"] for c in terminal_cards(got)] == [newest.id] and got["truncated"] is True
 
 
 def test_one_terminal_that_cannot_be_read_never_empties_the_board(engine, repo, monkeypatch):
@@ -478,6 +585,60 @@ async def test_a_terminal_card_is_refused_in_words_at_every_door_that_acts(app, 
         from iron_jarvis.harness import night as N
 
         assert N.list_tasks(app.state.platform.engine) == []
+        app.state.platform.terminals.kill(tid)
+
+
+@pytest.mark.parametrize("launched", [True, False], ids=["from-launch", "typed-by-hand"])
+async def test_a_terminal_reopened_by_a_restart_is_no_card_until_its_tool_is_started_again(app, repo, launched):
+    """Iron Jarvis restarting (an update) ends every terminal's tool: the
+    terminal comes back with a fresh shell under the dead tool's last screen
+    (``TerminalManager.restore``). That screen still reads as a question, but
+    nothing asks: no card, at the new prompt or while a command runs, until a
+    tool is started again from the app (Resume or Launch name it through
+    ``PATCH /terminals/{id}``)."""
+    entry = {"id": f"term_restored_{int(launched)}", "cwd": str(repo),
+             "scrollback_b64": base64.b64encode((BANNER + WORKING + BLOCKED).encode("utf-8")).decode("ascii")}
+    if launched:
+        entry["agent_cli"] = "claude"
+    s = app.state.platform.terminals.restore(entry, backend=FakeBackend())
+    assert s is not None and s.agent_cli is None
+    act = s.activity()
+    assert (act.cli, act.state.value) == ("claude", "blocked"), "the old screen still reads as a question"
+    async with client(app) as c:
+        assert terminal_cards((await board(c)).json()) == []
+        feed(s, "\n" + shell_prompt(s))
+        assert terminal_cards((await board(c)).json()) == []
+        feed(s, "npm run dev\n" + UNKNOWN)
+        assert terminal_cards((await board(c)).json()) == []
+        r = await c.patch(f"/terminals/{s.id}", json={"agent_cli": "claude", "resume_cli": ""})
+        assert r.status_code == 200, r.text
+        feed(s, "\n" * 30 + WORKING)
+        [card] = terminal_cards((await board(c)).json())
+        assert (card["terminal_id"], card["lane"], card["why"]) == (s.id, BD.WORKING, BD.W_RUNNING)
+        app.state.platform.terminals.kill(s.id)
+
+
+async def test_creative_studios_terminal_is_no_card(app, repo, tmp_path, monkeypatch):
+    """Creative Studio drives Claude Code in a terminal of its own for media,
+    not code: the Coding view holds coding work only. A Build terminal beside
+    it is still a card."""
+    from iron_jarvis.terminals import ai_clis
+
+    monkeypatch.setattr(ai_clis, "detect_ai_clis", lambda: [{
+        "id": "claude", "label": "Claude Code", "command": "claude", "provider": "anthropic", "url": "",
+        "installed": True, "path": ""}])
+    studio_dir = tmp_path / "media"
+    studio_dir.mkdir()
+    async with client(app) as c:
+        r = await c.post("/creative/studio/start", json={"cli": "claude", "cwd": str(studio_dir), "autopilot": False})
+        assert r.status_code == 200, r.text
+        studio = app.state.platform.terminals.get(r.json()["terminal_id"])
+        feed(studio, BANNER + WORKING)
+        assert studio.activity().cli == "claude" and studio.activity().state.value == "working"
+        tid = await open_terminal(c, repo)
+        feed(app.state.platform.terminals.get(tid), WORKING)
+        assert [card["terminal_id"] for card in terminal_cards((await board(c)).json())] == [tid]
+        app.state.platform.terminals.kill(studio.id)
         app.state.platform.terminals.kill(tid)
 
 

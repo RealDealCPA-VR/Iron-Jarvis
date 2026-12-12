@@ -1581,6 +1581,8 @@ class TerminalManager:
         # shell for as long as the pane lived.
         session.agent_cli = None
         session.resume_cli = agent_cli
+        # 24-c: the old screen below is not a running tool (the board reads it so).
+        session.restored = True
         if agent_cli == "claude" and session.claude_session_id:
             # Decided HERE (the boot rehydrate, off the serving loop): rows
             # only read it, and `info()` runs on the loop for pane tools.

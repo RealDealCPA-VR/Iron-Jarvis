@@ -33,7 +33,9 @@ run by itself:
 PACING. The offer is worked out whenever something reads the terminals'
 activity (``GET /terminals/activity``: the Build page while its Terminal
 view is on screen, the bell every 15 s, Chat › Code while it is shown, and
-the desktop app), and git is read at most once per terminal every
+the desktop app) or the board's Coding view (24-c: ``GET /board/coding``
+and chat's ``coding_board``, through ``harness/board``), and git is read at
+most once per terminal every
 :data:`READ_EVERY_S`, only when the terminal printed since the last read
 while its tool is quiet. A quiet terminal that prints nothing costs no git
 read at all, however often it is read.
