@@ -438,6 +438,61 @@ async def test_a_phone_that_sends_the_secure_name_itself_is_not_https(pc):
         assert phone["last_address"] == PHONE, "its own address, never a header it sent"
 
 
+async def test_through_the_secure_address_a_forwarded_address_off_tailscale_is_not_used(pc):
+    S._save(S._home(pc.platform), {"name": NAME, "port": 8789, "target": TARGET})
+    door = pc.door
+    async with _via_secure(door) as c:
+        code, _ = door.codes.make()
+        r = await c.post("/pair", data={"code": code, "name": "Pocket"},
+                         headers={"Origin": f"https://{NAME}", "X-Forwarded-For": "203.0.113.7"})
+        assert r.status_code == 303, r.text
+    [phone] = D.store_for(pc.platform).list()
+    assert phone["last_address"] == PC
+
+
+def test_the_secure_address_is_one_address_at_both_ends_and_its_own_name():
+    from iron_jarvis.phone.door import via_secure_address
+
+    host = {"host": NAME}
+    assert via_secure_address({"server": (PC, 8789), "client": (PC, 5)}, host, NAME)
+    assert via_secure_address({"server": (PC, 8789), "client": (PC, 5)}, {"host": f"{NAME}:443"}, NAME)
+    assert not via_secure_address({"server": (PC, 8789), "client": (PHONE, 5)}, host, NAME)
+    assert not via_secure_address({"server": ("192.168.1.2", 8789), "client": ("192.168.1.2", 5)}, host, NAME)
+    assert not via_secure_address({"server": (PC, 8789), "client": (PC, 5)}, {"host": "other.tail1.ts.net"}, NAME)
+    assert not via_secure_address({"server": (PC, 8789), "client": (PC, 5)}, host, "")
+    assert not via_secure_address({}, host, NAME)
+
+
+async def test_a_phones_own_request_never_reads_the_secure_record(pc, monkeypatch):
+    read: list[Any] = []
+    real = S.recorded_name
+    monkeypatch.setattr(S, "recorded_name", lambda *a, **k: read.append(a) or real(*a, **k))
+    transport = httpx.ASGITransport(app=pc.door, client=(PHONE, 51000))
+    async with httpx.AsyncClient(transport=transport, base_url=f"http://{PC}:8789", follow_redirects=False,
+                                 headers={"Host": NAME}) as c:
+        assert (await c.get("/api/health")).status_code == 401
+        assert (await c.get("/pair")).status_code == 200
+    assert read == []
+
+
+async def test_the_routes_refuse_a_phones_request_themselves(pc):
+    """Behind the door's own refusal of every ``/phone`` route, each route
+    refuses a request the door handed in from a phone."""
+
+    async def as_phone(scope, receive, send):  # noqa: ANN001
+        if scope["type"] == "http":
+            scope = {**scope, "ij_phone": "phone_1"}
+        await pc.app(scope, receive, send)
+
+    transport = httpx.ASGITransport(app=as_phone, client=("127.0.0.1", 5000))
+    async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:8787",
+                                 headers={"Authorization": f"Bearer {INSTALL}"}) as c:
+        for method, path in (("GET", "/phone/secure"), ("POST", "/phone/secure"), ("POST", "/phone/secure/off")):
+            got = await c.request(method, path, json={"confirm": True})
+            assert got.status_code == 403, (path, got.text)
+    assert pc.ts.calls == []
+
+
 async def test_without_a_record_the_name_is_not_https(pc):
     door = pc.door
     async with _via_secure(door) as c:
@@ -467,8 +522,28 @@ async def test_a_paired_phone_is_refused_every_secure_address_route(pc):
 
 
 # --------------------------------------------------------------------------- #
-# chat reaches it: the words that bring the card's door
+# chat reaches it: phone_status says it, and the words bring the card's door
 # --------------------------------------------------------------------------- #
+
+
+async def test_phone_status_says_the_secure_address_and_the_alerts_links(pc):
+    from iron_jarvis.tools.base import ToolContext
+
+    D.store_for(pc.platform).add("Pocket", user_agent="test", address=PHONE)
+    tool = RP.PhoneStatusTool(pc.platform)
+    p = pc.platform
+    ctx = ToolContext(workspace=p.config.home, session_id="chat", agent_run_id="", config=p.config,
+                      event_bus=p.event_bus, engine=p.engine)
+    got = await tool.execute({}, ctx)
+    assert got.ok, got.error
+    assert RP.SECURE_OFFER in got.output and RP.LINKS_ON in got.output, got.output
+    assert pc.ts.calls == [], "chat never asks Tailscale"
+    S._save(S._home(pc.platform), {"name": NAME, "port": 8789, "target": TARGET})
+    got = await tool.execute({}, ctx)
+    assert RP.SECURE_ON.format(name=NAME) in got.output and RP.SECURE_OFFER not in got.output, got.output
+    pc.platform.phone_door = None
+    got = await tool.execute({}, ctx)
+    assert RP.LINKS_ON not in got.output and NAME not in got.output, got.output
 
 
 @pytest.mark.parametrize("text", [

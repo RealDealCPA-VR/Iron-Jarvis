@@ -134,9 +134,10 @@ async def test_nothing_else_is_served_without_the_cookie(door):
         assert page.status_code == 303 and page.headers["location"].startswith("/pair")
         api = await c.get("/api/health")
         assert api.status_code == 401
-        # A home-screen file is read only: a POST is not served.
+        # A home-screen file is read only: a POST without the cookie meets
+        # the cookie's refusal like any other request.
         posted = await c.post("/icon-192.png", content=b"x")
-        assert posted.status_code != 200
+        assert posted.status_code == 401
     assert door.asked == []
     await door._http.aclose()
 

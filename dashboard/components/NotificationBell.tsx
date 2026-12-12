@@ -2705,8 +2705,11 @@ export function NotificationBell() {
       /* the address keeps it: harmless */
     }
   }, [pathname]);
+  // Closing the bell ends the link's mark (a later open is an ordinary one).
+  const wasOpen = useRef(false);
   useEffect(() => {
-    if (!open) setCardAsk("");
+    if (wasOpen.current && !open) setCardAsk("");
+    wasOpen.current = open;
   }, [open]);
 
   // Asks answered (or conflicted) from THIS dropdown: suppressed locally so the

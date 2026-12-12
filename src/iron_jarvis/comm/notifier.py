@@ -1407,7 +1407,9 @@ class Notifier:
             if not names:
                 continue
             row = {n: b for n, b in (buttons or {}).items() if n in names}
-            results.update(self.notify(words, names, buttons=row) if row else self.notify(words, names))
+            got = self.notify(words, names, buttons=row) if row else self.notify(words, names)
+            if isinstance(got, dict):
+                results.update(got)
         return results
 
     def link_for(self, event: Any, targets: list[str] | None = None) -> str:
