@@ -1362,8 +1362,11 @@ def _later(hours: float = 3.0) -> str:
 
 def _state(kind: str, used: float = 20.0) -> dict[str, Any]:
     """An account's cached state: ``room`` (``used``% of its 5-hour window),
-    at its usage ``limit``, past the ``floor`` (97%), or one that must
-    ``sign_in`` again."""
+    at its usage ``limit``, past the ``floor`` (97%), one that must
+    ``sign_in`` again, or one the account manager has turned ``off`` (its
+    state; the profile itself still says it is on)."""
+    if kind == "off":
+        return {"status": "disabled"}
     if kind == "limit":
         return {"status": "parked", "parkedUntil": _later(), "parkedReason": {"kind": "quota-exhausted"}}
     if kind == "sign_in":
@@ -1542,6 +1545,63 @@ def test_an_account_the_seat_is_named_on_that_is_off_or_not_listed_is_refused_in
             _seat(app, want, SimpleNamespace(harness=want, account=pid, account_name=""))
         assert str(refused.value).startswith(words) and str(refused.value).endswith("Nothing started."), refused.value
     assert START_READS == []
+
+
+@pytest.mark.parametrize("want", ["claude-code", "codex"])
+@pytest.mark.parametrize("column", ["default", "switched"])
+def test_the_walk_never_takes_an_account_the_account_manager_turned_off(tmp_path, monkeypatch, want, column):
+    """THE TABLE's "Turned off" cells for the walk: an account the account
+    manager has turned off (its state says so; the profile is still listed
+    as on, so the walk reaches it), first in the order or reached after the
+    night moved the seat off a Default past the floor, is skipped as a new
+    session skips it: the seat is kept on the next account that passes, and
+    Codex is asked how it signs in only in THAT account's home."""
+    app = _app(tmp_path, monkeypatch)
+    _costs(monkeypatch)
+    _tools(app)
+    kinds = {"default": ["off", "room"], "switched": ["floor", "off", "room"]}[column]
+    profiles = _tool_accounts(monkeypatch, app, tmp_path, want, kinds)
+    seat = _seat(app, want)
+    last = profiles[-1]
+    assert (seat.account, seat.account_name) == (last["id"], last["title"]), seat
+    assert START_READS == ([(STAND_IN_PROGRAM, last["cli"]["home"])] if want == "codex" else []), START_READS
+
+
+@pytest.mark.parametrize("want", ["claude-code", "codex"])
+async def test_at_night_a_tool_whose_account_cannot_be_read_does_not_start(tmp_path, monkeypatch, want):
+    """"Cannot tell" never starts: which account the tool would run on cannot
+    be read when the night starts it (here a stand-in: the login of its one
+    account cannot be made). Through the real night start it does not start,
+    in words naming it, no session of it is made, Codex is never asked how it
+    signs in, and the other tool runs."""
+    from iron_jarvis.iron_proxy import accounts as acc
+    from iron_jarvis.terminals import pane_accounts as PA
+
+    repo = make_calc_repo(tmp_path / "proj")
+    app = _app(tmp_path, monkeypatch)
+    _costs(monkeypatch)
+    svc = _tools(app)
+    _tool_accounts(monkeypatch, app, tmp_path, want, ["room"])
+    status, task = await _queue(app, repo, TOOLS2)
+    assert status == 201, task
+    real, spec = acc.make_lease, PA.SPECS[PROXY_OF[want]]
+
+    def unreadable(s: Any, *args: Any, **kw: Any) -> Any:
+        if s is spec:
+            raise RuntimeError("stand-in: this account's login cannot be made")
+        return real(s, *args, **kw)
+
+    monkeypatch.setattr(acc, "make_lease", unreadable)
+    await night_routes.night_pass(app.state.d)
+    ended = await _ended(app, task["id"], 120)
+    items = {i["tool"]: i for i in _card(app, ended)["items"]}
+    other = "codex" if want == "claude-code" else "claude-code"
+    assert [b["harness"] for b in svc.created] == [other], svc.created
+    assert items[want]["words"].startswith(
+        f"Did not start: Iron Jarvis could not read which account {VENDOR_WORDS[want]} would run on when the "
+        "night started it."), items[want]
+    assert items[other]["state"] == "done", items[other]
+    assert START_READS == ([] if want == "codex" else [(STAND_IN_PROGRAM, None)]), START_READS
 
 
 @pytest.mark.parametrize("want", ["claude-code", "codex"])
