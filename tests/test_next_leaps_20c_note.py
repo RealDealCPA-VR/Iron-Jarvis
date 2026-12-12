@@ -477,6 +477,29 @@ def test_a_title_checked_clear_before_its_asks_were_removed_stays_in(desk):
     assert lines[-1] == "(1 more way it was put is left out of this note.)", lines
 
 
+def test_a_title_chosen_after_an_ask_was_removed_is_left_out(desk):
+    """A title that takes over after an ask was removed was never checked
+    against that ask's words: it is left out of the note; the other ways
+    stay."""
+    app, client = desk
+    engine = app.state.platform.engine
+    gid = _old_ask(engine, "fax it", "send a fax / fax machine")
+    with session_scope(engine) as db:
+        assert (db.get(MissGroup, gid).title, db.get(MissGroup, gid).title_clear) == ("send a fax", True)
+    for k, query in enumerate(("fax a document / fax machine", "fax a document / fax service")):
+        assert M.keep(engine, words=f"fax it again {k}", query=query, kind="unknown", unknown=["fax"]) == gid
+    M.answer(engine, gid, M.NOTED)
+    with session_scope(engine) as db:
+        group = db.get(MissGroup, gid)
+        assert (group.title, group.title_clear) == ("fax a document", False)
+    assert _copy(client, gid).json()["text"].splitlines() == [
+        "A request for the next version of Iron Jarvis: fax machine",
+        "Asked for 3 times; each time Iron Jarvis had no feature for it.",
+        "Iron Jarvis also looked it up as: fax service",
+        "(1 more way it was put is left out of this note.)",
+    ]
+
+
 def test_once_an_ask_was_removed_a_way_of_five_words_or_more_is_left_out(desk):
     """A message removed after 90 days cannot be compared any more: a way of
     five words or more (which could repeat five of its words in a row) is
