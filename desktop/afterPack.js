@@ -30,7 +30,59 @@ function holdHookFile(appOutDir, platform, arch) {
 exports.holdHookArch = holdHookArch;
 exports.holdHookFile = holdHookFile;
 
-exports.default = async function afterPack(context) {
+// The libuiohook source that ships beside the native file (its licence,
+// LGPL-3.0-or-later, is met by shipping the source unchanged; the notice in
+// resources/licenses says where it is).
+function holdHookSourceDir(appOutDir) {
+  return path.join(appOutDir, "resources", "app.asar.unpacked", "node_modules", "uiohook-napi", "libuiohook", "src");
+}
+// The notices that ship in resources/licenses (desktop/licenses, through
+// package.json extraResources): libuiohook's and uiohook-napi's terms and the
+// full licence texts they name.
+const HOLD_HOOK_NOTICES = ["THIRD-PARTY-NOTICES.txt", "LGPL-3.0.txt", "GPL-3.0.txt", "LGPL-2.1.txt"];
+
+// The packed app's own program, as electron-builder named it.
+function packedExecutable(context) {
+  const p = context.packager || {};
+  const info = p.appInfo || {};
+  if (context.electronPlatformName === "win32") return path.join(context.appOutDir, `${info.productFilename}.exe`);
+  return path.join(context.appOutDir, p.executableName || info.productFilename || "");
+}
+
+// Does Hold to talk's hook LOAD from the packed app, not only sit in it? The
+// packed program runs as Node (ELECTRON_RUN_AS_NODE) and requires uiohook-napi
+// from resources/app.asar, as main.js does: the archive sends the native file
+// to app.asar.unpacked. Required only, never started (nothing on the build
+// machine's keyboard is hooked). Bounded: 60 seconds. The module's path goes
+// in as an argument, so the script holds no double quote to escape.
+const HOLD_HOOK_LOADS = "hold-to-talk-hook-loads";
+const HOLD_HOOK_PROBE =
+  "const m=require(process.argv[1]);const h=m&&m.uIOhook;" +
+  "if(!h||typeof h.start!=='function'||typeof h.stop!=='function'||typeof h.on!=='function')" +
+  "{console.error('uiohook-napi loaded with no hook in it');process.exit(3)}" +
+  `console.log('${HOLD_HOOK_LOADS}')`;
+function checkHoldHookLoads(exe, resourcesDir, spawn = require("child_process").spawnSync) {
+  const mod = path.join(resourcesDir, "app.asar", "node_modules", "uiohook-napi");
+  const r = spawn(exe, ["-e", HOLD_HOOK_PROBE, mod], {
+    env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
+    encoding: "utf8",
+    timeout: 60000,
+    windowsHide: true,
+  }) || {};
+  const out = String(r.stdout || "");
+  if (r.status === 0 && out.includes(HOLD_HOOK_LOADS)) return { ok: true, detail: out.trim() };
+  // The error's own line (Electron prints its internal source line first).
+  const err = String(r.stderr || "").trim();
+  const said = (err.split(/\r?\n/).find((l) => /\b\w*Error\b:/.test(l)) || err.slice(-600)).trim();
+  const detail = r.error ? String(r.error.message || r.error) : `exit ${r.status}${r.signal ? ` (${r.signal})` : ""}: ${said}`;
+  return { ok: false, detail };
+}
+exports.holdHookSourceDir = holdHookSourceDir;
+exports.HOLD_HOOK_NOTICES = HOLD_HOOK_NOTICES;
+exports.packedExecutable = packedExecutable;
+exports.checkHoldHookLoads = checkHoldHookLoads;
+
+exports.default = async function afterPack(context, deps = {}) {
   // Local-module drift check: every `require("./x")` in the desktop sources
   // must be listed in build.files, or the packaged main process dies at its
   // require line before any window exists (v1.126.0 shipped without
@@ -80,6 +132,32 @@ exports.default = async function afterPack(context) {
       throw new Error(`[afterPack] Hold to talk's keyboard hook is missing or packed inside the archive: ${hookFile} — desktop/package.json lists uiohook-napi in dependencies and asarUnpack`);
     }
     console.log(`[afterPack] Hold to talk's hook unpacked -> ${hookFile}`);
+    // Its licence's terms ship with it: the source beside it, the notices
+    // and the licence texts in resources/licenses.
+    const hookSrc = holdHookSourceDir(context.appOutDir);
+    if (!fs.existsSync(hookSrc) || fs.readdirSync(hookSrc).length === 0) {
+      throw new Error(`[afterPack] libuiohook's source did not ship beside Hold to talk's hook: ${hookSrc} — the notice in desktop/licenses says it is there`);
+    }
+    const licensesDir = path.join(context.appOutDir, "resources", "licenses");
+    for (const name of HOLD_HOOK_NOTICES) {
+      const f = path.join(licensesDir, name);
+      if (!fs.existsSync(f) || fs.statSync(f).size === 0) {
+        throw new Error(`[afterPack] the notice ${f} is missing or empty — desktop/package.json extraResources copies desktop/licenses to resources/licenses`);
+      }
+    }
+    console.log(`[afterPack] libuiohook's source and notices shipped -> ${hookSrc}, ${licensesDir}`);
+    // And it LOADS from the packed app (only on the system and processor it
+    // was built for: a program built for another cannot run here).
+    if (context.electronPlatformName === process.platform && archName === process.arch) {
+      const exe = packedExecutable(context);
+      const loaded = checkHoldHookLoads(exe, path.join(context.appOutDir, "resources"), deps.spawn);
+      if (!loaded.ok) {
+        throw new Error(`[afterPack] Hold to talk's keyboard hook does not load from the packed app (${exe}): ${loaded.detail}`);
+      }
+      console.log(`[afterPack] Hold to talk's hook loads from the packed app -> ${exe}`);
+    } else {
+      console.log(`[afterPack] Hold to talk's hook load not tried: built for ${context.electronPlatformName}-${archName} on ${process.platform}-${process.arch}`);
+    }
   }
 
   const src = path.join(__dirname, "..", "dashboard", ".next", "standalone", "node_modules");
@@ -136,7 +214,7 @@ exports.default = async function afterPack(context) {
   // `to:` target to build.extraResources means adding it here in the same
   // change; tests/test_browser_packaging_v1239.py pins the two lists together.
   const version = context.packager.appInfo.version;
-  const manifest = integrity.buildManifest(resourcesDir, ["daemon", "bridge", "dashboard", "vosk-model", "meaning-model", "browser-addon", "iron-proxy"], version);
+  const manifest = integrity.buildManifest(resourcesDir, ["daemon", "bridge", "dashboard", "vosk-model", "meaning-model", "browser-addon", "iron-proxy", "licenses"], version);
   const count = Object.keys(manifest.files).length;
   if (count < MANIFEST_FLOOR) {
     throw new Error(`[afterPack] install manifest has only ${count} files — the bundle is hollow`);
