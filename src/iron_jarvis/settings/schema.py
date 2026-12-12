@@ -607,8 +607,9 @@ SETTINGS: tuple[SettingDef, ...] = (
       'On: the microphone stays open on this PC and listens only for "Hey Jarvis"; saying it opens '
       "Quick Ask listening, as the talk key does. While it listens, the Iron Jarvis icon in the tray "
       'turns into a microphone and says Listening for "Hey Jarvis". It pauses under Emergency stop, '
-      "while the PC is locked and on battery below 20%. What it hears is turned into words on this PC "
-      "only and nothing is kept.",
+      "while the PC is locked and on battery below 20%. On Linux it is not available yet: the desktop "
+      "app cannot tell there when the PC is locked, so it never listens. What it hears is turned into "
+      "words on this PC only and nothing is kept.",
       tier="allow", floor_when=(True,), section="Voice",
       applies="The desktop app on this PC picks this up within about 15 seconds (or when it next starts).",
       aliases=("hey jarvis", "wake word", "listen for hey jarvis", "always listening",
@@ -1540,7 +1541,8 @@ SETTINGS: tuple[SettingDef, ...] = (
       "On: hold the talk key, talk while it is down, and let go to send what you said; pressing "
       "the key twice still works. While this is on, Iron Jarvis watches the keyboard for the talk "
       "key only: no other key is read or kept. It needs the talk key above. If it cannot start on "
-      "this PC, the line under this section says why, and pressing the key twice keeps working.",
+      "this PC (or on a Linux desktop that runs Wayland, where a held key cannot be heard), the line "
+      "under this section says why, and pressing the key twice keeps working.",
       tier="allow", floor_when=(True,), section="Desktop app",
       applies="The desktop app on this PC picks this up within about 15 seconds (or when it next starts).",
       aliases=("hold to talk", "hold the talk key", "talk while holding the key", "let go to send")),

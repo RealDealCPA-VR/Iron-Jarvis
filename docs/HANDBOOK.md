@@ -129,7 +129,7 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
-## Hold to talk, and "Hey Jarvis" if you want it (v1.727.0)
+## Hold to talk, and "Hey Jarvis" if you want it (v1.728.0)
 
 Two more ways to talk to Iron Jarvis from any program. Both start off, and
 both are in the desktop app only.
@@ -144,7 +144,10 @@ both are in the desktop app only.
   While Hold to talk is on, Iron Jarvis watches the keyboard for the talk key
   only; no other key is read or kept. If it cannot start on your PC, the line
   under the Desktop app section says so, and the talk key keeps working by
-  pressing it twice. Turn it off and the keyboard is not watched at all.
+  pressing it twice. On a Linux desktop that runs Wayland it does not work
+  yet (a held key cannot be heard there), so it never starts, and the line
+  says pressing twice is how the key works. Turn it off and the keyboard is
+  not watched at all.
 - **"Hey Jarvis".** Turn on **Voice: listen for "Hey Jarvis"** in
   **Settings › Models › Voice**, or ask in chat ("listen for hey jarvis"; it
   asks you first). The microphone then stays open on this PC and listens for
@@ -154,11 +157,17 @@ both are in the desktop app only.
   turned into words on this PC, by the offline speech model, and only the
   phrase is ever recognised: nothing else said is written down, kept or sent.
   It pauses, with the microphone closed, while **Emergency stop** is on,
-  while the PC is locked, and on battery below 20%. The line under the Voice
-  section says whether it is listening or paused and why, and how much of
-  this PC's processor listening takes, as Iron Jarvis measured it.
+  while the PC is locked, and on battery below 20%. On Linux it is not
+  available yet: the desktop app cannot tell there when the PC is locked, so
+  it never listens, and the line says so. If listening stops working three
+  times in a row, it stops until you turn it off and on again. The line under
+  the Voice section says whether it is listening or paused and why, and how
+  much of this PC's processor listening takes, as Iron Jarvis measured it.
 - **Undo.** Like every setting, turning either on or off has Undo, and the
   desktop app picks the change up within about 15 seconds.
+- **Good to know.** Hold to talk uses libuiohook, which has its own licence
+  (LGPL-3.0); its notice and source ship with the app, in the install
+  folder's `resources/licenses` and beside the part that uses it.
 
 ---
 
