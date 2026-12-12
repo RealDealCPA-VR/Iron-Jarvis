@@ -391,7 +391,7 @@ def keep(ctx: Any, path: "str | Path", keys: "set[str] | None" = None, *, writer
     for other bytes and show nothing for these). Never raises: a link is
     never worth a failed write. Returns ``{"path": <the file beside,
     absolute>, "figures": n}``. BLOCKING."""
-    from .sources import HASH_MAX_BYTES, SourceTurn, file_hash
+    from .sources import HASH_MAX_BYTES, SourceTurn, _places, file_hash
 
     try:
         turn = getattr(ctx, "source_turn", None)
@@ -405,6 +405,9 @@ def keep(ctx: Any, path: "str | Path", keys: "set[str] | None" = None, *, writer
         if (keys is not None and not keys) or (keys is None and not cells) or before is None:
             return None
         target = Path(str(path)).resolve()
+        recorded = set(_places([m for m in marks if not _same_file(str(m.get("path") or ""), target)]))
+        if not recorded or (keys is not None and not keys & recorded):
+            return None  # nothing it wrote has a record: the file is not read again
         if target.stat().st_size > HASH_MAX_BYTES:
             return None
         # ONE read of the bytes: the figures are read from a copy of exactly
@@ -412,7 +415,8 @@ def keep(ctx: Any, path: "str | Path", keys: "set[str] | None" = None, *, writer
         # meanwhile can never put one call's links under the other's bytes.
         raw = target.read_bytes()
         sha = hashlib.sha256(raw).hexdigest()
-        with tempfile.TemporaryDirectory(prefix="ij-links-") as tmp:
+        # (A reader that held the copy open on Windows never costs the links.)
+        with tempfile.TemporaryDirectory(prefix="ij-links-", ignore_cleanup_errors=True) as tmp:
             copy = Path(tmp) / target.name
             copy.write_bytes(raw)
             del raw

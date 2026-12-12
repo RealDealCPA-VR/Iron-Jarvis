@@ -1,13 +1,17 @@
 """Idea 30-c: a document Iron Jarvis writes keeps its figures' links beside
 it, and the file itself stays clean (D-30.2).
 
-``write_document``, ``docx_edit`` and ``excel_apply_spec`` (the doors of the
-kind, each pinned below) read the file they wrote back with the same readers
-every read uses, and keep, in ``<file>.sources.json`` beside it, each figure
-the call wrote that the turn has a record of: the figure, its place in the
-NEW file and the record ids. A link comes only from the record (never from a
-model's words): a link a model put in the content is turned back into its
-words before the write, and a figure the turn never read is not linked.
+``write_document``, ``docx_edit`` (both its paths) and ``excel_apply_spec``
+(the doors of the kind, each pinned below) read the file they wrote back with
+the same readers every read uses, and keep, in ``<file>.sources.json`` beside
+it, each figure the call wrote, in a place it wrote, that the turn has a
+record of: the figure, its place in the NEW file and the record ids. A link
+comes only from the record (never from a model's words): a link a model put
+in the content is turned back into its words before the write (checked in
+the file's BYTES: a reader's text never shows a hyperlink's address), a
+figure the turn never read is not linked, and a figure the user's document
+already held is never linked. Each door cleans and keys on its worker
+thread, never on the daemon's loop.
 
 ``GET /documents/preview`` and ``GET /documents/blocks`` hand the page the
 links for the file's bytes NOW, each id checked against the record; a file
@@ -193,6 +197,25 @@ def test_a_written_sheet_and_a_markdown_file_place_their_figures(tmp_path, clien
     # Line 3 of the new file; the same figure in code is the file's, but the
     # page links only words (the code line is placed, the linker skips it).
     assert [(f["shown"], f["where"]) for f in figs][0] == ("3,500.00", {"line": 3})
+
+
+def test_a_written_pdf_places_its_figure_at_its_page_and_line(tmp_path, client):
+    """A PDF is read back from the copy of its bytes (whose folder is
+    removed after, the reader's handle closed or not) and placed by page and
+    line, as a read of any PDF is."""
+    platform = client.app.state.platform
+    turn = SourceTurn(engine=platform.engine)
+    marks = _read_statement(tmp_path, platform, turn)
+    res = _invoke(platform, "write_document", {
+        "path": "report.pdf", "content": f"# Pay\n\nWages were [48,210.00](#source/{FORGED}) last year.\n"},
+        _ctx(tmp_path, platform, turn))
+    assert res.ok, res.error
+    pdf = tmp_path / "report.pdf"
+    assert b"#source/" not in pdf.read_bytes() and FORGED.encode() not in pdf.read_bytes()
+    assert "Wages were 48,210.00 last year." in extract_text(pdf) and "#source" not in extract_text(pdf)
+    (fig,) = _entry(pdf)["figures"]
+    assert fig["shown"] == "48,210.00" and fig["ids"] == [marks["48210"]["id"]]
+    assert fig["where"].get("page") == 1 and isinstance(fig["where"].get("line"), int)
 
 
 def test_a_record_of_the_written_file_itself_is_never_its_own_source(tmp_path, client):
