@@ -9566,11 +9566,20 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
       // v1.349.0: the hand-off settles into its row (see above finalize).
       // v1.352.0 (G19): with how the run ended and what it did.
       const settled = settleHandOff(messagesRef.current, id, session, runResult?.steps, endedPlan, runResult);
+      // Idea 30-c: the run's own words with their figures linked, as the line
+      // Iron Jarvis delivers carries them (never a fixed sentence), and only
+      // when they are the same words.
+      const linked =
+        summary &&
+        runResult?.summary_linked &&
+        withoutPlaceLinks(runResult.summary_linked) === withoutPlaceLinks(summary)
+          ? runResult.summary_linked
+          : content;
       const full: ChatMessage[] = [
         ...stripAwaiting(settled), // the wait is over (v1.226.0)
         {
           role: "assistant",
-          content,
+          content: linked,
           fromSession: id,
           ...(runResult ? { runResult } : {}),
           ...(who ? { panelWho: who } : {}),

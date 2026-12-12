@@ -45,6 +45,10 @@
  *   at 3000 parts and a table's first 400 rows.
  * - The version line's quiet "Versions" opens the list (CanvasVersions):
  *   who made each version, Compare and Restore this version.
+ * - Idea 30-c: in a document Iron Jarvis wrote, the figures it wrote that it
+ *   read are presses (the links come with the blocks, kept beside the file,
+ *   never in it); a press shows where the figure came from and selects
+ *   nothing.
  */
 
 import {
@@ -57,9 +61,9 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from "react";
 import { ChevronLeft, ChevronRight, ExternalLink, FileText, Loader2, Lock, X } from "lucide-react";
-import ReactMarkdown from "react-markdown";
-import remarkGfm from "remark-gfm";
 import { MarkdownMedia, mediaUrlTransform } from "@/components/Markdown";
+import { DocLinkedMarkdown, DocLinkedText } from "@/components/DocLinkedText";
+import { allowedIds, linksInBlock, linksInCell, type DocLink } from "@/lib/docLinks";
 import { ApiError, get, post } from "@/lib/api";
 import { diffLines, type DiffLine } from "@/lib/diff";
 import { useEvents } from "@/lib/useEvents";
@@ -86,6 +90,8 @@ export type CanvasTree = {
   version?: number;
   /** 34-b: Word has this document open (a .docx only). */
   open_in_word?: boolean;
+  /** Idea 30-c: the figures Iron Jarvis wrote that it read, each with its block. */
+  links?: DocLink[];
 };
 
 /** 34-b review: a file or a kept version line by line, read WHOLE by the
@@ -220,7 +226,7 @@ export function madeByWords(v: CanvasVersion): string {
   return v.made_by === "jarvis" ? "made by Jarvis" : "yours";
 }
 
-function Runs({ block }: { block: CanvasBlock }) {
+function Runs({ block, links }: { block: CanvasBlock; links: DocLink[] }) {
   const runs = block.runs ?? [{ t: block.text ?? "" }];
   return (
     <>
@@ -229,7 +235,7 @@ function Runs({ block }: { block: CanvasBlock }) {
           key={i}
           className={[r.b ? "font-semibold" : "", r.i ? "italic" : "", r.u ? "underline" : ""].join(" ").trim() || undefined}
         >
-          {r.t}
+          <DocLinkedText text={r.t} links={links} />
         </span>
       ))}
     </>
@@ -238,7 +244,19 @@ function Runs({ block }: { block: CanvasBlock }) {
 
 const MD_CANVAS = { img: MarkdownMedia };
 
-function BlockBody({ block, md, typing }: { block: CanvasBlock; md: boolean; typing?: TypingProps }) {
+function BlockBody({
+  block,
+  md,
+  links,
+  allowed,
+  typing,
+}: {
+  block: CanvasBlock;
+  md: boolean;
+  links: DocLink[];
+  allowed: Set<string>;
+  typing?: TypingProps;
+}) {
   const typingKey = typing ? `typing-${typing.typing.id}-${typing.typing.row ?? 0}-${typing.typing.column ?? 0}` : undefined;
   if (md && typing) {
     return (
@@ -254,10 +272,15 @@ function BlockBody({ block, md, typing }: { block: CanvasBlock; md: boolean; typ
       <div className="ij-canvas-md text-[13px] leading-relaxed">
         {/* No raw HTML: react-markdown draws markdown as elements and leaves
             any HTML in the file as text. A picture from the web waits for a
-            press (MarkdownMedia), so opening a file sends nothing off the PC. */}
-        <ReactMarkdown remarkPlugins={[remarkGfm]} components={MD_CANVAS} urlTransform={mediaUrlTransform}>
-          {block.text ?? ""}
-        </ReactMarkdown>
+            press (MarkdownMedia), so opening a file sends nothing off the PC.
+            30-c: a figure link is a press only when Iron Jarvis gave its ids
+            for this file (`linked`); one the file holds is drawn as words. */}
+        <DocLinkedMarkdown
+          text={block.linked ?? block.text ?? ""}
+          allowed={allowed}
+          components={MD_CANVAS}
+          urlTransform={mediaUrlTransform}
+        />
       </div>
     );
   }
@@ -276,7 +299,7 @@ function BlockBody({ block, md, typing }: { block: CanvasBlock; md: boolean; typ
                   }
                   return (
                     <td key={c} data-row={r + 1} data-column={c + 1} className={cls}>
-                      {cell}
+                      <DocLinkedText text={cell} links={linksInCell(links, r + 1, c + 1)} />
                     </td>
                   );
                 })}
@@ -303,7 +326,7 @@ function BlockBody({ block, md, typing }: { block: CanvasBlock; md: boolean; typ
     return (
       <p className={`${size} whitespace-pre-wrap leading-relaxed ${block.list ? "pl-4" : ""}`}>
         {block.list && <span aria-hidden="true" className="-ml-3 mr-1.5">•</span>}
-        <Runs block={block} />
+        <Runs block={block} links={links} />
         {!block.text && <span aria-hidden="true">&nbsp;</span>}
       </p>
     );
@@ -431,6 +454,7 @@ export function DocCanvas({ path, onClose }: { path: string; onClose: () => void
   const md = shown?.kind === "md";
   const shownRef = useRef<CanvasTree | null>(null);
   shownRef.current = shown;
+  const allowed = allowedIds(shown?.links);
 
   function choose(ids: string[], text: string) {
     const byId = new Map(blocks.map((b) => [b.id, b]));
@@ -957,6 +981,8 @@ export function DocCanvas({ path, onClose }: { path: string; onClose: () => void
                   <BlockBody
                     block={b}
                     md={md}
+                    links={linksInBlock(shown?.links, b.id)}
+                    allowed={allowed}
                     typing={
                       here && typing
                         ? { typing, saving, mount: mountTyping, onBlur: () => void saveTyping(), onKeyDown: typingKeys }

@@ -66,6 +66,9 @@ export interface RunResult {
   status: string;
   task: string;
   summary: string;
+  /** Idea 30-c: the run's words with their figures linked from the record
+   *  its runs wrote (absent on an older Iron Jarvis, or with no words). */
+  summary_linked?: string;
   steps: number;
   // v1.359.0 integrate: `name` on a connected app's tool row ("Gmail ›
   // search messages", agents/outcome._tool_row); absent for other tools.
