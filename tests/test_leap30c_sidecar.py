@@ -648,6 +648,98 @@ def test_a_markdown_line_rewritten_keeps_the_users_figure_unlinked(tmp_path, cli
     assert _links(md) == [((("line", 1),), (marks["48210"]["id"],))]
 
 
+# The same paragraph, row or line held TWICE, one copy rewritten: its twin is
+# still in the file word for word, yet the change took one copy of the value
+# away. Copies are counted over the whole file, place by place.
+def _last_block(path: Path, kind: str, words: str) -> str:
+    """The canvas id of the LAST ``kind`` block (``p`` or ``t``) holding
+    ``words`` (a document holding the same words twice)."""
+    return [b["id"] for b in blocks_of(path)["blocks"] if b["id"].startswith(f"{kind}:") and words in b["text"]][-1]
+
+
+TWIN_TABLES = ["Detail", [["Item", "Amount"], ["Total", "48,210.00"]],
+               "Summary", [["Item", "Amount"], ["Total", "48,210.00"]]]
+
+
+@pytest.mark.parametrize("scoped", (True, False), ids=("canvas", "operations"))
+def test_one_of_two_twin_paragraphs_rewritten_never_links_the_users_figure(tmp_path, client, scoped):
+    """A paragraph the document holds twice, one copy rewritten with the
+    user's own figure carried over: no copy of the value was added."""
+    platform = client.app.state.platform
+    turn = SourceTurn(engine=platform.engine)
+    _read_statement(tmp_path, platform, turn)
+    letter = _doc_of(tmp_path / "letter.docx", ["Dear reader,", "Fee 48,210.00", "Notes", "Fee 48,210.00"])
+    out = _replace_block(platform, _ctx(tmp_path, platform, turn), letter, _last_block(letter, "p", "Fee"),
+                         "Wages 48,210.00", scoped)
+    text = extract_text(out)
+    assert text.count("48,210.00") == 2 and "Wages 48,210.00" in text
+    assert _links(out) == []
+
+
+@pytest.mark.parametrize("scoped", (True, False), ids=("canvas", "operations"))
+def test_one_of_two_twin_table_rows_rewritten_never_links_the_users_figure(tmp_path, client, scoped):
+    """A summary table repeating a detail table's total row: the summary
+    rewritten, its total carried over. No copy of the value was added."""
+    platform = client.app.state.platform
+    turn = SourceTurn(engine=platform.engine)
+    _read_statement(tmp_path, platform, turn)
+    pay = _doc_of(tmp_path / "pay.docx", TWIN_TABLES)
+    out = _replace_block(platform, _ctx(tmp_path, platform, turn), pay, "t:2",
+                         "| Item | Amount |\n|---|---|\n| Sum | 48,210.00 |", scoped)
+    assert extract_text(out).count("48,210.00") == 2
+    assert _links(out) == []
+
+
+def test_one_of_two_twin_markdown_lines_rewritten_never_links_the_users_figure(tmp_path, client):
+    """The same in a markdown file changed on the canvas."""
+    platform = client.app.state.platform
+    turn = SourceTurn(engine=platform.engine)
+    _read_statement(tmp_path, platform, turn)
+    md = tmp_path / "letter.md"
+    md.write_text("Fee 48,210.00\n\nNotes\n\nFee 48,210.00\n", encoding="utf-8")
+    res = _invoke(platform, "docx_edit", {"path": "letter.md", "scope_blocks": ["l:5-5"], "operations": [
+        {"op": "replace_block", "block": "l:5-5", "markdown": "Wages 48,210.00"},
+    ]}, _ctx(tmp_path, platform, turn))
+    assert res.ok, res.error
+    assert md.read_text(encoding="utf-8") == "Fee 48,210.00\n\nNotes\n\nWages 48,210.00\n"
+    assert _links(md) == []
+
+
+def test_a_twin_rewritten_beside_a_heading_renamed_never_links_the_users_figure(tmp_path, client):
+    """The whole-file count is the gate, whatever the pairing: a heading
+    renamed to words its twin's twin shares more of ("Fee") is paired with
+    that twin, so the rewritten twin pairs with nothing; still no copy of
+    the value was added, so nothing links."""
+    platform = client.app.state.platform
+    turn = SourceTurn(engine=platform.engine)
+    _read_statement(tmp_path, platform, turn)
+    letter = _doc_of(tmp_path / "letter.docx", ["Fee 48,210.00", "Notes", "Fee 48,210.00"])
+    res = _invoke(platform, "docx_edit", {"path": "letter.docx", "operations": [
+        {"op": "replace", "find": "Notes", "replace": "Fee"},
+        {"op": "replace_block", "block": _last_block(letter, "p", "Fee"), "markdown": "Wages 48,210.00"},
+    ]}, _ctx(tmp_path, platform, turn))
+    assert res.ok, res.error
+    out = tmp_path / "letter (edited).docx"
+    assert [b["text"] for b in blocks_of(out)["blocks"]] == ["Fee 48,210.00", "Fee", "Wages 48,210.00"]
+    assert _links(out) == []
+
+
+@pytest.mark.parametrize("scoped", (True, False), ids=("canvas", "operations"))
+def test_a_twin_row_rewritten_beside_a_new_row_links_only_the_new_row(tmp_path, client, scoped):
+    """One of two twin total rows rewritten AND a row added with the same
+    value: the change added ONE copy. The rewritten row is paired with the
+    copy it took away (copies counted one by one, the nearer first), so the
+    new row links and the user's row it rewrote does not."""
+    platform = client.app.state.platform
+    turn = SourceTurn(engine=platform.engine)
+    marks = _read_statement(tmp_path, platform, turn)
+    pay = _doc_of(tmp_path / "pay.docx", TWIN_TABLES)
+    out = _replace_block(platform, _ctx(tmp_path, platform, turn), pay, "t:2",
+                         "| Item | Amount |\n|---|---|\n| Sum | 48,210.00 |\n| Wages | 48,210.00 |", scoped)
+    assert extract_text(out).count("48,210.00") == 3
+    assert _links(out) == [((("col", 2), ("row", 3), ("table", 2)), (marks["48210"]["id"],))]
+
+
 def test_past_the_pairs_it_weighs_a_rewritten_place_links_nothing(tmp_path, client, monkeypatch):
     """Too many rewritten and earlier places to weigh: no rewritten place
     links (never a link the user's own figure does not deserve)."""
@@ -662,6 +754,18 @@ def test_past_the_pairs_it_weighs_a_rewritten_place_links_nothing(tmp_path, clie
     ]}, _ctx(tmp_path, platform, turn))
     assert res.ok, res.error
     assert _links(tmp_path / "letter (edited).docx") == []
+
+
+def test_places_with_no_words_are_not_counted_against_the_pairs_it_weighs(monkeypatch):
+    """Blank rows and lines pair with nothing, so a table with many blank
+    rows, one taken away, never pushes a change past ``MAX_PAIRS``."""
+    from collections import Counter
+
+    unit = doc_links._Unit
+    made = [unit(("p", 1), ("Wages 48,210.00",), 0)]
+    gone = [unit(("p", 1), ("Fee 48,210.00",), 0)] + [unit(("t", 1, r), ("", ""), r) for r in range(1, 50)]
+    monkeypatch.setattr(doc_links, "MAX_PAIRS", 1)
+    assert doc_links._pairs(made, gone, Counter(v.same for v in gone)) == {("p", 1): gone[0]}
 
 
 def test_a_canvas_change_of_a_selected_part_keeps_its_links(tmp_path, client):
@@ -892,12 +996,50 @@ def test_the_copies_have_a_folder_of_their_own_and_only_it_is_looked_through(tmp
     _read_statement(tmp_path, platform, turn)
     assert _invoke(platform, "write_document", {"path": "pay.md", "content": "Wages 48,210.00 in all.\n"},
                    _ctx(tmp_path, platform, turn)).ok
-    own = temp / doc_links.COPY_FOLDER
+    own = temp / doc_links.copy_folder_name()
     assert [f["shown"] for f in _entry(tmp_path / "pay.md")["figures"]] == ["48,210.00"]
     assert made and all(Path(m).parent == own for m in made), made
     assert os.path.normcase(os.path.abspath(str(own))) in scanned
     assert os.path.normcase(os.path.abspath(str(temp))) not in scanned
-    assert sorted(p.name for p in temp.iterdir()) == [doc_links.COPY_FOLDER, "someone-elses-file.tmp"]
+    assert sorted(p.name for p in temp.iterdir()) == [doc_links.copy_folder_name(), "someone-elses-file.tmp"]
+
+
+def test_where_the_temp_folder_is_shared_each_account_has_its_own_copy_folder(
+        tmp_path, client, monkeypatch, caplog):
+    """On Linux the temp folder (``/tmp``) is every account's: the copies go
+    in a folder named for this account, and a folder of that name another
+    account made (or a link) is refused: no copy is put in it, the write
+    goes on, and only its links are not kept."""
+    import logging
+    import os
+    import tempfile
+
+    temp = tmp_path / "shared-temp"
+    temp.mkdir()
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(temp))
+    monkeypatch.setattr(doc_links, "_last_sweep", [0.0])
+    me = os.stat(tmp_path).st_uid  # the owner of what this process makes (0 on Windows)
+    monkeypatch.setattr(doc_links, "_account", lambda: me)
+    platform = client.app.state.platform
+    turn = SourceTurn(engine=platform.engine)
+    _read_statement(tmp_path, platform, turn)
+    ctx = _ctx(tmp_path, platform, turn)
+    assert doc_links.copy_folder_name() == f"ij-links-u{me}"
+    assert _invoke(platform, "write_document", {"path": "pay.md", "content": "Wages 48,210.00 in all.\n"}, ctx).ok
+    assert [f["shown"] for f in _entry(tmp_path / "pay.md")["figures"]] == ["48,210.00"]
+    assert sorted(p.name for p in temp.iterdir()) == [f"ij-links-u{me}"]
+    # Another account's folder of the name this account would use.
+    other = me + 1
+    monkeypatch.setattr(doc_links, "_account", lambda: other)
+    theirs = temp / f"ij-links-u{other}"
+    theirs.mkdir()
+    with caplog.at_level(logging.WARNING, logger=doc_links.log.name):
+        res = _invoke(platform, "write_document", {"path": "other.md", "content": "Wages 48,210.00 here.\n"}, ctx)
+    assert res.ok, res.error
+    assert (tmp_path / "other.md").read_text(encoding="utf-8") == "Wages 48,210.00 here.\n"
+    assert not doc_links.sidecar_path(tmp_path / "other.md").exists()
+    assert list(theirs.iterdir()) == []
+    assert any("could not keep the figure links" in rec.getMessage() for rec in caplog.records)
 
 
 def test_no_door_cleans_or_keys_on_the_event_loop(tmp_path, client, monkeypatch):

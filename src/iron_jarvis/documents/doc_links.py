@@ -24,9 +24,10 @@ it read, never from what a model wrote.
   :func:`before_write` (``excel_apply_spec``), a figure counts only where
   the change added that value (:func:`_made_by_edit`: each paragraph, line
   and table row compared by its words, never its number; a place the file
-  held word for word is left alone; a figure links only when what the
-  change rewrote holds more copies of its value than what it took away, and
-  the place it rewrote did not hold that value; ``excel_apply_spec``: a
+  held word for word is left alone; a figure links only when the whole file
+  holds more copies of its value after the change than before, counted
+  place by place (a paragraph or row held twice counts twice), and the
+  place it rewrote did not hold that value; ``excel_apply_spec``: a
   cell it wrote that did not hold that value), so a figure the user's
   document already held, in a place the change left alone or carried into
   what it wrote without adding a copy of its value, is not said to come
@@ -77,6 +78,7 @@ import os
 import re
 import tempfile
 import threading
+from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -276,9 +278,9 @@ def before_write(ctx: Any, path: "str | Path") -> Any:
     return place_texts(p)
 
 
-#: The most (rewritten place, earlier place) pairs :func:`_pairs` weighs;
-#: past it, no place the edit rewrote links (a link is never worth one the
-#: user's own figure does not deserve).
+#: The most (rewritten place, earlier place) pairs :func:`_pairs` weighs
+#: (places with no words not counted); past it, no place the edit rewrote
+#: links (a link is never worth one the user's own figure does not deserve).
 MAX_PAIRS = 200_000
 _WORDS_RX = re.compile(r"\w+(?:[.,]\w+)*")
 
@@ -318,49 +320,55 @@ def _keys(text: str) -> "set[str]":
     return {f.key for f in figures(text)} if text else set()
 
 
-def _copies(units: "list[_Unit]") -> "dict[str, int]":
-    """How many copies of each figure (by its key) these places hold."""
-    out: dict[str, int] = {}
-    for u in units:
-        for c in u.cells:
+def _copies_of(counts: "Counter[tuple]") -> "Counter[str]":
+    """How many copies of each figure (by its key) the places counted in
+    ``counts`` hold (``{place's same: how many such places}``)."""
+    out: Counter[str] = Counter()
+    for (_kind, cells), n in counts.items():
+        for c in cells:
             for f in (figures(c) if c else ()):
-                out[f.key] = out.get(f.key, 0) + 1
+                out[f.key] += n
     return out
 
 
-def _pairs(made: "list[_Unit]", gone: "list[_Unit]") -> "dict[tuple, _Unit] | None":
+def _pairs(made: "list[_Unit]", gone: "list[_Unit]",
+           taken_away: "Counter[tuple]") -> "dict[tuple, _Unit] | None":
     """Each place the edit rewrote, paired with the earlier place it was:
-    among the places the edit took away (their words are not in the new file
-    as they were), the one sharing the largest part of their words, the
-    nearer first; each earlier place at most once; a place that shares no
-    word with any is new. None when there are more than :data:`MAX_PAIRS`
-    to weigh."""
-    if not made or not gone:
-        return {}
-    if len(made) * len(gone) > MAX_PAIRS:
-        return None
+    among the earlier places the edit took copies of away (``gone``; of a
+    place the file held N times and now holds M, ``taken_away`` counts N-M,
+    and at most that many of its copies are paired), the one sharing the
+    largest part of their words, the nearer first; each earlier place at
+    most once; a place that shares no word with any is new. None when there
+    are more than :data:`MAX_PAIRS` to weigh."""
 
     def words(u: _Unit) -> "frozenset[str]":
         return frozenset(_WORDS_RX.findall(" ".join(u.cells).lower()))
 
-    old_words = [words(v) for v in gone]
+    new_words = [(u, words(u)) for u in made]
+    new_words = [(u, a) for u, a in new_words if a]
+    old_words = [(v, words(v)) for v in gone]
+    old_words = [(v, b) for v, b in old_words if b]
+    if not new_words or not old_words:
+        return {}
+    if len(new_words) * len(old_words) > MAX_PAIRS:
+        return None
     candidates = []
-    for i, u in enumerate(made):
-        a = words(u)
-        if not a:
-            continue
-        for j, b in enumerate(old_words):
+    for i, (u, a) in enumerate(new_words):
+        for j, (v, b) in enumerate(old_words):
             shared = len(a & b)
             if shared:
-                candidates.append((-shared / len(a | b), abs(u.pos - gone[j].pos), i, j))
+                candidates.append((-shared / len(a | b), abs(u.pos - v.pos), i, j))
     candidates.sort()
     out: dict[tuple, _Unit] = {}
     taken: set[int] = set()
+    used: Counter[tuple] = Counter()
     for _share, _apart, i, j in candidates:
-        if made[i].where in out or j in taken:
+        u, v = new_words[i][0], old_words[j][0]
+        if u.where in out or j in taken or used[v.same] >= taken_away[v.same]:
             continue
-        out[made[i].where] = gone[j]
+        out[u.where] = v
         taken.add(j)
+        used[v.same] += 1
     return out
 
 
@@ -373,26 +381,31 @@ def _made_by_edit(now: Places, before: Places):
     * a place whose words the file held before (anywhere) is left alone:
       nothing in it links, a row the edit wrote again word for word in a
       table it rebuilt included;
-    * the GATE: a figure links only when the places the edit rewrote hold
-      more copies of its value than the places it took away did, so a
-      figure the user's document already held, carried into what the edit
-      wrote (a paragraph with one word changed, a table turned into words or
-      into a bigger table), never links when the edit added no copy of it;
+    * the GATE: a figure links only when the WHOLE file holds more copies of
+      its value after the edit than before, counted place by place (a
+      paragraph or row the file holds twice counts twice), so a figure the
+      user's document already held, carried into what the edit wrote (a
+      paragraph with one word changed, a table turned into words or into a
+      bigger table, one of two identical paragraphs or rows rewritten),
+      never links when the edit added no copy of it;
     * a rewritten place is paired with the earlier place it was
-      (:func:`_pairs`), and its figure links only when that place did not
-      hold the same value (in a row of as many cells, the same column;
-      otherwise anywhere in it); a place paired with none is new.
+      (:func:`_pairs`, among the copies the edit took away), and its figure
+      links only when that place did not hold the same value (in a row of
+      as many cells, the same column; otherwise anywhere in it); a place
+      paired with none is new.
 
     A place of any other kind, or one that cannot be found, is not."""
     new_units, old_units = _units(now), _units(before)
-    old_same = {u.same for u in old_units}
-    new_same = {u.same for u in new_units}
-    made = [u for u in new_units if u.same not in old_same]
-    gone = [u for u in old_units if u.same not in new_same]
-    added = _copies(made)
-    for k, n in _copies(gone).items():
-        added[k] = added.get(k, 0) - n
-    pairs = _pairs(made, gone)
+    old_count = Counter(u.same for u in old_units)
+    new_count = Counter(u.same for u in new_units)
+    written = new_count - old_count  # copies of a place the edit wrote beyond those there
+    taken_away = old_count - new_count  # copies of a place the edit took away
+    # Places held in both, as many times, cancel: this is the whole file's count.
+    added = _copies_of(written)
+    added.subtract(_copies_of(taken_away))
+    made = [u for u in new_units if u.same not in old_count]
+    gone = [u for u in old_units if taken_away[u.same] > 0]
+    pairs = _pairs(made, gone, taken_away)
     by_where = {u.where: u for u in made}
 
     def made_fn(where: "dict[str, Any]", key: str) -> bool:
@@ -571,7 +584,9 @@ _UNSET: Any = object()
 
 #: The folder of its own, in the system's temp folder, that holds the copies
 #: of written files' bytes (:func:`keep`). Only this folder is ever looked
-#: through: the temp folder itself can hold a million entries.
+#: through: the temp folder itself can hold a million entries. Where the
+#: temp folder is shared by every account, each has its own
+#: (:func:`copy_folder_name`).
 COPY_FOLDER = "ij-links"
 #: The name of each copy's folder inside it.
 COPY_PREFIX = "ij-links-"
@@ -584,10 +599,40 @@ _sweep_lock = threading.Lock()
 _last_sweep = [0.0]
 
 
+def _account() -> "int | None":
+    """This account's number where the temp folder is shared by every
+    account on the machine (Linux, macOS: ``/tmp``); None on Windows, whose
+    temp folder is the account's own."""
+    getuid = getattr(os, "getuid", None)
+    return getuid() if getuid is not None else None
+
+
+def copy_folder_name() -> str:
+    """The name of :data:`COPY_FOLDER` for this account: ``ij-links`` on
+    Windows, ``ij-links-u<number>`` where the temp folder is shared, so a
+    second account never finds the folder another one made."""
+    uid = _account()
+    return COPY_FOLDER if uid is None else f"{COPY_FOLDER}-u{uid}"
+
+
 def _copy_root() -> str:
-    """:data:`COPY_FOLDER` in the system's temp folder, made when missing."""
-    root = os.path.join(tempfile.gettempdir(), COPY_FOLDER)
-    os.makedirs(root, exist_ok=True)
+    """:func:`copy_folder_name` in the system's temp folder, made when
+    missing. Where the temp folder is shared, the folder is made for this
+    account only (0700), and one that is not this account's own (another
+    account made it, or it is a link) is refused: the copy of a written file
+    (it may be a client's document) is never put where another account could
+    reach it. Raises when refused (``keep`` then keeps no links)."""
+    import stat
+
+    root = os.path.join(tempfile.gettempdir(), copy_folder_name())
+    uid = _account()
+    os.makedirs(root, mode=0o700, exist_ok=True)
+    if uid is not None:
+        st = os.lstat(root)
+        if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode) or st.st_uid != uid:
+            raise PermissionError(f"{root} is not this account's own folder")
+        if st.st_mode & 0o077:
+            os.chmod(root, 0o700)
     return root
 
 

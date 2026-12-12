@@ -169,9 +169,10 @@ linked the same way.
   paragraph, line or table cell it wrote. A number the document already held
   is not linked where the change left it, even when the change moved its
   table further up or down the document. Nor is it linked where the change
-  wrote it again without adding a copy: a table rebuilt with a row added or
-  taken away, a paragraph with one word changed, a table turned into words
-  or words into a table.
+  wrote it again without adding a copy anywhere in the document: a table
+  rebuilt with a row added or taken away, a paragraph with one word
+  changed, a table turned into words or words into a table, or one of two
+  identical paragraphs or rows rewritten.
 - Writing a document over one that was there counts as writing it new:
   every number it wrote that it has a record of is linked.
 - The file beside it links only the document exactly as Iron Jarvis wrote
