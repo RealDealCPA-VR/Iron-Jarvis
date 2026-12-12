@@ -138,6 +138,116 @@ async def test_from_chat_a_page_command_no_card_can_show_is_refused_with_no_card
 
 
 # --------------------------------------------------------------------------- #
+# H-25 review 1: the address and the start command as TWO calls in ONE round
+# --------------------------------------------------------------------------- #
+def _one_round(calls: list[tuple[str, dict]]):
+    """router.stream stand-in: every call in ONE round (the lanes judge every
+    call of a round before any of them runs), then an answer."""
+    from iron_jarvis.providers.adapters.base import LLMResponse, ToolCall
+
+    rounds = {"n": 0}
+
+    async def fake_stream(*, provider=None, model=None, system, messages, tools, session_id=None, task_class=None,
+                          **kw):
+        rounds["n"] += 1
+        if rounds["n"] == 1:
+            yield {"type": "final", "provider": "mock", "model": "mock", "response": LLMResponse(text="", tool_calls=[
+                ToolCall(id=f"c{i}", name=name, arguments=args) for i, (name, args) in enumerate(calls)])}
+        else:
+            yield {"type": "final", "response": LLMResponse(text="Done."), "provider": "mock", "model": "mock"}
+
+    return fake_stream
+
+
+@pytest.mark.asyncio
+async def test_a_start_command_named_before_the_folder_has_an_address_still_gets_its_exact_card(app, tmp_path):
+    """The verdict is the call's OWN: a folder with no page yet (its address
+    comes in the same round) never makes the start command's card go."""
+    from iron_jarvis.tools.base import spend_checks_for
+
+    folder = tmp_path / "shop"
+    folder.mkdir()
+    calls = [SimpleNamespace(name="build_defaults_set", arguments={"folder": str(folder), "view": "page",
+                                                                    "page_address": PAGE}),
+             SimpleNamespace(name="build_defaults_set", arguments={"folder": str(folder), "view": "page",
+                                                                    "page_start": "npm  run dev"})]
+    for posture in ("always_ask", "approve_for_me", "accept_edits", "auto"):
+        got = await spend_checks_for(app.state.platform.registry, calls, None, approval_mode=posture)
+        start = got.get(id(calls[1]))
+        assert start is not None and start.ask and start.once_only, posture  # its own card, never a batch's
+        assert start.words == RB.page_start_words("npm run dev", str(folder)), posture
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("posture", ["always_ask", "approve_for_me"])
+@pytest.mark.parametrize("decision", ["once", "deny"])
+async def test_from_chat_two_calls_in_one_round_never_keep_a_start_command_no_card_showed(tmp_path, posture,
+                                                                                          decision):
+    """Through the REAL stream lane: the model sends the address, then the
+    start command, as two calls of one round. The start command is kept only
+    after its OWN card that showed it exactly (never one card for both,
+    drawn from the address-only call); denied, it is not kept."""
+    from tests.test_chat_approvals_v1187 import _asgi_post, _drive_stream
+    from tests.test_settings_chat_tools_v1321 import _body
+
+    folder = tmp_path / "shop"
+    folder.mkdir()
+    app = create_app(str(tmp_path / "home"))
+    app.state.platform.router.stream = _one_round([
+        ("build_defaults_set", {"folder": str(folder), "view": "page", "page_address": PAGE}),
+        ("build_defaults_set", {"folder": str(folder), "view": "page", "page_start": "npm run dev"}),
+    ])
+    asked: list[dict] = []
+
+    async def answer(data):
+        asked.append(dict(data))
+        status, _ = await _asgi_post(app, f"/chat/approvals/{data['id']}", {"decision": decision})
+        assert status == 200
+
+    await _drive_stream(app, _body(f"this folder's page is {PAGE}, started with npm run dev ({folder})", posture),
+                        answer)
+    cards = [a for a in asked if a.get("cost_note") == RB.page_start_words("npm run dev", str(folder))]
+    kept = FD.read_page(app.state.platform.engine, str(folder)) or {}
+    assert len(cards) == 1, asked  # the start command's own card, with the exact command
+    assert cards[0]["call_id"] == "c1" and cards[0].get("once_only") is True and not cards[0].get("count")
+    if decision == "once":
+        assert kept == {"address": PAGE, "start": "npm run dev"}
+    else:
+        assert "start" not in kept, kept
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("decision", ["once", "deny"])
+async def test_from_chat_a_check_command_behind_another_call_of_its_tool_gets_its_own_card(tmp_path, decision):
+    """The same for the check after each reply: "tests off", then "run
+    `npm test`", in one round. The command's card is its own."""
+    from tests.test_chat_approvals_v1187 import _asgi_post, _drive_stream
+    from tests.test_settings_chat_tools_v1321 import _body
+
+    folder = tmp_path / "shop"
+    folder.mkdir()
+    app = create_app(str(tmp_path / "home"))
+    app.state.platform.router.stream = _one_round([
+        ("build_checks_set", {"folder": str(folder), "run": False}),
+        ("build_checks_set", {"folder": str(folder), "run": True, "command": "npm test"}),
+    ])
+    asked: list[dict] = []
+
+    async def answer(data):
+        asked.append(dict(data))
+        status, _ = await _asgi_post(app, f"/chat/approvals/{data['id']}", {"decision": decision})
+        assert status == 200
+
+    await _drive_stream(app, _body(f"run the tests after each reply in {folder} with npm test", "approve_for_me"),
+                        answer)
+    cards = [a for a in asked if a.get("cost_note") == RB.chat_checks_words("npm test", str(folder))]
+    assert len(cards) == 1, asked
+    assert cards[0]["call_id"] == "c1" and cards[0].get("once_only") is True and not cards[0].get("count")
+    kept = FD.read_checks(app.state.platform.engine, str(folder)) or {}
+    assert (kept.get("command") == "npm test") is (decision == "once"), kept
+
+
+# --------------------------------------------------------------------------- #
 # the check after each reply, named in chat
 # --------------------------------------------------------------------------- #
 @pytest.mark.asyncio

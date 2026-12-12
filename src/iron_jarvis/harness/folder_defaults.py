@@ -276,6 +276,26 @@ def _own_app_words(raw: Any) -> str:
     return ""
 
 
+def page_start_problem(raw: Any) -> str:
+    """Why the page's start command ``raw`` (as the user named it) is never
+    kept, from the command ALONE, or "" (none named, or it passes). The one
+    test :func:`clean_page` and the card's verdict
+    (``records_build.BuildDefaultsSetTool.spend_check``) share. Pure."""
+    start = str(raw or "")
+    if len(start) > PAGE_START_CHARS or any(c in start for c in ("\n", "\r", "\x00")):
+        return f"The page's start command must be one command on one line, at most {PAGE_START_CHARS} characters."
+    start = " ".join(start.split())
+    if not start:
+        return ""
+    # H-25: the start command runs by itself at night, so it is kept only when
+    # the card can show it EXACTLY as it will run (one rule for every command
+    # the user names, ``proof.why_not_shown_exactly``). A stored one that no
+    # longer passes reads as no page: it never runs.
+    from ..hosted.proof import why_not_shown_exactly
+
+    return why_not_shown_exactly(start)
+
+
 def clean_page(raw: Any) -> dict[str, str] | None:
     """The folder's page, checked; None = nothing set (= clear)."""
     if raw is None:
@@ -285,21 +305,10 @@ def clean_page(raw: Any) -> dict[str, str] | None:
     address = page_address(raw.get("address"))
     if not address:
         raise DefaultsRefused(_own_app_words(raw.get("address")) or PAGE_REFUSED)
-    start = str(raw.get("start") or "")
-    if len(start) > PAGE_START_CHARS or any(c in start for c in ("\n", "\r", "\x00")):
-        raise DefaultsRefused(
-            f"The page's start command must be one command on one line, at most {PAGE_START_CHARS} characters.")
-    start = " ".join(start.split())
-    if start:
-        # H-25: the start command runs by itself at night, so it is kept only
-        # when the card can show it EXACTLY as it will run (one rule for every
-        # command the user names, ``proof.why_not_shown_exactly``). A stored
-        # one that no longer passes reads as no page: it never runs.
-        from ..hosted.proof import why_not_shown_exactly
-
-        why = why_not_shown_exactly(start)
-        if why:
-            raise DefaultsRefused(why)
+    why = page_start_problem(raw.get("start"))
+    if why:
+        raise DefaultsRefused(why)
+    start = " ".join(str(raw.get("start") or "").split())
     return {"address": address, **({"start": start} if start else {})}
 
 

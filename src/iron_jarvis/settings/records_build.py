@@ -2074,36 +2074,43 @@ class BuildDefaultsSetTool(_FolderTool):
         picture (as 22-a's check command does): a card in every posture but
         "Don't ask". Anything else is the ordinary card.
 
-        H-25: the card shows the command EXACTLY as it is kept and will run —
-        the page :func:`folder_defaults.clean_page` keeps from these very
-        arguments (the one rule, ``proof.why_not_shown_exactly``). A page it
-        refuses (a command no card can show exactly, an address that is not a
-        page of this PC or is Iron Jarvis's own) gets NO card: the call runs
-        straight to ``execute``, which refuses it in words and keeps
-        nothing."""
+        H-25: the card shows the command EXACTLY as it is kept and will run
+        (the one rule, ``proof.why_not_shown_exactly``). A call its OWN
+        arguments make ``execute`` refuse whatever the folder holds — a start
+        command no card can show exactly or longer than one line
+        (``folder_defaults.page_start_problem``), an address that is not a
+        page of this PC or is Iron Jarvis's own (``page_address``) — gets NO
+        card: it runs straight to ``execute``, which refuses it in words and
+        keeps nothing.
+
+        H-25 review: the verdict reads NOTHING the folder holds. The lanes
+        judge every call of a round before any runs, so a folder with no
+        address yet (its address comes in the same round) must never make a
+        start command's card go: every start command ``execute`` could keep
+        gets its card with the exact command. And that card is its OWN
+        (``once_only``: Allow once or Deny), never one card for a batch of
+        this tool's calls — a batch card is drawn from its first call, so a
+        start command behind an address-only call lost its words."""
         from ..harness import folder_defaults as FD
 
         try:
             if VIEW_OF.get(str(args.get("view") or "").strip()) != FD_PAGE:
                 return None
-            start = " ".join(str(args.get("page_start") or "").split())
-            if not start:
+            address = str(args.get("page_address") or "").strip()
+            if address and not FD.page_address(address):
+                return SpendCheck(ask=False)  # refused by execute in words: no card for what is never kept
+            raw = args.get("page_start")
+            if FD.page_start_problem(raw):
+                return SpendCheck(ask=False)  # refused by execute in words: no card for what is never kept
+            command = " ".join(str(raw or "").split())  # exactly what ``clean_page`` keeps
+            if not command:
                 return None
             folder, problem = await asyncio.to_thread(resolve_folder, self.platform, ctx, args.get("folder"))
-            if problem:
-                return None  # execute refuses in words
-            before = await asyncio.to_thread(snap_build_defaults, self.platform, folder)
         except Exception:  # noqa: BLE001 — no opinion: the ordinary card
             return None
-        value = _page_value(before, args)
-        try:
-            kept = FD.clean_page(value)
-        except FD.DefaultsRefused:
-            return SpendCheck(ask=False)  # refused by execute in words: no card for what is never kept
-        command = str((kept or {}).get("start") or "")
-        if not command:
-            return None
-        return SpendCheck(ask=True, words=page_start_words(command, folder), dont_ask_skips=True)
+        if problem:
+            return None  # execute refuses in words (the same ``resolve_folder``)
+        return SpendCheck(ask=True, words=page_start_words(command, folder), once_only=True, dont_ask_skips=True)
 
     async def _set_page(self, args: dict[str, Any], folder: str) -> ToolResult:
         """27-c: the folder's page — its address, and the command that starts
@@ -2481,7 +2488,10 @@ class BuildChecksSetTool(_FolderTool):
 
         H-25: the card shows the command EXACTLY as it is kept and runs (the
         one rule, ``proof.why_not_shown_exactly``); a command it refuses gets
-        NO card: ``execute`` refuses it in words and keeps nothing."""
+        NO card: ``execute`` refuses it in words and keeps nothing. H-25
+        review: the card is its OWN (``once_only``: Allow once or Deny),
+        never one card for a batch of this tool's calls, whose card is drawn
+        from its first call (a "tests off" call before it hid its words)."""
         from ..hosted import proof as PROOF
 
         try:
@@ -2495,7 +2505,7 @@ class BuildChecksSetTool(_FolderTool):
             return None
         if PROOF.why_not_shown_exactly(command):
             return SpendCheck(ask=False)  # refused by execute in words: no card for what is never kept
-        return SpendCheck(ask=True, words=chat_checks_words(command, folder), dont_ask_skips=True)
+        return SpendCheck(ask=True, words=chat_checks_words(command, folder), once_only=True, dont_ask_skips=True)
 
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         from ..harness import folder_defaults as FD
