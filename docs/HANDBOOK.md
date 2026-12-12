@@ -129,7 +129,7 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
-## Coding tools in your Build terminals are on the Board (v1.728.0)
+## Coding tools in your Build terminals are on the Board (v1.729.0)
 
 When you run Claude Code, Codex or another coding tool yourself in a Build
 terminal, the Board's **Coding** view now shows it as a card, beside your
@@ -152,10 +152,19 @@ coding sessions and night tasks. The card is named by its tool, **Terminal
   the tool changes the folder again.
 
 A terminal whose tool is quiet with nothing changed (and no limit on screen)
-is not on the board. Neither is a plain shell, a terminal opened to sign in an
-account, a closed terminal, Creative Studio's own terminal (its work is
-pictures, video and sound, not code), or a terminal whose tool has exited and whose
-shell's prompt is back, whatever the tool's last screen above it still says.
+is not on the board. Neither is a plain shell, a terminal opened to sign in
+one of your accounts, a closed terminal, Creative Studio's own terminal (its
+work is pictures, video and sound, not code), Ollama or llm (they chat with a
+model; they are not coding tools), or a terminal whose tool has exited and
+whose shell's prompt is back, whatever the tool's last screen above it still
+says.
+
+**Setting up is not on the board.** A terminal opened by **Download a starter
+model**, **Install Claude Code for me** (or Codex), an app's **Sign in** or a
+coding tool's own **Sign in** stays off the board, even while its screen asks
+you something: that is setting up, not coding work. Start a coding tool in
+that terminal with **Resume** or the **Launch** menu, and from then on it
+shows on the board like any other.
 
 **After a restart.** When Iron Jarvis restarts (after an update, say), the
 tools in your terminals end with it. A terminal comes back with its tool's

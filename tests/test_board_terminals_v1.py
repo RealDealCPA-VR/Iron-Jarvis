@@ -762,6 +762,12 @@ async def test_a_set_up_jobs_terminal_is_no_card(app, repo, job, tail, sniffed):
         tid = await open_terminal(c, repo)
         feed(app.state.platform.terminals.get(tid), WORKING)
         assert [card["terminal_id"] for card in terminal_cards((await board(c)).json())] == [tid]
+        # The Launch menu starts a coding tool in it: a card from then on.
+        r = await c.patch(f"/terminals/{s.id}", json={"agent_cli": "claude"})
+        assert r.status_code == 200 and s.setup_job is None, r.text
+        feed(s, "\n" * 30 + WORKING)
+        got = {card["terminal_id"] for card in terminal_cards((await board(c)).json())}
+        assert got == {tid, s.id}
         close_all(app)
 
 
@@ -780,6 +786,10 @@ async def test_an_apps_sign_in_terminal_is_no_card(app, repo, monkeypatch):
         tid = await open_terminal(c, repo)
         feed(app.state.platform.terminals.get(tid), BLOCKED)
         assert [card["terminal_id"] for card in terminal_cards((await board(c)).json())] == [tid]
+        r = await c.patch(f"/terminals/{s.id}", json={"agent_cli": "codex"})
+        assert r.status_code == 200 and s.setup_job is None, r.text
+        feed(s, "\n" * 30 + WORKING)
+        assert {card["terminal_id"] for card in terminal_cards((await board(c)).json())} == {tid, s.id}
         close_all(app)
 
 
