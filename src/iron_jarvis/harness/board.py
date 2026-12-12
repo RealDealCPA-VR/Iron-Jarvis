@@ -279,8 +279,9 @@ def terminal_facts(state: Any, *, limit: bool = False, check: "dict[str, Any] | 
     * ANY other state than the four readable ones is ``running`` with
       ``cant_tell`` (Working, "Can't tell what it is doing."): it never
       reaches Ready to review or Merged, whatever the folder's check says;
-    * a limit on screen is ``limit`` (Needs you) unless the tool visibly
-      works or asks;
+    * a limit on screen is ``limit`` (Needs you); a tool that visibly asks
+      or works stays so (``lane_of`` reads ``asking`` and ``running`` first),
+      and a state that cannot be read is the limit's, not "Can't tell";
     * 22-d's check running is ``checking`` (Working);
     * quiet at its prompt, the folder changed (the offer), or a check's
       question or line standing is ``unsettled`` with that check's verdict
@@ -292,7 +293,7 @@ def terminal_facts(state: Any, *, limit: bool = False, check: "dict[str, Any] | 
     working = st == "working"
     quiet = st in TERMINAL_QUIET
     cant_tell = not (blocked or working or quiet)
-    on_screen = bool(limit) and not blocked and not working
+    on_screen = bool(limit)
     tests = str(c.get("tests") or "") if cstate == "done" else ""
     return {
         "terminal": True,
