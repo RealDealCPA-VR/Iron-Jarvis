@@ -249,6 +249,43 @@ async def test_show_me_is_refused_in_words_wherever_it_is_not_offered(app, work,
     await stop_all(app)
 
 
+async def test_an_after_picture_for_a_session_closed_meanwhile_is_never_written_to_its_old_log(app, work, browsers,
+                                                                                         monkeypatch):
+    """The record goes into the session's log only while that session is the
+    one open: closed (and opened again) while the after is taken, nothing is
+    written into the old log."""
+    name_page(app, work)
+    _PageBackend.watch = work / "App.tsx"
+    gate = threading.Event()  # the browser's one-shot runs on a loop of its own
+    real_shot = _PageBackend.screenshot
+    calls = {"n": 0}
+
+    async def shot(self, *, jpeg):
+        calls["n"] += 1
+        if calls["n"] == 2:
+            await asyncio.to_thread(gate.wait, WAIT_S)
+        return await real_shot(self, jpeg=jpeg)
+
+    monkeypatch.setattr(_PageBackend, "screenshot", shot)
+    svc, row, _drivers = await started(app, monkeypatch, work, "show me it works")
+    wrote(svc, row.id, work, "App.tsx", "new")
+    old = svc.live[row.id]
+    replied = old.turn
+    svc._emit(old, make("text_done", item="a1", text="Done."))
+    svc._emit(old, make("done", stop="completed"))
+    await until(lambda: old.turn is not replied and calls["n"] == 2, timeout=WAIT_S)
+    svc.live.pop(row.id)  # closed meanwhile
+    gate.set()
+    await until(lambda: not ET.picturing(row.id), timeout=WAIT_S)
+    for _ in range(20):
+        await asyncio.sleep(0)
+    old.log.flush()
+    events, _total, _dropped = old.log.read(0)
+    assert [e for e in events if e.get("type") == ET.EVENT] == []
+    svc.live[row.id] = old
+    await stop_all(app)
+
+
 async def test_a_session_deleted_while_its_after_picture_is_taken_keeps_no_picture(app, work, browsers, monkeypatch):
     """Deleted while the reply's after picture is under way: that picture is
     stopped, so nothing of the session is kept outside the trash."""
