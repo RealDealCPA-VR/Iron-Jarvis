@@ -263,6 +263,27 @@ async def test_a_closed_word_document_is_never_replaced_and_no_look_asks_nothing
     assert copy.text == TEXT
 
 
+async def test_a_document_the_look_named_is_changed_though_another_is_in_front(monkeypatch, tmp_path):
+    """Review 3 (the Handbook said bringing another document to the front
+    stops every change): a look that NAMED its document read that one, not
+    "the one in front", so a change naming none lands there wherever it sits;
+    only closing it stops the change. MUTATION (red): ``note_look`` records
+    ``front`` for a named look too."""
+    mine, copy = _Doc(LETTER), _Doc(LETTER_V2)
+    order = [mine, copy]
+    _docs(monkeypatch, order)
+    ctx = _ctx(tmp_path)
+    assert (await O.WordLiveLookTool().execute({"document": "Letter.docx"}, ctx)).ok
+    order.reverse()
+    _check, res = await _change(O.WordLiveEditTool(), {"ops": [dict(REWRITE_P2)]}, ctx)
+    assert res.ok, res.error
+    assert "The schedule moved." in mine.text and copy.text == TEXT
+    order.remove(mine)
+    _check, res = await _change(O.WordLiveEditTool(), {"ops": [dict(REWRITE_P2)]}, ctx)
+    assert not res.ok and "'Letter.docx', the document the look read, is no longer open in Word" in res.error, res
+    assert copy.text == TEXT
+
+
 async def test_a_word_document_moved_behind_while_the_card_waited_is_not_changed(monkeypatch, tmp_path):
     """MUTATION (red): Word's change request without ``looked``."""
     mine, copy = _Doc(LETTER), _Doc(LETTER_V2)

@@ -852,8 +852,10 @@ PowerPoint. The chat lists the change with **Undo**.
   new slide can have. Looking needs no card.
 - **It changes only the deck it looked at.** Every change, with a card or
   without, lands only on the deck Jarvis looked at in this chat. If you
-  brought another deck to the front since, or closed that one, nothing is
-  changed and Jarvis says so: it looks again first. A change asked for
+  closed that deck, or Jarvis looked at the deck in front and you brought
+  another one to the front since, nothing is changed and Jarvis says so: it
+  looks again first. A deck Jarvis looked at by its name is changed wherever
+  it sits, in front or behind. A change asked for
   before Jarvis had looked at that deck (in the same breath as the look,
   say, or after Iron Jarvis restarted) is not made, even if Jarvis had
   looked at another deck earlier in the chat; it is asked again once Jarvis
@@ -5775,8 +5777,10 @@ letter I have open in Word" or, while Word is open, "this paragraph".
   three paragraphs shows its card first even when you allowed changes for
   the chat (**Don't ask** skips it).
 - Every change lands only on the document Jarvis read in this chat, with
-  a card or without. If you brought another document to the front since, or closed that
-  one, nothing is changed and Jarvis says so: it reads again first. A change
+  a card or without. If you closed that document, or Jarvis read the one in
+  front and you brought another one to the front since, nothing is changed
+  and Jarvis says so: it reads again first. A document Jarvis read by its
+  name is changed wherever it sits, in front or behind. A change
   asked for before Jarvis had read the document is not made, even if Jarvis
   had read another document earlier in the chat; it is asked again once
   Jarvis has read it, and one of more than three paragraphs runs only after
