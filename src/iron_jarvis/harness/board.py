@@ -36,9 +36,13 @@ doing." — never Ready to review or Merged (an unknown state does not prove the
 work ended). Quiet at its prompt, it is on the board only while 22-d's paced
 folder read (``terminals/folder_check.row_for``) says its folder changed
 (Ready to review, "Check this folder" on the card) or 22-d's check of it
-stands (failed: Needs you). A plain shell, a closed or sign-in terminal and a
-tool back at its shell's prompt are no card; a paired phone never sees one
-(:func:`terminal_source`).
+stands (failed: Needs you). A plain shell, a closed or sign-in terminal, a
+tool back at its shell's prompt (whatever its last screen above reads), a
+terminal reopened by a restart until a tool is named again, and Creative
+Studio's terminal are no card; a paired phone never sees one
+(:func:`terminal_source`). A tool is known to have exited ONLY by the shell's
+prompt on the last line: a long command run after it keeps the card
+("Can't tell") until the prompt is back.
 
 A session that changed nothing and is not working is not on the board (it
 stays in its own list). Night task, session, pull request and attempts are
@@ -571,6 +575,10 @@ def _pr_chip(url: str, number: str, checks: str) -> "dict[str, Any] | None":
 
 #: The keys of 22-d's side line a terminal's card carries (``folder_check._view``).
 _TERM_CHECK_KEYS = ("state", "offer", "line", "detail", "command", "tests", "at")
+#: The mark ``routes/creative.studio_start`` puts on Creative Studio's own
+#: terminal (the CLI it drives there). Studio's work is media, not code, and
+#: the Coding view holds coding work only: such a terminal is no card.
+STUDIO_MARK = "_studio_cli"
 
 
 def terminal_source(platform: Any, scope: Any = None) -> "tuple[Any, bool]":
@@ -599,18 +607,25 @@ def _terminal_card(s: Any, labels: dict[str, str], moment: datetime) -> "dict[st
         return None  # closed: nothing runs there
     if getattr(s, "signin_for", None):
         return None  # a terminal opened to sign an account in, not coding work
+    if getattr(s, STUDIO_MARK, None):
+        return None  # Creative Studio's own terminal: media, not code
+    if getattr(s, "restored", False) and not getattr(s, "agent_cli", None):
+        # Reopened by a restart: the tool that ran here ended with the old
+        # Iron Jarvis, and its last screen (still on the terminal) can read
+        # as a question or as work. A card again once Resume or Launch names
+        # a tool (``agent_cli``).
+        return None
     act = s.activity()
     cli = str(getattr(act, "cli", None) or "")
     if not cli:
         return None  # a plain shell
-    state = str(getattr(getattr(act, "state", None), "value", "") or "")
-    if state not in ("working", "blocked", *TERMINAL_QUIET):
-        # Back at the shell's OWN prompt (the reading Build's "Open in Code
-        # view" uses): the tool exited, so no coding tool runs here.
-        from ..hosted.service import pane_exited
+    # Back at the shell's OWN prompt (the reading Build's "Open in Code view"
+    # uses): the tool exited, whatever its last screen above still reads.
+    from ..hosted.service import pane_exited
 
-        if pane_exited(s):
-            return None
+    if pane_exited(s):
+        return None
+    state = str(getattr(getattr(act, "state", None), "value", "") or "")
     # 22-d's offer and line, by its own paced read (never a check started).
     check = FC.row_for(s, act)
     limit_info = getattr(s, "limit_info", None)
