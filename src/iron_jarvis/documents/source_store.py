@@ -256,19 +256,28 @@ def home_turn(engine: Any, turn_id: str, thread_id: str) -> int:
 MAX_HOME_DEPTH = 4
 
 
-def home_marks(engine: Any, ids: "Iterable[str]", thread_id: str, *, cap: int = MAX_TURN_LOOKUP) -> int:
+#: The most turns :func:`home_marks` may be limited to (one statement's
+#: parameters stay under SQLite's limit with a chunk of 400 ids).
+MAX_HOME_TURNS = 500
+
+
+def home_marks(engine: Any, ids: "Iterable[str]", thread_id: str, *, cap: int = MAX_TURN_LOOKUP,
+               turns: "Iterable[str] | None" = None) -> int:
     """Idea 30-c: give the rows ``ids`` that have no chat yet the chat
     ``thread_id``, and the rows each calculation among them was made from
     (its inputs, and theirs, at most :data:`MAX_HOME_DEPTH` steps), so what
     a link names outlives the :data:`ORPHAN_DAYS` a row with no chat is kept.
     An agent run's rows are written with no chat; only the rows its line in
     the chat or a file beside links are given one. A row that has a chat
-    keeps it. One transaction; at most ``cap`` rows looked at. Returns how
+    keeps it. ``turns``: only rows those turns wrote (a run's id is its
+    turn), checked in the same statement that gives the chat; an empty list
+    gives none. One transaction; at most ``cap`` rows looked at. Returns how
     many rows were given the chat."""
     from sqlalchemy import select as sa_select
 
     wanted = [str(i) for i in dict.fromkeys(ids) if i]
-    if not wanted or not thread_id or not ensure_table(engine):
+    only = None if turns is None else [str(t) for t in dict.fromkeys(turns) if t][:MAX_HOME_TURNS]
+    if not wanted or not thread_id or only == [] or not ensure_table(engine):
         return 0
     seen: set[str] = set()
     homed = 0
@@ -282,16 +291,19 @@ def home_marks(engine: Any, ids: "Iterable[str]", thread_id: str, *, cap: int = 
             nxt: list[str] = []
             for start in range(0, len(level), 400):
                 chunk = level[start:start + 400]
+                mine = [SourceMark.id.in_(chunk)]  # type: ignore[attr-defined]
+                if only is not None:
+                    mine.append(SourceMark.turn_id.in_(only))  # type: ignore[attr-defined]
                 res = conn.execute(
                     sa_update(SourceMark)
-                    .where(SourceMark.id.in_(chunk), SourceMark.thread_id == "")  # type: ignore[attr-defined]
+                    .where(*mine, SourceMark.thread_id == "")
                     .values(thread_id=str(thread_id))
                 )
                 homed += int(res.rowcount or 0)
                 for (loc,) in conn.execute(
                     sa_select(SourceMark.locator_json)
                     # ``sources.CALC``: a worked-out figure, its inputs in its locator.
-                    .where(SourceMark.id.in_(chunk), SourceMark.kind == "calc")  # type: ignore[attr-defined]
+                    .where(*mine, SourceMark.kind == "calc")
                 ):
                     try:
                         inputs = (json.loads(loc or "{}") or {}).get("inputs") or []
@@ -305,7 +317,7 @@ def home_marks(engine: Any, ids: "Iterable[str]", thread_id: str, *, cap: int = 
 
 
 __all__ = [
-    "MAX_HOME_DEPTH", "MAX_INPUT_LOOKUP", "MAX_LOOKUP", "MAX_TURN_LOOKUP", "ORPHAN_DAYS", "SourceMark", "as_dict",
+    "MAX_HOME_DEPTH", "MAX_HOME_TURNS", "MAX_INPUT_LOOKUP", "MAX_LOOKUP", "MAX_TURN_LOOKUP", "ORPHAN_DAYS", "SourceMark", "as_dict",
     "drop_kept_paths", "drop_thread", "ensure_table", "get_marks", "home_marks", "home_turn", "marks_of_turns",
     "new_mark_id", "write_marks",
 ]

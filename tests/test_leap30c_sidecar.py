@@ -231,6 +231,22 @@ def test_a_record_of_the_written_file_itself_is_never_its_own_source(tmp_path, c
     assert not doc_links.sidecar_path(tmp_path / "pay.md").exists()
 
 
+def test_a_link_never_names_the_written_file_among_its_records(tmp_path, client):
+    """The turn read the report AND the statement, both holding 48,210.00,
+    then wrote the report again: the figure links to the statement only,
+    never to the report's own earlier words."""
+    platform = client.app.state.platform
+    turn = SourceTurn(engine=platform.engine)
+    ctx = _ctx(tmp_path, platform, turn)
+    (tmp_path / "pay.md").write_text("Wages 48,210.00.\n", encoding="utf-8")
+    assert _invoke(platform, "read_document", {"path": str(tmp_path / "pay.md")}, ctx).ok
+    _read_statement(tmp_path, platform, turn)
+    by_path = {Path(m["path"]).name: m["id"] for m in turn.snapshot()[0] if m["key"] == "48210"}
+    assert set(by_path) == {"pay.md", "statement.txt"}
+    assert _invoke(platform, "write_document", {"path": "pay.md", "content": "Wages 48,210.00 in all.\n"}, ctx).ok
+    assert [f["ids"] for f in _entry(tmp_path / "pay.md")["figures"]] == [[by_path["statement.txt"]]]
+
+
 def test_a_figure_in_a_written_table_links_at_the_canvas_cell(tmp_path, client):
     """The place of a figure in a Word table is the row and column the canvas
     draws (``rows[row - 1][col - 1]`` of its ``t:<n>`` block)."""
@@ -360,6 +376,100 @@ def test_docx_edit_links_a_table_cell_it_changed_never_one_it_left(tmp_path, cli
         ({"table": 1, "row": 3, "col": 2}, [marks["48210"]["id"]])]
 
 
+def _doc_of(path: Path, parts: list) -> Path:
+    """A Word file of ``parts``: a string is a paragraph, a list of rows is a
+    table."""
+    from docx import Document
+
+    doc = Document()
+    for part in parts:
+        if isinstance(part, str):
+            doc.add_paragraph(part)
+            continue
+        table = doc.add_table(rows=len(part), cols=len(part[0]))
+        for r, row in enumerate(part):
+            for c, words in enumerate(row):
+                table.cell(r, c).text = words
+    doc.save(str(path))
+    return path
+
+
+def _table_holding(path: Path, words: str) -> int:
+    """The canvas's ``t:<n>`` of the table holding ``words``."""
+    (block,) = [b for b in blocks_of(path)["blocks"] if b["id"].startswith("t:") and words in b["text"]]
+    return int(block["id"][2:])
+
+
+def _replace_block(platform, ctx, path: Path, block: str, markdown: str, scoped: bool) -> Path:
+    """``docx_edit``'s ``replace_block`` on ``path``, by the canvas's door
+    (``scope_blocks``: the file is changed where it is) or by operations
+    alone (written to ``<name> (edited).docx``). Answers the file written."""
+    args: dict = {"path": path.name, "operations": [{"op": "replace_block", "block": block, "markdown": markdown}]}
+    if scoped:
+        args["scope_blocks"] = [block]
+    res = _invoke(platform, "docx_edit", args, ctx)
+    assert res.ok, res.error
+    return path if scoped else path.with_name(f"{path.stem} (edited).docx")
+
+
+@pytest.mark.parametrize("scoped", (True, False), ids=("canvas", "operations"))
+def test_an_edit_that_adds_a_table_never_links_a_later_table_it_left(tmp_path, client, scoped):
+    """A paragraph turned into a table moves every later table's number: the
+    user's own table, left alone, is still the same table by its words, so
+    its figure (the same value) never links; the new table's figure does."""
+    platform = client.app.state.platform
+    turn = SourceTurn(engine=platform.engine)
+    marks = _read_statement(tmp_path, platform, turn)
+    pay = _doc_of(tmp_path / "pay.docx", ["Summary: to follow", "Notes", [["Item", "Amount"], ["Fee", "48,210.00"]]])
+    out = _replace_block(platform, _ctx(tmp_path, platform, turn), pay, f"p:{_paragraph_of(pay, 'Summary')}",
+                         "| Item | Amount |\n|---|---|\n| Wages | 48,210.00 |", scoped)
+    assert (_table_holding(out, "Wages"), _table_holding(out, "Fee")) == (1, 2)  # the user's table moved
+    assert [(f["where"], f["ids"]) for f in _entry(out)["figures"]] == [
+        ({"table": 1, "row": 2, "col": 2}, [marks["48210"]["id"]])]
+
+
+@pytest.mark.parametrize("scoped", (True, False), ids=("canvas", "operations"))
+def test_an_edit_that_turns_a_table_into_words_never_links_a_later_table_it_left(tmp_path, client, scoped):
+    """The reverse: a table replaced by a paragraph moves every later table
+    up a number. The user's table that moved into its place holds the same
+    value the edit wrote, and is never linked; the new paragraph is."""
+    platform = client.app.state.platform
+    turn = SourceTurn(engine=platform.engine)
+    marks = _read_statement(tmp_path, platform, turn)
+    pay = _doc_of(tmp_path / "pay.docx", [
+        "Pay", [["Item", "Amount"], ["Wages", "TBD"]], "Between", [["Item", "Amount"], ["Fee", "48,210.00"]]])
+    out = _replace_block(platform, _ctx(tmp_path, platform, turn), pay, f"t:{_table_holding(pay, 'Wages')}",
+                         "Wages came to 48,210.00 this year.", scoped)
+    assert _table_holding(out, "Fee") == 1  # the user's table moved up
+    assert [(f["where"], f["ids"]) for f in _entry(out)["figures"]] == [
+        ({"paragraph": _paragraph_of(out, "Wages came")}, [marks["48210"]["id"]])]
+
+
+def test_a_table_changed_in_place_beside_a_new_table_links_only_the_cell_it_set(tmp_path, client):
+    """One edit sets a cell of the user's table AND puts a new table of the
+    same size before it: the changed table is matched to the one it was by
+    its words (never by its number, never by order), so only the cell it set
+    links there, never the cell that already held the same value."""
+    platform = client.app.state.platform
+    turn = SourceTurn(engine=platform.engine)
+    marks = _read_statement(tmp_path, platform, turn)
+    pay = _doc_of(tmp_path / "pay.docx", [
+        "Summary: to follow", "Notes", [["Item", "Amount"], ["Fee", "48,210.00"], ["Wages", "TBD"]]])
+    res = _invoke(platform, "docx_edit", {"path": "pay.docx", "operations": [
+        {"op": "set_cell", "table": 1, "row": 3, "column": 2, "value": "48,210.00"},
+        {"op": "replace_block", "block": f"p:{_paragraph_of(pay, 'Summary')}",
+         "markdown": "| Item | Amount |\n|---|---|\n| Bonus | 3,500.00 |\n| Other | 1.25 |"},
+    ]}, _ctx(tmp_path, platform, turn))
+    assert res.ok, res.error
+    out = tmp_path / "pay (edited).docx"
+    assert (_table_holding(out, "Bonus"), _table_holding(out, "Fee")) == (1, 2)
+    got = sorted((f["shown"], tuple(sorted(f["where"].items())), tuple(f["ids"])) for f in _entry(out)["figures"])
+    assert got == sorted([
+        ("3,500.00", (("col", 2), ("row", 2), ("table", 1)), (marks["3500"]["id"],)),
+        ("48,210.00", (("col", 2), ("row", 3), ("table", 2)), (marks["48210"]["id"],)),
+    ])
+
+
 def test_a_canvas_change_of_a_selected_part_keeps_its_links(tmp_path, client):
     """The canvas's own door (``scope_blocks``): the part rebuilt with a
     figure the turn read keeps its link; the part left alone does not."""
@@ -482,6 +592,58 @@ def test_a_file_written_again_while_its_figures_are_read_keeps_no_links_for_it(t
     assert target.read_text(encoding="utf-8") == "Total so far\n48,210.00 again.\n"
     assert not doc_links.sidecar_path(target).exists()
     assert "sources.json" not in res.output
+
+
+def test_a_copy_that_could_not_be_removed_is_logged_and_removed_by_a_later_write(
+        tmp_path, client, monkeypatch, caplog):
+    """The figures are read from a copy of the written bytes (it may be a
+    client's document) in the temp folder. When it cannot be removed (a
+    scanner held it), the links are still kept, the log says so, and a
+    later write removes it once it is an hour old; nothing else in the temp
+    folder is touched."""
+    import logging
+    import os
+    import shutil
+    import time
+
+    root = tmp_path / "temp"
+    root.mkdir()
+    monkeypatch.setattr(doc_links, "_copy_root", lambda: str(root))
+    monkeypatch.setattr(doc_links, "_last_sweep", [0.0])
+    not_ours = root / "ij-other"
+    not_ours.mkdir()
+    real = shutil.rmtree
+    held: list[Path] = []
+
+    def held_once(path, *a, **kw):
+        p = Path(path)
+        if not held and p.parent == root and p.name.startswith(doc_links.COPY_PREFIX):
+            held.append(p)
+            raise PermissionError("held by another program")
+        return real(path, *a, **kw)
+
+    monkeypatch.setattr(shutil, "rmtree", held_once)
+    platform = client.app.state.platform
+    turn = SourceTurn(engine=platform.engine)
+    _read_statement(tmp_path, platform, turn)
+    ctx = _ctx(tmp_path, platform, turn)
+
+    def write(words: str) -> None:
+        monkeypatch.setattr(doc_links, "_last_sweep", [0.0])
+        assert _invoke(platform, "write_document", {"path": "pay.md", "content": words}, ctx).ok
+
+    with caplog.at_level(logging.WARNING, logger=doc_links.log.name):
+        write("Wages 48,210.00 in all.\n")
+    assert len(held) == 1 and held[0].is_dir()
+    assert any("could not remove the copy" in rec.getMessage() for rec in caplog.records)
+    assert [f["shown"] for f in _entry(tmp_path / "pay.md")["figures"]] == ["48,210.00"]
+    write("Wages 48,210.00 again.\n")  # within the hour: left (it may still be held)
+    assert held[0].is_dir()
+    old = time.time() - doc_links.STALE_COPY_SECONDS - 60
+    os.utime(held[0], (old, old))
+    write("Wages 48,210.00 once more.\n")
+    assert not held[0].exists()
+    assert sorted(p.name for p in root.iterdir()) == ["ij-other"]
 
 
 def test_no_door_cleans_or_keys_on_the_event_loop(tmp_path, client, monkeypatch):

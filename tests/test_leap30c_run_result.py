@@ -328,3 +328,91 @@ def test_a_runs_rows_nothing_links_go_after_two_days_and_the_linked_ones_stay(cl
         conn.execute(sa_update(SourceMark).values(created_at=utcnow() - timedelta(days=ORPHAN_DAYS + 1)))
     write_marks(engine, [Mark({"line": 1}, "9,999.00", "9999", "x")], path="other.txt", kind="text", turn_id="r2")
     assert _chats_of(engine, "run_pay") == {"4500": tid, "1000": tid}
+
+
+def test_giving_a_chat_never_moves_a_row_that_has_one(client):
+    """``home_marks`` gives a chat only to a row with none: a row already in
+    chat A stays in A when a line in chat B links it too."""
+    from iron_jarvis.documents.source_store import home_marks
+
+    engine = client.app.state.platform.engine
+    a, b = _thread(engine), _thread(engine)
+    (in_a,) = write_marks(engine, [Mark({"line": 2}, "48,210.00", "48210", "Wages")], path="statement.txt",
+                          kind="text", thread_id=a, turn_id="run_pay")
+    (none,) = write_marks(engine, [Mark({"line": 3}, "3,500.00", "3500", "Bonus")], path="statement.txt",
+                          kind="text", turn_id="run_pay")
+    assert home_marks(engine, [in_a["id"], none["id"]], b) == 1
+    assert _chats_of(engine, "run_pay") == {"48210": a, "3500": b}
+
+
+def _page_line(words: str, sid: str = "sess_pay") -> dict:
+    """The run's line as the chat page composes it (``finalize``)."""
+    return {"role": "assistant", "content": words, "fromSession": sid}
+
+
+def _age_and_sweep(engine) -> None:
+    """Two days and more on, the next write sweeps the rows with no chat."""
+    from datetime import timedelta
+
+    from sqlalchemy import update as sa_update
+
+    from iron_jarvis.core.ids import utcnow
+    from iron_jarvis.documents.source_store import ORPHAN_DAYS
+
+    with engine.begin() as conn:
+        conn.execute(sa_update(SourceMark).values(created_at=utcnow() - timedelta(days=ORPHAN_DAYS + 1)))
+    write_marks(engine, [Mark({"line": 1}, "9,999.00", "9999", "x")], path="other.txt", kind="text", turn_id="r2")
+
+
+def test_a_line_the_page_composed_keeps_what_it_links_when_the_chat_is_saved(client):
+    """The page composes the run's line itself when Iron Jarvis's own line
+    has not landed (``summary_linked``) and saves the chat: the rows its
+    links name are given the chat by that save, so the links outlive the two
+    days a row with no chat is kept, and Iron Jarvis's own line for the run
+    is skipped after it (one line per run)."""
+    engine = client.app.state.platform.engine
+    tid = _thread(engine)
+    row = _finished(engine, tid, "Wages came to 48,210.00.")
+    linked = client.get("/sessions/sess_pay/result").json()["summary_linked"]
+    assert [t for t, _ids in _LINK.findall(linked)] == ["48,210.00"]
+    assert _chats_of(engine, "run_pay") == {"48210": ""}  # the read changed nothing
+    r = client.put(f"/chat/threads/{tid}", json={"messages": _messages(engine, tid) + [_page_line(linked)]})
+    assert r.status_code == 200, r.text
+    assert _chats_of(engine, "run_pay") == {"48210": tid}
+    out = chat_delivery.deliver_session_line(engine, row)
+    assert (out.get("appended") or 0) == 0, out
+    _age_and_sweep(engine)
+    assert _chats_of(engine, "run_pay") == {"48210": tid}
+
+
+def test_a_saved_line_gives_its_chat_only_to_its_own_runs_rows_and_only_in_its_own_chat(client):
+    """A saved line names a session: only rows that session's runs wrote
+    are given the chat (an id of another run's row in its words is not), and
+    only when the run was asked in that chat (or in none)."""
+    engine = client.app.state.platform.engine
+    tid, other = _thread(engine), _thread(engine)
+    _finished(engine, tid, "Wages came to 48,210.00.")
+    (stray,) = write_marks(engine, [Mark({"line": 9}, "3,500.00", "3500", "Bonus")], path="other.txt",
+                           kind="text", turn_id="run_other")
+    linked = client.get("/sessions/sess_pay/result").json()["summary_linked"]
+    words = f"{linked} Bonus [3,500.00](#source/{stray['id']})."
+    # Saved in a chat the run was not asked in: no row is given that chat.
+    r = client.put(f"/chat/threads/{other}", json={"messages": _messages(engine, other) + [_page_line(words)]})
+    assert r.status_code == 200, r.text
+    assert _chats_of(engine, "run_pay") == {"48210": ""} and _chats_of(engine, "run_other") == {"3500": ""}
+    # Saved in its own chat: its own run's row only.
+    r = client.put(f"/chat/threads/{tid}", json={"messages": _messages(engine, tid) + [_page_line(words)]})
+    assert r.status_code == 200, r.text
+    assert _chats_of(engine, "run_pay") == {"48210": tid} and _chats_of(engine, "run_other") == {"3500": ""}
+    # A run asked in no chat: the chat that saves its line keeps its rows.
+    with session_scope(engine) as db:
+        db.add(Session(id="sess_free", task="t", status=SessionStatus.COMPLETED, provider="mock",
+                       summary="Bonus 1,000.00.", options_json="{}"))
+        db.add(AgentRun(id="run_free", session_id="sess_free"))
+        db.commit()
+    (free,) = write_marks(engine, [Mark({"line": 4}, "1,000.00", "1000", "Gift")], path="statement.txt",
+                          kind="text", turn_id="run_free")
+    r = client.put(f"/chat/threads/{other}", json={"messages": _messages(engine, other) + [
+        _page_line(f"Bonus [1,000.00](#source/{free['id']}).", "sess_free")]})
+    assert r.status_code == 200, r.text
+    assert _chats_of(engine, "run_free") == {"1000": other}
