@@ -395,6 +395,25 @@ async def test_after_its_tries_the_ending_waits_until_the_laptop_is_heard_from(t
     assert ending.startswith("Iron Jarvis: On desk: Done in shop"), ending
 
 
+async def test_no_answer_at_start_says_it_cannot_tell_and_a_later_ending_is_still_told(
+        tmp_path, monkeypatch, lan):
+    a, b, net, repo, fake, poll = await _rig(tmp_path, monkeypatch, lan)
+    res = await _say(poll, fake, 1, "/code shop on desk: fix it")
+    assert res["status"] == "code_card", fake.texts
+    net.down.add(B_HOST)
+    res = await _say(poll, fake, 2, "1")
+    assert res["status"] == "code_unknown", fake.texts
+    assert fake.texts[-1].startswith("Iron Jarvis: desk did not answer, so I cannot tell whether it started:"), \
+        fake.texts[-1]
+    assert fake.texts[-1].endswith("If it did, I'll tell you how it ends."), fake.texts[-1]
+    assert "press_label" not in res
+    [row] = _rows(a)
+    assert row.state == PCD.SENDING
+    net.down.clear()
+    assert await PCD.ending_came_home(a.state.d, row.room_id, "desk", "Done in shop.", {"outcome": "done"}) is True
+    assert _endings(fake) == ["Iron Jarvis: On desk: Done in shop."]
+
+
 async def test_one_ending_is_told_once(tmp_path, monkeypatch, lan):
     a, b, _net, repo, fake, poll = await _rig(tmp_path, monkeypatch, lan)
     await _started(poll, fake)
