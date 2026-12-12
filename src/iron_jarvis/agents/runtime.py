@@ -905,6 +905,13 @@ async def _own_client_wall(platform, session):
     from ..mcpserver.app_work import app_of_origin as _app_of_origin
 
     from_app = bool(_app_of_origin(getattr(session, "origin", "")))
+    # Next leaps 44-b: a step of a workflow run another app started (stamped
+    # by the engine; its origin is the workflow's) meets that app's wall too.
+    # Its task is the owner's saved step, so its words still name clients.
+    from ..scheduling.knobs import session_options as _session_options
+    from .orchestrator import APP_STARTED_OPTION
+
+    app_run = from_app or bool(str(_session_options(session).get(APP_STARTED_OPTION) or "").strip())
     # H-3: a GOAL'S TRY carries what a model wrote (the list's items, the
     # previous try's report) after the goal's own words; those are data,
     # never the owner's, so they name no client. ``shown_task_of`` keeps only
@@ -932,13 +939,14 @@ async def _own_client_wall(platform, session):
         return _clients.TurnWall(ok=False)
     if not isinstance(got, _clients.TurnWall):
         return _clients.TurnWall(ok=False)
-    if from_app and got.ok and got.owner is None:
+    if app_run and got.ok and got.owner is None:
         # Next leaps 44-a (D-44.1): a task another app handed in, working in
         # a folder that is no client's, is told nothing that has an owner
         # (the wall that app's own lookups meet, rule 2b), so what goes back
         # to the app cannot carry it, said in other words. In a client's own
         # folder it keeps that client's wall: its answer stays in Iron Jarvis
-        # (``mcpserver/app_work.held_back``).
+        # (``mcpserver/app_work.held_back``). 44-b: so is every agent step of
+        # a workflow run another app started (``workflow_answer_for``).
         from dataclasses import replace as _replace
 
         got = _replace(got, outside=True)

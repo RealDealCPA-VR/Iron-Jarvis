@@ -499,6 +499,13 @@ def emergency_stop_covers(origin: str | None) -> bool:
 #: writes this key, which ``stop_unattended`` reads to leave the run going.
 PERSON_STARTED_OPTION = "started_by_person"
 
+#: Next leaps 44-b: the run option an agent step of a workflow run ANOTHER APP
+#: started carries (``app:<app>``, ``workflows/engine._run_agent_step``): its
+#: origin is ``workflow:<name>`` like a schedule's, so the origin cannot say
+#: it. ``agents/runtime._own_client_wall`` reads it to give the step the wall
+#: that app meets (``outside``). It only ever narrows what a run is told.
+APP_STARTED_OPTION = "started_by_app"
+
 
 def person_started(options_json: Any) -> bool:
     """Does a session row's ``options_json`` say a person started it?

@@ -1198,10 +1198,39 @@ class WorkflowEngine:
         #: Leap 06-b review: the steps a rehearsal held so far, in order, by
         #: run id (a read that fails after one ends the rehearsal).
         self._held_steps: dict[str, list[str]] = {}
+        #: Next leaps 44-b: the app that started each run this engine drives
+        #: (``app:<app>``), by run id, read from the RECORD when its drive
+        #: starts (:meth:`run_record`); absent for every other run.
+        self._app_runs: dict[str, str] = {}
 
     def rehearsal_of(self, run_id: str) -> str:
         """The rehearsal the run ``run_id`` belongs to ("" for a real run)."""
         return self._rehearsals.get(str(run_id or ""), "")
+
+    def app_of_run(self, run_id: str) -> str:
+        """``app:<app>`` when another app started the run ``run_id`` (next
+        leaps 44-b), else ""."""
+        return self._app_runs.get(str(run_id or ""), "")
+
+    async def _app_wall(self, run_id: str) -> Any:
+        """The client wall a TOOL step of the run ``run_id`` runs behind: for
+        a run another app started, the wall that app's own lookups meet
+        (``wall.outside_and_map``: told nothing that has an owner, rule 2b),
+        so a lookup step (``history_search``, the records) cannot put owned
+        work into what goes back to the app (D-44.1); None for every other
+        run (its tool steps read as before). Off the loop; never raises (a
+        wall that cannot be read is the outside wall failing closed)."""
+        if not self.app_of_run(run_id):
+            return None
+        from ..workmap.clients import TurnWall
+        from ..workmap.clients import wall as _wall
+
+        try:
+            turn, _cmap = await asyncio.to_thread(_wall.outside_and_map, getattr(self.platform, "engine", None))
+        except Exception:  # noqa: BLE001 — unsure: nothing that has an owner, nothing at all
+            log.warning("the client wall of a run another app started could not be read", exc_info=True)
+            return TurnWall(ok=False, outside=True)
+        return turn if isinstance(turn, TurnWall) else TurnWall(ok=False, outside=True)
 
     async def _publish(self, etype: Any, payload: dict, *, run_id: str) -> None:
         """Publish a workflow event, unless the run is a REHEARSAL (leap
@@ -1359,6 +1388,13 @@ class WorkflowEngine:
         rehearsal = str(getattr(record, "rehearsal_id", "") or "").strip()
         if rehearsal:
             self._rehearsals[record.id] = rehearsal
+        # Next leaps 44-b: a run another app started (its record says so, so
+        # a resume of it says so too) runs every step behind the wall that
+        # app meets (``_run_agent_step``, ``_run_tool_step``).
+        app = str(getattr(record, "started_by", "") or "")
+        app = app if app.startswith("app:") else ""
+        if app:
+            self._app_runs[record.id] = app
         # H-1: a Local only run (its record says so, ``create_record``) is
         # driven inside a Local only scope, so every run its steps create is
         # Local only (``orchestrator.create_session``, refused by name off
@@ -1379,6 +1415,8 @@ class WorkflowEngine:
                     ),
                 )
         finally:
+            if app:
+                self._app_runs.pop(record.id, None)
             if rehearsal:
                 self._rehearsals.pop(record.id, None)
                 self._held_steps.pop(record.id, None)
@@ -3198,6 +3236,19 @@ class WorkflowEngine:
         # v1.502.0 (north-star 2.8): a signal's words go in FENCED, and a run
         # an outside signal started runs its agent steps at LOW trust.
         task_text = render_template(step.task, scope, fence_outside=True) + self._context_block(completed)
+        # Leap 06-b: a rehearsal's agent step runs as a rehearsal (the same
+        # agent, model and account; every change it would make is held).
+        # Next leaps 44-b: a step of a run another app started is stamped
+        # with that app, so its run meets the wall the app meets
+        # (``agents/runtime._own_client_wall``). Passed ONLY then, so every
+        # other call is as before.
+        from ..agents.orchestrator import APP_STARTED_OPTION
+
+        step_options: dict = {}
+        if self.rehearsal_of(run_id):
+            step_options[_rehearsal_option()] = self.rehearsal_of(run_id)
+        if self.app_of_run(run_id):
+            step_options[APP_STARTED_OPTION] = self.app_of_run(run_id)
         # The def's explicit pin (None for unpinned workflows) grounds each
         # step in the project — its instructions/knowledge inject at run
         # time — and, when the project has a valid folder, runs the step
@@ -3217,13 +3268,7 @@ class WorkflowEngine:
             **({"started_by_person": True} if person_started else {}),
             # v1.502.0: passed ONLY for a signal the router marked low.
             **signal_trust(scope),
-            # Leap 06-b: a rehearsal's agent step runs as a rehearsal (the
-            # same agent, model and account; every change it would make is
-            # held). Passed ONLY then, so every other call is as before.
-            **(
-                {"options": {_rehearsal_option(): self.rehearsal_of(run_id)}}
-                if self.rehearsal_of(run_id) else {}
-            ),
+            **({"options": step_options} if step_options else {}),
         )
         session_ids.append(session.id)
         # Record the live session id BEFORE running, so a cancel arriving
@@ -3467,17 +3512,30 @@ class WorkflowEngine:
         from ..agents.runtime import _tool_deadline
 
         loop = asyncio.get_running_loop()
-        call = asyncio.ensure_future(
-            self.platform.registry.invoke(
-                step.tool,
-                rendered,
-                ctx,
-                self.platform.permissions,
-                None,
-                session_allow=grant,
-                deadline_s=_tool_deadline(self.platform.config),
+        # Next leaps 44-b: in a run another app started, the call's task is
+        # made behind the wall that app meets (it copies the context here),
+        # so every lookup the tool makes reads ``wall.current()`` as that
+        # app's own; every other run's call is made as before.
+        import contextlib
+
+        app_wall = await self._app_wall(run_id)
+        behind: Any = contextlib.nullcontext()
+        if app_wall is not None:
+            from ..workmap.clients import wall as _wall
+
+            behind = _wall.turn_scope(app_wall)
+        with behind:
+            call = asyncio.ensure_future(
+                self.platform.registry.invoke(
+                    step.tool,
+                    rendered,
+                    ctx,
+                    self.platform.permissions,
+                    None,
+                    session_allow=grant,
+                    deadline_s=_tool_deadline(self.platform.config),
+                )
             )
-        )
         _track_tool_call(run_id, loop, call)
         try:
             result = await call

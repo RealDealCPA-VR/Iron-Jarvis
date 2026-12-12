@@ -1623,11 +1623,23 @@ async def start_workflow(platform: Any, app: str, name: str) -> dict[str, Any]:
     if stop:
         return {"ok": False, "words": stop}
     home = _home(platform)
-    taken = await asyncio.to_thread(take, home, app, "tasks", TASKS_PER_DAY)
-    if taken == TAKE_CAPPED:
-        return {"ok": False, "words": TOO_MANY_TODAY.format(label=label, n=TASKS_PER_DAY)}
-    if taken < 0:
-        return {"ok": False, "words": NOT_COUNTED.format(label=label)}
+    # Today's task, then today's card, each counted in a worker thread that a
+    # cancel (the app hangs up, the call's time limit) cannot stop: so each
+    # is awaited shielded, and a cancel before the card is filed gives back
+    # whatever was counted (:func:`_give_back_counted`, itself shielded).
+    took = asyncio.ensure_future(asyncio.to_thread(take, home, app, "tasks", TASKS_PER_DAY))
+    carded: asyncio.Future[str] | None = None
+    try:
+        taken = await asyncio.shield(took)
+        if taken == TAKE_CAPPED:
+            return {"ok": False, "words": TOO_MANY_TODAY.format(label=label, n=TASKS_PER_DAY)}
+        if taken < 0:
+            return {"ok": False, "words": NOT_COUNTED.format(label=label)}
+        carded = asyncio.ensure_future(asyncio.to_thread(take_card, platform, app))
+        card = await asyncio.shield(carded)
+    except asyncio.CancelledError:
+        await asyncio.shield(asyncio.ensure_future(_give_back_counted(home, app, took, carded)))
+        raise
 
     gave: list[bool] = []
 
@@ -1638,7 +1650,6 @@ async def start_workflow(platform: Any, app: str, name: str) -> dict[str, Any]:
         await asyncio.shield(asyncio.ensure_future(asyncio.to_thread(give_back, home, app, "tasks")))
         return {"ok": False, "words": words}
 
-    card = await asyncio.to_thread(take_card, platform, app)
     if card == CARD_OFF:
         return await _not_started(SWITCH_OFF.format(label=label))
     if card == CARD_CAPPED:
@@ -1673,6 +1684,21 @@ async def start_workflow(platform: Any, app: str, name: str) -> dict[str, Any]:
         await asyncio.shield(asyncio.ensure_future(
             _undo_cancelled(platform, home, app, list(made), give=not gave)))
         raise
+
+
+async def _give_back_counted(home: Path, app: str, took: "asyncio.Future[int]",
+                             carded: "asyncio.Future[str] | None") -> None:
+    """A start cancelled before its card was filed: once each count's thread
+    is done, give back today's task it took, and today's card it counted
+    (that card never reached the bell). Never raises."""
+    try:
+        if await took >= 0:
+            await asyncio.to_thread(give_back, home, app, "tasks")
+        if carded is not None and await carded == "":
+            await asyncio.to_thread(give_back, home, app, "cards")
+    except Exception:  # noqa: BLE001
+        log.warning("could not give back the counts of a workflow start from %s that was cancelled",
+                    _label(app), exc_info=True)
 
 
 async def _undo_cancelled(platform: Any, home: Path, app: str, made: list[Any], *, give: bool) -> None:

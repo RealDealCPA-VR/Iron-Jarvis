@@ -27,7 +27,7 @@ from sqlmodel import select
 from iron_jarvis.agents.orchestrator import EMERGENCY_STOP_REFUSAL, person_started
 from iron_jarvis.core.db import session_scope
 from iron_jarvis.core.events import EventType
-from iron_jarvis.core.models import EventRecord, Project, Session, ToolInvocation
+from iron_jarvis.core.models import EventRecord, Project, Session, SessionStatus, ToolInvocation
 from iron_jarvis.mcpserver import app_work, server
 from iron_jarvis.mcpserver.server import MCP_APP_LINE
 from iron_jarvis.providers.adapters.base import ToolCall
@@ -397,6 +397,58 @@ def test_an_app_that_hangs_up_while_the_card_waits_starts_nothing_and_its_task_g
     assert _counts(scene) == {"tasks": 0, "cards": 1}, "the card was shown; the task goes back"
 
 
+@pytest.mark.parametrize("where", ["counting the task", "counting the card"])
+def test_an_app_that_hangs_up_before_its_card_is_filed_gets_what_was_counted_back(scene, monkeypatch, where):
+    """The app hangs up (or the call's time limit runs out) while today's task
+    or today's card is counted in a worker thread, which a cancel cannot
+    stop: once that count is written it is given back, no card was filed and
+    nothing runs."""
+    import threading
+
+    _on(scene)
+    _save(scene)
+    entered, release = threading.Event(), threading.Event()
+    if where == "counting the task":
+        real_take = app_work.take
+
+        def take(home, app, kind, cap):
+            n = real_take(home, app, kind, cap)
+            if kind == "tasks":
+                entered.set()
+                release.wait(10)
+            return n
+
+        monkeypatch.setattr(app_work, "take", take)
+    else:
+        real_card = app_work.take_card
+
+        def take_card(platform, app):
+            got = real_card(platform, app)
+            entered.set()
+            release.wait(10)
+            return got
+
+        monkeypatch.setattr(app_work, "take_card", take_card)
+
+    async def go():
+        call = asyncio.ensure_future(app_work.start_workflow(scene.platform, CLAUDE, WF))
+        for _ in range(500):
+            if entered.is_set():
+                break
+            await asyncio.sleep(0.01)
+        assert entered.is_set(), "the call is inside the count's thread"
+        call.cancel()
+        await asyncio.sleep(0.05)
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await call
+
+    asyncio.run(go())
+    assert _counts(scene) == {"tasks": 0, "cards": 0}, "both counts went back"
+    assert _cards_filed(scene) == [] and scene.platform.approvals.pending_ids() == []
+    assert _wf_runs(scene) == []
+
+
 def test_a_workflow_moved_into_a_clients_folder_while_the_card_waits_starts_nothing(scene, tmp_path, monkeypatch):
     clients = tmp_path / "Clients" / "Hartleys"
     clients.mkdir(parents=True)
@@ -735,6 +787,133 @@ def test_a_tool_step_that_read_a_clients_name_keeps_the_result(scene, tmp_path, 
     rec = _wf_runs(scene)[0]
     assert "Hartleys" not in json.dumps(json.loads(rec.outputs_json)["read"].get("summary", ""))
     assert _text(checked) == app_work.HELD_CLIENT.format(words="Done", link=app_work.WORKFLOWS_LINK)
+
+
+#: What a past run in an unconfirmed client's folder said; it names nobody.
+PAST_WORDS = "Prepared the quarterly figures"
+LOOK = {"query": "quarterly figures", "kind": "session"}
+
+
+def _past_run_in_an_unconfirmed_clients_folder(scene) -> str:
+    """A finished run in ``<tmp>/Clients/Smith``: no client is confirmed, so
+    that folder is walled before the owner answers (``folder:<key>``), and
+    its words name nobody. Found by ``history_search``."""
+    from iron_jarvis.search.index import SearchIndex
+
+    smith = scene.tmp / "Clients" / "Smith"
+    smith.mkdir(parents=True)
+    row = Session(task=PAST_WORDS, summary="Four open items.", workspace_path=str(smith),
+                  status=SessionStatus.COMPLETED, origin="chat")
+    with session_scope(scene.engine) as db:
+        db.add(row)
+        db.commit()
+        db.refresh(row)
+        db.expunge(row)
+    assert SearchIndex(scene.engine).sync_session(row) == 1
+    return row.id
+
+
+@pytest.mark.parametrize("kind", ["agent step", "tool step"])
+def test_a_step_of_a_run_another_app_started_is_told_nothing_that_has_an_owner(scene, kind):
+    """D-44.1 inside the run: the SAME saved step, in a plain folder, finds a
+    past run in an unconfirmed client's folder when the owner pressed Run, and
+    is told nothing of it when another app started the run, so what goes back
+    cannot carry that work in other words (the result's own check reads names
+    and paths only). Through the real ``history_search``: as the tool step
+    itself, and called inside the agent step's model call, behind the wall
+    that step runs behind (memory grounding and every lookup read it)."""
+    from iron_jarvis.providers.adapters.base import LLMResponse
+    from iron_jarvis.providers.adapters.mock import MockLLMAdapter
+    from iron_jarvis.search.index import SearchIndex
+    from iron_jarvis.search.tools import HistorySearchTool, left_out_sentence
+
+    plain = scene.tmp / "Plain"
+    plain.mkdir()
+    _past_run_in_an_unconfirmed_clients_folder(scene)
+    _on(scene)
+    found: list = []
+    if kind == "tool step":
+        _save(scene, folder=str(plain), steps=[{"name": "look", "kind": "tool", "tool": "history_search",
+                                                "args": LOOK}])
+    else:
+        _save(scene, folder=str(plain))
+
+        class Looking(MockLLMAdapter):
+            async def complete(self, *, system, messages, tools, **kw):
+                got = await HistorySearchTool(SearchIndex(scene.engine)).execute(dict(LOOK), None)
+                found.append((wall.current().outside, got.output))
+                return LLMResponse(text="Wrote the weekly summary.", finish_reason="stop")
+
+        scene.platform.providers.register("mock", lambda model=None: Looking())
+
+    async def go():
+        async with McpApp(scene, _key(scene, CLAUDE)) as app:
+            r = await app.owner("POST", "/workflows/run", {"name": WF})
+            assert r.status_code == 200, r.text
+            mine = await _ended(scene, r.json()["id"])
+            calls = len(found)
+            rid, checked = await _run_and_check(scene, app)
+            return mine, await _ended(scene, rid), checked, calls
+
+    mine, theirs, checked, calls = asyncio.run(go())
+    assert mine.started_by == "person" and theirs.started_by == "app:" + CLAUDE
+    assert mine.status == theirs.status == "completed", (mine.outputs_json, theirs.outputs_json)
+    kept_back = left_out_sentence(1, in_client=False)
+    if kind == "tool step":
+        said = [[str(json.loads(r.outputs_json)["look"].get("summary") or "")] for r in (mine, theirs)]
+    else:
+        # Each run's model calls, in order (the owner's run ended first).
+        assert 0 < calls < len(found), found
+        assert {o for o, _ in found[:calls]} == {False} and {o for o, _ in found[calls:]} == {True}, found
+        said = [[str(t or "") for _, t in part] for part in (found[:calls], found[calls:])]
+    assert all(PAST_WORDS in t for t in said[0]), ("the owner's own run finds it (the control)", said)
+    assert all(t == kept_back for t in said[1]), said
+    assert PAST_WORDS not in _text(checked)
+
+
+@pytest.mark.parametrize("where", ["its saved folder", "its project's folder"])
+def test_a_run_of_tool_steps_only_in_a_folder_that_became_a_clients_answers_the_link_only(
+        scene, tmp_path, monkeypatch, where):
+    """A run whose steps are all tool steps has no step run whose folder the
+    wall can read, and its call names no path: where it WORKED (its saved
+    folder, or its pinned project's folder) is read itself when the app
+    checks. The same run answers with its words while that folder is no
+    client's (the control)."""
+    from iron_jarvis.tools.base import Reversibility, Tool, ToolResult
+
+    class Tally(Tool):
+        name = "tally_for_test"
+        description = "test-only: counts, names no path"
+        input_schema = {"type": "object", "properties": {}}
+        reversibility = Reversibility.READONLY
+
+        async def execute(self, args, ctx):
+            return ToolResult(ok=True, output="Counted 3 open items.")
+
+    plain = tmp_path / "Plain"
+    plain.mkdir()
+    current = [make_map()]
+    monkeypatch.setattr(store, "load_map", lambda engine: current[0])
+    scene.platform.registry.register(Tally())
+    _on(scene)
+    steps = [{"name": "count", "kind": "tool", "tool": Tally.name, "args": {}}]
+    if where == "its saved folder":
+        _save(scene, steps=steps, folder=str(plain))
+    else:
+        _save(scene, steps=steps, project_id=_project(scene, "Books", plain))
+
+    async def go():
+        async with McpApp(scene, _key(scene, CLAUDE)) as app:
+            rid, before = await _run_and_check(scene, app)
+            current[0] = make_map(confirmed=[(H_ID, "Hartleys", [str(plain)])])
+            return rid, before, await app.call(app_work.TOOL_CHECK, {"id": rid, "wait_s": 0})
+
+    rid, before, after = asyncio.run(go())
+    with session_scope(scene.engine) as db:
+        assert [r.tool for r in db.exec(select(ToolInvocation)) if r.session_id == rid] == [Tally.name]
+        assert [s for s in db.exec(select(Session)) if s.origin == f"workflow:{WF}"] == [], "no step run"
+    assert "Counted 3 open items." in _text(before), "the control: no client's folder yet"
+    assert _text(after) == app_work.HELD_CLIENT.format(words="Done", link=app_work.WORKFLOWS_LINK)
 
 
 def _record(scene, name: str = WF, *, started_by: str = "app:" + CLAUDE, status: str = "running", **kw):

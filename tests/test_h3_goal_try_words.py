@@ -399,7 +399,7 @@ RAW_READS: dict[tuple[str, str], tuple[str, ...]] = {
     ("learning/repeats.py", "_known"): (_NOT_A_RUN,),
     ("learning/repeats.py", "_run_ok"): (_NO_GOAL + " (repeats.asked_for)",),
     ("learning/repeats.py", "_run_unit"): (_NO_GOAL + " (repeats.asked_for)",),
-    ("mcpserver/app_work.py", "held_back"): (_MATCH + " (a privacy check reads all of it)",),
+    ("mcpserver/app_work.py", "_held"): (_MATCH + " (a privacy check reads all of it)",),
     ("motivation/notices.py", "mint"): (_NOT_A_RUN,),
     ("motivation/notices.py", "mint_watcher"): (_NOT_A_RUN,),
     ("projects/world.py", "_completed"): (_NOT_A_RUN,),
