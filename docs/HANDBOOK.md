@@ -146,17 +146,22 @@ times: send a fax". It waits for nothing, so it is in no count.
   with a capital partway through, or reads like an order to a model is left
   out, and the note says how many were; anything that looks like a password
   or a key is hidden. A password you wrote with its label ("password: …",
-  "pwd=…", "token: …") is hidden in your message, and wherever the lookup's
-  words repeat it, even without the label, it is hidden there too before
-  they are kept. Each way is checked in full before a long one is
+  "pwd=…", "token: …") in any message of the chat, an earlier one too, is
+  hidden in your message, and wherever the lookup's words repeat it, even
+  without the label, it is hidden there too before they are kept. A
+  password written only in a file, on a page, in another chat or in Iron
+  Jarvis's own reply is not looked for that way, nor one the lookup wrote
+  in other words. A chat in which you wrote more than 400,000 characters in
+  all keeps no request. Each way is checked in full before a long one is
   shortened, and it is shortened where a word ends. Your messages are kept
   for 90 days, a long one only up to its first 300 characters, so the check
   cannot always see all of one: while it cannot, a way of five words or
   more is left out, and so is a way of three words or more that Iron Jarvis
   looked up for a message with a password hidden in it. For a request asked
-  before this version whose message had a password hidden in it, was cut or
-  could not be kept, every way Iron Jarvis looked up for that message is
-  left out. Once a message is removed, the request's own words stay in the
+  before this version, every way Iron Jarvis looked up for it is left out:
+  those words were never checked against your other messages, so a note
+  made only of such requests has nothing to copy until you ask again.
+  Once a message is removed, the request's own words stay in the
   note only if they were checked against that message before it went. A
   shorter way, looked up for another message, that happens to match the
   whole of a message removed after 90 days, one with a password hidden in
