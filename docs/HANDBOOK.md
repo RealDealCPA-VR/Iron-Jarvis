@@ -171,9 +171,14 @@ keeps every change as a **version** you can look back through.
   against it). It reads both whole, even what the canvas does not show: the
   rest of a long document, and in a Word document its headers, footers,
   footnotes, comments, equations and charts, each such line starting with
-  what it is (*Header: …*, *Footnote: …*). A document longer than 50,000
-  lines is compared in its first 50,000, and Compare says so instead of
-  saying no words changed.
+  what it is (*Header: …*, *Footnote: …*), a symbol you put in with Insert >
+  Symbol (*[symbol: Wingdings 254]* for a ticked box), and text another
+  program kept inside the document. A document longer than 50,000 lines is
+  compared in its first 50,000, and Compare says so instead of saying no
+  words changed. When the words are the same but something Compare does not
+  read changed (a picture swapped, a link's address, embedded content), it
+  says that, not that no words changed: **No words changed** is said when
+  only the look, the settings or the document's properties differ.
   **Restore this version** writes that version back, exactly as it was, and
   keeps it as a new version, so a restore can be undone the same way.
 - **From the chat.** Ask "what changed in version 3 of my report?" and Jarvis

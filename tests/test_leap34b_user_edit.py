@@ -849,6 +849,11 @@ def test_a_header_word_renames_moves_no_line_and_a_second_section_is_read_too(ap
         for n, data in renamed.items():
             z.writestr(n, data)
     assert compare_lines(g) == (lines, False)
+    # Round 4: the mark of what Compare does not read knows a part by what it
+    # holds, never by its name.
+    from iron_jarvis.documents.blocks import compare_read
+
+    assert compare_read(g)[2] == compare_read(f)[2]
 
 
 # ------------------------------------- round 4: what no line used to read ---
