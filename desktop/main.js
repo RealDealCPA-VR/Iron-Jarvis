@@ -10972,12 +10972,12 @@ if (!gotLock) {
 
   app.on("will-quit", () => {
     globalShortcut.unregisterAll();
-    stopKeyHook(); // 37-c: the system's keyboard hook goes with the app
-    closeWakeWindow(); // 37-c: and the wake word's microphone
     if (_dwTimer) clearInterval(_dwTimer);
     _dwTimer = null;
     if (_hotkeyRetryTimer) clearInterval(_hotkeyRetryTimer);
     _hotkeyRetryTimer = null;
+    stopKeyHook(); // 37-c: the system's keyboard hook goes with the app
+    closeWakeWindow(); // 37-c: and the wake word's microphone and socket
     releaseKeepAwake(); // v1.391.0: also on a quit that skipped before-quit's teardown
     if (tray) {
       try {

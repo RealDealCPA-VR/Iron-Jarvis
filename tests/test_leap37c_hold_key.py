@@ -553,7 +553,7 @@ def test_the_key_start_up_quit_ipc_and_preload_are_wired():
     assert src.index("installTalkKey(); //") < src.index("installVoiceSwitches();")
     # Quit takes the system's hook out.
     at = src.index('app.on("will-quit"')
-    assert "stopKeyHook();" in src[at : at + 300]
+    assert "stopKeyHook();" in src[at : src.index("\n  });\n", at)]
     # The page asks whether the key is held, sender-checked.
     assert 'ipcMain.handle("quick-ask:held", (event) => quickAskHeld(event));' in src
     held = _lift("function quickAskHeld(")
