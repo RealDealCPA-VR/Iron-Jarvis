@@ -439,9 +439,6 @@ export function YourPhone() {
                     {view.code.shown}
                   </div>
                 </div>
-                <p className="text-[12px] text-zinc-500" data-testid="phone-home-screen-tip">
-                  {HOME_SCREEN_TIP}
-                </p>
                 {view.pairUrls.map((u, i) => (
                   <div key={u} className="flex flex-wrap items-center gap-3">
                     {qr[view.addresses[i]] && (
@@ -457,6 +454,9 @@ export function YourPhone() {
                     <code className="break-all text-zinc-200">{u}</code>
                   </div>
                 ))}
+                <p className="text-[12px] text-zinc-500" data-testid="phone-home-screen-tip">
+                  {HOME_SCREEN_TIP}
+                </p>
                 <Button
                   size="sm"
                   disabled={busy}

@@ -309,6 +309,23 @@ def test_stop_removes_the_doors_own_entry_proves_it_and_forgets_the_record(pc):
     assert [ev.payload for ev in pc.events] == [{"on": False}]
 
 
+def test_turning_the_door_off_leaves_the_secure_address_until_stop(pc):
+    """Review round 2 (the Handbook says so): turning "Let a paired phone
+    reach this PC" off runs no tailscale call, so the record and Tailscale's
+    entry stay; Stop still removes them."""
+    assert pc.client.post("/phone/secure", json={"confirm": True}).status_code == 200
+    before = len(pc.ts.calls)
+    r = pc.client.put("/settings/values", json={"values": {"phone_access": False}})
+    assert r.status_code == 200, r.text
+    assert pc.platform.config.phone_access is False
+    assert pc.ts.calls[before:] == [], pc.ts.calls[before:]
+    assert S.recorded(pc.platform) == {"name": NAME, "port": 8789, "target": TARGET}
+    assert pc.ts.web == {f"{NAME}:443": {"Handlers": {"/": {"Proxy": TARGET}}}}
+    r = pc.client.post("/phone/secure/off")
+    assert r.status_code == 200, r.text
+    assert pc.ts.calls.count(OFF) == 1 and S.recorded(pc.platform) is None
+
+
 def test_stop_leaves_anything_else_on_443_alone(pc):
     S._save(S._home(pc.platform), {"name": NAME, "port": 8789, "target": TARGET})
     pc.ts.tcp = {"443": {"HTTPS": True}}

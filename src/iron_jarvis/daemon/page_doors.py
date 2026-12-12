@@ -936,7 +936,9 @@ STEPS: tuple[PageStep, ...] = (
         "user turns on \"Let a paired phone reach this PC\", presses Add your phone, opens the address shown "
         "(or scans the code) on the phone and types the six digits. Tailscale must run on both, signed in to "
         "the same account. A secure https address on the Tailscale network is the user's press Use a secure address "
-        "on that card, which asks first; Add to Home Screen in the phone's browser puts Iron Jarvis there. "
+        "on that card, which asks first. Once the code is typed in the phone's browser (alerts' links open "
+        "there), Add to Home Screen in that browser puts Iron Jarvis on the home screen; an iPhone keeps that "
+        "icon's sign-in apart, so it is added again there with a new code from Add your phone. "
         "Iron Jarvis cannot pair a phone or give it the secure address from chat. It can say whether a phone "
         "can reach it with phone_status and switch one off with phone_switch_off, when they are offered in "
         "this reply. Say so plainly and point there.",

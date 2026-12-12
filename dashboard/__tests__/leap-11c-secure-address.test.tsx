@@ -11,7 +11,9 @@
  *    answers in words and runs nothing.
  *  - In use: the address, and "Stop using the secure address" asks once.
  *  - Without the tailscale program nothing is offered.
- *  - Long addresses wrap (390 px); the home-screen tip is under the code.
+ *  - Long addresses wrap (390 px); the home-screen tip is under the code and
+ *    the address, and says to type the code in the phone's browser first
+ *    (review round 2).
  *  - Review round 1: the card shows "Use a secure address" (and Stop) from
  *    the SAME table chat is checked against
  *    (fixtures/secure-offer-11c.json; tests/test_leap11c_tailscale_serve.py
@@ -203,13 +205,31 @@ describe("the secure address", () => {
     await waitFor(() => expect(H.gets.filter((p) => p === "/phone").length).toBeGreaterThan(1));
   });
 
-  it("says Add to Home Screen under the code", async () => {
+  it("says Add to Home Screen under the address: the phone's browser first, then the icon", async () => {
     render(<YourPhone />);
     const add = await screen.findByTestId("phone-add");
     H.postAnswer = () =>
       view({ code: { shown: "482 917", expires_at: new Date(Date.now() + 600_000).toISOString() } });
     fireEvent.click(add);
-    expect((await screen.findByTestId("phone-home-screen-tip")).textContent).toBe(HOME_SCREEN_TIP);
+    const tip = await screen.findByTestId("phone-home-screen-tip");
+    expect(tip.textContent).toBe(HOME_SCREEN_TIP);
+    // Review round 2: the code is typed in the phone's browser first (an
+    // alert's link opens there), then Add to Home Screen; an iPhone's icon
+    // is added again with a new code.
+    const at = (words: string) => {
+      const i = HOME_SCREEN_TIP.indexOf(words);
+      expect(i, words).toBeGreaterThanOrEqual(0);
+      return i;
+    };
+    expect(at("Type the code in the phone's browser first: links in alerts open there.")).toBe(0);
+    expect(at("Then use Add to Home Screen")).toBeGreaterThan(at("browser first"));
+    expect(at("open Iron Jarvis from the icon, press Add your phone here again")).toBeGreaterThan(
+      at("Then use Add to Home Screen"),
+    );
+    // And it is read after the code and the address it is about.
+    const following = Node.DOCUMENT_POSITION_FOLLOWING;
+    expect(screen.getByTestId("phone-code-digits").compareDocumentPosition(tip) & following).toBe(following);
+    expect(screen.getByText(`http://${PC}:8789/pair`).compareDocumentPosition(tip) & following).toBe(following);
   });
 });
 

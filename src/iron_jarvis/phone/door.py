@@ -42,6 +42,10 @@ D-11.1). In order:
   to ``/pair?why=link&next=<that page>``: the pairing page says why and
   offers "Open the page" (:func:`linked_page`: a page this door lets a phone
   open, never another site), which a browser holding the sign-in opens.
+  (Review round 2) the door's own pages name the manifest, the icons and the
+  app's name (:data:`APP_HEAD`), so "Add to Home Screen" on the pairing page
+  gives Iron Jarvis; ``GET /pair`` from a phone this PC has signed in goes on
+  to the page a link named, or to "/" while the PC shows no code.
 """
 
 from __future__ import annotations
@@ -114,6 +118,12 @@ NEXT_MAX = 600
 
 #: What the pairing page says to a phone the door signed out.
 PAIR_WHY = {D.OFF: SWITCHED_OFF, D.IDLE: IDLE_WORDS, WHY_LINK: LINKED}
+
+#: Next leaps 11-c (review round 2): a phone this PC has signed in that opens
+#: the pairing page while the PC shows a code (to sign in again, D-11.2).
+#: With no code showing it goes on to Iron Jarvis instead (``PhoneDoor._pair``).
+SIGNED_IN = "This phone is paired already. To sign it in again, type the new code shown on your PC."
+OPEN_APP = "Open Iron Jarvis"
 
 
 def linked_page(target: str) -> str:
@@ -400,24 +410,58 @@ _STYLE = (
 )
 
 
+#: Next leaps 11-c (review round 2): the door's own pages name the app for
+#: "Add to Home Screen" as the dashboard's pages do (``dashboard/app/
+#: layout.tsx``): the manifest (its start page is "/"), the icons and the
+#: app's name. An iPhone opens every site added to its home screen as an
+#: app, starting where the manifest says (without one: the page it was added
+#: from), so a phone that adds the pairing page gets "Iron Jarvis" with its
+#: icon, opening Iron Jarvis; a phone this PC has signed in that reaches
+#: ``/pair`` anyway goes on to the app (``PhoneDoor._pair``). Each file named
+#: here is one the door serves without the cookie
+#: (``allowed.HOME_SCREEN_FILES``; ``tests/test_leap11c_home_screen.py``).
+APP_NAME = "Iron Jarvis"
+APP_HEAD = (
+    "<link rel=\"manifest\" href=\"/manifest.webmanifest\">"
+    "<link rel=\"icon\" href=\"/icon.svg\" type=\"image/svg+xml\">"
+    "<link rel=\"apple-touch-icon\" href=\"/apple-touch-icon.png\" sizes=\"180x180\">"
+    f"<meta name=\"application-name\" content=\"{APP_NAME}\">"
+    f"<meta name=\"apple-mobile-web-app-title\" content=\"{APP_NAME}\">"
+    "<meta name=\"apple-mobile-web-app-capable\" content=\"yes\">"
+    "<meta name=\"mobile-web-app-capable\" content=\"yes\">"
+    "<meta name=\"theme-color\" content=\"#070809\">"
+)
+#: The door's own pages run no script and load only the app's manifest and
+#: icons from the door itself (a manifest a CSP blocks is never read).
+PAGE_CSP = (
+    b"default-src 'none'; style-src 'unsafe-inline'; manifest-src 'self'; img-src 'self'; "
+    b"form-action 'self'; frame-ancestors 'none'"
+)
+
+
 def _page(title: str, body: str) -> bytes:
     return (
         "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
         "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
-        f"<meta name=\"referrer\" content=\"same-origin\"><title>{html.escape(title)}</title>"
+        f"<meta name=\"referrer\" content=\"same-origin\"><title>{html.escape(title)}</title>{APP_HEAD}"
         f"<style>{_STYLE}</style></head><body><main>{body}</main></body></html>"
     ).encode("utf-8")
 
 
-def pair_page(words: str = "", again: str = "") -> bytes:
+def pair_page(words: str = "", again: str = "", signed_in: bool = False) -> bytes:
     """The pairing page: the six digits and a name for the phone. No script.
     ``again`` (11-c): the page a link named, offered as "Open the page" (a
     plain link from the door's own page, so a browser that holds the sign-in
-    sends it)."""
+    sends it). ``signed_in`` (11-c review round 2): a phone this PC has
+    signed in reached it while the PC shows a code: it may type the code to
+    sign in again (D-11.2), or open Iron Jarvis."""
     warn = f"<p class=\"w\" role=\"alert\">{html.escape(words)}</p>" if words else ""
     target = linked_page(again)
     back = (f"<p><a class=\"b\" href=\"{html.escape(target, quote=True)}\">{html.escape(OPEN_AGAIN)}</a></p>"
             if target else "")
+    if signed_in:
+        back += (f"<p class=\"q\">{html.escape(SIGNED_IN)}</p>"
+                 f"<p><a class=\"b\" href=\"/\">{html.escape(OPEN_APP)}</a></p>")
     return _page(
         "Pair this phone with Iron Jarvis",
         "<h1>Pair this phone with Iron Jarvis</h1>"
@@ -729,7 +773,26 @@ class PhoneDoor:
             # offered again as "Open the page" (only a page this door lets
             # a phone open, ``linked_page``).
             again = (query.get("next") or [""])[-1] if why == WHY_LINK else ""
-            await _html(send, 200, pair_page(PAIR_WHY.get(why, ""), again=again))
+            # 11-c review round 2: a phone this PC has signed in goes on to
+            # Iron Jarvis (a home-screen entry that starts at /pair opens the
+            # app): to the page a link named, else to "/" while the PC shows
+            # no code. While it shows one, the form stays, so a paired phone
+            # can type it to sign in again (D-11.2), with "Open Iron Jarvis".
+            signed_in = False
+            cookie = _cookie_value(headers)
+            if cookie:
+                address = _caller_address(scope, headers, secure)
+                seen, renew = await asyncio.to_thread(lambda: _check_and_touch(self.store(), cookie, address))
+                if seen.id:
+                    target = linked_page(again)
+                    if target or self.codes.active() is None:
+                        extra = [set_cookie_header(scope, cookie, secure=secure)] if renew else []
+                        await _see_other(send, target or "/", extra)
+                        return
+                    signed_in = True
+            # Why a phone was signed out is never said to one that is signed in.
+            words = "" if signed_in else PAIR_WHY.get(why, "")
+            await _html(send, 200, pair_page(words, again=again, signed_in=signed_in))
             return
         if method != "POST":
             await _html(send, 405, pair_page(ONLY_READS))
@@ -1107,10 +1170,23 @@ async def _html(send: Send, status: int, raw: bytes, extra: list[tuple[bytes, by
                 "headers": [(b"content-type", b"text/html; charset=utf-8"),
                             (b"content-length", str(len(raw)).encode()), (b"cache-control", b"no-store"),
                             (b"x-frame-options", b"DENY"), (b"referrer-policy", REFERRER_POLICY),
-                            (b"content-security-policy",
-                             b"default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'"),
+                            (b"content-security-policy", PAGE_CSP),
                             *(extra or [])]})
     await send({"type": "http.response.body", "body": raw})
+
+
+#: Every printable ASCII letter: kept as it is in a Location header.
+_URL_SAFE = "".join(chr(c) for c in range(0x21, 0x7F))
+
+
+async def _see_other(send: Send, where: str, extra: list[tuple[bytes, bytes]] | None = None) -> None:
+    """A 303 to ``where``: a path on this door (the caller checks it), any
+    letter outside plain ASCII percent-encoded."""
+    loc = quote(where, safe=_URL_SAFE).encode("ascii")
+    await send({"type": "http.response.start", "status": 303,
+                "headers": [(b"location", loc), (b"cache-control", b"no-store"),
+                            (b"content-length", b"0"), *(extra or [])]})
+    await send({"type": "http.response.body", "body": b""})
 
 
 async def _plain(send: Send, status: int, words: str) -> None:

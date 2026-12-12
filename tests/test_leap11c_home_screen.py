@@ -9,10 +9,18 @@
      and every page still needs it, and a caller off Tailscale is refused.
   H3 every file the door serves this way is one the dashboard has, and both
      builds carry ``dashboard/public`` beside the pages.
+  H4 (review round 2) "Add to Home Screen" on the door's own pages (the
+     pairing page an iPhone is on when it reads the card's tip) gives Iron
+     Jarvis: each page names the manifest (start page "/"), the apple icon
+     and the app's name, its CSP lets the manifest and the icons load, and a
+     phone this PC has signed in that opens ``/pair`` goes on to the app: to
+     the page a link named, or to "/" while the PC shows no code (while it
+     shows one, the form stays so the phone can sign in again, D-11.2).
 """
 
 from __future__ import annotations
 
+import html
 import importlib.util
 import re
 from pathlib import Path
@@ -171,3 +179,113 @@ def test_both_builds_carry_the_dashboards_public_folder():
     assert 'Copy-Item -Recurse -Force $PublicSrc (Join-Path $Standalone "public")' in windows
     linux = _read(ROOT / ".github" / "workflows" / "linux-release.yml")
     assert "if [ -d public ]; then cp -r public .next/standalone/public; fi" in linux
+
+
+# --------------------------------------------------------------------------- #
+# H4 (review round 2) Add to Home Screen from the door's own pages
+# --------------------------------------------------------------------------- #
+
+ORIGIN = f"http://{PC}:8789"
+
+
+def _head(page: str) -> str:
+    assert "</head>" in page, page
+    return page.split("</head>", 1)[0]
+
+
+async def _pair(d: PhoneDoor, c: httpx.AsyncClient, name: str = "Pocket") -> str:
+    code, _ = d.codes.make()
+    r = await c.post("/pair", data={"code": code, "name": name}, headers={"Origin": ORIGIN})
+    assert r.status_code == 303 and r.headers["location"] == "/chat", r.text
+    return c.cookies.get("ij_phone") or ""
+
+
+async def test_the_pairing_page_names_the_manifest_the_apple_icon_and_the_apps_name(door):
+    from iron_jarvis.phone import door as PD
+
+    async with _client(door) as c:
+        pages = {"pair": await c.get("/pair"), "on your pc": None}
+    pages["on your pc"] = PD.on_your_pc_page().decode("utf-8")
+    for what, got in pages.items():
+        text = got if isinstance(got, str) else got.text
+        head = _head(text)
+        assert '<link rel="manifest" href="/manifest.webmanifest">' in head, what
+        assert '<link rel="apple-touch-icon" href="/apple-touch-icon.png" sizes="180x180">' in head, what
+        assert '<meta name="apple-mobile-web-app-title" content="Iron Jarvis">' in head, what
+        assert '<meta name="application-name" content="Iron Jarvis">' in head, what
+        # Every file the head names is one the door serves without the cookie.
+        named = set(re.findall(r'href="([^"]+)"', head))
+        assert named and named <= A.HOME_SCREEN_FILES, (what, named - A.HOME_SCREEN_FILES)
+    # The manifest starts the app at "/", never at the page it was added from.
+    assert re.search(r'start_url: "/",', _read(DASH / "app" / "manifest.ts"))
+    await door._http.aclose()
+
+
+async def test_the_pairing_pages_csp_lets_the_manifest_and_icons_load_and_still_no_script(door):
+    async with _client(door) as c:
+        got = await c.get("/pair")
+    csp = [p.strip() for p in got.headers["content-security-policy"].split(";")]
+    assert "default-src 'none'" in csp
+    assert "manifest-src 'self'" in csp and "img-src 'self'" in csp, csp
+    assert not any(p.startswith(("script-src", "connect-src")) for p in csp), csp
+    assert "<script" not in got.text.lower()
+    await door._http.aclose()
+
+
+async def test_a_signed_in_phone_that_opens_the_pairing_page_goes_on_to_the_app(door):
+    from iron_jarvis.phone import door as PD
+
+    async with _client(door) as c:
+        cookie = await _pair(door, c)
+        assert cookie and door.codes.active() is None, "the code was used"
+        for method in ("GET", "HEAD"):
+            got = await c.request(method, "/pair")
+            assert got.status_code == 303 and got.headers["location"] == "/", (method, got.status_code)
+        # A link's page, when the pairing page was reached with one.
+        got = await c.get("/pair?why=link&next=%2Fchat%3Fcard%3Dapr_1")
+        assert got.status_code == 303 and got.headers["location"] == "/chat?card=apr_1"
+        # Never another site: a bad page named goes to "/".
+        got = await c.get("/pair?why=link&next=%2F%2Felsewhere.example%2Fchat%3Fcard%3Dx")
+        assert got.status_code == 303 and got.headers["location"] == "/"
+        # A letter outside plain ASCII leaves percent-encoded.
+        got = await c.get("/pair?why=link&next=%2Fchat%3Fthread%3D%C3%A9t%C3%A9")
+        assert got.status_code == 303 and got.headers["location"] == "/chat?thread=%C3%A9t%C3%A9"
+    async with _client(door) as fresh:
+        # No sign-in: the form, as before.
+        got = await fresh.get("/pair")
+        assert got.status_code == 200 and "Code from your PC" in got.text
+        assert PD.OPEN_APP not in got.text
+    await door._http.aclose()
+
+
+async def test_while_the_pc_shows_a_code_a_signed_in_phone_can_sign_in_again_or_open_the_app(door):
+    from iron_jarvis.phone import door as PD
+
+    async with _client(door) as c:
+        first = await _pair(door, c)
+        code, _ = door.codes.make()
+        got = await c.get("/pair?why=off")
+        assert got.status_code == 200, got.status_code
+        assert html.escape(PD.SIGNED_IN) in got.text and f'<a class="b" href="/">{PD.OPEN_APP}</a>' in got.text
+        assert 'action="/pair"' in got.text, "the form stays"
+        assert html.escape(PD.SWITCHED_OFF) not in got.text and 'role="alert"' not in got.text
+        # Typing the code there signs the same phone in again (D-11.2).
+        r = await c.post("/pair", data={"code": code, "name": "Pocket"}, headers={"Origin": ORIGIN})
+        assert r.status_code == 303
+        again = c.cookies.get("ij_phone") or ""
+        assert again and again != first and again.split(".", 1)[0] == first.split(".", 1)[0]
+        got = await c.get("/pair")
+        assert got.status_code == 303 and got.headers["location"] == "/"
+    await door._http.aclose()
+
+
+async def test_a_switched_off_phone_that_opens_the_pairing_page_gets_the_form_and_why(door):
+    from iron_jarvis.phone import door as PD
+
+    async with _client(door) as c:
+        cookie = await _pair(door, c)
+        await door.switch_off(cookie.split(".", 1)[0])
+        got = await c.get("/pair?why=off")
+        assert got.status_code == 200 and html.escape(PD.SWITCHED_OFF) in got.text
+        assert PD.OPEN_APP not in got.text
+    await door._http.aclose()

@@ -362,6 +362,45 @@ def test_a_schedule_that_reports_to_a_chat_ends_its_line_with_that_chats_link(pc
         assert len(plain) == 1 and L.LINK_WORDS not in plain[0], plain
 
 
+#: Review round 2: the schedule's OTHER door. A run that ends without raising
+#: (done, or finished with a failed step it skipped) reaches
+#: ``_fire``'s outcome line, not its error line: each ends with the chat's link.
+FINISHED_RUNS = [
+    ("done", [{"name": "Say", "kind": "notify", "message": "Tidied the notes."}]),
+    ("finished, but part of it failed", [
+        {"name": "Check", "kind": "tool", "tool": "read_file", "args": {"path": "no-such-file.txt"},
+         "on_failure": "skip"},
+        {"name": "Say", "kind": "notify", "message": "Tidied the notes."},
+    ]),
+]
+
+
+@pytest.mark.parametrize("head,steps", FINISHED_RUNS, ids=["done", "part failed"])
+def test_a_schedule_whose_run_finishes_ends_its_outcome_line_with_that_chats_link(pc, head, steps):
+    from fastapi.testclient import TestClient
+
+    from iron_jarvis.scheduling import run_outcome as RO
+
+    platform = pc.platform
+    with TestClient(pc.app, headers={"Authorization": f"Bearer {INSTALL}"}) as client:
+        r = client.post("/workflows", json={"name": "Tidy", "steps": steps})
+        assert r.status_code < 300, r.text
+        platform.phone_door = FakeDoor()
+        platform.scheduler.add_task("tidy", "0 3 * * *", kind="workflow", payload={"workflow": "Tidy"},
+                                    chat_thread_id="chat_s2")
+        before, other_before = len(pc.phone.sent), len(pc.other.sent)
+        r = client.post("/schedules/tidy/run")
+        assert r.status_code == 200, r.text
+        lines = [s for s in pc.phone.sent[before:] if s.startswith("Schedule “tidy”")]
+        assert len(lines) == 1, pc.phone.sent[before:]
+        # The outcome line (its head is the run's own verdict), never the error line.
+        assert lines[0].startswith(f"Schedule “tidy”: {head} "), lines[0]
+        assert RO.delivery_head("error") not in lines[0].splitlines()[0], lines[0]
+        assert _link_line(lines[0]) == f"{BASE}/chat?thread=chat_s2", lines[0]
+        others = [s for s in pc.other.sent[other_before:] if s.startswith("Schedule “tidy”")]
+        assert len(others) == 1 and L.LINK_WORDS not in others[0], others
+
+
 # --------------------------------------------------------------------------- #
 # L7 only a phone destination gets it; every kind of destination is classed
 # --------------------------------------------------------------------------- #

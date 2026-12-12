@@ -389,12 +389,14 @@ home screen with its own icon.
   opens it where you are signed in. In Telegram or Slack, open the link from
   its menu in your phone's own browser, or type a new code there to add that
   browser too.
-- **On the home screen.** **Add to Home Screen** in the phone's browser (on
-  an iPhone: Share, then Add to Home Screen) puts Iron Jarvis there with the
-  app's own icon, and it opens full screen. An iPhone keeps a home-screen
-  app's sign-in apart from Safari's: open Iron Jarvis from the icon and type
-  the code from your PC there (press **Add your phone** on your PC for a new
-  code). The card says so under the code.
+- **On the home screen.** Type the code in the phone's browser first:
+  links in alerts open there. Then, in Iron Jarvis in that browser, use
+  **Add to Home Screen** (on an iPhone: Share, then Add to Home Screen). It
+  puts Iron Jarvis there with the app's own icon, and it opens full screen.
+  An iPhone keeps the icon's sign-in apart from Safari's: open Iron Jarvis
+  from the icon, press **Add your phone** on your PC again and type the new
+  code there; it is listed as a second phone. Added from the pairing page,
+  it still opens Iron Jarvis. The card says so under the address.
 - **A secure address (optional).** Iron Jarvis opens on your phone at a
   plain address on your Tailscale network; Tailscale already encrypts it. To
   use an https address instead, press **Use a secure address** on
@@ -411,7 +413,10 @@ home screen with its own icon.
   something else, the press says so and nothing is changed. **Stop using the
   secure address** asks once and removes that address and nothing else of
   Tailscale's (if you made Tailscale serve more there, it says so and leaves
-  it); phones open the plain address again. If the door for your phone moves
+  it); phones open the plain address again. Turning **Let a paired phone
+  reach this PC** off leaves the secure address in Tailscale, with nothing
+  answering behind it; to remove it, press **Stop using the secure address**
+  while that is on. If the door for your phone moves
   to another port afterwards, the card says the secure address still leads
   to the old one and offers Stop; then press **Use a secure address** again.
   Chat says whether the secure address is in use ("is my phone connected?"),

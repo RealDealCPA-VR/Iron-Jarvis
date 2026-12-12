@@ -51,11 +51,14 @@ export const ON_YOUR_PC = "Open this on your PC";
 /** The events that change what the card shows (core/events.py). */
 export const PHONE_EVENT_TYPES = ["phone.paired", "phone.changed", "phone.code_ended", "phone.secure_address"];
 
-/** Next leaps 11-c: "Add to Home Screen", said once under the code. An
- *  iPhone keeps a home-screen app's sign-in apart from Safari's, so there
- *  the code is typed in the app opened from the icon. */
+/** Next leaps 11-c: "Add to Home Screen", said once under the address.
+ *  Review round 2: the code is typed in the phone's browser FIRST (an
+ *  alert's link opens there, so that browser must hold the sign-in), then
+ *  Add to Home Screen from Iron Jarvis. An iPhone keeps a home-screen app's
+ *  sign-in apart from Safari's, so that app is added again with a new code
+ *  (POST /pair with no cookie pairs a new phone: it is listed beside it). */
 export const HOME_SCREEN_TIP =
-  "Add to Home Screen in the phone's browser (Share on an iPhone) puts Iron Jarvis there with its icon. On an iPhone, open it from the icon and type the code there: it keeps its own sign-in.";
+  "Type the code in the phone's browser first: links in alerts open there. Then use Add to Home Screen in that browser (on an iPhone: Share, then Add to Home Screen) to put Iron Jarvis there with its icon. An iPhone keeps the icon's sign-in apart from Safari's: open Iron Jarvis from the icon, press Add your phone here again and type the new code there (it is listed as a second phone).";
 
 /** Next leaps 11-c: the secure address (phone/secure.py; GET /phone/secure). */
 export const SECURE_LABEL = "Use a secure address";
