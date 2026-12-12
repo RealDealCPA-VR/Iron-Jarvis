@@ -16,7 +16,7 @@
 
 ## v1.728.0
 
-**Run your saved workflows, and redact a PDF, from Claude desktop, Claude Code or Codex.** With **Let Claude desktop hand Jarvis tasks** turned on, on that app's row under Other tools, you can now say in that app "have Jarvis run my Monday workflow" or "have Jarvis redact this PDF".
+**A note for the next version, ready to send to the makers.** Something you asked for that Iron Jarvis can't do yet, and kept with **Keep as a note for the next version**, no longer disappears. **Run your saved workflows, and redact a PDF, from Claude desktop, Claude Code or Codex.** With **Let Claude desktop hand Jarvis tasks** turned on, on that app's row under Other tools, you can now say in that app "have Jarvis run my Monday workflow" or "have Jarvis redact this PDF".
 
 ## v1.727.0
 
