@@ -129,6 +129,47 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## Type into a document beside the chat, and look back through its versions (v1.728.0)
+
+The canvas beside the chat (a Word document or a markdown file, see "Change
+one part of a document, beside the chat") now takes your own typing too, and
+keeps every change as a **version** you can look back through.
+
+- **Type into it.** Double-click a paragraph, a table cell or (in a markdown
+  file) a block, and type. Click somewhere else, or press Enter, and it is
+  saved: **Saving…** shows for a moment. Shift+Enter starts a new line;
+  Escape puts it back as it was. When you select one part, the line under
+  it says **Double-click to type into it.** (for a table, **Double-click a
+  cell to type into it.**). Nothing new to turn on.
+- **The look stays.** Only the words you changed are written: a bold figure
+  you retype stays bold, words you add take the look of the words before
+  them, and the rest of the document (headers, pictures, other parts) is
+  left as it was, byte for byte. A markdown file keeps its line ends.
+- **Nothing is written over by mistake.** If the file changed after the
+  canvas showed it (in another program, or by Jarvis), what you typed is not
+  saved: the canvas says so, shows the file as it is now, and offers **Copy
+  what you typed** so you can paste it back. A part the canvas can't type
+  into (one holding a link or a picture, for example) says why. A Word
+  document that is open in Word says **Open in Word: change it there.** and
+  takes no typing here; restoring a version and changes Jarvis makes wait
+  for it too, until you close it in Word.
+- **Versions.** Press **Versions** on the version line to see the list,
+  newest first: who made each one (**yours** or **made by Jarvis**), when,
+  and what changed ("typed into a paragraph (p:2)", "replaced a table (t:1)
+  with …").
+  **Compare** shows the lines that version changed, against the one before
+  it (or, when the file changed after its newest version, **The file now**
+  against it). **Restore this version** writes that version back, exactly as
+  it was, and keeps it as a new version, so a restore can be undone the same
+  way.
+- **From the chat.** Ask "what changed in version 3 of my report?" and Jarvis
+  answers from its own record, line by line. "Put it back to version 2"
+  restores it.
+- **Where they are kept.** The last 50 versions of a document, or 30 days,
+  on this PC only, and not in backups (as before).
+
+---
+
 ## Before and after pictures under every coding tool, and at night (v1.727.0)
 
 The **before and after pictures** you know from Chat › Code (v1.553.0) now

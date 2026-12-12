@@ -221,7 +221,7 @@ function BlockBody({ block, md, typing }: { block: CanvasBlock; md: boolean; typ
       <div
         key={typingKey}
         {...typingAttrs(typing)}
-        className="min-h-[1.5em] whitespace-pre-wrap rounded font-mono text-[12.5px] leading-relaxed outline-none"
+        className="min-h-[1.5em] whitespace-pre-wrap rounded font-mono text-[13px] leading-relaxed outline-none"
       />
     );
   }
