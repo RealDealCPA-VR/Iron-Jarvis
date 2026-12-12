@@ -335,6 +335,29 @@ def try_on_of(row: Any) -> list[dict[str, str]]:
     return out
 
 
+#: Next leaps 12-c: ``asked_from`` of a task a paired computer started here
+#: (``peer:<pairing id>``; ``harness/peer_code``).
+ASKED_FROM_PEER = "peer:"
+#: Said when a task a paired computer queued here is removed before it ran.
+PEER_QUEUED_REMOVE = (
+    "Another of your computers is waiting to hear how this task ends. Cancel it first (it then hears it "
+    "was stopped), then remove it."
+)
+
+
+def _from_computer(row: Any) -> str:
+    """The paired computer's name a task it started keeps (its
+    ``report_json``'s ``caller``), "" for any other task. Pure."""
+    if not str(getattr(row, "asked_from", "") or "").startswith(ASKED_FROM_PEER):
+        return ""
+    try:
+        raw = json.loads(str(getattr(row, "report_json", "") or "") or "{}")
+    except (TypeError, ValueError):
+        return ""
+    name = raw.get("caller") if isinstance(raw, dict) else ""
+    return " ".join(str(name or "").split())[:80]
+
+
 def view(row: Any) -> dict[str, Any]:
     """One task as the routes answer it."""
     return {
@@ -367,6 +390,11 @@ def view(row: Any) -> dict[str, Any]:
         "start_now": bool(getattr(row, "start_now", False) or False),
         "asked_from": str(getattr(row, "asked_from", "") or ""),
         "from_phone": str(getattr(row, "asked_from", "") or "").startswith("comm:"),
+        # Next leaps 12-c: started from a paired computer (its ending goes
+        # home to it, never into this computer's night summary), and that
+        # computer's name for the Tonight row ("From laptop").
+        "from_peer": str(getattr(row, "asked_from", "") or "").startswith(ASKED_FROM_PEER),
+        "from_computer": _from_computer(row),
         # 26-c: a task made from a GitHub issue says so ("From issue #12");
         # its words for the model stay off every page but the title.
         **_source_view(row),
@@ -729,6 +757,10 @@ def remove_task(engine: Any, task_id: str) -> None:
             raise NightRefused(NOT_FOUND, 404)
         if row.state == RUNNING:
             raise NightRefused(RUNNING_EDIT, 409)
+        if row.state == QUEUED and str(row.asked_from or "").startswith(ASKED_FROM_PEER):
+            # Next leaps 12-c: the computer that asked waits to hear how it
+            # ends; Cancel tells it, a removal could not.
+            raise NightRefused(PEER_QUEUED_REMOVE, 409)
         db.delete(row)
         db.commit()
 
@@ -1000,6 +1032,14 @@ def report_ended(engine: Any, task_id: str, *, event_bus: Any = None) -> dict[st
 
             publish(event_bus, task["id"], STEP_ENDED)
             return {"ok": True, "why": "told the phone"}
+        if task.get("from_peer"):
+            # Next leaps 12-c: a task a paired computer started goes home to
+            # it (``peer_code.send_ending``, the kept answer's ladder, rung by
+            # the same event), and nowhere else here: one notice per outcome.
+            from .phone_code import STEP_ENDED, publish
+
+            publish(event_bus, task["id"], STEP_ENDED)
+            return {"ok": True, "why": "told the computer that asked"}
         if not chat or task["state"] not in _REPORT_WORDS:
             return {"ok": False, "why": "nothing to report"}
         morning = task.get("morning") if isinstance(task.get("morning"), dict) else {}

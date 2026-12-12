@@ -1778,6 +1778,12 @@ async def reply_pass(
     for row in rows:
         if _start_send(platform, row, force=force) is not None:
             started += 1
+    if door != DOOR_HAND:
+        # Next leaps 12-c: the endings of coding work a paired computer
+        # started here ride the same ladder (``harness/peer_code``).
+        from ..harness.peer_code import owed_pass
+
+        started += await owed_pass(platform, peer_id=peer_id, force=force)
     return started
 
 

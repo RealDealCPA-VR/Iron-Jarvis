@@ -626,7 +626,8 @@ async def morning_pass(d: Any, settled: "list[str] | None" = None) -> list[str]:
     # Next leaps 12-a: a task the phone started tells its own ending to the
     # phone (``phone_code.deliver``); it is never in a night's summary too —
     # one notice per outcome — and never holds one back.
-    tasks = [t for t in tasks if not t.get("from_phone")]
+    # 12-c: so does a task a paired computer started (its ending goes home).
+    tasks = [t for t in tasks if not t.get("from_phone") and not t.get("from_peer")]
     queued = any(t["state"] == N.QUEUED for t in tasks)
     emergency = _emergency(d)
     by_night: dict[str, list[dict[str, Any]]] = {}
@@ -1270,6 +1271,15 @@ async def start_task(d: Any, task: dict[str, Any], plan: Any = None) -> bool:
                 why = await asyncio.to_thread(SF.start_problem, platform.config, engine, task)
                 if why:
                     raise CreateRefused(why)
+            if task.get("from_peer"):
+                # Next leaps 12-c: work a paired computer started starts only
+                # while that pairing, its "Start coding work here" switch and
+                # this folder on its list all still hold, read NOW.
+                from ...harness import peer_code as PCD
+
+                why = await asyncio.to_thread(PCD.start_problem, platform, task)
+                if why:
+                    raise CreateRefused(why)
             folder = S.resolved_folder(task["folder"])
             problem = await asyncio.to_thread(S.folder_problem, folder)
             if problem:
@@ -1615,6 +1625,11 @@ async def night_pass(d: Any) -> dict[str, list[str]]:
     async with _pass_lock(d.platform):
         out = await _night_pass(d)
         await _settle_fixes(d)
+        # Next leaps 12-c: the endings owed to the computers that started
+        # work here go home (each its own tracked try; never waited on).
+        from ...harness.peer_code import owed_pass
+
+        await owed_pass(d.platform)
         return out
 
 
@@ -2054,6 +2069,13 @@ def cancel_night_task(d: Any, task_id: str) -> dict[str, Any]:
     if task is None:
         raise N.NightRefused(N.NOT_FOUND, 404)
     if task["state"] == N.QUEUED and N.cancel_queued(engine, task_id):
+        if task.get("from_peer"):
+            # Next leaps 12-c: the computer that asked hears it was stopped
+            # (a queued task never reaches ``finish_task``'s report).
+            from ...harness.phone_code import STEP_ENDED, publish
+
+            publish(getattr(d.platform, "event_bus", None), task_id, STEP_ENDED)
+            wake_night_loop()
         return {"task": N.get_task(engine, task_id), "stopped_turn": ""}
     task = N.get_task(engine, task_id) or task
     if task["state"] != N.RUNNING:

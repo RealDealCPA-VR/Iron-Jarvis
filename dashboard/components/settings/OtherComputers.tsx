@@ -40,8 +40,14 @@ import {
   ADDRESS_PLACEHOLDER,
   ANSWERS_AFTER_RESTART,
   ANSWERS_CANNOT_COME_BACK,
+  ADD_FOLDER,
   ASK_BACK_HINT,
+  CODE_FOLDER_PLACEHOLDER,
+  CODE_FOLDERS_LABEL,
+  CODE_HINT,
   HAND_OVER_HINT,
+  NO_CODE_FOLDERS,
+  removeFolderLabel,
   CALL_IT_LABEL,
   CALL_IT_PLACEHOLDER,
   CANCEL_CODE,
@@ -143,6 +149,70 @@ function SwitchRow({
   );
 }
 
+/** Next leaps 12-c: the folders "Start coding work here" lets it use. Add
+ *  one by its full path, remove one; each press sends the whole list (the
+ *  daemon checks every folder: a folder on this PC it may work in). */
+function CodeFolders({
+  peer,
+  busy,
+  onSave,
+}: {
+  peer: Peer;
+  busy: boolean;
+  onSave: (folders: string[]) => void;
+}) {
+  const [draft, setDraft] = useState("");
+  const typed = draft.trim();
+  return (
+    <div data-testid={`peer-code-folders-${peer.name}`} className="space-y-1.5">
+      <p className="text-[12px] leading-relaxed text-zinc-500">{CODE_HINT}</p>
+      <p className="text-[12px] text-zinc-400">{CODE_FOLDERS_LABEL}</p>
+      {peer.codeFolders.length === 0 ? (
+        <p className="text-[12px] text-zinc-500">{NO_CODE_FOLDERS}</p>
+      ) : (
+        <ul className="space-y-1">
+          {peer.codeFolders.map((folder) => (
+            <li key={folder} className="flex min-w-0 items-start gap-2">
+              <span className="min-w-0 flex-1 break-all text-[12px] text-zinc-300">{folder}</span>
+              <button
+                type="button"
+                disabled={busy}
+                aria-label={removeFolderLabel(folder)}
+                onClick={() => onSave(peer.codeFolders.filter((f) => f !== folder))}
+                className="btn-ghost shrink-0 py-0 text-[12px]"
+              >
+                {REMOVE}
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      <form
+        className="flex flex-wrap items-center gap-2"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (!typed || busy) return;
+          onSave([...peer.codeFolders, typed]);
+          setDraft("");
+        }}
+      >
+        <input
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+          placeholder={CODE_FOLDER_PLACEHOLDER}
+          aria-label={CODE_FOLDERS_LABEL}
+          data-testid={`peer-code-folder-input-${peer.name}`}
+          autoComplete="off"
+          className="field min-w-0 flex-1 basis-56 text-[12px]"
+        />
+        <button type="submit" disabled={busy || !typed} className="btn-ghost py-0.5 text-[12px]">
+          {ADD_FOLDER}
+        </button>
+      </form>
+    </div>
+  );
+}
+
 /** Next leaps 41-a: the one line under a computer that opens into its
  *  switches, what IT lets THIS computer do, and the once-note (D-41.1). */
 function PeerSwitches({
@@ -236,6 +306,9 @@ function PeerSwitches({
             <p data-testid={`peer-hand-over-hint-${peer.name}`} className="text-[12px] leading-relaxed text-zinc-500">
               {HAND_OVER_HINT}
             </p>
+          )}
+          {ready.some((s) => s.key === "may_code") && (peer.allows.may_code === true || peer.codeFolders.length > 0) && (
+            <CodeFolders peer={peer} busy={busy} onSave={(folders) => void send({ code_folders: folders })} />
           )}
           {ready.some((s) => s.key === "may_use_models") && (
             <p data-testid={`peer-models-hint-${peer.name}`} className="text-[12px] leading-relaxed text-zinc-500">

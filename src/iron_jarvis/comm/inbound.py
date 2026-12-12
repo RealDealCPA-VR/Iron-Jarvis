@@ -3674,7 +3674,10 @@ class InboundPoller:
             reply, outcome = await PC.carry_on_from_card(self.platform, who, prompt)
         else:
             reply, outcome = await PC.start_from_card(self.platform, who, prompt)
-        status = {"started": "code_started", "queued": "code_queued"}.get(outcome, "code_refused")
+        # 12-c: "unknown" — the other computer did not answer, so whether it
+        # took the work is not known (no press label says either way).
+        status = {"started": "code_started", "queued": "code_queued",
+                  "unknown": "code_unknown"}.get(outcome, "code_refused")
         extra = ({"press_label": "Not started"} if status == "code_refused"
                  else {"press_label": "Queued"} if status == "code_queued" else {})
         return await self._answer_reply(

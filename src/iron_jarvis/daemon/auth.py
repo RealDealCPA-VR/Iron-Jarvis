@@ -393,6 +393,12 @@ PEER_MODELS_PATH = "/peer/v1/models"
 #: with a queued task that may run here (``assignments/pool``), behind its
 #: "Send me tasks" switch. A GET: EXACT MATCH, GET only (``_exempt_for``).
 PEER_LOAD_PATH = "/peer/v1/load"
+#: Next leaps 12-c ("Start coding work here", ``peers/code_door``): a paired
+#: computer reads the folders this computer switched on for it (GET), and
+#: asks for one card's facts or starts the work (POST). EXACT MATCH, each its
+#: one method (``_exempt_for``).
+PEER_CODE_FOLDERS_PATH = "/peer/v1/code/folders"
+PEER_CODE_PATH = "/peer/v1/code"
 #: Next leaps 43-c ("See and manage my models", ``peers/library_door``): a
 #: paired computer reads this computer's servers and their room (GET), its
 #: downloads (GET), and presses one server's library (POST). EXACT MATCH for
@@ -533,6 +539,11 @@ def _exempt_for(request: Request) -> bool:
         return False
     # Next leaps 42-b: how busy this computer is, a GET.
     if path == PEER_LOAD_PATH and request.method != "GET":
+        return False
+    # Next leaps 12-c: the folders are a GET, the card and the start a POST.
+    if path == PEER_CODE_FOLDERS_PATH and request.method != "GET":
+        return False
+    if path == PEER_CODE_PATH and request.method != "POST":
         return False
     if is_peer_model_relay(path) and request.method != "POST":
         return False
@@ -795,6 +806,11 @@ def _is_exempt(path: str) -> bool:
     # Next leaps 42-b: how busy this computer is, checked by the pairing's
     # token and its "Send me tasks" switch in the handler. Exactly this path.
     if path == PEER_LOAD_PATH:
+        return True
+    # Next leaps 12-c: a paired computer's coding work, checked by the
+    # pairing's token and its "Start coding work here" switch in the handler
+    # (``peers/code_door``). Exactly these two paths.
+    if path in (PEER_CODE_FOLDERS_PATH, PEER_CODE_PATH):
         return True
     # Next leaps 43-c: a paired computer's library requests, checked by the
     # pairing's token and its "See and manage my models" switch in the

@@ -1,0 +1,960 @@
+"""Next leaps 12-c (build-out plan R5.7): coding work on another of your computers.
+
+Both sides of one feature.
+
+THE COMPUTER THAT ASKS (the laptop: the phone's ``/code shop on desk: …`` or
+the phone chat's ``code_start`` with ``computer``). It asks the paired
+computer for the folders that computer switched on for this one
+(``GET /peer/v1/code/folders``, ``peers/code_door``) and then for one card's
+facts (``POST /peer/v1/code`` with ``check``): every check runs THERE, under
+its own rules. The card is 12-a's card, said "On desk: …", naming the folder
+and the last two parts of its path, with the exact words that will be queued;
+two folders of that name are always a numbered pick. Only the sender's own
+Start sends the work (:func:`start`), and a :class:`PeerCodeRecord` is kept
+BEFORE anything is sent. The ending comes home through the room the work was
+sent with (``routes/agents.remote_inbound`` → :func:`ending_came_home`) and
+reaches the phone chat that pressed Start ONCE (12-a's
+``phone_code.tell_report``).
+
+THE COMPUTER THAT RUNS IT (the desk). ``peers/code_door`` adds ONE night task
+(started now, inside the night shift's limits, or queued for tonight:
+D-12.1) under the desk's own night rules: a branch of its own, committed,
+screened, never pushed, never merged, no pull request (D-12.2). Its start is
+checked again by the night loop (:func:`start_problem`). Its ending, read
+from its record (``phone_code.ending_words``, never the model's words), goes
+home on the kept answer's ladder (:func:`send_ending`: the pairing's stored
+address only, the key the asking computer gave, tries again, kept 7 days).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import re
+import threading
+from datetime import timedelta
+from typing import Any
+
+from ..core.logging import get_logger
+
+log = get_logger(__name__)
+
+#: How much of the other computer's card is shown, at most (its words are
+#: capped at ``phone_code.MAX_PHONE_WORDS`` too).
+CARD_CHARS = 6000
+#: How much of an ending that came home reaches the phone, at most.
+ENDING_CHARS = 2000
+#: The folders read from the other computer, at most (``allows.FOLDERS_MAX``).
+FOLDERS_READ = 20
+
+#: ``PeerCodeRecord.state``.
+SENDING = "sending"
+SENT = "sent"
+REFUSED = "refused"
+ENDED = "ended"
+
+#: A night task's state, as the answer's ``outcome`` says it.
+_OUTCOME = {"done": "done", "needs_you": "needs_you", "failed": "failed", "stopped": "stopped"}
+
+_THIS_PC = frozenset({"this pc", "this computer", "here", "this one", "this machine"})
+_LEAD = re.compile(r"^(?:on\s+|at\s+)?(?:the|my|our)\s+", re.IGNORECASE)
+_TAIL = re.compile(r"\s+(?:pc|computer|machine)$", re.IGNORECASE)
+_ON = re.compile(r"\s+(?:on|at)\s+", re.IGNORECASE)
+
+
+# --------------------------------------------------------------------------- #
+# words
+# --------------------------------------------------------------------------- #
+
+
+def no_computer_words(name: str, names: list[str]) -> str:
+    if not names:
+        return (f"No other computer is paired with this one, so coding work cannot start on {name}. "
+                "Pair them in Settings › Connections › Your other computers.")
+    return f"No paired computer is called {name}. Your paired computers: {', '.join(names)}."
+
+
+def lost_token_words(name: str) -> str:
+    return f"This computer lost its token for {name}. Remove {name} and pair the two computers again."
+
+
+def older_words(name: str) -> str:
+    return (f"{name} runs an older Iron Jarvis that cannot start coding work for another computer. "
+            f"Update Iron Jarvis on {name}, then try again.")
+
+
+def gone_words(name: str) -> str:
+    return (f"{name} no longer knows this computer: the pairing was removed there. Remove it here and pair "
+            "the two computers again.")
+
+
+def local_only_words(name: str) -> str:
+    return (f"This chat is Local only, and {name} is not on your own network, so nothing was asked of it. "
+            "Start it from a chat that is not Local only, or on this PC.")
+
+
+def no_folders_words(name: str) -> str:
+    return (f"{name} has not switched on any folder for this computer. On {name}, open Settings › Connections "
+            "› Your other computers, turn on “Start coding work here” for this computer and add the folders.")
+
+
+def none_there_words(name: str, wanted: str, folders: list[dict[str, str]]) -> str:
+    listed = ", ".join(f"{f['name']} ({f['where']})" for f in folders[:8])
+    return f"{name} has not switched on a folder called {wanted} for this computer. The ones it has: {listed}."
+
+
+def unpaired_words(name: str) -> str:
+    return f"{name} is no longer paired with this computer, so nothing was started."
+
+
+# The desk's own refusals at a task's start (``start_problem``).
+def start_unpaired_words() -> str:
+    return "The computer that asked for this work is no longer paired with this one, so it did not start."
+
+
+def start_switch_off_words(caller: str) -> str:
+    return f"“Start coding work here” is off for {caller}, so it did not start."
+
+
+def start_folder_off_words(caller: str) -> str:
+    return f"This folder is no longer one {caller} may start coding work in, so it did not start."
+
+
+# --------------------------------------------------------------------------- #
+# the paired computer, by the name the user said
+# --------------------------------------------------------------------------- #
+
+
+def clean_computer_name(raw: Any) -> str:
+    """"the desk PC" → "desk"; quotes and a trailing dot off. A name that is
+    only "PC" stays as it is. Pure."""
+    text = " ".join(str(raw or "").split()).strip().strip("\"'“”‘’`").rstrip(".,").strip()
+    text = _LEAD.sub("", text, count=1)
+    trimmed = _TAIL.sub("", text, count=1).strip()
+    return trimmed or text
+
+
+def _store(platform: Any) -> Any:
+    from ..peers.store import store_for
+
+    return store_for(platform)
+
+
+def find_peer(platform: Any, raw: Any) -> Any:
+    """The pairing ``raw`` names (what this computer calls it, or what it
+    calls itself), ignoring case; None when none does. BLOCKING."""
+    want = clean_computer_name(raw).casefold()
+    if not want:
+        return None
+    peers = _store(platform).list()
+    for p in peers:
+        if str(p.name or "").casefold() == want:
+            return p
+    for p in peers:
+        if str(getattr(p, "their_name", "") or "").casefold() == want:
+            return p
+    return None
+
+
+def peer_names(platform: Any) -> list[str]:
+    """What this computer calls each paired computer. BLOCKING; never raises."""
+    try:
+        return [str(p.name) for p in _store(platform).list()]
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def is_this_pc(platform: Any, raw: Any) -> bool:
+    """Does ``raw`` name THIS computer ("this PC", "here", its own name)?
+    BLOCKING; never raises."""
+    want = clean_computer_name(raw).casefold()
+    if not want or want in _THIS_PC:
+        return True
+    try:
+        return want == str(_store(platform).this_name() or "").casefold()
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def split_on_computer(platform: Any, raw: Any) -> "tuple[str, Any] | None":
+    """"shop on desk" → ("shop", the pairing called desk), trying each "on"
+    from the right; None when no part after an "on" names a paired computer.
+    BLOCKING; never raises."""
+    text = " ".join(str(raw or "").split())
+    try:
+        for m in reversed(list(_ON.finditer(text))):
+            folder, computer = text[:m.start()].strip(), text[m.end():].strip()
+            if not folder or not computer:
+                continue
+            peer = find_peer(platform, computer)
+            if peer is not None:
+                return folder, peer
+    except Exception:  # noqa: BLE001 — unreadable pairings: not another computer
+        log.warning("the paired computers could not be read", exc_info=True)
+    return None
+
+
+def stays_on_network(peer: Any) -> bool:
+    """Is the paired computer on the user's own network (``egress.private_host``
+    of its stored address)? Pure; never raises (False)."""
+    try:
+        from ..providers.egress import private_host
+
+        return bool(private_host(str(getattr(peer, "address", "") or "")))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+# --------------------------------------------------------------------------- #
+# asking the other computer
+# --------------------------------------------------------------------------- #
+
+
+def _detail(answer: dict[str, Any]) -> str:
+    return " ".join(str(answer.get("detail") or "").split())[:400]
+
+
+def _refusal(name: str, status: int, answer: dict[str, Any]) -> str:
+    """The other computer's refusal, in words."""
+    from ..peers.door import UNKNOWN_TOKEN
+
+    said = _detail(answer)
+    if status == 401 and said == UNKNOWN_TOKEN:
+        return gone_words(name)
+    if status in (401, 404, 405):
+        # An Iron Jarvis before 12-c has no such door: its install guard
+        # answers 401, or the path is not there.
+        return older_words(name)
+    if said:
+        return f"{name} said: {said}"
+    return f"{name} turned it away (it answered {status})."
+
+
+def _clean_folders(answer: dict[str, Any]) -> list[dict[str, str]]:
+    out: list[dict[str, str]] = []
+    raw = answer.get("folders") if isinstance(answer, dict) else None
+    for f in raw if isinstance(raw, list) else []:
+        if not isinstance(f, dict):
+            continue
+        fid = str(f.get("id") or "")[:40]
+        name = " ".join(str(f.get("name") or "").split())[:120]
+        where = " ".join(str(f.get("where") or "").split())[:200]
+        if fid and name and re.fullmatch(r"[0-9a-f]{8,40}", fid):
+            out.append({"id": fid, "name": name, "where": where or name})
+        if len(out) >= FOLDERS_READ:
+            break
+    return out
+
+
+async def _token(platform: Any, peer: Any) -> str:
+    try:
+        return str(await asyncio.to_thread(_store(platform).out_token, peer) or "")
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+async def read_folders(platform: Any, peer: Any) -> tuple[list[dict[str, str]], str]:
+    """``(folders, "")`` — the folders the other computer switched on for
+    this one — or ``([], why)`` in words."""
+    from ..peers import link as L
+
+    token = await _token(platform, peer)
+    if not token:
+        return [], lost_token_words(peer.name)
+    try:
+        status, answer = await L.code_folders(peer.address, token)
+    except L.LinkFailed as exc:
+        return [], exc.words
+    if status != 200:
+        return [], _refusal(peer.name, status, answer)
+    folders = _clean_folders(answer)
+    if not folders:
+        return [], no_folders_words(peer.name)
+    return folders, ""
+
+
+def match_folders(folders: list[dict[str, str]], raw: Any) -> list[dict[str, str]]:
+    """The folders ``raw`` names: by name, by the last part of its path, or
+    by its last two parts, ignoring case. Pure."""
+    from .phone_code import clean_folder_name
+
+    want = clean_folder_name(raw).replace("\\", "/").casefold()
+    if not want:
+        return []
+    out = []
+    for f in folders:
+        where = f["where"].casefold()
+        if f["name"].casefold() == want or where == want or where.rsplit("/", 1)[-1] == want:
+            out.append(f)
+    return out
+
+
+# --------------------------------------------------------------------------- #
+# the card, the pick, Start (the asking computer)
+# --------------------------------------------------------------------------- #
+
+
+def _norm_when(when: Any) -> str:
+    from .phone_code import WHEN_NOW, WHEN_TONIGHT
+
+    return WHEN_TONIGHT if str(when or "").strip().lower() == WHEN_TONIGHT else WHEN_NOW
+
+
+def question_words(name: str, computer: str, when: str) -> str:
+    from .phone_code import WHEN_TONIGHT
+
+    return (f"Queue coding work in {name} on {computer} for tonight?" if when == WHEN_TONIGHT
+            else f"Start coding work in {name} on {computer} now?")
+
+
+async def propose(platform: Any, who: Any, computer: Any, folder: Any, words: str, when: str = "now") -> Any:
+    """The card for coding work on the paired computer ``computer``, a
+    numbered pick of its folders, or the refusal in words. Nothing is kept
+    on the other computer: it only answers what it would do."""
+    from . import phone_code as PC
+
+    when = _norm_when(when)
+    text = " ".join(str(words or "").split())
+    if not text:
+        return PC.Card(ok=False, words=PC.NO_WORDS)
+    if len(text) > PC.MAX_PHONE_WORDS:
+        return PC.Card(ok=False, words=PC.TOO_LONG)
+    if who.store is None:
+        return PC.Card(ok=False, words=PC.NOT_ON_PHONE)
+    peer = await asyncio.to_thread(find_peer, platform, computer)
+    if peer is None:
+        names = await asyncio.to_thread(peer_names, platform)
+        return PC.Card(ok=False, words=no_computer_words(clean_computer_name(computer) or "that computer", names))
+    if who.local_only and not stays_on_network(peer):
+        return PC.Card(ok=False, words=local_only_words(peer.name))
+    folders, why = await read_folders(platform, peer)
+    if why:
+        return PC.Card(ok=False, words=why)
+    matches = match_folders(folders, folder)
+    if not matches:
+        wanted = PC.clean_folder_name(folder) or "that"
+        return PC.Card(ok=False, words=none_there_words(peer.name, wanted, folders))
+    if len(matches) > 1:
+        return await _ask_which(who, peer, matches, text, when)
+    return await _card(platform, who, peer, matches[0], text, when)
+
+
+async def _ask_which(who: Any, peer: Any, matches: list[dict[str, str]], text: str, when: str) -> Any:
+    """Two folders of one name there: always a numbered pick."""
+    from . import phone_code as PC
+
+    options = [f"{m['name']} ({m['where']})" for m in matches]
+    await asyncio.to_thread(who.store.expire_kind, PC.CODE_FOLDER_KIND, who.channel, who.sender_id)
+    rec = await asyncio.to_thread(
+        who.store.register, PC.CODE_FOLDER_KIND,
+        PC._ref(peer=str(peer.id), computer=str(peer.name), folders=matches, words=text, when=when),  # noqa: SLF001
+        f"Which {matches[0]['name']} folder on {peer.name}?", options, who.channel, who.sender_id, who.thread_id,
+    )
+    if rec is None:
+        return PC.Card(ok=False, words="The question could not be kept. Try again.")
+    listing = "\n".join(f"{i}. {o}" for i, o in enumerate(options, 1))
+    return PC.Card(ok=True, words=f"More than one folder on {peer.name} is called {matches[0]['name']}. "
+                   f"Which one?\n{listing}", prompt_id=rec.id, kind=PC.CODE_FOLDER_KIND, options=options,
+                   hint=PC.answer_hint(PC.CODE_FOLDER_KIND))
+
+
+async def _card(platform: Any, who: Any, peer: Any, folder: dict[str, str], text: str, when: str) -> Any:
+    """The other computer's own card for ONE of its folders (every check runs
+    there), said "On desk: …"; then the ``code_start`` prompt."""
+    from ..peers import link as L
+    from . import phone_code as PC
+
+    token = await _token(platform, peer)
+    if not token:
+        return PC.Card(ok=False, words=lost_token_words(peer.name))
+    try:
+        status, answer = await L.code(peer.address, token, {
+            "protocol": L.PROTOCOL, "check": True, "folder": folder["id"], "words": text, "when": when,
+            "local_only": who.local_only is True,
+        })
+    except L.LinkFailed as exc:
+        return PC.Card(ok=False, words=exc.words)
+    if status != 200:
+        return PC.Card(ok=False, words=_refusal(peer.name, status, answer))
+    from ..detections.redact import mask
+
+    card = str(mask(str(answer.get("card") or "")))[:CARD_CHARS].strip()
+    if not card:
+        return PC.Card(ok=False, words=older_words(peer.name))
+    await asyncio.to_thread(PC._close_open_cards, who)  # noqa: SLF001 — one card to answer
+    rec = await asyncio.to_thread(
+        who.store.register, PC.CODE_START_KIND,
+        PC._ref(peer=str(peer.id), computer=str(peer.name), folder=folder["id"], name=folder["name"],  # noqa: SLF001
+                where=folder["where"], words=text, when=when),
+        question_words(folder["name"], peer.name, when), PC.START_OPTIONS, who.channel, who.sender_id,
+        who.thread_id,
+    )
+    if rec is None:
+        return PC.Card(ok=False, words="The question could not be kept, so nothing will start. Try again.")
+    return PC.Card(ok=True, words=f"On {peer.name}: {card}", prompt_id=rec.id, kind=PC.CODE_START_KIND,
+                   options=list(PC.START_OPTIONS), hint=PC.answer_hint(PC.CODE_START_KIND))
+
+
+def is_remote_ref(ref: dict[str, Any]) -> bool:
+    return bool(str(ref.get("peer") or "").strip())
+
+
+async def after_pick(platform: Any, who: Any, prompt: Any, answer: str) -> Any:
+    """The folder picked on the other computer: its card, read again there."""
+    from . import phone_code as PC
+
+    ref = PC.read_ref(prompt)
+    picks = [f for f in (ref.get("folders") or []) if isinstance(f, dict)]
+    try:
+        from ..comm.prompts import prompt_options
+
+        idx = prompt_options(prompt).index(answer)
+    except ValueError:
+        return PC.Card(ok=False, words="Reply with the number of the folder.")
+    if not 0 <= idx < len(picks):
+        return PC.Card(ok=False, words="Reply with the number of the folder.")
+    peer = await asyncio.to_thread(lambda: _store(platform).get_by_id(str(ref.get("peer") or "")))
+    if peer is None:
+        return PC.Card(ok=False, words=unpaired_words(str(ref.get("computer") or "That computer")))
+    folders, why = await read_folders(platform, peer)
+    if why:
+        return PC.Card(ok=False, words=why)
+    picked = next((f for f in folders if f["id"] == str(picks[idx].get("id") or "")), None)
+    if picked is None:
+        return PC.Card(ok=False, words=none_there_words(peer.name, str(picks[idx].get("name") or "that"), folders))
+    return await _card(platform, who, peer, picked, " ".join(str(ref.get("words") or "").split()),
+                       _norm_when(ref.get("when")))
+
+
+def _keep(engine: Any, **fields: Any) -> str:
+    """Keep the asking side's row BEFORE anything is sent. BLOCKING."""
+    from ..core.db import session_scope
+    from ..peers.models import PeerCodeRecord
+
+    with session_scope(engine) as db:
+        row = PeerCodeRecord(**fields)
+        db.add(row)
+        db.commit()
+        return str(row.id)
+
+
+def _set_state(engine: Any, row_id: str, state: str, their_id: str = "") -> None:
+    """``sending`` → ``sent`` / ``refused``, never over an ending that came
+    home already. BLOCKING."""
+    from sqlalchemy import update
+
+    from ..core.db import session_scope
+    from ..core.ids import utcnow
+    from ..peers.models import PeerCodeRecord
+
+    values: dict[str, Any] = {"state": state, "updated_at": utcnow()}
+    if their_id:
+        values["their_id"] = their_id[:80]
+    with session_scope(engine) as db:
+        db.exec(
+            update(PeerCodeRecord)  # type: ignore[call-overload]
+            .where(PeerCodeRecord.id == row_id, PeerCodeRecord.state == SENDING)
+            .values(**values)
+        )
+        db.commit()
+
+
+async def start(platform: Any, who: Any, prompt: Any) -> tuple[str, str]:
+    """Start: the pairing and Local only again, then the room the ending
+    comes home through, the row, and ONE request to the other computer, which
+    runs every check again and keeps ONE task with exactly the card's words.
+    ``(the reply, "started" | "queued" | "refused" | "unknown")``. Never raises."""
+    from ..peers import link as L
+    from . import phone_code as PC
+
+    try:
+        ref = PC.read_ref(prompt)
+        computer = str(ref.get("computer") or "that computer")
+        name = str(ref.get("name") or "the folder")
+        words = " ".join(str(ref.get("words") or "").split())
+        when = _norm_when(ref.get("when"))
+        peer = await asyncio.to_thread(lambda: _store(platform).get_by_id(str(ref.get("peer") or "")))
+        if peer is None:
+            return unpaired_words(computer), "refused"
+        computer = str(peer.name)
+        if who.local_only and not stays_on_network(peer):
+            return f"Nothing was started: {local_only_words(computer)}", "refused"
+        token = await _token(platform, peer)
+        if not token:
+            return f"Nothing was started: {lost_token_words(computer)}", "refused"
+        from ..agents.hand_over import no_answer_way_words
+        from ..agents.remote import RemoteAgentRegistry, open_handoff_room
+
+        record = await asyncio.to_thread(RemoteAgentRegistry(platform.engine).get, computer)
+        room = await open_handoff_room(platform, record, f"Coding work in {name}: {words}") \
+            if record is not None else {}
+        kwargs = dict(room.get("kwargs") or {})
+        if not room or not kwargs.get("reply_token"):
+            return f"Nothing was started: {no_answer_way_words(computer)}", "refused"
+        report = {"channel": who.channel, "sender_id": str(who.sender_id), "thread_id": who.thread_id,
+                  "reply_to": str(who.reply_to or who.sender_id), "name": name}
+        # The row is kept BEFORE anything goes: an ending that comes home
+        # fast finds it by its room.
+        row_id = await asyncio.to_thread(
+            _keep, platform.engine, peer_id=str(peer.id), peer_name=computer, room_id=str(room["room_id"]),
+            folder_name=name, folder_where=str(ref.get("where") or ""), words=words, when=when,
+            report_json=json.dumps(report), local_only=who.local_only is True,
+        )
+        body = {
+            "protocol": L.PROTOCOL, "folder": str(ref.get("folder") or ""), "words": words, "when": when,
+            "local_only": who.local_only is True,
+            "conversation_id": kwargs.get("conversation_id", ""), "reply_to": kwargs.get("reply_to", ""),
+            "reply_token": kwargs.get("reply_token", ""),
+        }
+        try:
+            status, answer = await L.code(peer.address, token, body)
+        except L.LinkFailed as exc:
+            # It may have taken it before the answer was lost: the row stays
+            # "sending", so an ending that does come home is still told.
+            return (f"{computer} did not answer, so I cannot tell whether it started: {exc.words} "
+                    "If it did, I'll tell you how it ends."), "unknown"
+        if status // 100 != 2:
+            await asyncio.to_thread(_set_state, platform.engine, row_id, REFUSED)
+            return f"Nothing was started: {_refusal(computer, status, answer)}", "refused"
+        await asyncio.to_thread(_set_state, platform.engine, row_id, SENT, str(answer.get("id") or ""))
+        said = str(answer.get("started") or "")
+        wait = " ".join(str(answer.get("wait") or "").split())[:300]
+        where = f"{name} on {computer}"
+        if when == PC.WHEN_TONIGHT:
+            window = " ".join(str(answer.get("window") or "").split())[:120]
+            return (f"→ Queued for tonight in {where}" + (f": it starts {window}." if window else ".")
+                    + " I'll tell you how it ends."), "queued"
+        if said == "queued" and wait:
+            return f"→ Queued in {where}. {wait} I'll tell you how it ends.", "queued"
+        return f"→ Starting coding work in {where}. I'll tell you how it ends.", "started"
+    except Exception:  # noqa: BLE001 — the phone hears it, the log keeps why
+        log.warning("coding work on another computer could not be started", exc_info=True)
+        return "Nothing was started: Iron Jarvis could not keep the task. Try again.", "refused"
+
+
+# --------------------------------------------------------------------------- #
+# the ending comes home (the asking computer)
+# --------------------------------------------------------------------------- #
+
+
+def _claim_ended(engine: Any, room_id: str, name: str, outcome: str) -> "dict[str, Any] | None":
+    """THE ONE NOTICE: the row of ``room_id`` from the computer ``name``
+    moves to "ended" in ONE guarded update (only from sending / sent); the
+    caller that moved it tells the phone. BLOCKING."""
+    from sqlalchemy import update
+    from sqlmodel import select
+
+    from ..core.db import session_scope
+    from ..core.ids import utcnow
+    from ..peers.models import PeerCodeRecord
+
+    if not room_id or not name:
+        return None
+    now = utcnow()
+    with session_scope(engine) as db:
+        res = db.exec(
+            update(PeerCodeRecord)  # type: ignore[call-overload]
+            .where(PeerCodeRecord.room_id == room_id, PeerCodeRecord.peer_name == name,
+                   PeerCodeRecord.state.in_((SENDING, SENT)))  # type: ignore[attr-defined]
+            .values(state=ENDED, outcome=str(outcome or "")[:40], ended_at=now, updated_at=now)
+        )
+        db.commit()
+        if not getattr(res, "rowcount", 0):
+            return None
+        row = db.exec(select(PeerCodeRecord).where(PeerCodeRecord.room_id == room_id)).first()
+        if row is None:
+            return None
+        try:
+            report = json.loads(row.report_json or "{}")
+        except (TypeError, ValueError):
+            report = {}
+        return {"id": row.id, "report": report if isinstance(report, dict) else {}}
+
+
+async def ending_came_home(d: Any, room_id: str, name: str, message: str, ending: Any) -> bool:
+    """The answer to coding work this computer sent ``name`` came home
+    (``remote_inbound``, after the room's own checks and its repeat guard):
+    told to the phone chat that pressed Start, once. True when the room was
+    one of this feature's. Never raises."""
+    try:
+        outcome = str((ending or {}).get("outcome") or "") if isinstance(ending, dict) else ""
+        claimed = await asyncio.to_thread(_claim_ended, d.platform.engine, room_id, name, outcome)
+        if claimed is None:
+            return False
+        from ..detections.redact import mask
+        from . import phone_code as PC
+
+        said = " ".join(str(mask(str(message or ""))).split())[:ENDING_CHARS]
+        report = {str(k): str(v) for k, v in claimed["report"].items()}
+        await asyncio.to_thread(
+            PC.tell_report, report, f"On {name}: {said}", notifier=getattr(d.platform, "notifier", None),
+            thread_store=getattr(d, "comm_thread_store", None),
+        )
+        return True
+    except Exception:  # noqa: BLE001 — the room keeps the line
+        log.warning("the ending of coding work on %s could not be told", name, exc_info=True)
+        return False
+
+
+# --------------------------------------------------------------------------- #
+# the computer that runs it
+# --------------------------------------------------------------------------- #
+
+
+def is_peer_task(task: Any) -> bool:
+    from .night import ASKED_FROM_PEER
+
+    return str((task or {}).get("asked_from") or "").startswith(ASKED_FROM_PEER)
+
+
+def peer_id_of(task: Any) -> str:
+    from .night import ASKED_FROM_PEER
+
+    return str((task or {}).get("asked_from") or "")[len(ASKED_FROM_PEER):]
+
+
+def folder_id(path: str) -> str:
+    """A folder's id on the wire: never its path. Pure."""
+    from . import sessions as S
+
+    return hashlib.sha256(S.folder_key(path).encode("utf-8")).hexdigest()[:16]
+
+
+def listed_folders(platform: Any, peer: Any) -> list[dict[str, str]]:
+    """The folders this computer switched on for ``peer`` (its "Start coding
+    work here" list), each ``{id, name, where, path}``. BLOCKING."""
+    from ..peers import allows as A
+    from . import sessions as S
+    from .phone_code import _base, where_words
+
+    paths = A.folders_of(getattr(peer, "code_folders_json", None))
+    names = S.folder_names(platform.engine, paths) if paths else {}
+    out = []
+    for p in paths:
+        info = names.get(S.folder_key(p)) or {}
+        out.append({"id": folder_id(p), "name": str(info.get("name") or _base(p)), "where": where_words(p),
+                    "path": p})
+    return out
+
+
+def start_problem(platform: Any, task: dict[str, Any]) -> str:
+    """The night loop's check at the START of a task a paired computer
+    asked for: that pairing, its switch and this folder on its list, read
+    now. "" when it may start. BLOCKING; never raises (unreadable: refused)."""
+    from ..peers import allows as A
+    from . import sessions as S
+
+    try:
+        peer = _store(platform).get_by_id(peer_id_of(task))
+    except Exception:  # noqa: BLE001
+        return start_unpaired_words()
+    if peer is None:
+        return start_unpaired_words()
+    if not A.may(peer, A.CODE):
+        return start_switch_off_words(str(peer.name))
+    key = S.folder_key(str(task.get("folder") or ""))
+    if key not in {S.folder_key(p) for p in A.folders_of(getattr(peer, "code_folders_json", None))}:
+        return start_folder_off_words(str(peer.name))
+    return ""
+
+
+def _report(row_or_task: Any) -> dict[str, Any]:
+    raw = row_or_task.get("report_json") if isinstance(row_or_task, dict) else getattr(row_or_task, "report_json", "")
+    try:
+        got = json.loads(str(raw or "") or "{}")
+    except (TypeError, ValueError):
+        return {}
+    return got if isinstance(got, dict) else {}
+
+
+def _read_report(engine: Any, task_id: str) -> dict[str, Any]:
+    from ..core.db import session_scope
+    from .night import NightTaskRecord
+
+    with session_scope(engine) as db:
+        row = db.get(NightTaskRecord, str(task_id))
+        return _report(row) if row is not None else {}
+
+
+def _write_answer(engine: Any, task_id: str, **fields: Any) -> None:
+    """Where the ending's answer stands, inside the task's ``report_json``
+    (``{"answer": {state, tries, next_at}}``), under the night record's one
+    lock. BLOCKING."""
+    from ..core.db import session_scope
+    from ..core.ids import utcnow
+    from . import night as N
+
+    with N._RECORD_LOCK, session_scope(engine) as db:  # noqa: SLF001 — the record's one writer lock
+        row = db.get(N.NightTaskRecord, str(task_id))
+        if row is None:
+            return
+        report = _report(row)
+        answer = report.get("answer") if isinstance(report.get("answer"), dict) else {}
+        answer.update(fields)
+        report["answer"] = answer
+        row.report_json = json.dumps(report)
+        row.updated_at = utcnow()
+        db.add(row)
+        db.commit()
+
+
+def _ended_at(task: dict[str, Any]) -> Any:
+    from ..agents.task_door import parse_at
+
+    for key in ("ended_at", "updated_at"):
+        got = parse_at(task.get(key))
+        if got is not None:
+            return got
+    return None
+
+
+def _ended_row(engine: Any, task_id: str) -> "dict[str, Any] | None":
+    from ..core.db import session_scope
+    from . import night as N
+
+    with session_scope(engine) as db:
+        row = db.get(N.NightTaskRecord, str(task_id))
+        if row is None:
+            return None
+        task = N.view(row)
+        task["ended_at"] = row.ended_at.isoformat() if getattr(row, "ended_at", None) else ""
+        task["updated_at"] = row.updated_at.isoformat() if getattr(row, "updated_at", None) else ""
+        return task
+
+
+async def send_ending(platform: Any, task_id: str, *, force: bool = False) -> dict[str, Any]:
+    """Tell the computer that asked how ITS task ended: read from the task's
+    record (``phone_code.ending_words``), at the pairing's stored address only
+    (``task_door._paired_reply_to``, by the pairing's id), with the key it
+    gave; tried again on the kept answer's ladder (now, +1, +5, +30 minutes,
+    then when that computer is heard from), kept 7 days. Where it stands is
+    written BEFORE each try. Never raises."""
+    from ..agents import task_door as td
+    from . import night as N
+    from .phone_code import ending_words
+
+    engine = platform.engine
+    try:
+        task = await asyncio.to_thread(_ended_row, engine, task_id)
+        if task is None or not is_peer_task(task) or task.get("state") not in N.ENDED:
+            return {"ok": False, "sent": False, "detail": "not an ended task from another computer"}
+        report = _report({"report_json": await asyncio.to_thread(lambda: _report_json(engine, task_id))})
+        answer = report.get("answer") if isinstance(report.get("answer"), dict) else {}
+        state = str(answer.get("state") or "")
+        if state in (td.REPLY_SENT, td.REPLY_FINAL):
+            return {"ok": state == td.REPLY_SENT, "sent": False, "detail": "already attempted"}
+        now = td.now_for(platform)
+        try:
+            tries = max(int(answer.get("tries") or 0), 0)
+        except (TypeError, ValueError):
+            tries = 0
+        if tries and not force:
+            if state == td.REPLY_WAITING:
+                return {"ok": False, "sent": False, "detail": "waiting for that computer"}
+            due = td.parse_at(answer.get("next_at"))
+            if due is not None and now < due:
+                return {"ok": False, "sent": False, "detail": "not due yet"}
+        spec = report.get("reply") if isinstance(report.get("reply"), dict) else {}
+        spec = {str(k): str(v) for k, v in spec.items()}
+        caller = str(report.get("caller") or spec.get("caller") or "the other computer")
+
+        async def final(detail: str) -> dict[str, Any]:
+            await asyncio.to_thread(td._forget_reply_token, platform.secrets, task_id)  # noqa: SLF001
+            await asyncio.to_thread(_write_answer, engine, task_id, state=td.REPLY_FINAL, next_at=None)
+            await asyncio.to_thread(N.add_note, engine, task_id, "info",
+                                    f"{caller} was not told how this ended: {detail}.")
+            return {"ok": False, "sent": False, "detail": detail}
+
+        ended = _ended_at(task)
+        if ended is not None and (now - td._aware(ended)).total_seconds() > td.REPLY_OWED_FOR_S:  # noqa: SLF001
+            return await final(td._let_go_words(caller))  # noqa: SLF001
+        if not spec.get("to") or not spec.get("conversation_id"):
+            return await final("it gave no way to answer")
+        token = await asyncio.to_thread(td._read_reply_token, platform.secrets, task_id)  # noqa: SLF001
+        if not token:
+            return await final("no answer key for this task is held here")
+        _paired, target, why = await asyncio.to_thread(td._paired_reply_to, platform, spec)  # noqa: SLF001
+        if not target and why != td.PAIRINGS_UNREADABLE:
+            return await final(why or "this computer does not know that computer's address any more")
+        tries += 1
+        wait = td.REPLY_RETRY_AFTER_S[tries - 1] if tries <= len(td.REPLY_RETRY_AFTER_S) else None
+        next_at = (now + timedelta(seconds=wait)).isoformat() if wait is not None else now.isoformat()
+        await asyncio.to_thread(_write_answer, engine, task_id, state=td.REPLY_OWED, tries=tries, next_at=next_at)
+        detail = why
+        if target:
+            words = ending_words(task, {str(k): str(v) for k, v in report.items() if isinstance(v, str)})
+            body = {
+                "conversation_id": spec["conversation_id"], "message": words, "kind": "done",
+                # Which task this answers: the other computer takes a repeat
+                # (a try whose 2xx was lost) once.
+                "answer_id": str(task_id),
+                "outcome": _OUTCOME.get(str(task.get("state") or ""), "failed"),
+            }
+            status, text, exc, timed_out = await td._bounded_post(target, body, token)  # noqa: SLF001
+            if exc is None and status // 100 == 2:
+                await asyncio.to_thread(td._forget_reply_token, platform.secrets, task_id)  # noqa: SLF001
+                await asyncio.to_thread(_write_answer, engine, task_id, state=td.REPLY_SENT, next_at=None)
+                return {"ok": True, "sent": True, "detail": "sent"}
+            detail = td._plain_reply_failure(exc, status, text, timed_out=timed_out)  # noqa: SLF001
+            if exc is None and 400 <= status < 500 and status not in td._RETRY_LATER_4XX:  # noqa: SLF001
+                return await final(detail)
+        if tries >= td.REPLY_TRIES:
+            await asyncio.to_thread(_write_answer, engine, task_id, state=td.REPLY_WAITING, next_at=None)
+        return {"ok": False, "sent": False, "detail": detail}
+    except Exception:  # noqa: BLE001 — a try never raises; the pass tries again
+        log.warning("night task %s: its ending could not be sent home", task_id, exc_info=True)
+        return {"ok": False, "sent": False, "detail": "failed"}
+
+
+def _report_json(engine: Any, task_id: str) -> str:
+    from ..core.db import session_scope
+    from . import night as N
+
+    with session_scope(engine) as db:
+        row = db.get(N.NightTaskRecord, str(task_id))
+        return str(getattr(row, "report_json", "") or "") if row is not None else ""
+
+
+_IN_FLIGHT: set[str] = set()
+_IN_FLIGHT_LOCK = threading.Lock()
+
+
+def start_send(platform: Any, task_id: str, *, force: bool = False) -> bool:
+    """ONE try of :func:`send_ending` at a time per task, on its own tracked
+    task (``task_door._PENDING_TASKS``: nothing waits on another machine; a
+    clean shutdown and the tests drain it). Needs the running loop (the night
+    pass, the periodic pass). False when one is already going or there is no
+    loop. Never raises."""
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return False
+    with _IN_FLIGHT_LOCK:
+        if task_id in _IN_FLIGHT:
+            return False
+        _IN_FLIGHT.add(task_id)
+
+    async def _run() -> None:
+        try:
+            await send_ending(platform, task_id, force=force)
+        finally:
+            with _IN_FLIGHT_LOCK:
+                _IN_FLIGHT.discard(task_id)
+
+    from ..agents import task_door as td
+
+    task = loop.create_task(_run())
+    td._PENDING_TASKS.add(task)  # noqa: SLF001 — drained with the other answers
+    task.add_done_callback(td._PENDING_TASKS.discard)  # noqa: SLF001
+    return True
+
+
+def _owed(engine: Any, now: Any, peer_id: str, force: bool) -> list[str]:
+    """The tasks other computers started here whose ending is still owed:
+    ended in the last 8 days, newest first, never sent or refused for good.
+    BLOCKING."""
+    from sqlmodel import select
+
+    from ..agents import task_door as td
+    from ..core.db import session_scope
+    from . import night as N
+
+    T = N.NightTaskRecord
+    since = now - timedelta(seconds=td.REPLY_OWED_FOR_S + 86400)
+    prefix = f"{N.ASKED_FROM_PEER}{peer_id}" if peer_id else N.ASKED_FROM_PEER
+    with session_scope(engine) as db:
+        query = select(T.id, T.report_json, T.ended_at).where(
+            T.state.in_(tuple(N.ENDED)),  # type: ignore[attr-defined]
+            (T.asked_from == prefix) if peer_id else T.asked_from.startswith(prefix),  # type: ignore[union-attr]
+        ).order_by(T.updated_at.desc()).limit(td.REPLY_OWED_SCAN)  # type: ignore[union-attr]
+        rows = db.exec(query).all()
+    out = []
+    for tid, raw, ended_at in rows:
+        if ended_at is not None and td._aware(ended_at) < since:  # noqa: SLF001
+            continue
+        answer = _report({"report_json": raw}).get("answer")
+        answer = answer if isinstance(answer, dict) else {}
+        state = str(answer.get("state") or "")
+        if state in (td.REPLY_SENT, td.REPLY_FINAL):
+            continue
+        if not force and state == td.REPLY_WAITING:
+            continue
+        due = td.parse_at(answer.get("next_at"))
+        if not force and due is not None and now < due:
+            continue
+        out.append(str(tid))
+    return out
+
+
+async def owed_pass(platform: Any, *, peer_id: str = "", force: bool = False) -> int:
+    """Start a try for every ending still owed (:func:`_owed`): after each
+    night pass, every 30 s from the daemon's periodic pass, and at once when
+    that computer is heard from (``force``). Returns how many started. Never
+    raises."""
+    try:
+        from ..agents import task_door as td
+
+        ids = await asyncio.to_thread(_owed, platform.engine, td.now_for(platform), peer_id, force)
+    except Exception:  # noqa: BLE001
+        log.warning("the endings owed to other computers could not be read", exc_info=True)
+        return 0
+    return sum(1 for tid in ids if start_send(platform, tid, force=force))
+
+
+def ending_rung(event: Any, platform: Any) -> bool:
+    """The ``build.phone_code`` bus handler's part for a task a paired
+    computer started: True (so the phone's own delivery skips it) and the
+    night loop is woken, whose pass sends the ending on the loop
+    (:func:`owed_pass`). Any other task: False. Never raises."""
+    try:
+        payload = (event.get("payload") if isinstance(event, dict) else getattr(event, "payload", None)) or {}
+        task_id = str(payload.get("task_id") or "")
+        if not task_id:
+            return False
+        from . import night as N
+
+        task = N.get_task(platform.engine, task_id)
+        if task is None or not is_peer_task(task):
+            return False
+        from ..daemon.routes.night import wake_night_loop
+
+        wake_night_loop()
+        return True
+    except Exception:  # noqa: BLE001 — the bus must survive any handler
+        log.warning("a coding task's ending could not be rung", exc_info=True)
+        return False
+
+
+def stop_work_of(d: Any, peer: Any, *, limit: int = 200) -> list[str]:
+    """The coding work ``peer`` started here that has not ended is stopped
+    (its switch went off, or the pairing was removed): a queued task never
+    starts, a running one's turn stops (the Tonight list's own Cancel). Its
+    ending still goes home while the pairing stands. BLOCKING; never raises."""
+    from ..daemon.routes.night import cancel_night_task
+    from . import night as N
+
+    stopped: list[str] = []
+    try:
+        prefix = f"{N.ASKED_FROM_PEER}{peer.id}"
+        for t in N.list_tasks(d.platform.engine)[: max(limit * 4, limit)]:
+            if t.get("asked_from") != prefix or t.get("state") not in (N.QUEUED, N.RUNNING):
+                continue
+            try:
+                cancel_night_task(d, t["id"])
+                stopped.append(t["id"])
+            except N.NightRefused:
+                continue
+            if len(stopped) >= limit:
+                break
+    except Exception:  # noqa: BLE001
+        log.warning("coding work from %s could not be stopped", getattr(peer, "name", "?"), exc_info=True)
+    return stopped
+
+
+__all__ = [
+    "CARD_CHARS", "ENDED", "REFUSED", "SENDING", "SENT", "after_pick", "clean_computer_name",
+    "ending_came_home", "ending_rung", "find_peer", "folder_id", "is_peer_task", "is_remote_ref",
+    "is_this_pc", "listed_folders", "match_folders", "owed_pass", "propose", "read_folders", "send_ending",
+    "split_on_computer", "start", "start_problem", "start_send", "stop_work_of",
+]

@@ -65,7 +65,9 @@ SWITCHES: tuple[Switch, ...] = (
     # Next leaps 41-c: a whole chat, its files and its history
     # (``agents/hand_over``, ``peers/hand_over_door``).
     Switch(HAND_OVER, "Hand me a whole chat", "hand you a whole chat", True),
-    Switch(CODE, "Start coding work here", "start coding work", False, CODE_FOLDERS),
+    # Next leaps 12-c: coding work started from the other computer runs here
+    # as a night task, in the folders listed only (``peers/code_door``).
+    Switch(CODE, "Start coding work here", "start coding work", True, CODE_FOLDERS),
     # Next leaps 42-a: the models are here (``peers/model_relay``).
     Switch(USE_MODELS, "Use my models", "use your models", True),
     # Next leaps 43-c: this computer's model library, from the other one

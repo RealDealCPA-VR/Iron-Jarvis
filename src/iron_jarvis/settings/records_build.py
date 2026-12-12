@@ -3084,7 +3084,9 @@ class CodeStartTool(Tool):
         "asked the work to do (their own words; the card shows them and Start queues them), `when` now "
         "(the default) or tonight when the user said tonight. It starts nothing: the user gets a card with "
         "Start and Not now right after your reply. Do not repeat the card; say in one short line that it "
-        "waits for their Start."
+        "waits for their Start. When the user names another of their computers (\"on the desk PC\"), put "
+        "its name in `computer`: the work then runs on that paired computer, in a folder it lets this "
+        "computer use."
     )
     input_schema = {
         "type": "object",
@@ -3092,6 +3094,7 @@ class CodeStartTool(Tool):
             "folder": {"type": "string"},
             "words": {"type": "string"},
             "when": {"type": "string", "enum": ["now", "tonight"]},
+            "computer": {"type": "string"},
         },
         "required": ["folder", "words"],
     }
@@ -3108,6 +3111,8 @@ class CodeStartTool(Tool):
         card = await PC.from_words(
             self.platform, who, str(args.get("folder") or ""), str(args.get("words") or ""),
             str(args.get("when") or PC.WHEN_NOW),
+            # 12-c: another of the user's computers, by name ("" = this PC).
+            computer=str(args.get("computer") or ""),
         )
         if not card.ok:
             return ToolResult(ok=False, error=card.words)

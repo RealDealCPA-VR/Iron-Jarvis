@@ -353,6 +353,12 @@ async def change_allows(d: Any, name: str, changes: dict[str, Any]) -> dict[str,
         from ...peers.library_door import stop_downloads_of
 
         await asyncio.to_thread(stop_downloads_of, d, peer)
+    if before.get(A.CODE) and not after.get(A.CODE):
+        # Next leaps 12-c: the coding work it started here that has not
+        # ended stops (its ending still goes home: "Stopped").
+        from ...harness.peer_code import stop_work_of
+
+        stopped += await asyncio.to_thread(stop_work_of, d, peer)
     fresh = await asyncio.to_thread(store.get, name) or peer
     if before != after:
         try:
@@ -942,8 +948,12 @@ def register(app: FastAPI, d: Any) -> None:
 
     def _stop_runs_of(peer: Any, *, limit: int = 500) -> list[str]:
         """Remove's stop (v1.509.0, F5): :func:`stop_runs_of` with its
-        summary. BLOCKING; never raises."""
-        return stop_runs_of(d, peer, removed_stop_summary(peer.name), limit=limit)
+        summary; next leaps 12-c: and the coding work it started here.
+        BLOCKING; never raises."""
+        from ...harness.peer_code import stop_work_of
+
+        stopped = stop_runs_of(d, peer, removed_stop_summary(peer.name), limit=limit)
+        return stopped + stop_work_of(d, peer)
 
     # --- what a paired computer may do here (next leaps 41-a) ---------------
 
@@ -1144,6 +1154,12 @@ def register(app: FastAPI, d: Any) -> None:
     from ...peers import hand_over_door as HD
 
     HD.register(app, d)
+
+    # Next leaps 12-c: "Start coding work here" — the folders this computer
+    # lets that one use, the card's facts, and the start (``peers/code_door``).
+    from ...peers import code_door as CD
+
+    CD.register(app, d)
 
     # Next leaps 42-a: "Use my models" — the list this computer shares and
     # its relay (``peers/model_relay``), behind the same peer door.

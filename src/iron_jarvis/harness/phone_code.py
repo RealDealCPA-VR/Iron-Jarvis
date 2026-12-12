@@ -670,12 +670,26 @@ async def ask_which(platform: Any, who: Asking, matches: list[dict[str, str]], *
                 options=options, hint=answer_hint(CODE_FOLDER_KIND))
 
 
-async def from_words(platform: Any, who: Asking, folder: Any, words: str, when: str = WHEN_NOW) -> Card:
+async def from_words(platform: Any, who: Asking, folder: Any, words: str, when: str = WHEN_NOW,
+                     computer: Any = "") -> Card:
     """The one entry both doors use: find the folder, then the card, a
-    numbered pick, or the refusal naming the user's folders."""
+    numbered pick, or the refusal naming the user's folders.
+
+    12-c: ``computer`` (the chat tool's) names a paired computer to run it
+    on ("this PC" is this one); without it, a folder that is not one of
+    this PC's ("shop on desk") is looked for on the paired computer named
+    after its last "on" (``peer_code``: its folders, its card)."""
+    from . import peer_code as PCD
+
     engine = platform.engine
+    if str(computer or "").strip() and not await asyncio.to_thread(PCD.is_this_pc, platform, computer):
+        return await PCD.propose(platform, who, computer, folder, words, when)
     matches = await asyncio.to_thread(find_folder, engine, folder)
     if not matches:
+        split = None if str(computer or "").strip() else await asyncio.to_thread(
+            PCD.split_on_computer, platform, folder)
+        if split is not None:
+            return await PCD.propose(platform, who, split[1].name, split[0], words, when)
         return Card(ok=False, words=await asyncio.to_thread(none_words, engine))
     if len(matches) > 1:
         return await ask_which(platform, who, matches, words=words, when=when)
@@ -683,8 +697,13 @@ async def from_words(platform: Any, who: Asking, folder: Any, words: str, when: 
 
 
 async def after_pick(platform: Any, who: Asking, prompt: Any, answer: str) -> Card:
-    """The answer to the folder pick: the card for the folder picked."""
+    """The answer to the folder pick: the card for the folder picked (12-c:
+    one of another computer's folders, its card read again there)."""
     ref = read_ref(prompt)
+    from . import peer_code as PCD
+
+    if PCD.is_remote_ref(ref):
+        return await PCD.after_pick(platform, who, prompt, answer)
     paths = [str(p) for p in (ref.get("paths") or []) if str(p or "").strip()]
     try:
         from ..comm.prompts import prompt_options
@@ -718,6 +737,11 @@ async def start_from_card(platform: Any, who: Asking, prompt: Any) -> tuple[str,
 
     try:
         ref = read_ref(prompt)
+        from . import peer_code as PCD
+
+        if PCD.is_remote_ref(ref):
+            # 12-c: a card for another computer starts the work THERE.
+            return await PCD.start(platform, who, prompt)
         path = str(ref.get("path") or "")
         name = str(ref.get("name") or "") or _base(path)
         words = str(ref.get("words") or "")
@@ -960,6 +984,25 @@ def deliver(event: Any, *, notifier: Any, thread_store: Any, engine: Any, config
             words = ending_words(task, report)
         else:
             return {"ok": False, "why": "unknown step"}
+        return tell_report(report, words, notifier=notifier, thread_store=thread_store)
+    except Exception:  # noqa: BLE001 — the event bus must survive any handler
+        log.exception("a phone task's message failed")
+        return {"ok": False, "why": "failed"}
+
+
+def tell_report(report: dict[str, str], words: str, *, notifier: Any, thread_store: Any) -> dict[str, Any]:
+    """ONE line, "Iron Jarvis: …", to the phone chat ``report`` names (12-a's
+    ``{channel, sender_id, thread_id, reply_to}``) — its destination still set
+    up and two-way, the sender still allowed (fail-closed, as the poller) —
+    and onto that phone chat on the PC (:func:`_onto_phone_chat`). :func:`deliver`
+    and, since 12-c, the ending of work on another computer
+    (``peer_code.ending_came_home``) both tell through it. BLOCKING (it
+    sends); never raises."""
+    try:
+        channel = report.get("channel", "")
+        sender = report.get("sender_id", "")
+        if not channel or not sender:
+            return {"ok": False, "why": "nowhere to report"}
         ch = notifier.get(channel) if notifier is not None else None
         if ch is None:
             return {"ok": False, "why": "no such destination"}
@@ -973,13 +1016,13 @@ def deliver(event: Any, *, notifier: Any, thread_store: Any, engine: Any, config
             try:
                 tid = _onto_phone_chat(thread_store, ch, channel, sender, report.get("thread_id", ""), words)
             except Exception:  # noqa: BLE001 — the phone still hears it
-                log.warning("phone task %s: its line could not land on the phone chat", task_id, exc_info=True)
+                log.warning("a phone line could not land on the phone chat", exc_info=True)
         from ..comm.prompts import _send_chunked_sync
 
         sent = _send_chunked_sync(ch, f"Iron Jarvis: {words}", chat_id=report.get("reply_to") or sender)
         return {"ok": bool(sent), "words": words, "thread_id": tid}
-    except Exception:  # noqa: BLE001 — the event bus must survive any handler
-        log.exception("a phone task's message failed")
+    except Exception:  # noqa: BLE001
+        log.exception("a phone line failed")
         return {"ok": False, "why": "failed"}
 
 
