@@ -847,7 +847,49 @@ def test_undo_with_the_folder_gone_says_undo_cannot_put_files_back(tmp_path):
     assert snapshot(moved) == after
 
 
-def test_undo_never_writes_outside_the_folder_and_says_so_in_its_own_words(tmp_path):
+def _link_at(monkeypatch, where: Path) -> None:
+    """``where`` reads as a link or junction to ``folder_copies`` (as a
+    folder replaced by a link reads on Windows and on Linux alike), while it
+    stays a real folder on the disk: no link is made, so the test runs the
+    same on every system and nothing can be written through one."""
+    real = FC._is_link  # noqa: SLF001
+    monkeypatch.setattr(FC, "_is_link", lambda p: Path(p) == where or real(p))
+
+
+def test_undo_never_writes_outside_the_folder_and_says_so_in_its_own_words(tmp_path, monkeypatch):
+    # Review 5 of H-21 (finding 3): the folder Keep wrote docs/new.txt into
+    # became a LINK after Keep: Undo refuses in its OWN words (never Keep's
+    # "nothing was kept", which is untrue once Keep has run), touches
+    # nothing, and the folder stays byte for byte. Before, no test reached
+    # this mapping (``raise`` alone in its place left 37 tests green).
+    home, folder, kept, after = _kept(tmp_path, "c15")
+    _link_at(monkeypatch, folder / "docs")
+    said = _undo_refused(home, kept, folder)
+    assert said == FC.UNDO_OUTSIDE.format(name="docs/new.txt"), said
+    assert said != FC.OUTSIDE.format(name="docs/new.txt")
+    assert snapshot(folder) == after
+    assert not list((home / "trash").glob("*/council-undo*"))
+
+
+def test_keep_where_a_folder_on_the_way_is_a_link_says_outside_and_writes_nothing(tmp_path, monkeypatch):
+    # H-21 split ``_target``'s check in two (a folder that became a FILE is
+    # NOT_A_FOLDER): a LINK on the way is still OUTSIDE, for Keep as before.
+    home = tmp_path / "home"
+    folder = make_plain(tmp_path / "plain")
+    (folder / "docs").mkdir()
+    (folder / "docs" / "guide.txt").write_bytes(b"guide\n")
+    got = FC.make(home, str(folder), "c24", 1)
+    (Path(got["copy"]) / "docs" / "guide.txt").write_bytes(b"better guide\n")
+    before = snapshot(folder)
+    _link_at(monkeypatch, folder / "docs")
+    facts = {k: got[k] for k in ("copy", "manifest", "manifest_sha", "folder")}
+    with pytest.raises(FC.CopyRefused) as refused:
+        FC.keep(home, facts, "Codex")
+    assert str(refused.value) == FC.OUTSIDE.format(name="docs/guide.txt"), str(refused.value)
+    assert snapshot(folder) == before and keep_records_in(home) == []
+
+
+def test_undo_where_a_folder_keep_wrote_into_became_a_file_says_so(tmp_path):
     import shutil
 
     home, folder, kept, _after = _kept(tmp_path, "c14")

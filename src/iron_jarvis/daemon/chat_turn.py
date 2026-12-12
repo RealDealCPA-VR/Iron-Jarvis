@@ -14490,7 +14490,7 @@ async def _gather_grounding(
     _compare_with = str(getattr(body, "compare_with", "") or "").strip()
     _compare_last = _last_user_text(getattr(body, "messages", None))
     _compare_ask = "" if _compare_with else _compare_mod.asked(_compare_last)
-    _compare_kw: dict[str, str] = {}
+    _compare_kw: dict[str, Any] = {}
     if _compare_with:
         _compare_kw["compare_with"] = _compare_with
     elif _compare_ask:
@@ -14498,23 +14498,18 @@ async def _gather_grounding(
         # (``compare.ask_words``), never the recall query's earlier messages.
         _compare_kw["compare"] = _compare_ask
         _compare_kw["compare_words"] = str(_compare_last or "")
-        # H-21 review 2: on a chat's FIRST turn the record does not have the
-        # chat yet (it is saved after the reply), so its name to be (its
-        # first message, as the chat lane names it) stands in for it.
-        # Review 4: on EVERY turn of a chat (a thread), since a later one
-        # sent inside the record's refresh window reads a record without the
-        # chat too (``compare._job_of`` prefers the name the chat is saved
-        # under). A body with no thread is no chat with a name: its earlier
-        # messages never choose the work (review 2 of 04-d), so only its
-        # first turn's message stands in, as before.
+        # H-21 review 5: the chat's name is answered in ONE place,
+        # ``compare.chat_name`` (the name it is saved under, else its name to
+        # be, in every state), from facts passed here: the body's first user
+        # message and whether it is its only one (with the thread id, the
+        # block's ``exclude_ref``). The lanes never work out a name.
         _msgs = list(getattr(body, "messages", None) or [])
         _user_turns = sum(
             1 for m in _msgs
             if (getattr(m, "role", None) or (m.get("role") if isinstance(m, dict) else "")) == "user"
         )
-        _first_user = _last_user_text(list(reversed(_msgs)))
-        if _first_user.strip() and (_user_turns == 1 or str(getattr(body, "thread_id", "") or "").strip()):
-            _compare_kw["compare_title"] = _compare_mod.title_to_be(_first_user)
+        _compare_kw["compare_first"] = _last_user_text(list(reversed(_msgs)))
+        _compare_kw["compare_only"] = _user_turns == 1
 
     def _work() -> str:
         from ..workmap.block import work_block

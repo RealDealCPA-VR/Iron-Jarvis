@@ -577,7 +577,9 @@ nothing. What Keep had written goes to the trash, never deleted, and a
 folder Keep made for a new file goes too while it is empty. If the copies
 Keep put in the trash, or its record of them, are gone or changed, or your
 folder is gone, Undo says which and changes nothing; the same if a folder
-Keep wrote into is a file now. Pressed while the session is still answering,
+Keep wrote into is a file now, or a link now (a file Keep wrote could then
+land outside your folder: Undo says so in its own words and touches
+nothing). Pressed while the session is still answering,
 or busy with another change, Undo says so and changes nothing. Undo works
 once.
 
@@ -708,9 +710,14 @@ counts its work **By month and by year**. You do nothing different.
   "Hello", "Great,") do not count. With no word left at all ("Compare this
   with last time", "Jarvis, compare this with last time", or "… and send
   me a summary" after it) it is the newest work in this same folder. Every
-  reply reads the chat's own name, the one it is saved under (its first
-  message, or the name you gave it), even one sent seconds after the last
-  before Iron Jarvis has caught up with the chat. A
+  reply reads the chat's own name as it is now, the one it is saved under
+  (its first message, or the name you gave it; a new name counts at once),
+  even one sent seconds after the last before Iron Jarvis has caught up
+  with the chat. A chat saved with no name is named by its first message.
+  Before a chat is first saved, its first message is its name; a message
+  sent with earlier messages before it while the chat is still not saved
+  (its first save did not get through) has no name Iron Jarvis can read,
+  so it compares the newest work in this same folder. A
   long first message is cut short in the chat's name, and the first reply
   reads that name just as every later one does; when the cut falls inside
   the ask, only work of exactly the words before the cut is found, and
@@ -720,8 +727,13 @@ counts its work **By month and by year**. You do nothing different.
   Local only chat; otherwise the reply says that earlier time is on record
   but cannot be told in this chat, naming nothing of it and never saying
   there is none, without guessing what it held. The same goes for work you
-  set aside and another client's work. A message from your phone or another
-  app never compares.
+  set aside and another client's work. When that time is the last one and
+  an older time can be told, the reply is told the older time with the
+  words that a later time is on record and cannot be told here, so the
+  older one is never given as the last time (for "a year ago": that a
+  nearer time cannot be told); the card then shows no earlier time rather
+  than an older one as the last. A message from your phone or another app
+  never compares.
 - **By month and by year.** On a client's page: a line per month (the last
   12) and per year (the last 10) with how many pieces of work, files,
   decisions, and open items opened and closed. A line with decisions opens
