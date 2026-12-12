@@ -395,11 +395,25 @@ def _alive(pid: int) -> bool:
         return False
 
 
-async def test_a_night_tasks_row_carries_its_picture_and_the_page_is_stopped(tmp_path, night_app, browsers):
+async def test_a_night_tasks_row_carries_its_picture_and_the_page_is_stopped(tmp_path, night_app, browsers,
+                                                                             monkeypatch):
+    from iron_jarvis.core import procs
     from tests.test_build_git_v1375 import make_repo
     from tests.test_build_sessions_v1367 import setup_of
 
     app, _eng = night_app
+    # Every child's handle is held here, so a page the settle step did not
+    # stop would still run (a dropped handle closes its job, which would end
+    # it and hide the missing stop).
+    held: list = []
+    real_spawn = procs.spawn
+
+    def keep(*a, **k):
+        proc = real_spawn(*a, **k)
+        held.append(proc)
+        return proc
+
+    monkeypatch.setattr(procs, "spawn", keep)
     repo = make_repo(tmp_path / "proj")
     port = _free_port()
     marker = tmp_path / "page-pid.txt"
@@ -431,6 +445,9 @@ async def test_a_night_tasks_row_carries_its_picture_and_the_page_is_stopped(tmp
     # The picture never leaves this PC: the notice's shared row carries none.
     assert M.shared_row(row)["picture"] is None
     assert setup_of(app, done["thread_id"]).get("git", {}).get("worktree")
+    for proc in held:
+        procs.kill_tree(proc)
+        procs.release(proc)
 
 
 async def test_a_night_task_with_no_page_named_says_why_and_starts_nothing(tmp_path, night_app, browsers):
@@ -596,7 +613,8 @@ def test_the_morning_row_reads_the_picture_and_the_notice_never_carries_it():
            "sha": "abc123"}
     row = M.summary_row({"id": "n1", "state": "done", "morning": {"picture": pic, "picture_note": ""}})
     assert row["picture"] == pic and row["picture_note"] == ""
-    assert M.summary_row({"id": "n1", "state": "done", "morning": {"picture": {"id": "../x"}}})["picture"] is None
+    for bad in ({"id": "../x"}, {**pic, "id": "before"}, {**pic, "turn": "../x"}, {**pic, "turn": ".."}, "after"):
+        assert M.summary_row({"id": "n1", "state": "done", "morning": {"picture": bad}})["picture"] is None, bad
     shared = M.shared_row(row)
     assert shared["picture"] is None
     assert "localhost" not in " ".join(str(v) for v in M.notice_payload("2026-11-29", [row]).values())
@@ -701,6 +719,13 @@ async def test_a_page_that_is_not_on_this_pc_or_a_second_line_is_refused_in_word
     assert res.ok, res.error
     shown = await show.execute({"folder": str(folder)}, None)
     assert "Page for before and after pictures: http://localhost:5173/" in shown.output
+    # "forget this folder's page" clears the page alone.
+    FD.save(app.state.platform.engine, str(folder), "code", {"approval_mode": "accept_edits"})
+    clear = next(t for t in RB.build_record_tools(app.state.platform) if t.name == "build_defaults_clear")
+    res = await clear.execute({"folder": str(folder), "view": "page"}, None)
+    assert res.ok, res.error
+    assert FD.read_page(app.state.platform.engine, str(folder)) is None
+    assert FD.read(app.state.platform.engine, str(folder)).get("code") == {"approval_mode": "accept_edits"}
 
 
 def test_the_page_patterns_are_linear():

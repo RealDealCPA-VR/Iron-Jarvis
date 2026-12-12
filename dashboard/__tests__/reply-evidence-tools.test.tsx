@@ -178,6 +178,9 @@ describe("Build › Code: a reply's pictures", () => {
     const late = foldConversation(events([...turn("t1", 0), turn("t2", 1)[0], pics("t1", MARK), ...turn("t2", 1).slice(1)]))
       .items;
     expect(newestPicturesRow(late)).toBe(-1);
+    // ... and while that next message's reply has not ended yet.
+    const meanwhile = foldConversation(events([...turn("t1", 0), turn("t2", 1)[0], pics("t1", MARK)])).items;
+    expect(newestPicturesRow(meanwhile)).toBe(-1);
     const one = foldConversation(events([...turn("t1", 0), pics("t1", MARK)])).items;
     expect(newestPicturesRow(one)).toBe(one.length - 1);
     render(<CodeConversation items={one} folder="D:\\shop" sessionId="app_1" running />);

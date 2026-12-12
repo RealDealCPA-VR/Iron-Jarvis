@@ -660,7 +660,12 @@ async def _sealed_shot(platform: Any, thread: str, spec: dict[str, Any], page: d
             if _emergency(platform):
                 return EMERGENCY_WORDS
             token = secrets.token_hex(8)
-            argv = room.program_argv(start, cwd=worktree, token=token)
+            try:
+                # BLOCKING: the line asks the engine's status.
+                argv = await asyncio.to_thread(room.program_argv, start, cwd=worktree, token=token)
+            except (R.RoomRefused, OSError):
+                token = ""
+                return SEALED_NO_ROOM_WORDS
             proc = await asyncio.to_thread(
                 procs.spawn, argv, shell=False, env=R.engine_env(), background=True,
                 stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
