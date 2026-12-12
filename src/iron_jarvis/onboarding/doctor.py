@@ -1559,6 +1559,17 @@ def check_hold_to_talk(platform, *, executable: str | None = None) -> dict:
         return _result(name, False, "Hold to talk is on, but no talk key is on, so there is no key to hold.",
                        fix="Pick a talk key in Settings, System, Desktop app.", level=RECOMMENDED)
     detail = str(report.get("detail") or "")[:200]
+    if report.get("why") == "unsupported":
+        # A Linux Wayland session: the desktop app never loads the hook there
+        # (desktop/main.js keyHookUnsupported); restarting changes nothing.
+        return _result(
+            name, False,
+            "Hold to talk is on, but it does not work on this desktop"
+            + (f" ({detail})" if detail else " (a Wayland session)")
+            + "; pressing the talk key twice still works.",
+            fix="Sign in to an X11 session to hold the talk key, or turn Hold to talk off.",
+            level=RECOMMENDED,
+        )
     return _result(
         name, False,
         "Hold to talk is on, but it could not start on this PC" + (f" ({detail})" if detail else "")

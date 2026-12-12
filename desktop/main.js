@@ -4742,7 +4742,7 @@ const TALK_HOLD_KEYCODES = Object.freeze({ "ctrl+alt+space": [57], "ctrl+shift+a
 const TALK_HOLD_MIN_MS = 500;
 //: The global key and the hook report the same press this close together.
 const TALK_HOOK_GRACE_MS = 250;
-//: Hold to talk as this shell holds it: the setting, the hook live, why not ("no-key" | "failed"), and the key's own moment.
+//: Hold to talk as this shell holds it: the setting, the hook live, why not ("no-key" | "failed" | "unsupported"), and the key's own moment.
 const holdState = { wanted: false, live: false, why: null, detail: "", failedKey: "", down: false, downAt: 0, opened: false, lastDownAt: 0, shortcutAt: 0 };
 let _keyHook = null;
 let _keyHookHandlers = null;
@@ -4762,8 +4762,12 @@ const WAKE_FRAME_MAX = 32000;
 //: After Iron Jarvis's socket closed by itself, it is opened again only after this; after "no speech model", after WAKE_NO_MODEL_RETRY_MS.
 const WAKE_SOCKET_RETRY_MS = 15000;
 const WAKE_NO_MODEL_RETRY_MS = 60000;
-//: "Hey Jarvis" as this shell holds it. `socket`: "closed" | "opening" | "ready"; `socketWhy`: why Iron Jarvis's socket is not listening ("off" | "emergency" | "no-model" | "lost").
-const wakeState = { wanted: false, emergency: false, locked: false, battery: null, mic: false, why: null, pageWhy: null, heardAt: 0, crashes: 0, loaded: false, socket: "closed", socketWhy: null, retryAt: 0 };
+//: The systems on which this shell hears the PC lock (Electron's powerMonitor
+//: "lock-screen" and "unlock-screen" are macOS and Windows only). Elsewhere
+//: "Hey Jarvis" never listens: it could not pause while the PC is locked.
+const WAKE_LOCK_PLATFORMS = Object.freeze(["win32", "darwin"]);
+//: "Hey Jarvis" as this shell holds it. `socket`: "closed" | "opening" | "ready"; `socketWhy`: why Iron Jarvis's socket is not listening ("off" | "emergency" | "no-model" | "lost"); `platform`: this system (WAKE_LOCK_PLATFORMS).
+const wakeState = { wanted: false, emergency: false, locked: false, battery: null, mic: false, why: null, pageWhy: null, heardAt: 0, crashes: 0, loaded: false, socket: "closed", socketWhy: null, retryAt: 0, platform: process.platform };
 let wakeWin = null;
 let wakeSocket = null;
 let _voiceSwitchesTimer = null;
@@ -4980,9 +4984,25 @@ function writeHoldReport() {
   }
 }
 
+//: The words the doctor shows for a session the hook cannot hear.
+const KEY_HOOK_UNSUPPORTED_DETAIL = "this Linux desktop is a Wayland session, where a held key cannot be heard";
+
+//: Can the keyboard hook NOT hear a held key here? On Linux in a Wayland
+//: session: the hook reads X11 only, and under Wayland it starts but never
+//: hears another program's keys, so Settings would say it works while it
+//: does nothing. Every other system, and an X11 session, can. Pure.
+function keyHookUnsupported(platform, env) {
+  if (platform !== "linux") return false;
+  const e = env && typeof env === "object" ? env : {};
+  const session = String(e.XDG_SESSION_TYPE || "").toLowerCase();
+  if (session === "wayland") return true;
+  return session !== "x11" && !!e.WAYLAND_DISPLAY;
+}
+
 //: Hold to talk as the setting `on` says: the hook in while it is on AND a
-//: talk key is picked, out otherwise. A hook that failed is tried again only
-//: once the setting or the key changed (not every 15 seconds).
+//: talk key is picked AND this system lets it hear the key, out otherwise.
+//: A hook that failed is tried again only once the setting or the key
+//: changed (not every 15 seconds).
 function applyTalkHold(on) {
   const choice = hotkeyState.talkChoice;
   holdState.wanted = on === true;
@@ -4992,6 +5012,12 @@ function applyTalkHold(on) {
     stopKeyHook();
     holdState.why = holdState.wanted ? "no-key" : null;
     holdState.detail = "";
+  } else if (keyHookUnsupported(process.platform, process.env)) {
+    // Never loaded here: the talk key keeps working by pressing it twice,
+    // at once (no wait for a hook that would never speak).
+    stopKeyHook();
+    holdState.why = "unsupported";
+    holdState.detail = KEY_HOOK_UNSUPPORTED_DETAIL;
   } else if (!holdState.live && !(holdState.why === "failed" && holdState.failedKey === key)) {
     if (!startKeyHook()) holdState.failedKey = key;
   }
@@ -4999,10 +5025,16 @@ function applyTalkHold(on) {
   return holdState.live;
 }
 
-//: Why "Hey Jarvis" does not listen now, from what this shell knows:
-//: "off", Emergency stop, the PC locked, on battery below 20%; null = it may. Pure.
+//: Why "Hey Jarvis" does not listen now, from what this shell knows: "off";
+//: "unsupported" (a system whose lock this shell cannot hear, so it could
+//: not pause while the PC is locked: it never listens there); "failed" (its
+//: listening window crashed WAKE_CRASHES_MAX times: nothing listens until the
+//: setting changes); Emergency stop, the PC locked, on battery below 20%;
+//: null = it may. Pure.
 function wakePauseWhy(s) {
   if (!s || s.wanted !== true) return "off";
+  if (!WAKE_LOCK_PLATFORMS.includes(s.platform)) return "unsupported";
+  if (s.crashes >= WAKE_CRASHES_MAX) return "failed";
   if (s.emergency) return "emergency";
   if (s.locked) return "locked";
   const b = s.battery;
@@ -5172,10 +5204,14 @@ function tellWake(now = Date.now()) {
   }
 }
 
+//: The listening window went (closed or crashed). When it was the live one,
+//: Iron Jarvis's socket closes with it: no socket stays open with no
+//: microphone behind it (a new window opens a new one once it has loaded).
 function wakeGone(win) {
   if (wakeWin === win) {
     wakeWin = null;
     wakeState.loaded = false;
+    closeWakeSocket();
   }
   setWakeMic(false);
 }
@@ -5258,6 +5294,12 @@ function applyWakeWord(sw) {
     wakeState.socketWhy = null;
     wakeState.retryAt = 0;
     wakeState.why = "off";
+    return false;
+  }
+  if (wakePauseWhy(wakeState) === "unsupported") {
+    // Not on this system: no window, no microphone, no socket.
+    closeWakeWindow();
+    wakeState.why = "unsupported";
     return false;
   }
   ensureWakeWindow();
@@ -5355,7 +5397,8 @@ function voiceSwitchesRefresh(event) {
 
 //: Armed once at start-up: read now and every DESKTOP_SWITCHES_POLL_MS (the
 //: settings' own words: "within about 15 seconds"), and the PC's lock pauses
-//: the wake word (Windows and macOS say so; elsewhere it is never locked).
+//: the wake word (Windows and macOS say so; on any other system the wake word
+//: never listens at all: wakePauseWhy says "unsupported").
 function installVoiceSwitches() {
   if (_voiceSwitchesTimer) return;
   syncVoiceSwitches();

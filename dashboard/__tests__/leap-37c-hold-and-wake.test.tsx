@@ -488,6 +488,14 @@ describe("Settings › Desktop app: Hold to talk, as the desktop app holds it", 
     expect(screen.queryByTestId("talk-hold-line")).toBeNull();
   });
 
+  it("a desktop where a held key cannot be heard (Linux Wayland) says pressing twice is how the key works", async () => {
+    withShell({ ...SHELL, talkHold: { on: true, live: false, why: "unsupported" } });
+    render(<TalkKeyLine />);
+    expect((await screen.findByTestId("talk-hold-line")).textContent).toBe(
+      "Hold to talk does not work on this desktop yet: it cannot hear a held key here. The talk key works by pressing it twice: once to talk, again to send.",
+    );
+  });
+
   it("a change to its row asks the desktop app again", async () => {
     const { refresh } = withShell(
       { ...SHELL, talkHold: { on: false, live: false, why: null } },
@@ -537,6 +545,32 @@ describe('Settings › Voice: "Hey Jarvis", as it really is', () => {
     withShell({ ...SHELL, wakeWord: { on: true, listening: false, why: null } });
     render(<WakeWordLine />);
     expect((await screen.findByTestId("wake-word-line")).textContent).toBe("Paused while Emergency stop is on.");
+  });
+
+  it("a system whose lock the desktop app cannot hear (Linux): never listening, and it says so", async () => {
+    H.api.getResponses["/voice/wake/status"] = { on: true, paused: "", listening: false, cpu_percent: null, measured_seconds: 0 };
+    withShell({ ...SHELL, wakeWord: { on: true, listening: false, why: "unsupported" } });
+    render(<WakeWordLine />);
+    expect((await screen.findByTestId("wake-word-line")).textContent).toBe(
+      "Not available on this system yet: the desktop app cannot tell here when the PC is locked, so it never listens.",
+    );
+  });
+
+  it("after the listening window's third crash: stopped, never 'Listening' from a socket Iron Jarvis still counts", async () => {
+    // Iron Jarvis's status may still count a socket; the desktop app's word
+    // (no microphone open) is what the line says.
+    H.api.getResponses["/voice/wake/status"] = { on: true, paused: "", listening: true, cpu_percent: 0.3, measured_seconds: 60 };
+    withShell({ ...SHELL, wakeWord: { on: true, listening: false, why: "failed" } });
+    const v1 = render(<WakeWordLine />);
+    expect((await screen.findByTestId("wake-word-line")).textContent).toBe(
+      "Stopped: listening stopped working three times in a row. Turn this off and on again to try once more.",
+    );
+    v1.unmount();
+    withShell({ ...SHELL, wakeWord: { on: true, listening: false, why: null } });
+    render(<WakeWordLine />);
+    expect((await screen.findByTestId("wake-word-line")).textContent).toBe(
+      'Turning on "Hey Jarvis": the desktop app picks it up within about 15 seconds.',
+    );
   });
 
   it("nothing while it is off; a change to its row or to Emergency stop asks again", async () => {
@@ -602,6 +636,8 @@ describe("the pure parts", () => {
     expect(holdWords(null)).toBeNull();
     expect(holdWords({ on: false, live: false, why: null })).toBeNull();
     expect(holdWords({ on: true, live: false, why: null })).toContain("within about 15 seconds");
+    expect(holdWords({ on: true, live: false, why: "unsupported" })).toContain("pressing it twice");
+    expect(voiceSwitchesOf({ talkHold: { on: true, live: false, why: "unsupported" } }).talkHold?.why).toBe("unsupported");
   });
 
   it("cpuWords and wakeWords", () => {
@@ -612,5 +648,15 @@ describe("the pure parts", () => {
     expect(wakeWords(null, null)).toBeNull();
     expect(wakeWords({ on: true, listening: true, why: null }, null)).toContain("shows here after a few seconds");
     expect(wakeWords({ on: true, listening: false, why: "no-mic" }, null)).toContain("the microphone could not open");
+    // The desktop app's word on the microphone wins over Iron Jarvis's count.
+    const counted = { on: true, paused: "", listening: true, cpu_percent: 0.3, measured_seconds: 60 };
+    expect(wakeWords({ on: true, listening: false, why: null }, counted)).toContain("Turning on");
+    expect(wakeWords({ on: true, listening: true, why: null }, counted)).toContain("about 0.3%");
+    // An older desktop app that does not say: Iron Jarvis's word is all there is.
+    expect(wakeWords(null, counted)).toContain("about 0.3%");
+    for (const why of ["unsupported", "failed"] as const) {
+      expect(voiceSwitchesOf({ wakeWord: { on: true, listening: false, why } }).wakeWord?.why).toBe(why);
+      expect(wakeWords({ on: true, listening: false, why }, counted)).not.toContain("Listening");
+    }
   });
 });
