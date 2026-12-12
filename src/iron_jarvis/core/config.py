@@ -1145,6 +1145,19 @@ class Config(BaseModel):
     #: The desktop shell reads it from config.toml about every 15 seconds
     #: (``readTalkKeySetting``); the daemon never acts on it.
     talk_shortcut: str | None = None
+    #: HOLD TO TALK (next leaps 37-c, R5.30): hold the talk key, talk while
+    #: it is down, let go to send. Off by default, and the keyboard hook that
+    #: sees the key go up is loaded by the desktop shell ONLY while this is
+    #: on (desktop/main.js ``startKeyHook``). Read from config.toml by the
+    #: shell (``readVoiceSwitches``: only a literal ``true`` is on); the
+    #: daemon never acts on it.
+    talk_hold: bool = False
+    #: LISTEN FOR "HEY JARVIS" (next leaps 37-c, R5.30, D-37.3): off until
+    #: the user turns it on. While on, the desktop shell keeps one hidden
+    #: window whose microphone feeds ``/voice/wake`` (voice_wake.py: the
+    #: bundled offline model with a two-phrase grammar); paused under
+    #: Emergency stop, while the PC is locked and on battery below 20%.
+    wake_word: bool = False
     # Where a chat with NO project keeps the files it was handed and the files
     # it makes (v1.244.0): one dated folder per conversation, so the work lands
     # somewhere the user will look. "" = <Documents>\Iron Jarvis. Read through
@@ -1772,6 +1785,15 @@ class Config(BaseModel):
             return None
         s = v.strip().lower()
         return s if s in TALK_KEY_CHOICES else None
+
+    @field_validator("talk_hold", "wake_word", mode="before")
+    @classmethod
+    def _clean_voice_switch(cls, v: Any) -> bool:
+        # 37-c: TOLERANT, and the desktop shell's own reading
+        # (``desktopSwitchSetting``): only a real ``true`` is on. A hand edit
+        # ("yes", 1) never turns on a keyboard hook or a microphone the shell
+        # would not turn on, and never stops a boot.
+        return v is True
 
     @field_validator("reply_pictures", mode="before")
     @classmethod

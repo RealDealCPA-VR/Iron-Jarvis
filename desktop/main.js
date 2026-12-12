@@ -4348,6 +4348,9 @@ let quickMicOpen = false;
 //: A second press came before the page said it was listening: said again
 //: the moment it does, so the microphone never stays open after it.
 let quickStopPending = false;
+//: 37-c: the talk key is held DOWN right now (Hold to talk): the page sends
+//: on the key's release, never on a pause, until it is let go.
+let quickHeld = false;
 let listeningSignOn = false;
 //: The tray's own tooltip (the update and offline words), put back when the
 //: microphone closes. `keepTrayTip` keeps it current.
@@ -4429,7 +4432,10 @@ function applyTalkKey(choice) {
     }
     hotkeyState.talk = null;
   }
-  if (want && !hotkeyState.talk) hotkeyState.talk = registerLadder(ladder, () => pressTalkKey());
+  // 37-c: while Hold to talk's hook is live, the hook answers the key's down
+  // and up (talkShortcutPressed); the key stays registered so other programs
+  // still never get it.
+  if (want && !hotkeyState.talk) hotkeyState.talk = registerLadder(ladder, () => talkShortcutPressed());
   hotkeyState.talkTaken = !!want && !hotkeyState.talk;
   if (before !== hotkeyState.talk) {
     desktopLog("warn", `[hotkey] talk=${hotkeyState.talk || "none"}`);
@@ -4488,11 +4494,13 @@ function quickListenUrl(base) {
   return `${base}/chat?new=1&compact=1&popout=1&listen=1`;
 }
 
-function sendToQuickAnswer(channel) {
+function sendToQuickAnswer(channel, payload) {
   const win = liveQuickAnswer();
   if (!win) return false;
   try {
-    win.webContents.send(channel);
+    // 37-c: `quick-ask:hold` carries whether the key is still held.
+    if (payload === undefined) win.webContents.send(channel);
+    else win.webContents.send(channel, payload);
     return true;
   } catch {
     return false; /* mid-teardown */
@@ -4503,9 +4511,15 @@ function sendToQuickAnswer(channel) {
 //: opens the answer window listening (or, on screen and not listening, tells
 //: its page to listen); the second, while a press is being answered, tells
 //: the page to send what it heard. Returns what it did.
-function pressTalkKey() {
+//: 37-c: `{hold: true}` is Hold to talk's key going DOWN (onTalkHookEvent):
+//: the press is the same, and while the key stays down the page does not
+//: send on a pause (`quickHeld`, asked by the page with `quick-ask:held`);
+//: the key going up sends (releaseTalkKey).
+function pressTalkKey(opts) {
+  const hold = !!(opts && opts.hold === true);
   const win = liveQuickAnswer();
   if (win && (quickListenWanted || quickListenActive || quickMicOpen)) {
+    quickHeld = false; // the second press sends at once, held or not
     quickListenWanted = false;
     // The page has not said it is listening yet (still loading): said again
     // the moment it does (quickAskListening).
@@ -4515,6 +4529,7 @@ function pressTalkKey() {
   }
   quickListenWanted = true;
   quickStopPending = false;
+  quickHeld = hold;
   if (win && win.isVisible()) {
     win.focus();
     sendToQuickAnswer("quick-ask:listen");
@@ -4679,6 +4694,561 @@ function watchQuickListening(win) {
   win.webContents.on("did-navigate", (_e, url) => quickListenNavigated(url));
 }
 
+// --- Hold to talk, and "Hey Jarvis" if you want it (next leaps 37-c) ------
+// R5.30, D-37.3. HOLD TO TALK: hold the talk key, talk while it is down, let
+// go to send. Electron's global keys report a press and never a release, so
+// key UP needs a low-level keyboard hook: `uiohook-napi` (MIT; its native
+// file has libuiohook, LGPL-3.0, built in). IT IS LOADED ONLY WHILE HOLD TO
+// TALK IS ON (the `talk_hold` setting, which starts off) and a talk key is
+// picked: the first `require` happens then (`loadKeyHook`), `start()` puts
+// the system's hook in and `stop()` takes it out the moment the setting goes
+// off (the module itself stays loaded until the app restarts). The system's
+// hook hears every key; `onTalkHookEvent` acts on the TALK KEY'S OWN KEY and
+// returns at once for any other, before anything is kept: no other key is
+// read past its number, kept, counted or logged. Down is the talk key's
+// press (`pressTalkKey({hold: true})`: Quick Ask opens listening and, while
+// the key stays down, sends on no pause); up after TALK_HOLD_MIN_MS sends what
+// was heard (`releaseTalkKey`); a shorter tap leaves the press-twice rule as
+// it always was (`holdTapped`). If the hook cannot load or start, the global
+// key keeps pressing as before (press twice) and Settings says why
+// (`shellState().talkHold`); the doctor reads the same report
+// (`writeHoldReport`: <home>/hold-to-talk.json).
+// "HEY JARVIS": off until the user turns it on (`wake_word`, D-37.3). While
+// it is on there is ONE hidden window (`wake.html` + `wake-page.js`) whose
+// microphone streams to Iron Jarvis's `/voice/wake` (the offline model, with
+// a two-phrase grammar); hearing the phrase is a press of the talk key
+// (`wakeHeard`). It is PAUSED, its microphone closed, under Emergency stop,
+// while the PC is locked and on battery below 20% (`wakePauseWhy`); while
+// its microphone is really open (the page says so, `wakeReport`) the tray is
+// the microphone with a line saying so (`trayWordsNow`, `trayPictureNow`).
+
+//: The settings this shell reads (settings/schema.py; Emergency stop's own row).
+const TALK_HOLD_SETTING = "talk_hold";
+const WAKE_WORD_SETTING = "wake_word";
+const EMERGENCY_STOP_SETTING = "autonomy_kill_switch";
+//: The hook's number for each talk key's own key (Space 57; Enter 28 and the
+//: number pad's Enter 3612, which the global key also takes). Pinned equal to
+//: TALK_KEY_ACCELERATORS' choices.
+const TALK_HOLD_KEYCODES = Object.freeze({ "ctrl+alt+space": [57], "ctrl+shift+alt+space": [57], "ctrl+alt+enter": [28, 3612] });
+//: Let go sooner than this after the press: a tap, and the press-twice rule goes on.
+const TALK_HOLD_MIN_MS = 500;
+//: The global key and the hook report the same press this close together.
+const TALK_HOOK_GRACE_MS = 250;
+//: Hold to talk as this shell holds it: the setting, the hook live, why not ("no-key" | "failed"), and the key's own moment.
+const holdState = { wanted: false, live: false, why: null, detail: "", failedKey: "", down: false, downAt: 0, opened: false, lastDownAt: 0, shortcutAt: 0 };
+let _keyHook = null;
+let _keyHookHandlers = null;
+let _holdReported = "";
+//: The tray's line while "Hey Jarvis" really listens (under its own words).
+const WAKE_TRAY_LINE = 'Listening for "Hey Jarvis"';
+//: On battery below this share, it pauses.
+const WAKE_LOW_BATTERY = 0.2;
+//: After the phrase opened Quick Ask, it opens it again only after this.
+const WAKE_COOLDOWN_MS = 3000;
+//: A listening window that crashed this often is not built again until the setting changes.
+const WAKE_CRASHES_MAX = 3;
+//: Why the page's microphone is closed, in the page's words (wake-page.js).
+const WAKE_PAGE_WHY = Object.freeze(["emergency_stop", "off", "no-mic", "no-model", "lost"]);
+//: "Hey Jarvis" as this shell holds it.
+const wakeState = { wanted: false, emergency: false, locked: false, battery: null, mic: false, why: null, pageWhy: null, heardAt: 0, crashes: 0, loaded: false };
+let wakeWin = null;
+let _voiceSwitchesTimer = null;
+
+//: The three switches as Iron Jarvis would read them (the state home's
+//: config.toml, then ~/.ironjarvis/config.toml, per key): Hold to talk, the
+//: wake word and Emergency stop. Only a literal `true` is on (the Config
+//: fields' own reading); not set is off. Never throws.
+function readVoiceSwitches(homeDir, globalFile = globalConfigFile()) {
+  const keys = { hold: TALK_HOLD_SETTING, wake: WAKE_WORD_SETTING, emergency: EMERGENCY_STOP_SETTING };
+  const out = { hold: null, wake: null, emergency: null };
+  for (const file of [path.join(homeDir || "", "config.toml"), globalFile]) {
+    if (!file) continue;
+    let text = "";
+    try {
+      text = fs.readFileSync(file, "utf8");
+    } catch {
+      continue; /* no such file: the next layer */
+    }
+    for (const k of Object.keys(keys)) {
+      if (out[k] === null) out[k] = desktopSwitchSetting(text, keys[k]);
+    }
+  }
+  return { hold: out.hold === true, wake: out.wake === true, emergency: out.emergency === true };
+}
+
+//: The talk key's own key, as the hook numbers it; [] for off / not set.
+function talkHoldCodes(choice) {
+  return typeof choice === "string" && Object.prototype.hasOwnProperty.call(TALK_HOLD_KEYCODES, choice)
+    ? TALK_HOLD_KEYCODES[choice]
+    : [];
+}
+
+//: Is this hook event the talk key going down as the user picked it: its key
+//: with exactly its modifiers (Ctrl and Alt, Shift only when it is in the
+//: key, never the Windows key)? Pure.
+function talkHoldMatch(choice, e) {
+  if (!e || !talkHoldCodes(choice).includes(e.keycode)) return false;
+  const shift = choice.includes("shift");
+  return e.ctrlKey === true && e.altKey === true && (e.shiftKey === true) === shift && e.metaKey !== true;
+}
+
+//: One event from the hook. ANY OTHER KEY returns here at once, before
+//: anything is kept: only the talk key's down and up go further. Acts only
+//: while the hook is live and the talk key is really held by Iron Jarvis (a
+//: key another program holds is that program's).
+function onTalkHookEvent(type, e, now = Date.now()) {
+  const choice = hotkeyState.talkChoice;
+  if (!e || !talkHoldCodes(choice).includes(e.keycode)) return null;
+  if (!holdState.live || !hotkeyState.talk) return null;
+  if (type === "keydown") {
+    if (!talkHoldMatch(choice, e)) return null;
+    holdState.lastDownAt = now;
+    if (holdState.down) return null; // the key repeating while it is held
+    holdState.down = true;
+    holdState.downAt = now;
+    const did = pressTalkKey({ hold: true });
+    holdState.opened = did === "open" || did === "listen";
+    return did;
+  }
+  if (type === "keyup") {
+    if (!holdState.down) return null;
+    holdState.down = false;
+    const opened = holdState.opened;
+    holdState.opened = false;
+    if (!opened) return null; // that press was the second one: it sent on the way down
+    return now - holdState.downAt >= TALK_HOLD_MIN_MS ? releaseTalkKey() : holdTapped();
+  }
+  return null;
+}
+
+//: The key went up after a hold: send what was heard (the second press's
+//: send; said again once the page listens, when it has not said so yet).
+function releaseTalkKey() {
+  quickHeld = false;
+  const win = liveQuickAnswer();
+  if (!win || !(quickListenWanted || quickListenActive || quickMicOpen)) return "none";
+  quickListenWanted = false;
+  quickStopPending = !(quickListenActive || quickMicOpen);
+  sendToQuickAnswer("quick-ask:stop-listening");
+  return "send";
+}
+
+//: A tap, not a hold: the page goes back to sending on a pause or on the next
+//: press, as the talk key always has.
+function holdTapped() {
+  quickHeld = false;
+  sendToQuickAnswer("quick-ask:hold", false);
+  return "tap";
+}
+
+//: The global talk key, pressed. While the hook is live it has the press (its
+//: down within TALK_HOOK_GRACE_MS of this, either side, is the same press);
+//: with no word from it in that time (a window the hook cannot hear) this is
+//: an ordinary press. Without the hook it is the press it always was.
+function talkShortcutPressed(now = Date.now()) {
+  if (!holdState.live) return pressTalkKey();
+  if (holdState.down || now - holdState.lastDownAt < TALK_HOOK_GRACE_MS) return "hook";
+  if (now - holdState.shortcutAt < TALK_HOOK_GRACE_MS) return "wait"; // the key repeating: one wait
+  holdState.shortcutAt = now;
+  const t = setTimeout(() => {
+    if (holdState.lastDownAt < holdState.shortcutAt && !holdState.down) pressTalkKey();
+  }, TALK_HOOK_GRACE_MS);
+  if (t && typeof t.unref === "function") t.unref();
+  return "wait";
+}
+
+//: `quick-ask:held`: is the talk key held down now? Only the answer window's
+//: own dashboard frame asks (it sends on the release, not on a pause).
+function quickAskHeld(event) {
+  if (!isTrustedDashboardSender(event) || !isFromQuickAnswer(event)) return false;
+  return quickHeld === true;
+}
+
+//: The hook module, required the FIRST time Hold to talk starts, never before.
+function loadKeyHook() {
+  if (_keyHook) return _keyHook;
+  const mod = require("uiohook-napi");
+  const hook = mod && mod.uIOhook;
+  if (!hook || typeof hook.start !== "function" || typeof hook.on !== "function") {
+    throw new Error("the keyboard hook module has no hook in it");
+  }
+  _keyHook = hook;
+  return _keyHook;
+}
+
+function holdFailed(err) {
+  holdState.live = false;
+  holdState.why = "failed";
+  holdState.detail = String((err && err.message) || err || "").slice(0, 200);
+  desktopLog("error", "[hold] Hold to talk could not start:", holdState.detail);
+}
+
+//: Put the system's hook in (loading the module the first time). False, with
+//: `why` "failed" and the reason, when it cannot; the global key then presses
+//: as before.
+function startKeyHook() {
+  if (holdState.live) return true;
+  let hook;
+  try {
+    hook = loadKeyHook();
+  } catch (err) {
+    holdFailed(err);
+    return false;
+  }
+  if (!_keyHookHandlers) {
+    _keyHookHandlers = { down: (e) => onTalkHookEvent("keydown", e), up: (e) => onTalkHookEvent("keyup", e) };
+  }
+  try {
+    hook.on("keydown", _keyHookHandlers.down);
+    hook.on("keyup", _keyHookHandlers.up);
+    hook.start();
+  } catch (err) {
+    try {
+      hook.removeListener("keydown", _keyHookHandlers.down);
+      hook.removeListener("keyup", _keyHookHandlers.up);
+    } catch {
+      /* never added */
+    }
+    holdFailed(err);
+    return false;
+  }
+  holdState.live = true;
+  holdState.why = null;
+  holdState.detail = "";
+  holdState.down = false;
+  holdState.opened = false;
+  desktopLog("warn", "[hold] Hold to talk is on");
+  return true;
+}
+
+//: Take the system's hook out. A key held down at that moment is let go as a
+//: release (what was heard is sent), so the microphone never waits for an up
+//: that will not come.
+function stopKeyHook() {
+  const wasLive = holdState.live;
+  const heldOpen = holdState.down && holdState.opened;
+  holdState.live = false;
+  holdState.down = false;
+  holdState.opened = false;
+  if (heldOpen) releaseTalkKey();
+  if (!wasLive || !_keyHook) return false;
+  try {
+    _keyHook.removeListener("keydown", _keyHookHandlers.down);
+    _keyHook.removeListener("keyup", _keyHookHandlers.up);
+  } catch {
+    /* already gone */
+  }
+  try {
+    _keyHook.stop();
+  } catch (err) {
+    desktopLog("error", "[hold] the keyboard hook did not stop cleanly:", err && err.message);
+  }
+  desktopLog("warn", "[hold] Hold to talk is off");
+  return true;
+}
+
+//: The doctor's copy of Hold to talk's state (<home>/hold-to-talk.json:
+//: on, live, why, the reason), written only when it changes, and never
+//: before Hold to talk was first turned on in this run. Never throws.
+function writeHoldReport() {
+  const report = { on: holdState.wanted, live: holdState.live, why: holdState.why, detail: holdState.detail };
+  const text = JSON.stringify(report);
+  if (text === _holdReported || (!report.on && !_holdReported)) return false;
+  try {
+    fs.writeFileSync(
+      path.join(updateChannelHome(), "hold-to-talk.json"),
+      JSON.stringify({ ...report, at: new Date().toISOString() })
+    );
+    _holdReported = text;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+//: Hold to talk as the setting `on` says: the hook in while it is on AND a
+//: talk key is picked, out otherwise. A hook that failed is tried again only
+//: once the setting or the key changed (not every 15 seconds).
+function applyTalkHold(on) {
+  const choice = hotkeyState.talkChoice;
+  holdState.wanted = on === true;
+  const want = holdState.wanted && talkLadder(choice).length > 0;
+  const key = `${want}|${choice}`;
+  if (!want) {
+    stopKeyHook();
+    holdState.why = holdState.wanted ? "no-key" : null;
+    holdState.detail = "";
+  } else if (!holdState.live && !(holdState.why === "failed" && holdState.failedKey === key)) {
+    if (!startKeyHook()) holdState.failedKey = key;
+  }
+  writeHoldReport();
+  return holdState.live;
+}
+
+//: Why "Hey Jarvis" does not listen now, from what this shell knows:
+//: "off", Emergency stop, the PC locked, on battery below 20%; null = it may. Pure.
+function wakePauseWhy(s) {
+  if (!s || s.wanted !== true) return "off";
+  if (s.emergency) return "emergency";
+  if (s.locked) return "locked";
+  const b = s.battery;
+  if (b && b.charging === false && typeof b.level === "number" && b.level < WAKE_LOW_BATTERY) return "battery";
+  return null;
+}
+
+//: Is "Hey Jarvis" really listening: on, and its page says its microphone is open?
+function wakeSignOn() {
+  return wakeState.wanted === true && wakeState.mic === true;
+}
+
+function liveWake() {
+  return wakeWin && !wakeWin.isDestroyed() ? wakeWin : null;
+}
+
+//: Did this IPC message come from the hidden listening window itself?
+function isFromWake(event) {
+  const win = liveWake();
+  const own = win && win.webContents;
+  const sender = event && event.sender;
+  if (!sender || !own) return false;
+  return sender === own || (sender.id !== undefined && sender.id === own.id);
+}
+
+//: The tray as it should look now. While the talk key's microphone is open
+//: its sign is in front, and it puts this back when it goes. Never throws.
+function redrawTraySign() {
+  if (!tray || listeningSignOn) return false;
+  try {
+    (_trayTipRaw || ((t) => tray.setToolTip(t)))(trayWordsNow());
+  } catch {
+    /* tray gone */
+  }
+  try {
+    const pic = trayPictureNow();
+    if (pic) tray.setImage(pic);
+  } catch {
+    /* tray gone */
+  }
+  return true;
+}
+
+//: The wake word's microphone, open or not, as its page said (or closed
+//: because its window is gone). The tray follows it.
+function setWakeMic(on) {
+  const want = on === true;
+  if (wakeState.mic === want) return want;
+  wakeState.mic = want;
+  redrawTraySign();
+  return want;
+}
+
+//: Tell the listening page whether to listen now (`wake:run {run, why}`).
+//: Said again on every read of the settings, so a page that lost Iron
+//: Jarvis's socket starts again by itself; the page does nothing on a repeat.
+function tellWake() {
+  const why = wakePauseWhy(wakeState);
+  wakeState.why = why;
+  const win = liveWake();
+  if (!win || !wakeState.loaded) return false;
+  try {
+    win.webContents.send("wake:run", { run: why === null, why });
+    return true;
+  } catch {
+    return false; /* mid-teardown */
+  }
+}
+
+function wakeGone(win) {
+  if (wakeWin === win) {
+    wakeWin = null;
+    wakeState.loaded = false;
+  }
+  setWakeMic(false);
+}
+
+//: The ONE hidden listening window, built while "Hey Jarvis" is on. It is
+//: never shown, has no taskbar button and takes no focus; it loads only the
+//: app's own page and never another.
+function ensureWakeWindow() {
+  if (liveWake()) return wakeWin;
+  if (wakeState.crashes >= WAKE_CRASHES_MAX) return null;
+  wakeState.loaded = false;
+  const win = new BrowserWindow({
+    show: false,
+    width: 240,
+    height: 120,
+    frame: false,
+    skipTaskbar: true,
+    focusable: false,
+    webPreferences: {
+      preload: path.join(__dirname, "wake-preload.js"),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      // A hidden window keeps hearing (its audio is not slowed), and its
+      // microphone's audio starts without a press in the page.
+      backgroundThrottling: false,
+      autoplayPolicy: "no-user-gesture-required",
+      spellcheck: false,
+    },
+  });
+  wakeWin = win;
+  win.webContents.on("will-navigate", (event) => event.preventDefault());
+  win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  win.webContents.on("did-finish-load", () => {
+    if (wakeWin !== win) return;
+    wakeState.loaded = true;
+    tellWake();
+  });
+  win.webContents.on("render-process-gone", () => {
+    wakeState.crashes += 1;
+    wakeGone(win);
+    try {
+      win.destroy();
+    } catch {
+      /* already gone */
+    }
+  });
+  win.on("closed", () => wakeGone(win));
+  win.loadFile(path.join(__dirname, "wake.html"));
+  return win;
+}
+
+//: Close the listening window: its microphone closes with it, and the sign goes.
+function closeWakeWindow() {
+  const win = liveWake();
+  wakeWin = null;
+  wakeState.loaded = false;
+  setWakeMic(false);
+  if (win) {
+    try {
+      win.destroy();
+    } catch {
+      /* already gone */
+    }
+  }
+  return !!win;
+}
+
+//: "Hey Jarvis" as the settings say: the listening window while it is on
+//: (told to listen or to pause), none while it is off.
+function applyWakeWord(sw) {
+  wakeState.wanted = !!(sw && sw.wake === true);
+  wakeState.emergency = !!(sw && sw.emergency === true);
+  if (!wakeState.wanted) {
+    closeWakeWindow();
+    wakeState.crashes = 0;
+    wakeState.pageWhy = null;
+    wakeState.why = "off";
+    return false;
+  }
+  ensureWakeWindow();
+  tellWake();
+  return true;
+}
+
+//: `wake:address`: where the page's microphone streams, with the token. Only
+//: the listening window, and only while "Hey Jarvis" is on.
+function wakeAddress(event) {
+  if (!isFromWake(event) || !wakeState.wanted) return null;
+  return `ws://127.0.0.1:${DAEMON_PORT}/voice/wake?token=${encodeURIComponent(authToken || "")}`;
+}
+
+//: `wake:state {mic, why}`: the page's microphone, open or not, and why not.
+function wakeReport(event, raw) {
+  if (!isFromWake(event)) return false;
+  const r = raw && typeof raw === "object" ? raw : {};
+  const mic = r.mic === true && wakeState.wanted;
+  wakeState.pageWhy = mic ? null : typeof r.why === "string" && WAKE_PAGE_WHY.includes(r.why) ? r.why : null;
+  setWakeMic(mic);
+  return true;
+}
+
+//: `wake:battery {charging, level}`: the PC's battery as the page reads it.
+//: Not known reads as charging (never paused for a battery nobody saw).
+function wakeBattery(event, raw) {
+  if (!isFromWake(event)) return false;
+  const r = raw && typeof raw === "object" ? raw : {};
+  const level = Number(r.level);
+  wakeState.battery = {
+    charging: r.charging !== false,
+    level: Number.isFinite(level) ? Math.max(0, Math.min(1, level)) : 1,
+  };
+  tellWake();
+  return true;
+}
+
+//: `wake:heard`: the phrase was heard. It is a press of the talk key, unless
+//: it is off or paused, its microphone is not open, it opened Quick Ask a
+//: moment ago, or the talk key is already listening (never a send).
+function wakeHeard(event, now = Date.now()) {
+  if (!isFromWake(event)) return false;
+  if (!wakeState.wanted || wakePauseWhy(wakeState) !== null || !wakeState.mic) return false;
+  if (now - wakeState.heardAt < WAKE_COOLDOWN_MS) return false;
+  if (quickListenWanted || quickListenActive || quickMicOpen) return false;
+  wakeState.heardAt = now;
+  pressTalkKey();
+  return true;
+}
+
+//: Hold to talk and "Hey Jarvis" for the page (Settings, the doctor's words):
+//: labels and reasons, never a key's number.
+function voiceSwitchState() {
+  const pause = wakeState.wanted ? wakePauseWhy(wakeState) : null;
+  const pageWhy = wakeState.pageWhy === "emergency_stop" ? "emergency" : wakeState.pageWhy;
+  return {
+    talkHold: { on: holdState.wanted === true, live: holdState.live === true, why: holdState.why ?? null },
+    wakeWord: {
+      on: wakeState.wanted === true,
+      listening: wakeSignOn(),
+      why: !wakeState.wanted || wakeSignOn() ? null : pause || pageWhy || null,
+    },
+  };
+}
+
+//: One read of the three switches, applied.
+function syncVoiceSwitches() {
+  let sw = { hold: false, wake: false, emergency: false };
+  try {
+    sw = readVoiceSwitches(updateChannelHome());
+  } catch (err) {
+    desktopLog("error", "[voice] could not read Hold to talk and Hey Jarvis:", err && err.message);
+  }
+  applyTalkHold(sw.hold);
+  applyWakeWord(sw);
+  return voiceSwitchState();
+}
+
+//: `voice-switches:refresh`: read them again now (just after Settings saved
+//: one). Any dashboard frame of ours.
+function voiceSwitchesRefresh(event) {
+  if (!isTrustedDashboardSender(event)) return null;
+  syncTalkKey({ retry: true });
+  return syncVoiceSwitches();
+}
+
+//: Armed once at start-up: read now and every DESKTOP_SWITCHES_POLL_MS (the
+//: settings' own words: "within about 15 seconds"), and the PC's lock pauses
+//: the wake word (Windows and macOS say so; elsewhere it is never locked).
+function installVoiceSwitches() {
+  if (_voiceSwitchesTimer) return;
+  syncVoiceSwitches();
+  _voiceSwitchesTimer = setInterval(() => syncVoiceSwitches(), DESKTOP_SWITCHES_POLL_MS);
+  if (_voiceSwitchesTimer && typeof _voiceSwitchesTimer.unref === "function") _voiceSwitchesTimer.unref();
+  try {
+    powerMonitor.on("lock-screen", () => {
+      wakeState.locked = true;
+      tellWake();
+    });
+    powerMonitor.on("unlock-screen", () => {
+      wakeState.locked = false;
+      tellWake();
+    });
+  } catch {
+    /* powerMonitor unavailable: never counted as locked */
+  }
+}
+
 // --- Quick Ask keeps going when you look away (next leaps 36-c, R4.42) ----
 // Close Quick Ask's window mid-answer and the answer carries on: the turn is
 // Iron Jarvis's own (a named turn), and the window only hides. What 36-c adds
@@ -4801,18 +5371,27 @@ function quickTrayReady() {
 //: What the tray says now: "Listening" while the microphone is open (37-b),
 //: else its own words, with the ready line under them while a quick answer
 //: waits unseen.
+//: 37-c: while "Hey Jarvis" really listens, a line under the tray's own words
+//: says so (its own words stay: an update or offline note is not hidden).
 function trayWordsNow() {
   if (listeningSignOn) return LISTENING_TRAY_TIP;
-  return quickDotOn ? `${trayTipBase}\n${QUICK_READY_WORDS}` : trayTipBase;
+  const base = wakeSignOn() ? `${trayTipBase}\n${WAKE_TRAY_LINE}` : trayTipBase;
+  return quickDotOn ? `${base}\n${QUICK_READY_WORDS}` : base;
 }
 
 //: The tray's picture now: the microphone while it is open (37-b; null when
 //: that picture is missing, so nothing changes), else the dotted icon while a
 //: quick answer waits unseen, else its own.
+//: 37-c: the microphone too while "Hey Jarvis" really listens (its
+//: microphone is open), in front of the dot.
 function trayPictureNow() {
   if (listeningSignOn) {
     const badge = listeningBadge();
     return badge.isEmpty() ? null : badge;
+  }
+  if (wakeSignOn()) {
+    const badge = listeningBadge();
+    if (!badge.isEmpty()) return badge;
   }
   if (quickDotOn) {
     const ready = quickTrayReady();
@@ -5687,8 +6266,22 @@ function installSpotlightIpc() {
   // after the setting was saved). Any dashboard frame of ours may ask.
   ipcMain.handle("talk-key:refresh", (event) => {
     if (!isTrustedDashboardSender(event)) return null;
-    return syncTalkKey({ retry: true });
+    const state = syncTalkKey({ retry: true });
+    syncVoiceSwitches(); // 37-c: Hold to talk follows the key at once
+    return state;
   });
+  // 37-c: whether the talk key is held DOWN now (Hold to talk): the answer
+  // window's page then sends on its release, never on a pause. Sender-checked.
+  ipcMain.handle("quick-ask:held", (event) => quickAskHeld(event));
+  // 37-c: Hold to talk and "Hey Jarvis" read again now (Settings, just after a
+  // change), and what this shell holds. Any dashboard frame of ours may ask.
+  ipcMain.handle("voice-switches:refresh", (event) => voiceSwitchesRefresh(event));
+  // 37-c: the hidden listening window's page (wake.html), and ONLY it: where
+  // its microphone streams, whether it is open, the battery, the phrase heard.
+  ipcMain.handle("wake:address", (event) => wakeAddress(event));
+  ipcMain.handle("wake:state", (event, raw) => wakeReport(event, raw));
+  ipcMain.handle("wake:battery", (event, raw) => wakeBattery(event, raw));
+  ipcMain.handle("wake:heard", (event) => wakeHeard(event));
   // 36-a review: the main window's preload takes a door's hand-over before
   // its page runs. Synchronous, so it must always answer.
   ipcMain.on("quick-ask:carry", (event) => {
@@ -9124,6 +9717,7 @@ async function startup() {
   installKeepAwake(); // v1.391.0: no sleep while work runs (Settings › System)
   installDesktopSwitches(); // v1.438.0: Start with Windows / keep running, from settings
   installTalkKey(); // 37-b: the talk key, only once the user said yes in settings
+  installVoiceSwitches(); // 37-c: Hold to talk and "Hey Jarvis", both off until turned on
   refreshLinuxAutostart(); // Linux: an entry that is on names the file as it is now
 }
 
@@ -9349,6 +9943,9 @@ function shellState() {
     // null (never answered: the page offers it once), and whether another
     // program holds the key picked.
     talkKey: { choice: hotkeyState.talkChoice ?? null, taken: hotkeyState.talkTaken === true },
+    // 37-c: Hold to talk (on, its hook live, why not) and "Hey Jarvis" (on,
+    // really listening, why not) as this shell holds them.
+    ...voiceSwitchState(),
     // v1.312.0: what the supervisor knows about the daemon, so the offline
     // banner can tell "restarting (attempt N)" from "stopped after N crashes".
     services: { daemon: serviceState("daemon") },
@@ -10249,6 +10846,8 @@ if (!gotLock) {
 
   app.on("will-quit", () => {
     globalShortcut.unregisterAll();
+    stopKeyHook(); // 37-c: the system's keyboard hook goes with the app
+    closeWakeWindow(); // 37-c: and the wake word's microphone
     if (_dwTimer) clearInterval(_dwTimer);
     _dwTimer = null;
     if (_hotkeyRetryTimer) clearInterval(_hotkeyRetryTimer);

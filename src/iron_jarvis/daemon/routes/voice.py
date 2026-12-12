@@ -393,6 +393,77 @@ def register(app: FastAPI, d) -> None:
             local_only=local_only,
         )
 
+    # ---- listen for "Hey Jarvis" (next leaps 37-c, D-37.3) ----------------
+    from ... import voice_wake as _vw
+
+    @app.get("/voice/wake/status")
+    def voice_wake_status() -> dict[str, Any]:
+        """Whether "Hey Jarvis" is on, why Iron Jarvis pauses it, whether a
+        microphone streams to it, and the processor share it takes."""
+        return _vw.status(d.platform.config)
+
+    @app.websocket("/voice/wake")
+    async def voice_wake(ws: WebSocket) -> None:
+        """The wake word's ears. The desktop app's hidden listening window
+        streams 16 kHz mono PCM16; the bundled offline model, with the
+        two-phrase grammar (``voice_wake.WAKE_GRAMMAR``), answers ``{"wake":
+        true}`` when it hears "Hey Jarvis" and nothing else, ever: no words,
+        no log, nothing kept. ``{"paused": "off" | "emergency_stop"}`` (then
+        closed) while the setting is off or Emergency stop is engaged, checked
+        before anything is built and again for every frame. The model load,
+        the recognizer and every decode run OFF the loop."""
+        if not _ws_token_ok(ws):
+            await ws.close(code=1008)
+            return
+        why = _vw.paused_why(d.platform.config)
+        if why:
+            await ws.accept()
+            await ws.send_json({"paused": why})
+            await ws.close()
+            return
+        model = await asyncio.to_thread(d._vosk_model)
+        if model is None:
+            await ws.accept()
+            await ws.send_json({"error": "offline speech model not available"})
+            await ws.close()
+            return
+        rec = await asyncio.to_thread(_vw.recognizer, model)
+        await ws.accept()
+        await ws.send_json({"ready": True})
+        _vw.METER.started()
+        last_wake = float("-inf")
+        try:
+            while True:
+                msg = await ws.receive()
+                if msg["type"] == "websocket.disconnect":
+                    break
+                why = _vw.paused_why(d.platform.config)
+                if why:
+                    await ws.send_json({"paused": why})
+                    break
+                pcm = msg.get("bytes")
+                if not pcm or len(pcm) > _vw.MAX_FRAME_BYTES:
+                    continue
+                hit, cpu = await asyncio.to_thread(_vw.feed, rec, pcm)
+                _vw.METER.add(cpu)
+                if hit:
+                    import time as _time
+
+                    now = _time.monotonic()
+                    if now - last_wake >= _vw.COOLDOWN_S:
+                        last_wake = now
+                        await ws.send_json({"wake": True})
+        except WebSocketDisconnect:
+            pass
+        except Exception:  # noqa: BLE001 — a bad frame must never crash the daemon
+            pass
+        finally:
+            _vw.METER.ended()
+            try:
+                await ws.close()
+            except Exception:  # noqa: BLE001
+                pass
+
     @app.websocket("/voice/stream")
     async def voice_stream(ws: WebSocket) -> None:
         """Real-time OFFLINE dictation (bundled Vosk). The client streams 16 kHz

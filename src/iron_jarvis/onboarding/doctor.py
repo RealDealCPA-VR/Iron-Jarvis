@@ -1334,6 +1334,15 @@ def _runtime_checks(platform, *, probe: bool) -> list[dict]:
             _result("natural_voice", False, f"natural voice check failed: {exc}", level=RECOMMENDED)
         )
 
+    # Next leaps 37-c: Hold to talk's keyboard hook, in this build and as the
+    # desktop app last reported it.
+    try:
+        checks.append(check_hold_to_talk(platform))
+    except Exception as exc:  # noqa: BLE001
+        checks.append(
+            _result("hold_to_talk", False, f"Hold to talk check failed: {exc}", level=RECOMMENDED)
+        )
+
     # The second copy of the backups (v1.249.0, R-05): only when one is set up.
     # An unplugged drive is named here — and on Settings → Maintenance — instead
     # of each backup quietly skipping the copy it was asked to make.
@@ -1477,6 +1486,84 @@ def check_natural_voice(platform, *, probe: bool = True) -> dict:
         name, False,
         f"The natural voice could not start ({detail[:200]}); this computer's own voice reads replies.",
         fix="Remove the natural voice in Settings, Voice, and download it again.",
+        level=RECOMMENDED,
+    )
+
+
+#: Next leaps 37-c: the file the desktop app writes in the state home each
+#: time Hold to talk's hook changes state (desktop/main.js
+#: ``writeHoldReport``): ``{on, live, why, detail, at}``.
+HOLD_REPORT_FILE = "hold-to-talk.json"
+#: The keyboard hook's native file inside an installed app, under
+#: ``resources/app.asar.unpacked`` (desktop/package.json ``asarUnpack``;
+#: desktop/afterPack.js fails a build without it).
+HOLD_HOOK_PARTS = ("app.asar.unpacked", "node_modules", "uiohook-napi", "prebuilds")
+HOLD_HOOK_FILE = "uiohook-napi.node"
+
+
+def hold_hook_file(executable: str | None = None, machine: str | None = None) -> Path | None:
+    """Where an INSTALLED app keeps the keyboard hook's native file for this
+    PC (``resources/app.asar.unpacked/node_modules/uiohook-napi/prebuilds/
+    <system>-<arch>/uiohook-napi.node``, beside ``resources/daemon`` where the
+    frozen daemon runs), or None when running from source. Pure but for
+    ``sys``."""
+    import platform as _platform
+
+    if executable is None:
+        if not getattr(sys, "frozen", False):
+            return None
+        executable = sys.executable
+    resources = Path(executable).resolve().parent.parent
+    system = "win32" if sys.platform.startswith("win") else "darwin" if sys.platform == "darwin" else "linux"
+    m = (machine or _platform.machine() or "").lower()
+    arch = "arm64" if m in ("arm64", "aarch64") else "x64"
+    return resources.joinpath(*HOLD_HOOK_PARTS, f"{system}-{arch}", HOLD_HOOK_FILE)
+
+
+def check_hold_to_talk(platform, *, executable: str | None = None) -> dict:
+    """Hold to talk (next leaps 37-c). RECOMMENDED: the talk key pressed twice
+    works without it. In an installed app the hook's native file must be in
+    the build whether or not it is on ("the files are there" is checked by the
+    build too, desktop/afterPack.js); while it is on, the desktop app's own
+    last report (``HOLD_REPORT_FILE``) says whether the hook really started.
+    Reads two small things; never starts anything and never loads the hook."""
+    import json as _json
+
+    name = "hold_to_talk"
+    on = getattr(platform.config, "talk_hold", False) is True
+    hook = hold_hook_file(executable)
+    missing = hook is not None and not hook.is_file()
+    if missing:
+        return _result(
+            name, False,
+            f"the part Hold to talk needs is missing from this installation ({hook}), so holding the "
+            "talk key cannot work; pressing it twice still does.",
+            fix="Reinstall Iron Jarvis.",
+            level=RECOMMENDED,
+        )
+    if not on:
+        where = "this installation has the part it needs" if hook is not None else "running from source"
+        return _result(name, True, f"Hold to talk is off, so the keyboard is not watched ({where}).",
+                       level=RECOMMENDED)
+    try:
+        report = _json.loads((Path(platform.config.home) / HOLD_REPORT_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        report = None
+    if not isinstance(report, dict) or report.get("on") is not True:
+        return _result(name, True, "Hold to talk is on; the desktop app has not said yet whether it started "
+                       "(it picks the setting up within about 15 seconds).", level=RECOMMENDED)
+    if report.get("live") is True:
+        return _result(name, True, "Hold to talk is on: the desktop app watches the keyboard for the talk key "
+                       "only.", level=RECOMMENDED)
+    if report.get("why") == "no-key":
+        return _result(name, False, "Hold to talk is on, but no talk key is on, so there is no key to hold.",
+                       fix="Pick a talk key in Settings, System, Desktop app.", level=RECOMMENDED)
+    detail = str(report.get("detail") or "")[:200]
+    return _result(
+        name, False,
+        "Hold to talk is on, but it could not start on this PC" + (f" ({detail})" if detail else "")
+        + "; pressing the talk key twice still works.",
+        fix="Restart Iron Jarvis. If this stays, reinstall it.",
         level=RECOMMENDED,
     )
 
