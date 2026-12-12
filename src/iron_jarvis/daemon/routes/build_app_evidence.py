@@ -123,6 +123,9 @@ def register(app: FastAPI, d: Any) -> None:
                 # The record as it is NOW (a press that waited on the lock
                 # finds the after the first one kept).
                 current = ET.records_of(await _events(live)).get(body.turn_id)
+                if ET._emergency(d.platform):  # noqa: SLF001 — read again right before the browser starts
+                    # (pressed while this press waited its turn or read the page).
+                    return JSONResponse(status_code=409, content={"detail": ET.SHOW_ME_EMERGENCY})
                 rec = await E.take_after_now(home, sid, body.turn_id, address, current, still=still)
             except E.Refused as exc:
                 return JSONResponse(status_code=409, content={"detail": str(exc)})

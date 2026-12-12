@@ -49,8 +49,11 @@ picture itself and stops what it started (the whole tree). The task's model
 never gets a page tool for this. A page the task's own programs already serve
 on that port is pictured as it is; anything else answering there is NEVER
 pictured (the main folder's own dev server, another program: not the task's
-work). Emergency stop is read on every turn of the start's wait, right
-before the picture and again before it is kept. Before the page's command
+work). Emergency stop is read right before EVERY start — the room, the
+page's command, the page door, the browser — with no wait of Iron Jarvis's
+own in between (a start's read runs in the start's own worker thread,
+:func:`_unless_stopped`), on every turn of the start's wait, and again before
+the picture is kept. Before the page's command
 starts, the task's changes are set aside (:func:`set_aside`); once the page
 is stopped, whatever its command changed in the copy is put back
 (:func:`put_back`) and said on the row, so the night's commit holds only the
@@ -151,6 +154,29 @@ def _emergency(platform: Any) -> bool:
         return bool(emergency_stop_on(getattr(platform, "config", None)))
     except Exception:  # noqa: BLE001
         return True
+
+
+class _Stopped(Exception):
+    """Emergency stop, read right before a start: nothing was started."""
+
+
+def _unless_stopped(platform: Any, start: Callable[..., Any], /, *args: Any, **kwargs: Any) -> Any:
+    """BLOCKING: ``start(*args, **kwargs)`` only while Emergency stop is off,
+    read in the SAME worker thread right before it — no wait of Iron
+    Jarvis's own (a git read, an engine call, a lock) lies between the last
+    read and the start. None when it is on: nothing was started."""
+    if _emergency(platform):
+        return None
+    return start(*args, **kwargs)
+
+
+async def _early_unless_stopped(platform: Any, address: str) -> tuple[bytes, list[str], str]:
+    """A Build › Code before picture: Emergency stop read again as this
+    task's FIRST step (pressed after :func:`begin` read it and before the
+    task ran, no browser starts; :func:`hold` then says why)."""
+    if _emergency(platform):
+        raise E.PictureProblem("Emergency stop is on")
+    return await E._early_take(address)  # noqa: SLF001
 
 
 def page_port(address: str) -> int:
@@ -291,7 +317,7 @@ async def begin(svc: Any, live: Any, row: Any, turn: Any, text: str, *, carry: "
         _TURNS[sid] = st
         if st.take and not _emergency(svc.platform):
             st.early = asyncio.get_running_loop().create_task(
-                E._early_take(address), name=f"build-app-before-picture-{st.turn_id}",  # noqa: SLF001
+                _early_unless_stopped(svc.platform, address), name=f"build-app-before-picture-{st.turn_id}",
             )
             st.early.add_done_callback(E._retrieved)  # noqa: SLF001
     except asyncio.CancelledError:
@@ -900,12 +926,16 @@ def put_back(worktree: str, before: dict[str, str], *, home: Any, thread: str) -
                 ok = False
             (out["put_back"] if ok else out["not_put_back"]).append(rel)
         if out["put_back"]:
-            # Read again: only what now holds what it held before is "put back".
-            again = _changed_paths(worktree) or {}
-            held = _held(worktree, out["put_back"], keep=False) or {}
+            # Read again: only what now holds what it held before is "put back"
+            # (git failing on this read proves nothing: none of it is claimed).
+            again = _changed_paths(worktree)
+            held = _held(worktree, out["put_back"], keep=False)
             for rel in list(out["put_back"]):
                 was = before.get(rel)
-                fine = (rel not in again) if was is None else held.get(rel) == was
+                if was is None:
+                    fine = again is not None and rel not in again
+                else:
+                    fine = held is not None and held.get(rel) == was
                 if not fine:
                     out["put_back"].remove(rel)
                     out["not_put_back"].append(rel)
@@ -939,14 +969,20 @@ def put_back_words(report: "dict[str, Any] | None") -> list[str]:
     return out
 
 
-def _room_for(thread: str, spec: dict[str, Any], home: Any, engine: Any) -> Any:
+def _room_for(thread: str, spec: dict[str, Any], home: Any, engine: Any, platform: Any = None) -> Any:
     """BLOCKING: the night task's sealed room, running (the seam a test
-    replaces). Raises ``RoomRefused`` / ``OSError`` when there is none."""
+    replaces). Raises ``RoomRefused`` / ``OSError`` when there is none, and
+    :class:`_Stopped` when Emergency stop (read right before EACH start of
+    the room, in this thread) is on."""
     from ..sandbox import room as R
 
     room = R.room_for(thread, spec, home=home, engine=engine)
+    if platform is not None and _emergency(platform):
+        raise _Stopped
     room.start()
     if not room._alive():  # noqa: SLF001 — gone since: started again once
+        if platform is not None and _emergency(platform):
+            raise _Stopped
         room.started = False
         room.start()
     return room
@@ -991,7 +1027,9 @@ async def _sealed_shot(platform: Any, thread: str, spec: dict[str, Any], page: d
     address, start = page["address"], str(page.get("start") or "")
     port = page_port(address)
     try:
-        room = await asyncio.to_thread(_room_for, thread, spec, platform.config.home, platform.engine)
+        room = await asyncio.to_thread(_room_for, thread, spec, platform.config.home, platform.engine, platform)
+    except _Stopped:
+        return EMERGENCY_WORDS
     except (R.RoomRefused, OSError):
         return SEALED_NO_ROOM_WORDS
     proc: Any = None
@@ -1015,20 +1053,28 @@ async def _sealed_shot(platform: Any, thread: str, spec: dict[str, Any], page: d
             except (R.RoomRefused, OSError):
                 token = ""
                 return SEALED_NO_ROOM_WORDS
+            # Emergency stop read again right before the start, in its thread
+            # (set_aside and the line above are waits of their own).
             proc = await asyncio.to_thread(
-                procs.spawn, argv, shell=False, env=R.engine_env(), background=True,
+                _unless_stopped, platform, procs.spawn, argv, shell=False, env=R.engine_env(), background=True,
                 stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             )
+            if proc is None:
+                token = ""  # nothing was started in the room
+                return EMERGENCY_WORDS
             why = await _wait_until(lambda: port in room.listening(), proc, platform, ROOM_LOOK_S)
             if why:
                 return why
-        if _emergency(platform):  # read again right before the picture
-            return EMERGENCY_STOPPED_WORDS if token else EMERGENCY_WORDS
+        stopped = False
         try:
-            door = await asyncio.to_thread(Door, _PageRoom(room, port))
-            host_port = door.ports().get(port)
+            # The door, read again right before it opens, in its thread.
+            door = await asyncio.to_thread(_unless_stopped, platform, Door, _PageRoom(room, port))
+            stopped = door is None
+            host_port = door.ports().get(port) if door is not None else None
         except Exception:  # noqa: BLE001
             host_port = None
+        if stopped or _emergency(platform):  # and again right before the picture
+            return EMERGENCY_STOPPED_WORDS if token else EMERGENCY_WORDS
         if not host_port:
             return NO_DOOR_WORDS
         try:
@@ -1078,10 +1124,14 @@ async def _pc_shot(platform: Any, page: dict[str, str], worktree: str, session_i
                 from ..sandbox.native import build_env
 
                 env = await asyncio.to_thread(build_env)
+            # Emergency stop read again right before the start, in its thread
+            # (set_aside and build_env are waits of their own).
             proc = await asyncio.to_thread(
-                procs.spawn, start, shell=True, cwd=worktree, env=env, background=True,
+                _unless_stopped, platform, procs.spawn, start, shell=True, cwd=worktree, env=env, background=True,
                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             )
+            if proc is None:
+                return EMERGENCY_WORDS
             why = await _wait_until(lambda: _tree_listens(proc, port), proc, platform)
             if why:
                 return why

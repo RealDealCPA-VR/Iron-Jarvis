@@ -433,6 +433,73 @@ async def test_emergency_stop_pressed_as_the_message_begins_keeps_no_before(app,
     await stop_all(app)
 
 
+class _PressDuring:
+    """Stands in for a module's ``asyncio`` (review 3): Emergency stop is
+    pressed during the module's ``k``-th own wait (``asyncio.to_thread``) —
+    as it begins (``end`` False) or once its work returned (``end`` True) —
+    or as a task named ``task_prefix…`` is created (before it ever runs).
+    Every other name is asyncio's own."""
+
+    def __init__(self, cfg, events, k=0, end=False, task_prefix=""):
+        self.cfg, self.events, self.k, self.end, self.task_prefix = cfg, events, k, end, task_prefix
+        self.waits: list[str] = []
+
+    def __getattr__(self, name):
+        return getattr(asyncio, name)
+
+    def press(self):
+        self.cfg.autonomy_kill_switch = True
+        self.events.append("press")
+
+    async def to_thread(self, fn, /, *args, **kwargs):
+        name = getattr(fn, "__name__", type(fn).__name__)
+        if fn is ET._unless_stopped:  # the start it guards
+            name += ":" + getattr(args[1], "__name__", "start")
+        self.waits.append(name)
+        hit = len(self.waits) == self.k
+        if hit and not self.end:
+            self.press()
+        try:
+            return await asyncio.to_thread(fn, *args, **kwargs)
+        finally:
+            if hit and self.end:
+                self.press()
+
+    def get_running_loop(self):
+        loop, outer = asyncio.get_running_loop(), self
+
+        class _Loop:
+            def __getattr__(self, name):
+                return getattr(loop, name)
+
+            def create_task(self, coro, *, name=None, **kw):
+                if outer.task_prefix and str(name or "").startswith(outer.task_prefix):
+                    outer.press()  # after the read that let it start, before it runs
+                return loop.create_task(coro, name=name, **kw)
+
+        return _Loop()
+
+
+async def test_emergency_stop_pressed_as_the_before_picture_is_started_starts_no_browser(app, work, browsers,
+                                                                                        monkeypatch):
+    """Review 3: pressed after ``begin`` read the stop (off) and before the
+    before picture's own task ran — the task reads it again as its first
+    step: no browser starts, and the record says why."""
+    name_page(app, work)
+    _PageBackend.watch = work / "App.tsx"
+    events: list[str] = []
+    monkeypatch.setattr(ET, "asyncio", _PressDuring(app.state.platform.config, events,
+                                                    task_prefix="build-app-before-picture"))
+    svc, row, _drivers = await started(app, monkeypatch, work, "show me it works")
+    wrote(svc, row.id, work, "App.tsx", "new")
+    await reply(svc, row.id)
+    assert events == ["press"]
+    [ev] = pictures(svc, row.id)
+    assert ev["evidence"]["items"] == [] and ev["evidence"]["note"] == ET.EMERGENCY_PICTURES_WORDS
+    assert browsers.made == []  # no browser started after the press
+    await stop_all(app)
+
+
 async def test_emergency_stop_pressed_while_the_before_is_taken_keeps_no_before(app, work, browsers, monkeypatch):
     """Pressed AFTER hold read the stop (off) and while it waits for the
     before picture: that picture is never kept, and no after is taken."""
@@ -506,6 +573,51 @@ async def test_emergency_stop_pressed_while_show_me_takes_the_picture_keeps_noth
     assert got.status_code == 409 and got.json()["detail"] == ET.SHOW_ME_EMERGENCY
     assert E.picture_file(app.state.platform.config.home, row.id, "t1", "after") is None
     assert len(browsers.made) == 1
+    await stop_all(app)
+
+
+@pytest.mark.parametrize("where", ["page", "lock"])
+async def test_emergency_stop_pressed_while_show_me_waits_its_turn_starts_no_browser(app, work, browsers,
+                                                                                    monkeypatch, where):
+    """Review 3: pressed after Show me's first look at the stop — while it
+    reads the folder's page, or while it waits for the press before it in
+    the same session (its lock) — the stop is read again right before the
+    browser starts: none starts, and nothing is kept."""
+    from iron_jarvis.daemon.routes import build_app_evidence as BAE
+
+    name_page(app, work)
+    _PageBackend.watch = work / "App.tsx"
+    svc, row, _drivers = await started(app, monkeypatch, work, "add a sign-up button")
+    wrote(svc, row.id, work, "App.tsx", "new")
+    await reply(svc, row.id)  # a mark: Show me is offered
+    assert browsers.made == []
+    cfg = app.state.platform.config
+
+    class PressedWhileItWaited(asyncio.Lock):
+        async def acquire(self):
+            got = await super().acquire()
+            cfg.autonomy_kill_switch = True
+            return got
+
+    if where == "lock":
+        BAE._LOCKS[row.id] = PressedWhileItWaited()
+    else:
+        real_page = ET.page_of
+
+        def page_then_pressed(engine, folder):
+            got = real_page(engine, folder)
+            cfg.autonomy_kill_switch = True
+            return got
+
+        monkeypatch.setattr(ET, "page_of", page_then_pressed)
+    try:
+        async with client(app) as c:
+            got = await c.post(f"/build/app/sessions/{row.id}/evidence", json={"turn_id": "t1"})
+    finally:
+        BAE._LOCKS.pop(row.id, None)
+    assert got.status_code == 409 and got.json()["detail"] == ET.SHOW_ME_EMERGENCY
+    assert browsers.made == []  # no browser started after the press
+    assert E.picture_file(app.state.platform.config.home, row.id, "t1", "after") is None
     await stop_all(app)
 
 
@@ -1095,6 +1207,239 @@ async def test_emergency_stop_pressed_while_the_night_picture_is_taken_keeps_not
     assert E.picture_file(app.state.platform.config.home, "t-e", "turn-1", "after") is None
 
 
+@pytest.mark.parametrize("inside", ["set_aside", "build_env", "room set_aside", "program_argv"])
+async def test_emergency_stop_pressed_while_the_page_is_got_ready_starts_nothing(tmp_path, app, browsers,
+                                                                                  monkeypatch, inside):
+    """Review 3: pressed AFTER the stop was read and while the page's start
+    is got ready — the task's changes set aside (a git read of up to 5,000
+    files), the environment built, the room's line made (an engine call) —
+    the page's command never starts, on this PC or in the room, and what was
+    set aside is put back by the same ``finally``."""
+    from iron_jarvis.core import procs
+    from iron_jarvis.sandbox import native
+
+    cfg = app.state.platform.config
+    cfg.autonomy_kill_switch = False
+    spawned: list = []
+    put: list = []
+
+    def press():
+        cfg.autonomy_kill_switch = True
+
+    def set_aside(worktree):
+        if inside in ("set_aside", "room set_aside"):
+            press()
+        return {}
+
+    def build_env(*_a, **_k):
+        if inside == "build_env":
+            press()
+        return {}
+
+    class Room(_Room):
+        def program_argv(self, start, *, cwd, token):
+            if inside == "program_argv":
+                press()
+            return super().program_argv(start, cwd=cwd, token=token)
+
+    room = Room(lambda: [])
+    monkeypatch.setattr(procs, "spawn", lambda *a, **k: spawned.append(a) or _StartedPage())
+    monkeypatch.setattr(ET, "_stop", lambda proc: None)
+    monkeypatch.setattr(ET, "set_aside", set_aside)
+    monkeypatch.setattr(ET, "put_back", lambda worktree, before, **k: put.append(before) or {
+        "put_back": [], "not_put_back": [], "unchecked": False})
+    monkeypatch.setattr(native, "build_env", build_env)
+    monkeypatch.setattr(ET, "_port_state", lambda port, session_id: "free")
+    monkeypatch.setattr(ET, "_room_for", lambda *a, **k: room)
+    sealed = inside in ("room set_aside", "program_argv")
+    got = await ET.night_picture(
+        app.state.platform, thread="t-e", turn_id="turn-1", page={"address": PAGE, "start": "npm run dev"},
+        worktree=str(tmp_path), sealed_spec={"image": "alpine:3.20", "deps": []} if sealed else None,
+        session_id="build:t-e", local_only=False, env=None, copy=True)
+    assert got == {"picture": None, "note": ET.EMERGENCY_WORDS}
+    assert spawned == [] and browsers.made == []
+    assert put == [{}]  # what was set aside is put back
+    assert room.killed == []  # nothing started in the room, so nothing to stop there
+
+
+async def test_emergency_stop_pressed_as_the_sealed_room_is_started_starts_no_room(tmp_path, app, monkeypatch):
+    """Review 3: the room itself is started only while the stop is off, read
+    right before EACH start in the same thread: pressed while the room is
+    found, it is never started; pressed while a room that went away is
+    looked at, it is never started again."""
+    from iron_jarvis.core import procs
+
+    cfg = app.state.platform.config
+    spawned: list = []
+    monkeypatch.setattr(procs, "spawn", lambda *a, **k: spawned.append(a) or _StartedPage())
+
+    class Room:
+        name = "ij-room-x"
+
+        def __init__(self, press_in):
+            self.press_in, self.starts, self.started = press_in, 0, False
+
+        def start(self):
+            self.starts += 1
+            self.started = True
+
+        def _alive(self):
+            if self.press_in == "alive":
+                cfg.autonomy_kill_switch = True
+            return False  # gone since its start: it would be started again
+
+    for press_in in ("found", "alive"):
+        cfg.autonomy_kill_switch = False
+        room = Room(press_in)
+
+        def found(*_a, _room=room, _press=press_in, **_k):
+            if _press == "found":
+                cfg.autonomy_kill_switch = True
+            return _room
+
+        monkeypatch.setattr(R, "room_for", found)
+        got = await ET.night_picture(
+            app.state.platform, thread="t-e", turn_id="turn-1", page={"address": PAGE, "start": "npm run dev"},
+            worktree=str(tmp_path), sealed_spec={"image": "alpine:3.20", "deps": []}, session_id="build:t-e",
+            local_only=False, env={})
+        assert got == {"picture": None, "note": ET.EMERGENCY_WORDS}, press_in
+        assert room.starts == (0 if press_in == "found" else 1), press_in
+    assert spawned == []
+
+
+class _SweptRoom:
+    """The sweep's sealed room: its start, and the page's tree stopped by
+    its token, are noted; the page answers from the second look on."""
+
+    name = "ij-room-x"
+
+    def __init__(self, events):
+        self.events, self.looks, self.started = events, 0, False
+
+    def start(self):
+        self.events.append("room start")
+        self.started = True
+
+    def _alive(self):
+        return True
+
+    def listening(self):
+        self.looks += 1
+        return set() if self.looks == 1 else {5173}
+
+    def program_argv(self, start, *, cwd, token):
+        return ["engine", "exec", "-i", self.name, "sh", "-c", start, token]
+
+    def kill_command(self, token):
+        self.events.append("kill")
+
+
+class _SweptDoor:
+    def __init__(self, events):
+        self.events = events
+
+    def ports(self):
+        return {5173: 40000}
+
+    def close(self):
+        self.events.append("door closed")
+
+
+#: What starts something for a night picture (each fake notes its own).
+_STARTS = ("room start", "spawn", "door", "picture")
+
+
+@pytest.mark.parametrize("sealed", [False, True])
+async def test_emergency_stop_pressed_during_any_wait_of_a_night_picture_starts_nothing_after_it(
+        tmp_path, app, monkeypatch, sealed):
+    """THE KIND (review 3): every start of a night picture — the room, the
+    page's command, the page door, the browser — reads Emergency stop again
+    with no wait of Iron Jarvis's own in between. The stop is pressed during
+    EACH of the picture's waits in turn (``asyncio.to_thread``: as it begins,
+    and once its work returned), and nothing starts after the press; a page
+    already started is stopped (in the room, by its token too), and the
+    words say which."""
+    from iron_jarvis.core import procs
+    from iron_jarvis.sandbox import native, room_door
+
+    cfg = app.state.platform.config
+    events: list[str] = []
+
+    def spawn(*_a, **_k):
+        events.append("spawn")
+        return _StartedPage()
+
+    def door(_page_room):
+        events.append("door")
+        return _SweptDoor(events)
+
+    async def take(address, local_only):
+        events.append("picture")
+        return b"PIC:x", [], "2026-12-12T00:00:00"
+
+    async def pause(_s):
+        return None
+
+    def set_aside(_worktree):
+        return {}
+
+    def put_back(_worktree, _before, **_k):
+        return {"put_back": [], "not_put_back": [], "unchecked": False}
+
+    def build_env(*_a, **_k):
+        return {}
+
+    monkeypatch.setattr(procs, "spawn", spawn)
+    monkeypatch.setattr(room_door, "Door", door)
+    monkeypatch.setattr(ET, "_take", take)
+    monkeypatch.setattr(ET, "PAUSE", pause)
+    monkeypatch.setattr(ET, "_stop", lambda proc: events.append("stop"))
+    monkeypatch.setattr(ET, "_port_state", lambda port, session_id: "free")
+    monkeypatch.setattr(ET, "_tree_listens", lambda proc, port: True)
+    monkeypatch.setattr(ET, "set_aside", set_aside)
+    monkeypatch.setattr(ET, "put_back", put_back)
+    monkeypatch.setattr(native, "build_env", build_env)
+    runs, presses, every_wait = 0, 0, None
+    for k in range(1, 100):
+        pressed = False
+        for end in (False, True):
+            events.clear()
+            room = _SweptRoom(events)
+            monkeypatch.setattr(R, "room_for", lambda *a, _room=room, **kw: _room)
+            cfg.autonomy_kill_switch = False
+            waits = _PressDuring(cfg, events, k, end)
+            monkeypatch.setattr(ET, "asyncio", waits)
+            try:
+                got = await ET.night_picture(
+                    app.state.platform, thread="t-k", turn_id=f"turn-{k}-{int(end)}",
+                    page={"address": PAGE, "start": "npm run dev"}, worktree=str(tmp_path),
+                    sealed_spec={"image": "alpine:3.20", "deps": []} if sealed else None,
+                    session_id="build:t-k", local_only=False, env=None, copy=True)
+            finally:
+                monkeypatch.setattr(ET, "asyncio", asyncio)
+            runs += 1
+            if "press" not in events:  # past the last wait: the whole picture ran
+                every_wait = list(waits.waits)
+                assert "picture" in events and got["picture"], (events, got)
+                continue
+            pressed, presses = True, presses + 1
+            after = events[events.index("press") + 1:]
+            assert [e for e in after if e in _STARTS] == [], (k, end, waits.waits, events, got)
+            if "spawn" in events:
+                assert "stop" in events and (not sealed or "kill" in events), (k, end, events)
+            if "picture" not in events:
+                want = ET.EMERGENCY_STOPPED_WORDS if "spawn" in events else ET.EMERGENCY_WORDS
+                assert got == {"picture": None, "note": want}, (k, end, waits.waits, events)
+        if not pressed:
+            break
+    assert every_wait is not None
+    # The sweep reached each start's own wait (and the waits around it).
+    reached = {"set_aside", "_unless_stopped:spawn", "put_back"}
+    reached |= {"_room_for", "listening", "program_argv", "_unless_stopped:door"} if sealed else {"build_env"}
+    assert reached <= set(every_wait), every_wait
+    assert presses == 2 * len(every_wait) and runs == presses + 2
+
+
 def _page_command_that_writes(port: int, marker: Path, scripts: Path) -> str:
     """The page of ``_page_command`` whose start ALSO writes into its folder
     the way a real dev server does (a file of its own, a tracked file
@@ -1202,6 +1547,32 @@ def test_put_back_claims_only_what_it_read_back(tmp_path, monkeypatch):
     assert got == {"put_back": ["index.html"], "not_put_back": ["README.md"], "unchecked": False}
     assert (repo / "index.html").read_text(encoding="utf-8") == "the task's work"
     assert (repo / "node_modules" / ".vite" / "deps.json").exists()
+
+
+def test_put_back_claims_nothing_when_git_fails_on_the_read_back(tmp_path, monkeypatch):
+    """Review 3: git failing on the read-back proves nothing — a file the
+    page made (to the trash) and a file the task never touched (``checkout
+    --``) are "could not put it back", never "put it back"."""
+    from tests.test_build_git_v1375 import make_repo
+
+    main = make_repo(tmp_path / "proj")
+    repo = tmp_path / "copy"
+    _git_out(main, "worktree", "add", "-q", "-b", "ij/page", str(repo))
+    before = ET.set_aside(str(repo))
+    assert before == {}
+    (repo / "README.md").write_text("rewritten by the page", encoding="utf-8")
+    (repo / "page-made.txt").write_text("made by the page", encoding="utf-8")
+    real_status = ET._changed_paths
+    calls: list[str] = []
+
+    def status_then_git_fails(worktree):
+        calls.append(worktree)
+        return real_status(worktree) if len(calls) == 1 else None
+
+    monkeypatch.setattr(ET, "_changed_paths", status_then_git_fails)
+    got = ET.put_back(str(repo), before, home=tmp_path / "home", thread="t-x")
+    assert len(calls) == 2  # the first read, then the read-back
+    assert got == {"put_back": [], "not_put_back": ["README.md", "page-made.txt"], "unchecked": False}
 
 
 def test_the_put_back_words_name_what_changed():
