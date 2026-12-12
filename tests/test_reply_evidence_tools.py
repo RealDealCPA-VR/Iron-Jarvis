@@ -390,10 +390,14 @@ async def test_nothing_is_pictured_under_emergency_stop_in_build_code(app, work,
     assert [i["id"] for i in ev["evidence"]["items"]] == ["before"]
     assert ET.EMERGENCY_AFTER_WORDS in ev["evidence"]["note"]
     assert len(browsers.made) == 1  # no browser started for the after
+    pages: list = []
+    real_page = ET.page_of
+    monkeypatch.setattr(ET, "page_of", lambda *a: pages.append(a) or real_page(*a))
     async with client(app) as c:
         got = await c.post(f"/build/app/sessions/{row.id}/evidence", json={"turn_id": "t1"})
         assert got.status_code == 409 and got.json()["detail"] == ET.SHOW_ME_EMERGENCY
     assert len(browsers.made) == 1
+    assert pages == []  # refused at once: not even the folder's page was read
     await stop_all(app)
 
 
@@ -401,12 +405,14 @@ async def test_nothing_is_pictured_when_emergency_stop_was_on_from_the_start(app
     name_page(app, work)
     _PageBackend.watch = work / "App.tsx"
     app.state.platform.config.autonomy_kill_switch = True
+    early: list = []
+    monkeypatch.setattr(ET, "_early_unless_stopped", lambda *a: early.append(a))
     svc, row, _drivers = await started(app, monkeypatch, work, "show me it works")
     wrote(svc, row.id, work, "App.tsx", "new")
     await reply(svc, row.id)
     [ev] = pictures(svc, row.id)
     assert ev["evidence"]["items"] == [] and ev["evidence"]["note"] == ET.EMERGENCY_PICTURES_WORDS
-    assert browsers.made == []
+    assert browsers.made == [] and early == []  # the before picture was never even started
     await stop_all(app)
 
 
@@ -1069,12 +1075,15 @@ async def test_nothing_starts_under_emergency_stop_at_night(tmp_path, app, brows
 
 
 async def test_emergency_stop_pressed_while_the_page_is_looked_at_starts_nothing(tmp_path, app, browsers, monkeypatch):
-    """The stop is read again right before the page's command starts: pressed
-    while the port (or the room's ports) is read, nothing starts."""
+    """The stop is read again before the page's start is got ready: pressed
+    while the port (or the room's ports) is read, nothing starts and the
+    task's changes are not even set aside."""
     from iron_jarvis.core import procs
 
     spawned: list = []
+    set_aside: list = []
     monkeypatch.setattr(procs, "spawn", lambda *a, **k: spawned.append(a) or (_ for _ in ()).throw(AssertionError))
+    monkeypatch.setattr(ET, "set_aside", lambda worktree: set_aside.append(worktree) or {})
     cfg = app.state.platform.config
 
     def port_read(port, session_id):
@@ -1101,9 +1110,10 @@ async def test_emergency_stop_pressed_while_the_page_is_looked_at_starts_nothing
         cfg.autonomy_kill_switch = False
         got = await ET.night_picture(
             app.state.platform, thread="t-e", turn_id="turn-1", page={"address": PAGE, "start": "npm run dev"},
-            worktree=str(tmp_path), sealed_spec=sealed, session_id="build:t-e", local_only=False, env=None)
+            worktree=str(tmp_path), sealed_spec=sealed, session_id="build:t-e", local_only=False, env=None,
+            copy=True)
         assert got == {"picture": None, "note": ET.EMERGENCY_WORDS}, sealed
-    assert spawned == [] and browsers.made == []
+    assert spawned == [] and browsers.made == [] and set_aside == []
 
 
 class _StartedPage:
