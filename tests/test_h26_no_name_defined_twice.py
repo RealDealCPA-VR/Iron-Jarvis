@@ -4,8 +4,9 @@ class name twice.
 Python keeps the LAST definition and says nothing. v1.722.0 (idea 32-b) added
 ``_part(obj, attr)`` to ``office_worker.py``, which already had ``_part(read)``
 (idea 32-a, the "In front" answer): the later one replaced the earlier, every
-call of the earlier one raised TypeError, and the "In front" line was gone for
-Excel, Word and PowerPoint whenever Word or PowerPoint ran. Nothing in the gate
+call of the earlier one raised TypeError, and the daemon's "In front" answer
+refused Excel, Word and PowerPoint whenever Word or PowerPoint ran (the chat's
+line, which reads Excel and Word, was gone while Word ran). Nothing in the gate
 caught it: ruff's F811 ("redefinition of unused name") stays quiet because the
 earlier ``_part`` IS used (by ``op_now``), and no workflow runs ruff anyway. So
 this test reads every Python file under ``src/iron_jarvis/`` with ``ast``.

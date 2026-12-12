@@ -1,23 +1,30 @@
-"""H-26: the file in front in Excel, Word and PowerPoint is offered in chat
-again while Word or PowerPoint runs.
+"""H-26: the daemon's "In front" answer names the file in front in Excel, Word
+and PowerPoint again while Word or PowerPoint runs.
 
 v1.722.0 (idea 32-b) added a second top-level ``_part`` to ``office_worker.py``
 (``_part(obj, attr)``: an attribute PowerPoint may not answer). Python kept the
 later one, so ``op_now``'s ``_part(_word_now)`` and ``_part(_powerpoint_now)``
 raised TypeError; ``answer`` turned that into ``ok: false`` with "Word refused:
-TypeError", and ``documents/office_live.now`` answered every program as not
-open. The chat's "In front" line and its offer to use the open workbook,
-document or deck were gone for all three programs, Excel included, whenever
-Word or PowerPoint ran. No test ran ``op_now`` with Word or PowerPoint present
-(the release check asks the child for no app at all).
+TypeError", and ``documents/office_live.now`` (GET /office/live/now) answered
+every program as not open. On screen: the chat's "In front" line reads only
+Excel and Word, and asks that answer only while Word runs (with Word closed it
+asks Excel's own read, which never went through ``op_now``), so while Word ran
+the line was gone, Excel's name and Word's alike. A deck is not on that line
+at all yet (32-c): this release does not put it there. No test ran ``op_now``
+with Word or PowerPoint present (the release check asks the child for no app
+at all).
 
 Never real Office: the child's own answer (``office_worker.answer``, as the
 child runs it on Windows, with a stand-in for its COM bridge) is read against
 the suite's stand-in Word document (``FakeDoc``), its stand-in deck
 (``FakePres``) and a stand-in Excel; and the daemon's ``office_live.now`` reads
 that same answer from a stand-in child in this process. A file that was NEVER
-SAVED (a new Document1, Presentation1 or Book1: a name and no folder) is
-offered like a saved one: it is the file only the open program holds.
+SAVED (a new Document1, Presentation1 or Book1: a name and no folder) is named
+in the answer like a saved one: it is the file only the open program holds.
+The stand-ins replace the layer that finds the open files (``_docs``,
+``_active``, ``excel_worker._apps``), where a saved file and a never-saved one
+are found differently; that layer is checked on real Office only (the rules
+entry's RELEASE CHECK).
 
 The kind (a name defined twice) is closed by
 ``tests/test_h26_no_name_defined_twice.py``.
@@ -185,7 +192,7 @@ async def test_in_front_offers_the_file_in_front_in_each_program_that_runs(offic
         "word": {"open": True, "document": names["word"], "words": 6, "unsaved": fresh, "others": 1},
         "powerpoint": {"open": True, "presentation": names["powerpoint"], "slide": 2, "unsaved": fresh, "others": 0},
     }
-    # A file never saved has a name and no folder: it is offered all the same.
+    # A file never saved has a name and no folder: it is named all the same.
     assert out == {a: (want[a] if a in apps else {"open": False}) for a in O.APPS}, out
 
 
