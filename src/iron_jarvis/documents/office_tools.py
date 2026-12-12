@@ -29,7 +29,21 @@ from ..tools.base import (
     unwritable_workspace_error,
 )
 from ..tools.undo import make_file_descriptor, revert_workspace_file, sha256_bytes
+from . import doc_links as _doc_links
 from .tools import _resolve_read_path
+
+#: What a ``docx_edit`` operation FINDS or names, never what it writes: a
+#: figure there is not one the call wrote (idea 30-c), and a figure link
+#: there is left as it is (it must match the file's own text).
+_FINDS = frozenset({"op", "find", "anchor", "block", "table", "row", "column", "part", "section",
+                    "count", "match_case", "style"})
+
+
+def _written_operations(operations: "list[dict[str, Any]]") -> "list[dict[str, Any]]":
+    """Idea 30-c (D-30.2): each operation with any figure link a model put in
+    the words it WRITES turned back into those words (what it finds is left
+    alone: it must match the file)."""
+    return [{k: (v if k in _FINDS else _doc_links.clean(v)) for k, v in op.items()} for op in operations]
 
 
 def _rel(target: Path, ctx: ToolContext) -> str:
@@ -144,13 +158,17 @@ class DocxEditTool(Tool):
         return await _capture_output_undo(target, _rel(target, ctx), ctx)
 
     async def revert(self, undo: dict[str, Any], ctx: ToolContext) -> ToolResult:
-        return await revert_workspace_file(undo, ctx)
+        res = await revert_workspace_file(undo, ctx)
+        if res.ok:
+            # Idea 30-c: the figure links beside the file follow the Undo.
+            await asyncio.to_thread(_doc_links.after_undo_of, undo, ctx)
+        return res
 
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         from .docx_edit import DocxEditError, edit_docx
 
         raw = args.get("operations")
-        operations = [op for op in (raw or []) if isinstance(op, dict)]
+        operations = _written_operations([op for op in (raw or []) if isinstance(op, dict)])
         if not operations:
             return ToolResult(ok=False, error="pass at least one operation (replace, set_cell, insert_after, set_header_footer)")
         try:
@@ -197,12 +215,22 @@ class DocxEditTool(Tool):
         except Exception as exc:  # noqa: BLE001 — a real file must never crash the runtime
             return ToolResult(ok=False, error=f"{type(exc).__name__}: {exc}")
         abs_path = str(target.resolve())
+        kept = await self._keep_links(ctx, target, operations)
         return ToolResult(
             ok=True,
-            output=f"edited {source.name}: " + "; ".join(lines) + f"\nSaved to: {abs_path}",
-            data={"path": _rel(target, ctx), "abs_path": abs_path, "source": str(source), "applied": lines},
+            output=f"edited {source.name}: " + "; ".join(lines) + f"\nSaved to: {abs_path}"
+            + _doc_links.kept_words(kept),
+            data={"path": _rel(target, ctx), "abs_path": abs_path, "source": str(source), "applied": lines,
+                  **({"figure_links": kept} if kept else {})},
             created_paths=None if existed else [abs_path],
         )
+
+    async def _keep_links(self, ctx: ToolContext, target: Path,
+                          operations: "list[dict[str, Any]]") -> "dict[str, Any] | None":
+        """Idea 30-c: the figures the operations wrote that the turn read keep
+        their links beside the file (off the loop; never fails the edit)."""
+        keys = _doc_links.written_keys(operations, skip=_FINDS)
+        return await asyncio.to_thread(_doc_links.keep, ctx, target, keys, writer=self.name)
 
     async def _scoped(
         self, args: dict[str, Any], ctx: ToolContext, source: Path, target: Path,
@@ -260,23 +288,26 @@ class DocxEditTool(Tool):
         except Exception as exc:  # noqa: BLE001 — a real file must never crash the runtime
             return ToolResult(ok=False, error=f"{type(exc).__name__}: {exc}")
         abs_path = str(target.resolve())
+        kept = await self._keep_links(ctx, target, operations)
         try:
             await ctx.event_bus.publish(
                 "document.version", {"path": abs_path, "n": getattr(row, "n", 0)},
             )
         except Exception:  # noqa: BLE001 — the canvas also reads it when it opens
             pass
-        kept = f" Kept as version {row.n}." if row is not None else " No version could be kept."
+        version_words = f" Kept as version {row.n}." if row is not None else " No version could be kept."
         return ToolResult(
             ok=True,
             output=(
                 f"changed only {', '.join(scope)} in {source.name}: " + "; ".join(lines)
-                + f". Everything else in the file is unchanged.{kept}\nSaved to: {abs_path}"
+                + f". Everything else in the file is unchanged.{version_words}\nSaved to: {abs_path}"
+                + _doc_links.kept_words(kept)
             ),
             data={
                 "path": _rel(target, ctx), "abs_path": abs_path, "source": str(source),
                 "applied": lines, "scope_blocks": scope,
                 "version": getattr(row, "n", None),
+                **({"figure_links": kept} if kept else {}),
             },
         )
 

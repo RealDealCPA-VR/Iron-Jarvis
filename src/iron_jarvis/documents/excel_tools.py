@@ -1431,16 +1431,25 @@ class ExcelApplySpecTool(Tool):
         return await asyncio.to_thread(_capture)
 
     async def revert(self, undo: dict[str, Any], ctx: ToolContext) -> ToolResult:
-        return await revert_workspace_file(undo, ctx)
+        from . import doc_links as _doc_links
+
+        res = await revert_workspace_file(undo, ctx)
+        if res.ok:
+            # Idea 30-c: the figure links beside the workbook follow the Undo.
+            await asyncio.to_thread(_doc_links.after_undo_of, undo, ctx)
+        return res
 
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+        from . import doc_links as _doc_links
         from .excel_formula import FormulaError, Grid, evaluate_formula
 
         try:
             target = safe_path(ctx.workspace, args["path"])
         except Exception as exc:  # noqa: BLE001
             return ToolResult(ok=False, error=str(exc))
-        spec = args.get("spec")
+        # Idea 30-c (D-30.2): a figure link a model put in the spec (a
+        # formula, a value) is turned back into its words: the file holds none.
+        spec = _doc_links.clean(args.get("spec"))
         if not isinstance(spec, dict) or not isinstance(spec.get("cells"), dict):
             return ToolResult(ok=False, error="spec must be an excel_sheet_spec object")
         if target.suffix.lower() not in (".xlsx", ".xlsm"):
@@ -1577,7 +1586,19 @@ class ExcelApplySpecTool(Tool):
         # ABSOLUTE too (the v1.153.2 rule) — same reason as excel_edit above.
         _abs = str(target.resolve())
         out += f"\nSaved to: {_abs}"
-        return ToolResult(ok=True, output=out, data={"path": rel, "abs_path": _abs, **data})
+        # Idea 30-c: a cell this call wrote whose result the turn read (or
+        # worked out) keeps its link in the file beside the workbook.
+        written = {
+            (str(data["sheet"]), str(ref).replace("$", "").upper())
+            for ref, entry in spec["cells"].items()
+            if isinstance(entry, dict) and isinstance(entry.get("formula"), str)
+        }
+        kept = await asyncio.to_thread(
+            _doc_links.keep, ctx, target, None, writer=self.name, cells=written,
+        ) if written else None
+        out += _doc_links.kept_words(kept)
+        return ToolResult(ok=True, output=out, data={
+            "path": rel, "abs_path": _abs, **data, **({"figure_links": kept} if kept else {})})
 
 
 class ExcelAccountsDiffTool(Tool):

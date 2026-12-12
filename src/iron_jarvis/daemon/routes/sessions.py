@@ -1401,6 +1401,22 @@ def register(app: FastAPI, d) -> None:
 
             if line_stays_home(d.platform.engine, session_id):
                 result = without_home_lines(result)
+        if str(result.get("summary") or "").strip():
+            # Idea 30-c: the run's words with their figures linked from the
+            # record its runs wrote, for the page that composes the run's line
+            # itself (``summary`` stays the run's plain words).
+            from ...agents.outcome import linked_run_words
+            from ...core.db import session_scope as _scope
+            from ...core.models import Session as _Session
+
+            with _scope(d.platform.engine) as db:
+                row = db.get(_Session, session_id)
+                if row is not None:
+                    db.expunge(row)
+            if row is not None:
+                result["summary_linked"] = linked_run_words(
+                    d.platform.engine, row, str(row.summary or "").strip()[:2000], home=False,
+                )
         return result
 
     @app.get("/sessions/{session_id}/plan")

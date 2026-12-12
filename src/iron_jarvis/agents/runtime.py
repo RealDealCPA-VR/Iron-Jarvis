@@ -2383,6 +2383,13 @@ class AgentRuntime:
         #: (``ToolContext.shell_syntax``). Absent = the platform's own shell.
         #: Dropped when the run ends.
         self._shell_syntax: dict[str, str] = {}
+        #: Idea 30-c: session id -> the RUN's one record of what it read
+        #: (``documents/sources.SourceTurn``: the run's chat as its chat, the
+        #: run id as its turn), handed to every step's tool context so a read
+        #: in a run writes its figures' places as a read in a chat reply does
+        #: and the run's result can be linked from them. Dropped when the run
+        #: ends.
+        self._source_turns: dict[str, Any] = {}
         #: v1.473.0: whether a run may be given `tool_script` part way
         #: through (decided once at its start: not a helper, not a reviewer,
         #: room in a weak model's tool budget).
@@ -3391,6 +3398,7 @@ class AgentRuntime:
             self._auto_kept.pop(session.id, None)
             self._tainted.pop(session.id, None)
             self._shell_syntax.pop(session.id, None)  # v1.421.0 (A1)
+            self._source_turns.pop(session.id, None)  # idea 30-c
             self._script_armable.pop(session.id, None)  # v1.473.0
             # …and so are its cached file reads (D8): nothing reads them again.
             forget = getattr(getattr(self.p, "registry", None), "forget_session", None)
@@ -5959,6 +5967,27 @@ class AgentRuntime:
             if resolver is not None:
                 _risk_door.unregister_session(str(session.id), resolver, restore=previous)
 
+    def _source_turn_for(self, run: AgentRun, session: Session) -> Any:
+        """Idea 30-c: the run's ONE record of what it read, made at its first
+        step and kept until the run ends (``self._source_turns``): its chat
+        is the chat the run was asked in ("" for a run no chat waits on: its
+        rows are swept with the others that never got a chat), its turn the
+        run id. The figures of the run's result are linked from it when its
+        line comes home (``agents/outcome.linked_run_words``). None for the
+        chat lanes' own "chat" id (a chat reply brings its own)."""
+        sid = str(getattr(session, "id", "") or "")
+        if sid in ("", "chat"):
+            return None
+        from ..documents.sources import SourceTurn
+
+        turn = self._source_turns.get(sid)
+        if turn is None or turn.turn_id != str(run.id):
+            turn = SourceTurn(
+                thread_id=_chat_delivery.chat_thread_of(session), turn_id=str(run.id), engine=self.p.engine,
+            )
+            self._source_turns[sid] = turn
+        return turn
+
     def _risk_door_resolver(
         self, run: AgentRun, session: Session, agent_def: AgentDefinition, session_allow: set[str]
     ):
@@ -6669,6 +6698,9 @@ class AgentRuntime:
                 # the Jarvis browser (from the run's OWN options, written by
                 # its door; never a model argument). A rehearsal never is one.
                 jarvis_run=_jarvis_run_of(session) and not _rehearsal_of(session),
+                # Idea 30-c: the run's record of what it read (one per run,
+                # never from a model argument).
+                source_turn=self._source_turn_for(run, session),
             )
 
             # Leap 06-a: in a rehearsal a call the registry will HOLD never

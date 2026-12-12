@@ -7,6 +7,7 @@ reached through ``d`` (see the deps object built in create_app).
 from __future__ import annotations
 
 import asyncio
+import re
 
 from fastapi import FastAPI, HTTPException
 from sqlmodel import select
@@ -495,8 +496,28 @@ def register(app: FastAPI, d) -> None:
 
         ``start`` (v1.549.0, idea 30-a): a sheet's rows from this row on, so
         a figure's cell past the first 80 rows can be shown lit (the answer
-        says ``first_row``)."""
+        says ``first_row``).
+
+        ``links`` (idea 30-c): a document Iron Jarvis wrote keeps its
+        figures' links in the file beside it (``documents/doc_links``); the
+        ones for the file's bytes NOW, each checked against the record, so
+        the page draws them. A markdown file also gets ``linked_content``:
+        its text with those figures written as links (never in code)."""
         p = _preview_path(path)
+        out = _preview(p, sheet, start)
+        if out.get("kind") == "image":
+            return out
+        from ...documents import doc_links
+
+        links = doc_links.links_for(d.platform.engine, p)
+        out["links"] = links
+        if links and out.get("kind") == "markdown" and p.suffix.lower() in (".md", ".markdown"):
+            linked = doc_links.link_lines(str(out.get("content") or ""), links)
+            if linked != out.get("content"):
+                out["linked_content"] = linked
+        return out
+
+    def _preview(p: Path, sheet: str, start: int) -> dict[str, Any]:
         suffix = p.suffix.lower()
         base: dict[str, Any] = {"name": p.name, "path": str(p), "suffix": suffix}
         first = max(1, int(start or 1))
@@ -657,9 +678,45 @@ def register(app: FastAPI, d) -> None:
         if not is_canvas_file(p):
             raise HTTPException(status_code=422, detail="The canvas opens Word documents and markdown files.")
         try:
-            return blocks_of(p)
+            tree = blocks_of(p)
         except Exception as exc:  # noqa: BLE001
             raise HTTPException(status_code=422, detail=plain_failure("That file could not be read.", exc))
+        return _with_canvas_links(tree, p)
+
+    def _with_canvas_links(tree: dict[str, Any], p: Path) -> dict[str, Any]:
+        """Idea 30-c: the canvas's figure links, for the bytes the tree was
+        read from (its ``sha256``): each with the ``block`` it sits in, and a
+        markdown block's own lines as ``linked`` text (never in code)."""
+        from ...documents import doc_links
+
+        links = doc_links.links_for(d.platform.engine, p, sha=str(tree.get("sha256") or ""))
+        blocks = tree.get("blocks") or []
+        ids = {str(b.get("id") or "") for b in blocks}
+        spans: list[tuple[int, int, dict[str, Any]]] = []
+        if tree.get("kind") == "md":
+            for b in blocks:
+                m = re.fullmatch(r"l:(\d+)-(\d+)", str(b.get("id") or ""))
+                if m:
+                    spans.append((int(m.group(1)), int(m.group(2)), b))
+        placed: list[dict[str, Any]] = []
+        for f in links:
+            where = f.get("where") or {}
+            block = ""
+            if "paragraph" in where and f"p:{where['paragraph']}" in ids:
+                block = f"p:{where['paragraph']}"
+            elif "table" in where and f"t:{where['table']}" in ids:
+                block = f"t:{where['table']}"
+            elif "line" in where:
+                block = next((str(b["id"]) for a, z, b in spans if a <= int(where["line"]) <= z), "")
+            if block:
+                placed.append({**f, "block": block})
+        for a, _z, b in spans:
+            mine = [f for f in placed if f["block"] == b["id"]]
+            if mine:
+                linked = doc_links.link_lines(str(b.get("text") or ""), mine, first_line=a)
+                if linked != b.get("text"):
+                    b["linked"] = linked
+        return {**tree, "links": placed}
 
     @app.get("/documents/versions")
     def document_versions(path: str) -> dict[str, Any]:
@@ -699,6 +756,8 @@ def register(app: FastAPI, d) -> None:
                 tree = blocks_of(copy)
             except Exception as exc:  # noqa: BLE001
                 raise HTTPException(status_code=422, detail=plain_failure("That version could not be read.", exc))
+        # Idea 30-c: the links kept beside the file for THESE bytes, if any.
+        tree = _with_canvas_links({**tree, "kind": tree.get("kind")}, Path(v.path))
         return {**tree, "path": v.path, "name": Path(v.path).name, "version": v.n}
 
     @app.post("/documents/versions/{version_id}/restore")

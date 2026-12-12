@@ -178,6 +178,40 @@ def get_marks(engine: Any, ids: "list[str]", *, cap: int = MAX_LOOKUP) -> "list[
     return [found[i] for i in wanted if i in found]
 
 
+#: The most rows one run's words are linked from (idea 30-c).
+MAX_TURN_LOOKUP = 20_000
+
+
+def marks_of_turns(engine: Any, turn_ids: "Iterable[str]", keys: "Iterable[str]", *,
+                   cap: int = MAX_TURN_LOOKUP) -> "list[dict[str, Any]]":
+    """Idea 30-c: the rows the turns ``turn_ids`` (an agent run's id is its
+    turn) wrote of the figures ``keys``, oldest first, as the reply linker
+    takes them (``id``, ``key``, ``path``, ``kind``, ``locator``). Only those
+    figures are read, however much the runs read."""
+    turns = [str(t) for t in dict.fromkeys(turn_ids) if t]
+    wanted = [str(k) for k in dict.fromkeys(keys) if k]
+    if not turns or not wanted or not ensure_table(engine):
+        return []
+    out: list[dict[str, Any]] = []
+    with session_scope(engine) as db:
+        for t0 in range(0, len(turns), 200):
+            for k0 in range(0, len(wanted), 400):
+                rows = db.exec(
+                    select(SourceMark)
+                    .where(SourceMark.turn_id.in_(turns[t0:t0 + 200]),  # type: ignore[attr-defined]
+                           SourceMark.key.in_(wanted[k0:k0 + 400]))  # type: ignore[attr-defined]
+                    .order_by(SourceMark.created_at, SourceMark.id)  # type: ignore[arg-type]
+                    .limit(max(1, int(cap)) - len(out))
+                ).all()
+                for r in rows:
+                    m = as_dict(r)
+                    out.append({"id": m["id"], "key": m["key"], "path": m["path"], "kind": m["kind"],
+                                "locator": m["locator"]})
+                if len(out) >= cap:
+                    return out
+    return out
+
+
 def drop_thread(db: Any, thread_id: str) -> None:
     """Remove a deleted chat's rows (not the kept ones), inside the caller's
     transaction."""
@@ -218,6 +252,6 @@ def home_turn(engine: Any, turn_id: str, thread_id: str) -> int:
 
 
 __all__ = [
-    "MAX_INPUT_LOOKUP", "MAX_LOOKUP", "ORPHAN_DAYS", "SourceMark", "as_dict", "drop_kept_paths", "drop_thread", "ensure_table",
-    "get_marks", "home_turn", "new_mark_id", "write_marks",
+    "MAX_INPUT_LOOKUP", "MAX_LOOKUP", "MAX_TURN_LOOKUP", "ORPHAN_DAYS", "SourceMark", "as_dict", "drop_kept_paths",
+    "drop_thread", "ensure_table", "get_marks", "home_turn", "marks_of_turns", "new_mark_id", "write_marks",
 ]

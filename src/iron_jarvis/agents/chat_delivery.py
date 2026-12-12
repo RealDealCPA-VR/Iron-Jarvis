@@ -232,6 +232,36 @@ def low_trust_receipt(engine: Any, session_ids: Any) -> "dict[str, Any] | None":
     return None
 
 
+def _plain_words(line: dict[str, Any]) -> dict[str, Any]:
+    """The line with any figure link a model wrote turned back into its
+    words (idea 30-c: a report and a phone conversation carry words only)."""
+    from ..documents.sources import has_figure_link, strip_model_links
+
+    content = line.get("content")
+    if isinstance(content, str) and has_figure_link(content):
+        return {**line, "content": strip_model_links(content)}
+    return line
+
+
+def _linked_line(engine: Any, session: Any, thread_id: str, line: dict[str, Any]) -> dict[str, Any]:
+    """Idea 30-c: the run's line with its figures linked from the record its
+    runs wrote (``outcome.linked_run_words``), as a chat reply's are. Only
+    the run's own words (a fixed sentence has none); a phone conversation
+    gets the words without any link."""
+    content = line.get("content")
+    summary = str(getattr(session, "summary", "") or "").strip()
+    if not isinstance(content, str) or not summary or content != summary:
+        return _plain_words(line)
+    from ..comm import report_phone as _report_phone
+
+    if _report_phone.is_phone_chat(engine, thread_id):
+        return _plain_words(line)
+    from .outcome import linked_run_words
+
+    linked = linked_run_words(engine, session, content)
+    return {**line, "content": linked} if linked != content else line
+
+
 def deliver_session_line(
     engine: Any,
     session: Any,
@@ -327,7 +357,7 @@ def deliver_session_line(
                     rest = shape.words_after_mark(getattr(session, "summary", ""))
                     line = line_for_session(session, result, who, chat_local_only=chat_local_only,
                                             words=rest or str(getattr(session, "summary", "") or ""))
-            out = _write_report(engine, event_bus, thread_id, line, source, platform=platform)
+            out = _write_report(engine, event_bus, thread_id, _plain_words(line), source, platform=platform)
             if full and kind in _report_shape().REPORT_WHEN_KINDS and (
                 (out.get("appended") or 0) + (out.get("folded") or 0) > 0
             ):
@@ -337,7 +367,7 @@ def deliver_session_line(
                 )
             return out
         out = _chat_append.append_to_chat_thread(
-            engine, thread_id, [line], event_bus=event_bus, who=who
+            engine, thread_id, [_linked_line(engine, session, thread_id, line)], event_bus=event_bus, who=who
         )
         if out.get("refused"):
             # Next leaps 41-d: the run a handed-over coding session started
@@ -345,7 +375,7 @@ def deliver_session_line(
             # its hand-over names).
             from .hand_over_code import deliver_run_line
 
-            if deliver_run_line(engine, session, thread_id, line):
+            if deliver_run_line(engine, session, thread_id, _plain_words(line)):
                 return {**out, "ok": True, "refused": False, "why": "", "appended": 1}
         return out
     except Exception as exc:  # noqa: BLE001 — a delivery miss must never fail a finalize

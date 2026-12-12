@@ -31,6 +31,7 @@ from ..tools.base import (
     unwritable_workspace_error,
 )
 from ..tools.undo import make_file_descriptor, revert_workspace_file, sha256_bytes
+from . import doc_links as _doc_links
 from .lint import lint_document
 from .pdf_markdown import MARKITDOWN_SUFFIXES, document_to_markdown
 from .readers import SUPPORTED_READ, _decode_bytes, extract_text
@@ -503,14 +504,21 @@ class WriteDocumentTool(Tool):
         return await asyncio.to_thread(_capture)
 
     async def revert(self, undo: dict[str, Any], ctx: ToolContext) -> ToolResult:
-        return await revert_workspace_file(undo, ctx)
+        res = await revert_workspace_file(undo, ctx)
+        if res.ok:
+            # Idea 30-c: the figure links beside the file follow the Undo.
+            await asyncio.to_thread(_doc_links.after_undo_of, undo, ctx)
+        return res
 
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         # Fold the flat `theme` shortcut into the options dict; with neither,
         # options stays None and the writer takes its exact legacy path.
-        opts = dict(args["options"]) if isinstance(args.get("options"), dict) else {}
+        # Idea 30-c (D-30.2): a figure link a model put in the content or the
+        # options is turned back into its words: the file holds none.
+        opts = _doc_links.clean(dict(args["options"])) if isinstance(args.get("options"), dict) else {}
         if str(args.get("theme") or "").strip():
             opts["theme"] = str(args["theme"]).strip()
+        content = _doc_links.clean(args["content"])
         warns: list[str] = []
         try:
             target = safe_path(ctx.workspace, args["path"])
@@ -521,7 +529,7 @@ class WriteDocumentTool(Tool):
             out = await asyncio.to_thread(
                 write_document,
                 target,
-                args["content"],
+                content,
                 kind=args.get("kind"),
                 options=opts or None,
                 warnings=warns,
@@ -578,16 +586,23 @@ class WriteDocumentTool(Tool):
         # workspace-relative name IS a bare filename whenever the output lands
         # in the workspace root, and the model relays it to the user verbatim.
         _abs = str(target.resolve())
+        # Idea 30-c: the figures this call wrote that the turn read (or worked
+        # out) keep their links in the file beside it (never in the file).
+        kept = await asyncio.to_thread(
+            _doc_links.keep, ctx, out, _doc_links.written_keys(content), writer=self.name,
+        )
         return ToolResult(
             ok=True,
             output=f"wrote {size} bytes to {_abs}"
             + ("".join(f"\nwarning: {w}" for w in warns))
             + sheet_line
-            + qa_line,
+            + qa_line
+            + _doc_links.kept_words(kept),
             data={
                 "path": rel,
                 "abs_path": _abs,
                 "bytes": size,
+                **({"figure_links": kept} if kept else {}),
                 **({"warnings": warns} if warns else {}),
                 **({"workbook": sheet_data} if sheet_data else {}),
                 **({"lint": lint} if lint is not None else {}),
