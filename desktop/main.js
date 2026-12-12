@@ -4718,7 +4718,13 @@ function watchQuickListening(win) {
 // stopped running and, while the answer is written out of sight, every
 // QUICK_TURN_POLL_MS (a page the idle timer or a crash destroyed says
 // nothing) — never the page's word alone. Nothing is checked while nothing
-// is being written out of sight.
+// is being written out of sight, with one exception: the page's word and
+// the record's end are not one moment (the daemon sets the status after the
+// lane's own wrap-up), so an end the page showed ON SCREEN (said while the
+// window is on screen, or the window shown after it was said) is SEEN
+// (`endSeen`): that answer shows no bar, and its record is asked, on screen
+// too, until it settles or QUICK_TURN_MISSES_MAX checks pass; that end gets
+// no dot, no notice and no flash.
 const QUICK_REMEMBER_MS = 30 * 60 * 1000;
 const QUICK_TURN_POLL_MS = 5000;
 //: A turn Iron Jarvis does not know this many checks in a row has no end to show.
@@ -4731,7 +4737,7 @@ const QUICK_READY_WORDS = "Your quick answer is ready";
 const QUICK_FAILED_WORDS = "Your quick answer could not finish";
 const QUICK_NOTICE_NO_KEY = "Open Quick Ask from the tray icon to read it.";
 //: The Quick Ask answer the hotkey shows: {turn, thread, running, outcome,
-//: unseen, at, misses, recheck}, or null.
+//: unseen, at, misses, recheck, pageEnded, endSeen}, or null.
 let quickChat = null;
 //: The chat the answer window's page last said it shows ("" = none, or unknown).
 let quickWindowThread = "";
@@ -4848,11 +4854,14 @@ function stopQuickFlash() {
 }
 
 //: Draw what 36-c shows now (only a change is drawn), and keep the check
-//: running only while an answer is being written out of sight.
+//: running only while an answer is being written out of sight, or while
+//: the record of an end already seen has not caught up (`endSeen`: the
+//: check goes on on screen too, bounded, and that answer never shows a bar).
 function quickSigns() {
   const c = quickChat;
   const onScreen = quickAnswerOnScreen();
-  const writing = !!(c && c.running && !onScreen);
+  const writing = !!(c && c.running && !c.endSeen && !onScreen);
+  const asking = !!(c && c.running && (c.endSeen || !onScreen));
   const dot = !!(c && c.unseen && !onScreen);
   if (writing !== quickProgressOn) {
     quickProgressOn = writing;
@@ -4862,10 +4871,10 @@ function quickSigns() {
     quickDotOn = dot;
     quickDotSign();
   }
-  if (writing && !_quickPollTimer) {
+  if (asking && !_quickPollTimer) {
     _quickPollTimer = setInterval(quickPollTick, QUICK_TURN_POLL_MS);
     if (_quickPollTimer && typeof _quickPollTimer.unref === "function") _quickPollTimer.unref();
-  } else if (!writing && _quickPollTimer) {
+  } else if (!asking && _quickPollTimer) {
     clearInterval(_quickPollTimer);
     _quickPollTimer = null;
   }
@@ -4965,8 +4974,9 @@ function quickNotice(c) {
 
 //: The remembered turn ended, as Iron Jarvis's record says (`status`): done,
 //: error / interrupted (could not finish), stopped, or "" (no end to show).
-//: Unseen (the window not on screen) a done or failed end gets the dot, and
-//: under the row its ONE notice and flash.
+//: Unseen (the window not on screen, and the page's end not seen on screen
+//: before the record said it: `endSeen`) a done or failed end gets the dot,
+//: and under the row its ONE notice and flash.
 function endQuickTurn(status, now) {
   const c = quickChat;
   if (!c || !c.running) return;
@@ -4974,7 +4984,7 @@ function endQuickTurn(status, now) {
   c.outcome =
     status === "done" ? "done" : status === "error" || status === "interrupted" ? "failed" : status === "stopped" ? "stopped" : "";
   c.at = now;
-  c.unseen = !quickAnswerOnScreen() && (c.outcome === "done" || c.outcome === "failed");
+  c.unseen = !c.endSeen && !quickAnswerOnScreen() && (c.outcome === "done" || c.outcome === "failed");
   if (c.unseen && quickAskNoticeOn()) quickNotice(c);
   armQuickForget();
   quickSigns();
@@ -4982,8 +4992,12 @@ function endQuickTurn(status, now) {
 
 //: Ask Iron Jarvis's record how the remembered turn stands. One question at a
 //: time; an answer for a turn no longer remembered changes nothing.
-//: `pageSaysDone`: the page said the turn stopped running, so a turn the
-//: record does not know has no end to show.
+//: `pageSaysDone`: the page said the turn stopped running just now (asked
+//: again if a question is already on its way). Once the page has said so
+//: (`pageEnded`), a turn the record does not know has no end to show. After
+//: an end SEEN on screen (`endSeen`) the record is only catching up: every
+//: check that does not settle it (still running, or no answer) counts, and
+//: QUICK_TURN_MISSES_MAX of them end it with nothing shown.
 function checkQuickTurn(pageSaysDone) {
   const c = quickChat;
   if (!c || !c.running) return;
@@ -5008,7 +5022,7 @@ function checkQuickTurn(pageSaysDone) {
       const r = res && typeof res === "object" ? res : {};
       const tid = quickId(r.thread_id);
       if (tid && !c.thread) c.thread = tid;
-      if (r.running === true) {
+      if (r.running === true && !c.endSeen) {
         c.misses = 0;
         c.at = Date.now(); // still being written: remembered while it is
         return;
@@ -5018,19 +5032,21 @@ function checkQuickTurn(pageSaysDone) {
         endQuickTurn(status, Date.now());
         return;
       }
-      c.misses += 1; // a record not settled yet
+      c.misses += 1; // a record not settled yet (or catching up with an end seen)
       if (c.misses >= QUICK_TURN_MISSES_MAX) endQuickTurn("", Date.now());
     })
     .catch((err) => {
       if (quickChat !== c || !c.running) return;
-      if (!/no such chat turn/i.test(String((err && err.message) || ""))) return; // not answered: asked again
+      const unknown = /no such chat turn/i.test(String((err && err.message) || ""));
+      if (!unknown && !c.endSeen) return; // not answered: asked again
       c.misses += 1;
-      if (pageSaysDone || c.misses >= QUICK_TURN_MISSES_MAX) endQuickTurn("", Date.now());
+      if ((unknown && c.pageEnded) || c.misses >= QUICK_TURN_MISSES_MAX) endQuickTurn("", Date.now());
     })
     .then(again, again);
 }
 
-//: Every QUICK_TURN_POLL_MS while an answer is written out of sight. A turn
+//: Every QUICK_TURN_POLL_MS while an answer is written out of sight, or an
+//: end already seen waits for its record (quickSigns). A turn
 //: nothing was heard of for QUICK_REMEMBER_MS (Iron Jarvis not answering) is
 //: let go.
 function quickPollTick() {
@@ -5056,14 +5072,32 @@ function noteQuickTurn(r, now) {
   let c = quickChat;
   if (!c || c.turn !== r.turn) {
     forgetQuickChat();
-    c = { turn: r.turn, thread: r.thread, running: true, outcome: "", unseen: false, at: now, misses: 0, recheck: false };
+    c = {
+      turn: r.turn,
+      thread: r.thread,
+      running: true,
+      outcome: "",
+      unseen: false,
+      at: now,
+      misses: 0,
+      recheck: false,
+      pageEnded: false,
+      endSeen: false,
+    };
     quickChat = c;
     quickTurnIds = [...quickTurnIds.filter((t) => t !== r.turn), r.turn].slice(-QUICK_TURN_IDS_MAX);
   } else if (!c.thread && r.thread) {
     c.thread = r.thread;
   }
   if (c.running) c.at = now;
-  if (c.running && !r.running) checkQuickTurn(true);
+  if (c.running && !r.running) {
+    // The page shows the end. On screen, that end is SEEN, however late the
+    // record says so (it is set after the lane's own wrap-up, and Iron
+    // Jarvis may be busy): no bar, no dot, no notice for it from now on.
+    c.pageEnded = true;
+    if (quickAnswerOnScreen()) c.endSeen = true;
+    checkQuickTurn(true);
+  }
   quickSigns();
 }
 
@@ -5077,16 +5111,22 @@ function quickAskTurn(event, raw) {
   return true;
 }
 
-//: The window is on screen: what waited is seen.
+//: The window is on screen: what waited is seen, and so is an end its page
+//: already showed while the record has not caught up yet. An answer not
+//: settled yet is asked about at once: a page opened again after the turn
+//: ended (the window was destroyed meanwhile) shows that end without naming
+//: the turn, and nothing else would ask while the window is on screen.
 function quickSeen() {
   const c = quickChat;
   if (c) {
     c.unseen = false;
     c.at = Date.now();
+    if (c.running && c.pageEnded) c.endSeen = true;
   }
   stopQuickFlash();
   armQuickForget();
   quickSigns();
+  if (c && c.running) checkQuickTurn(false);
 }
 
 //: The window left the screen (Esc, its close button, Continue): remembered

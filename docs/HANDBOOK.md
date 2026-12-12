@@ -142,14 +142,17 @@ back to it, it is there.
   tray (by the clock), and on the main window's taskbar button while that
   window is open. Point at the tray icon and it says **Your quick answer is
   ready**. An answer that could not finish gets the same dot: the chat says
-  what happened. An answer you stopped gets none.
+  what happened. An answer you stopped gets none, and so does one you saw
+  finish in the window, even if you close it straight after.
 - **Read it.** Press the Quick Ask key (Ctrl+Shift+Space) or the tray's
   **Quick Ask…**: the window opens on that answer, not on an empty box, and
   the dot goes. The key keeps showing that answer until you start a new
-  one, for half an hour after it was ready or you last looked at it. To ask
-  something else, press **New question** at the top of the window; asking
-  in the box, the talk key and **Continue in the main window** start over
-  too.
+  one, for half an hour after it was ready or you last looked at it. After
+  that half hour the dot goes too, even if you never looked, and the key
+  opens an empty box again; the answer is still in your chat list in the
+  main window. To ask something else, press **New question** at the top of
+  the window; asking in the box, the talk key and **Continue in the main
+  window** start over too.
 - **Quiet by default.** The dot is all you get unless you turn on **Tell me
   when a quick answer is ready** in Settings › Connections › Notifications
   (card **On this PC**), or ask in chat ("tell me when my quick answer is

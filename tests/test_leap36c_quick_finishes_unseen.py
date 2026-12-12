@@ -703,6 +703,214 @@ def test_only_the_record_ends_a_turn_and_a_silent_record_is_given_up_without_a_d
 
 
 # ---------------------------------------------------------------------------
+# An end seen on screen stays seen while the record catches up (review of
+# 36-c, round 1): the page's word and the record's end are not one moment.
+# The daemon sets a turn's status in `_drive`'s finally, after the lane's own
+# finally, so the page can say "stopped" (an error frame, a Stop) while the
+# record still says running, or while Iron Jarvis does not answer at all.
+# Every order of that kind ends the same way: no moving bar, no dot, no
+# notice, no flash for an answer whose end the user saw.
+# ---------------------------------------------------------------------------
+
+_SEEN_END = (
+    _STUBS
+    + """
+(async () => {
+  const out = {};
+  // The row is ON: a wrong "unseen" would show a notice and a flash too.
+  FILES["HOME/config.toml"] = "quick_ask_notice = true\\n";
+  const count = () => ({
+    bars: progress.filter((p) => p === 2).length,
+    dots: overlay.filter((o) => o[0] === "D/assets/ready-dot.png").length,
+    trayDots: images.filter((p) => p === "D/assets/tray-ready.png").length,
+    notices: notices.length,
+    flashes: flashes.filter((f) => f === true).length,
+  });
+  const since = (b) => {
+    const n = count();
+    return {
+      bars: n.bars - b.bars, dots: n.dots - b.dots, trayDots: n.trayDots - b.trayDots,
+      notices: n.notices - b.notices, flashes: n.flashes - b.flashes,
+    };
+  };
+  const state = () => ({ running: quickChat ? quickChat.running : null, polling: liveIntervals().length });
+  const running = (id) => ({ turn_id: id, status: "running", running: true, thread_id: "h" });
+  const ended = (id, status) => ({ turn_id: id, status, running: false, thread_id: "h" });
+
+  // 1. The record a moment behind an error the page showed on screen: then
+  //    the record says error, then the window is closed, then a check.
+  let win = ask();
+  let b = count();
+  say(win, "x1", "h1", true);
+  turns.x1 = running("x1");
+  say(win, "x1", "h1", false);
+  await flush();
+  out.lagOnScreen = state();
+  turns.x1 = ended("x1", "error");
+  win.hide();
+  out.lagHidden = { ...since(b), ...state() };
+  await tickPolls();
+  out.lag = { ...since(b), ...state(), overlay: last(overlay) };
+
+  // 2. Iron Jarvis not answering at the page's word; done later.
+  win = ask();
+  b = count();
+  say(win, "x2", "h2", true);
+  turns.x2 = "down";
+  say(win, "x2", "h2", false);
+  await flush();
+  out.downOnScreen = state();
+  turns.x2 = ended("x2", "done");
+  win.hide();
+  out.downHidden = { ...since(b), ...state() };
+  await tickPolls();
+  out.down = { ...since(b), ...state() };
+
+  // 3. Stop pressed on screen, the record a moment behind.
+  win = ask();
+  b = count();
+  say(win, "x3", "h3", true);
+  turns.x3 = running("x3");
+  say(win, "x3", "h3", false);
+  await flush();
+  turns.x3 = ended("x3", "stopped");
+  win.hide();
+  out.stopHidden = { ...since(b), ...state() };
+  await tickPolls();
+  out.stop = { ...since(b), ...state() };
+
+  // 4. Finished out of sight with the record behind, then LOOKED AT before
+  //    the record settled, closed again, and only then settled: seen.
+  win = ask();
+  say(win, "x4", "h4", true);
+  win.hide();
+  turns.x4 = running("x4");
+  say(win, "x4", "h4", false);
+  await flush();
+  win.show();
+  await flush(); // the check the window's showing asks lands: still running
+  b = count();
+  out.lookedOnScreen = state();
+  win.hide();
+  out.lookedHidden = { ...since(b), ...state() };
+  turns.x4 = ended("x4", "done");
+  await tickPolls();
+  out.looked = { ...since(b), ...state() };
+
+  // 5. The asking is bounded: a record that never settles after an end seen
+  //    on screen is given up after QUICK_TURN_MISSES_MAX checks (the page's
+  //    word was the first), with nothing shown; the same for silence.
+  win = ask();
+  b = count();
+  say(win, "x5", "h5", true);
+  turns.x5 = running("x5");
+  say(win, "x5", "h5", false);
+  await flush();
+  for (let i = 0; i < QUICK_TURN_MISSES_MAX - 2; i++) await tickPolls();
+  out.boundBefore = state();
+  await tickPolls();
+  out.bound = { ...since(b), ...state() };
+  win.hide();
+  out.boundHidden = { ...since(b), ...state() };
+  win = ask();
+  b = count();
+  say(win, "x6", "h6", true);
+  turns.x6 = "down";
+  say(win, "x6", "h6", false);
+  await flush();
+  for (let i = 0; i < QUICK_TURN_MISSES_MAX - 2; i++) await tickPolls();
+  out.silentBefore = state();
+  await tickPolls();
+  out.silent = { ...since(b), ...state() };
+
+  // 6. NOT seen: finished out of sight with the record behind, and settled
+  //    before anyone looked: the dot, and (the row on) one notice and a flash.
+  win = ask();
+  say(win, "x7", "h7", true);
+  win.hide();
+  b = count();
+  turns.x7 = running("x7");
+  say(win, "x7", "h7", false);
+  await flush();
+  out.unseenLag = state();
+  await tickPolls();
+  turns.x7 = ended("x7", "done");
+  await tickPolls();
+  out.unseen = { ...since(b), ...state(), overlay: last(overlay) };
+
+  // 7. The window was destroyed while the answer was written, the record
+  //    settled between two checks, and the key opened the chat again: the
+  //    new page shows the end without naming the turn (it is over, so it is
+  //    not rejoined). Seen; closed again, nothing comes.
+  win = ask();
+  say(win, "x8", "h8", true);
+  win.hide();
+  win.destroy();
+  turns.x8 = running("x8");
+  await tickPolls();
+  turns.x8 = ended("x8", "done");
+  toggleSpotlight();
+  const again = built[built.length - 1];
+  again.webContents.emit("did-finish-load");
+  b = count();
+  say(again, "", "h8", false);
+  await flush();
+  out.reopenedOnScreen = { ...state(), loaded: again.webContents.loaded.slice(), visible: again.visible };
+  again.hide();
+  await tickPolls();
+  out.reopened = { ...since(b), ...state() };
+  console.log(JSON.stringify(out));
+})();
+"""
+)
+
+
+@requires_node
+def test_an_end_seen_on_screen_stays_seen_while_the_record_catches_up(tmp_path):
+    out = _run(_SEEN_END.replace("__LIFTED__", _lifted()), tmp_path, "seen_end")
+    nothing = {"bars": 0, "dots": 0, "trayDots": 0, "notices": 0, "flashes": 0}
+    # 1. The record still says running when the page says it stopped on
+    # screen: the record is asked again, ON screen, until it settles.
+    assert out["lagOnScreen"] == {"running": True, "polling": 1}
+    # Closed meanwhile: no moving bar for an answer already read.
+    assert out["lagHidden"] == {**nothing, "running": True, "polling": 1}
+    # Settled as an error: seen, so no dot, no notice, no flash; the check stops.
+    assert out["lag"] == {**nothing, "running": False, "polling": 0, "overlay": "none"}
+    # 2. Iron Jarvis silent at the page's word, done later: the same.
+    assert out["downOnScreen"] == {"running": True, "polling": 1}
+    assert out["downHidden"] == {**nothing, "running": True, "polling": 1}
+    assert out["down"] == {**nothing, "running": False, "polling": 0}
+    # 3. A Stop, the record a moment behind: no bar for a stopped answer.
+    assert out["stopHidden"] == {**nothing, "running": True, "polling": 1}
+    assert out["stop"] == {**nothing, "running": False, "polling": 0}
+    # 4. Looked at after it finished, before the record settled: seen.
+    assert out["lookedOnScreen"] == {"running": True, "polling": 1}
+    assert out["lookedHidden"] == {**nothing, "running": True, "polling": 1}
+    assert out["looked"] == {**nothing, "running": False, "polling": 0}
+    # 5. Bounded: QUICK_TURN_MISSES_MAX checks, then given up with nothing shown.
+    assert out["boundBefore"] == {"running": True, "polling": 1}
+    assert out["bound"] == {**nothing, "running": False, "polling": 0}
+    assert out["boundHidden"] == {**nothing, "running": False, "polling": 0}
+    assert out["silentBefore"] == {"running": True, "polling": 1}
+    assert out["silent"] == {**nothing, "running": False, "polling": 0}
+    # 6. Not seen: the record's late end still brings the dot, the notice
+    # (the row is on) and the flash, once.
+    assert out["unseenLag"] == {"running": True, "polling": 1}
+    assert out["unseen"] == {
+        "bars": 0, "dots": 1, "trayDots": 1, "notices": 1, "flashes": 1,
+        "running": False, "polling": 0,
+        "overlay": ["D/assets/ready-dot.png", "Your quick answer is ready"],
+    }
+    # 7. Opened again on its chat after the record settled between checks:
+    # asked the moment it is on screen, so that end is seen.
+    assert out["reopenedOnScreen"] == {
+        "running": False, "polling": 0,
+        "loaded": ["http://localhost:8788/chat?thread=h8&compact=1&popout=1"], "visible": True,
+    }
+    assert out["reopened"] == {**nothing, "running": False, "polling": 0}
+
+
+# ---------------------------------------------------------------------------
 # The microphone's sign and the dot share the button and the tray
 # ---------------------------------------------------------------------------
 
@@ -926,9 +1134,12 @@ def test_the_hotkey_the_window_the_main_window_and_the_handlers_are_wired():
     notice = _lift("function quickNotice(").replace("new Notification({ title, body })", "")
     for word in ("thread", "title:", "c.turn", "fetch", "daemonRequest"):
         assert word not in notice, word
-    # The record is asked only while an answer is written out of sight.
+    # The record is asked only while an answer is written out of sight, or
+    # while an end already seen waits for its record (no bar for that one).
     signs = _lift("function quickSigns(")
-    assert "const writing = !!(c && c.running && !onScreen);" in signs
+    assert "const writing = !!(c && c.running && !c.endSeen && !onScreen);" in signs
+    assert "const asking = !!(c && c.running && (c.endSeen || !onScreen));" in signs
+    assert "if (asking && !_quickPollTimer) {" in signs
     assert "setInterval(quickPollTick, QUICK_TURN_POLL_MS)" in signs
 
 
