@@ -450,15 +450,34 @@ def _type_docx(path: Path, block: str, text: str, row: Any, column: Any) -> "tup
     if unit.kind == "paragraph":
         if row is not None or column is not None:
             raise TypedEditRefused(GONE, code="no_block")
+        said = paragraph_text(unit.el)
         changed = set_paragraph_text(unit.el, text)
-        what = f"a paragraph ({block})"
+        words = (
+            f"typed into a paragraph ({_quoted(text)})" if text.strip()
+            else f"emptied a paragraph (it said {_quoted(said)})"
+        )
     else:
         tc = _cell(unit.el, row, column)
         changed = set_cell_text(tc, text)
-        what = f"a table ({block}), row {int(row)}, column {int(column)}"
+        tables = [u for u in units if u.kind == "table"]
+        which = "the table" if len(tables) == 1 else f"table {tables.index(unit) + 1}"
+        words = f"typed into {which}, row {int(row)}, column {int(column)}"
     if not changed:
         return None
-    return (doc, units, before_xml, parts_before, skeleton), what
+    return (doc, units, before_xml, parts_before, skeleton), words
+
+
+#: 34-b review: how much of a paragraph its version's words quote.
+QUOTE_CHARS = 40
+
+
+def _quoted(text: str) -> str:
+    """A paragraph in a version's words: its first words, in quotes, on one
+    line (a user reads words, never a block id)."""
+    one = " ".join(str(text or "").split())
+    if len(one) > QUOTE_CHARS:
+        one = one[:QUOTE_CHARS].rstrip() + "…"
+    return f'"{one}"'
 
 
 def _md_block(path: Path, block: str) -> str:
@@ -539,7 +558,7 @@ def type_into(
             planned = _type_docx(p, block, typed, row, column)
             if planned is None:
                 return {"changed": False, "path": str(p), "sha256": base, "version": None, "words": ""}
-            (doc, units, before_xml, parts_before, skeleton), what = planned
+            (doc, units, before_xml, parts_before, skeleton), words = planned
             _keep_first(engine, home, p)
             try:
                 scoped_docx_edit(p, p, doc, units, [block], before_xml, parts_before, skeleton)
@@ -551,14 +570,13 @@ def type_into(
             if _md_block(p, block) == typed.rstrip("\n"):
                 return {"changed": False, "path": str(p), "sha256": base, "version": None, "words": ""}
             first, last = block[2:].split("-")
-            what = f"line {first}" if first == last else f"lines {first} to {last}"
+            words = "typed into " + (f"line {first}" if first == last else f"lines {first} to {last}")
             _keep_first(engine, home, p)
             try:
                 edit_markdown(p, p, [{"op": "replace_block", "block": block, "markdown": typed}], [block])
             except ScopeError as exc:
                 raise TypedEditRefused(OUTSIDE, code="refused") from exc
         data = p.read_bytes()
-        words = f"typed into {what}"
         kept = versions.record(engine, home, p, data, made_by="you", words=words)
     return {
         "changed": True,

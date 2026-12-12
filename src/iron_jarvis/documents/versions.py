@@ -9,8 +9,9 @@ changed since, counts as yours), the chat turn, and one line of what changed.
 
 * The first version is the file as it was before the first change on the
   canvas. A file changed somewhere else since its last version (in Word, by
-  an Undo) gets a version of its own before the next change, so nothing is
-  ever lost by stepping back.
+  an Undo, by a change Jarvis made from the chat to the whole file) gets a
+  version of its own before the next change, so nothing is ever lost by
+  going back. Its words say only "changed outside the canvas".
 * Restoring a version writes its copy back (``atomic_write_bytes``) as a NEW
   version, so a restore can itself be undone by restoring the one before.
 * D-34.1: the last 50 versions of each document, and none older than 30
@@ -33,6 +34,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import os
+import re
 import shutil
 import threading
 from datetime import datetime, timedelta
@@ -57,9 +59,18 @@ MAX_COPY_BYTES = 200 * 1024 * 1024
 MADE_BY = ("jarvis", "you")
 
 #: 34-b: the words of a kept state nobody on the canvas made: the file before
-#: its first change here, and the file as it was found changed since.
+#: its first change here, and the file as it was found changed since. 34-b
+#: review: only what is known. Another program, an Undo and a change Jarvis
+#: makes from the chat to the whole file all change it without a version, and
+#: nothing records which of them it was.
 FIRST_WORDS = "as it was before the first change here"
-CHANGED_WORDS = "changed outside the canvas (in another program, or by an Undo)"
+CHANGED_WORDS = "changed outside the canvas"
+
+#: 34-b review: the block ids a version's words may carry (a change Jarvis
+#: made says "replaced a table (t:1) with 2 tables", a markdown one "replaced
+#: l:3-5 with 4 lines"). A user reads words, never ids (``plain_words``).
+_IDS_IN_BRACKETS = re.compile(r"\s*\((?:[ptx]:[1-9]\d{0,5})(?:,\s*[ptx]:[1-9]\d{0,5})*\)")
+_MD_LINES_ID = re.compile(r"(?<![\w:])l:([1-9]\d{0,6})-([1-9]\d{0,6})(?![\w-])")
 
 #: 34-b: what a restore says when Word has the document open.
 RESTORE_IN_WORD = (
@@ -154,6 +165,21 @@ def as_dict(v: DocVersion) -> "dict[str, Any]":
     return _row(v)
 
 
+def plain_words(words: str) -> str:
+    """34-b review: a version's words as a user reads them, with no block id
+    in them: "replaced a table (t:1) with 2 tables" reads "replaced a table
+    with 2 tables", "replaced l:3-5 with 4 lines" reads "replaced lines 3 to 5
+    with 4 lines". Every reader of a version (the canvas's Versions list and
+    version line, ``document_versions``) gets them through :func:`_row`, rows
+    kept before this release included; the row itself keeps what was written."""
+
+    def lines(m: "re.Match[str]") -> str:
+        a, b = m.group(1), m.group(2)
+        return f"line {a}" if a == b else f"lines {a} to {b}"
+
+    return _MD_LINES_ID.sub(lines, _IDS_IN_BRACKETS.sub("", str(words or "")))
+
+
 def _row(v: DocVersion) -> "dict[str, Any]":
     return {
         "id": v.id,
@@ -161,7 +187,7 @@ def _row(v: DocVersion) -> "dict[str, Any]":
         "sha256": v.sha256,
         "size": v.size,
         "made_by": v.made_by,
-        "words": v.words,
+        "words": plain_words(v.words),
         "created_at": v.created_at.isoformat() if v.created_at else "",
     }
 

@@ -555,7 +555,7 @@ class DocumentVersionsTool(Tool):
         lines += [f"- {_version_words(r)}" for r in rows]
         lines.append(
             f"The file holds version {now} now." if now
-            else f"The file changed after version {rows[-1].get('n')} (in another program, or by an Undo)."
+            else f"The file changed after version {rows[-1].get('n')}, outside the canvas."
         )
         data: dict[str, Any] = {"path": str(source), "versions": rows, "current_n": now}
         if args.get("compare") not in (None, ""):
