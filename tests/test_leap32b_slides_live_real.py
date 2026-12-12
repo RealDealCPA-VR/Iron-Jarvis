@@ -186,11 +186,31 @@ def test_notes_a_copy_a_new_slide_and_a_move_are_undone_together(deck, tmp_path)
     assert str(notes) == "Talk about the plan"
 
 
+def test_a_copy_whose_look_was_changed_since_is_left_by_undo(deck, tmp_path):
+    """The copy's words stay as they were; its title is made bold and it
+    moves a little. Undo puts the notes back and leaves the copy."""
+    pres, path = deck
+    ids = _ids(pres)
+    out = _apply(path, [{"op": "set_notes", "slide": 2, "expect": "Talk about the plan", "text": "Two minutes"},
+                        {"op": "duplicate_slide", "slide": 2, "expect": "Plan"}], tmp_path)
+    assert out["ok"], out
+    copy = pres.Slides(3)
+    assert int(copy.SlideID) not in ids
+    copy.Shapes(1).TextFrame.TextRange.Font.Bold = -1
+    copy.Shapes(2).Left = float(copy.Shapes(2).Left) + 12
+    back = ask({"op": "restore", "undo_path": out["_undo"]})
+    assert back["ok"] and back["restored"] == 1, back
+    assert back["left"] == ["step 2: the slide it added was changed since, so it was left in the deck"], back
+    assert int(pres.Slides.Count) == 4 and int(pres.Slides(3).SlideID) == int(copy.SlideID)
+    notes = pres.Slides.FindBySlideID(ids[1]).NotesPage.Shapes.Placeholders(2).TextFrame.TextRange.Text
+    assert str(notes) == "Talk about the plan"
+
+
 def test_a_removal_keeps_a_copy_first_and_leaves_the_decks_place_alone(deck, tmp_path):
     pres, path = deck
     copy = tmp_path / "copies" / "Live Deck.pptx"
     copy.parent.mkdir()
-    out = _apply(path, [{"op": "delete_slide", "slide": 3, "expect": "Thanks"}], tmp_path, copy_path=str(copy))
+    out = _apply(path, [{"op": "delete_slide", "slide": 3, "id": _ids(pres)[2], "expect": "Thanks"}], tmp_path, copy_path=str(copy))
     assert out["ok"], out
     assert int(pres.Slides.Count) == 2 and copy.is_file() and copy.stat().st_size > 1000
     assert str(pres.FullName) == path, "SaveCopyAs leaves the deck's own place and name alone"
@@ -202,6 +222,7 @@ def test_a_removal_keeps_a_copy_first_and_leaves_the_decks_place_alone(deck, tmp
 def test_a_mixed_call_with_a_removal_is_refused_before_anything_changes(deck, tmp_path):
     pres, path = deck
     out = _apply(path, [{"op": "set_notes", "slide": 2, "expect": "Talk about the plan", "text": "x"},
-                        {"op": "delete_slide", "slide": 3, "expect": "Thanks"}], tmp_path, copy_path=str(tmp_path / "c.pptx"))
+                        {"op": "delete_slide", "slide": 3, "id": _ids(pres)[2], "expect": "Thanks"}], tmp_path,
+                       copy_path=str(tmp_path / "c.pptx"))
     assert not out["ok"] and out["code"] == "bad_step" and int(pres.Slides.Count) == 3
     assert not (tmp_path / "c.pptx").exists()

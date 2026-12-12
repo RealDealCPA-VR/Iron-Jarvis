@@ -144,19 +144,26 @@ PowerPoint. The chat lists the change with **Undo**.
   first words), a slide's speaker notes, a copy of a slide right after it, a
   new slide with a layout the deck has, and a slide's place. It asks before it
   changes anything, like any other change, and a change of the words of more
-  than three shapes always shows its card first, even when you allowed changes
-  for the chat.
+  than three shapes shows its card first even when you allowed changes for the
+  chat (**Don't ask** skips it).
 - **All or nothing, and never saved.** If one part cannot be made, the parts
   before it are put back and you are told nothing was changed. The deck then
   has unsaved changes; you save it in PowerPoint.
 - **Undo.** Press Undo on the change in the chat. It writes the words back with
-  their look (fonts, bullets, levels) and takes away a slide it added or copied,
-  but only where the deck is still exactly as the change left it. A slide you
-  have written on since, or words you changed, are left as you made them, and
-  you are told which.
+  their look (fonts, bullets, levels) only while they still read as the change
+  left them, and takes away a slide it added or copied only while that slide
+  still reads as the change left it: its words, their fonts and colours, each
+  shape's place, size, fill, outline and effects, a table's cells, its notes
+  and its background. What you changed of that since is left as you made it,
+  and you are told which. A copied slide that holds a chart, SmartArt, a video
+  or an embedded object stays too: Jarvis cannot check it for changes, so it
+  tells you, and you remove it in PowerPoint if you do not want it.
 - **Removing a slide cannot be undone.** Jarvis asks every time, the card says
   so, and a copy of the whole deck as it was is kept first on this PC for two
-  weeks. A removal is always a change of its own, never mixed with others.
+  weeks (never over an earlier copy). A removal is always a change of its own,
+  never mixed with others, and is tied to the very slide Jarvis looked at, not
+  only to its number and title, so a different slide that took its place is
+  never removed.
 - **What it will not change.** Tables, charts, SmartArt, pictures, grouped
   shapes, words that hold a link, the slide number, date and footer PowerPoint
   fills in, a deck open read-only or marked as final, and one in Protected View
@@ -5034,8 +5041,8 @@ letter I have open in Word" or, while Word is open, "this paragraph".
 
 - Jarvis reads what you selected and the paragraphs around it, then asks
   before it changes anything, like any other change. A change of more than
-  three paragraphs always shows its card first, even when you allowed
-  changes for the chat.
+  three paragraphs shows its card first even when you allowed changes for
+  the chat (**Don't ask** skips it).
 - It changes the text in place and keeps its look: the paragraph's style and
   its formatting stay. It can also add a paragraph after one, set a heading
   style, or change one table cell.

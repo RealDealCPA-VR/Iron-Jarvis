@@ -1428,7 +1428,8 @@ def deck_stem(name: str) -> str:
 def check_slide_steps(ops: Any) -> "list[dict]":
     """PowerPoint's steps, checked for shape before PowerPoint is asked
     anything. A removal is a call of its own (it cannot be undone; every other
-    step can). Two steps on the same text, notes or slide are refused. Pure."""
+    step can) and gives its slide's id; any step may. Two steps on the same
+    text, notes or slide are refused. Pure."""
     if not isinstance(ops, list) or not ops:
         raise Refusal("give at least one step in 'ops'", "bad_step")
     if len(ops) > MAX_OPS:
@@ -1441,6 +1442,14 @@ def check_slide_steps(ops: Any) -> "list[dict]":
         step: dict[str, Any] = {"op": kind, "n": n, "slide": _int(op, "slide", n, least=0 if kind == "add_slide" else 1)}
         # A new slide at the start goes after no slide, so there is nothing to expect.
         step["expect"] = "" if kind == "add_slide" and step["slide"] == 0 and op.get("expect") is None else _str(op, "expect", n)
+        # The slide's id from the look ties the step to the slide that was
+        # read, not only to its number and title (two slides may share a
+        # title, or have none). A removal cannot be undone, so it must give it.
+        if kind in REMOVE_OPS and op.get("id") is None:
+            raise Refusal(f"step {n} (delete_slide) needs 'id': the slide's id from the look. A removal cannot be undone, "
+                          "so it names its slide by its id as well as its number and title.", "bad_step")
+        if op.get("id") is not None and step["slide"] >= 1:
+            step["id"] = _int(op, "id", n, least=1)
         if kind == "set_text":
             shape = op.get("shape")
             step["shape"] = shape.strip() if isinstance(shape, str) and shape.strip() else _int(op, "shape", n, least=1)
@@ -1801,13 +1810,167 @@ def _shape_by_id(slide: Any, shid: int) -> Any:
     return None
 
 
+#: What the "changed since" print reads of a shape besides its words: its
+#: kind, place, size, turn, flips, whether it shows and its place in the stack.
+PPT_SHAPE_KEYS = ("Type", "Left", "Top", "Width", "Height", "Rotation", "HorizontalFlip", "VerticalFlip", "Visible",
+                  "ZOrderPosition")
+PPT_COLOR_KEYS = ("Type", "RGB", "ObjectThemeColor", "Brightness")
+PPT_FILL_KEYS = ("Visible", "Type", "Transparency", "GradientStyle", "TextureType")
+PPT_LINE_KEYS = ("Visible", "Weight", "DashStyle", "Style", "Transparency")
+PPT_PICTURE_KEYS = ("CropLeft", "CropTop", "CropRight", "CropBottom", "Brightness", "Contrast", "ColorType", "TransparentBackground")
+PPT_FRAME_KEYS = ("MarginLeft", "MarginRight", "MarginTop", "MarginBottom", "WordWrap", "AutoSize", "VerticalAnchor", "Orientation")
+PPT_SHOW_KEYS = ("Hidden", "EntryEffect", "Duration", "AdvanceOnClick", "AdvanceOnTime", "AdvanceTime")
+#: A shape's effects: shadow, glow, soft edges, reflection, 3-D.
+PPT_EFFECTS = (("Shadow", ("Visible", "OffsetX", "OffsetY", "Blur", "Size", "Transparency")), ("Glow", ("Radius", "Transparency")),
+               ("SoftEdge", ("Type", "Radius")), ("Reflection", ("Type",)),
+               ("ThreeD", ("Visible", "BevelTopType", "BevelBottomType", "Depth", "PresetMaterial", "PresetLighting")))
+#: The kinds of shape (PowerPoint's msoShapeType) whose whole content the
+#: print reads: a shape, callout, freeform, group (item by item), line,
+#: picture, placeholder, WordArt, text box, table (cell by cell) and an SVG
+#: picture. Anything else (a chart, SmartArt, an embedded object, a video or
+#: sound, ink) holds what Jarvis cannot read in full, so a slide holding one
+#: is never taken away by Undo (``_unchecked``).
+PPT_PRINTED = {1, 2, 5, MSO_GROUP, 9, 11, 13, MSO_PLACEHOLDER, 15, 17, 19, 28, 29}
+PPT_UNPRINTED_WORDS = {3: "a chart", 7: "an embedded object", 10: "a linked object", 12: "a control", 16: "a video or sound",
+                       22: "ink", 23: "ink", 24: "SmartArt", 26: "a video", 27: "an add-in"}
+PRINT_SHAPES_MAX = 300
+PRINT_CELLS_MAX = 400
+
+
+def _part(obj: Any, attr: str) -> Any:
+    """``obj.attr``, or None when PowerPoint does not answer it."""
+    try:
+        return getattr(obj, attr)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _vals(obj: Any, keys: "tuple[str, ...]") -> "list | None":
+    return None if obj is None else [_read(obj, k) for k in keys]
+
+
+def _flag(obj: Any, attr: str) -> bool:
+    try:
+        return _tri(getattr(obj, attr))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _fill_print(fill: Any) -> "list | None":
+    if fill is None:
+        return None
+    return [_vals(fill, PPT_FILL_KEYS), _vals(_part(fill, "ForeColor"), PPT_COLOR_KEYS), _vals(_part(fill, "BackColor"), PPT_COLOR_KEYS)]
+
+
+def _shape_actions(shape: Any) -> "list | None":
+    """A shape's click and mouse-over actions with their link, for the print."""
+    try:
+        acts = shape.ActionSettings
+        out = []
+        for k in (1, 2):  # ppMouseClick, ppMouseOver
+            one = acts(k)
+            out.append([_read(one, "Action"), _read(_part(one, "Hyperlink"), "Address")])
+        return out
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _look_or_mark(tr: Any) -> dict:
+    """A text's look for the print; words with more formatted parts than Undo
+    keeps are marked as not checked (never read as "unchanged")."""
+    try:
+        return _text_look(tr)
+    except Refusal:
+        return {"unchecked": "words with more differently formatted parts than Jarvis checks"}
+
+
+def _table_print(table: Any) -> dict:
+    rows, cols = int(table.Rows.Count), int(table.Columns.Count)
+    if rows * cols > PRINT_CELLS_MAX:
+        return {"unchecked": "a table larger than Jarvis checks"}
+    out: dict[str, Any] = {"rows": [_read(table.Rows(r), "Height") for r in range(1, rows + 1)],
+                           "cols": [_read(table.Columns(c), "Width") for c in range(1, cols + 1)], "cells": []}
+    for r in range(1, rows + 1):
+        for c in range(1, cols + 1):
+            sh = table.Cell(r, c).Shape
+            out["cells"].append([_fill_print(_part(sh, "Fill")), _look_or_mark(sh.TextFrame.TextRange)])
+    return out
+
+
+def _shape_print(shape: Any, budget: "list[int]") -> dict:
+    """One shape as the print holds it: its id and name, place and size,
+    fill, outline, picture crop, effects, alt text, link, its words with
+    their look and its text frame; a table's cells; a group's items. A kind
+    whose content cannot be read in full is marked ``unchecked``."""
+    budget[0] += 1
+    if budget[0] > PRINT_SHAPES_MAX:
+        return {"unchecked": "more shapes than Jarvis checks"}
+    try:
+        kind = int(shape.Type)
+        one: dict[str, Any] = {"id": int(shape.Id), "name": str(shape.Name), "at": _vals(shape, PPT_SHAPE_KEYS),
+                               "fill": _fill_print(_part(shape, "Fill")),
+                               "line": [_vals(_part(shape, "Line"), PPT_LINE_KEYS),
+                                        _vals(_part(_part(shape, "Line"), "ForeColor"), PPT_COLOR_KEYS)],
+                               "picture": _vals(_part(shape, "PictureFormat"), PPT_PICTURE_KEYS),
+                               "effects": [_vals(_part(shape, part), keys) for part, keys in PPT_EFFECTS],
+                               "alt": [_read(shape, "AlternativeText"), _read(shape, "Title")],
+                               "actions": _shape_actions(shape)}
+        if _flag(shape, "HasChart"):
+            one["unchecked"] = "a chart"
+        elif _flag(shape, "HasSmartArt"):
+            one["unchecked"] = "SmartArt"
+        elif _flag(shape, "HasTable"):
+            one["table"] = _table_print(shape.Table)
+        elif kind not in PPT_PRINTED:
+            one["unchecked"] = PPT_UNPRINTED_WORDS.get(kind, "an object Jarvis cannot read")
+        if kind == MSO_GROUP:
+            one["items"] = [_shape_print(item, budget) for item in shape.GroupItems]
+        if _has_text(shape):
+            one["frame"] = _vals(_part(shape, "TextFrame"), PPT_FRAME_KEYS)
+            one["text"] = _look_or_mark(shape.TextFrame.TextRange)
+        return one
+    except Exception as exc:  # noqa: BLE001 — a shape PowerPoint does not answer about is not checked
+        if _is_busy(exc):
+            raise
+        return {"unchecked": "a shape Jarvis could not read"}
+
+
+def _how_many(obj: Any, *path: str) -> Any:
+    for attr in path:
+        obj = _part(obj, attr)
+    return _read(obj, "Count") if obj is not None else None
+
+
 def _print(slide: Any) -> dict:
-    """What a slide holds, to tell later whether it was changed since."""
-    shapes = []
-    for shape in slide.Shapes:
-        shapes.append([int(shape.Id), str(shape.Name), _shape_text(shape) if _has_text(shape) else None])
+    """What a slide holds and how it looks, to tell later whether it was
+    changed since: every shape (``_shape_print``: words with each run's font
+    and colour, paragraphs, place, size, fill, outline, crop, effects, alt
+    text, link, table cells),
+    the notes with their look, the layout, the background, the transition,
+    and how many animations and comments it has."""
+    budget = [0]
+    shapes = [_shape_print(shape, budget) for shape in slide.Shapes]
     notes = _notes_shape(slide)
-    return {"shapes": shapes, "notes": _shape_text(notes) if notes is not None else None, "layout": _layout_name(slide)}
+    show = _part(slide, "SlideShowTransition")
+    return {"shapes": shapes, "notes": _look_or_mark(notes.TextFrame.TextRange) if notes is not None else None,
+            "layout": _layout_name(slide), "follow_master": _read(slide, "FollowMasterBackground"),
+            "background": _fill_print(_part(_part(slide, "Background"), "Fill")), "show": _vals(show, PPT_SHOW_KEYS),
+            "animations": _how_many(slide, "TimeLine", "MainSequence"), "comments": _how_many(slide, "Comments")}
+
+
+def _unchecked(held: Any) -> str:
+    """What in a print Jarvis could not read in full ("" when nothing): a
+    slide holding it is never taken away by Undo. Pure."""
+    if isinstance(held, dict):
+        if held.get("unchecked"):
+            return str(held["unchecked"])
+        held = list(held.values())
+    if isinstance(held, list):
+        for v in held:
+            what = _unchecked(v)
+            if what:
+                return what
+    return ""
 
 
 def _shape_view(shape: Any, k: int) -> dict:
@@ -1942,9 +2105,12 @@ class SlideCx(Cx):
         #: is not changed then), so a later step's place is checked against
         #: the deck as it will be.
         self.extra = 0
-        #: While planning, how many slides earlier steps would move: a later
-        #: step's "already at that place" cannot be told from the deck then.
-        self.shuffled = 0
+        #: How many earlier steps of this call added, copied or moved a slide,
+        #: counted the same way while planning and while applying: after one,
+        #: a slide at its target place already is a step with nothing to do,
+        #: never a refusal (the plan cannot tell it, and the apply must not
+        #: refuse what the plan, and the user's card, accepted).
+        self.reshaped = 0
         self.i = 0
 
 
@@ -1984,6 +2150,9 @@ def _resolve(pres: Any, ops: "list[dict]") -> None:
             continue
         slide = _slide_at(pres, op["slide"], n, kind)
         op["_sid"] = int(slide.SlideID)
+        if op.get("id") is not None and op["_sid"] != op["id"]:
+            raise Refusal(f"step {n} ({kind}): slide {op['slide']} is not the slide with id {op['id']} that was read: "
+                          f"{SLIDE_CHANGED_WORDS}.", "changed")
         if kind == "set_text":
             shape = _shape_on(slide, op["shape"], n, kind)
             op["_shid"], op["_shape_name"] = int(shape.Id), str(shape.Name)
@@ -2064,6 +2233,7 @@ def h_set_notes(cx: SlideCx, op: dict) -> dict:
 
 
 def _added(cx: SlideCx, op: dict, make: Any, words: str) -> dict:
+    cx.reshaped += 1
     if cx.planning:
         cx.extra += 1
         return {"op": op["op"], "summary": words}
@@ -2117,11 +2287,11 @@ def h_move_slide(cx: SlideCx, op: dict) -> dict:
     count, here = int(cx.pres.Slides.Count) + cx.extra, int(slide.SlideIndex)
     if op["to"] > count:
         raise Refusal(f"step {n} (move_slide): the deck has {count} slide(s), so there is no place {op['to']}.", "bad_step")
-    if op["to"] == here and not cx.extra and not cx.shuffled:
+    if op["to"] == here and not cx.reshaped:
         raise Refusal(f"step {n} (move_slide): slide {op['slide']} is at place {here} already.", "bad_step")
     where = f"slide {op['slide']} moved to place {op['to']}"
+    cx.reshaped += 1
     if cx.planning:
-        cx.shuffled += 1
         return {"op": "move_slide", "summary": where}
     cx.undo({"kind": "moved", "slide_id": op["_sid"], "from": here, "order": _slide_ids(cx.pres)})
     slide.MoveTo(op["to"])
@@ -2186,9 +2356,15 @@ def op_slides_plan(req: dict) -> dict:
 
 def _keep_copy(pres: Any, path: str) -> None:
     """The deck as it is now, saved as a COPY before a removal: the deck's own
-    place, name and Saved flag are untouched (PowerPoint's SaveCopyAs)."""
+    place, name and Saved flag are untouched (PowerPoint's SaveCopyAs). The
+    copy goes only to a place that holds no file yet (an earlier copy is
+    never written over), and is proven there, not empty, before anything is
+    removed."""
+    if os.path.exists(path):
+        raise Refusal("a file is already at the place for the copy of the deck, and Jarvis never writes over it, "
+                      "so nothing was removed.", "no_copy")
     pres.SaveCopyAs(path)
-    if not os.path.isfile(path):
+    if not os.path.isfile(path) or os.path.getsize(path) == 0:
         raise Refusal("the copy of the deck could not be saved first, so nothing was removed.", "no_copy")
 
 
@@ -2300,7 +2476,12 @@ def _undo_slide_step(pres: Any, step: dict, removed_later: "set[int]", copy: str
         slide = _by_id(pres, sid)
         if slide is None:
             return 0, []  # the slide it added is gone already: nothing to take away
-        if _print(slide) != after.get("print"):
+        held = after.get("print")
+        what = _unchecked(held)
+        if what:
+            return 0, [f"step {i}: the slide it added holds {what}, which Jarvis cannot check for changes made since, "
+                       "so it was left in the deck (remove it in PowerPoint if it is not wanted)"]
+        if _print(slide) != held:
             return 0, [f"step {i}: the slide it added was changed since, so it was left in the deck"]
         slide.Delete()
         return 1, []

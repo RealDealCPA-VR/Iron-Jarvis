@@ -33,6 +33,7 @@ import os
 import re
 import shutil
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -774,11 +775,13 @@ def render_slides_look(out: dict) -> str:
         lines.extend(_block(sel.get("text")))
     slides = [s for s in deck.get("slides") or [] if isinstance(s, dict)]
     if slides:
-        lines.append("Slides ([number] title (layout); * = shown below):")
+        lines.append("Slides ([number] title (layout; id); * = shown below):")
         for s in slides:
             star = "* " if s.get("shapes") is not None else "  "
             hidden = ", hidden in the show" if s.get("hidden") else ""
-            lines.append(f"{star}[{s.get('slide')}] {_clip(s.get('title'), 200) or '(no title)'} ({s.get('layout') or 'no layout'}{hidden})")
+            sid = f"; id {s.get('id')}" if s.get("id") is not None else ""
+            lines.append(f"{star}[{s.get('slide')}] {_clip(s.get('title'), 200) or '(no title)'} "
+                         f"({s.get('layout') or 'no layout'}{hidden}{sid})")
         if int(deck.get("slides_count") or 0) > len(slides):
             lines.append(f"  ... and {int(deck['slides_count']) - len(slides)} more slide(s): ask for one by its number")
     for s in slides:
@@ -804,7 +807,8 @@ def render_slides_look(out: dict) -> str:
     if deck.get("layouts"):
         lines.append("Layouts for a new slide: " + ", ".join(str(x) for x in deck["layouts"]))
     lines.append("To change it, slides_live_edit with these numbers; 'expect' is the exact text there now (a shape's words, "
-                 "the notes, or for a slide step the slide's title, '' when it has none).")
+                 "the notes, or for a slide step the slide's title, '' when it has none); 'id' is the slide's id from this "
+                 "list (delete_slide needs it; give it on every step).")
     return "\n".join(lines)
 
 
@@ -831,17 +835,33 @@ def slides_summary(out: dict) -> str:
 _DECK_ENDINGS = re.compile(r"\.(?:pptx|pptm|ppt|potx|potm|pot|ppsx|ppsm|pps|odp)$", re.I)
 
 
+#: The copy places handed to a removal that is still running: checked and
+#: added under ONE lock, so two removals from the same deck in the same second
+#: (two chats) never get the same place, though neither child has written its
+#: copy yet. Held until that removal's answer (``_release_copy_path``).
+_COPY_LOCK = threading.Lock()
+_COPIES_HELD: "set[str]" = set()
+
+
 def _free_copy_path(folder: Path, stamp: str, name: str) -> str:
-    """A place for the copy that holds no earlier copy (two removals in the
-    same second never write over the first one's copy). BLOCKING."""
+    """A place for the copy that holds no earlier copy and that no running
+    removal holds (two removals in the same second never write over the first
+    one's copy), reserved until ``_release_copy_path``. BLOCKING."""
     base = _deck_copy_name(name)
     stem, dot, ext = base.rpartition(".")
-    path = folder / f"{stamp} {base}"
-    k = 2
-    while path.exists():
-        path = folder / f"{stamp} {stem} ({k}){dot}{ext}"
-        k += 1
+    with _COPY_LOCK:
+        path = folder / f"{stamp} {base}"
+        k = 2
+        while path.exists() or str(path) in _COPIES_HELD:
+            path = folder / f"{stamp} {stem} ({k}){dot}{ext}"
+            k += 1
+        _COPIES_HELD.add(str(path))
     return str(path)
+
+
+def _release_copy_path(path: str) -> None:
+    with _COPY_LOCK:
+        _COPIES_HELD.discard(path)
 
 
 def _deck_copy_name(name: str) -> str:
@@ -891,8 +911,9 @@ class SlidesLiveLookTool(Tool):
 _SLIDES_EDIT_HELP = (
     "Change a deck that is OPEN in PowerPoint on the user's PC, in place. Look first (slides_live_look): every "
     "step names its slide by the number the look gave and 'expect', the exact text there now (a shape's words "
-    "for set_text, the notes for set_notes, the slide's title for a slide step: '' when it has none); a step "
-    "whose place no longer holds 'expect' is refused, so look again. Slide numbers are the deck as you looked "
+    "for set_text, the notes for set_notes, the slide's title for a slide step: '' when it has none) and 'id', "
+    "the slide's id the look gave (delete_slide needs it; give it on every step); a step whose place no longer "
+    "holds 'expect', or whose slide has another id, is refused, so look again. Slide numbers are the deck as you looked "
     "at it, for every step of the call. The steps are made ALL OR NOTHING. The user can undo the whole call "
     "from the chat. Nothing is saved: the user saves. Steps (each {op, ...}):\n"
     "set_text {slide, shape, expect, text} - a shape's words ('shape' is its number or name from the look; a "
@@ -903,7 +924,7 @@ _SLIDES_EDIT_HELP = (
     "add_slide {slide, expect, layout} - a new slide after slide 'slide' (0 = at the start), with a layout "
     "the look lists.\n"
     "move_slide {slide, expect, to} - move it to place 'to'.\n"
-    "delete_slide {slide, expect} - REMOVE it. This CANNOT be undone (a copy of the deck is kept first), so "
+    "delete_slide {slide, id, expect} - REMOVE it. This CANNOT be undone (a copy of the deck is kept first), so "
     "removals go in a call of their own; never tell the user it can be undone.\n"
     "Tables, charts, SmartArt, pictures, groups, words that hold a link, and the slide number, date and "
     "footer PowerPoint fills in are refused: they are changed in PowerPoint."
@@ -924,7 +945,9 @@ class SlidesLiveEditTool(Tool):
                     "type": "object",
                     "properties": {
                         "op": {"type": "string", "enum": list(SLIDE_EDIT_OPS)},
-                        "slide": {"type": "integer"}, "shape": {"type": ["integer", "string"]},
+                        "slide": {"type": "integer"},
+                        "id": {"type": "integer", "description": "The slide's id from the look (delete_slide needs it)"},
+                        "shape": {"type": ["integer", "string"]},
                         "expect": {"type": "string"}, "text": {"type": "string"}, "layout": {"type": "string"},
                         "to": {"type": "integer"},
                     },
@@ -975,6 +998,12 @@ class SlidesLiveEditTool(Tool):
                 self._targets.pop(next(iter(self._targets)))
             self._targets[key] = str(out["path"])
         hidden = bool(out.get("path")) and bool(await asyncio.to_thread(_read_refusal, str(out.get("path") or "")))
+        if is_removal(args["ops"]) and not out.get("ok") and out.get("code") == "bad_step":
+            # Refused for the steps themselves (a removal mixed with other
+            # steps, one without its slide's id, two on one slide): the same
+            # steps are refused again however long the card waits, so no card
+            # promises a removal that will never happen; execute says why.
+            return None
         if is_removal(args["ops"]):
             words = REMOVE_CARD.format(what=_removed_words(args["ops"]))
             if out.get("ok") and not hidden:
@@ -1038,8 +1067,12 @@ class SlidesLiveEditTool(Tool):
             stamp = time.strftime("%Y-%m-%d %H%M%S")
             copy = await asyncio.to_thread(lambda: _free_copy_path(live_dir(ctx.config.home, "copies"), stamp, name))
         self._plans.clear()
-        out = await ask({"op": "apply", "app": "powerpoint", "presentation": plan.get("path") or args.get("presentation") or "",
-                         "ops": ops, "undo_path": held["undo_path"], "copy_path": copy}, APPLY_S)
+        try:
+            out = await ask({"op": "apply", "app": "powerpoint", "presentation": plan.get("path") or args.get("presentation") or "",
+                             "ops": ops, "undo_path": held["undo_path"], "copy_path": copy}, APPLY_S)
+        finally:
+            if copy:
+                _release_copy_path(copy)  # written by now, or never will be (the child is gone)
         if out.get("timed_out"):
             if not await asyncio.to_thread(lambda: Path(held["undo_path"]).is_file()):
                 # The child writes its undo record before its first step: with
