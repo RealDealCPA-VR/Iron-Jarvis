@@ -17,6 +17,19 @@ const integrity = require("./integrity");
 // the BUILD, not the user's boot.
 const MANIFEST_FLOOR = 1000;
 
+// Next leaps 37-c: electron-builder's processor names, by its Arch number.
+const HOLD_HOOK_ARCHES = ["ia32", "x64", "armv7l", "arm64", "universal"];
+function holdHookArch(n) {
+  return HOLD_HOOK_ARCHES[n] || String(n);
+}
+// Where the packed app keeps Hold to talk's native file for this system and
+// processor (the doctor's `hold_hook_file` reads the same place).
+function holdHookFile(appOutDir, platform, arch) {
+  return path.join(appOutDir, "resources", "app.asar.unpacked", "node_modules", "uiohook-napi", "prebuilds", `${platform}-${arch}`, "uiohook-napi.node");
+}
+exports.holdHookArch = holdHookArch;
+exports.holdHookFile = holdHookFile;
+
 exports.default = async function afterPack(context) {
   // Local-module drift check: every `require("./x")` in the desktop sources
   // must be listed in build.files, or the packaged main process dies at its
@@ -52,6 +65,22 @@ exports.default = async function afterPack(context) {
     throw new Error(`[afterPack] ${bridgeIdFile} is missing or does not hold one content id — packaging/ironjarvis.spec writes it beside the bridge`);
   }
   console.log(`[afterPack] bridge staged -> ${bridgeExe} (id ${bridgeId})`);
+
+  // Next leaps 37-c: Hold to talk's keyboard hook (uiohook-napi) loads a
+  // native file, which must sit OUTSIDE the archive (package.json asarUnpack)
+  // for this system and processor; without it Hold to talk could not start on
+  // any PC. The prebuilt file ships as is (npmRebuild false: it uses the
+  // system's stable add-on interface, so no rebuild for Electron is needed).
+  // Checked here so a build without it FAILS, not a user's press. macOS keeps
+  // its resources inside the .app and is not built: skipped there.
+  if (context.electronPlatformName === "win32" || context.electronPlatformName === "linux") {
+    const archName = typeof context.arch === "number" ? holdHookArch(context.arch) : String(context.arch || "");
+    const hookFile = holdHookFile(context.appOutDir, context.electronPlatformName, archName);
+    if (!fs.existsSync(hookFile) || fs.statSync(hookFile).size === 0) {
+      throw new Error(`[afterPack] Hold to talk's keyboard hook is missing or packed inside the archive: ${hookFile} — desktop/package.json lists uiohook-napi in dependencies and asarUnpack`);
+    }
+    console.log(`[afterPack] Hold to talk's hook unpacked -> ${hookFile}`);
+  }
 
   const src = path.join(__dirname, "..", "dashboard", ".next", "standalone", "node_modules");
   const dst = path.join(context.appOutDir, "resources", "dashboard", "node_modules");

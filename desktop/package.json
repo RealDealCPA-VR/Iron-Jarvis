@@ -14,7 +14,8 @@
     "dist:full": "powershell -ExecutionPolicy Bypass -File ./build-installer.ps1"
   },
   "dependencies": {
-    "electron-updater": "^6.3.9"
+    "electron-updater": "^6.3.9",
+    "uiohook-napi": "^1.5.5"
   },
   "devDependencies": {
     "electron": "^42.5.0",
@@ -25,6 +26,9 @@
       "electron",
       "electron-builder",
       "esbuild"
+    ],
+    "ignoredBuiltDependencies": [
+      "uiohook-napi"
     ]
   },
   "build": {
@@ -45,8 +49,15 @@
       "acting-border.html",
       "acting-stop.html",
       "acting-stop-preload.js",
+      "wake.html",
+      "wake-page.js",
+      "wake-preload.js",
       "assets/**"
     ],
+    "asarUnpack": [
+      "**/node_modules/uiohook-napi/**"
+    ],
+    "npmRebuild": false,
     "afterPack": "./afterPack.js",
     "extraResources": [
       { "from": "../packaging/dist/ironjarvis", "to": "daemon" },

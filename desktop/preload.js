@@ -278,6 +278,23 @@ contextBridge.exposeInMainWorld("ironjarvis", {
     onListen: (cb) => quickHear("quick-ask:listen", cb),
     onStopListening: (cb) => quickHear("quick-ask:stop-listening", cb),
     onMicOff: (cb) => quickHear("quick-ask:mic-off", cb),
+    // 37-c, Hold to talk: whether the talk key is held DOWN now (resolves a
+    // boolean; false when refused), and the moment it is let go after a tap
+    // (`cb(false)`): while it is held the page sends on the release, never on
+    // a pause.
+    held: () => ipcRenderer.invoke("quick-ask:held"),
+    onHold: (cb) => {
+      if (typeof cb !== "function") return () => {};
+      const handler = (_event, down) => {
+        try {
+          cb(down === true);
+        } catch {
+          /* a listener's fault is its own */
+        }
+      };
+      ipcRenderer.on("quick-ask:hold", handler);
+      return () => ipcRenderer.removeListener("quick-ask:hold", handler);
+    },
     // 36-c: the page names the turn it is writing, its chat and whether the
     // turn still runs (`{turn, thread, running}`: two strings and a boolean;
     // main checks the ids and asks Iron Jarvis how the turn ended), and "New
@@ -295,6 +312,12 @@ contextBridge.exposeInMainWorld("ironjarvis", {
   // key picked, and whether another program holds it). Null when refused.
   talkKey: {
     refresh: () => ipcRenderer.invoke("talk-key:refresh"),
+  },
+  // 37-c: Hold to talk and "Hey Jarvis" as the desktop app holds them, read
+  // again now (`{talkHold: {on, live, why}, wakeWord: {on, listening, why}}`).
+  // Null when refused.
+  voiceSwitches: {
+    refresh: () => ipcRenderer.invoke("voice-switches:refresh"),
   },
   // Next leaps 35-a: the thin border on another program's window while Jarvis
   // reads it (main.js openDesktopOverlay). `show({id, rect, program})` on a

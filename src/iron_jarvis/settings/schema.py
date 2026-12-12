@@ -598,6 +598,21 @@ SETTINGS: tuple[SettingDef, ...] = (
                ("am_michael", "Michael, American"), ("am_fenrir", "Fenrir, American"),
                ("bf_emma", "Emma, British"), ("bm_george", "George, British")),
       aliases=("which voice reads", "reading voice", "voice for replies")),
+    # Next leaps 37-c (R5.30, D-37.3): the wake word, OFF until you turn it
+    # on (turning it on from chat asks every time: the microphone stays
+    # open; off applies at once). The desktop shell reads it
+    # (readVoiceSwitches) and keeps one hidden listening window while it is
+    # on; /voice/wake refuses while it is off and under Emergency stop.
+    S("wake_word", 'Voice: listen for "Hey Jarvis"', "models", "bool",
+      'On: the microphone stays open on this PC and listens only for "Hey Jarvis"; saying it opens '
+      "Quick Ask listening, as the talk key does. While it listens, the Iron Jarvis icon in the tray "
+      'turns into a microphone and says Listening for "Hey Jarvis". It pauses under Emergency stop, '
+      "while the PC is locked and on battery below 20%. What it hears is turned into words on this PC "
+      "only and nothing is kept.",
+      tier="allow", floor_when=(True,), section="Voice",
+      applies="The desktop app on this PC picks this up within about 15 seconds (or when it next starts).",
+      aliases=("hey jarvis", "wake word", "listen for hey jarvis", "always listening",
+               "start listening when i say hey jarvis")),
     S("voice_transcribe_base_url", "Voice: speech-to-text server address", "models", "string",
       "Optional dedicated whisper server for dictation. Its key is set under Connections.",
       tier="ask", section="Voice", advanced=True, aliases=("speech-to-text endpoint",),
@@ -1515,6 +1530,20 @@ SETTINGS: tuple[SettingDef, ...] = (
       applies="The desktop app on this PC picks this up within about 15 seconds (or when it next starts).",
       aliases=("talk key", "push to talk", "talk to iron jarvis from any program", "voice hotkey",
                "hotkey to talk", "talk from any program")),
+    # Next leaps 37-c (R5.30): HOLD TO TALK. Key UP needs a keyboard hook,
+    # which the desktop shell loads ONLY while this is on (desktop/main.js
+    # startKeyHook): it reports the talk key's down and up and nothing else.
+    # Off by default; turning it on from chat asks every time (the hook sees
+    # the keyboard), off applies at once. Read by the desktop shell
+    # (readVoiceSwitches); the daemon never acts on it.
+    S("talk_hold", "Hold to talk", "system", "bool",
+      "On: hold the talk key, talk while it is down, and let go to send what you said; pressing "
+      "the key twice still works. While this is on, Iron Jarvis watches the keyboard for the talk "
+      "key only: no other key is read or kept. It needs the talk key above. If it cannot start on "
+      "this PC, the line under this section says why, and pressing the key twice keeps working.",
+      tier="allow", floor_when=(True,), section="Desktop app",
+      applies="The desktop app on this PC picks this up within about 15 seconds (or when it next starts).",
+      aliases=("hold to talk", "hold the talk key", "talk while holding the key", "let go to send")),
     S("pi_sessions_dir", "Pi sessions folder", "system", "string", "Where Pi coding sessions are read from.",
       tier="ask", advanced=True),
     S("opencode_data_dir", "OpenCode data folder", "system", "string", "Where OpenCode keeps its data.",
