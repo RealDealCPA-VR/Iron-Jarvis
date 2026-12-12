@@ -156,8 +156,8 @@ are asked which one first, by number. Nothing starts until you press
 task, inside its own night-shift limits, on a branch of its own: committed
 there, not pushed, not merged. Its row on the desk's Coding sessions ›
 Tonight says **From laptop**. When the work starts, the desk checks again: the
-pairing, the switch, the folder still on its list, and every check a night
-task gets. If the desk has Emergency stop on, it refuses the card.
+pairing, the switch, the folder still on its list, and the night shift's
+own checks. If the desk has Emergency stop on, it refuses the card.
 
 **How it ends.** When the work ends, your phone hears one message, read from
 the desk's records: "On desk: Done in shop …". If the laptop is asleep or
@@ -175,8 +175,8 @@ work for it that has not started yet does not start. Work that the laptop
 started cannot be removed from the desk's Tonight while it waits: cancel it
 first, and the laptop hears it was stopped.
 
-**Not yet.** `/code` on your phone lists only the coding work this PC runs;
-follow work on the desk on the desk (Coding sessions › Tonight).
+**Not yet.** `/code` on your phone lists the coding work this PC runs, not
+work on the desk; follow that on the desk (Coding sessions › Tonight).
 
 ---
 
