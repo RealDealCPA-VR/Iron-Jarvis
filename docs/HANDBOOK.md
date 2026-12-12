@@ -149,8 +149,8 @@ client work, Claude desktop gets only "It used client work, so the result
 stays in Iron Jarvis" and a link to Workflows ("Local only work" for Local
 only work). When Iron Jarvis cannot check, the result stays here too.
 Outside a client's folder, the steps of a workflow run for Claude desktop are
-not shown any client's past work, so its result cannot pass it on in other
-words.
+not shown any client's past work (every look of a **Wait until** step
+included), so its result cannot pass it on in other words.
 
 **Only the name travels.** Nothing else Claude desktop sends reaches the
 workflow: no extra words, no values, no folder. Its steps run as yours do
