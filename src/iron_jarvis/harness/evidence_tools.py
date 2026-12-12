@@ -92,6 +92,7 @@ PAUSE = asyncio.sleep
 # ---- the words (VOCABULARY.md: "before and after pictures", "the folder's page") ----
 EMERGENCY_AFTER_WORDS = "No after picture: Emergency stop is on."
 EMERGENCY_BEFORE_WORDS = "No before picture: Emergency stop is on."
+EMERGENCY_PICTURES_WORDS = "No pictures: Emergency stop is on."
 NEW_MESSAGE_AFTER_WORDS = "No after picture: a new message reached the tool before it was taken."
 EMERGENCY_WORDS = "No picture: Emergency stop is on, so the page was not started."
 STOPPED_WORDS = "No picture: the task was stopped, so its page was not started."
@@ -397,8 +398,12 @@ async def _after(svc: Any, live: Any, turn: Any, done: dict[str, Any], st: _Turn
             return
         items = [st.before] if st.before else []
         after_note = ""
+        before_note = st.before_note
         if _emergency(svc.platform):
-            after_note = EMERGENCY_AFTER_WORDS
+            if before_note == EMERGENCY_BEFORE_WORDS:
+                before_note, after_note = "", EMERGENCY_PICTURES_WORDS  # one sentence for both
+            else:
+                after_note = EMERGENCY_AFTER_WORDS
         else:
             try:
                 png, blocked, at = await asyncio.wait_for(
@@ -418,7 +423,7 @@ async def _after(svc: Any, live: Any, turn: Any, done: dict[str, Any], st: _Turn
             except Exception:  # noqa: BLE001
                 log.warning("a Build › Code reply's after picture failed", exc_info=True)
                 after_note = "No after picture: it could not be taken."
-        rec = E._record(items, before_note=st.before_note, folder=E.reply_folder(home, sid, turn_id),  # noqa: SLF001
+        rec = E._record(items, before_note=before_note, folder=E.reply_folder(home, sid, turn_id),  # noqa: SLF001
                         after_note=after_note)
         if items:
             await asyncio.to_thread(E._write_note, home, sid, turn_id, rec["note"])  # noqa: SLF001
@@ -823,7 +828,7 @@ def morning_picture(raw: Any) -> "dict[str, str] | None":
         return None
     thread = str(raw.get("thread_id") or "")[:120]
     turn = str(raw.get("turn") or "")
-    if not thread or not turn or E._clean_id(turn) != turn:  # noqa: SLF001
+    if not thread or not turn or E._clean_id(turn) != turn or turn[0] == "." or turn[-1] == ".":  # noqa: SLF001
         return None
     return {"thread_id": thread, "turn": turn, "id": "after", "where": str(raw.get("where") or "")[:200],
             "at": str(raw.get("at") or "")[:40], "sha": _SHA_RX.sub("", str(raw.get("sha") or ""))[:16]}

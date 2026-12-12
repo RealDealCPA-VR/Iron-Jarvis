@@ -238,6 +238,74 @@ async def test_nothing_is_pictured_under_emergency_stop_in_build_code(app, work,
     await stop_all(app)
 
 
+async def test_nothing_is_pictured_when_emergency_stop_was_on_from_the_start(app, work, browsers, monkeypatch):
+    name_page(app, work)
+    _PageBackend.watch = work / "App.tsx"
+    app.state.platform.config.autonomy_kill_switch = True
+    svc, row, _drivers = await started(app, monkeypatch, work, "show me it works")
+    wrote(svc, row.id, work, "App.tsx", "new")
+    await reply(svc, row.id)
+    [ev] = pictures(svc, row.id)
+    assert ev["evidence"]["items"] == [] and ev["evidence"]["note"] == ET.EMERGENCY_PICTURES_WORDS
+    assert browsers.made == []
+    await stop_all(app)
+
+
+async def test_a_reply_that_did_not_finish_keeps_no_picture(app, work, browsers, monkeypatch):
+    name_page(app, work)
+    _PageBackend.watch = work / "App.tsx"
+    svc, row, _drivers = await started(app, monkeypatch, work, "show me it works")
+    assert len(browsers.made) == 1  # its before was taken
+    wrote(svc, row.id, work, "App.tsx", "new")
+    await reply(svc, row.id, stop="interrupted")
+    assert pictures(svc, row.id) == []
+    assert E.reply_folder(app.state.platform.config.home, row.id, "t1").exists() is False
+    assert len(browsers.made) == 1  # no after picture
+    await stop_all(app)
+
+
+async def test_the_next_message_waits_for_the_reply_befores_after_picture(app, work, browsers, monkeypatch):
+    """The next message reaches the tool only once the reply before it has its
+    after picture, so that picture shows the page as THAT reply left it. The
+    after picture here waits for the next message to be sent (at most 3 s, a
+    failure bound): kept in order, the message is sent after it."""
+    name_page(app, work)
+    _PageBackend.watch = work / "App.tsx"
+    order: list[str] = []
+    real_shot = _PageBackend.screenshot
+    calls = {"n": 0}
+
+    async def shot(self, *, jpeg):
+        calls["n"] += 1
+        if calls["n"] != 2:
+            return await real_shot(self, jpeg=jpeg)
+        order.append("after-start")
+        loop = asyncio.get_running_loop()
+        t0 = loop.time()
+        while order.count("sent") < 2 and loop.time() - t0 < 3.0:
+            await asyncio.sleep(0.05)
+        got = await real_shot(self, jpeg=jpeg)
+        order.append("after-done")
+        return got
+
+    monkeypatch.setattr(_PageBackend, "screenshot", shot)
+    svc, row, _drivers = await started(app, monkeypatch, work, "add the button and show me it works", order=order)
+    wrote(svc, row.id, work, "App.tsx", "new")
+    live = svc.live[row.id]
+    replied = live.turn
+    svc._emit(live, make("text_done", item="a1", text="Added it."))
+    svc._emit(live, make("done", stop="completed"))
+    await until(lambda: live.turn is not replied and "after-start" in order, timeout=WAIT_S)
+    await svc.start_turn(row.id, "now make it blue", "t2")
+    await until(lambda: order.count("sent") == 2, timeout=WAIT_S)
+    sent = [i for i, x in enumerate(order) if x == "sent"]
+    assert order.index("after-done") < sent[1], order
+    await until(lambda: not ET.picturing(row.id), timeout=WAIT_S)
+    t1 = [e for e in pictures(svc, row.id) if e["for_turn"] == "t1"]
+    assert [i["id"] for i in t1[-1]["evidence"]["items"]] == ["before", "after"]
+    await stop_all(app)
+
+
 def test_a_branched_session_keeps_the_mark_never_the_pictures():
     from iron_jarvis.hosted.branching import _stripped
 
@@ -447,6 +515,27 @@ async def test_a_sealed_task_with_no_room_never_starts_the_page_on_this_pc(tmp_p
     assert spawned == [] and browsers.made == []
 
 
+async def test_another_program_at_the_pages_address_is_never_pictured(tmp_path, app, browsers, monkeypatch):
+    from iron_jarvis.core import procs
+
+    spawned: list = []
+    monkeypatch.setattr(procs, "spawn", lambda *a, **k: spawned.append(a) or (_ for _ in ()).throw(AssertionError))
+    other = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    other.bind(("127.0.0.1", 0))
+    other.listen(1)
+    port = int(other.getsockname()[1])
+    try:
+        got = await ET.night_picture(
+            app.state.platform, thread="bs_x", turn_id="t1",
+            page={"address": f"http://127.0.0.1:{port}/", "start": "npm run dev"},
+            worktree=str(tmp_path), sealed_spec=None, session_id="build:bs_x", local_only=False, env=None,
+        )
+    finally:
+        other.close()
+    assert got == {"picture": None, "note": ET.PORT_TAKEN_WORDS.format(where=f"127.0.0.1:{port}")}
+    assert spawned == [] and browsers.made == []
+
+
 async def test_nothing_starts_under_emergency_stop_at_night(tmp_path, app, browsers, monkeypatch):
     from iron_jarvis.core import procs
 
@@ -464,6 +553,44 @@ async def test_nothing_starts_under_emergency_stop_at_night(tmp_path, app, brows
     assert spawned == [] and browsers.made == []
 
 
+async def test_emergency_stop_pressed_while_the_page_is_looked_at_starts_nothing(tmp_path, app, browsers, monkeypatch):
+    """The stop is read again right before the page's command starts: pressed
+    while the port (or the room's ports) is read, nothing starts."""
+    from iron_jarvis.core import procs
+
+    spawned: list = []
+    monkeypatch.setattr(procs, "spawn", lambda *a, **k: spawned.append(a) or (_ for _ in ()).throw(AssertionError))
+    cfg = app.state.platform.config
+
+    def port_read(port, session_id):
+        cfg.autonomy_kill_switch = True
+        return "free"
+
+    monkeypatch.setattr(ET, "_port_state", port_read)
+
+    class Room:
+        name = "ij-room-x"
+
+        def listening(self):
+            cfg.autonomy_kill_switch = True
+            return []
+
+        def program_argv(self, *a, **k):
+            raise AssertionError("nothing starts in the room under Emergency stop")
+
+        def kill_command(self, token):
+            return None
+
+    monkeypatch.setattr(ET, "_room_for", lambda *a, **k: Room())
+    for sealed in (None, {"image": "alpine:3.20", "deps": []}):
+        cfg.autonomy_kill_switch = False
+        got = await ET.night_picture(
+            app.state.platform, thread="t-e", turn_id="turn-1", page={"address": PAGE, "start": "npm run dev"},
+            worktree=str(tmp_path), sealed_spec=sealed, session_id="build:t-e", local_only=False, env=None)
+        assert got == {"picture": None, "note": ET.EMERGENCY_WORDS}, sealed
+    assert spawned == [] and browsers.made == []
+
+
 def test_the_morning_row_reads_the_picture_and_the_notice_never_carries_it():
     pic = {"thread_id": "t1", "turn": "turn-1", "id": "after", "where": "localhost:5173/", "at": "2026-11-29T00:00:00",
            "sha": "abc123"}
@@ -473,3 +600,119 @@ def test_the_morning_row_reads_the_picture_and_the_notice_never_carries_it():
     shared = M.shared_row(row)
     assert shared["picture"] is None
     assert "localhost" not in " ".join(str(v) for v in M.notice_payload("2026-11-29", [row]).values())
+
+
+# --------------------------------------------------------------------------- #
+# from chat: the folder's page is named in everyday words, on a card with Undo
+# --------------------------------------------------------------------------- #
+
+PAGE_REQUESTS = [
+    "this folder's page is http://localhost:5173",
+    "the page for my shop repo is localhost:3000, started with npm run dev",
+    "My project's page is http://127.0.0.1:8000/app",
+    "the page of this project is at localhost:4200",
+    "forget this folder's page",
+]
+PAGE_NEAR_MISSES = [
+    "open localhost:3000",
+    "what is on page 3 of the report?",
+    "the folder has a page about cats",
+    "my project is going well",
+]
+
+
+def test_naming_the_folders_page_in_chat_offers_the_defaults_tool_in_both_lanes(app):
+    from types import SimpleNamespace
+
+    from tests.test_records_projects_v14350 import _lanes
+
+    d = SimpleNamespace(platform=app.state.platform)
+    bad = []
+    for text in PAGE_REQUESTS:
+        armed, ask = _lanes(d, text)
+        if not {"build_defaults_set", "build_defaults_clear"} <= set(ask) | set(armed):
+            bad.append(("request", text))
+    for text in PAGE_NEAR_MISSES:
+        armed, ask = _lanes(d, text)
+        if "build_defaults_set" in set(ask) | set(armed):
+            bad.append(("near miss", text))
+    assert bad == []
+
+
+async def _approve_seeing(app, asked: list[dict]):
+    from tests.test_chat_approvals_v1187 import _asgi_post
+
+    async def approve(data):
+        asked.append(dict(data))
+        status, _ = await _asgi_post(app, f"/chat/approvals/{data['id']}", {"decision": "once"})
+        assert status == 200
+
+    return approve
+
+
+@pytest.mark.asyncio
+async def test_the_folders_page_from_chat_shows_its_exact_start_command_and_undo_forgets_it(tmp_path):
+    from iron_jarvis.settings import records_build as RB
+    from tests.test_chat_approvals_v1187 import _drive_stream
+    from tests.test_records_build_v14380 import _undo
+    from tests.test_settings_chat_tools_v1321 import _body
+    from tests.test_settings_records_v1321 import _app, _card
+
+    folder = tmp_path / "shop"
+    folder.mkdir()
+    app = _app(tmp_path / "home", [("build_defaults_set", {
+        "folder": str(folder), "view": "page", "page_address": "http://localhost:5173", "page_start": "npm run dev"})])
+    p = app.state.platform
+    asked: list[dict] = []
+    frames = await _drive_stream(app, _body(f"this folder's page is http://localhost:5173, started with npm run dev "
+                                            f"({folder})"), await _approve_seeing(app, asked))
+    assert FD.read_page(p.engine, str(folder)) == {"address": "http://localhost:5173", "start": "npm run dev"}
+    # The card the user approved named the exact command and when it runs.
+    assert [a["tool"] for a in asked] == ["build_defaults_set"]
+    assert asked[0].get("cost_note") == RB.page_start_words("npm run dev", str(folder))
+    card = _card(frames, "Folder's page set")
+    assert card["old"] == "none" and card["new"] == "http://localhost:5173, started with `npm run dev`"
+    out = await _undo(app, card)
+    assert "put back" in out["output"]
+    assert FD.read_page(p.engine, str(folder)) is None
+
+
+@pytest.mark.asyncio
+async def test_a_page_that_is_not_on_this_pc_or_a_second_line_is_refused_in_words(tmp_path, app):
+    from iron_jarvis.settings import records_build as RB
+
+    folder = tmp_path / "shop"
+    folder.mkdir()
+    tool = next(t for t in RB.build_record_tools(app.state.platform) if t.name == "build_defaults_set")
+    res = await tool.execute({"folder": str(folder), "view": "page", "page_address": "https://example.com"}, None)
+    assert not res.ok and "on this PC" in res.error
+    res = await tool.execute({"folder": str(folder), "view": "page", "page_address": PAGE,
+                              "page_start": "npm run dev\nrm -rf ."}, None)
+    assert not res.ok and "one command on one line" in res.error
+    res = await tool.execute({"folder": str(folder), "view": "page"}, None)
+    assert not res.ok and "page_address" in res.error
+    res = await tool.execute({"folder": str(folder), "view": "chat_code", "page_address": PAGE}, None)
+    assert not res.ok
+    assert FD.read_page(app.state.platform.engine, str(folder)) is None
+    # Without a start command the ordinary card is enough (nothing runs).
+    assert await tool.spend_check({"folder": str(folder), "view": "page", "page_address": PAGE}, None) is None
+    show = next(t for t in RB.build_record_tools(app.state.platform) if t.name == "build_folder_show")
+    res = await tool.execute({"folder": str(folder), "view": "page", "page_address": PAGE}, None)
+    assert res.ok, res.error
+    shown = await show.execute({"folder": str(folder)}, None)
+    assert "Page for before and after pictures: http://localhost:5173/" in shown.output
+
+
+def test_the_page_patterns_are_linear():
+    import subprocess
+
+    code = (
+        "from iron_jarvis.settings.records_build import build_tools_for\n"
+        "N = 40_000\n"
+        "for c in ('folder page ' + ' ' * N + 'localhost', 'page for my ' + 'x ' * N + 'repo localhost',\n"
+        "          'forget this ' + ' ' * N + 'folder page', 'folder page ' * 4000 + 'localhost'):\n"
+        "    build_tools_for(c)\n"
+        "print('ok')\n"
+    )
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=30)
+    assert out.stdout.strip() == "ok", out.stderr

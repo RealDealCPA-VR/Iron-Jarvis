@@ -48,6 +48,7 @@ import { ConfirmButton } from "@/components/ui";
 import { MENU_BUTTON_HOVER_FADE, useMenuClose } from "@/components/buildCode/useMenuClose";
 import { HandoffRow } from "@/components/buildCode/ToolSwitch";
 import { ProofLine, type ProofActions } from "@/components/buildCode/ProofLine";
+import { ReplyPictures } from "@/components/harness/ReplyPictures";
 import { CiLine } from "@/components/buildCode/CiLine";
 import { CodeCouncilCard } from "@/components/council/CodeCouncil";
 import { ciOfferLive, type CiActions } from "@/lib/buildCodeCi";
@@ -596,6 +597,10 @@ const Item = memo(function Item({
   ciLive = false,
   councilSession = "",
   councilBusy = false,
+  picturesSession = "",
+  picturesBusy = false,
+  picturesArchived = false,
+  picturesNewest = false,
 }: {
   item: ConvItem;
   folder: string;
@@ -621,6 +626,14 @@ const Item = memo(function Item({
    *  (its Keep goes there), and whether that session's tool works now. */
   councilSession?: string;
   councilBusy?: boolean;
+  /** 27-c (R5.18): on a reply's pictures row — the session ("" = none
+   *  drawn), whether a reply runs, whether it is archived, and whether this
+   *  is the NEWEST reply's row (Show me is offered only there). Scalars, so
+   *  an unchanged row is not drawn again. */
+  picturesSession?: string;
+  picturesBusy?: boolean;
+  picturesArchived?: boolean;
+  picturesNewest?: boolean;
 }) {
   codeRowDraws.items += 1;
   switch (item.kind) {
@@ -705,6 +718,20 @@ const Item = memo(function Item({
           {item.text}
         </p>
       );
+    case "pictures":
+      // 27-c (R5.18): Iron Jarvis's own before and after pictures of the
+      // folder's page around the reply above (the same row as Chat › Code's).
+      return picturesSession ? (
+        <ReplyPictures
+          app
+          raw={item.evidence}
+          threadId={picturesSession}
+          turnId={item.forTurn}
+          busy={picturesBusy}
+          archived={picturesArchived}
+          newest={picturesNewest}
+        />
+      ) : null;
     case "proof":
       // 22-a (R1.9): Iron Jarvis's own check of the reply above.
       return <ProofLine proof={item.proof} newestAsk={newestAsk} checkingNow={checkingNow} actions={proofActions} />;
@@ -937,6 +964,7 @@ export const CodeConversation = memo(function CodeConversation({
   ciActions = null,
   sessionId = "",
   running = false,
+  archived = false,
 }: {
   items: readonly ConvItem[];
   /** v1.473.0: the first row drawn (earlier rows wait behind "Show
@@ -988,6 +1016,8 @@ export const CodeConversation = memo(function CodeConversation({
    *  council card is drawn) and whether its tool works now. */
   sessionId?: string;
   running?: boolean;
+  /** 27-c: the session is archived (Show me is not offered). */
+  archived?: boolean;
 }) {
   // v1.545.0: a session can switch its coding tool, so each row is named for
   // the tool that wrote ITS turn (the fold reads it off the record;
@@ -1028,6 +1058,7 @@ export const CodeConversation = memo(function CodeConversation({
   items.forEach((it, i) => {
     if (it.kind === "error") lastError = i;
   });
+  const newestPictures = newestPicturesRow(items);
   // 22-c: only the newest pull-request line with an offer, while no reply
   // runs and nothing was sent after it, offers Fix it.
   let liveCi = -1;
@@ -1087,6 +1118,10 @@ export const CodeConversation = memo(function CodeConversation({
           ciLive={i === liveCi}
           councilSession={item.kind === "council" ? sessionId : undefined}
           councilBusy={item.kind === "council" ? running : undefined}
+          picturesSession={item.kind === "pictures" ? sessionId : undefined}
+          picturesBusy={item.kind === "pictures" ? running : undefined}
+          picturesArchived={item.kind === "pictures" ? archived : undefined}
+          picturesNewest={item.kind === "pictures" ? i === newestPictures : undefined}
           actions={
             messageActions && item.kind === "user" && !item.carry && item.at &&
             (messageActions.facts.at.has(item.at) || messageActions.facts.filesAt.has(item.at))
@@ -1101,3 +1136,27 @@ export const CodeConversation = memo(function CodeConversation({
 });
 
 export default CodeConversation;
+
+/** 27-c (R5.18): the index of the NEWEST reply's pictures row (-1 = none):
+ *  after the last message, and with that message's reply ENDED before it (a
+ *  row of the reply before, written once the next message had started, is
+ *  not the newest reply's). The daemon refuses the same
+ *  (`routes/build_app_evidence.not_offered`). */
+export function newestPicturesRow(items: readonly ConvItem[]): number {
+  let lastUser = -1;
+  items.forEach((it, i) => {
+    if (it.kind === "user") lastUser = i;
+  });
+  let ended = -1;
+  for (let i = lastUser + 1; i < items.length; i += 1) {
+    if (items[i].kind === "done") {
+      ended = i;
+      break;
+    }
+  }
+  if (ended < 0) return -1;
+  for (let i = items.length - 1; i > ended; i -= 1) {
+    if (items[i].kind === "pictures") return i;
+  }
+  return -1;
+}

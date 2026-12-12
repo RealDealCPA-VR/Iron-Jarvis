@@ -29,6 +29,7 @@ import { SUBSCRIPTION_CLI_ROWS } from "./subscriptionClis";
 import { secondsText } from "./durationWords";
 import { commentLines, decodeComments, type CommentBody } from "./codeComments";
 import { decodeProofMark, type ProofMark } from "./buildAppProof";
+import { decodePictures } from "./replyPictures";
 import { decodeCiMark, type CiMark } from "./buildCodeCi";
 import { branchLine, decodeSessionGit, type SessionGit } from "./buildGit";
 
@@ -638,6 +639,9 @@ export interface CodeSession {
    *  folder's tests); the view reads the session again while it holds.
    *  Absent = not checking (or an older Iron Jarvis). */
   checking?: boolean;
+  /** 27-c (R5.18): Iron Jarvis is taking the newest reply's after picture of
+   *  the folder's page; the view reads the session again while it holds. */
+  picturing?: boolean;
   /** 22-b (R3.4): the folder the user PICKED (a session on its own branch
    *  works in its own copy of it; grouped under this). Absent from an older
    *  Iron Jarvis (= `folder`). */
@@ -762,14 +766,15 @@ export const CODE_COMMANDS_REREAD_MS = 20_000;
 /** v1.417.0: how often to read the session again for work no reply owns
  *  (0 = not at all). Never while a reply of the user's runs (it is followed). */
 export function backgroundRereadMs(
-  s: Pick<CodeSession, "background" | "backgroundHelpers" | "selfReply"> & Partial<Pick<CodeSession, "programs" | "checking" | "ciWatching">> | null,
+  s: Pick<CodeSession, "background" | "backgroundHelpers" | "selfReply"> & Partial<Pick<CodeSession, "programs" | "checking" | "ciWatching" | "picturing">> | null,
   running: boolean,
 ): number {
   if (!s || running) return 0;
   // 22-a: while Iron Jarvis checks the newest reply, its line (and a
   // follow-up it sends back) appears without a press — only while the
   // window is seen, and only until the check ends.
-  if (s.selfReply || s.backgroundHelpers > 0 || s.checking) return CODE_BACKGROUND_REREAD_MS;
+  // 27-c: and while it takes the newest reply's after picture.
+  if (s.selfReply || s.backgroundHelpers > 0 || s.checking || s.picturing) return CODE_BACKGROUND_REREAD_MS;
   // v1.422.0 (B4): a session kept open for a program it runs is read again
   // like one with background commands — its line stays true (the program can
   // end), and each read tells Iron Jarvis the session is still in front.
@@ -875,6 +880,7 @@ export function decodeCodeSession(raw: unknown): CodeSession | null {
       : {}),
     ...(typeof r.can_branch === "boolean" ? { canBranch: r.can_branch } : {}),
     ...(r.checking === true ? { checking: true } : {}),
+    ...(r.picturing === true ? { picturing: true } : {}),
     ...(str(r.checkout, 1_000) ? { checkout: str(r.checkout, 1_000) } : {}),
     ...gitOf(r),
   };
@@ -1198,6 +1204,10 @@ type CodeEventBody =
   | { type: "steer"; at: string; id: string; state: SteerState; text: string; files: string[]; how: string }
   /** 22-a (R1.9): Iron Jarvis's own check of a reply (lib/buildAppProof). */
   | { type: "proof"; at: string; proof: ProofMark }
+  /** 27-c (R5.18): the before and after pictures of the folder's page Iron
+   *  Jarvis took around a reply (`forTurn`), or its Show me mark; `evidence`
+   *  is read by lib/replyPictures `decodePictures`. */
+  | { type: "pictures"; at: string; forTurn: string; evidence: unknown }
   /** Next leaps 23-c: a council asked from this session's ⋯ menu — the
    *  hidden session it runs on and its turn (lib/council reads its card). */
   | { type: "council"; at: string; thread: string; turn: string; task: string };
@@ -1432,6 +1442,11 @@ function decodeEventBody(raw: unknown, hint: string): CodeEventBody | null {
     case "proof": {
       const proof = decodeProofMark(r);
       return proof ? { type, at, proof } : null;
+    }
+    case "pictures": {
+      // 27-c: kept only when it is a record of a reply that changed a screen.
+      const forTurn = str(r.for_turn, 80);
+      return forTurn && decodePictures(r.evidence) ? { type, at, forTurn, evidence: r.evidence } : null;
     }
     case "council": {
       // Next leaps 23-c: ids only (the card is read from the daemon).
@@ -1763,6 +1778,9 @@ export type ConvItem =
   /** 22-a (R1.9): Iron Jarvis's check of one reply, at the place its first
    *  record arrived, showing the newest record for that reply. */
   | { kind: "proof"; key: string; proof: ProofMark }
+  /** 27-c (R5.18): a reply's before and after pictures, at the place its
+   *  first record arrived, showing the newest record for that reply. */
+  | { kind: "pictures"; key: string; forTurn: string; evidence: unknown }
   /** Next leaps 23-c: the council's card, where it was asked. */
   | { kind: "council"; key: string; thread: string; turn: string; task: string };
 
@@ -1903,6 +1921,8 @@ export interface FoldState {
   steerAt: Map<string, number>;
   /** 22-a: each reply's check row (by the turn it is about). */
   proofAt: Map<string, number>;
+  /** 27-c: each reply's pictures row (by the turn it is about). */
+  picturesAt: Map<string, number>;
   planAt: number | null;
   asks: Map<string, OpenAsk>;
   askTitle: Map<string, string>;
@@ -1960,6 +1980,7 @@ function newFold(root: string, shared: FoldShared): FoldState {
     toolAt: new Map(),
     steerAt: new Map(),
     proofAt: new Map(),
+    picturesAt: new Map(),
     planAt: null,
     asks: new Map(),
     askTitle: new Map(),
@@ -2040,6 +2061,7 @@ function insertRow(s: FoldState, at: number, item: ConvItem): void {
   move(s.toolAt);
   move(s.steerAt);
   move(s.proofAt);
+  move(s.picturesAt);
   if (s.planAt !== null && s.planAt >= at) s.planAt += 1;
   if (s.usageAt !== null && s.usageAt >= at) s.usageAt += 1;
 }
@@ -2078,6 +2100,8 @@ function foldStep(s: FoldState, ev: CodeEvent): void {
     && ev.type !== "handoff"
     // 22-a: and Iron Jarvis's check of a reply.
     && ev.type !== "proof"
+    // 27-c: and the pictures it took around a reply.
+    && ev.type !== "pictures"
     // 23-c: and a council asked from the ⋯ menu.
     && ev.type !== "council"
     // v1.427.2: a step closed "did not finish" is the app's own row too.
@@ -2379,6 +2403,19 @@ function foldStep(s: FoldState, ev: CodeEvent): void {
       }
       break;
     }
+    case "pictures": {
+      // 27-c (R5.18): one row per reply; a newer record of the same reply
+      // (a Show me's after picture) replaces it in place.
+      const k = ev.forTurn;
+      const i = s.picturesAt.get(k);
+      if (i === undefined) {
+        s.picturesAt.set(k, s.items.length);
+        s.items.push({ kind: "pictures", key: key("p"), forTurn: k, evidence: ev.evidence });
+      } else {
+        s.items[i] = { kind: "pictures", key: s.items[i].key, forTurn: k, evidence: ev.evidence };
+      }
+      break;
+    }
     case "done": {
       // v1.417.0 (C4.9): the turn's receipt; its usage line folds into it.
       let usage: TurnReceipt["usage"] = null;
@@ -2580,12 +2617,13 @@ export function withNewerNotices(drawn: CodeEvent[], saved: CodeEvent[]): CodeEv
   for (const e of drawn) {
     const at = stampKey((e as { at?: unknown }).at);
     if (at && at > last) last = at;
-    if (e.type === "notice" || e.type === "proof" || e.type === "council") shown.add(noticeKey(e));
+    if (e.type === "notice" || e.type === "proof" || e.type === "council" || e.type === "pictures") shown.add(noticeKey(e));
   }
   const newer = saved.filter((e) => {
     // 22-a: a check's record is written after the reply's end, like a notice.
     // 23-c: and a council's line, written outside any reply.
-    if (e.type !== "notice" && e.type !== "proof" && e.type !== "council") return false;
+    // 27-c: and the pictures of a reply, written after its end.
+    if (e.type !== "notice" && e.type !== "proof" && e.type !== "council" && e.type !== "pictures") return false;
     const at = stampKey((e as { at?: unknown }).at);
     return !!at && at >= last && !shown.has(noticeKey(e));
   });
@@ -2616,7 +2654,7 @@ export function stampKey(at: unknown): string {
 function noticeKey(e: CodeEvent): string {
   const r = e as { at?: unknown; text?: unknown };
   // 22-a: a check's record is told apart by the reply it names, its state and its line.
-  const text = e.type === "proof" ? `${e.proof.forTurn}\u0000${e.proof.state}\u0000${e.proof.line}` : e.type === "council" ? `council:${e.turn}` : r.text;
+  const text = e.type === "proof" ? `${e.proof.forTurn}\u0000${e.proof.state}\u0000${e.proof.line}` : e.type === "council" ? `council:${e.turn}` : e.type === "pictures" ? `pictures:${e.forTurn}\u0000${JSON.stringify(e.evidence)}` : r.text;
   return `${stampKey(r.at)}\u0000${typeof text === "string" ? text : ""}`;
 }
 

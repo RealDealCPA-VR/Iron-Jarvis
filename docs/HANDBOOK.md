@@ -129,6 +129,55 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## Before and after pictures under every coding tool, and at night (v1.722.0)
+
+The **before and after pictures** you know from Chat › Code (v1.553.0) now
+also come under a reply of your own coding tool in **Build › Code** (Claude
+Code, Codex, Pi, OpenCode, Grok or Antigravity), and on a night task's row in
+**Last night**. Iron Jarvis takes them itself, from the page really running.
+
+- **Name the folder's page once.** Say it in chat: "this folder's page is
+  http://localhost:5173, started with npm run dev". The address must be on
+  this PC (localhost or 127.0.0.1). The command is optional; when you name
+  one, the card you approve shows it exactly, because Iron Jarvis runs it by
+  itself to take a night task's picture. Undo puts back what the folder had;
+  "forget this folder's page" removes it. A folder with no page named gets no
+  pictures in Build › Code, and nothing is said about it there.
+- **Build › Code, the same rules.** Pictures are taken by themselves only
+  when your message asks ("make it blue and show me it works") or when **Take
+  before and after pictures by themselves** is on. The before picture is
+  taken before your coding tool hears the message (it waits at most 8 seconds
+  for it), the after picture once the reply has ended. Only a finished reply
+  that changed a screen file keeps pictures. Any other such reply shows
+  **Show me** under it, only under the newest reply: it takes the after
+  picture of the folder's page now. Typing just "show me it works" in the box
+  does the same. The page must be running for a picture to be taken.
+- **Your next message waits for it.** While the after picture is being taken,
+  your next message waits for it (at most about half a minute), so it shows
+  the page as that reply left it, never a later one.
+- **At night.** When a night task whose work changed a screen file ends, and
+  its folder names its page with a command, Iron Jarvis starts the page from
+  the task's own copy of the folder, waits until it answers (at most a
+  minute), takes the after picture and stops the page again. The picture is
+  on the task's row in **Last night** and under its reply in Chat › Code. If
+  another program already answers at the page's address (your own page from
+  the main folder, for example), no picture is taken, because it would not
+  show the task's work. A missing picture says why in one sentence that
+  starts "No picture:".
+- **Sealed night tasks.** The page starts inside the task's sealed room, and
+  the picture comes only through the room's page door; nothing is started on
+  this PC for it. With no room it says "No picture: the page was not started
+  outside the sealed room."
+- **Emergency stop.** Under Emergency stop nothing is started and no picture
+  is taken, at night or in Build › Code.
+- **Good to know.** The pictures go to you only: never to a model, and never
+  in the morning message on your phone. They are kept with the session (its
+  newest 40 replies) and go to the trash when you delete it. A session
+  branched from another keeps the mark under the reply; the pictures stay
+  with the session they were taken in.
+
+---
+
 ## Iron Jarvis on your phone's home screen, with alerts that open the right page (v1.726.0)
 
 With a **paired phone** (*Open Iron Jarvis on your phone* below), an alert

@@ -20,6 +20,11 @@
  * automatic setting once, naming its cost; the answer is the one settings
  * writer's (`PUT /settings/values`), so Settings and chat's Undo see it.
  * Nothing here draws per streamed word: it is drawn under a SETTLED reply.
+ *
+ * 27-c (R5.18): `app` draws the same pictures under a Build › Code reply
+ * (the user's own coding tool): the page is the FOLDER'S page, so Show me
+ * sends no Browser address, and the pictures load from the Build › Code
+ * session's own path.
  */
 
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -28,6 +33,7 @@ import { ApiError, post, put } from "@/lib/api";
 import { MediaLightbox, type LightboxPicture } from "@/components/MediaLightbox";
 import { previewAddressFor } from "@/components/harness/BrowserPreview";
 import {
+  APP_SHOW_ME_TITLE,
   GONE_WORDS,
   OFFER_NO,
   OFFER_OFF_WORDS,
@@ -38,6 +44,8 @@ import {
   SHOW_ME_TITLE,
   SHOW_ME_WORKING,
   STRIP_LABEL,
+  appPictureSrc,
+  appShowMePath,
   decodePictures,
   onShowMe,
   pictureSrc,
@@ -61,6 +69,7 @@ export function ReplyPictures({
   busy,
   archived,
   newest,
+  app = false,
 }: {
   raw: unknown;
   threadId: string;
@@ -70,6 +79,8 @@ export function ReplyPictures({
   archived: boolean;
   /** This reply ends the conversation (Show me is offered only here). */
   newest: boolean;
+  /** 27-c: a Build › Code reply (`threadId` is that session's id). */
+  app?: boolean;
 }) {
   const fromLine = useMemo(() => decodePictures(raw), [raw]);
   // A press's answer, until the session's own line is read again (then the
@@ -90,10 +101,10 @@ export function ReplyPictures({
     setPressing(true);
     setError(null);
     try {
-      const out = await post<{ evidence?: unknown; offer?: boolean }>(showMePath(threadId), {
-        turn_id: turnId,
-        preview_url: previewAddressFor(threadId),
-      });
+      const out = await post<{ evidence?: unknown; offer?: boolean }>(
+        app ? appShowMePath(threadId) : showMePath(threadId),
+        app ? { turn_id: turnId } : { turn_id: turnId, preview_url: previewAddressFor(threadId) },
+      );
       const next = decodePictures(out?.evidence);
       if (next) {
         setPressed({ raw, rec: next });
@@ -133,7 +144,7 @@ export function ReplyPictures({
   if (!rec) return null;
   const items = rec.items;
   const pictures: LightboxPicture[] = items.map((it) => ({
-    src: pictureSrc(threadId, turnId, it),
+    src: app ? appPictureSrc(threadId, turnId, it) : pictureSrc(threadId, turnId, it),
     raw: "",
     name: `${it.label} · ${it.where || "the page"}`,
     alt: `${it.label}: ${it.where || "the page"}`,
@@ -194,7 +205,7 @@ export function ReplyPictures({
           data-testid="reply-pictures-show-me"
           onClick={() => void press()}
           disabled={pressing || busy}
-          title={SHOW_ME_TITLE}
+          title={app ? APP_SHOW_ME_TITLE : SHOW_ME_TITLE}
           className={QUIET_BTN}
         >
           {pressing ? (

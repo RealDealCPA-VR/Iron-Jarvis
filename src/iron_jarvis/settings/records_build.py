@@ -637,10 +637,13 @@ def restore_night_order(platform: Any, _name: str, prior: Any, desc: dict[str, A
 # --------------------------------------------------------------------------- #
 
 #: The tools' words for the two coding views (``harness.folder_defaults``).
-VIEW_OF = {"chat_code": "code", "build_code": "tool"}
+VIEW_OF = {"chat_code": "code", "build_code": "tool", "page": "page"}
 #: 22-b (R3.4): Build › Code's answer about a new branch (``folder_defaults.VIEW_BRANCH``).
 FD_BRANCH = "branch"
-VIEW_WORDS = {"code": "Chat › Code", "tool": "Build › Code", "branch": "Build › Code's own branch"}
+#: 27-c (R5.18): the folder's page (``folder_defaults.VIEW_PAGE``).
+FD_PAGE = "page"
+VIEW_WORDS = {"code": "Chat › Code", "tool": "Build › Code", "branch": "Build › Code's own branch",
+              "page": "the folder's page"}
 _POSTURE_WORDS = {
     "always_ask": "Ask before every action",
     "approve_for_me": "Ask before commands",
@@ -674,6 +677,13 @@ def _tool_label(harness: str) -> str:
 def _view_words(view: str, value: "dict[str, Any] | None") -> str:
     if not value:
         return "none"
+    if view == FD_PAGE:
+        # 27-c: the address, and the exact command that starts it (shown in
+        # full on the card: it runs by itself for a night task's picture).
+        from ..hosted.proof import shown_command
+
+        start = shown_command(str(value.get("start") or ""))  # masked: a secret is never on a record
+        return str(value.get("address") or "") + (f", started with `{start}`" if start else "")
     if view == "branch":
         # 22-b (R3.4): the start box's "Work on a new branch in this folder?"
         return ("on a new branch, in their own copy of the folder" if value.get("work") == "branch"
@@ -777,6 +787,19 @@ def chat_checks_words(command: str, folder: str) -> str:
     from ..hosted.proof import COST_WORDS
 
     return f"Run `{command}` after each Build › Code reply in {folder} that changes files. {COST_WORDS}"
+
+
+#: 27-c (R5.18): what a folder's page start command costs, on its card.
+PAGE_START_COST_WORDS = (
+    "It runs by itself, from a night task's copy of the folder, only to take that task's picture in the "
+    "morning, and is stopped right after."
+)
+
+
+def page_start_words(command: str, folder: str) -> str:
+    """The approval card's sentence for a folder's page with a start command
+    the user named (27-c): the exact command and when it runs."""
+    return f"Start this folder's page with `{command}` ({folder}). {PAGE_START_COST_WORDS}"
 
 
 def restore_build_checks(platform: Any, folder: str, prior: Any, desc: dict[str, Any]) -> str:
@@ -1906,6 +1929,9 @@ class BuildFolderShowTool(Tool):
         # 29-a: the folder's sealed room for night tasks (the card's answer).
         room = await asyncio.to_thread(snap_night_room, self.platform, folder)
         lines.append(f"- Sealed room for night tasks: {room_answer_words(room)}")
+        # 27-c (R5.18): the folder's page for before and after pictures.
+        lines.append(f"- Page for before and after pictures: "
+                     f"{_view_words(FD_PAGE, defaults.get(FD_PAGE)) if defaults.get(FD_PAGE) else 'not named'}")
         return ToolResult(ok=True, output="\n".join(lines),
                           data={"folder": folder, "defaults": defaults, "team": team, "room": room})
 
@@ -1942,8 +1968,13 @@ def _menu(platform: Any) -> "set[tuple[str, str]] | None":
 
 _VIEW_REFUSAL = (
     "Say which coding view: \"chat_code\" (Iron Jarvis's own coding sessions in Chat › Code) or "
-    "\"build_code\" (the user's own Claude Code, Codex, Pi, OpenCode, Grok or Antigravity in Build › Code). If the user "
-    "did not say, ask them."
+    "\"build_code\" (the user's own Claude Code, Codex, Pi, OpenCode, Grok or Antigravity in Build › Code), or "
+    "\"page\" for the folder's page (`page_address` and `page_start` only). If the user did not say, ask them."
+)
+#: 27-c (R5.18): the folder's page asked for with nothing to keep.
+_PAGE_REFUSAL = (
+    "Say the folder's page as an address on this PC (`page_address`, for example http://localhost:5173) and, "
+    "if the user named it, the exact command that starts it (`page_start`, for example npm run dev)."
 )
 
 
@@ -1962,14 +1993,21 @@ class BuildDefaultsSetTool(_FolderTool):
         "change (\"\" clears one). \"Don't ask\" and Full access are never a folder default. An account is "
         "not kept as a folder default. `new_branch` (build_code only, alone or with the rest): true = new "
         "Build › Code sessions here start on a NEW BRANCH in their own copy of the folder (pull requests need "
-        "it); false = they work in the folder directly, the default. The user approves on a card; the change "
-        "has an Undo."
+        "it); false = they work in the folder directly, the default. `view` \"page\" names the FOLDER'S PAGE "
+        "for before and after pictures (Build › Code replies and a night task's picture in the morning): "
+        "`page_address` its address on this PC (http://localhost:5173), `page_start` the exact command that "
+        "starts it (npm run dev) — only when the user named one; it runs by itself for a night task's picture. "
+        "The user approves on a card; the change has an Undo."
     )
     input_schema = {
         "type": "object",
         "properties": {
             "folder": {"type": "string"},
-            "view": {"type": "string", "enum": ["chat_code", "build_code"]},
+            "view": {"type": "string", "enum": ["chat_code", "build_code", "page"]},
+            "page_address": {"type": "string", "description": "view page: the page's address on this PC."},
+            "page_start": {"type": "string",
+                           "description": "view page: the exact command that starts it, only when the user named one "
+                                          "(\"\" clears it)."},
             "provider": {"type": "string"},
             "model": {"type": "string"},
             "reasoning": {"type": "string"},
@@ -2005,15 +2043,77 @@ class BuildDefaultsSetTool(_FolderTool):
             desc["pre_inline"] = json.dumps(meta, default=str)
         return desc
 
+    async def spend_check(self, args: dict[str, Any], ctx: ToolContext) -> SpendCheck | None:
+        """27-c (R5.18): a folder's page WITH a start command says on the card
+        the exact command, which then runs by itself for a night task's
+        picture (as 22-a's check command does): a card in every posture but
+        "Don't ask". Anything else is the ordinary card."""
+        try:
+            if VIEW_OF.get(str(args.get("view") or "").strip()) != FD_PAGE:
+                return None
+            start = " ".join(str(args.get("page_start") or "").split())
+            if not start:
+                return None
+            folder, problem = await asyncio.to_thread(resolve_folder, self.platform, ctx, args.get("folder"))
+            if problem:
+                return None  # execute refuses in words
+        except Exception:  # noqa: BLE001 — no opinion: the ordinary card
+            return None
+        from ..hosted.proof import shown_command
+
+        return SpendCheck(ask=True, words=page_start_words(shown_command(start), folder), dont_ask_skips=True)
+
+    async def _set_page(self, args: dict[str, Any], folder: str) -> ToolResult:
+        """27-c: the folder's page — its address, and the command that starts
+        it only when the user named one."""
+        from ..harness import folder_defaults as FD
+
+        address = str(args.get("page_address") or "").strip()
+        start = args.get("page_start")
+        if not address and start is None:
+            return ToolResult(ok=False, error=_PAGE_REFUSAL)
+        before = await asyncio.to_thread(snap_build_defaults, self.platform, folder)
+        value = dict(before.get(FD_PAGE) or {})
+        if address:
+            value["address"] = address
+        if start is not None:
+            if str(start).strip():
+                value["start"] = str(start)
+            else:
+                value.pop("start", None)
+        try:
+            saved = await asyncio.to_thread(FD.save, _engine(self.platform), folder, FD_PAGE, value)
+        except FD.DefaultsRefused as exc:
+            return ToolResult(ok=False, error=_refusal_words(exc))
+        _note(after=saved, views=[FD_PAGE])
+        old, new = _view_words(FD_PAGE, before.get(FD_PAGE)), _view_words(FD_PAGE, saved.get(FD_PAGE))
+        return ToolResult(
+            ok=True,
+            output=(f"The page for {folder} is now {new}. Build › Code replies there that change a screen file "
+                    "get before and after pictures when you ask (\"show me it works\") or press Show me, and a "
+                    "night task's morning row shows its picture."),
+            data={"record_change": self._card("Folder's page set", f"The page for {folder}", old, new,
+                                              f"build_defaults.{folder}.{FD_PAGE}")},
+        )
+
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         from ..harness import folder_defaults as FD
 
         view = VIEW_OF.get(str(args.get("view") or "").strip())
         if view is None:
             return ToolResult(ok=False, error=_VIEW_REFUSAL)
+        # 27-c: the page's fields belong to view "page" alone, and view "page"
+        # takes nothing else.
+        if view != FD_PAGE and any(args.get(f) is not None for f in ("page_address", "page_start")):
+            return ToolResult(ok=False, error=_VIEW_REFUSAL)
+        if view == FD_PAGE and any(args.get(f) not in (None, "") for f in (
+                "provider", "model", "reasoning", "approval_mode", "tool", "effort", "mode", "new_branch")):
+            return ToolResult(ok=False, error=_VIEW_REFUSAL)
         folder, problem = await asyncio.to_thread(_existing_folder, self.platform, ctx, args.get("folder"))
         if problem:
             return ToolResult(ok=False, error=problem)
+        if view == FD_PAGE:
+            return await self._set_page(args, folder)
         fields = ("provider", "model", "reasoning", "approval_mode") if view == "code" else ("tool", "model", "effort", "mode")
         given = {f: str(args[f]).strip() for f in fields if args.get(f) is not None}
         if view == "code":
@@ -2092,11 +2192,13 @@ class BuildDefaultsClearTool(_FolderTool):
     description = (
         "Clear a folder's defaults for NEW coding sessions, so they start with the app's own defaults again. "
         "`folder` as for build_defaults_set (ask if unknown); `view` \"chat_code\", \"build_code\" or "
-        "\"both\" (default both). The user approves on a card; Undo puts them back."
+        "\"both\" (default both), or \"page\" to forget the folder's page. The user approves on a card; Undo "
+        "puts them back."
     )
     input_schema = {
         "type": "object",
-        "properties": {"folder": {"type": "string"}, "view": {"type": "string", "enum": ["chat_code", "build_code", "both"]}},
+        "properties": {"folder": {"type": "string"},
+                       "view": {"type": "string", "enum": ["chat_code", "build_code", "both", "page"]}},
     }
 
     def _views(self, args: dict[str, Any]) -> "list[str] | None":
@@ -2132,6 +2234,15 @@ class BuildDefaultsClearTool(_FolderTool):
         for v in todo:
             saved = await asyncio.to_thread(FD.save, _engine(self.platform), folder, v, None)
         _note(after=saved, views=todo)
+        if todo == [FD_PAGE]:
+            return ToolResult(
+                ok=True,
+                output=f"Forgot the page for {folder}: its replies get no before and after pictures any more.",
+                data={"record_change": self._card(
+                    "Folder's page forgotten", f"The page for {folder}", _defaults_words(before, tuple(todo)),
+                    "none", f"build_defaults.{folder}.{FD_PAGE}",
+                )},
+            )
         return ToolResult(
             ok=True,
             output=f"Cleared the defaults for new coding sessions in {folder}: they start with the app's own defaults.",
@@ -4199,8 +4310,24 @@ _BRANCH_DEFAULT = re.compile(
 )
 
 
+#: 27-c (R5.18): a folder's page for before and after pictures, named as one
+#: ("this folder's page is http://localhost:5173", "the page for my shop repo
+#: is localhost:3000, started with npm run dev") or forgotten ("forget this
+#: folder's page"). Linear: bounded gaps.
+_PAGE_DEFAULT = re.compile(
+    r"\b(?:folder|repo|repository|project|codebase)(?:['’]s)?\s+page\b[^\n]{0,60}?(?:localhost|127\.0\.0\.1)"
+    r"|\bpage\s+(?:for|of)\s+(?:this|the|my|that|our)\s+(?:[\w.-]+\s+){0,2}?(?:folder|repo|repository|project|codebase)"
+    r"\b[^\n]{0,60}?(?:localhost|127\.0\.0\.1)"
+    r"|\b(?:forget|clear|remove|drop)\s+(?:this|the|my|that|our)\s+(?:folder|repo|repository|project|codebase)"
+    r"(?:['\u2019]s)?\s+page\b",
+    re.IGNORECASE,
+)
+
+
 def _folder_request(text: str, clauses: list[str]) -> bool:
     if _TEAM_PAIR.search(text) is not None and _PEOPLE_TEAM.search(text) is None and _COMPARE.search(text) is None:
+        return True
+    if _PAGE_DEFAULT.search(text) is not None:
         return True
     for c in clauses:
         if _DEFAULTS_SET.match(c) or _DEFAULTS_CLEAR.match(c) or _TEAM_CLEAR.match(c):
@@ -4383,7 +4510,8 @@ def build_tools_for(text: str) -> list[str]:
                 "reviews", "review")
             # A Linux or macOS path names a folder with none of the words above
             # ("use Codex for /home/sam/shop").
-        ) or _POSIX_PATH.search(t) is not None or _BRANCH_DEFAULT.search(t) is not None
+        ) or _POSIX_PATH.search(t) is not None or _BRANCH_DEFAULT.search(t) is not None \
+            or _PAGE_DEFAULT.search(t) is not None
         # 26-a (R2.16): a pull request's review comments.
         prish = "comment" in low or "review" in low or "pull request" in low or _PR_WORDS.search(t) is not None
         # 24-a (R3.6): the board's Coding view (a reader: a question arms it).

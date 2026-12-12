@@ -13,6 +13,7 @@ import { localTime } from "@/lib/ironProxy";
 import { decodeIssuesPart, issueLink, type IssuesPart } from "@/lib/nightIssues";
 import { decodeNightLand, type NightLand } from "@/lib/nightLand";
 import { pressedLines } from "@/lib/phonePresses";
+import type { ReplyPicture } from "@/lib/replyPictures";
 import { decodeRoomPart, type RoomPart } from "@/lib/sealedRoom";
 import { outcomeWords, statusWords, type StatusWords } from "@/lib/statusWords";
 
@@ -475,6 +476,20 @@ export interface NightRow {
   failure: string;
   tryOn: number;
   session: NightRowSession;
+  /** 27-c (R5.18): the after picture Iron Jarvis took of the folder's page
+   *  when the task ended (kept with its coding session: `threadId` and
+   *  `turn` name the reply it is on); null when none. */
+  picture: NightPicture | null;
+  /** Why there is no picture ("" when there is one, or the task changed no
+   *  screen file). */
+  pictureNote: string;
+}
+
+/** 27-c: a night task's picture, as its morning row carries it. */
+export interface NightPicture {
+  threadId: string;
+  turn: string;
+  item: ReplyPicture;
 }
 
 export interface NightSummary {
@@ -613,6 +628,29 @@ export function decodeRow(raw: unknown): NightRow | null {
     failure: str(r.failure, 400),
     tryOn: int(r.try_on),
     session: decodeRowSession(r.session),
+    picture: decodeNightPicture(r.picture),
+    pictureNote: str(r.picture_note, 400),
+  };
+}
+
+/** 27-c: the row's picture, whitelisted (the daemon's twin is
+ *  `evidence_tools.morning_picture`): only an after picture of a named reply. */
+export function decodeNightPicture(raw: unknown): NightPicture | null {
+  const r = rec(raw);
+  if (!r || r.id !== "after") return null;
+  const threadId = str(r.thread_id, 120);
+  const turn = str(r.turn, 80);
+  if (!threadId || !/^[A-Za-z0-9_-](?:[A-Za-z0-9_.-]*[A-Za-z0-9_-])?$/.test(turn)) return null;
+  return {
+    threadId,
+    turn,
+    item: {
+      id: "after",
+      label: "After",
+      where: str(r.where, 200),
+      at: str(r.at, 40),
+      sha: str(r.sha, 16).replace(/[^0-9a-f]/gi, ""),
+    },
   };
 }
 

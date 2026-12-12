@@ -858,7 +858,8 @@ SETTINGS: tuple[SettingDef, ...] = (
     # pictures under a coding reply, by themselves. Not set (off) until
     # chosen; Show me offers it once. Asking always works. Read live.
     S("reply_pictures", "Take before and after pictures by themselves", "automation", "bool",
-      "In a coding session (Chat › Code) with a page open in the Browser, a reply that changes a "
+      "In a coding session (Chat › Code) with a page open in the Browser, or in Build › Code in a "
+      "folder whose page you named, a reply that changes a "
       "screen file gets two pictures of that page under it: before the change and after it. Each "
       "reply with the page open then starts an invisible browser on this PC once as it begins, "
       "and twice when it changes a screen file. Off: pictures are taken only when "

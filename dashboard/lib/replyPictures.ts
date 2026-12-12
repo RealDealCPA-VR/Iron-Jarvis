@@ -15,6 +15,10 @@
  * made in one place. Typed with a task ("make it blue and show me it works"),
  * it is an ordinary message: the daemon reads the words and takes the before
  * and after itself.
+ *
+ * 27-c (R5.18): the same pictures under a Build › Code reply (the session's
+ * log holds them as a `pictures` event naming its reply, `lib/buildApp`) and
+ * on a night task's morning row (`lib/nightShift`), with the paths below.
  */
 
 import { API_BASE, ijToken } from "@/lib/api";
@@ -93,6 +97,25 @@ export function pictureSrc(threadId: string, turnId: string, item: ReplyPicture)
 export function showMePath(threadId: string): string {
   return `/build/sessions/${encodeURIComponent(threadId)}/evidence`;
 }
+
+// ---- 27-c (R5.18): Build › Code — the same pictures of the FOLDER'S page ----
+
+/** A Build › Code session's kept picture (the daemon's
+ *  `routes/build_app_evidence`): the same store, so the same `?v=&token=`. */
+export function appPictureSrc(sessionId: string, turnId: string, item: ReplyPicture): string {
+  const token = ijToken();
+  return `${API_BASE}/build/app/sessions/${encodeURIComponent(sessionId)}/evidence/${encodeURIComponent(turnId)}/${item.id}?v=${encodeURIComponent(item.sha)}${token ? `&token=${encodeURIComponent(token)}` : ""}`;
+}
+
+/** Build › Code's press: `POST` this with `{turn_id}` (the page is the
+ *  folder's own, named once in chat). */
+export function appShowMePath(sessionId: string): string {
+  return `/build/app/sessions/${encodeURIComponent(sessionId)}/evidence`;
+}
+
+export const APP_SHOW_ME_TITLE = "Take a picture of this folder's page now, to see how this change looks";
+/** The morning row's picture of a night task (R5.18). */
+export const NIGHT_PICTURE_LABEL = "The page after this task";
 
 /** "11:42" — when a picture was taken, in this PC's own clock. */
 export function pictureTime(at: string): string {

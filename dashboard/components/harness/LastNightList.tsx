@@ -27,6 +27,10 @@
  * ij/fix (4 commits), not pushed."), each with Open: the session's Push and
  * reply card waits there for the user's one press. Nothing here pushes.
  *
+ * 27-c (R5.18): a task whose work changed a screen file shows the picture of
+ * its folder's page Iron Jarvis took when it ended (NightPicture), or why
+ * there is none.
+ *
  * No new card styles: Tonight's row look, the calm Badge and ConfirmButton.
  */
 
@@ -47,6 +51,7 @@ import { LastNightMerge, SettleIt, useMergeLook, type MergeLook } from "@/compon
 import { clashByTask, settleByTask, type RowSettle } from "@/lib/nightLand";
 import { providerDisplay } from "@/lib/onboarding";
 import { runsItselfWords, sealedWords } from "@/lib/sealedRoom";
+import { NightPicture } from "@/components/harness/NightPicture";
 import { useVisibleInterval } from "@/lib/useVisibleInterval";
 import {
   NIGHT_POLL_MS,
@@ -234,6 +239,8 @@ function NightTaskRow({
         {testsWords(row)} · {filesWords(row)}
         {row.commit ? ` · Committed ${row.commit.sha.slice(0, 7)}` : ""}
       </p>
+      {/* 27-c (R5.18): the picture of the folder's page the task left, or why there is none. */}
+      <NightPicture rowId={row.id} picture={row.picture} note={row.pictureNote} />
       {clash ? (
         // 25-a: said on the row before anything is pressed; Merge all leaves it out.
         <p data-testid={`last-night-clash-${row.id}`} className="break-words text-[12px] font-medium text-tone-warn">
