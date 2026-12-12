@@ -959,3 +959,249 @@ def test_a_phones_board_with_other_work_still_says_its_terminals_are_on_the_pc()
     assert BD.TERMINALS_ON_PC_WORDS not in BD.words({**view, "terminals_hidden": False})
     empty = {"cards": [], "parents": {}, "counts": {}, "terminals_hidden": True}
     assert BD.words(empty).endswith(BD.TERMINALS_ON_PC_WORDS)
+
+
+# --------------------------------------------------------------------------- #
+# A Build › Code session in a Build terminal is ONE card: the session's
+# --------------------------------------------------------------------------- #
+#: A Claude Code conversation id (Build › Code types it into the terminal).
+HID = "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e"
+#: A Codex conversation id.
+CODEX_HID = "019a2b3c-4d5e-7f60-8a9b-0c1d2e3f4a5b"
+#: The doors by which a Build terminal holds a Build › Code session's
+#: conversation (``hosted.service.pane_holds_row``): the terminal "Open in
+#: terminal" started for it (the row's ``terminal_id``), a terminal whose
+#: Claude Code runs that conversation (its recorded id), and a Codex
+#: terminal whose own screen shows the id it was resumed with.
+HOLDING_DOORS = ["open-in-terminal", "its-claude-conversation", "codex-resume"]
+
+
+def hosted_row(engine, folder, *, sid: str = "app_t", harness: str = "claude-code", hid: str = HID,
+               terminal_id: str = "", changes: int = 1, git_facts: "dict | None" = None, checked: str = ""):
+    """A Build › Code session ("Fix the cart") with ``changes`` replies on
+    the folder's coding record (Iron Jarvis's check of each: ``checked``),
+    none kept or thrown away yet."""
+    from iron_jarvis.harness import scoreboard as SB
+    from iron_jarvis.hosted import store as HSTORE
+
+    HSTORE.create(engine, id=sid, harness=harness, folder=str(folder), title="Fix the cart",
+                  harness_session_id=hid, terminal_id=terminal_id,
+                  git_json=json.dumps(git_facts) if git_facts else "")
+    for i in range(changes):
+        assert SB.note(engine, session_id=sid, ref=f"{sid}:t{i + 1}", folder=str(folder),
+                       surface=SB.SURFACE_TOOL, tool=harness, checked=checked)
+
+
+def held_terminal(repo, door: str, manager: TerminalManager, engine, **row):
+    """A Build terminal holding session ``app_t`` by ``door``."""
+    if door == "codex-resume":
+        _m, s = terminal(repo, cli="codex", manager=manager)
+        hosted_row(engine, repo, harness="codex", hid=CODEX_HID, **row)
+        feed(s, shell_prompt(s) + f"codex resume {CODEX_HID}\n")
+        return s
+    _m, s = terminal(repo, manager=manager)
+    if door == "its-claude-conversation":
+        s.claude_session_id = HID
+        hosted_row(engine, repo, **row)
+    else:
+        hosted_row(engine, repo, terminal_id=s.id, **row)
+    return s
+
+
+def build_code_holds(engine, manager, sid: str = "app_t") -> bool:
+    """Build › Code's OWN answer (``HostedService._in_a_terminal``: what
+    refuses a message, a second terminal, a rewind or a merge while the
+    conversation is in a terminal)."""
+    from iron_jarvis.hosted import service as HS
+    from iron_jarvis.hosted import store as HSTORE
+
+    ns = SimpleNamespace(platform=SimpleNamespace(terminals=manager), engine=engine)
+    ns._opened_terminal_runs = lambda row: HS.HostedService._opened_terminal_runs(ns, row)
+    return bool(HS.HostedService._in_a_terminal(ns, HSTORE.get(engine, sid)))
+
+
+def by_id(view: dict) -> dict:
+    return {c["id"]: c for c in view["cards"]}
+
+
+@pytest.mark.parametrize("door", HOLDING_DOORS)
+def test_a_build_code_session_in_its_terminal_is_one_card_in_the_terminals_lane(engine, repo, door):
+    """The review's case: a session handed to a Build terminal is ONE card,
+    the session's, in the lane the terminal's tool is in (counted once),
+    never a terminal card beside it; once the shell's prompt is back it is
+    the session's own card in its own lane again. The board holds it exactly
+    when Build › Code's own rule does."""
+    m = TerminalManager()
+    alone = BD.cards(engine, None, terminals=m)
+    assert alone["cards"] == []
+    s = held_terminal(repo, door, m, engine)
+    _m, beside = terminal(repo, manager=m)  # another terminal in the same folder: its own card
+    feed(beside, WORKING)
+
+    feed(s, BLOCKED)
+    assert build_code_holds(engine, m) is True
+    view = BD.cards(engine, None, terminals=m)
+    cards = by_id(view)
+    assert set(cards) == {"tool:app_t", f"terminal:{beside.id}"}, list(cards)
+    card = cards["tool:app_t"]
+    assert (card["lane"], card["why"], card["terminal_id"]) == (BD.NEEDS_YOU, BD.W_ASKING, s.id)
+    assert card["title"] == "Fix the cart" and card["kind"] == BD.KIND_TOOL
+    assert (view["counts"][BD.NEEDS_YOU], view["counts"][BD.READY], view["counts"][BD.WORKING]) == (1, 0, 1)
+    assert card["merge"] is False and card["stop"] == ""
+
+    feed(s, "\n" * 30 + WORKING)
+    view = BD.cards(engine, None, terminals=m)
+    card = by_id(view)["tool:app_t"]
+    assert (card["lane"], card["why"]) == (BD.WORKING, BD.W_RUNNING)
+    assert [c["terminal_id"] for c in terminal_cards(view)] == [beside.id]
+    assert (view["counts"][BD.WORKING], view["counts"][BD.READY]) == (2, 0)
+
+    feed(s, "\n" * 30 + UNKNOWN)
+    card = by_id(BD.cards(engine, None, terminals=m))["tool:app_t"]
+    assert (card["lane"], card["why"]) == (BD.WORKING, BD.W_CANT_TELL)
+
+    if door != "codex-resume":  # a limit on screen is read for Claude Code only (``limit_info``)
+        feed(s, "\n" * 30 + LIMIT)
+        card = by_id(BD.cards(engine, None, terminals=m))["tool:app_t"]
+        assert (card["lane"], card["why"]) == (BD.NEEDS_YOU, BD.W_LIMIT)
+
+    # The tool exited: its last lines scroll by, then the shell's own prompt.
+    feed(s, UNKNOWN + UNKNOWN + "Bye!\n" + shell_prompt(s))
+    assert build_code_holds(engine, m) is False
+    view = BD.cards(engine, None, terminals=m)
+    card = by_id(view)["tool:app_t"]
+    assert (card["lane"], card["why"]) == (BD.READY, BD.W_UNCHECKED)
+    assert not card.get("terminal_id") and card.get("term_check") is None
+    assert [c["terminal_id"] for c in terminal_cards(view)] == [beside.id]
+
+
+def test_a_session_with_nothing_of_its_own_is_not_lost_while_its_terminal_works(engine, repo, _clean):
+    """The session changed nothing yet (no card of its own): its terminal's
+    tool asking, or changing the folder, is the SESSION's card, never lost
+    and never a terminal card."""
+    m = TerminalManager()
+    _m, s = terminal(repo, manager=m)
+    hosted_row(engine, repo, terminal_id=s.id, changes=0)
+    feed(s, WORKING)
+    view = BD.cards(engine, None, terminals=m)  # the first look takes the folder's state
+    assert [(c["id"], c["lane"]) for c in view["cards"]] == [("tool:app_t", BD.WORKING)]
+    feed(s, "\n" * 30 + BLOCKED)
+    assert [(c["id"], c["lane"]) for c in BD.cards(engine, None, terminals=m)["cards"]] == [
+        ("tool:app_t", BD.NEEDS_YOU)]
+    feed(s, "\n" * 30 + WORKING)
+    feed(s, IDLE)
+    _clean.t += FC.READ_EVERY_S + 1
+    assert BD.cards(engine, None, terminals=m)["cards"] == [], "quiet, nothing changed: no card"
+    feed(s, "\n" + WORKING)
+    change(repo)
+    feed(s, IDLE)
+    _clean.t += FC.READ_EVERY_S + 1
+    [card] = BD.cards(engine, None, terminals=m)["cards"]
+    assert (card["id"], card["lane"], card["why"]) == ("tool:app_t", BD.READY, BD.W_TERM_UNCHECKED)
+    assert card["term_check"] == {"offer": True} and card["terminal_id"] == s.id
+
+
+def test_a_council_attempt_in_its_terminal_is_its_own_card_only_while_it_asks(engine, repo):
+    """A council's tool attempt is one attempt of its Chat › Code session's
+    card, never a card of its own, unless it waits for the user's answer
+    (23-a). Handed to a terminal, the same holds: working there it is still
+    no card (and no terminal card beside it); its tool asking there is ITS
+    Needs you card, never lost."""
+    from iron_jarvis.hosted import store as HSTORE
+
+    m = TerminalManager()
+    _m, s = terminal(repo, manager=m)
+    HSTORE.create(engine, id="app_c", harness="claude-code", folder=str(repo), title="Attempt",
+                  harness_session_id=HID, terminal_id=s.id, council_of="t1:cn-1")
+    feed(s, WORKING)
+    assert BD.cards(engine, None, terminals=m)["cards"] == []
+    feed(s, "\n" * 30 + BLOCKED)
+    view = BD.cards(engine, None, terminals=m)
+    assert [(c["id"], c["lane"], c["why"], c.get("terminal_id")) for c in view["cards"]] == [
+        ("tool:app_c", BD.NEEDS_YOU, BD.W_ASKING, s.id)]
+    assert view["counts"][BD.NEEDS_YOU] == 1
+
+
+def test_a_session_held_by_its_terminal_offers_no_merge_and_takes_its_folders_newest_check(
+        engine, repo, tmp_path, monkeypatch):
+    """On its own branch and Ready to review, a session offers Merge; while
+    its terminal's tool still runs (quiet at its own prompt), the merge would
+    be refused (Build › Code's ``IN_TERMINAL``), so the card offers none and
+    opens the terminal. 22-d's check of the folder there is the folder's
+    newest: failed is Needs you (its own line on the card, not the session's
+    older "passed"), running is Working. Back at the shell's prompt, the
+    session's own card and Merge are back."""
+    from iron_jarvis.hosted import store as HSTORE
+
+    facts = {"worktree": str(tmp_path / "wt"), "repo": str(repo), "branch": "ij/fix-1", "base": "main",
+             "checkout": str(repo)}
+    m = TerminalManager()
+    hosted_row(engine, repo, git_facts=facts, checked="passed")
+    [card] = BD.cards(engine, None, terminals=m)["cards"]
+    assert (card["lane"], card["why"], card["merge"]) == (BD.READY, BD.W_PASSED, True)
+    assert card["check"] == BD.CHECK_PASSED_WORDS
+    _m, s = terminal(repo, manager=m)
+    HSTORE.update(engine, "app_t", terminal_id=s.id)
+    feed(s, WORKING)
+    feed(s, IDLE)
+    assert s.activity().state.value in BD.TERMINAL_QUIET
+    [card] = BD.cards(engine, None, terminals=m)["cards"]
+    assert (card["id"], card["lane"], card["why"]) == ("tool:app_t", BD.READY, BD.W_PASSED)
+    assert card["merge"] is False and card["terminal_id"] == s.id
+
+    real_row_for = FC.row_for
+    monkeypatch.setattr(FC, "row_for", lambda pane, act=None: dict(FAILED))
+    [card] = BD.cards(engine, None, terminals=m)["cards"]
+    assert (card["id"], card["lane"], card["why"]) == ("tool:app_t", BD.NEEDS_YOU, BD.W_TESTS_FAILED)
+    assert card["check"] == "" and card["term_check"]["line"] == FAILED["line"]
+    monkeypatch.setattr(FC, "row_for", lambda pane, act=None: dict(CHECKING))
+    [card] = BD.cards(engine, None, terminals=m)["cards"]
+    assert (card["lane"], card["why"]) == (BD.WORKING, BD.W_CHECKING)
+    monkeypatch.setattr(FC, "row_for", real_row_for)
+
+    feed(s, UNKNOWN + UNKNOWN + "Bye!\n" + shell_prompt(s))
+    [card] = BD.cards(engine, None, terminals=m)["cards"]
+    assert (card["lane"], card["why"], card["merge"]) == (BD.READY, BD.W_PASSED, True)
+    assert not card.get("terminal_id") and card["check"] == BD.CHECK_PASSED_WORDS
+
+
+async def test_open_in_terminal_makes_one_card_through_the_real_door_and_a_phone_sees_no_terminal(app, repo):
+    """Through Build › Code's own press (``POST /build/app/sessions/{id}
+    /open-terminal``): the board, chat's ``coding_board`` and the count say
+    the session once, in the terminal's lane; a paired phone's read shows the
+    session in its own lane with no terminal's id."""
+    from iron_jarvis.harness import scoreboard as SB
+    from iron_jarvis.hosted import store as HSTORE
+    from iron_jarvis.settings import records_build as RB
+
+    platform = app.state.platform
+    row = HSTORE.create(platform.engine, harness="claude-code", folder=str(repo), title="Fix the cart",
+                        harness_session_id=HID)
+    assert SB.note(platform.engine, session_id=row.id, ref=f"{row.id}:t1", folder=str(repo),
+                   surface=SB.SURFACE_TOOL, tool="claude-code")
+    async with client(app) as c:
+        r = await c.post(f"/build/app/sessions/{row.id}/open-terminal")
+        assert r.status_code == 200, r.text
+        tid = r.json()["terminal_id"]
+        s = platform.terminals.get(tid)
+        assert s.setup_job is None and s.claude_session_id == HID
+        feed(s, "\n" * 30 + BLOCKED)
+        body = (await board(c)).json()
+        assert [(x["id"], x["lane"], x.get("terminal_id")) for x in body["cards"]] == [
+            (f"tool:{row.id}", BD.NEEDS_YOU, tid)]
+        assert body["counts"][BD.NEEDS_YOU] == 1 and body["counts"][BD.READY] == 0
+        tool = next(t for t in RB.build_record_tools(platform) if t.name == "coding_board")
+        got = await tool.execute({}, None)
+        assert got.ok and "Needs you 1" in got.output and "Ready to review 0" in got.output, got.output
+        assert "Needs you: \"Fix the cart\" (work): Waiting for your answer." in got.output
+        assert "Ready to review:" not in got.output and "Working:" not in got.output
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=_as_phone(app)),
+                                     base_url="http://testserver", timeout=60.0) as phone:
+            r = await phone.get("/board/coding")
+            assert r.status_code == 200, r.text
+            assert [(x["id"], x["lane"]) for x in r.json()["cards"]] == [(f"tool:{row.id}", BD.READY)]
+            assert tid not in r.text and "terminal_id" not in r.text
+        feed(s, UNKNOWN + UNKNOWN + "Bye!\n" + shell_prompt(s))
+        body = (await board(c)).json()
+        assert [(x["id"], x["lane"]) for x in body["cards"]] == [(f"tool:{row.id}", BD.READY)]
+        close_all(app)

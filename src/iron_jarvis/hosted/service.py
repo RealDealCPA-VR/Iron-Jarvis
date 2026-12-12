@@ -961,6 +961,42 @@ def terminal_holds(platform: Any, hid: str, *, harness: str = CLAUDE, rows: Any 
     return False
 
 
+def held_row(pane: Any, rows: Any) -> Any:
+    """24-c: the Build › Code row of ``rows`` whose conversation this Build
+    terminal holds, else None. THE per-terminal reading of the rule
+    ``HostedService._in_a_terminal`` applies to one row: the terminal Open in
+    terminal started for it (the row's ``terminal_id``), else a terminal
+    holding the row's own conversation as :func:`terminal_holds` reads it —
+    Claude Code by the session id the pane recorded, Codex and the other
+    tools by running that tool with the id it was resumed with still on its
+    screen (``terminal_holds``' ``/clear`` reading never applies to a row's
+    OWN conversation: it skips an id a row holds). Whether the tool still
+    runs is the caller's (:func:`pane_exited`). The board (``harness/board``)
+    reads it so a session handed to a terminal is ONE card. Reads the pane's
+    tail at most once. Never raises."""
+    try:
+        rows = [r for r in (rows or []) if r is not None]
+        tid = str(getattr(pane, "id", "") or "")
+        for r in rows:
+            if tid and str(getattr(r, "terminal_id", "") or "") == tid:
+                return r
+        recorded = str(getattr(pane, "claude_session_id", None) or "")
+        if recorded:
+            for r in rows:
+                if r.harness == CLAUDE and str(r.harness_session_id or "") == recorded:
+                    return r
+        harness = pane_harness(pane)
+        if harness is None or harness == CLAUDE:
+            return None
+        mine = [r for r in rows if r.harness == harness and str(r.harness_session_id or "")]
+        if not mine:
+            return None
+        tail = str(pane.output_tail() or "")
+        return next((r for r in mine if str(r.harness_session_id) in tail), None)
+    except Exception:  # noqa: BLE001 — a terminal that cannot be read holds nothing
+        return None
+
+
 # --------------------------------------------------------------------------- #
 # Turns
 # --------------------------------------------------------------------------- #
