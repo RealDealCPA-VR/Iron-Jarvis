@@ -238,6 +238,8 @@ PC_ONLY_ROUTES: dict[tuple[str, str], str] = {
     ('POST', '/agents/task-door/enable'): 'computers',
     ('POST', '/peer/v1/allows'): 'computers',
     ('POST', '/peer/v1/answer'): 'computers',
+    ('POST', '/peer/v1/code'): 'computers',
+    ('GET', '/peer/v1/code/folders'): 'computers',
     ('POST', '/peer/v1/hand-over'): 'computers',
     ('PUT', '/peer/v1/hand-over/{hid}/files/{n}'): 'computers',
     ('GET', '/peer/v1/hardware'): 'computers',
