@@ -25,7 +25,12 @@ record a model cannot edit:
   ``eval.pricing.recorded_cost`` (the stored figure, else the tokens priced)
   by its own provider and model — the exact same recorded truth
   ``GoalEngine._settle_spend`` bills a try from, never the cumulative
-  ``spent_json`` (cumulative ≠ windowed) and never a transcript. A run counts
+  ``spent_json`` (cumulative ≠ windowed) and never a transcript. H-23
+  (review 1): each of those sessions is priced by
+  ``agents/objective.session_spend``, the rule the engine bills by: the
+  LARGER of its row and its runs' own records (``AgentRun``, saved after
+  every step), so a try the daemon died under, or a member a stop cut short,
+  shows here what the goal's budget counts. A run counts
   in the window its goal run STARTED in (members follow their goal run). One
   difference from the goal's own books, older than 08-d: a REHEARSAL's runs
   are stamped for the goal too and are counted here (they did run), while a
@@ -267,6 +272,21 @@ def compose_digest(
     except Exception:  # noqa: BLE001 — a digest read must degrade, never raise
         log.exception("digest window queries failed")
         return {"since": since.isoformat(), "hours": hours, "goals": []}
+    # H-23 review 1: each billed session's runs' own records, for the one
+    # rule the goal's books read (``objective.session_spend``: the larger of
+    # a session's row and its runs). A try the daemon died under, or a member
+    # a stop cut short, holds less on its row than its runs spent. Unread,
+    # the rows alone are priced (logged), as before H-23.
+    from ..agents.objective import runs_by_session, session_spend
+
+    try:
+        runs_of = runs_by_session(
+            platform.engine,
+            [s["id"] for s in sessions] + [m.id for ms in members_of.values() for m in ms],
+        )
+    except Exception:  # noqa: BLE001 — the rows are still priced
+        log.warning("digest: the run records were not read", exc_info=True)
+        runs_of = {}
 
     # ---- group by goal ------------------------------------------------------
     events_by_goal: dict[str, list[tuple[str, dict[str, Any], Any]]] = {}
@@ -339,27 +359,29 @@ def compose_digest(
 
         ran = sum(1 for etype, _p, _c in evs if etype == _ITERATION_COMPLETED)
         # Leap 08-d (review 3): every run of each goal run, its members' rows
-        # beside its own, each priced by its own provider and model (what
-        # ``GoalEngine._settle_spend`` bills a try).
-        billed: list[dict[str, Any]] = list(sess)
+        # beside its own, each priced by its own provider and model. H-23
+        # review 1: each session by ``objective.session_spend``, the rule
+        # ``GoalEngine._settle_spend`` bills a try by (the larger of its row
+        # and its runs' own records), so Last 24h never shows less than the
+        # goal's budget counts.
+        billed: list[tuple[dict[str, Any], str]] = [(s, s["id"]) for s in sess]
         for s in sess:
-            billed += [_cost_row(m) for m in members_of.get(s["id"], [])]
-        tokens = sum(s["input_tokens"] + s["output_tokens"] for s in billed)
+            billed += [(_cost_row(m), m.id) for m in members_of.get(s["id"], [])]
+        tokens = 0
         # v1.300.0: the recorded cost first, the table for old metered rows;
         # a subscription's share is a list-price VALUE, kept apart in words.
         metered = listed = 0.0
         plans: set[str] = set()
-        for s in billed:
-            usd = pricing.recorded_cost(
-                s["provider"], s["model"], s["input_tokens"], s["output_tokens"],
-                s.get("cost_usd"),
-            )
-            if pricing.is_list_price_equivalent(s["provider"], s["model"]):
-                listed += usd
-                if usd > 0:
-                    plans.add(str(s["provider"] or "").lower().strip())
-            else:
-                metered += usd
+        for s, sid in billed:
+            row_tokens, parts = session_spend(s, runs_of.get(sid, ()))
+            tokens += row_tokens
+            for usd, provider, model in parts:
+                if pricing.is_list_price_equivalent(provider, model):
+                    listed += usd
+                    if usd > 0:
+                        plans.add(str(provider or "").lower().strip())
+                else:
+                    metered += usd
         dollars = round(metered + listed, 6)
         spent: dict[str, Any] = {"tokens": tokens, "dollars": dollars}
         if listed > 0:

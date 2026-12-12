@@ -20,6 +20,9 @@ edge ``delegate`` and ``spawn_agent`` record. A goal settles its try's cost
 from it and reads the try's ledger through it; :func:`tree_members` is the
 same walk for many tries at once (the goal digest), and
 :func:`member_files` the one reading of what files the members made.
+:func:`session_spend` (over :func:`runs_by_session`) is the one rule for
+what a session of a try spent, read by the goal's books and by the digest
+alike (H-23).
 """
 
 from __future__ import annotations
@@ -216,10 +219,70 @@ def member_files(engine: Any, own_folder: str, members: list[Session]) -> list[s
     return out
 
 
+def runs_by_session(engine: Any, session_ids: list[str]) -> dict[str, list[Any]]:
+    """H-23: ``{session id: [its AgentRun records, DETACHED]}`` for many
+    sessions at once (a fixed number of statements, ``IN`` lists chunked as
+    :func:`_walk` does). A run's record is saved after every step, so it holds
+    what the run spent even when its session's row does not (a run cut off
+    by a restart, a member a stop cut short). For :func:`session_spend`'s two
+    readers. BLOCKING; raises on a database fault."""
+    from sqlmodel import select
+
+    from ..core.db import session_scope
+    from ..core.models import AgentRun
+
+    ids = list(dict.fromkeys(str(s or "") for s in session_ids if str(s or "")))
+    out: dict[str, list[Any]] = {}
+    if not ids:
+        return out
+    with session_scope(engine) as db:
+        for chunk in _chunks(ids):
+            for r in db.exec(select(AgentRun).where(AgentRun.session_id.in_(chunk))):  # type: ignore[attr-defined]
+                out.setdefault(str(r.session_id), []).append(AgentRun(**r.model_dump()))
+    return out
+
+
+def _usage(row: Any) -> tuple[int, float, str, str]:
+    """(tokens, dollars, provider, model) of one session row or run record (an
+    object or the digest's plain dict): the recorded cost (a Claude
+    subscription's is the CLI's own figure, cache-aware), else the table
+    over its tokens, by its OWN provider and model (08-d: a member's, never
+    the try's)."""
+    from ..eval import pricing
+
+    def get(key: str, default: Any) -> Any:
+        return row.get(key, default) if isinstance(row, dict) else getattr(row, key, default)
+
+    in_tok, out_tok = int(get("input_tokens", 0) or 0), int(get("output_tokens", 0) or 0)
+    provider, model = str(get("provider", "") or ""), str(get("model", "") or "")
+    return in_tok + out_tok, pricing.recorded_cost(provider, model, in_tok, out_tok, get("cost_usd", 0.0)), provider, model
+
+
+def session_spend(row: Any, runs: Any = ()) -> tuple[int, list[tuple[float, str, str]]]:
+    """H-23: what ONE session of a goal's try spent, by the one rule the
+    goal's books (``GoalEngine._settle_spend``) and Autonomy's Last 24h
+    (``goals/digest``) both read: ``(tokens, [(dollars, provider, model),
+    ...])``, the LARGER of the session's row and its runs' own records
+    (:func:`runs_by_session`), tokens and dollars each, never their sum (the
+    orchestrator's own rule for a member's row). A run's tokens and dollars
+    reach its session row only when the run is finalized (its tokens only on
+    success), so a try the daemon died under, or a member a stop cut short,
+    holds less on its row than its runs spent. The dollars come as the parts
+    they were priced from, so a reader can tell a subscription's list-price
+    value from money spent. Pure."""
+    tokens, dollars, provider, model = _usage(row)
+    recorded = [_usage(r) for r in runs or ()]
+    run_tokens = sum(r[0] for r in recorded)
+    run_dollars = sum(r[1] for r in recorded)
+    parts = [(d, p, m) for _t, d, p, m in recorded] if run_dollars > dollars else [(dollars, provider, model)]
+    return max(tokens, run_tokens), parts
+
+
 def _chunks(values: list[str]) -> list[list[str]]:
     return [values[i : i + _CHUNK] for i in range(0, len(values), _CHUNK)]
 
 
 __all__ = [
-    "create_objective", "member_files", "objective_options", "project_team", "run_tree", "tree_members",
+    "create_objective", "member_files", "objective_options", "project_team", "run_tree", "runs_by_session",
+    "session_spend", "tree_members",
 ]
