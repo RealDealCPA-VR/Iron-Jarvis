@@ -598,6 +598,63 @@ def _earlier(reader: Any, folder: str, rows: "list[dict[str, Any]]", wanted: "se
     return cleared, withheld, near
 
 
+def _fold(text: object) -> str:
+    return " ".join(str(text or "").split()).casefold()
+
+
+def _copied_cut(reader: Any, folder: str, words: object, rows: "list[dict[str, Any]]", *,
+                skip: "set[str]", job: "dict[str, Any] | None") -> "tuple[set[str], bool]":
+    """Review 9 of H-21 (the owner's decision of 2026-12-12, "One more
+    round"): ``(the work's whole name, two works)`` for the words INSIDE the
+    owner's ask (:func:`ask_words`) when they are a name the line of choices
+    (:func:`_choices`) had to CUT, copied into the answer it suggests
+    ("compare Plan the spring seed swap with the allotment so… with last
+    time"). Such words are a few of the work's words, so they did not find
+    it by words (:func:`same_words`) and the reply asked which work again.
+    When they equal a piece's name cut by the same ``block._clip``
+    (:data:`CHOICE_CHARS`), with or without its trailing mark, and that name
+    WAS cut, the answer is THAT work's whole name (:func:`name_words`), to be
+    matched exactly; when they are the names (cut, or whole) of two works,
+    ``(set(), True)``: the reply asks which work. ``(set(), False)``
+    otherwise: nothing is loosened, a name the line did not cut is found as
+    before.
+
+    The pieces read: ``rows`` (the earlier ones :func:`_find` reads) and the
+    folder's own newest (the ones the line offers from). RAISES when the
+    record cannot be read."""
+    from . import block as _block
+
+    plain = " ".join(ask_words(words).split())
+    # A cut name is CHOICE_CHARS - 1 characters and its mark, less one space
+    # when the cut fell after one; without its mark, one shorter.
+    if not (CHOICE_CHARS - 2 <= len(plain) <= CHOICE_CHARS):
+        return set(), False
+    said = plain.casefold()
+    own = _home_key(folder)
+    recent, _n = reader.wm.for_folder(folder, limit=JOB_ROWS_READ)
+    works: dict[frozenset[str], set[str]] = {}
+    cut_seen = False
+    for r in [*rows, *(x for x in recent if _home_key(x.get("folder")) == own)]:
+        if job is not None and job.get("id") is not None and r.get("id") == job.get("id"):
+            continue
+        if str(r.get("ref") or "") in skip:
+            continue
+        title = str(r.get("title") or "")
+        clip = _block._clip(title, CHOICE_CHARS)
+        if clip != " ".join(title.split()) and said in (_fold(clip), _fold(clip[:-1])):
+            cut_seen = True
+        elif _fold(title) != said:
+            continue
+        have = name_words(title)[0]
+        if have:
+            works.setdefault(frozenset(job_words(title)), have)
+    if not cut_seen or not works:
+        return set(), False
+    if len(works) > 1:
+        return set(), True
+    return next(iter(works.values())), False
+
+
 #: H-21: why :func:`find` found no piece to tell for the time asked for.
 #: A piece of it was found and may not be told here.
 WITHHELD = "withheld"
@@ -666,6 +723,15 @@ def _find(reader: Any, folder: str, *, job: "dict[str, Any] | None" = None, word
         return none, "", set()
     skip = {str(r) for r in exclude_refs or () if str(r or "").strip()}
     rows = reader.wm.between(before=cutoff, folder_keys=places, limit=CANDIDATES_READ)
+    if names_other_work(words, title):
+        # Review 9 of H-21: words inside the ask that are a name the line of
+        # choices had to cut find THAT work, exactly; two works cut to the
+        # same words: which work.
+        cut, two = _copied_cut(reader, folder, words, rows, skip=skip, job=job)
+        if two:
+            return none, UNSURE, set()
+        if cut:
+            wants = [(cut, True)]
     first = none
     why = ""
     # The way of saying WHICH work (``_wanted``, one at most since review 5
@@ -864,9 +930,17 @@ def chat_name(reader: Any, ref: str, first: object = "", *, only: bool = False,
       (:func:`only_the_ask`), which names no work and so chooses none: the
       turn is then asked which work as in every other state (review 8 of
       H-21; before, "" here handed a chat named only by its ask to 04-d's
-      newest piece, the guess the owner removed). Any other name to be: ""
-      (the work is then the newest piece in the folder whose name says which
-      work, 04-d's rule, :func:`_job_of`).
+      newest piece, the guess the owner removed). Review 9 of H-21 (the
+      owner's decision of 2026-12-12, "One more round"): "only an ask" is
+      judged on the UNCUT first message, never on its 48-character cut: a
+      first message that is only an ask but longer, cut inside its ask
+      ("Compare the results of the big spring survey wit…"), names the chat
+      too, and the chat's name is then that cut, read as a real name held
+      exact, as its first turn and its saved second turn read it (before,
+      its cut was not only an ask, so "" here handed it to 04-d's newest
+      piece: an older look-alike or other work told as last time). Any
+      other first message: "" (the work is then the newest piece in the
+      folder whose name says which work, 04-d's rule, :func:`_job_of`).
     * The saved chat cannot be read: the record's name for it (never "(no
       title)"), else the name to be.
 
@@ -875,7 +949,9 @@ def chat_name(reader: Any, ref: str, first: object = "", *, only: bool = False,
 
     to_be = _one_line(title_to_be(first), TITLE_CHARS) if str(first or "").strip() else ""
     if not str(ref or "").strip():
-        return to_be if only or only_the_ask(to_be) else ""
+        # Review 9 of H-21: the UNCUT first message decides (``asked`` folds
+        # its spaces and lines); the name returned is still the name to be.
+        return to_be if only or only_the_ask(first) else ""
     saved = _saved_name(reader, ref)
     if saved is None:
         kept = str((row or {}).get("title") or "").strip()
@@ -916,7 +992,11 @@ def _job_of(reader: Any, folder: str, exclude_ref: str, first: str = "", words: 
     Review 8 of H-21: so is a turn sent before the chat's first save lands
     (no thread id, earlier messages) when its first message is only an ask
     (:func:`chat_name` gives that name then); its answer, an ask that names
-    the work, is measured from now (no row of the chat yet).
+    the work, is measured from now (no row of the chat yet). Review 9: whether
+    the first message is only an ask is judged there on it UNCUT; a long one
+    cut inside its ask is then the chat's name by that cut, a real name, here
+    as on its first turn and once saved. The test here reads the chat's NAME
+    as :func:`chat_name` gives it, never the first message.
 
     A name that says no work and is not an ask: no thread id with earlier
     messages before the owner's and a first message that is not only an ask

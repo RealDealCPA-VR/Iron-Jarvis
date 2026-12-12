@@ -1335,6 +1335,10 @@ def test_the_chats_name_now_reads_every_state_in_one_place(scene):
     # names no work and so chooses none: then it is the chat's name.
     ask = "Compare the results with last time"
     assert C.chat_name(reader, "", ask, only=False) == ask
+    # Review 9 of H-21: judged on the UNCUT first message: one that is only an
+    # ask but over 48 characters names the chat too, by its name to be.
+    long_ask = "Compare the results of the big spring survey with last time"
+    assert C.chat_name(reader, "", long_ask, only=False) == C.title_to_be(long_ask)
     assert C.chat_name(reader, "", "Draft the report and compare it with last time", only=False) == ""
     assert C.chat_name(reader, "no_such_chat", first) == first
     saved = _chat(scene, GARDEN, "Write the garden plan")
@@ -1545,6 +1549,81 @@ def test_a_chat_named_only_by_its_ask_is_asked_which_work_never_told_a_guessed_t
             assert C.COMPARE_NOTHING not in told and C.COMPARE_ASK_WHICH not in told, (turn, path)
 
 
+#: Review 9 of H-21 (THE OWNER'S DECISION of 2026-12-12, "One more round"):
+#: the reviewer's scenes G1 and G2 (title, days ago, the Decided line of its
+#: recap or None) ...
+LONG_ASK_SCENES = {
+    "G1": [("Garden photos", 10, None), ("Results of the big spring survey", 30, "S30"),
+           ("Results of the big spring survey", 60, "S60")],
+    "G2": [("Garden photos", 10, None), ("Garden photos", 45, "PHOTOS45"),
+           ("Results of the big spring survey", 30, "S30")],
+}
+#: ... and the first messages over 48 characters that are ONLY an ask, with
+#: what the saved chat's second turn (and its first) is told. Each is cut
+#: INSIDE its ask, so the chat's name ("Compare the results of the big spring
+#: survey wit…") is a real name, its words held exact: the 59-character one is
+#: the survey's own last time; the 57-character one holds "months", which the
+#: survey's name does not, so the survey is only a look-alike: which work.
+LONG_ASK_FIRSTS = [
+    ("Compare the results of the big spring survey with last time", "Decided: S30"),
+    ("Compare this month's spring survey results with last time", "WHICH"),
+]
+
+
+@pytest.mark.parametrize("label", list(LONG_ASK_SCENES))
+@pytest.mark.parametrize("first,want", LONG_ASK_FIRSTS, ids=["first59", "first57"])
+def test_a_long_first_message_that_is_only_an_ask_is_told_before_the_first_save_what_it_is_told_after(
+        scene, monkeypatch, label, first, want):
+    # Review 9 of H-21: review 8 decided "only the ask" on the 48-character
+    # CUT name to be, so a first message that is only an ask but longer than
+    # 48 characters was not, and a second message sent before the chat's
+    # first save lands (no thread id, earlier messages) fell to 04-d's newest
+    # other piece: G1 told S60 (measured from "Garden photos" 10 d) or
+    # "nothing on record", G2 told "Garden photos" 45 d as the last time of
+    # the same work. Decided on the UNCUT first message, that turn reads the
+    # chat's name as its first turn and its saved second turn do, on both
+    # lanes. The window is held open by the throttle itself (no clock read).
+    from iron_jarvis.workmap import index as I
+
+    assert len(first) > C.TITLE_TO_BE_CHARS and not C.only_the_ask(C.title_to_be(first)) and C.only_the_ask(first)
+    for name, days, line in LONG_ASK_SCENES[label]:
+        tid = _chat(scene, GARDEN, name, days_ago=days)
+        if line:
+            _recap(scene, tid, f"Decided: {line}")
+    scene.wm.refresh(force=True)
+    monkeypatch.setattr(I, "REFRESH_EVERY_S", 10.0 ** 9)
+
+    def check(told: str, where: object) -> None:
+        assert C.COMPARE_NOTHING not in told and C.COMPARE_ASK_WHICH not in told, where
+        shown = _part(told) if C.COMPARE_LEAD in told else ""
+        for never in ("Garden photos", "S60", "PHOTOS45"):
+            assert never not in shown, (where, shown)
+        if want == "WHICH":
+            assert C.COMPARE_WHICH in told and C.COMPARE_LEAD not in told, (where, shown)
+        else:
+            assert C.COMPARE_LEAD in told and want in shown, (where, shown)
+
+    body = {"messages": [{"role": "user", "content": first}], "workspace_dir": GARDEN, "auto_tools": False}
+    for path, told in _both_lanes(scene, body).items():
+        check(told, ("turn 1", path))
+    laters = (first, "Compare this with last time.")
+    for later in laters:
+        unsaved = {"messages": [{"role": "user", "content": first}, {"role": "assistant", "content": "Done."},
+                                {"role": "user", "content": later}],
+                   "workspace_dir": GARDEN, "auto_tools": False}
+        for path, told in _both_lanes(scene, unsaved).items():
+            check(told, ("turn 2, before the first save lands", path, later))
+    own = _chat(scene, GARDEN, C.title_to_be(first), days_ago=0.0001)
+    scene.wm.refresh(force=True)
+    assert _own_row_title(scene, own) == C.title_to_be(first)
+    for later in laters:
+        saved = {"messages": [{"role": "user", "content": first}, {"role": "assistant", "content": "Done."},
+                              {"role": "user", "content": later}],
+                 "workspace_dir": GARDEN, "auto_tools": False, "thread_id": own}
+        for path, told in _both_lanes(scene, saved).items():
+            check(told, ("turn 2, saved", path, later))
+
+
 def test_a_chat_with_a_real_name_or_an_ask_that_names_work_compares_as_before(scene):
     # Review 7 of H-21, the controls (the owner's decision changes ONLY a chat
     # named by its ask): in round 7's scene a chat with a real name, a first
@@ -1598,6 +1677,13 @@ def test_the_line_of_choices_names_at_most_five_each_short_enough_to_ask_with(sc
     # each, repeated in the answer the line suggests ("compare <name> with
     # last time"), is still read as an ask (``_ASK_RX`` reads at most 60
     # characters between "compare" and "with").
+    #
+    # Review 9 of H-21 (the owner's decision of 2026-12-12, "One more round"):
+    # each offered name, copied into the answer the line suggests, is TOLD
+    # THAT WORK'S EARLIER TIME, before the chat's first save lands and after
+    # it, on both lanes. A name the line had to cut ("Plan the spring seed
+    # swap with the allotment so…", with or without its mark) found nothing
+    # by its words (five of the work's eleven) and asked which work again.
     long = ("Plan the spring seed swap with the allotment society and the school garden "
             "volunteers for the whole season")
     assert len(long) > 100
@@ -1605,9 +1691,12 @@ def test_the_line_of_choices_names_at_most_five_each_short_enough_to_ask_with(sc
               "Paint the bench", "Prune the roses", "Clean the pond"]
     for n, title in enumerate(titles):
         _chat(scene, GARDEN, title, days_ago=2 + n)
+        # An earlier time of each work, 40 days and more ago.
+        _recap(scene, _chat(scene, GARDEN, title, days_ago=40 + n), f"Decided: EARLIER {n}")
     scene.wm.refresh(force=True)
-    body = {"messages": [{"role": "user", "content": "Compare this with last time."}], "workspace_dir": GARDEN,
-            "auto_tools": False}
+    first = "Compare this with last time."
+    body = {"messages": [{"role": "user", "content": first}], "workspace_dir": GARDEN, "auto_tools": False}
+    offered: list[str] = []
     for path, told in _both_lanes(scene, body).items():
         _asked_which(told, path)
         line = _choices_of(told)
@@ -1617,6 +1706,50 @@ def test_the_line_of_choices_names_at_most_five_each_short_enough_to_ask_with(sc
         for name in names:
             assert len(name) <= 48, (path, name)
             assert C.asked(f"compare {name} with last time") == C.LAST_TIME, (path, name)
+        offered = names
+    answers = [(f"compare {name} with last time", n) for n, name in enumerate(offered)]
+    answers.append((f"compare {offered[0].rstrip('…')} with last time", 0))
+    own = _chat(scene, GARDEN, first, days_ago=0.0001)
+    scene.wm.refresh(force=True)
+    for answer, n in answers:
+        msgs = [{"role": "user", "content": first}, {"role": "assistant", "content": "Which work do you mean?"},
+                {"role": "user", "content": answer}]
+        for state, extra in (("before the first save lands", {}), ("saved", {"thread_id": own})):
+            body = {"messages": msgs, "workspace_dir": GARDEN, "auto_tools": False, **extra}
+            for path, told in _both_lanes(scene, body).items():
+                assert C.COMPARE_LEAD in told and C.COMPARE_WHICH not in told, (state, path, answer)
+                assert C.COMPARE_ASK_WHICH not in told and C.COMPARE_NOTHING not in told, (state, path, answer)
+                part = _part(told)
+                assert f"Decided: EARLIER {n}" in part, (state, path, answer, part)
+                assert part.count("Decided: EARLIER") == 1, (state, path, answer, part)
+
+
+def test_two_works_whose_names_cut_to_the_same_words_are_asked_which(scene):
+    # Review 9 of H-21: a cut name copied from the line of choices finds the
+    # ONE work whose name cuts to it. When two works' names cut to the same
+    # words, the answer cannot say which: the reply asks which work, and
+    # neither work's earlier time is told, on both lanes.
+    head = "Plan the spring seed swap with the allotment society"
+    one, two = head + " and the school garden volunteers", head + " for the whole autumn season"
+    for title, line in ((one, "WORK ONE"), (two, "WORK TWO")):
+        _chat(scene, GARDEN, title, days_ago=3 if line == "WORK ONE" else 4)
+        _recap(scene, _chat(scene, GARDEN, title, days_ago=40), f"Decided: {line}")
+    from iron_jarvis.workmap import block as _b
+
+    cut = _b._clip(one, C.CHOICE_CHARS)
+    assert cut == _b._clip(two, C.CHOICE_CHARS) and cut.endswith("…")
+    own = _chat(scene, GARDEN, "Compare this with last time.", days_ago=0.0001)
+    scene.wm.refresh(force=True)
+    msgs = [{"role": "user", "content": "Compare this with last time."},
+            {"role": "assistant", "content": "Which work do you mean?"},
+            {"role": "user", "content": f"compare {cut} with last time"}]
+    for extra in ({}, {"thread_id": own}):
+        body = {"messages": msgs, "workspace_dir": GARDEN, "auto_tools": False, **extra}
+        for path, told in _both_lanes(scene, body).items():
+            # (Both works stay listed "In this folder" with their recaps, as
+            # before; neither is told as the earlier time compared.)
+            assert C.COMPARE_WHICH in told and C.COMPARE_LEAD not in told, (path, extra)
+            assert C.COMPARE_NOTHING not in told and C.COMPARE_ASK_WHICH not in told, (path, extra)
 
 
 def test_choices_that_cannot_be_read_still_ask_which_work(scene, monkeypatch):
