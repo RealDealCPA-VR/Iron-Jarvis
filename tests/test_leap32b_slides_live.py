@@ -333,6 +333,29 @@ class _Coll(list):
     def __call__(self, k: int):
         return self[k - 1]
 
+    def Item(self, k: int):  # noqa: N802
+        return self[k - 1]
+
+
+def _fill_like(fill) -> SimpleNamespace:
+    """A copy of a fill, its kind (a picture fill stays one) and a gradient's
+    stops kept."""
+    out = _fill(fill.ForeColor.RGB)
+    out.Type = fill.Type
+    if hasattr(fill, "GradientStops"):
+        out.GradientStops = _Coll(SimpleNamespace(Position=s.Position, Transparency=s.Transparency, Color=_color(s.Color.RGB))
+                                  for s in fill.GradientStops)
+    return out
+
+
+def _gradient(*rgbs: int) -> SimpleNamespace:
+    """A gradient fill (msoFillGradient) through these colours."""
+    out = _fill(rgbs[0])
+    out.Type = 3
+    out.GradientStops = _Coll(SimpleNamespace(Position=k / max(len(rgbs) - 1, 1), Transparency=0.0, Color=_color(c))
+                              for k, c in enumerate(rgbs))
+    return out
+
 
 class FakeTable:
     """A 2 x 2 table: each cell a shape with words."""
@@ -347,7 +370,32 @@ class FakeTable:
         return SimpleNamespace(Shape=self.cells[(r - 1) * 2 + (c - 1)])
 
     def copy(self) -> "FakeTable":
-        return FakeTable([sh.chars.text for sh in self.cells])
+        out = FakeTable([sh.chars.text for sh in self.cells])
+        for mine, theirs in zip(out.cells, self.cells):
+            mine.Fill = _fill_like(theirs.Fill)
+        return out
+
+
+def _effect(shape: "FakeShape", kind: int = 10) -> SimpleNamespace:
+    """One animation on a shape (msoAnimEffect 10 = fade), started on a click."""
+    return SimpleNamespace(EffectType=kind, Exit=0, Paragraph=0, Shape=shape,
+                           Timing=SimpleNamespace(TriggerType=1, TriggerDelayTime=0.0, Duration=0.5, RepeatCount=1),
+                           EffectParameters=SimpleNamespace(Direction=4))
+
+
+class _TimeLine:
+    """A slide's animations: the ones that run in turn (MainSequence) and
+    the ones a click on a shape starts (InteractiveSequences)."""
+
+    def __init__(self, main: "list | None" = None) -> None:
+        self.MainSequence = _Coll(main or [])
+        self.InteractiveSequences = _Coll()
+
+    def copy(self, shapes: "list[FakeShape]") -> "_TimeLine":
+        by_id = {s.Id: s for s in shapes}
+        return _TimeLine([SimpleNamespace(**dict(vars(e), Shape=by_id[e.Shape.Id], Timing=SimpleNamespace(**vars(e.Timing)),
+                                                 EffectParameters=SimpleNamespace(**vars(e.EffectParameters))))
+                          for e in self.MainSequence])
 
 
 class FakeShape:
@@ -364,6 +412,8 @@ class FakeShape:
         self.Table = FakeTable() if kind == 19 else None
         self.Left, self.Top, self.Width, self.Height = 40.0, 30.0 + 50 * sid, 600.0, 80.0
         self.Rotation, self.HorizontalFlip, self.VerticalFlip, self.Visible, self.ZOrderPosition = 0.0, 0, 0, -1, sid
+        self.AutoShapeType = 1  # msoShapeRectangle
+        self.Adjustments = _Coll()
         self.Fill = _fill()
         self.Line = SimpleNamespace(Visible=0, Weight=0.75, DashStyle=1, Style=1, Transparency=0.0, ForeColor=_color())
 
@@ -377,9 +427,11 @@ class FakeShape:
         c = Chars(self.chars.text, [dict(f) for f in self.chars.fonts], [dict(p) for p in self.chars.paras]) if self.chars else None
         out = FakeShape(self.Id, self.Name, ph=self.PlaceholderFormat.Type, kind=self.Type, chars=c)
         out.Type, out.HasTextFrame, out.HasTable, out.HasChart = self.Type, self.HasTextFrame, self.HasTable, self.HasChart
+        out.PlaceholderFormat = SimpleNamespace(**vars(self.PlaceholderFormat))
         out.Table = self.Table.copy() if self.Table is not None else None
         out.Left, out.Top, out.Width, out.Height, out.ZOrderPosition = self.Left, self.Top, self.Width, self.Height, self.ZOrderPosition
-        out.Fill = _fill(self.Fill.ForeColor.RGB)
+        out.AutoShapeType, out.Adjustments = self.AutoShapeType, _Coll(self.Adjustments)
+        out.Fill = _fill_like(self.Fill)
         return out
 
 
@@ -400,6 +452,8 @@ class FakeSlide:
         self.SlideShowTransition = SimpleNamespace(Hidden=0)
         self.FollowMasterBackground = -1
         self.Background = SimpleNamespace(Fill=_fill())
+        self.TimeLine = _TimeLine()
+        self.Comments = _Coll()
 
     @property
     def SlideIndex(self) -> int:  # noqa: N802
@@ -420,6 +474,9 @@ class FakeSlide:
     def Duplicate(self):  # noqa: N802
         new = FakeSlide(self.pres, self.pres.next_id(), [s.copy() for s in self.shapes],
                         self.notes.chars.text if self.notes else None, self.layout)
+        new.FollowMasterBackground, new.Background = self.FollowMasterBackground, SimpleNamespace(Fill=_fill_like(self.Background.Fill))
+        new.TimeLine = self.TimeLine.copy(new.shapes)
+        new.Comments = _Coll(SimpleNamespace(**vars(c)) for c in self.Comments)
         self.pres.slides.insert(self.SlideIndex, new)
         return lambda k: new
 
@@ -493,6 +550,12 @@ class FakePres:
                       "Talk about the plan"),
             FakeSlide(self, 258, [FakeShape(2, "Title 1", "Thanks", ph=1)], None),
         ]
+        # "Plan" fades its title in on a click, holds one comment, and its
+        # body is filled with a gradient from red to white.
+        plan = self.slides[1]
+        plan.TimeLine = _TimeLine([_effect(plan.shapes[0])])
+        plan.Comments = _Coll([SimpleNamespace(Author="Sam", Text="Check the numbers", Replies=_Coll())])
+        plan.shapes[1].Fill = _gradient(255, 16777215)
 
     def next_id(self) -> int:
         self._id += 1
@@ -554,8 +617,11 @@ def _apply(tmp_path: Path, ops: list, **kw) -> dict:
     return out
 
 
-def _restore(undo: str) -> dict:
-    return W.op_slides_restore({"op": "restore", "app": "powerpoint", "undo_path": undo})
+def _restore(undo: str, copy: "str | None" = None) -> dict:
+    """An Undo as the daemon asks for it: with a fresh place for the copy of
+    the deck kept before a slide is taken away (``copy`` names another)."""
+    at = f"{undo}.before-undo-{next(_N)}.pptx" if copy is None else copy
+    return W.op_slides_restore({"op": "restore", "app": "powerpoint", "undo_path": undo, "copy_path": at})
 
 
 BODY_OLD = "Grow the list\nKeep costs flat"
@@ -592,6 +658,24 @@ def test_the_look_lists_slides_and_shows_the_one_in_front_with_its_words_and_not
     assert sel == {"slide": 1, "kind": "text", "slides": [1], "shapes": ["Title 1"], "text": "Quarterly"}
 
 
+def test_a_slide_past_the_listed_ones_is_shown_with_its_words_notes_and_id(deck, tmp_path):
+    """A deck of 205 slides: 200 are listed, and slide 203 asked for is shown
+    in full all the same, so it can be changed and removed by its id."""
+    for k in range(4, 206):
+        deck.slides.append(FakeSlide(deck, 1000 + k, [FakeShape(2, "Title 1", f"Part {k}", ph=1)], f"Say part {k}"))
+    out = W.op_slides_look({"op": "look", "app": "powerpoint", "slide": 203})
+    d = out["deck"]
+    assert d["shown"] == 203 and d["slides_count"] == 205 and len(d["slides"]) == W.SLIDES_LISTED + 1
+    far = d["slides"][-1]
+    assert far["slide"] == 203 and far["id"] == 1203 and far["shapes"][0]["text"] == "Part 203" and far["notes"] == "Say part 203"
+    text = O.render_slides_look(out)
+    assert "* [203] Part 203 (Title and Content; id 1203)" in text and "Speaker notes of slide 203:" in text
+    assert "... and 4 more slide(s) not listed: ask for one by its number to see it with its id" in text
+    removal = _apply(tmp_path, [{"op": "delete_slide", "slide": 203, "id": 1203, "expect": "Part 203"}],
+                     copy_path=str(tmp_path / "c.pptx"))
+    assert removal["ok"] and 1203 not in deck.ids() and len(deck.slides) == 204
+
+
 def test_new_words_keep_the_first_runs_look_and_undo_writes_every_run_back(deck, tmp_path):
     body = deck.shape(2, 2).chars
     was = _look(body)
@@ -603,6 +687,18 @@ def test_new_words_keep_the_first_runs_look_and_undo_writes_every_run_back(deck,
     back = _restore(out["_undo"])
     assert back["restored"] == 1 and back["left"] == [], back
     assert _look(body) == was, "the words, each run's font and each paragraph's level and bullets are back"
+    assert back["copy"] == "" and not any(e[0] == "copy" for e in deck.events), "no slide was taken away, so no copy is made"
+
+
+def test_undo_leaves_words_that_were_given_a_link_since(deck, tmp_path):
+    """Only a link differs (words, fonts and paragraphs as the change left
+    them): writing the old words back would take the user's link away."""
+    body = deck.shape(2, 2).chars
+    out = _apply(tmp_path, [SET_BODY])
+    body.links[0] = True  # the user linked the first word since
+    back = _restore(out["_undo"])
+    assert back["restored"] == 0 and "changed again since" in back["left"][0], back
+    assert body.text == "Grow the list by a third\rCut costs" and body.links[0]
 
 
 def test_words_that_are_not_what_was_read_are_refused_and_nothing_changes(deck, tmp_path):
@@ -680,6 +776,19 @@ CHANGED_ON_THE_COPY = {
     "a paragraph's level": lambda copy: copy.shapes[1].chars.paras[0].update(IndentLevel=3),
     "a table cell's words": lambda copy: setattr(copy.shapes[3].Table.cells[3].chars, "text", "13"),
     "its notes' look": lambda copy: [f.update(Italic=-1) for f in copy.notes.chars.fonts],
+    # Round 2 of the review: each of these was NOT read, so Undo took the
+    # copy away with the user's change on it.
+    "a link put on its title's words": lambda copy: copy.shapes[0].chars.links.__setitem__(0, True),
+    "an animation's effect": lambda copy: setattr(copy.TimeLine.MainSequence[0], "EffectType", 3),
+    "an animation's timing": lambda copy: setattr(copy.TimeLine.MainSequence[0].Timing, "Duration", 2.0),
+    "an animation's shape": lambda copy: setattr(copy.TimeLine.MainSequence[0], "Shape", copy.shapes[1]),
+    "an animation started by a click on a shape": lambda copy: copy.TimeLine.InteractiveSequences.append(
+        _Coll([_effect(copy.shapes[1])])),
+    "a comment's words": lambda copy: setattr(copy.Comments[0], "Text", "Check the numbers again"),
+    "a reply to a comment": lambda copy: setattr(copy.Comments[0], "Replies", _Coll(["Done"])),
+    "a shape's form": lambda copy: setattr(copy.shapes[1], "AutoShapeType", 5),
+    "a shape's corner": lambda copy: copy.shapes[1].Adjustments.append(0.3),
+    "a gradient stop's colour": lambda copy: setattr(copy.shapes[1].Fill.GradientStops[1].Color, "RGB", 65280),
 }
 
 
@@ -715,6 +824,86 @@ def test_undo_never_takes_away_a_copied_slide_holding_what_jarvis_cannot_check(d
     assert out["ok"] and len(deck.slides) == 4, out
     back = _restore(out["_undo"])
     assert back["restored"] == 0 and len(deck.slides) == 4 and "more differently formatted parts" in back["left"][0], back
+
+
+def _picture_placeholder(contained: int) -> FakeShape:
+    shape = FakeShape(6, "Content Placeholder 5", ph=7)
+    shape.PlaceholderFormat.ContainedType = contained
+    return shape
+
+
+def _with_cell_picture(slide: FakeSlide) -> None:
+    table = FakeShape(6, "Table 5", kind=19)
+    table.Table.cells[0].Fill.Type = 6
+    slide.shapes.append(table)
+
+
+#: What PowerPoint gives no fingerprint of: a swapped picture of the same
+#: size and place (Change Picture keeps both) could not be told apart, so a
+#: copy holding one stays, said so. Each was read as "unchanged" before.
+HOLDS_A_PICTURE = {
+    "a picture": (lambda s: s.shapes.append(FakeShape(6, "Picture 5", kind=13)), "a picture"),
+    "an SVG picture": (lambda s: s.shapes.append(FakeShape(6, "Graphic 5", kind=28)), "a picture"),
+    "a linked picture": (lambda s: s.shapes.append(FakeShape(6, "Picture 5", kind=11)), "a picture"),
+    "a placeholder holding a picture": (lambda s: s.shapes.append(_picture_placeholder(13)), "a picture"),
+    "a placeholder holding a video": (lambda s: s.shapes.append(_picture_placeholder(16)), "a video or sound"),
+    "a shape filled with a picture": (lambda s: setattr(s.shapes[0].Fill, "Type", 6), "a picture fill"),
+    "a shape filled with a texture": (lambda s: setattr(s.shapes[0].Fill, "Type", 4), "a picture fill"),
+    "a table cell filled with a picture": (_with_cell_picture, "a picture fill"),
+    "its own picture background": (lambda s: (setattr(s, "FollowMasterBackground", 0), setattr(s.Background.Fill, "Type", 6)),
+                                   "a picture fill"),
+}
+
+
+@pytest.mark.parametrize("what", list(HOLDS_A_PICTURE))
+def test_undo_never_takes_away_a_copied_slide_holding_a_picture(deck, tmp_path, what):
+    put, words = HOLDS_A_PICTURE[what]
+    put(deck.slides[2])
+    out = _apply(tmp_path, [{"op": "duplicate_slide", "slide": 3, "expect": "Thanks"}])
+    assert out["ok"] and len(deck.slides) == 4, out
+    back = _restore(out["_undo"])
+    assert back["restored"] == 0 and len(deck.slides) == 4, back
+    assert f"holds {words}, which Jarvis cannot check for changes made since, so it was left in the deck" in back["left"][0], back
+    assert not any(e[0] == "copy" for e in deck.events), "nothing was taken away, so no copy"
+
+
+def test_a_copy_that_shows_the_masters_picture_background_is_still_taken_away(deck, tmp_path):
+    """A slide that follows its master's background (a picture, often) has
+    no background of its own to check: Undo takes the copy away."""
+    deck.slides[2].Background.Fill.Type = 6  # what PowerPoint shows: the master's picture
+    out = _apply(tmp_path, [{"op": "duplicate_slide", "slide": 3, "expect": "Thanks"}])
+    back = _restore(out["_undo"])
+    assert back["restored"] == 1 and back["left"] == [] and deck.ids() == [256, 257, 258], back
+
+
+def test_undo_keeps_a_copy_of_the_deck_before_it_takes_a_slide_away(deck, tmp_path):
+    """Whatever of the user's the print does not read (strikethrough, a
+    freeform's points) is in that copy. One copy per Undo, saved BEFORE the
+    first slide goes; never without one, never over a file already there."""
+    ops = [{"op": "duplicate_slide", "slide": 2, "expect": "Plan"}, {"op": "add_slide", "slide": 3, "expect": "Thanks", "layout": "Blank"}]
+    out = _apply(tmp_path, ops)
+    assert out["ok"] and len(deck.slides) == 5, out
+    deck.events.clear()
+    copy = tmp_path / "before undo.pptx"
+    back = _restore(out["_undo"], str(copy))
+    assert back["restored"] == 2 and back["left"] == [] and back["copy"] == str(copy) and copy.is_file(), back
+    assert [e[0] for e in deck.events] == ["copy", "delete", "delete"] and deck.ids() == [256, 257, 258]
+    assert deck.Saved == -1 and deck.FullName == r"C:\Work\Deck.pptx", "a copy leaves the deck's own place and Saved flag alone"
+    for why, setup in (("there was no place to keep a copy of the deck first", lambda: ""),
+                       ("a copy of the deck could not be kept first", lambda: setattr(deck, "refuse_copy", True) or None),
+                       ("a copy of the deck could not be kept first", lambda: setattr(deck, "copy_lands", "empty") or None),
+                       ("a copy of the deck could not be kept first",
+                        lambda: (tmp_path / "taken.pptx").write_text("an earlier copy", encoding="utf-8") and str(tmp_path / "taken.pptx"))):
+        deck.refuse_copy, deck.copy_lands = False, "yes"
+        out = _apply(tmp_path, [{"op": "duplicate_slide", "slide": 2, "expect": "Plan"}])
+        deck.events.clear()
+        at = setup()
+        back = _restore(out["_undo"], at) if at is not None else _restore(out["_undo"])
+        assert back["restored"] == 0 and len(deck.slides) == 4, (why, back)
+        assert back["left"] == [f"step 1: {why}, so the slide it added was left in the deck"], (why, back)
+        assert not any(e[0] == "delete" for e in deck.events), "never taken away without the copy"
+        deck.slides[2:3] = []
+    assert (tmp_path / "taken.pptx").read_text(encoding="utf-8") == "an earlier copy", "never written over"
 
 
 def test_a_new_slide_takes_a_layout_the_deck_has_and_undo_removes_it(deck, tmp_path):
@@ -816,6 +1005,12 @@ def test_a_change_is_all_or_nothing(deck, tmp_path):
     out = _apply(tmp_path, [SET_BODY, {"op": "move_slide", "slide": 3, "expect": "Thanks", "to": 1}])
     assert out["ok"] is False and out["unchanged"] and "The 1 step(s) before it were put back" in out["error"], out
     assert _look(body) == was and deck.ids() == order
+    # A slide the same call copied a moment before is taken away again with
+    # no copy of the deck: nothing of the user's can be on it yet.
+    out = _apply(tmp_path, [{"op": "duplicate_slide", "slide": 2, "expect": "Plan"},
+                            {"op": "move_slide", "slide": 3, "expect": "Thanks", "to": 1}])
+    assert out["ok"] is False and out["unchanged"] and deck.ids() == order, out
+    assert [e[0] for e in deck.events] == ["delete"]
 
 
 def test_read_only_and_final_decks_are_refused_in_words(deck, tmp_path):
@@ -1053,13 +1248,21 @@ async def test_a_removal_asks_every_time_keeps_a_copy_and_has_no_undo(child, tmp
     assert second != copy and second.endswith(" Deck (2).pptx"), "a second removal that second never writes over the first copy"
 
 
-async def test_a_call_refused_for_its_steps_gets_no_removal_card(child, tmp_path):
+async def test_a_call_refused_for_its_steps_gets_no_removal_card(child, tmp_path, monkeypatch):
     tool = O.SlidesLiveEditTool()
     mixed = {"ops": [EDIT["ops"][0], REMOVE["ops"][0]]}
     child.plan = {"ok": False, "code": "bad_step", "error": "removing a slide is a change of its own"}
     assert await tool.spend_check(_j(mixed), _ctx(tmp_path)) is None, "no card for a removal that will never happen"
     res = await tool.execute(_j(mixed), _ctx(tmp_path))
     assert not res.ok and res.error.startswith(O.SLIDES_UNCHANGED_LEAD) and "apply" not in child.ops()
+    # Nor for a removal in a deck open from a folder Jarvis may not read.
+    monkeypatch.setattr("iron_jarvis.core.fs_policy.fs_read_ok", lambda p: (("Private" not in str(p)), "That folder isn't one Jarvis may read."))
+    child.plan = dict(FakeChild().plan, path=PRIVATE_DECK, texts=0, removes=1)
+    tool._plans.clear()
+    assert await tool.spend_check(_j(REMOVE), _ctx(tmp_path)) is None
+    res = await tool.execute(_j(REMOVE), _ctx(tmp_path))
+    assert not res.ok and res.error.startswith(O.SLIDES_UNCHANGED_LEAD) and "one Jarvis may read" in res.error
+    assert "apply" not in child.ops()
 
 
 def test_two_removals_at_once_never_get_the_same_place_for_their_copy(tmp_path):
@@ -1133,7 +1336,7 @@ async def test_a_stopped_change_is_put_back_and_one_stopped_before_it_began_chan
 
 
 async def test_undo_asks_powerpoint_and_says_what_was_left_alone(child, tmp_path):
-    f = tmp_path / "u.jsonl"
+    f = O.live_dir(tmp_path, "undo") / "u.jsonl"
     f.write_text(json.dumps({"head": {"app": "powerpoint", "document": "Deck.pptx"}}) + "\n", encoding="utf-8")
     assert await O.restore({"pre_ref": str(f)}) == ("Deck.pptx is back to how it was before that change.", True)
     assert child.asked[-1]["app"] == "powerpoint" and child.asked[-1]["op"] == "restore"
@@ -1142,6 +1345,30 @@ async def test_undo_asks_powerpoint_and_says_what_was_left_alone(child, tmp_path
     assert not ok and words.startswith("Nothing in Deck.pptx was put back: step 1")
     child.restore = {"ok": False, "code": "no_answer", "error": ""}
     assert (await O.restore({"pre_ref": str(f)}))[0] == O.PPT_NO_ANSWER
+
+
+async def test_a_powerpoint_undo_gets_a_place_for_the_copy_and_names_the_copy_kept(child, tmp_path):
+    """Each Undo of a deck is given its own place in office-live/copies (held
+    under the copies' lock until it answers); the answer names the copy when
+    one was saved. A Word Undo is given none."""
+    f = O.live_dir(tmp_path, "undo") / "u.jsonl"
+    f.write_text(json.dumps({"head": {"app": "powerpoint", "document": "Deck.pptx"}}) + "\n", encoding="utf-8")
+    await O.restore({"pre_ref": str(f)})
+    at = child.asked[-1]["copy_path"]
+    assert Path(at).parent == tmp_path / "office-live" / "copies" and at.endswith(" Deck.pptx") and not Path(at).exists()
+    assert at not in O._COPIES_HELD, "the place is let go once the Undo has answered"
+    child.restore = dict(child.restore, copy=at)
+    words, ok = await O.restore({"pre_ref": str(f)})
+    assert ok and words == f"Deck.pptx is back to how it was before that change. A copy of the deck from before this Undo is kept at {at}."
+    child.restore = {"ok": True, "document": "Deck.pptx", "restored": 0, "copy": at,
+                     "left": ["step 1: the slide it added was changed since, so it was left in the deck"]}
+    words, ok = await O.restore({"pre_ref": str(f)})
+    assert not ok and words.endswith(f"A copy of the deck from before this Undo is kept at {at}.")
+    word = O.live_dir(tmp_path, "undo") / "w.jsonl"
+    word.write_text(json.dumps({"head": {"document": "Letter.docx"}}) + "\n", encoding="utf-8")
+    child.restore = FakeChild().restore
+    await O.restore({"pre_ref": str(word)})
+    assert child.asked[-1]["app"] == "word" and "copy_path" not in child.asked[-1]
 
 
 def test_the_note_for_each_program_is_decided_by_what_ran():
@@ -1362,7 +1589,10 @@ async def test_the_stream_lane_looks_freely_asks_before_a_change_and_its_undo_re
         assert inv.tool == "slides_live_edit" and inv.ok
     done = await undo_routes.perform_undo(SimpleNamespace(platform=lane.platform), action)
     assert "back to how it was" in json.dumps(done)
-    assert lane.child.asked[-1] == {"op": "restore", "app": "powerpoint", "undo_path": ref, "forgiving": False}
+    asked = dict(lane.child.asked[-1])
+    at = asked.pop("copy_path")
+    assert asked == {"op": "restore", "app": "powerpoint", "undo_path": ref, "forgiving": False}
+    assert Path(at).parent == Path(ref).parent.parent / "copies", "the Undo is given a place for the copy of the deck"
 
 
 async def test_the_stream_lane_cards_a_removal_as_one_that_cannot_be_undone_and_lists_no_undo(lane):

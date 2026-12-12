@@ -578,38 +578,66 @@ def unchanged_note(turn_id: Any, tools_used: Any) -> str:
         return ""
 
 
-def _record_app(path: str) -> str:
-    """The program an undo record is for, read from its first line ("word" for
-    a record from before PowerPoint was worked in). BLOCKING; never raises."""
+def _record_head(path: str) -> dict:
+    """An undo record's first line (its head), or {}. BLOCKING; never raises."""
     try:
         with open(path, encoding="utf-8") as fh:
             head = json.loads(fh.readline() or "{}").get("head") or {}
-        return "powerpoint" if isinstance(head, dict) and head.get("app") == "powerpoint" else "word"
+        return head if isinstance(head, dict) else {}
     except Exception:  # noqa: BLE001
-        return "word"
+        return {}
+
+
+def _record_app(path: str) -> str:
+    """The program an undo record is for, read from its first line ("word" for
+    a record from before PowerPoint was worked in). BLOCKING; never raises."""
+    return "powerpoint" if _record_head(path).get("app") == "powerpoint" else "word"
+
+
+def _undo_copy_path(path: str) -> str:
+    """32-b: the place for the copy of a deck kept before Undo takes a slide
+    away: ``<home>/office-live/copies/`` beside the record's own
+    ``office-live/undo/`` folder, held until the Undo answers. BLOCKING."""
+    rec = Path(path)
+    name = str(_record_head(path).get("document") or "presentation")
+    folder = rec.parent.parent / "copies"
+    folder.mkdir(parents=True, exist_ok=True)
+    return _free_copy_path(folder, time.strftime("%Y-%m-%d %H%M%S"), name)
 
 
 async def restore(undo: dict[str, Any], *, forgiving: bool = False) -> "tuple[str, bool]":
     """Put one live-Word or live-PowerPoint change back (the child reads which
     from the record itself). Returns (words, whether anything was put back).
-    Never raises."""
+    A PowerPoint Undo is given a place for a copy of the deck, saved before it
+    takes a slide away. Never raises."""
     path = str(undo.get("pre_ref") or "")
     if not path or not await asyncio.to_thread(lambda: Path(path).is_file()):
         return "The record of that change is no longer kept, so it cannot be undone.", False
     app = await asyncio.to_thread(_record_app, path)
-    out = await ask({"op": "restore", "app": app, "undo_path": path, "forgiving": forgiving}, RESTORE_S)
+    req: dict[str, Any] = {"op": "restore", "app": app, "undo_path": path, "forgiving": forgiving}
+    if app == "powerpoint":
+        try:
+            req["copy_path"] = await asyncio.to_thread(_undo_copy_path, path)
+        except OSError:
+            req["copy_path"] = ""  # no place: the child takes no slide away, and says so
+    try:
+        out = await ask(req, RESTORE_S)
+    finally:
+        if req.get("copy_path"):
+            _release_copy_path(req["copy_path"])  # written by now, or never will be (the child is gone)
     if not out.get("ok"):
         return str(out.get("error") or (PPT_NO_ANSWER if app == "powerpoint" else NO_ANSWER)), False
     left = [str(x) for x in out.get("left") or []]
     n = int(out.get("restored") or 0)
     name = str(out.get("document") or "the document")
+    kept = f" A copy of the deck from before this Undo is kept at {out['copy']}." if out.get("copy") else ""
     if n == 0 and left:
-        return f"Nothing in {name} was put back: " + "; ".join(left)[:500], False
+        return f"Nothing in {name} was put back: " + "; ".join(left)[:500] + kept, False
     if n == 0:
-        return f"Nothing in {name} needed putting back.", True
+        return f"Nothing in {name} needed putting back.{kept}", True
     if left:
-        return f"Put back part of that change in {name}. Left as it is: " + "; ".join(left)[:500], True
-    return f"{name} is back to how it was before that change.", True
+        return f"Put back part of that change in {name}. Left as it is: " + "; ".join(left)[:500] + kept, True
+    return f"{name} is back to how it was before that change.{kept}", True
 
 
 # ------------------------------------------------------------------- in front --
@@ -783,7 +811,8 @@ def render_slides_look(out: dict) -> str:
             lines.append(f"{star}[{s.get('slide')}] {_clip(s.get('title'), 200) or '(no title)'} "
                          f"({s.get('layout') or 'no layout'}{hidden}{sid})")
         if int(deck.get("slides_count") or 0) > len(slides):
-            lines.append(f"  ... and {int(deck['slides_count']) - len(slides)} more slide(s): ask for one by its number")
+            lines.append(f"  ... and {int(deck['slides_count']) - len(slides)} more slide(s) not listed: ask for one by its "
+                         "number to see it with its id")
     for s in slides:
         if s.get("shapes") is None:
             continue
@@ -998,11 +1027,12 @@ class SlidesLiveEditTool(Tool):
                 self._targets.pop(next(iter(self._targets)))
             self._targets[key] = str(out["path"])
         hidden = bool(out.get("path")) and bool(await asyncio.to_thread(_read_refusal, str(out.get("path") or "")))
-        if is_removal(args["ops"]) and not out.get("ok") and out.get("code") == "bad_step":
+        if is_removal(args["ops"]) and ((not out.get("ok") and out.get("code") == "bad_step") or (out.get("ok") and hidden)):
             # Refused for the steps themselves (a removal mixed with other
-            # steps, one without its slide's id, two on one slide): the same
-            # steps are refused again however long the card waits, so no card
-            # promises a removal that will never happen; execute says why.
+            # steps, one without its slide's id, two on one slide), or a deck
+            # open from a folder Jarvis may not read: refused again however
+            # long the card waits, so no card promises a removal that will
+            # never happen; execute says why.
             return None
         if is_removal(args["ops"]):
             words = REMOVE_CARD.format(what=_removed_words(args["ops"]))

@@ -179,11 +179,16 @@ def test_notes_a_copy_a_new_slide_and_a_move_are_undone_together(deck, tmp_path)
     assert int(pres.Slides.Count) == 5
     notes = pres.Slides.FindBySlideID(ids[1]).NotesPage.Shapes.Placeholders(2).TextFrame.TextRange.Text
     assert str(notes) == "Two minutes on the plan"
-    back = ask({"op": "restore", "undo_path": out["_undo"]})
+    on_disk = Path(path).read_bytes()
+    copy = tmp_path / "before undo.pptx"
+    back = ask({"op": "restore", "undo_path": out["_undo"], "copy_path": str(copy)})
     assert back["ok"] and back["left"] == [], back
     assert _ids(pres) == ids
     notes = pres.Slides(2).NotesPage.Shapes.Placeholders(2).TextFrame.TextRange.Text
     assert str(notes) == "Talk about the plan"
+    # The deck as it was before Undo (five slides) was copied before a slide went.
+    assert back["copy"] == str(copy) and copy.stat().st_size > 1000 and str(pres.FullName) == path
+    assert Path(path).read_bytes() == on_disk, "the deck itself is never saved"
 
 
 def test_a_copy_whose_look_was_changed_since_is_left_by_undo(deck, tmp_path):
@@ -198,12 +203,44 @@ def test_a_copy_whose_look_was_changed_since_is_left_by_undo(deck, tmp_path):
     assert int(copy.SlideID) not in ids
     copy.Shapes(1).TextFrame.TextRange.Font.Bold = -1
     copy.Shapes(2).Left = float(copy.Shapes(2).Left) + 12
-    back = ask({"op": "restore", "undo_path": out["_undo"]})
+    back = ask({"op": "restore", "undo_path": out["_undo"], "copy_path": str(tmp_path / "before undo.pptx")})
     assert back["ok"] and back["restored"] == 1, back
     assert back["left"] == ["step 2: the slide it added was changed since, so it was left in the deck"], back
     assert int(pres.Slides.Count) == 4 and int(pres.Slides(3).SlideID) == int(copy.SlideID)
     notes = pres.Slides.FindBySlideID(ids[1]).NotesPage.Shapes.Placeholders(2).TextFrame.TextRange.Text
     assert str(notes) == "Talk about the plan"
+
+
+def test_a_copy_given_a_link_or_another_animation_since_is_left_and_one_holding_a_picture_stays(deck, tmp_path):
+    """Review round 2: a link put on the copy's words, or its animation
+    changed, keeps the copy; a copy holding a picture is never taken away
+    (PowerPoint gives no fingerprint of the image)."""
+    from PIL import Image
+
+    pres, path = deck
+    two = pres.Slides(2)
+    two.TimeLine.MainSequence.AddEffect(two.Shapes(1), 10)  # msoAnimEffectFade on the title
+    for change in ("link", "animation"):
+        out = _apply(path, [{"op": "duplicate_slide", "slide": 2, "expect": "Plan"}], tmp_path)
+        assert out["ok"], out
+        copy = pres.Slides(3)
+        if change == "link":
+            copy.Shapes(1).TextFrame.TextRange.Characters(1, 4).ActionSettings(1).Hyperlink.Address = "https://example.com/"
+        else:
+            copy.TimeLine.MainSequence.Item(1).EffectType = 1  # msoAnimEffectAppear
+        back = ask({"op": "restore", "undo_path": out["_undo"], "copy_path": str(tmp_path / f"{change}.pptx")})
+        assert back["ok"] and back["restored"] == 0, (change, back)
+        assert back["left"] == ["step 1: the slide it added was changed since, so it was left in the deck"], (change, back)
+        assert int(pres.Slides.Count) == 4 and not (tmp_path / f"{change}.pptx").exists()
+        copy.Delete()
+    png = tmp_path / "dot.png"
+    Image.new("RGB", (8, 8), (200, 0, 0)).save(png)
+    pres.Slides(3).Shapes.AddPicture(str(png), 0, -1, 10, 10)
+    out = _apply(path, [{"op": "duplicate_slide", "slide": 3, "expect": "Thanks"}], tmp_path)
+    assert out["ok"], out
+    back = ask({"op": "restore", "undo_path": out["_undo"], "copy_path": str(tmp_path / "picture.pptx")})
+    assert back["ok"] and back["restored"] == 0 and "holds a picture" in back["left"][0], back
+    assert int(pres.Slides.Count) == 4
 
 
 def test_a_removal_keeps_a_copy_first_and_leaves_the_decks_place_alone(deck, tmp_path):

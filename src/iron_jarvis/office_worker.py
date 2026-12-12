@@ -1385,8 +1385,9 @@ HANDLERS = {"now": op_now, "look": op_look, "plan": op_plan, "apply": op_apply, 
 #   (``SaveCopyAs`` into the place the daemon names, ``office-live/copies``).
 #
 # Undo reverses structure by exact inverses: an added slide is removed only
-# while it is exactly as the change left it, a moved slide goes back only
-# while the slides are in the order the change left them.
+# while it is exactly as the change left it (``_print``) and only after the
+# deck as it is was saved as a copy (``_copy_before_undo``), a moved slide
+# goes back only while the slides are in the order the change left them.
 
 SLIDE_OPS = ("set_text", "set_notes", "duplicate_slide", "add_slide", "move_slide", "delete_slide")
 REMOVE_OPS = ("delete_slide",)
@@ -1694,11 +1695,25 @@ def _spans(tr: Any, part: str, read: Any) -> "list[list]":
     return out
 
 
+def _run_acts(r: Any) -> list:
+    """A run's click and mouse-over actions with their link (a web address,
+    a jump to a slide). When PowerPoint cannot say, the error stops the step,
+    as in ``_links``."""
+    acts = r.ActionSettings
+    out = []
+    for k in (1, 2):  # ppMouseClick, ppMouseOver
+        one = acts(k)
+        link = _part(one, "Hyperlink")
+        out.append([_read(one, "Action"), _read(link, "Address"), _read(link, "SubAddress")])
+    return out
+
+
 def _text_look(tr: Any) -> dict:
     """A text's words exactly as PowerPoint holds them (paragraph and line
-    breaks kept apart), its runs' fonts and its paragraphs' look."""
+    breaks kept apart), its runs' fonts, its paragraphs' look and the links
+    on its words."""
     return {"raw": str(tr.Text), "runs": _spans(tr, "Runs", lambda r: _font_of(r.Font)),
-            "paras": _spans(tr, "Paragraphs", _para_of)}
+            "paras": _spans(tr, "Paragraphs", _para_of), "acts": _spans(tr, "Runs", _run_acts)}
 
 
 def _look_differs(was: dict, now: dict) -> "list[str]":
@@ -1709,6 +1724,8 @@ def _look_differs(was: dict, now: dict) -> "list[str]":
         out.append("its font")
     if was.get("paras") != now.get("paras"):
         out.append("its paragraphs' level, alignment, bullets or spacing")
+    if was.get("acts") != now.get("acts"):
+        out.append("its links")
     return out
 
 
@@ -1811,30 +1828,51 @@ def _shape_by_id(slide: Any, shid: int) -> Any:
 
 
 #: What the "changed since" print reads of a shape besides its words: its
-#: kind, place, size, turn, flips, whether it shows and its place in the stack.
+#: kind, place, size, turn, flips, whether it shows, its place in the stack
+#: and its outline's form (a rectangle changed to a rounded one).
 PPT_SHAPE_KEYS = ("Type", "Left", "Top", "Width", "Height", "Rotation", "HorizontalFlip", "VerticalFlip", "Visible",
-                  "ZOrderPosition")
+                  "ZOrderPosition", "AutoShapeType")
 PPT_COLOR_KEYS = ("Type", "RGB", "ObjectThemeColor", "Brightness")
-PPT_FILL_KEYS = ("Visible", "Type", "Transparency", "GradientStyle", "TextureType")
-PPT_LINE_KEYS = ("Visible", "Weight", "DashStyle", "Style", "Transparency")
+PPT_FILL_KEYS = ("Visible", "Type", "Transparency", "GradientStyle", "GradientVariant", "GradientAngle", "TextureType", "Pattern")
+PPT_LINE_KEYS = ("Visible", "Weight", "DashStyle", "Style", "Transparency", "BeginArrowheadStyle", "EndArrowheadStyle")
 PPT_PICTURE_KEYS = ("CropLeft", "CropTop", "CropRight", "CropBottom", "Brightness", "Contrast", "ColorType", "TransparentBackground")
 PPT_FRAME_KEYS = ("MarginLeft", "MarginRight", "MarginTop", "MarginBottom", "WordWrap", "AutoSize", "VerticalAnchor", "Orientation")
 PPT_SHOW_KEYS = ("Hidden", "EntryEffect", "Duration", "AdvanceOnClick", "AdvanceOnTime", "AdvanceTime")
 #: A shape's effects: shadow, glow, soft edges, reflection, 3-D.
 PPT_EFFECTS = (("Shadow", ("Visible", "OffsetX", "OffsetY", "Blur", "Size", "Transparency")), ("Glow", ("Radius", "Transparency")),
                ("SoftEdge", ("Type", "Radius")), ("Reflection", ("Type",)),
-               ("ThreeD", ("Visible", "BevelTopType", "BevelBottomType", "Depth", "PresetMaterial", "PresetLighting")))
+               ("ThreeD", ("Visible", "BevelTopType", "BevelBottomType", "Depth", "PresetMaterial", "PresetLighting",
+                           "RotationX", "RotationY", "RotationZ")))
+#: PowerPoint's fill kinds that hold a picture (msoFillTextured, msoFillPicture):
+#: PowerPoint gives no fingerprint of the picture itself.
+PPT_PICTURE_FILLS = (4, 6)
+#: One animation: what it does, to which shape, when and how long.
+PPT_EFFECT_KEYS = ("EffectType", "Exit", "Paragraph")
+PPT_TIMING_KEYS = ("TriggerType", "TriggerDelayTime", "Duration", "RepeatCount", "AutoReverse", "Rewind", "Accelerate",
+                   "Decelerate", "Speed")
+PPT_EFFECT_PARAM_KEYS = ("Direction", "Amount", "Size", "Relative")
 #: The kinds of shape (PowerPoint's msoShapeType) whose whole content the
 #: print reads: a shape, callout, freeform, group (item by item), line,
-#: picture, placeholder, WordArt, text box, table (cell by cell) and an SVG
-#: picture. Anything else (a chart, SmartArt, an embedded object, a video or
-#: sound, ink) holds what Jarvis cannot read in full, so a slide holding one
-#: is never taken away by Undo (``_unchecked``).
-PPT_PRINTED = {1, 2, 5, MSO_GROUP, 9, 11, 13, MSO_PLACEHOLDER, 15, 17, 19, 28, 29}
+#: placeholder (unless it holds a picture, chart, video or object:
+#: ``ContainedType``), WordArt, text box and table (cell by cell). Anything
+#: else (a picture of any kind, a chart, SmartArt, an embedded object, a
+#: video or sound, ink, a 3-D model) holds what Jarvis cannot read in full,
+#: so a slide holding one is never taken away by Undo (``_unchecked``).
+PPT_PRINTED = {1, 2, 5, MSO_GROUP, 9, MSO_PLACEHOLDER, 15, 17, 19}
+#: A picture, a linked picture, an SVG picture and a linked one: PowerPoint
+#: gives no fingerprint of the image, so a swapped picture of the same size
+#: and place (Change Picture keeps both) could not be told apart.
+PPT_PICTURE_KINDS = {11: "a picture", 13: "a picture", 28: "a picture", 29: "a picture"}
 PPT_UNPRINTED_WORDS = {3: "a chart", 7: "an embedded object", 10: "a linked object", 12: "a control", 16: "a video or sound",
-                       22: "ink", 23: "ink", 24: "SmartArt", 26: "a video", 27: "an add-in"}
+                       22: "ink", 23: "ink", 24: "SmartArt", 26: "a video", 27: "an add-in", 30: "a 3-D model",
+                       31: "a 3-D model", **PPT_PICTURE_KINDS}
 PRINT_SHAPES_MAX = 300
 PRINT_CELLS_MAX = 400
+#: Animations and comments the print reads on one slide; past these the
+#: slide is not checked (never read as "unchanged").
+PRINT_EFFECTS_MAX = 200
+PRINT_COMMENTS_MAX = 100
+PRINT_ADJUST_MAX = 16
 
 
 def _part(obj: Any, attr: str) -> Any:
@@ -1856,10 +1894,89 @@ def _flag(obj: Any, attr: str) -> bool:
         return False
 
 
-def _fill_print(fill: Any) -> "list | None":
+def _fill_print(fill: Any) -> "list | dict | None":
+    """A fill for the print: its kind, colours and a gradient's stops. A
+    picture or texture fill is marked as not checked (PowerPoint gives no
+    fingerprint of the picture)."""
     if fill is None:
         return None
-    return [_vals(fill, PPT_FILL_KEYS), _vals(_part(fill, "ForeColor"), PPT_COLOR_KEYS), _vals(_part(fill, "BackColor"), PPT_COLOR_KEYS)]
+    vals = _vals(fill, PPT_FILL_KEYS) or []
+    if vals[1] in PPT_PICTURE_FILLS:
+        return {"unchecked": "a picture fill"}
+    out: list[Any] = [vals, _vals(_part(fill, "ForeColor"), PPT_COLOR_KEYS), _vals(_part(fill, "BackColor"), PPT_COLOR_KEYS)]
+    if vals[1] == 3:  # msoFillGradient: each stop's place, colour and transparency
+        try:
+            stops = fill.GradientStops
+            out.append([[_read(s, "Position"), _read(s, "Transparency"), _vals(_part(s, "Color"), PPT_COLOR_KEYS)]
+                        for s in (stops.Item(k) for k in range(1, min(int(stops.Count), 16) + 1))])
+        except Exception as exc:  # noqa: BLE001
+            if _is_busy(exc):
+                raise
+            out.append(None)
+    return out
+
+
+def _adjust_print(shape: Any) -> "list | None":
+    """A shape's adjustment handles (a rounded corner's radius, an arrow's
+    head), or None when it has none PowerPoint names."""
+    try:
+        adj = shape.Adjustments
+        return [float(adj.Item(k)) for k in range(1, min(int(adj.Count), PRINT_ADJUST_MAX) + 1)]
+    except Exception as exc:  # noqa: BLE001
+        if _is_busy(exc):
+            raise
+        return None
+
+
+def _effects_print(seq: Any, budget: "list[int]") -> "list | dict":
+    out: list[Any] = []
+    for k in range(1, int(seq.Count) + 1):
+        budget[0] += 1
+        if budget[0] > PRINT_EFFECTS_MAX:
+            return {"unchecked": "more animations than Jarvis checks"}
+        e = seq.Item(k)
+        timing = _part(e, "Timing")
+        out.append([_vals(e, PPT_EFFECT_KEYS), _read(_part(e, "Shape"), "Id"), _vals(timing, PPT_TIMING_KEYS),
+                    _read(_part(timing, "TriggerShape"), "Id"), _vals(_part(e, "EffectParameters"), PPT_EFFECT_PARAM_KEYS)])
+    return out
+
+
+def _animations_print(slide: Any) -> "dict | None":
+    """Every animation on a slide, in its order: the ones that run in turn
+    and the ones a click on a shape starts; each with its effect, shape,
+    trigger and timing. Animations PowerPoint does not answer about are
+    marked as not checked."""
+    tl = _part(slide, "TimeLine")
+    if tl is None:
+        return None
+    try:
+        budget = [0]
+        out: dict[str, Any] = {"main": _effects_print(tl.MainSequence, budget), "on_click": []}
+        inter = tl.InteractiveSequences
+        for k in range(1, int(inter.Count) + 1):
+            out["on_click"].append(_effects_print(inter.Item(k), budget))
+        return out
+    except Exception as exc:  # noqa: BLE001
+        if _is_busy(exc):
+            raise
+        return {"unchecked": "animations Jarvis could not read"}
+
+
+def _comments_print(slide: Any) -> "list | dict | None":
+    """Each comment's author, words and number of replies."""
+    cs = _part(slide, "Comments")
+    if cs is None:
+        return None
+    try:
+        n = int(cs.Count)
+        if n > PRINT_COMMENTS_MAX:
+            return {"unchecked": "more comments than Jarvis checks"}
+        return [[_read(c, "Author"), _read(c, "Text"), _read(_part(c, "Replies"), "Count")]
+                for c in (cs.Item(k) for k in range(1, n + 1))]
+    except Exception as exc:  # noqa: BLE001
+        if _is_busy(exc):
+            raise
+        return {"unchecked": "comments Jarvis could not read"}
 
 
 def _shape_actions(shape: Any) -> "list | None":
@@ -1908,13 +2025,17 @@ def _shape_print(shape: Any, budget: "list[int]") -> dict:
     try:
         kind = int(shape.Type)
         one: dict[str, Any] = {"id": int(shape.Id), "name": str(shape.Name), "at": _vals(shape, PPT_SHAPE_KEYS),
+                               "adjust": _adjust_print(shape),
                                "fill": _fill_print(_part(shape, "Fill")),
                                "line": [_vals(_part(shape, "Line"), PPT_LINE_KEYS),
                                         _vals(_part(_part(shape, "Line"), "ForeColor"), PPT_COLOR_KEYS)],
                                "picture": _vals(_part(shape, "PictureFormat"), PPT_PICTURE_KEYS),
                                "effects": [_vals(_part(shape, part), keys) for part, keys in PPT_EFFECTS],
+                               "effect_colors": [_vals(_part(_part(shape, "Shadow"), "ForeColor"), PPT_COLOR_KEYS),
+                                                 _vals(_part(_part(shape, "Glow"), "Color"), PPT_COLOR_KEYS)],
                                "alt": [_read(shape, "AlternativeText"), _read(shape, "Title")],
                                "actions": _shape_actions(shape)}
+        held = _read(_part(shape, "PlaceholderFormat"), "ContainedType") if kind == MSO_PLACEHOLDER else None
         if _flag(shape, "HasChart"):
             one["unchecked"] = "a chart"
         elif _flag(shape, "HasSmartArt"):
@@ -1923,6 +2044,9 @@ def _shape_print(shape: Any, budget: "list[int]") -> dict:
             one["table"] = _table_print(shape.Table)
         elif kind not in PPT_PRINTED:
             one["unchecked"] = PPT_UNPRINTED_WORDS.get(kind, "an object Jarvis cannot read")
+        elif held is not None and int(held) in PPT_UNPRINTED_WORDS:
+            # A placeholder holding a picture, a video or an object.
+            one["unchecked"] = PPT_UNPRINTED_WORDS[int(held)]
         if kind == MSO_GROUP:
             one["items"] = [_shape_print(item, budget) for item in shape.GroupItems]
         if _has_text(shape):
@@ -1943,19 +2067,22 @@ def _how_many(obj: Any, *path: str) -> Any:
 
 def _print(slide: Any) -> dict:
     """What a slide holds and how it looks, to tell later whether it was
-    changed since: every shape (``_shape_print``: words with each run's font
-    and colour, paragraphs, place, size, fill, outline, crop, effects, alt
-    text, link, table cells),
-    the notes with their look, the layout, the background, the transition,
-    and how many animations and comments it has."""
+    changed since: every shape (``_shape_print``: words with each run's font,
+    colour and link, paragraphs, kind, form, place, size, fill, outline,
+    crop, effects, alt text, link, table cells), the notes with their look,
+    the layout and design, its own background (none while it follows the
+    master's), the transition, every animation and every comment."""
     budget = [0]
     shapes = [_shape_print(shape, budget) for shape in slide.Shapes]
     notes = _notes_shape(slide)
     show = _part(slide, "SlideShowTransition")
+    follow = _read(slide, "FollowMasterBackground")
+    own = follow is None or not _tri(follow)
     return {"shapes": shapes, "notes": _look_or_mark(notes.TextFrame.TextRange) if notes is not None else None,
-            "layout": _layout_name(slide), "follow_master": _read(slide, "FollowMasterBackground"),
-            "background": _fill_print(_part(_part(slide, "Background"), "Fill")), "show": _vals(show, PPT_SHOW_KEYS),
-            "animations": _how_many(slide, "TimeLine", "MainSequence"), "comments": _how_many(slide, "Comments")}
+            "notes_page": _how_many(slide, "NotesPage", "Shapes"),
+            "layout": _layout_name(slide), "design": _read(_part(slide, "Design"), "Name"), "follow_master": follow,
+            "background": _fill_print(_part(_part(slide, "Background"), "Fill")) if own else None,
+            "show": _vals(show, PPT_SHOW_KEYS), "animations": _animations_print(slide), "comments": _comments_print(slide)}
 
 
 def _unchecked(held: Any) -> str:
@@ -2078,6 +2205,10 @@ def op_slides_look(req: dict) -> dict:
         if len(slides) >= SLIDES_LISTED:
             break
         slides.append(_slide_view(slide, int(slide.SlideIndex) == shown))
+    if shown > SLIDES_LISTED:
+        # Past the listed ones: the slide asked for (or in front) is shown in
+        # full all the same, with its id, so it can be changed or removed.
+        slides.append(_slide_view(pres.Slides(shown), True))
     layouts: list[str] = []
     try:
         design = pres.Slides(shown).CustomLayout.Design if shown else pres.Designs(1)
@@ -2442,7 +2573,32 @@ def _order_now(pres: Any, removed_later: "set[int]", want: "list[int]") -> bool:
     return _slide_ids(pres) == [i for i in want if i not in removed_later]
 
 
-def _undo_slide_step(pres: Any, step: dict, removed_later: "set[int]", copy: str) -> "tuple[int, list[str]]":
+def _copy_before_undo(pres: Any, kept: "dict | None") -> str:
+    """Before Undo takes a slide away, the deck as it is now is saved as a
+    COPY (once per Undo, into the place the daemon names): whatever of the
+    user's the print does not read is in that copy. "" when the copy is
+    there; else why it is not, and the slide is left. ``kept`` None is a
+    change putting back its own earlier steps in the same call (nothing of
+    the user's can be on a slide added a moment before), which needs none."""
+    if kept is None or kept.get("copy"):
+        return ""
+    at = str(kept.get("at") or "")
+    if not at:
+        return "there was no place to keep a copy of the deck first"
+    try:
+        _keep_copy(pres, at)
+    except Refusal:
+        return "a copy of the deck could not be kept first"
+    except Exception as exc:  # noqa: BLE001
+        if _is_busy(exc):
+            raise
+        return "a copy of the deck could not be kept first"
+    kept["copy"] = at
+    return ""
+
+
+def _undo_slide_step(pres: Any, step: dict, removed_later: "set[int]", copy: str,
+                     kept: "dict | None" = None) -> "tuple[int, list[str]]":
     inv, after, i = step.get("inverse") or {}, step.get("after"), step["i"]
     kind = inv.get("kind")
     if kind == "removed":
@@ -2483,6 +2639,9 @@ def _undo_slide_step(pres: Any, step: dict, removed_later: "set[int]", copy: str
                        "so it was left in the deck (remove it in PowerPoint if it is not wanted)"]
         if _print(slide) != held:
             return 0, [f"step {i}: the slide it added was changed since, so it was left in the deck"]
+        why = _copy_before_undo(pres, kept)
+        if why:
+            return 0, [f"step {i}: {why}, so the slide it added was left in the deck"]
         slide.Delete()
         return 1, []
     if kind == "moved":
@@ -2498,14 +2657,19 @@ def _undo_slide_step(pres: Any, step: dict, removed_later: "set[int]", copy: str
     return 0, [f"step {i}: nothing is known about how to put it back, so it was left as it is"]
 
 
-def _slides_restore_file(pres: Any, path: str) -> dict:
+def _slides_restore_file(pres: Any, path: str, keep_copy_at: "str | None" = None) -> dict:
+    """Put a change back, its last step first. ``keep_copy_at``: where the
+    deck is copied before Undo takes a slide away ("" = no place, so no slide
+    is taken away); None only for a change putting back its own earlier steps
+    in the same call."""
     head, steps = read_undo(path)
     copy = str(head.get("copy") or "")
     restored, left = 0, []
     removed_later: set[int] = set()
+    kept = None if keep_copy_at is None else {"at": keep_copy_at, "copy": ""}
     for step in reversed(steps):  # the last step made is put back first
         try:
-            n, why = _undo_slide_step(pres, step, removed_later, copy)
+            n, why = _undo_slide_step(pres, step, removed_later, copy, kept)
         except Refusal as r:
             n, why = 0, [f"step {step['i']} could not be put back: {r.words}"]
         except Exception as exc:  # noqa: BLE001
@@ -2517,7 +2681,7 @@ def _slides_restore_file(pres: Any, path: str) -> dict:
             removed_later.add(int(inv.get("slide_id", 0)))
         restored += n
         left.extend(why)
-    return {"restored": restored, "left": left, "steps": len(steps)}
+    return {"restored": restored, "left": left, "steps": len(steps), "copy": (kept or {}).get("copy") or ""}
 
 
 def op_slides_restore(req: dict) -> dict:
@@ -2528,7 +2692,7 @@ def op_slides_restore(req: dict) -> dict:
     # By the place the deck was open from, and nothing looser.
     _app, pres = _find_deck(head.get("path") or head.get("document"), exact=True)
     _guard_deck(pres)
-    out = _slides_restore_file(pres, path)
+    out = _slides_restore_file(pres, path, keep_copy_at=str(req.get("copy_path") or ""))
     return {"ok": True, "document": str(pres.Name), **out}
 
 
