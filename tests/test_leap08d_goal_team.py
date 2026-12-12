@@ -190,6 +190,51 @@ async def test_one_failed_member_is_a_failed_try_with_its_reason(engine, platfor
     assert after.decoded_spent()["dollars"] == pytest.approx(sum(float(r.cost_usd or 0) for r in runs))
 
 
+async def test_a_member_the_user_stopped_is_not_a_failure(engine, platform):
+    """The Handbook's "a part you stopped yourself does not count as a
+    failure": ``_failed_member`` over the real run tree of a real try, with
+    the member's row as the user's stop (CANCELLED) and as a failure."""
+    goal = await engine.create_goal(
+        name="prices", contract_text="Keep the supplier price list current.", budget=BUDGET, agent_name="team"
+    )
+    await engine.run_iteration(goal.id)
+    root = _tries(platform, goal.id)[0]
+    (member,) = _members(platform, root.id)
+
+    def _set(status, summary):
+        with session_scope(platform.engine) as db:
+            row = db.get(Session, member.id)
+            row.status, row.summary = status, summary
+            db.add(row)
+            db.commit()
+
+    _set(SessionStatus.CANCELLED, "Stopped by you.")
+    assert engine._failed_member(root.id, team=True) == ""
+    _set(SessionStatus.FAILED, "The run failed: the disk is full\nmore detail")
+    assert engine._failed_member(root.id, team=True) == "Builder failed: the disk is full"
+
+
+async def test_in_a_project_with_a_team_only_that_team_is_asked(engine, platform):
+    """The Handbook's "in a project with a team, only that team is asked":
+    the try is made with the project's team on its run (``options.team``,
+    which ``delegate`` / ``spawn_agent`` / ``consult`` hold to)."""
+    from iron_jarvis.core.models import Project
+
+    with session_scope(platform.engine) as db:
+        project = Project(name="Suppliers", team_json=json.dumps(["builder"]))
+        db.add(project)
+        db.commit()
+        pid = project.id
+    goal = await engine.create_goal(
+        name="prices", contract_text="Keep the supplier price list current.", budget=BUDGET, agent_name="team",
+        project_id=pid,
+    )
+    await engine.run_iteration(goal.id)
+    root = _tries(platform, goal.id)[0]
+    assert root.project_id == pid
+    assert json.loads(root.options_json or "{}").get("team") == ["builder"]
+
+
 async def test_the_team_works_the_goals_own_list(engine, platform):
     goal = await engine.create_goal(
         name="prices", contract_text="Keep the supplier price list current.", budget=BUDGET, agent_name="team"
