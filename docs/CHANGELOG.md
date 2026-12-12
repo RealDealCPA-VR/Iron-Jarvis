@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.733.0
+
+**Figures in a document Iron Jarvis wrote link to where they were read.** When Iron Jarvis writes a document from files it read, the figures it copied into the document are links in the file beside the chat, the same as a figure in a reply (v1.549.0).
+
 ## v1.732.0
 
 **A note for the next version, ready to send to the makers.** Something you asked for that Iron Jarvis can't do yet, and kept with **Keep as a note for the next version**, no longer disappears.
@@ -77,7 +81,3 @@
 ## v1.714.0
 
 **See what memory gave an agent run or a coding reply.** The **From memory: 3** line you know from chat replies now sits on agent runs and coding replies too, so you can see what Iron Jarvis was given for them and correct it with **That's wrong**.
-
-## v1.713.0
-
-**Manage the models on your other computer.** The model library now works for the model servers on your other computer too: see how much room it has, download a model into it, load, unload and remove, from this computer.
