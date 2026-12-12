@@ -813,7 +813,32 @@ class MemoryFabric:
                 )
             )
         scored.sort(key=lambda h: h.score, reverse=True)
-        return scored[:k]
+        return self._walled_knowledge(scored[:k])
+
+    def _walled_knowledge(self, hits: list[FabricHit]) -> list[FabricHit]:
+        """Next leaps 44-b (D-44.1): a turn behind ANOTHER APP's wall
+        (``wall.current().outside``: a task an app handed in, a step of a
+        workflow run an app started, every helper under them) is recalled
+        only the project knowledge that app could be told
+        (``mcpserver/app_work.AppTold.text`` over the item's name and what is
+        recalled of it), the same judge as the run's project block; a wall
+        that cannot be read recalls none. Every other turn, and the owner's
+        own screens: as before. Runs in the store's job thread, which carries
+        the caller's context. Never raises."""
+        if not hits:
+            return hits
+        try:
+            from ..workmap.clients import wall
+
+            if wall.on_owner_screen() or not wall.current().outside:
+                return hits
+            from ..mcpserver.app_work import AppTold
+
+            gate = AppTold(self.engine)
+            return [h for h in hits if gate.text(h.title, h.snippet)]
+        except Exception:  # noqa: BLE001 — unsure: no project knowledge for an app's turn
+            log.debug("memory fabric: project knowledge could not be judged for an app's turn", exc_info=True)
+            return []
 
     def _lessons(self, k: int, qtokens: set[str]) -> list[FabricHit]:
         """Lessons, by lexical relevance and weight. v1.501.0 (north-star

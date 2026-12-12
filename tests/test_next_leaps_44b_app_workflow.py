@@ -1066,6 +1066,65 @@ def test_the_projects_own_words_reach_an_apps_run_only_through_that_apps_wall(sc
         assert theirs == ""
 
 
+def test_an_apps_run_is_told_no_recent_activity_when_its_reader_fails(scene, monkeypatch):
+    """The block's own fallback (``recent_activity.recent_lines`` raised)
+    lists the runs as they are for the owner's run, and nothing for another
+    app's run (unsure: nothing is told)."""
+    from iron_jarvis.agents.orchestrator import APP_STARTED_OPTION
+    from iron_jarvis.projects import recent_activity
+
+    pid, plain, _smith = _pinned_project_with_owned_work(scene)
+
+    def broken(*a, **k):
+        raise RuntimeError("the coding sessions could not be read")
+
+    monkeypatch.setattr(recent_activity, "recent_lines", broken)
+    rt = scene.platform.orchestrator.runtime
+    base = {"task": STEP_TASK, "project_id": pid, "workspace_path": str(plain), "origin": f"workflow:{WF}"}
+    theirs = rt._project_context(Session(**base, options_json=json.dumps({APP_STARTED_OPTION: "app:" + CLAUDE})))
+    mine = rt._project_context(Session(**base))
+    assert PROJECT_SUMMARY in mine, ("the control", mine)
+    assert "Recent activity" not in theirs and PROJECT_SUMMARY not in theirs and PLAIN_NOTE in theirs, theirs
+
+
+def test_what_an_apps_run_recalls_of_its_project_is_only_what_that_apps_wall_tells(scene, monkeypatch):
+    """The second door to a project's knowledge: memory recall
+    (``MemoryFabric``'s project-knowledge store, folded into every run's
+    prompt by ``fabric.ground``). Behind another app's wall it recalls only
+    what that app could be told; a wall that cannot be read recalls none; the
+    owner's own turn and the owner's own screens recall it all."""
+    from iron_jarvis.memory.fabric import MemoryFabric
+
+    pid, _plain, smith = _a_project_of_every_kind(scene, monkeypatch)
+    fabric = MemoryFabric(engine=scene.engine)
+
+    def recalled() -> str:
+        hits = fabric.recall("invoices template summary letters", k=20, project_id=pid, sources=["knowledge"])
+        return " ".join(f"{h.title} {h.snippet}" for h in hits)
+
+    mine = recalled()
+    for word in (OWNED_NOTE, str(smith), PLAIN_NOTE, *NAMED_NOTE):
+        assert word in mine, ("the control", word, mine)
+    with wall.turn_scope(TurnWall(outside=True)):
+        theirs = recalled()
+        with wall.owner_screen():
+            assert OWNED_NOTE in recalled()
+    assert PLAIN_NOTE in theirs, theirs
+    for word in (OWNED_NOTE, str(smith), *NAMED_NOTE):
+        assert word not in theirs, (word, theirs)
+    with monkeypatch.context() as m, wall.turn_scope(TurnWall(outside=True)):
+        m.setattr(store, "load_map", lambda engine: (_ for _ in ()).throw(RuntimeError("locked")))
+        assert recalled() == ""
+
+    def broken(engine):
+        raise RuntimeError("the judge could not start")
+
+    monkeypatch.setattr(app_work, "AppTold", broken)
+    assert OWNED_NOTE in recalled(), "the control: the owner's turn asks no judge"
+    with wall.turn_scope(TurnWall(outside=True)):
+        assert recalled() == ""
+
+
 def test_an_apps_run_is_told_nothing_of_its_project_when_the_wall_cannot_be_read(scene, monkeypatch):
     """Fail closed: the clients map cannot be read, so another app's run is
     told nothing of the project; the owner's own run is told it all (the
@@ -1123,7 +1182,7 @@ class SimpleSession:
         self.options_json, self.origin, self.created_at = "", "chat", None
 
 
-def test_a_pinned_workflows_step_another_app_started_is_not_told_the_projects_owned_work(scene):
+def test_a_pinned_workflows_step_another_app_started_is_not_told_the_projects_owned_work(scene, monkeypatch):
     """The review's probe, end to end: a saved workflow pinned to a plain
     project, started from Claude desktop and Allowed. Its step's model
     restates what it was told; the project holds a past run, a chat and a
@@ -1139,6 +1198,10 @@ def test_a_pinned_workflows_step_another_app_started_is_not_told_the_projects_ow
     pid, _plain, smith = _pinned_project_with_owned_work(scene)
     owned = [PROJECT_SUMMARY, OWNED_CHAT, OWNED_CODE, OWNED_NOTE]
     seen: list = []
+    # Memory recall (the run's "Relevant from memory" block) then finds every
+    # note of the project, each scoring the same, whatever the step says: the
+    # owned note reaches the app's run that way too unless its wall judges it.
+    monkeypatch.setattr(scene.platform.fabric, "embedder", None)
 
     class Restating(MockLLMAdapter):
         async def complete(self, *, system, messages, tools, **kw):
