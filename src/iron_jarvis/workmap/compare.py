@@ -238,7 +238,12 @@ def name_words(title: object) -> "tuple[set[str], bool]":
     lane's 48-character title) cannot say which of its words are inside an
     ask: its words less :data:`ASK_WORDS` are held to an EXACT match
     whatever their count, so a word outside an ask only ever makes it
-    harder to match, never picks other work.
+    harder to match, never picks other work (:func:`unfinished_ask`: with
+    nothing of exactly it found, :func:`find` answers :data:`UNSURE`).
+
+    Review 3 of H-21: the words before an ask and those of an unfinished
+    one are read from the first word that may name work
+    (:func:`_without_opening`: "Jarvis," "Hello," "Great," name none).
 
     Any other name is :func:`job_words` as before (``held`` False: "April
     newsletter" still matches "Write the March newsletter")."""
@@ -249,7 +254,7 @@ def name_words(title: object) -> "tuple[set[str], bool]":
         if left:
             return left, len(left) < 2
         return _before_words(title), True
-    return job_words(title) - ASK_WORDS, True
+    return job_words(_without_opening(str(title or ""))) - ASK_WORDS, True
 
 
 def _said_words(words: object) -> set[str]:
@@ -258,13 +263,51 @@ def _said_words(words: object) -> set[str]:
     return job_words(ask_words(words)) - ASK_WORDS
 
 
+#: Review 3 of H-21: words that open a message and never name work: the
+#: app's own name ("Jarvis"; "Iron" only as "Iron Jarvis") and a greeting.
+OPENING_NAMES = frozenset(["jarvis", "hello", "hiya", "howdy", "greetings"])
+#: ... and a word that only agrees or praises, when a comma or stop follows
+#: it ("Great, now compare it with last time"); with none ("Great lakes
+#: report") it is a word of the name.
+OPENING_AGREES = frozenset([
+    "great", "perfect", "awesome", "alright", "excellent", "amazing", "brilliant", "lovely", "wonderful",
+    "cool", "nice", "good", "fine", "right", "well", "cheers",
+])
+_TOKEN_RX = re.compile(r"[^\W_]+(?:'[^\W_]+)*")
+_AFTER_AGREES_RX = re.compile(r"\s*[,!.:;]")
+_IRON_JARVIS_RX = re.compile(r"\biron\s+jarvis\b", re.IGNORECASE)
+
+
+def _without_opening(text: str) -> str:
+    """Review 3 of H-21: ``text`` from its first word that may name work:
+    the opening words that never do (:data:`OPENING_NAMES`;
+    :data:`OPENING_AGREES` before a comma or stop; words ``keys.words``
+    never keeps: stop words, words under four letters) left out. "Jarvis,
+    compare this with last time" opens with no word of a name, so it names
+    no work and the newest work in the folder is compared (the Handbook's
+    nameless ask); before, ``jarvis`` was the work's name and the reply
+    asked which work. Only the opening: "Write the report, great" keeps
+    "great"."""
+    s = _IRON_JARVIS_RX.sub("jarvis", text)
+    for m in _TOKEN_RX.finditer(s):
+        w = m.group(0).lower().replace("'", "")
+        if w in OPENING_NAMES or not keys.words(w):
+            continue
+        if w in OPENING_AGREES and _AFTER_AGREES_RX.match(s, m.end()):
+            continue
+        return s[m.start():]
+    return ""
+
+
 def _before_words(text: object) -> set[str]:
     """Review 2 of H-21: the words of ``text`` BEFORE its first whole ask
     (the fixed sentence or :data:`_ASK_RX`) that say which work, the ask's
-    own words (:data:`ASK_WORDS`) left out (set() for no ask)."""
+    own words (:data:`ASK_WORDS`) and (review 3) the opening words that
+    never name work (:func:`_without_opening`) left out (set() for no
+    ask)."""
     s = " ".join(str(text or "")[:4000].split())
     starts = [m.start() for m in (_COMPARE_RX.search(s), _ASK_RX.search(s)) if m]
-    return job_words(s[:min(starts)]) - ASK_WORDS if starts else set()
+    return job_words(_without_opening(s[:min(starts)])) - ASK_WORDS if starts else set()
 
 
 def named_before_ask(title: object) -> bool:
@@ -273,6 +316,17 @@ def named_before_ask(title: object) -> bool:
     "draft report")? :func:`name_words` holds such a name to an exact match,
     and :func:`find` answers :data:`UNSURE` when nothing of it is found."""
     return bool(asked(title)) and not _said_words(title) and bool(_before_words(title))
+
+
+def unfinished_ask(title: object) -> bool:
+    """Review 3 of H-21: is a work's name made of an ask's words with no
+    whole ask in it (a first message cut short inside its ask by the chat
+    lane's 48 characters, "Comparing the results")? It cannot say which of
+    its words name the work, so :func:`find` answers :data:`UNSURE` when
+    nothing of exactly its name is found, never "nothing on record" (before,
+    "Draft the report and compare the results with la…" said nothing was on
+    record while "Results" was)."""
+    return is_ask(title) and not asked(title)
 
 
 def _matches(wanted: "set[str]", exact: bool, title: object) -> "tuple[bool, bool]":
@@ -492,8 +546,10 @@ def find(reader: Any, folder: str, *, job: "dict[str, Any] | None" = None, words
         return none, UNSURE
     # Review 2 of H-21: the work's name is the words before an ask that
     # names no work: nothing of exactly that name found is UNSURE (the ask's
-    # "it" may point elsewhere), never "nothing on record".
-    before = named_before_ask(title) and not names_other_work(words, title)
+    # "it" may point elsewhere), never "nothing on record". Review 3: so is
+    # a name of an ask's words with no whole ask (cut short inside it): it
+    # cannot say which of its words name the work.
+    before = (named_before_ask(title) or unfinished_ask(title)) and not names_other_work(words, title)
     since = (_at(job or {}) or _when(now)
              or datetime.now(timezone.utc).replace(tzinfo=None))
     cutoff = since - timedelta(days=MIN_DAYS)
@@ -629,7 +685,8 @@ def title_to_be(first: object) -> str:
     return text[:TITLE_TO_BE_CHARS] + ("…" if len(text) > TITLE_TO_BE_CHARS else "")
 
 
-def _job_of(reader: Any, folder: str, exclude_ref: str, title: str = "") -> "dict[str, Any] | None":
+def _job_of(reader: Any, folder: str, exclude_ref: str, title: str = "", words: str = ""
+            ) -> "dict[str, Any] | None":
     """The work an ask in the owner's words compares: the turn's own
     conversation when it is on record in this folder, else the newest piece
     in exactly the folder (by the folder's own key). H-21: a piece whose
@@ -641,16 +698,27 @@ def _job_of(reader: Any, folder: str, exclude_ref: str, title: str = "") -> "dic
     Review 2 of H-21: ``title`` is a chat's name to be on its FIRST turn
     (:func:`title_to_be`; the chat lane saves a chat after its reply and the
     record refreshes at most every 20 s). When the record does not have the
-    turn's own chat yet and that name is the words before an ask that names
-    no work (:func:`named_before_ask`), the work is that name (a row of no
-    id), never the newest other piece in the folder."""
+    turn's own chat yet and that name says which work (:func:`name_words`),
+    the work is that name (a row of no id), never the newest other piece in
+    the folder.
+
+    Review 3 of H-21: whenever the owner's ask (``words``, their own last
+    message) names no work inside it (:func:`_said_words` empty), not only
+    when the name is :func:`named_before_ask`. A first message over 48
+    characters is cut short in its name to be ("Write the quarterly budget
+    report and compare it…"), so it holds no whole ask; it was swapped for
+    the newest other piece (March's newsletter told as last time), while
+    every later turn, the chat on record under that same name, told the
+    right older chat: the first turn now reads the name as the record will.
+    An ask that names work inside it ("compare the garden budget with last
+    time") reads as before: those words choose the work."""
     own = _home_key(folder)
     rows, _n = reader.wm.for_folder(folder, limit=JOB_ROWS_READ)
     exact = [r for r in rows if _home_key(r.get("folder")) == own]
     mine = [r for r in exact if exclude_ref and str(r.get("ref") or "") == exclude_ref]
     if mine and name_words(mine[0].get("title"))[0]:
         return mine[0]
-    if not mine and named_before_ask(title):
+    if not mine and name_words(title)[0] and not _said_words(words):
         return {"id": None, "ref": exclude_ref, "title": str(title)}
     others = [r for r in exact if str(r.get("ref") or "") != exclude_ref and name_words(r.get("title"))[0]]
     if not others:
@@ -696,7 +764,7 @@ def compare_part(reader: Any, folder: str, now: datetime, *, compare_with: str =
             if row is None or not may_compare(reader, folder, row):
                 return said(COMPARE_REFUSED)
         else:
-            job = _job_of(reader, folder, exclude_ref, title)
+            job = _job_of(reader, folder, exclude_ref, title, words)
             found, why = find(reader, folder, job=job, words=words, now=now,
                               exclude_refs=[exclude_ref] if exclude_ref else (), distinct=False,
                               need=A_YEAR_AGO if ask == A_YEAR_AGO else LAST_TIME)
@@ -743,6 +811,6 @@ __all__ = [
     "ASK_WORDS", "A_YEAR_AGO", "COMPARE_CHARS", "COMPARE_LEAD", "COMPARE_NOTHING", "COMPARE_REFUSED",
     "COMPARE_SENTENCE", "COMPARE_WHICH", "COMPARE_WITHHELD", "UNSURE", "WITHHELD", "names_other_work",
     "LAST_TIME", "MIN_DAYS", "YEAR_DAYS", "YEAR_SLACK_DAYS", "asked", "compare_part", "describe", "find",
-    "is_ask", "job_words", "name_words", "named_before_ask", "title_to_be",
+    "is_ask", "job_words", "name_words", "named_before_ask", "title_to_be", "unfinished_ask",
     "ask_words", "may_compare", "same_job", "same_words", "without_ask",
 ]

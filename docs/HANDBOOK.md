@@ -704,12 +704,15 @@ counts its work **By month and by year**. You do nothing different.
   before it ("Draft the report and compare it with last time"), those words
   are the work's name: only work of exactly that name is found ("Draft the
   report"), and with none the reply asks you which work you mean, never
-  another piece in its place. With no word left at all ("Compare this with
-  last time", or "… and send me a summary" after it) it is the newest work
-  in this same folder. A long first message is cut short
-  in the chat's name; when the cut falls inside the ask, only work of
-  exactly that name is found. When it cannot tell which work you mean, the
-  reply asks you.
+  another piece in its place. Opening words that name no work ("Jarvis,",
+  "Hello", "Great,") do not count. With no word left at all ("Compare this
+  with last time", "Jarvis, compare this with last time", or "… and send
+  me a summary" after it) it is the newest work in this same folder. A
+  long first message is cut short in the chat's name, and the first reply
+  reads that name just as every later one does; when the cut falls inside
+  the ask, only work of exactly the words before the cut is found, and
+  with none the reply asks you which work you mean. When it cannot tell
+  which work you mean, the reply asks you.
 - **Local only stays Local only.** Work kept Local only is told only to a
   Local only chat; otherwise the reply says that earlier time is on record
   but cannot be told in this chat, naming nothing of it and never saying
