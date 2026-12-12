@@ -1,14 +1,25 @@
 // Preload for the hidden "Hey Jarvis" listening window (next leaps 37-c,
 // R5.30, D-37.3; desktop/main.js ensureWakeWindow, desktop/wake-page.js).
-// The page gets exactly what it needs and nothing more: where its microphone
-// streams (asked of main, which answers only this window and only while the
-// setting is on), main's word to listen or pause, and four reports (its
-// microphone open or not and why, the battery, the phrase heard). No Node, no
-// clipboard, no files, no dashboard.
+// The page gets exactly what it needs and nothing more: main's word to
+// listen or pause, and three reports (a frame of its microphone, which main
+// passes on to Iron Jarvis; whether the microphone is open and why not; the
+// battery). No Node, no network, no token, no clipboard, no files.
 const { contextBridge, ipcRenderer } = require("electron");
 
+// One frame is at most a second of 16 kHz PCM16 (main and Iron Jarvis drop bigger ones too).
+const FRAME_MAX = 32000;
+
 contextBridge.exposeInMainWorld("wake", {
-  address: () => ipcRenderer.invoke("wake:address"),
+  frame: (buf) => {
+    const bytes =
+      buf instanceof ArrayBuffer
+        ? new Uint8Array(buf)
+        : ArrayBuffer.isView(buf)
+          ? new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength)
+          : null;
+    if (!bytes || !bytes.byteLength || bytes.byteLength > FRAME_MAX) return;
+    ipcRenderer.send("wake:frame", bytes);
+  },
   state: (s) =>
     ipcRenderer.invoke("wake:state", {
       mic: !!(s && s.mic === true),
@@ -21,7 +32,6 @@ contextBridge.exposeInMainWorld("wake", {
       level: Number.isFinite(level) ? level : 1,
     });
   },
-  heard: () => ipcRenderer.invoke("wake:heard"),
   onRun: (cb) => {
     if (typeof cb !== "function") return () => {};
     const handler = (_event, r) => {

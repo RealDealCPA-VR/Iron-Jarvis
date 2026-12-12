@@ -404,8 +404,11 @@ def register(app: FastAPI, d) -> None:
 
     @app.websocket("/voice/wake")
     async def voice_wake(ws: WebSocket) -> None:
-        """The wake word's ears. The desktop app's hidden listening window
-        streams 16 kHz mono PCM16; the bundled offline model, with the
+        """The wake word's ears. The desktop app's main process streams its
+        hidden listening window's microphone as 16 kHz mono PCM16 (it opens
+        this socket itself: a page loaded from the app's files sends
+        ``Origin: null``, which the origin guard refuses); the bundled
+        offline model, with the
         two-phrase grammar (``voice_wake.WAKE_GRAMMAR``), answers ``{"wake":
         true}`` when it hears "Hey Jarvis" and nothing else, ever: no words,
         no log, nothing kept. ``{"paused": "off" | "emergency_stop"}`` (then
@@ -430,7 +433,7 @@ def register(app: FastAPI, d) -> None:
         rec = await asyncio.to_thread(_vw.recognizer, model)
         await ws.accept()
         # Counted as listening from here (before "ready", so a reading taken
-        # the moment the page hears it already sees this stream).
+        # the moment the desktop app hears it already sees this stream).
         _vw.METER.started()
         last_wake = float("-inf")
         try:

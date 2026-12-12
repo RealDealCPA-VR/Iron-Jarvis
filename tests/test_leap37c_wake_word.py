@@ -1,7 +1,9 @@
 """Listen for "Hey Jarvis" (next leaps 37-c, R5.30, D-37.3).
 
 Off until the user turns it on. While it is on, one hidden window in the
-desktop app streams its microphone to Iron Jarvis's ``/voice/wake``, where the
+desktop app holds the microphone and the app's main process streams it to
+Iron Jarvis's ``/voice/wake`` (a page loaded from the app's files could not:
+its ``Origin: null`` is refused), where the
 bundled offline model listens with a grammar of exactly two phrases, ``["hey
 jarvis", "[unk]"]``; hearing the phrase opens Quick Ask listening, as the talk
 key does. It pauses under Emergency stop (Iron Jarvis checks before anything
@@ -164,6 +166,29 @@ def test_a_socket_without_the_token_is_refused(wake_app, monkeypatch):
             ws.receive_json()
     assert no.value.code == 1008
     assert w.loads == [] and _Rec.made == []
+
+
+def test_a_page_opened_from_a_file_cannot_open_the_socket_so_the_desktop_app_holds_it(wake_app):
+    """Why the socket is the desktop app's main process's, not the hidden
+    page's: a page loaded from the app's files sends ``Origin: null`` (an
+    opaque origin), which Iron Jarvis's origin guard refuses on every socket.
+    The main process's own WebSocket sends no Origin at all, which it lets
+    through (the token still applies)."""
+    w = wake_app
+    w.config.wake_word = True
+    for origin in ("null", "file://"):
+        with pytest.raises(WebSocketDisconnect) as no:
+            with w.client.websocket_connect("/voice/wake", headers={"origin": origin}) as ws:
+                ws.receive_json()
+        assert no.value.code == 1008
+    assert w.loads == [] and _Rec.made == []
+    with w.client.websocket_connect("/voice/wake") as ws:
+        assert ws.receive_json() == {"ready": True}
+    # And the page never tries: it opens no socket, and its rules allow none.
+    page = _read("desktop/wake-page.js")
+    assert "WebSocket" not in page and "?token" not in page and "ws://" not in page
+    html = _read("desktop/wake.html")
+    assert "connect-src" not in html and "default-src 'none'" in html
 
 
 # ---------------------------------------------------------------------------
@@ -332,6 +357,13 @@ class BrowserWindow {
   destroy() { if (this.destroyed) return; this.destroyed = true; this.emit("closed"); }
   loadFile(f) { this.files.push(f); }
 }
+// Iron Jarvis's socket, as the main process's own WebSocket (a stand-in).
+const sockets = [];
+class WebSocket {
+  constructor(url) { this.url = url; this.sent = []; this.closed = 0; sockets.push(this); }
+  send(b) { this.sent.push(b.byteLength); }
+  close() { this.closed += 1; }
+}
 const tips = [];
 const images = [];
 let tray = { setToolTip(t) { tips.push(t); }, setImage(img) { images.push(img.p); } };
@@ -357,87 +389,154 @@ tray.setToolTip("Iron Jarvis — running");
 const write = (t) => fs.writeFileSync(path.join(HOME, "config.toml"), t);
 const sign = () => ({ tip: tips[tips.length - 1], img: images.length ? images[images.length - 1] : "none" });
 const runs = (win) => win.webContents.sent.filter(([c]) => c === "wake:run").map(([, p]) => p);
+const lastRun = (win) => runs(win).slice(-1)[0];
 const from = (win) => ({ sender: win.webContents });
 const other = { sender: { id: "someone-else" } };
+const say = (ws, m, now) => wakeSocketSaid(ws, JSON.stringify(m), now);
+const frame = (n) => new Uint8Array(n);
 const out = {};
-// 1. Never turned on: no window, no microphone, the tray as it was.
+// 1. Never turned on: no window, no socket, the tray as it was.
 write("other = 1\\n");
 installVoiceSwitches();
 installVoiceSwitches();
-out.off = { built: built.length, wanted: wakeState.wanted, sign: sign(), state: voiceSwitchState().wakeWord,
+out.off = { built: built.length, sockets: sockets.length, wanted: wakeState.wanted, sign: sign(), state: voiceSwitchState().wakeWord,
             intervals: intervals.map((t) => [t.ms, !!t.unrefd]), lockWatched: typeof powerMonitor.h["lock-screen"], holds: holds.slice() };
-// 2. Turned on: ONE hidden window on the app's own page, told to listen once drawn.
+// 2. Turned on: ONE hidden window on the app's own page, and ONE socket to
+// Iron Jarvis opened HERE; the page is told to listen only once it is ready.
 write("wake_word = true\\n");
 syncVoiceSwitches();
 syncVoiceSwitches();
 const win = built[0];
-out.on = { built: built.length, opts: win.opts, files: win.files, runsBeforeLoad: runs(win).length };
+out.on = { built: built.length, opts: win.opts, files: win.files, runsBeforeLoad: runs(win).length,
+           sockets: sockets.length, url: sockets[0] && sockets[0].url, binary: sockets[0] && sockets[0].binaryType };
 let prevented = 0;
 win.webContents.emit("will-navigate", { preventDefault() { prevented += 1; } }, "https://example.com/");
 out.navPrevented = prevented;
 out.popup = win.webContents.openHandler({ url: "https://example.com/" });
 win.webContents.emit("did-finish-load");
-out.runsAfterLoad = runs(win);
-// The tray is unchanged until the page says its microphone is really open.
+out.runBeforeReady = lastRun(win);
+out.stateBeforeReady = voiceSwitchState().wakeWord;
+out.saidReady = say(sockets[0], { ready: true });
+out.runAfterReady = lastRun(win);
+// A word from a socket that is not the live one does nothing.
+out.staleSaid = say({}, { ready: true });
+// The tray is unchanged until the page says its microphone is really open,
+// and no frame is passed on before it is.
 out.signBeforeMic = sign();
-out.address = wakeAddress(from(win));
-out.addressOther = wakeAddress(other);
+out.frameBeforeMic = wakeFrame(from(win), frame(8192));
 out.reportOther = wakeReport(other, { mic: true });
 out.signAfterOther = sign();
 wakeReport(from(win), { mic: true });
 out.signListening = sign();
 out.stateListening = voiceSwitchState().wakeWord;
-// 3. The phrase heard: a press of the talk key, once per 3 seconds, never
-// while the talk key is already listening, never from another window.
-out.heard = [wakeHeard(from(win), 50000), wakeHeard(from(win), 51000), wakeHeard(other, 60000)];
+// 3. Frames: only the listening window's, never empty, never more than a second.
+out.frames = [wakeFrame(from(win), frame(8192)), wakeFrame(other, frame(8192)), wakeFrame(from(win), frame(40000)),
+              wakeFrame(from(win), frame(0)), wakeFrame(from(win), null)];
+out.sent = sockets[0].sent.slice();
+// 4. The phrase heard (Iron Jarvis says so): a press of the talk key, once
+// per 3 seconds, never while the talk key already listens, never from a
+// socket that is not the live one; through the socket's own message handler too.
+out.heard = [say(sockets[0], { wake: true }, 50000), say(sockets[0], { wake: true }, 51000), say({}, { wake: true }, 60000)];
 quickListenWanted = true;
-out.heardWhileTalking = wakeHeard(from(win), 60000);
+out.heardWhileTalking = say(sockets[0], { wake: true }, 60000);
 quickListenWanted = false;
-out.heardAgain = wakeHeard(from(win), 60000);
+out.heardAgain = say(sockets[0], { wake: true }, 60000);
+wakeState.heardAt = 0;
+sockets[0].onmessage({ data: JSON.stringify({ wake: true }) });
 out.presses = presses;
-// 4. The PC locked: paused (its microphone closes; the page says so and the
-// sign goes); the phrase does nothing. Unlocked: it listens again.
+wakeState.heardAt = 0;
+// 5. The PC locked: paused, the socket closed, the page told to stop; no
+// frame is passed on and the phrase does nothing. Unlocked: a new socket,
+// and the page listens again once it is ready.
 powerMonitor.h["lock-screen"]();
-out.runLocked = runs(win).slice(-1)[0];
-out.heardLocked = wakeHeard(from(win), 90000);
+out.runLocked = lastRun(win);
+out.lockedClosed = sockets[0].closed;
+out.frameLocked = wakeFrame(from(win), frame(8192));
+out.heardLocked = say(sockets[0], { wake: true }, 90000);
 wakeReport(from(win), { mic: false, why: "" });
 out.signLocked = sign();
 out.stateLocked = voiceSwitchState().wakeWord;
 powerMonitor.h["unlock-screen"]();
-out.runUnlocked = runs(win).slice(-1)[0];
-// 5. On battery below 20%: paused; above it, or charging: it listens.
+out.runUnlocked = lastRun(win);
+out.socketsUnlocked = sockets.length;
+say(sockets[1], { ready: true });
+out.runUnlockedReady = lastRun(win);
+// 6. On battery below 20%: paused; above it, or charging, or not known: it listens.
 out.batteryOther = wakeBattery(other, { charging: false, level: 0.1 });
 wakeBattery(from(win), { charging: false, level: 0.15 });
-out.runLow = runs(win).slice(-1)[0];
+out.runLow = lastRun(win);
+out.lowClosed = sockets[1].closed;
 out.stateLow = voiceSwitchState().wakeWord;
 wakeBattery(from(win), { charging: false, level: 0.5 });
-out.runHalf = runs(win).slice(-1)[0];
+say(sockets[2], { ready: true });
+out.runHalf = lastRun(win);
 wakeBattery(from(win), { charging: true, level: 0.05 });
-out.runCharging = runs(win).slice(-1)[0];
+out.runCharging = lastRun(win);
 wakeBattery(from(win), { level: "unknown" });
-out.runUnknown = runs(win).slice(-1)[0];
-// 6. Emergency stop: paused, whatever else holds.
+out.runUnknown = lastRun(win);
+out.socketsBattery = sockets.length;
+// 7. Emergency stop: paused, whatever else holds.
 wakeReport(from(win), { mic: true });
 write("wake_word = true\\nautonomy_kill_switch = true\\n");
 syncVoiceSwitches();
-out.runEmergency = runs(win).slice(-1)[0];
-out.heardEmergency = wakeHeard(from(win), 200000);
-wakeReport(from(win), { mic: false, why: "emergency_stop" });
+out.runEmergency = lastRun(win);
+out.emergencyClosed = sockets[2].closed;
+out.heardEmergency = wakeHeard(200000);
+wakeReport(from(win), { mic: false, why: "" });
 out.stateEmergency = voiceSwitchState().wakeWord;
 out.signEmergency = sign();
-// 7. The talk key's sign stays in front while its microphone is open.
+// 8. Iron Jarvis's own word: it pauses (Emergency stop it knows of), or has
+// no speech model: the socket closes, the page is told, and it is not tried
+// again before its wait.
 write("wake_word = true\\n");
 syncVoiceSwitches();
+const s3 = sockets[3];
+say(s3, { ready: true });
+wakeReport(from(win), { mic: true });
+out.saidPaused = say(s3, { paused: "emergency_stop" }, 1000);
+out.runServerPaused = lastRun(win);
+out.serverPausedClosed = s3.closed;
+out.retryPaused = wakeState.retryAt;
+wakeReport(from(win), { mic: false, why: "" });
+out.stateServerPaused = voiceSwitchState().wakeWord;
+wakeState.retryAt = 0;
+syncVoiceSwitches();
+const s4 = sockets[4];
+out.saidNoModel = say(s4, { error: "offline speech model not available" }, 1000);
+out.runNoModel = lastRun(win);
+out.retryNoModel = wakeState.retryAt;
+out.stateNoModel = voiceSwitchState().wakeWord;
+out.openInWait = openWakeSocket(30000);
+out.openAfterWait = openWakeSocket(61001);
+// 9. The socket lost (Iron Jarvis restarting): the page is told to stop at
+// once, and it waits before trying again.
+const s5 = sockets[5];
+say(s5, { ready: true });
+out.runBeforeLost = lastRun(win);
+s5.onclose();
+out.runLost = lastRun(win);
+out.stateLost = voiceSwitchState().wakeWord;
+const before = sockets.length;
+syncVoiceSwitches();
+out.reopenedAtOnce = sockets.length - before;
+// 10. The talk key's sign stays in front while its microphone is open.
+wakeState.retryAt = 0;
+syncVoiceSwitches();
+say(sockets[sockets.length - 1], { ready: true });
 wakeReport(from(win), { mic: true });
 listeningSignOn = true;
 out.wordsTalking = trayWordsNow();
 listeningSignOn = false;
-// 8. Turned off: the window, its microphone and the sign go.
+// 11. Turned off: the window, the socket, the microphone and the sign go.
+const last = sockets[sockets.length - 1];
 write("wake_word = false\\n");
 syncVoiceSwitches();
-out.offAgain = { destroyed: win.destroyed, wakeWin: wakeWin === null, sign: sign(), state: voiceSwitchState().wakeWord,
-                 address: wakeAddress(from(win)), heard: wakeHeard(from(win), 900000) };
-// 9. A window that keeps crashing is not built again until the setting changes.
+out.offAgain = { destroyed: win.destroyed, wakeWin: wakeWin === null, socketClosed: last.closed, sign: sign(),
+                 state: voiceSwitchState().wakeWord, frame: wakeFrame(from(win), frame(8192)), heard: wakeHeard(900000),
+                 socketsAfterOff: sockets.length };
+syncVoiceSwitches();
+out.offAgain.socketsLater = sockets.length;
+// 12. A window that keeps crashing is not built again until the setting changes.
 write("wake_word = true\\n");
 for (let i = 0; i < 5; i++) {
   syncVoiceSwitches();
@@ -468,8 +567,12 @@ def _shell_lifted() -> str:
             _decl("WAKE_COOLDOWN_MS"),
             _decl("WAKE_CRASHES_MAX"),
             _decl("WAKE_PAGE_WHY"),
+            _decl("WAKE_FRAME_MAX"),
+            _decl("WAKE_SOCKET_RETRY_MS"),
+            _decl("WAKE_NO_MODEL_RETRY_MS"),
             _decl("wakeState"),
             _decl("wakeWin"),
+            _decl("wakeSocket"),
             _decl("_voiceSwitchesTimer"),
             _decl("LISTENING_TRAY_TIP"),
             _decl("quickListenWanted"),
@@ -490,12 +593,16 @@ def _shell_lifted() -> str:
             _lift("function isFromWake("),
             _lift("function redrawTraySign("),
             _lift("function setWakeMic("),
+            _lift("function openWakeSocket("),
+            _lift("function wakeSocketSaid("),
+            _lift("function wakeSocketClosed("),
+            _lift("function closeWakeSocket("),
             _lift("function tellWake("),
             _lift("function wakeGone("),
             _lift("function ensureWakeWindow("),
             _lift("function closeWakeWindow("),
             _lift("function applyWakeWord("),
-            _lift("function wakeAddress("),
+            _lift("function wakeFrame("),
             _lift("function wakeReport("),
             _lift("function wakeBattery("),
             _lift("function wakeHeard("),
@@ -522,64 +629,98 @@ def test_the_desktop_app_listens_only_while_on_pauses_when_it_must_and_the_tray_
     running = "Iron Jarvis — running"
     listening = running + '\nListening for "Hey Jarvis"'
     badge = "D/assets/listening-badge.png"
-    # 1. Off by default: no window, the tray as it was, one 15-second read.
-    assert out["off"]["built"] == 0 and out["off"]["wanted"] is False
+    listen = {"run": True, "why": None}
+    # 1. Off by default: no window, no socket, the tray as it was, one 15-second read.
+    assert out["off"]["built"] == 0 and out["off"]["sockets"] == 0 and out["off"]["wanted"] is False
     assert out["off"]["sign"] == {"tip": running, "img": "none"}
     assert out["off"]["state"] == {"on": False, "listening": False, "why": None}
     assert out["off"]["intervals"] == [[15000, True]]
     assert out["off"]["lockWatched"] == "function"
     assert out["off"]["holds"] == [False]
     # 2. On: one hidden window that never shows, takes no focus, has no
-    # taskbar button, keeps hearing while hidden, and loads only its page.
-    assert out["on"]["built"] == 1
-    o = out["on"]["opts"]
+    # taskbar button, keeps hearing while hidden, and loads only its page;
+    # ONE socket, opened by the main process with the token.
+    on = out["on"]
+    assert on["built"] == 1
+    o = on["opts"]
     assert o["show"] is False and o["skipTaskbar"] is True and o["focusable"] is False
     wp = o["webPreferences"]
     assert wp["preload"] == "D/wake-preload.js"
     assert wp["contextIsolation"] is True and wp["nodeIntegration"] is False and wp["sandbox"] is True
     assert wp["backgroundThrottling"] is False
-    assert out["on"]["files"] == ["D/wake.html"]
+    assert on["files"] == ["D/wake.html"]
+    assert on["sockets"] == 1 and on["binary"] == "arraybuffer"
+    assert on["url"] == "ws://127.0.0.1:18787/voice/wake?token=wake-test-token"
     assert out["navPrevented"] == 1 and out["popup"] == {"action": "deny"}
-    assert out["on"]["runsBeforeLoad"] == 0
-    assert out["runsAfterLoad"] == [{"run": True, "why": None}]
+    assert on["runsBeforeLoad"] == 0
+    # Loaded but the socket not yet ready: the page is told to wait.
+    assert out["runBeforeReady"] == {"run": False, "why": "starting"}
+    assert out["stateBeforeReady"] == {"on": True, "listening": False, "why": None}
+    assert out["saidReady"] == "ready" and out["runAfterReady"] == listen
+    assert out["staleSaid"] is None
     # The tray says it listens exactly while the page's microphone is open.
     assert out["signBeforeMic"] == {"tip": running, "img": "none"}
-    assert out["address"] == "ws://127.0.0.1:18787/voice/wake?token=wake-test-token"
-    assert out["addressOther"] is None
+    assert out["frameBeforeMic"] is False
     assert out["reportOther"] is False and out["signAfterOther"] == out["signBeforeMic"]
     assert out["signListening"] == {"tip": listening, "img": badge}
     assert out["stateListening"] == {"on": True, "listening": True, "why": None}
-    # 3. Heard: a press, once per 3 seconds, not while talking, not from elsewhere.
-    assert out["heard"] == [True, False, False]
-    assert out["heardWhileTalking"] is False and out["heardAgain"] is True
-    assert out["presses"] == 2
-    # 4. Locked: paused, deaf, and the sign goes once the microphone closes.
+    # 3. Only the listening window's frames, at most a second each, reach Iron Jarvis.
+    assert out["frames"] == [True, False, False, False, False]
+    assert out["sent"] == [8192]
+    # 4. Heard: a press, once per 3 seconds, not while talking, not from a dead socket.
+    assert out["heard"] == ["pressed", "ignored", None]
+    assert out["heardWhileTalking"] == "ignored" and out["heardAgain"] == "pressed"
+    assert out["presses"] == 3
+    # 5. Locked: paused, socket closed, deaf; the sign goes once the microphone closes.
     assert out["runLocked"] == {"run": False, "why": "locked"}
-    assert out["heardLocked"] is False
+    assert out["lockedClosed"] == 1
+    assert out["frameLocked"] is False
+    assert out["heardLocked"] is None
     assert out["signLocked"] == {"tip": running, "img": "TRAY"}
     assert out["stateLocked"] == {"on": True, "listening": False, "why": "locked"}
-    assert out["runUnlocked"] == {"run": True, "why": None}
-    # 5. Battery below 20%: paused; otherwise it listens.
+    assert out["runUnlocked"] == {"run": False, "why": "starting"}
+    assert out["socketsUnlocked"] == 2
+    assert out["runUnlockedReady"] == listen
+    # 6. Battery below 20%: paused; otherwise it listens.
     assert out["batteryOther"] is False
     assert out["runLow"] == {"run": False, "why": "battery"}
+    assert out["lowClosed"] == 1
     assert out["stateLow"]["why"] == "battery"
-    assert out["runHalf"] == {"run": True, "why": None}
-    assert out["runCharging"] == {"run": True, "why": None}
-    assert out["runUnknown"] == {"run": True, "why": None}
-    # 6. Emergency stop: paused and deaf.
+    assert out["runHalf"] == listen
+    assert out["runCharging"] == listen and out["runUnknown"] == listen
+    assert out["socketsBattery"] == 3  # charging or unknown keeps the same socket
+    # 7. Emergency stop: paused and deaf.
     assert out["runEmergency"] == {"run": False, "why": "emergency"}
+    assert out["emergencyClosed"] == 1
     assert out["heardEmergency"] is False
     assert out["stateEmergency"] == {"on": True, "listening": False, "why": "emergency"}
     assert out["signEmergency"] == {"tip": running, "img": "TRAY"}
-    # 7. The talk key's own sign stays in front.
+    # 8. Iron Jarvis's own refusal and a missing model: closed, told, waited on.
+    assert out["saidPaused"] == "paused"
+    assert out["runServerPaused"] == {"run": False, "why": "emergency"}
+    assert out["serverPausedClosed"] == 1
+    assert out["retryPaused"] == 1000 + 15000
+    assert out["stateServerPaused"] == {"on": True, "listening": False, "why": "emergency"}
+    assert out["saidNoModel"] == "no-model"
+    assert out["runNoModel"] == {"run": False, "why": "no-model"}
+    assert out["retryNoModel"] == 1000 + 60000
+    assert out["stateNoModel"] == {"on": True, "listening": False, "why": "no-model"}
+    assert out["openInWait"] is False and out["openAfterWait"] is True
+    # 9. Lost: told to stop at once, and not opened again at once.
+    assert out["runBeforeLost"] == listen
+    assert out["runLost"] == {"run": False, "why": "lost"}
+    assert out["stateLost"]["why"] == "lost"
+    assert out["reopenedAtOnce"] == 0
+    # 10. The talk key's own sign stays in front.
     assert out["wordsTalking"] == "Iron Jarvis — Listening"
-    # 8. Off: window gone, sign gone, nothing answered.
+    # 11. Off: window, socket and sign gone, nothing passed on, none opened again.
     off = out["offAgain"]
-    assert off["destroyed"] is True and off["wakeWin"] is True
+    assert off["destroyed"] is True and off["wakeWin"] is True and off["socketClosed"] == 1
     assert off["sign"] == {"tip": running, "img": "TRAY"}
     assert off["state"] == {"on": False, "listening": False, "why": None}
-    assert off["address"] is None and off["heard"] is False
-    # 9. Three crashes, then no more windows until the setting changes.
+    assert off["frame"] is False and off["heard"] is False
+    assert off["socketsLater"] == off["socketsAfterOff"]
+    # 12. Three crashes, then no more windows until the setting changes.
     assert out["crashBuilt"] == 1 + 3
     assert out["afterReset"] == 1 + 3 + 1
 
@@ -587,37 +728,40 @@ def test_the_desktop_app_listens_only_while_on_pauses_when_it_must_and_the_tray_
 def test_the_wake_window_is_wired_and_packed():
     src = _src()
     for channel, fn in (
-        ("wake:address", "wakeAddress(event)"),
         ("wake:state", "wakeReport(event, raw)"),
         ("wake:battery", "wakeBattery(event, raw)"),
-        ("wake:heard", "wakeHeard(event)"),
     ):
         assert f'ipcMain.handle("{channel}"' in src and fn in src
+    assert 'ipcMain.on("wake:frame", (event, buf) => wakeFrame(event, buf))' in src
     # Every report is checked against the listening window itself.
-    for fn in ("wakeAddress", "wakeReport", "wakeBattery", "wakeHeard"):
+    for fn in ("wakeFrame", "wakeReport", "wakeBattery"):
         assert "isFromWake(event)" in _lift(f"function {fn}(")
-    # Quit closes it; start-up reads the switches once.
+    # The phrase comes only from Iron Jarvis's socket, never from a page.
+    assert "wake:heard" not in src and "wake:address" not in src
+    # Quit closes it (and its socket); start-up reads the switches once.
     at = src.index('app.on("will-quit"')
     assert "closeWakeWindow();" in src[at : at + 300]
+    assert "closeWakeSocket();" in _lift("function closeWakeWindow(")
     assert src.count("installVoiceSwitches();") == 1
     pkg = json.loads(_read("desktop/package.json"))
     for name in ("wake.html", "wake-page.js", "wake-preload.js"):
         assert name in pkg["build"]["files"]
-    # The page may reach Iron Jarvis on this PC only, and loads only its script.
+    # The page reaches nothing over the network, and loads only its script.
     html = _read("desktop/wake.html")
-    assert "connect-src ws://127.0.0.1:*" in html and "default-src 'none'" in html
+    assert "default-src 'none'" in html and "connect-src" not in html
     assert '<script src="wake-page.js"></script>' in html
     pre = _read("desktop/preload.js")
     assert "wake:" not in pre  # the dashboard never gets the wake window's channels
     wpre = _read("desktop/wake-preload.js")
     assert 'contextBridge.exposeInMainWorld("wake"' in wpre
-    for channel in ("wake:address", "wake:state", "wake:battery", "wake:heard", "wake:run"):
+    for channel in ("wake:frame", "wake:state", "wake:battery", "wake:run"):
         assert f'"{channel}"' in wpre
+    assert "wake:address" not in wpre and "wake:heard" not in wpre
 
 
 # ---------------------------------------------------------------------------
-# The listening page: the microphone opens only once Iron Jarvis is ready,
-# and closes the moment it is told to pause
+# The listening page: the microphone opens only when main says listen (its
+# socket to Iron Jarvis is ready), and closes the moment it says pause
 # ---------------------------------------------------------------------------
 
 _PAGE = """
@@ -625,21 +769,13 @@ const page = require(process.argv[2]);
 const tick = () => new Promise((r) => setImmediate(r));
 let NOW = 1000;
 const states = [];
-const heard = [];
 const batteries = [];
-let addressAnswer = "ws://127.0.0.1:18787/voice/wake?token=wake-test-token";
+const frames = [];
 const bridge = {
-  address: async () => addressAnswer,
+  frame: (b) => { frames.push(b.byteLength); },
   state: async (s) => { states.push(s); return true; },
   battery: async (b) => { batteries.push(b); return true; },
-  heard: async () => { heard.push(1); return true; },
 };
-const sockets = [];
-class FakeWS {
-  constructor(url) { this.url = url; this.readyState = 1; this.sent = []; this.closed = 0; sockets.push(this); }
-  send(b) { this.sent.push(b); }
-  close() { this.closed += 1; this.readyState = 3; }
-}
 let micAsks = 0;
 let micFails = false;
 const tracks = [];
@@ -658,85 +794,58 @@ class FakeCtx {
   createScriptProcessor() { const p = { connect() {}, disconnect() {}, onaudioprocess: null }; this.proc = p; return p; }
   close() { this.closed += 1; return Promise.resolve(); }
 }
-const listener = page.createListener({ bridge, WebSocket: FakeWS, getUserMedia, AudioContext: FakeCtx, now: () => NOW });
-const msg = (ws, m) => ws.onmessage({ data: JSON.stringify(m) });
+let batteryHandlers = {};
+const battery = { charging: false, level: 0.42, addEventListener(ev, fn) { batteryHandlers[ev] = fn; } };
+const listener = page.createListener({ bridge, getUserMedia, AudioContext: FakeCtx, getBattery: async () => battery, now: () => NOW });
+const audio = (ctx) => ctx.proc.onaudioprocess({ inputBuffer: { getChannelData: () => new Float32Array(4096) } });
 (async () => {
   const out = {};
-  // Told to pause before anything: nothing is opened.
-  listener.onRun({ run: false });
+  // Told to pause before anything: nothing is opened, nothing said.
+  listener.onRun({ run: false, why: "starting" });
   await tick();
-  out.idle = { sockets: sockets.length, micAsks, states: states.slice() };
-  // Told to listen: the socket first; NO microphone until Iron Jarvis is ready.
+  out.idle = { micAsks, states: states.slice() };
+  // Told to listen: the microphone opens once, even if told twice.
   listener.onRun({ run: true });
   listener.onRun({ run: true });
-  await tick(); await tick();
-  const ws = sockets[0];
-  out.url = ws && ws.url;
-  out.sockets = sockets.length;
-  out.micBeforeReady = micAsks;
-  msg(ws, { ready: true });
   await tick(); await tick(); await tick();
-  out.micAfterReady = micAsks;
+  out.micAsks = micAsks;
   out.stateOpen = states.slice(-1)[0];
-  // Audio goes to the socket as 16 kHz PCM16.
-  contexts[0].proc.onaudioprocess({ inputBuffer: { getChannelData: () => new Float32Array(4096) } });
-  out.frames = ws.sent.map((b) => b.byteLength);
-  // The phrase: main is told.
-  msg(ws, { wake: true });
-  await tick();
-  out.heard = heard.length;
-  // Told to pause: the socket and the microphone close at once.
+  // Audio goes to main as 16 kHz PCM16, a frame at a time.
+  audio(contexts[0]);
+  out.frames = frames.slice();
+  // Told to pause: the microphone closes at once, and says so.
   listener.onRun({ run: false, why: "locked" });
   await tick();
-  out.paused = { closed: ws.closed, stopped: tracks[0].stopped, ctxClosed: contexts[0].closed, state: states.slice(-1)[0] };
+  out.paused = { stopped: tracks[0].stopped, ctxClosed: contexts[0].closed, state: states.slice(-1)[0] };
   // The closed microphone's audio goes nowhere: its handler is gone.
   out.lateHandler = contexts[0].proc.onaudioprocess === null;
-  // Iron Jarvis refuses (Emergency stop): no microphone at all.
+  // Paused while the microphone was still being asked for: it never opens.
   listener.onRun({ run: true });
-  await tick(); await tick();
-  const asksBefore = micAsks;
-  msg(sockets[1], { paused: "emergency_stop" });
-  await tick();
-  out.emergency = { micAsks: micAsks - asksBefore, state: states.slice(-1)[0], closed: sockets[1].closed };
-  // Paused mid-stream by Iron Jarvis: the open microphone closes.
-  listener.onRun({ run: true });
-  await tick(); await tick();
-  msg(sockets[2], { ready: true });
+  listener.onRun({ run: false, why: "emergency" });
   await tick(); await tick(); await tick();
-  msg(sockets[2], { paused: "off" });
-  await tick();
-  out.midPause = { stopped: tracks[1].stopped, state: states.slice(-1)[0] };
-  // No model: not tried again for a minute.
-  listener.onRun({ run: true });
-  await tick(); await tick();
-  msg(sockets[3], { error: "offline speech model not available" });
-  await tick();
-  out.noModel = states.slice(-1)[0];
-  listener.onRun({ run: true });
-  await tick(); await tick();
-  out.socketsInWait = sockets.length;
-  NOW += page.RETRY_AFTER_MS + 1;
-  listener.onRun({ run: true });
-  await tick(); await tick();
-  out.socketsAfterWait = sockets.length;
+  out.pausedMidOpen = { asks: micAsks, stopped: tracks[1].stopped, contexts: contexts.length, state: states.slice(-1)[0] };
   // The microphone refused: said so, and not asked again for a minute.
   micFails = true;
-  msg(sockets[4], { ready: true });
+  listener.onRun({ run: true });
   await tick(); await tick(); await tick();
   out.noMic = states.slice(-1)[0];
-  // The socket lost: said so.
+  const asksAfterRefusal = micAsks;
   micFails = false;
+  listener.onRun({ run: true });
+  await tick(); await tick();
+  out.asksInWait = micAsks - asksAfterRefusal;
   NOW += page.RETRY_AFTER_MS + 1;
   listener.onRun({ run: true });
-  await tick(); await tick();
-  sockets[5].onclose();
-  await tick();
-  out.lost = states.slice(-1)[0];
-  // main will not say where (it is off): nothing opens.
-  addressAnswer = null;
-  listener.onRun({ run: true });
-  await tick(); await tick();
-  out.noAddress = { sockets: sockets.length, state: states.slice(-1)[0] };
+  await tick(); await tick(); await tick();
+  out.asksAfterWait = micAsks - asksAfterRefusal;
+  out.stateAfterWait = states.slice(-1)[0];
+  // The battery: said once, and again as it changes.
+  out.watched = await listener.watchBattery();
+  battery.level = 0.12;
+  batteryHandlers.levelchange();
+  battery.charging = true;
+  batteryHandlers.chargingchange();
+  out.batteries = batteries.slice();
   out.pcm = Array.from(new Int16Array(page.floatTo16kPCM(new Float32Array([0, 1, -1, 2]), 16000)));
   out.down = new Int16Array(page.floatTo16kPCM(new Float32Array(4800), 48000)).length;
   console.log(JSON.stringify(out));
@@ -745,7 +854,7 @@ const msg = (ws, m) => ws.onmessage({ data: JSON.stringify(m) });
 
 
 @requires_node
-def test_the_listening_page_opens_the_microphone_only_once_ready_and_closes_it_on_pause(tmp_path):
+def test_the_listening_page_opens_the_microphone_only_when_told_and_closes_it_on_pause(tmp_path):
     f = tmp_path / "page.js"
     f.write_text(_PAGE, encoding="utf-8")
     proc = subprocess.run(
@@ -754,23 +863,24 @@ def test_the_listening_page_opens_the_microphone_only_once_ready_and_closes_it_o
     )
     assert proc.returncode == 0, proc.stderr
     out = json.loads(proc.stdout.strip().splitlines()[-1])
-    assert out["idle"] == {"sockets": 0, "micAsks": 0, "states": []}
-    assert out["url"] == "ws://127.0.0.1:18787/voice/wake?token=wake-test-token"
-    assert out["sockets"] == 1  # a second "listen" while on its way does nothing
-    assert out["micBeforeReady"] == 0
-    assert out["micAfterReady"] == 1
+    assert out["idle"] == {"micAsks": 0, "states": []}
+    assert out["micAsks"] == 1  # a second "listen" while on its way does nothing
     assert out["stateOpen"] == {"mic": True, "why": ""}
     assert out["frames"] == [4096 * 2]
-    assert out["heard"] == 1
-    assert out["paused"] == {"closed": 1, "stopped": 1, "ctxClosed": 1, "state": {"mic": False, "why": ""}}
+    assert out["paused"] == {"stopped": 1, "ctxClosed": 1, "state": {"mic": False, "why": ""}}
     assert out["lateHandler"] is True
-    assert out["emergency"] == {"micAsks": 0, "state": {"mic": False, "why": "emergency_stop"}, "closed": 1}
-    assert out["midPause"] == {"stopped": 1, "state": {"mic": False, "why": "off"}}
-    assert out["noModel"] == {"mic": False, "why": "no-model"}
-    assert out["socketsInWait"] == 4 and out["socketsAfterWait"] == 5
+    # Asked for, then paused before it came: the track is stopped at once and
+    # no audio is ever set up.
+    assert out["pausedMidOpen"] == {"asks": 2, "stopped": 1, "contexts": 1, "state": {"mic": False, "why": ""}}
     assert out["noMic"] == {"mic": False, "why": "no-mic"}
-    assert out["lost"] == {"mic": False, "why": "lost"}
-    assert out["noAddress"]["sockets"] == 6 and out["noAddress"]["state"] == {"mic": False, "why": "off"}
+    assert out["asksInWait"] == 0 and out["asksAfterWait"] == 1
+    assert out["stateAfterWait"] == {"mic": True, "why": ""}
+    assert out["watched"] is True
+    assert out["batteries"] == [
+        {"charging": False, "level": 0.42},
+        {"charging": False, "level": 0.12},
+        {"charging": True, "level": 0.12},
+    ]
     assert out["pcm"] == [0, 32767, -32768, 32767]
     assert out["down"] == 1600
 
