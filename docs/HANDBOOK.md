@@ -129,7 +129,7 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
-## Hold to talk, and "Hey Jarvis" if you want it (v1.728.0)
+## Hold to talk, and "Hey Jarvis" if you want it (v1.729.0)
 
 Two more ways to talk to Iron Jarvis from any program. Both start off, and
 both are in the desktop app only.
