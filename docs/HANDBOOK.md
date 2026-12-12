@@ -129,6 +129,56 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## Figures in a document Iron Jarvis wrote link to where they were read (v1.727.0)
+
+When Iron Jarvis writes a document from files it read, the figures it
+copied into the document are links in the file beside the chat, the same as
+a figure in a reply (v1.549.0). The line an agent run leaves in the chat is
+linked the same way.
+
+- **A document it wrote.** When Iron Jarvis writes a Word document, a
+  markdown or text file, changes a Word document, or fills in a workbook,
+  and a figure it writes there is one it read in that turn, it notes where
+  each figure came from in a small file beside the document, named after it:
+  `report.docx.sources.json`. The document itself holds no links, so the
+  file you send is clean. Its answer says how many figures were linked and
+  where that note is kept.
+- **Beside the chat.** Open the document beside the chat. On the canvas
+  (a Word document or a markdown file) each such figure is a link: press it
+  and the file it came from opens at its page, line or cell. Pressing a
+  figure does not select its paragraph. In a workbook the figure in its cell
+  is the link, in a text file the figure on its line. Under a Word page or a PDF in
+  **Page view**, one line says **Where its figures came from:** and lists
+  each figure.
+- **An agent run.** An agent run now notes what it reads, the same as a
+  chat. When it finishes, the line it leaves in the chat links the figures
+  it read, and so does its result when the chat shows it.
+
+**Good to know.**
+
+- Only a figure Iron Jarvis has a record of in that turn and then wrote is
+  linked: one it read from a file, or a total it worked out with its
+  calculator (pressing that one shows **How this was worked out**). A figure
+  it rounded or wrote itself stays plain, and a link the model writes is
+  turned back into plain words before it reaches the file.
+- In a workbook only the cells that change filled in are linked, never a
+  figure that was already there.
+- The note links only the document exactly as Iron Jarvis wrote it. Change
+  the document afterwards (you edit it, or another tool writes it) and its
+  links are no longer shown. **Undo** keeps the note in step: an undone new
+  document loses its note, an undone change shows the earlier links again.
+- A file of the same name that Iron Jarvis did not write is never written
+  over.
+- A copy of the document carries no links; they stay in the note beside the
+  original.
+- Not yet: writing a plain file, editing the document open in Word and
+  converting a document keep no note; a panel of agents is not linked; an
+  agent run that has no chat keeps its record for two days.
+- A reply sent to your phone has no links, and neither has a run's line in a
+  conversation with your phone.
+
+---
+
 ## Iron Jarvis on your phone's home screen, with alerts that open the right page (v1.726.0)
 
 With a **paired phone** (*Open Iron Jarvis on your phone* below), an alert
@@ -1056,8 +1106,9 @@ words.
 - Figures worked out in other ways (a column's statistics, a comparison of
   two lists, a sum in a script) are not linked to how they were built yet.
 - An input past the first forty is counted ("and 12 more"), not listed.
-- Figures from an agent run and figures in a document Iron Jarvis writes are
-  not linked yet.
+- Since v1.727.0 figures from an agent run and figures in a document Iron
+  Jarvis writes are linked too (see "Figures in a document Iron Jarvis
+  wrote link to where they were read").
 
 ---
 
@@ -11021,9 +11072,9 @@ pick one.
   the chat (a cell that holds a line break is still one row).
 - The record stays on this PC and is deleted with its chat. Since v1.710.0
   a sum or an average Iron Jarvis works out is linked to how it was worked
-  out (see "Press a total to see how it was worked out"); a figure from an
-  agent run and the figures in a document Iron Jarvis writes are not linked
-  yet.
+  out (see "Press a total to see how it was worked out"); since v1.727.0 a
+  figure from an agent run and the figures in a document Iron Jarvis writes
+  are linked too.
 - **Copy message** copies the words without the links, and a reply sent to
   your phone has no links.
 - A scanned PDF that was only partly transcribed (its other pages kept their

@@ -178,6 +178,58 @@ def test_a_written_sheet_and_a_markdown_file_place_their_figures(tmp_path, clien
     assert [(f["shown"], f["where"]) for f in figs][0] == ("3,500.00", {"line": 3})
 
 
+def test_a_record_of_the_written_file_itself_is_never_its_own_source(tmp_path, client):
+    """The turn read the report, then wrote it again: the figure it read
+    there is the file's own, never where the new figure came from."""
+    platform = client.app.state.platform
+    turn = SourceTurn(engine=platform.engine)
+    ctx = _ctx(tmp_path, platform, turn)
+    (tmp_path / "pay.md").write_text("Wages 48,210.00.\n", encoding="utf-8")
+    assert _invoke(platform, "read_document", {"path": str(tmp_path / "pay.md")}, ctx).ok
+    assert [m["key"] for m in turn.snapshot()[0]] == ["48210"]
+    assert _invoke(platform, "write_document", {"path": "pay.md", "content": "Wages 48,210.00 in all.\n"}, ctx).ok
+    assert not doc_links.sidecar_path(tmp_path / "pay.md").exists()
+
+
+def test_a_figure_in_a_written_table_links_at_the_canvas_cell(tmp_path, client):
+    """The place of a figure in a Word table is the row and column the canvas
+    draws (``rows[row - 1][col - 1]`` of its ``t:<n>`` block)."""
+    platform = client.app.state.platform
+    turn = SourceTurn(engine=platform.engine)
+    marks = _read_statement(tmp_path, platform, turn)
+    content = "# Pay\n\n| Item | Amount |\n|---|---|\n| Wages | 48,210.00 |\n| Bonus | 3,500.00 |\n"
+    assert _invoke(platform, "write_document", {"path": "pay.docx", "content": content},
+                   _ctx(tmp_path, platform, turn)).ok
+    report = tmp_path / "pay.docx"
+    figs = {f["shown"]: f for f in _entry(report)["figures"]}
+    assert set(figs) == {"48,210.00", "3,500.00"}
+    assert figs["48,210.00"]["ids"] == [marks["48210"]["id"]]
+    tables = {b["id"]: b for b in blocks_of(report)["blocks"] if b["id"].startswith("t:")}
+    for shown, f in figs.items():
+        w = f["where"]
+        assert set(w) == {"table", "row", "col"}, w
+        assert tables[f"t:{w['table']}"]["rows"][w["row"] - 1][w["col"] - 1] == shown
+    r = client.get("/documents/blocks", params={"path": str(report)})
+    assert r.status_code == 200, r.text
+    assert sorted((ln["shown"], ln["block"]) for ln in r.json()["links"]) == [("3,500.00", "t:1"), ("48,210.00", "t:1")]
+
+
+def test_a_total_worked_out_in_the_turn_links_to_how_it_was_worked_out(tmp_path, client):
+    """A record is any of the turn's: a total worked out with the calculator
+    (30-b) links to its calculation, never to a guess."""
+    from iron_jarvis.documents.sources import CALC
+
+    platform = client.app.state.platform
+    turn = SourceTurn(engine=platform.engine)
+    ctx = _ctx(tmp_path, platform, turn)
+    _read_statement(tmp_path, platform, turn)
+    assert _invoke(platform, "calculate", {"expressions": ["=48210+3500"]}, ctx).ok
+    (calc,) = [m for m in turn.snapshot()[0] if m["kind"] == CALC]
+    assert calc["key"] == "51710"
+    assert _invoke(platform, "write_document", {"path": "sum.md", "content": "Total 51,710.00 for the year.\n"}, ctx).ok
+    assert [(f["shown"], f["ids"]) for f in _entry(tmp_path / "sum.md")["figures"]] == [("51,710.00", [calc["id"]])]
+
+
 def test_an_existing_file_beside_that_is_not_ours_is_never_written_over(tmp_path, client):
     platform = client.app.state.platform
     turn = SourceTurn(engine=platform.engine)
@@ -248,11 +300,29 @@ def test_docx_edit_that_wrote_no_read_figure_keeps_nothing(tmp_path, client):
     turn = SourceTurn(engine=platform.engine)
     _read_statement(tmp_path, platform, turn)
     _letter(tmp_path / "letter.docx")
-    # The letter holds 48,210.00 already, but this edit only wrote words.
+    # The letter holds 48,210.00 already, but this edit only wrote words: a
+    # figure in what an operation FINDS (its anchor) is not one it wrote.
     res = _invoke(platform, "docx_edit", {"path": "letter.docx", "operations": [
-        {"op": "replace", "find": "TBC", "replace": "to be confirmed"}]}, _ctx(tmp_path, platform, turn))
+        {"op": "replace", "find": "TBC", "replace": "to be confirmed"},
+        {"op": "insert_after", "anchor": "Ref 48,210.00", "text": "A new line."}]}, _ctx(tmp_path, platform, turn))
     assert res.ok, res.error
     assert not doc_links.sidecar_path(tmp_path / "letter (edited).docx").exists()
+
+
+def test_docx_edit_never_links_a_read_figure_it_did_not_write(tmp_path, client):
+    """The letter already holds 48,210.00, which the turn read too; the edit
+    wrote 3,500.00 only. Only what the call wrote is linked."""
+    platform = client.app.state.platform
+    turn = SourceTurn(engine=platform.engine)
+    marks = _read_statement(tmp_path, platform, turn)
+    _letter(tmp_path / "letter.docx")
+    res = _invoke(platform, "docx_edit", {"path": "letter.docx", "operations": [
+        {"op": "insert_after", "anchor": "Dear reader", "text": "Bonus 3,500.00 this year."},
+    ]}, _ctx(tmp_path, platform, turn))
+    assert res.ok, res.error
+    out = tmp_path / "letter (edited).docx"
+    assert "Ref 48,210.00" in extract_text(out)
+    assert [(f["shown"], f["ids"]) for f in _entry(out)["figures"]] == [("3,500.00", [marks["3500"]["id"]])]
 
 
 def test_excel_apply_spec_links_only_the_cells_it_wrote(tmp_path, client):
@@ -350,6 +420,9 @@ def test_a_forged_file_beside_links_nothing_it_should_not(tmp_path, client):
     ])
     assert doc_links.links_for(engine, report) == []
     _forge(report, [good])
+    assert doc_links.links_for(engine, report) == [good]
+    # One forged figure beside a good one: the good one still links.
+    _forge(report, [good, {**good, "where": {"paragraph": 3}, "ids": [FORGED]}])
     assert doc_links.links_for(engine, report) == [good]
     # Another version of the bytes: nothing.
     assert doc_links.links_for(engine, report, sha="0" * 64) == []

@@ -62,8 +62,19 @@ function textOf(node: ReactNode): string {
  *   another number opens nothing and says there is no record).
  *
  * The status line is always mounted so a screen reader hears the words.
+ *
+ * `tone` "page" (idea 30-c): drawn on a white page (a document Iron Jarvis
+ * wrote, in the preview or on the canvas), in a darker blue that reads there.
  */
-export function SourceLink({ target, children }: { target: SourceHref; children?: ReactNode }) {
+export function SourceLink({
+  target,
+  children,
+  tone,
+}: {
+  target: SourceHref;
+  children?: ReactNode;
+  tone?: "page";
+}) {
   const [busy, setBusy] = useState(false);
   const [words, setWords] = useState("");
   const [choices, setChoices] = useState<SourceMark[]>([]);
@@ -145,7 +156,11 @@ export function SourceLink({ target, children }: { target: SourceHref; children?
         title={SHOW_PLACE_TITLE}
         data-testid="source-link"
         aria-busy={busy}
-        className="inline text-accent-soft underline decoration-accent/40 underline-offset-2 transition-colors hover:decoration-accent"
+        className={
+          tone === "page"
+            ? "inline text-sky-700 underline decoration-sky-700/40 underline-offset-2 transition-colors hover:decoration-sky-700"
+            : "inline text-accent-soft underline decoration-accent/40 underline-offset-2 transition-colors hover:decoration-accent"
+        }
       >
         {children}
       </button>
@@ -164,7 +179,11 @@ export function SourceLink({ target, children }: { target: SourceHref; children?
           ))}
         </span>
       )}
-      <span role="status" data-testid="source-link-note" className={words ? "ml-1 text-xs text-zinc-400" : "sr-only"}>
+      <span
+        role="status"
+        data-testid="source-link-note"
+        className={words ? `ml-1 text-xs ${tone === "page" ? "text-zinc-600" : "text-zinc-400"}` : "sr-only"}
+      >
         {words}
       </span>
     </>

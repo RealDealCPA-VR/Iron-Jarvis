@@ -147,6 +147,20 @@ def test_the_result_answer_carries_the_linked_words(client, tmp_path):
     assert {r.thread_id for r in _marks_of(p.engine, _run_id(p.engine, s.id))} == {""}
 
 
+def test_a_summary_too_long_to_link_whole_is_left_as_its_words(client, tmp_path, monkeypatch):
+    """Whole words or none: the page shows ``summary_linked`` in place of the
+    run's words, so a cut one would lose the rest."""
+    from iron_jarvis.daemon.routes import sessions as sessions_routes
+
+    s = _run(client, tmp_path, [_read_call(_statement(tmp_path)), FINAL])
+    monkeypatch.setattr(sessions_routes, "MAX_LINKED_SUMMARY", len(FINAL) - 1)
+    body = client.get(f"/sessions/{s.id}/result").json()
+    assert body["summary"] == FINAL and "summary_linked" not in body
+    monkeypatch.setattr(sessions_routes, "MAX_LINKED_SUMMARY", len(FINAL))
+    body = client.get(f"/sessions/{s.id}/result").json()
+    assert [t for t, _ids in _LINK.findall(body["summary_linked"])] == ["48,210.00"]
+
+
 def test_a_link_a_model_wrote_in_a_run_is_never_a_link(client, tmp_path):
     p = client.app.state.platform
     tid = _thread(p.engine)

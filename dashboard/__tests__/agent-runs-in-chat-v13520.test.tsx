@@ -719,6 +719,37 @@ describe("G19: the run's words, from the ledger, never its tool ids", () => {
     });
   });
 
+  it("idea 30-c: the run's words come home with their figures linked, only when they are the same words", async () => {
+    // Markdown is drawn as its source text in this file (mocked above), so
+    // the reply's words show the link the page will draw.
+    const said = "Wages came to 48,210.00 in March.";
+    const linked = "Wages came to [48,210.00](#source/src_aaaa1111aaaa1111) in March.";
+    const session = {
+      id: "s1", status: "completed", summary: said, provider: "claude-cli", model: "claude-opus-5-5",
+      created_at: isoAgo(5_000), finished_at: isoAgo(0),
+    };
+    storeThread(WAITING);
+    H.api.getResponses["/sessions/s1?transcript=0"] = { session };
+    H.api.getResponses["/sessions/s1/result"] = { ...RESULT, summary: said, summary_linked: linked };
+    render(<ChatPage />);
+    expect(await screen.findByText(linked, {}, { timeout: 5000 })).toBeTruthy();
+    // Saved with the thread as the reply's words.
+    await waitFor(() =>
+      expect(((putsTo("/chat/threads/t7").at(-1)?.body.messages ?? []) as Msg[]).map((m) => m.content)).toContain(linked),
+    );
+    cleanup();
+    resetApi();
+    // Linked words that are not the run's own words are never shown.
+    storeThread(WAITING);
+    H.api.getResponses["/sessions/s1?transcript=0"] = { session };
+    H.api.getResponses["/sessions/s1/result"] = {
+      ...RESULT, summary: said, summary_linked: "Something else: [48,210.00](#source/src_aaaa1111aaaa1111).",
+    };
+    render(<ChatPage />);
+    expect(await screen.findByText(said, {}, { timeout: 5000 })).toBeTruthy();
+    expect(screen.queryByText(/Something else/)).toBeNull();
+  });
+
   it("on the chat page: the daemon's own line settles the row from ITS receipt (nothing fetched)", async () => {
     const end = Date.now();
     const daemonLine = {

@@ -70,6 +70,9 @@ export type CanvasBlock = {
   rows?: string[][];
   cut?: boolean;
   locked?: string;
+  /** Idea 30-c: a markdown block's text with the figures Iron Jarvis wrote
+   *  linked (GET /documents/blocks; never in code). */
+  linked?: string;
 };
 
 /** The block ids a highlighted range touches, in document order: every block

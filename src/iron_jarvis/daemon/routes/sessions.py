@@ -575,6 +575,11 @@ async def _open_session(d, body: SessionCreate):
     return session
 
 
+#: Idea 30-c: the longest run summary ``GET /sessions/{id}/result`` links
+#: (``summary_linked``); a longer one is shown as its plain words.
+MAX_LINKED_SUMMARY = 20_000
+
+
 def register(app: FastAPI, d) -> None:
     """Attach these routes to *app*; ``d`` is the create_app deps object."""
     @app.post("/sessions")
@@ -1413,10 +1418,11 @@ def register(app: FastAPI, d) -> None:
                 row = db.get(_Session, session_id)
                 if row is not None:
                     db.expunge(row)
-            if row is not None:
-                result["summary_linked"] = linked_run_words(
-                    d.platform.engine, row, str(row.summary or "").strip()[:2000], home=False,
-                )
+            words = str(row.summary or "").strip() if row is not None else ""
+            # Whole words or none: a cut summary would replace the run's line
+            # with part of it (the page shows this instead of ``summary``).
+            if row is not None and words and len(words) <= MAX_LINKED_SUMMARY:
+                result["summary_linked"] = linked_run_words(d.platform.engine, row, words, home=False)
         return result
 
     @app.get("/sessions/{session_id}/plan")

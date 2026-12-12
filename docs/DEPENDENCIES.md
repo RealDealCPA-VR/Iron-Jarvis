@@ -441,8 +441,8 @@ files `--impact` names.
 | react | `^19.0.0` | app, app/activity, app/agents, app/artifacts, app/autonomy, app/chat, app/clients, app/creative, app/documents, app/everything, app/filesearch, app/fleet, app/help, app/memory, app/projects, app/reflex, app/schedules, app/self-dev, app/sentinels, app/sessions, app/skills, app/templates, app/terminals, app/usage, app/webhooks, app/workflows, components, components/accounts, components/activity, components/agents, components/browser, components/buildCode, components/canvas, components/capability, components/chat, components/clients, components/connections, components/council, components/fleet, components/folders, components/harness, components/help, components/improvements, components/kanban, components/memory, components/onboarding, components/overview, components/project, components/schedules, components/sessions, components/settings, components/skills, components/team, components/templates, components/terminal, components/tools, components/usage, components/work, components/workflow, lib |
 | react-dom | `^19.0.0` | app/chat, app/terminals, components, components/buildCode, components/chat, components/harness |
 | react-force-graph-3d | `^1.29.1` | components/memory |
-| react-markdown | `^10.1.0` | app/help, components, components/canvas, components/chat |
-| remark-gfm | `^4.0.1` | app/help, components, components/canvas, components/chat |
+| react-markdown | `^10.1.0` | app/help, components, components/chat |
+| remark-gfm | `^4.0.1` | app/help, components, components/chat |
 | shiki | `4.4.3` | lib |
 | simple-icons | `^16.26.0` | components |
 | three | `^0.185.1` | components/memory |

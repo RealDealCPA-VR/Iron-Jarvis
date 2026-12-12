@@ -23,13 +23,17 @@
  *   web (components/Markdown's gate), like a picture in a reply.
  * - At 390 px the chat's file panel is the whole width over the chat, and so
  *   is the canvas in it; a wide table scrolls inside its own box.
+ * - Idea 30-c: in a document Iron Jarvis wrote, the figures it wrote that it
+ *   read are presses (the links come with the blocks, kept beside the file,
+ *   never in it); a press shows where the figure came from and selects
+ *   nothing.
  */
 
 import { useCallback, useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 import { ChevronLeft, ChevronRight, ExternalLink, FileText, Loader2, Lock, X } from "lucide-react";
-import ReactMarkdown from "react-markdown";
-import remarkGfm from "remark-gfm";
 import { MarkdownMedia, mediaUrlTransform } from "@/components/Markdown";
+import { DocLinkedMarkdown, DocLinkedText } from "@/components/DocLinkedText";
+import { allowedIds, linksInBlock, linksInCell, type DocLink } from "@/lib/docLinks";
 import { get, post } from "@/lib/api";
 import { useEvents } from "@/lib/useEvents";
 import {
@@ -51,6 +55,8 @@ export type CanvasTree = {
   blocks: CanvasBlock[];
   truncated: boolean;
   version?: number;
+  /** Idea 30-c: the figures Iron Jarvis wrote that it read, each with its block. */
+  links?: DocLink[];
 };
 
 export type CanvasVersion = {
@@ -89,7 +95,7 @@ export function madeByWords(v: CanvasVersion): string {
   return v.made_by === "jarvis" ? "made by Jarvis" : "yours";
 }
 
-function Runs({ block }: { block: CanvasBlock }) {
+function Runs({ block, links }: { block: CanvasBlock; links: DocLink[] }) {
   const runs = block.runs ?? [{ t: block.text ?? "" }];
   return (
     <>
@@ -98,7 +104,7 @@ function Runs({ block }: { block: CanvasBlock }) {
           key={i}
           className={[r.b ? "font-semibold" : "", r.i ? "italic" : "", r.u ? "underline" : ""].join(" ").trim() || undefined}
         >
-          {r.t}
+          <DocLinkedText text={r.t} links={links} />
         </span>
       ))}
     </>
@@ -107,16 +113,31 @@ function Runs({ block }: { block: CanvasBlock }) {
 
 const MD_CANVAS = { img: MarkdownMedia };
 
-function BlockBody({ block, md }: { block: CanvasBlock; md: boolean }) {
+function BlockBody({
+  block,
+  md,
+  links,
+  allowed,
+}: {
+  block: CanvasBlock;
+  md: boolean;
+  links: DocLink[];
+  allowed: Set<string>;
+}) {
   if (md) {
     return (
       <div className="ij-canvas-md text-[13px] leading-relaxed">
         {/* No raw HTML: react-markdown draws markdown as elements and leaves
             any HTML in the file as text. A picture from the web waits for a
-            press (MarkdownMedia), so opening a file sends nothing off the PC. */}
-        <ReactMarkdown remarkPlugins={[remarkGfm]} components={MD_CANVAS} urlTransform={mediaUrlTransform}>
-          {block.text ?? ""}
-        </ReactMarkdown>
+            press (MarkdownMedia), so opening a file sends nothing off the PC.
+            30-c: a figure link is a press only when Iron Jarvis gave its ids
+            for this file (`linked`); one the file holds is drawn as words. */}
+        <DocLinkedMarkdown
+          text={block.linked ?? block.text ?? ""}
+          allowed={allowed}
+          components={MD_CANVAS}
+          urlTransform={mediaUrlTransform}
+        />
       </div>
     );
   }
@@ -133,7 +154,7 @@ function BlockBody({ block, md }: { block: CanvasBlock; md: boolean }) {
                     key={c}
                     className={`border border-zinc-300 px-2 py-1 align-top whitespace-pre-wrap ${r === 0 ? "font-semibold" : ""}`}
                   >
-                    {cell}
+                    <DocLinkedText text={cell} links={linksInCell(links, r + 1, c + 1)} />
                   </td>
                 ))}
               </tr>
@@ -150,7 +171,7 @@ function BlockBody({ block, md }: { block: CanvasBlock; md: boolean }) {
     return (
       <p className={`${size} whitespace-pre-wrap leading-relaxed ${block.list ? "pl-4" : ""}`}>
         {block.list && <span aria-hidden="true" className="-ml-3 mr-1.5">•</span>}
-        <Runs block={block} />
+        <Runs block={block} links={links} />
         {!block.text && <span aria-hidden="true">&nbsp;</span>}
       </p>
     );
@@ -246,6 +267,7 @@ export function DocCanvas({ path, onClose }: { path: string; onClose: () => void
   const shown = viewing ? viewTree : tree;
   const blocks = shown?.blocks ?? [];
   const md = shown?.kind === "md";
+  const allowed = allowedIds(shown?.links);
 
   function choose(ids: string[], text: string) {
     const byId = new Map(blocks.map((b) => [b.id, b]));
@@ -472,7 +494,7 @@ export function DocCanvas({ path, onClose }: { path: string; onClose: () => void
                       <Lock size={11} />
                     </span>
                   )}
-                  <BlockBody block={b} md={md} />
+                  <BlockBody block={b} md={md} links={linksInBlock(shown?.links, b.id)} allowed={allowed} />
                   {b.locked && <span className="sr-only">This part can&apos;t be changed here: {b.locked}</span>}
                 </div>
               );

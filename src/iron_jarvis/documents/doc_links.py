@@ -303,8 +303,8 @@ def kept_words(kept: "dict[str, Any] | None") -> str:
     if not kept:
         return ""
     n = int(kept.get("figures") or 0)
-    noun = "figure links" if n != 1 else "figure link"
-    return f"\n{n} {noun} to where they were read, kept beside it in {kept.get('path')}"
+    words = "figure links to where they were read" if n != 1 else "figure link to where it was read"
+    return f"\n{n} {words}, kept beside it in {kept.get('path')}"
 
 
 def after_undo(path: "str | Path") -> None:

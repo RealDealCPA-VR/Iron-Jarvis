@@ -41,6 +41,15 @@ import {
   type SourceAt,
 } from "@/lib/sourceLink";
 import { diffLines, type DiffLine } from "@/lib/diff";
+import { DocFigure, DocLinkedMarkdown, DocLinkedText } from "@/components/DocLinkedText";
+import {
+  allowedIds,
+  FIGURES_WITH_SOURCE,
+  figuresOnce,
+  linksAtLine,
+  linksAtSheetCell,
+  type DocLink,
+} from "@/lib/docLinks";
 import { ErrorNote, LoaderInline } from "@/components/ui";
 import { FilePickerModal } from "@/components/FilePickerModal";
 // v1.450.0 (Wave D, item 37): "Replace it?" is the panel's own question.
@@ -72,6 +81,31 @@ export interface PreviewData {
   total_chars?: number;
   /** v1.549.0: a sheet's first row shown (asked for with `start`). */
   first_row?: number;
+  /** Idea 30-c: in a document Iron Jarvis wrote, the figures it wrote that
+   *  it read, each at its place (kept beside the file, never in it). */
+  links?: DocLink[];
+  /** Idea 30-c: a markdown file's text with those figures linked. */
+  linked_content?: string;
+}
+
+/** Idea 30-c: the line of presses under a Word page or a PDF, whose frame
+ *  takes no presses: each linked figure once. */
+function FiguresLine({ links }: { links: DocLink[] | undefined }) {
+  const figs = figuresOnce(links);
+  if (!figs.length) return null;
+  return (
+    <p data-testid="doc-preview-figures" className="shrink-0 px-2 py-1.5 text-[11px] text-zinc-400">
+      {FIGURES_WITH_SOURCE}{" "}
+      {figs.map((f, i) => (
+        <span key={f.shown} className="text-zinc-200">
+          {i > 0 && " · "}
+          <DocFigure ids={f.ids} dark>
+            {f.shown}
+          </DocFigure>
+        </span>
+      ))}
+    </p>
+  );
 }
 
 // --- A figure's place (v1.549.0, idea 30-a) ----------------------------------
@@ -1161,12 +1195,15 @@ export function DocPreview({
             </button>
           </div>
         ) : data.kind === "pdf" ? (
-          <iframe
-            // v1.549.0: the whole file, at the figure's page when there is one.
-            src={at?.page ? `${fileUrl}#page=${at.page}` : fileUrl}
-            title={`Preview of ${name}`}
-            className="h-full w-full border-0"
-          />
+          <div className="flex h-full min-h-0 flex-col">
+            <iframe
+              // v1.549.0: the whole file, at the figure's page when there is one.
+              src={at?.page ? `${fileUrl}#page=${at.page}` : fileUrl}
+              title={`Preview of ${name}`}
+              className="min-h-0 w-full flex-1 border-0"
+            />
+            <FiguresLine links={data.links} />
+          </div>
         ) : data.kind === "html" ? (
           // Word-faithful page — sandbox="" blocks scripts/forms/navigation.
           <div className="flex h-full min-h-0 flex-col">
@@ -1176,6 +1213,7 @@ export function DocPreview({
               title={`Preview of ${name}`}
               className="min-h-0 w-full flex-1 border-0"
             />
+            <FiguresLine links={data.links} />
             {data.truncated && (
               <p className="shrink-0 py-1 text-center text-[11px] text-zinc-400">
                 {typeof data.total_chars === "number"
@@ -1189,9 +1227,14 @@ export function DocPreview({
           // plain lines below, lit; the rendered page has no lines.)
           <div className="h-full overflow-auto bg-[#50545a] px-3">
             <div className={MD_PAGE_CLASS}>
-              <ReactMarkdown remarkPlugins={[remarkGfm]}>
-                {data.content ?? ""}
-              </ReactMarkdown>
+              {data.linked_content ? (
+                // Idea 30-c: the figures Iron Jarvis wrote that it read, as presses.
+                <DocLinkedMarkdown text={data.linked_content} allowed={allowedIds(data.links)} />
+              ) : (
+                <ReactMarkdown remarkPlugins={[remarkGfm]}>
+                  {data.content ?? ""}
+                </ReactMarkdown>
+              )}
             </div>
             {data.truncated && (
               <p className="pb-3 text-center text-[11px] text-zinc-300">
@@ -1252,7 +1295,11 @@ export function DocPreview({
                                   : "text-zinc-400"
                             }`}
                           >
-                            {cell}
+                            <DocLinkedText
+                              text={cell}
+                              links={linksAtSheetCell(data.links, data.sheet, rowNo, ci + 1, data.sheet === "CSV" && /\.(csv|tsv)$/i.test(path))}
+                              dark
+                            />
                           </td>
                         );
                       })}
@@ -1301,6 +1348,15 @@ export function DocPreview({
                     </span>
                   ),
                 )}
+              </pre>
+            ) : data.links?.some((l) => l.where.line) ? (
+              // Idea 30-c: the figures Iron Jarvis wrote that it read, as presses.
+              <pre className="whitespace-pre-wrap break-words font-mono text-[12px] leading-relaxed text-zinc-300">
+                {(data.content ?? "").split("\n").map((ln, i) => (
+                  <span key={i} className="block">
+                    {ln ? <DocLinkedText text={ln} links={linksAtLine(data.links, i + 1)} dark /> : " "}
+                  </span>
+                ))}
               </pre>
             ) : (
               <pre className="whitespace-pre-wrap break-words font-mono text-[12px] leading-relaxed text-zinc-300">
