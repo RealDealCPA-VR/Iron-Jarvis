@@ -129,6 +129,47 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## Coding tools in your Build terminals are on the Board (v1.728.0)
+
+When you run Claude Code, Codex or another coding tool yourself in a Build
+terminal, the Board's **Coding** view now shows it as a card, beside your
+coding sessions and night tasks. The card is named by its tool, **Terminal
+(Claude Code)**, with the folder the terminal was opened in:
+
+- **Working** while the tool works.
+- **Needs you** when it asks you something (a question or an approval on its
+  screen), or when its account's limit is on screen. **Answer** on the card
+  opens that terminal on Build, where you answer it.
+- **Working**, with *Can't tell what it is doing.*, when Iron Jarvis cannot
+  read what the terminal shows. A terminal Iron Jarvis cannot read never goes
+  to Ready to review: it does not prove the work ended.
+- **Ready to review** when the tool is quiet at its prompt after its folder
+  changed: *Its folder changed. No tests ran for it.* The card has **Check
+  this folder**, the same press as the terminal's header, and the check's
+  line shows on the card. A failed check puts the card in **Needs you**; a
+  passed one says *Its tests passed. The changes are in your folder.* Press ×
+  on the line of a check whose tests ran, and the card leaves the board until
+  the tool changes the folder again.
+
+A terminal whose tool is quiet with nothing changed is not on the board, and
+neither is a plain shell, a terminal opened to sign in an account, a terminal
+whose tool has exited back to the shell's prompt, or a closed terminal.
+
+**The board only shows a terminal.** A terminal's card cannot be dragged: it
+is never put on Tonight's list or merged from the board, because Iron Jarvis
+cannot see what the tool did there. Asked in chat, it says so.
+
+**Light on the PC.** The board looks at your terminals only when it reads,
+every 15 seconds while the Coding view is on screen. A terminal's folder is
+looked at no more than once every 10 seconds, and only after the terminal
+printed something.
+
+**Ask in chat.** "What is working on my code right now?" lists your
+terminals too. From a paired phone they are not listed: terminals open on
+your PC only, and chat says so.
+
+---
+
 ## Run your saved workflows, and redact a PDF, from Claude desktop, Claude Code or Codex (v1.728.0)
 
 With **Let Claude desktop hand Jarvis tasks** turned on, on that app's row

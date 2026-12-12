@@ -187,6 +187,8 @@ def test_a_state_iron_jarvis_cannot_read_never_lands_in_ready_to_review_or_merge
     lane = BD.lane_of(facts)
     assert lane not in (BD.READY, BD.MERGED, "")
     assert lane in (BD.WORKING, BD.NEEDS_YOU)
+    # Its changes are never "to review": only a tool quiet at its prompt's are.
+    assert facts["unsettled"] is False
 
 
 def test_a_terminal_card_is_never_carried_on_tonight_merged_or_stopped_from_the_board():
@@ -535,3 +537,21 @@ def test_the_board_reads_terminals_only_through_the_one_source(monkeypatch):
     assert BD.terminal_source(SimpleNamespace()) == (None, False)
     monkeypatch.setattr(PC, "from_phone", lambda scope=None: PC.UNREADABLE)
     assert BD.terminal_source(platform) == (None, True)
+
+    def broken(scope=None):
+        raise RuntimeError("the mark cannot be read")
+
+    monkeypatch.setattr(PC, "from_phone", broken)
+    assert BD.terminal_source(platform) == (None, True)
+
+
+def test_a_phones_board_with_other_work_still_says_its_terminals_are_on_the_pc():
+    """The sentence is said whether the phone's board is empty or not."""
+    card = {"id": "night:t1", "kind": "night", "lane": BD.QUEUED, "title": "Tidy the readme",
+            "folder_name": "work", "why": "On tonight's list.", "tonight": False}
+    view = {"cards": [card], "parents": {}, "counts": {BD.QUEUED: 1}, "terminals_hidden": True}
+    said = BD.words(view)
+    assert "\"Tidy the readme\" (work)" in said and said.endswith(BD.TERMINALS_ON_PC_WORDS)
+    assert BD.TERMINALS_ON_PC_WORDS not in BD.words({**view, "terminals_hidden": False})
+    empty = {"cards": [], "parents": {}, "counts": {}, "terminals_hidden": True}
+    assert BD.words(empty).endswith(BD.TERMINALS_ON_PC_WORDS)
