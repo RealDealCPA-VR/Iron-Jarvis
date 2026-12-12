@@ -408,6 +408,23 @@ def test_a_long_command_after_a_tool_exited_reads_cant_tell_until_the_prompt_is_
     assert terminal_cards(BD.cards(engine, None, terminals=m)) == []
 
 
+def test_a_long_command_right_after_a_tool_asked_can_still_read_its_question(engine, repo):
+    """LEFT OPEN, pinned: right after the tool exits, a command's first lines
+    leave its question in ``agent_state``'s window, so the card reads
+    "Waiting for your answer." until the question scrolls out, then "Can't
+    tell". Never Ready to review."""
+    m, s = terminal(repo)
+    feed(s, "\n" * 30 + BLOCKED)
+    feed(s, shell_prompt(s))
+    assert terminal_cards(BD.cards(engine, None, terminals=m)) == []
+    feed(s, "npm run dev\nready on port 3000\n")
+    [card] = terminal_cards(BD.cards(engine, None, terminals=m))
+    assert (card["lane"], card["why"]) == (BD.NEEDS_YOU, BD.W_ASKING)
+    feed(s, UNKNOWN + UNKNOWN)
+    [card] = terminal_cards(BD.cards(engine, None, terminals=m))
+    assert (card["lane"], card["why"]) == (BD.WORKING, BD.W_CANT_TELL)
+
+
 def test_an_exited_tool_under_a_prompt_iron_jarvis_does_not_recognise_stays_cant_tell(engine, repo):
     """LEFT OPEN, pinned: a shell prompt ``handoff.at_shell_prompt`` does not
     know keeps the card in Working, "Can't tell", until the terminal closes."""
